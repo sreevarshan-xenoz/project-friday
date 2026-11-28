@@ -638,7 +638,7 @@ chmod 440 /mnt/etc/sudoers.d/wheel
 # by pacman with their dependencies. Never Flathub. One that fails is
 # skipped with a note: the rest of the install goes on.
 friday_aur_install() {
-  local pkg dir
+  local pkg dir pin
   pacstrap_with_retry /mnt base-devel git
   local n=0
   for pkg in "$@"; do
@@ -649,7 +649,9 @@ friday_aur_install() {
     # empty /tmp, so a folder made there is gone by the next call.
     dir="$USER_HOME/.cache/friday-aur/$pkg"
     rm -rf "/mnt$dir"
-    if arch-chroot /mnt runuser -u "$USERNAME" -- bash -c 'mkdir -p "$1" && cd "$1" && git clone -q "https://aur.archlinux.org/$2.git" p && cd p && makepkg --nodeps --noconfirm --nocheck' _ "$dir" "$pkg" \
+    # A pinned recipe is built from its reviewed commit (aur-pins), not the latest.
+    pin=$(awk -v p="$pkg" '$1 == p { print $2 }' /usr/share/friday-installer/aur-pins 2>/dev/null || true)
+    if arch-chroot /mnt runuser -u "$USERNAME" -- bash -c 'mkdir -p "$1" && cd "$1" && git clone -q "https://aur.archlinux.org/$2.git" p && cd p && { [ -z "$3" ] || git checkout -q "$3"; } && makepkg --nodeps --noconfirm --nocheck' _ "$dir" "$pkg" "$pin" \
         && arch-chroot /mnt bash -c 'pacman -U --noconfirm --needed "$1"/p/*.pkg.tar.zst' _ "$dir"; then
       echo "Installed $pkg from the AUR."
     else
