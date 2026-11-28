@@ -42,7 +42,7 @@ o.bind("SUPER + V", "Clipboard history", "friday clips pick")
 o.bind("SUPER + CTRL + T", "Pick a wallpaper", "friday shell wallpaper")
 o.bind("SUPER + CTRL + SHIFT + T", "Next wallpaper", "friday wallpaper next")
 o.bind("SUPER + SHIFT + C", "Colour picker", "pkill hyprpicker || hyprpicker -a")
-o.bind("SUPER + SHIFT + S", "Screenshot", "omarchy-capture-screenshot")
+o.bind("SUPER + SHIFT + S", "Screenshot (drag an area)", "friday shot")
 o.bind("SUPER + SHIFT + R", "Screen recording", "omarchy-capture-screenrecording --stop-recording || omarchy-capture-screenrecording")
 local grab = "grim -o \"$(hyprctl activeworkspace -j | jq -r '.monitor')\""
 o.bind("Print", "Copy this screen", grab .. " - | wl-copy", { locked = true })

@@ -175,6 +175,7 @@ Desktop & System Substrate:
   friday shell style [name]        Shell style: ember, lean, island, dock, rail, keystone, orbit, statusline, glaze, blade, taskbar, neon, monolith (lists without a name)
   friday shell preset [name]       A matched style and palette: core, desk, rose, nocturne, mauve, neon (mix them after)
   friday shell palette [name]      Shell colours: core, ember, polar, frost, moss, dawn, walnut, rose, nocturne, mauve, neon, contrast, classic
+  friday shot [region|window|screen]  A screenshot, saved to Pictures/Screenshots and copied (Super+Shift+S)
   friday wallpaper [list|next|show|off|<image>]  The desktop wallpaper (FRIDAY OS; swaybg draws it)
   friday lock                      Lock the screen (hyprlock in FRIDAY's colours)
   friday idle                      Dim, lock and turn the screen off when idle (hypridle)
@@ -390,6 +391,51 @@ friday_wallpaper_accent() {
       q = L < 0.5 ? L * (1 + s) : L + s - L * s; p = 2 * L - q
       printf "#%02x%02x%02x\n", hue2rgb(p, q, h + 1/3) * 255 + 0.5, hue2rgb(p, q, h) * 255 + 0.5, hue2rgb(p, q, h - 1/3) * 255 + 0.5
     }'
+}
+
+# `friday shot [region|window|screen]` (Super+Shift+S): a screenshot saved to
+# Pictures/Screenshots and copied to the clipboard, with a notice that opens
+# the folder. Region is a drag (Esc cancels, nothing is kept); window picks one
+# of the windows on screen; screen is the monitor in front. With the
+# `screenshot` switch off, Omarchy's own tool takes the shot instead.
+friday_shot() {
+  if ! friday_feature_on screenshot; then
+    if command -v omarchy-capture-screenshot >/dev/null 2>&1; then exec omarchy-capture-screenshot; fi
+    echo "friday: the screenshot tool is off (friday feature screenshot on)" >&2; return 1
+  fi
+  local mode="${1:-region}" geom="" mon dir file
+  command -v grim >/dev/null 2>&1 || { echo "friday shot needs grim" >&2; return 1; }
+  case "$mode" in
+    region)
+      command -v slurp >/dev/null 2>&1 || { echo "friday shot needs slurp" >&2; return 1; }
+      geom=$(slurp -d 2>/dev/null) || return 0
+      [ -n "$geom" ] || return 0 ;;
+    window)
+      command -v slurp >/dev/null 2>&1 || { echo "friday shot needs slurp" >&2; return 1; }
+      # Every window on the visible workspaces, as a box slurp can pick.
+      geom=$(hyprctl clients -j 2>/dev/null | jq -r --argjson ws "$(hyprctl monitors -j 2>/dev/null | jq -c '[.[].activeWorkspace.id]' 2>/dev/null || echo '[]')" \
+        '.[] | select(.mapped and (.workspace.id as $w | $ws | index($w))) | "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"' 2>/dev/null \
+        | slurp -r 2>/dev/null) || return 0
+      [ -n "$geom" ] || return 0 ;;
+    screen) ;;
+    *) echo "Usage: friday shot [region|window|screen]" >&2; return 2 ;;
+  esac
+  dir="$(xdg-user-dir PICTURES 2>/dev/null || echo "$HOME/Pictures")/Screenshots"
+  file="$dir/Screenshot_$(date '+%Y-%m-%d_%H.%M.%S').png"
+  mkdir -p "$dir"
+  if [ -n "$geom" ]; then
+    grim -g "$geom" "$file" || return 1
+  else
+    mon=$(hyprctl activeworkspace -j 2>/dev/null | jq -r '.monitor // empty' 2>/dev/null || true)
+    if [ -n "$mon" ]; then grim -o "$mon" "$file" || return 1; else grim "$file" || return 1; fi
+  fi
+  wl-copy <"$file" 2>/dev/null || true
+  # The notice's button opens the folder; it's gone after 20 seconds.
+  (
+    act=$(timeout 20 notify-send -a FRIDAY -i "$file" -A open="Open folder" -w -- "Screenshot copied" "Saved in ${dir/#$HOME/~}" 2>/dev/null || true)
+    [ "$act" = open ] && xdg-open "$dir" >/dev/null 2>&1
+  ) </dev/null >/dev/null 2>&1 &
+  echo "$file"
 }
 
 # `friday wallpaper [current|list|next|show|off|<image>]`.
@@ -5260,7 +5306,8 @@ battery-model|On battery, a local model you picked for asks or chores gives way 
 workspace-overview|Super+Tab shows every workspace with its windows; drag a window onto another to move it
 wallpaper-accent|A new wallpaper brings its own accent colour to FRIDAY Shell and the window borders (the background stays dark)
 screen-corners|The screen's corners are rounded, so the desktop and full-screen windows meet the edge in a curve
-agent-firewall|A coding agent running on its own still stops for you before sudo, a script from the internet, your keys or login files"
+agent-firewall|A coding agent running on its own still stops for you before sudo, a script from the internet, your keys or login files
+screenshot|Super+Shift+S drags an area (friday shot window or screen for the others), saved to Pictures/Screenshots and copied (off: Omarchy's tool)"
 friday_features_file() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/friday/features-off"; }
 # friday_feature_on <name>: on unless switched off.
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
@@ -7454,6 +7501,10 @@ $offer"
   workspace)
     shift
     friday_workspace "$@"
+    ;;
+  shot)
+    shift
+    friday_shot "$@"
     ;;
   captions)
     shift
