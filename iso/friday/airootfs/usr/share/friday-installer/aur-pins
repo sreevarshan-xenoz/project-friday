@@ -1,0 +1,15 @@
+# AUR recipes the installer builds, each at a commit that was read through
+# (it downloads the vendor's own release from GitHub and checks its sha256).
+# A package listed here is built from exactly that commit, so a changed or
+# hijacked recipe can't reach a new install. A package not listed is built
+# from the AUR's latest.
+#
+# Bump on purpose, in its own commit: read the new recipe
+#   git clone https://aur.archlinux.org/<pkg>.git && git -C <pkg> log -p -3
+# check that `source=` still points at the vendor's GitHub release and the
+# sha256sums aren't SKIP, then put its commit here. Do it each FRIDAY release
+# so the browsers don't fall behind.
+#
+# package            commit
+brave-bin            a364646dcec4444f32ac6a16515f4c121228e5c8
+zen-browser-bin      d3ab7bf02f4ddd0d7fb1f9143637120cdbd918b2

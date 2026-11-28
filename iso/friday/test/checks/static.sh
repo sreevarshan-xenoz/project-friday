@@ -230,6 +230,12 @@ done
 rm -rf "$R"
 grep -q 'git clone -q "https://aur.archlinux.org/\$2.git"' "$AIROOTFS/root/installer" \
   && pass "installer builds Brave and Zen from the AUR (never Flathub)" || fail "installer does not build the AUR browsers"
+# Brave and Zen are built from a reviewed recipe commit, not the AUR's latest.
+pins="$AIROOTFS/usr/share/friday-installer/aur-pins"
+for p in brave-bin zen-browser-bin; do
+  grep -qE "^$p +[0-9a-f]{40}$" "$pins" && pass "$p is pinned to a recipe commit" || fail "$p has no 40-digit pin in aur-pins"
+done
+grep -q 'git checkout -q "\$3"' "$AIROOTFS/root/installer" && pass "the installer builds the pinned commit" || fail "the installer ignores aur-pins"
 # The update channel: the installer's [friday] repo must be where release.yml
 # publishes (the rolling "pacman" release).
 if grep -q '^Server = https://github.com/sreevarshan-xenoz/project-friday/releases/download/pacman$' "$AIROOTFS/root/installer" \
