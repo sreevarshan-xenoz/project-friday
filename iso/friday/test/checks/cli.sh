@@ -1954,6 +1954,29 @@ if grep -q "_project:" "$HOME/.local/state/friday/last-answer.md"; then fail "an
 contains "a failed answer is marked for the timeline" "$(cat "$HOME/.local/state/friday/last-answer.md")" "_failed_"
 if grep -q "_failed_" <(bash "$F" ask "what is the capital of peru" >/dev/null 2>&1; sleep 0.3; cat "$HOME/.local/state/friday/last-answer.md"); then fail "an answer that worked was marked failed"; else pass "an answer that worked isn't marked failed"; fi
 
+echo "screenshots"
+st="$HOME/shotstub"; mkdir -p "$st"
+printf '#!/bin/bash\necho "grim $*" >> %q\nfor a; do last=$a; done; : >"$last"\n' "$LOG" >"$st/grim"
+printf '#!/bin/bash\necho "slurp $*" >> %q\n[ -z "${SLURP_CANCEL:-}" ] || exit 1\necho "10,20 300x200"\n' "$LOG" >"$st/slurp"
+printf '#!/bin/bash\necho "omarchy-capture-screenshot" >> %q\n' "$LOG" >"$st/omarchy-capture-screenshot"
+printf '#!/bin/bash\necho "$HOME/Pictures"\n' >"$st/xdg-user-dir"
+chmod +x "$st"/*
+: >"$LOG"; out=$(PATH="$st:$PATH" bash "$F" shot); sleep 0.3
+contains "friday shot drags an area" "$(cat "$LOG")" "slurp -d"
+contains "and takes just that area" "$(cat "$LOG")" "grim -g 10,20 300x200 $HOME/Pictures/Screenshots/Screenshot_"
+contains "the file is in Pictures/Screenshots" "$out" "$HOME/Pictures/Screenshots/Screenshot_"
+contains "and on the clipboard" "$(cat "$LOG")" "wl-copy:"
+contains "with a notice that opens the folder" "$(cat "$LOG")" "Open folder"
+: >"$LOG"; PATH="$st:$PATH" SLURP_CANCEL=1 bash "$F" shot >/dev/null
+if grep -q "^grim" "$LOG"; then fail "Esc still took a screenshot"; else pass "Esc takes no screenshot"; fi
+: >"$LOG"; PATH="$st:$PATH" bash "$F" shot screen >/dev/null
+if grep -q "^slurp" "$LOG"; then fail "the whole screen asked for an area"; else pass "friday shot screen asks for no area"; fi
+bash "$F" feature screenshot off >/dev/null
+: >"$LOG"; PATH="$st:$PATH" bash "$F" shot >/dev/null
+contains "with screenshot off Omarchy's tool takes it" "$(cat "$LOG")" "omarchy-capture-screenshot"
+bash "$F" feature screenshot on >/dev/null
+rm -rf "$st" "$HOME/Pictures/Screenshots"
+
 echo "thoughts"
 : >"$LOG"; bash "$F" ask "Keep this idea: Memory as an INDEX, not a store."; sleep 0.3
 contains "\"keep this idea\" keeps it, as typed" "$(cat "$LOG")" "friday-ctl-thought thought add idea Memory as an INDEX, not a store"
