@@ -2148,6 +2148,15 @@ p=$(awk -F'\t' '/stretch/ {print $2}' "$tf")
 contains "friday timers cancel stops one" "$(bash "$F" timers cancel "$p")" "Timer cancelled."
 if grep -q stretch "$tf"; then fail "a cancelled timer stayed on the card"; else pass "a cancelled timer leaves the card"; fi
 refuse "friday timers cancel refuses a number it doesn't know" bash "$F" timers cancel 1
+# friday storage: sizes, largest first, with what frees each; deletes nothing.
+sd="${XDG_DATA_HOME:-$HOME/.local/share}/friday"; mkdir -p "$sd/llama.cpp/models"
+head -c 3000000 /dev/zero >"$sd/llama.cpp/models/m.gguf"
+out=$(bash "$F" storage)
+contains "storage: names local AI models in words" "$out" "local AI: llama.cpp and its models"
+contains "storage: says what frees them" "$out" "(friday local-ai off)"
+contains "storage: largest first" "$(sed -n 2p <<<"$out")" "local AI"
+[ -f "$sd/llama.cpp/models/m.gguf" ] && pass "storage deletes nothing" || fail "storage deleted something"
+rm -rf "$sd/llama.cpp"
 for p in $(cut -f2 "$tf"); do kill "$p" 2>/dev/null; done; : >"$tf"
 : >"$LOG"; bash "$F" ask "What did I miss?"; sleep 0.3
 contains "what did I miss: the brief, from FRIDAY's own records" "$(cat "$state/last-answer.md")" 'opencode finished "fix the tests"'
