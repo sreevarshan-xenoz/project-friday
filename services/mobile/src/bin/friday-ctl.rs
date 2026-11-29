@@ -2355,7 +2355,30 @@ async fn main() -> std::process::ExitCode {
             (Some("accept"), Some(id)) => friday_mobile::agent_runs::accept(&dir, id),
             (Some("discard"), Some(id)) => friday_mobile::agent_runs::discard(&dir, id),
             (Some("compare"), Some(id)) => friday_mobile::agent_runs::compare(&dir, id),
-            _ => Err("usage: friday-ctl agents accept|discard|compare <id>".into()),
+            (Some("tidy"), _) => {
+                // A --days that isn't 1 to 365 is refused, never read as 14.
+                let days = match raw.iter().position(|a| a == "--days") {
+                    None => Ok(14),
+                    Some(i) => raw
+                        .get(i + 1)
+                        .and_then(|d| d.parse::<u32>().ok())
+                        .filter(|d| (1..=365).contains(d))
+                        .ok_or_else(|| "--days takes a number from 1 to 365".to_string()),
+                };
+                let apply = raw.iter().any(|a| a == "--yes");
+                days.and_then(|days| {
+                    friday_mobile::agent_runs::tidy(
+                        &dir,
+                        days,
+                        apply,
+                        chrono::Utc::now().timestamp(),
+                    )
+                })
+            }
+            _ => Err(
+                "usage: friday-ctl agents accept|discard|compare <id> | tidy [--days N] [--yes]"
+                    .into(),
+            ),
         };
         return match done {
             Ok(said) => {

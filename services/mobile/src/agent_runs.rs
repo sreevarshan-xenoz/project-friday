@@ -1415,6 +1415,52 @@ pub fn accept(dir: &Path, id: &str) -> Result<String, String> {
     ))
 }
 
+/// `friday agents tidy [--days N] [--yes]`: the separate copies of runs that
+/// ended more than `days` ago (14 unless told), listed; with `apply` each is
+/// dropped as `discard` would. A run still going, or one ended recently,
+/// keeps its copy.
+pub fn tidy(dir: &Path, days: u32, apply: bool, now: i64) -> Result<String, String> {
+    let cutoff = now - i64::from(days) * 86_400;
+    let old: Vec<Run> = list(dir)
+        .into_iter()
+        .filter(|r| matches!(r.status, Status::Done | Status::Failed))
+        .filter(|r| r.ended.is_some_and(|t| t < cutoff))
+        .filter(|r| r.worktree.as_ref().is_some_and(|w| w.is_dir()))
+        .collect();
+    if old.is_empty() {
+        return Ok(format!("No separate copies older than {days} days."));
+    }
+    let mut out = Vec::new();
+    for r in &old {
+        let age = (now - r.ended.unwrap_or(now)) / 86_400;
+        if apply {
+            match discard(dir, &r.id) {
+                Ok(_) => out.push(format!(
+                    "Dropped {} run {} ({} days old).",
+                    r.agent.name(),
+                    r.id,
+                    age
+                )),
+                Err(e) => out.push(format!("Kept {} run {}: {e}.", r.agent.name(), r.id)),
+            }
+        } else {
+            out.push(format!(
+                "{} run {} in {}, ended {age} days ago",
+                r.agent.name(),
+                r.id,
+                r.folder.display()
+            ));
+        }
+    }
+    if !apply {
+        out.push(format!(
+            "Drop these {} copies (their changes go): friday agents tidy --yes",
+            old.len()
+        ));
+    }
+    Ok(out.join("\n"))
+}
+
 /// `friday agents discard <id>`: the run's copy and branch go; the folder
 /// is as it was.
 pub fn discard(dir: &Path, id: &str) -> Result<String, String> {
@@ -3434,6 +3480,54 @@ mod tests {
             std::fs::read_to_string(root.join("agents-done")).unwrap(),
             "opencode\nstopped"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tidy_lists_old_copies_and_leaves_recent_ones() {
+        let root = std::env::temp_dir().join(format!("friday-tidy-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("agents");
+        let copy = root.join("copy");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&copy).unwrap();
+        let run = |id: &str, ended: i64| Run {
+            id: id.into(),
+            agent: Agent::Opencode,
+            folder: root.clone(),
+            request: "r".into(),
+            task: "t".into(),
+            status: Status::Done,
+            started: 0,
+            ended: Some(ended),
+            pending: None,
+            summary: String::new(),
+            approved_by_friday: 0,
+            approved_by_you: 0,
+            rejected: 0,
+            session: None,
+            follows: None,
+            worktree: Some(copy.clone()),
+            compared: None,
+        };
+        let now = 100 * 86_400;
+        Recorder::new(&dir, run("rold", now - 30 * 86_400))
+            .unwrap()
+            .save()
+            .unwrap();
+        Recorder::new(&dir, run("rnew", now - 86_400))
+            .unwrap()
+            .save()
+            .unwrap();
+        let said = tidy(&dir, 14, false, now).unwrap();
+        assert!(
+            said.contains("rold") && said.contains("30 days ago"),
+            "{said}"
+        );
+        assert!(!said.contains("rnew"), "{said}");
+        assert!(said.contains("friday agents tidy --yes"));
+        assert!(copy.is_dir(), "listing deleted something");
+        let none = tidy(&dir, 60, false, now).unwrap();
+        assert!(none.starts_with("No separate copies"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -99,7 +99,7 @@ Autonomous Agent & Cognitive Loop:
   friday panic [on|off|status]     Stop agents, voice, capture and routines at once, until off (Super+Ctrl+Shift+Escape)
   friday tasks [pause|resume|delete <id>|recipes|recipe <name>|status|on|off]
                                    Standing tasks ("every morning ..."): list, pause, delete, turn all off
-  friday agents [show|allow|deny|reply|accept|discard|compare <id>|hooks|test "<cmd>"|check|worktree|sandbox [on|off]|status|on|off]
+  friday agents [show|allow|deny|reply|accept|discard|compare <id>|tidy [--yes]|hooks|test "<cmd>"|check|worktree|sandbox [on|off]|status|on|off]
                                    Coding agents FRIDAY runs for you (opencode, agy, Claude Code, Codex): follow, answer, turn off
   friday ask --json [--web] [--new] <question>  The answer as one JSON object, for scripts
   friday brief [--say]             What you missed: agents, standing tasks, today's reminders (local only)
@@ -5017,6 +5017,9 @@ friday_agents() {
       printf 'reply:%s' "$text" >"$d/$id.answer"
       echo "Told run $id."
       ;;
+    tidy)
+      # Copies of runs that ended long ago: listed; --yes drops them.
+      shift; friday-ctl agents tidy "$@" ;;
     accept|discard|compare)
       [[ "$id" =~ ^r[0-9a-f]+$ ]] && [ -f "$d/$id.json" ] \
         || { echo "usage: friday agents $cmd <id>   (ids are in: friday agents)" >&2; return 2; }
