@@ -94,6 +94,41 @@ PanelWindow {
     }
   }
 
+  // Coding agents FRIDAY runs (switch: pet-agents): a run waiting for your
+  // OK shows a badge and says so; a run that ends says so once. Two small
+  // files the daemon keeps beside its state, watched (no polling).
+  readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/friday"
+  readonly property bool watchesAgents: Config.featureOn("pet-agents")
+  property string waitingAgent: ""
+  property bool doneSeen: false
+  onWaitingAgentChanged: {
+    if (pet.waitingAgent !== "" && !pet.egg) { pet.line = pet.waitingAgent + " is waiting for you"; bubbleHide.restart(); }
+  }
+  FileView {
+    path: pet.stateDir + "/agents-waiting"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: pet.waitingAgent = pet.watchesAgents ? text().split("\n")[0].trim() : ""
+    onLoadFailed: pet.waitingAgent = ""
+  }
+  FileView {
+    path: pet.stateDir + "/agents-done"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      // The file is there from an earlier run: only a change after the shell
+      // started is news.
+      if (!pet.doneSeen) { pet.doneSeen = true; return; }
+      const l = text().split("\n");
+      if (!pet.watchesAgents || pet.egg || l[0].trim() === "") return;
+      if (l[1] && l[1].trim() === "done") pet.say(l[0].trim() + " is done");
+      else { pet.line = l[0].trim() + " stopped"; bubbleHide.restart(); }
+    }
+    onLoadFailed: pet.doneSeen = true
+  }
+
   // Ask the life engine (a few milliseconds, no model) and show the answer.
   function life(args) {
     if (!pet.lives) return;
@@ -286,6 +321,23 @@ PanelWindow {
       y: -Math.floor(pet.frame / 8) * pet.size
       smooth: true
       mipmap: true
+    }
+  }
+
+  // A run waiting for your OK: a small badge on the pet.
+  Rectangle {
+    visible: pet.waitingAgent !== "" && !pet.egg
+    width: 18
+    height: 18
+    radius: 9
+    anchors { right: hit.right; top: hit.top; margins: 8 }
+    color: Theme.warn
+    Label {
+      anchors.centerIn: parent
+      text: "!"
+      font.bold: true
+      font.pixelSize: 12
+      color: Theme.bg
     }
   }
 
