@@ -1049,3 +1049,33 @@ mod tests {
         assert!(parsed_priv.r#private);
     }
 }
+
+/// The quiet contract's flag (`friday quiet`): while this file exists in the
+/// state directory FRIDAY's extras stay silent: the pet is hidden, no bubbles,
+/// no spoken answers. The file's content never matters.
+pub fn quiet_flag_in(state_dir: &std::path::Path) -> std::path::PathBuf {
+    state_dir.join("quiet")
+}
+
+/// Whether the quiet contract is on for this user.
+pub fn quiet_on() -> bool {
+    let dir = friday_intelligence::egress::state_dir_from(|k| std::env::var(k).ok(), cfg!(windows));
+    quiet_flag_in(&dir).exists()
+}
+
+#[cfg(test)]
+mod quiet_tests {
+    use super::*;
+
+    #[test]
+    fn the_flag_lives_in_the_state_directory() {
+        let dir = std::env::temp_dir().join(format!("quiet-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let flag = quiet_flag_in(&dir);
+        assert_eq!(flag.file_name().unwrap(), "quiet");
+        assert!(!flag.exists());
+        std::fs::write(&flag, "").unwrap();
+        assert!(flag.exists());
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

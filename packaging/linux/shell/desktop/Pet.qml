@@ -60,6 +60,10 @@ PanelWindow {
   property string move: Friday.working ? "think" : ""
   property bool cheered: true
 
+  // Steps aside during a screen share, a camera and do-not-disturb
+  // (services/Etiquette.qml); a hidden window draws and ticks nothing.
+  visible: !Etiquette.hidden
+
   anchors { bottom: true; right: true }
   margins.right: Theme.gap * 2
   margins.bottom: (Config.dock ? 24 : 0) + (Theme.barAtBottom ? Theme.barReach + Theme.gap : Theme.gap * 2)
