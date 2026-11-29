@@ -311,6 +311,9 @@ printf '#!/bin/bash\necho "ollama $*" >> %q\nexit 0\n' "$LOG" >"$S/ollama"
 # the person's home folder runs (~/.local/bin holds their codex, claude, agy:
 # a test that expects "not installed" would sign them in).
 printf '#!/bin/sh\necho "pocketdesk $*" >> %q\nexit 2\n' "$LOG" >"$S/pocketdesk"
+# No check may open anything on the desktop it runs on (the screenshot
+# notice's "Open folder" ran the real xdg-open and popped up error windows).
+printf '#!/bin/bash\necho "xdg-open $*" >> "%s"\n' "$LOG" >"$S/xdg-open"
 chmod +x "$S"/*
 real_home=$(getent passwd "$(id -u)" | cut -d: -f6)
 export PATH="$S:$(tr ':' '\n' <<<"$PATH" | grep -v "^${real_home:-/nonexistent}/" | paste -sd: -)"
