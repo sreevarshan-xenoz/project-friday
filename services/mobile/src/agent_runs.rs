@@ -297,8 +297,22 @@ fn phone_app() -> Option<PathBuf> {
     ["friday-mobile", "pocketdesk"].iter().find_map(|name| {
         std::env::split_paths(&path)
             .map(|dir| dir.join(name))
-            .find(|candidate| candidate.is_file())
+            .find(|candidate| is_executable(candidate))
     })
+}
+
+/// A file this user may run.
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 /// The question the phone shows for a held step: who, why, then the step,
@@ -650,6 +664,9 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
     /// Pauses the run until the person answers, or rejects after a while.
     async fn ask_person(&mut self, what: &str, why: &str) -> bool {
         let id = self.rec.run.id.clone();
+        // A phone's answer that came just after an earlier step was decided
+        // at the desk must not decide this one.
+        let _ = std::fs::remove_file(self.rec.file("answer"));
         self.rec.run.status = Status::WaitingForYou;
         self.rec.run.pending = Some(Pending {
             step: what.to_string(),
@@ -706,6 +723,7 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
     /// Passes the agent's question to the person and waits for their reply.
     pub(crate) async fn ask_person_question(&mut self, question: &str) -> Option<String> {
         let id = self.rec.run.id.clone();
+        let _ = std::fs::remove_file(self.rec.file("answer"));
         let short: String = question.chars().take(300).collect();
         self.rec.run.status = Status::WaitingForYou;
         self.rec.run.pending = Some(Pending {
