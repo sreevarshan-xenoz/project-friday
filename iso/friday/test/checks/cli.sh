@@ -1000,6 +1000,20 @@ contains "Super+Y in foot offers to explain the failed command" "$(head -n1 "$W/
 : >"$LOG"; XDG_RUNTIME_DIR="$RUN" PICK="Explain the error from: make test (exit 2)" bash "$F" ask; sleep 0.3
 contains "with no way to read its output, FRIDAY looks at the window" "$(cat "$LOG")" "context screen --yes --ask"
 contains "and the model gets the command and exit code" "$(cat "$LOG")" "Command: make test. Folder: /home/me/app. Exit code: 2."
+# Your own prompts that bring their own context show with nothing selected.
+mkdir -p "$HOME/.config/friday"
+printf '%s\n' "Summarize @clip" "# a note" "Make this formal" >"$HOME/.config/friday/prompts"
+printf '#!/bin/bash\ncat >%q\necho "$PICK"\n' "$W/menu.txt" >"$S/fuzzel"
+: >"$LOG"; XDG_RUNTIME_DIR="$RUN" PICK="what is rust" bash "$F" ask; sleep 0.3
+contains "Super+Y offers your prompts that use @clip" "$(cat "$W/menu.txt")" "Summarize @clip"
+if grep -qx "Make this formal" "$W/menu.txt"; then fail "a prompt that needs a selection showed with none"; else pass "a prompt that needs a selection waits for one"; fi
+# Even on a fresh install, with no recent asks and nothing to suggest.
+mv "$RUN/friday-term" "$RUN/friday-term.off"; hist="${XDG_STATE_HOME:-$HOME/.local/state}/friday/ask-history"
+[ -f "$hist" ] && mv "$hist" "$hist.off"; : >"$W/menu.txt"
+XDG_RUNTIME_DIR="$RUN" HYPR_WIN='{"class":"zzz-none","pid":1,"title":"x"}' PICK="what is rust" bash "$F" ask; sleep 0.3
+contains "with no history the list still offers them" "$(cat "$W/menu.txt")" "Summarize @clip"
+mv "$RUN/friday-term.off" "$RUN/friday-term"; [ -f "$hist.off" ] && mv "$hist.off" "$hist"
+rm -f "$HOME/.config/friday/prompts"
 # WezTerm can give the pane's text: that goes instead of a screenshot.
 cat >"$S/wezterm" <<'STUB'
 #!/bin/bash

@@ -41,7 +41,7 @@ hears. `friday feature dictation-cleanup off` (Windows: Settings → Features) t
 
 With a selection, the box offers quick actions (Summarize, Explain, Translate,
 Fix the grammar) and your own prompts, one per line in
-`~/.config/friday/prompts` (on Windows `%APPDATA%\friday\prompts`). Shift+Enter sends what you typed instead (on Windows, type your own and press Enter).
+`~/.config/friday/prompts` (on Windows `%APPDATA%\friday\prompts`). A prompt that brings its own context with `@clip`, `@screen`, `@tab`, `@web` or `@file <path>` (for example `Summarize @clip`) is offered with nothing selected too, in the plain Super+Y list. Shift+Enter sends what you typed instead (on Windows, type your own and press Enter).
 
 ## The answer pill
 
