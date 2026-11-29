@@ -15,6 +15,8 @@ cat >"$S/friday-ctl" <<EOF
 # "-": the question comes on stdin (as the real friday-ctl reads it).
 printf '%s\n' "\$*" >> "$LOG.argv"
 args=(); for a in "\$@"; do if [[ "\$a" == - ]]; then args+=("\$(cat)"); else args+=("\$a"); fi; done; set -- "\${args[@]}"
+# The quick transforms: nothing matches here (the real one is tested in Rust).
+if [[ "\$1" == transform ]]; then cat >/dev/null; exit 1; fi
 if [[ "\$1" == say ]]; then
   if [[ "\$2" == --voices ]]; then printf 'friday-ctl-say --voices\n' >> "$LOG"; printf '0 Bella\n1 Heart\n'; exit 0; fi
   if [[ "\$2" == "-" ]]; then text=\$(cat); else text="\${*:2}"; fi
@@ -301,7 +303,7 @@ printf '#!/bin/bash\necho "wl-copy: $(cat)" >> %q\n' "$LOG" >"$S/wl-copy"
 printf '#!/bin/bash\necho "foot $*" >> %q\n' "$LOG" >"$S/foot"
 printf '#!/bin/bash\necho "systemctl $*" >> %q\n[[ "$*" == *is-active* && -n "$STUB_INACTIVE" ]] && exit 3\nexit 0\n' "$LOG" >"$S/systemctl"
 printf '#!/bin/bash\n[[ "$*" == *--primary* ]] && { printf %%s "$PRIMARY"; exit 0; }\n[[ "$*" == *--list-types* ]] && { printf "%%s\\n" text/plain $CLIPTYPES; exit 0; }\nprintf %%s "$CLIP"\n' >"$S/wl-paste"
-printf '#!/bin/bash\necho "fuzzel $*" >> %q\necho "$PICK"\n' "$LOG" >"$S/fuzzel"
+printf '#!/bin/bash\necho "fuzzel $*" >> %q\ncat >/dev/null\necho "$PICK"\n' "$LOG" >"$S/fuzzel"
 printf '#!/bin/bash\necho "curl $*" >> %q\n[[ -n "$OFFLINE" ]] && exit 6\nexit 0\n' "$LOG" >"$S/curl"
 printf '#!/bin/bash\necho "sudo $*" >> %q\n"$@"\n' "$LOG" >"$S/sudo"
 printf '#!/bin/bash\necho "pacman $*" >> %q\nexit 0\n' "$LOG" >"$S/pacman"

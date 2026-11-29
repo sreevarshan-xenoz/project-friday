@@ -1982,6 +1982,29 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("agent-hooks") {
         return agent_hooks(&raw[1..]);
     }
+    // A selection that is a JWT, a timestamp, a colour, base64, JSON, a cron
+    // line or percent-encoded text, read here with no model:
+    // `friday-ctl transform [--check]` (the text on stdin; --check prints just
+    // the kind and exits 1 when it is none of these).
+    if raw.first().map(String::as_str) == Some("transform") {
+        use std::io::Read;
+        let mut text = String::new();
+        let _ = std::io::stdin().take(100_000).read_to_string(&mut text);
+        let found = friday_mobile::features::on("quick-transforms")
+            .then(|| friday_mobile::transform::detect(&text))
+            .flatten();
+        return match found {
+            None => std::process::ExitCode::FAILURE,
+            Some(t) => {
+                if raw.iter().any(|a| a == "--check") {
+                    println!("{}", t.kind);
+                } else {
+                    println!("{}\n{}", t.kind, t.text);
+                }
+                std::process::ExitCode::SUCCESS
+            }
+        };
+    }
     // The desktop pet's life: `pet wake`, `pet touch pet|poke|shush|ask`,
     // `pet family`, `pet switch <species>`. JSON for the shell; no model.
     if raw.first().map(String::as_str) == Some("pet") {

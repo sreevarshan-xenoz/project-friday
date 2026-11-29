@@ -314,6 +314,10 @@ daemon's voice honours.
 
 The pet lives its own small life (switch: `friday feature pet-life off`). A new install starts with a random pet as an egg that hatches in about three days; an install that already shows a pet keeps it. While you are away it works on a little project of its own (a row of stones beside it) and says so when you come back. Move the pointer back and forth over it to pet it; a right click pokes it (a pile of pokes makes it flinch and sour). It speaks a few times a day by its mood and how close you are, from fixed lines (switch: `pet-speech`); dismiss a bubble with a click and it speaks less. After about two weeks of good care it gives you another egg, one at a time, up to six pets; each pet keeps its own memory and has its own temperament: how fast it moves, how many bubbles a day (Bolt four, Ferro one), how long a bubble stays, the hours it is awake (Nox is nocturnal, Kiri a morning pet; an asleep pet stays quiet) and the shape of its voice (Ferro never asks, Bolt keeps it to five words). `friday-ctl pet switch <name>` picks a hatched one. It never reads your screen or files, and it never makes you feel bad: its bond never falls to nothing. It steps aside, without a word, while an app is reading a video stream (a screen share or a camera) and during do-not-disturb, and comes back after (switch: `etiquette`); a fullscreen window and the lock screen already cover it.
 
+### Decode here
+
+Select a JWT, a Unix timestamp (10 or 13 digits), a hex colour, base64, JSON, a cron line or percent-encoded text and press Super+Alt+Y: the first quick action reads it right on this computer, with no model, copies the result and shows it (a JWT's header, payload and dates, a timestamp as UTC and local time, a colour as rgb and hsl, JSON pretty-printed, a cron line in words). Nothing is sent. Switch: `friday feature quick-transforms off`.
+
 ## The launcher
 
 Click the grid in the bar. Type to find an app, one of FRIDAY's quick commands

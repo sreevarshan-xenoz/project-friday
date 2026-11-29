@@ -65,6 +65,7 @@ pub mod thoughts;
 pub mod timeline;
 pub mod timings;
 pub mod tinyvoca;
+pub mod transform;
 pub mod transport;
 pub mod upgrade;
 pub mod usage;
