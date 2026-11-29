@@ -320,7 +320,7 @@ PanelWindow {
         const rows = [];
         for (const line of t.split("\n")) {
           const f = line.split("\t");
-          if (f.length >= 3 && Number(f[0]) > 0) rows.push({ end: Number(f[0]), pid: f[1], label: f.slice(2).join(" ").trim() });
+          if (f.length >= 3 && Number(f[0]) > Date.now() / 1000) rows.push({ end: Number(f[0]), pid: f[1], label: f.slice(2).join(" ").trim() });
         }
         timerCard.timers = rows;
         timerCard.now = Date.now() / 1000;
@@ -342,7 +342,13 @@ PanelWindow {
         interval: 1000
         repeat: true
         running: timerCard.visible
-        onTriggered: timerCard.now = Date.now() / 1000
+        onTriggered: {
+          timerCard.now = Date.now() / 1000;
+          // One that reached zero leaves (its notification has come), so
+          // the card hides and the tick stops.
+          const live = timerCard.timers.filter(t => t.end > timerCard.now);
+          if (live.length !== timerCard.timers.length) timerCard.timers = live;
+        }
       }
       Process { id: cancelTimer }
       ColumnLayout {
@@ -365,6 +371,7 @@ PanelWindow {
             Label {
               Layout.fillWidth: true
               text: modelData.label
+              textFormat: Text.PlainText
               elide: Text.ElideRight
               color: Theme.subtext
             }

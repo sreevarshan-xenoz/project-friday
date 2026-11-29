@@ -5426,6 +5426,8 @@ friday_timer_start() {
   local secs="$1" label="$2" body="$3" f end
   f=$(friday_timer_file); mkdir -p "$(dirname "$f")"
   end=$(( $(date +%s) + secs ))
+  # Lines whose time has passed (a timer cut off by a logout) go.
+  [ -f "$f" ] && awk -F'\t' -v now="$(date +%s)" '$1 > now' "$f" >"$f.$$" && mv -f "$f.$$" "$f"
   (
     sleep "$secs"
     notify-send -a FRIDAY -u critical "Timer" "$body"
@@ -5448,9 +5450,14 @@ friday_timers() {
       done <"$f" ;;
     cancel)
       pid=${2:-}
-      [[ "$pid" =~ ^[0-9]+$ ]] && grep -qP "^[0-9]+\t$pid\t" "$f" 2>/dev/null \
+      [[ "$pid" =~ ^[0-9]+$ ]] && end=$(awk -F'\t' -v p="$pid" '$2 == p { print $1; exit }' "$f" 2>/dev/null) && [ -n "$end" ] \
         || { echo "No timer with that number (friday timers lists them)." >&2; return 1; }
-      kill "$pid" 2>/dev/null || true
+      # Only one still running is ours: an old line's pid may belong to
+      # something else by now.
+      if (( end > now )); then
+        pkill -P "$pid" sleep 2>/dev/null || true
+        kill "$pid" 2>/dev/null || true
+      fi
       sed -i "/^[0-9]*\t$pid\t/d" "$f"
       echo "Timer cancelled." ;;
     *) echo "Usage: friday timers [list|cancel <pid>]" >&2; return 2 ;;
