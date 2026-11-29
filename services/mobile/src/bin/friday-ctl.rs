@@ -3348,7 +3348,8 @@ fn pet(args: &[String]) -> std::process::ExitCode {
             ),
             _ => life::wake(&mut l, now, hour),
         };
-        if !speak {
+        // The quiet contract (`friday quiet`) mutes its bubbles too.
+        if !speak || friday_mobile::shell_state::quiet_on() {
             r.line = None;
         }
         let gift = life::maybe_gift(&mut family, &l, now, now as u64);

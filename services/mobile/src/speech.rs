@@ -1395,6 +1395,14 @@ pub fn say_reader(mut input: impl std::io::Read + Send + 'static) -> Result<Spok
 }
 
 fn say_from(input: mpsc::Receiver<String>) -> Result<Spoken, String> {
+    // The quiet contract (`friday quiet`): nothing is spoken, and nothing is
+    // said about it.
+    if crate::shell_state::quiet_on() {
+        return Ok(Spoken {
+            sentences: 0,
+            stopped: true,
+        });
+    }
     let dir = voice_dir();
     let voice = detect(&dir).ok_or("FRIDAY's voice isn't installed (friday voice speak setup)")?;
     let work = std::env::temp_dir().join(format!("friday-say-{}", std::process::id()));
