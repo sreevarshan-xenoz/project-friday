@@ -1190,7 +1190,7 @@ mod tests {
         // 2 GB is no longer nothing: Balanced (1 GB) gets the Tiny model.
         let two = presets(&hw(&fake_machine(2, true, None), 100_000));
         let balanced = two.iter().find(|p| p.id == "balanced").unwrap();
-        assert_eq!(balanced.model.as_deref(), Some("qwen3:0.6b"));
+        assert_eq!(balanced.model, Some("qwen3:0.6b"));
         assert!(balanced.available);
         let tight = presets(&hw(
             &fake_machine(16, true, Some(("0x1002", Some(8192)))),
