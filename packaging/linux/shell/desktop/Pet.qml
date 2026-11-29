@@ -40,6 +40,11 @@ PanelWindow {
   property bool egg: false
   property string line: ""
   property int stones: 0
+  // The stones as shown: after a long absence they are placed one by one
+  // (the return ritual) before the pet says anything.
+  property int shown: 0
+  property var ritualSteps: []
+  property string pendingLine: ""
   property string mood: "calm"
   property double hatchAt: 0
   // Its own tempo (percent of normal) and bubble patience, from the engine.
@@ -83,6 +88,22 @@ PanelWindow {
     lifeCmd.command = ["friday-ctl", "pet"].concat(args);
     lifeCmd.running = true;
   }
+  function say(text) { pet.line = text; bubbleHide.restart(); if (!pet.egg) pet.move = "happy"; }
+  // The ritual: from where the project was to where it is (a finished
+  // project wraps to a new one), at most a dozen steps, about three seconds.
+  function startRitual(l) {
+    const steps = [];
+    if (l.returned && !pet.egg) {
+      let n = l.from_stones;
+      if (l.finished > l.from_finished) { while (n < 12) steps.push(++n); n = 0; }
+      while (n < l.stones) steps.push(++n);
+    }
+    pet.ritualSteps = steps.slice(-12);
+    if (pet.ritualSteps.length === 0) { pet.shown = l.stones; return; }
+    pet.shown = l.from_stones;
+    ritual.interval = Math.max(120, Math.min(600, Math.round(3000 / pet.ritualSteps.length)));
+    ritual.start();
+  }
   function applyLife(j) {
     if (j.off || !j.active) return;
     pet.lifeSpecies = j.active;
@@ -94,10 +115,11 @@ PanelWindow {
     if (wasEgg && !pet.egg) { pet.line = pet.debut[pet.species] || "hello."; bubbleHide.restart(); pet.move = "happy"; }
     if (!j.life) return;
     pet.stones = j.life.stones;
+    pet.startRitual(j.life);
     if (j.life.tempo) pet.tempo = j.life.tempo;
     if (j.life.persist_ms) pet.persist = j.life.persist_ms;
     pet.mood = j.life.mood;
-    if (j.life.line) { pet.line = j.life.line; bubbleHide.restart(); if (!pet.egg) pet.move = "happy"; }
+    if (j.life.line) { if (ritual.running) pet.pendingLine = j.life.line; else pet.say(j.life.line); }
     else if (j.life.react === "purr" && pet.move === "") pet.move = "happy";
     if (j.life.react === "flinch") flinch.start();
     if (j.gift) { pet.line = "a gift! a new egg."; bubbleHide.restart(); }
@@ -116,6 +138,25 @@ PanelWindow {
     running: pet.lives
     triggeredOnStart: true
     onTriggered: pet.life(["wake"])
+  }
+  Timer {
+    id: ritual
+    repeat: true
+    onTriggered: {
+      if (pet.ritualSteps.length) { pet.shown = pet.ritualSteps[0]; pet.ritualSteps = pet.ritualSteps.slice(1); }
+      if (!pet.ritualSteps.length) {
+        ritual.stop();
+        pet.shown = pet.stones;
+        if (pet.pendingLine !== "") { pet.say(pet.pendingLine); pet.pendingLine = ""; }
+      }
+    }
+  }
+  // Back after being away (ten minutes idle, then any input): ask once.
+  // Event-driven: nothing runs while it is quiet.
+  IdleMonitor {
+    timeout: 600
+    enabled: pet.lives
+    onIsIdleChanged: if (!isIdle) pet.life(["wake"])
   }
   Timer { id: bubbleHide; interval: pet.persist; onTriggered: pet.line = "" }
   SequentialAnimation {
@@ -205,11 +246,11 @@ PanelWindow {
 
   // Its little project: one stone per step, a row beside it.
   Row {
-    visible: pet.stones > 0 && !pet.egg
+    visible: pet.shown > 0 && !pet.egg
     anchors { right: hit.left; bottom: hit.bottom; bottomMargin: 6 }
     spacing: 2
     Repeater {
-      model: pet.stones
+      model: pet.shown
       Rectangle { width: 6; height: 6; radius: 3; color: Theme.subtext; opacity: 0.6 }
     }
   }

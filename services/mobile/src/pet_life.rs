@@ -98,6 +98,10 @@ pub struct Reaction {
     pub line: Option<&'static str>,
     /// How it reacts to a touch: "" | "purr" | "flinch" | "relax".
     pub react: &'static str,
+    /// What it had before the time away (for the return ritual: the stones
+    /// are placed one by one, from here to `stones`).
+    pub from_stones: u32,
+    pub from_finished: u32,
     /// Animation speed, percent of normal (its own tempo).
     pub tempo: u32,
     /// How long a bubble stays, in milliseconds (its own patience).
@@ -300,6 +304,8 @@ pub fn wake(l: &mut Life, now: i64, hour: u32) -> Reaction {
         l.bubbles_today = 0;
     }
     r.returned = away >= 1800;
+    r.from_stones = before.0;
+    r.from_finished = before.1;
     r.trace = if l.finished > before.1 {
         "finished"
     } else if l.stones > before.0 {
@@ -789,5 +795,18 @@ mod tests {
             }
         }
         assert_eq!(said, 1, "ferro says one thing a day, however close");
+    }
+
+    #[test]
+    fn a_return_says_where_the_project_was_so_the_stones_can_be_placed() {
+        let mut l = Life::default();
+        wake(&mut l, 1_000_000, 12);
+        let r = wake(&mut l, 1_000_000 + DAY, 12);
+        assert!(r.returned);
+        assert_eq!(r.from_stones, 0);
+        assert!(r.stones > r.from_stones || r.finished > r.from_finished);
+        let again = wake(&mut l, 1_000_000 + DAY + 60, 12);
+        assert!(!again.returned, "a minute later nothing is replayed");
+        assert_eq!(again.from_stones, again.stones);
     }
 }
