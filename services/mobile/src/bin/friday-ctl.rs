@@ -2355,7 +2355,21 @@ async fn main() -> std::process::ExitCode {
             (Some("accept"), Some(id)) => friday_mobile::agent_runs::accept(&dir, id),
             (Some("discard"), Some(id)) => friday_mobile::agent_runs::discard(&dir, id),
             (Some("compare"), Some(id)) => friday_mobile::agent_runs::compare(&dir, id),
-            _ => Err("usage: friday-ctl agents accept|discard|compare <id>".into()),
+            (Some("tidy"), _) => {
+                let days = raw
+                    .iter()
+                    .position(|a| a == "--days")
+                    .and_then(|i| raw.get(i + 1))
+                    .and_then(|d| d.parse().ok())
+                    .filter(|d| (1..=365).contains(d))
+                    .unwrap_or(14);
+                let apply = raw.iter().any(|a| a == "--yes");
+                friday_mobile::agent_runs::tidy(&dir, days, apply, chrono::Utc::now().timestamp())
+            }
+            _ => Err(
+                "usage: friday-ctl agents accept|discard|compare <id> | tidy [--days N] [--yes]"
+                    .into(),
+            ),
         };
         return match done {
             Ok(said) => {
