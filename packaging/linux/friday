@@ -4203,6 +4203,17 @@ friday_clips_pick() {
   [ -n "$text" ] && friday_paste_as "$text"
 }
 
+# "Decode here": a selection that is a JWT, a timestamp, a colour, base64, JSON,
+# a cron line or percent-encoded text is read on this computer with no model;
+# the result is copied and shown. Nothing is sent.
+friday_transform_here() {
+  local out body
+  out=$(printf '%s' "$1" | friday-ctl transform 2>/dev/null) || return 0
+  body="${out#*$'\n'}"
+  printf '%s' "$body" | wl-copy 2>/dev/null || true
+  notify-send -a FRIDAY -- "FRIDAY · ${out%%$'\n'*} (copied)" "$body"$'\n\n''On this computer · nothing was sent' 2>/dev/null || true
+}
+
 # `friday snippet add <name> [text] | rm <name> | list`: text you paste often,
 # by name (Super+Ctrl+V, then ;name). With no text, the clipboard's.
 friday_snippet() {
@@ -5271,6 +5282,7 @@ obscura-reader|With friday obscura installed, web pages are read by it (about 30
 wallpaper-fade|A new wallpaper fades in over the old one (FRIDAY Shell; none with motion off)
 bar-resources|FRIDAY Shell's bar shows how much CPU and memory are in use (warning colour when either runs hot)
 desktop-pet|FRIDAY Shell's desktop pet in the bottom-right corner (friday shell pet picks which)
+quick-transforms|A selection that is a JWT, a timestamp, a colour, base64, JSON, a cron line or percent-encoded text is decoded on your computer with no model (a quick action in friday ask --selection)
 etiquette|The desktop pet steps aside while an app reads a video stream (a screen share, a camera) and during do-not-disturb, and comes back without a word
 pet-eggs|The pet may gift you another egg after weeks of good care (off: you keep the pets you have)
 pet-reactions|The desktop pet notices the machine: a happy hop when the charger is plugged in, a small stir when it is unplugged or the network drops (never your content)
@@ -6501,18 +6513,27 @@ case "${1:-}" in
         # Quick actions, then your own prompts (one per line in
         # ~/.config/friday/prompts); Shift+Enter sends what you typed instead.
         preview=$(tr '\n\t' '  ' <<<"$context" | cut -c1-40)
+        # A JWT, timestamp, colour, base64, JSON, cron line or encoded text is
+        # read right here, with no model (switch: quick-transforms). Looked up
+        # before the menu is piped, not inside it.
+        xf_line="" xf_kind=""
+        if xf_kind=$(printf '%s' "$context" | friday-ctl transform --check 2>/dev/null) && [ -n "$xf_kind" ]; then
+          xf_line="Decode here: $xf_kind (no model, nothing sent)"
+        fi
         goal=$({
           # Highlighted text can be rewritten in place (the selection is replaced).
           if [ "$source_label" = Selected ]; then
             printf '%s\n' "Rewrite: fix grammar and spelling" "Rewrite: make it shorter" \
               "Rewrite: make it more formal" "Rewrite: make it friendlier" "Rewrite: translate to English"
           fi
+          [ -z "$xf_line" ] || printf '%s\n' "$xf_line"
           printf '%s\n' "Summarize this" "Explain this simply" "Translate this to English" \
             "Fix the grammar and spelling; reply with only the corrected text"
           sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "${XDG_CONFIG_HOME:-$HOME/.config}/friday/prompts" 2>/dev/null || true
         } | fuzzel --dmenu --prompt="FRIDAY › " --width=70 --lines=8 \
           --placeholder="$source_label: \"$preview…\"$sens_note · pick or type (Shift+Enter sends it)") || exit 0
         [ -z "$sens_note" ] || sens_seen=true
+        if [[ "$goal" == "Decode here:"* ]]; then friday_transform_here "$context"; exit 0; fi
       elif last_error=$(friday_last_error) && running=$(friday_kitty_running) \
           && suggestions=$(friday_app_suggestions) \
           && term=$([ -n "$last_error$running" ] || friday_term_record) \
