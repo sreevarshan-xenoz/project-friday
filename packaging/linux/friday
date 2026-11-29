@@ -54,6 +54,7 @@ Autonomous Agent & Cognitive Loop:
   friday recall [status|on|off|keep 3h|24h|7d]  Keep the text of windows you look at, here
                                    only, so you can ask "what was that…" (off forgets it)
   friday clips [status|on|off|pick] Keep the last 200 texts you copy; Super+Ctrl+V pastes one
+  friday storage                    How much room FRIDAY's data takes, largest first, and what frees each
   friday timers [list|cancel <pid>]  The running timers and reminders ("remind me in 20 min to …"), or stop one
   friday translate <from> <to> [text] Translate on this computer with Argos Translate, if installed (set <from> <to> adds it to the selection menu)
   friday clipguard [watch]         Clear a password or key left on the clipboard after 2 minutes
@@ -5463,6 +5464,47 @@ friday_timers() {
     *) echo "Usage: friday timers [list|cancel <pid>]" >&2; return 2 ;;
   esac
 }
+# `friday storage`: how much room FRIDAY's own data takes, largest first,
+# and what frees each (read-only: it never deletes anything itself).
+friday_storage() {
+  local base kb total=0 rows="" name label hint
+  for base in "${XDG_DATA_HOME:-$HOME/.local/share}/friday" "${XDG_STATE_HOME:-$HOME/.local/state}/friday" \
+      "${XDG_CACHE_HOME:-$HOME/.cache}/friday"; do
+    [ -d "$base" ] || continue
+    for name in "$base"/* "$base"/.[!.]*; do
+      [ -e "$name" ] || continue
+      kb=$(du -sk -- "$name" 2>/dev/null | cut -f1)
+      [ -n "$kb" ] || continue
+      total=$((total + kb))
+      rows+="$kb"$'\t'"$name"$'\n'
+    done
+  done
+  if [ -z "$rows" ]; then echo "FRIDAY keeps nothing here yet."; return 0; fi
+  echo "FRIDAY uses $(friday_storage_size "$total") on this computer:"
+  sort -rn <<<"$rows" | head -n 15 | while IFS=$'\t' read -r kb name; do
+    [ -n "$name" ] || continue
+    case "${name##*/}" in
+      llama.cpp) label="local AI: llama.cpp and its models"; hint="friday local-ai off" ;;
+      voice) label="voice models"; hint="" ;;
+      recall*) label="screen recall"; hint="friday recall off" ;;
+      agents) label="coding agent runs and their copies"; hint="friday agents (accept or discard)" ;;
+      memory) label="what FRIDAY remembers"; hint="friday forget memory" ;;
+      days|answers*|ask-history|last-answer.md) label="your answers and questions"; hint="friday forget answers" ;;
+      egress.jsonl) label="log of what was sent"; hint="friday forget sent" ;;
+      actions.jsonl) label="things FRIDAY did"; hint="friday forget actions" ;;
+      obscura*) label="the web reader's browser"; hint="friday obscura remove" ;;
+      *) label="${name##*/}"; hint="" ;;
+    esac
+    printf '  %8s  %s%s\n' "$(friday_storage_size "$kb")" "$label" "${hint:+  ($hint)}"
+  done
+  echo "Your AI engine's own models (Ollama) are kept by it, not counted here."
+}
+friday_storage_size() {
+  local kb=$1
+  if (( kb >= 1048576 )); then awk -v k="$kb" 'BEGIN { printf "%.1f GB", k / 1048576 }'
+  elif (( kb >= 1024 )); then echo "$((kb / 1024)) MB"
+  else echo "$kb KB"; fi
+}
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
 friday_feature() {
   local f name what
@@ -7660,6 +7702,7 @@ $offer"
     friday_term_watch "$@"
     ;;
   timers) shift; friday_timers "$@" ;;
+  storage) friday_storage ;;
   translate)
     shift
     friday_translate "$@"
