@@ -146,6 +146,24 @@
   .tile h3 { margin:0 0 6px; font-size:1.1rem; }
   .tile p { margin:0; color:var(--subtext); font-size:.96rem; }
   .tile .ic { font-size:1.5rem; margin-bottom:10px; display:block; }
+  .phone-wrap { display:grid; grid-template-columns: 300px 1fr; gap:28px; align-items:start; }
+  @media (max-width: 800px) { .phone-wrap { grid-template-columns: 1fr; } .phone { margin:0 auto; } }
+  .phone { width:280px; border:1px solid var(--outline); border-radius:36px; background:var(--bg); padding:14px 12px 16px; box-shadow:0 20px 60px rgba(0,0,0,.35); }
+  .phone .ph-head { display:flex; align-items:center; gap:10px; padding:6px 6px 10px; border-bottom:1px solid var(--outline); }
+  .phone .ph-head b { font:600 .8rem ui-monospace, Menlo, Consolas, monospace; letter-spacing:.2em; }
+  .phone .ph-head small { display:block; color:var(--subtext); font-size:.72rem; }
+  .phone .ph-chat { display:flex; flex-direction:column; gap:8px; padding:12px 4px; min-height:300px; }
+  .phone .me, .phone .fr { max-width:85%; padding:8px 12px; font-size:.86rem; line-height:1.35; }
+  .phone .me { align-self:flex-end; background:var(--accent); color:var(--on-accent); border-radius:16px 16px 4px 16px; }
+  .phone .fr { align-self:flex-start; background:var(--raised); border-radius:4px 16px 16px 16px; }
+  .phone .dots { align-self:flex-start; background:var(--raised); border-radius:4px 16px 16px 16px; padding:10px 14px; display:flex; gap:5px; }
+  .phone .dots i { width:7px; height:7px; border-radius:50%; background:var(--accent); animation: blink 1.2s infinite; }
+  .phone .dots i:nth-child(2) { animation-delay:.2s; } .phone .dots i:nth-child(3) { animation-delay:.4s; }
+  @keyframes blink { 0%,100% { opacity:.25 } 30% { opacity:1 } }
+  @media (prefers-reduced-motion: reduce) { .phone .dots i { animation:none; opacity:.6; } }
+  .phone .ph-input { display:flex; gap:8px; align-items:center; }
+  .phone .ph-input span { flex:1; border:1px solid var(--outline); border-radius:20px; padding:8px 12px; color:var(--faint); font-size:.82rem; }
+  .phone .ph-input em { width:34px; height:34px; border-radius:50%; background:var(--accent); color:var(--on-accent); display:grid; place-items:center; font-style:normal; }
   .t2 { grid-column: span 2; } .t3 { grid-column: span 3; } .t4 { grid-column: span 4; }
   @media (max-width: 800px) { .t2, .t3, .t4 { grid-column: span 6; } }
   .wave { display:flex; align-items:center; gap:4px; height:34px; margin-top:16px; }
@@ -200,6 +218,7 @@
     <a class="brand" href="#top"><span class="orb"></span>FRIDAY</a>
     <div class="links">
       <a href="#features">What it does</a>
+      <a href="#phone">Phone</a>
       <a href="#privacy">Privacy</a>
       <a href="#install">Install</a>
       <a href="https://github.com/sreevarshan-xenoz/project-friday">GitHub</a>
@@ -277,6 +296,34 @@
       <div class="tile reveal t2"><span class="ic">📸</span><h3>Screenshots that stay yours</h3><p><kbd>Super+Shift+S</kbd> takes an area, a window or the screen, saves it and copies it. Nothing is sent anywhere.</p></div>
       <div class="tile reveal t3"><span class="ic">🧠</span><h3>The model you already run</h3><p>Ollama, llama.cpp or any llama.cpp-style server on this computer works. So does an OpenAI-compatible endpoint you type in yourself: it only ever gets plain typed questions, never your screen.</p></div>
       <div class="tile reveal t3"><span class="ic">🆓</span><h3>Public free models, only if you opt in</h3><p>Groq, Cerebras, Gemini, NVIDIA NIM and OpenRouter give out free keys, but their free tiers may keep what you send. FRIDAY says so in red before it uses one, and keeps it to typed questions while the guard is on.</p></div>
+    </div>
+  </section>
+
+  <section id="phone" class="reveal">
+    <p class="eyebrow">FRIDAY Mobile</p>
+    <h2>Your computer, in your pocket.</h2>
+    <p class="sub">FRIDAY's phone app for Android, free and open source like the rest. It talks to your own computer directly, encrypted end to end, with no account and no FRIDAY server in the middle. FRIDAY OS offers it at first login; on any computer it is one install.</p>
+    <div class="phone-wrap">
+      <div class="phone" role="img" aria-label="An illustration of the Ask FRIDAY chat on a phone: a question, FRIDAY's answer, and a follow-up being answered.">
+        <div class="ph-head"><span class="orb"></span><div><b>FRIDAY</b><small>on your computer</small></div></div>
+        <div class="ph-chat">
+          <div class="me">Is my laptop's disk getting full?</div>
+          <div class="fr">The home disk is 81% full. Most of it is 14 GB of old downloads; nothing urgent.</div>
+          <div class="me">Which folders are biggest?</div>
+          <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
+        </div>
+        <div class="ph-input"><span>What do you want to know?</span><em aria-hidden="true">➤</em></div>
+        <p class="sim" style="position:static;display:block;text-align:center;margin:10px 0 0">illustration; the answer is made up</p>
+      </div>
+      <div class="bento">
+        <div class="tile reveal t3"><span class="ic">💬</span><h3>Ask FRIDAY from your phone</h3><p>A Quick Settings tile opens a chat with FRIDAY on your computer, behind the lock too. Share text or a link from any app to ask about it, and follow up in the same thread.</p></div>
+        <div class="tile reveal t3"><span class="ic">👆</span><h3>Approve with your fingerprint</h3><p>On Linux, sudo, polkit prompts and the lock screen can wait for your phone. It shows the exact command and signs your yes with a key that never leaves the phone. The password always still works.</p></div>
+        <div class="tile reveal t3"><span class="ic">🖥️</span><h3>Your screen under your fingers</h3><p>The computer's live screen and sound on the phone, with touch, a trackpad with gestures, a pen and a full keyboard.</p></div>
+        <div class="tile reveal t3"><span class="ic">🔁</span><h3>Files, clipboard, notifications</h3><p>Files and folders both ways, the clipboard in sync, and your phone's notifications and texts on the computer, each only once you turn it on.</p></div>
+        <div class="tile reveal t2"><span class="ic">🌐</span><h3>From anywhere</h3><p>On your Wi-Fi, through Tailscale, or over the internet with no port forward. Bluetooth keeps the basics going when Wi-Fi drops.</p></div>
+        <div class="tile reveal t2"><span class="ic">☀️</span><h3>Wake it up</h3><p>Wake the computer from the phone or a watch tile, even from outside, with a spare phone at home as the helper.</p></div>
+        <div class="tile reveal t2"><span class="ic">🩺</span><h3>When it won't connect</h3><p>A Connection Doctor on the phone, and <span class="mono">friday-mobile doctor</span> on the computer, each saying what is wrong and what to do.</p></div>
+      </div>
     </div>
   </section>
 
