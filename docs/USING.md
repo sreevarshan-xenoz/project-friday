@@ -75,6 +75,19 @@ Some things FRIDAY does itself and sends nowhere: volume, mute, do not disturb,
 battery, timers, opening Wi-Fi settings. The answer says
 "On this computer · nothing was sent".
 
+## A local engine you installed yourself
+
+FRIDAY answers with any llama.cpp-style server running on `127.0.0.1:8080`
+(`friday local-ai engines` lists it and the model it serves; `friday local-ai
+use llamacpp <model>` makes it answer). That includes
+[openset-llm](https://github.com/opensetlabs/openset-llm) (MIT), a CPU-only
+engine that runs a 27B ternary model in 8 GB of RAM on x86-64 Linux with AVX2
+or AVX-512: start it with `openset-llm serve` and its model shows as
+`openset-llm`. FRIDAY does not install, bundle or start it, and it only ever
+talks to it on this computer. It needs about 6 GB of RAM while it runs (on an
+8 GB machine little is left for anything else), and its speed figures are its
+authors' own.
+
 ## Public free models
 
 Groq, Cerebras, Gemini, NVIDIA NIM and OpenRouter's free models give out free
