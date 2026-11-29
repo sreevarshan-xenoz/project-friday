@@ -1,7 +1,9 @@
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import Quickshell.Wayland
 import qs.common
+import qs.components
 import qs.services
 
 // The desktop pet (shell.json "pet": "mote" and the others; "off" hides it;
@@ -9,6 +11,13 @@ import qs.services
 // shows what FRIDAY is doing: it thinks while FRIDAY works and cheers when
 // an answer is ready. A click opens the ask box; a file dropped on it is
 // asked about. FRIDAY's own characters, animated once with Google Flow.
+//
+// With the pet-life switch on it also lives: `friday-ctl pet` keeps its mood,
+// its little project (stones by the pet) and its family (the first pet is a
+// random egg; a new egg comes as a gift after weeks of good care). Stroking
+// it (move the pointer back and forth over it) pets it, a right click pokes
+// it, and its bubbles (a few a day by mood and bond) are dismissed by a
+// click. Nothing runs while it is quiet.
 //
 // Light by design: the window is just the pet's square; between moves it
 // shows one still frame (no redraws); a move is a six-second sprite sheet
@@ -26,7 +35,15 @@ PanelWindow {
   readonly property int frames: 48
   readonly property int cell: 160
   readonly property int size: 112
-  readonly property string dir: Qt.resolvedUrl("../pets/" + Config.pet + "/")
+  // The family's active pet when it has a life, else shell.json's pick.
+  property string lifeSpecies: ""
+  property bool egg: false
+  property string line: ""
+  property int stones: 0
+  property string mood: "calm"
+  readonly property bool lives: Config.featureOn("pet-life")
+  readonly property string species: lives && lifeSpecies !== "" ? lifeSpecies : Config.pet
+  readonly property string dir: Qt.resolvedUrl("../pets/" + species + "/")
 
   // What it plays: "think" while FRIDAY works, "happy" once when an answer
   // comes, "idle" now and then, else nothing (a still frame).
@@ -36,8 +53,11 @@ PanelWindow {
   anchors { bottom: true; right: true }
   margins.right: Theme.gap * 2
   margins.bottom: (Config.dock ? 24 : 0) + (Theme.barAtBottom ? Theme.barReach + Theme.gap : Theme.gap * 2)
-  implicitWidth: size
-  implicitHeight: size
+  // Room above and left of the pet for a bubble and the stones; only the
+  // pet's square (and the bubble while shown) takes the pointer.
+  implicitWidth: size + 120
+  implicitHeight: size + 52
+  mask: Region { item: hit; Region { item: bubble.visible ? bubble : hit } }
   exclusionMode: ExclusionMode.Ignore
   color: "transparent"
   WlrLayershell.namespace: "friday-pet"
@@ -47,9 +67,51 @@ PanelWindow {
     target: Friday
     function onWorkingChanged() {
       if (Friday.working) { pet.cheered = false; pet.move = "think"; }
-      else if (!pet.cheered && !Friday.lastFailed) { pet.cheered = true; pet.move = "happy"; }
+      else if (!pet.cheered && !Friday.lastFailed) { pet.cheered = true; pet.move = "happy"; pet.life(["touch", "ask"]); }
       else pet.move = "";
     }
+  }
+
+  // Ask the life engine (a few milliseconds, no model) and show the answer.
+  function life(args) {
+    if (!pet.lives) return;
+    lifeCmd.command = ["friday-ctl", "pet"].concat(args);
+    lifeCmd.running = true;
+  }
+  function applyLife(j) {
+    if (j.off || !j.active) return;
+    pet.lifeSpecies = j.active;
+    const fam = (j.family || []).find(m => m.species === j.active);
+    pet.egg = !!(fam && fam.egg);
+    if (!j.life) return;
+    pet.stones = j.life.stones;
+    pet.mood = j.life.mood;
+    if (j.life.line) { pet.line = j.life.line; bubbleHide.restart(); if (!pet.egg) pet.move = "happy"; }
+    else if (j.life.react === "purr" && pet.move === "") pet.move = "happy";
+    if (j.life.react === "flinch") flinch.start();
+    if (j.gift) { pet.line = "a gift! a new egg."; bubbleHide.restart(); }
+  }
+  Process {
+    id: lifeCmd
+    stdout: StdioCollector {
+      onStreamFinished: { try { pet.applyLife(JSON.parse(text)); } catch (e) {} }
+    }
+  }
+  // On start, then every half hour (it plays missing time forward only
+  // after you were away; otherwise nothing changes).
+  Timer {
+    interval: 1800000
+    repeat: true
+    running: pet.lives
+    triggeredOnStart: true
+    onTriggered: pet.life(["wake"])
+  }
+  Timer { id: bubbleHide; interval: 7000; onTriggered: pet.line = "" }
+  SequentialAnimation {
+    id: flinch
+    NumberAnimation { target: body; property: "x"; to: -6; duration: 50 }
+    NumberAnimation { target: body; property: "x"; to: 6; duration: 50 }
+    NumberAnimation { target: body; property: "x"; to: 0; duration: 50 }
   }
 
   // Now and then, when nothing else is on, it breathes and blinks.
@@ -78,13 +140,23 @@ PanelWindow {
   // The whole sheet, moved under a clip so one frame shows: a step only
   // moves it, so nothing is decoded or redrawn between steps.
   Item {
-    anchors.fill: parent
+    id: hit
+    width: pet.size
+    height: pet.size
+    anchors { right: parent.right; bottom: parent.bottom }
+  }
+  Item {
+    id: body
+    width: pet.size
+    height: pet.size
+    anchors { right: parent.right; bottom: parent.bottom }
     clip: true
-    opacity: Friday.mode === "offline" ? 0.55 : 1
+    visible: !pet.egg
+    opacity: Friday.mode === "offline" ? 0.55 : pet.mood === "sleepy" ? 0.8 : 1
     scale: tap.pressed ? 0.94 : drop.containsDrag ? 1.08 : 1
     Behavior on scale { NumberAnimation { duration: Theme.fast } }
     Image {
-      source: Config.pet === "off" ? "" : pet.dir + (pet.move || "idle") + ".png"
+      source: pet.species === "off" ? "" : pet.dir + (pet.move || "idle") + ".png"
       width: pet.size * 8
       height: pet.size * pet.frames / 8
       sourceSize.width: pet.cell * 8
@@ -95,17 +167,85 @@ PanelWindow {
     }
   }
 
+  // An egg until it hatches: still, drawn here (no sheet to load).
+  Rectangle {
+    visible: pet.egg
+    width: 46
+    height: 60
+    anchors { horizontalCenter: hit.horizontalCenter; bottom: hit.bottom; bottomMargin: 10 }
+    radius: 23
+    color: Theme.accent
+    opacity: 0.85
+    Rectangle { x: 12; y: 16; width: 8; height: 8; radius: 4; color: Theme.bg; opacity: 0.5 }
+    Rectangle { x: 26; y: 32; width: 6; height: 6; radius: 3; color: Theme.bg; opacity: 0.5 }
+  }
+
+  // Its little project: one stone per step, a row beside it.
+  Row {
+    visible: pet.stones > 0 && !pet.egg
+    anchors { right: hit.left; bottom: hit.bottom; bottomMargin: 6 }
+    spacing: 2
+    Repeater {
+      model: pet.stones
+      Rectangle { width: 6; height: 6; radius: 3; color: Theme.subtext; opacity: 0.6 }
+    }
+  }
+
+  // A bubble above it; a click dismisses it (it speaks less after that).
+  Rectangle {
+    id: bubble
+    visible: pet.line !== ""
+    anchors { right: hit.right; bottom: hit.top }
+    width: Math.min(bubbleText.implicitWidth + 20, pet.implicitWidth)
+    height: bubbleText.implicitHeight + 14
+    radius: Theme.round(height)
+    color: Theme.surface
+    Label {
+      id: bubbleText
+      anchors.centerIn: parent
+      text: pet.line
+      color: Theme.text
+      font.pixelSize: Theme.fontS
+    }
+    MouseArea {
+      anchors.fill: parent
+      onClicked: { pet.line = ""; pet.life(["touch", "shush"]); }
+    }
+  }
+
+  // Stroking (pointer moved back and forth over it) pets it; a right click
+  // pokes it; a left click opens the ask box.
   MouseArea {
     id: tap
-    anchors.fill: parent
+    anchors.fill: hit
+    hoverEnabled: true
+    acceptedButtons: Qt.LeftButton | Qt.RightButton
     cursorShape: Qt.PointingHandCursor
-    onClicked: Quickshell.execDetached(["friday", "ask"])
+    property real lastX: -1
+    property real path: 0
+    property double since: 0
+    property double lastPet: 0
+    onPositionChanged: m => {
+      const now = Date.now();
+      if (now - since > 1500) { path = 0; since = now; }
+      if (lastX >= 0) path += Math.abs(m.x - lastX);
+      lastX = m.x;
+      if (path > 260 && now - lastPet > 20000) {
+        path = 0; lastPet = now;
+        pet.life(["touch", "pet"]);
+      }
+    }
+    onExited: lastX = -1
+    onClicked: m => {
+      if (m.button === Qt.RightButton) pet.life(["touch", "poke"]);
+      else Quickshell.execDetached(["friday", "ask"]);
+    }
   }
 
   // A file dropped on it: ask about that file.
   DropArea {
     id: drop
-    anchors.fill: parent
+    anchors.fill: hit
     keys: ["text/uri-list"]
     onDropped: d => {
       const u = d.urls.length ? String(d.urls[0]) : "";
