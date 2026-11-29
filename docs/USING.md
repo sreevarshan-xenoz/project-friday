@@ -318,6 +318,10 @@ The pet lives its own small life (switch: `friday feature pet-life off`). A new 
 
 Select a JWT, a Unix timestamp (10 or 13 digits), a hex colour, base64, JSON, a cron line or percent-encoded text and press Super+Alt+Y: the first quick action reads it right on this computer, with no model, copies the result and shows it (a JWT's header, payload and dates, a timestamp as UTC and local time, a colour as rgb and hsl, JSON pretty-printed, a cron line in words). Nothing is sent. Switch: `friday feature quick-transforms off`.
 
+### Translate offline
+
+If you install Argos Translate yourself (`pipx install argostranslate`, then `argospm update` and `argospm install translate-<from>_<to>`), `friday translate es en "hola"` translates on this computer, and `friday translate set es en` adds "Translate offline" to the quick actions for a selection (Super+Alt+Y): the translation is copied and shown. Nothing is sent, and FRIDAY bundles no language models. `friday translate off` takes the menu entry away; switch: `friday feature offline-translate off`.
+
 ## The launcher
 
 Click the grid in the bar. Type to find an app, one of FRIDAY's quick commands

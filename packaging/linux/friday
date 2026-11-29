@@ -54,6 +54,7 @@ Autonomous Agent & Cognitive Loop:
   friday recall [status|on|off|keep 3h|24h|7d]  Keep the text of windows you look at, here
                                    only, so you can ask "what was that…" (off forgets it)
   friday clips [status|on|off|pick] Keep the last 200 texts you copy; Super+Ctrl+V pastes one
+  friday translate <from> <to> [text] Translate on this computer with Argos Translate, if installed (set <from> <to> adds it to the selection menu)
   friday clipguard [watch]         Clear a password or key left on the clipboard after 2 minutes
   friday snippet add|rm|list       Text you paste often, by name (;name in Super+Ctrl+V)
   friday routine save|run|list|rm  Save what FRIDAY just did on your desktop, then do it again
@@ -4214,6 +4215,39 @@ friday_transform_here() {
   notify-send -a FRIDAY -- "FRIDAY · ${out%%$'\n'*} (copied)" "$body"$'\n\n''On this computer · nothing was sent' 2>/dev/null || true
 }
 
+# `friday translate <from> <to> [text]`: translate on this computer with Argos
+# Translate, if you installed it (pipx install argostranslate, then argospm
+# install translate-<from>_<to>); nothing is sent and FRIDAY bundles no
+# models. `friday translate set <from> <to>` also adds "Translate offline" to
+# the selection menu; `friday translate off` takes it away.
+friday_translate() {
+  local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday/translate" from to text
+  case "${1:-}" in
+    set)
+      [[ "${2:-}" =~ ^[a-z]{2,3}$ && "${3:-}" =~ ^[a-z]{2,3}$ ]] || { echo "Usage: friday translate set <from> <to>   (language codes, e.g. es en)" >&2; return 1; }
+      mkdir -p "${cfg%/*}"; printf '%s %s\n' "$2" "$3" >"$cfg"
+      echo "Offline translation: $2 to $3. The selection menu offers it (friday translate off to remove)."; return 0 ;;
+    off) rm -f "$cfg"; echo "The selection menu no longer offers offline translation."; return 0 ;;
+  esac
+  friday_feature_on offline-translate || { echo "Offline translation is off (friday feature offline-translate on)." >&2; return 1; }
+  command -v argos-translate >/dev/null 2>&1 || { echo "Offline translation uses Argos Translate, which is not installed: pipx install argostranslate, then argospm update and argospm install translate-<from>_<to>." >&2; return 1; }
+  from="${1:-}" to="${2:-}"
+  [[ "$from" =~ ^[a-z]{2,3}$ && "$to" =~ ^[a-z]{2,3}$ ]] || { echo "Usage: friday translate <from> <to> [text]   (or: set <from> <to> | off)" >&2; return 1; }
+  shift 2
+  text="${*:-}"; [ -n "$text" ] || text=$(head -c 5000)
+  text="${text:0:5000}"; [[ "$text" != -* ]] || text=" $text"
+  argos-translate --from-lang "$from" --to-lang "$to" "$text"
+}
+
+# The selection menu's "Translate offline": translate, copy, show. Nothing is sent.
+friday_translate_here() {
+  local from to out
+  read -r from to _ <"${XDG_CONFIG_HOME:-$HOME/.config}/friday/translate" 2>/dev/null || return 0
+  out=$(friday_translate "$from" "$to" "$1" 2>&1) || { notify-send -a FRIDAY -- "FRIDAY · Offline translation" "$out" 2>/dev/null || true; return 0; }
+  printf '%s' "$out" | wl-copy 2>/dev/null || true
+  notify-send -a FRIDAY -- "FRIDAY · $from to $to (copied)" "$out"$'\n\n''On this computer · nothing was sent' 2>/dev/null || true
+}
+
 # `friday snippet add <name> [text] | rm <name> | list`: text you paste often,
 # by name (Super+Ctrl+V, then ;name). With no text, the clipboard's.
 friday_snippet() {
@@ -5283,6 +5317,7 @@ wallpaper-fade|A new wallpaper fades in over the old one (FRIDAY Shell; none wit
 bar-resources|FRIDAY Shell's bar shows how much CPU and memory are in use (warning colour when either runs hot)
 desktop-pet|FRIDAY Shell's desktop pet in the bottom-right corner (friday shell pet picks which)
 quick-transforms|A selection that is a JWT, a timestamp, a colour, base64, JSON, a cron line or percent-encoded text is decoded on your computer with no model (a quick action in friday ask --selection)
+offline-translate|Translate a selection or text on your computer with Argos Translate, if you installed it (friday translate); nothing is sent and FRIDAY bundles no models
 etiquette|The desktop pet steps aside while an app reads a video stream (a screen share, a camera) and during do-not-disturb, and comes back without a word
 pet-eggs|The pet may gift you another egg after weeks of good care (off: you keep the pets you have)
 pet-reactions|The desktop pet notices the machine: a happy hop when the charger is plugged in, a small stir when it is unplugged or the network drops (never your content)
@@ -6516,6 +6551,11 @@ case "${1:-}" in
         # A JWT, timestamp, colour, base64, JSON, cron line or encoded text is
         # read right here, with no model (switch: quick-transforms). Looked up
         # before the menu is piped, not inside it.
+        tr_line=""
+        if friday_feature_on offline-translate && command -v argos-translate >/dev/null 2>&1 \
+            && read -r tr_from tr_to _ <"${XDG_CONFIG_HOME:-$HOME/.config}/friday/translate" 2>/dev/null; then
+          tr_line="Translate offline: $tr_from to $tr_to (nothing sent)"
+        fi
         xf_line="" xf_kind=""
         if xf_kind=$(printf '%s' "$context" | friday-ctl transform --check 2>/dev/null) && [ -n "$xf_kind" ]; then
           xf_line="Decode here: $xf_kind (no model, nothing sent)"
@@ -6527,6 +6567,7 @@ case "${1:-}" in
               "Rewrite: make it more formal" "Rewrite: make it friendlier" "Rewrite: translate to English"
           fi
           [ -z "$xf_line" ] || printf '%s\n' "$xf_line"
+          [ -z "$tr_line" ] || printf '%s\n' "$tr_line"
           printf '%s\n' "Summarize this" "Explain this simply" "Translate this to English" \
             "Fix the grammar and spelling; reply with only the corrected text"
           sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "${XDG_CONFIG_HOME:-$HOME/.config}/friday/prompts" 2>/dev/null || true
@@ -6534,6 +6575,7 @@ case "${1:-}" in
           --placeholder="$source_label: \"$preview…\"$sens_note · pick or type (Shift+Enter sends it)") || exit 0
         [ -z "$sens_note" ] || sens_seen=true
         if [[ "$goal" == "Decode here:"* ]]; then friday_transform_here "$context"; exit 0; fi
+        if [[ "$goal" == "Translate offline:"* ]]; then friday_translate_here "$context"; exit 0; fi
       elif last_error=$(friday_last_error) && running=$(friday_kitty_running) \
           && suggestions=$(friday_app_suggestions) \
           && term=$([ -n "$last_error$running" ] || friday_term_record) \
@@ -7531,6 +7573,10 @@ $offer"
   term-watch)
     shift
     friday_term_watch "$@"
+    ;;
+  translate)
+    shift
+    friday_translate "$@"
     ;;
   clips)
     shift

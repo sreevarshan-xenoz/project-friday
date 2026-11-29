@@ -1999,6 +1999,26 @@ contains "with screenshot off Omarchy's tool takes it" "$(cat "$LOG")" "omarchy-
 bash "$F" feature screenshot on >/dev/null
 rm -rf "$st" "$HOME/Pictures/Screenshots"
 
+echo "offline translation"
+tr_stub="$HOME/trstub"; mkdir -p "$tr_stub"
+printf '#!/bin/bash\necho "argos $*" >> %q\necho "TRANSLATED"\n' "$LOG" >"$tr_stub/argos-translate"; chmod +x "$tr_stub/argos-translate"
+out=$(bash "$F" translate es en "hola amigo" 2>&1 || true)
+contains "without Argos it says how to get it" "$out" "pipx install argostranslate"
+: >"$LOG"; out=$(PATH="$tr_stub:$PATH" bash "$F" translate es en "hola amigo")
+contains "with Argos it translates on this computer" "$out" "TRANSLATED"
+contains "with the language pair and the text" "$(cat "$LOG")" "argos --from-lang es --to-lang en hola amigo"
+out=$(PATH="$tr_stub:$PATH" bash "$F" translate espanol en x 2>&1 || true)
+contains "a bad language code shows the usage" "$out" "Usage: friday translate"
+contains "set remembers the pair" "$(bash "$F" translate set es en)" "es to en"
+contains "in the config folder" "$(cat "$HOME/.config/friday/translate")" "es en"
+bash "$F" feature offline-translate off >/dev/null
+out=$(PATH="$tr_stub:$PATH" bash "$F" translate es en hola 2>&1 || true)
+contains "switched off it refuses" "$out" "Offline translation is off"
+bash "$F" feature offline-translate on >/dev/null
+bash "$F" translate off >/dev/null
+[ ! -e "$HOME/.config/friday/translate" ] && pass "off removes the menu entry" || fail "the translate config is still there"
+rm -rf "$tr_stub"
+
 echo "thoughts"
 : >"$LOG"; bash "$F" ask "Keep this idea: Memory as an INDEX, not a store."; sleep 0.3
 contains "\"keep this idea\" keeps it, as typed" "$(cat "$LOG")" "friday-ctl-thought thought add idea Memory as an INDEX, not a store"
