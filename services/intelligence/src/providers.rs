@@ -20,7 +20,7 @@ use crate::secrets::SecretsVault;
 /// [`crate::secrets::SecretsVault::seed_from_env`] to register production
 /// keys into the vault (so the egress gate can scan for them and nothing
 /// auto-prints them). Mirrors the provider-qual environment matrix.
-pub const PROVIDER_ENV_VARS: [(&str, &str); 16] = [
+pub const PROVIDER_ENV_VARS: [(&str, &str); 17] = [
     ("OMNIROUTE_API_KEY", "omniroute"),
     ("OPENROUTER_API_KEY", "openrouter"),
     ("GROQ_API_KEY", "groq"),
@@ -37,6 +37,7 @@ pub const PROVIDER_ENV_VARS: [(&str, &str); 16] = [
     ("RUNCRATE_API_KEY", "runcrate"),
     ("AXFORGE_API_KEY", "axforge"),
     ("FREEINFERENCE_API_KEY", "freeinference"),
+    ("CUSTOM_API_KEY", "custom"),
 ];
 
 tokio::task_local! {
@@ -97,7 +98,7 @@ fn public_tier_gate_open() -> bool {
 }
 
 /// The public free tiers a person may turn on (`friday free-tiers`).
-pub const PUBLIC_TIER_PROVIDERS: [&str; 7] = [
+pub const PUBLIC_TIER_PROVIDERS: [&str; 8] = [
     "openrouter",
     "groq",
     "cerebras",
@@ -105,6 +106,7 @@ pub const PUBLIC_TIER_PROVIDERS: [&str; 7] = [
     "nvidia-nim",
     "apisfreellm",
     "freeinference",
+    "custom",
 ];
 
 /// apisfreellm.com's keyless, OpenAI-compatible endpoint: no account, no
@@ -145,6 +147,75 @@ fn register_listed_keyless(fabric: &mut InferenceFabric) {
 /// only ever a public tier: registered when listed (`friday free-tiers on
 /// freeinference`), the key is set and the `free-tiers` switch is on.
 pub const FREEINFERENCE_BASE_URL: &str = "https://freeinference.org/v1";
+
+/// A service the person chose and typed in themselves: any OpenAI-compatible
+/// endpoint (`friday setup-ai --keep-others custom`; a "directory" model, a
+/// gateway, LM Studio on another machine). FRIDAY cannot vouch for it and it
+/// sees every prompt, so it is only ever a public tier: registered when
+/// listed (`friday free-tiers on custom`), its address, key and model ids are
+/// set and the `free-tiers` switch is on. Never used on its own.
+fn custom_endpoint() -> Option<(String, String, Vec<String>)> {
+    let url = std::env::var("CUSTOM_API_BASE_URL")
+        .ok()?
+        .trim()
+        .to_string();
+    let key = std::env::var("CUSTOM_API_KEY").ok()?.trim().to_string();
+    let local = url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost");
+    let clean = |s: &str| {
+        s.chars()
+            .all(|c| c.is_ascii_graphic() && c != '"' && c != '\'')
+    };
+    if !(url.starts_with("https://") || local)
+        || url.contains('@')
+        || !clean(&url)
+        || key.is_empty()
+        || !clean(&key)
+    {
+        return None;
+    }
+    let models: Vec<String> = std::env::var("CUSTOM_MODELS")
+        .ok()?
+        .split(',')
+        .map(|m| m.trim().to_string())
+        .filter(|m| {
+            !m.is_empty()
+                && m.len() <= 80
+                && m.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._:/-".contains(c))
+        })
+        .take(8)
+        .collect();
+    (!models.is_empty()).then(|| (url.trim_end_matches('/').to_string(), key, models))
+}
+
+fn register_listed_custom(fabric: &mut InferenceFabric) {
+    if !fabric.public.contains("custom")
+        || fabric.public_off.contains("custom")
+        || !feature_on("free-tiers")
+    {
+        return;
+    }
+    let Some((base_url, api_key, models)) = custom_endpoint() else {
+        return;
+    };
+    fabric.register_provider(Box::new(OpenAiProvider {
+        name: "custom".to_string(),
+        base_url,
+        api_key,
+    }));
+    for id in models {
+        fabric.register_model(ModelInfo {
+            family: format!("custom-{id}"),
+            id,
+            provider: "custom".to_string(),
+            latency_ms: 4_000,
+            reliability: 0.7,
+            capabilities: vec![],
+            max_context: 128_000,
+            tier: None,
+        });
+    }
+}
 
 /// Register FreeInference's free chat models when it is listed as a public
 /// tier and its key is set.
@@ -1654,13 +1725,15 @@ impl InferenceFabric {
     /// one turned off, or all of them with the `free-tiers` switch off. With
     /// `free-tiers-everywhere` on (the default) they serve every ask like any
     /// other provider (private mode still keeps everything local); switched
-    /// off, the guard: only an ask that opened the gate.
+    /// off, the guard: only an ask that opened the gate. A typed-in endpoint
+    /// (`custom`) always has the guard, whatever the switch says: nobody
+    /// vouches for it, so it never sees a screen, a selection or memory.
     fn fenced(&self, provider: &str) -> bool {
         self.public.contains(provider)
             && public_tier_shut(
                 self.public_off.contains(provider),
                 feature_on("free-tiers"),
-                !feature_on("free-tiers-everywhere"),
+                provider == "custom" || !feature_on("free-tiers-everywhere"),
                 public_tier_gate_open(),
             )
     }
@@ -2830,6 +2903,7 @@ impl InferenceFabric {
         // A keyless public tier the person listed (LAI-6).
         register_listed_keyless(&mut fabric);
         register_listed_freeinference(&mut fabric);
+        register_listed_custom(&mut fabric);
 
         // GitHub Copilot account-auth provider — the subscription seam. Opt-in
         // ONLY (`COPILOT_CLI_ENABLED=true|1`): `copilot`/`gh` are commonly on CI
@@ -3389,6 +3463,7 @@ fn is_free_provider(name: &str) -> bool {
             | "ovh"
             | "apisfreellm"
             | "freeinference"
+            | "custom"
     )
 }
 
@@ -6020,6 +6095,71 @@ mod tests {
         assert!(!public_tier_shut(false, true, false, false)); // guard off: every ask
         assert!(public_tier_shut(false, false, false, true)); // free-tiers off
         assert!(public_tier_shut(true, true, false, true)); // this tier turned off
+    }
+
+    /// The typed-in endpoint is fenced from every ask that did not open the
+    /// gate, even with `free-tiers-everywhere` on (the default).
+    #[test]
+    fn a_custom_endpoint_always_has_the_guard() {
+        let mut f = InferenceFabric::new();
+        f.public.insert("custom".to_string());
+        f.public.insert("groq".to_string());
+        assert!(
+            f.fenced("custom"),
+            "gate closed, guard switch on by default"
+        );
+        assert!(!f.fenced("groq"), "ordinary public tiers follow the switch");
+    }
+
+    /// A typed-in endpoint is registered only when listed, on, complete and
+    /// sane, and is never the person's own model.
+    #[test]
+    fn a_custom_endpoint_is_registered_only_when_listed_and_complete() {
+        let _g = [
+            EnvVarGuard("CUSTOM_API_BASE_URL"),
+            EnvVarGuard("CUSTOM_API_KEY"),
+            EnvVarGuard("CUSTOM_MODELS"),
+        ];
+        let reg = |listed: bool| {
+            let mut f = InferenceFabric::new();
+            if listed {
+                f.public.insert("custom".to_string());
+            }
+            register_listed_custom(&mut f);
+            f
+        };
+        std::env::set_var("CUSTOM_API_BASE_URL", "https://api.example.com/v1/");
+        std::env::set_var("CUSTOM_API_KEY", "sk-example-123");
+        std::env::set_var("CUSTOM_MODELS", "glm-5.3-uncensored, z-ai/x:free ,bad id!");
+        assert!(!reg(false).providers.contains_key("custom"), "not listed");
+        let f = reg(true);
+        assert!(f.providers.contains_key("custom"));
+        let ids: Vec<_> = f
+            .models
+            .iter()
+            .filter(|m| m.provider == "custom")
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["glm-5.3-uncensored", "z-ai/x:free"],
+            "bad ids dropped"
+        );
+        assert!(!f.automatic.contains("custom"));
+        assert!(f.user_providers().is_empty());
+        for bad in [
+            "http://api.example.com/v1",
+            "https://u:p@api.example.com",
+            "https://a b/v1",
+            "ftp://x",
+        ] {
+            std::env::set_var("CUSTOM_API_BASE_URL", bad);
+            assert!(!reg(true).providers.contains_key("custom"), "{bad}");
+        }
+        std::env::set_var("CUSTOM_API_BASE_URL", "http://127.0.0.1:1234/v1");
+        assert!(reg(true).providers.contains_key("custom"), "local is fine");
+        std::env::remove_var("CUSTOM_API_KEY");
+        assert!(!reg(true).providers.contains_key("custom"), "no key");
     }
 
     /// FreeInference is registered only when listed, on and given a key, and
