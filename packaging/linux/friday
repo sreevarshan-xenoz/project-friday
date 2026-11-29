@@ -5174,6 +5174,20 @@ gemma3:4b|4608|3350|1
 gemma3:12b|9216|8164|1
 gemma3:27b|19456|17413|1"
 
+# llama.cpp's KV cache in 8 bits instead of 16 (switch: small-kv-cache), only on
+# a computer with less than 6 GB of memory: it takes about 40% off the memory a
+# model uses at FRIDAY's 8K context (Qwen3-0.6B: 1.57 GB to 1.16 GB), but on a
+# CPU the first answer after a wait comes about twice as slow, so it is kept
+# for machines where memory, not time, decides whether the model fits.
+# (Prefix reuse needs no flag: llama-server keeps the repeated system prompt.)
+friday_llama_kv_args() {
+  local ram
+  friday_feature_on small-kv-cache || return 0
+  ram=$(awk '/^MemTotal:/ {print int($2 / 1024)}' "${FRIDAY_HW_ROOT:-}/proc/meminfo" 2>/dev/null)
+  (( ${ram:-0} > 0 && ram < 6144 )) && printf ' --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0'
+  return 0
+}
+
 friday_local_ai_detect() {
   local root="${FRIDAY_HW_ROOT:-}" ram_mb=0 gpu=none discrete=no vram=unknown threads=0 avx2=no disk
   ram_mb=$(awk '/^MemTotal:/ {print int($2 / 1024)}' "$root/proc/meminfo" 2>/dev/null)
@@ -5273,6 +5287,7 @@ friday_local_ai_bench() {
 FRIDAY_FEATURES="whats-new|After an update, one card says what changed and which switches are new
 meeting-notes|A call's decisions and to-dos are kept with your answers, found by friday answers search
 free-tiers|Public free models you turned on (friday free-tiers) can answer (off: none of them is used)
+small-kv-cache|On a computer with under 6 GB of memory, local AI (llama.cpp) keeps its context in 8 bits: about 400 MB less, a slower first answer
 free-tiers-everywhere|Public free models you turned on answer every ask, the screen and selections too (off: only plain typed questions with nothing added)
 ui-recovery|A step that failed isn't tried again; a click that finds nothing names the closest safe control; three failures stop
 panic-key|Super+Ctrl+Shift+Escape stops agents, voice, capture and routines at once (friday panic)
@@ -5827,7 +5842,7 @@ friday_local_install_llamacpp() {
   # No thinking out loud: on a CPU it costs hundreds of tokens per answer.
   # Asleep after 5 idle minutes (the model leaves memory, as Ollama's does);
   # the next question wakes it in about a second.
-  args="-m $FRIDAY_LLAMA_DIR/models/$file -c 8192 --reasoning off --sleep-idle-seconds 300"
+  args="-m $FRIDAY_LLAMA_DIR/models/$file -c 8192 --reasoning off --sleep-idle-seconds 300$(friday_llama_kv_args)"
   if [[ -n "$msha" ]]; then
     friday_fetch "$hf/${mfile:-mmproj-model-f16.gguf}" "$msha" "$FRIDAY_LLAMA_DIR/models/${file%.gguf}-mmproj.gguf" || return 1
     args="$args --mmproj $FRIDAY_LLAMA_DIR/models/${file%.gguf}-mmproj.gguf"
@@ -5991,7 +6006,7 @@ friday_local_ai_use() {
     # FRIDAY's own llama.cpp serves that file (with its projector, if any).
     local file="$FRIDAY_LLAMA_DIR/models/$model" args
     if [ -f "$file" ]; then
-      args="-m $file -c 8192 --reasoning off --sleep-idle-seconds 300"
+      args="-m $file -c 8192 --reasoning off --sleep-idle-seconds 300$(friday_llama_kv_args)"
       (( vision )) && args="$args --mmproj ${file%.gguf}-mmproj.gguf"
       [ "$(friday_local_ai_detect | sed -n 's/^gpu=//p')" != none ] && args="$args --n-gpu-layers 99"
       (umask 077; mkdir -p "$(dirname "$FRIDAY_LOCAL_CONF")"; echo "LLAMA_ARGS=$args" >"$(dirname "$FRIDAY_LOCAL_CONF")/llama.env")
