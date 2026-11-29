@@ -3325,13 +3325,41 @@ fn pet(args: &[String]) -> std::process::ExitCode {
         println!("{{\"ok\":{ok},\"active\":\"{}\"}}", family.active);
         return std::process::ExitCode::SUCCESS;
     }
+    // "egg later|out|turn <species>": the three quiet choices for an egg.
+    if sub == "egg" {
+        let (act, sp) = (
+            args.get(1).map(String::as_str).unwrap_or(""),
+            args.get(2).map(String::as_str).unwrap_or(""),
+        );
+        let ok = match act {
+            "later" => life::later(&mut family, sp),
+            "out" => life::take_out(&mut family, sp, now),
+            "turn" => life::turn(&mut family, sp, now, now as u64).is_some(),
+            _ => false,
+        };
+        let _ = life::save_family(&dir, &family);
+        println!("{{\"ok\":{ok}}}");
+        return std::process::ExitCode::SUCCESS;
+    }
+    // An egg whose time is up hatches only while you are there: a plain wake
+    // or a touch (the shell asks when you come back).
+    let hatched = if sub == "wake" || sub == "touch" {
+        life::maybe_hatch(&mut family, now, true)
+    } else {
+        None
+    };
+    if sub == "den" {
+        let rows = life::den(&dir, &family, now);
+        println!("{}", serde_json::to_string(&rows).unwrap_or_default());
+        return std::process::ExitCode::SUCCESS;
+    }
     // An egg has no life yet; it only waits.
     let egg = family
         .members
         .iter()
         .find(|m| m.species == family.active)
         .filter(|m| m.is_egg(now));
-    let mut out = serde_json::json!({ "active": family.active });
+    let mut out = serde_json::json!({ "active": family.active, "hatched": hatched });
     if egg.is_none() {
         let mut l = life::load(&dir, &family.active);
         let mut r = match sub {
@@ -3347,10 +3375,18 @@ fn pet(args: &[String]) -> std::process::ExitCode {
         if !speak || friday_mobile::shell_state::quiet_on() {
             r.line = None;
         }
-        let gift = life::maybe_gift(&mut family, &l, now, now as u64);
+        let gift = if friday_mobile::features::on("pet-eggs") {
+            life::maybe_gift(&mut family, &l, now, now as u64)
+        } else {
+            None
+        };
         let _ = life::save(&dir, &family.active, &l);
         out["life"] = serde_json::to_value(&r).unwrap_or_default();
         out["gift"] = serde_json::json!(gift);
+        // A rare sibling visit, only when the shell asks on a plain wake.
+        if sub == "wake" {
+            out["visit"] = serde_json::json!(life::maybe_visit(&mut family, now, hour, now as u64));
+        }
     }
     out["family"] = serde_json::Value::Array(
         family
