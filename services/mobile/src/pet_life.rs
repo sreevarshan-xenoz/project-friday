@@ -98,6 +98,10 @@ pub struct Reaction {
     pub line: Option<&'static str>,
     /// How it reacts to a touch: "" | "purr" | "flinch" | "relax".
     pub react: &'static str,
+    /// Animation speed, percent of normal (its own tempo).
+    pub tempo: u32,
+    /// How long a bubble stays, in milliseconds (its own patience).
+    pub persist_ms: u32,
 }
 
 /// Each pet keeps its own file, so no two pets share a memory.
@@ -315,6 +319,9 @@ fn finish(l: &Life, mut r: Reaction) -> Reaction {
     r.mood = mood_name(l);
     r.stones = l.stones;
     r.finished = l.finished;
+    let t = temperament(&l.species);
+    r.tempo = t.tempo_pct;
+    r.persist_ms = t.persist_ms;
     r
 }
 
@@ -355,11 +362,77 @@ pub fn touch(l: &mut Life, kind: &str, now: i64, hour: u32) -> Reaction {
     finish(l, r)
 }
 
+/// What makes one pet a different creature from the next with the very same
+/// three sprite sheets: how fast it moves, how much and how long it speaks, and
+/// when it is awake. All data; nothing here reads anything.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Temperament {
+    /// Animation speed, percent of normal (50 slowest, 100 normal).
+    pub tempo_pct: u32,
+    /// Most bubbles a day, however close you are.
+    pub bubbles: u32,
+    /// How long a bubble stays, in milliseconds.
+    pub persist_ms: u32,
+    /// Hours it is awake, [start, end), wrapping past midnight (20, 5).
+    pub awake: (u32, u32),
+    /// Most words in one of its lines.
+    pub max_words: usize,
+}
+
+pub fn temperament(species: &str) -> Temperament {
+    let t = |tempo_pct, bubbles, persist_ms, awake, max_words| Temperament {
+        tempo_pct,
+        bubbles,
+        persist_ms,
+        awake,
+        max_words,
+    };
+    match species {
+        "mote" => t(80, 3, 6_000, (7, 23), 8),
+        "ferro" => t(60, 1, 14_000, (8, 20), 4),
+        "iris" => t(70, 2, 9_000, (9, 22), 8),
+        "bolt" => t(100, 4, 3_000, (6, 18), 5),
+        "kiri" => t(50, 1, 18_000, (4, 12), 4),
+        "nox" => t(60, 2, 11_000, (20, 5), 6),
+        _ => t(100, 6, 7_000, (0, 24), 12),
+    }
+}
+
+impl Temperament {
+    pub fn awake_at(&self, hour: u32) -> bool {
+        let (a, b) = self.awake;
+        if a <= b {
+            (a..b).contains(&hour)
+        } else {
+            hour >= a || hour < b
+        }
+    }
+
+    /// Whether a line sounds like this pet: short enough, and the shape of
+    /// its voice (bolt and nox do not hush, ferro does not ask, kiri does not
+    /// shout).
+    pub fn fits(&self, species: &str, line: &str) -> bool {
+        if line.split_whitespace().count() > self.max_words {
+            return false;
+        }
+        match species {
+            "ferro" => !line.contains('?') && !line.contains('!'),
+            "kiri" | "nox" => !line.contains('!'),
+            _ => true,
+        }
+    }
+}
+
 /// A bubble if the day's budget and the gap allow one. The budget grows with
 /// mood and bond (a content, close pet talks up to 6 times a day, a wary one
 /// once) and shrinks each time you shush it.
 pub fn speak(l: &mut Life, now: i64, hour: u32, returned: bool) -> Option<&'static str> {
-    let budget = (1 + (l.mood.max(0) + l.bond) / 40) as u32 / l.hush.max(1);
+    let temper = temperament(&l.species);
+    // Asleep: no unprompted lines (a return still gets its one).
+    if !returned && !temper.awake_at(hour) {
+        return None;
+    }
+    let budget = ((1 + (l.mood.max(0) + l.bond) / 40) as u32).min(temper.bubbles) / l.hush.max(1);
     let gap = 2 * 3600 * i64::from(l.hush);
     if l.bubbles_today >= budget.max(u32::from(returned)) || now - l.last_bubble < gap.min(6 * 3600)
     {
@@ -395,14 +468,26 @@ pub fn speak(l: &mut Life, now: i64, hour: u32, returned: bool) -> Option<&'stat
         "nox" => "…night.",
         _ => "",
     };
-    let n = pool.len() as u64 + u64::from(!own.is_empty());
+    // Only the lines in its own voice, plus the one only it says.
+    let mut fitting: Vec<&'static str> = pool
+        .iter()
+        .copied()
+        .filter(|x| temper.fits(&l.species, x))
+        .collect();
+    if !own.is_empty() {
+        fitting.push(own);
+    }
+    if fitting.is_empty() {
+        fitting.push("…");
+    }
+    let n = fitting.len() as u64;
     let mut seed = l.seed ^ (now as u64);
     // Close seeds give close first draws; mix before choosing.
     for _ in 0..3 {
         next(&mut seed);
     }
     let i = (next(&mut seed) >> 16) as usize % n as usize;
-    let line = pool.get(i).copied().unwrap_or(own);
+    let line = fitting[i];
     l.bubbles_today += 1;
     l.last_bubble = now;
     Some(line)
@@ -618,7 +703,8 @@ mod tests {
             for i in 0..200 {
                 l.bubbles_today = 0;
                 l.last_bubble = 0;
-                if let Some(x) = speak(&mut l, 1_000_000 + i * 977, 12, false) {
+                if let Some(x) = speak(&mut l, 1_000_000 + i * 977, temperament(sp).awake.0, false)
+                {
                     said.insert((sp.to_string(), x));
                 }
             }
@@ -631,5 +717,77 @@ mod tests {
             assert!(said.contains(&(sp.to_string(), own)), "{sp}: {said:?}");
             assert!(!said.contains(&("ferro".to_string(), own)));
         }
+    }
+
+    #[test]
+    fn every_line_a_pet_says_is_in_its_own_voice() {
+        for sp in SPECIES {
+            let t = temperament(sp);
+            for mood in [5, 40, 70, 95] {
+                for energy in [10, 80] {
+                    for returned in [false, true] {
+                        for i in 0..40i64 {
+                            let mut l = Life {
+                                mood,
+                                energy,
+                                bond: 90,
+                                ..Life::new(sp)
+                            };
+                            let hour = t.awake.0;
+                            if let Some(x) = speak(&mut l, 5_000_000 + i * 7919, hour, returned) {
+                                assert!(t.fits(sp, x), "{sp} said {x:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_table_makes_six_different_creatures() {
+        let all: Vec<_> = SPECIES.iter().map(|s| temperament(s)).collect();
+        for (i, a) in all.iter().enumerate() {
+            assert!((50..=100).contains(&a.tempo_pct));
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        assert!(temperament("bolt").bubbles > temperament("ferro").bubbles);
+        assert!(temperament("kiri").persist_ms > temperament("bolt").persist_ms);
+    }
+
+    #[test]
+    fn a_sleeping_pet_does_not_speak_unprompted_but_a_return_still_gets_a_line() {
+        let mut l = Life {
+            mood: 90,
+            bond: 90,
+            ..Life::new("kiri")
+        };
+        assert!(!temperament("kiri").awake_at(22));
+        assert!(
+            speak(&mut l, 9_000_000, 22, false).is_none(),
+            "kiri sleeps at 22"
+        );
+        assert!(speak(&mut l, 9_000_000, 22, true).is_some());
+        assert!(temperament("nox").awake_at(23) && temperament("nox").awake_at(3));
+        assert!(!temperament("nox").awake_at(12));
+    }
+
+    #[test]
+    fn the_daily_budget_follows_the_temperament() {
+        let mut ferro = Life {
+            mood: 100,
+            bond: 100,
+            ..Life::new("ferro")
+        };
+        let mut said = 0;
+        for i in 0..12 {
+            if speak(&mut ferro, 20_000_000 + i * 3 * 3600, 12, false).is_some() {
+                said += 1;
+                ferro.last_bubble = 0;
+            }
+        }
+        assert_eq!(said, 1, "ferro says one thing a day, however close");
     }
 }
