@@ -290,6 +290,72 @@ impl Recorder {
     }
 }
 
+/// FRIDAY Mobile's command on `PATH` (`friday-mobile`, or its old name), which
+/// can put a Yes or No question to the owner's phone.
+fn phone_app() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    ["friday-mobile", "pocketdesk"].iter().find_map(|name| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(name))
+            .find(|candidate| is_executable(candidate))
+    })
+}
+
+/// A file this user may run.
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+/// The question the phone shows for a held step: who, why, then the step,
+/// so a long command is what the phone's 300-character limit cuts.
+pub(crate) fn phone_question(agent: &str, why: &str, what: &str) -> String {
+    format!("{agent} wants your OK. It {why}: {what}")
+}
+
+/// Asks the owner's phone (`<bin> ask --wait <secs> <question>`, args, never
+/// a shell) and writes its Yes or No as the person's answer to run `id`. No
+/// answer, or no phone set up to answer, writes nothing. Aborting the task
+/// kills the ask.
+fn ask_phone(
+    bin: PathBuf,
+    dir: PathBuf,
+    id: String,
+    question: String,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let out = tokio::process::Command::new(&bin)
+            .arg("ask")
+            .arg("--wait")
+            .arg(PERSON_TIMEOUT.as_secs().min(3600).to_string())
+            .arg(&question)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .status()
+            .await;
+        // friday-mobile ask: 0 yes, 1 no, anything else no answer.
+        match out.ok().and_then(|s| s.code()) {
+            Some(0) => {
+                let _ = answer(&dir, &id, true);
+            }
+            Some(1) => {
+                let _ = answer(&dir, &id, false);
+            }
+            _ => {}
+        }
+    })
+}
+
 /// Writes the person's answer to a waiting step (`friday agents allow <id>`).
 pub fn answer(dir: &Path, id: &str, allow: bool) -> Result<(), String> {
     write_answer(dir, id, if allow { "allow" } else { "deny" })
@@ -598,6 +664,9 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
     /// Pauses the run until the person answers, or rejects after a while.
     async fn ask_person(&mut self, what: &str, why: &str) -> bool {
         let id = self.rec.run.id.clone();
+        // A phone's answer that came just after an earlier step was decided
+        // at the desk must not decide this one.
+        let _ = std::fs::remove_file(self.rec.file("answer"));
         self.rec.run.status = Status::WaitingForYou;
         self.rec.run.pending = Some(Pending {
             step: what.to_string(),
@@ -610,7 +679,26 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
             &format!("{} wants your OK", self.rec.run.agent.name()),
             &format!("It {why}:\n{what}\nfriday agents allow {id}  ·  friday agents deny {id}"),
         );
-        matches!(self.wait_for_person(what).await, Some(Answer::Allow))
+        // The owner's phone is asked too (FRIDAY Mobile; switch
+        // agent-holds-phone): its Yes (fingerprint or screen lock) or No
+        // is written as the answer, and it is dropped once answered here.
+        let phone = if crate::features::on("agent-holds-phone") {
+            phone_app().map(|bin| {
+                ask_phone(
+                    bin,
+                    self.rec.dir.clone(),
+                    id.clone(),
+                    phone_question(self.rec.run.agent.name(), why, what),
+                )
+            })
+        } else {
+            None
+        };
+        let answer = self.wait_for_person(what).await;
+        if let Some(asked) = phone {
+            asked.abort();
+        }
+        matches!(answer, Some(Answer::Allow))
     }
 
     /// Waits for the person's answer, up to [`PERSON_TIMEOUT`].
@@ -635,6 +723,7 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
     /// Passes the agent's question to the person and waits for their reply.
     pub(crate) async fn ask_person_question(&mut self, question: &str) -> Option<String> {
         let id = self.rec.run.id.clone();
+        let _ = std::fs::remove_file(self.rec.file("answer"));
         let short: String = question.chars().take(300).collect();
         self.rec.run.status = Status::WaitingForYou;
         self.rec.run.pending = Some(Pending {
@@ -3208,5 +3297,46 @@ mod tests {
             "rm never waited for the person"
         );
         assert!(done.approved_by_friday + done.approved_by_you >= 1 && done.rejected >= 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_phones_yes_or_no_is_the_persons_answer() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("friday-phone-ask-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = |code: i32| {
+            let bin = dir.join(format!("fm{code}"));
+            // Answers only `ask --wait <secs> <question>`.
+            std::fs::write(
+                &bin,
+                format!("#!/bin/sh\n[ \"$1 $2\" = \"ask --wait\" ] || exit 9\nexit {code}\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            bin
+        };
+        for (code, want) in [(0, Some("allow")), (1, Some("deny")), (2, None)] {
+            let id = format!("run-{code}");
+            std::fs::write(dir.join(format!("{id}.json")), "{}").unwrap();
+            ask_phone(fake(code), dir.clone(), id.clone(), "q".into())
+                .await
+                .unwrap();
+            let got = std::fs::read_to_string(dir.join(format!("{id}.answer"))).ok();
+            assert_eq!(got.as_deref(), want, "exit {code}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_phone_hears_who_why_and_then_the_step() {
+        assert_eq!(
+            phone_question(
+                "opencode",
+                "runs a command as another user",
+                "sudo pacman -S jq"
+            ),
+            "opencode wants your OK. It runs a command as another user: sudo pacman -S jq"
+        );
     }
 }
