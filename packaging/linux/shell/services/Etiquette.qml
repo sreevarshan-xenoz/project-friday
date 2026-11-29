@@ -2,6 +2,7 @@ pragma Singleton
 
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import Quickshell.Services.Pipewire
 import qs.common
 import qs.services
@@ -24,5 +25,17 @@ Singleton {
     return c !== undefined && String(c) === "Stream/Input/Video";
   })
 
-  readonly property bool hidden: Config.featureOn("etiquette") && (videoRead || Notifs.dnd)
+  // The quiet contract (`friday quiet`, Super+Alt+Z): while its flag file
+  // exists everything steps aside, whatever the etiquette switch says.
+  property bool quiet: false
+  FileView {
+    path: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/friday/quiet"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.quiet = true
+    onLoadFailed: root.quiet = false
+  }
+
+  readonly property bool hidden: quiet || (Config.featureOn("etiquette") && (videoRead || Notifs.dnd))
 }
