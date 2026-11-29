@@ -583,6 +583,7 @@ async fn main() {
                 _ = term.recv() => { flag.store(true, Ordering::Relaxed); }
                 _ = int.recv() => { flag.store(true, Ordering::Relaxed); }
             }
+            STOP_NOTIFY.notify_one();
         });
     }
     #[cfg(not(unix))]
@@ -591,6 +592,7 @@ async fn main() {
         tokio::spawn(async move {
             tokio::signal::ctrl_c().await.ok();
             flag.store(true, Ordering::Relaxed);
+            STOP_NOTIFY.notify_one();
         });
     }
 
@@ -647,8 +649,12 @@ async fn main() {
     }
 }
 
+/// Woken by the signal tasks, so waiting for a stop costs no timer ticks
+/// (it used to poll the flag five times a second, awake for nothing).
+static STOP_NOTIFY: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 async fn wait_for_stop(flag: &Arc<AtomicBool>) {
     while !flag.load(Ordering::Relaxed) {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        STOP_NOTIFY.notified().await;
     }
 }
