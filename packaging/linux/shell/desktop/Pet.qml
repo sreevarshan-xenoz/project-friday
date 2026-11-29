@@ -42,6 +42,9 @@ PanelWindow {
   property int stones: 0
   property string mood: "calm"
   property double hatchAt: 0
+  // Its own tempo (percent of normal) and bubble patience, from the engine.
+  property int tempo: 100
+  property int persist: 7000
   readonly property var debut: ({ mote: "…oh. hello.", ferro: "online.", iris: "so bright!", bolt: "ready!", kiri: "mm. hi.", nox: "…too bright." })
   readonly property bool lives: Config.featureOn("pet-life")
   readonly property string species: lives && lifeSpecies !== "" ? lifeSpecies : Config.pet
@@ -91,6 +94,8 @@ PanelWindow {
     if (wasEgg && !pet.egg) { pet.line = pet.debut[pet.species] || "hello."; bubbleHide.restart(); pet.move = "happy"; }
     if (!j.life) return;
     pet.stones = j.life.stones;
+    if (j.life.tempo) pet.tempo = j.life.tempo;
+    if (j.life.persist_ms) pet.persist = j.life.persist_ms;
     pet.mood = j.life.mood;
     if (j.life.line) { pet.line = j.life.line; bubbleHide.restart(); if (!pet.egg) pet.move = "happy"; }
     else if (j.life.react === "purr" && pet.move === "") pet.move = "happy";
@@ -112,7 +117,7 @@ PanelWindow {
     triggeredOnStart: true
     onTriggered: pet.life(["wake"])
   }
-  Timer { id: bubbleHide; interval: 7000; onTriggered: pet.line = "" }
+  Timer { id: bubbleHide; interval: pet.persist; onTriggered: pet.line = "" }
   SequentialAnimation {
     id: flinch
     NumberAnimation { target: body; property: "x"; to: -6; duration: 50 }
@@ -133,7 +138,7 @@ PanelWindow {
   property int frame: 0
   onMoveChanged: frame = 0
   Timer {
-    interval: 125
+    interval: Math.round(12500 / pet.tempo)
     repeat: true
     running: pet.move !== "" && Theme.motion
     onTriggered: {
