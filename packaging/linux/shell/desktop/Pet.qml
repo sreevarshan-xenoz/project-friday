@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import Quickshell.Services.UPower
@@ -265,6 +266,14 @@ PanelWindow {
     anchors { right: parent.right; bottom: parent.bottom }
     clip: true
     visible: !pet.egg && !pet.hatchHold
+    // A touch of the theme's accent over the sprite (switch: pet-tint), so
+    // the pet grows up in your rice. One small texture, redrawn only when
+    // the frame steps.
+    layer.enabled: Config.featureOn("pet-tint")
+    layer.effect: MultiEffect {
+      colorization: 0.14
+      colorizationColor: Theme.accent
+    }
     opacity: Friday.mode === "offline" ? 0.55 : pet.mood === "sleepy" ? 0.8 : 1
     scale: tap.pressed ? 0.94 : drop.containsDrag ? 1.08 : 1
     Behavior on scale { NumberAnimation { duration: Theme.fast } }
