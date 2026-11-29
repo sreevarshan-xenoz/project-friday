@@ -635,6 +635,17 @@ echo "FREEINFERENCE_API_KEY=hyi-placeholder" >>"$HOME/.config/friday/friday.env"
 out=$(bash "$F" free-tiers on freeinference --yes 2>&1)
 contains "with a key it warns that it logs every prompt" "$out" "logs every prompt and answer for research"
 contains "and is listed on" "$(bash "$F" free-tiers list)" "freeinference on"
+out=$(bash "$F" free-tiers on custom --yes 2>&1 || true)
+contains "an own endpoint wants its setup first" "$out" "setup-ai --keep-others custom"
+out=$(echo "sk-placeholder-key" | CUSTOM_API_BASE_URL=http://example.com/v1 CUSTOM_MODELS=m bash "$F" setup-ai --keep-others custom 2>&1 || true)
+contains "an own endpoint must be https" "$out" "must be https"
+echo "sk-placeholder-key" | CUSTOM_API_BASE_URL=https://api.example.com/v1 CUSTOM_MODELS="glm-5.3-uncensored" bash "$F" setup-ai --keep-others custom >/dev/null 2>&1 || true
+contains "it saves the address and the models" "$(cat "$HOME/.config/friday/friday.env")" "CUSTOM_MODELS=glm-5.3-uncensored"
+out=$(bash "$F" free-tiers on custom --yes 2>&1)
+contains "it warns that FRIDAY cannot vouch for it" "$out" "cannot vouch for"
+contains "its guard is always on" "$out" "Always guarded"
+contains "and is listed on" "$(bash "$F" free-tiers list)" "custom"
+sed -i '/^CUSTOM_/d' "$HOME/.config/friday/friday.env"
 rm -f "$HOME/.config/friday/public-providers"; sed -i '/^GROQ_API_KEY=placeholder-key$/d; /^FREEINFERENCE_API_KEY=hyi-placeholder$/d' "$HOME/.config/friday/friday.env"
 rm -f "$S/qalc"
 shapes=$(bash -c 'source <(sed -n "/^friday_calc_expr() {/,/^}/p" "$1"); shift; for q in "$@"; do friday_calc_expr "$q" >/dev/null && printf "Y" || printf "."; done' _ "$F" \

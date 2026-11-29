@@ -1150,7 +1150,7 @@ friday_report() {
 friday_setup_ai() {
   # --keep-others: keep the other providers' keys (FRIDAY can fall back to
   # them); --only: this provider's key is the only one. Asked when unset.
-  local keep="" key="" var="" vision=false choice
+  local keep="" key="" var="" vision=false choice custom_url="" custom_models=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --keep-others) keep=true; shift ;;
@@ -1196,7 +1196,22 @@ friday_setup_ai() {
                 echo "FreeInference (Harvard SEAS's MadSys lab): sign up with an email at https://freeinference.org"
                 echo "(no card) and create a key (it starts with hyi-). It logs every prompt for research, so FRIDAY"
                 echo "uses it only as a public free tier: friday free-tiers on freeinference" ;;
-    *) echo "unknown provider '$provider' (opencode, gemini, groq, nvidia-nim, openrouter, cerebras, runcrate, axforge, freeinference)" >&2; return 1 ;;
+    custom) var=CUSTOM_API_KEY
+                echo "Your own endpoint: any OpenAI-compatible service you picked yourself (a hosted model from a"
+                echo "directory such as uncensoredapi.pages.dev, a gateway, LM Studio on another machine). FRIDAY cannot"
+                echo "vouch for it and it sees every prompt, so it is only ever a public tier you turn on:"
+                echo "friday free-tiers on custom (typed questions only)."
+                if [ -t 0 ] && command -v gum >/dev/null; then
+                  custom_url=$(gum input --prompt="Base URL (https://…/v1) › ") || return 1
+                  custom_models=$(gum input --prompt="Model ids, comma separated › ") || return 1
+                else
+                  custom_url="${CUSTOM_API_BASE_URL:-}"; custom_models="${CUSTOM_MODELS:-}"
+                fi
+                [[ "$custom_url" =~ ^(https://|http://127\.0\.0\.1|http://localhost)[A-Za-z0-9._~:/?=%+-]+$ && "$custom_url" != *@* ]] \
+                  || { echo "The address must be https://… (or http://127.0.0.1…), with no spaces or login in it." >&2; return 1; }
+                [[ "$custom_models" =~ ^[A-Za-z0-9._:/,\ -]+$ ]] \
+                  || { echo "Model ids: letters, digits and . _ : / - only, separated by commas." >&2; return 1; } ;;
+    *) echo "unknown provider '$provider' (opencode, gemini, groq, nvidia-nim, openrouter, cerebras, runcrate, axforge, freeinference, custom)" >&2; return 1 ;;
   esac
   if [ -t 0 ]; then
     local hint="paste your key"
@@ -1232,12 +1247,16 @@ friday_setup_ai() {
     drop="^(#|$var=)"
     $vision && drop="^(#|$var=|FRIDAY_CONTEXT_PROVIDER=)"
   fi
+  [ "$provider" != custom ] || drop="${drop%)}|CUSTOM_API_BASE_URL=|CUSTOM_MODELS=)"
   (
     umask 077
     {
       echo "# FRIDAY AI provider credentials (friday setup-ai)."
       grep -vE "$drop" "$env_file" 2>/dev/null || true
       [ -z "$key" ] || printf '%s=%s\n' "$var" "$key"
+      if [ "$provider" = custom ]; then
+        printf 'CUSTOM_API_BASE_URL=%s\nCUSTOM_MODELS=%s\n' "$custom_url" "$custom_models"
+      fi
       if $vision; then echo "FRIDAY_CONTEXT_PROVIDER=$provider"; fi
     } >"$env_file.tmp"
     mv -f "$env_file.tmp" "$env_file"
@@ -5342,7 +5361,7 @@ friday_feature() {
 friday_free_tiers() {
   local file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/public-providers"
   local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env"
-  local ids="openrouter groq cerebras gemini nvidia-nim apisfreellm freeinference" sub="${1:-list}" id="${2:-}" var state
+  local ids="openrouter groq cerebras gemini nvidia-nim apisfreellm freeinference custom" sub="${1:-list}" id="${2:-}" var state
   case "$sub" in
     list)
       echo "Public free models:"
@@ -5372,8 +5391,11 @@ friday_free_tiers() {
     fi
     printf '\e[31m%s may keep or train on what is sent to it: treat it as public.\e[0m\n' "$id"
     [ "$id" != apisfreellm ] || printf '\e[31m%s\e[0m\n' "apisfreellm.com needs no key and names no operator and no terms; it records each request's IP address and reads every prompt. Never send it anything private."
+    [ "$id" != custom ] || printf '\e[31m%s\e[0m\n' "Your own endpoint is a service FRIDAY cannot vouch for: it sees every question you send it, and its operator may keep or sell it. Never send it anything private."
     [ "$id" != freeinference ] || printf '\e[31m%s\e[0m\n' "FreeInference logs every prompt and answer for research and may publish anonymised data from them. Never send it anything private."
-    if friday_feature_on free-tiers-everywhere; then
+    if [ "$id" = custom ]; then
+      echo "Always guarded: only plain typed questions go there, whatever the free-tiers-everywhere switch says."
+    elif friday_feature_on free-tiers-everywhere; then
       echo "It answers every ask, the screen and selections too. To keep it to plain typed questions: friday feature free-tiers-everywhere off"
     else
       echo "Guard on: only plain typed questions go there, never the screen, a selection, the clipboard, memory or a private window."

@@ -93,7 +93,19 @@ context, Qwen 3.6 35B with 262k). Sign up with an email at freeinference.org,
 then `friday setup-ai --keep-others freeinference` and
 `friday free-tiers on freeinference`. It logs every prompt and answer for
 research and may publish anonymised data from them, and it publishes no rate
-limits, so treat it as public too. `friday free-tiers list`
+limits, so treat it as public too.
+
+Your own endpoint: any OpenAI-compatible service you picked yourself. Directories
+such as uncensoredapi.pages.dev list hosted models (DeepSeek V4.1 Flash, GLM-5.3,
+Inkling 2 Mini, Qwen3.8-27B and others, some with safety training removed) with
+the providers that serve them, their prices and base URLs. Pick one there, then
+`friday setup-ai --keep-others custom` (the https address ending in `/v1`, the
+model ids exactly as the provider writes them, comma separated, then your key)
+and `friday free-tiers on custom`. FRIDAY cannot vouch for any of those
+providers: most name no operator or terms, and each sees every question you
+send it, so it is a public tier with the guard always on: only a plain typed
+question goes there, never the screen, a selection or memory, whatever
+`free-tiers-everywhere` says. It is never used on its own. `friday free-tiers list`
 shows which are on; `friday free-tiers off groq` stops using one.
 
 Once on, it answers like your other models, the screen and selections too.
