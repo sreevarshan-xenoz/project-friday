@@ -262,6 +262,15 @@ mkdir -p "$HOME/.local/share/friday/llama.cpp/models"; : >"$HOME/.local/share/fr
 contains "use: FRIDAY's own llama.cpp file" "$(FRIDAY_HW_ROOT="$hw_none" bash "$F" local-ai use llamacpp Qwen3-4B-Q4_K_M.gguf)" "nothing downloaded"
 contains "use: llama.cpp serves that file" "$(cat "$HOME/.config/friday/llama.env")" "-m $HOME/.local/share/friday/llama.cpp/models/Qwen3-4B-Q4_K_M.gguf"
 contains "use: and its server restarts" "$(cat "$LOG")" "systemctl --user restart friday-llama.service"
+# The KV cache in 8 bits only where memory is short (switch: small-kv-cache).
+FRIDAY_HW_ROOT="$hw_3" bash "$F" local-ai use llamacpp Qwen3-4B-Q4_K_M.gguf >/dev/null
+contains "use: a 4 GB computer keeps the KV cache in 8 bits" "$(cat "$HOME/.config/friday/llama.env")" "--cache-type-k q8_0 --cache-type-v q8_0"
+FRIDAY_HW_ROOT="$hw_none" bash "$F" local-ai use llamacpp Qwen3-4B-Q4_K_M.gguf >/dev/null
+if grep -q "cache-type" "$HOME/.config/friday/llama.env"; then fail "use: an 8 GB computer got the 8-bit KV cache"; else pass "use: an 8 GB computer keeps the full KV cache"; fi
+bash "$F" feature small-kv-cache off >/dev/null
+FRIDAY_HW_ROOT="$hw_3" bash "$F" local-ai use llamacpp Qwen3-4B-Q4_K_M.gguf >/dev/null
+if grep -q "cache-type" "$HOME/.config/friday/llama.env"; then fail "use: small-kv-cache off was ignored"; else pass "use: small-kv-cache off keeps the full KV cache"; fi
+bash "$F" feature small-kv-cache on >/dev/null
 contains "use: FRIDAY points at llama.cpp" "$(cat "$ENV")" "LLAMACPP_BASE_URL=http://127.0.0.1:8080/v1"
 rm -f "$S/friday-ctl"
 
