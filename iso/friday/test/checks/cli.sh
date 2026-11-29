@@ -311,6 +311,9 @@ printf '#!/bin/bash\necho "ollama $*" >> %q\nexit 0\n' "$LOG" >"$S/ollama"
 # the person's home folder runs (~/.local/bin holds their codex, claude, agy:
 # a test that expects "not installed" would sign them in).
 printf '#!/bin/sh\necho "pocketdesk $*" >> %q\nexit 2\n' "$LOG" >"$S/pocketdesk"
+# No check may open anything on the desktop it runs on (the screenshot
+# notice's "Open folder" ran the real xdg-open and popped up error windows).
+printf '#!/bin/bash\necho "xdg-open $*" >> "%s"\n' "$LOG" >"$S/xdg-open"
 chmod +x "$S"/*
 real_home=$(getent passwd "$(id -u)" | cut -d: -f6)
 export PATH="$S:$(tr ':' '\n' <<<"$PATH" | grep -v "^${real_home:-/nonexistent}/" | paste -sd: -)"
@@ -646,6 +649,12 @@ contains "it warns that FRIDAY cannot vouch for it" "$out" "cannot vouch for"
 contains "its guard is always on" "$out" "Always guarded"
 contains "and is listed on" "$(bash "$F" free-tiers list)" "custom"
 sed -i '/^CUSTOM_/d' "$HOME/.config/friday/friday.env"
+export XDG_STATE_HOME="$HOME/.local/state"
+out=$(bash "$F" quiet on 2>&1); contains "quiet turns on" "$out" "Quiet: on"
+contains "and its flag is the file" "$(ls "$XDG_STATE_HOME/friday")" "quiet"
+contains "status says on" "$(bash "$F" quiet status)" "on"
+out=$(bash "$F" quiet toggle 2>&1); contains "toggle turns it off" "$out" "Quiet: off"
+[ ! -e "$XDG_STATE_HOME/friday/quiet" ] && pass "and the flag is gone" || fail "the quiet flag is still there"
 rm -f "$HOME/.config/friday/public-providers"; sed -i '/^GROQ_API_KEY=placeholder-key$/d; /^FREEINFERENCE_API_KEY=hyi-placeholder$/d' "$HOME/.config/friday/friday.env"
 rm -f "$S/qalc"
 shapes=$(bash -c 'source <(sed -n "/^friday_calc_expr() {/,/^}/p" "$1"); shift; for q in "$@"; do friday_calc_expr "$q" >/dev/null && printf "Y" || printf "."; done' _ "$F" \
