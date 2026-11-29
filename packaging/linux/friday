@@ -5270,6 +5270,7 @@ obscura-reader|With friday obscura installed, web pages are read by it (about 30
 wallpaper-fade|A new wallpaper fades in over the old one (FRIDAY Shell; none with motion off)
 bar-resources|FRIDAY Shell's bar shows how much CPU and memory are in use (warning colour when either runs hot)
 desktop-pet|FRIDAY Shell's desktop pet in the bottom-right corner (friday shell pet picks which)
+etiquette|The desktop pet steps aside while an app reads a video stream (a screen share, a camera) and during do-not-disturb, and comes back without a word
 pet-life|The desktop pet lives its own life while you are away: a private little project, a mood that follows how you treat it, one pet at a time (it never reads your content)
 pet-speech|The desktop pet speaks now and then, a few bubbles a day by its mood and how close you are; fewer if you dismiss them
 bar-tools|FRIDAY Shell's bar has small tools: snip a part of the screen, pick a colour (hex copied), mute the microphone
