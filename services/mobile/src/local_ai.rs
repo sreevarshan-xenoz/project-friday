@@ -23,6 +23,14 @@ pub struct Model {
 }
 
 pub const LADDER: &[Model] = &[
+    // The Tiny tier: a 4 GB computer (Light is a quarter of its memory) can
+    // still answer a little on its own.
+    Model {
+        id: "qwen3:0.6b",
+        need_mb: 1024,
+        download_mb: 610,
+        vision: false,
+    },
     Model {
         id: "qwen3:1.7b",
         need_mb: 2048,
@@ -801,7 +809,15 @@ pub struct Gguf {
     pub mmproj_sha: Option<&'static str>,
 }
 
-pub const GGUF: [Gguf; 5] = [
+pub const GGUF: [Gguf; 6] = [
+    Gguf {
+        id: "qwen3:0.6b",
+        repo: "Qwen/Qwen3-0.6B-GGUF",
+        rev: "23749fefcc72300e3a2ad315e1317431b06b590a",
+        file: "Qwen3-0.6B-Q8_0.gguf",
+        sha: "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
+        mmproj_sha: None,
+    },
     Gguf {
         id: "qwen3:1.7b",
         repo: "Qwen/Qwen3-1.7B-GGUF",
@@ -1167,10 +1183,15 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn too_little_memory_or_disk_is_said_in_words() {
-        let small = presets(&hw(&fake_machine(2, true, None), 100_000));
+        let small = presets(&hw(&fake_machine(1, true, None), 100_000));
         let balanced = small.iter().find(|p| p.id == "balanced").unwrap();
         assert!(balanced.model.is_none() && !balanced.available);
         assert!(balanced.note.contains("too little memory"));
+        // 2 GB is no longer nothing: Balanced (1 GB) gets the Tiny model.
+        let two = presets(&hw(&fake_machine(2, true, None), 100_000));
+        let balanced = two.iter().find(|p| p.id == "balanced").unwrap();
+        assert_eq!(balanced.model, Some("qwen3:0.6b"));
+        assert!(balanced.available);
         let tight = presets(&hw(
             &fake_machine(16, true, Some(("0x1002", Some(8192)))),
             1500,

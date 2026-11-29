@@ -65,11 +65,15 @@ p=$(presets "$hw")
 [[ "$(field "$p" most 6)" == 1 ]] && pass "gemma3:12b sees screenshots" || fail "gemma3:12b not vision"
 [[ "$(field "$p" light 4)" == qwen3:4b && "$(field "$p" light 6)" == 0 ]] && pass "Light is text only (qwen3:4b)" || fail "Light: $(field "$p" light 4) vision=$(field "$p" light 6)"
 
-hw_small=$(machine small2 2 yes)
+hw_small=$(machine small1 1 yes)
 p=$(presets "$hw_small")
-[[ -z "$(field "$p" balanced 4)" ]] && pass "2 GB, Balanced (1 GB): no model" || fail "2 GB Balanced got $(field "$p" balanced 4)"
+[[ -z "$(field "$p" balanced 4)" ]] && pass "1 GB, Balanced (512 MB): no model" || fail "1 GB Balanced got $(field "$p" balanced 4)"
 contains "too little memory is said in words" "$(field "$p" balanced 9)" "too little memory"
-[[ "$(field "$p" most 4)" == "" ]] && pass "2 GB, Most (1.5 GB): still too little" || fail "2 GB Most got $(field "$p" most 4)"
+[[ "$(field "$p" most 4)" == "" ]] && pass "1 GB, Most (768 MB): still too little" || fail "1 GB Most got $(field "$p" most 4)"
+hw_two=$(machine small2 2 yes)
+p=$(presets "$hw_two")
+[[ "$(field "$p" balanced 4)" == qwen3:0.6b && "$(field "$p" balanced 6)" == 0 ]] && pass "2 GB, Balanced (1 GB): the Tiny model (qwen3:0.6b), text only" || fail "2 GB Balanced got $(field "$p" balanced 4)"
+[[ -z "$(field "$p" light 4)" ]] && pass "2 GB, Light (512 MB): still none" || fail "2 GB Light got $(field "$p" light 4)"
 
 p=$(presets "$hw_nv")
 [[ -z "$(field "$p" gpu 1)" ]] && pass "NVIDIA, VRAM unknown: no GPU preset" || fail "a GPU preset without known VRAM"
@@ -85,6 +89,8 @@ pl=$(FRIDAY_HW_ROOT="$hw_3" FRIDAY_DISK_FREE_MB=100000 bash "$F" local-ai preset
 po=$(FRIDAY_HW_ROOT="$hw_3" FRIDAY_DISK_FREE_MB=100000 bash "$F" local-ai presets ollama)
 [[ "$(field "$pl" most 4)" == lfm3-vl:2b ]] && pass "4 GB on llama.cpp: a small model that sees screenshots (LFM3-VL 2B)" || fail "4 GB llama.cpp Most: $(field "$pl" most 4)"
 [[ "$(field "$po" most 4)" == qwen3:1.7b ]] && pass "4 GB on Ollama: a model from Ollama's library" || fail "4 GB Ollama Most: $(field "$po" most 4)"
+[[ "$(field "$po" light 4)" == qwen3:0.6b ]] && pass "4 GB, Light (1 GB): the Tiny model, so a low-memory computer still gets local AI" || fail "4 GB Ollama Light: $(field "$po" light 4)"
+[[ "$(field "$pl" light 4)" == qwen3:0.6b ]] && pass "and on llama.cpp too" || fail "4 GB llama.cpp Light: $(field "$pl" light 4)"
 mo=$(bash "$F" local-ai models ollama); ml=$(bash "$F" local-ai models llamacpp)
 [[ "$mo" != *lfm3* && "$mo" == *"qwen3:1.7b|"* && "$mo" == *"gemma3:27b|"* ]] && pass "Ollama lists only models in its library" || fail "Ollama models: $mo"
 [[ "$ml" == *"lfm3-vl:2b|2304|1243|1"* && "$ml" != *"qwen3:1.7b|"* && "$ml" == *"gemma3:4b|"* ]] && pass "llama.cpp lists its GGUF models, the small LFM3 one first" || fail "llama.cpp models: $ml"

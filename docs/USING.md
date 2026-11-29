@@ -75,6 +75,10 @@ Some things FRIDAY does itself and sends nowhere: volume, mute, do not disturb,
 battery, timers, opening Wi-Fi settings. The answer says
 "On this computer · nothing was sent".
 
+## Local AI on a small computer
+
+`friday setup-ai local` picks a model that fits the memory it may use (Light is a quarter of the computer's memory, Balanced half, Most three quarters). The smallest it offers is a Tiny model, Qwen3-0.6B (about 0.6 GB to download, about 1 GB of memory while it answers, text only, Apache-2.0), so a 4 GB computer's Light preset, or a 2 GB computer's Balanced, still answers a little on its own and offline. Tiny models are for short, simple asks: cloud models still answer first while you are online and the Tiny one backs them up, and below 1 GB of budget it still says there is too little memory.
+
 ## A local engine you installed yourself
 
 FRIDAY answers with any llama.cpp-style server running on `127.0.0.1:8080`
