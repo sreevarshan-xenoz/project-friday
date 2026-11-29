@@ -673,6 +673,7 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
             why: why.to_string(),
         });
         let _ = self.rec.save();
+        publish_waiting(&self.rec.dir);
         self.rec
             .log(json!({"event": "asked_you", "step": what, "why": why}));
         notify(
@@ -717,6 +718,7 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
         self.rec.run.status = Status::Running;
         self.rec.run.pending = None;
         let _ = self.rec.save();
+        publish_waiting(&self.rec.dir);
         answer
     }
 
@@ -731,6 +733,7 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
             why: "has a question for you".into(),
         });
         let _ = self.rec.save();
+        publish_waiting(&self.rec.dir);
         self.rec
             .log(json!({"event": "asked_you", "step": short, "why": "a question"}));
         notify(
@@ -1610,6 +1613,8 @@ fn finish(rec: &mut Recorder, outcome: Result<Outcome, String>) {
     rec.run.ended = Some(chrono::Utc::now().timestamp());
     rec.run.pending = None;
     let _ = rec.save();
+    publish_waiting(&rec.dir);
+    publish_done(&rec.dir, rec.run.agent.name(), failed);
     rec.log(json!({"event": "finished", "failed": failed}));
     let first = rec.run.summary.lines().next().unwrap_or("").to_string();
     notify(
@@ -1628,6 +1633,38 @@ fn finish(rec: &mut Recorder, outcome: Result<Outcome, String>) {
 }
 
 /// Every run, newest first.
+/// The pet's sign that a run waits for the person (FRIDAY Shell watches it):
+/// `agents-waiting` beside the runs folder, one agent name per line while any
+/// run waits, empty when none does (kept, never removed, so the shell's file
+/// watch holds).
+pub(crate) fn publish_waiting(dir: &Path) {
+    let names: Vec<String> = list(dir)
+        .iter()
+        .filter(|r| r.status == Status::WaitingForYou)
+        .map(|r| r.agent.name().to_string())
+        .collect();
+    let _ = std::fs::write(dir.with_file_name("agents-waiting"), names.join("\n"));
+}
+
+/// At start: the pet's two files exist (empty when there is nothing to say),
+/// and a run that was waiting before a restart no longer shows.
+fn publish_at_start(dir: &Path) {
+    let done = dir.with_file_name("agents-done");
+    if !done.exists() {
+        let _ = std::fs::write(done, "");
+    }
+    publish_waiting(dir);
+}
+
+/// The pet's sign that a run ended: `agents-done`, rewritten each time with
+/// the agent's name and `done` or `stopped`.
+fn publish_done(dir: &Path, agent: &str, failed: bool) {
+    let _ = std::fs::write(
+        dir.with_file_name("agents-done"),
+        format!("{agent}\n{}", if failed { "stopped" } else { "done" }),
+    );
+}
+
 pub fn list(dir: &Path) -> Vec<Run> {
     let mut runs: Vec<Run> = std::fs::read_dir(dir)
         .into_iter()
@@ -2020,6 +2057,7 @@ fn carry_on_after_restart(dir: &Path, resume: bool, go_on: &dyn Fn(&Run, String)
             rec.log(json!({"event": "restarted", "continued_as": next}));
         }
     }
+    publish_at_start(dir);
 }
 
 /// Whether a run hasn't ended yet (a queued follow-up counts).
@@ -3338,5 +3376,64 @@ mod tests {
             ),
             "opencode wants your OK. It runs a command as another user: sudo pacman -S jq"
         );
+    }
+
+    #[test]
+    fn the_pet_sees_runs_waiting_and_ending() {
+        let root = std::env::temp_dir().join(format!("friday-pet-agents-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("agents");
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |id: &str, status: Status| Run {
+            id: id.into(),
+            agent: Agent::Opencode,
+            folder: root.clone(),
+            request: "r".into(),
+            task: "t".into(),
+            status,
+            started: 0,
+            ended: None,
+            pending: None,
+            summary: String::new(),
+            approved_by_friday: 0,
+            approved_by_you: 0,
+            rejected: 0,
+            session: None,
+            follows: None,
+            worktree: None,
+            compared: None,
+        };
+        Recorder::new(&dir, run("a", Status::WaitingForYou))
+            .unwrap()
+            .save()
+            .unwrap();
+        Recorder::new(&dir, run("b", Status::Running))
+            .unwrap()
+            .save()
+            .unwrap();
+        publish_waiting(&dir);
+        assert_eq!(
+            std::fs::read_to_string(root.join("agents-waiting")).unwrap(),
+            "opencode"
+        );
+        Recorder::new(&dir, run("a", Status::Running))
+            .unwrap()
+            .save()
+            .unwrap();
+        publish_waiting(&dir);
+        assert_eq!(
+            std::fs::read_to_string(root.join("agents-waiting")).unwrap(),
+            ""
+        );
+        publish_at_start(&dir);
+        assert_eq!(
+            std::fs::read_to_string(root.join("agents-done")).unwrap(),
+            ""
+        );
+        publish_done(&dir, "opencode", true);
+        assert_eq!(
+            std::fs::read_to_string(root.join("agents-done")).unwrap(),
+            "opencode\nstopped"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
