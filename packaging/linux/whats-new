@@ -2,6 +2,19 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.12.0
+- The pet lives: it has a mood, a private project, an egg and a family; stroke it, and it speaks now and then in its own voice. Each pet has its own temperament, and eggs hatch only while you are there.
+- The den (middle click), rare sibling visits, and a return ritual when the pet comes back.
+- The pet steps aside in a screen share, a camera call and do-not-disturb; friday quiet (Super+Alt+Z) hides it and silences spoken answers.
+- The pet notices the machine (charger, battery, network) and takes a touch of your theme's colour.
+- Decode here: a JWT, timestamp, colour, base64, JSON, cron line or encoded text is read with no model.
+- friday shot takes a region, window or screen and copies it (Super+Shift+S).
+- friday translate: offline translation with Argos Translate, if installed.
+- Local AI gets a Tiny tier (Qwen3-0.6B) for 2 to 4 GB computers.
+- Your own OpenAI-compatible endpoint can be added as an opt-in tier.
+- The agent firewall holds sudo, piped installs, keys and login files even when an agent runs on its own.
+- Setup builds Brave and Zen from a reviewed recipe, not the latest.
+- The daemon no longer wakes five times a second when idle.
 ## 0.11.0
 - A desktop pet in the corner shows when FRIDAY is thinking; click it to ask, or drop a file on it. Mote by default, five more to pick, or none.
 - Eight new bar styles: rail, keystone, orbit, statusline, glaze, blade, taskbar and monolith.
