@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Services.UPower
 import Quickshell.Wayland
 import qs.common
 import qs.components
@@ -167,6 +168,26 @@ PanelWindow {
     timeout: 600
     enabled: pet.lives
     onIsIdleChanged: if (!isIdle) pet.life(["wake"])
+  }
+  // It notices the machine, not you or your content (switch: pet-reactions):
+  // the charger plugged in (a happy hop), unplugged or the network dropped
+  // (a small stir). Events only, never while another move plays, and at most
+  // once in five minutes.
+  property double lastReact: 0
+  function react(move) {
+    if (!pet.lives || !Config.featureOn("pet-reactions") || pet.egg || pet.hatchHold || pet.move !== "") return;
+    const now = Date.now();
+    if (now - pet.lastReact < 300000) return;
+    pet.lastReact = now;
+    pet.move = move;
+  }
+  Connections {
+    target: UPower
+    function onOnBatteryChanged() { pet.react(UPower.onBattery ? "idle" : "happy"); }
+  }
+  Connections {
+    target: Network
+    function onConnectedChanged() { if (!Network.connected) pet.react("idle"); }
   }
   Timer {
     id: hatchBeat
