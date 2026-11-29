@@ -154,13 +154,47 @@ pub struct Family {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Member {
     pub species: String,
-    /// Unix seconds; an egg until then.
+    /// Unix seconds: when the egg may hatch. 0 for a pet that never was an
+    /// egg here (an install that already showed it).
     pub hatch_at: i64,
+    /// Set when it hatched, which happens only while you are there.
+    #[serde(default)]
+    pub hatched: bool,
+    /// "Later": put aside, never hatches (and never expires) until taken out.
+    #[serde(default)]
+    pub dormant: bool,
+    /// "Turn the egg" is allowed once per egg.
+    #[serde(default)]
+    pub turned: bool,
 }
 
 impl Member {
-    pub fn is_egg(&self, now: i64) -> bool {
-        now < self.hatch_at
+    pub fn egg(species: &str, hatch_at: i64) -> Member {
+        Member {
+            species: species.into(),
+            hatch_at,
+            hatched: false,
+            dormant: false,
+            turned: false,
+        }
+    }
+
+    /// A pet that was never an egg here.
+    pub fn grown(species: &str) -> Member {
+        Member {
+            hatched: true,
+            ..Member::egg(species, 0)
+        }
+    }
+
+    /// Still an egg (waiting, put aside, or ready but not yet hatched).
+    pub fn is_egg(&self, _now: i64) -> bool {
+        !self.hatched && self.hatch_at != 0
+    }
+
+    /// Its time is up and it is not put aside; it hatches when you are there.
+    pub fn ready(&self, now: i64) -> bool {
+        self.is_egg(now) && !self.dormant && now >= self.hatch_at
     }
 }
 
@@ -199,22 +233,80 @@ pub fn start(f: &mut Family, now: i64, seed: u64, existing: Option<&str>) {
         return;
     }
     if let Some(s) = existing.filter(|s| SPECIES.contains(s)) {
-        f.members.push(Member {
-            species: s.into(),
-            hatch_at: 0,
-        });
+        f.members.push(Member::grown(s));
         f.active = s.into();
         f.last_gift = now;
         return;
     }
     if let Some(s) = pick_new(f, seed) {
-        f.members.push(Member {
-            species: s.into(),
-            hatch_at: now + HATCH_SECS,
-        });
+        f.members.push(Member::egg(s, now + HATCH_SECS));
         f.active = s.into();
         f.last_gift = now;
     }
+}
+
+/// An egg whose time is up hatches when you are there (`present`: you just
+/// came back, nothing is covering the pet). Returns the hatchling for the
+/// ceremony. Never while you are away: it waits, possibly for weeks.
+pub fn maybe_hatch(f: &mut Family, now: i64, present: bool) -> Option<String> {
+    if !present {
+        return None;
+    }
+    let m = f.members.iter_mut().find(|m| m.ready(now))?;
+    m.hatched = true;
+    Some(m.species.clone())
+}
+
+/// "Later": put an egg aside. It never hatches and never expires.
+pub fn later(f: &mut Family, species: &str) -> bool {
+    match f
+        .members
+        .iter_mut()
+        .find(|m| m.species == species && m.is_egg(0))
+    {
+        Some(m) => {
+            m.dormant = true;
+            true
+        }
+        None => false,
+    }
+}
+
+/// Take an egg out again: its three days start from now.
+pub fn take_out(f: &mut Family, species: &str, now: i64) -> bool {
+    match f
+        .members
+        .iter_mut()
+        .find(|m| m.species == species && m.is_egg(0))
+    {
+        Some(m) => {
+            m.dormant = false;
+            m.hatch_at = now + HATCH_SECS;
+            true
+        }
+        None => false,
+    }
+}
+
+/// "Turn the egg": a different species, once per egg, and the three days
+/// start again. Never the same species, never one you already have.
+pub fn turn(f: &mut Family, species: &str, now: i64, seed: u64) -> Option<String> {
+    let idx = f
+        .members
+        .iter()
+        .position(|m| m.species == species && m.is_egg(0) && !m.turned)?;
+    // Everyone already here is excluded, the egg's own species included.
+    let next = pick_new(f, seed)?;
+    let was_active = f.active == species;
+    let m = &mut f.members[idx];
+    m.species = next.into();
+    m.hatch_at = now + HATCH_SECS;
+    m.turned = true;
+    m.dormant = false;
+    if was_active {
+        f.active = next.into();
+    }
+    Some(next.to_string())
 }
 
 /// Days between visits at the soonest: about two a week at most.
@@ -251,6 +343,9 @@ pub struct DenEntry {
     pub egg: bool,
     pub active: bool,
     pub hatch_at: i64,
+    /// Put aside ("later"), and whether the one turn is still there.
+    pub dormant: bool,
+    pub can_turn: bool,
     pub stones: u32,
     pub finished: u32,
     pub mood: &'static str,
@@ -271,6 +366,8 @@ pub fn den(state_dir: &Path, f: &Family, now: i64) -> Vec<DenEntry> {
                 egg,
                 active: m.species == f.active,
                 hatch_at: m.hatch_at,
+                dormant: m.dormant,
+                can_turn: egg && !m.turned,
                 stones: l.stones,
                 finished: l.finished,
                 mood: mood_name(&l),
@@ -304,10 +401,7 @@ pub fn maybe_gift(f: &mut Family, active: &Life, now: i64, seed: u64) -> Option<
         return None;
     }
     let s = pick_new(f, seed)?;
-    f.members.push(Member {
-        species: s.into(),
-        hatch_at: now + HATCH_SECS,
-    });
+    f.members.push(Member::egg(s, now + HATCH_SECS));
     f.last_gift = now;
     Some(s)
 }
@@ -693,7 +787,14 @@ mod tests {
         start(&mut f, 1_000, 7, None);
         assert_eq!(f.members.len(), 1);
         assert!(f.members[0].is_egg(1_000));
-        assert!(!f.members[0].is_egg(1_000 + HATCH_SECS));
+        assert!(!f.members[0].ready(1_000 + HATCH_SECS - 1));
+        assert!(f.members[0].ready(1_000 + HATCH_SECS));
+        assert!(
+            maybe_hatch(&mut f, 1_000 + HATCH_SECS, false).is_none(),
+            "not while away"
+        );
+        assert!(maybe_hatch(&mut f, 1_000 + HATCH_SECS, true).is_some());
+        assert!(!f.members[0].is_egg(0));
         start(&mut f, 2_000, 9, None);
         assert_eq!(f.members.len(), 1, "start is once");
         let good = Life {
@@ -728,6 +829,10 @@ mod tests {
             "one egg at a time"
         );
         assert!(!switch(&mut f, s, t), "an egg cannot be switched to");
+        assert_eq!(
+            maybe_hatch(&mut f, t + HATCH_SECS, true).as_deref(),
+            Some(s)
+        );
         assert!(switch(&mut f, s, t + HATCH_SECS));
     }
 
@@ -743,6 +848,7 @@ mod tests {
         let mut t = 0;
         for i in 0..10 {
             t += GIFT_EVERY + HATCH_SECS;
+            maybe_hatch(&mut f, t, true);
             maybe_gift(&mut f, &good, t, i);
         }
         assert_eq!(f.members.len(), SPECIES.len());
@@ -881,10 +987,7 @@ mod tests {
         start(&mut f, 0, 1, Some("mote"));
         let t = 10 * 86_400;
         assert!(maybe_visit(&mut f, t, 12, 0).is_none(), "nobody to visit");
-        f.members.push(Member {
-            species: "kiri".into(),
-            hatch_at: 0,
-        });
+        f.members.push(Member::grown("kiri"));
         assert!(maybe_visit(&mut f, t, 12, 1).is_none(), "the seed said no");
         assert!(
             maybe_visit(&mut f, t, 3, 0).is_none(),
@@ -896,6 +999,7 @@ mod tests {
             "not again the next day"
         );
         assert!(maybe_visit(&mut f, t + VISIT_EVERY, 12, 0).is_some());
+        f.members[1].hatched = false;
         f.members[1].hatch_at = t * 3;
         f.last_visit = 0;
         assert!(
@@ -909,10 +1013,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("den-{}", std::process::id()));
         let mut f = Family::default();
         start(&mut f, 0, 1, Some("mote"));
-        f.members.push(Member {
-            species: "nox".into(),
-            hatch_at: 9_999_999,
-        });
+        f.members.push(Member::egg("nox", 9_999_999));
         let mut l = Life::new("mote");
         l.stones = 5;
         save(&dir, "mote", &l).unwrap();
@@ -926,5 +1027,42 @@ mod tests {
             "reading the den changes nothing"
         );
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_waiting_egg_can_be_put_aside_without_expiring_and_taken_out_again() {
+        let mut f = Family::default();
+        start(&mut f, 0, 1, None);
+        let sp = f.members[0].species.clone();
+        assert!(later(&mut f, &sp));
+        let far = 400 * 86_400;
+        assert!(
+            !f.members[0].ready(far),
+            "put aside: never ready, never expires"
+        );
+        assert!(maybe_hatch(&mut f, far, true).is_none());
+        assert!(take_out(&mut f, &sp, far));
+        assert!(
+            !f.members[0].ready(far + HATCH_SECS - 1),
+            "the clock restarts"
+        );
+        assert!(f.members[0].ready(far + HATCH_SECS));
+        assert!(!later(&mut f, "nox"), "not a member");
+    }
+
+    #[test]
+    fn turning_an_egg_gives_another_species_once() {
+        let mut f = Family::default();
+        start(&mut f, 0, 1, None);
+        let first = f.members[0].species.clone();
+        let second = turn(&mut f, &first, 500, 7).expect("turned");
+        assert_ne!(first, second);
+        assert_eq!(f.active, second, "the egg out is the one turned");
+        assert_eq!(f.members[0].hatch_at, 500 + HATCH_SECS);
+        assert!(turn(&mut f, &second, 600, 8).is_none(), "once per egg");
+        // A hatched pet cannot be turned.
+        let mut g = Family::default();
+        start(&mut g, 0, 1, Some("mote"));
+        assert!(turn(&mut g, "mote", 10, 3).is_none());
     }
 }

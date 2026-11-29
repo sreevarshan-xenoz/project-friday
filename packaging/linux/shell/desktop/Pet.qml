@@ -52,6 +52,7 @@ PanelWindow {
   property string pendingLine: ""
   property string mood: "calm"
   property double hatchAt: 0
+  property bool hatchHold: false
   // Its own tempo (percent of normal) and bubble patience, from the engine.
   property int tempo: 100
   property int persist: 7000
@@ -116,9 +117,12 @@ PanelWindow {
     const fam = (j.family || []).find(m => m.species === j.active);
     const wasEgg = pet.egg;
     pet.egg = !!(fam && fam.egg);
+    // It hatches only while you are there. The ceremony: the egg rocks, then
+    // two and a half seconds of nothing, then the pet and its first word.
+    if (j.hatched && j.hatched === j.active) { pet.hatchHold = true; hatchBeat.restart(); eggSway.start(); }
     pet.hatchAt = fam ? fam.hatch_at : 0;
     // The hatching moment: the egg rocks, then the pet says its first word.
-    if (wasEgg && !pet.egg) { pet.line = pet.debut[pet.species] || "hello."; bubbleHide.restart(); pet.move = "happy"; }
+    if (wasEgg && !pet.egg && !pet.hatchHold) { pet.say(pet.debut[pet.species] || "hello."); }
     if (!j.life) return;
     pet.stones = j.life.stones;
     pet.startRitual(j.life);
@@ -164,6 +168,11 @@ PanelWindow {
     enabled: pet.lives
     onIsIdleChanged: if (!isIdle) pet.life(["wake"])
   }
+  Timer {
+    id: hatchBeat
+    interval: 2500
+    onTriggered: { pet.hatchHold = false; pet.say(pet.debut[pet.species] || "hello."); }
+  }
   Timer { id: visitEnd; interval: 45000; onTriggered: pet.visitor = "" }
   Process {
     id: denCmd
@@ -173,6 +182,12 @@ PanelWindow {
     }
   }
   function toggleDen() { pet.denOpen = !pet.denOpen; if (pet.denOpen) denCmd.running = true; }
+  Process {
+    id: eggCmd
+    stdout: StdioCollector {
+      onStreamFinished: { pet.life(["wake"]); denCmd.running = true; }
+    }
+  }
   Process {
     id: switchCmd
     stdout: StdioCollector {
@@ -224,7 +239,7 @@ PanelWindow {
     height: pet.size
     anchors { right: parent.right; bottom: parent.bottom }
     clip: true
-    visible: !pet.egg
+    visible: !pet.egg && !pet.hatchHold
     opacity: Friday.mode === "offline" ? 0.55 : pet.mood === "sleepy" ? 0.8 : 1
     scale: tap.pressed ? 0.94 : drop.containsDrag ? 1.08 : 1
     Behavior on scale { NumberAnimation { duration: Theme.fast } }
@@ -242,7 +257,7 @@ PanelWindow {
 
   // An egg until it hatches: still, drawn here (no sheet to load).
   Rectangle {
-    visible: pet.egg
+    visible: pet.egg || pet.hatchHold
     width: 46
     height: 60
     anchors { horizontalCenter: hit.horizontalCenter; bottom: hit.bottom; bottomMargin: 10 }
@@ -349,6 +364,32 @@ PanelWindow {
             text: slot.modelData.egg ? "egg" : slot.modelData.species + (slot.modelData.active ? " •" : "")
             color: Theme.text
             font.pixelSize: Theme.fontS
+          }
+          Row {
+            visible: slot.modelData.egg
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: 6
+            Label {
+              text: slot.modelData.dormant ? "take out" : "later"
+              color: Theme.accent
+              font.pixelSize: Theme.fontS
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: { eggCmd.command = ["friday-ctl", "pet", "egg", slot.modelData.dormant ? "out" : "later", slot.modelData.species]; eggCmd.running = true; }
+              }
+            }
+            Label {
+              visible: slot.modelData.can_turn
+              text: "turn"
+              color: Theme.accent
+              font.pixelSize: Theme.fontS
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: { eggCmd.command = ["friday-ctl", "pet", "egg", "turn", slot.modelData.species]; eggCmd.running = true; }
+              }
+            }
           }
           Label {
             anchors.horizontalCenter: parent.horizontalCenter
