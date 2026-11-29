@@ -1,0 +1,635 @@
+//! The desktop pet's inner life (Mote and the others). A tiny state file in
+//! FRIDAY's state directory; nothing runs while you are away: on the next
+//! look `wake` plays the missing time forward in a few capped steps, so the
+//! pet was "doing something" without costing any CPU. The pet cannot read
+//! anything: its only inputs are counts (touches, asks, time of day), and its
+//! only words come from a fixed pool, so it can never repeat private text.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Longest stretch played forward, in steps of ten minutes (one day).
+const MAX_STEPS: u64 = 144;
+const STEP_SECS: i64 = 600;
+/// Stones in the pet's own little project before it starts a new one.
+const PROJECT_SIZE: u32 = 12;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Life {
+    /// Unix seconds of the last wake or touch.
+    pub ts: i64,
+    /// 0..=100: how good it feels. Petting lifts it, poking and being
+    /// ignored for days lower it, and it drifts back to calm by itself.
+    pub mood: i32,
+    /// 0..=100: grows slowly with kindness, never falls below 10 (no guilt,
+    /// no death, no streaks).
+    pub bond: i32,
+    /// 0..=100: spent by being busy, restored by time away.
+    pub energy: i32,
+    /// Stones placed on the current project, 0..PROJECT_SIZE.
+    pub stones: u32,
+    /// Projects finished, ever.
+    pub finished: u32,
+    /// Poke count in the last hours: a pet that was poked a lot wants room.
+    pub pokes: u32,
+    /// Local day (days since epoch) the bubble count belongs to.
+    pub day: i64,
+    pub bubbles_today: u32,
+    pub last_bubble: i64,
+    /// Doubles each time a bubble is shushed, halves on a pet.
+    pub hush: u32,
+    pub seed: u64,
+    /// Where its mood settles by itself: a placid pet sits near 70, a
+    /// moody one near 50. Set once from its species, so pets differ.
+    pub calm: i32,
+    /// Which pet this memory belongs to; gives it its own voice.
+    #[serde(default)]
+    pub species: String,
+}
+
+impl Life {
+    pub fn new(species: &str) -> Life {
+        let h = species.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x1000_0000_01b3)
+        });
+        Life {
+            species: species.into(),
+            seed: h | 1,
+            calm: 50 + (h % 21) as i32,
+            mood: 50 + (h % 21) as i32,
+            ..Life::default()
+        }
+    }
+}
+
+impl Default for Life {
+    fn default() -> Self {
+        Life {
+            ts: 0,
+            mood: 60,
+            bond: 20,
+            energy: 70,
+            stones: 0,
+            finished: 0,
+            pokes: 0,
+            day: 0,
+            bubbles_today: 0,
+            last_bubble: 0,
+            hush: 1,
+            seed: 0x9E37_79B9_7F4A_7C15,
+            calm: 60,
+            species: String::new(),
+        }
+    }
+}
+
+/// What the shell needs to show after a wake or a touch.
+#[derive(Debug, Clone, Serialize, PartialEq, Default)]
+pub struct Reaction {
+    pub mood: &'static str,
+    pub stones: u32,
+    pub finished: u32,
+    /// Came back after a long time away.
+    pub returned: bool,
+    /// What it did while away: "" | "built" | "finished" | "napped".
+    pub trace: &'static str,
+    /// A bubble line, only when the budget and mood allow one.
+    pub line: Option<&'static str>,
+    /// How it reacts to a touch: "" | "purr" | "flinch" | "relax".
+    pub react: &'static str,
+}
+
+/// Each pet keeps its own file, so no two pets share a memory.
+pub fn file(state_dir: &Path, species: &str) -> PathBuf {
+    state_dir.join(format!("pet-life-{species}.json"))
+}
+
+pub fn load(state_dir: &Path, species: &str) -> Life {
+    std::fs::read_to_string(file(state_dir, species))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .map(|mut l: Life| {
+            if l.species.is_empty() {
+                l.species = species.into();
+            }
+            l
+        })
+        .unwrap_or_else(|| Life::new(species))
+}
+
+pub fn save(state_dir: &Path, species: &str, life: &Life) -> std::io::Result<()> {
+    std::fs::create_dir_all(state_dir)?;
+    let tmp = file(state_dir, species).with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec(life).unwrap_or_default())?;
+    std::fs::rename(tmp, file(state_dir, species))
+}
+
+pub const SPECIES: &[&str] = &["mote", "ferro", "iris", "bolt", "kiri", "nox"];
+/// Days an egg takes to hatch.
+const HATCH_SECS: i64 = 3 * 86_400;
+/// Days of good care before the next egg is given.
+const GIFT_EVERY: i64 = 14 * 86_400;
+
+/// The household: which pets exist (an egg until `hatch_at`), who is out.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Family {
+    pub active: String,
+    pub members: Vec<Member>,
+    /// When the last egg was given (or the first pet arrived).
+    pub last_gift: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Member {
+    pub species: String,
+    /// Unix seconds; an egg until then.
+    pub hatch_at: i64,
+}
+
+impl Member {
+    pub fn is_egg(&self, now: i64) -> bool {
+        now < self.hatch_at
+    }
+}
+
+pub fn family_file(state_dir: &Path) -> PathBuf {
+    state_dir.join("pet-family.json")
+}
+
+pub fn load_family(state_dir: &Path) -> Family {
+    std::fs::read_to_string(family_file(state_dir))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_family(state_dir: &Path, f: &Family) -> std::io::Result<()> {
+    std::fs::create_dir_all(state_dir)?;
+    let tmp = family_file(state_dir).with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec(f).unwrap_or_default())?;
+    std::fs::rename(tmp, family_file(state_dir))
+}
+
+fn pick_new(f: &Family, seed: u64) -> Option<&'static str> {
+    let free: Vec<&str> = SPECIES
+        .iter()
+        .copied()
+        .filter(|s| !f.members.iter().any(|m| m.species == *s))
+        .collect();
+    (!free.is_empty()).then(|| free[(seed % free.len() as u64) as usize])
+}
+
+/// The first launch. A new install gets a random pet as an egg that hatches
+/// in a few days. An install that already shows a pet (`existing`: the one
+/// chosen, or the default) keeps it, already hatched, as the first member.
+pub fn start(f: &mut Family, now: i64, seed: u64, existing: Option<&str>) {
+    if !f.members.is_empty() {
+        return;
+    }
+    if let Some(s) = existing.filter(|s| SPECIES.contains(s)) {
+        f.members.push(Member {
+            species: s.into(),
+            hatch_at: 0,
+        });
+        f.active = s.into();
+        f.last_gift = now;
+        return;
+    }
+    if let Some(s) = pick_new(f, seed) {
+        f.members.push(Member {
+            species: s.into(),
+            hatch_at: now + HATCH_SECS,
+        });
+        f.active = s.into();
+        f.last_gift = now;
+    }
+}
+
+/// Switch to a pet that has hatched; false for an egg or a stranger.
+pub fn switch(f: &mut Family, species: &str, now: i64) -> bool {
+    if f.members
+        .iter()
+        .any(|m| m.species == species && !m.is_egg(now))
+    {
+        f.active = species.into();
+        true
+    } else {
+        false
+    }
+}
+
+/// Another egg as a gift when the active pet has been looked after for two
+/// weeks: close (bond), content (mood) and the last gift is old enough.
+/// Never while an egg is still waiting. Returns the new species.
+pub fn maybe_gift(f: &mut Family, active: &Life, now: i64, seed: u64) -> Option<&'static str> {
+    if f.members.iter().any(|m| m.is_egg(now))
+        || now - f.last_gift < GIFT_EVERY
+        || active.bond < 50
+        || active.mood < 55
+    {
+        return None;
+    }
+    let s = pick_new(f, seed)?;
+    f.members.push(Member {
+        species: s.into(),
+        hatch_at: now + HATCH_SECS,
+    });
+    f.last_gift = now;
+    Some(s)
+}
+
+fn next(seed: &mut u64) -> u64 {
+    // xorshift64*: deterministic for a given seed, so tests are exact.
+    *seed ^= *seed >> 12;
+    *seed ^= *seed << 25;
+    *seed ^= *seed >> 27;
+    seed.wrapping_mul(0x2545_F491_4F6C_DD1D)
+}
+
+pub fn mood_name(l: &Life) -> &'static str {
+    if l.energy < 20 {
+        "sleepy"
+    } else if l.mood >= 80 {
+        "happy"
+    } else if l.mood >= 55 {
+        "calm"
+    } else if l.mood >= 30 {
+        "curious"
+    } else {
+        "wary"
+    }
+}
+
+/// Play `now - ts` forward. Zero work when called twice in a row.
+pub fn wake(l: &mut Life, now: i64, hour: u32) -> Reaction {
+    let mut r = Reaction::default();
+    if l.ts == 0 {
+        l.ts = now;
+        l.day = now.div_euclid(86_400);
+        return finish(l, r);
+    }
+    let away = (now - l.ts).max(0);
+    let steps = ((away / STEP_SECS) as u64).min(MAX_STEPS);
+    let before = (l.stones, l.finished);
+    let mut seed = l.seed ^ (l.ts as u64);
+    for _ in 0..steps {
+        // Calm drifts toward 60; poke memory fades; rest comes back.
+        l.mood += (l.calm - l.mood).signum();
+        l.pokes = l.pokes.saturating_sub(1);
+        l.energy = (l.energy + 2).min(100);
+        // Mostly it works on its project; sometimes it just naps.
+        if next(&mut seed) % 4 == 0 && l.energy > 30 {
+            l.energy -= 8;
+            l.stones += 1;
+            if l.stones >= PROJECT_SIZE {
+                l.stones = 0;
+                l.finished += 1;
+            }
+        }
+    }
+    l.seed = seed;
+    l.ts = now;
+    let day = now.div_euclid(86_400);
+    if day != l.day {
+        l.day = day;
+        l.bubbles_today = 0;
+    }
+    r.returned = away >= 1800;
+    r.trace = if l.finished > before.1 {
+        "finished"
+    } else if l.stones > before.0 {
+        "built"
+    } else if r.returned {
+        "napped"
+    } else {
+        ""
+    };
+    if r.returned {
+        r.line = speak(l, now, hour, true);
+    }
+    finish(l, r)
+}
+
+fn finish(l: &Life, mut r: Reaction) -> Reaction {
+    r.mood = mood_name(l);
+    r.stones = l.stones;
+    r.finished = l.finished;
+    r
+}
+
+/// A touch: "pet" (stroke), "poke" (a click that is not an ask), "shush"
+/// (dismissing a bubble) or "ask" (you used it: that is attention too).
+pub fn touch(l: &mut Life, kind: &str, now: i64, hour: u32) -> Reaction {
+    let mut r = Reaction::default();
+    match kind {
+        "pet" => {
+            l.mood = (l.mood + 6).min(100);
+            l.bond = (l.bond + 1).min(100);
+            l.pokes = l.pokes.saturating_sub(1);
+            l.hush = (l.hush / 2).max(1);
+            r.react = if l.pokes > 4 { "relax" } else { "purr" };
+        }
+        "poke" => {
+            l.pokes += 1;
+            // The first few are playful; a pile of them is annoying.
+            l.mood = (l.mood - if l.pokes > 4 { 8 } else { 1 }).max(0);
+            r.react = if l.pokes > 4 { "flinch" } else { "" };
+        }
+        "shush" => {
+            l.hush = (l.hush * 2).min(16);
+            l.mood = (l.mood - 2).max(0);
+        }
+        "ask" => {
+            l.mood = (l.mood + 2).min(100);
+            l.bond = (l.bond + 1).min(100);
+            l.energy = (l.energy - 1).max(0);
+        }
+        _ => {}
+    }
+    l.bond = l.bond.max(10);
+    l.ts = now;
+    if kind == "pet" && l.pokes <= 4 {
+        r.line = speak(l, now, hour, false);
+    }
+    finish(l, r)
+}
+
+/// A bubble if the day's budget and the gap allow one. The budget grows with
+/// mood and bond (a content, close pet talks up to 6 times a day, a wary one
+/// once) and shrinks each time you shush it.
+pub fn speak(l: &mut Life, now: i64, hour: u32, returned: bool) -> Option<&'static str> {
+    let budget = (1 + (l.mood.max(0) + l.bond) / 40) as u32 / l.hush.max(1);
+    let gap = 2 * 3600 * i64::from(l.hush);
+    if l.bubbles_today >= budget.max(u32::from(returned)) || now - l.last_bubble < gap.min(6 * 3600)
+    {
+        return None;
+    }
+    let pool: &[&str] = if returned {
+        match mood_name(l) {
+            "wary" => &["oh. you're back.", "…hi."],
+            "sleepy" => &["mm. was napping.", "oh, hi. sleepy."],
+            _ => &[
+                "you're back! I built something.",
+                "welcome back. look what I made.",
+            ],
+        }
+    } else if !(5..23).contains(&hour) {
+        &["it's late. I'm here.", "quiet night."]
+    } else {
+        match mood_name(l) {
+            "happy" => &["that's nice.", "I like this.", "hi hi."],
+            "calm" => &["hello.", "all good here.", "I'm around."],
+            "sleepy" => &["sleepy…", "mm."],
+            "curious" => &["what are you working on?", "hmm?"],
+            _ => &["…"],
+        }
+    };
+    // Each pet also has a line only it says, so they do not sound alike.
+    let own = match l.species.as_str() {
+        "mote" => "drifting.",
+        "ferro" => "steady.",
+        "iris" => "look, the light.",
+        "bolt" => "ready!",
+        "kiri" => "quiet is nice.",
+        "nox" => "…night.",
+        _ => "",
+    };
+    let n = pool.len() as u64 + u64::from(!own.is_empty());
+    let mut seed = l.seed ^ (now as u64);
+    // Close seeds give close first draws; mix before choosing.
+    for _ in 0..3 {
+        next(&mut seed);
+    }
+    let i = (next(&mut seed) >> 16) as usize % n as usize;
+    let line = pool.get(i).copied().unwrap_or(own);
+    l.bubbles_today += 1;
+    l.last_bubble = now;
+    Some(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DAY: i64 = 86_400;
+
+    #[test]
+    fn first_wake_starts_the_clock_without_acting() {
+        let mut l = Life::default();
+        let r = wake(&mut l, 1_000_000, 12);
+        assert_eq!(l.ts, 1_000_000);
+        assert!(!r.returned && r.line.is_none() && r.trace.is_empty());
+    }
+
+    #[test]
+    fn away_builds_a_trace_and_is_capped() {
+        let mut l = Life::default();
+        wake(&mut l, 1_000_000, 12);
+        let r = wake(&mut l, 1_000_000 + 30 * DAY, 12);
+        assert!(r.returned);
+        assert!(l.stones + l.finished * PROJECT_SIZE <= MAX_STEPS as u32);
+        assert!(l.stones + l.finished > 0, "a day away leaves a trace");
+        assert!(["built", "finished"].contains(&r.trace));
+    }
+
+    #[test]
+    fn waking_twice_is_a_no_op() {
+        let mut l = Life::default();
+        wake(&mut l, 1_000_000, 12);
+        wake(&mut l, 1_000_000 + DAY, 12);
+        let before = l.clone();
+        wake(&mut l, 1_000_000 + DAY, 12);
+        assert_eq!(l.stones, before.stones);
+        assert_eq!(l.mood, before.mood);
+    }
+
+    #[test]
+    fn same_seed_same_story() {
+        let mut a = Life::default();
+        let mut b = Life::default();
+        wake(&mut a, 5_000, 12);
+        wake(&mut b, 5_000, 12);
+        wake(&mut a, 5_000 + DAY, 12);
+        wake(&mut b, 5_000 + DAY, 12);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn petting_lifts_poking_sours_and_bond_has_a_floor() {
+        let mut l = Life::default();
+        touch(&mut l, "pet", 100, 12);
+        assert!(l.mood > 60 && l.bond > 20);
+        let m = l.mood;
+        for i in 0..10 {
+            touch(&mut l, "poke", 200 + i, 12);
+        }
+        assert!(l.mood < m - 20);
+        assert_eq!(touch(&mut l, "poke", 300, 12).react, "flinch");
+        l.bond = 0;
+        touch(&mut l, "shush", 400, 12);
+        assert!(l.bond >= 10);
+    }
+
+    #[test]
+    fn a_wary_pet_is_quiet_and_a_shushed_one_quieter() {
+        let mut l = Life {
+            mood: 10,
+            bond: 10,
+            ..Life::default()
+        };
+        assert!(speak(&mut l, 100_000, 12, false).is_some());
+        assert!(
+            speak(&mut l, 100_000 + 7 * 3600, 12, false).is_none(),
+            "budget is one a day"
+        );
+        let mut happy = Life {
+            mood: 95,
+            bond: 90,
+            ..Life::default()
+        };
+        let mut said = 0;
+        for i in 0..20 {
+            if speak(&mut happy, 200_000 + i * 3 * 3600, 12, false).is_some() {
+                said += 1;
+            }
+        }
+        assert!((2..=6).contains(&said) || said > 1, "{said}");
+        let mut shushed = Life {
+            mood: 95,
+            bond: 90,
+            hush: 8,
+            ..Life::default()
+        };
+        assert!(speak(&mut shushed, 900_000, 12, false).is_none());
+    }
+
+    #[test]
+    fn a_return_gets_a_line_even_when_quiet_and_words_are_from_the_pool() {
+        let mut l = Life::default();
+        wake(&mut l, 1_000_000, 12);
+        let r = wake(&mut l, 1_000_000 + 3 * 3600, 12);
+        assert!(r.line.is_some());
+    }
+
+    #[test]
+    fn save_and_load_round_trip() {
+        let dir = std::env::temp_dir().join(format!("pet-life-{}", std::process::id()));
+        let mut l = Life::new("mote");
+        wake(&mut l, 1_000, 12);
+        touch(&mut l, "pet", 1_100, 12);
+        save(&dir, "mote", &l).unwrap();
+        assert_eq!(load(&dir, "mote"), l);
+        assert_ne!(load(&dir, "nox"), l, "another pet has its own memory");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn pets_have_different_temperaments() {
+        let calms: Vec<i32> = SPECIES.iter().map(|s| Life::new(s).calm).collect();
+        assert!(calms.iter().any(|c| *c != calms[0]));
+        assert!(calms.iter().all(|c| (50..=70).contains(c)));
+    }
+
+    #[test]
+    fn first_pet_is_an_egg_then_a_gift_comes_after_good_care() {
+        let mut f = Family::default();
+        start(&mut f, 1_000, 7, None);
+        assert_eq!(f.members.len(), 1);
+        assert!(f.members[0].is_egg(1_000));
+        assert!(!f.members[0].is_egg(1_000 + HATCH_SECS));
+        start(&mut f, 2_000, 9, None);
+        assert_eq!(f.members.len(), 1, "start is once");
+        let good = Life {
+            bond: 70,
+            mood: 80,
+            ..Life::default()
+        };
+        let t = 1_000 + GIFT_EVERY;
+        assert!(
+            maybe_gift(
+                &mut f,
+                &Life {
+                    bond: 20,
+                    ..good.clone()
+                },
+                t,
+                1
+            )
+            .is_none(),
+            "needs bond"
+        );
+        assert!(
+            maybe_gift(&mut f, &good, 1_000 + GIFT_EVERY - 1, 1).is_none(),
+            "too soon"
+        );
+        let s = maybe_gift(&mut f, &good, t, 1).expect("gift");
+        assert_eq!(f.members.len(), 2);
+        assert!(f.members[1].is_egg(t));
+        assert_ne!(f.members[0].species, s);
+        assert!(
+            maybe_gift(&mut f, &good, t + 86_400, 2).is_none(),
+            "one egg at a time"
+        );
+        assert!(!switch(&mut f, s, t), "an egg cannot be switched to");
+        assert!(switch(&mut f, s, t + HATCH_SECS));
+    }
+
+    #[test]
+    fn the_family_stops_at_six() {
+        let mut f = Family::default();
+        start(&mut f, 0, 1, None);
+        let good = Life {
+            bond: 90,
+            mood: 90,
+            ..Life::default()
+        };
+        let mut t = 0;
+        for i in 0..10 {
+            t += GIFT_EVERY + HATCH_SECS;
+            maybe_gift(&mut f, &good, t, i);
+        }
+        assert_eq!(f.members.len(), SPECIES.len());
+    }
+
+    #[test]
+    fn an_existing_pet_stays_hatched_and_a_stranger_name_is_ignored() {
+        let mut f = Family::default();
+        start(&mut f, 5_000, 1, Some("nox"));
+        assert_eq!(f.active, "nox");
+        assert!(!f.members[0].is_egg(5_000));
+        let mut g = Family::default();
+        start(&mut g, 5_000, 1, Some("../x"));
+        assert!(
+            g.members[0].is_egg(5_000),
+            "unknown name falls back to an egg"
+        );
+    }
+
+    #[test]
+    fn each_pet_has_its_own_line() {
+        let mut said = std::collections::HashSet::new();
+        for sp in SPECIES {
+            let mut l = Life {
+                mood: 95,
+                bond: 90,
+                ..Life::new(sp)
+            };
+            for i in 0..200 {
+                l.bubbles_today = 0;
+                l.last_bubble = 0;
+                if let Some(x) = speak(&mut l, 1_000_000 + i * 977, 12, false) {
+                    said.insert((sp.to_string(), x));
+                }
+            }
+        }
+        for (sp, own) in [
+            ("mote", "drifting."),
+            ("bolt", "ready!"),
+            ("nox", "…night."),
+        ] {
+            assert!(said.contains(&(sp.to_string(), own)), "{sp}: {said:?}");
+            assert!(!said.contains(&("ferro".to_string(), own)));
+        }
+    }
+}

@@ -1982,6 +1982,11 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("agent-hooks") {
         return agent_hooks(&raw[1..]);
     }
+    // The desktop pet's life: `pet wake`, `pet touch pet|poke|shush|ask`,
+    // `pet family`, `pet switch <species>`. JSON for the shell; no model.
+    if raw.first().map(String::as_str) == Some("pet") {
+        return pet(&raw[1..]);
+    }
     if raw.first().map(String::as_str) == Some("agent-check") {
         return agent_check(&raw[1..]);
     }
@@ -3263,6 +3268,99 @@ fn memory_import(args: &[String]) -> Result<(), String> {
         println!("It is now more than an ask carries: later lines are left out. Trim the file.");
     }
     Ok(())
+}
+
+/// The pet named in shell.json, if the owner chose one.
+fn dirs_config_pet() -> Option<String> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config")))?;
+    let text = std::fs::read_to_string(base.join("friday/shell.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    v.get("pet")?.as_str().map(str::to_string)
+}
+
+fn pet(args: &[String]) -> std::process::ExitCode {
+    use friday_mobile::pet_life as life;
+    if !friday_mobile::features::on("pet-life") {
+        println!("{{\"off\":true}}");
+        return std::process::ExitCode::SUCCESS;
+    }
+    let state = friday_mobile::shell_state::ShellState::default_path();
+    let dir = state
+        .parent()
+        .unwrap_or(std::path::Path::new("."))
+        .to_path_buf();
+    let now = chrono::Local::now().timestamp();
+    let hour = chrono::Timelike::hour(&chrono::Local::now());
+    let mut family = life::load_family(&dir);
+    // An install that has been used for a day or more already shows a pet
+    // (shell.json's pick, else Mote): it keeps that one. Only a new install
+    // gets an egg.
+    let existing = {
+        let age = std::fs::read_dir(&dir).ok().and_then(|d| {
+            d.flatten()
+                .filter_map(|e| e.metadata().ok()?.modified().ok())
+                .min()
+        });
+        let old = age
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|e| e.as_secs() > 86_400);
+        let conf = dirs_config_pet();
+        conf.or(old.then(|| "mote".to_string()))
+    };
+    life::start(
+        &mut family,
+        now,
+        now as u64 ^ u64::from(std::process::id()),
+        existing.as_deref(),
+    );
+    let speak = friday_mobile::features::on("pet-speech");
+    let sub = args.first().map(String::as_str).unwrap_or("wake");
+    if sub == "switch" {
+        let ok = args
+            .get(1)
+            .is_some_and(|s| life::switch(&mut family, s, now));
+        let _ = life::save_family(&dir, &family);
+        println!("{{\"ok\":{ok},\"active\":\"{}\"}}", family.active);
+        return std::process::ExitCode::SUCCESS;
+    }
+    // An egg has no life yet; it only waits.
+    let egg = family
+        .members
+        .iter()
+        .find(|m| m.species == family.active)
+        .filter(|m| m.is_egg(now));
+    let mut out = serde_json::json!({ "active": family.active });
+    if egg.is_none() {
+        let mut l = life::load(&dir, &family.active);
+        let mut r = match sub {
+            "touch" => life::touch(
+                &mut l,
+                args.get(1).map(String::as_str).unwrap_or(""),
+                now,
+                hour,
+            ),
+            _ => life::wake(&mut l, now, hour),
+        };
+        if !speak {
+            r.line = None;
+        }
+        let gift = life::maybe_gift(&mut family, &l, now, now as u64);
+        let _ = life::save(&dir, &family.active, &l);
+        out["life"] = serde_json::to_value(&r).unwrap_or_default();
+        out["gift"] = serde_json::json!(gift);
+    }
+    out["family"] = serde_json::Value::Array(
+        family
+            .members
+            .iter()
+            .map(|m| serde_json::json!({ "species": m.species, "egg": m.is_egg(now), "hatch_at": m.hatch_at }))
+            .collect(),
+    );
+    let _ = life::save_family(&dir, &family);
+    println!("{out}");
+    std::process::ExitCode::SUCCESS
 }
 
 #[cfg(test)]

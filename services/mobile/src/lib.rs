@@ -44,6 +44,7 @@ pub mod mcp_servers;
 pub mod model_jobs;
 pub mod offline_proof;
 pub mod page_read;
+pub mod pet_life;
 pub mod probe;
 pub mod project;
 pub mod protocol;
