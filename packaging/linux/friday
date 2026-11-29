@@ -5287,6 +5287,7 @@ friday_local_ai_bench() {
 FRIDAY_FEATURES="whats-new|After an update, one card says what changed and which switches are new
 meeting-notes|A call's decisions and to-dos are kept with your answers, found by friday answers search
 free-tiers|Public free models you turned on (friday free-tiers) can answer (off: none of them is used)
+task-failure-alerts|A standing task that fails without an answer (would not start, crashed, ran 10 minutes) still tells you
 agent-holds-phone|A coding agent run waiting for your OK asks your phone too (FRIDAY Mobile, with Answer my questions on); the first answer counts
 small-kv-cache|On a computer with under 6 GB of memory, local AI (llama.cpp) keeps its context in 8 bits: about 400 MB less, a slower first answer
 free-tiers-everywhere|Public free models you turned on answer every ask, the screen and selections too (off: only plain typed questions with nothing added)

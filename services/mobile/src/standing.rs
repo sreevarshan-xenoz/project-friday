@@ -596,13 +596,68 @@ impl Runner for FridayAsk {
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true)
             .spawn();
-        match child {
-            Ok(mut c) => {
-                let _ = tokio::time::timeout(Duration::from_secs(10 * 60), c.wait()).await;
+        let end = match child {
+            Ok(mut c) => match tokio::time::timeout(Duration::from_secs(10 * 60), c.wait()).await {
+                Ok(Ok(status)) => match status.code() {
+                    Some(code) => RunEnd::Exited(code),
+                    None => RunEnd::Killed,
+                },
+                Ok(Err(_)) => RunEnd::Killed,
+                // Dropped here, so kill_on_drop stops it.
+                Err(_) => RunEnd::TimedOut,
+            },
+            Err(e) => {
+                tracing::warn!("[standing] couldn't run friday ask: {e}");
+                RunEnd::NotStarted
             }
-            Err(e) => tracing::warn!("[standing] couldn't run friday ask: {e}"),
+        };
+        if let Some(why) = unsaid_failure(end) {
+            if crate::features::on("task-failure-alerts") {
+                tell_failure(goal, why);
+            }
         }
     }
+}
+
+/// How a standing task's `friday ask` ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunEnd {
+    NotStarted,
+    Exited(i32),
+    Killed,
+    TimedOut,
+}
+
+/// What to tell the person when a task's run failed in a way `friday ask`
+/// could not say itself; `None` when it ran to the end (its answer, or its
+/// own failure, already came as a notification). A quiet task that fails
+/// still reaches you.
+pub(crate) fn unsaid_failure(end: RunEnd) -> Option<&'static str> {
+    match end {
+        RunEnd::Exited(_) => None,
+        RunEnd::NotStarted => Some("FRIDAY couldn't start it (is the friday command installed?)"),
+        RunEnd::Killed => Some("it stopped before it finished"),
+        RunEnd::TimedOut => Some("it ran for 10 minutes without an answer and was stopped"),
+    }
+}
+
+/// A notification that a standing task failed, best effort (Linux).
+fn tell_failure(goal: &str, why: &str) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let short: String = goal.chars().take(120).collect();
+    let _ = std::process::Command::new("notify-send")
+        .args([
+            "--app-name=FRIDAY",
+            "--urgency=critical",
+            "A standing task failed",
+        ])
+        .arg(format!("{short}\n{why}. friday tasks lists it."))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 /// Where the daemon leaves due goals for the tray to ask (Windows).
@@ -1606,5 +1661,19 @@ mod tests {
         assert!(!path.exists());
         let empty = ask_tool(r#"{"op":"list"}"#, &path).await;
         assert!(empty.output.contains("No standing tasks yet"));
+    }
+
+    #[test]
+    fn a_task_that_fails_unsaid_still_reaches_you() {
+        assert_eq!(unsaid_failure(RunEnd::Exited(0)), None);
+        // friday ask told its own failure already.
+        assert_eq!(unsaid_failure(RunEnd::Exited(1)), None);
+        assert!(unsaid_failure(RunEnd::NotStarted)
+            .unwrap()
+            .contains("couldn't start"));
+        assert!(unsaid_failure(RunEnd::Killed).is_some());
+        assert!(unsaid_failure(RunEnd::TimedOut)
+            .unwrap()
+            .contains("10 minutes"));
     }
 }
