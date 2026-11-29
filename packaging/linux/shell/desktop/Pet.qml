@@ -41,6 +41,8 @@ PanelWindow {
   property string line: ""
   property int stones: 0
   property string mood: "calm"
+  property double hatchAt: 0
+  readonly property var debut: ({ mote: "…oh. hello.", ferro: "online.", iris: "so bright!", bolt: "ready!", kiri: "mm. hi.", nox: "…too bright." })
   readonly property bool lives: Config.featureOn("pet-life")
   readonly property string species: lives && lifeSpecies !== "" ? lifeSpecies : Config.pet
   readonly property string dir: Qt.resolvedUrl("../pets/" + species + "/")
@@ -82,7 +84,11 @@ PanelWindow {
     if (j.off || !j.active) return;
     pet.lifeSpecies = j.active;
     const fam = (j.family || []).find(m => m.species === j.active);
+    const wasEgg = pet.egg;
     pet.egg = !!(fam && fam.egg);
+    pet.hatchAt = fam ? fam.hatch_at : 0;
+    // The hatching moment: the egg rocks, then the pet says its first word.
+    if (wasEgg && !pet.egg) { pet.line = pet.debut[pet.species] || "hello."; bubbleHide.restart(); pet.move = "happy"; }
     if (!j.life) return;
     pet.stones = j.life.stones;
     pet.mood = j.life.mood;
@@ -176,6 +182,18 @@ PanelWindow {
     radius: 23
     color: Theme.accent
     opacity: 0.85
+    id: eggShape
+    transformOrigin: Item.Bottom
+    // Warms as hatching nears (a binding, no timer).
+    border.width: 2
+    border.color: Qt.rgba(1, 1, 1, Math.max(0, Math.min(0.7, 1 - (pet.hatchAt - Date.now() / 1000) / 259200)))
+    SequentialAnimation on rotation {
+      id: eggSway
+      running: false
+      NumberAnimation { to: -5; duration: 90 }
+      NumberAnimation { to: 5; duration: 90 }
+      NumberAnimation { to: 0; duration: 90 }
+    }
     Rectangle { x: 12; y: 16; width: 8; height: 8; radius: 4; color: Theme.bg; opacity: 0.5 }
     Rectangle { x: 26; y: 32; width: 6; height: 6; radius: 3; color: Theme.bg; opacity: 0.5 }
   }
@@ -233,10 +251,12 @@ PanelWindow {
       if (path > 260 && now - lastPet > 20000) {
         path = 0; lastPet = now;
         pet.life(["touch", "pet"]);
+        if (pet.egg) eggSway.start();
       }
     }
     onExited: lastX = -1
     onClicked: m => {
+      if (pet.egg) eggSway.start();
       if (m.button === Qt.RightButton) pet.life(["touch", "poke"]);
       else Quickshell.execDetached(["friday", "ask"]);
     }

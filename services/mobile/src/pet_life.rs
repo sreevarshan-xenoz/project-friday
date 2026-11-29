@@ -43,6 +43,9 @@ pub struct Life {
     /// Where its mood settles by itself: a placid pet sits near 70, a
     /// moody one near 50. Set once from its species, so pets differ.
     pub calm: i32,
+    /// Which pet this memory belongs to; gives it its own voice.
+    #[serde(default)]
+    pub species: String,
 }
 
 impl Life {
@@ -51,6 +54,7 @@ impl Life {
             (h ^ u64::from(b)).wrapping_mul(0x1000_0000_01b3)
         });
         Life {
+            species: species.into(),
             seed: h | 1,
             calm: 50 + (h % 21) as i32,
             mood: 50 + (h % 21) as i32,
@@ -75,6 +79,7 @@ impl Default for Life {
             hush: 1,
             seed: 0x9E37_79B9_7F4A_7C15,
             calm: 60,
+            species: String::new(),
         }
     }
 }
@@ -104,6 +109,12 @@ pub fn load(state_dir: &Path, species: &str) -> Life {
     std::fs::read_to_string(file(state_dir, species))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
+        .map(|mut l: Life| {
+            if l.species.is_empty() {
+                l.species = species.into();
+            }
+            l
+        })
         .unwrap_or_else(|| Life::new(species))
 }
 
@@ -374,8 +385,24 @@ pub fn speak(l: &mut Life, now: i64, hour: u32, returned: bool) -> Option<&'stat
             _ => &["…"],
         }
     };
+    // Each pet also has a line only it says, so they do not sound alike.
+    let own = match l.species.as_str() {
+        "mote" => "drifting.",
+        "ferro" => "steady.",
+        "iris" => "look, the light.",
+        "bolt" => "ready!",
+        "kiri" => "quiet is nice.",
+        "nox" => "…night.",
+        _ => "",
+    };
+    let n = pool.len() as u64 + u64::from(!own.is_empty());
     let mut seed = l.seed ^ (now as u64);
-    let line = pool[(next(&mut seed) % pool.len() as u64) as usize];
+    // Close seeds give close first draws; mix before choosing.
+    for _ in 0..3 {
+        next(&mut seed);
+    }
+    let i = (next(&mut seed) >> 16) as usize % n as usize;
+    let line = pool.get(i).copied().unwrap_or(own);
     l.bubbles_today += 1;
     l.last_bubble = now;
     Some(line)
@@ -577,5 +604,32 @@ mod tests {
             g.members[0].is_egg(5_000),
             "unknown name falls back to an egg"
         );
+    }
+
+    #[test]
+    fn each_pet_has_its_own_line() {
+        let mut said = std::collections::HashSet::new();
+        for sp in SPECIES {
+            let mut l = Life {
+                mood: 95,
+                bond: 90,
+                ..Life::new(sp)
+            };
+            for i in 0..200 {
+                l.bubbles_today = 0;
+                l.last_bubble = 0;
+                if let Some(x) = speak(&mut l, 1_000_000 + i * 977, 12, false) {
+                    said.insert((sp.to_string(), x));
+                }
+            }
+        }
+        for (sp, own) in [
+            ("mote", "drifting."),
+            ("bolt", "ready!"),
+            ("nox", "…night."),
+        ] {
+            assert!(said.contains(&(sp.to_string(), own)), "{sp}: {said:?}");
+            assert!(!said.contains(&("ferro".to_string(), own)));
+        }
     }
 }

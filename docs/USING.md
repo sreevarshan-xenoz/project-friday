@@ -267,6 +267,10 @@ restart FRIDAY (`systemctl --user restart friday-linux-daemon`).
 
 FRIDAY Shell works with a screen reader (Orca) and the keyboard: every button, switch, slider and Settings page says what it is and whether it's on, Tab moves between them, and Enter or Space presses them. For high contrast, `friday shell palette contrast` (or Super+N → Look) gives black, white text and edges, a yellow accent and no see-through glass; window borders follow it. `friday shell palette core` goes back.
 
+### The desktop pet's life
+
+The pet lives its own small life (switch: `friday feature pet-life off`). A new install starts with a random pet as an egg that hatches in about three days; an install that already shows a pet keeps it. While you are away it works on a little project of its own (a row of stones beside it) and says so when you come back. Move the pointer back and forth over it to pet it; a right click pokes it (a pile of pokes makes it flinch and sour). It speaks a few times a day by its mood and how close you are, from fixed lines (switch: `pet-speech`); dismiss a bubble with a click and it speaks less. After about two weeks of good care it gives you another egg, one at a time, up to six pets; each pet keeps its own memory and has its own voice. `friday-ctl pet switch <name>` picks a hatched one. It never reads your screen or files, and it never makes you feel bad: its bond never falls to nothing.
+
 ## The launcher
 
 Click the grid in the bar. Type to find an app, one of FRIDAY's quick commands
