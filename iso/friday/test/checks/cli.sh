@@ -2138,6 +2138,17 @@ contains "local command says nothing was sent" "$(cat "$LOG")" "nothing was sent
 if grep -q "friday-ctl" "$LOG"; then fail "a local command went to the daemon"; else pass "a local command never reaches the daemon"; fi
 : >"$LOG"; bash "$F" ask "timer 1 min"; sleep 0.3
 contains "timer: set" "$(cat "$state/last-answer.md")" "Timer set for 1 minute."
+tf="${XDG_STATE_HOME:-$HOME/.local/state}/friday/timers"
+contains "timer: shown as a countdown card" "$(cat "$tf")" "1 minute timer"
+: >"$LOG"; bash "$F" ask "remind me in 2 min to stretch"; sleep 0.3
+contains "remind me in: said" "$(cat "$state/last-answer.md")" "I'll remind you in 2 minutes to stretch."
+contains "remind me in: on the card with what to do" "$(cat "$tf")" "stretch"
+contains "friday timers lists them" "$(bash "$F" timers)" "stretch"
+p=$(awk -F'\t' '/stretch/ {print $2}' "$tf")
+contains "friday timers cancel stops one" "$(bash "$F" timers cancel "$p")" "Timer cancelled."
+if grep -q stretch "$tf"; then fail "a cancelled timer stayed on the card"; else pass "a cancelled timer leaves the card"; fi
+refuse "friday timers cancel refuses a number it doesn't know" bash "$F" timers cancel 1
+for p in $(cut -f2 "$tf"); do kill "$p" 2>/dev/null; done; : >"$tf"
 : >"$LOG"; bash "$F" ask "What did I miss?"; sleep 0.3
 contains "what did I miss: the brief, from FRIDAY's own records" "$(cat "$state/last-answer.md")" 'opencode finished "fix the tests"'
 if grep -q "^friday-ctl " "$LOG"; then fail "what did I miss went to the model"; else pass "what did I miss asks no model"; fi

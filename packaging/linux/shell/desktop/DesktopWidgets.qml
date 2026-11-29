@@ -37,6 +37,7 @@ PanelWindow {
     Region { item: fridayCard }
     Region { item: systemCard }
     Region { item: mediaCard.visible ? mediaCard : null }
+    Region { item: timerCard.visible ? timerCard : null }
   }
 
   Item {
@@ -301,5 +302,85 @@ PanelWindow {
         }
       }
     }
+
+    // ---- Timers and reminders ("remind me in 20 min to stretch"): a
+    // countdown while one runs, with a cancel button (switch: timer-card).
+    // It ticks once a second only while there is something to count.
+    DeskCard {
+      id: timerCard
+      key: "timers"
+      homeX: 0.98; homeY: 0.05
+      visible: Config.featureOn("timer-card") && timers.length > 0
+      implicitWidth: 260
+      width: implicitWidth
+      height: timerCol.implicitHeight + 28
+      property var timers: []
+      property real now: Date.now() / 1000
+      function parse(t) {
+        const rows = [];
+        for (const line of t.split("\n")) {
+          const f = line.split("\t");
+          if (f.length >= 3 && Number(f[0]) > 0) rows.push({ end: Number(f[0]), pid: f[1], label: f.slice(2).join(" ").trim() });
+        }
+        timerCard.timers = rows;
+        timerCard.now = Date.now() / 1000;
+      }
+      function left(end) {
+        const s = Math.max(0, Math.round(end - timerCard.now));
+        const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+        return (h > 0 ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(r).padStart(2, "0");
+      }
+      FileView {
+        path: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/friday/timers"
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: timerCard.parse(text())
+        onLoadFailed: timerCard.timers = []
+      }
+      Timer {
+        interval: 1000
+        repeat: true
+        running: timerCard.visible
+        onTriggered: timerCard.now = Date.now() / 1000
+      }
+      Process { id: cancelTimer }
+      ColumnLayout {
+        id: timerCol
+        x: 16; y: 14
+        width: timerCard.width - 32
+        spacing: 6
+        Repeater {
+          model: timerCard.timers
+          RowLayout {
+            required property var modelData
+            Layout.fillWidth: true
+            spacing: 8
+            Label {
+              text: timerCard.left(modelData.end)
+              font.family: Theme.mono
+              font.pixelSize: Theme.fontL
+              color: Theme.accent
+            }
+            Label {
+              Layout.fillWidth: true
+              text: modelData.label
+              elide: Text.ElideRight
+              color: Theme.subtext
+            }
+            IconButton {
+              tooltip: "Cancel"
+              icon: Icons.close
+              size: 24
+              onClicked: {
+                cancelTimer.command = ["friday", "timers", "cancel", modelData.pid];
+                cancelTimer.running = true;
+              }
+            }
+          }
+        }
+      }
+    }
+
   }
 }

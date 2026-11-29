@@ -54,6 +54,7 @@ Autonomous Agent & Cognitive Loop:
   friday recall [status|on|off|keep 3h|24h|7d]  Keep the text of windows you look at, here
                                    only, so you can ask "what was that…" (off forgets it)
   friday clips [status|on|off|pick] Keep the last 200 texts you copy; Super+Ctrl+V pastes one
+  friday timers [list|cancel <pid>]  The running timers and reminders ("remind me in 20 min to …"), or stop one
   friday translate <from> <to> [text] Translate on this computer with Argos Translate, if installed (set <from> <to> adds it to the selection menu)
   friday clipguard [watch]         Clear a password or key left on the clipboard after 2 minutes
   friday snippet add|rm|list       Text you paste often, by name (;name in Super+Ctrl+V)
@@ -3208,9 +3209,16 @@ friday_local_command() {
     n=${BASH_REMATCH[4]}; unit=${BASH_REMATCH[5]}
     case "$unit" in s*) secs=$n; label="$n second" ;; m*) secs=$((n * 60)); label="$n minute" ;; *) secs=$((n * 3600)); label="$n hour" ;; esac
     (( n == 1 )) || label="${label}s"
-    ( sleep "$secs"; notify-send -a FRIDAY -u critical "Timer" "$label is up." ) </dev/null >/dev/null 2>&1 &
-    disown 2>/dev/null || true
+    friday_timer_start "$secs" "$label timer" "$label is up."
     echo "Timer set for $label."
+  elif [[ "$q" =~ ^remind\ me\ in\ ([0-9]+)\ ?(s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hours?)(\ to\ (.+))?$ ]]; then
+    n=${BASH_REMATCH[1]}; unit=${BASH_REMATCH[2]}; what=${BASH_REMATCH[4]}
+    case "$unit" in s*) secs=$n; label="$n second" ;; m*) secs=$((n * 60)); label="$n minute" ;; *) secs=$((n * 3600)); label="$n hour" ;; esac
+    # Longer than 6 hours: a standing task (it survives a restart), as before.
+    (( secs <= 21600 )) || return 1
+    (( n == 1 )) || label="${label}s"
+    friday_timer_start "$secs" "${what:-$label}" "${what:-$label is up.}"
+    echo "I'll remind you in $label${what:+ to $what}."
   elif friday_feature_on instant-answers && command -v qalc >/dev/null 2>&1 && expr=$(friday_calc_expr "$q") \
       && out=$(timeout 3 qalc -t -- "$expr" </dev/null 2>/dev/null) && [ -n "$out" ] \
       && { [[ "$expr" != *" to "* ]] || [[ "$out" == *"${expr##* to }"* ]]; }; then
@@ -5287,6 +5295,7 @@ friday_local_ai_bench() {
 FRIDAY_FEATURES="whats-new|After an update, one card says what changed and which switches are new
 meeting-notes|A call's decisions and to-dos are kept with your answers, found by friday answers search
 free-tiers|Public free models you turned on (friday free-tiers) can answer (off: none of them is used)
+timer-card|A running timer or reminder shows as a countdown card on the desktop, with a cancel button
 task-failure-alerts|A standing task that fails without an answer (would not start, crashed, ran 10 minutes) still tells you
 agent-holds-phone|A coding agent run waiting for your OK asks your phone too (FRIDAY Mobile, with Answer my questions on); the first answer counts
 pet-agents|The pet shows when a coding agent run waits for your OK, and says when one ends
@@ -5408,6 +5417,44 @@ friday_context_prompts() {
   friday_feature_on mentions || return 1
   sed '/^[[:space:]]*#/d' "${XDG_CONFIG_HOME:-$HOME/.config}/friday/prompts" 2>/dev/null \
     | grep -E '(^|[[:space:]])@(clip|screen|tab|web|file)([[:space:]]|$)'
+}
+# A timer or reminder: a notification after <secs>, and a line in the timers
+# file (end time, pid, label) while it runs, which FRIDAY Shell shows as a
+# countdown card (switch: timer-card) with a cancel button.
+friday_timer_file() { echo "${XDG_STATE_HOME:-$HOME/.local/state}/friday/timers"; }
+friday_timer_start() {
+  local secs="$1" label="$2" body="$3" f end
+  f=$(friday_timer_file); mkdir -p "$(dirname "$f")"
+  end=$(( $(date +%s) + secs ))
+  (
+    sleep "$secs"
+    notify-send -a FRIDAY -u critical "Timer" "$body"
+    # Its own line goes; the others stay.
+    sed -i "/^$end\t$BASHPID\t/d" "$f" 2>/dev/null || true
+  ) </dev/null >/dev/null 2>&1 &
+  printf '%s\t%s\t%s\n' "$end" "$!" "$(printf '%s' "$label" | tr '\t\n' '  ' | cut -c1-80)" >>"$f"
+  disown 2>/dev/null || true
+}
+# `friday timers [list|cancel <pid>]`: the running timers and reminders, or
+# stop one (only a pid the timers file names).
+friday_timers() {
+  local f now end pid label
+  f=$(friday_timer_file); now=$(date +%s)
+  case "${1:-list}" in
+    list)
+      [ -s "$f" ] || { echo "No timers running."; return 0; }
+      while IFS=$'\t' read -r end pid label; do
+        (( end > now )) && printf '%s  %s left  (cancel: friday timers cancel %s)\n' "$label" "$(( (end - now + 59) / 60 )) min" "$pid"
+      done <"$f" ;;
+    cancel)
+      pid=${2:-}
+      [[ "$pid" =~ ^[0-9]+$ ]] && grep -qP "^[0-9]+\t$pid\t" "$f" 2>/dev/null \
+        || { echo "No timer with that number (friday timers lists them)." >&2; return 1; }
+      kill "$pid" 2>/dev/null || true
+      sed -i "/^[0-9]*\t$pid\t/d" "$f"
+      echo "Timer cancelled." ;;
+    *) echo "Usage: friday timers [list|cancel <pid>]" >&2; return 2 ;;
+  esac
 }
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
 friday_feature() {
@@ -7605,6 +7652,7 @@ $offer"
     shift
     friday_term_watch "$@"
     ;;
+  timers) shift; friday_timers "$@" ;;
   translate)
     shift
     friday_translate "$@"
