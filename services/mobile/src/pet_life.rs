@@ -146,6 +146,9 @@ pub struct Family {
     pub members: Vec<Member>,
     /// When the last egg was given (or the first pet arrived).
     pub last_gift: i64,
+    /// When a sibling last came by for a visit.
+    #[serde(default)]
+    pub last_visit: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -212,6 +215,68 @@ pub fn start(f: &mut Family, now: i64, seed: u64, existing: Option<&str>) {
         f.active = s.into();
         f.last_gift = now;
     }
+}
+
+/// Days between visits at the soonest: about two a week at most.
+const VISIT_EVERY: i64 = 3 * 86_400;
+
+/// A rare visit: a hatched sibling comes by for a little while. Only when
+/// two or more have hatched, the pet out is awake, the last visit is days
+/// old, and a seeded one-in-three says so; the shell shows it only when
+/// nothing else (a screen share, quiet mode) has hidden the pet. Returns the
+/// visitor.
+pub fn maybe_visit(f: &mut Family, now: i64, hour: u32, seed: u64) -> Option<String> {
+    if now - f.last_visit < VISIT_EVERY || !temperament(&f.active).awake_at(hour) || seed % 3 != 0 {
+        return None;
+    }
+    let others: Vec<&Member> = f
+        .members
+        .iter()
+        .filter(|m| m.species != f.active && !m.is_egg(now))
+        .collect();
+    if others.is_empty() {
+        return None;
+    }
+    let v = others[((seed / 3) % others.len() as u64) as usize]
+        .species
+        .clone();
+    f.last_visit = now;
+    Some(v)
+}
+
+/// One row of the den: how a pet is doing, read without advancing its time.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DenEntry {
+    pub species: String,
+    pub egg: bool,
+    pub active: bool,
+    pub hatch_at: i64,
+    pub stones: u32,
+    pub finished: u32,
+    pub mood: &'static str,
+}
+
+pub fn den(state_dir: &Path, f: &Family, now: i64) -> Vec<DenEntry> {
+    f.members
+        .iter()
+        .map(|m| {
+            let egg = m.is_egg(now);
+            let l = if egg {
+                Life::new(&m.species)
+            } else {
+                load(state_dir, &m.species)
+            };
+            DenEntry {
+                species: m.species.clone(),
+                egg,
+                active: m.species == f.active,
+                hatch_at: m.hatch_at,
+                stones: l.stones,
+                finished: l.finished,
+                mood: mood_name(&l),
+            }
+        })
+        .collect()
 }
 
 /// Switch to a pet that has hatched; false for an egg or a stranger.
@@ -808,5 +873,58 @@ mod tests {
         let again = wake(&mut l, 1_000_000 + DAY + 60, 12);
         assert!(!again.returned, "a minute later nothing is replayed");
         assert_eq!(again.from_stones, again.stones);
+    }
+
+    #[test]
+    fn visits_are_rare_need_a_sibling_and_an_awake_pet() {
+        let mut f = Family::default();
+        start(&mut f, 0, 1, Some("mote"));
+        let t = 10 * 86_400;
+        assert!(maybe_visit(&mut f, t, 12, 0).is_none(), "nobody to visit");
+        f.members.push(Member {
+            species: "kiri".into(),
+            hatch_at: 0,
+        });
+        assert!(maybe_visit(&mut f, t, 12, 1).is_none(), "the seed said no");
+        assert!(
+            maybe_visit(&mut f, t, 3, 0).is_none(),
+            "mote is asleep at 3"
+        );
+        assert_eq!(maybe_visit(&mut f, t, 12, 0).as_deref(), Some("kiri"));
+        assert!(
+            maybe_visit(&mut f, t + 86_400, 12, 0).is_none(),
+            "not again the next day"
+        );
+        assert!(maybe_visit(&mut f, t + VISIT_EVERY, 12, 0).is_some());
+        f.members[1].hatch_at = t * 3;
+        f.last_visit = 0;
+        assert!(
+            maybe_visit(&mut f, t, 12, 0).is_none(),
+            "an egg does not visit"
+        );
+    }
+
+    #[test]
+    fn the_den_lists_everyone_without_advancing_anyone() {
+        let dir = std::env::temp_dir().join(format!("den-{}", std::process::id()));
+        let mut f = Family::default();
+        start(&mut f, 0, 1, Some("mote"));
+        f.members.push(Member {
+            species: "nox".into(),
+            hatch_at: 9_999_999,
+        });
+        let mut l = Life::new("mote");
+        l.stones = 5;
+        save(&dir, "mote", &l).unwrap();
+        let d = den(&dir, &f, 100);
+        assert_eq!(d.len(), 2);
+        assert!(d[0].active && d[0].stones == 5 && !d[0].egg);
+        assert!(d[1].egg && d[1].stones == 0);
+        assert_eq!(
+            load(&dir, "mote").ts,
+            l.ts,
+            "reading the den changes nothing"
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 }

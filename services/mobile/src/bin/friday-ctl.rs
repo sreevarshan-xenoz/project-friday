@@ -3325,6 +3325,11 @@ fn pet(args: &[String]) -> std::process::ExitCode {
         println!("{{\"ok\":{ok},\"active\":\"{}\"}}", family.active);
         return std::process::ExitCode::SUCCESS;
     }
+    if sub == "den" {
+        let rows = life::den(&dir, &family, now);
+        println!("{}", serde_json::to_string(&rows).unwrap_or_default());
+        return std::process::ExitCode::SUCCESS;
+    }
     // An egg has no life yet; it only waits.
     let egg = family
         .members
@@ -3350,6 +3355,10 @@ fn pet(args: &[String]) -> std::process::ExitCode {
         let _ = life::save(&dir, &family.active, &l);
         out["life"] = serde_json::to_value(&r).unwrap_or_default();
         out["gift"] = serde_json::json!(gift);
+        // A rare sibling visit, only when the shell asks on a plain wake.
+        if sub == "wake" {
+            out["visit"] = serde_json::json!(life::maybe_visit(&mut family, now, hour, now as u64));
+        }
     }
     out["family"] = serde_json::Value::Array(
         family

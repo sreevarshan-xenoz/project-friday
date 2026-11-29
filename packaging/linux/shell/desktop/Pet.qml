@@ -43,6 +43,11 @@ PanelWindow {
   // The stones as shown: after a long absence they are placed one by one
   // (the return ritual) before the pet says anything.
   property int shown: 0
+  // The den (middle click): a shelf of everyone, open on purpose.
+  property bool denOpen: false
+  property var denData: []
+  // A rare sibling visit: its still pose beside the pet for a while.
+  property string visitor: ""
   property var ritualSteps: []
   property string pendingLine: ""
   property string mood: "calm"
@@ -65,9 +70,9 @@ PanelWindow {
   margins.bottom: (Config.dock ? 24 : 0) + (Theme.barAtBottom ? Theme.barReach + Theme.gap : Theme.gap * 2)
   // Room above and left of the pet for a bubble and the stones; only the
   // pet's square (and the bubble while shown) takes the pointer.
-  implicitWidth: size + 120
-  implicitHeight: size + 52
-  mask: Region { item: hit; Region { item: bubble.visible ? bubble : hit } }
+  implicitWidth: size + 330
+  implicitHeight: size + 140
+  mask: Region { item: hit; Region { item: bubble.visible ? bubble : hit } Region { item: denCard.visible ? denCard : hit } }
   exclusionMode: ExclusionMode.Ignore
   color: "transparent"
   WlrLayershell.namespace: "friday-pet"
@@ -106,6 +111,7 @@ PanelWindow {
   }
   function applyLife(j) {
     if (j.off || !j.active) return;
+    if (j.visit && !pet.egg) { pet.visitor = j.visit; visitEnd.restart(); pet.say(j.visit + " came by."); }
     pet.lifeSpecies = j.active;
     const fam = (j.family || []).find(m => m.species === j.active);
     const wasEgg = pet.egg;
@@ -157,6 +163,21 @@ PanelWindow {
     timeout: 600
     enabled: pet.lives
     onIsIdleChanged: if (!isIdle) pet.life(["wake"])
+  }
+  Timer { id: visitEnd; interval: 45000; onTriggered: pet.visitor = "" }
+  Process {
+    id: denCmd
+    command: ["friday-ctl", "pet", "den"]
+    stdout: StdioCollector {
+      onStreamFinished: { try { pet.denData = JSON.parse(text); } catch (e) {} }
+    }
+  }
+  function toggleDen() { pet.denOpen = !pet.denOpen; if (pet.denOpen) denCmd.running = true; }
+  Process {
+    id: switchCmd
+    stdout: StdioCollector {
+      onStreamFinished: { pet.life(["wake"]); denCmd.running = true; }
+    }
   }
   Timer { id: bubbleHide; interval: pet.persist; onTriggered: pet.line = "" }
   SequentialAnimation {
@@ -255,6 +276,92 @@ PanelWindow {
     }
   }
 
+  // The visitor, still: its idle pose, no animation.
+  Item {
+    visible: pet.visitor !== "" && !pet.egg
+    width: 72
+    height: 72
+    clip: true
+    anchors { right: hit.left; rightMargin: 10; bottom: hit.bottom }
+    Image {
+      source: pet.visitor === "" ? "" : Qt.resolvedUrl("../pets/" + pet.visitor + "/idle.png")
+      width: 72 * 8
+      height: 72 * pet.frames / 8
+      sourceSize.width: pet.cell * 8
+      smooth: true
+      mipmap: true
+    }
+  }
+
+  // The den: everyone on a shelf, as still poses (nothing animates while it
+  // is open, nothing is loaded while it is shut). Click a hatched pet to
+  // bring it out. Middle click on the pet opens and shuts it.
+  Rectangle {
+    id: denCard
+    visible: pet.denOpen
+    anchors { right: hit.right; bottom: hit.top; bottomMargin: bubble.visible ? bubble.height + 8 : 8 }
+    width: denRow.implicitWidth + 24
+    height: denRow.implicitHeight + 20
+    radius: Theme.round(height > 100 ? 18 : height)
+    color: Theme.surface
+    Row {
+      id: denRow
+      anchors.centerIn: parent
+      spacing: 10
+      Repeater {
+        model: pet.denData
+        Column {
+          id: slot
+          required property var modelData
+          spacing: 2
+          opacity: modelData.active ? 1 : 0.85
+          Item {
+            width: 56
+            height: 56
+            clip: true
+            Image {
+              visible: !slot.modelData.egg
+              source: Qt.resolvedUrl("../pets/" + slot.modelData.species + "/idle.png")
+              width: 56 * 8
+              height: 56 * pet.frames / 8
+              sourceSize.width: pet.cell * 8
+              smooth: true
+              mipmap: true
+            }
+            Rectangle {
+              visible: slot.modelData.egg
+              width: 30
+              height: 40
+              radius: 15
+              anchors.centerIn: parent
+              color: Theme.accent
+              opacity: 0.8
+            }
+            MouseArea {
+              anchors.fill: parent
+              enabled: !slot.modelData.egg && !slot.modelData.active
+              cursorShape: Qt.PointingHandCursor
+              onClicked: { switchCmd.command = ["friday-ctl", "pet", "switch", slot.modelData.species]; switchCmd.running = true; }
+            }
+          }
+          Label {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: slot.modelData.egg ? "egg" : slot.modelData.species + (slot.modelData.active ? " •" : "")
+            color: Theme.text
+            font.pixelSize: Theme.fontS
+          }
+          Label {
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: !slot.modelData.egg
+            text: slot.modelData.stones + " stones"
+            color: Theme.subtext
+            font.pixelSize: Theme.fontS
+          }
+        }
+      }
+    }
+  }
+
   // A bubble above it; a click dismisses it (it speaks less after that).
   Rectangle {
     id: bubble
@@ -283,7 +390,7 @@ PanelWindow {
     id: tap
     anchors.fill: hit
     hoverEnabled: true
-    acceptedButtons: Qt.LeftButton | Qt.RightButton
+    acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
     cursorShape: Qt.PointingHandCursor
     property real lastX: -1
     property real path: 0
@@ -303,6 +410,7 @@ PanelWindow {
     onExited: lastX = -1
     onClicked: m => {
       if (pet.egg) eggSway.start();
+      if (m.button === Qt.MiddleButton) { pet.toggleDen(); return; }
       if (m.button === Qt.RightButton) pet.life(["touch", "poke"]);
       else Quickshell.execDetached(["friday", "ask"]);
     }
