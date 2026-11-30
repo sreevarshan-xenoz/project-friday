@@ -1848,6 +1848,32 @@ contains "off works for a server taken out of the file" "$(bash "$F" mcp off dem
 if grep -qx demo "$local_s_on"; then fail "the removed server stayed on"; else pass "and it is off"; fi
 rm -f "$local_s_cfg" "$local_s_on"
 
+echo "MCP import"
+imp_oc="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json"
+mkdir -p "$(dirname "$imp_oc")"
+echo '{"mcpServers": {"files": {"command": "/usr/bin/mcp-files", "args": ["--root", "/srv"], "env": {"FILES_TOKEN": "s3cr3t-value"}}, "web": {"type": "http", "url": "https://example.com/mcp"}}}' >"$HOME/.claude.json"
+echo '{"mcp": {"notes": {"type": "local", "command": ["notes-mcp", "--quiet"], "environment": {"NOTES_KEY": "k3y-value"}}, "far": {"type": "remote", "url": "https://example.com"}}}' >"$imp_oc"
+imp_out=$(cd "$HOME" && bash "$F" mcp import 2>&1)
+contains "import finds a Claude Code server" "$imp_out" "files: mcp-files, 2 arguments, 1 env values (not shown)"
+contains "and an OpenCode one" "$imp_out" "notes: notes-mcp, 1 arguments, 1 env values (not shown)"
+contains "and says how to add them" "$imp_out" "friday mcp import --apply"
+if grep -q "web\|far\|s3cr3t\|k3y-value\|/srv" <<<"$imp_out"; then fail "import showed a URL server, a secret or an argument: $imp_out"; else pass "no URL servers, secrets or arguments shown"; fi
+if [ -e "$local_s_cfg" ]; then fail "the preview wrote the servers file"; else pass "the preview changes nothing"; fi
+contains "apply adds them" "$(cd "$HOME" && bash "$F" mcp import --apply)" "Added, switched off"
+contains "the servers file is owner-only" "$(stat -c %a "$local_s_cfg")" "600"
+contains "the env value is carried over" "$(jq -r '.mcpServers.files.env.FILES_TOKEN' "$local_s_cfg")" "s3cr3t-value"
+contains "OpenCode's command array is split" "$(jq -c '.mcpServers.notes | [.command, .args]' "$local_s_cfg")" '["notes-mcp",["--quiet"]]'
+contains "imported servers start off" "$(bash "$F" mcp servers)" "notes                off"
+contains "a second import finds nothing new" "$(cd "$HOME" && bash "$F" mcp import)" "No new MCP servers"
+echo '{"mcpServers": {"files": {"command": "mine"}}}' >"$local_s_cfg"
+(cd "$HOME" && bash "$F" mcp import --apply >/dev/null)
+contains "a server you already have keeps yours" "$(jq -r '.mcpServers.files.command' "$local_s_cfg")" "mine"
+echo 'not json' >"$local_s_cfg"
+refuse "a broken servers file is not overwritten" bash "$F" mcp import --apply
+contains "and is left as it was" "$(cat "$local_s_cfg")" "not json"
+refuse "import takes only --apply" bash "$F" mcp import --now
+rm -f "$local_s_cfg" "$local_s_on" "$imp_oc" "$HOME/.claude.json"
+
 echo "that was wrong: a repro without the text"
 rm -rf "$state/repros"
 : >"$LOG"; bash "$F" ask "what is the capital of peru"; sleep 0.3
