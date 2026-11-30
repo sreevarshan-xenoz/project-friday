@@ -119,6 +119,17 @@ pub fn current(state_dir: &Path, now: i64) -> Option<Presence> {
     read_raw(state_dir).filter(|p| now - p.updated <= STALE)
 }
 
+/// Why the person should not be interrupted with a question right now: on a
+/// call, or the quiet contract is on. The word is for a log line.
+pub fn hold_reason(state_dir: &Path, now: i64) -> Option<&'static str> {
+    if crate::shell_state::quiet_flag_in(state_dir).exists() {
+        return Some("quiet is on");
+    }
+    current(state_dir, now)
+        .filter(|p| p.state == "in-call")
+        .map(|_| "on a call")
+}
+
 /// One plain line for `friday presence`.
 pub fn describe(p: Option<&Presence>, now: i64) -> String {
     let Some(p) = p else {
@@ -193,6 +204,19 @@ mod tests {
         assert!(current(&d, 1000 + STALE).is_some());
         assert!(current(&d, 1000 + STALE + 1).is_none());
         assert!(current(&dir("none"), 5).is_none());
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn a_call_or_quiet_holds_a_question_back() {
+        let d = dir("hold");
+        assert_eq!(hold_reason(&d, 100), None);
+        report(&d, "kitty", false, true, 100).unwrap();
+        assert_eq!(hold_reason(&d, 100), Some("on a call"));
+        report(&d, "kitty", false, false, 110).unwrap();
+        assert_eq!(hold_reason(&d, 110), None);
+        std::fs::write(crate::shell_state::quiet_flag_in(&d), "").unwrap();
+        assert_eq!(hold_reason(&d, 110), Some("quiet is on"));
         std::fs::remove_dir_all(d).ok();
     }
 
