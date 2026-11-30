@@ -2,6 +2,17 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.13.0
+- Coding agents: a run waiting for your OK asks your phone too (FRIDAY Mobile); the pet shows it waiting and says when one ends.
+- friday sync hand gives a coding agent job to another of your machines, encrypted and signed; friday sync jobs starts it there.
+- A standing task that fails without an answer still tells you.
+- "remind me in 20 min to …", with a countdown card on the desktop you can cancel.
+- Your prompts that use @clip, @screen, @tab, @web or @file show in the plain Super+Y list.
+- friday storage shows what FRIDAY keeps by size; friday agents tidy drops copies of runs that ended long ago.
+- friday mcp import brings in the MCP servers you set up in Claude Code or OpenCode, switched off; with many tools on, the model picks one by name first (fewer tokens).
+- friday week: the last seven days in numbers.
+- friday shell pet add: your own pet, three sprite sheets.
+- Local AI on a computer under 6 GB keeps its context in 8 bits: about 400 MB less.
 ## 0.12.0
 - The pet lives: it has a mood, a private project, an egg and a family; stroke it, and it speaks now and then in its own voice. Each pet has its own temperament, and eggs hatch only while you are there.
 - The den (middle click), rare sibling visits, and a return ritual when the pet comes back.
