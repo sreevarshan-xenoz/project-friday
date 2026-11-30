@@ -75,6 +75,16 @@ pub fn plain_model_error(raw: &str) -> String {
                 (on Windows: AI provider in the tray menu)."
             .to_string();
     }
+    // Only a local model server was left to try (the free providers had just
+    // refused for their limits), and it isn't running: "check your internet"
+    // would send the person the wrong way.
+    if has(&["localhost", "127.0.0.1"]) && has(&["connection refused", "actively refused"]) {
+        return "Couldn't reach your local model server, and no other AI provider could \
+                answer just now: free ones may be busy (wait a minute and try again), or \
+                start your local server (Ollama or llama.cpp), or choose another provider \
+                with `friday setup-ai` (on Windows: AI provider in the tray menu)."
+            .to_string();
+    }
     if has(&[
         "error sending request",
         "connection refused",
@@ -143,7 +153,19 @@ mod tests {
     fn model_errors_become_one_plain_sentence() {
         let unreachable = "HTTP request failed: error sending request for url \
             (http://127.0.0.1:9/v1/chat/completions): tcp connect error: Connection refused";
-        assert!(plain_model_error(unreachable).starts_with("Couldn't reach your AI provider"));
+        // A local server that is down, by itself, is said to be the local server.
+        let local = plain_model_error(unreachable);
+        assert!(
+            local.starts_with("Couldn't reach your local model server"),
+            "{local}"
+        );
+        // Both repro classifiers (bash and the tray) key on the word "reach".
+        assert!(local.to_lowercase().contains("reach"));
+        assert!(local.contains("free ones may be busy"));
+        // A remote provider that can't be reached is still about the connection.
+        let remote = "HTTP request failed: error sending request for url \
+            (https://api.example.com/v1/chat/completions): dns error: failed to lookup address";
+        assert!(plain_model_error(remote).starts_with("Couldn't reach your AI provider"));
         assert!(plain_model_error("request timed out: no answer for 15s")
             .contains("didn't answer in time"));
         assert!(plain_model_error("No eligible providers for this request.")
