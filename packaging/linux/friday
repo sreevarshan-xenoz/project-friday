@@ -2447,7 +2447,8 @@ EOF2
 
 # `friday mcp [allow|deny <tool>]`: other AI apps (Claude Desktop, editors…)
 # can use FRIDAY as an MCP server, `friday-ctl mcp`. Each tool is off until
-# allowed here: friday_thoughts, friday_timeline, friday_ask.
+# allowed here: friday_thoughts, friday_timeline, friday_ask. `friday mcp import`
+# brings in servers set up in Claude Code or OpenCode, switched off.
 friday_mcp() {
   local file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/mcp-allow" tool="${2:-}" t
   local servers_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/mcp-servers.json"
@@ -2511,7 +2512,56 @@ friday_mcp() {
       else
         echo "Denied $tool."
       fi ;;
-    *) echo "Usage: friday mcp [servers | on|off <name> | allow|deny <tool>]" >&2; return 1 ;;
+    import)
+      # Servers already set up in Claude Code (~/.claude.json, ./.mcp.json) and
+      # OpenCode, as FRIDAY's {command, args, env}. Only local commands: a URL
+      # server isn't something FRIDAY starts. Preview first; --apply adds the
+      # new names, switched off. Arguments and env values are never printed.
+      friday_feature_on mcp-import || { echo "friday mcp import is switched off (friday feature on mcp-import)." >&2; return 1; }
+      local apply=false found src file json new
+      [ "${2:-}" = --apply ] && apply=true
+      [ -z "${2:-}" ] || $apply || { echo "Usage: friday mcp import [--apply]" >&2; return 1; }
+      if [ -s "$servers_file" ] && ! jq -e 'type == "object"' "$servers_file" >/dev/null 2>&1; then
+        echo "friday mcp import: $servers_file isn't valid JSON; fix it first." >&2
+        return 1
+      fi
+      found='{}'
+      for src in "claude:$HOME/.claude.json" "claude:$PWD/.mcp.json" \
+          "opencode:${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json"; do
+        file="${src#*:}"
+        [ -s "$file" ] || continue
+        if [ "${src%%:*}" = claude ]; then
+          json=$(jq -c '.mcpServers // {} | with_entries(select(.value.command | type == "string")
+            | .value = {command: .value.command, args: (.value.args // []), env: (.value.env // {})})' "$file" 2>/dev/null) || json='{}'
+        else
+          json=$(jq -c '.mcp // {} | with_entries(select((.value.type // "local") == "local" and (.value.command | type == "array") and (.value.command | length) > 0)
+            | .value = {command: .value.command[0], args: .value.command[1:], env: (.value.environment // {})})' "$file" 2>/dev/null) || json='{}'
+        fi
+        [ -n "$json" ] || json='{}'
+        found=$(jq -c --argjson add "$json" '. + $add' <<<"$found")
+      done
+      new=$(jq -c --slurpfile have <(cat "$servers_file" 2>/dev/null || echo '{}') \
+        'with_entries(select((($have[0] // {}).mcpServers // {})[.key] == null))' <<<"$found")
+      if [ "$new" = '{}' ]; then
+        echo "No new MCP servers found in Claude Code or OpenCode."
+        return 0
+      fi
+      jq -r 'to_entries[] | "  \(.key): \(.value.command | split("/") | last), \(.value.args | length) arguments, \(.value.env | length) env values (not shown)"' <<<"$new"
+      if ! $apply; then
+        echo "Add them, switched off: friday mcp import --apply"
+        return 0
+      fi
+      mkdir -p "$(dirname "$servers_file")"
+      (
+        umask 077
+        if [ -s "$servers_file" ]; then
+          jq --argjson new "$new" '.mcpServers = ((.mcpServers // {}) + $new)' "$servers_file" >"$servers_file.tmp"
+        else
+          jq -n --argjson new "$new" '{mcpServers: $new}' >"$servers_file.tmp"
+        fi && mv -f "$servers_file.tmp" "$servers_file"
+      ) || { rm -f "$servers_file.tmp"; return 1; }
+      echo "Added, switched off. Turn one on: friday mcp on <name>" ;;
+    *) echo "Usage: friday mcp [servers | import [--apply] | on|off <name> | allow|deny <tool>]" >&2; return 1 ;;
   esac
 }
 
@@ -5302,6 +5352,7 @@ free-tiers|Public free models you turned on (friday free-tiers) can answer (off:
 timer-card|A running timer or reminder shows as a countdown card on the desktop, with a cancel button
 task-failure-alerts|A standing task that fails without an answer (would not start, crashed, ran 10 minutes) still tells you
 agent-holds-phone|A coding agent run waiting for your OK asks your phone too (FRIDAY Mobile, with Answer my questions on); the first answer counts
+mcp-import|friday mcp import brings in the MCP servers you set up in Claude Code or OpenCode, switched off
 pet-agents|The pet shows when a coding agent run waits for your OK, and says when one ends
 small-kv-cache|On a computer with under 6 GB of memory, local AI (llama.cpp) keeps its context in 8 bits: about 400 MB less, a slower first answer
 free-tiers-everywhere|Public free models you turned on answer every ask, the screen and selections too (off: only plain typed questions with nothing added)
