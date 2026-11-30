@@ -148,6 +148,7 @@ Autonomous Agent & Cognitive Loop:
   friday voice talk-over [on|off|status]  Talk over a spoken answer to stop it and ask (echo cancellation)
                                    FRIDAY answers out loud, in a voice made on this computer
   friday say "text"                Say something now (friday say --stop to stop)
+  friday job [show|hide]           Show or hide the windows FRIDAY opened in the background for a job
   friday presence                  What FRIDAY thinks you are doing now: working in an app, on a call, away
   friday quiet [on|off|toggle]     Quiet contract: the pet hides, no bubbles, no spoken answers (Super+Alt+Z)
   friday hold start|end --type     Voice typing: Super+Shift+Y, hold and speak, the words are typed where you are
@@ -5539,6 +5540,7 @@ bar-resources|FRIDAY Shell's bar shows how much CPU and memory are in use (warni
 desktop-pet|FRIDAY Shell's desktop pet in the bottom-right corner (friday shell pet picks which)
 quick-transforms|A selection that is a JWT, a timestamp, a colour, base64, JSON, a cron line or percent-encoded text is decoded on your computer with no model (a quick action in friday ask --selection)
 offline-translate|Translate a selection or text on your computer with Argos Translate, if you installed it (friday translate); nothing is sent and FRIDAY bundles no models
+job-workspace|When you ask FRIDAY to work in the background, the apps it opens wait in a hidden workspace instead of covering your screen (friday job show to look)
 presence|FRIDAY knows coarsely what you are doing (the app in front, on a call, away) from window and microphone events, never a title or content, and keeps it on this computer
 etiquette|The desktop pet steps aside while an app reads a video stream (a screen share, a camera) and during do-not-disturb, and comes back without a word
 pet-eggs|The pet may gift you another egg after weeks of good care (off: you keep the pets you have)
@@ -8203,6 +8205,17 @@ $offer"
       toggle) if [ -e "$flag" ]; then rm -f "$flag"; echo "Quiet: off."; else mkdir -p "${flag%/*}" && : >"$flag"; friday-ctl say --stop >/dev/null 2>&1 || true; echo "Quiet: on (friday quiet off to end it)."; fi ;;
       status) [ -e "$flag" ] && echo on || echo off ;;
       *) echo "Usage: friday quiet [on|off|toggle|status]" >&2; exit 1 ;;
+    esac
+    ;;
+  job)
+    # Look in on the windows FRIDAY opened for a job you handed off: they wait
+    # in a hidden workspace; this shows or hides it.
+    case "${2:-show}" in
+      show|hide|toggle)
+        hyprctl dispatch 'hl.dsp.workspace.toggle_special("friday-job")' 2>&1 | grep -qi "error\|invalid\|unknown" \
+          && hyprctl dispatch togglespecialworkspace friday-job >/dev/null 2>&1
+        exit 0 ;;
+      *) echo "Usage: friday job [show|hide]" >&2; exit 1 ;;
     esac
     ;;
   presence)

@@ -670,6 +670,11 @@ contains "friday presence asks the daemon tool" "$(cat "$LOG.argv")" "presence"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday presence"
 contains "and has its switch" "$(bash "$F" feature list 2>&1)" "presence"
 
+echo "job workspace"
+contains "friday job is in the help" "$(bash "$F" help 2>&1)" "friday job"
+contains "the job workspace has its switch" "$(bash "$F" feature list 2>&1)" "job-workspace"
+out=$(bash "$F" job bogus 2>&1); contains "friday job refuses an unknown word" "$out" "Usage: friday job"
+
 echo "suggestions for the app you're in"
 printf '#!/bin/bash\necho "hyprctl $*" >> %q\n[[ "$*" == "activewindow -j" ]] && printf %%s "$HYPR_WIN"\nexit 0\n' "$LOG" >"$S/hyprctl"; chmod +x "$S/hyprctl"
 printf '#!/bin/bash\ncat >%q\necho "$PICK"\n' "$W/menu.txt" >"$S/fuzzel"

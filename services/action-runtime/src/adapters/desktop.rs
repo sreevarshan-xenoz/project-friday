@@ -412,7 +412,9 @@ impl DesktopAdapter {
             }
             "launch_app" => {
                 let app = p("app").ok_or("name the app to launch")?;
-                self.launch(app)
+                let background =
+                    req.parameters.get("background").and_then(Value::as_bool) == Some(true);
+                self.launch(app, background)
             }
             "find_app" => {
                 let query =
@@ -527,7 +529,7 @@ impl DesktopAdapter {
 
     /// Launch by desktop-entry id (`firefox`, `org.gnome.Nautilus`) through
     /// `gtk-launch`; failing that, by an executable's bare name.
-    fn launch(&self, app: &str) -> Result<Value, String> {
+    fn launch(&self, app: &str, background: bool) -> Result<Value, String> {
         let bare = |a: &str| {
             !a.is_empty()
                 && a.chars()
@@ -536,13 +538,50 @@ impl DesktopAdapter {
         if !bare(app) {
             return Err("launch an app by its name (like firefox), not a command line".into());
         }
-        if self.exec.run("gtk-launch", &[app.into()]).is_ok() {
+        let before: Vec<String> = if background {
+            self.windows()?.into_iter().map(|w| w.address).collect()
+        } else {
+            Vec::new()
+        };
+        if self.exec.run("gtk-launch", &[app.into()]).is_err() {
+            self.exec_app(app)?;
+        }
+        if !background {
             return Ok(json!({"launched": app}));
         }
-        self.exec_app(app)?;
-        Ok(json!({"launched": app}))
+        // A job's windows wait in a hidden workspace: look for the new
+        // window for a few seconds and move it there without a focus change.
+        for _ in 0..BACKGROUND_TRIES {
+            std::thread::sleep(std::time::Duration::from_millis(BACKGROUND_WAIT_MS));
+            let new: Vec<Window> = self
+                .windows()?
+                .into_iter()
+                .filter(|w| !before.contains(&w.address))
+                .collect();
+            if !new.is_empty() {
+                for w in &new {
+                    self.move_to_workspace(&w.address, JOB_WORKSPACE)?;
+                }
+                return Ok(json!({"launched": app, "background": true,
+                    "workspace": JOB_WORKSPACE, "moved": new.len()}));
+            }
+        }
+        Ok(json!({"launched": app, "background": true,
+            "note": "no window showed up to move; it may open later in front"}))
     }
 }
+
+/// Where a job's windows wait (a special workspace: not on screen until the
+/// person toggles it).
+const JOB_WORKSPACE: &str = "special:friday-job";
+#[cfg(not(test))]
+const BACKGROUND_TRIES: u32 = 12;
+#[cfg(test)]
+const BACKGROUND_TRIES: u32 = 2;
+#[cfg(not(test))]
+const BACKGROUND_WAIT_MS: u64 = 500;
+#[cfg(test)]
+const BACKGROUND_WAIT_MS: u64 = 0;
 
 /// How long a closed window gets to go before it's looked for again.
 #[cfg(not(test))]
@@ -675,6 +714,8 @@ mod tests {
         closed: Mutex<Vec<String>>,
         stuck: Vec<&'static str>,
         focused: Mutex<String>,
+        /// An app was started: its window is now in the list.
+        launched: Mutex<bool>,
     }
 
     impl Stub {
@@ -689,6 +730,7 @@ mod tests {
                 closed: Mutex::new(Vec::new()),
                 stuck: Vec::new(),
                 focused: Mutex::new(String::new()),
+                launched: Mutex::new(false),
             })
         }
         /// An older Hyprland, which takes the classic dispatch syntax.
@@ -702,6 +744,7 @@ mod tests {
                 closed: Mutex::new(Vec::new()),
                 stuck: Vec::new(),
                 focused: Mutex::new(String::new()),
+                launched: Mutex::new(false),
             })
         }
         /// A Hyprland that refuses every dispatch.
@@ -715,6 +758,7 @@ mod tests {
                 closed: Mutex::new(Vec::new()),
                 stuck: Vec::new(),
                 focused: Mutex::new(String::new()),
+                launched: Mutex::new(false),
             })
         }
         fn calls(&self) -> Vec<String> {
@@ -739,6 +783,7 @@ mod tests {
                 closed: Mutex::new(Vec::new()),
                 stuck: stuck.to_vec(),
                 focused: Mutex::new(String::new()),
+                launched: Mutex::new(false),
             })
         }
     }
@@ -779,8 +824,17 @@ mod tests {
                 }
                 return Ok(self.dispatch_reply.into());
             }
+            if program == "gtk-launch"
+                || line.contains("exec_cmd")
+                || args.first().map(String::as_str) == Some("dispatch") && line.contains("exec ")
+            {
+                *self.launched.lock().unwrap() = true;
+            }
             if line == "hyprctl -j clients" {
                 let mut list: Vec<Value> = serde_json::from_str(CLIENTS).unwrap();
+                if *self.launched.lock().unwrap() {
+                    list.push(json!({"address":"0xnew","class":"newapp","title":"New","mapped":true,"workspace":{"name":"1"}}));
+                }
                 list.retain(|w| !self.closed.lock().unwrap().contains(&s(w, "address")));
                 for (addr, ws) in self.moved.lock().unwrap().iter() {
                     for w in list.iter_mut().filter(|w| s(w, "address") == *addr) {
@@ -1080,6 +1134,31 @@ mod tests {
             assert!(!r.success, "{bad:?} was accepted");
         }
         assert!(stub.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_background_launch_moves_the_new_window_to_the_job_workspace() {
+        let stub = Stub::new(&[]);
+        let r = run(
+            &stub,
+            "launch_app",
+            json!({"app": "firefox", "background": true}),
+        )
+        .await;
+        assert!(r.success, "{:?}", r.error);
+        let out = r.output.to_string();
+        assert!(
+            out.contains("special:friday-job") && out.contains("\"moved\":1"),
+            "{out}"
+        );
+        assert_eq!(
+            stub.moved.lock().unwrap().clone(),
+            vec![("0xnew".to_string(), "special:friday-job".to_string())]
+        );
+        // Without the flag nothing is moved.
+        let plain = Stub::new(&[]);
+        run(&plain, "launch_app", json!({"app": "firefox"})).await;
+        assert!(plain.moved.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

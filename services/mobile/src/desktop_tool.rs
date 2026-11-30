@@ -348,7 +348,7 @@ Actions:
   switch_workspace   params: {"workspace": "<number, +1, -1 or name>"}
   close_window       params: {"target": "<app or part of its title>"}   (the person is asked to confirm)
   find_app           look up installed apps by name or by what they do. params: {"query": "<e.g. brave, terminal, text editor>"}
-  launch_app         params: {"app": "<an entry id from find_app, or a program name>"}
+  launch_app         params: {"app": "<an entry id from find_app, or a program name>"}   (add "background": true only when the person asked you to work in the background or on your own: the window then waits in a hidden workspace instead of covering what they are doing)
   media              params: {"command": "play" | "pause" | "play-pause" | "next" | "previous" | "stop"}
   now_playing        what is playing. params: none
   system_health      how this computer is doing: disk, memory, battery, failed services, this boot's errors. params: none
@@ -763,6 +763,12 @@ impl Tool for DesktopControlTool {
                     continue;
                 }
                 launched.push(app);
+            }
+            // A job's windows wait out of sight only while its switch is on.
+            if verb == "launch_app" && !crate::features::on("job-workspace") {
+                if let Some(o) = params.as_object_mut() {
+                    o.remove("background");
+                }
             }
             let (ok, out) = self.run_verb(verb, params.clone()).await;
             self.record(verb, &params, ok, &goal);
