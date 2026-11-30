@@ -388,6 +388,59 @@ fn notify(title: &str, body: &str) {
     }
 }
 
+/// The card for a held step: what it wants, why, and what happens if it is
+/// left (`why` and `what` are the agent's own words, shown as data). Two
+/// buttons answer it in one tap; the commands in the text still work.
+pub(crate) fn card_body(why: &str, what: &str, id: &str) -> String {
+    format!(
+        "It {why}:\n{what}\nIf you don't answer in {} minutes it is denied.\nfriday agents allow {id}  ·  friday agents deny {id}",
+        PERSON_TIMEOUT.as_secs() / 60
+    )
+}
+
+/// Shows the card with Deny and Allow buttons (`notify-send --action`, args,
+/// never a shell), Deny first so a key that fires a notification's first
+/// action never approves, and writes the one tapped as the person's answer to
+/// run `id`. A notification service that shows no buttons writes nothing; the
+/// text and the phone still answer. Aborting the task closes the wait.
+fn ask_desktop(
+    bin: PathBuf,
+    dir: PathBuf,
+    id: String,
+    title: String,
+    body: String,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let out = tokio::process::Command::new(&bin)
+            .args([
+                "--app-name=FRIDAY",
+                "--wait",
+                "--action=deny=Deny",
+                "--action=allow=Allow",
+            ])
+            .arg(&title)
+            .arg(&body)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output()
+            .await;
+        match out.ok().filter(|o| o.status.success()) {
+            Some(o) => match String::from_utf8_lossy(&o.stdout).trim() {
+                "allow" => {
+                    let _ = answer(&dir, &id, true);
+                }
+                "deny" => {
+                    let _ = answer(&dir, &id, false);
+                }
+                _ => {}
+            },
+            // Too old to know buttons: say it in plain words.
+            None => notify(&title, &body),
+        }
+    })
+}
+
 /// The step an ACP permission request asks about.
 pub fn step_from_acp(tool_call: &Value) -> Step {
     let raw = &tool_call["rawInput"];
@@ -676,10 +729,19 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
         publish_waiting(&self.rec.dir);
         self.rec
             .log(json!({"event": "asked_you", "step": what, "why": why}));
-        notify(
-            &format!("{} wants your OK", self.rec.run.agent.name()),
-            &format!("It {why}:\n{what}\nfriday agents allow {id}  ·  friday agents deny {id}"),
-        );
+        let title = format!("{} wants your OK", self.rec.run.agent.name());
+        let card = if cfg!(target_os = "linux") && crate::features::on("question-card") {
+            Some(ask_desktop(
+                PathBuf::from("notify-send"),
+                self.rec.dir.clone(),
+                id.clone(),
+                title.clone(),
+                card_body(why, what, &id),
+            ))
+        } else {
+            notify(&title, &card_body(why, what, &id));
+            None
+        };
         // The owner's phone is asked too (FRIDAY Mobile; switch
         // agent-holds-phone): its Yes (fingerprint or screen lock) or No
         // is written as the answer, and it is dropped once answered here.
@@ -698,6 +760,9 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
         let answer = self.wait_for_person(what).await;
         if let Some(asked) = phone {
             asked.abort();
+        }
+        if let Some(card) = card {
+            card.abort();
         }
         matches!(answer, Some(Answer::Allow))
     }
@@ -3410,6 +3475,50 @@ mod tests {
             assert_eq!(got.as_deref(), want, "exit {code}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_cards_button_is_the_persons_answer() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("friday-card-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = |name: &str, script: &str| {
+            let bin = dir.join(name);
+            std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            bin
+        };
+        // Prints the tapped action only when it was offered both buttons.
+        let tap = |action: &str| {
+            fake(
+                &format!("ns-{action}"),
+                &format!("case \"$*\" in *--action=deny=Deny*--action=allow=Allow*) echo {action};; *) exit 9;; esac"),
+            )
+        };
+        for (action, want) in [
+            ("allow", Some("allow")),
+            ("deny", Some("deny")),
+            ("closed", None),
+        ] {
+            let id = format!("run-{action}");
+            std::fs::write(dir.join(format!("{id}.json")), "{}").unwrap();
+            ask_desktop(tap(action), dir.clone(), id.clone(), "t".into(), "b".into())
+                .await
+                .unwrap();
+            let got = std::fs::read_to_string(dir.join(format!("{id}.answer"))).ok();
+            assert_eq!(got.as_deref(), want, "{action}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_card_says_what_happens_if_it_is_left() {
+        let body = card_body("runs a command", "rm -r build", "r1a2");
+        assert!(
+            body.contains("rm -r build") && body.contains("denied") && body.contains("30 minutes")
+        );
+        assert!(body.contains("friday agents allow r1a2"));
     }
 
     #[test]
