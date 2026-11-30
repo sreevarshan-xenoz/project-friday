@@ -2032,6 +2032,27 @@ async fn main() -> std::process::ExitCode {
         }
         return std::process::ExitCode::SUCCESS;
     }
+    // The week in numbers, from FRIDAY's own files: nothing sent anywhere.
+    if raw.first().map(String::as_str) == Some("week") {
+        if !friday_mobile::features::on("week-look-back") {
+            println!("The week look back is turned off (friday feature week-look-back on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        let egress =
+            std::fs::read_to_string(friday_intelligence::default_egress_path()).unwrap_or_default();
+        println!(
+            "{}",
+            friday_mobile::brief::week(
+                dir,
+                &friday_mobile::standing::store_path(),
+                &egress,
+                chrono::Local::now().timestamp()
+            )
+        );
+        return std::process::ExitCode::SUCCESS;
+    }
     // A checked backup of settings, memory and history, its check, and a
     // restore that checks first and keeps the current files aside.
     if raw.first().map(String::as_str) == Some("backup") {

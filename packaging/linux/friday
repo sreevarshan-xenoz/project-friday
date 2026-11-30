@@ -104,6 +104,7 @@ Autonomous Agent & Cognitive Loop:
                                    Coding agents FRIDAY runs for you (opencode, agy, Claude Code, Codex): follow, answer, turn off
   friday ask --json [--web] [--new] <question>  The answer as one JSON object, for scripts
   friday brief [--say]             What you missed: agents, standing tasks, today's reminders (local only)
+  friday week                      The last seven days in numbers: answers, agent runs, thoughts, AI calls (local only)
   friday memory [list|edit|forget <words>]  What FRIDAY remembers about you (memory.md)
   friday memory import <file> [--apply]  Bring in another assistant's notes (a preview first)
   friday secrets [status|keychain|file]  API keys in your desktop keyring, or back in friday.env
@@ -5390,6 +5391,7 @@ memories-used|An answer shows which remembered facts shaped it, each with Forget
 live-web|Questions about the weather, news, scores or prices search the web without \"search\" first
 mcp-tools|Tools from MCP servers you switch on, each asked before it runs
 mcp-tools-on-demand|With many MCP tools on, the model first picks one by name and only then sees what it takes (fewer tokens per question)
+week-look-back|friday week sums up the last seven days: questions answered, agent runs, standing tasks, thoughts, AI calls
 look-again|After a screen answer from the window's text, offer a Look again chip to ask with a screenshot
 speak-as-it-comes|Spoken answers start with the first sentence while the rest is still coming
 voice-preview|friday voice preview on: what whisper heard opens in the ask box to edit or drop before it is used
@@ -8066,6 +8068,11 @@ $offer"
       status) [ -e "$flag" ] && echo on || echo off ;;
       *) echo "Usage: friday quiet [on|off|toggle|status]" >&2; exit 1 ;;
     esac
+    ;;
+  week)
+    # The last seven days in numbers (answers, agent runs, standing tasks,
+    # thoughts, AI calls), from FRIDAY's own files.
+    exec friday-ctl week
     ;;
   brief)
     # What happened while you were away (agents, standing tasks, reminders
