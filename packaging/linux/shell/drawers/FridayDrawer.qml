@@ -97,6 +97,70 @@ FocusScope {
       }
     }
 
+    // Agent runs going or waiting (switch: look-in): a glance, and the
+    // answer for a waiting step. The same Allow and Deny the card has.
+    ColumnLayout {
+      Layout.fillWidth: true
+      visible: Jobs.runs.length > 0
+      spacing: 8
+      Repeater {
+        model: Jobs.runs
+        Rectangle {
+          id: job
+          required property var modelData
+          Layout.fillWidth: true
+          implicitHeight: jobCol.implicitHeight + 20
+          radius: Theme.sharp ? 3 : 12
+          color: Theme.glassWell
+          border.width: 1
+          border.color: modelData.state === "waiting" ? Theme.alpha(Theme.warn, 0.6) : Theme.outline
+          ColumnLayout {
+            id: jobCol
+            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+            spacing: 4
+            RowLayout {
+              Layout.fillWidth: true
+              Label {
+                text: job.modelData.agent
+                font.weight: Font.DemiBold
+              }
+              Label {
+                Layout.fillWidth: true
+                text: job.modelData.state === "waiting" ? "waiting for you"
+                  : job.modelData.state === "queued" ? "queued" : "working"
+                color: job.modelData.state === "waiting" ? Theme.warn : Theme.subtext
+                font.pixelSize: Theme.fontS
+              }
+            }
+            Label {
+              Layout.fillWidth: true
+              text: job.modelData.request
+              wrapMode: Text.Wrap
+              maximumLineCount: 2
+              elide: Text.ElideRight
+              color: Theme.subtext
+              font.pixelSize: Theme.fontS + 1
+            }
+            Label {
+              Layout.fillWidth: true
+              visible: job.modelData.step !== ""
+              text: job.modelData.step
+              wrapMode: Text.Wrap
+              maximumLineCount: 3
+              elide: Text.ElideRight
+              font.pixelSize: Theme.fontS + 1
+            }
+            RowLayout {
+              visible: job.modelData.state === "waiting"
+              spacing: 6
+              Chip { text: "Deny"; primary: true; onClicked: Jobs.answer(job.modelData.id, false) }
+              Chip { text: "Allow"; onClicked: Jobs.answer(job.modelData.id, true) }
+            }
+          }
+        }
+      }
+    }
+
     // Ask. A file dropped here goes with the question (@file "<path>"):
     // a text file or a PDF, one at a time.
     Rectangle {

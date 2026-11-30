@@ -1045,6 +1045,7 @@ pub async fn run_agent(
         other => format!("{} isn't installed", other.name()),
     })?;
     let mut rec = Recorder::new(&dir, run).map_err(|e| e.to_string())?;
+    publish_waiting(&rec.dir);
     let mut lost = false;
     let mut told = false;
     loop {
@@ -1820,6 +1821,40 @@ pub(crate) fn publish_waiting(dir: &Path) {
         .map(|r| r.agent.name().to_string())
         .collect();
     let _ = std::fs::write(dir.with_file_name("agents-waiting"), names.join("\n"));
+    publish_live(dir);
+}
+
+/// The runs going or waiting now, for the shell's look-in card
+/// (`agents-live.json`, beside the runs folder): who, what they were asked,
+/// their state and the step waiting for the person. Nothing about what the
+/// agent is reading or writing; the files stay in the run's own folder.
+pub(crate) fn publish_live(dir: &Path) {
+    let live: Vec<Value> = list(dir)
+        .iter()
+        .filter(|r| matches!(r.status, Status::Running | Status::Queued | Status::WaitingForYou))
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "agent": r.agent.name(),
+                "request": r.request.chars().take(120).collect::<String>(),
+                "state": match r.status {
+                    Status::Queued => "queued",
+                    Status::WaitingForYou => "waiting",
+                    _ => "running",
+                },
+                "since": r.started,
+                "step": r.pending.as_ref().map(|p| p.step.chars().take(200).collect::<String>()).unwrap_or_default(),
+                "approved_by_you": r.approved_by_you,
+                "approved_by_friday": r.approved_by_friday,
+                "rejected": r.rejected,
+            })
+        })
+        .collect();
+    let file = dir.with_file_name("agents-live.json");
+    let tmp = file.with_extension("tmp");
+    if std::fs::write(&tmp, serde_json::to_vec(&live).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(tmp, file);
+    }
 }
 
 /// At start: the pet's two files exist (empty when there is nothing to say),
@@ -3672,6 +3707,16 @@ mod tests {
             std::fs::read_to_string(root.join("agents-waiting")).unwrap(),
             "opencode"
         );
+        // The look-in card's list: both runs, with their states.
+        let live: Vec<Value> =
+            serde_json::from_slice(&std::fs::read(root.join("agents-live.json")).unwrap()).unwrap();
+        let state = |id: &str| {
+            live.iter()
+                .find(|r| r["id"] == id)
+                .map(|r| r["state"].as_str().unwrap().to_string())
+        };
+        assert_eq!(state("a").as_deref(), Some("waiting"));
+        assert_eq!(state("b").as_deref(), Some("running"));
         Recorder::new(&dir, run("a", Status::Running))
             .unwrap()
             .save()

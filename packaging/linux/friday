@@ -5544,6 +5544,7 @@ job-workspace|When you ask FRIDAY to work in the background, the apps it opens w
 question-card|When a coding agent needs your OK, the notification has Allow and Deny buttons, says what happens if you leave it, and the phone is asked too
 quiet-delivery|While you are on a call or quiet is on, FRIDAY holds back telling you about a waiting question until it ends; the question itself keeps waiting
 escalation-ladder|A waiting agent step shows on screen first and reaches your phone two minutes later if you are at the computer; when you are away the phone is asked at once
+look-in|FRIDAY's drawer shows the coding-agent runs going or waiting now, with Deny and Allow for a waiting step
 presence|FRIDAY knows coarsely what you are doing (the app in front, on a call, away) from window and microphone events, never a title or content, and keeps it on this computer
 etiquette|The desktop pet steps aside while an app reads a video stream (a screen share, a camera) and during do-not-disturb, and comes back without a word
 pet-eggs|The pet may gift you another egg after weeks of good care (off: you keep the pets you have)
