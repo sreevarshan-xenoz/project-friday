@@ -388,6 +388,41 @@ fn notify(title: &str, body: &str) {
     }
 }
 
+/// A task that stops when this goes out of scope (a spawned task is
+/// otherwise left running when the handle is dropped).
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// How often a held-back question looks again for the end of the call.
+const QUIET_POLL: Duration = Duration::from_secs(15);
+
+/// Why a question should wait (the person is on a call, or the quiet contract
+/// is on), if it should (switch: quiet-delivery). The question is already
+/// waiting for them; only telling them is put off, never longer than half
+/// the time the step waits.
+fn quiet_wait(runs_dir: &Path) -> Option<&'static str> {
+    if !crate::features::on("quiet-delivery") {
+        return None;
+    }
+    crate::presence::hold_reason(runs_dir.parent()?, chrono::Local::now().timestamp())
+}
+
+async fn wait_for_quiet_end(runs_dir: &Path, poll: Duration) {
+    let Some(state_dir) = runs_dir.parent() else {
+        return;
+    };
+    let start = tokio::time::Instant::now();
+    while start.elapsed() < PERSON_TIMEOUT / 2
+        && crate::presence::hold_reason(state_dir, chrono::Local::now().timestamp()).is_some()
+    {
+        tokio::time::sleep(poll).await;
+    }
+}
+
 /// The card for a held step: what it wants, why, and what happens if it is
 /// left (`why` and `what` are the agent's own words, shown as data). Two
 /// buttons answer it in one tap; the commands in the text still work.
@@ -730,40 +765,50 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
         self.rec
             .log(json!({"event": "asked_you", "step": what, "why": why}));
         let title = format!("{} wants your OK", self.rec.run.agent.name());
-        let card = if cfg!(target_os = "linux") && crate::features::on("question-card") {
-            Some(ask_desktop(
-                PathBuf::from("notify-send"),
-                self.rec.dir.clone(),
-                id.clone(),
-                title.clone(),
-                card_body(why, what, &id),
-            ))
-        } else {
-            notify(&title, &card_body(why, what, &id));
-            None
-        };
-        // The owner's phone is asked too (FRIDAY Mobile; switch
-        // agent-holds-phone): its Yes (fingerprint or screen lock) or No
-        // is written as the answer, and it is dropped once answered here.
-        let phone = if crate::features::on("agent-holds-phone") {
-            phone_app().map(|bin| {
-                ask_phone(
-                    bin,
-                    self.rec.dir.clone(),
-                    id.clone(),
-                    phone_question(self.rec.run.agent.name(), why, what),
-                )
+        let dir = self.rec.dir.clone();
+        let body = card_body(why, what, &id);
+        let phone_text = phone_question(self.rec.run.agent.name(), why, what);
+        let wait = quiet_wait(&dir);
+        let held = wait.is_some();
+        let delivery = {
+            let (id, dir) = (id.clone(), dir.clone());
+            tokio::spawn(async move {
+                if let Some(reason) = wait {
+                    wait_for_quiet_end(&dir, QUIET_POLL).await;
+                    tracing::debug!("held a question back while {reason}");
+                }
+                // The card, and the owner's phone too (FRIDAY Mobile; switch
+                // agent-holds-phone): its Yes (fingerprint or screen lock) or
+                // No is written as the answer. Both are dropped with this
+                // task once the step is answered.
+                let card = if cfg!(target_os = "linux") && crate::features::on("question-card") {
+                    Some(AbortOnDrop(ask_desktop(
+                        PathBuf::from("notify-send"),
+                        dir.clone(),
+                        id.clone(),
+                        title.clone(),
+                        body.clone(),
+                    )))
+                } else {
+                    notify(&title, &body);
+                    None
+                };
+                let phone = if crate::features::on("agent-holds-phone") {
+                    phone_app().map(|bin| AbortOnDrop(ask_phone(bin, dir, id, phone_text)))
+                } else {
+                    None
+                };
+                // Keep the guards alive until this task is aborted.
+                let _guards = (card, phone);
+                std::future::pending::<()>().await;
             })
-        } else {
-            None
         };
+        if held {
+            self.rec.log(json!({"event": "held_back", "step": what,
+                "why": "you were on a call or in quiet; asked when it ended"}));
+        }
         let answer = self.wait_for_person(what).await;
-        if let Some(asked) = phone {
-            asked.abort();
-        }
-        if let Some(card) = card {
-            card.abort();
-        }
+        delivery.abort();
         matches!(answer, Some(Answer::Allow))
     }
 
@@ -3475,6 +3520,28 @@ mod tests {
             assert_eq!(got.as_deref(), want, "exit {code}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_question_waits_for_the_call_to_end() {
+        let state = std::env::temp_dir().join(format!("friday-quiet-{}", uuid::Uuid::new_v4()));
+        let runs = state.join("agents");
+        std::fs::create_dir_all(&runs).unwrap();
+        let now = chrono::Local::now().timestamp();
+        crate::presence::report(&state, "zoom", false, true, now).unwrap();
+        assert_eq!(quiet_wait(&runs), Some("on a call"));
+        let (s2, r2) = (state.clone(), runs.clone());
+        let ender = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            crate::presence::report(&s2, "zoom", false, false, now + 1).unwrap();
+            let _ = r2;
+        });
+        let started = std::time::Instant::now();
+        wait_for_quiet_end(&runs, Duration::from_millis(10)).await;
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        assert_eq!(quiet_wait(&runs), None);
+        ender.await.unwrap();
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     #[cfg(unix)]
