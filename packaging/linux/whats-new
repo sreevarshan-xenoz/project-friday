@@ -2,6 +2,11 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.13.1
+- friday research <topic>: what Hacker News and GitHub have said about it lately, with links, by their own scores.
+- friday limit 2M: a monthly cap on tokens used on paid providers; once it is reached they are skipped until next month, and free and local ones go on.
+- When only your local model server is left and it isn't running, FRIDAY says so, instead of telling you to check your internet.
+- Pages, searches, documents and file contents are no longer kept as lessons that come back in later asks.
 ## 0.13.0
 - Coding agents: a run waiting for your OK asks your phone too (FRIDAY Mobile); the pet shows it waiting and says when one ends.
 - friday sync hand gives a coding agent job to another of your machines, encrypted and signed; friday sync jobs starts it there.
