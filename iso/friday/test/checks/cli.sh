@@ -3321,6 +3321,27 @@ else
 fi
 "${dk_env[@]}" bash "$F" wallpaper off >/dev/null; rm -f "$S/swaybg" "$S/hyprlock" "$S/pgrep"
 
+echo "your own pet"
+export FRIDAY_SHELL_DIR="$REPO_ROOT/packaging/linux/shell"
+PK="$W/packs/blob"; mkdir -p "$PK" "$W/packs/bad"
+for st in idle think happy; do cp "$REPO_ROOT/packaging/linux/shell/pets/mote/$st.png" "$PK/$st.png"; done
+contains "a pet folder is added" "$(bash "$F" shell pet add "$PK")" "Added blob. Show it: friday shell pet blob"
+expect "its sheets are copied to the data folder" test -s "${XDG_DATA_HOME:-$HOME/.local/share}/friday/pets/blob/happy.png"
+contains "it is listed with FRIDAY's" "$(jq -c .customPets "$HOME/.config/friday/shell.json")" '["blob"]'
+contains "and can be picked" "$(bash "$F" shell pet blob)" "Pet: blob."
+cp "$PK/idle.png" "$PK/think.png" "$W/packs/bad/"
+contains "a folder missing a sheet is refused" "$(bash "$F" shell pet add "$W/packs/bad" 2>&1 || true)" "needs happy.png"
+printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x10\0\0\0\x10' >"$W/packs/bad/happy.png"
+contains "a sheet of the wrong size is refused" "$(bash "$F" shell pet add "$W/packs/bad" 2>&1 || true)" "happy.png is 16x16"
+mkdir -p "$W/packs/mote"
+refuse "a name of FRIDAY's own can't be taken" bash "$F" shell pet add "$W/packs/mote"
+mkdir -p "$W/packs/status"
+refuse "nor a word the command uses" bash "$F" shell pet add "$W/packs/status"
+contains "remove takes it out" "$(bash "$F" shell pet remove blob)" "Removed blob."
+contains "and the pet goes back to Mote" "$(jq -r .pet "$HOME/.config/friday/shell.json")" "mote"
+refuse "a removed pet can't be picked" bash "$F" shell pet blob
+unset FRIDAY_SHELL_DIR
+
 echo "doctor"
 printf '{"status":"running","token":"s3cret-token"}' >"$state/state.json"
 printf 'GEMINI_API_KEY=abc123secret\n' >"$envf"
