@@ -2032,6 +2032,52 @@ async fn main() -> std::process::ExitCode {
         }
         return std::process::ExitCode::SUCCESS;
     }
+    // What people have said about a topic lately (Hacker News and
+    // GitHub): a typed command only, never in private mode.
+    if raw.first().map(String::as_str) == Some("research") {
+        if !friday_mobile::features::on("research") {
+            println!("Research is turned off (friday feature research on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let state_path = std::env::var("FRIDAY_STATE_FILE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| ShellState::default_path());
+        let private = std::fs::read_to_string(&state_path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v["private"].as_bool())
+            .unwrap_or(false);
+        if private {
+            println!("Private mode is on: research reads nothing from the web.");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let mut days = 30u32;
+        let mut words = Vec::new();
+        let mut args = raw[1..].iter();
+        while let Some(a) = args.next() {
+            if a == "--days" {
+                match args
+                    .next()
+                    .and_then(|d| d.parse::<u32>().ok())
+                    .filter(|d| (1..=365).contains(d))
+                {
+                    Some(d) => days = d,
+                    None => {
+                        eprintln!("friday-ctl: --days takes a number from 1 to 365");
+                        return std::process::ExitCode::from(2);
+                    }
+                }
+            } else {
+                words.push(a.as_str());
+            }
+        }
+        println!(
+            "{}",
+            friday_mobile::research::run(&words.join(" "), days, chrono::Utc::now().timestamp())
+                .await
+        );
+        return std::process::ExitCode::SUCCESS;
+    }
     // The week in numbers, from FRIDAY's own files: nothing sent anywhere.
     if raw.first().map(String::as_str) == Some("week") {
         if !friday_mobile::features::on("week-look-back") {

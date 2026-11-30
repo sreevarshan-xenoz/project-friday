@@ -50,6 +50,7 @@ pub mod project;
 pub mod protocol;
 pub mod provider_status;
 pub mod recall;
+pub mod research;
 pub mod retention;
 pub mod risk_table;
 pub mod routine;
