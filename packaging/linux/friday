@@ -44,6 +44,8 @@ Autonomous Agent & Cognitive Loop:
                                    command, or says when one finishes, in any terminal
   friday sync [init|trust|folder|project|now]  Share chosen projects' thoughts and
                                    workspaces between your machines, end-to-end encrypted
+  friday sync hand <machine> <agent> <job>  Give a coding agent job to another of your machines
+  friday sync jobs [start|drop <id>]  Jobs handed to this machine; start runs one here
   friday folders [add|rm|list|update] Folders whose notes and PDFs FRIDAY searches, quoting
                                    the file
   friday mcp [servers|on|off <name>|allow|deny <tool>] Use MCP servers; let other apps use FRIDAY
@@ -2778,6 +2780,8 @@ EOF2
 # and a bundle is taken in only when the trusted machine it names signed it.
 # Off until you set it up; nothing is synced for a project you didn't turn on.
 #   friday sync init | trust <line> | folder <dir> | project <name> on|off | now
+# `friday sync hand <machine> <agent> <job>` gives a coding agent job to another
+# trusted machine the same way; there, friday sync jobs lists it and start runs it.
 friday_sync() {
   local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday/sync" state="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
   local ws="${XDG_DATA_HOME:-$HOME/.local/share}/friday/workspaces" key id dir f bundle tmp added=0 copied=0 r name
@@ -2865,7 +2869,98 @@ friday_sync() {
       done <"$cfg/recipients"
       rm -f "$allowed"
       echo "Synced: wrote this machine's bundle; took $added thought(s) and $copied workspace(s) from your other machines." ;;
-    *) echo "Usage: friday sync [init | trust <line> | folder <dir> | project <name> on|off | now]" >&2; return 1 ;;
+    hand)
+      # A coding agent job for one of your other machines, from this folder:
+      # encrypted to that machine only and signed; it runs there only when
+      # someone starts it (friday sync jobs start).
+      friday_feature_on agent-handoff || { echo "Handing jobs to another machine is turned off (friday feature agent-handoff on)." >&2; return 1; }
+      [ -s "$key" ] && [ -s "$cfg/sign" ] && [ -s "$cfg/id" ] || { echo "Not set up: friday sync init" >&2; return 1; }
+      dir=$(cat "$cfg/folder" 2>/dev/null) && [ -d "$dir" ] || { echo "No folder: friday sync folder <dir>" >&2; return 1; }
+      local to="${2:-}" agent="${3:-}" request job
+      request="${*:4}"
+      # No @clip/@screen/@file…: a job never pulls in the other machine's context.
+      if ! [[ "$to" =~ ^[0-9a-f]{16}$ && "$agent" =~ ^(opencode|agy|claude|codex)$ && -n "$request" ]] \
+          || [[ "$request" =~ @(clip|screen|tab|web|file) ]]; then
+        echo "Usage: friday sync hand <machine> opencode|agy|claude|codex <what to do, without @clip/@screen/@file>   (run it in the project's folder)" >&2
+        echo "Your trusted machines: $(cut -d' ' -f1 "$cfg/recipients" 2>/dev/null | paste -sd' ' -)" >&2
+        return 1
+      fi
+      tage=$(awk -v t="$to" '$1 == t {print $2}' "$cfg/recipients" 2>/dev/null)
+      [ -n "$tage" ] || { echo "$to isn't one of your trusted machines (friday sync trust)." >&2; return 1; }
+      [[ "$(basename "$PWD")" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "Run it in the project's folder." >&2; return 1; }
+      id=$(cat "$cfg/id")
+      name="job-$to-$id-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+      job=$(jq -nc --arg a "$agent" --arg p "$(basename "$PWD")" --arg r "$request" --arg f "$id" \
+        '{agent: $a, project: $p, request: $r, from: $f, at: (now | floor)}')
+      tmp="$dir/.$name.tmp"
+      rm -f "$tmp" "$tmp.sig"
+      if printf '%s' "$job" | age -r "$tage" -o "$tmp" && ssh-keygen -q -Y sign -f "$cfg/sign" -n friday-job "$tmp" >/dev/null 2>&1; then
+        mv -f "$tmp.sig" "$dir/$name.age.sig" && mv -f "$tmp" "$dir/$name.age"
+      else
+        rm -f "$tmp" "$tmp.sig"; echo "Couldn't write the job." >&2; return 1
+      fi
+      echo "Handed to $to: $agent in $(basename "$PWD"). On that machine: friday sync jobs" ;;
+    jobs)
+      # Jobs your other machines handed this one: taken in (checked against
+      # the sender's signing key, opened with this machine's key), listed,
+      # and run only by friday sync jobs start <n>.
+      friday_feature_on agent-handoff || { echo "Handing jobs to another machine is turned off (friday feature agent-handoff on)." >&2; return 1; }
+      local hd="$state/handed" from line j n pick=""
+      mkdir -p -m 700 "$hd"
+      dir=$(cat "$cfg/folder" 2>/dev/null || true)
+      if [ -s "$key" ] && [ -s "$cfg/id" ] && [ -n "$dir" ] && [ -d "$dir" ]; then
+        id=$(cat "$cfg/id")
+        allowed=$(mktemp)
+        for f in "$dir/job-$id-"*.age; do
+          [ -f "$f" ] && [ -f "$f.sig" ] || continue
+          from=$(basename "$f"); from="${from#job-"$id"-}"; from="${from%%-*}"
+          line=$(awk -v t="$from" '$1 == t' "$cfg/recipients" 2>/dev/null)
+          [[ "$from" =~ ^[0-9a-f]{16}$ && -n "$line" ]] || { echo "A job from an untrusted machine was skipped." >&2; continue; }
+          read -r tid tage ttype tb64 <<<"$line"
+          printf '%s %s %s\n' "$tid" "$ttype" "$tb64" >"$allowed"
+          ssh-keygen -q -Y verify -f "$allowed" -I "$tid" -n friday-job -s "$f.sig" <"$f" >/dev/null 2>&1 \
+            || { echo "A job in $tid's name isn't signed by it; skipped." >&2; continue; }
+          j=$(age -d -i "$key" "$f" 2>/dev/null) || continue
+          jq -e --arg f "$from" '(.agent | type == "string" and test("^(opencode|agy|claude|codex)$"))
+            and (.project | type == "string" and test("^[A-Za-z0-9._-]+$"))
+            and (.request | type == "string" and length > 0 and (test("@(clip|screen|tab|web|file)") | not))
+            and .from == $f' <<<"$j" >/dev/null 2>&1 || continue
+          (umask 077; printf '%s\n' "$j" >"$hd/$(basename "$f" .age).json") && rm -f "$f" "$f.sig"
+        done
+        rm -f "$allowed"
+      fi
+      local jobs=("$hd"/job-*.json)
+      [ -f "${jobs[0]}" ] || jobs=()
+      case "${2:-list}" in
+        list)
+          [ "${#jobs[@]}" -gt 0 ] || { echo "No jobs handed to this machine."; return 0; }
+          # Each job by its own short id, so a job arriving meanwhile can't
+          # change which one an id means.
+          for f in "${jobs[@]}"; do
+            n=$(basename "$f" .json); n="${n##*-}"
+            jq -r --arg n "$n" '"\($n)  \(.agent) in \(.project), from \(.from): \(.request)"' "$f"
+          done
+          echo "Start one: friday sync jobs start <id> [folder]   Drop one: friday sync jobs drop <id>" ;;
+        start|drop)
+          n="${3:-}"
+          pick=$(ls "$hd"/job-*-"$n".json 2>/dev/null | head -n1)
+          [[ "$n" =~ ^[0-9a-f]{8}$ && -f "$pick" ]] || { echo "Usage: friday sync jobs $2 <id>   (ids are in: friday sync jobs)" >&2; return 1; }
+          if [ "$2" = drop ]; then rm -f "$pick"; echo "Dropped."; return 0; fi
+          local folder="${4:-$PWD}" project agent request
+          project=$(jq -r .project "$pick"); agent=$(jq -r .agent "$pick"); request=$(jq -r .request "$pick")
+          [ -d "$folder" ] || { echo "No folder $folder." >&2; return 1; }
+          folder=$(cd -- "$folder" && pwd)
+          if [ -z "${4:-}" ] && [ "$(basename "$folder")" != "$project" ]; then
+            echo "This job is for $project: run it there, or name the folder: friday sync jobs start $n <folder>" >&2
+            return 1
+          fi
+          # Taken by one start only: a second at the same time finds it gone.
+          mv "$pick" "$pick.started" 2>/dev/null || { echo "That job was already started." >&2; return 1; }
+          rm -f "$pick.started"
+          exec bash "$0" ask "have $agent $request in \"$folder\"" ;;
+        *) echo "Usage: friday sync jobs [start <id> [folder] | drop <id>]" >&2; return 1 ;;
+      esac ;;
+    *) echo "Usage: friday sync [init | trust <line> | folder <dir> | project <name> on|off | now | hand <machine> <agent> <job> | jobs]" >&2; return 1 ;;
   esac
 }
 
@@ -5392,6 +5487,7 @@ live-web|Questions about the weather, news, scores or prices search the web with
 mcp-tools|Tools from MCP servers you switch on, each asked before it runs
 mcp-tools-on-demand|With many MCP tools on, the model first picks one by name and only then sees what it takes (fewer tokens per question)
 week-look-back|friday week sums up the last seven days: questions answered, agent runs, standing tasks, thoughts, AI calls
+agent-handoff|friday sync hand gives a coding agent job to another of your machines, encrypted and signed; it runs there when you start it
 look-again|After a screen answer from the window's text, offer a Look again chip to ask with a screenshot
 speak-as-it-comes|Spoken answers start with the first sentence while the rest is still coming
 voice-preview|friday voice preview on: what whisper heard opens in the ask box to edit or drop before it is used
