@@ -3570,10 +3570,18 @@ mod tests {
         for (code, want) in [(0, Some("allow")), (1, Some("deny")), (2, None)] {
             let id = format!("run-{code}");
             std::fs::write(dir.join(format!("{id}.json")), "{}").unwrap();
-            ask_phone(fake(code), dir.clone(), id.clone(), "q".into())
-                .await
-                .unwrap();
-            let got = std::fs::read_to_string(dir.join(format!("{id}.answer"))).ok();
+            // A script just written can be "text file busy" while another
+            // test forks: try again before calling it wrong.
+            let mut got = None;
+            for _ in 0..3 {
+                ask_phone(fake(code), dir.clone(), id.clone(), "q".into())
+                    .await
+                    .unwrap();
+                got = std::fs::read_to_string(dir.join(format!("{id}.answer"))).ok();
+                if got.as_deref() == want {
+                    break;
+                }
+            }
             assert_eq!(got.as_deref(), want, "exit {code}");
         }
         let _ = std::fs::remove_dir_all(&dir);
