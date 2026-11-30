@@ -18,6 +18,7 @@ pub mod agent_policy;
 pub mod agent_runs;
 pub mod agent_sandbox;
 pub mod auth;
+pub mod autonomy;
 pub mod backup;
 pub mod bridge;
 pub mod brief;

@@ -71,6 +71,9 @@ pub(crate) struct ConfirmationGate {
     /// The goal is a standing task running on its own (`scheduled`): nobody
     /// is there to say yes, so what would ask first is refused and logged.
     pub(crate) scheduled: bool,
+    /// The autonomy level for this gate; `None` reads `FRIDAY_AUTONOMY` (a
+    /// test sets it instead of the environment).
+    pub(crate) level: Option<crate::autonomy::Level>,
 }
 
 impl ConfirmationGate {
@@ -111,6 +114,29 @@ impl ConfirmationGate {
             return Err(ToolResult::error(format!(
                 "A standing task runs only what can be undone, so this wasn't done: {exact_action}. Ask for it yourself to do it."
             )));
+        }
+        // At `friday autonomy act`, what can be taken back runs without
+        // asking, and the action log says so. Never when the goal carries text
+        // from outside (it may hold instructions), and never for the four
+        // things that always ask (spend, send as you, delete or overwrite,
+        // install or run as another user).
+        if !self.quoted
+            && self.level.unwrap_or_else(crate::autonomy::level) == crate::autonomy::Level::Act
+            && crate::autonomy::hard_stop(tool, exact_action).is_none()
+        {
+            if let Some(dir) = crate::desktop_tool::audit_dir() {
+                crate::desktop_tool::append_audit(
+                    &dir,
+                    &serde_json::json!({
+                        "ts": chrono::Local::now().to_rfc3339(),
+                        "verb": "did_without_asking",
+                        "tool": tool,
+                        "action": exact_action,
+                        "ok": true,
+                    }),
+                );
+            }
+            return Ok(());
         }
         if self.pending.is_none() {
             let preview = if crate::features::on("action-check") {
@@ -7914,6 +7940,31 @@ mod tests {
         assert!(received_terminal, "must receive terminal event");
         let _ = task.await;
         assert!(handle.is_idle());
+    }
+
+    #[test]
+    fn at_act_what_can_be_taken_back_runs_and_the_four_stops_still_ask() {
+        use crate::autonomy::Level;
+        let at = |level| ConfirmationGate {
+            level: Some(level),
+            ..Default::default()
+        };
+        assert!(at(Level::Act)
+            .check_or_record("terminal", "mkdir -p out")
+            .is_ok());
+        for stop in ["sudo pacman -Syu", "rm -rf build", "git push origin main"] {
+            let mut g = at(Level::Act);
+            assert!(g.check_or_record("terminal", stop).is_err(), "{stop}");
+            assert!(g.pending.is_some(), "{stop} should be waiting for a yes");
+        }
+        // Text from outside the request: everything asks, as before.
+        let mut quoted = at(Level::Act);
+        quoted.quoted = true;
+        assert!(quoted.check_or_record("terminal", "mkdir -p out").is_err());
+        // Any other level asks as it always did.
+        assert!(at(Level::AskRisky)
+            .check_or_record("terminal", "mkdir -p out")
+            .is_err());
     }
 
     #[test]
