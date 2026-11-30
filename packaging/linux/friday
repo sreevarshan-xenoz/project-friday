@@ -5928,7 +5928,7 @@ friday_autonomy() {
     status)
       case "$(friday_autonomy_mode)" in
         ask-all) echo "Autonomy: ask-all (FRIDAY asks before every action, a window move or the volume too)" ;;
-        act) echo "Autonomy: act (FRIDAY does what it would have asked about, then says what it did; it still asks before anything that can't be taken back, like deleting, root or closing a window)" ;;
+        act) echo "Autonomy: act (FRIDAY does what can be taken back without asking, and the action log says what it did; it always asks before spending money, sending as you, deleting or overwriting, installing or running as root, and before anything it doesn't know to be safe)" ;;
         *) echo "Autonomy: ask-risky (FRIDAY asks before commands, file writes, app launches and anything that can't be undone)" ;;
       esac ;;
     ask-all|ask-risky|act)

@@ -1,0 +1,275 @@
+//! What FRIDAY may do without asking, at the level the person set
+//! (`friday autonomy`): `ask-all` and `ask-risky` leave every ask as it is;
+//! `act` runs what can be taken back and says what it did. Four things always
+//! ask, at every level: spending money, sending as the person, deleting or
+//! overwriting, and installing or running as another user. A tool or command
+//! this module does not know is asked about too: unknown is never "fine".
+
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    AskAll,
+    AskRisky,
+    Act,
+}
+
+pub fn level_from(value: Option<&str>) -> Level {
+    match value.map(str::trim) {
+        Some("ask-all") => Level::AskAll,
+        Some("act") => Level::Act,
+        _ => Level::AskRisky,
+    }
+}
+
+pub fn level() -> Level {
+    level_from(std::env::var("FRIDAY_AUTONOMY").ok().as_deref())
+}
+
+/// Which hard stop an action is, if it is one (the word is for the person).
+/// `tool` and `exact` are what the confirmation gate was given.
+pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
+    match tool {
+        "terminal" => command_stop(exact),
+        "filesystem.write" => {
+            let path = exact.strip_prefix("write ").unwrap_or(exact).trim();
+            Path::new(path)
+                .exists()
+                .then_some("it would overwrite a file that is there")
+        }
+        // Moving a window, opening an app: nothing is lost. Closing one is
+        // not (it may hold unsaved work).
+        "desktop" | "windows.open" => exact
+            .contains("close_window")
+            .then_some("it would close a window that may hold unsaved work"),
+        // System changes and other tools' calls can install, send or spend.
+        _ => Some("it is not something FRIDAY can take back"),
+    }
+}
+
+/// Why a shell command is one of the four stops, or not known to be safe.
+/// Strict on purpose: the only commands that run without asking are a few
+/// that read or make something new, with plain words and a short list of
+/// flags each. A quote, a glob, a substitution, a redirect, a program or a
+/// flag not listed here all ask. (It is not a sandbox: it decides only what
+/// runs without a question, at the level the person chose.)
+fn command_stop(cmd: &str) -> Option<&'static str> {
+    let lower = cmd.to_ascii_lowercase();
+    // Programs whose name alone says what they do, for a clearer reason.
+    for seg in lower.split(['|', ';', '&', '\n']) {
+        let prog = seg
+            .split_whitespace()
+            .next()
+            .map(|f| f.rsplit('/').next().unwrap_or(f))
+            .unwrap_or("");
+        let named = match prog {
+            "sudo" | "su" | "doas" | "pkexec" | "run0" => Some("it runs as another user"),
+            "pacman" | "yay" | "paru" | "apt" | "apt-get" | "dnf" | "zypper" | "flatpak"
+            | "snap" | "brew" | "pip" | "pip3" | "pipx" | "gem" | "winget" | "choco" | "npm"
+            | "cargo" | "pnpm" | "yarn" | "go" => Some("it installs software"),
+            "rm" | "rmdir" | "shred" | "unlink" | "mv" | "cp" | "dd" | "truncate" | "tee"
+            | "sed" | "ln" => Some("it can delete or overwrite files"),
+            "mail" | "sendmail" | "msmtp" | "mutt" | "swaks" | "scp" | "rsync" | "ssh" | "curl"
+            | "wget" | "gh" => Some("it sends something as you"),
+            _ => None,
+        };
+        if named.is_some() {
+            return named;
+        }
+    }
+    if lower.contains([
+        '>', '<', '`', '(', ')', '{', '}', '$', '"', '\'', '\\', '*', '?', '[', '!',
+    ]) {
+        return Some("it has a quote, redirect or substitution FRIDAY can't read safely");
+    }
+    for seg in lower.split(['|', ';', '&', '\n']) {
+        let words: Vec<&str> = seg.split_whitespace().collect();
+        let Some(first) = words.first() else { continue };
+        let prog = first.rsplit('/').next().unwrap_or(first);
+        let rest = &words[1..];
+        if !rest.iter().all(|w| plain(w)) {
+            return Some("it has characters FRIDAY can't read safely");
+        }
+        let ok = match prog {
+            "ls" => flags_ok(rest, "lahtrsf1rfd"),
+            "cat" => flags_ok(rest, "nbs"),
+            "head" | "tail" => rest.iter().all(|w| {
+                !w.starts_with('-') || w[1..].chars().all(|c| c.is_ascii_digit()) || *w == "-n"
+            }),
+            "grep" => flags_ok(rest, "rnilvwcohi"),
+            "wc" => flags_ok(rest, "lwcm"),
+            "du" => flags_ok(rest, "shcdk"),
+            "df" => flags_ok(rest, "hti"),
+            "stat" | "pwd" | "date" | "echo" | "touch" => flags_ok(rest, ""),
+            "mkdir" => flags_ok(rest, "p"),
+            "git" => git_ok(rest),
+            _ => false,
+        };
+        if !ok {
+            return Some("FRIDAY doesn't know this command to be safe");
+        }
+    }
+    None
+}
+
+/// A word made only of characters that mean nothing special to a shell.
+fn plain(w: &str) -> bool {
+    w.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "._/~:@%+=,-".contains(c))
+}
+
+/// Every flag is a short bundle of letters from `allowed` (`-la`).
+fn flags_ok(rest: &[&str], allowed: &str) -> bool {
+    rest.iter().all(|w| {
+        !w.starts_with('-')
+            || (w.len() > 1 && !w.starts_with("--") && w[1..].chars().all(|c| allowed.contains(c)))
+    })
+}
+
+/// A git command that only looks, stages, commits, makes a branch or switches
+/// to one: no flag that writes elsewhere, runs a program, forces or rewrites.
+fn git_ok(rest: &[&str]) -> bool {
+    let Some((sub, args)) = rest.split_first() else {
+        return false;
+    };
+    let safe_long = [
+        "--stat",
+        "--oneline",
+        "--short",
+        "--cached",
+        "--staged",
+        "--name-only",
+        "--name-status",
+        "--graph",
+        "--decorate",
+        "--all",
+        "--porcelain",
+    ];
+    let flags_safe = |extra: &str| {
+        args.iter().all(|w| {
+            !w.starts_with('-')
+                || safe_long.contains(w)
+                || (w.len() > 1
+                    && !w.starts_with("--")
+                    && w[1..]
+                        .chars()
+                        .all(|c| extra.contains(c) || c.is_ascii_digit()))
+        })
+    };
+    match *sub {
+        "status" | "log" | "diff" | "show" => flags_safe("sbvn"),
+        "add" => args
+            .iter()
+            .all(|w| !w.starts_with('-') || *w == "-a" || *w == "--all"),
+        // A message needs quotes, which ask; `-m` alone is not enough here.
+        "commit" => false,
+        // A new branch or a plain listing; no flag at all.
+        "branch" | "switch" => args.iter().all(|w| !w.starts_with('-')),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn levels_default_to_asking_about_risky_things() {
+        assert_eq!(level_from(None), Level::AskRisky);
+        assert_eq!(level_from(Some("act")), Level::Act);
+        assert_eq!(level_from(Some("ask-all")), Level::AskAll);
+        assert_eq!(level_from(Some("nonsense")), Level::AskRisky);
+    }
+
+    #[test]
+    fn the_four_stops_are_stops() {
+        for cmd in [
+            "sudo pacman -Syu",
+            "pacman -S firefox",
+            "pip install requests",
+            "cargo install ripgrep",
+            "rm -rf build",
+            "mv a b",
+            "git push origin main",
+            "git reset --hard HEAD~1",
+            "git branch -D old",
+            "curl -X POST https://example.com -d x",
+            "mail -s hi a@example.com",
+            "echo hi > notes.txt",
+            "ls && rm x",
+            "find . -delete",
+            "find . -fprint out.txt",
+            "find . \"-delete\"",
+            "cat <(rm x)",
+            "git stash drop",
+            "git branch -m old new",
+            "git commit --amend",
+            "git -c core.pager=sh log",
+            "git diff --ext-cmd=sh",
+            "git diff --output=notes.txt",
+            "git switch -C topic",
+            "git branch \"-d\" old",
+            "git branch -dr origin/main",
+            "rg --pre ./x foo .",
+            "ls *",
+            "echo $HOME",
+            "date -s tomorrow",
+        ] {
+            assert!(command_stop(cmd).is_some(), "{cmd} should stop");
+        }
+    }
+
+    #[test]
+    fn what_can_be_taken_back_runs() {
+        for cmd in [
+            "ls -la",
+            "mkdir -p out",
+            "touch a.txt",
+            "git status",
+            "git add -A",
+            "git switch topic",
+            "git branch topic",
+            "git log --oneline -5",
+            "git diff --stat",
+            "grep -rn foo src | head -20",
+            "cat README.md",
+            "pwd && ls",
+        ] {
+            assert_eq!(command_stop(cmd), None, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_program_or_tool_asks() {
+        assert!(command_stop("./deploy.sh").is_some());
+        assert!(command_stop("python3 x.py").is_some());
+        assert!(hard_stop("system", "install firefox").is_some());
+        assert!(hard_stop("mcp", "mail.send").is_some());
+        assert!(hard_stop("never-heard-of-it", "x").is_some());
+    }
+
+    #[test]
+    fn a_new_file_is_fine_and_an_existing_one_is_a_stop() {
+        let d = std::env::temp_dir().join(format!("autonomy-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let there = d.join("a.txt");
+        std::fs::write(&there, "x").unwrap();
+        let new = d.join("b.txt");
+        assert!(hard_stop("filesystem.write", &format!("write {}", there.display())).is_some());
+        assert_eq!(
+            hard_stop("filesystem.write", &format!("write {}", new.display())),
+            None
+        );
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn closing_a_window_is_a_stop_moving_one_is_not() {
+        assert!(hard_stop("desktop", "close_window {\"target\":\"kate\"}").is_some());
+        assert_eq!(
+            hard_stop("desktop", "move_window {\"target\":\"kate\"}"),
+            None
+        );
+        assert_eq!(hard_stop("windows.open", "open notepad"), None);
+    }
+}
