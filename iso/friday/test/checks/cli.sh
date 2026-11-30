@@ -255,6 +255,7 @@ if [[ "\$target_arg" == *streamfail* ]]; then echo '{"partial":"Half an ans"}'; 
 if [[ "\$target_arg" == *streamy* ]]; then echo '{"partial":"First part. Sec"}'; sleep 0.7; echo '{"partial":"First part. Second part."}'; sleep 0.7; printf '{\n "outcome": "completed",\n "result": "First part. Second part. Third."\n}\n'; exit 0; fi
 if [[ "\$target_arg" == *slowgoal* ]]; then echo '{"accepted":true}'; echo "timed out after 180s waiting for the goal to finish" >&2; exit 1; fi
 if [[ "\$target_arg" == *refused* ]]; then printf '{\n "outcome": "failed",\n "error": "Couldn'"'"'t reach your AI provider. Check your internet connection (or that your local model server is running)."\n}\n'; echo "llamacpp: tcp connect error: Connection refused" >&2; exit 1; fi
+if [[ "\$target_arg" == *localdown* ]]; then printf '{\n "outcome": "failed",\n "error": "Couldn'"'"'t reach your local model server, and no other AI provider could answer just now: free ones may be busy (wait a minute and try again)."\n}\n'; exit 1; fi
 if [[ "\$target_arg" == *limit* ]]; then printf '{\n "outcome": "failed",\n "error": "provider opencode: 429 FreeUsageLimitError"\n}\n'; exit 1; fi
 if [[ "\$target_arg" == *"rewritten text"* && "\$target_arg" == *teh* ]]; then printf '{\n "outcome": "completed",\n "result": "\\\\"The quick fox.\\\\""\n}\n'; exit 0; fi
 if [[ "\$target_arg" == *useditems* ]]; then printf '{\n "outcome": "completed",\n "result": "Done.",\n "used": ["your timeline", "a lesson from a failure"]\n}\n'; exit 0; fi
@@ -1601,6 +1602,8 @@ rm -f "$S/nmcli" "$S/ip"
 mkdir -p "$HOME/.config/friday"; printf 'engine=ollama\nstate=installing\n' >"$HOME/.config/friday/local-ai.conf"
 bash "$F" ask "model refused test"; sleep 0.3
 contains "local AI still downloading: says so" "$(cat "$state/last-answer.md")" "Local AI is still downloading"
+bash "$F" ask "localdown test"; sleep 0.3
+contains "a local server down while it installs: still says it is downloading" "$(cat "$state/last-answer.md")" "Local AI is still downloading"
 rm -f "$HOME/.config/friday/local-ai.conf"
 bash "$F" ask "this will fail"; sleep 0.3
 contains "failure is critical with the error" "$(cat "$LOG")" "-u critical"

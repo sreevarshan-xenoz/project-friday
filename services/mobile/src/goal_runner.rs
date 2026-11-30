@@ -4805,9 +4805,11 @@ mod tests {
     #[tokio::test]
     async fn model_failure_with_nothing_to_show_fails_plainly() {
         let answerer = Arc::new(ScriptedAnswerer {
-            reply: Err("HTTP request failed: error sending request for url \
-                (http://127.0.0.1:9/v1/chat/completions): Connection refused"
-                .to_string()),
+            reply: Err(
+                "HTTP request failed: error sending request for url \
+                (https://api.example.com/v1/chat/completions): dns error: failed to lookup address"
+                    .to_string(),
+            ),
             prompts: Mutex::new(Vec::new()),
         });
         let (kind, payload) =
