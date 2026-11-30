@@ -107,6 +107,7 @@ Autonomous Agent & Cognitive Loop:
   friday ask --json [--web] [--new] <question>  The answer as one JSON object, for scripts
   friday brief [--say]             What you missed: agents, standing tasks, today's reminders (local only)
   friday week                      The last seven days in numbers: answers, agent runs, thoughts, AI calls (local only)
+  friday limit [2M|500k|off]       A monthly cap on tokens used on paid providers
   friday research <topic> [--days N]  What people said about it lately: Hacker News and GitHub, by their own scores
   friday memory [list|edit|forget <words>]  What FRIDAY remembers about you (memory.md)
   friday memory import <file> [--apply]  Bring in another assistant's notes (a preview first)
@@ -2446,6 +2447,39 @@ EOF2
       if [ "$hours" = 3 ]; then rm -f "$keep"; else (umask 077; echo "$hours" >"$keep"); fi
       echo "Recall keeps what it saw for ${2/h/ hours}." | sed 's/7d/7 days/' ;;
     *) echo "Usage: friday recall [status|on|off|keep 3h|24h|7d]" >&2; return 1 ;;
+  esac
+}
+
+# `friday limit [2M|500k|off]`: a monthly cap, in tokens, on paid providers (a
+# key you pay for; free tiers and local models aren't counted). Once this
+# month's tokens reach it the daemon skips those providers until next month.
+# The count (the provider's own, else an estimate from the prompt) is in
+# spend-YYYY-MM in the state folder. Switch: monthly-limit.
+friday_limit() {
+  local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday/monthly-token-limit" state="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
+  local cap="" used n
+  used=$(cat "$state/spend-$(date +%Y-%m)" 2>/dev/null || true)
+  [[ "$used" =~ ^[0-9]+$ ]] || used=0
+  [ ! -s "$cfg" ] || cap=$(tr -d '[:space:]' <"$cfg")
+  case "${1:-status}" in
+    status)
+      if [[ ! "$cap" =~ ^[1-9][0-9]*$ ]]; then
+        echo "No monthly limit. Set one: friday limit 2M   (tokens on paid providers; free and local ones aren't counted)"
+        echo "Paid tokens this month: $used"
+      else
+        echo "Monthly limit: $cap tokens on paid providers. Used this month: $used ($((used * 100 / cap))%)."
+        [ "$used" -lt "$cap" ] || echo "Reached: paid providers are skipped until next month. Raise it (friday limit <tokens>) or remove it (friday limit off)."
+      fi
+      friday_feature_on monthly-limit || echo "(The limit is switched off: friday feature monthly-limit on)" ;;
+    off)
+      rm -f "$cfg"; echo "Monthly limit: off." ;;
+    *)
+      [[ "$1" =~ ^([1-9][0-9]*)([kKmM]?)$ ]] || { echo "Usage: friday limit [<tokens, like 500k or 2M>|off|status]" >&2; return 1; }
+      n="${BASH_REMATCH[1]}"
+      case "${BASH_REMATCH[2]}" in k|K) n=$((n * 1000)) ;; m|M) n=$((n * 1000000)) ;; esac
+      mkdir -p "$(dirname "$cfg")"
+      (umask 077; echo "$n" >"$cfg.tmp" && mv -f "$cfg.tmp" "$cfg")
+      echo "Monthly limit: $n tokens on paid providers (used this month: $used)." ;;
   esac
 }
 
@@ -5488,6 +5522,7 @@ live-web|Questions about the weather, news, scores or prices search the web with
 mcp-tools|Tools from MCP servers you switch on, each asked before it runs
 pet-packs|friday shell pet add <folder> adds your own pet (three 1280x960 sprite sheets), picked like FRIDAY's
 mcp-tools-on-demand|With many MCP tools on, the model first picks one by name and only then sees what it takes (fewer tokens per question)
+monthly-limit|A monthly cap on tokens used on paid providers (friday limit); once it is reached they are skipped until next month, free and local ones go on
 research|friday research <topic> lists what Hacker News and GitHub say about it lately, with links (a typed command, never in private mode)
 week-look-back|friday week sums up the last seven days: questions answered, agent runs, standing tasks, thoughts, AI calls
 agent-handoff|friday sync hand gives a coding agent job to another of your machines, encrypted and signed; it runs there when you start it
@@ -8172,6 +8207,12 @@ $offer"
     # What people said about a topic lately (Hacker News, GitHub).
     shift
     exec friday-ctl research "$@"
+    ;;
+  limit)
+    # A monthly cap on what paid providers may use: friday limit [<tokens>|off].
+    shift
+    friday_limit "$@"
+    exit $?
     ;;
   week)
     # The last seven days in numbers (answers, agent runs, standing tasks,

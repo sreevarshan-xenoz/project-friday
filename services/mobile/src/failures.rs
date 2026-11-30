@@ -22,7 +22,11 @@ pub fn plain_model_error(raw: &str) -> String {
     }
     let r = raw.to_ascii_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|n| r.contains(n));
-    if has(&["none of your ai providers", "private mode is on"]) {
+    if has(&[
+        "none of your ai providers",
+        "private mode is on",
+        "monthly ai limit is reached",
+    ]) {
         // Already written for people (the screen-route refusal or private mode).
         return raw.to_string();
     }
