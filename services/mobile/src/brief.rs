@@ -172,6 +172,111 @@ pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
     lines.join("\n")
 }
 
+/// When an `answers.md` block was kept (its `_YYYY-MM-DD HH:MM_` line).
+fn kept_at(block: &str) -> Option<i64> {
+    block.lines().map(str::trim).find_map(|l| {
+        let inner = l.strip_prefix('_')?.strip_suffix('_')?;
+        let d = chrono::NaiveDateTime::parse_from_str(inner, "%Y-%m-%d %H:%M").ok()?;
+        Some(Local.from_local_datetime(&d).earliest()?.timestamp())
+    })
+}
+
+/// The week in numbers, from FRIDAY's own files (nothing goes to a model):
+/// questions answered, agent runs, standing tasks, thoughts kept, AI calls.
+/// `friday week`; a line with nothing in it is left out.
+pub fn week(state_dir: &Path, standing: &Path, egress: &str, now: i64) -> String {
+    let since = now - 7 * 86_400;
+    let mut lines = Vec::new();
+
+    let answers = std::fs::read_to_string(state_dir.join("answers.md")).unwrap_or_default();
+    let asked = answers
+        .split("<!-- friday answer -->")
+        .skip(1)
+        .filter_map(kept_at)
+        .filter(|&t| t >= since && t <= now)
+        .count();
+    if asked > 0 {
+        lines.push(format!("{asked} questions answered."));
+    }
+
+    let runs = crate::agent_runs::list(&state_dir.join("agents"));
+    let ended = |s: Status| {
+        runs.iter()
+            .filter(|r| r.status == s && r.ended.is_some_and(|e| e >= since && e <= now))
+            .collect::<Vec<_>>()
+    };
+    let (mut done, failed) = (ended(Status::Done), ended(Status::Failed));
+    done.sort_by_key(|r| r.ended);
+    let waiting = runs
+        .iter()
+        .filter(|r| r.status == Status::WaitingForYou)
+        .count();
+    if !done.is_empty() || !failed.is_empty() || waiting > 0 {
+        let mut parts = Vec::new();
+        if !done.is_empty() {
+            let names: Vec<String> = done
+                .iter()
+                .rev()
+                .take(3)
+                .map(|r| format!("\"{}\"", piece(&r.request)))
+                .collect();
+            parts.push(format!("{} finished ({})", done.len(), names.join(", ")));
+        }
+        if !failed.is_empty() {
+            parts.push(format!("{} couldn't finish", failed.len()));
+        }
+        if waiting > 0 {
+            parts.push(format!("{waiting} waiting for you"));
+        }
+        lines.push(format!("Coding agents: {}.", parts.join(", ")));
+    }
+
+    let ran = Store::load(standing)
+        .tasks
+        .iter()
+        .filter(|t| t.last_run.is_some_and(|r| r >= since && r <= now))
+        .count();
+    if ran > 0 {
+        lines.push(format!("{ran} standing tasks ran."));
+    }
+
+    let kept = crate::thoughts::load(state_dir)
+        .iter()
+        .filter(|t| t.ts >= since && t.ts <= now)
+        .count();
+    if kept > 0 {
+        lines.push(format!("{kept} thoughts kept."));
+    }
+
+    let (mut calls, mut calls_failed) = (0, 0);
+    for line in egress.lines() {
+        let Ok(e) = serde_json::from_str::<friday_intelligence::EgressEntry>(line) else {
+            continue;
+        };
+        let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&e.ts) else {
+            continue;
+        };
+        if ts.timestamp() >= since && ts.timestamp() <= now {
+            calls += 1;
+            calls_failed += usize::from(e.outcome != "ok");
+        }
+    }
+    if calls > 0 {
+        lines.push(format!(
+            "{calls} AI calls, {calls_failed} failed (friday usage for each provider)."
+        ));
+    }
+
+    if lines.is_empty() {
+        return "A quiet week: nothing to look back on yet.".to_string();
+    }
+    format!(
+        "The week since {}:\n{}",
+        clock(since, now),
+        lines.join("\n")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,5 +390,68 @@ mod tests {
             clock(at(8, 30, 0) - 86400, at(9, 0, 0)),
             "yesterday at 08:30"
         );
+    }
+    #[test]
+    fn a_week_counts_what_happened_in_the_last_seven_days() {
+        let d = dir("week");
+        let now = Local
+            .with_ymd_and_hms(2026, 11, 30, 18, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp();
+        assert_eq!(
+            week(&d, &d.join("none.json"), "", now),
+            "A quiet week: nothing to look back on yet."
+        );
+        let at = |ts: i64| Local.timestamp_opt(ts, 0).unwrap().format("%Y-%m-%d %H:%M");
+        std::fs::write(
+            d.join("answers.md"),
+            format!(
+                "<!-- friday answer -->\n# old one\n_{}_\n\nx\n<!-- friday answer -->\n# a\n_an italic line_\n_{}_\n\ny\n<!-- friday answer -->\n# b\n_{}_\n\nz\n",
+                at(now - 9 * 86400),
+                at(now - 86400),
+                at(now - 3600)
+            ),
+        )
+        .unwrap();
+        let run = |id: &str, status: &str, ended: i64| {
+            format!(
+                r#"{{"id":"{id}","agent":"opencode","folder":"/w","request":"job {id}","task":"t","status":"{status}","started":{},"ended":{ended},"summary":""}}"#,
+                ended - 60
+            )
+        };
+        std::fs::write(d.join("agents/a.json"), run("a", "done", now - 2 * 86400)).unwrap();
+        std::fs::write(d.join("agents/b.json"), run("b", "done", now - 10 * 86400)).unwrap();
+        std::fs::write(d.join("agents/c.json"), run("c", "failed", now - 600)).unwrap();
+        std::fs::write(
+            d.join("thoughts.jsonl"),
+            format!(
+                "{{\"ts\":{},\"project\":null,\"kind\":\"idea\",\"text\":\"t\"}}\n{{\"ts\":{},\"project\":null,\"kind\":\"idea\",\"text\":\"old\"}}\n",
+                now - 100,
+                now - 8 * 86400
+            ),
+        )
+        .unwrap();
+        let utc = |ts: i64| {
+            chrono::DateTime::from_timestamp(ts, 0)
+                .unwrap()
+                .to_rfc3339()
+        };
+        let egress = format!(
+            "{{\"ts\":\"{}\",\"provider\":\"p\",\"model\":\"m\",\"kinds\":[\"text\"],\"text_chars\":1,\"outcome\":\"ok\"}}\n{{\"ts\":\"{}\",\"provider\":\"p\",\"model\":\"m\",\"kinds\":[\"text\"],\"text_chars\":1,\"outcome\":\"error\"}}\n{{\"ts\":\"{}\",\"provider\":\"p\",\"model\":\"m\",\"kinds\":[\"text\"],\"text_chars\":1,\"outcome\":\"ok\"}}",
+            utc(now - 60),
+            utc(now - 120),
+            utc(now - 30 * 86400)
+        );
+        let w = week(&d, &d.join("none.json"), &egress, now);
+        assert!(w.starts_with("The week since "), "{w}");
+        assert!(w.contains("2 questions answered."), "{w}");
+        assert!(
+            w.contains("Coding agents: 1 finished (\"job a\"), 1 couldn't finish."),
+            "{w}"
+        );
+        assert!(w.contains("1 thoughts kept."), "{w}");
+        assert!(w.contains("2 AI calls, 1 failed"), "{w}");
+        assert!(!w.contains("standing"), "{w}");
     }
 }

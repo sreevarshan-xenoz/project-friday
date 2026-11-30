@@ -2016,7 +2016,7 @@ async fn main() -> std::process::ExitCode {
     // "What did I miss?": from FRIDAY's own state, nothing sent anywhere.
     if raw.first().map(String::as_str) == Some("brief") {
         if !friday_mobile::features::on("brief") {
-            println!("The brief is turned off (friday feature on brief).");
+            println!("The brief is turned off (friday feature brief on).");
             return std::process::ExitCode::SUCCESS;
         }
         let state = friday_mobile::shell_state::ShellState::default_path();
@@ -2030,6 +2030,27 @@ async fn main() -> std::process::ExitCode {
         if raw.iter().any(|a| a == "--say") {
             let _ = friday_mobile::speech::say(&said);
         }
+        return std::process::ExitCode::SUCCESS;
+    }
+    // The week in numbers, from FRIDAY's own files: nothing sent anywhere.
+    if raw.first().map(String::as_str) == Some("week") {
+        if !friday_mobile::features::on("week-look-back") {
+            println!("The week look back is turned off (friday feature week-look-back on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        let egress =
+            std::fs::read_to_string(friday_intelligence::default_egress_path()).unwrap_or_default();
+        println!(
+            "{}",
+            friday_mobile::brief::week(
+                dir,
+                &friday_mobile::standing::store_path(),
+                &egress,
+                chrono::Local::now().timestamp()
+            )
+        );
         return std::process::ExitCode::SUCCESS;
     }
     // A checked backup of settings, memory and history, its check, and a
@@ -3274,7 +3295,7 @@ fn memory_import(args: &[String]) -> Result<(), String> {
         return Err("usage: friday-ctl memory import <file> [--apply]".into());
     };
     if !friday_mobile::features::on("memory-file") {
-        return Err("the memory file is turned off (friday feature on memory-file)".into());
+        return Err("the memory file is turned off (friday feature memory-file on)".into());
     }
     let apply = args.iter().any(|a| a == "--apply");
     let meta = std::fs::metadata(file).map_err(|e| format!("{file}: {e}"))?;
