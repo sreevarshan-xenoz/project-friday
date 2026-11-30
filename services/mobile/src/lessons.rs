@@ -5,7 +5,9 @@
 //! a similar ask, the line also records what worked. The next similar ask
 //! brings the line back into the `[memory]` block, so the model doesn't walk
 //! into the same failure again. Provider and web-search errors aren't about
-//! the goal and aren't kept. Text is masked, files are owner-only, lines
+//! the goal and aren't kept, and neither is text a tool brought in from
+//! outside (a page, a search, a document, a file's contents): it could carry
+//! instructions, and a lesson comes back inside later asks. Text is masked, files are owner-only, lines
 //! older than 30 days are dropped, and private mode writes nothing.
 
 use std::path::Path;
@@ -80,6 +82,17 @@ fn short(text: &str) -> String {
         out.push('…');
     }
     out
+}
+
+/// Whether a finished goal's result is text from outside (a web page, search
+/// results, a document, a file's contents) and so never kept as a lesson. A
+/// file tool's failure is its own error message, which is kept.
+pub fn from_outside(tool: Option<&str>, ok: bool) -> bool {
+    match tool {
+        Some("web_search" | "web" | "browser" | "docs") => true,
+        Some("filesystem") => ok,
+        _ => false,
+    }
 }
 
 /// Learns from a finished goal: a failure is kept; a success closes the
@@ -185,6 +198,21 @@ mod tests {
         assert!(recall(&p, 2_000, "what is the weather in Paris", None).is_empty());
         // One shared word of a longer ask isn't alike.
         assert!(recall(&p, 2_000, "restart my laptop after the update", None).is_empty());
+    }
+
+    #[test]
+    fn text_from_outside_is_never_kept_as_a_lesson() {
+        for tool in ["web_search", "web", "browser", "docs"] {
+            assert!(from_outside(Some(tool), true), "{tool} ok");
+            assert!(from_outside(Some(tool), false), "{tool} failed");
+        }
+        // A file's contents are outside text; its error message is not.
+        assert!(from_outside(Some("filesystem"), true));
+        assert!(!from_outside(Some("filesystem"), false));
+        // What FRIDAY ran itself, and a plain answer, still teach.
+        assert!(!from_outside(Some("terminal"), false));
+        assert!(!from_outside(Some("windows"), true));
+        assert!(!from_outside(None, false));
     }
 
     #[test]

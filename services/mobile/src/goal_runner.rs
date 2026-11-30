@@ -3137,7 +3137,7 @@ impl GoalRunner {
             &pending_confirmation,
             &report.result,
         ) {
-            if r.tool.as_deref() != Some("web_search") {
+            if !crate::lessons::from_outside(r.tool.as_deref(), r.success) {
                 let (text, _) = friday_goal_execution::mask_secrets(&r.text);
                 let _ = crate::lessons::learn(
                     path,
