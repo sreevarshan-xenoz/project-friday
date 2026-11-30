@@ -36,6 +36,7 @@ pub mod forget;
 pub mod goal_runner;
 pub mod import;
 pub mod jsonl;
+pub mod ledger;
 pub mod lessons;
 pub mod listen;
 pub mod local_ai;
