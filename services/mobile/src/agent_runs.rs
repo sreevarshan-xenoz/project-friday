@@ -1045,6 +1045,7 @@ pub async fn run_agent(
         other => format!("{} isn't installed", other.name()),
     })?;
     let mut rec = Recorder::new(&dir, run).map_err(|e| e.to_string())?;
+    publish_waiting(&rec.dir);
     let mut lost = false;
     let mut told = false;
     loop {
@@ -1814,12 +1815,47 @@ fn finish(rec: &mut Recorder, outcome: Result<Outcome, String>) {
 /// run waits, empty when none does (kept, never removed, so the shell's file
 /// watch holds).
 pub(crate) fn publish_waiting(dir: &Path) {
-    let names: Vec<String> = list(dir)
+    let runs = list(dir);
+    let names: Vec<String> = runs
         .iter()
         .filter(|r| r.status == Status::WaitingForYou)
         .map(|r| r.agent.name().to_string())
         .collect();
     let _ = std::fs::write(dir.with_file_name("agents-waiting"), names.join("\n"));
+    publish_live(dir, &runs);
+}
+
+/// The runs going or waiting now, for the shell's look-in card
+/// (`agents-live.json`, beside the runs folder): who, what they were asked,
+/// their state and the step waiting for the person. Nothing about what the
+/// agent is reading or writing; the files stay in the run's own folder.
+pub(crate) fn publish_live(dir: &Path, runs: &[Run]) {
+    let live: Vec<Value> = runs
+        .iter()
+        .filter(|r| matches!(r.status, Status::Running | Status::Queued | Status::WaitingForYou))
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "agent": r.agent.name(),
+                "request": r.request.chars().take(120).collect::<String>(),
+                "state": match r.status {
+                    Status::Queued => "queued",
+                    Status::WaitingForYou => "waiting",
+                    _ => "running",
+                },
+                "since": r.started,
+                "step": r.pending.as_ref().map(|p| p.step.chars().take(200).collect::<String>()).unwrap_or_default(),
+                "approved_by_you": r.approved_by_you,
+                "approved_by_friday": r.approved_by_friday,
+                "rejected": r.rejected,
+            })
+        })
+        .collect();
+    let file = dir.with_file_name("agents-live.json");
+    let tmp = file.with_extension(format!("tmp{}", uuid::Uuid::new_v4().simple()));
+    if std::fs::write(&tmp, serde_json::to_vec(&live).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(tmp, file);
+    }
 }
 
 /// At start: the pet's two files exist (empty when there is nothing to say),
@@ -2099,6 +2135,7 @@ impl AgentsTool {
             if let Ok(rec) = Recorder::new(&dir, run.clone()) {
                 let _ = rec.save();
             }
+            publish_waiting(&dir);
         }
         tokio::spawn(async move {
             let mut run = run;
@@ -3533,10 +3570,18 @@ mod tests {
         for (code, want) in [(0, Some("allow")), (1, Some("deny")), (2, None)] {
             let id = format!("run-{code}");
             std::fs::write(dir.join(format!("{id}.json")), "{}").unwrap();
-            ask_phone(fake(code), dir.clone(), id.clone(), "q".into())
-                .await
-                .unwrap();
-            let got = std::fs::read_to_string(dir.join(format!("{id}.answer"))).ok();
+            // A script just written can be "text file busy" while another
+            // test forks: try again before calling it wrong.
+            let mut got = None;
+            for _ in 0..3 {
+                ask_phone(fake(code), dir.clone(), id.clone(), "q".into())
+                    .await
+                    .unwrap();
+                got = std::fs::read_to_string(dir.join(format!("{id}.answer"))).ok();
+                if got.as_deref() == want {
+                    break;
+                }
+            }
             assert_eq!(got.as_deref(), want, "exit {code}");
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -3605,10 +3650,18 @@ mod tests {
         ] {
             let id = format!("run-{action}");
             std::fs::write(dir.join(format!("{id}.json")), "{}").unwrap();
-            ask_desktop(tap(action), dir.clone(), id.clone(), "t".into(), "b".into())
-                .await
-                .unwrap();
-            let got = std::fs::read_to_string(dir.join(format!("{id}.answer"))).ok();
+            // A script just written can be "text file busy" while another
+            // test forks: try again before calling it wrong.
+            let mut got = None;
+            for _ in 0..3 {
+                ask_desktop(tap(action), dir.clone(), id.clone(), "t".into(), "b".into())
+                    .await
+                    .unwrap();
+                got = std::fs::read_to_string(dir.join(format!("{id}.answer"))).ok();
+                if got.as_deref() == want {
+                    break;
+                }
+            }
             assert_eq!(got.as_deref(), want, "{action}");
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -3672,6 +3725,16 @@ mod tests {
             std::fs::read_to_string(root.join("agents-waiting")).unwrap(),
             "opencode"
         );
+        // The look-in card's list: both runs, with their states.
+        let live: Vec<Value> =
+            serde_json::from_slice(&std::fs::read(root.join("agents-live.json")).unwrap()).unwrap();
+        let state = |id: &str| {
+            live.iter()
+                .find(|r| r["id"] == id)
+                .map(|r| r["state"].as_str().unwrap().to_string())
+        };
+        assert_eq!(state("a").as_deref(), Some("waiting"));
+        assert_eq!(state("b").as_deref(), Some("running"));
         Recorder::new(&dir, run("a", Status::Running))
             .unwrap()
             .save()
