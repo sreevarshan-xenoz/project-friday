@@ -98,8 +98,8 @@ if [[ -n "$qml_presets" && "$qml_presets" == "$cli_presets" ]]; then pass "prese
 else fail "presets differ: Config.qml [$qml_presets], friday [$cli_presets]"; fi
 # The desktop pets: the same list in Look and the CLI, and each has its
 # three sprite sheets (8x6 frames of 160 px).
-qml_pets=$(sed -n 's/^ *readonly property var pets: \[\(.*\)\]$/\1/p' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" | tr -d '"' | sed 's/, */ /g')
-cli_pets=$(sed -n 's/^ *pets="\(.*\)"$/\1/p' "$F_CLI")
+qml_pets=$(sed -n 's/^ *readonly property var builtInPets: \[\(.*\)\]$/\1/p' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" | tr -d '"' | sed 's/, */ /g')
+cli_pets=$(sed -n 's/^ *pets="\([a-z ]*\)"$/\1/p' "$F_CLI")
 if [[ -n "$qml_pets" && "$qml_pets" == "$cli_pets" ]]; then pass "pets match in Look and the CLI ($qml_pets)"
 else fail "pets differ: Config.qml [$qml_pets], friday [$cli_pets]"; fi
 for pet in $qml_pets; do

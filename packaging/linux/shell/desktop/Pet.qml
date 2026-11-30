@@ -60,8 +60,12 @@ PanelWindow {
   property int persist: 7000
   readonly property var debut: ({ mote: "…oh. hello.", ferro: "online.", iris: "so bright!", bolt: "ready!", kiri: "mm. hi.", nox: "…too bright." })
   readonly property bool lives: Config.featureOn("pet-life")
-  readonly property string species: lives && lifeSpecies !== "" ? lifeSpecies : Config.pet
-  readonly property string dir: Qt.resolvedUrl("../pets/" + species + "/")
+  // A pet you added is shown as picked, its sheets from your data folder
+  // (friday shell pet add); FRIDAY's own come with the shell.
+  readonly property bool custom: Config.pet !== "off" && !Config.builtInPets.includes(Config.pet)
+  readonly property string species: custom ? Config.pet : (lives && lifeSpecies !== "" ? lifeSpecies : Config.pet)
+  readonly property string dataDir: (Quickshell.env("XDG_DATA_HOME") || Quickshell.env("HOME") + "/.local/share") + "/friday"
+  readonly property string dir: custom ? "file://" + dataDir + "/pets/" + species + "/" : Qt.resolvedUrl("../pets/" + species + "/")
 
   // What it plays: "think" while FRIDAY works, "happy" once when an answer
   // comes, "idle" now and then, else nothing (a still frame).

@@ -5485,6 +5485,7 @@ memory-file|Every ask carries what you asked FRIDAY to remember (~/.config/frida
 memories-used|An answer shows which remembered facts shaped it, each with Forget
 live-web|Questions about the weather, news, scores or prices search the web without \"search\" first
 mcp-tools|Tools from MCP servers you switch on, each asked before it runs
+pet-packs|friday shell pet add <folder> adds your own pet (three 1280x960 sprite sheets), picked like FRIDAY's
 mcp-tools-on-demand|With many MCP tools on, the model first picks one by name and only then sees what it takes (fewer tokens per question)
 week-look-back|friday week sums up the last seven days: questions answered, agent runs, standing tasks, thoughts, AI calls
 agent-handoff|friday sync hand gives a coding agent job to another of your machines, encrypted and signed; it runs there when you start it
@@ -8280,13 +8281,45 @@ $offer"
         # off. Mote unless picked; the desktop-pet switch turns it off too.
         conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json"
         pets="mote ferro iris bolt kiri nox"
+        petdir="${XDG_DATA_HOME:-$HOME/.local/share}/friday/pets"
+        # Your own pets: a folder of three sheets (idle, think, happy), each
+        # 48 frames of 160 px, 8 to a row (1280x960 PNG), like FRIDAY's.
+        if [ "${2:-}" = add ] || [ "${2:-}" = remove ]; then
+          friday_feature_on pet-packs || { echo "Adding pets is turned off (friday feature pet-packs on)." >&2; exit 1; }
+          src="${3:-}"; name=$(basename "${src%/}")
+          [[ "$name" =~ ^[a-z0-9-]{2,20}$ ]] && [[ " $pets off status add remove " != *" $name "* ]] \
+            || { echo "Usage: friday shell pet add|remove <folder or name>   (a lowercase name, not one of FRIDAY's)" >&2; exit 2; }
+          if [ "$2" = remove ]; then
+            [ -d "$petdir/$name" ] || { echo "No pet called $name." >&2; exit 1; }
+            rm -rf -- "${petdir:?}/$name"
+            tmp=$(mktemp "$conf.XXXXXX")
+            jq --arg n "$name" '.customPets = ((.customPets // []) - [$n]) | if .pet == $n then .pet = "mote" else . end' "$conf" >"$tmp" 2>/dev/null && mv -f "$tmp" "$conf" || rm -f "$tmp"
+            echo "Removed $name."; exit 0
+          fi
+          for st in idle think happy; do
+            f="$src/$st.png"
+            [ -f "$f" ] && [ "$(head -c 8 "$f" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ] \
+              || { echo "$src needs $st.png (a PNG)." >&2; exit 1; }
+            wh=$(od -An -j16 -N8 -tu1 "$f" | awk '{print ($1*16777216+$2*65536+$3*256+$4) "x" ($5*16777216+$6*65536+$7*256+$8)}')
+            [ "$wh" = 1280x960 ] || { echo "$st.png is $wh; a pet sheet is 1280x960 (48 frames of 160 px, 8 to a row)." >&2; exit 1; }
+          done
+          mkdir -p "$petdir/$name" && cp -f -- "$src/idle.png" "$src/think.png" "$src/happy.png" "$petdir/$name/" \
+            || { echo "Couldn't copy the sheets." >&2; exit 1; }
+          mkdir -p "$(dirname "$conf")"; tmp=$(mktemp "$conf.XXXXXX")
+          jq --arg n "$name" '.customPets = (((.customPets // []) - [$n]) + [$n])' "$conf" >"$tmp" 2>/dev/null \
+            || jq -n --arg n "$name" '{customPets: [$n]}' >"$tmp"
+          mv -f "$tmp" "$conf"
+          echo "Added $name. Show it: friday shell pet $name"; exit 0
+        fi
+        pets="$pets $(jq -r '.customPets // [] | .[] | select(type == "string" and test("^[a-z0-9-]{2,20}$"))' "$conf" 2>/dev/null | while read -r p; do [ -d "$petdir/$p" ] && echo "$p"; done | paste -sd' ' -)"
+        pets="${pets% }"
         set -- "$1" "${2:-status}"
         if [ "$2" = status ]; then
           p=$(jq -r '.pet // "mote"' "$conf" 2>/dev/null || echo mote)
           if [ "$p" = off ]; then echo "Pet: off (friday shell pet mote)"; else echo "Pet: $p (pets: ${pets// /, }; off hides it)"; fi
           exit 0
         fi
-        case " $pets off " in *" $2 "*) ;; *) echo "Usage: friday shell pet [${pets// /|}|off|status]" >&2; exit 2 ;; esac
+        case " $pets off " in *" $2 "*) ;; *) echo "Usage: friday shell pet [${pets// /|}|off|status|add <folder>|remove <name>]" >&2; exit 2 ;; esac
         mkdir -p "$(dirname "$conf")"; tmp=$(mktemp "$conf.XXXXXX")
         jq --arg v "$2" '.pet = $v' "$conf" >"$tmp" 2>/dev/null || jq -n --arg v "$2" '{pet: $v}' >"$tmp"
         mv -f "$tmp" "$conf"; echo "Pet: $2."
