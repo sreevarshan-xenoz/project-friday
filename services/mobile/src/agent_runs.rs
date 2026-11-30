@@ -770,7 +770,7 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
         let phone_text = phone_question(self.rec.run.agent.name(), why, what);
         let wait = quiet_wait(&dir);
         let held = wait.is_some();
-        let delivery = {
+        let _delivery = AbortOnDrop({
             let (id, dir) = (id.clone(), dir.clone());
             tokio::spawn(async move {
                 if let Some(reason) = wait {
@@ -802,13 +802,12 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
                 let _guards = (card, phone);
                 std::future::pending::<()>().await;
             })
-        };
+        });
         if held {
             self.rec.log(json!({"event": "held_back", "step": what,
                 "why": "you were on a call or in quiet; asked when it ended"}));
         }
         let answer = self.wait_for_person(what).await;
-        delivery.abort();
         matches!(answer, Some(Answer::Allow))
     }
 
