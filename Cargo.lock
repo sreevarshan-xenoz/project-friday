@@ -1518,7 +1518,7 @@ dependencies = [
 
 [[package]]
 name = "friday-mobile"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anydoc 0.2.5",
  "async-trait",
