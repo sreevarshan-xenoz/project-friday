@@ -14,6 +14,8 @@ Singleton {
 
   property var runs: []
   readonly property bool on: Config.featureOn("look-in")
+  // What the card shows: nothing while the switch is off.
+  readonly property var shown: on ? runs : []
 
   function answer(id, allow) {
     Quickshell.execDetached(["friday", "agents", allow ? "allow" : "deny", id]);
@@ -25,7 +27,10 @@ Singleton {
     printErrors: false
     onFileChanged: reload()
     onLoaded: {
-      try { root.runs = root.on ? JSON.parse(text()) : []; }
+      try {
+        const list = JSON.parse(text());
+        root.runs = Array.isArray(list) ? list : [];
+      }
       catch (e) { root.runs = []; }
     }
     onLoadFailed: root.runs = []

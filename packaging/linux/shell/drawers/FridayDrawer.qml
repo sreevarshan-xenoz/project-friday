@@ -101,10 +101,10 @@ FocusScope {
     // answer for a waiting step. The same Allow and Deny the card has.
     ColumnLayout {
       Layout.fillWidth: true
-      visible: Jobs.runs.length > 0
+      visible: Jobs.shown.length > 0
       spacing: 8
       Repeater {
-        model: Jobs.runs
+        model: Jobs.shown
         Rectangle {
           id: job
           required property var modelData

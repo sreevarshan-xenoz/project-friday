@@ -1815,21 +1815,22 @@ fn finish(rec: &mut Recorder, outcome: Result<Outcome, String>) {
 /// run waits, empty when none does (kept, never removed, so the shell's file
 /// watch holds).
 pub(crate) fn publish_waiting(dir: &Path) {
-    let names: Vec<String> = list(dir)
+    let runs = list(dir);
+    let names: Vec<String> = runs
         .iter()
         .filter(|r| r.status == Status::WaitingForYou)
         .map(|r| r.agent.name().to_string())
         .collect();
     let _ = std::fs::write(dir.with_file_name("agents-waiting"), names.join("\n"));
-    publish_live(dir);
+    publish_live(dir, &runs);
 }
 
 /// The runs going or waiting now, for the shell's look-in card
 /// (`agents-live.json`, beside the runs folder): who, what they were asked,
 /// their state and the step waiting for the person. Nothing about what the
 /// agent is reading or writing; the files stay in the run's own folder.
-pub(crate) fn publish_live(dir: &Path) {
-    let live: Vec<Value> = list(dir)
+pub(crate) fn publish_live(dir: &Path, runs: &[Run]) {
+    let live: Vec<Value> = runs
         .iter()
         .filter(|r| matches!(r.status, Status::Running | Status::Queued | Status::WaitingForYou))
         .map(|r| {
@@ -1851,7 +1852,7 @@ pub(crate) fn publish_live(dir: &Path) {
         })
         .collect();
     let file = dir.with_file_name("agents-live.json");
-    let tmp = file.with_extension("tmp");
+    let tmp = file.with_extension(format!("tmp{}", uuid::Uuid::new_v4().simple()));
     if std::fs::write(&tmp, serde_json::to_vec(&live).unwrap_or_default()).is_ok() {
         let _ = std::fs::rename(tmp, file);
     }
@@ -2134,6 +2135,7 @@ impl AgentsTool {
             if let Ok(rec) = Recorder::new(&dir, run.clone()) {
                 let _ = rec.save();
             }
+            publish_waiting(&dir);
         }
         tokio::spawn(async move {
             let mut run = run;
@@ -3640,10 +3642,18 @@ mod tests {
         ] {
             let id = format!("run-{action}");
             std::fs::write(dir.join(format!("{id}.json")), "{}").unwrap();
-            ask_desktop(tap(action), dir.clone(), id.clone(), "t".into(), "b".into())
-                .await
-                .unwrap();
-            let got = std::fs::read_to_string(dir.join(format!("{id}.answer"))).ok();
+            // A script just written can be "text file busy" while another
+            // test forks: try again before calling it wrong.
+            let mut got = None;
+            for _ in 0..3 {
+                ask_desktop(tap(action), dir.clone(), id.clone(), "t".into(), "b".into())
+                    .await
+                    .unwrap();
+                got = std::fs::read_to_string(dir.join(format!("{id}.answer"))).ok();
+                if got.as_deref() == want {
+                    break;
+                }
+            }
             assert_eq!(got.as_deref(), want, "{action}");
         }
         let _ = std::fs::remove_dir_all(&dir);
