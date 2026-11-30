@@ -397,6 +397,21 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// How long the card has the desk to itself before the phone is asked too.
+const PHONE_AFTER: Duration = Duration::from_secs(120);
+
+/// How long to wait before asking the phone (switch: escalation-ladder): the
+/// person is at the computer, so the card goes first. Away, or nothing known,
+/// no wait; with the switch off the phone is asked with the card, as before.
+fn ladder_wait(runs_dir: &Path) -> Option<Duration> {
+    if !crate::features::on("escalation-ladder") {
+        return None;
+    }
+    let state_dir = runs_dir.parent()?;
+    let p = crate::presence::current(state_dir, chrono::Local::now().timestamp())?;
+    (p.state != "away").then_some(PHONE_AFTER)
+}
+
 /// How often a held-back question looks again for the end of the call.
 const QUIET_POLL: Duration = Duration::from_secs(15);
 
@@ -794,6 +809,12 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
                     None
                 };
                 let phone = if crate::features::on("agent-holds-phone") {
+                    // The ladder: at the desk the card goes first and the
+                    // phone follows if it is left; away (or not known), the
+                    // phone is the way to reach them, now.
+                    if let Some(wait) = ladder_wait(&dir) {
+                        tokio::time::sleep(wait).await;
+                    }
                     phone_app().map(|bin| AbortOnDrop(ask_phone(bin, dir, id, phone_text)))
                 } else {
                     None
@@ -3519,6 +3540,21 @@ mod tests {
             assert_eq!(got.as_deref(), want, "exit {code}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_phone_follows_the_card_only_while_the_person_is_at_the_desk() {
+        let state = std::env::temp_dir().join(format!("friday-ladder-{}", uuid::Uuid::new_v4()));
+        let runs = state.join("agents");
+        std::fs::create_dir_all(&runs).unwrap();
+        let now = chrono::Local::now().timestamp();
+        // Nothing known: the phone at once.
+        assert_eq!(ladder_wait(&runs), None);
+        crate::presence::report(&state, "kitty", false, false, now).unwrap();
+        assert_eq!(ladder_wait(&runs), Some(PHONE_AFTER));
+        crate::presence::report(&state, "kitty", true, false, now).unwrap();
+        assert_eq!(ladder_wait(&runs), None);
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     #[tokio::test]
