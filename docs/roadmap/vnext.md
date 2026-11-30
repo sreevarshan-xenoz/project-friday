@@ -5,6 +5,11 @@ with a second review the same day. This is the plan for AGENTS.md phases
 3 to 5. It doesn't replace their rules: a subsystem still earns its place,
 and each change is verified and says what wasn't.
 
+> Update, 2026-11-30: `docs/roadmap/autonomy.md` changes two limits below.
+> FRIDAY no longer only "helps when invited": it acts on goals and takes
+> initiative, inside the trust levels and hard stops that file sets. The
+> rest stands (local-first, model-independent, event-driven, no nagging).
+
 **The promise:** FRIDAY remembers your work and restores your context.
 Your intentions don't disappear between sessions, your thinking doesn't
 disappear between conversations, and your working environment doesn't

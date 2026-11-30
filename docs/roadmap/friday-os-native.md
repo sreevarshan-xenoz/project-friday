@@ -19,14 +19,20 @@ nothing here needs one). The same feel comes from a trusted system layer:
 
 ## Consent, kept narrow
 
-FRIDAY acts only on an explicit request, and what it may do without asking
-again depends on the action's class:
+FRIDAY acts on a goal you gave or a mission you granted (`autonomy.md`), and
+what it may do without asking again depends on the action's class:
 
 | Class | Examples | Rule |
 |---|---|---|
 | Read | list windows, read the focused app's title, now playing | always allowed during a request |
 | Reversible | launch an app, focus or move a window, switch workspace, volume, media, DND, brightness | allowed for the task once you say "let it run" (or standing permission per class, off by default) |
 | Destructive or outward | close a window with unsaved work, delete, install or remove packages, power off, send anything, change network or accounts | confirmed every time, with the exact action shown |
+
+Update, 2026-11-30: at the default trust level ("do and tell", see
+`autonomy.md`) the reversible class runs without asking and is told after,
+with an undo. The destructive or outward class keeps asking, and four hard
+stops ask at every level: spending money, sending as you, deleting or
+overwriting, installing or sudo.
 
 Always: a visible "FRIDAY is working" indicator with Stop, a kill key, a step
 limit per task, and an audit log (`friday actions`) of every action taken.
