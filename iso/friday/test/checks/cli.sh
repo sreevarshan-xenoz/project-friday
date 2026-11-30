@@ -664,6 +664,12 @@ shapes=$(bash -c 'source <(sed -n "/^friday_calc_expr() {/,/^}/p" "$1"); shift; 
   "2026-11-22" "123-456-7890" "192.0.2.1/24" "1.0.0-1" "24/7" "50/50" "--5 + 2" "10 - 3" "-40 c to f")
 [[ "$shapes" == "......YYY" ]] && pass "dates, phone numbers, IPs, versions and 24/7 aren't sums" || fail "calc shapes: got $shapes, wanted ......YYY"
 
+echo "presence"
+: >"$LOG.argv"; bash "$F" presence >/dev/null 2>&1
+contains "friday presence asks the daemon tool" "$(cat "$LOG.argv")" "presence"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday presence"
+contains "and has its switch" "$(bash "$F" feature list 2>&1)" "presence"
+
 echo "suggestions for the app you're in"
 printf '#!/bin/bash\necho "hyprctl $*" >> %q\n[[ "$*" == "activewindow -j" ]] && printf %%s "$HYPR_WIN"\nexit 0\n' "$LOG" >"$S/hyprctl"; chmod +x "$S/hyprctl"
 printf '#!/bin/bash\ncat >%q\necho "$PICK"\n' "$W/menu.txt" >"$S/fuzzel"

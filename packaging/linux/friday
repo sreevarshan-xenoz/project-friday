@@ -148,6 +148,7 @@ Autonomous Agent & Cognitive Loop:
   friday voice talk-over [on|off|status]  Talk over a spoken answer to stop it and ask (echo cancellation)
                                    FRIDAY answers out loud, in a voice made on this computer
   friday say "text"                Say something now (friday say --stop to stop)
+  friday presence                  What FRIDAY thinks you are doing now: working in an app, on a call, away
   friday quiet [on|off|toggle]     Quiet contract: the pet hides, no bubbles, no spoken answers (Super+Alt+Z)
   friday hold start|end --type     Voice typing: Super+Shift+Y, hold and speak, the words are typed where you are
   friday settings [page]           Open FRIDAY Settings (Super+I), e.g. friday settings keys
@@ -5538,6 +5539,7 @@ bar-resources|FRIDAY Shell's bar shows how much CPU and memory are in use (warni
 desktop-pet|FRIDAY Shell's desktop pet in the bottom-right corner (friday shell pet picks which)
 quick-transforms|A selection that is a JWT, a timestamp, a colour, base64, JSON, a cron line or percent-encoded text is decoded on your computer with no model (a quick action in friday ask --selection)
 offline-translate|Translate a selection or text on your computer with Argos Translate, if you installed it (friday translate); nothing is sent and FRIDAY bundles no models
+presence|FRIDAY knows coarsely what you are doing (the app in front, on a call, away) from window and microphone events, never a title or content, and keeps it on this computer
 etiquette|The desktop pet steps aside while an app reads a video stream (a screen share, a camera) and during do-not-disturb, and comes back without a word
 pet-eggs|The pet may gift you another egg after weeks of good care (off: you keep the pets you have)
 pet-reactions|The desktop pet notices the machine: a happy hop when the charger is plugged in, a small stir when it is unplugged or the network drops (never your content)
@@ -8202,6 +8204,11 @@ $offer"
       status) [ -e "$flag" ] && echo on || echo off ;;
       *) echo "Usage: friday quiet [on|off|toggle|status]" >&2; exit 1 ;;
     esac
+    ;;
+  presence)
+    # What you are doing now (app, on a call, away), from the shell's events.
+    shift
+    exec friday-ctl presence "$@"
     ;;
   research)
     # What people said about a topic lately (Hacker News, GitHub).
