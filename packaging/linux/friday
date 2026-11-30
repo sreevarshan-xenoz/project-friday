@@ -107,6 +107,7 @@ Autonomous Agent & Cognitive Loop:
   friday ask --json [--web] [--new] <question>  The answer as one JSON object, for scripts
   friday brief [--say]             What you missed: agents, standing tasks, today's reminders (local only)
   friday week                      The last seven days in numbers: answers, agent runs, thoughts, AI calls (local only)
+  friday research <topic> [--days N]  What people said about it lately: Hacker News and GitHub, by their own scores
   friday memory [list|edit|forget <words>]  What FRIDAY remembers about you (memory.md)
   friday memory import <file> [--apply]  Bring in another assistant's notes (a preview first)
   friday secrets [status|keychain|file]  API keys in your desktop keyring, or back in friday.env
@@ -5487,6 +5488,7 @@ live-web|Questions about the weather, news, scores or prices search the web with
 mcp-tools|Tools from MCP servers you switch on, each asked before it runs
 pet-packs|friday shell pet add <folder> adds your own pet (three 1280x960 sprite sheets), picked like FRIDAY's
 mcp-tools-on-demand|With many MCP tools on, the model first picks one by name and only then sees what it takes (fewer tokens per question)
+research|friday research <topic> lists what Hacker News and GitHub say about it lately, with links (a typed command, never in private mode)
 week-look-back|friday week sums up the last seven days: questions answered, agent runs, standing tasks, thoughts, AI calls
 agent-handoff|friday sync hand gives a coding agent job to another of your machines, encrypted and signed; it runs there when you start it
 look-again|After a screen answer from the window's text, offer a Look again chip to ask with a screenshot
@@ -8165,6 +8167,11 @@ $offer"
       status) [ -e "$flag" ] && echo on || echo off ;;
       *) echo "Usage: friday quiet [on|off|toggle|status]" >&2; exit 1 ;;
     esac
+    ;;
+  research)
+    # What people said about a topic lately (Hacker News, GitHub).
+    shift
+    exec friday-ctl research "$@"
     ;;
   week)
     # The last seven days in numbers (answers, agent runs, standing tasks,
