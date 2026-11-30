@@ -1977,6 +1977,34 @@ out=$(mB now 2>&1)
 contains "a bundle in a trusted machine's name but not signed by it is skipped" "$out" "isn't signed by it; skipped"
 if grep -q planted "$W/B/state/friday/thoughts.jsonl"; then fail "took a planted thought"; else pass "nothing planted is taken in"; fi
 refuse "a line that isn't a trust line is refused" mA trust not-a-key
+# Handing a coding agent job from A to B.
+IDA=$(cut -d' ' -f1 <<<"$LA"); IDB=$(cut -d' ' -f1 <<<"$LB"); IDC=$(cut -d' ' -f1 <<<"$LC")
+mkdir -p "$W/proj/site" "$W/proj/other"
+refuse "a job only goes to a trusted machine" bash -c "cd '$W/proj/site' && XDG_CONFIG_HOME='$W/A/cfg' XDG_STATE_HOME='$W/A/state' bash '$F' sync hand $IDC opencode fix the tests"
+refuse "a job names a known agent" bash -c "cd '$W/proj/site' && XDG_CONFIG_HOME='$W/A/cfg' XDG_STATE_HOME='$W/A/state' bash '$F' sync hand $IDB rm-rf fix the tests"
+out=$(cd "$W/proj/site" && XDG_CONFIG_HOME="$W/A/cfg" XDG_STATE_HOME="$W/A/state" bash "$F" sync hand "$IDB" opencode fix the flaky login test)
+contains "hand says where it went and what to run there" "$out" "On that machine: friday sync jobs"
+expect "the job is signed" test -s "$(ls "$SYNC"/job-"$IDB"-"$IDA"-*.age | head -1).sig"
+contains "A has no jobs of its own" "$(mA jobs)" "No jobs handed to this machine."
+out=$(mB jobs)
+JOB=$(ls "$W"/B/state/friday/handed/*.json | head -1); JOB=$(basename "$JOB" .json); JOB="${JOB##*-}"
+contains "B takes the job in and lists it" "$out" "$JOB  opencode in site, from $IDA: fix the flaky login test"
+if ls "$SYNC"/job-"$IDB"-* >/dev/null 2>&1; then fail "the taken job stayed in the shared folder"; else pass "a taken job leaves the shared folder"; fi
+contains "a handed job is owner-only" "$(stat -c %a "$(ls "$W"/B/state/friday/handed/*.json | head -1)")" "600"
+refuse "a job starts only in its project's folder" bash -c "cd '$W/proj/other' && XDG_CONFIG_HOME='$W/B/cfg' XDG_STATE_HOME='$W/B/state' bash '$F' sync jobs start $JOB"
+: >"$LOG"; (cd "$W/proj/site" && XDG_CONFIG_HOME="$W/B/cfg" XDG_STATE_HOME="$W/B/state" bash "$F" sync jobs start "$JOB" >/dev/null 2>&1 || true)
+contains "start asks for the agent run in this folder" "$(cat "$LOG")" "have opencode fix the flaky login test in \"$W/proj/site\""
+contains "and the job is no longer listed" "$(mB jobs)" "No jobs handed to this machine."
+(cd "$W/proj/site" && XDG_CONFIG_HOME="$W/A/cfg" XDG_STATE_HOME="$W/A/state" bash "$F" sync hand "$IDB" claude tidy up >/dev/null)
+refuse "a job can't pull in the other machine's screen" bash -c "cd '$W/proj/site' && XDG_CONFIG_HOME='$W/A/cfg' XDG_STATE_HOME='$W/A/state' bash '$F' sync hand $IDB claude look at @screen"
+mB jobs >/dev/null
+JOB=$(ls "$W"/B/state/friday/handed/*.json | head -1); JOB=$(basename "$JOB" .json); JOB="${JOB##*-}"
+refuse "a job id that isn't one is refused" mB jobs drop 1
+contains "drop removes a job" "$(mB jobs drop "$JOB")" "Dropped."
+# C (untrusted by B) plants a job in A's name.
+echo "AGE: x" >"$SYNC/job-$IDB-$IDA-deadbeef.age"; cp "$(ls "$SYNC"/*.age.sig | head -1)" "$SYNC/job-$IDB-$IDA-deadbeef.age.sig"
+contains "a job not signed by its sender is skipped" "$(mB jobs 2>&1)" "isn't signed by it; skipped"
+rm -f "$SYNC"/job-*
 else skip "sync (needs ssh-keygen)"; fi
 rm -f "$S/age" "$S/age-keygen"
 echo "teach a routine by showing it"
