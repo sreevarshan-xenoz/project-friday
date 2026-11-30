@@ -53,13 +53,25 @@ const REVERSIBLE: [&str; 16] = [
     "ls", "cat", "head", "tail", "grep", "rg", "find", "pwd", "echo", "mkdir", "touch", "stat",
     "wc", "du", "df", "date",
 ];
-const GIT_OK: [&str; 9] = [
-    "status", "log", "diff", "show", "add", "commit", "branch", "stash", "switch",
+const GIT_OK: [&str; 8] = [
+    "status", "log", "diff", "show", "add", "commit", "branch", "switch",
 ];
+/// Git words that rewrite, force or throw changes away, for any subcommand.
+const GIT_BAD: [&str; 7] = [
+    "--amend",
+    "--hard",
+    "--force",
+    "-f",
+    "--discard-changes",
+    "-C",
+    "--orphan",
+];
+/// And for `git branch`, which also deletes and renames.
+const BRANCH_BAD: [&str; 8] = ["-d", "-D", "-m", "-M", "-c", "--delete", "--move", "--copy"];
 
 fn command_stop(cmd: &str) -> Option<&'static str> {
     let lower = cmd.to_ascii_lowercase();
-    if lower.contains(['>', '`']) || lower.contains("$(") {
+    if lower.contains(['>', '`', '(', ')', '{', '}']) || lower.contains("$(") {
         return Some("it redirects into a file or runs something hidden");
     }
     for seg in lower.split(['|', ';', '&', '\n']) {
@@ -88,20 +100,32 @@ fn command_stop(cmd: &str) -> Option<&'static str> {
             | "wget" | "gh" | "slack" => return Some("it sends something as you"),
             "git" => {
                 let sub = rest.first().copied().unwrap_or("");
-                let force = rest.iter().any(|w| w.starts_with("--force") || *w == "-f");
                 if sub == "push" || sub == "send-email" {
                     return Some("it sends your work out as you");
-                }
-                if force || rest.iter().any(|w| *w == "-d" || *w == "--hard") {
-                    return Some("it can delete or overwrite work");
                 }
                 if !GIT_OK.contains(&sub) {
                     return Some("it is a git change FRIDAY doesn't know to be safe");
                 }
+                if rest
+                    .iter()
+                    .any(|w| GIT_BAD.contains(w) || w.starts_with("--force"))
+                    || (sub == "branch" && rest.iter().any(|w| BRANCH_BAD.contains(w)))
+                {
+                    return Some("it can delete, rewrite or overwrite work");
+                }
             }
             p if REVERSIBLE.contains(&p) => {
-                if p == "find" && (has("-delete") || has("-exec")) {
-                    return Some("it can delete or run things");
+                if p == "find"
+                    && rest.iter().any(|w| {
+                        ["-delete", "-exec", "-execdir", "-ok", "-okdir"].contains(w)
+                            || w.starts_with("-fprint")
+                            || w.starts_with("-fls")
+                    })
+                {
+                    return Some("it can delete, write or run things");
+                }
+                if rest.iter().any(|w| w.starts_with("--pre")) {
+                    return Some("it can run another program");
                 }
             }
             _ => return Some("FRIDAY doesn't know this command to be safe"),
@@ -132,13 +156,20 @@ mod tests {
             ("rm -rf build", "delete"),
             ("mv a b", "delete"),
             ("git push origin main", "sends"),
-            ("git reset --hard HEAD~1", "delete"),
-            ("git branch -D old", "delete"),
+            ("git reset --hard HEAD~1", "git change"),
+            ("git branch -D old", "rewrite"),
             ("curl -X POST https://example.com -d x", "sends"),
             ("mail -s hi a@example.com", "sends"),
             ("echo hi > notes.txt", "redirects"),
             ("ls && rm x", "delete"),
             ("find . -delete", "delete"),
+            ("find . -fprint out.txt", "write"),
+            ("cat <(rm x)", "hidden"),
+            ("git stash drop", "git change"),
+            ("git branch -m old new", "rewrite"),
+            ("git commit --amend", "rewrite"),
+            ("git -c core.pager=sh log", "git change"),
+            ("rg --pre ./x foo .", "another program"),
         ] {
             let got = command_stop(cmd).unwrap_or_else(|| panic!("{cmd} should stop"));
             assert!(got.contains(why), "{cmd}: {got}");
@@ -154,7 +185,7 @@ mod tests {
             "git status",
             "git add -A",
             "git commit -m x",
-            "git switch -c topic",
+            "git switch topic",
             "grep -rn foo src | head",
             "cat README.md",
         ] {
