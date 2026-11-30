@@ -2016,7 +2016,7 @@ async fn main() -> std::process::ExitCode {
     // "What did I miss?": from FRIDAY's own state, nothing sent anywhere.
     if raw.first().map(String::as_str) == Some("brief") {
         if !friday_mobile::features::on("brief") {
-            println!("The brief is turned off (friday feature on brief).");
+            println!("The brief is turned off (friday feature brief on).");
             return std::process::ExitCode::SUCCESS;
         }
         let state = friday_mobile::shell_state::ShellState::default_path();
@@ -3295,7 +3295,7 @@ fn memory_import(args: &[String]) -> Result<(), String> {
         return Err("usage: friday-ctl memory import <file> [--apply]".into());
     };
     if !friday_mobile::features::on("memory-file") {
-        return Err("the memory file is turned off (friday feature on memory-file)".into());
+        return Err("the memory file is turned off (friday feature memory-file on)".into());
     }
     let apply = args.iter().any(|a| a == "--apply");
     let meta = std::fs::metadata(file).map_err(|e| format!("{file}: {e}"))?;
