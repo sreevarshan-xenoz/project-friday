@@ -47,91 +47,126 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
     }
 }
 
-/// Commands that read, build or make something new: the ones `act` runs.
-/// Anything else (an unknown program included) is a stop.
-const REVERSIBLE: [&str; 16] = [
-    "ls", "cat", "head", "tail", "grep", "rg", "find", "pwd", "echo", "mkdir", "touch", "stat",
-    "wc", "du", "df", "date",
-];
-const GIT_OK: [&str; 8] = [
-    "status", "log", "diff", "show", "add", "commit", "branch", "switch",
-];
-/// Git words that rewrite, force or throw changes away, for any subcommand.
-const GIT_BAD: [&str; 7] = [
-    "--amend",
-    "--hard",
-    "--force",
-    "-f",
-    "--discard-changes",
-    "-C",
-    "--orphan",
-];
-/// And for `git branch`, which also deletes and renames.
-const BRANCH_BAD: [&str; 8] = ["-d", "-D", "-m", "-M", "-c", "--delete", "--move", "--copy"];
-
+/// Why a shell command is one of the four stops, or not known to be safe.
+/// Strict on purpose: the only commands that run without asking are a few
+/// that read or make something new, with plain words and a short list of
+/// flags each. A quote, a glob, a substitution, a redirect, a program or a
+/// flag not listed here all ask. (It is not a sandbox: it decides only what
+/// runs without a question, at the level the person chose.)
 fn command_stop(cmd: &str) -> Option<&'static str> {
     let lower = cmd.to_ascii_lowercase();
-    if lower.contains(['>', '`', '(', ')', '{', '}']) || lower.contains("$(") {
-        return Some("it redirects into a file or runs something hidden");
+    // Programs whose name alone says what they do, for a clearer reason.
+    for seg in lower.split(['|', ';', '&', '\n']) {
+        let prog = seg
+            .split_whitespace()
+            .next()
+            .map(|f| f.rsplit('/').next().unwrap_or(f))
+            .unwrap_or("");
+        let named = match prog {
+            "sudo" | "su" | "doas" | "pkexec" | "run0" => Some("it runs as another user"),
+            "pacman" | "yay" | "paru" | "apt" | "apt-get" | "dnf" | "zypper" | "flatpak"
+            | "snap" | "brew" | "pip" | "pip3" | "pipx" | "gem" | "winget" | "choco" | "npm"
+            | "cargo" | "pnpm" | "yarn" | "go" => Some("it installs software"),
+            "rm" | "rmdir" | "shred" | "unlink" | "mv" | "cp" | "dd" | "truncate" | "tee"
+            | "sed" | "ln" => Some("it can delete or overwrite files"),
+            "mail" | "sendmail" | "msmtp" | "mutt" | "swaks" | "scp" | "rsync" | "ssh" | "curl"
+            | "wget" | "gh" => Some("it sends something as you"),
+            _ => None,
+        };
+        if named.is_some() {
+            return named;
+        }
+    }
+    if lower.contains([
+        '>', '<', '`', '(', ')', '{', '}', '$', '"', '\'', '\\', '*', '?', '[', '!',
+    ]) {
+        return Some("it has a quote, redirect or substitution FRIDAY can't read safely");
     }
     for seg in lower.split(['|', ';', '&', '\n']) {
         let words: Vec<&str> = seg.split_whitespace().collect();
         let Some(first) = words.first() else { continue };
         let prog = first.rsplit('/').next().unwrap_or(first);
         let rest = &words[1..];
-        let has = |w: &str| rest.contains(&w);
-        match prog {
-            "sudo" | "su" | "doas" | "pkexec" | "run0" => return Some("it runs as another user"),
-            "pacman" | "yay" | "paru" | "apt" | "apt-get" | "dnf" | "zypper" | "flatpak"
-            | "snap" | "brew" | "pip" | "pip3" | "pipx" | "gem" | "winget" | "choco"
-                if rest.iter().any(|w| {
-                    ["-s", "-sy", "-syu", "install", "add", "upgrade", "-u"].contains(w)
-                        || w.starts_with("-s")
-                }) =>
-            {
-                return Some("it installs software")
-            }
-            "npm" | "cargo" | "go" | "pnpm" | "yarn" if has("install") || has("add") => {
-                return Some("it installs software")
-            }
-            "rm" | "rmdir" | "shred" | "unlink" | "mv" | "cp" | "dd" | "truncate" | "tee"
-            | "sed" | "install" | "ln" => return Some("it can delete or overwrite files"),
-            "mail" | "sendmail" | "msmtp" | "mutt" | "swaks" | "scp" | "rsync" | "ssh" | "curl"
-            | "wget" | "gh" | "slack" => return Some("it sends something as you"),
-            "git" => {
-                let sub = rest.first().copied().unwrap_or("");
-                if sub == "push" || sub == "send-email" {
-                    return Some("it sends your work out as you");
-                }
-                if !GIT_OK.contains(&sub) {
-                    return Some("it is a git change FRIDAY doesn't know to be safe");
-                }
-                if rest
-                    .iter()
-                    .any(|w| GIT_BAD.contains(w) || w.starts_with("--force"))
-                    || (sub == "branch" && rest.iter().any(|w| BRANCH_BAD.contains(w)))
-                {
-                    return Some("it can delete, rewrite or overwrite work");
-                }
-            }
-            p if REVERSIBLE.contains(&p) => {
-                if p == "find"
-                    && rest.iter().any(|w| {
-                        ["-delete", "-exec", "-execdir", "-ok", "-okdir"].contains(w)
-                            || w.starts_with("-fprint")
-                            || w.starts_with("-fls")
-                    })
-                {
-                    return Some("it can delete, write or run things");
-                }
-                if rest.iter().any(|w| w.starts_with("--pre")) {
-                    return Some("it can run another program");
-                }
-            }
-            _ => return Some("FRIDAY doesn't know this command to be safe"),
+        if !rest.iter().all(|w| plain(w)) {
+            return Some("it has characters FRIDAY can't read safely");
+        }
+        let ok = match prog {
+            "ls" => flags_ok(rest, "lahtrsf1rfd"),
+            "cat" => flags_ok(rest, "nbs"),
+            "head" | "tail" => rest.iter().all(|w| {
+                !w.starts_with('-') || w[1..].chars().all(|c| c.is_ascii_digit()) || *w == "-n"
+            }),
+            "grep" => flags_ok(rest, "rnilvwcohi"),
+            "wc" => flags_ok(rest, "lwcm"),
+            "du" => flags_ok(rest, "shcdk"),
+            "df" => flags_ok(rest, "hti"),
+            "stat" | "pwd" | "date" | "echo" | "touch" => flags_ok(rest, ""),
+            "mkdir" => flags_ok(rest, "p"),
+            "git" => git_ok(rest),
+            _ => false,
+        };
+        if !ok {
+            return Some("FRIDAY doesn't know this command to be safe");
         }
     }
     None
+}
+
+/// A word made only of characters that mean nothing special to a shell.
+fn plain(w: &str) -> bool {
+    w.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "._/~:@%+=,-".contains(c))
+}
+
+/// Every flag is a short bundle of letters from `allowed` (`-la`).
+fn flags_ok(rest: &[&str], allowed: &str) -> bool {
+    rest.iter().all(|w| {
+        !w.starts_with('-')
+            || (w.len() > 1 && !w.starts_with("--") && w[1..].chars().all(|c| allowed.contains(c)))
+    })
+}
+
+/// A git command that only looks, stages, commits, makes a branch or switches
+/// to one: no flag that writes elsewhere, runs a program, forces or rewrites.
+fn git_ok(rest: &[&str]) -> bool {
+    let Some((sub, args)) = rest.split_first() else {
+        return false;
+    };
+    let safe_long = [
+        "--stat",
+        "--oneline",
+        "--short",
+        "--cached",
+        "--staged",
+        "--name-only",
+        "--name-status",
+        "--graph",
+        "--decorate",
+        "--all",
+        "--porcelain",
+    ];
+    let flags_safe = |extra: &str| {
+        args.iter().all(|w| {
+            !w.starts_with('-')
+                || safe_long.contains(w)
+                || (w.len() > 1
+                    && !w.starts_with("--")
+                    && w[1..]
+                        .chars()
+                        .all(|c| extra.contains(c) || c.is_ascii_digit()))
+        })
+    };
+    match *sub {
+        "status" | "log" | "diff" | "show" => flags_safe("sbvn"),
+        "add" => args
+            .iter()
+            .all(|w| !w.starts_with('-') || *w == "-a" || *w == "--all"),
+        // A message needs quotes, which ask; `-m` alone is not enough here.
+        "commit" => false,
+        // A new branch or a plain listing; no flag at all.
+        "branch" | "switch" => args.iter().all(|w| !w.starts_with('-')),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -148,31 +183,39 @@ mod tests {
 
     #[test]
     fn the_four_stops_are_stops() {
-        for (cmd, why) in [
-            ("sudo pacman -Syu", "another user"),
-            ("pacman -S firefox", "installs"),
-            ("pip install requests", "installs"),
-            ("cargo install ripgrep", "installs"),
-            ("rm -rf build", "delete"),
-            ("mv a b", "delete"),
-            ("git push origin main", "sends"),
-            ("git reset --hard HEAD~1", "git change"),
-            ("git branch -D old", "rewrite"),
-            ("curl -X POST https://example.com -d x", "sends"),
-            ("mail -s hi a@example.com", "sends"),
-            ("echo hi > notes.txt", "redirects"),
-            ("ls && rm x", "delete"),
-            ("find . -delete", "delete"),
-            ("find . -fprint out.txt", "write"),
-            ("cat <(rm x)", "hidden"),
-            ("git stash drop", "git change"),
-            ("git branch -m old new", "rewrite"),
-            ("git commit --amend", "rewrite"),
-            ("git -c core.pager=sh log", "git change"),
-            ("rg --pre ./x foo .", "another program"),
+        for cmd in [
+            "sudo pacman -Syu",
+            "pacman -S firefox",
+            "pip install requests",
+            "cargo install ripgrep",
+            "rm -rf build",
+            "mv a b",
+            "git push origin main",
+            "git reset --hard HEAD~1",
+            "git branch -D old",
+            "curl -X POST https://example.com -d x",
+            "mail -s hi a@example.com",
+            "echo hi > notes.txt",
+            "ls && rm x",
+            "find . -delete",
+            "find . -fprint out.txt",
+            "find . \"-delete\"",
+            "cat <(rm x)",
+            "git stash drop",
+            "git branch -m old new",
+            "git commit --amend",
+            "git -c core.pager=sh log",
+            "git diff --ext-cmd=sh",
+            "git diff --output=notes.txt",
+            "git switch -C topic",
+            "git branch \"-d\" old",
+            "git branch -dr origin/main",
+            "rg --pre ./x foo .",
+            "ls *",
+            "echo $HOME",
+            "date -s tomorrow",
         ] {
-            let got = command_stop(cmd).unwrap_or_else(|| panic!("{cmd} should stop"));
-            assert!(got.contains(why), "{cmd}: {got}");
+            assert!(command_stop(cmd).is_some(), "{cmd} should stop");
         }
     }
 
@@ -184,10 +227,13 @@ mod tests {
             "touch a.txt",
             "git status",
             "git add -A",
-            "git commit -m x",
             "git switch topic",
-            "grep -rn foo src | head",
+            "git branch topic",
+            "git log --oneline -5",
+            "git diff --stat",
+            "grep -rn foo src | head -20",
             "cat README.md",
+            "pwd && ls",
         ] {
             assert_eq!(command_stop(cmd), None, "{cmd}");
         }
