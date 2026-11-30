@@ -2010,6 +2010,11 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("pet") {
         return pet(&raw[1..]);
     }
+    // What the person is doing now: `presence` shows it, `presence set` is the
+    // shell reporting facts (never a title). No model, nothing sent anywhere.
+    if raw.first().map(String::as_str) == Some("presence") {
+        return presence_cmd(&raw[1..]);
+    }
     if raw.first().map(String::as_str) == Some("agent-check") {
         return agent_check(&raw[1..]);
     }
@@ -3511,6 +3516,45 @@ fn pet(args: &[String]) -> std::process::ExitCode {
     let _ = life::save_family(&dir, &family);
     println!("{out}");
     std::process::ExitCode::SUCCESS
+}
+
+fn presence_cmd(args: &[String]) -> std::process::ExitCode {
+    use std::process::ExitCode;
+    if !friday_mobile::features::on("presence") {
+        println!("Presence is turned off (friday feature presence on).");
+        return ExitCode::SUCCESS;
+    }
+    let state = friday_mobile::shell_state::ShellState::default_path();
+    let dir = state.parent().unwrap_or(std::path::Path::new("."));
+    let now = chrono::Local::now().timestamp();
+    let arg = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    if args.first().map(String::as_str) == Some("set") {
+        let away = arg("--away").as_deref() == Some("1");
+        let mic = arg("--mic").as_deref() == Some("1");
+        let app = arg("--app").unwrap_or_default();
+        return match friday_mobile::presence::report(dir, &app, away, mic, now) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("Could not save presence: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let p = friday_mobile::presence::current(dir, now);
+    if args.iter().any(|a| a == "--json") {
+        println!(
+            "{}",
+            serde_json::to_string(&p).unwrap_or_else(|_| "null".into())
+        );
+    } else {
+        println!("{}", friday_mobile::presence::describe(p.as_ref(), now));
+    }
+    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
