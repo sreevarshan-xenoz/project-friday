@@ -2015,6 +2015,28 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("presence") {
         return presence_cmd(&raw[1..]);
     }
+    // What FRIDAY did without asking, from the action log: `ledger [--days N]`.
+    if raw.first().map(String::as_str) == Some("ledger") {
+        if !friday_mobile::features::on("ledger") {
+            println!("The ledger is turned off (friday feature ledger on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        let days: i64 = raw
+            .iter()
+            .position(|a| a == "--days")
+            .and_then(|i| raw.get(i + 1))
+            .and_then(|d| d.parse().ok())
+            .filter(|d| (1..=365).contains(d))
+            .unwrap_or(1);
+        let since = chrono::Local::now().timestamp() - days * 86_400;
+        println!(
+            "{}",
+            friday_mobile::ledger::report(&friday_mobile::ledger::unasked(dir, since), days)
+        );
+        return std::process::ExitCode::SUCCESS;
+    }
     if raw.first().map(String::as_str) == Some("agent-check") {
         return agent_check(&raw[1..]);
     }

@@ -670,6 +670,11 @@ contains "friday presence asks the daemon tool" "$(cat "$LOG.argv")" "presence"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday presence"
 contains "and has its switch" "$(bash "$F" feature list 2>&1)" "presence"
 
+echo "ledger"
+: >"$LOG.argv"; bash "$F" ledger --days 2 >/dev/null 2>&1
+contains "friday ledger asks the daemon tool" "$(cat "$LOG.argv")" "ledger --days 2"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday ledger"
+
 echo "job workspace"
 contains "friday job is in the help" "$(bash "$F" help 2>&1)" "friday job"
 contains "the job workspace has its switch" "$(bash "$F" feature list 2>&1)" "job-workspace"
