@@ -258,6 +258,60 @@ NONE"#
     )
 }
 
+/// Past this many characters of descriptions and schemas, the first ask lists
+/// only each tool's name and description, and the chosen tool's inputSchema
+/// follows in a second ask (switch: mcp-tools-on-demand): many servers switched
+/// on would otherwise send every schema with every question.
+pub const FULL_CATALOG_CHARS: usize = 6000;
+
+/// How big the full catalog `pick_prompt` would send is.
+pub fn catalog_chars(tools: &[ToolInfo]) -> usize {
+    tools
+        .iter()
+        .map(|t| t.description.len() + t.input_schema.to_string().len())
+        .sum()
+}
+
+/// The first of two asks: names and short descriptions only, no schemas.
+/// Its reply is read by `parse_choice` (arguments come in the second ask).
+pub fn choose_prompt(question: &str, tools: &[ToolInfo]) -> String {
+    let mut catalog = String::new();
+    for t in tools {
+        let description: String = t.description.chars().take(200).collect();
+        catalog.push_str(&format!(
+            "- Server: {}\n  Tool: {}\n  Description: {}\n\n",
+            t.server, t.name, description
+        ));
+    }
+    format!(
+        r#"Given the user question below and the available MCP tools, decide if one fits the request.
+
+Available tools:
+{catalog}
+User question: {question}
+
+Reply with ONLY a single JSON object in this exact format if a tool fits:
+{{"server": "<server name>", "tool": "<tool name>", "arguments": {{}}}}
+
+If no tool fits, reply with ONLY:
+NONE"#
+    )
+}
+
+/// The tool a `choose_prompt` reply names, if it is a listed one. Arguments
+/// aren't needed yet, so a reply without them still counts.
+pub fn parse_choice(reply: &str, tools: &[ToolInfo]) -> Option<ToolInfo> {
+    let start = reply.find('{')?;
+    let end = reply.rfind('}')?;
+    let val: serde_json::Value = serde_json::from_str(reply.get(start..=end)?).ok()?;
+    let server = val.get("server")?.as_str()?;
+    let tool = val.get("tool")?.as_str()?;
+    tools
+        .iter()
+        .find(|t| t.server == server && t.name == tool)
+        .cloned()
+}
+
 /// Parse the model's reply, accepting only a listed server+tool and an object for arguments.
 pub fn parse_pick(reply: &str, tools: &[ToolInfo]) -> Option<Pick> {
     let trimmed = reply.trim();
@@ -508,6 +562,32 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn choose_prompt_names_tools_without_schemas() {
+        let big = json!({"type": "object", "properties": {"secretfield": {"type": "string"}}});
+        let tools = vec![ToolInfo {
+            server: "git".to_string(),
+            name: "status".to_string(),
+            description: "d".repeat(500),
+            input_schema: big.clone(),
+        }];
+        let p = choose_prompt("what changed?", &tools);
+        assert!(p.contains("Server: git") && p.contains("Tool: status"));
+        assert!(p.contains("what changed?"));
+        assert!(!p.contains("secretfield"), "no schema in the first ask");
+        assert!(!p.contains(&"d".repeat(201)), "descriptions are cut to 200");
+        let reply = r#"{"server": "git", "tool": "status", "arguments": {}}"#;
+        assert_eq!(parse_choice(reply, &tools).unwrap().name, "status");
+        let no_args = "```json\n{\"server\": \"git\", \"tool\": \"status\"}\n```";
+        assert_eq!(parse_choice(no_args, &tools).unwrap().name, "status");
+        assert_eq!(
+            parse_choice(r#"{"server": "git", "tool": "push"}"#, &tools),
+            None
+        );
+        assert_eq!(parse_choice("NONE", &tools), None);
+        assert_eq!(catalog_chars(&tools), 500 + big.to_string().len());
     }
 
     #[test]
