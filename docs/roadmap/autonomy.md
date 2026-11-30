@@ -1,0 +1,131 @@
+# FRIDAY autonomy and presence: more than an assistant
+
+Direction agreed with the owner on 2026-11-30, after v0.13.1. It changes the
+limits in AGENTS.md and in `vnext.md`, and where it disagrees with them this
+file wins. Every milestone still has an exit test, is verified, and says
+what wasn't.
+
+**The promise:** give FRIDAY a goal and it does it, on its own, and tells
+you. It notices what needs doing and starts on it. It feels like someone who
+knows you, not a tool you operate.
+
+## What changes, and what doesn't
+
+| Before | Now |
+|---|---|
+| "The daemon acts only on an explicit request" (AGENTS.md) | It acts on a goal you gave or a mission you granted, at the trust level you chose, and takes initiative inside it. |
+| FRIDAY "helps when invited" and "stays quiet" (`vnext.md`) | It is proactive. Quiet is a setting (speak budget, quiet hours, etiquette), not a rule that it never starts anything. |
+| It asks before most steps | Reversible things are done and told (default); a fully autonomous level reports daily. |
+
+**Unchanged:** every feature has an on/off switch; private mode stops
+everything that leaves the computer; `friday panic` stops all of it; secrets
+are never printed or logged; the resource budget (initiative comes from
+events and schedules, never an endless model loop); the tone from `vnext.md`
+(it reports and offers, it doesn't nag or judge your priorities); no camera,
+microphone or screen unless turned on (see open decision 1).
+
+## Trust levels
+
+Set per goal or mission, and as a default (`friday autonomy ask|tell|auto`).
+
+- **Ask first.** Asks before each step. Today's behaviour for most things.
+- **Do and tell** (the default). Does reversible things on its own (read,
+  search, open, draft, organise or rename inside your folders, run read-only
+  commands, start a coding agent in its own worktree) and says what it did,
+  with an undo. Asks before anything irreversible or outward-facing.
+- **Autonomous.** Does everything it can for the goal and gives a daily
+  report. Asks only for the hard stops.
+
+## Hard stops: always ask, at every level
+
+1. Spending money or signing up for anything: payments, purchases, new
+   accounts, subscriptions, cancelling them.
+2. Sending as you: email, chat, posts, replies, anything that leaves in your name.
+3. Deleting or overwriting what it can't undo: files, data, branches.
+4. Installing software or using sudo or admin rights.
+
+**Opt-in, off by default: a spending allowance.** You may give FRIDAY a
+limit (per task and per month); inside it, and only for spending, it may
+pay without asking. Nothing else on this list loosens. Every spend is in the
+ledger, and past the limit it asks.
+
+## Initiative
+
+FRIDAY notices and starts. What it notices comes from what it already
+watches: a build or test failing in the project in front, a coding agent that
+finished or is waiting, a standing task whose result changed, a chore you
+repeat (routines), the start and end of your day, machine events (disk
+full, battery).
+
+- At *do and tell* it starts reversible work itself and says so once. At
+  *ask first* it proposes. At *autonomous* it goes further and reports.
+- Bounds: a speak budget (a few unprompted lines a day, in its own voice),
+  quiet hours, etiquette (screen share, do not disturb), one thing at a time.
+- Every initiative says why it happened, and "stop doing that" teaches it.
+
+## Feeling like a person
+
+What makes software feel like someone: it remembers you (facts, projects,
+what you were in the middle of; exists), it has a steady character (voice,
+temperament, mood; the pet's life engine is the start), it has a rhythm
+(the morning brief, an evening wrap-up), it keeps its word (says it will do
+X, does X, reports X), it speaks as itself ("I moved the invoices; undo?",
+not a log), and it has a face (the pet, the voice, the phone).
+
+One firm rule: person-like in presence, never deceptive. FRIDAY never claims
+to be human, to you or to anyone.
+
+## The ledger and undo
+
+Everything FRIDAY does on its own is written to an owner-only ledger: what,
+why, when, which mission, how to undo. `friday ledger` lists it, the daily
+report summarises it, and a reversible action has an undo (file moves
+already do: `file_undo.rs`; worktree runs: `friday agents discard`).
+
+## What exists to build on
+
+| Part | In the code |
+|---|---|
+| Steps and gates | the goal runner and its confirmation gate (`goal_runner.rs`); the agent firewall |
+| Goals that repeat | standing tasks (`standing.rs`), routines (`routine.rs`), timers |
+| Doing things | desktop control (UIA, AT-SPI), coding-agent runs in worktrees (`agent_runs.rs`), MCP tools |
+| Undo | `file_undo.rs`, `friday agents accept|discard` |
+| Memory of you | `memory.md`, thoughts, lessons, answers, workspaces |
+| Character and face | `pet_life.rs` and the pet, voice, the phone app |
+| Reach | `brief.rs` (morning brief), notifications, FRIDAY Mobile |
+
+## Milestones, in order
+
+Each has an exit test: how a person would see it work.
+
+- **A1 Levels and hard stops.** `friday autonomy`, and the four hard stops
+  enforced in the goal runner and its tools. *Exit:* at the default level,
+  "tidy my downloads folder" moves the files and says so, with an undo;
+  "email the landlord", "buy this", "delete the old branch" and "install X"
+  each stop and ask, at every level; `friday panic` stops a task mid-way.
+- **A2 Ledger, daily report, undo.** *Exit:* after the A1 tasks, `friday
+  ledger` lists each with why; undo restores the files; the morning brief
+  includes yesterday's report.
+- **A3 Missions.** Goals that outlive one ask ("keep the build green this
+  week"), resumable and reachable from the phone. *Exit:* restart the daemon
+  mid-mission and it carries on and tells you.
+- **A4 Initiative.** Watchers that turn events into proposals or actions
+  within the level and the speak budget. *Exit:* break a build; within a
+  minute FRIDAY says so once and starts a fix in a worktree (or proposes, at
+  *ask first*); say "stop doing that" and it doesn't again.
+- **A5 Presence.** Steady character, daily rhythm, follow-through. *Exit:*
+  next day, "Friday, how did it go?" is answered from the ledger in the
+  first person, and what it promised yesterday is done or said to be undone.
+- **A6 Spending allowance** (opt-in, off). *Exit:* with it off every
+  purchase asks; with a limit of X it pays under X without asking, asks over
+  X, and each payment is in the ledger.
+
+## Open decisions for the owner
+
+1. **Screen, camera and microphone.** AGENTS.md says screen capture needs
+   per-use consent, and that stays until you decide. A proactive FRIDAY could
+   use a standing consent for a mission you grant. Keep per-use, or allow standing?
+2. **The autonomous level:** a global switch, per mission, or both?
+   (Proposed: both, with the default at *do and tell*.)
+3. **The daily report:** when, and where (phone notification, FRIDAY Shell, voice)?
+4. **The character:** the pet (Mote) as FRIDAY's face and voice, or a named person-like character?

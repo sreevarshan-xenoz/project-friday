@@ -9,6 +9,13 @@ Arch ISO) is the reference Linux setup, not the only way in.
 **Core use case (before everything else):** press a key, ask about what's on
 screen or selected, get a useful answer or action, reliably, on both platforms.
 
+**Direction (owner, 2026-11-30): more than an assistant.** Give FRIDAY a goal
+and it does it on its own and tells you; it notices what needs doing and
+starts on it; it feels like someone who knows you. Reversible things are done
+and told, four hard stops always ask (spending money, sending as you,
+deleting or overwriting, installing or sudo), and `friday panic` and private
+mode always win. The plan is `docs/roadmap/autonomy.md`.
+
 **System integration, not kernel code:** UI Automation / ETW / Win32 on
 Windows; AT-SPI / portals / compositor IPC / eBPF / D-Bus / systemd on Linux.
 No kernel drivers or modules unless nothing else can do it.
@@ -33,7 +40,10 @@ Top to bottom; don't start a later phase while an earlier one has known failures
    fake model) and the three hotkeys from keymap to answer (`tests/e2e/hotkeys.*`)
    on Linux and Windows; a `release.yml` dry run on packaging changes.
 3. **Make the core use case excellent:** context, answer quality, actions,
-   latency, clear failures.
+   latency, clear failures. And, the owner's top direction since 2026-11-30,
+   **autonomy and presence**: FRIDAY takes a goal and does it, takes
+   initiative, and feels like a person who knows you
+   (`docs/roadmap/autonomy.md`).
 4. **Standalone packages:** `friday-git` and the per-user MSI exist; a `vX.Y.Z`
    tag publishes them and the ISO as a GitHub release (`release.yml`), with winget
    manifests ready to submit.
@@ -42,7 +52,9 @@ Top to bottom; don't start a later phase while an earlier one has known failures
 
 Phases 3 to 5 follow `docs/roadmap/vnext.md` ("your work, remembered":
 workspaces with session resurrection, thought threads, project
-understanding, modes, sovereignty), each milestone with its exit test. The
+understanding, modes, sovereignty) and `docs/roadmap/autonomy.md` (how much
+FRIDAY does on its own, and how it feels), each milestone with its exit
+test; where the two disagree, `autonomy.md` wins. The
 owner-approved queue of twenty improvements from the v0.7.3 brainstorm is
 `docs/roadmap/after-0.7.3.md`, worked top to bottom; the second round,
 `docs/roadmap/after-0.8.0.md`, follows it; the third, from the 12-repo
@@ -54,7 +66,10 @@ brainstorm, is `docs/roadmap/after-0.8.2.md`.
   Anything the checks can't see goes through the VM (Linux) or the Windows CI job.
 - **One change per commit**, conventional messages (`feat(...)`, `fix(...)`).
 - **Contracts stay narrow:** the event bus / IPC and `state.json` (`specs/`).
-  The daemon acts only on an explicit request; screen capture needs per-use
+  The daemon acts on a goal you gave or a mission you granted, at the trust
+  level you chose (`docs/roadmap/autonomy.md`): reversible things are done and
+  told, and the hard stops (spending money, sending as you, deleting or
+  overwriting, installing or sudo) always ask. Screen capture needs per-use
   consent. Never print or log secrets.
 - **FRIDAY ships as packages** (`friday-git`, the MSI), on FRIDAY OS too: its
   files never go in `airootfs/`. ISO-only changes go under `airootfs/`; new
