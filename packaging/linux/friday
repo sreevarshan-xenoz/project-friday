@@ -148,7 +148,7 @@ Autonomous Agent & Cognitive Loop:
   friday voice talk-over [on|off|status]  Talk over a spoken answer to stop it and ask (echo cancellation)
                                    FRIDAY answers out loud, in a voice made on this computer
   friday say "text"                Say something now (friday say --stop to stop)
-  friday job [show|hide]           Show or hide the windows FRIDAY opened in the background for a job
+  friday job [show]                Show (and again hide) the windows FRIDAY opened in the background for a job
   friday presence                  What FRIDAY thinks you are doing now: working in an app, on a call, away
   friday quiet [on|off|toggle]     Quiet contract: the pet hides, no bubbles, no spoken answers (Super+Alt+Z)
   friday hold start|end --type     Voice typing: Super+Shift+Y, hold and speak, the words are typed where you are
@@ -8209,13 +8209,17 @@ $offer"
     ;;
   job)
     # Look in on the windows FRIDAY opened for a job you handed off: they wait
-    # in a hidden workspace; this shows or hides it.
+    # in a hidden workspace; this shows it, and again hides it.
     case "${2:-show}" in
       show|hide|toggle)
-        hyprctl dispatch 'hl.dsp.workspace.toggle_special("friday-job")' 2>&1 | grep -qi "error\|invalid\|unknown" \
-          && hyprctl dispatch togglespecialworkspace friday-job >/dev/null 2>&1
+        command -v hyprctl >/dev/null 2>&1 || { echo "friday job needs Hyprland." >&2; exit 1; }
+        out=$(timeout 2 hyprctl dispatch 'hl.dsp.workspace.toggle_special("friday-job")' 2>&1)
+        if [[ -n "$out" && "$out" != ok ]]; then
+          out=$(timeout 2 hyprctl dispatch togglespecialworkspace friday-job 2>&1)
+        fi
+        [[ -z "$out" || "$out" == ok ]] || { echo "Hyprland refused: $out" >&2; exit 1; }
         exit 0 ;;
-      *) echo "Usage: friday job [show|hide]" >&2; exit 1 ;;
+      *) echo "Usage: friday job [show]   (the same key hides it again)" >&2; exit 1 ;;
     esac
     ;;
   presence)
