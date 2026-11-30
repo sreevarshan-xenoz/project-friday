@@ -603,6 +603,26 @@ const BROWSERS: [(&str, &str, &str, &[&str]); 5] = [
     ),
 ];
 
+/// One ask of the MCP tool pick, 45 s at most; a failure reads as no tool.
+async fn mcp_ask(answerer: &dyn LlmStrategyClient, prompt: &str) -> String {
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(45),
+        answerer.complete_json(prompt),
+    )
+    .await
+    {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => {
+            tracing::warn!("MCP pick failed: {e}");
+            String::new()
+        }
+        Err(_) => {
+            tracing::warn!("MCP pick timed out");
+            String::new()
+        }
+    }
+}
+
 /// The browser an ask names with "in/on/using/with <browser>", if any.
 fn browser_named(instruction: &str) -> Option<&'static str> {
     let line = instruction
@@ -2846,24 +2866,23 @@ impl GoalRunner {
                 .as_deref()
                 .and_then(|c| crate::mcp_servers::parse_confirmed(c, &tools));
             if let (None, Some(answerer), false) = (&pick, &self.answerer, tools.is_empty()) {
-                let prompt = crate::mcp_servers::pick_prompt(&goal, &tools);
-                let reply = match tokio::time::timeout(
-                    std::time::Duration::from_secs(45),
-                    answerer.complete_json(&prompt),
-                )
-                .await
+                // Many tools: choose by name first, then send only that one's schema.
+                let mut offered = tools.clone();
+                if crate::features::on("mcp-tools-on-demand")
+                    && crate::mcp_servers::catalog_chars(&tools)
+                        > crate::mcp_servers::FULL_CATALOG_CHARS
                 {
-                    Ok(Ok(r)) => r,
-                    Ok(Err(e)) => {
-                        tracing::warn!("MCP pick failed: {e}");
-                        String::new()
-                    }
-                    Err(_) => {
-                        tracing::warn!("MCP pick timed out");
-                        String::new()
-                    }
-                };
-                pick = crate::mcp_servers::parse_pick(&reply, &tools);
+                    let prompt = crate::mcp_servers::choose_prompt(&goal, &tools);
+                    let reply = mcp_ask(answerer.as_ref(), &prompt).await;
+                    offered = crate::mcp_servers::parse_choice(&reply, &tools)
+                        .into_iter()
+                        .collect();
+                }
+                if !offered.is_empty() {
+                    let prompt = crate::mcp_servers::pick_prompt(&goal, &offered);
+                    let reply = mcp_ask(answerer.as_ref(), &prompt).await;
+                    pick = crate::mcp_servers::parse_pick(&reply, &offered);
+                }
             }
             if let Some(pick) = pick {
                 let args_json =
