@@ -3321,6 +3321,23 @@ else
 fi
 "${dk_env[@]}" bash "$F" wallpaper off >/dev/null; rm -f "$S/swaybg" "$S/hyprlock" "$S/pgrep"
 
+echo "monthly limit"
+lim_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday/monthly-token-limit"
+lim_state="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
+rm -f "$lim_cfg"
+contains "no limit: says how to set one" "$(bash "$F" limit)" "No monthly limit. Set one: friday limit 2M"
+contains "a limit with a suffix is set in tokens" "$(bash "$F" limit 2M)" "Monthly limit: 2000000 tokens"
+contains "500k is 500000" "$(bash "$F" limit 500k)" "Monthly limit: 500000 tokens"
+contains "the limit file is owner-only" "$(stat -c %a "$lim_cfg")" "600"
+mkdir -p "$lim_state"; echo 125000 >"$lim_state/spend-$(date +%Y-%m)"
+contains "status shows what is used" "$(bash "$F" limit)" "Used this month: 125000 (25%)"
+bash "$F" limit 100000 >/dev/null
+contains "a reached limit says paid providers are skipped" "$(bash "$F" limit)" "Reached: paid providers are skipped"
+refuse "a limit must be a number" bash "$F" limit lots
+refuse "zero is not a limit" bash "$F" limit 0
+contains "off removes it" "$(bash "$F" limit off)" "Monthly limit: off."
+if [ -e "$lim_cfg" ]; then fail "off left the limit file"; else pass "and the file is gone"; fi
+rm -f "$lim_state/spend-$(date +%Y-%m)"
 echo "your own pet"
 export FRIDAY_SHELL_DIR="$REPO_ROOT/packaging/linux/shell"
 PK="$W/packs/blob"; mkdir -p "$PK" "$W/packs/bad"

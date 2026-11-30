@@ -65,7 +65,7 @@ pub fn open_public_tier_gate() {
 /// `features-off` in FRIDAY's config folder nor in `FRIDAY_FEATURES_OFF`
 /// (Windows); the same check as friday-mobile's. Read each time, so a switch
 /// counts from the next request.
-fn feature_on(name: &str) -> bool {
+pub(crate) fn feature_on(name: &str) -> bool {
     let dir = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)
@@ -1627,6 +1627,9 @@ pub struct RoutingDecision {
 
 /// Coordinates model selection, state tracking, and error recovery.
 pub struct InferenceFabric {
+    /// Where the monthly cap (`friday limit`) is read and counted: FRIDAY's
+    /// config folder and its state folder. A temp folder in unit tests.
+    pub budget_dirs: (std::path::PathBuf, std::path::PathBuf),
     pub providers: HashMap<String, Box<dyn Provider>>,
     pub models: Vec<ModelInfo>,
     pub health_scores: Arc<Mutex<HashMap<String, f64>>>,
@@ -1693,6 +1696,13 @@ pub struct InferenceFabric {
 impl InferenceFabric {
     pub fn new() -> Self {
         Self {
+            budget_dirs: if cfg!(test) {
+                let t =
+                    std::env::temp_dir().join(format!("friday-test-budget-{}", std::process::id()));
+                (t.join("config"), t.join("state"))
+            } else {
+                crate::budget::default_dirs()
+            },
             providers: HashMap::new(),
             models: Vec::new(),
             health_scores: Arc::new(Mutex::new(HashMap::new())),
@@ -1736,6 +1746,31 @@ impl InferenceFabric {
                 provider == "custom" || !feature_on("free-tiers-everywhere"),
                 public_tier_gate_open(),
             )
+    }
+
+    /// Whether this month's cap on paid providers (`friday limit`) is reached.
+    fn budget_reached(&self) -> bool {
+        feature_on("monthly-limit")
+            && crate::budget::reached_in(
+                &self.budget_dirs.0,
+                &self.budget_dirs.1,
+                &crate::budget::month_now(),
+            )
+    }
+
+    /// Whether `provider` runs on this computer: a local model, or Ollama or
+    /// llama.cpp by name (the same rule the egress log uses).
+    fn provider_is_local(&self, provider: &str) -> bool {
+        matches!(provider, "ollama" | "llamacpp")
+            || self
+                .models
+                .iter()
+                .any(|m| m.provider == provider && m.capabilities.contains(&ModelCapability::Local))
+    }
+
+    /// A paid provider (not a free tier, not local) once the cap is reached.
+    fn capped(&self, provider: &str, over_budget: bool) -> bool {
+        over_budget && !is_free_provider(provider) && !self.provider_is_local(provider)
     }
 
     /// Builder method to enable or disable private mode.
@@ -1784,6 +1819,7 @@ impl InferenceFabric {
     ) {
         let ctx = crate::egress::current_egress_context();
         let (kinds, text_chars, image_bytes) = parse_payload_metadata(prompt);
+        let tokens = facts.tokens;
         let entry = crate::egress::EgressEntry {
             ts: chrono::Utc::now().to_rfc3339(),
             goal_id: ctx.goal_id,
@@ -1797,12 +1833,20 @@ impl InferenceFabric {
             local: if is_local { Some(true) } else { None },
             ms: facts.ms,
             first_ms: facts.first_ms,
-            tokens: facts.tokens,
+            tokens,
             error: facts
                 .error
                 .map(|e| crate::egress::error_kind(&e).to_string()),
         };
         crate::egress::append_entry(&self.egress_log_path, &entry);
+        // A paid provider's tokens count toward the monthly cap (`friday limit`).
+        if outcome == "ok" && !is_local && !is_free_provider(provider) {
+            crate::budget::add_in(
+                &self.budget_dirs.1,
+                &crate::budget::month_now(),
+                tokens.unwrap_or(text_chars as u64 / 4),
+            );
+        }
     }
 
     /// The registered providers the user configured (a key, a local server
@@ -2136,6 +2180,9 @@ impl InferenceFabric {
                 "{provider_name} is a public free tier: with the guard on, only plain typed questions go there"
             ));
         }
+        if self.capped(&provider_name, self.budget_reached()) {
+            return Err(crate::budget::REACHED.to_string());
+        }
         let prov = self.providers.get(&provider_name).ok_or_else(|| {
             if self.private_mode {
                 "Private mode is on and no local model is running (start it: friday private on)"
@@ -2237,9 +2284,14 @@ impl InferenceFabric {
         let mut candidates = Vec::new();
         let mut circuit_guard = self.circuits.lock().unwrap();
         let mut probe_entered = None;
+        // The monthly cap (`friday limit`) skips paid providers once reached.
+        let over_budget = self.budget_reached();
 
         for model in &self.models {
             if self.private_mode && !model.capabilities.contains(&ModelCapability::Local) {
+                continue;
+            }
+            if self.capped(&model.provider, over_budget) {
                 continue;
             }
             if self.fenced(&model.provider) {
@@ -2394,9 +2446,14 @@ impl InferenceFabric {
         let mut candidates = Vec::new();
         let mut circuit_guard = self.circuits.lock().unwrap();
         let mut probe_entered = None;
+        // The monthly cap (`friday limit`) skips paid providers once reached.
+        let over_budget = self.budget_reached();
 
         for model in &self.models {
             if self.private_mode && !model.capabilities.contains(&ModelCapability::Local) {
+                continue;
+            }
+            if self.capped(&model.provider, over_budget) {
                 continue;
             }
             if self.fenced(&model.provider) {
@@ -4411,6 +4468,8 @@ impl InferenceFabric {
             let err_msg = if self.private_mode {
                 "Private mode is on and no local model is running (start it: friday private on)"
                     .to_string()
+            } else if self.budget_reached() {
+                crate::budget::REACHED.to_string()
             } else {
                 "No eligible providers for this request.".to_string()
             };
@@ -4716,6 +4775,8 @@ impl InferenceFabric {
             let err_msg = if self.private_mode {
                 "Private mode is on and no local model is running (start it: friday private on)"
                     .to_string()
+            } else if self.budget_reached() {
+                crate::budget::REACHED.to_string()
             } else {
                 "No eligible providers for this request.".to_string()
             };
@@ -5443,6 +5504,55 @@ mod tests {
         assert_eq!(p.name(), "omniroute");
         assert_eq!(p.base_url, "http://localhost:20128/v1");
         assert_eq!(p.api_key, "test-key");
+    }
+
+    #[test]
+    fn a_reached_monthly_cap_skips_paid_providers_and_keeps_free_ones() {
+        let root = std::env::temp_dir().join(format!("friday-cap-{}", std::process::id()));
+        let (cfg, state) = (root.join("cfg"), root.join("state"));
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let mut fabric = InferenceFabric::new();
+        fabric.budget_dirs = (cfg.clone(), state.clone());
+        for (name, free) in [("copilot", false), ("omniroute", true)] {
+            fabric.register_provider(Box::new(OpenAiProvider {
+                name: name.to_string(),
+                base_url: "http://127.0.0.1:9/v1".to_string(),
+                api_key: "k".to_string(),
+            }));
+            fabric.register_model(ModelInfo {
+                id: format!("{name}-m"),
+                family: name.to_string(),
+                provider: name.to_string(),
+                latency_ms: 500,
+                reliability: 1.0,
+                capabilities: vec![ModelCapability::Json],
+                max_context: 100_000,
+                tier: None,
+            });
+            assert_eq!(is_free_provider(name), free);
+        }
+        let names = |f: &InferenceFabric| -> Vec<String> {
+            let mut v: Vec<String> = f
+                .select_candidates(RoutingMode::Hybrid)
+                .iter()
+                .map(|(m, _)| m.provider.clone())
+                .collect();
+            v.sort();
+            v
+        };
+        // No cap: both are candidates.
+        assert_eq!(names(&fabric), ["copilot", "omniroute"]);
+        // A cap that is reached: the paid one is skipped, the free one stays.
+        std::fs::write(cfg.join("monthly-token-limit"), "100").unwrap();
+        crate::budget::add_in(&state, &crate::budget::month_now(), 100);
+        assert_eq!(names(&fabric), ["omniroute"]);
+        // A pinned provider (screen asks, streaming) is held to the cap too.
+        assert!(fabric.capped("copilot", true));
+        assert!(!fabric.capped("omniroute", true));
+        // Ollama and llama.cpp are local by name, with or without the flag.
+        assert!(fabric.provider_is_local("ollama") && !fabric.capped("llamacpp", true));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
