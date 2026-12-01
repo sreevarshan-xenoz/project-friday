@@ -2066,6 +2066,9 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("mission") {
         return mission_cmd(&raw[1..]);
     }
+    if raw.first().map(String::as_str) == Some("guard") {
+        return guard_cmd(&raw[1..]);
+    }
     if raw.first().map(String::as_str) == Some("agent-check") {
         return agent_check(&raw[1..]);
     }
@@ -3606,6 +3609,64 @@ fn presence_cmd(args: &[String]) -> std::process::ExitCode {
         println!("{}", friday_mobile::presence::describe(p.as_ref(), now));
     }
     ExitCode::SUCCESS
+}
+
+/// `friday guard "<command>" [--every 10m] [--then "<goal>"]`: when the
+/// command starts failing, FRIDAY says so once and starts on the goal.
+fn guard_cmd(args: &[String]) -> std::process::ExitCode {
+    use friday_mobile::standing::{self, Store, Trigger};
+    use std::process::ExitCode;
+    if !friday_mobile::features::on("guard") {
+        println!("Guarding is turned off (friday feature guard on).");
+        return ExitCode::SUCCESS;
+    }
+    let flag = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let command = args
+        .iter()
+        .take_while(|a| !a.starts_with("--"))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let minutes = match flag("--every") {
+        None => 10,
+        Some(e) => match standing::parse_span(&e).map(|s| s / 60) {
+            Some(m) if (1..=24 * 60).contains(&m) => m as u32,
+            _ => {
+                eprintln!("--every takes a time like 10m or 1h");
+                return ExitCode::from(2);
+            }
+        },
+    };
+    let goal = flag("--then").unwrap_or_else(|| {
+        format!("`{command}` just started failing: look at why, say what you found, and fix it if that can be taken back")
+    });
+    let path = standing::store_path();
+    let mut store = Store::load(&path);
+    let now = chrono::Local::now().timestamp();
+    let trigger = Trigger::CheckFails {
+        command: command.clone(),
+        minutes,
+    };
+    match store.add(&goal, trigger, now) {
+        Ok(task) => {
+            let id = task.id.clone();
+            if let Err(e) = store.save(&path) {
+                eprintln!("Could not save: {e}");
+                return ExitCode::FAILURE;
+            }
+            println!("Guarding `{command}` every {minutes} minutes ({id}). When it starts failing FRIDAY says so once and starts on it. Stop: friday tasks delete {id}.");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("friday guard: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn mission_cmd(args: &[String]) -> std::process::ExitCode {

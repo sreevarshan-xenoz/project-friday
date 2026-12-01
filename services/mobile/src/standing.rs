@@ -56,6 +56,11 @@ pub enum Trigger {
     FileChanged { path: String },
     /// Each time an app (a program by name, like `firefox`) starts.
     AppOpens { app: String },
+    /// Each time the person's own `command` starts failing (it passed
+    /// on the look before, and now exits with an error; one already failing
+    /// when first seen is only noted); checked every
+    /// `minutes`. Made only by `friday guard`, never by the model.
+    CheckFails { command: String, minutes: u32 },
 }
 
 impl Trigger {
@@ -82,6 +87,9 @@ impl Trigger {
             Trigger::DownloadDone => "when a download finishes".to_string(),
             Trigger::FileChanged { path } => format!("when {path} changes"),
             Trigger::AppOpens { app } => format!("when {app} opens"),
+            Trigger::CheckFails { command, minutes } => {
+                format!("when `{command}` starts failing (checked every {minutes} minutes)")
+            }
         }
     }
 
@@ -89,7 +97,10 @@ impl Trigger {
     pub fn is_event(&self) -> bool {
         matches!(
             self,
-            Trigger::DownloadDone | Trigger::FileChanged { .. } | Trigger::AppOpens { .. }
+            Trigger::DownloadDone
+                | Trigger::FileChanged { .. }
+                | Trigger::AppOpens { .. }
+                | Trigger::CheckFails { .. }
         )
     }
 
@@ -121,6 +132,15 @@ impl Trigger {
                         .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')) =>
             {
                 Err("name the app by its program name, like firefox".into())
+            }
+            Trigger::CheckFails { command, minutes } => {
+                if command.trim().is_empty() || command.chars().count() > 200 {
+                    Err("give a command of up to 200 characters".into())
+                } else if !(MIN_EVERY_MINUTES..=24 * 60).contains(minutes) {
+                    Err(format!("check every {MIN_EVERY_MINUTES} minutes to a day"))
+                } else {
+                    Ok(())
+                }
             }
             _ => Ok(()),
         }
@@ -385,7 +405,10 @@ pub fn due(task: &Task, now: NaiveDateTime, now_ts: i64, battery: Option<Battery
             task.runs == 0 && now_ts >= *at && now_ts < *at + CATCH_UP.num_seconds()
         }
         // Decided in `tick`, from what is seen.
-        Trigger::DownloadDone | Trigger::FileChanged { .. } | Trigger::AppOpens { .. } => false,
+        Trigger::DownloadDone
+        | Trigger::FileChanged { .. }
+        | Trigger::AppOpens { .. }
+        | Trigger::CheckFails { .. } => false,
     }
 }
 
@@ -417,8 +440,72 @@ pub fn observe(trigger: &Trigger) -> Option<i64> {
             Some(mtime(&p))
         }
         Trigger::AppOpens { app } => Some(i64::from(app_running(app))),
+        Trigger::CheckFails { command, minutes } if crate::features::on("guard") => {
+            check_fails(command, *minutes)
+        }
         _ => None,
     }
+}
+
+/// Runs the person's check at most every `minutes` (the daemon asks every
+/// tick) and says 1 when it failed, 0 when it passed. A check that cannot run
+/// or takes over a minute keeps what was last seen.
+fn check_fails(command: &str, minutes: u32) -> Option<i64> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static LAST: Mutex<Option<HashMap<String, (Instant, i64)>>> = Mutex::new(None);
+    let mut guard = LAST.lock().ok()?;
+    let map = guard.get_or_insert_with(HashMap::new);
+    let prev = map.get(command).copied();
+    if let Some((at, seen)) = prev {
+        if at.elapsed() < Duration::from_secs(u64::from(minutes) * 60) {
+            return Some(seen);
+        }
+    }
+    #[cfg(unix)]
+    let mut cmd = {
+        let mut c = std::process::Command::new("timeout");
+        c.args(["60", "sh", "-c", command]);
+        c
+    };
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", command]);
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+        c
+    };
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        cmd.current_dir(home);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    let status = cmd.status().ok();
+    // `cmd` has no `timeout`: wait up to a minute, then stop it (code 124).
+    #[cfg(windows)]
+    let status = (|| {
+        let mut child = cmd.spawn().ok()?;
+        for _ in 0..600 {
+            if let Some(s) = child.try_wait().ok()? {
+                return Some(s);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        None
+    })();
+    let seen = match status {
+        // `timeout` says 124 when it stopped the check: no news.
+        Some(s) if s.code() == Some(124) => prev.map(|(_, v)| v),
+        Some(s) => Some(i64::from(!s.success())),
+        None => prev.map(|(_, v)| v),
+    }?;
+    map.insert(command.to_string(), (Instant::now(), seen));
+    Some(seen)
 }
 
 /// The newest modified time of a finished download in `dir` (0: none).
@@ -555,7 +642,7 @@ pub fn tick(
             (Some(v), Some(m)) => {
                 !t.paused
                     && match t.trigger {
-                        Trigger::AppOpens { .. } => v == 1 && m == 0,
+                        Trigger::AppOpens { .. } | Trigger::CheckFails { .. } => v == 1 && m == 0,
                         _ => v > m,
                     }
             }
@@ -1199,6 +1286,11 @@ impl friday_goal_execution::Tool for StandingTool {
                         "couldn't tell when that should run; say a time, an interval or a battery level",
                     );
                 };
+                if matches!(trigger, Trigger::CheckFails { .. }) {
+                    return ToolResult::error(
+                        "a check that runs a command has to be set up by the person: friday guard",
+                    );
+                }
                 let mut store = Store::load(&self.path);
                 let made = match store.add(what, trigger, now) {
                     Ok(t) => format!("{}: {} · {}", t.id, t.trigger.describe(), t.goal),
@@ -1346,6 +1438,65 @@ mod tests {
             mark: None,
             mission: None,
         }
+    }
+
+    #[test]
+    fn a_check_fires_once_when_it_starts_failing_not_when_it_was_already() {
+        let now = at(2026, 11, 22, 10, 0);
+        let check = || {
+            task(
+                Trigger::CheckFails {
+                    command: "make test".into(),
+                    minutes: 10,
+                },
+                now,
+            )
+        };
+        let seen = |v: i64| move |_: &Trigger| Some(v);
+        // Already failing at the first look: noted, nothing said.
+        let mut store = Store {
+            tasks: vec![check()],
+            ..Store::default()
+        };
+        assert!(tick(&mut store, now, ts(now), None, &seen(1)).is_empty());
+        assert!(tick(&mut store, now, ts(now), None, &seen(1)).is_empty());
+        // Passes, then fails: fires once, and not again while it stays broken.
+        let mut store = Store {
+            tasks: vec![check()],
+            ..Store::default()
+        };
+        assert!(tick(&mut store, now, ts(now), None, &seen(0)).is_empty());
+        assert_eq!(tick(&mut store, now, ts(now), None, &seen(1)).len(), 1);
+        assert!(tick(&mut store, now, ts(now), None, &seen(1)).is_empty());
+        // Fixed and broken again: fires again.
+        assert!(tick(&mut store, now, ts(now), None, &seen(0)).is_empty());
+        assert_eq!(tick(&mut store, now, ts(now), None, &seen(1)).len(), 1);
+    }
+
+    #[test]
+    fn a_bad_check_is_refused() {
+        let t = Trigger::CheckFails {
+            command: "make test".into(),
+            minutes: 10,
+        };
+        assert!(t.valid().is_ok());
+        assert!(t.describe().contains("make test"));
+        for (c, m) in [("", 10), ("make test", 1), ("make test", 5000)] {
+            let bad = Trigger::CheckFails {
+                command: c.into(),
+                minutes: m,
+            };
+            assert!(bad.valid().is_err(), "{c:?} every {m}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_check_reports_failure_and_success_and_waits_between_looks() {
+        assert_eq!(check_fails("exit 3", 10), Some(1));
+        assert_eq!(check_fails("true", 10), Some(0));
+        // Within its interval the answer is the one from the last look.
+        assert_eq!(check_fails("true", 10), Some(0));
     }
 
     #[test]

@@ -3119,6 +3119,9 @@ contains "friday say speaks through friday-ctl" "$(cat "$LOG")" "friday-ctl-say 
 contains "setup installs the chosen voice through friday-ctl" "$(cat "$LOG")" "friday-ctl-say --setup kitten"
 : >"$LOG"; bash "$F" voice speak setup kokoro >/dev/null
 contains "setup kokoro installs the expressive voice" "$(cat "$LOG")" "friday-ctl-say --setup kokoro"
+: >"$LOG.argv"; bash "$F" guard "make test" --every 5m >/dev/null 2>&1
+contains "friday guard reaches friday-ctl with the command" "$(cat "$LOG.argv")" "guard make test --every 5m"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday guard"
 : >"$LOG"; bash "$F" voice speak setup >/dev/null
 contains "setup with no name installs Pocket, the default voice (tiny voca under 4 GB)" "$(cat "$LOG")" "friday-ctl-say --setup pocket"
 : >"$LOG"; bash "$F" voice speak setup tinyvoca >/dev/null
