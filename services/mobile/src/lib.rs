@@ -32,6 +32,7 @@ pub mod error;
 pub mod failures;
 pub mod features;
 pub mod file_undo;
+pub mod fix_policy;
 pub mod forget;
 pub mod goal_runner;
 pub mod hear;

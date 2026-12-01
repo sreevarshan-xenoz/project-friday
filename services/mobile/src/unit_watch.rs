@@ -363,6 +363,9 @@ async fn listen_once(
             .unwrap_or_else(|e| e.into_inner())
             .record(&unit, now);
         append(state_dir, &unit, system, verdict, now);
+        // Off unless the person turned `self-fix` on; then a few harmless
+        // user services are restarted and checked, the rest only proposed.
+        crate::fix_policy::on_failure(state_dir.to_path_buf(), unit.clone(), system);
         tracing::info!("[unit-watch] {unit} failed ({verdict:?})");
         if verdict != Verdict::Quiet {
             // Not awaited: the stream must keep being read.
