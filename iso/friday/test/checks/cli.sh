@@ -670,6 +670,25 @@ contains "friday presence asks the daemon tool" "$(cat "$LOG.argv")" "presence"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday presence"
 contains "and has its switch" "$(bash "$F" feature list 2>&1)" "presence"
 
+echo "daily report"
+out=$(bash "$F" daily status 2>&1)
+contains "the daily report starts off" "$out" "Daily report: off"
+contains "and every way of hearing it starts off" "$out" "notify: off"
+out=$(bash "$F" daily now 2>&1)
+contains "with no way to hear it on, nothing is sent" "$out" "No way to hear it is on yet"
+: >"$LOG"; out=$(bash "$F" daily on 19:30 2>&1)
+contains "daily on sets the time" "$out" "every day at 19:30"
+contains "and writes the timer" "$(cat "$HOME/.config/systemd/user/friday-daily.timer")" "OnCalendar=*-*-* 19:30:00"
+contains "and starts it" "$(cat "$LOG")" "friday-daily.timer"
+out=$(bash "$F" daily on 25:99 2>&1 || true); contains "a bad time is refused" "$out" "Usage: friday daily on"
+bash "$F" daily via notify on >/dev/null
+: >"$LOG"; out=$(bash "$F" daily now 2>&1)
+contains "daily now says it was sent" "$out" "Report sent: notification"
+contains "as a notification" "$(cat "$LOG")" "Your day with FRIDAY"
+bash "$F" daily off >/dev/null
+[ ! -e "$HOME/.config/systemd/user/friday-daily.timer" ] && pass "daily off removes the timer" || fail "the daily timer is still there"
+rm -f "$HOME/.config/friday/daily"
+
 echo "ledger"
 : >"$LOG.argv"; bash "$F" ledger --days 2 >/dev/null 2>&1
 contains "friday ledger asks the daemon tool" "$(cat "$LOG.argv")" "ledger --days 2"
