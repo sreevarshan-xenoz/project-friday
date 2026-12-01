@@ -1,0 +1,58 @@
+# Live voice: a human voice you can talk with
+
+Owner ask (2026-12-01): "a humanly voice for friday, for live conversation".
+Tiny voca sounds robotic; Pocket sounded natural but slow; the pace should
+follow the moment, like a conversation.
+
+## What the research found
+
+Measured here (i5-1035G1, 2 threads, same paragraph) and from public
+benchmarks (Picovoice 2026-08, tts-bench; naturalness is the listener-trained
+NAQ score, out of 100):
+
+| Voice | Naturalness | Speed on this laptop | Memory | Licence |
+|---|---|---|---|---|
+| Phonon 31m | 78 | 9x faster than it plays, first audio ~130 ms | 284 MB | Apache-2.0 |
+| Kokoro | 81 | 0.7x (slower than real time) | ~1.3 GB | Apache-2.0 |
+| Supertonic 3 | 71 | ~3.7x | 280 MB | MIT + OpenRAIL-M |
+| Pocket TTS | 65 | 2.7x | 570 MB | CC-BY-4.0 weights |
+| Soprano 1.1 | 63 | slow on CPU (needs PyTorch) | 1.2 GB | Apache-2.0 |
+| Kitten nano | 49 | fast | 140 MB | Apache-2.0 |
+| tiny voca | not scored (heard as robotic) | ~7x | 135 MB | Apache-2.0 |
+| Piper | 26 | very fast | 470 MB | GPL-3.0 |
+
+Phonon 31m (Gradium) is the best fit for a laptop: natural, fast enough to
+stream, small, and it takes a pace setting on every sentence. Kokoro scores a
+little higher but cannot keep up with a conversation on this class of CPU.
+Chatterbox, Orpheus, NeuTTS and Qwen3-TTS need a GPU or several GB.
+
+## Built
+
+- `friday voice speak setup phonon` (six voices) and `setup pocket`.
+- Dynamic pace (`voice-dynamic-pace`): per sentence, quick for a short yes,
+  slower for long or number-heavy sentences, a little slower for questions,
+  quicker for excitement, drifting toward the person's own words a second
+  (only that number is kept).
+- Conversation mode (`friday voice conversation on`): twelve seconds to
+  answer after a spoken answer, no chime.
+
+## Next, in order
+
+1. **The default voice.** Waiting for the owner's pick (samples sent).
+2. **Warm engine.** `ptts` is started per sentence (about 0.3 s to load 64 MB).
+   Keep one resident through its C library (`ptts-ffi`) or its local server,
+   unload after a minute idle (resource budget), and stream frames as they are
+   made so the first words come sooner.
+3. **Hear it think.** A short natural filler ("mm", "let me look") when a
+   model is slow, from a few clips made once at setup, off by default.
+4. **Barge-in.** Talk-over exists (echo cancelled microphone); tune the grace
+   so a cough or "mm-hm" does not cut FRIDAY off.
+5. **Turn taking.** A small end-of-turn model (Silero VAD plus a smart-turn
+   check) so FRIDAY waits through a pause but not through a finished sentence.
+6. **Windows.** The same engine runs there (`ptts.exe`); the install, the pace
+   and the conversation loop need a pass on the tray app.
+
+## Not building
+
+Cloning anyone's voice, emotion detection from the voice, an always-on
+microphone without the wake word's consent, cloud-only voices.
