@@ -34,6 +34,51 @@ pub fn level() -> Level {
     level_from(set.as_deref())
 }
 
+/// A short notice that FRIDAY just did something without asking (switch:
+/// tell-as-it-happens), so do and tell tells at the time too; the ledger and
+/// the brief keep the record. Never while quiet is on or you are on a call,
+/// and at most one every few seconds (a task of many steps is one notice).
+pub fn tell(state_dir: &Path, action: &str) {
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    if !cfg!(target_os = "linux") || !crate::features::on("tell-as-it-happens") {
+        return;
+    }
+    let now = std::time::Instant::now();
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if !tell_due(*last, now) {
+            return;
+        }
+        *last = Some(now);
+    }
+    if crate::presence::hold_reason(state_dir, chrono::Local::now().timestamp()).is_some() {
+        return;
+    }
+    let _ = std::process::Command::new("notify-send")
+        .args([
+            "--app-name=FRIDAY",
+            "--expire-time=6000",
+            "--",
+            "FRIDAY did this",
+        ])
+        .arg(tell_text(action))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+/// Whether enough time has passed since the last notice.
+fn tell_due(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last.is_none_or(|l| now.duration_since(l) >= std::time::Duration::from_secs(8))
+}
+
+fn tell_text(action: &str) -> String {
+    let short: String = action.chars().take(120).collect();
+    format!("{short}\nSee all: friday ledger. To be asked first: friday autonomy ask-risky")
+}
+
 /// Which hard stop an action is, if it is one (the word is for the person).
 /// `tool` and `exact` are what the confirmation gate was given.
 pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
@@ -197,6 +242,20 @@ fn git_ok(rest: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_notice_is_throttled_and_short() {
+        let now = std::time::Instant::now();
+        assert!(tell_due(None, now));
+        assert!(!tell_due(
+            Some(now),
+            now + std::time::Duration::from_secs(3)
+        ));
+        assert!(tell_due(Some(now), now + std::time::Duration::from_secs(9)));
+        let long = "x".repeat(500);
+        assert!(tell_text(&long).len() < 250);
+        assert!(tell_text("mkdir -p out").contains("mkdir -p out"));
+    }
 
     #[test]
     fn levels_default_to_do_and_tell() {
