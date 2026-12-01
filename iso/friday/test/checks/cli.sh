@@ -696,6 +696,11 @@ bash "$F" voice conversation off >/dev/null
 contains "and off again" "$(bash "$F" voice conversation status)" "Conversation: off"
 contains "it is in the help" "$(bash "$F" help 2>&1)" "friday voice conversation"
 
+echo "missions"
+: >"$LOG.argv"; bash "$F" mission "keep the build green" --until 7d >/dev/null 2>&1
+contains "friday mission asks the daemon tool" "$(cat "$LOG.argv")" "mission keep the build green --until 7d"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday mission"
+
 echo "ledger"
 : >"$LOG.argv"; bash "$F" ledger --days 2 >/dev/null 2>&1
 contains "friday ledger asks the daemon tool" "$(cat "$LOG.argv")" "ledger --days 2"

@@ -198,6 +198,7 @@ mod tests {
                 runs: 0,
                 armed: true,
                 mark: None,
+                mission: None,
             }],
             ..Default::default()
         };
