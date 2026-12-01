@@ -145,6 +145,7 @@ Autonomous Agent & Cognitive Loop:
   friday voice speak [setup [tinyvoca|kokoro|pocket|kitten|supertonic]|on|off|voices|voice N|status]
   friday voice [status|setup|remove] Hold Super+Y and speak (speech to text on this computer)
   friday voice speak [setup [tinyvoca|kokoro|pocket|kitten|supertonic]|on|off|voices|try [N]|voice N|status]
+  friday voice conversation [on|off|status]  After a spoken answer, listen 12 seconds with no chime and keep talking until you say thanks
   friday voice talk-over [on|off|status]  Talk over a spoken answer to stop it and ask (echo cancellation)
                                    FRIDAY answers out loud, in a voice made on this computer
   friday say "text"                Say something now (friday say --stop to stop)
@@ -3529,6 +3530,12 @@ friday_voice_ready() { [ -s "$(friday_voice_model)" ] && [ -n "$(friday_whisper)
 # taken out of what the microphone hears: talking over a spoken answer stops
 # it and asks what you said.
 friday_talk_over_conf() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/pipewire/pipewire.conf.d/friday-echo-cancel.conf"; }
+# `friday voice conversation [on|off|status]`: after a spoken answer FRIDAY
+# listens twelve seconds for you (not six), with no chime, and goes on until
+# you say thanks or stop, or stay quiet. Off until you turn it on.
+friday_voice_conversation_flag() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/friday/voice-conversation"; }
+friday_voice_conversation_on() { friday_feature_on voice-conversation && [ -e "$(friday_voice_conversation_flag)" ]; }
+
 friday_talk_over_on() { [ -f "$(friday_talk_over_conf)" ]; }
 friday_talk_over() {
   local conf; conf=$(friday_talk_over_conf)
@@ -5616,6 +5623,7 @@ escalation-ladder|A waiting agent step shows on screen first and reaches your ph
 look-in|FRIDAY's drawer shows the coding-agent runs going or waiting now, with Deny and Allow for a waiting step
 daily-report|A short report each day at a time you choose (what FRIDAY did without asking, what is waiting), by notification, phone or voice; off until you turn on the report and each way of hearing it
 ledger|friday ledger lists what FRIDAY did without asking at autonomy act, and the morning brief says how many
+voice-conversation|Conversation mode: after a spoken answer FRIDAY listens twelve seconds with no chime and goes on until you say thanks or stay quiet (friday voice conversation on)
 presence|FRIDAY knows coarsely what you are doing (the app in front, on a call, away) from window and microphone events, never a title or content, and keeps it on this computer
 etiquette|The desktop pet steps aside while an app reads a video stream (a screen share, a camera) and during do-not-disturb, and comes back without a word
 pet-eggs|The pet may gift you another egg after weeks of good care (off: you keep the pets you have)
@@ -7515,9 +7523,17 @@ $offer"
           [ -n "${FRIDAY_SPOKEN:-}" ] && friday_feature_on voice-followup && friday_voice_ready || exit 0
           # With "hey Friday" on, its own conversation hears the follow-up.
           ! systemctl --user is-active --quiet friday-wake.service 2>/dev/null || exit 0
-          heard=$(friday-ctl listen answer 2>/dev/null | while IFS= read -r line; do
-            if [ "$line" = listening ]; then friday_chime; else printf '%s' "$line"; break; fi
-          done) || true
+          # Conversation mode (friday voice conversation on): a longer wait and
+          # no chime, so it goes back and forth like talking.
+          if friday_voice_conversation_on; then
+            heard=$(friday-ctl listen answer --wait 12 2>/dev/null | while IFS= read -r line; do
+              [ "$line" = listening ] || { printf '%s' "$line"; break; }
+            done) || true
+          else
+            heard=$(friday-ctl listen answer 2>/dev/null | while IFS= read -r line; do
+              if [ "$line" = listening ]; then friday_chime; else printf '%s' "$line"; break; fi
+            done) || true
+          fi
           [ -n "$heard" ] && ! friday_conversation_end "$heard" || exit 0
           FRIDAY_SPOKEN=1 exec bash "$0" ask --follow-up "$heard"
         ) </dev/null >/dev/null 2>&1 &
@@ -8096,6 +8112,14 @@ $offer"
     shift
     if [ "${1:-}" = speak ]; then shift; friday_voice_speak "$@"
     elif [ "${1:-}" = talk-over ]; then shift; friday_talk_over "$@"
+    elif [ "${1:-}" = conversation ]; then
+      f=$(friday_voice_conversation_flag)
+      case "${2:-status}" in
+        on) mkdir -p "${f%/*}"; : >"$f"; echo "Conversation: on. After a spoken answer FRIDAY listens 12 seconds for you, with no chime, until you say thanks or stop (it needs voice and spoken answers: friday voice setup, friday voice speak on)." ;;
+        off) rm -f "$f"; echo "Conversation: off." ;;
+        status) if [ -e "$f" ]; then echo "Conversation: on"; else echo "Conversation: off (friday voice conversation on)"; fi ;;
+        *) echo "Usage: friday voice conversation [on|off|status]" >&2; exit 1 ;;
+      esac
     else friday_voice "$@"; fi
     ;;
   say)

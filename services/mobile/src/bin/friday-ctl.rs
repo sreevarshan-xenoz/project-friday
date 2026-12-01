@@ -1728,7 +1728,12 @@ async fn main() -> std::process::ExitCode {
             )),
             Some("wake") => std::process::ExitCode::from(friday_mobile::listen::run_wake()),
             Some("hold") => std::process::ExitCode::from(friday_mobile::listen::run_hold()),
-            Some("answer") => std::process::ExitCode::from(friday_mobile::listen::run_answer()),
+            Some("answer") => std::process::ExitCode::from(friday_mobile::listen::run_answer(
+                raw.iter()
+                    .position(|a| a == "--wait")
+                    .and_then(|i| raw.get(i + 1))
+                    .and_then(|s| s.parse().ok()),
+            )),
             Some("barge") => std::process::ExitCode::from(friday_mobile::listen::run_barge()),
             Some("setup") => {
                 match friday_mobile::listen::setup(&friday_mobile::listen::whisper_dir()) {

@@ -688,6 +688,13 @@ contains "as a notification" "$(cat "$LOG")" "Your day with FRIDAY"
 bash "$F" daily off >/dev/null
 [ ! -e "$HOME/.config/systemd/user/friday-daily.timer" ] && pass "daily off removes the timer" || fail "the daily timer is still there"
 rm -f "$HOME/.config/friday/daily"
+echo "voice conversation"
+contains "conversation mode starts off" "$(bash "$F" voice conversation status)" "Conversation: off"
+contains "conversation on says what changes" "$(bash "$F" voice conversation on)" "12 seconds"
+contains "and is on" "$(bash "$F" voice conversation status)" "Conversation: on"
+bash "$F" voice conversation off >/dev/null
+contains "and off again" "$(bash "$F" voice conversation status)" "Conversation: off"
+contains "it is in the help" "$(bash "$F" help 2>&1)" "friday voice conversation"
 
 echo "ledger"
 : >"$LOG.argv"; bash "$F" ledger --days 2 >/dev/null 2>&1
