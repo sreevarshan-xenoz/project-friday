@@ -2129,6 +2129,43 @@ async fn main() -> std::process::ExitCode {
     }
     // What people have said about a topic lately (Hacker News and
     // GitHub): a typed command only, never in private mode.
+    // The research inbox: reports the background job left (`research inbox`).
+    if raw.first().map(String::as_str) == Some("research")
+        && raw.get(1).map(String::as_str) == Some("inbox")
+    {
+        if !friday_mobile::features::on("research-inbox") {
+            println!("The research inbox is turned off (friday feature research-inbox on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        let now = chrono::Utc::now().timestamp();
+        let n = raw.get(3).and_then(|s| s.parse::<usize>().ok());
+        match (raw.get(2).map(String::as_str), n) {
+            (None, _) => println!("{}", friday_mobile::research_inbox::list_text(dir, now)),
+            (Some("show"), Some(n)) => {
+                match friday_mobile::research_inbox::show_text(dir, n, now) {
+                    Some(t) => println!("{t}"),
+                    None => return std::process::ExitCode::from(1),
+                }
+            }
+            (Some("save"), Some(n)) if friday_mobile::research_inbox::save(dir, n, now) => {
+                println!("Kept: it will not expire.")
+            }
+            (Some("drop"), Some(n)) if friday_mobile::research_inbox::drop_one(dir, n, now) => {
+                println!("Removed.")
+            }
+            _ => {
+                eprintln!("usage: friday research inbox [show N | save N | drop N]");
+                return std::process::ExitCode::from(2);
+            }
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+    // The background job behind `friday look-into` (not called by hand).
+    if raw.first().map(String::as_str) == Some("research-job") {
+        return research_job(&raw[1..]).await;
+    }
     if raw.first().map(String::as_str) == Some("research") {
         if !friday_mobile::features::on("research") {
             println!("Research is turned off (friday feature research on).");
@@ -3700,6 +3737,113 @@ fn guard_cmd(args: &[String]) -> std::process::ExitCode {
         }
         Err(e) => {
             eprintln!("friday guard: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `research-job <topic>`: gathers what people say (Hacker News, GitHub) and a
+/// web-grounded answer, and leaves one report in the inbox. Never in private
+/// mode, five a day at most; a report never carries a secret.
+async fn research_job(args: &[String]) -> std::process::ExitCode {
+    use friday_mobile::research_inbox as inbox;
+    use std::io::Write;
+    use std::process::ExitCode;
+    if !friday_mobile::features::on("research-inbox") {
+        println!("The research inbox is turned off (friday feature research-inbox on).");
+        return ExitCode::SUCCESS;
+    }
+    let topic = args.join(" ");
+    let topic = topic.trim();
+    if topic.is_empty() || topic.chars().count() > 200 {
+        eprintln!("usage: friday look-into \"<topic>\" (up to 200 characters)");
+        return ExitCode::from(2);
+    }
+    let state = friday_mobile::shell_state::ShellState::default_path();
+    let dir = state
+        .parent()
+        .unwrap_or(std::path::Path::new("."))
+        .to_path_buf();
+    let private = std::fs::read_to_string(&state)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["private"].as_bool())
+        .unwrap_or(false);
+    if private {
+        println!("Private mode is on: nothing is looked up on the web.");
+        return ExitCode::SUCCESS;
+    }
+    let now = chrono::Utc::now().timestamp();
+    if inbox::jobs_today(&dir, now) >= inbox::JOBS_PER_DAY {
+        println!("That is {} looks for today; the inbox keeps it small. Tomorrow, or drop one: friday research inbox", inbox::JOBS_PER_DAY);
+        return ExitCode::SUCCESS;
+    }
+    // What people say: free sources, no model.
+    let evidence = friday_mobile::research::run(topic, 30, now).await;
+    let mut sources = inbox::sources_from(&evidence);
+    // A written answer from the normal web-grounded ask, on its own clock.
+    let answer = (|| {
+        let exe = std::env::current_exe().ok()?;
+        let mut child = std::process::Command::new("timeout")
+            .args(["-k", "5", "240"])
+            .arg(exe)
+            .args([
+                "goal",
+                "--wait",
+                "--json",
+                "--web",
+                "--new-conversation",
+                "-",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        child
+            .stdin
+            .take()?
+            .write_all(inbox::prompt(topic).as_bytes())
+            .ok()?;
+        let out = child.wait_with_output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let v = serde_json::Deserializer::from_str(&text)
+            .into_iter::<serde_json::Value>()
+            .filter_map(Result::ok)
+            .filter(|v| v.get("outcome").is_some())
+            .last()?;
+        let reply = v["result"].as_str()?.to_string();
+        // The sources the model named come first.
+        let named: Vec<String> = reply
+            .split("\nSources:")
+            .nth(1)
+            .map(|t| {
+                t.lines()
+                    .map(str::trim)
+                    .filter(|l| l.contains("http"))
+                    .map(|l| l.trim_start_matches(['-', '*', ' ']).to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some((inbox::answer_part(&reply), named))
+    })();
+    let (answer_text, named) = match answer {
+        Some((a, n)) => (Some(a), n),
+        None => (None, Vec::new()),
+    };
+    let mut all = named;
+    all.append(&mut sources);
+    let report = inbox::build(topic, now, answer_text.as_deref(), all);
+    match inbox::add(&dir, &report) {
+        Ok(()) => {
+            println!(
+                "Done: a report on \"{}\" is waiting. Read it: friday research inbox",
+                report.topic
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("Could not save the report: {e}");
             ExitCode::FAILURE
         }
     }
