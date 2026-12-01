@@ -218,6 +218,8 @@ or a fan loud enough to start a piece then never reaches the model, so "Hey Frid
 nobody speaks, and holding the talk key without saying anything doesn't start whisper. If the detector is missing
 or fails, the piece goes to whisper as before. `friday feature voice-vad off` turns it off.
 
+Hearing you uses whisper.cpp unless you pick another engine, each opt-in and downloaded only when you set it up (checked against a pinned checksum): `friday voice hear` lists them; `friday voice hear setup parakeet` installs and picks the one FRIDAY recommends (NVIDIA Parakeet 110M: the most accurate here, about a second for a long ask, 0.3 GB); `friday voice hear setup moonshine` the lightest (0.15 GB, best for short asks); `friday voice hear whisper` goes back to the default. It runs on this computer; the audio is never kept or sent. The Features switch is `hear-engines`.
+
 To stop FRIDAY talking, press the talk key or close the answer (Esc). On Linux, `friday voice talk-over on` lets you simply talk over a spoken answer: PipeWire's echo cancellation gives FRIDAY its own microphone and speaker (your default devices stay as they are), so it hears you and not itself; it stops and asks what you said. `friday voice talk-over off` removes it.
 
 Asking something new while an answer is still on its way replaces it: the newest question wins (on Windows the old one is stopped; on Linux its answer is still kept in `friday answers`, just not shown or read out).

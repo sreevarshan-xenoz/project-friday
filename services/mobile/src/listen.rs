@@ -397,6 +397,14 @@ fn note_pace(text: &str, sample_count: usize) {
 /// Runs whisper.cpp on a piece: tidied (fillers, dictionary) or word for
 /// word (captions of what the computer plays).
 fn transcribe_as(whisper: &Path, model: &Path, samples: &[i16], tidy: bool) -> Option<String> {
+    // Another engine the person picked (`friday voice hear`): same tidying after.
+    if crate::hear::is_engine(whisper) {
+        let mut text = clean_text(&crate::hear::recognize(whisper, model, samples)?);
+        if tidy {
+            text = Dictionary::load().apply(&drop_fillers(&text));
+        }
+        return (!text.is_empty()).then_some(text);
+    }
     let file = crate::runtime_dir().join(format!("friday-listen-{}.wav", std::process::id()));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
@@ -494,13 +502,17 @@ pub fn speech_segments(out: &str) -> Option<usize> {
 /// Runs whisper.cpp and returns what it printed; `timeout 60` already bounds
 /// it on Linux.
 #[cfg(unix)]
-fn with_timeout(cmd: &mut std::process::Command) -> std::io::Result<std::process::Output> {
+pub(crate) fn with_timeout(
+    cmd: &mut std::process::Command,
+) -> std::io::Result<std::process::Output> {
     cmd.output()
 }
 
 /// Runs whisper.cpp and returns what it printed, stopping it after 60 s.
 #[cfg(windows)]
-fn with_timeout(cmd: &mut std::process::Command) -> std::io::Result<std::process::Output> {
+pub(crate) fn with_timeout(
+    cmd: &mut std::process::Command,
+) -> std::io::Result<std::process::Output> {
     use std::io::Read;
     let mut child = cmd.stdout(std::process::Stdio::piped()).spawn()?;
     let mut out = child.stdout.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
@@ -531,6 +543,9 @@ fn with_timeout(cmd: &mut std::process::Command) -> std::io::Result<std::process
 /// whisper.cpp and the model `friday voice setup` installs, if both are there.
 #[cfg(not(windows))]
 pub fn find_whisper() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    if let Some(pair) = crate::hear::pair() {
+        return Some(pair);
+    }
     let path = std::env::var_os("PATH")?;
     let bin = std::env::split_paths(&path)
         .flat_map(|d| [d.join("whisper-cli"), d.join("whisper-cpp")])
@@ -548,6 +563,9 @@ pub fn find_whisper() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
 /// whisper.cpp and the model `friday-ctl listen setup` installs, if both are there.
 #[cfg(windows)]
 pub fn find_whisper() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    if let Some(pair) = crate::hear::pair() {
+        return Some(pair);
+    }
     let dir = whisper_dir();
     let (bin, model) = (
         dir.join("Release").join("whisper-cli.exe"),
