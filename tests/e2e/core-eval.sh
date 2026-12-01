@@ -27,7 +27,7 @@ FAKE="" DAEMON=""
 cleanup() { kill $DAEMON $FAKE 2>/dev/null || true; wait 2>/dev/null || true; }
 trap cleanup EXIT
 
-"$PY" tests/e2e/fake_model.py "$W/port" "$W/model.log" &
+FAKE_MODEL_PAUSE=0 "$PY" tests/e2e/fake_model.py "$W/port" "$W/model.log" &
 FAKE=$!
 for _ in $(seq 900); do [[ -s "$W/port" ]] && break; sleep 0.1; done
 [[ -s "$W/port" ]] || { echo "the fake model never started" >&2; exit 1; }
@@ -68,13 +68,14 @@ print(f"{kind}\t{text}".replace("\n", " "))
 PY
 outcome() { "$PY" "$W/outcome.py"; }
 
-total=0 passed=0 rows=()
+total=0 passed=0 rows=() times=()
 while IFS=$'\t' read -r kind question context sees never; do
   [[ -z "$kind" || "$kind" == \#* ]] && continue
   total=$((total + 1))
   context="${context//\\n/$'\n'}"
   : >"$W/model.log"
   rm -f "$W/front.json"
+  t0=${EPOCHREALTIME/./}
   case "$kind" in
     plain) out=$("${run[@]}" timeout 120 "$CTL_BIN" goal --wait --new-conversation "$question" </dev/null 2>&1) || true ;;
     selection)
@@ -89,6 +90,7 @@ while IFS=$'\t' read -r kind question context sees never; do
       out=$("${run[@]}" timeout 120 "$CTL_BIN" context screen --yes --ask "$question" </dev/null 2>&1) || true ;;
     *) echo "unknown kind: $kind" >&2; exit 2 ;;
   esac
+  times+=($(( (${EPOCHREALTIME/./} - t0) / 1000 )))
   IFS=$'\t' read -r result text <<<"$(outcome <<<"$out")"
   why=""
   if [[ "$kind" == private ]]; then
@@ -108,10 +110,21 @@ while IFS=$'\t' read -r kind question context sees never; do
 done <tests/e2e/core-eval.tsv
 
 pct=$((passed * 100 / total))
+# How long FRIDAY's own path took per ask (ms, the fake model answers at once):
+# a regression here is felt as a slower first word.
+sorted=($(printf '%s\n' "${times[@]}" | sort -n))
+p50=${sorted[$(( ${#sorted[@]} / 2 ))]}
+p95=${sorted[$(( ${#sorted[@]} * 95 / 100 ))]}
+pmax=${sorted[-1]}
 echo
 echo "core ask: $passed/$total passed ($pct%), fake model"
+echo "latency (FRIDAY's own path): p50 ${p50} ms, p95 ${p95} ms, max ${pmax} ms"
+slow=0
+[[ $p95 -le ${EVAL_P95_MS:-4000} ]] || { echo "p95 ${p95} ms is over the ${EVAL_P95_MS:-4000} ms ceiling"; slow=1; }
 report() {
   echo "### Core ask: $passed/$total passed ($pct%)"
+  echo
+  echo "FRIDAY's own path per ask: p50 ${p50} ms, p95 ${p95} ms, max ${pmax} ms."
   echo
   echo "The real daemon, with a fake model that echoes the request: this measures FRIDAY's path (what reaches the model, what never does), not a model's answers."
   echo
@@ -121,4 +134,4 @@ report() {
 }
 [[ -z "${GITHUB_STEP_SUMMARY:-}" ]] || report >>"$GITHUB_STEP_SUMMARY"
 [[ -z "${EVAL_REPORT:-}" ]] || report >"$EVAL_REPORT"
-[[ $passed -eq $total ]]
+[[ $passed -eq $total && $slow -eq 0 ]]
