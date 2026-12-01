@@ -2,6 +2,10 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.15.0
+- friday mission <goal> --until 7d: a goal FRIDAY keeps working on for days, looking every few hours, doing only what can be taken back and keeping notes (friday mission list, notes <id>, done <id>).
+- Hearing: friday voice hear lists other speech-to-text engines, each opt-in. friday voice hear setup parakeet is the one FRIDAY recommends (most accurate here); moonshine is the lightest. Whisper stays the default.
+- friday voice speak setup now installs the natural Pocket voice by default; tiny voca on computers with under 4 GB of memory (or by name).
 ## 0.14.0
 - FRIDAY now does and tells by default: what can be taken back runs without asking and is listed in friday ledger (with a short notice and a line in the morning brief). Spending money, sending as you, deleting or overwriting, installing or using admin rights, and anything it doesn't know to be safe still ask. Back to asking first: friday autonomy ask-risky.
 - Presence: FRIDAY knows coarsely what you are doing (working in an app, on a call, away) from window, idle and microphone events, never titles or content (friday presence).
