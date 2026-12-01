@@ -3691,6 +3691,35 @@ fn mission_cmd(args: &[String]) -> std::process::ExitCode {
             println!("{}", standing::mission_report(&store, now));
             ExitCode::SUCCESS
         }
+        "say" => {
+            let (Some(id), text) = (args.get(1), args.get(2..).unwrap_or(&[]).join(" ")) else {
+                eprintln!("usage: friday mission say <id> <what to change>");
+                return ExitCode::from(2);
+            };
+            let Some(m) = store
+                .tasks
+                .iter_mut()
+                .find(|t| &t.id == id)
+                .and_then(|t| t.mission.as_mut())
+            else {
+                eprintln!("No mission {id}. See: friday mission");
+                return ExitCode::FAILURE;
+            };
+            if !m.steer_with(&text) {
+                eprintln!("usage: friday mission say <id> <what to change>");
+                return ExitCode::from(2);
+            }
+            match store.save(&path) {
+                Ok(()) => {
+                    println!("Noted. Its next look follows it.");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("Could not save: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         "notes" | "done" | "pause" | "resume" => {
             let Some(id) = args.get(1) else {
                 eprintln!("usage: friday mission {word} <id>   (friday mission lists them)");

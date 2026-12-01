@@ -158,6 +158,10 @@ pub struct Mission {
     /// The latest notes, oldest first.
     #[serde(default)]
     pub notes: Vec<String>,
+    /// What the person told it since (`friday mission say`), kept for the
+    /// rest of the mission and shown to every look, newest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steer: Vec<String>,
 }
 
 /// Notes kept per mission, and the longest one.
@@ -166,7 +170,25 @@ const MISSION_NOTE_CHARS: usize = 240;
 /// How often a mission looks, unless told otherwise (each look is one ask).
 pub const MISSION_EVERY_MINUTES: u32 = 180;
 
+/// Instructions kept per mission.
+pub const MISSION_STEER: usize = 5;
+
 impl Mission {
+    /// Adds an instruction from the person for the next looks, dropping the
+    /// oldest past the limit.
+    pub fn steer_with(&mut self, text: &str) -> bool {
+        let one: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if one.is_empty() {
+            return false;
+        }
+        self.steer
+            .push(one.chars().take(MISSION_NOTE_CHARS).collect());
+        while self.steer.len() > MISSION_STEER {
+            self.steer.remove(0);
+        }
+        true
+    }
+
     /// Adds a note, dropping the oldest past the limit.
     pub fn note(&mut self, text: &str) {
         let one: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -348,6 +370,7 @@ impl Store {
         task.mission = Some(Mission {
             until,
             notes: Vec::new(),
+            steer: Vec::new(),
         });
         Ok(&*task)
     }
@@ -934,8 +957,20 @@ pub fn mission_prompt(task: &Task) -> String {
             .collect::<Vec<_>>()
             .join("\n")
     };
+    let told = task
+        .mission
+        .as_ref()
+        .filter(|m| !m.steer.is_empty())
+        .map(|m| {
+            let lines: Vec<String> = m.steer.iter().map(|n| format!("- {n}")).collect();
+            format!(
+                "What the person has told you about it since (follow these, newest last):\n{}\n",
+                lines.join("\n")
+            )
+        })
+        .unwrap_or_default();
     format!(
-        "This is a mission FRIDAY keeps working on over days: {}\nWhat was noted on earlier looks:\n{before}\nLook at where things stand now and do the next useful step, only what can be undone. If nothing is needed, say so. Answer in one or two plain sentences: what you did or found.",
+        "This is a mission FRIDAY keeps working on over days: {}\nWhat was noted on earlier looks:\n{before}\n{told}Look at where things stand now and do the next useful step, only what can be undone. If nothing is needed, say so. Answer in one or two plain sentences: what you did or found.",
         task.goal
     )
 }
@@ -1326,6 +1361,33 @@ impl friday_goal_execution::Tool for StandingTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_person_says_reaches_every_later_look_and_is_kept_to_five() {
+        let mut m = Mission::default();
+        assert!(!m.steer_with("   "));
+        for i in 0..7 {
+            assert!(m.steer_with(&format!("do it {i}")));
+        }
+        assert_eq!(m.steer.len(), MISSION_STEER);
+        assert_eq!(m.steer.last().unwrap(), "do it 6");
+        let now = at(2026, 11, 22, 10, 0);
+        let mut store = Store::default();
+        store
+            .add_mission("keep the build green", 180, None, ts(now))
+            .unwrap();
+        let task = store.tasks.last_mut().unwrap();
+        assert!(!mission_prompt(task).contains("told you"));
+        task.mission
+            .as_mut()
+            .unwrap()
+            .steer_with("leave the docs alone");
+        let p = mission_prompt(task);
+        assert!(p.contains("follow these") && p.contains("leave the docs alone"));
+        // A mission saved before this existed still loads.
+        let old: Mission = serde_json::from_str(r#"{"notes":["a"]}"#).unwrap();
+        assert!(old.steer.is_empty());
+    }
 
     #[test]
     fn a_mission_keeps_notes_between_looks_and_survives_a_restart() {
