@@ -3768,14 +3768,18 @@ async fn research_job(args: &[String]) -> std::process::ExitCode {
         .ok()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .and_then(|v| v["private"].as_bool())
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v == "true");
     if private {
         println!("Private mode is on: nothing is looked up on the web.");
         return ExitCode::SUCCESS;
     }
     let now = chrono::Utc::now().timestamp();
-    if inbox::jobs_today(&dir, now) >= inbox::JOBS_PER_DAY {
-        println!("That is {} looks for today; the inbox keeps it small. Tomorrow, or drop one: friday research inbox", inbox::JOBS_PER_DAY);
+    if !inbox::take_job(&dir, now) {
+        println!(
+            "That is {} looks for today; the inbox keeps it small. Tomorrow.",
+            inbox::JOBS_PER_DAY
+        );
         return ExitCode::SUCCESS;
     }
     // What people say: free sources, no model.
@@ -3784,6 +3788,18 @@ async fn research_job(args: &[String]) -> std::process::ExitCode {
     // A written answer from the normal web-grounded ask, on its own clock.
     let answer = (|| {
         let exe = std::env::current_exe().ok()?;
+        // `--new-conversation` rewrites the file that keeps the person's own
+        // ask going; put it back afterwards.
+        let kept_conversation = state.with_file_name("conversation");
+        let before = std::fs::read(&kept_conversation).ok();
+        let restore = || match &before {
+            Some(b) => {
+                let _ = std::fs::write(&kept_conversation, b);
+            }
+            None => {
+                let _ = std::fs::remove_file(&kept_conversation);
+            }
+        };
         let mut child = std::process::Command::new("timeout")
             .args(["-k", "5", "240"])
             .arg(exe)
@@ -3805,7 +3821,9 @@ async fn research_job(args: &[String]) -> std::process::ExitCode {
             .take()?
             .write_all(inbox::prompt(topic).as_bytes())
             .ok()?;
-        let out = child.wait_with_output().ok()?;
+        let out = child.wait_with_output();
+        restore();
+        let out = out.ok()?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let v = serde_json::Deserializer::from_str(&text)
             .into_iter::<serde_json::Value>()
@@ -3818,9 +3836,12 @@ async fn research_job(args: &[String]) -> std::process::ExitCode {
             .split("\nSources:")
             .nth(1)
             .map(|t| {
-                t.lines()
+                t.split("\nCould not confirm:")
+                    .next()
+                    .unwrap_or("")
+                    .lines()
                     .map(str::trim)
-                    .filter(|l| l.contains("http"))
+                    .filter(|l| l.contains("https://") || l.contains("http://"))
                     .map(|l| l.trim_start_matches(['-', '*', ' ']).to_string())
                     .collect()
             })

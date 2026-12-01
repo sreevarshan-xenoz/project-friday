@@ -60,15 +60,13 @@ fn mask(s: &str) -> String {
 
 /// The first `ANSWER_LINES` non-empty lines of a model's reply, masked.
 pub fn short_answer(reply: &str) -> String {
-    mask(
-        &reply
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .take(ANSWER_LINES)
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
+    mask(reply)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(ANSWER_LINES)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// "title - link" pairs from the text `friday research` prints (a title
@@ -136,10 +134,18 @@ pub fn build(topic: &str, now: i64, answer: Option<&str>, sources: Vec<String>) 
     }
 }
 
+fn make_dir(d: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(d)
+}
+
 /// Writes a report (one file, owner only).
 pub fn add(state_dir: &Path, r: &Report) -> std::io::Result<()> {
     let d = dir(state_dir);
-    std::fs::create_dir_all(&d)?;
+    make_dir(&d)?;
     let file = d.join(format!("{}-{}.json", r.ts, slug(&r.topic)));
     let tmp = file.with_extension("tmp");
     let mut opts = std::fs::OpenOptions::new();
@@ -178,15 +184,40 @@ pub fn load(state_dir: &Path, now: i64) -> Vec<(PathBuf, Report)> {
     out
 }
 
-/// Jobs started today (local day), for the daily limit.
-pub fn jobs_today(state_dir: &Path, now: i64) -> usize {
-    let day = |t: i64| {
-        chrono::DateTime::from_timestamp(t, 0).map(|d| d.with_timezone(&chrono::Local).date_naive())
-    };
-    load(state_dir, now)
-        .iter()
-        .filter(|(_, r)| day(r.ts) == day(now))
-        .count()
+/// Counts one more look for today (local day) and says whether it is
+/// allowed. Looks are counted when they start, so dropping a report or
+/// starting several at once doesn't get round the limit.
+pub fn take_job(state_dir: &Path, now: i64) -> bool {
+    let day = chrono::DateTime::from_timestamp(now, 0)
+        .map(|d| d.with_timezone(&chrono::Local).date_naive().to_string())
+        .unwrap_or_default();
+    let d = dir(state_dir);
+    if make_dir(&d).is_err() {
+        return false;
+    }
+    let file = d.join(".jobs");
+    let used = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|t| {
+            let (when, n) = t.trim().split_once(' ')?;
+            (when == day).then(|| n.parse::<usize>().ok())?
+        })
+        .unwrap_or(0);
+    if used >= JOBS_PER_DAY {
+        return false;
+    }
+    let tmp = d.join(".jobs.tmp");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let ok = opts
+        .open(&tmp)
+        .and_then(|mut f| {
+            std::io::Write::write_all(&mut f, format!("{day} {}", used + 1).as_bytes())
+        })
+        .is_ok();
+    ok && std::fs::rename(&tmp, &file).is_ok()
 }
 
 fn when(ts: i64) -> String {
@@ -403,7 +434,12 @@ mod tests {
             )
             .unwrap();
         }
-        assert_eq!(jobs_today(&d, T + 10), 3);
+        for _ in 0..JOBS_PER_DAY {
+            assert!(take_job(&d, T + 10));
+        }
+        assert!(!take_job(&d, T + 11));
+        let _ = std::fs::remove_file(&load(&d, T + 10)[0].0);
+        assert!(!take_job(&d, T + 12), "dropping a report frees nothing");
         let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCD";
         let r = build(
             &format!("topic {secret}"),
