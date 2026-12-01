@@ -190,6 +190,20 @@ the reversible parts; never a timeout default on an irreversible step); batch
 doubts versus ask early (start with batching, measure); whether to detect a
 call from the mic-in-use flag (audio-session metadata only, never audio).
 
+## Built so far (2026-12-01, v0.15.0)
+
+A1 levels and hard stops (`act` is the default, do and tell), A2 ledger and
+the opt-in daily report, A3 missions (`friday mission`), A4 initiative as
+`friday guard "<command>"` (a check of yours that starts FRIDAY when it
+starts failing; polling at the interval you chose, the model cannot create
+one), A5 follow-through ("how did it go?" is answered from the ledger),
+AW-1 presence, AW-2 job workspace, AW-3 question card, AW-4 quiet delivery,
+AW-7 escalation ladder, AW-8 look-in card, AW-9 take over, AW-10 daily
+report. AW-6 is mostly covered: the undo journal records the inverse of
+files, volume and windows, and at `act` only steps with an inverse run
+(terminal commands go through a strict allowlist). Not built: AW-5
+rehearsal, AW-11 to AW-19, A6 spending allowance.
+
 ## Open decisions for the owner
 
 1. **Screen, camera and microphone** (answered 2026-11-30: standing consent per mission only, see the AW queue). AGENTS.md says screen capture needs
