@@ -363,12 +363,35 @@ pub fn heard(text: &str, conversing: bool, speaking: bool) -> Heard {
 /// Runs whisper.cpp on a piece and returns its cleaned text, without "um"
 /// and with the person's own words (`dictation-cleanup`).
 pub fn transcribe(whisper: &Path, model: &Path, samples: &[i16]) -> Option<String> {
-    transcribe_as(
+    let text = transcribe_as(
         whisper,
         model,
         samples,
         crate::features::on("dictation-cleanup"),
-    )
+    )?;
+    note_pace(&text, samples.len());
+    Some(text)
+}
+
+/// Keeps how fast the person just spoke (words a second, smoothed with the
+/// turns before) for FRIDAY's spoken pace to follow. Only the number is kept,
+/// never the words.
+fn note_pace(text: &str, sample_count: usize) {
+    let secs = sample_count as f32 / RATE as f32;
+    let words = text.split_whitespace().count();
+    if secs < 1.0 || words < 3 {
+        return;
+    }
+    let now = words as f32 / secs;
+    let file = crate::speech::pace_file();
+    let before = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|s| s.trim().parse::<f32>().ok());
+    let smoothed = before.map_or(now, |b| (b + now) / 2.0);
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&file, format!("{smoothed:.2}"));
 }
 
 /// Runs whisper.cpp on a piece: tidied (fillers, dictionary) or word for

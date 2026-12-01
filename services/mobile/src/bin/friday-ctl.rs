@@ -1626,7 +1626,7 @@ fn say(args: &[String]) -> std::process::ExitCode {
         let name = args.get(at + 1).map(String::as_str).unwrap_or("tinyvoca");
         let Some(kind) = friday_mobile::speech::kind_from_name(name) else {
             eprintln!(
-                "friday-ctl: unknown voice \"{name}\" (tinyvoca, kokoro, pocket, supertonic or kitten)"
+                "friday-ctl: unknown voice \"{name}\" (phonon, pocket, tinyvoca, kokoro, supertonic or kitten)"
             );
             return std::process::ExitCode::from(2);
         };
