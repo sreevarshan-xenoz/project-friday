@@ -704,6 +704,9 @@ contains "and is in the help" "$(bash "$F" help 2>&1)" "friday mission"
 : >"$LOG.argv"; bash "$F" incidents --days 2 >/dev/null 2>&1
 contains "friday incidents reaches friday-ctl" "$(cat "$LOG.argv")" "incidents --days 2"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday incidents"
+: >"$LOG.argv"; bash "$F" why --hours 3 >/dev/null 2>&1
+contains "friday why reaches friday-ctl" "$(cat "$LOG.argv")" "why --hours 3"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday why"
 : >"$LOG.argv"; planned=$(bash "$F" mission "keep the build green" --plan </dev/null 2>&1)
 contains "mission --plan shows the estimate" "$planned" "I would read the build log."
 contains "and says nothing was started when no one can answer" "$planned" "Not started"
