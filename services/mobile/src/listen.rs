@@ -668,7 +668,11 @@ pub const ANSWER_WAIT_FRAMES: usize = 60;
 /// the room ("listening" is printed then, for the caller's chime), then the
 /// first thing said within six seconds is printed. Exit 0 with the text; 1
 /// when nothing was said; 3 when voice isn't set up; 4 with no microphone.
-pub fn run_answer() -> u8 {
+pub fn run_answer(wait_secs: Option<usize>) -> u8 {
+    // Frames are 100 ms; a conversation waits longer than a Run/Cancel does.
+    let wait = wait_secs
+        .map(|s| (s.clamp(1, 30)) * 10)
+        .unwrap_or(ANSWER_WAIT_FRAMES);
     use std::io::Write;
     let Some((whisper, model)) = find_whisper() else {
         eprintln!("friday-ctl: voice isn't set up yet");
@@ -680,7 +684,7 @@ pub fn run_answer() -> u8 {
     };
     let mut seg = Segmenter::new(6, 40);
     for (n, frame) in frames.enumerate() {
-        if n >= CALIBRATE + ANSWER_WAIT_FRAMES {
+        if n >= CALIBRATE + wait {
             break;
         }
         let piece = seg.feed(&frame);
