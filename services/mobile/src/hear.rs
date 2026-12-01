@@ -182,29 +182,16 @@ fn model_args(model: &Path) -> Vec<String> {
     }
 }
 
-/// The text of the first `"text": "..."` in the program's output.
+/// The text of the first JSON line of the program's output that has one.
 fn text_of(out: &str) -> String {
-    let Some(i) = out.find("\"text\"") else {
-        return String::new();
-    };
-    let rest = out[i + 6..].trim_start_matches([' ', ':']).trim_start();
-    let Some(rest) = rest.strip_prefix('"') else {
-        return String::new();
-    };
-    let mut text = String::new();
-    let mut chars = rest.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => break,
-            '\\' => match chars.next() {
-                Some('n') => text.push(' '),
-                Some(o) => text.push(o),
-                None => break,
-            },
-            c => text.push(c),
-        }
-    }
-    text.trim().to_string()
+    out.lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l.trim()).ok())
+        .find_map(|v| {
+            v.get("text")?
+                .as_str()
+                .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+        })
+        .unwrap_or_default()
 }
 
 /// Recognizes one piece of speech with the program and folder `find_whisper`
@@ -257,6 +244,7 @@ mod tests {
     fn the_text_comes_out_of_the_programs_json_line() {
         let out = "Started\n{\"lang\": \"\", \"emotion\": \"\", \"text\": \"hello \\\"world\\\" now\", \"tokens\": [\"a\"]}\nDone";
         assert_eq!(text_of(out), "hello \"world\" now");
+        assert_eq!(text_of("{\"text\": \"caf\\u00e9\\nbar\"}"), "café bar");
         assert_eq!(text_of("no json here"), "");
         assert_eq!(text_of("{\"text\": \"\"}"), "");
     }
