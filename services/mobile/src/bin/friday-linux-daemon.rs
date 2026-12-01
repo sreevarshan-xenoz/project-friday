@@ -613,6 +613,7 @@ async fn main() {
     if let Some(every) = watchdog_interval(std::env::var("WATCHDOG_USEC").ok().as_deref()) {
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(every);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tick.tick().await;
                 sd_notify("WATCHDOG=1");

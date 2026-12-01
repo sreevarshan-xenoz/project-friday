@@ -875,13 +875,24 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
         }
         let before = store.clone();
         let now = Local::now();
-        let due = tick(
-            &mut store,
-            now.naive_local(),
-            now.timestamp(),
-            read_battery(),
-            &observe,
-        );
+        // A check of yours (friday guard) or a look at the running programs
+        // can take a while: not on an async worker, or the daemon's own
+        // watchdog report could be starved on a machine with one core.
+        let Ok((checked, due)) = tokio::task::spawn_blocking(move || {
+            let due = tick(
+                &mut store,
+                now.naive_local(),
+                now.timestamp(),
+                read_battery(),
+                &observe,
+            );
+            (store, due)
+        })
+        .await
+        else {
+            continue;
+        };
+        let store = checked;
         if store != before {
             // Saved before running, so a slow or crashing run is never repeated.
             // The file is re-read first: `friday tasks` may have just edited it.
