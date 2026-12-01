@@ -122,13 +122,29 @@ fn incidents_file(dir: &Path) -> PathBuf {
 /// Adds one incident to the file, keeping the last [`KEEP_LINES`]. One at a
 /// time (two buses report), written whole and in one step, for the owner only.
 pub fn append(dir: &Path, unit: &str, system: bool, verdict: Verdict, now: i64) {
-    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let kind = match verdict {
         Verdict::Loop(_) => "crash-loop",
         _ => "failed",
     };
-    let line = serde_json::json!({"ts": now, "unit": unit, "scope": if system {"system"} else {"user"}, "kind": kind});
+    let scope = if system { "system" } else { "user" };
+    append_line(
+        dir,
+        serde_json::json!({"ts": now, "unit": unit, "scope": scope, "kind": kind}),
+    );
+}
+
+/// A stall of the computer's memory or disk: which resource, and the program
+/// that waited most, if one stood out.
+pub fn append_pressure(dir: &Path, resource: &str, culprit: Option<&str>, now: i64) {
+    append_line(
+        dir,
+        serde_json::json!({"ts": now, "kind": "pressure", "resource": resource, "culprit": culprit}),
+    );
+}
+
+fn append_line(dir: &Path, line: serde_json::Value) {
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let file = incidents_file(dir);
     let mut lines: Vec<String> = std::fs::read_to_string(&file)
         .unwrap_or_default()
@@ -174,6 +190,14 @@ pub fn report(dir: &Path, since: i64) -> String {
                     .to_string()
             })
             .unwrap_or_default();
+        if v["kind"] == "pressure" {
+            let r = v["resource"].as_str().unwrap_or("?");
+            let who = v["culprit"]
+                .as_str()
+                .map_or(String::new(), |c| format!(" (most waiting: {c})"));
+            out.push(format!("{when}  the computer waited for {r}{who}"));
+            continue;
+        }
         let what = if v["kind"] == "crash-loop" {
             "keeps failing"
         } else {
@@ -186,7 +210,7 @@ pub fn report(dir: &Path, since: i64) -> String {
         ));
     }
     if out.is_empty() {
-        "No service failed in that time.".to_string()
+        "Nothing failed or struggled in that time.".to_string()
     } else {
         out.join("\n")
     }
@@ -208,12 +232,11 @@ pub fn notice_text(unit: &str, verdict: Verdict) -> (String, String) {
     (title.to_string(), body)
 }
 
+/// Shows one notice, unless the person is on a call or quiet is on, or four
+/// went out in the last hour (the incident file keeps all of them).
 #[cfg(target_os = "linux")]
-fn notify(state_dir: &Path, unit: &str, verdict: Verdict, now: i64) {
+pub fn notice(state_dir: &Path, title: &str, body: &str, now: i64) {
     static SHOWN: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     if crate::presence::hold_reason(state_dir, now).is_some() {
         return;
     }
@@ -225,7 +248,6 @@ fn notify(state_dir: &Path, unit: &str, verdict: Verdict, now: i64) {
         }
         shown.push(now);
     }
-    let (title, body) = notice_text(unit, verdict);
     let _ = std::process::Command::new("notify-send")
         .args(["--app-name=FRIDAY", "--expire-time=10000", "--"])
         .arg(title)
@@ -234,6 +256,12 @@ fn notify(state_dir: &Path, unit: &str, verdict: Verdict, now: i64) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
+}
+
+#[cfg(target_os = "linux")]
+fn notify(state_dir: &Path, unit: &str, verdict: Verdict, now: i64) {
+    let (title, body) = notice_text(unit, verdict);
+    notice(state_dir, &title, &body, now);
 }
 
 /// Listens on one bus until it closes or errs; the caller starts it again.
@@ -429,7 +457,10 @@ mod tests {
         let said = report(&d, 0);
         assert!(said.contains("a.service (user) failed"));
         assert!(said.contains("b.service (system) keeps failing"));
-        assert_eq!(report(&d, 1_900_000_000), "No service failed in that time.");
+        assert_eq!(
+            report(&d, 1_900_000_000),
+            "Nothing failed or struggled in that time."
+        );
         for i in 0..(KEEP_LINES + 20) {
             append(
                 &d,
