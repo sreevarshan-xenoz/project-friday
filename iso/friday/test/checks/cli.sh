@@ -707,6 +707,9 @@ contains "and is in the help" "$(bash "$F" help 2>&1)" "friday incidents"
 : >"$LOG.argv"; bash "$F" why --hours 3 >/dev/null 2>&1
 contains "friday why reaches friday-ctl" "$(cat "$LOG.argv")" "why --hours 3"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday why"
+contains "self-fix starts off" "$(bash "$F" self-fix status)" "Self-fix: off"
+bash "$F" self-fix on >/dev/null; contains "self-fix on" "$(bash "$F" self-fix status)" "Self-fix: on"
+bash "$F" self-fix off >/dev/null; contains "self-fix off again" "$(bash "$F" self-fix status)" "Self-fix: off"
 : >"$LOG.argv"; planned=$(bash "$F" mission "keep the build green" --plan </dev/null 2>&1)
 contains "mission --plan shows the estimate" "$planned" "I would read the build log."
 contains "and says nothing was started when no one can answer" "$planned" "Not started"
