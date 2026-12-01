@@ -253,6 +253,11 @@ the original Python code. For something more expressive:
   expressive of the voices that run on a laptop, and also the heaviest: it makes speech at about real time on a
   typical CPU, so FRIDAY works on three sentences at once (about 1 GB of memory while it speaks, and a few seconds
   before the first words).
+- `friday voice speak setup phonon` installs **Phonon** by Gradium (Apache-2.0, about 100 MB to download, under 300 MB
+  of memory while it speaks): small, fast (about nine times faster than it plays on a laptop) and natural, with six
+  voices (Zoey, Harper, Everly, Hadley, Hugh, Maeve). Its pace follows the moment (`friday feature voice-dynamic-pace`):
+  quick for a short yes, slower for a long or number-heavy sentence, a little slower for a question, and drifting
+  toward how fast you talk.
 - `friday voice speak setup pocket` installs **Pocket TTS** by Kyutai (weights under CC-BY-4.0, about 100 MB
   to download, a little over half a gigabyte of memory while it speaks): the most natural, human-sounding voice
   here, with two voices (Bria and Loona; the recordings that come with the model, never anyone's own). It makes

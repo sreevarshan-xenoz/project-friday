@@ -32,6 +32,8 @@ pub enum Kind {
     Kokoro,
     /// Kyutai's Pocket TTS: the most natural of the small voices (CC-BY-4.0).
     Pocket,
+    /// Gradium's Phonon 31m: small, fast and natural (Apache-2.0), run by its own `ptts` program.
+    Phonon,
     TinyVoca,
 }
 
@@ -54,11 +56,48 @@ pub const KOKORO_VOICES: [(&str, u32); 8] = [
 /// voice of the clip it is given; only these two are used, never a person's own.
 pub const POCKET_VOICES: [&str; 2] = ["Bria", "Loona"];
 
+/// Phonon's voices as (name, file name, sha256 of the file) from Gradium's
+/// open voice catalog (Apache-2.0), pinned at one revision. The `speaker`
+/// setting is the position in this list.
+pub const PHONON_VOICES: [(&str, &str, &str); 6] = [
+    (
+        "Zoey",
+        "NbpkqMVS3CJeq2j8",
+        "97c7f8c253413574406ab80dd23f49c3ebb2517163b00a9bf86b9c4cf43e7e23",
+    ),
+    (
+        "Harper",
+        "4SZHfMpw-p46Ywgs",
+        "6b3da6e2d796a20c51af892c482bd6509fb88267a221aff83c870843dee2a123",
+    ),
+    (
+        "Everly",
+        "vjFyp2BcCyTlUmYb",
+        "958ea94da14f46dd48c7f64adac11ed2ad2aa45f7ccd165dfebab5272664402e",
+    ),
+    (
+        "Hadley",
+        "bXwrkHhURL1VFJdG",
+        "a879938aa9a2df0a8220bdadef88137929f71e887bd91e7db205bd5fa11661d2",
+    ),
+    (
+        "Hugh",
+        "YyKcxPG7iIgS3jsK",
+        "3169d74b47a54d1eb15e4c243f56393abe9fe90c7e1c308ecf96ee67618b152a",
+    ),
+    (
+        "Maeve",
+        "6PWnV0Nq4wu7RVBT",
+        "56494ee67d533ad227ff0dfd0b1c13ff5aa91f1ad6e596e66c2986ba3005e844",
+    ),
+];
+
 /// The names of the voices `kind` offers, in the order the `speaker` setting counts them.
 pub fn voice_names(kind: Kind) -> Vec<String> {
     match kind {
         Kind::Kokoro => KOKORO_VOICES.iter().map(|(n, _)| (*n).into()).collect(),
         Kind::Pocket => POCKET_VOICES.map(String::from).into(),
+        Kind::Phonon => PHONON_VOICES.iter().map(|(n, _, _)| (*n).into()).collect(),
         Kind::Kitten => [
             "Bella", "Jasper", "Luna", "Bruno", "Rosie", "Hugo", "Kiki", "Leo",
         ]
@@ -76,6 +115,7 @@ impl Kind {
             "kitten" => Some(Kind::Kitten),
             "kokoro" => Some(Kind::Kokoro),
             "pocket" | "pocket-tts" => Some(Kind::Pocket),
+            "phonon" => Some(Kind::Phonon),
             "tinyvoca" | "tiny-voca" => Some(Kind::TinyVoca),
             _ => None,
         }
@@ -93,6 +133,11 @@ pub struct Voice {
     /// 1.0 is the model's own pace.
     pub speed: f32,
     pub threads: u32,
+    /// How fast the person was talking lately, in words a second (from their
+    /// last spoken turn), so FRIDAY's pace can follow theirs.
+    pub user_wps: Option<f32>,
+    /// Whether each sentence's pace follows the moment (switch: voice-dynamic-pace).
+    pub dynamic: bool,
 }
 
 /// Where the voice lives: `FRIDAY_VOICE_DIR`, else `friday/voice` in the user's data folder.
@@ -123,6 +168,15 @@ pub fn voice_dir() -> PathBuf {
     }
 }
 
+/// Phonon's own program (its runtime is a Rust binary, not sherpa-onnx).
+fn phonon_engine_name() -> &'static str {
+    if cfg!(windows) {
+        "ptts.exe"
+    } else {
+        "ptts"
+    }
+}
+
 fn engine_name() -> &'static str {
     if cfg!(windows) {
         "sherpa-onnx-offline-tts.exe"
@@ -136,8 +190,13 @@ fn engine_name() -> &'static str {
 /// speaker, speed and threads). A model that looks like Supertonic's is
 /// recognised without a settings file.
 pub fn detect(dir: &Path) -> Option<Voice> {
-    let engine = dir.join("bin").join(engine_name());
     let model = dir.join("model");
+    let phonon = dir.join("bin").join(phonon_engine_name());
+    let engine = if phonon.is_file() {
+        phonon
+    } else {
+        dir.join("bin").join(engine_name())
+    };
     if !engine.is_file() || !model.is_dir() {
         return None;
     }
@@ -167,6 +226,8 @@ pub fn detect(dir: &Path) -> Option<Voice> {
             .min(63) as u32,
         speed: settings["speed"].as_f64().unwrap_or(1.0).clamp(0.6, 1.6) as f32,
         threads: settings["threads"].as_u64().unwrap_or(2).clamp(1, 8) as u32,
+        user_wps: user_pace(),
+        dynamic: crate::features::on("voice-dynamic-pace"),
     })
 }
 
@@ -196,9 +257,93 @@ pub fn limit_for(length: &str) -> Option<usize> {
     }
 }
 
+/// The file the listener leaves beside the other state (`voice-pace`): the
+/// person's pace in words a second, smoothed over their last turns.
+pub fn pace_file() -> PathBuf {
+    friday_intelligence::egress::state_dir_from(|k| std::env::var(k).ok(), cfg!(windows))
+        .join("voice-pace")
+}
+
+fn user_pace() -> Option<f32> {
+    std::fs::read_to_string(pace_file())
+        .ok()?
+        .trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|w| (0.5..8.0).contains(w))
+}
+
+/// How much quicker or slower one sentence is said than the voice's own
+/// pace (switch: voice-dynamic-pace), like a person does: a short "Sure!"
+/// comes quick, a long or number-heavy sentence slows down to be followed,
+/// a question is a little slower, excitement a little faster, and the pace
+/// drifts toward how fast the person talks. Between 0.8 and 1.2.
+pub fn pace_factor(text: &str, user_wps: Option<f32>) -> f32 {
+    let t = text.trim();
+    let words = t.split_whitespace().count();
+    let mut f: f32 = match words {
+        0..=4 => 1.08,
+        5..=12 => 1.0,
+        13..=20 => 0.97,
+        21..=28 => 0.93,
+        _ => 0.9,
+    };
+    if t.chars().any(|c| c.is_ascii_digit()) {
+        f *= 0.94;
+    }
+    if t.ends_with('?') {
+        f *= 0.97;
+    } else if t.ends_with('!') {
+        f *= 1.05;
+    }
+    if let Some(w) = user_wps {
+        if w >= 3.2 {
+            f *= 1.06;
+        } else if w <= 2.0 {
+            f *= 0.95;
+        }
+    }
+    f.clamp(0.8, 1.2)
+}
+
+/// Phonon's pace condition for a speed (1.0 is the person's normal). Its own
+/// pace sounds slow in conversation, so FRIDAY's baseline is 15% quicker; the
+/// condition lengthens or shortens speech by about 0.58 of its value.
+pub fn phonon_duration_delta(speed: f32) -> f32 {
+    let effective = (speed * 1.15).clamp(0.5, 2.0);
+    ((1.0 / effective - 1.0) / 0.58).clamp(-0.8, 0.8)
+}
+
 /// The engine's command line for one piece of text.
 pub fn engine_args(v: &Voice, text: &str, out: &Path) -> Vec<String> {
     let m = |f: &str| v.model.join(f).to_string_lossy().into_owned();
+    // The pace of this sentence: the voice's own, moved by the moment.
+    let speed = if v.dynamic {
+        v.speed * pace_factor(text, v.user_wps)
+    } else {
+        v.speed
+    };
+    if v.kind == Kind::Phonon {
+        let (name, _, _) = PHONON_VOICES[(v.speaker as usize).min(PHONON_VOICES.len() - 1)];
+        return vec![
+            "--lang".into(),
+            "en".into(),
+            "--quant".into(),
+            "q8".into(),
+            "--threads".into(),
+            v.threads.to_string(),
+            "--model".into(),
+            v.model.to_string_lossy().into_owned(),
+            "--voice".into(),
+            m(&format!("voices/{}.safetensors", name.to_ascii_lowercase())),
+            "--condition".into(),
+            format!("duration_delta={:.2}", phonon_duration_delta(speed)),
+            "-o".into(),
+            out.display().to_string(),
+            "--".into(),
+            text.to_string(),
+        ];
+    }
     // Kokoro's speaker setting is a position in its list of voices.
     let sid = match v.kind {
         Kind::Kokoro => KOKORO_VOICES[(v.speaker as usize).min(KOKORO_VOICES.len() - 1)].1,
@@ -228,14 +373,14 @@ pub fn engine_args(v: &Voice, text: &str, out: &Path) -> Vec<String> {
             format!("--supertonic-voice-style={}", m("voice.bin")),
             "--lang=en".into(),
             "--num-steps=8".into(),
-            format!("--speed={}", v.speed),
+            format!("--speed={speed}"),
         ]),
         Kind::Kitten => a.extend([
             format!("--kitten-model={}", m("model.int8.onnx")),
             format!("--kitten-voices={}", m("voices.bin")),
             format!("--kitten-tokens={}", m("tokens.txt")),
             format!("--kitten-data-dir={}", m("espeak-ng-data")),
-            format!("--kitten-length-scale={}", 1.0 / v.speed),
+            format!("--kitten-length-scale={}", 1.0 / speed),
         ]),
         Kind::Kokoro => a.extend([
             format!("--kokoro-model={}", m("model.int8.onnx")),
@@ -244,7 +389,7 @@ pub fn engine_args(v: &Voice, text: &str, out: &Path) -> Vec<String> {
             format!("--kokoro-data-dir={}", m("espeak-ng-data")),
             // English only: the Chinese lexicon and dictionary are not loaded.
             format!("--kokoro-lexicon={}", m("lexicon-us-en.txt")),
-            format!("--kokoro-length-scale={}", 1.0 / v.speed),
+            format!("--kokoro-length-scale={}", 1.0 / speed),
         ]),
         Kind::Pocket => {
             let voice = POCKET_VOICES[(v.speaker as usize).min(POCKET_VOICES.len() - 1)];
@@ -263,8 +408,8 @@ pub fn engine_args(v: &Voice, text: &str, out: &Path) -> Vec<String> {
                 "--num-steps=2".into(),
             ]);
         }
-        // Spoken in this process: there is no command line.
-        Kind::TinyVoca => {}
+        // Handled above (its own program and flags), and in this process.
+        Kind::Phonon | Kind::TinyVoca => {}
     }
     a.push(text.to_string());
     a
@@ -1547,6 +1692,7 @@ fn fetch_tinyvoca(into: &Path) -> Result<(), String> {
 fn model_pin(kind: Kind) -> (&'static str, &'static str, &'static str) {
     match kind {
         Kind::TinyVoca => unreachable!("tiny-voca is not an engine model archive"),
+        Kind::Phonon => unreachable!("Phonon is installed by setup_phonon"),
         Kind::Supertonic => (
             "tts-models",
             "sherpa-onnx-supertonic-tts-int8-2026-03-06.tar.bz2",
@@ -1647,6 +1793,120 @@ fn copy_files(from: &Path, to: &Path, keep: impl Fn(&str) -> bool) -> Result<(),
 }
 
 /// The folders of an installed voice that a new install replaces.
+/// Phonon's runtime release (Apache-2.0 or MIT), by platform, pinned.
+#[cfg(not(windows))]
+const PTTS: (&str, &str) = (
+    "ptts-0.8.0-x86_64-unknown-linux-gnu.tar.gz",
+    "a1738a28e3e9c2879de9de7df383d0a080e4f17b95b9eeb332dac5f01af7c209",
+);
+#[cfg(windows)]
+const PTTS: (&str, &str) = (
+    "ptts-0.8.0-x86_64-pc-windows-msvc.zip",
+    "b95e39cedd3888ad3170ae8cd51e10f42752f48520d98849b7783546bc6258df",
+);
+const PTTS_RELEASE: &str = "https://github.com/gradium-ai/xn-ptts/releases/download/v0.8.0";
+const PHONON_MODEL: &str =
+    "https://huggingface.co/gradium/phonon-31m-en/resolve/92741c5b07d085ff840e26fea8ce43110b87852f";
+const PHONON_VOICE_CATALOG: &str =
+    "https://huggingface.co/gradium/phonon-voices/resolve/da6c9ec0d47be8df5c87c730a3aa97187f3229c3/voices";
+/// The checkpoint files `ptts` needs from a local folder, with their checksums.
+const PHONON_FILES: [(&str, &str); 3] = [
+    (
+        "config.json",
+        "b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85",
+    ),
+    (
+        "tokenizer.json",
+        "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936",
+    ),
+    (
+        "model.q8.gguf",
+        "a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae",
+    ),
+];
+
+/// Finds `name` anywhere under `root`.
+fn find_file(root: &Path, name: &str) -> Option<PathBuf> {
+    for entry in std::fs::read_dir(root).ok()?.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if let Some(f) = find_file(&p, name) {
+                return Some(f);
+            }
+        } else if p.file_name().is_some_and(|n| n == name) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Installs Phonon: the `ptts` program, the 64 MB checkpoint and six voices,
+/// every file checked against its pinned checksum. Replaces any voice there;
+/// a failure leaves the old one as it was.
+fn setup_phonon(dir: &Path) -> Result<(), String> {
+    let parent = dir.parent().unwrap_or(dir);
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let work = parent.join(format!(".friday-voice-setup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let result = (|| {
+        let (asset, sha) = PTTS;
+        let archive = work.join(asset);
+        download(&format!("{PTTS_RELEASE}/{asset}"), &archive, sha)?;
+        let unpacked = work.join("runtime");
+        std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
+        let status = Command::new("tar")
+            .arg(if cfg!(windows) { "-xf" } else { "xzf" })
+            .arg(&archive)
+            .arg("-C")
+            .arg(&unpacked)
+            .status()
+            .map_err(|e| format!("couldn't run tar: {e}"))?;
+        if !status.success() {
+            return Err("couldn't unpack the download".to_string());
+        }
+        let exe = find_file(&unpacked, phonon_engine_name())
+            .ok_or_else(|| "the download held no speech program".to_string())?;
+        let new = work.join("new");
+        let model = new.join("model");
+        std::fs::create_dir_all(new.join("bin")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(model.join("voices")).map_err(|e| e.to_string())?;
+        std::fs::copy(&exe, new.join("bin").join(phonon_engine_name()))
+            .map_err(|e| e.to_string())?;
+        for (file, sha) in PHONON_FILES {
+            download(&format!("{PHONON_MODEL}/{file}"), &model.join(file), sha)?;
+        }
+        for (name, id, sha) in PHONON_VOICES {
+            download(
+                &format!("{PHONON_VOICE_CATALOG}/{id}.safetensors"),
+                &model
+                    .join("voices")
+                    .join(format!("{}.safetensors", name.to_ascii_lowercase())),
+                sha,
+            )?;
+        }
+        std::fs::write(
+            new.join("settings.json"),
+            "{\"kind\": \"phonon\", \"speaker\": 0}\n",
+        )
+        .map_err(|e| e.to_string())?;
+        swap_in(&new, dir, &VOICE_PARTS)?;
+        std::fs::copy(new.join("settings.json"), dir.join("settings.json"))
+            .map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(
+                dir.join("bin").join(phonon_engine_name()),
+                std::fs::Permissions::from_mode(0o755),
+            );
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
 const VOICE_PARTS: [&str; 3] = ["bin", "lib", "model"];
 
 /// Moves each of `parts` from `new` into `dir`, keeping what was there until
@@ -1695,6 +1955,9 @@ fn swap_in(new: &Path, dir: &Path, parts: &[&str]) -> Result<(), String> {
 pub fn setup(dir: &Path, kind: Kind) -> Result<(), String> {
     // A voice being read aloud holds the engine's libraries open (on Windows that blocks replacing them).
     stop_running();
+    if kind == Kind::Phonon {
+        return setup_phonon(dir);
+    }
     // Beside the voice folder, not in the temp folder: the files are moved
     // into place at the end, and a move can't cross disks (/tmp is often RAM).
     let parent = dir.parent().unwrap_or(dir);
@@ -1734,6 +1997,7 @@ pub fn setup(dir: &Path, kind: Kind) -> Result<(), String> {
             Kind::Kitten => "kitten",
             Kind::Kokoro => "kokoro",
             Kind::Pocket => "pocket",
+            Kind::Phonon => unreachable!("Phonon is installed by setup_phonon"),
             Kind::Supertonic => "supertonic",
             Kind::TinyVoca => "tinyvoca",
         };
@@ -1931,7 +2195,91 @@ mod tests {
             speaker: 3,
             speed: 1.25,
             threads: 2,
+            user_wps: None,
+            dynamic: false,
         }
+    }
+
+    /// The real thing, off by default (it downloads ~100 MB):
+    /// `cargo test -p friday-mobile --lib phonon_installs_and_speaks -- --ignored`
+    #[test]
+    #[ignore]
+    fn phonon_installs_and_speaks() {
+        let dir = std::env::temp_dir().join(format!("friday-phonon-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        setup(&dir, Kind::Phonon).expect("setup");
+        let mut v = detect(&dir).expect("detect");
+        assert_eq!(v.kind, Kind::Phonon);
+        v.dynamic = true;
+        let synth = EngineSynth {
+            voice: v,
+            work_dir: std::env::temp_dir(),
+        };
+        let pcm = synth
+            .synth("Sure! I found three meetings.")
+            .expect("speaks");
+        assert!(
+            pcm.samples.len() > 24_000,
+            "about a second of audio at least"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pace_follows_the_moment() {
+        let quick = pace_factor("Sure!", None);
+        let plain = pace_factor("I found three meetings on your calendar tomorrow.", None);
+        let long = pace_factor(
+            "The first one starts early in the morning, the second overlaps with your lunch, and the third is a call with the people from the other office about next quarter.",
+            None,
+        );
+        let numbers = pace_factor("The first one starts at 9:30 tomorrow morning.", None);
+        assert!(quick > plain, "a short acknowledgement is quicker");
+        assert!(long < plain, "a long sentence slows down");
+        assert!(numbers < plain, "numbers are said carefully");
+        assert!(
+            pace_factor("Want me to move it?", None) < pace_factor("Want me to move it.", None)
+        );
+        assert!(pace_factor("Done!", None) > pace_factor("Done.", None));
+        // It drifts toward the person's pace, and never far.
+        let s = "I found three meetings today.";
+        assert!(pace_factor(s, Some(3.8)) > pace_factor(s, None));
+        assert!(pace_factor(s, Some(1.5)) < pace_factor(s, None));
+        for w in ["", "a", "Okay then!", &"word ".repeat(80)] {
+            let f = pace_factor(w, Some(4.0));
+            assert!((0.8..=1.2).contains(&f), "{w}: {f}");
+        }
+    }
+
+    #[test]
+    fn phonon_runs_its_own_program_with_a_pace_per_sentence() {
+        let mut v = voice(Kind::Phonon);
+        v.dynamic = true;
+        v.speaker = 0;
+        v.model = "/m".into();
+        let a = engine_args(&v, "Sure!", Path::new("/o.wav"));
+        assert_eq!(a[0], "--lang");
+        assert!(a.contains(&"q8".to_string()) && a.contains(&"/m".to_string()));
+        assert!(
+            a.iter().any(|x| x.ends_with("voices/zoey.safetensors")),
+            "{a:?}"
+        );
+        assert_eq!(a[a.len() - 2], "--");
+        assert_eq!(a[a.len() - 1], "Sure!");
+        let delta = |text: &str| -> f32 {
+            engine_args(&v, text, Path::new("/o.wav"))
+                .iter()
+                .find_map(|x| x.strip_prefix("duration_delta="))
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        assert!(delta("Sure!") < delta("Here is a much longer sentence that goes on for quite a while, so it slows down a bit more."));
+        assert_eq!(voice_names(Kind::Phonon)[0], "Zoey");
+        assert_eq!(kind_from_name("phonon"), Some(Kind::Phonon));
+        // A sentence that starts with a dash is text, not a flag.
+        let dash = engine_args(&v, "-h is a flag", Path::new("/o.wav"));
+        assert_eq!(dash[dash.len() - 2], "--");
     }
 
     #[test]
@@ -2599,6 +2947,8 @@ mod tests {
                 speaker: 0,
                 speed: 1.0,
                 threads: 1,
+                user_wps: None,
+                dynamic: false,
             },
             work_dir: dir.clone(),
         };
