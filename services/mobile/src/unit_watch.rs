@@ -17,6 +17,7 @@ const LOOP_WINDOW: i64 = 600;
 /// A unit that failed is not announced again for this long (a loop is).
 const QUIET_FOR: i64 = 6 * 3600;
 /// Notices an hour, whatever fails (the ledger of incidents keeps everything).
+#[cfg(target_os = "linux")]
 const NOTICES_PER_HOUR: usize = 4;
 /// Lines kept in the incident file.
 const KEEP_LINES: usize = 300;
@@ -39,12 +40,26 @@ pub struct Tracker {
     told_loop: HashMap<String, i64>,
 }
 
+/// Most units remembered, and most failures remembered per unit.
+const MAX_UNITS: usize = 500;
+const MAX_TIMES: usize = 50;
+
 impl Tracker {
     pub fn record(&mut self, unit: &str, now: i64) -> Verdict {
+        if self.seen.len() >= MAX_UNITS && !self.seen.contains_key(unit) {
+            // Forget what is old before taking a new unit (then the oldest).
+            self.seen
+                .retain(|_, t| t.back().is_some_and(|b| now - b <= QUIET_FOR));
+            self.told_loop.retain(|u, _| self.seen.contains_key(u));
+            if self.seen.len() >= MAX_UNITS {
+                self.seen.clear();
+                self.told_loop.clear();
+            }
+        }
         let times = self.seen.entry(unit.to_string()).or_default();
         let before = times.back().copied();
         times.push_back(now);
-        while times.front().is_some_and(|t| now - t > QUIET_FOR) {
+        while times.front().is_some_and(|t| now - t > QUIET_FOR) || times.len() > MAX_TIMES {
             times.pop_front();
         }
         let recent = times.iter().filter(|t| now - **t <= LOOP_WINDOW).count();
@@ -85,16 +100,30 @@ pub fn unit_from_path(path: &str) -> Option<String> {
 }
 
 /// Units that fail all the time or by design; not worth a notice.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn ignored(unit: &str) -> bool {
-    unit.ends_with(".scope") || unit.ends_with(".mount") || unit.ends_with(".swap")
+    unit.len() > 200
+        || [
+            ".scope",
+            ".mount",
+            ".swap",
+            ".device",
+            ".slice",
+            ".automount",
+        ]
+        .iter()
+        .any(|e| unit.ends_with(e))
 }
 
 fn incidents_file(dir: &Path) -> PathBuf {
     dir.join("incidents.jsonl")
 }
 
-/// Adds one incident to the file, keeping the last [`KEEP_LINES`].
+/// Adds one incident to the file, keeping the last [`KEEP_LINES`]. One at a
+/// time (two buses report), written whole and in one step, for the owner only.
 pub fn append(dir: &Path, unit: &str, system: bool, verdict: Verdict, now: i64) {
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let kind = match verdict {
         Verdict::Loop(_) => "crash-loop",
         _ => "failed",
@@ -110,8 +139,20 @@ pub fn append(dir: &Path, unit: &str, system: bool, verdict: Verdict, now: i64) 
     if lines.len() > KEEP_LINES {
         lines.drain(..lines.len() - KEEP_LINES);
     }
-    let _ = std::fs::create_dir_all(dir);
-    let _ = std::fs::write(&file, lines.join("\n") + "\n");
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let tmp = file.with_extension("jsonl.tmp");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let written = opts
+        .open(&tmp)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, (lines.join("\n") + "\n").as_bytes()));
+    if written.is_ok() && std::fs::rename(&tmp, &file).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 /// What `friday incidents` prints: the last days, newest last.
@@ -151,46 +192,24 @@ pub fn report(dir: &Path, since: i64) -> String {
     }
 }
 
-/// The last log line of a unit, masked and short, best effort.
-fn last_line(unit: &str, system: bool) -> Option<String> {
-    let mut cmd = std::process::Command::new("timeout");
-    cmd.args(["3", "journalctl"]);
-    if !system {
-        cmd.arg("--user");
-    }
-    let out = cmd
-        .args(["-u", unit, "-n", "1", "--no-pager", "-o", "cat"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    let line = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next_back()?
-        .trim()
-        .to_string();
-    let (masked, _) = friday_goal_execution::mask_secrets(&line);
-    (!masked.is_empty()).then(|| masked.chars().take(140).collect())
-}
-
 /// The words of the notice.
-pub fn notice_text(unit: &str, verdict: Verdict, last: Option<&str>) -> (String, String) {
+pub fn notice_text(unit: &str, verdict: Verdict) -> (String, String) {
     let title = match verdict {
         Verdict::Loop(_) => "A service keeps failing",
         _ => "A service failed",
     };
+    // No log text here: a notice stays in the notification history, and logs
+    // can hold secrets. The cause is for you to ask (friday why).
     let mut body = match verdict {
         Verdict::Loop(n) => format!("{unit} failed {n} times in ten minutes."),
         _ => format!("{unit} stopped with an error."),
     };
-    if let Some(l) = last {
-        body.push_str(&format!("\nLast line: {l}"));
-    }
     body.push_str("\nAll of them: friday incidents");
     (title.to_string(), body)
 }
 
-fn notify(state_dir: &Path, unit: &str, system: bool, verdict: Verdict, now: i64) {
+#[cfg(target_os = "linux")]
+fn notify(state_dir: &Path, unit: &str, verdict: Verdict, now: i64) {
     static SHOWN: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
     if !cfg!(target_os = "linux") {
         return;
@@ -206,7 +225,7 @@ fn notify(state_dir: &Path, unit: &str, system: bool, verdict: Verdict, now: i64
         }
         shown.push(now);
     }
-    let (title, body) = notice_text(unit, verdict, last_line(unit, system).as_deref());
+    let (title, body) = notice_text(unit, verdict);
     let _ = std::process::Command::new("notify-send")
         .args(["--app-name=FRIDAY", "--expire-time=10000", "--"])
         .arg(title)
@@ -217,57 +236,63 @@ fn notify(state_dir: &Path, unit: &str, system: bool, verdict: Verdict, now: i64
         .spawn();
 }
 
-/// Listens on one bus for ever (until the connection closes).
+/// Listens on one bus until it closes or errs; the caller starts it again.
+/// Returns whether it ever heard systemd (so a refused bus is not retried hard).
 #[cfg(target_os = "linux")]
-async fn watch_bus(
+async fn listen_once(
     system: bool,
-    state_dir: PathBuf,
-    tracker: std::sync::Arc<std::sync::Mutex<Tracker>>,
-) {
+    state_dir: &Path,
+    tracker: &std::sync::Arc<std::sync::Mutex<Tracker>>,
+    failed_now: &mut std::collections::HashSet<String>,
+) -> bool {
     use futures::StreamExt;
     use zbus::zvariant::OwnedValue;
+    let which = if system { "system" } else { "user" };
     let conn = if system {
         zbus::Connection::system().await
     } else {
         zbus::Connection::session().await
     };
     let Ok(conn) = conn else {
-        tracing::info!(
-            "[unit-watch] no {} bus",
-            if system { "system" } else { "user" }
-        );
-        return;
+        tracing::info!("[unit-watch] no {which} bus");
+        return false;
     };
     // systemd only sends unit changes to clients that ask for them.
-    if let Ok(manager) = zbus::Proxy::new(
-        &conn,
-        "org.freedesktop.systemd1",
-        "/org/freedesktop/systemd1",
-        "org.freedesktop.systemd1.Manager",
-    )
-    .await
-    {
-        if manager.call_method("Subscribe", &()).await.is_err() {
-            tracing::info!(
-                "[unit-watch] systemd would not take a subscription ({})",
-                if system { "system" } else { "user" }
-            );
-        }
+    let subscribed = conn
+        .call_method(
+            Some("org.freedesktop.systemd1"),
+            "/org/freedesktop/systemd1",
+            Some("org.freedesktop.systemd1.Manager"),
+            "Subscribe",
+            &(),
+        )
+        .await
+        .is_ok();
+    if !subscribed {
+        tracing::info!("[unit-watch] systemd would not take a subscription ({which})");
+        return false;
     }
+    // Only systemd itself: another program on the bus cannot make an incident.
     let rule = match zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
-        .interface("org.freedesktop.DBus.Properties")
+        .sender("org.freedesktop.systemd1")
+        .and_then(|b| b.interface("org.freedesktop.DBus.Properties"))
         .and_then(|b| b.member("PropertiesChanged"))
         .and_then(|b| b.path_namespace("/org/freedesktop/systemd1/unit"))
         .and_then(|b| b.add_arg("org.freedesktop.systemd1.Unit"))
     {
         Ok(b) => b.build(),
-        Err(_) => return,
+        Err(_) => return false,
     };
     let Ok(mut stream) = zbus::MessageStream::for_match_rule(rule, &conn, None).await else {
-        return;
+        return false;
     };
-    while let Some(Ok(msg)) = stream.next().await {
+    failed_now.clear();
+    while let Some(next) = stream.next().await {
+        let Ok(msg) = next else {
+            tracing::info!("[unit-watch] the {which} bus stream broke; starting again");
+            return true;
+        };
         let header = msg.header();
         let Some(path) = header.path().map(|p| p.to_string()) else {
             continue;
@@ -278,28 +303,69 @@ async fn watch_bus(
         else {
             continue;
         };
-        let failed = changed
-            .get("ActiveState")
-            .and_then(|v| <&str>::try_from(v).ok())
-            .is_some_and(|s| s == "failed");
-        let Some(unit) = unit_from_path(&path).filter(|_| failed) else {
+        let Some(unit) = unit_from_path(&path) else {
             continue;
         };
-        if ignored(&unit) {
+        let Some(state) = changed
+            .get("ActiveState")
+            .and_then(|v| <&str>::try_from(v).ok())
+        else {
             continue;
+        };
+        // Only the step into failed counts, not every later report of it.
+        if state != "failed" {
+            failed_now.remove(&unit);
+            continue;
+        }
+        if ignored(&unit) || !failed_now.insert(unit.clone()) {
+            continue;
+        }
+        if failed_now.len() > 2000 {
+            failed_now.clear();
         }
         let now = chrono::Utc::now().timestamp();
         let verdict = tracker
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .record(&unit, now);
-        append(&state_dir, &unit, system, verdict, now);
+        append(state_dir, &unit, system, verdict, now);
         tracing::info!("[unit-watch] {unit} failed ({verdict:?})");
         if verdict != Verdict::Quiet {
-            let dir = state_dir.clone();
-            let _ = tokio::task::spawn_blocking(move || notify(&dir, &unit, system, verdict, now))
-                .await;
+            // Not awaited: the stream must keep being read.
+            let dir = state_dir.to_path_buf();
+            drop(tokio::task::spawn_blocking(move || {
+                notify(&dir, &unit, verdict, now)
+            }));
         }
+    }
+    true
+}
+
+/// Watches one bus for ever: starts again after a break (the bus or systemd
+/// restarting), waiting longer each time up to five minutes, and gives up
+/// quietly on a bus that never lets an ordinary user subscribe.
+#[cfg(target_os = "linux")]
+async fn watch_bus(
+    system: bool,
+    state_dir: PathBuf,
+    tracker: std::sync::Arc<std::sync::Mutex<Tracker>>,
+) {
+    let mut failed_now = std::collections::HashSet::new();
+    let mut wait = 5u64;
+    let mut refused = 0;
+    loop {
+        if listen_once(system, &state_dir, &tracker, &mut failed_now).await {
+            wait = 5;
+            refused = 0;
+        } else {
+            refused += 1;
+            if system && refused >= 3 {
+                tracing::info!("[unit-watch] the system bus is not open to this user; only the user's services are watched");
+                return;
+            }
+            wait = (wait * 2).min(300);
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
     }
 }
 
@@ -382,14 +448,24 @@ mod tests {
     }
 
     #[test]
+    fn the_tracker_stays_small_whatever_fails() {
+        let mut t = Tracker::default();
+        for i in 0..(MAX_UNITS * 3) {
+            t.record(&format!("u{i}.service"), 1000 + i as i64);
+        }
+        assert!(t.seen.len() <= MAX_UNITS);
+        for i in 0..200 {
+            t.record("loop.service", 5000 + i);
+        }
+        assert!(t.seen["loop.service"].len() <= MAX_TIMES);
+    }
+
+    #[test]
     fn the_notice_says_what_happened_and_where_to_look() {
-        let (title, body) = notice_text("x.service", Verdict::Loop(4), Some("exit 1"));
+        let (title, body) = notice_text("x.service", Verdict::Loop(4));
         assert_eq!(title, "A service keeps failing");
-        assert!(
-            body.contains("4 times")
-                && body.contains("exit 1")
-                && body.contains("friday incidents")
-        );
+        assert!(body.contains("4 times") && body.contains("friday incidents"));
+        assert!(!body.contains("Last line"));
         assert!(!ignored("x.service") && ignored("app-x.scope"));
     }
 }
