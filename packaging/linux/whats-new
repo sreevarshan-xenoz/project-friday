@@ -2,6 +2,13 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.14.0
+- FRIDAY now does and tells by default: what can be taken back runs without asking and is listed in friday ledger (with a short notice and a line in the morning brief). Spending money, sending as you, deleting or overwriting, installing or using admin rights, and anything it doesn't know to be safe still ask. Back to asking first: friday autonomy ask-risky.
+- Presence: FRIDAY knows coarsely what you are doing (working in an app, on a call, away) from window, idle and microphone events, never titles or content (friday presence).
+- A coding agent waiting for your OK shows Deny and Allow buttons, waits for the end of a call, reaches your phone two minutes later (at once when you are away), and shows in FRIDAY's drawer; friday agents open <id> takes you to the folder it works in.
+- Ask FRIDAY to work in the background and the apps it opens wait in a hidden workspace (friday job show).
+- friday daily on 18:30: an opt-in daily report by notification, phone or voice, each its own choice.
+- Voice: two more natural voices. friday voice speak setup phonon (small, fast, six voices) and setup pocket. Speech now varies its pace like a person, and friday voice conversation on keeps listening after an answer without a chime.
 ## 0.13.1
 - friday research <topic>: what Hacker News and GitHub have said about it lately, with links, by their own scores.
 - friday limit 2M: a monthly cap on tokens used on paid providers; once it is reached they are skipped until next month, and free and local ones go on.
