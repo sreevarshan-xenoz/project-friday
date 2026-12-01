@@ -2042,6 +2042,10 @@ async fn main() -> std::process::ExitCode {
         );
         return std::process::ExitCode::SUCCESS;
     }
+    // Missions: goals that last days, with notes between looks (standing tasks).
+    if raw.first().map(String::as_str) == Some("mission") {
+        return mission_cmd(&raw[1..]);
+    }
     if raw.first().map(String::as_str) == Some("agent-check") {
         return agent_check(&raw[1..]);
     }
@@ -3582,6 +3586,124 @@ fn presence_cmd(args: &[String]) -> std::process::ExitCode {
         println!("{}", friday_mobile::presence::describe(p.as_ref(), now));
     }
     ExitCode::SUCCESS
+}
+
+fn mission_cmd(args: &[String]) -> std::process::ExitCode {
+    use friday_mobile::standing::{self, Store};
+    use std::process::ExitCode;
+    if !friday_mobile::features::on("missions") {
+        println!("Missions are turned off (friday feature missions on).");
+        return ExitCode::SUCCESS;
+    }
+    let path = standing::store_path();
+    let mut store = Store::load(&path);
+    let now = chrono::Local::now().timestamp();
+    let flag = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let word = args.first().map(String::as_str).unwrap_or("list");
+    match word {
+        "list" => {
+            println!("{}", standing::mission_report(&store, now));
+            ExitCode::SUCCESS
+        }
+        "notes" | "done" | "pause" | "resume" => {
+            let Some(id) = args.get(1) else {
+                eprintln!("usage: friday mission {word} <id>   (friday mission lists them)");
+                return ExitCode::from(2);
+            };
+            let Some(i) = store
+                .tasks
+                .iter()
+                .position(|t| &t.id == id && t.mission.is_some())
+            else {
+                eprintln!("No mission {id}. See: friday mission");
+                return ExitCode::FAILURE;
+            };
+            match word {
+                "notes" => {
+                    let m = store.tasks[i].mission.as_ref().expect("a mission");
+                    if m.notes.is_empty() {
+                        println!("No notes yet: it has not looked yet.");
+                    }
+                    for n in &m.notes {
+                        println!("- {n}");
+                    }
+                    return ExitCode::SUCCESS;
+                }
+                "done" => {
+                    store.tasks.remove(i);
+                    println!("Mission {id} is done.");
+                }
+                "pause" => {
+                    store.tasks[i].paused = true;
+                    println!("Mission {id} paused (friday mission resume {id}).");
+                }
+                _ => {
+                    store.tasks[i].paused = false;
+                    println!("Mission {id} is going again.");
+                }
+            }
+            match store.save(&path) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("Could not save: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        _ => {
+            // friday mission "<goal>" [--until 7d|2026-12-08] [--every 3h]
+            let goal = args
+                .iter()
+                .take_while(|a| !a.starts_with("--"))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let every = match flag("--every") {
+                None => standing::MISSION_EVERY_MINUTES,
+                Some(e) => match standing::parse_span(&e).map(|s| s / 60) {
+                    Some(m) if m >= i64::from(standing::MIN_EVERY_MINUTES) => m as u32,
+                    _ => {
+                        eprintln!("--every takes a time of at least 5m, like 90m or 3h");
+                        return ExitCode::from(2);
+                    }
+                },
+            };
+            let until = match flag("--until") {
+                None => None,
+                Some(u) => match standing::parse_until(&u, now) {
+                    Some(t) => Some(t),
+                    None => {
+                        eprintln!("--until takes a time from now (7d, 12h) or a date (2026-12-08)");
+                        return ExitCode::from(2);
+                    }
+                },
+            };
+            match store.add_mission(&goal, every, until, now) {
+                Ok(task) => {
+                    let id = task.id.clone();
+                    if let Err(e) = store.save(&path) {
+                        eprintln!("Could not save: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                    println!(
+                        "Mission {id} started: \"{goal}\". FRIDAY looks every {} minutes{}, only doing what can be undone, and keeps notes (friday mission notes {id}). Stop it: friday mission done {id}.",
+                        every,
+                        until.map_or(String::new(), |u| format!(", until {}", chrono::DateTime::from_timestamp(u, 0).map(|d| d.with_timezone(&chrono::Local).format("%a %d %b").to_string()).unwrap_or_default()))
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("Could not start it: {e}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -127,6 +127,40 @@ impl Trigger {
     }
 }
 
+/// What makes a standing task a mission: a goal that lasts days, with a few
+/// short notes kept from each check so the next one carries on (not starts
+/// over). Runs only what can be undone, like every standing task.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mission {
+    /// When it ends (unix seconds); `None` runs until it is marked done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    /// The latest notes, oldest first.
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+/// Notes kept per mission, and the longest one.
+pub const MISSION_NOTES: usize = 8;
+const MISSION_NOTE_CHARS: usize = 240;
+/// How often a mission looks, unless told otherwise (each look is one ask).
+pub const MISSION_EVERY_MINUTES: u32 = 180;
+
+impl Mission {
+    /// Adds a note, dropping the oldest past the limit.
+    pub fn note(&mut self, text: &str) {
+        let one: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if one.is_empty() {
+            return;
+        }
+        self.notes
+            .push(one.chars().take(MISSION_NOTE_CHARS).collect());
+        while self.notes.len() > MISSION_NOTES {
+            self.notes.remove(0);
+        }
+    }
+}
+
 /// One standing task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
@@ -148,6 +182,9 @@ pub struct Task {
     /// modified time, or 1/0 for an app running), so only a change fires.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<i64>,
+    /// Set for a mission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mission: Option<Mission>,
 }
 
 fn yes() -> bool {
@@ -261,8 +298,38 @@ impl Store {
             runs: 0,
             armed: true,
             mark: None,
+            mission: None,
         });
         Ok(self.tasks.last().expect("just pushed"))
+    }
+
+    /// Starts a mission: a standing task that looks every `every_minutes`
+    /// until `until`, keeping notes between looks.
+    pub fn add_mission(
+        &mut self,
+        goal: &str,
+        every_minutes: u32,
+        until: Option<i64>,
+        now: i64,
+    ) -> Result<&Task, String> {
+        if let Some(u) = until {
+            if u <= now {
+                return Err("the end of a mission must be in the future".into());
+            }
+        }
+        self.add(
+            goal,
+            Trigger::Every {
+                minutes: every_minutes,
+            },
+            now,
+        )?;
+        let task = self.tasks.last_mut().expect("just pushed");
+        task.mission = Some(Mission {
+            until,
+            notes: Vec::new(),
+        });
+        Ok(&*task)
     }
 }
 
@@ -725,9 +792,179 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
             }
         }
         for (id, goal) in due {
-            tracing::info!("[standing] running {id}");
-            runner.run(&goal).await;
+            // A mission asks with its notes, notes what it did, and ends itself.
+            let mission = Store::load(&path)
+                .tasks
+                .into_iter()
+                .find(|t| t.id == id && t.mission.is_some());
+            let Some(task) = mission else {
+                tracing::info!("[standing] running {id}");
+                runner.run(&goal).await;
+                continue;
+            };
+            if task
+                .mission
+                .as_ref()
+                .and_then(|m| m.until)
+                .is_some_and(|u| Local::now().timestamp() >= u)
+            {
+                finish_mission(&path, &id);
+                continue;
+            }
+            tracing::info!("[standing] checking mission {id}");
+            runner.run(&mission_prompt(&task)).await;
+            if let Some(line) = last_answer_line() {
+                let mut store = Store::load(&path);
+                if let Some(m) = store
+                    .tasks
+                    .iter_mut()
+                    .find(|t| t.id == id)
+                    .and_then(|t| t.mission.as_mut())
+                {
+                    m.note(&line);
+                    let _ = store.save(&path);
+                }
+            }
         }
+    }
+}
+
+/// What a mission asks each time it looks: the goal, what it noted before,
+/// and what to do now. It still runs as a standing task: only what can be
+/// undone, nothing that spends, sends, deletes or installs.
+pub fn mission_prompt(task: &Task) -> String {
+    let notes = task
+        .mission
+        .as_ref()
+        .map(|m| m.notes.clone())
+        .unwrap_or_default();
+    let before = if notes.is_empty() {
+        "Nothing yet: this is the first look.".to_string()
+    } else {
+        notes
+            .iter()
+            .map(|n| format!("- {n}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    format!(
+        "This is a mission FRIDAY keeps working on over days: {}\nWhat was noted on earlier looks:\n{before}\nLook at where things stand now and do the next useful step, only what can be undone. If nothing is needed, say so. Answer in one or two plain sentences: what you did or found.",
+        task.goal
+    )
+}
+
+/// The first lines of FRIDAY's last answer, for a mission's note.
+fn last_answer_line() -> Option<String> {
+    let dir = crate::shell_state::ShellState::default_path();
+    let text = std::fs::read_to_string(dir.with_file_name("last-answer.md")).ok()?;
+    let line: String = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("via "))
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!line.is_empty()).then_some(line)
+}
+
+/// Ends a mission whose time has come: stops it, and says how it went.
+fn finish_mission(path: &Path, id: &str) {
+    let mut store = Store::load(path);
+    let Some(task) = store.tasks.iter_mut().find(|t| t.id == id) else {
+        return;
+    };
+    task.paused = true;
+    let goal = task.goal.clone();
+    let notes = task
+        .mission
+        .as_ref()
+        .map(|m| m.notes.join(" "))
+        .unwrap_or_default();
+    let _ = store.save(path);
+    if cfg!(target_os = "linux") {
+        let short: String = notes
+            .chars()
+            .rev()
+            .take(300)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let _ = std::process::Command::new("notify-send")
+            .args(["--app-name=FRIDAY", "--", "Mission finished"])
+            .arg(format!("{goal}\n{short}\nfriday mission notes {id}"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
+/// "90m", "3h", "7d" or "2w" in seconds.
+pub fn parse_span(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let (n, unit) = s.split_at(s.len().checked_sub(1)?);
+    let n: i64 = n.parse().ok().filter(|n| *n > 0)?;
+    let secs = match unit {
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        "w" => 7 * 86_400,
+        _ => return None,
+    };
+    n.checked_mul(secs)
+}
+
+/// When a mission ends: a span from now ("7d") or a date ("2026-12-08",
+/// the end of that day, local time).
+pub fn parse_until(s: &str, now: i64) -> Option<i64> {
+    if let Some(span) = parse_span(s) {
+        return Some(now + span);
+    }
+    let date = chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok()?;
+    Local
+        .from_local_datetime(&date.and_hms_opt(23, 59, 59)?)
+        .single()
+        .map(|d| d.timestamp())
+}
+
+/// The list for `friday mission`.
+pub fn mission_report(store: &Store, now: i64) -> String {
+    let missions: Vec<&Task> = store.tasks.iter().filter(|t| t.mission.is_some()).collect();
+    if missions.is_empty() {
+        return "No missions. Start one: friday mission \"keep the build green\" --until 7d".into();
+    }
+    missions
+        .iter()
+        .map(|t| {
+            let m = t.mission.as_ref().expect("filtered");
+            let ends = match m.until {
+                Some(u) if u > now => format!("ends in {}", human_span(u - now)),
+                Some(_) => "ended".to_string(),
+                None => "until you say done".to_string(),
+            };
+            let state = if t.paused { "paused" } else { "active" };
+            format!(
+                "{}  {}  ({}, {}, {} look(s), {} note(s))",
+                t.id,
+                t.goal,
+                state,
+                ends,
+                t.runs,
+                m.notes.len()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn human_span(secs: i64) -> String {
+    if secs >= 86_400 {
+        format!("{} day(s)", secs / 86_400)
+    } else if secs >= 3600 {
+        format!("{} hour(s)", secs / 3600)
+    } else {
+        format!("{} min", (secs / 60).max(1))
     }
 }
 
@@ -999,6 +1236,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_mission_keeps_notes_between_looks_and_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("mission-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("standing.json");
+        let mut store = Store::default();
+        let now = 1_000_000;
+        store
+            .add_mission("keep the build green", 180, Some(now + 7 * 86_400), now)
+            .unwrap();
+        for n in 0..12 {
+            store.tasks[0]
+                .mission
+                .as_mut()
+                .unwrap()
+                .note(&format!("look {n}: all fine"));
+        }
+        store.save(&path).unwrap();
+        // The daemon restarts: the mission and its latest notes are still there.
+        let back = Store::load(&path);
+        let m = back.tasks[0].mission.as_ref().expect("still a mission");
+        assert_eq!(m.notes.len(), MISSION_NOTES);
+        assert_eq!(m.notes.last().unwrap(), "look 11: all fine");
+        assert_eq!(m.until, Some(now + 7 * 86_400));
+        assert_eq!(back.tasks[0].trigger, Trigger::Every { minutes: 180 });
+        let prompt = mission_prompt(&back.tasks[0]);
+        assert!(prompt.contains("keep the build green") && prompt.contains("look 11"));
+        assert!(prompt.contains("only what can be undone"));
+        assert!(mission_report(&back, now).contains("keep the build green"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_first_look_says_so_and_a_past_end_is_refused() {
+        let mut store = Store::default();
+        store.add_mission("tidy downloads", 60, None, 100).unwrap();
+        assert!(mission_prompt(&store.tasks[0]).contains("first look"));
+        assert!(store.add_mission("x", 60, Some(50), 100).is_err());
+        // A mission is a standing task: it cannot make another schedule.
+        assert!(store.add_mission("every day do x", 60, None, 100).is_err());
+    }
+
+    #[test]
+    fn spans_and_end_dates() {
+        assert_eq!(parse_span("90m"), Some(5400));
+        assert_eq!(parse_span("3h"), Some(10_800));
+        assert_eq!(parse_span("7d"), Some(604_800));
+        assert_eq!(parse_span("2w"), Some(1_209_600));
+        for bad in ["", "h", "0h", "-3h", "3x", "abc"] {
+            assert_eq!(parse_span(bad), None, "{bad}");
+        }
+        assert_eq!(parse_until("1d", 1000), Some(1000 + 86_400));
+        assert!(parse_until("2099-01-01", 1000).unwrap() > 1000);
+        assert_eq!(parse_until("soon", 1000), None);
+    }
+
+    #[test]
     fn every_recipe_is_a_valid_task_and_adding_one_twice_adds_it_once() {
         let path = std::env::temp_dir().join(format!(
             "friday-recipes-{}-{}.json",
@@ -1051,6 +1344,7 @@ mod tests {
             runs: 0,
             armed: true,
             mark: None,
+            mission: None,
         }
     }
 
