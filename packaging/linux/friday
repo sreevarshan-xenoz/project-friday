@@ -3622,6 +3622,7 @@ friday_voice() {
           || { rm -f "$vad.part"; echo "(The speech detector didn't download; voice works without it.)"; }
       fi
       echo "Voice is on. Hold Super+Y and speak."
+      echo "(More accurate hearing, on this computer too: friday voice hear)"
       ;;
     remove|off)
       rm -f "$model"; echo "Voice is off (whisper-cpp stays installed)."
