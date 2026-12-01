@@ -102,7 +102,7 @@ Autonomous Agent & Cognitive Loop:
   friday panic [on|off|status]     Stop agents, voice, capture and routines at once, until off (Super+Ctrl+Shift+Escape)
   friday tasks [pause|resume|delete <id>|recipes|recipe <name>|status|on|off]
                                    Standing tasks ("every morning ..."): list, pause, delete, turn all off
-  friday agents [show|allow|deny|reply|accept|discard|compare <id>|tidy [--yes]|hooks|test "<cmd>"|check|worktree|sandbox [on|off]|status|on|off]
+  friday agents [show|open|allow|deny|reply|accept|discard|compare <id>|tidy [--yes]|hooks|test "<cmd>"|check|worktree|sandbox [on|off]|status|on|off]
                                    Coding agents FRIDAY runs for you (opencode, agy, Claude Code, Codex): follow, answer, turn off
   friday ask --json [--web] [--new] <question>  The answer as one JSON object, for scripts
   friday brief [--say]             What you missed: agents, standing tasks, today's reminders (local only)
@@ -5224,6 +5224,26 @@ friday_agents() {
         echo "Answer a step with: friday agents allow <id>   or   friday agents deny <id>"
         echo "Answer a question with: friday agents reply <id> \"your answer\""
       fi
+      ;;
+    open)
+      # Take over: a terminal in the folder the run works in (its own copy when
+      # it has one), to look, edit or carry on yourself. Nothing is run in it.
+      [[ "$id" =~ ^r[0-9a-f]+$ ]] && [ -f "$d/$id.json" ] \
+        || { echo "usage: friday agents open <id>   (ids are in: friday agents)" >&2; return 2; }
+      local wd term
+      wd=$(jq -r '.worktree // .folder // empty' "$d/$id.json")
+      [ -n "$wd" ] && [ -d "$wd" ] || { echo "That run's folder is gone: ${wd:-unknown}." >&2; return 1; }
+      for term in kitty foot alacritty; do
+        command -v "$term" >/dev/null 2>&1 || continue
+        case "$term" in
+          kitty) setsid -f kitty --directory "$wd" >/dev/null 2>&1 ;;
+          foot) setsid -f foot --working-directory "$wd" >/dev/null 2>&1 ;;
+          *) setsid -f alacritty --working-directory "$wd" >/dev/null 2>&1 ;;
+        esac
+        echo "Opened a terminal in $wd. Its changes there are the run's: friday agents accept $id brings them in, discard $id drops them."
+        return 0
+      done
+      echo "No terminal found to open. The run works in: $wd"
       ;;
     show)
       [[ "$id" =~ ^r[0-9a-f]+$ ]] && [ -f "$d/$id.json" ] \

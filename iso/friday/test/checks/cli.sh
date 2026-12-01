@@ -1433,6 +1433,14 @@ printf '%s\n' '{"event":"approved","by":"friday","step":"cargo test","ts":1}' >"
 al=$(bash "$F" agents)
 contains "agents lists a waiting run" "$al" "r1a2b3  opencode  /w/site  WAITING FOR YOU: git push"
 contains "agents says how to answer" "$al" "friday agents allow <id>"
+printf '#!/bin/sh\necho "kitty $*" >> %q\n' "$LOG" >"$S/kitty"; chmod +x "$S/kitty"
+mkdir -p "$FD/run-folder"
+printf '%s\n' '{"id":"r9d8e7","agent":"opencode","folder":"/w/site","worktree":"'"$FD"'/run-folder","request":"x","task":"x","status":"running","started":1,"summary":"","approved_by_friday":0,"approved_by_you":0,"rejected":0}' >"$FD/agents/r9d8e7.json"
+: >"$LOG"; out=$(bash "$F" agents open r9d8e7 2>&1)
+contains "agents open takes you to the run's own copy" "$(cat "$LOG")" "kitty --directory $FD/run-folder"
+contains "and says what its changes are" "$out" "friday agents accept r9d8e7"
+out=$(bash "$F" agents open 'x; rm' 2>&1 || true); contains "agents open refuses a bad id" "$out" "usage: friday agents open"
+rm -f "$S/kitty" "$FD/agents/r9d8e7.json"; rmdir "$FD/run-folder"
 contains "agents show reports who approved what" "$(bash "$F" agents show r1a2b3)" "approved by friday: cargo test"
 bash "$F" agents deny r1a2b3 >/dev/null
 [[ "$(cat "$FD/agents/r1a2b3.answer")" == deny ]] && pass "agents deny answers the run" || fail "agents deny didn't write the answer"
