@@ -676,6 +676,57 @@ pub fn normalize(p: &mut Pcm, target_rms: f32, peak_limit: f32) {
     }
 }
 
+/// How long to rest after a sentence, by how it ends, in milliseconds: about
+/// what a person does (a full stop longer than a comma, a question a little
+/// longer still, a trailing "..." a beat of thought).
+fn pause_ms(text: &str) -> usize {
+    let t = text.trim_end();
+    if t.ends_with("...") || t.ends_with('…') {
+        return 420;
+    }
+    match t.chars().last() {
+        Some('.') | Some('!') => 260,
+        Some('?') => 300,
+        Some(',') | Some(';') | Some(':') | Some('-') | Some('–') | Some('—') => 130,
+        _ => 220,
+    }
+}
+
+/// Trims the silence an engine leaves around a sentence (Phonon leaves about
+/// 0.14 s before and 0.55 s after, so sentences were 0.7 s apart; another runs
+/// them together) and sets the rest after it to [`pause_ms`], so speech keeps
+/// a conversational rhythm whatever the voice. Keeps 30 ms before the first
+/// sound and 60 ms of its natural fade-out.
+pub fn shape_pauses(p: &mut Pcm, text: &str) {
+    let peak = p
+        .samples
+        .iter()
+        .map(|s| s.unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    if peak < 200 {
+        return;
+    }
+    let threshold = ((peak as f32 * 0.04) as u16).max(60);
+    let loud = |s: &i16| s.unsigned_abs() > threshold;
+    let (Some(first), Some(last)) = (
+        p.samples.iter().position(loud),
+        p.samples.iter().rposition(loud),
+    ) else {
+        return;
+    };
+    let ms = |n: usize| p.rate as usize * n / 1000;
+    let start = first.saturating_sub(ms(30));
+    let tail_end = (last + 1 + ms(60)).min(p.samples.len());
+    let mut shaped: Vec<i16> = p.samples[start..tail_end].to_vec();
+    let after_last = tail_end - (last + 1);
+    shaped.resize(
+        shaped.len() + ms(pause_ms(text)).saturating_sub(after_last),
+        0,
+    );
+    p.samples = shaped;
+}
+
 // ---------------------------------------------------------------- the work
 
 /// Makes the audio for one sentence (the engine, in production).
@@ -926,6 +977,9 @@ pub fn speak_stream(
                     };
                     let made = synth.synth(&text).map(|mut pcm| {
                         normalize(&mut pcm, 0.10, 0.89);
+                        if crate::features::on("voice-dynamic-pace") {
+                            shape_pauses(&mut pcm, &text);
+                        }
                         pcm
                     });
                     lock.lock().unwrap().made.insert(i, made);
@@ -2959,5 +3013,62 @@ mod tests {
         let err = synth.synth("hello").expect_err("the engine fails");
         assert!(err.contains("cannot open model.onnx"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn padded(lead_ms: usize, speech_ms: usize, trail_ms: usize) -> Pcm {
+        let rate = 24_000u32;
+        let ms = |n: usize| rate as usize * n / 1000;
+        let mut samples = vec![0i16; ms(lead_ms)];
+        samples.extend((0..ms(speech_ms)).map(|i| if i % 2 == 0 { 8000 } else { -8000 }));
+        samples.extend(vec![0i16; ms(trail_ms)]);
+        Pcm { rate, samples }
+    }
+
+    fn trailing_silence_ms(p: &Pcm) -> usize {
+        let last = p
+            .samples
+            .iter()
+            .rposition(|s| s.unsigned_abs() > 300)
+            .unwrap();
+        (p.samples.len() - 1 - last) * 1000 / p.rate as usize
+    }
+
+    #[test]
+    fn the_rest_after_a_sentence_follows_how_it_ends() {
+        // Phonon-like: 0.14 s before, 0.55 s after.
+        let mut p = padded(140, 1000, 550);
+        shape_pauses(&mut p, "Your build finished.");
+        assert!(
+            (255..=265).contains(&trailing_silence_ms(&p)),
+            "{}",
+            trailing_silence_ms(&p)
+        );
+        let lead = p
+            .samples
+            .iter()
+            .position(|s| s.unsigned_abs() > 300)
+            .unwrap()
+            * 1000
+            / 24_000;
+        assert!(lead <= 35, "lead {lead} ms");
+        let mut q = padded(0, 1000, 0);
+        shape_pauses(&mut q, "Did it pass?");
+        assert!((295..=305).contains(&trailing_silence_ms(&q)));
+        let mut c = padded(0, 1000, 800);
+        shape_pauses(&mut c, "First,");
+        assert!((125..=135).contains(&trailing_silence_ms(&c)));
+        let mut d = padded(0, 1000, 0);
+        shape_pauses(&mut d, "Hmm...");
+        assert!((415..=425).contains(&trailing_silence_ms(&d)));
+    }
+
+    #[test]
+    fn a_sentence_of_silence_is_left_alone() {
+        let mut p = Pcm {
+            rate: 24_000,
+            samples: vec![0; 2400],
+        };
+        shape_pauses(&mut p, "Nothing.");
+        assert_eq!(p.samples.len(), 2400);
     }
 }
