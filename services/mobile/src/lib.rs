@@ -49,6 +49,7 @@ pub mod offline_proof;
 pub mod page_read;
 pub mod pet_life;
 pub mod presence;
+pub mod pressure_watch;
 pub mod probe;
 pub mod project;
 pub mod protocol;
