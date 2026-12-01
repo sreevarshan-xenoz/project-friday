@@ -253,6 +253,10 @@ the original Python code. For something more expressive:
   expressive of the voices that run on a laptop, and also the heaviest: it makes speech at about real time on a
   typical CPU, so FRIDAY works on three sentences at once (about 1 GB of memory while it speaks, and a few seconds
   before the first words).
+- `friday voice speak setup pocket` installs **Pocket TTS** by Kyutai (weights under CC-BY-4.0, about 100 MB
+  to download, a little over half a gigabyte of memory while it speaks): the most natural, human-sounding voice
+  here, with two voices (Bria and Loona; the recordings that come with the model, never anyone's own). It makes
+  speech faster than it plays, so it keeps up with a conversation.
 - `friday voice speak setup kitten` installs Kitten TTS nano (Apache-2.0), and `friday voice speak setup supertonic`
   installs Supertonic 2 (weights under the [OpenRAIL-M licence](https://huggingface.co/Supertone/supertonic-2)).
 

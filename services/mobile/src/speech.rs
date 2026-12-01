@@ -30,6 +30,8 @@ pub enum Kind {
     Supertonic,
     Kitten,
     Kokoro,
+    /// Kyutai's Pocket TTS: the most natural of the small voices (CC-BY-4.0).
+    Pocket,
     TinyVoca,
 }
 
@@ -47,10 +49,16 @@ pub const KOKORO_VOICES: [(&str, u32); 8] = [
     ("Isabella", 22),
 ];
 
+/// Pocket's voices: the recordings that shipped with the model, by name
+/// (`test_wavs/<name>.wav` in the model folder). The model speaks in the
+/// voice of the clip it is given; only these two are used, never a person's own.
+pub const POCKET_VOICES: [&str; 2] = ["Bria", "Loona"];
+
 /// The names of the voices `kind` offers, in the order the `speaker` setting counts them.
 pub fn voice_names(kind: Kind) -> Vec<String> {
     match kind {
         Kind::Kokoro => KOKORO_VOICES.iter().map(|(n, _)| (*n).into()).collect(),
+        Kind::Pocket => POCKET_VOICES.map(String::from).into(),
         Kind::Kitten => [
             "Bella", "Jasper", "Luna", "Bruno", "Rosie", "Hugo", "Kiki", "Leo",
         ]
@@ -67,6 +75,7 @@ impl Kind {
             "supertonic" => Some(Kind::Supertonic),
             "kitten" => Some(Kind::Kitten),
             "kokoro" => Some(Kind::Kokoro),
+            "pocket" | "pocket-tts" => Some(Kind::Pocket),
             "tinyvoca" | "tiny-voca" => Some(Kind::TinyVoca),
             _ => None,
         }
@@ -197,9 +206,11 @@ pub fn engine_args(v: &Voice, text: &str, out: &Path) -> Vec<String> {
     };
     let mut a = vec![
         format!("--num-threads={}", v.threads),
-        format!("--sid={sid}"),
         format!("--output-filename={}", out.display()),
     ];
+    if v.kind != Kind::Pocket {
+        a.push(format!("--sid={sid}"));
+    }
     match v.kind {
         Kind::Supertonic => a.extend([
             format!(
@@ -235,6 +246,23 @@ pub fn engine_args(v: &Voice, text: &str, out: &Path) -> Vec<String> {
             format!("--kokoro-lexicon={}", m("lexicon-us-en.txt")),
             format!("--kokoro-length-scale={}", 1.0 / v.speed),
         ]),
+        Kind::Pocket => {
+            let voice = POCKET_VOICES[(v.speaker as usize).min(POCKET_VOICES.len() - 1)];
+            a.extend([
+                format!("--pocket-lm-flow={}", m("lm_flow.int8.onnx")),
+                format!("--pocket-lm-main={}", m("lm_main.int8.onnx")),
+                format!("--pocket-encoder={}", m("encoder.onnx")),
+                format!("--pocket-decoder={}", m("decoder.int8.onnx")),
+                format!("--pocket-text-conditioner={}", m("text_conditioner.onnx")),
+                format!("--pocket-vocab-json={}", m("vocab.json")),
+                format!("--pocket-token-scores-json={}", m("token_scores.json")),
+                format!(
+                    "--reference-audio={}",
+                    m(&format!("test_wavs/{}.wav", voice.to_ascii_lowercase()))
+                ),
+                "--num-steps=2".into(),
+            ]);
+        }
         // Spoken in this process: there is no command line.
         Kind::TinyVoca => {}
     }
@@ -1534,6 +1562,11 @@ fn model_pin(kind: Kind) -> (&'static str, &'static str, &'static str) {
             "kokoro-int8-multi-lang-v1_0.tar.bz2",
             "72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653",
         ),
+        Kind::Pocket => (
+            "tts-models",
+            "sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2",
+            "f4da7c7bd465f7b91e89191487fe90504396a51d6f0bcf94d0787633e2657293",
+        ),
     }
 }
 
@@ -1700,6 +1733,7 @@ pub fn setup(dir: &Path, kind: Kind) -> Result<(), String> {
         let kind_name = match kind {
             Kind::Kitten => "kitten",
             Kind::Kokoro => "kokoro",
+            Kind::Pocket => "pocket",
             Kind::Supertonic => "supertonic",
             Kind::TinyVoca => "tinyvoca",
         };
@@ -1898,6 +1932,34 @@ mod tests {
             speed: 1.25,
             threads: 2,
         }
+    }
+
+    #[test]
+    fn pocket_speaks_in_a_shipped_voice_and_takes_no_speaker_id() {
+        let mut v = voice(Kind::Pocket);
+        v.speaker = 0;
+        let a = engine_args(&v, "hi", Path::new("/o.wav"));
+        assert!(!a.iter().any(|x| x.starts_with("--sid=")), "{a:?}");
+        let clip = Path::new("/m").join("test_wavs/bria.wav");
+        assert!(
+            a.contains(&format!("--reference-audio={}", clip.display())),
+            "{a:?}"
+        );
+        assert!(a.contains(&"--num-steps=2".to_string()));
+        v.speaker = 1;
+        let b = engine_args(&v, "hi", Path::new("/o.wav"));
+        assert!(
+            b.iter().any(|x| x.ends_with("test_wavs/loona.wav")),
+            "{b:?}"
+        );
+        v.speaker = 9;
+        let last = engine_args(&v, "hi", Path::new("/o.wav"));
+        assert!(
+            last.iter().any(|x| x.ends_with("loona.wav")),
+            "past the end is the last voice"
+        );
+        assert_eq!(voice_names(Kind::Pocket), vec!["Bria", "Loona"]);
+        assert_eq!(kind_from_name("pocket"), Some(Kind::Pocket));
     }
 
     #[test]
