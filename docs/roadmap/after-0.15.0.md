@@ -25,3 +25,5 @@ Context receipts (the answer says what it used), undo journal, interruption budg
 ## Don't build (all models agreed)
 
 Recall-style screen or clipboard history, always-on mic or camera, voice cloning or a human-pretending persona, emotion inference, cursor-driving agents in the live session, an "anything to do?" loop, plugin marketplaces or accounts, hardware, kernel drivers.
+
+The wider brainstorm of 2026-12-01 (companion, what broke and why, research inbox, kernel and OS) is in `companion-brainstorm-2026-12-01.md`; its top 30 build order supersedes the ranking above where they differ.
