@@ -8376,7 +8376,7 @@ $offer"
     case "${2:-status}" in
       on) mkdir -p "${f%/*}"; : >"$f"; echo "Self-fix: on. When one of a few harmless user services (sound, portals, notification daemons) fails, FRIDAY restarts it, checks 20 seconds later, and tells you; at most twice an hour, never as root, never a system service. Everything else it only tells you how to restart. See what it did: friday ledger" ;;
       off) rm -f "$f"; echo "Self-fix: off. FRIDAY only tells you when a service fails." ;;
-      status) if [ -e "$f" ]; then echo "Self-fix: on"; else echo "Self-fix: off (friday self-fix on)"; fi ;;
+      status) if friday_feature_on self-fix && [ -e "$f" ]; then echo "Self-fix: on"; else echo "Self-fix: off (friday self-fix on)"; fi ;;
       *) echo "Usage: friday self-fix [on|off|status]" >&2; exit 1 ;;
     esac
     ;;

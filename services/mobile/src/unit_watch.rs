@@ -265,8 +265,12 @@ pub fn notice(state_dir: &Path, title: &str, body: &str, now: i64) {
 }
 
 #[cfg(target_os = "linux")]
-fn notify(state_dir: &Path, unit: &str, verdict: Verdict, now: i64) {
-    let (title, body) = notice_text(unit, verdict);
+fn notify(state_dir: &Path, unit: &str, verdict: Verdict, extra: Option<&str>, now: i64) {
+    let (title, mut body) = notice_text(unit, verdict);
+    if let Some(e) = extra {
+        body.push('\n');
+        body.push_str(e);
+    }
     notice(state_dir, &title, &body, now);
 }
 
@@ -357,21 +361,31 @@ async fn listen_once(
         if failed_now.len() > 2000 {
             failed_now.clear();
         }
+        // A service that fails again because FRIDAY is restarting it is not news.
+        if !system && crate::fix_policy::is_working(&unit) {
+            continue;
+        }
         let now = chrono::Utc::now().timestamp();
         let verdict = tracker
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .record(&unit, now);
         append(state_dir, &unit, system, verdict, now);
-        // Off unless the person turned `self-fix` on; then a few harmless
-        // user services are restarted and checked, the rest only proposed.
-        crate::fix_policy::on_failure(state_dir.to_path_buf(), unit.clone(), system);
         tracing::info!("[unit-watch] {unit} failed ({verdict:?})");
+        // Off unless the person turned `self-fix` on; then a few harmless
+        // user services are restarted and checked (that tells the person
+        // itself), and for the rest one sentence is added to the notice.
+        let outcome = crate::fix_policy::on_failure(state_dir.to_path_buf(), unit.clone(), system);
+        let extra = match outcome {
+            crate::fix_policy::Outcome::Fixing | crate::fix_policy::Outcome::Ignore => continue,
+            crate::fix_policy::Outcome::Propose(t) => Some(t),
+            crate::fix_policy::Outcome::Usual => None,
+        };
         if verdict != Verdict::Quiet {
             // Not awaited: the stream must keep being read.
             let dir = state_dir.to_path_buf();
             drop(tokio::task::spawn_blocking(move || {
-                notify(&dir, &unit, verdict, now)
+                notify(&dir, &unit, verdict, extra.as_deref(), now)
             }));
         }
     }
