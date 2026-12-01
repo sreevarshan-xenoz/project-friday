@@ -198,6 +198,10 @@ check "commands the desktop runs are installed" 'm=""; for c in xdg-terminal-exe
 check "omarchy-* commands are on a login shell's PATH" 'bash -lc "command -v omarchy-launch-terminal omarchy-version-channel" >/dev/null'
 check "friday in zsh is the FRIDAY CLI, not an alias" 'w=$(zsh -c "source ~/.zshrc >/dev/null 2>&1; whence -w friday"); echo "$w"; [ "$w" = "friday: command" ]'
 check "friday doctor finds no problems" 'friday doctor --quick'
+check "do and tell is the default level" 'friday autonomy | grep -q "act, do and tell"'
+check "the shell tells FRIDAY what you are doing (presence)" 'for i in $(seq 1 20); do friday presence | grep -qE "^(Working in|On a call|Away)" && exit 0; sleep 2; done; friday presence; false'
+check "the daily report and the voice conversation start off" 'friday daily status | grep -q "Daily report: off" && friday voice conversation status | grep -q "Conversation: off"'
+check "the ledger answers" 'friday ledger | grep -q "done without asking"'
 if [[ -n "$ALONGSIDE" ]]; then
   if vm root 'bootctl list --no-pager | grep -qi "windows boot manager"'; then echo "  ok   the start menu lists Windows too"
   else echo "  FAIL the start menu doesn't list Windows"; FAILS=$((FAILS + 1)); fi
