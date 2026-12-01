@@ -152,6 +152,7 @@ Autonomous Agent & Cognitive Loop:
   friday job [show]                Show (and again hide) the windows FRIDAY opened in the background for a job
   friday daily [on [HH:MM]|off|via notify|phone|voice on|off|now]  A daily report of your day with FRIDAY (opt-in; each way of hearing it is opt-in)
   friday self-fix [on|off|status]  Let FRIDAY restart a few harmless user services (sound, portals, notifications) when they fail; off until you turn it on
+  friday look-into "<topic>"       Look into something in the background; one report waits in friday research inbox (answer, sources, what it could not confirm)
   friday why [--hours N]           What went wrong lately and what changed just before: errors, crashes, updates, failed services, in time order
   friday incidents [--days N]      Services that failed (FRIDAY sees it the moment it happens and says so once)
   friday ledger [--days N]         What FRIDAY did without asking (at friday autonomy act); files it wrote: friday undo
@@ -5665,6 +5666,7 @@ guard|friday guard <command> --every 10m: when your own check (a build, a test) 
 daemon-watchdog|If FRIDAY's background program ever hangs, systemd restarts it by itself (it reports in every 30 seconds; the line is in its unit, remove it to undo)
 pressure-watch|FRIDAY hears when the computer really struggles (programs waiting a quarter of the time for memory, half for the disk, told by the kernel; nothing is polled), names the program that waited most, and says so at most every half hour; friday incidents lists them; it only reads
 self-fix|When a harmless user service (sound, portals, notification daemons) fails FRIDAY restarts it, looks again 20 seconds later and tells you which way it went: at most twice an hour per service, never again after two restarts that did not help, never a system service, never as root, sound services wait while you are on a call; off until you run friday self-fix on; every restart is a ledger line
+research-inbox|friday look-into <topic> starts a background look that leaves one report (the short answer first, what it rests on, what it could not confirm) in friday research inbox; nothing pops up, the morning brief has one quiet line, a report goes after seven days unless you save it, five looks a day at most, never in private mode
 why|friday why [--hours N] lists, in time order and with secrets masked, the errors in your journal, crashes, package updates, failed services and what FRIDAY saw, and says "likely" when the first problem came within half an hour of an update; it only reads logs
 failure-watch|FRIDAY hears the moment a service on your computer fails (systemd tells it; nothing is polled) and says so once, again only if it keeps failing (three times in ten minutes), at most four notices an hour and never on a call or in quiet; friday incidents lists them; it only reads, it never restarts anything
 missions|friday mission <goal> --until 7d: a goal FRIDAY keeps working on for days, looking every few hours, doing only what can be undone and keeping notes
@@ -8433,9 +8435,20 @@ In three to five short lines say what you would look at, what you might change (
     exec friday-ctl presence "$@"
     ;;
   research)
-    # What people said about a topic lately (Hacker News, GitHub).
+    # What people said about a topic lately (Hacker News, GitHub); `inbox`
+    # lists the reports a background look-into left.
     shift
     exec friday-ctl research "$@"
+    ;;
+  look-into)
+    # A background job: one report in the research inbox, nothing pops up.
+    shift
+    topic="$*"
+    [ -n "$topic" ] || { echo 'Usage: friday look-into "<topic>"' >&2; exit 2; }
+    command -v friday-ctl >/dev/null 2>&1 || { echo "friday: friday-ctl is not installed" >&2; exit 1; }
+    friday_feature_on research-inbox || { echo "The research inbox is turned off (friday feature research-inbox on)."; exit 0; }
+    setsid nohup friday-ctl research-job "$topic" >/dev/null 2>&1 &
+    echo "Looking into it in the background. When it is done: friday research inbox"
     ;;
   limit)
     # A monthly cap on what paid providers may use: friday limit [<tokens>|off].

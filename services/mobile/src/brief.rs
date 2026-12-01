@@ -135,6 +135,12 @@ pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
         }
     }
 
+    if crate::features::on("research-inbox") {
+        if let Some(line) = crate::research_inbox::brief_line(state_dir, since, now) {
+            lines.push(line);
+        }
+    }
+
     let store = Store::load(standing);
     let answers = std::fs::read_to_string(state_dir.join("answers.md")).unwrap_or_default();
     let mut ran: Vec<_> = store

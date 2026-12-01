@@ -57,6 +57,7 @@ pub mod protocol;
 pub mod provider_status;
 pub mod recall;
 pub mod research;
+pub mod research_inbox;
 pub mod retention;
 pub mod risk_table;
 pub mod routine;
