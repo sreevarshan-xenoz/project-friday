@@ -28,6 +28,10 @@ pub struct Segmenter {
     lead: usize,
     /// Frames heard while learning the room's noise level.
     heard: usize,
+    /// Their levels, until the floor is the middle one.
+    calibration: Vec<f64>,
+    /// The DC blocker's memory: the last sample in, and out.
+    dc: (f64, f64),
     /// The last piece was cut at its maximum length: what follows continues it.
     cut: bool,
     hang: usize,
@@ -58,6 +62,8 @@ impl Segmenter {
             speaking: false,
             lead: 0,
             heard: 0,
+            calibration: Vec::new(),
+            dc: (0.0, 0.0),
             cut: false,
             hang,
             max_frames,
@@ -73,13 +79,43 @@ impl Segmenter {
         }
     }
 
+    /// How loud a frame is, with any steady offset taken out first (a
+    /// one-pole high-pass, about 13 Hz). A microphone that has just been
+    /// opened starts with a huge decaying offset (this laptop's: full scale,
+    /// then down to the noise in a second); without this the first second
+    /// taught a floor so high that speech was ignored for seconds.
+    fn level(&mut self, frame: &[i16]) -> f64 {
+        const R: f64 = 0.995;
+        let (mut x1, mut y1) = self.dc;
+        let mut sum = 0.0;
+        for &s in frame {
+            let x = s as f64;
+            let y = x - x1 + R * y1;
+            x1 = x;
+            y1 = y;
+            sum += y * y;
+        }
+        self.dc = (x1, y1);
+        if frame.is_empty() {
+            0.0
+        } else {
+            (sum / frame.len() as f64).sqrt()
+        }
+    }
+
     /// Feeds one frame; returns a finished piece when one ends.
     pub fn feed(&mut self, frame: &[i16]) -> Option<Vec<i16>> {
-        let level = rms(frame);
-        // The first second only teaches the room's level, whatever it is.
+        let level = self.level(frame);
+        // The first second only teaches the room's level, whatever it is:
+        // the middle one of its frames, so one odd frame can't set it.
         if self.heard < CALIBRATE {
-            self.floor = (self.floor * self.heard as f64 + level) / (self.heard + 1) as f64;
+            self.calibration.push(level);
             self.heard += 1;
+            if self.heard == CALIBRATE {
+                let mut seen = std::mem::take(&mut self.calibration);
+                seen.sort_by(|a, b| a.total_cmp(b));
+                self.floor = seen[seen.len() / 2];
+            }
             return None;
         }
         let loud = level > (self.floor * 3.0).max(MIN_LOUD);
@@ -1329,6 +1365,66 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
         (0..FRAME)
             .map(|i| if i % 2 == 0 { level } else { -level })
             .collect()
+    }
+
+    /// What this laptop's microphone does on a cold start (measured with
+    /// pw-record): the first second is a huge DC step that decays, about 0.2 s
+    /// time constant, before the room's own faint noise (rms ~800) remains.
+    fn cold_start_frame(index: usize) -> Vec<i16> {
+        (0..FRAME)
+            .map(|i| {
+                let t = (index * FRAME + i) as f64 / RATE as f64;
+                let dc = (60_000.0 * (-t / 0.2).exp()).min(32_767.0);
+                let noise = if i % 2 == 0 { 800.0 } else { -800.0 };
+                (dc + noise).clamp(-32_768.0, 32_767.0) as i16
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_microphone_that_starts_with_a_dc_burst_still_hears_the_first_words() {
+        let mut seg = Segmenter::new(6, 80);
+        for i in 0..14 {
+            assert!(seg.feed(&cold_start_frame(i)).is_none());
+        }
+        // Speech (rms 4000 over the same faint noise) starts 1.4 s in.
+        let mut piece = None;
+        for i in 0..10 {
+            if let Some(p) = seg.feed(&tone(4000)) {
+                piece = Some(p);
+            }
+            let _ = i;
+        }
+        for _ in 0..8 {
+            if let Some(p) = seg.feed(&cold_start_frame(40)) {
+                piece = Some(p);
+            }
+        }
+        assert!(
+            piece.is_some(),
+            "the first words after a cold start were missed"
+        );
+    }
+
+    /// Real recordings: FRIDAY_NOISE_WAVS="a.wav:b.wav" (16 kHz mono, room noise
+    /// only, started cold) must give no piece; cargo test -- --ignored real_room
+    #[test]
+    #[ignore]
+    fn real_room_noise_after_a_cold_start_gives_no_piece() {
+        for f in std::env::var("FRIDAY_NOISE_WAVS").unwrap().split(':') {
+            let wav = std::fs::read(f).unwrap();
+            let samples: Vec<i16> = wav[44..]
+                .chunks_exact(2)
+                .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                .collect();
+            let mut seg = Segmenter::new(6, 80);
+            let pieces = samples
+                .chunks_exact(FRAME)
+                .filter_map(|c| seg.feed(c))
+                .count();
+            println!("{f}: floor {:.0}, pieces {pieces}", seg.floor);
+            assert_eq!(pieces, 0, "{f} made a piece out of room noise");
+        }
     }
 
     #[test]
