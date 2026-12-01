@@ -101,6 +101,47 @@ pub fn brief_line(state_dir: &Path, since: i64) -> Option<String> {
     ))
 }
 
+/// A question about what FRIDAY did on its own ("how did it go?", "what did
+/// you do?"): the last day's ledger, for the answer to give in the first
+/// person. None for anything else, and when nothing was done.
+pub fn recall_for(request: &str, state_dir: &Path, now: i64) -> Option<String> {
+    let q = request.to_lowercase();
+    const ASKS: [&str; 7] = [
+        "how did it go",
+        "what did you do",
+        "what have you done",
+        "what did you get done",
+        "did you do anything",
+        "anything you did",
+        "what have you been up to",
+    ];
+    if !ASKS.iter().any(|a| q.contains(a)) || q.chars().count() > 120 {
+        return None;
+    }
+    let entries = unasked(state_dir, now - 36 * 3600);
+    if entries.is_empty() {
+        return None;
+    }
+    let mut out = String::from(
+        "What FRIDAY did on its own in the last day (its own log). Answer in the first person, \
+         as the one who did it, and mention that it can be undone with friday undo where that applies:\n",
+    );
+    for e in entries.iter().rev().take(12).rev() {
+        let when = chrono::DateTime::from_timestamp(e.at, 0)
+            .map(|d| {
+                d.with_timezone(&chrono::Local)
+                    .format("%a %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "- {when}: {}\n",
+            e.action.chars().take(120).collect::<String>()
+        ));
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +210,22 @@ mod tests {
     #[test]
     fn nothing_done_says_so() {
         assert!(report(&[], 2).contains("Nothing was done without asking"));
+    }
+
+    #[test]
+    fn how_did_it_go_is_answered_from_the_last_days_ledger_and_nothing_else_is() {
+        let d = dir();
+        let now = chrono::Utc::now().timestamp();
+        let ts = chrono::DateTime::from_timestamp(now - 3600, 0)
+            .unwrap()
+            .to_rfc3339();
+        let line = format!(
+            "{{\"ts\":\"{ts}\",\"verb\":\"did_without_asking\",\"tool\":\"desktop\",\"action\":\"moved a window\"}}\n"
+        );
+        std::fs::write(d.join(crate::action_log::FILE), line).unwrap();
+        let said = recall_for("Friday, how did it go?", &d, now).unwrap();
+        assert!(said.contains("moved a window") && said.contains("first person"));
+        assert!(recall_for("what is the weather", &d, now).is_none());
+        assert!(recall_for("how did it go?", &dir(), now).is_none());
     }
 }

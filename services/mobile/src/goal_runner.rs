@@ -3502,7 +3502,24 @@ fn answer_prompt(
             }
         }
     }
-    if checked_nothing(request, report, web_response) && crate::features::on("couldnt-check") {
+    // "How did it go?": from FRIDAY's own ledger, in the first person.
+    let recall = crate::features::on("ledger")
+        .then(|| {
+            let dir = friday_intelligence::egress::state_dir_from(
+                |k| std::env::var(k).ok(),
+                cfg!(windows),
+            );
+            crate::ledger::recall_for(request, &dir, chrono::Utc::now().timestamp())
+        })
+        .flatten();
+    if let Some(r) = &recall {
+        p.push_str(r);
+        p.push('\n');
+    }
+    if recall.is_none()
+        && checked_nothing(request, report, web_response)
+        && crate::features::on("couldnt-check")
+    {
         p.push_str(
             "FRIDAY looked at nothing on this computer for this request (no command, file, \
              window, page or log). If the request is about this computer (its files, settings, \
