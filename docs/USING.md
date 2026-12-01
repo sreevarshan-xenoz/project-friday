@@ -218,7 +218,7 @@ or a fan loud enough to start a piece then never reaches the model, so "Hey Frid
 nobody speaks, and holding the talk key without saying anything doesn't start whisper. If the detector is missing
 or fails, the piece goes to whisper as before. `friday feature voice-vad off` turns it off.
 
-`friday watch "cargo test" --every 10m` (any command of yours) looks every so often and, when it starts failing, says so once and starts FRIDAY on it, doing only what can be undone (a finished fix still asks before anything that can't be). Only you can set one up, not FRIDAY's models. Stop it with `friday tasks delete <id>`; the switch is `watch`.
+`friday guard "cargo test" --every 10m` (any command of yours) looks every so often and, when it starts failing, says so once and starts FRIDAY on it, doing only what can be undone (a finished fix still asks before anything that can't be). Only you can set one up, not FRIDAY's models. Stop it with `friday tasks delete <id>`; the switch is `guard`.
 
 Hearing you uses whisper.cpp unless you pick another engine, each opt-in and downloaded only when you set it up (checked against a pinned checksum): `friday voice hear` lists them; `friday voice hear setup parakeet` installs and picks the one FRIDAY recommends (NVIDIA Parakeet 110M: the most accurate here, about a second for a long ask, 0.3 GB); `friday voice hear setup moonshine` the lightest (0.15 GB, best for short asks); `friday voice hear whisper` goes back to the default. It runs on this computer; the audio is never kept or sent. The Features switch is `hear-engines`.
 

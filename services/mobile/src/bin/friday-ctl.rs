@@ -2066,8 +2066,8 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("mission") {
         return mission_cmd(&raw[1..]);
     }
-    if raw.first().map(String::as_str) == Some("watch") {
-        return watch_cmd(&raw[1..]);
+    if raw.first().map(String::as_str) == Some("guard") {
+        return guard_cmd(&raw[1..]);
     }
     if raw.first().map(String::as_str) == Some("agent-check") {
         return agent_check(&raw[1..]);
@@ -3611,13 +3611,13 @@ fn presence_cmd(args: &[String]) -> std::process::ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `friday watch "<command>" [--every 10m] [--then "<goal>"]`: when the
+/// `friday guard "<command>" [--every 10m] [--then "<goal>"]`: when the
 /// command starts failing, FRIDAY says so once and starts on the goal.
-fn watch_cmd(args: &[String]) -> std::process::ExitCode {
+fn guard_cmd(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::standing::{self, Store, Trigger};
     use std::process::ExitCode;
-    if !friday_mobile::features::on("watch") {
-        println!("Watching is turned off (friday feature watch on).");
+    if !friday_mobile::features::on("guard") {
+        println!("Guarding is turned off (friday feature guard on).");
         return ExitCode::SUCCESS;
     }
     let flag = |name: &str| {
@@ -3659,11 +3659,11 @@ fn watch_cmd(args: &[String]) -> std::process::ExitCode {
                 eprintln!("Could not save: {e}");
                 return ExitCode::FAILURE;
             }
-            println!("Watching `{command}` every {minutes} minutes ({id}). When it starts failing FRIDAY says so once and starts on it. Stop: friday tasks delete {id}.");
+            println!("Guarding `{command}` every {minutes} minutes ({id}). When it starts failing FRIDAY says so once and starts on it. Stop: friday tasks delete {id}.");
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("friday watch: {e}");
+            eprintln!("friday guard: {e}");
             ExitCode::FAILURE
         }
     }

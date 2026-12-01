@@ -56,9 +56,10 @@ pub enum Trigger {
     FileChanged { path: String },
     /// Each time an app (a program by name, like `firefox`) starts.
     AppOpens { app: String },
-    /// Each time the person's own `command` starts failing (it passed, or
-    /// was not looked at yet, and now exits with an error); checked every
-    /// `minutes`. Made only by `friday watch`, never by the model.
+    /// Each time the person's own `command` starts failing (it passed
+    /// on the look before, and now exits with an error; one already failing
+    /// when first seen is only noted); checked every
+    /// `minutes`. Made only by `friday guard`, never by the model.
     CheckFails { command: String, minutes: u32 },
 }
 
@@ -439,7 +440,7 @@ pub fn observe(trigger: &Trigger) -> Option<i64> {
             Some(mtime(&p))
         }
         Trigger::AppOpens { app } => Some(i64::from(app_running(app))),
-        Trigger::CheckFails { command, minutes } if crate::features::on("watch") => {
+        Trigger::CheckFails { command, minutes } if crate::features::on("guard") => {
             check_fails(command, *minutes)
         }
         _ => None,
@@ -478,18 +479,31 @@ fn check_fails(command: &str, minutes: u32) -> Option<i64> {
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         cmd.current_dir(home);
     }
-    let status = cmd
-        .stdin(std::process::Stdio::null())
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .ok();
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    let status = cmd.status().ok();
+    // `cmd` has no `timeout`: wait up to a minute, then stop it (code 124).
+    #[cfg(windows)]
+    let status = (|| {
+        let mut child = cmd.spawn().ok()?;
+        for _ in 0..600 {
+            if let Some(s) = child.try_wait().ok()? {
+                return Some(s);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        None
+    })();
     let seen = match status {
         // `timeout` says 124 when it stopped the check: no news.
-        Some(s) if s.code() == Some(124) => prev.map_or(0, |(_, v)| v),
-        Some(s) => i64::from(!s.success()),
-        None => prev.map_or(0, |(_, v)| v),
-    };
+        Some(s) if s.code() == Some(124) => prev.map(|(_, v)| v),
+        Some(s) => Some(i64::from(!s.success())),
+        None => prev.map(|(_, v)| v),
+    }?;
     map.insert(command.to_string(), (Instant::now(), seen));
     Some(seen)
 }
@@ -1274,7 +1288,7 @@ impl friday_goal_execution::Tool for StandingTool {
                 };
                 if matches!(trigger, Trigger::CheckFails { .. }) {
                     return ToolResult::error(
-                        "a check that runs a command has to be set up by the person: friday watch",
+                        "a check that runs a command has to be set up by the person: friday guard",
                     );
                 }
                 let mut store = Store::load(&self.path);

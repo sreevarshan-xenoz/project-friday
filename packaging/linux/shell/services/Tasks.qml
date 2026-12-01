@@ -31,6 +31,8 @@ Singleton {
       return "when " + t.path + " changes";
     if (t.kind === "app_opens")
       return "when " + t.app + " opens";
+    if (t.kind === "check_fails")
+      return "when " + t.command + " starts failing";
     if (t.kind === "once") {
       const d = new Date(t.at * 1000);
       return "once at " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + " on " + d.toLocaleDateString(Qt.locale(), "d MMM");
