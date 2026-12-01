@@ -42,9 +42,15 @@ pub fn parse_pacman_log(text: &str, since: i64) -> Vec<Event> {
         let Some((stamp, after)) = rest.split_once("] [ALPM] ") else {
             continue;
         };
-        if !["upgraded ", "installed ", "removed ", "downgraded "]
-            .iter()
-            .any(|w| after.starts_with(*w))
+        if ![
+            "upgraded ",
+            "installed ",
+            "removed ",
+            "downgraded ",
+            "reinstalled ",
+        ]
+        .iter()
+        .any(|w| after.starts_with(*w))
         {
             continue;
         }
@@ -70,10 +76,12 @@ pub fn parse_journal(text: &str, since: i64) -> Vec<Event> {
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
     {
-        let micros: i64 = v["__REALTIME_TIMESTAMP"]
+        let Some(micros) = v["__REALTIME_TIMESTAMP"]
             .as_str()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
+            .and_then(|s| s.parse::<i64>().ok())
+        else {
+            continue;
+        };
         let ts = micros / 1_000_000;
         if ts < since {
             continue;
@@ -82,8 +90,16 @@ pub fn parse_journal(text: &str, since: i64) -> Vec<Event> {
             .as_str()
             .or_else(|| v["_COMM"].as_str())
             .unwrap_or("?");
+        // journalctl writes a message with odd bytes as a list of numbers.
         let msg = match &v["MESSAGE"] {
             serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Array(bytes) => {
+                let raw: Vec<u8> = bytes
+                    .iter()
+                    .filter_map(|b| b.as_u64().and_then(|n| u8::try_from(n).ok()))
+                    .collect();
+                String::from_utf8_lossy(&raw).into_owned()
+            }
             _ => continue,
         };
         // The same line with other numbers (pids, ports) is the same story.
@@ -91,6 +107,7 @@ pub fn parse_journal(text: &str, since: i64) -> Vec<Event> {
         let key = format!("{who}|{shape}");
         if let Some(g) = groups.iter_mut().find(|g| g.0 == key) {
             g.2 += 1;
+            g.1.ts = g.1.ts.min(ts);
             continue;
         }
         groups.push((
@@ -98,7 +115,11 @@ pub fn parse_journal(text: &str, since: i64) -> Vec<Event> {
             Event {
                 ts,
                 kind: Kind::Error,
-                text: format!("{who}: {}", msg.replace('\n', " ")),
+                // Cut here, so the count added later is never cut off.
+                text: format!("{who}: {}", msg.replace('\n', " "))
+                    .chars()
+                    .take(MAX_LINE)
+                    .collect::<String>(),
             },
             1,
         ));
@@ -249,11 +270,20 @@ pub fn group_repeats(events: Vec<Event>) -> Vec<Event> {
 }
 
 /// The text `friday why` prints.
-pub fn render(events: Vec<Event>, hours: i64) -> String {
+pub fn render(events: Vec<Event>, hours: i64, notes: &[String]) -> String {
     let mut events = group_repeats(events);
     events.sort_by_key(|e| (e.ts, e.kind));
+    // Every line goes through the mask before it is shown.
+    let shown = |line: String| friday_goal_execution::mask_secrets(&line).0;
     if !events.iter().any(|e| e.kind != Kind::Package) {
-        return format!("Nothing went wrong in the last {hours} hours that I can see (journal errors, crashes, failed services).");
+        let mut said = format!("Nothing went wrong in the last {hours} hours that I can see (journal errors, crashes, failed services).");
+        if !notes.is_empty() {
+            said = format!(
+                "I could not see everything: {}\nSo I cannot say nothing went wrong.",
+                notes.join("; ")
+            );
+        }
+        return said;
     }
     let mut out = vec![format!(
         "What happened in the last {hours} hours (local times):"
@@ -272,106 +302,146 @@ pub fn render(events: Vec<Event>, hours: i64) -> String {
             }
             let n = j - i + 1;
             if n > 3 {
-                out.push(format!(
+                out.push(shown(format!(
                     "{}  {} packages changed (first: {})",
                     clock(e.ts),
                     n,
                     e.text.trim_start_matches("package: ")
-                ));
+                )));
                 i = j + 1;
                 continue;
             }
         }
-        let (masked, _) = friday_goal_execution::mask_secrets(&e.text);
-        let line: String = masked.chars().take(MAX_LINE).collect();
-        out.push(format!("{}  {}", clock(e.ts), line));
+        out.push(shown(format!("{}  {}", clock(e.ts), e.text)));
         i += 1;
     }
     if let Some((change, problem)) = likely_cause(&events) {
         out.push(String::new());
-        out.push(format!(
+        out.push(shown(format!(
             "Likely: the first problem ({}) came {} minutes after {} ({}). Timing is a clue, not proof.",
             clock(problem.ts),
             (problem.ts - change.ts) / 60,
             change.text.trim_start_matches("package: "),
             clock(change.ts)
+        )));
+    }
+    if !notes.is_empty() {
+        out.push(String::new());
+        out.push(format!(
+            "Note: could not see everything ({}), so this list may be incomplete.",
+            notes.join("; ")
         ));
     }
     out.join("\n")
 }
 
-fn run(program: &str, args: &[&str]) -> String {
-    std::process::Command::new("timeout")
-        .arg("6")
+/// Runs a read-only command for at most six seconds (then killed outright).
+/// None when it timed out, so the list can say it is incomplete.
+fn run(program: &str, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("timeout")
+        .args(["-k", "2", "6"])
         .arg(program)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+        .ok()?;
+    // 124: stopped by timeout, 137: killed after it.
+    if matches!(out.status.code(), Some(124) | Some(137)) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Gathers everything for the last `hours` hours and renders it.
 pub fn why(state_dir: &Path, hours: i64, now: i64) -> String {
     let since = now - hours * 3600;
     let back = format!("-{hours}h");
-    let mut events = Vec::new();
-    events.extend(parse_pacman_log(
+    let b = back.as_str();
+    // The five commands run side by side (one slow one does not hold the rest).
+    let (user_j, sys_j, cores, user_f, sys_f) = std::thread::scope(|sc| {
+        let uj = sc.spawn(|| {
+            run(
+                "journalctl",
+                &[
+                    "--user",
+                    "-p",
+                    "err",
+                    "-S",
+                    b,
+                    "-r",
+                    "-n",
+                    "2000",
+                    "-o",
+                    "json",
+                    "--no-pager",
+                    "-q",
+                ],
+            )
+        });
+        let sj = sc.spawn(|| {
+            run(
+                "journalctl",
+                &[
+                    "-p",
+                    "err",
+                    "-S",
+                    b,
+                    "-r",
+                    "-n",
+                    "2000",
+                    "-o",
+                    "json",
+                    "--no-pager",
+                    "-q",
+                ],
+            )
+        });
+        let cd = sc.spawn(|| {
+            run(
+                "coredumpctl",
+                &["list", "--no-pager", "--json=short", "-S", b],
+            )
+        });
+        let uf = sc.spawn(|| {
+            run(
+                "systemctl",
+                &["--user", "--failed", "--no-legend", "--no-pager"],
+            )
+        });
+        let sf = sc.spawn(|| run("systemctl", &["--failed", "--no-legend", "--no-pager"]));
+        let j = |h: std::thread::ScopedJoinHandle<'_, Option<String>>| h.join().ok().flatten();
+        (j(uj), j(sj), j(cd), j(uf), j(sf))
+    });
+    let mut notes = Vec::new();
+    let mut events = parse_pacman_log(
         &std::fs::read_to_string("/var/log/pacman.log").unwrap_or_default(),
         since,
-    ));
-    // The user's journal always; the system's only if the user's groups allow
-    // (without them it simply has nothing to say).
-    let mut journal = run(
-        "journalctl",
-        &[
-            "--user",
-            "-p",
-            "err",
-            "-S",
-            &back,
-            "-o",
-            "json",
-            "--no-pager",
-            "-q",
-        ],
     );
+    // The user's journal always; the system's only if the user's groups allow
+    // (without them it simply has nothing to say). One pass over both, so a
+    // line the two share is counted once.
+    if user_j.is_none() {
+        notes.push("the journal did not answer in time".to_string());
+    }
+    let mut journal = user_j.unwrap_or_default();
     journal.push('\n');
-    journal.push_str(&run(
-        "journalctl",
-        &["-p", "err", "-S", &back, "-o", "json", "--no-pager", "-q"],
-    ));
-    // One pass over both, so a line the two journals share is counted once.
+    journal.push_str(&sys_j.unwrap_or_default());
     let mut errors = parse_journal(&journal, since);
     errors.sort_by_key(|e| std::cmp::Reverse(e.ts));
     errors.truncate(MAX_ERRORS);
     events.extend(errors);
-    events.extend(parse_coredumps(
-        &run(
-            "coredumpctl",
-            &["list", "--no-pager", "--json=short", "-S", &back],
-        ),
-        since,
-    ));
+    if cores.is_none() {
+        notes.push("crash dumps did not answer in time".to_string());
+    }
+    events.extend(parse_coredumps(&cores.unwrap_or_default(), since));
     events.extend(parse_incidents(
         &std::fs::read_to_string(state_dir.join("incidents.jsonl")).unwrap_or_default(),
         since,
     ));
-    events.extend(parse_failed_now(
-        &run(
-            "systemctl",
-            &["--user", "--failed", "--no-legend", "--no-pager"],
-        ),
-        now,
-        "user",
-    ));
-    events.extend(parse_failed_now(
-        &run("systemctl", &["--failed", "--no-legend", "--no-pager"]),
-        now,
-        "system",
-    ));
-    render(events, hours)
+    events.extend(parse_failed_now(&user_f.unwrap_or_default(), now, "user"));
+    events.extend(parse_failed_now(&sys_f.unwrap_or_default(), now, "system"));
+    render(events, hours, &notes)
 }
 
 #[cfg(test)]
@@ -458,11 +528,53 @@ mod tests {
                 bad(T0 + 120),
             ],
             6,
+            &[],
         );
         assert!(
             said.contains("Likely: the first problem")
                 && said.contains("Timing is a clue, not proof")
         );
+    }
+
+    #[test]
+    fn secrets_are_masked_on_every_line_including_package_groups_and_the_likely_line() {
+        let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCD";
+        let pkg = |t, n: usize| Event {
+            ts: t,
+            kind: Kind::Package,
+            text: format!("package: upgraded tool{n} token={secret}"),
+        };
+        let mut ev: Vec<Event> = (0..5).map(|n| pkg(T0 + n as i64, n)).collect();
+        ev.push(Event {
+            ts: T0 + 100,
+            kind: Kind::Error,
+            text: "app: broke".into(),
+        });
+        let said = render(ev, 6, &[]);
+        assert!(said.contains("packages changed") && said.contains("Likely"));
+        assert!(!said.contains(secret), "{said}");
+    }
+
+    #[test]
+    fn a_message_of_bytes_is_read_and_one_without_a_time_is_skipped() {
+        let bytes = format!(
+            r#"{{"__REALTIME_TIMESTAMP":"{}","SYSLOG_IDENTIFIER":"app","MESSAGE":[104,105,255]}}"#,
+            T0 * 1_000_000
+        );
+        let e = parse_journal(&bytes, 0);
+        assert_eq!(e.len(), 1);
+        assert!(e[0].text.starts_with("app: hi"));
+        assert!(parse_journal(r#"{"SYSLOG_IDENTIFIER":"app","MESSAGE":"x"}"#, 0).is_empty());
+        // A long message keeps its count.
+        let long = "x".repeat(400);
+        let l = |t: i64| {
+            format!(
+                r#"{{"__REALTIME_TIMESTAMP":"{}","SYSLOG_IDENTIFIER":"a","MESSAGE":"{long}"}}"#,
+                t * 1_000_000
+            )
+        };
+        let two = parse_journal(&format!("{}\n{}", l(T0), l(T0 + 1)), 0);
+        assert!(two[0].text.ends_with("(x2)"));
     }
 
     #[test]
@@ -479,13 +591,20 @@ mod tests {
 
     #[test]
     fn a_quiet_machine_says_so_and_secrets_are_masked() {
-        assert!(render(vec![], 6).starts_with("Nothing went wrong in the last 6 hours"));
+        assert!(render(vec![], 6, &[]).starts_with("Nothing went wrong in the last 6 hours"));
+        // A collector that timed out means "nothing" cannot be claimed.
+        let unsure = render(
+            vec![],
+            6,
+            &["the journal did not answer in time".to_string()],
+        );
+        assert!(unsure.contains("cannot say nothing went wrong"));
         let leak = Event {
             ts: T0,
             kind: Kind::Error,
             text: "app: token=ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCD failed".into(),
         };
-        let said = render(vec![leak], 6);
+        let said = render(vec![leak], 6, &[]);
         assert!(!said.contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCD"));
     }
 }
