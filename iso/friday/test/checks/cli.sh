@@ -701,6 +701,9 @@ echo "missions"
 : >"$LOG.argv"; bash "$F" mission "keep the build green" --until 7d >/dev/null 2>&1
 contains "friday mission asks the daemon tool" "$(cat "$LOG.argv")" "mission keep the build green --until 7d"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday mission"
+: >"$LOG.argv"; bash "$F" incidents --days 2 >/dev/null 2>&1
+contains "friday incidents reaches friday-ctl" "$(cat "$LOG.argv")" "incidents --days 2"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday incidents"
 : >"$LOG.argv"; planned=$(bash "$F" mission "keep the build green" --plan </dev/null 2>&1)
 contains "mission --plan shows the estimate" "$planned" "I would read the build log."
 contains "and says nothing was started when no one can answer" "$planned" "Not started"
