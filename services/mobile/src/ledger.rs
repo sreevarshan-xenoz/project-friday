@@ -12,9 +12,34 @@ pub struct Entry {
     pub action: String,
 }
 
+/// The end of the log (at most 4 MB, from a whole line): it only grows, and the
+/// ledger looks at recent days.
+fn tail_of(path: &Path) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    const MAX: u64 = 4 * 1024 * 1024;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if len > MAX && f.seek(SeekFrom::Start(len - MAX)).is_err() {
+        return String::new();
+    }
+    let mut bytes = Vec::new();
+    let _ = f.read_to_end(&mut bytes);
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if len > MAX {
+        // Drop the cut first line.
+        text.split_once('\n')
+            .map(|(_, rest)| rest.to_string())
+            .unwrap_or_default()
+    } else {
+        text
+    }
+}
+
 /// Entries since `since` (unix seconds), oldest first.
 pub fn unasked(state_dir: &Path, since: i64) -> Vec<Entry> {
-    let text = std::fs::read_to_string(state_dir.join(crate::action_log::FILE)).unwrap_or_default();
+    let text = tail_of(&state_dir.join(crate::action_log::FILE));
     text.lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .filter(|v| v["verb"] == "did_without_asking")
@@ -46,7 +71,7 @@ pub fn report(entries: &[Entry], days: i64) -> String {
         let when = chrono::DateTime::from_timestamp(e.at, 0)
             .map(|t| {
                 t.with_timezone(&chrono::Local)
-                    .format("%a %H:%M")
+                    .format(if days > 1 { "%a %d %b %H:%M" } else { "%H:%M" })
                     .to_string()
             })
             .unwrap_or_default();
@@ -118,6 +143,26 @@ mod tests {
         assert!(report(&got, 1).contains("mkdir -p out"));
         assert!(brief_line(&d, since).unwrap().contains("1 thing(s)"));
         assert!(brief_line(&d, since + 86_400).is_none());
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn a_long_log_is_read_from_its_tail() {
+        let d = dir();
+        let mut text = String::new();
+        for _ in 0..40_000 {
+            text.push_str(
+                "{\"ts\":\"2026-11-01T09:00:00+00:00\",\"verb\":\"did_without_asking\",\"tool\":\"terminal\",\"action\":\"ls -la padding padding padding padding padding padding\"}\n",
+            );
+        }
+        text.push_str("{\"ts\":\"2026-11-30T09:00:00+00:00\",\"verb\":\"did_without_asking\",\"tool\":\"terminal\",\"action\":\"mkdir -p fresh\"}\n");
+        std::fs::write(d.join(crate::action_log::FILE), text).unwrap();
+        let since = chrono::DateTime::parse_from_rfc3339("2026-11-29T00:00:00+00:00")
+            .unwrap()
+            .timestamp();
+        let got = unasked(&d, since);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].action, "mkdir -p fresh");
         std::fs::remove_dir_all(d).ok();
     }
 
