@@ -152,6 +152,7 @@ Autonomous Agent & Cognitive Loop:
   friday job [show]                Show (and again hide) the windows FRIDAY opened in the background for a job
   friday daily [on [HH:MM]|off|via notify|phone|voice on|off|now]  A daily report of your day with FRIDAY (opt-in; each way of hearing it is opt-in)
   friday ledger [--days N]         What FRIDAY did without asking (at friday autonomy act); files it wrote: friday undo
+  friday watch "<command>" [--every 10m] [--then "<goal>"]  When your check starts failing (a build, a test), FRIDAY says so once and starts on it
   friday mission "<goal>" [--until 7d] [--every 3h]  A goal FRIDAY keeps working on for days, with notes (friday mission list, notes <id>, done <id>)
   friday presence                  What FRIDAY thinks you are doing now: working in an app, on a call, away
   friday quiet [on|off|toggle]     Quiet contract: the pet hides, no bubbles, no spoken answers (Super+Alt+Z)
@@ -5655,6 +5656,7 @@ ledger|friday ledger lists what FRIDAY did without asking at autonomy act, and t
 hear-engines|Choose another speech-to-text engine than whisper (friday voice hear parakeet: the one FRIDAY recommends, or moonshine for short asks); each is downloaded only when you set it up, and whisper stays the default
 voice-conversation|Conversation mode: after a spoken answer FRIDAY listens twelve seconds with no chime and goes on until you say thanks or stay quiet (friday voice conversation on)
 tell-as-it-happens|At the do-and-tell level FRIDAY shows a short notice when it does something without asking (not on a call or in quiet; at most one every few seconds)
+watch|friday watch <command> --every 10m: when your own check (a build, a test) starts failing FRIDAY says so once and starts on it, doing only what can be undone; the command is yours, typed by you, and FRIDAY's models cannot add one
 missions|friday mission <goal> --until 7d: a goal FRIDAY keeps working on for days, looking every few hours, doing only what can be undone and keeping notes
 presence|FRIDAY knows coarsely what you are doing (the app in front, on a call, away) from window and microphone events, never a title or content, and keeps it on this computer
 etiquette|The desktop pet steps aside while an app reads a video stream (a screen share, a camera) and during do-not-disturb, and comes back without a word
@@ -8362,6 +8364,11 @@ $offer"
     # What FRIDAY did without asking (friday autonomy act), from the action log.
     shift
     exec friday-ctl ledger "$@"
+    ;;
+  watch)
+    # A check of yours that, when it starts failing, starts FRIDAY on it.
+    shift
+    exec friday-ctl watch "$@"
     ;;
   mission)
     # A goal that lasts days, with notes between looks (standing tasks).
