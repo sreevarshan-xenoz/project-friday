@@ -14,6 +14,17 @@ EnvironmentFile=-%h/.config/friday/friday.env
 ExecStart=/usr/bin/friday-linux-daemon
 Restart=on-failure
 RestartSec=3
+# Polite by construction (FRIDAY's idle budget, enforced by the system and not
+# only hoped for): lower CPU and disk priority than the apps you are using, a
+# soft memory ceiling (it slows down past it, never gets killed for it), first
+# in line if the machine runs out of memory (it restarts by itself), and a
+# restart if the daemon ever hangs (it reports in every 30 seconds).
+Nice=5
+CPUWeight=50
+IOWeight=50
+MemoryHigh=2G
+OOMScoreAdjust=300
+WatchdogSec=120
 
 [Install]
 WantedBy=default.target

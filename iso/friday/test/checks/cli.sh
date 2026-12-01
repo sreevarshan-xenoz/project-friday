@@ -2457,6 +2457,10 @@ contains "and listening (captions, a held Super+Y)" "$(cat "$LOG")" "pkill -u $(
 contains "and says how to turn it back on" "$(cat "$LOG")" "friday panic off"
 [ -s "$PF" ] && pass "it notes what was running" || fail "no panic marker"
 grep -q 'ConditionPathExists=!%S/friday/panic' "$REPO_ROOT/packaging/linux/friday-linux-daemon.service" && pass "the daemon won't start while it is on" || fail "the daemon unit ignores the panic marker"
+U="$REPO_ROOT/packaging/linux/friday-linux-daemon.service"
+for want in 'CPUWeight=50' 'IOWeight=50' 'MemoryHigh=2G' 'OOMScoreAdjust=300' 'WatchdogSec=120'; do
+  grep -q "^$want\$" "$U" && pass "the daemon unit sets $want" || fail "the daemon unit lacks $want"
+done
 out=$(PATH="$PB:$PATH" bash "$F" ask "hello" 2>&1) && fail "an ask went ahead while stopped" || contains "an ask says FRIDAY is stopped" "$out" "panic switch"
 : >"$LOG"; pn off >/dev/null
 contains "panic off starts again what ran" "$(cat "$LOG")" "systemctl --user start friday-linux-daemon"
