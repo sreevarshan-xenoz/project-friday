@@ -218,6 +218,8 @@ or a fan loud enough to start a piece then never reaches the model, so "Hey Frid
 nobody speaks, and holding the talk key without saying anything doesn't start whisper. If the detector is missing
 or fails, the piece goes to whisper as before. `friday feature voice-vad off` turns it off.
 
+Add `--plan` to see first what FRIDAY expects to do (`friday mission "keep the build green" --plan`): a short estimate, nothing done, and it starts only when you answer yes.
+
 Change a mission on the way with `friday mission say <id> "leave the docs alone"`: every later look is told, until the mission ends (the last five are kept).
 
 `friday guard "cargo test" --every 10m` (any command of yours) looks every so often and, when it starts failing, says so once and starts FRIDAY on it, doing only what can be undone (a finished fix still asks before anything that can't be). Only you can set one up, not FRIDAY's models. Stop it with `friday tasks delete <id>`; the switch is `guard`.

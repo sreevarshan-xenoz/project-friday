@@ -250,6 +250,7 @@ if [[ "\$*" == *"--typed"* ]]; then
   printf 'friday-ctl-typed %s\n' "\$*" >> "$LOG"
 fi
 echo '{"accepted":true}'
+if [[ "\$target_arg" == *"Do not do anything yet"* ]]; then printf '{\n "outcome": "completed",\n "result": "I would read the build log."\n}\n'; exit 0; fi
 if [[ "\$target_arg" == *nodaemon* ]]; then echo "no token found; daemon not running at /x/state.json (is friday-linux-daemon up?)" >&2; exit 1; fi
 if [[ "\$target_arg" == *streamfail* ]]; then echo '{"partial":"Half an ans"}'; sleep 0.7; printf '{\n "outcome": "failed",\n "error": "network unreachable"\n}\n'; exit 1; fi
 if [[ "\$target_arg" == *streamy* ]]; then echo '{"partial":"First part. Sec"}'; sleep 0.7; echo '{"partial":"First part. Second part."}'; sleep 0.7; printf '{\n "outcome": "completed",\n "result": "First part. Second part. Third."\n}\n'; exit 0; fi
@@ -700,6 +701,10 @@ echo "missions"
 : >"$LOG.argv"; bash "$F" mission "keep the build green" --until 7d >/dev/null 2>&1
 contains "friday mission asks the daemon tool" "$(cat "$LOG.argv")" "mission keep the build green --until 7d"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday mission"
+: >"$LOG.argv"; planned=$(bash "$F" mission "keep the build green" --plan </dev/null 2>&1)
+contains "mission --plan shows the estimate" "$planned" "I would read the build log."
+contains "and says nothing was started when no one can answer" "$planned" "Not started"
+if grep -q "^mission " "$LOG.argv"; then fail "mission --plan started the mission without a yes"; else pass "mission --plan starts nothing without a yes"; fi
 
 echo "ledger"
 : >"$LOG.argv"; bash "$F" ledger --days 2 >/dev/null 2>&1
