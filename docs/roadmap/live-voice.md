@@ -6,24 +6,26 @@ follow the moment, like a conversation.
 
 ## What the research found
 
-Measured here (i5-1035G1, 2 threads, same paragraph) and from public
+Speed and memory are measured here (i5-1035G1, 2 threads, same text) except
+where marked; naturalness is from public
 benchmarks (Picovoice 2026-08, tts-bench; naturalness is the listener-trained
 NAQ score, out of 100):
 
 | Voice | Naturalness | Speed on this laptop | Memory | Licence |
 |---|---|---|---|---|
 | Phonon 31m | 78 | 9x faster than it plays, first audio ~130 ms | 284 MB | Apache-2.0 |
-| Kokoro | 81 | 0.7x (slower than real time) | ~1.3 GB | Apache-2.0 |
+| Kokoro | 81 | 0.7x (slower than real time) | 324 MB | Apache-2.0 |
 | Supertonic 3 | 71 | ~3.7x | 280 MB | MIT + OpenRAIL-M |
 | Pocket TTS | 65 | 2.7x | 570 MB | CC-BY-4.0 weights |
-| Soprano 1.1 | 63 | slow on CPU (needs PyTorch) | 1.2 GB | Apache-2.0 |
-| Kitten nano | 49 | fast | 140 MB | Apache-2.0 |
+| Soprano 1.1 | 63 | not measured here (needs PyTorch; ~3x in tts-bench) | ~1.2 GB (tts-bench) | Apache-2.0 |
+| Kitten nano | 49 | 2.8x | 142 MB | Apache-2.0 |
 | tiny voca | not scored (heard as robotic) | ~7x | 135 MB | Apache-2.0 |
-| Piper | 26 | very fast | 470 MB | GPL-3.0 |
+| Piper | 26 | 15x | 202 MB | GPL-3.0 |
 
 Phonon 31m (Gradium) is the best fit for a laptop: natural, fast enough to
 stream, small, and it takes a pace setting on every sentence. Kokoro scores a
-little higher but cannot keep up with a conversation on this class of CPU.
+little higher but makes speech slower than it plays on this class of CPU, so
+it cannot keep up with a conversation.
 Chatterbox, Orpheus, NeuTTS and Qwen3-TTS need a GPU or several GB.
 
 ## Built
