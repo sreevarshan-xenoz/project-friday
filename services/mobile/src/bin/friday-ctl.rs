@@ -2040,6 +2040,21 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("presence") {
         return presence_cmd(&raw[1..]);
     }
+    // Services that failed, as the daemon saw them happen: `incidents [--days N]`.
+    if raw.first().map(String::as_str) == Some("incidents") {
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        let days: i64 = raw
+            .iter()
+            .position(|a| a == "--days")
+            .and_then(|i| raw.get(i + 1))
+            .and_then(|d| d.parse().ok())
+            .filter(|d| (1..=365).contains(d))
+            .unwrap_or(7);
+        let since = chrono::Local::now().timestamp() - days * 86_400;
+        println!("{}", friday_mobile::unit_watch::report(dir, since));
+        return std::process::ExitCode::SUCCESS;
+    }
     // What FRIDAY did without asking, from the action log: `ledger [--days N]`.
     if raw.first().map(String::as_str) == Some("ledger") {
         if !friday_mobile::features::on("ledger") {

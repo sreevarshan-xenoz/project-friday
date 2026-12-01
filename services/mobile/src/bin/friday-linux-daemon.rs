@@ -620,6 +620,13 @@ async fn main() {
             }
         });
     }
+    // Knows the moment a service fails (no polling: systemd tells it).
+    friday_mobile::unit_watch::start(
+        friday_mobile::shell_state::ShellState::default_path()
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default(),
+    );
 
     // Mark state `running` and publish once for the shell's first read.
     {
