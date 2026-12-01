@@ -7770,15 +7770,12 @@ $offer"
         friday-ctl say --stop >/dev/null 2>&1 || true
       fi
       (
-        # "act" (friday autonomy): no question; the answer says what was done.
-        # What can't be taken back still asks (deleting, formatting, root,
-        # uninstalling, shutting down, closing a window), and so does
-        # anything friday_act_may_run doesn't call plain.
-        # Quoted text (a selection, a page) and anything not plain always ask.
-        if [ "$(friday_autonomy_mode)" = act ] && friday_act_may_run "$action_to_confirm" "$quoted_to_confirm"; then
-          action=run
-          notify-send -a FRIDAY -- "FRIDAY acted on its own" "$action_to_confirm"$'\n'"(Settings → Permissions to change this)" 2>/dev/null || true
-        elif [ "$quoted_to_confirm" != true ] && [ "$(friday_autonomy_mode)" != ask-all ] && friday_always_allowed "$action_to_confirm"; then
+        # At "act" (the default) the daemon already ran what can be taken back
+        # and logged it (friday ledger); what reaches here is what it stops on
+        # (spending, sending as you, deleting or overwriting, installing or
+        # root, anything it doesn't know to be safe, and anything with quoted
+        # text), so it always asks here, whatever the level.
+        if [ "$quoted_to_confirm" != true ] && [ "$(friday_autonomy_mode)" != ask-all ] && friday_always_allowed "$action_to_confirm"; then
           action=run
           notify-send -a FRIDAY -- "FRIDAY ran it (you always allow this)" "$action_to_confirm"$'\n'"(friday always-allow list to change this)" 2>/dev/null || true
         else

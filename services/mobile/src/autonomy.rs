@@ -45,15 +45,32 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
                 .exists()
                 .then_some("it would overwrite a file that is there")
         }
-        // Moving a window, opening an app: nothing is lost. Closing one is
-        // not (it may hold unsaved work).
-        "desktop" | "windows.open" => exact
-            .contains("close_window")
-            .then_some("it would close a window that may hold unsaved work"),
+        // Moving a window, opening an app, the volume: nothing is lost.
+        // Everything else on the desktop (closing a window, clicking a
+        // button inside an app, which may delete, send or pay) asks.
+        "desktop" => {
+            let verb = exact.strip_prefix("desktop ").unwrap_or(exact);
+            let verb = verb.split_whitespace().next().unwrap_or("");
+            (!REVERSIBLE_DESKTOP.contains(&verb))
+                .then_some("it may close or change something that can't be put back")
+        }
+        "windows.open" => None,
         // System changes and other tools' calls can install, send or spend.
         _ => Some("it is not something FRIDAY can take back"),
     }
 }
+
+/// Desktop verbs that only move, open or adjust things.
+const REVERSIBLE_DESKTOP: [&str; 8] = [
+    "focus_window",
+    "move_window",
+    "place_window",
+    "switch_workspace",
+    "launch_app",
+    "volume",
+    "brightness",
+    "media",
+];
 
 /// Why a shell command is one of the four stops, or not known to be safe.
 /// Strict on purpose: the only commands that run without asking are a few
@@ -275,6 +292,7 @@ mod tests {
     #[test]
     fn closing_a_window_is_a_stop_moving_one_is_not() {
         assert!(hard_stop("desktop", "close_window {\"target\":\"kate\"}").is_some());
+        assert!(hard_stop("desktop", "desktop ui_click {\"label\":\"Delete\"}").is_some());
         assert_eq!(
             hard_stop("desktop", "move_window {\"target\":\"kate\"}"),
             None

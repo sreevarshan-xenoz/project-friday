@@ -2309,12 +2309,12 @@ contains "confirmed answer saved" "$(cat "$state/last-answer.md")" "Confirmed an
 contains "cancel option presented" "$(cat "$LOG")" "cancel=Cancel"
 if grep -q "friday-ctl-confirm" "$LOG"; then fail "cancel still ran confirmed goal"
 else pass "cancel does not re-send or run action"; fi
-# friday autonomy act: no question; it runs, then says what it did.
+# friday autonomy act: the daemon runs what can be taken back; what it stops
+# on still asks here, and the CLI never confirms for the person.
 bash "$F" autonomy act >/dev/null
 : >"$LOG"; CANCEL_CONFIRM=1 bash "$F" ask "gated action"; sleep 0.4
-contains "act: it runs without asking" "$(cat "$LOG")" "friday-ctl-confirm"
-contains "and says it acted on its own" "$(cat "$LOG")" "FRIDAY acted on its own"
-if grep -q "run=Run" "$LOG"; then fail "act still asked"; else pass "act doesn't ask"; fi
+contains "act: what the daemon stops on still asks" "$(cat "$LOG")" "run=Run"
+if grep -q "friday-ctl-confirm" "$LOG"; then fail "act confirmed on its own"; else pass "act never confirms for the person"; fi
 # A risky action says what will change, under the action.
 bash "$F" autonomy ask-risky >/dev/null
 : >"$LOG"; GATED_ACTION="kill 123" GATED_PREVIEW="Closes the window gedit; unsaved work in it may be lost." CANCEL_CONFIRM=1 bash "$F" ask "gated action"; sleep 0.4
