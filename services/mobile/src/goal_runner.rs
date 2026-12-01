@@ -135,6 +135,7 @@ impl ConfirmationGate {
                         "ok": true,
                     }),
                 );
+                crate::autonomy::tell(&dir, exact_action);
             }
             return Ok(());
         }
