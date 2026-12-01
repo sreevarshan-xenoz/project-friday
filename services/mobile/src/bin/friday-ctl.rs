@@ -1735,6 +1735,26 @@ async fn main() -> std::process::ExitCode {
                     .and_then(|s| s.parse().ok()),
             )),
             Some("barge") => std::process::ExitCode::from(friday_mobile::listen::run_barge()),
+            Some("hear") => {
+                let result = match raw.get(2).map(String::as_str) {
+                    None | Some("status") => {
+                        print!("{}", friday_mobile::hear::status());
+                        Ok(())
+                    }
+                    Some("setup") => raw
+                        .get(3)
+                        .ok_or_else(|| "which engine? friday voice hear".to_string())
+                        .and_then(|n| friday_mobile::hear::setup(n)),
+                    Some(name) => friday_mobile::hear::choose(name),
+                };
+                match result {
+                    Ok(()) => std::process::ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("friday-ctl: {e}");
+                        std::process::ExitCode::from(1)
+                    }
+                }
+            }
             Some("setup") => {
                 match friday_mobile::listen::setup(&friday_mobile::listen::whisper_dir()) {
                     Ok(()) => {
@@ -1749,7 +1769,7 @@ async fn main() -> std::process::ExitCode {
             }
             _ => {
                 eprintln!(
-                    "usage: friday-ctl listen captions [--mic] | wake | hold | answer | barge | setup"
+                    "usage: friday-ctl listen captions [--mic] | wake | hold | answer | barge | hear | setup"
                 );
                 std::process::ExitCode::from(2)
             }

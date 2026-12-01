@@ -1616,13 +1616,13 @@ fn say_from(input: mpsc::Receiver<String>) -> Result<Spoken, String> {
 /// release files of the Apache-2.0 sherpa-onnx project).
 const RELEASES: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download";
 #[cfg(not(windows))]
-const ENGINE: (&str, &str, &str) = (
+pub(crate) const ENGINE: (&str, &str, &str) = (
     "v1.13.8",
     "sherpa-onnx-v1.13.8-linux-x64-shared.tar.bz2",
     "c0bdb7907d3a74bba1d55d22bf4d9fa75586cf1530614ebe88a27b9118e015c4",
 );
 #[cfg(windows)]
-const ENGINE: (&str, &str, &str) = (
+pub(crate) const ENGINE: (&str, &str, &str) = (
     "v1.13.8",
     "sherpa-onnx-v1.13.8-win-x64-shared-MT-Release.tar.bz2",
     "6dffdc715a4465b989446a6105265d2cb345e7101591a17d35534b6758f6e8df",
@@ -1725,7 +1725,7 @@ fn sha256_hex(path: &Path) -> Result<String, String> {
 }
 
 /// Downloads one pinned file with `curl` and refuses it unless it matches.
-fn fetch(pin: (&str, &str, &str), into: &Path) -> Result<PathBuf, String> {
+pub(crate) fn fetch(pin: (&str, &str, &str), into: &Path) -> Result<PathBuf, String> {
     let (tag, file, sha) = pin;
     let dest = into.join(file);
     download(&format!("{RELEASES}/{tag}/{file}"), &dest, sha)?;
@@ -1753,7 +1753,7 @@ pub(crate) fn download(url: &str, dest: &Path, sha: &str) -> Result<(), String> 
     Ok(())
 }
 
-fn untar(archive: &Path, into: &Path) -> Result<(), String> {
+pub(crate) fn untar(archive: &Path, into: &Path) -> Result<(), String> {
     let status = Command::new("tar")
         .arg("xjf")
         .arg(archive)
@@ -1768,7 +1768,7 @@ fn untar(archive: &Path, into: &Path) -> Result<(), String> {
 }
 
 /// The one folder an unpacked archive contains.
-fn only_dir(of: &Path) -> Result<PathBuf, String> {
+pub(crate) fn only_dir(of: &Path) -> Result<PathBuf, String> {
     let mut dirs = std::fs::read_dir(of)
         .map_err(|e| e.to_string())?
         .filter_map(|e| e.ok())
@@ -1778,7 +1778,11 @@ fn only_dir(of: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| "the download held no folder".to_string())
 }
 
-fn copy_files(from: &Path, to: &Path, keep: impl Fn(&str) -> bool) -> Result<(), String> {
+pub(crate) fn copy_files(
+    from: &Path,
+    to: &Path,
+    keep: impl Fn(&str) -> bool,
+) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
     let Ok(read) = std::fs::read_dir(from) else {
         return Ok(());

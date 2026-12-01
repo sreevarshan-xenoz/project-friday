@@ -34,6 +34,7 @@ pub mod features;
 pub mod file_undo;
 pub mod forget;
 pub mod goal_runner;
+pub mod hear;
 pub mod import;
 pub mod jsonl;
 pub mod ledger;

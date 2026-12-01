@@ -5645,6 +5645,7 @@ escalation-ladder|A waiting agent step shows on screen first and reaches your ph
 look-in|FRIDAY's drawer shows the coding-agent runs going or waiting now, with Deny and Allow for a waiting step
 daily-report|A short report each day at a time you choose (what FRIDAY did without asking, what is waiting), by notification, phone or voice; off until you turn on the report and each way of hearing it
 ledger|friday ledger lists what FRIDAY did without asking at autonomy act, and the morning brief says how many
+hear-engines|Choose another speech-to-text engine than whisper (friday voice hear parakeet: the one FRIDAY recommends, or moonshine for short asks); each is downloaded only when you set it up, and whisper stays the default
 voice-conversation|Conversation mode: after a spoken answer FRIDAY listens twelve seconds with no chime and goes on until you say thanks or stay quiet (friday voice conversation on)
 tell-as-it-happens|At the do-and-tell level FRIDAY shows a short notice when it does something without asking (not on a call or in quiet; at most one every few seconds)
 missions|friday mission <goal> --until 7d: a goal FRIDAY keeps working on for days, looking every few hours, doing only what can be undone and keeping notes
@@ -8144,6 +8145,7 @@ $offer"
         status) if [ -e "$f" ]; then echo "Conversation: on"; else echo "Conversation: off (friday voice conversation on)"; fi ;;
         *) echo "Usage: friday voice conversation [on|off|status]" >&2; exit 1 ;;
       esac
+    elif [ "${1:-}" = hear ]; then shift; exec friday-ctl listen hear "$@"
     else friday_voice "$@"; fi
     ;;
   say)
