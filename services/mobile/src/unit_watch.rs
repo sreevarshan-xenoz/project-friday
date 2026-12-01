@@ -248,14 +248,20 @@ pub fn notice(state_dir: &Path, title: &str, body: &str, now: i64) {
         }
         shown.push(now);
     }
-    let _ = std::process::Command::new("notify-send")
+    if let Ok(mut child) = std::process::Command::new("notify-send")
         .args(["--app-name=FRIDAY", "--expire-time=10000", "--"])
         .arg(title)
         .arg(body)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        // Reaped, so no zombie is left for each notice.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
 #[cfg(target_os = "linux")]

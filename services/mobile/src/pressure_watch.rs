@@ -74,8 +74,8 @@ pub fn friendly(dir_name: &str) -> String {
 
 /// systemd writes `\x2d` for `-` and so on in cgroup names.
 fn unescape(s: &str) -> String {
-    let mut out = String::new();
     let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'\\' && b.get(i + 1) == Some(&b'x') {
@@ -83,15 +83,19 @@ fn unescape(s: &str) -> String {
                 .get(i + 2..i + 4)
                 .and_then(|h| u8::from_str_radix(h, 16).ok())
             {
-                out.push(h as char);
+                out.push(h);
                 i += 4;
                 continue;
             }
         }
-        out.push(b[i] as char);
+        out.push(b[i]);
         i += 1;
     }
-    out
+    // Whatever the bytes make, without control characters.
+    String::from_utf8_lossy(&out)
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
 }
 
 /// `some avg10` from a pressure file's text.
@@ -103,40 +107,59 @@ pub fn some_avg10(text: &str) -> Option<f32> {
         .ok()
 }
 
-/// The user's app slice: where their programs live in the cgroup tree.
+/// Where the user's programs live in the cgroup tree: their systemd user
+/// manager (apps, terminals and their children, the session).
 #[cfg(target_os = "linux")]
-fn app_slice() -> Option<PathBuf> {
+fn user_tree() -> Option<PathBuf> {
     let uid = unsafe { libc::getuid() };
     let p = PathBuf::from(format!(
-        "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice"
+        "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service"
     ));
     p.is_dir().then_some(p)
 }
 
+/// How deep below the user manager to look (app.slice/app-x.scope is two).
+const DEPTH: usize = 4;
+
 /// Who waited most for `kind` ("memory" or "io"): the friendliest name of the
-/// user's program whose cgroup shows the highest recent pressure, with the
-/// figure, if any is above a trace.
-pub fn culprit(slice: &Path, kind: &str) -> Option<(String, f32)> {
+/// user's program (a scope or a service, never a slice that only adds up its
+/// children) whose cgroup shows the highest recent pressure, if any is above
+/// a trace.
+pub fn culprit(tree: &Path, kind: &str) -> Option<(String, f32)> {
     let file = if kind == "memory" {
         "memory.pressure"
     } else {
         "io.pressure"
     };
     let mut best: Option<(String, f32)> = None;
-    for entry in std::fs::read_dir(slice).ok()?.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let Some(avg) = std::fs::read_to_string(path.join(file))
-            .ok()
-            .and_then(|t| some_avg10(&t))
-        else {
+    let mut stack = vec![(tree.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(read) = std::fs::read_dir(&dir) else {
             continue;
         };
-        let name = friendly(&entry.file_name().to_string_lossy());
-        if avg > best.as_ref().map_or(1.0, |b| b.1) {
-            best = Some((name, avg));
+        for entry in read.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if depth + 1 < DEPTH {
+                stack.push((path.clone(), depth + 1));
+            }
+            if !(name.ends_with(".scope") || name.ends_with(".service"))
+                || name.starts_with("init.")
+            {
+                continue;
+            }
+            let Some(avg) = std::fs::read_to_string(path.join(file))
+                .ok()
+                .and_then(|t| some_avg10(&t))
+            else {
+                continue;
+            };
+            if avg > best.as_ref().map_or(1.0, |b| b.1) {
+                best = Some((friendly(&name), avg));
+            }
         }
     }
     best
@@ -177,40 +200,78 @@ fn arm(res: &Resource) -> Option<std::fs::File> {
     // The kernel wants the line and a closing NUL in one write.
     let mut line = trigger_line(res.stall_us).into_bytes();
     line.push(0);
-    f.write_all(&line).ok()?;
-    Some(f)
+    // One write, as the kernel takes it.
+    (f.write(&line).ok()? == line.len()).then_some(f)
 }
 
-/// Waits for the kernel to say a resource stalled, for ever.
+/// Waits for the kernel to say a resource stalled, for ever. Starts again
+/// (a few times, waiting longer) if the trigger breaks, and stops watching a
+/// resource that floods it or that this user cannot watch.
 #[cfg(target_os = "linux")]
-async fn watch(res: &'static Resource, state_dir: PathBuf, on_stall: OnStall) {
+async fn watch(res: &'static Resource, on_stall: OnStall) {
     use tokio::io::unix::AsyncFd;
     use tokio::io::Interest;
-    let Some(file) = arm(res) else {
-        tracing::info!(
-            "[pressure-watch] {} pressure is not available to this user",
-            res.name
-        );
-        return;
-    };
-    let Ok(fd) = AsyncFd::with_interest(file, Interest::PRIORITY) else {
-        return;
-    };
-    let _ = &state_dir;
     let kind = if res.name == "memory" { "memory" } else { "io" };
-    loop {
-        match fd.ready(Interest::PRIORITY).await {
-            Ok(mut guard) => {
-                guard.clear_ready();
-                let who = app_slice().and_then(|s| culprit(&s, kind));
-                tracing::info!(
-                    "[pressure-watch] {} stall; most waiting: {:?}",
-                    res.name,
-                    who
-                );
-                on_stall(res.name, who);
+    let mut wait = 5u64;
+    for attempt in 0..5 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            wait = (wait * 4).min(300);
+        }
+        let Some(file) = arm(res) else {
+            tracing::info!(
+                "[pressure-watch] {} pressure is not available to this user",
+                res.name
+            );
+            return;
+        };
+        let fd = match AsyncFd::with_interest(file, Interest::PRIORITY) {
+            Ok(fd) => fd,
+            Err(e) => {
+                tracing::info!("[pressure-watch] {}: {e}", res.name);
+                continue;
             }
-            Err(_) => return,
+        };
+        let mut recent: std::collections::VecDeque<std::time::Instant> = Default::default();
+        loop {
+            let mut guard = match fd.ready(Interest::PRIORITY).await {
+                Ok(g) => g,
+                Err(e) => {
+                    tracing::info!("[pressure-watch] {}: {e}", res.name);
+                    break;
+                }
+            };
+            // Only a stall counts: a hang-up or error would otherwise wake
+            // this over and over.
+            let stalled = guard.ready().is_priority();
+            guard.clear_ready();
+            if !stalled {
+                tracing::info!(
+                    "[pressure-watch] {} trigger closed; starting again",
+                    res.name
+                );
+                break;
+            }
+            // The kernel sends at most one a window; far more is not a stall.
+            let now = std::time::Instant::now();
+            recent.push_back(now);
+            while recent
+                .front()
+                .is_some_and(|t| now.duration_since(*t).as_secs() > 10)
+            {
+                recent.pop_front();
+            }
+            if recent.len() > 30 {
+                tracing::info!("[pressure-watch] {} woke too often; pausing", res.name);
+                break;
+            }
+            let who = user_tree().and_then(|t| culprit(&t, kind));
+            tracing::info!(
+                "[pressure-watch] {} stall; most waiting: {:?}",
+                res.name,
+                who
+            );
+            on_stall(res.name, who);
         }
     }
 }
@@ -239,7 +300,7 @@ pub fn start(state_dir: PathBuf) {
         return;
     }
     let last: Arc<Mutex<HashMap<&'static str, (i64, bool)>>> = Arc::new(Mutex::new(HashMap::new()));
-    let dir = state_dir.clone();
+    let dir = state_dir;
     let on_stall: OnStall = Arc::new(move |res, who| {
         let now = chrono::Utc::now().timestamp();
         {
@@ -254,7 +315,7 @@ pub fn start(state_dir: PathBuf) {
         crate::unit_watch::notice(&dir, &title, &body, now);
     });
     for res in RESOURCES.iter() {
-        tokio::spawn(watch(res, state_dir.clone(), on_stall.clone()));
+        tokio::spawn(watch(res, on_stall.clone()));
     }
 }
 
@@ -295,6 +356,9 @@ mod tests {
             "Registry"
         );
         assert_eq!(friendly("odd"), "odd");
+        // Non-ASCII survives and control characters do not.
+        assert_eq!(unescape("caf\u{e9}"), "caf\u{e9}");
+        assert_eq!(unescape(r"a\x0ab"), "ab");
     }
 
     #[test]
@@ -309,18 +373,25 @@ mod tests {
         let d = std::env::temp_dir().join(format!("friday-psi-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         for (name, avg) in [
-            ("app-hyprland-firefox-1.scope", "40.0"),
-            ("app-hyprland-kitty-2.scope", "2.0"),
+            ("app.slice/app-hyprland-firefox-1.scope", "40.0"),
+            ("kitty-2245-0.scope", "55.0"),
+            ("app.slice/app-hyprland-vim-2.scope", "2.0"),
             ("quiet.service", "0.2"),
         ] {
             std::fs::create_dir_all(d.join(name)).unwrap();
+            // A slice that only adds up its children is never named.
+            std::fs::write(
+                d.join("app.slice").join("memory.pressure"),
+                "some avg10=99.0 avg60=0 avg300=0 total=1\nfull avg10=0 avg60=0 avg300=0 total=0\n",
+            )
+            .unwrap();
             std::fs::write(
                 d.join(name).join("memory.pressure"),
                 format!("some avg10={avg} avg60=0 avg300=0 total=1\nfull avg10=0 avg60=0 avg300=0 total=0\n"),
             )
             .unwrap();
         }
-        assert_eq!(culprit(&d, "memory"), Some(("firefox".into(), 40.0)));
+        assert_eq!(culprit(&d, "memory"), Some(("kitty-2245-0".into(), 55.0)));
         assert_eq!(culprit(&d, "io"), None);
         let (title, body) = notice_text("memory", Some(&("firefox".into(), 40.0)));
         assert_eq!(title, "The computer is struggling");
