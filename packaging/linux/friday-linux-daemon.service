@@ -14,6 +14,11 @@ EnvironmentFile=-%h/.config/friday/friday.env
 ExecStart=/usr/bin/friday-linux-daemon
 Restart=on-failure
 RestartSec=3
+# A restart if the daemon ever hangs: it reports in every 30 seconds from its
+# own async runtime. (No CPU, disk or memory limits here on purpose: the
+# asks, speech and coding agents it starts run in this same group, and they
+# are the foreground work; the daemon itself idles near zero.)
+WatchdogSec=120
 
 [Install]
 WantedBy=default.target

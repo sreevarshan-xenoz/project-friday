@@ -62,6 +62,15 @@ fn sd_notify(msg: &str) {
 #[cfg(not(unix))]
 fn sd_notify(_msg: &str) {}
 
+/// How often to tell systemd the daemon is alive, from the `WATCHDOG_USEC`
+/// it passes to a unit with `WatchdogSec=`: a quarter of the limit, never
+/// under a second. None when the unit has no watchdog (a bare shell, or
+/// another init), so nothing runs there.
+fn watchdog_interval(usec: Option<&str>) -> Option<Duration> {
+    let usec: u64 = usec?.trim().parse().ok().filter(|u| *u > 0)?;
+    Some(Duration::from_micros(usec / 4).max(Duration::from_secs(1)))
+}
+
 /// Generate a per-run session token the shell must present on command ingress.
 fn generate_token() -> String {
     use rand::Rng;
@@ -598,6 +607,19 @@ async fn main() {
 
     // systemd readiness (no-op without NOTIFY_SOCKET).
     sd_notify("READY=1\nSTATUS=FRIDAY running\n");
+    // A hung daemon is restarted by systemd when it stops reporting in. The
+    // report comes from the async runtime itself, so it proves the daemon is
+    // running and not only that the process exists.
+    if let Some(every) = watchdog_interval(std::env::var("WATCHDOG_USEC").ok().as_deref()) {
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(every);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                sd_notify("WATCHDOG=1");
+            }
+        });
+    }
 
     // Mark state `running` and publish once for the shell's first read.
     {
@@ -656,5 +678,27 @@ static STOP_NOTIFY: tokio::sync::Notify = tokio::sync::Notify::const_new();
 async fn wait_for_stop(flag: &Arc<AtomicBool>) {
     while !flag.load(Ordering::Relaxed) {
         STOP_NOTIFY.notified().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_watchdog_reports_in_four_times_a_limit() {
+        // 120 s from the unit: every 30 s.
+        assert_eq!(
+            watchdog_interval(Some("120000000")),
+            Some(Duration::from_secs(30))
+        );
+        // Never faster than once a second; nothing without a watchdog.
+        assert_eq!(
+            watchdog_interval(Some("1000")),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(watchdog_interval(None), None);
+        assert_eq!(watchdog_interval(Some("0")), None);
+        assert_eq!(watchdog_interval(Some("soon")), None);
     }
 }

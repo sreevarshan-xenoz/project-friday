@@ -5659,6 +5659,7 @@ hear-engines|Choose another speech-to-text engine than whisper (friday voice hea
 voice-conversation|Conversation mode: after a spoken answer FRIDAY listens twelve seconds with no chime and goes on until you say thanks or stay quiet (friday voice conversation on)
 tell-as-it-happens|At the do-and-tell level FRIDAY shows a short notice when it does something without asking (not on a call or in quiet; at most one every few seconds)
 guard|friday guard <command> --every 10m: when your own check (a build, a test) starts failing FRIDAY says so once and starts on it, doing only what can be undone; the command is yours, typed by you, and FRIDAY's models cannot add one
+daemon-watchdog|If FRIDAY's background program ever hangs, systemd restarts it by itself (it reports in every 30 seconds; the line is in its unit, remove it to undo)
 missions|friday mission <goal> --until 7d: a goal FRIDAY keeps working on for days, looking every few hours, doing only what can be undone and keeping notes
 presence|FRIDAY knows coarsely what you are doing (the app in front, on a call, away) from window and microphone events, never a title or content, and keeps it on this computer
 etiquette|The desktop pet steps aside while an app reads a video stream (a screen share, a camera) and during do-not-disturb, and comes back without a word
