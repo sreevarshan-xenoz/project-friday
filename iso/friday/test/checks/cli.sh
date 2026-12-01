@@ -688,7 +688,6 @@ contains "as a notification" "$(cat "$LOG")" "Your day with FRIDAY"
 bash "$F" daily off >/dev/null
 [ ! -e "$HOME/.config/systemd/user/friday-daily.timer" ] && pass "daily off removes the timer" || fail "the daily timer is still there"
 rm -f "$HOME/.config/friday/daily"
-||||||| parent of 027c88ad (test(voice): conversation mode switch)
 echo "voice conversation"
 contains "conversation mode starts off" "$(bash "$F" voice conversation status)" "Conversation: off"
 contains "conversation on says what changes" "$(bash "$F" voice conversation on)" "12 seconds"
