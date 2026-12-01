@@ -159,7 +159,7 @@ Autonomous Agent & Cognitive Loop:
   friday whats-new                 What changed in this version, and switches that are new
   friday screen-text [status|on|off]
   friday feature [list|<name> on|off]  Switch one of FRIDAY's features off or on again
-  friday autonomy [ask-all|ask-risky|act]  How much FRIDAY may do without asking
+  friday autonomy [ask-all|ask-risky|act]  How much FRIDAY may do without asking (default: act, do and tell)
   friday always-allow [list|clear|forget <n>]  Harmless actions you said to always allow (30 days each)
                                    Ask about the screen with the window's text, not a screenshot
   friday phone [status|on|off|send [thread]] Pair a phone with FRIDAY Mobile; send it the last answer or this conversation
@@ -5916,22 +5916,23 @@ friday_act_may_run() {
 }
 
 # `friday autonomy [status|ask-all|ask-risky|act]`: how much FRIDAY may do on
-# its own. ask-risky (the default) asks before commands, file writes, app
+# its own. act (the default: do and tell) runs what can be taken back and
+# logs it (friday ledger). ask-risky asks before commands, file writes, app
 # launches and anything that can't be undone; ask-all asks before every
 # desktop action too (moving a window, the volume); act runs what it would
 # have asked about and says what it did afterwards.
 friday_autonomy_mode() {
   local m
   m=$(sed -n 's/^FRIDAY_AUTONOMY=//p' "${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env" 2>/dev/null | tail -n1)
-  case "$m" in ask-all|act) echo "$m" ;; *) echo ask-risky ;; esac
+  case "$m" in ask-all|ask-risky) echo "$m" ;; *) echo act ;; esac
 }
 friday_autonomy() {
   case "${1:-status}" in
     status)
       case "$(friday_autonomy_mode)" in
         ask-all) echo "Autonomy: ask-all (FRIDAY asks before every action, a window move or the volume too)" ;;
-        act) echo "Autonomy: act (FRIDAY does what can be taken back without asking, and the action log says what it did; it always asks before spending money, sending as you, deleting or overwriting, installing or running as root, and before anything it doesn't know to be safe)" ;;
-        *) echo "Autonomy: ask-risky (FRIDAY asks before commands, file writes, app launches and anything that can't be undone)" ;;
+        ask-risky) echo "Autonomy: ask-risky (FRIDAY asks before commands, file writes, app launches and anything that can't be undone)" ;;
+        *) echo "Autonomy: act, do and tell (the default: FRIDAY does what can be taken back without asking and logs it, friday ledger; it always asks before spending money, sending as you, deleting or overwriting, installing or running as root, and before anything it doesn't know to be safe)" ;;
       esac ;;
     ask-all|ask-risky|act)
       friday_env_set FRIDAY_AUTONOMY "$1"

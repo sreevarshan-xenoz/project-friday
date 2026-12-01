@@ -1,6 +1,6 @@
 //! What FRIDAY may do without asking, at the level the person set
 //! (`friday autonomy`): `ask-all` and `ask-risky` leave every ask as it is;
-//! `act` runs what can be taken back and says what it did. Four things always
+//! `act`, the default (do and tell), runs what can be taken back and logs it. Four things always
 //! ask, at every level: spending money, sending as the person, deleting or
 //! overwriting, and installing or running as another user. A tool or command
 //! this module does not know is asked about too: unknown is never "fine".
@@ -17,13 +17,21 @@ pub enum Level {
 pub fn level_from(value: Option<&str>) -> Level {
     match value.map(str::trim) {
         Some("ask-all") => Level::AskAll,
-        Some("act") => Level::Act,
-        _ => Level::AskRisky,
+        Some("ask-risky") => Level::AskRisky,
+        // Do and tell is the default (owner, 2026-12-01).
+        _ => Level::Act,
     }
 }
 
 pub fn level() -> Level {
-    level_from(std::env::var("FRIDAY_AUTONOMY").ok().as_deref())
+    let set = std::env::var("FRIDAY_AUTONOMY").ok();
+    // The existing tests exercise the asking paths; they ask unless a test
+    // says otherwise (the default itself is pinned by `level_from`'s test).
+    #[cfg(test)]
+    if set.is_none() {
+        return Level::AskRisky;
+    }
+    level_from(set.as_deref())
 }
 
 /// Which hard stop an action is, if it is one (the word is for the person).
@@ -174,11 +182,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn levels_default_to_asking_about_risky_things() {
-        assert_eq!(level_from(None), Level::AskRisky);
+    fn levels_default_to_do_and_tell() {
+        assert_eq!(level_from(None), Level::Act);
+        assert_eq!(level_from(Some("ask-risky")), Level::AskRisky);
         assert_eq!(level_from(Some("act")), Level::Act);
         assert_eq!(level_from(Some("ask-all")), Level::AskAll);
-        assert_eq!(level_from(Some("nonsense")), Level::AskRisky);
+        assert_eq!(level_from(Some("nonsense")), Level::Act);
     }
 
     #[test]

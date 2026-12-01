@@ -2297,6 +2297,8 @@ done < <(grep -o 'run: \["friday", "ask", "[^"]*"\]' "$REPO_ROOT/packaging/linux
          | sed 's/.*"ask", "\([^"]*\)".*/\1/' | grep -viE '^(dnd|wifi|how )')
 
 echo "confirm"
+contains "autonomy is do and tell to start with" "$(bash "$F" autonomy)" "Autonomy: act, do and tell"
+bash "$F" autonomy ask-risky >/dev/null
 : >"$LOG"; bash "$F" ask "gated action"; sleep 0.4
 contains "confirms before running action" "$(cat "$LOG")" "run=Run"
 contains "confirm notification mentions exact action" "$(cat "$LOG")" "git status"
@@ -2308,7 +2310,6 @@ contains "cancel option presented" "$(cat "$LOG")" "cancel=Cancel"
 if grep -q "friday-ctl-confirm" "$LOG"; then fail "cancel still ran confirmed goal"
 else pass "cancel does not re-send or run action"; fi
 # friday autonomy act: no question; it runs, then says what it did.
-contains "autonomy is ask-risky to start with" "$(bash "$F" autonomy)" "Autonomy: ask-risky"
 bash "$F" autonomy act >/dev/null
 : >"$LOG"; CANCEL_CONFIRM=1 bash "$F" ask "gated action"; sleep 0.4
 contains "act: it runs without asking" "$(cat "$LOG")" "friday-ctl-confirm"
