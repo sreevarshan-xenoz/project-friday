@@ -151,6 +151,7 @@ Autonomous Agent & Cognitive Loop:
   friday say "text"                Say something now (friday say --stop to stop)
   friday job [show]                Show (and again hide) the windows FRIDAY opened in the background for a job
   friday daily [on [HH:MM]|off|via notify|phone|voice on|off|now]  A daily report of your day with FRIDAY (opt-in; each way of hearing it is opt-in)
+  friday why [--hours N]           What went wrong lately and what changed just before: errors, crashes, updates, failed services, in time order
   friday incidents [--days N]      Services that failed (FRIDAY sees it the moment it happens and says so once)
   friday ledger [--days N]         What FRIDAY did without asking (at friday autonomy act); files it wrote: friday undo
   friday guard "<command>" [--every 10m] [--then "<goal>"]  When your check starts failing (a build, a test), FRIDAY says so once and starts on it
@@ -5662,6 +5663,7 @@ tell-as-it-happens|At the do-and-tell level FRIDAY shows a short notice when it 
 guard|friday guard <command> --every 10m: when your own check (a build, a test) starts failing FRIDAY says so once and starts on it, doing only what can be undone; the command is yours, typed by you, and FRIDAY's models cannot add one
 daemon-watchdog|If FRIDAY's background program ever hangs, systemd restarts it by itself (it reports in every 30 seconds; the line is in its unit, remove it to undo)
 pressure-watch|FRIDAY hears when the computer really struggles (programs waiting a quarter of the time for memory, half for the disk, told by the kernel; nothing is polled), names the program that waited most, and says so at most every half hour; friday incidents lists them; it only reads
+why|friday why [--hours N] lists, in time order and with secrets masked, the errors in your journal, crashes, package updates, failed services and what FRIDAY saw, and says "likely" when the first problem came within half an hour of an update; it only reads logs
 failure-watch|FRIDAY hears the moment a service on your computer fails (systemd tells it; nothing is polled) and says so once, again only if it keeps failing (three times in ten minutes), at most four notices an hour and never on a call or in quiet; friday incidents lists them; it only reads, it never restarts anything
 missions|friday mission <goal> --until 7d: a goal FRIDAY keeps working on for days, looking every few hours, doing only what can be undone and keeping notes
 presence|FRIDAY knows coarsely what you are doing (the app in front, on a call, away) from window and microphone events, never a title or content, and keeps it on this computer
@@ -8365,6 +8367,11 @@ $offer"
     shift
     friday_daily "$@"
     exit $?
+    ;;
+  why)
+    # What happened lately, from logs; reads only.
+    shift
+    exec friday-ctl why "$@"
     ;;
   incidents)
     # Services that failed, seen by the daemon as they happened.

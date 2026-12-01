@@ -2040,6 +2040,27 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("presence") {
         return presence_cmd(&raw[1..]);
     }
+    // What happened lately and what changed just before: `why [--hours N]`.
+    if raw.first().map(String::as_str) == Some("why") {
+        if !friday_mobile::features::on("why") {
+            println!("friday why is turned off (friday feature why on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        let hours: i64 = raw
+            .iter()
+            .position(|a| a == "--hours")
+            .and_then(|i| raw.get(i + 1))
+            .and_then(|d| d.parse().ok())
+            .filter(|d| (1..=168).contains(d))
+            .unwrap_or(6);
+        println!(
+            "{}",
+            friday_mobile::why::why(dir, hours, chrono::Local::now().timestamp())
+        );
+        return std::process::ExitCode::SUCCESS;
+    }
     // Services that failed, as the daemon saw them happen: `incidents [--days N]`.
     if raw.first().map(String::as_str) == Some("incidents") {
         let state = friday_mobile::shell_state::ShellState::default_path();
