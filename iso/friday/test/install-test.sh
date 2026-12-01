@@ -202,6 +202,8 @@ check "do and tell is the default level" 'friday autonomy | grep -q "act, do and
 check "the shell tells FRIDAY what you are doing (presence)" 'for i in $(seq 1 20); do friday presence | grep -qE "^(Working in|On a call|Away)" && exit 0; sleep 2; done; friday presence; false'
 check "the daily report and the voice conversation start off" 'friday daily status | grep -q "Daily report: off" && friday voice conversation status | grep -q "Conversation: off"'
 check "the ledger answers" 'friday ledger | grep -q "done without asking"'
+check "hearing engines are listed and whisper is the default" 'friday voice hear | grep -q "Hearing: whisper" && friday voice hear | grep -q parakeet'
+check "mission and guard are installed" 'friday help | grep -q "friday mission" && friday help | grep -q "friday guard" && friday mission list >/dev/null'
 if [[ -n "$ALONGSIDE" ]]; then
   if vm root 'bootctl list --no-pager | grep -qi "windows boot manager"'; then echo "  ok   the start menu lists Windows too"
   else echo "  FAIL the start menu doesn't list Windows"; FAILS=$((FAILS + 1)); fi
