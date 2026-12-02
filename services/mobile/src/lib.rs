@@ -63,6 +63,7 @@ pub mod risk_table;
 pub mod routine;
 pub mod screen_rank;
 pub mod secrets;
+pub mod self_card;
 pub mod session;
 pub mod shell_state;
 pub mod show_me;

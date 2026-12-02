@@ -2040,6 +2040,32 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("presence") {
         return presence_cmd(&raw[1..]);
     }
+    // One honest page about FRIDAY itself, from its own records: `self`.
+    if raw.first().map(String::as_str) == Some("self") {
+        if !friday_mobile::features::on("self-card") {
+            println!("friday self is turned off (friday feature self-card on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        // The level and private mode live in friday.env (the daemon's file,
+        // not this shell's): read those two lines, an already set one wins.
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config")));
+        let text = config
+            .map(|d| std::fs::read_to_string(d.join("friday/friday.env")).unwrap_or_default())
+            .unwrap_or_default();
+        for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
+            let k = k.trim();
+            if matches!(k, "FRIDAY_AUTONOMY" | "FRIDAY_PRIVATE") && std::env::var_os(k).is_none() {
+                std::env::set_var(k, v.trim().trim_matches('"'));
+            }
+        }
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        let facts = friday_mobile::self_card::gather(dir, chrono::Local::now().timestamp());
+        println!("{}", friday_mobile::self_card::render(&facts));
+        return std::process::ExitCode::SUCCESS;
+    }
     // What happened lately and what changed just before: `why [--hours N]`.
     if raw.first().map(String::as_str) == Some("why") {
         if !friday_mobile::features::on("why") {
