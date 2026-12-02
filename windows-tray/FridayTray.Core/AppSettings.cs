@@ -234,6 +234,7 @@ public static class AppSettings
         ("voice-vad", "A small speech detector checks a piece has a voice in it before whisper runs"),
         ("hear-engines", "Choose another speech-to-text engine than whisper (friday voice hear parakeet: the one FRIDAY recommends, or moonshine for short asks); each is downloaded only when you set it up, and whisper stays the default"),
         ("quick-transforms", "A selection that is a JWT, a timestamp, a colour, base64, JSON, a cron line or percent-encoded text is decoded on your computer with no model (a quick action in friday ask --selection)"),
+        ("wish-list", "friday wishes lists at most two things FRIDAY could use (a local model, your own key), each tied to a count from its own log, the free way first and what it needs; the brief (what did I miss) says one a week at most, never within an hour of a failure, never on a call, and a no is kept 30 days; it never asks for money and cannot buy anything"),
         ("retention", "Finished agent runs, the agent hooks log and wrong-answer reports go after 30 days"),
         ("state-sounds", "With Quiet sounds on (Voice page): soft cues for listening, an answer done and one that failed"),
         ("screen-quote", "An answer about a window shows the exact line it relied on, checked against what was sent"),
