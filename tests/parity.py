@@ -4,6 +4,7 @@
 Writes docs/PARITY.md and exits 1 when a switch is on one side only and is not
 listed in docs/parity-declared.txt (name, then a reason). Run from anywhere.
 """
+
 import re
 import sys
 from pathlib import Path
@@ -15,7 +16,7 @@ lines = (root / "packaging/linux/friday").read_text().splitlines()
 start = next(i for i, row in enumerate(lines) if row.startswith('FRIDAY_FEATURES="'))
 for row in lines[start:]:
     if row.startswith('FRIDAY_FEATURES="'):
-        row = row[len('FRIDAY_FEATURES="'):]
+        row = row[len('FRIDAY_FEATURES="') :]
     linux.append(row.split("|", 1)[0])
     if row.endswith('"'):
         break
@@ -55,7 +56,7 @@ out = [
     "|---|---|---|---|",
 ] + rows
 (root / "docs/PARITY.md").write_text("\n".join(out) + "\n")
-print("\n".join(out[-len(rows) - 2:]))
+print("\n".join(out[-len(rows) - 2 :]))
 stale = [n for n in declared if n not in names or (n in linux) == (n in windows)]
 if stale:
     print("note: declared but not a gap any more:", ", ".join(stale), file=sys.stderr)
