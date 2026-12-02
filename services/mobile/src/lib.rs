@@ -17,6 +17,7 @@ pub mod agent_opencode;
 pub mod agent_policy;
 pub mod agent_runs;
 pub mod agent_sandbox;
+pub mod agent_steer;
 pub mod auth;
 pub mod autonomy;
 pub mod backup;
