@@ -4113,6 +4113,50 @@ fn mission_cmd(args: &[String]) -> std::process::ExitCode {
     }
 }
 
+/// `friday-ctl letter read|text <file>` / `add <date> <label>` / `list`.
+fn letter(args: &[String]) -> std::process::ExitCode {
+    use friday_mobile::letter;
+    let state = friday_mobile::shell_state::ShellState::default_path();
+    let dir = state.parent().unwrap_or(std::path::Path::new("."));
+    let today = chrono::Local::now().date_naive();
+    let fail = |m: &str| {
+        eprintln!("{m}");
+        std::process::ExitCode::from(1)
+    };
+    match (args.first().map(String::as_str), args.get(1)) {
+        (Some("list"), _) => println!("{}", letter::list_text(dir, today)),
+        (Some("add"), Some(date)) => {
+            let Ok(date) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") else {
+                return fail("usage: friday-ctl letter add YYYY-MM-DD <label>");
+            };
+            if letter::add(dir, date, &args[2..].join(" ")).is_err() {
+                return fail("Couldn't keep the deadline.");
+            }
+        }
+        (Some(kind @ ("read" | "text")), Some(file)) => {
+            let Some(text) = letter::read_text(std::path::Path::new(file)) else {
+                return fail("I couldn't read any text in that file (a scan has none: this version doesn't read images).");
+            };
+            if kind == "text" {
+                println!("{}", text.chars().take(6000).collect::<String>());
+            } else {
+                let from = letter::from_line(&text);
+                let due = letter::find_due(&text);
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "from": from,
+                        "due": due.as_ref().map(|d| d.date.to_string()),
+                        "summary": letter::summary(due.as_ref(), &from),
+                    })
+                );
+            }
+        }
+        _ => return fail("usage: friday-ctl letter read|text <file> | add <date> <label> | list"),
+    }
+    std::process::ExitCode::SUCCESS
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -4261,48 +4305,4 @@ mod tests {
         assert_eq!(parse_region("100 200 640x480"), None);
         assert_eq!(parse_region(""), None);
     }
-}
-
-/// `friday-ctl letter read|text <file>` / `add <date> <label>` / `list`.
-fn letter(args: &[String]) -> std::process::ExitCode {
-    use friday_mobile::letter;
-    let state = friday_mobile::shell_state::ShellState::default_path();
-    let dir = state.parent().unwrap_or(std::path::Path::new("."));
-    let today = chrono::Local::now().date_naive();
-    let fail = |m: &str| {
-        eprintln!("{m}");
-        std::process::ExitCode::from(1)
-    };
-    match (args.first().map(String::as_str), args.get(1)) {
-        (Some("list"), _) => println!("{}", letter::list_text(dir, today)),
-        (Some("add"), Some(date)) => {
-            let Ok(date) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") else {
-                return fail("usage: friday-ctl letter add YYYY-MM-DD <label>");
-            };
-            if letter::add(dir, date, &args[2..].join(" ")).is_err() {
-                return fail("Couldn't keep the deadline.");
-            }
-        }
-        (Some(kind @ ("read" | "text")), Some(file)) => {
-            let Some(text) = letter::read_text(std::path::Path::new(file)) else {
-                return fail("I couldn't read any text in that file (a scan has none: this version doesn't read images).");
-            };
-            if kind == "text" {
-                println!("{}", text.chars().take(6000).collect::<String>());
-            } else {
-                let from = letter::from_line(&text);
-                let due = letter::find_due(&text);
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "from": from,
-                        "due": due.as_ref().map(|d| d.date.to_string()),
-                        "summary": letter::summary(due.as_ref(), &from),
-                    })
-                );
-            }
-        }
-        _ => return fail("usage: friday-ctl letter read|text <file> | add <date> <label> | list"),
-    }
-    std::process::ExitCode::SUCCESS
 }

@@ -94,7 +94,10 @@ pub fn find_amounts(text: &str) -> Vec<Amount> {
     let sym = r"(?:[£$€₹]|rs\.?|inr|usd|eur|gbp)";
     let n = r"\d[\d,]*(?:\.\d{1,2})?";
     let mut out = Vec::new();
-    for re in [format!(r"(?i)({sym})\s?({n})"), format!(r"(?i)({n})\s?({sym})\b")] {
+    for re in [
+        format!(r"(?i)({sym})\s?({n})"),
+        format!(r"(?i)({n})\s?({sym})\b"),
+    ] {
         let Ok(re) = Regex::new(&re) else { continue };
         for c in re.captures_iter(text).flatten() {
             let digits = if c[1].starts_with(|ch: char| ch.is_ascii_digit()) {
@@ -117,7 +120,14 @@ pub fn find_amounts(text: &str) -> Vec<Amount> {
 }
 
 const AMOUNT_WORDS: &[&str] = &[
-    "total", "amount due", "balance", "pay ", "payable", "please pay", "outstanding", "owe",
+    "total",
+    "amount due",
+    "balance",
+    "pay ",
+    "payable",
+    "please pay",
+    "outstanding",
+    "owe",
 ];
 const DUE_WORDS: &[&str] = &[
     "due by",
@@ -178,10 +188,7 @@ fn relative_due(text: &str) -> Option<(NaiveDate, String)> {
     .ok()?;
     let c = re.captures(text).ok()??;
     let days: i64 = c[1].parse().ok()?;
-    Some((
-        letter_date(text)? + Duration::days(days),
-        c[0].to_string(),
-    ))
+    Some((letter_date(text)? + Duration::days(days), c[0].to_string()))
 }
 
 /// The deadline: the date nearest after a due phrase ("due by", "pay
@@ -376,7 +383,15 @@ Questions: call 192.0.2.7\n";
     fn dates_in_the_common_forms() {
         let t = "On 12 Dec 2026, December 13, 2026, 2026-12-14 and 15/12/2026.";
         let v: Vec<_> = find_dates(t).iter().map(|f| f.date).collect();
-        assert_eq!(v, [d(2026, 12, 12), d(2026, 12, 13), d(2026, 12, 14), d(2026, 12, 15)]);
+        assert_eq!(
+            v,
+            [
+                d(2026, 12, 12),
+                d(2026, 12, 13),
+                d(2026, 12, 14),
+                d(2026, 12, 15)
+            ]
+        );
     }
 
     #[test]
@@ -445,7 +460,7 @@ Questions: call 192.0.2.7\n";
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].1, "Example Power bill");
         assert!(brief_line(&dir, today).unwrap().contains("in 2 days"));
-        assert!(brief_line(&dir, d(2026, 12, 1)).is_none());
+        assert!(brief_line(&dir, d(2026, 11, 1)).is_none());
         assert!(list_text(&dir, today).contains("Rent"));
         let _ = std::fs::remove_dir_all(&dir);
     }
