@@ -12,12 +12,12 @@ root = Path(__file__).resolve().parent.parent
 
 linux = []
 lines = (root / "packaging/linux/friday").read_text().splitlines()
-start = next(i for i, l in enumerate(lines) if l.startswith('FRIDAY_FEATURES="'))
-for l in lines[start:]:
-    if l.startswith('FRIDAY_FEATURES="'):
-        l = l[len('FRIDAY_FEATURES="'):]
-    linux.append(l.split("|", 1)[0])
-    if l.endswith('"'):
+start = next(i for i, row in enumerate(lines) if row.startswith('FRIDAY_FEATURES="'))
+for row in lines[start:]:
+    if row.startswith('FRIDAY_FEATURES="'):
+        row = row[len('FRIDAY_FEATURES="'):]
+    linux.append(row.split("|", 1)[0])
+    if row.endswith('"'):
         break
 
 tray_src = (root / "windows-tray/FridayTray.Core/AppSettings.cs").read_text()
@@ -25,9 +25,9 @@ block = tray_src.split("Features =", 1)[1].split("];", 1)[0]
 windows = re.findall(r'\(\s*"([a-z0-9-]+)"\s*,\s*"', block)
 
 declared = {}
-for l in (root / "docs/parity-declared.txt").read_text().splitlines():
-    if l.strip() and not l.startswith("#"):
-        name, _, why = l.strip().partition(" ")
+for row in (root / "docs/parity-declared.txt").read_text().splitlines():
+    if row.strip() and not row.startswith("#"):
+        name, _, why = row.strip().partition(" ")
         declared[name] = why
 
 names = sorted(set(linux) | set(windows))
