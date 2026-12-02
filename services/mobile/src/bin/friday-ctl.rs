@@ -2176,6 +2176,31 @@ async fn main() -> std::process::ExitCode {
         }
         return std::process::ExitCode::SUCCESS;
     }
+    // The last failure's cause and the one step to take: `fix-it`. Runs nothing.
+    if raw.first().map(String::as_str) == Some("fix-it") {
+        if !friday_mobile::features::on("fix-it") {
+            println!("friday fix-it is turned off (friday feature fix-it on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let json: serde_json::Value = std::fs::read_to_string(&state)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let last = &json["last_goal"];
+        let failed = matches!(
+            last["outcome"].as_str(),
+            Some("failed") | Some("recoverable")
+        );
+        match last["error"].as_str().filter(|_| failed) {
+            Some(e) => {
+                let (cause, step) = friday_mobile::failures::fix_it(e);
+                println!("What went wrong: {cause}\nWhat to do: {step}");
+            }
+            None => println!("The last ask did not fail, so there is nothing to fix."),
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
     // What happened lately and what changed just before: `why [--hours N]`.
     if raw.first().map(String::as_str) == Some("why") {
         if !friday_mobile::features::on("why") {
