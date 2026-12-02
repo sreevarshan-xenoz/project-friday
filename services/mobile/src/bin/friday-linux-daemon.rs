@@ -638,6 +638,7 @@ async fn main() {
         .map(std::path::Path::to_path_buf)
         .unwrap_or_default();
     friday_mobile::unit_watch::start(state_dir.clone());
+    friday_mobile::win_watch::start(state_dir.clone());
     friday_mobile::pressure_watch::start(state_dir);
 
     // Mark state `running` and publish once for the shell's first read.

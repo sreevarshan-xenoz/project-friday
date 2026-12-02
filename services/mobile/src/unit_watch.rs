@@ -142,6 +142,14 @@ pub fn append_pressure(dir: &Path, resource: &str, culprit: Option<&str>, now: i
     );
 }
 
+/// An incident from the Windows event log (`crash` or `failed`; scope `app` or `system`).
+pub fn append_event(dir: &Path, name: &str, scope: &str, kind: &str, ts: i64) {
+    append_line(
+        dir,
+        serde_json::json!({"ts": ts, "unit": name, "scope": scope, "kind": kind}),
+    );
+}
+
 fn append_line(dir: &Path, line: serde_json::Value) {
     static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
@@ -198,10 +206,10 @@ pub fn report(dir: &Path, since: i64) -> String {
             out.push(format!("{when}  the computer waited for {r}{who}"));
             continue;
         }
-        let what = if v["kind"] == "crash-loop" {
-            "keeps failing"
-        } else {
-            "failed"
+        let what = match v["kind"].as_str() {
+            Some("crash-loop") => "keeps failing",
+            Some("crash") => "crashed",
+            _ => "failed",
         };
         out.push(format!(
             "{when}  {} ({}) {what}",
