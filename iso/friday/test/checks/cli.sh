@@ -2930,6 +2930,75 @@ contains "and by the other bind's own words" "$kc" "Clipboard history"
 dk=$(HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor 2>&1 || true)
 contains "doctor warns about the clash" "$dk" "something else is bound to Super+Alt+V, Super+Y too"
 rm -f "$S/hyprctl"
+
+echo "config-guard (Hyprland last-good copy and revert)"
+cat >"$S/hyprctl" <<STUB
+#!/bin/bash
+echo "hyprctl \$*" >>"$LOG"
+if [[ "\$*" == "configerrors" ]]; then
+  [ -n "\${HYPR_CFG_ERR:-}" ] && printf '%s\n' "\$HYPR_CFG_ERR"
+  exit 0
+fi
+exit 0
+STUB
+chmod +x "$S/hyprctl"
+mkdir -p "$HOME/.config/hypr/custom"
+printf 'general = { gaps_in = 4 }\n' >"$HOME/.config/hypr/hyprland.lua"
+printf 'rounding = 8\n' >"$HOME/.config/hypr/custom/look.conf"
+printf '\x89PNG\x00\x01\x02' >"$HOME/.config/hypr/wall.bin"
+dd if=/dev/zero bs=1024 count=2100 2>/dev/null | tr '\0' 'x' >"$HOME/.config/hypr/huge.txt"
+rm -rf "$state"/hypr-*
+refuse "config-guard save refuses when Hyprland is not running" env -u HYPRLAND_INSTANCE_SIGNATURE bash "$F" config-guard save
+out=$(HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" config-guard save)
+contains "config-guard save copies good config" "$out" "Saved Hyprland config"
+[ -f "$state/hypr-last-good/hyprland.lua" ] && [ -f "$state/hypr-last-good/custom/look.conf" ] \
+  && pass "last-good keeps nested text config files" || fail "last-good missing saved config files"
+[ ! -e "$state/hypr-last-good/wall.bin" ] && [ ! -e "$state/hypr-last-good/huge.txt" ] \
+  && pass "last-good skips binary and >2MB files" || fail "last-good copied binary or >2MB file"
+printf 'general = { broken_syntax\n' >"$HOME/.config/hypr/hyprland.lua"
+refuse "config-guard save blocks when configerrors are present" env HYPRLAND_INSTANCE_SIGNATURE=test HYPR_CFG_ERR="Config error in hyprland.lua" bash "$F" config-guard save
+contains "blocked save keeps earlier last-good copy" "$(cat "$state/hypr-last-good/hyprland.lua")" "gaps_in = 4"
+out=$(HYPRLAND_INSTANCE_SIGNATURE=test HYPR_CFG_ERR="Config error in hyprland.lua" bash "$F" config-guard status)
+contains "config-guard status reports errors" "$out" "has errors"
+contains "config-guard status says when last-good was saved" "$out" "last-good saved"
+out=$(bash "$F" config-guard diff)
+contains "config-guard diff shows diff -ru output" "$out" "broken_syntax"
+: >"$LOG"
+out=$(HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" config-guard revert)
+contains "revert without --yes shows diff" "$out" "broken_syntax"
+contains "revert without --yes asks for --yes" "$out" "friday config-guard revert --yes"
+contains "revert without --yes changes nothing" "$(cat "$HOME/.config/hypr/hyprland.lua")" "broken_syntax"
+if grep -q "hyprctl reload" "$LOG" || compgen -G "$state/hypr-broken-*" >/dev/null; then
+  fail "revert without --yes reloaded or backed up"
+else
+  pass "revert without --yes neither reloads nor backs up"
+fi
+: >"$LOG"
+out=$(HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" config-guard revert --yes)
+contains "revert --yes says where it backed up" "$out" "Backed up current config to"
+contains "revert --yes says it restored" "$out" "Restored last-good Hyprland config"
+contains "revert --yes restores last-good over config" "$(cat "$HOME/.config/hypr/hyprland.lua")" "gaps_in = 4"
+broken_dir=$(compgen -G "$state/hypr-broken-*" | head -n1 || true)
+[ -n "$broken_dir" ] && grep -q "broken_syntax" "$broken_dir/hyprland.lua" 2>/dev/null \
+  && pass "revert --yes backs up broken config before overwriting" || fail "revert --yes did not back up broken config"
+contains "revert --yes runs hyprctl reload" "$(cat "$LOG")" "hyprctl reload"
+printf 'general = { gaps_in = 6 }\n' >"$HOME/.config/hypr/hyprland.lua"
+out=$(HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor --quick 2>&1 || true)
+contains "doctor reports OK and saved time" "$out" "Hyprland config: OK (last-good saved"
+contains "doctor refreshes last-good when error-free and changed" "$(cat "$state/hypr-last-good/hyprland.lua")" "gaps_in = 6"
+printf 'general = { gaps_in = 8 }\n' >"$HOME/.config/hypr/hyprland.lua"
+HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" brief >/dev/null
+contains "brief refreshes last-good when error-free and changed" "$(cat "$state/hypr-last-good/hyprland.lua")" "gaps_in = 8"
+printf 'general = { oops\n' >"$HOME/.config/hypr/hyprland.lua"
+HYPRLAND_INSTANCE_SIGNATURE=test HYPR_CFG_ERR="syntax error" bash "$F" brief >/dev/null || true
+contains "brief does not overwrite last-good when errors exist" "$(cat "$state/hypr-last-good/hyprland.lua")" "gaps_in = 8"
+out=$(HYPRLAND_INSTANCE_SIGNATURE=test HYPR_CFG_ERR="syntax error" bash "$F" doctor --quick 2>&1 || true)
+contains "doctor reports errors and diff/revert hint" "$out" "has errors: friday config-guard diff / revert"
+bash "$F" feature config-guard off >/dev/null
+contains "config-guard switch turns it off" "$(bash "$F" config-guard status)" "turned off"
+bash "$F" feature config-guard on >/dev/null
+rm -rf "$HOME/.config/hypr" "$S/hyprctl" "$state"/hypr-*
+
 # Every command `friday` takes is in its help (the Settings Commands page), apart from aliases and internal ones.
 hl=$(bash "$F" help)
 missing="" n=0
