@@ -2,6 +2,14 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.16.0
+- FRIDAY hears the moment one of your services fails (systemd tells it) and when the computer really struggles (the kernel tells it), and says so once. friday incidents lists them; friday why puts what went wrong in time order next to what changed just before (updates, crashes).
+- friday self-fix (off until you turn it on) restarts a few harmless user services, like sound, when they fail, checks, and tells you; every restart is in friday ledger.
+- friday look-into "<topic>" looks into something in the background and leaves one report in friday research inbox; nothing pops up.
+- friday self: one page about FRIDAY from its own records (last model, how much it does alone, what went wrong this week, what it cannot see). friday wishes: at most two things it could use, with a count behind each, the free way first; one a week at most, only in the brief, a no is kept 30 days.
+- After friday undo, FRIDAY says it got that wrong and keeps the lesson.
+- FRIDAY Settings has Activity and Memory pages (what it did, what failed, research reports, each remembered fact with Forget), and panic and self-fix switches on Permissions. The Windows Features page lists more switches and has pills for the ledger, About FRIDAY and research reports.
+- If the background program ever hangs, systemd restarts it (daemon-watchdog); the failure, pressure and mission switches now work without a restart.
 ## 0.15.0
 - friday mission <goal> --until 7d: a goal FRIDAY keeps working on for days, looking every few hours, doing only what can be taken back and keeping notes (friday mission list, notes <id>, done <id>).
 - Hearing: friday voice hear lists other speech-to-text engines, each opt-in. friday voice hear setup parakeet is the one FRIDAY recommends (most accurate here); moonshine is the lightest. Whisper stays the default.
