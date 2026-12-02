@@ -142,6 +142,15 @@ pub fn append_pressure(dir: &Path, resource: &str, culprit: Option<&str>, now: i
     );
 }
 
+/// A program that crashed (systemd-coredump): its name, signal and package.
+#[cfg(target_os = "linux")]
+pub fn append_crash(dir: &Path, program: &str, signal: &str, package: Option<&str>, ts: i64) {
+    append_line(
+        dir,
+        serde_json::json!({"ts": ts, "kind": "crash", "program": program, "signal": signal, "package": package}),
+    );
+}
+
 fn append_line(dir: &Path, line: serde_json::Value) {
     static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
@@ -196,6 +205,16 @@ pub fn report(dir: &Path, since: i64) -> String {
                 .as_str()
                 .map_or(String::new(), |c| format!(" (most waiting: {c})"));
             out.push(format!("{when}  the computer waited for {r}{who}"));
+            continue;
+        }
+        if v["kind"] == "crash" {
+            let pkg = v["package"]
+                .as_str()
+                .map_or(String::new(), |p| format!(" (package {p})"));
+            out.push(format!(
+                "{when}  {} crashed{pkg}",
+                v["program"].as_str().unwrap_or("?")
+            ));
             continue;
         }
         let what = if v["kind"] == "crash-loop" {
