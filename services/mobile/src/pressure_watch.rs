@@ -110,7 +110,7 @@ pub fn some_avg10(text: &str) -> Option<f32> {
 /// Where the user's programs live in the cgroup tree: their systemd user
 /// manager (apps, terminals and their children, the session).
 #[cfg(target_os = "linux")]
-fn user_tree() -> Option<PathBuf> {
+pub fn user_tree() -> Option<PathBuf> {
     let uid = unsafe { libc::getuid() };
     let p = PathBuf::from(format!(
         "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service"

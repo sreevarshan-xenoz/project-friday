@@ -69,6 +69,7 @@ pub mod self_card;
 pub mod session;
 pub mod shell_state;
 pub mod show_me;
+pub mod slow;
 pub mod speech;
 pub mod standing;
 pub mod system_tool;
