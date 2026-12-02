@@ -128,6 +128,8 @@ if [[ "\$1" == letter ]]; then
     text) cat "\$3" ;;
     list) echo 'No letter deadlines kept' ;;
   esac
+  exit 0
+fi
 if [[ "\$1" == daily ]]; then
   printf 'friday-ctl-daily %s\n' "\$*" >> "$LOG"
   if [ -n "\${DAILY_REPORT:-}" ]; then
