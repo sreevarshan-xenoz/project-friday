@@ -387,9 +387,7 @@ mod tests {
 
     #[test]
     fn entries_and_undos_older_than_thirty_days_are_ignored() {
-        let mut entries: Vec<Entry> = (0..10)
-            .map(|_| entry("terminal", "ls -la", 31))
-            .collect();
+        let mut entries: Vec<Entry> = (0..10).map(|_| entry("terminal", "ls -la", 31)).collect();
         entries.push(entry("terminal", "ls -la", 2));
         let undos = vec![undo("terminal", "ls -la", "", 35)];
         let rows = summarize(&entries, &undos, NOW);
@@ -421,8 +419,14 @@ mod tests {
         )
         .unwrap();
         let out = report(&d, NOW);
-        assert!(out.contains("terminal / mkdir: clean: 10 runs, no undo"), "{out}");
-        assert!(out.contains("desktop / move_window: undone 1 of 1"), "{out}");
+        assert!(
+            out.contains("terminal / mkdir: clean: 10 runs, no undo"),
+            "{out}"
+        );
+        assert!(
+            out.contains("desktop / move_window: undone 1 of 1"),
+            "{out}"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

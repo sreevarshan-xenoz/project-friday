@@ -8876,6 +8876,7 @@ $offer"
     # Preview first; apply moves, undo puts back.
     shift
     exec friday-ctl tidy "$@"
+    ;;
   power-profile)
     # Off until turned on: a flag file, like self-fix.
     f="${XDG_CONFIG_HOME:-$HOME/.config}/friday/power-profile"
@@ -8979,6 +8980,7 @@ In three to five short lines say what you would look at, what you might change (
     # Disk SMART health, read-only (never uses sudo).
     shift
     exec friday-ctl disk-health "$@"
+    ;;
   calendar)
     # Events from the local .ics files, read only.
     shift

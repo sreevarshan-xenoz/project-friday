@@ -147,7 +147,10 @@ pub fn load_or_init(state_dir: &Path, now: i64) -> State {
 
 /// Writes `know.json` atomically, owner-only on Unix.
 pub fn save(state_dir: &Path, state: &State) -> std::io::Result<()> {
-    write_atomic(&file(state_dir), serde_json::to_string_pretty(state)?.as_bytes())
+    write_atomic(
+        &file(state_dir),
+        serde_json::to_string_pretty(state)?.as_bytes(),
+    )
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -200,7 +203,9 @@ fn check_plain(text: &str, max_len: usize) -> Result<(), String> {
         return Err("Please provide a non-empty answer.".into());
     }
     if text.contains('\n') || text.contains('\r') || text.chars().count() > max_len {
-        return Err(format!("Keep your answer to one line under {max_len} characters."));
+        return Err(format!(
+            "Keep your answer to one line under {max_len} characters."
+        ));
     }
     if friday_goal_execution::mask_secrets(text).0 != text {
         return Err("Please don't put a secret or key here.".into());
@@ -228,9 +233,7 @@ fn parse_quiet(raw: &str) -> Result<Option<[u32; 2]>, String> {
     if matches!(t.as_str(), "off" | "none" | "no") {
         return Ok(None);
     }
-    let parts = t
-        .split_once('-')
-        .or_else(|| t.split_once(" to "));
+    let parts = t.split_once('-').or_else(|| t.split_once(" to "));
     if let Some((a, b)) = parts {
         if let (Some(from), Some(to)) = (parse_hour(a), parse_hour(b)) {
             return Ok(Some([from, to]));
@@ -295,8 +298,7 @@ fn apply_private(path: &Path, items: &[String]) -> Result<(), String> {
     } else {
         lines.join("\n") + "\n"
     };
-    write_atomic(path, out.as_bytes())
-        .map_err(|e| format!("Couldn't save {}: {e}", path.display()))
+    write_atomic(path, out.as_bytes()).map_err(|e| format!("Couldn't save {}: {e}", path.display()))
 }
 
 fn apply_answer(targets: &Targets, id: &str, text: &str, today: &str) -> Result<String, String> {
@@ -304,8 +306,13 @@ fn apply_answer(targets: &Targets, id: &str, text: &str, today: &str) -> Result<
         "name" => {
             let name = clean_prefixed(text, &["my name is ", "call me ", "i'm ", "i am "]);
             check_plain(name, 80)?;
-            crate::about::remember_at(&targets.memory, &[format!("My name is {name}")], today)
-                .map_err(|e| format!("Couldn't save memory.md: {e}"))?;
+            crate::about::remember_at(
+                &targets.memory,
+                &[format!("My name is {name}")],
+                today,
+                "you said",
+            )
+            .map_err(|e| format!("Couldn't save memory.md: {e}"))?;
             Ok(name.to_string())
         }
         "length" => {
@@ -341,6 +348,7 @@ fn apply_answer(targets: &Targets, id: &str, text: &str, today: &str) -> Result<
                 &targets.memory,
                 &[format!("My preferred language is {lang}")],
                 today,
+                "you said",
             )
             .map_err(|e| format!("Couldn't save memory.md: {e}"))?;
             Ok(lang.to_string())
@@ -351,7 +359,10 @@ fn apply_answer(targets: &Targets, id: &str, text: &str, today: &str) -> Result<
 
 fn unknown_id(id: &str) -> String {
     let ids: Vec<&str> = QUESTIONS.iter().map(|q| q.id).collect();
-    format!("Unknown question \"{id}\". Choose one of: {}.", ids.join(", "))
+    format!(
+        "Unknown question \"{id}\". Choose one of: {}.",
+        ids.join(", ")
+    )
 }
 
 /// Formats one answered preference as a plain rule.
@@ -427,7 +438,12 @@ pub fn status(state_dir: &Path, now: i64) -> String {
     let mut out = Vec::new();
     let rules: Vec<String> = QUESTIONS
         .iter()
-        .filter_map(|q| state.answers.get(q.id).map(|v| format!("- {}", rule_for(q.id, v))))
+        .filter_map(|q| {
+            state
+                .answers
+                .get(q.id)
+                .map(|v| format!("- {}", rule_for(q.id, v)))
+        })
         .collect();
     if rules.is_empty() {
         out.push("What I know about you: nothing set yet.".to_string());
@@ -585,7 +601,10 @@ mod tests {
         // 1. Name -> memory.md
         answer_to(&state_dir, &targets, "name", "Ada", day2).unwrap();
         let mem = std::fs::read_to_string(&targets.memory).unwrap();
-        assert!(crate::about::facts(&mem).contains(&"My name is Ada".to_string()), "{mem}");
+        assert!(
+            crate::about::facts(&mem).contains(&"My name is Ada".to_string()),
+            "{mem}"
+        );
 
         // Changing name replaces the old one cleanly via about.rs subject().
         answer_to(&state_dir, &targets, "name", "Grace", day2).unwrap();
@@ -608,7 +627,14 @@ mod tests {
         assert_eq!(store.quiet, Some([22, 7]));
 
         // 4. Never-touch folders/apps -> private-windows
-        answer_to(&state_dir, &targets, "private", "~/Secrets, KeepassXC", day2).unwrap();
+        answer_to(
+            &state_dir,
+            &targets,
+            "private",
+            "~/Secrets, KeepassXC",
+            day2,
+        )
+        .unwrap();
         let pw = std::fs::read_to_string(&targets.private_windows).unwrap();
         assert!(pw.contains("never ~/Secrets"), "{pw}");
         assert!(pw.contains("never KeepassXC"), "{pw}");

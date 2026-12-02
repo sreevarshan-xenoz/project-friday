@@ -151,8 +151,7 @@ pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
     }
 
     if crate::features::on("letter-reader") {
-        if let Some(line) =
-            crate::letter::brief_line(state_dir, chrono::Local::now().date_naive())
+        if let Some(line) = crate::letter::brief_line(state_dir, chrono::Local::now().date_naive())
         {
             lines.push(line);
         }
@@ -176,6 +175,9 @@ pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
     }
 
     if let Some(line) = crate::know::brief_line(state_dir, now) {
+        lines.push(line);
+    }
+
     if let Some(line) = Local
         .timestamp_opt(now, 0)
         .single()
@@ -367,10 +369,14 @@ pub fn daily(state_dir: &Path, now: i64, force: bool) -> Option<String> {
                 ));
             }
             Status::Failed if r.ended.is_some_and(|e| e >= since && e <= now) => {
-                finished_or_failed.push(format!("{who} couldn't finish \"{}\".", piece(&r.request)));
+                finished_or_failed
+                    .push(format!("{who} couldn't finish \"{}\".", piece(&r.request)));
             }
             Status::WaitingForYou => {
-                waiting.push(format!("{who} is waiting for you on \"{}\".", piece(&r.request)));
+                waiting.push(format!(
+                    "{who} is waiting for you on \"{}\".",
+                    piece(&r.request)
+                ));
             }
             _ => {}
         }
@@ -633,7 +639,10 @@ mod tests {
         )
         .unwrap();
         let with_ans = daily(&d, now, false).expect("report with answer");
-        assert!(with_ans.contains("1 question answered today."), "{with_ans}");
+        assert!(
+            with_ans.contains("1 question answered today."),
+            "{with_ans}"
+        );
 
         // Finished or failed run triggers the report.
         let d2 = dir("daily-run");
@@ -647,13 +656,19 @@ mod tests {
         )
         .unwrap();
         let with_run = daily(&d2, now, false).expect("report with failed run");
-        assert!(with_run.contains("couldn't finish \"fix tests\""), "{with_run}");
+        assert!(
+            with_run.contains("couldn't finish \"fix tests\""),
+            "{with_run}"
+        );
 
         // Open promise triggers the report.
         let d3 = dir("daily-promise");
         crate::promises::make(&d3, "p1", "look into \"rust\"", now + 900);
         let with_prom = daily(&d3, now, false).expect("report with promise");
-        assert!(with_prom.contains("Open promise: look into \"rust\"."), "{with_prom}");
+        assert!(
+            with_prom.contains("Open promise: look into \"rust\"."),
+            "{with_prom}"
+        );
 
         // Ledger entry triggers the report.
         let d4 = dir("daily-ledger");
@@ -690,7 +705,8 @@ mod tests {
         // Second day: asks once.
         let b2 = text(&d, &d.join("none.json"), day2 - 3600, day2);
         assert!(
-            b2.contains("A question, only if you want: ") && b2.contains("(friday know answer name ...)"),
+            b2.contains("A question, only if you want: ")
+                && b2.contains("(friday know answer name ...)"),
             "{b2}"
         );
         // Same day again: not asked a second time.
