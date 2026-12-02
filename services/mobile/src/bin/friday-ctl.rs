@@ -4499,6 +4499,47 @@ fn mission_cmd(args: &[String]) -> std::process::ExitCode {
                 }
             }
         }
+        "wait" => {
+            use friday_mobile::wait_park::{park, Condition};
+            let (Some(id), Some(step), Some(kind)) = (args.get(1), args.get(2), args.get(3)) else {
+                eprintln!("usage: friday mission wait <id> <step> file <path>|unit <name>|person");
+                return ExitCode::from(2);
+            };
+            let arg = args.get(4).cloned().unwrap_or_default();
+            let on = match (kind.as_str(), arg.is_empty()) {
+                ("file", false) => Condition::FileExists(arg),
+                ("unit", false) => Condition::UnitActive(arg),
+                ("person", _) => Condition::PersonAnswers,
+                _ => {
+                    eprintln!("usage: friday mission wait <id> <step> file <path>|unit <name>|person");
+                    return ExitCode::from(2);
+                }
+            };
+            if !friday_mobile::features::on("wait-parking") {
+                println!("Wait parking is turned off (friday feature wait-parking on).");
+                return ExitCode::SUCCESS;
+            }
+            let Some(m) = store
+                .tasks
+                .iter_mut()
+                .find(|t| &t.id == id)
+                .and_then(|t| t.mission.as_mut())
+            else {
+                eprintln!("No mission {id}. See: friday mission");
+                return ExitCode::FAILURE;
+            };
+            park(&mut m.waits, step, on, now);
+            match store.save(&path) {
+                Ok(()) => {
+                    println!("Parked \"{step}\"; the rest carries on (friday mission list).");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("Could not save: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         "card" | "consent" => {
             let Some(id) = args.get(1) else {
                 eprintln!("usage: friday mission card <id>   |   friday mission consent <id> web-search|screen-text|off");

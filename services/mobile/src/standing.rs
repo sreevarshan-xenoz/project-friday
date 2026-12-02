@@ -203,6 +203,9 @@ pub struct Mission {
     /// long as the mission and `friday panic` or private mode ends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consent: Option<String>,
+    /// Steps parked until something is there (`friday mission wait`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits: Vec<crate::wait_park::Waiting>,
 }
 
 /// What a mission can be given leave to use without asking each look. Never
@@ -290,6 +293,9 @@ Standing consent: {consent}",
             .push(one.chars().take(MISSION_NOTE_CHARS).collect());
         while self.steer.len() > MISSION_STEER {
             self.steer.remove(0);
+        }
+        for n in crate::wait_park::answered(&mut self.waits) {
+            self.note(&n);
         }
         true
     }
@@ -773,6 +779,18 @@ pub fn tick(
     };
     let cap = store.daily_cap.unwrap_or(DEFAULT_DAILY_CAP);
     for t in &mut store.tasks {
+        if let Some(m) = t.mission.as_mut().filter(|m| !m.waits.is_empty()) {
+            if crate::features::on("wait-parking") {
+                for n in crate::wait_park::sweep(
+                    &mut m.waits,
+                    now_ts,
+                    m.until,
+                    &crate::wait_park::unit_is_active,
+                ) {
+                    m.note(&n);
+                }
+            }
+        }
         if let Trigger::BatteryBelow { percent } = t.trigger {
             let low = battery.is_some_and(|b| !b.charging && b.percent < percent);
             if !low && battery.is_some() {
@@ -1219,8 +1237,20 @@ pub fn mission_prompt(task: &Task) -> String {
             )
         })
         .unwrap_or_default();
+    let parked = task
+        .mission
+        .as_ref()
+        .filter(|m| !m.waits.is_empty())
+        .map(|m| {
+            let lines: Vec<String> = m.waits.iter().map(|w| format!("- {}", w.describe(chrono::Local::now().timestamp()))).collect();
+            format!(
+                "These steps are parked until what they need is there; do not do them or work around the wait, carry on with the others:\n{}\n",
+                lines.join("\n")
+            )
+        })
+        .unwrap_or_default();
     format!(
-        "This is a mission FRIDAY keeps working on over days: {}\nWhat was noted on earlier looks:\n{before}\n{told}Look at where things stand now and do the next useful step, only what can be undone. If nothing is needed, say so. Answer in one or two plain sentences: what you did or found.",
+        "This is a mission FRIDAY keeps working on over days: {}\nWhat was noted on earlier looks:\n{before}\n{told}{parked}Look at where things stand now and do the next useful step, only what can be undone. If nothing is needed, say so. Answer in one or two plain sentences: what you did or found.",
         task.goal
     )
 }
@@ -1316,7 +1346,7 @@ pub fn mission_report(store: &Store, now: i64) -> String {
                 None => "until you say done".to_string(),
             };
             let state = if t.paused { "paused" } else { "active" };
-            format!(
+            let head = format!(
                 "{}  {}  ({}, {}, {} look(s), {} note(s))",
                 t.id,
                 t.goal,
@@ -1324,13 +1354,16 @@ pub fn mission_report(store: &Store, now: i64) -> String {
                 ends,
                 t.runs,
                 m.notes.len()
-            )
+            );
+            m.waits.iter().fold(head, |acc, w| {
+                format!("{acc}\n    {}", w.describe(now))
+            })
         })
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn human_span(secs: i64) -> String {
+pub(crate) fn human_span(secs: i64) -> String {
     if secs >= 86_400 {
         format!("{} day(s)", secs / 86_400)
     } else if secs >= 3600 {
