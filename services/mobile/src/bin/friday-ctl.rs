@@ -2040,6 +2040,20 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("presence") {
         return presence_cmd(&raw[1..]);
     }
+    // After `friday undo`: keep what was undone as a lesson, say one line.
+    if raw.first().map(String::as_str) == Some("lesson-undone") {
+        if !friday_mobile::features::on("owning-mistakes") {
+            return std::process::ExitCode::SUCCESS;
+        }
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let path = state.with_file_name("lessons.jsonl");
+        let said = friday_goal_execution::mask_secrets(&raw[1..].join(" ")).0;
+        let line = friday_mobile::lessons::owned(&path, chrono::Local::now().timestamp(), &said);
+        if !line.is_empty() {
+            println!("{line}");
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
     // What FRIDAY could use, from its own counts: `wishes [no <id>]`.
     if raw.first().map(String::as_str) == Some("wishes") {
         if !friday_mobile::features::on("wish-list") {

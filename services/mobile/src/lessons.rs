@@ -139,6 +139,17 @@ pub fn learn(
     save(path, &all)
 }
 
+/// The person undid something FRIDAY did (`friday undo`): keeps it as a
+/// lesson and returns the one first-person line to say. `said` is what was
+/// done, already masked.
+pub fn owned(path: &Path, now: i64, said: &str) -> String {
+    let said = short(said);
+    if said.is_empty() || learn(path, now, &said, false, "the person undid it", None).is_err() {
+        return String::new();
+    }
+    format!("I got that wrong: you undid \"{said}\". I have kept it as a lesson and will bring it up the next time I am asked something like it.")
+}
+
 /// Whether a lesson comes back for an ask about `project`: one kept for a
 /// project goes only with that project (or an ask naming none). Learning is
 /// stricter: a lesson is refreshed or closed only by an ask about its own
@@ -178,6 +189,16 @@ mod tests {
         std::env::temp_dir()
             .join(format!("friday-lessons-{}", uuid::Uuid::new_v4()))
             .join("lessons.jsonl")
+    }
+
+    #[test]
+    fn an_undo_is_owned_and_kept_as_a_lesson() {
+        let p = tmp();
+        let line = owned(&p, 1_000, "set the volume to 80%");
+        assert!(line.starts_with("I got that wrong: you undid"), "{line}");
+        let back = recall(&p, 2_000, "set the volume to 80% please", None);
+        assert!(back[0].contains("the person undid it"), "{back:?}");
+        assert_eq!(owned(&p, 1_000, "  "), "");
     }
 
     #[test]
