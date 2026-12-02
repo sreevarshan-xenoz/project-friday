@@ -3236,6 +3236,11 @@ contains "setup kokoro installs the expressive voice" "$(cat "$LOG")" "friday-ct
 : >"$LOG.argv"; bash "$F" guard "make test" --every 5m >/dev/null 2>&1
 contains "friday guard reaches friday-ctl with the command" "$(cat "$LOG.argv")" "guard make test --every 5m"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday guard"
+bash "$F" watch https://example.com/releases --every 2h >/dev/null 2>&1
+contains "friday watch <url> reaches friday-ctl page-watch" "$(tail -n1 "$LOG.argv")" "page-watch https://example.com/releases --every 2h"
+bash "$F" watch stop t3 >/dev/null 2>&1
+contains "friday watch stop <id> stops a page watch" "$(tail -n1 "$LOG.argv")" "page-watch stop t3"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday watch"
 : >"$LOG"; bash "$F" voice speak setup >/dev/null
 contains "setup with no name installs Pocket, the default voice (tiny voca under 4 GB)" "$(cat "$LOG")" "friday-ctl-say --setup pocket"
 : >"$LOG"; bash "$F" voice speak setup tinyvoca >/dev/null

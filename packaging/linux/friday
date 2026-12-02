@@ -165,6 +165,7 @@ Autonomous Agent & Cognitive Loop:
   friday incidents [--days N]      Services that failed (FRIDAY sees it the moment it happens and says so once)
   friday ledger [--days N]         What FRIDAY did without asking (at friday autonomy act); files it wrote: friday undo
   friday guard "<command>" [--every 10m] [--then "<goal>"]  When your check starts failing (a build, a test), FRIDAY says so once and starts on it
+  friday watch <url> [--every 6h]  Tell me when a web page changes (a price, a release page, a notice); friday watch list, stop <id>; it only looks
   friday mission "<goal>" [--until 7d] [--every 3h] [--plan]  A goal FRIDAY keeps working on for days, with notes (friday mission list, notes <id>, say <id> <change>, done <id>)
   friday presence                  What FRIDAY thinks you are doing now: working in an app, on a call, away
   friday quiet [on|off|toggle]     Quiet contract: the pet hides, no bubbles, no spoken answers (Super+Alt+Z)
@@ -5794,6 +5795,7 @@ hear-engines|Choose another speech-to-text engine than whisper (friday voice hea
 voice-conversation|Conversation mode: after a spoken answer FRIDAY listens twelve seconds with no chime and goes on until you say thanks or stay quiet (friday voice conversation on)
 tell-as-it-happens|At the do-and-tell level FRIDAY shows a short notice when it does something without asking (not on a call or in quiet; at most one every few seconds)
 guard|friday guard <command> --every 10m: when your own check (a build, a test) starts failing FRIDAY says so once and starts on it, doing only what can be undone; the command is yours, typed by you, and FRIDAY's models cannot add one
+page-watch|friday watch <url> --every 6h: FRIDAY looks at a web page now and then and tells you when its text changes, naming a changed line or two; it only reads (up to 20 pages, never in private mode, never your own network) and every look is in friday sent
 daemon-watchdog|If FRIDAY's background program ever hangs, systemd restarts it by itself (it reports in every 30 seconds; the line is in its unit, remove it to undo)
 pressure-watch|FRIDAY hears when the computer really struggles (programs waiting a quarter of the time for memory, half for the disk, told by the kernel; nothing is polled), names the program that waited most, and says so at most every half hour; friday incidents lists them; it only reads
 self-fix|When a harmless user service (sound, portals, notification daemons) fails FRIDAY restarts it, looks again 20 seconds later and tells you which way it went: at most twice an hour per service, never again after two restarts that did not help, never a system service, never as root, sound services wait while you are on a call; off until you run friday self-fix on; every restart is a ledger line
@@ -8246,7 +8248,9 @@ $offer"
     # friday watch region (drag an area) | stop. The command in a kitty
     # window is watched from the Super+Y menu.
     case "${2:-region}" in
-      stop) exec friday-ctl watch stop ;;
+      # A web page (standing task, no model): friday watch <url>, list, stop <id>.
+      http://*|https://*|list) shift; exec friday-ctl page-watch "$@" ;;
+      stop) if [ -n "${3:-}" ]; then shift; exec friday-ctl page-watch "$@"; fi; exec friday-ctl watch stop ;;
       region)
         command -v slurp >/dev/null 2>&1 && command -v grim >/dev/null 2>&1 \
           || { echo "friday watch needs slurp and grim" >&2; exit 1; }
@@ -8278,7 +8282,7 @@ $offer"
         else
           echo "Watching. I'll tell you when the \"$*\" window closes. Stop: friday watch stop"
         fi ;;
-      *) echo "Usage: friday watch [region|until <command>|gone <title words>|stop]" >&2; exit 2 ;;
+      *) echo "Usage: friday watch [region|until <command>|gone <title words>|<url> [--every 6h]|list|stop [id]]" >&2; exit 2 ;;
     esac
     ;;
   show)
