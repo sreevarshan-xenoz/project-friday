@@ -169,6 +169,7 @@ Autonomous Agent & Cognitive Loop:
   friday slow                      Why is my computer slow? What is waiting (processor, memory, disk), who waited most, what is busiest; it only looks
   friday tidy [apply|undo] [folder]  Sort loose files in Downloads into folders by kind: preview first, apply moves them, undo puts them back; never deletes or overwrites
   friday disk-health               Each disk's SMART health (healthy, watch, back up now, or how to allow it); read-only, never uses sudo
+  friday fix-it                    Says what went wrong in the last failed ask and the one step to take (runs nothing)
   friday why [--hours N]           What went wrong lately and what changed just before: errors, crashes, updates, failed services, in time order
   friday incidents [--days N]      Services that failed (FRIDAY sees it the moment it happens and says so once)
   friday character [none|dry|warm|terse|status]  A fixed temperament for how answers are worded (default none); facts, asking and limits never change
@@ -6040,6 +6041,7 @@ self-card|friday self is one page in the first person built only from FRIDAY's o
 downloads-tidy|friday tidy previews, then (friday tidy apply) moves loose files in Downloads older than a day into Images, Documents, Archives, Videos, Audio and Programs folders inside it; never folders, hidden or half-downloaded files, never over a file already there, never deletes; friday tidy undo puts the last run back
 calendar|friday calendar lists events from the .ics files (or folders of them) named in the calendars file in the friday config folder, one path a line; the brief says what is left today (three at most); it only reads titles, times and places, never descriptions or attendees, and needs no account
 meeting-heads-up|One notification ten minutes before a timed event in your calendar files (title and time only), once per event, held in quiet hours and quiet mode; all-day events never notify
+fix-it|friday fix-it says in plain words why the last ask or agent run failed (no AI key, model down, limit reached, no screen permission, window gone, timeout, private mode, offline) and the one step to take; it only reads the last result and runs nothing
 why|friday why [--hours N] lists, in time order and with secrets masked, the errors in your journal (kernel ones that explain a freeze, like running out of memory, a graphics card hang or disk errors, are named in plain words), crashes, package updates, failed services and what FRIDAY saw, and says "likely" when the first problem came within half an hour of an update; it only reads logs
 crash-watch|FRIDAY hears when a program crashes (systemd-coredump writes it to the journal; nothing is polled), says which package it belongs to and whether an update came shortly before (likely, not proof), once per program an hour and at most four notices an hour, never on a call or in quiet; friday incidents lists them; it only reads
 failure-watch|FRIDAY hears the moment a service on your computer fails (systemd tells it; nothing is polled) and says so once, again only if it keeps failing (three times in ten minutes), at most four notices an hour and never on a call or in quiet; friday incidents lists them; it only reads, it never restarts anything
@@ -8920,6 +8922,11 @@ $offer"
         fi ;;
       *) echo "Usage: friday power-profile [on|off|status]" >&2; exit 1 ;;
     esac
+    ;;
+  fix-it)
+    # The last failure's cause and the one step; reads only.
+    shift
+    exec friday-ctl fix-it "$@"
     ;;
   why)
     # What happened lately, from logs; reads only.

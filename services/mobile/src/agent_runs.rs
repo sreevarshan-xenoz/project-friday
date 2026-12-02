@@ -1886,7 +1886,15 @@ async fn checked(o: Outcome, folder: &Path) -> Outcome {
         Some(Ok(_)) => {
             let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
             let tail = lines[lines.len().saturating_sub(12)..].join("\n");
-            (format!("FRIDAY ran {shown}: the tests fail.\n{tail}"), true)
+            let count = match failure_count(&text) {
+                0 => String::new(),
+                1 => " (1 failure)".to_string(),
+                n => format!(" ({n} failures)"),
+            };
+            (
+                format!("FRIDAY ran {shown}: the tests fail{count}.\n{tail}"),
+                true,
+            )
         }
         Some(Err(e)) => (format!("FRIDAY couldn't run {shown} to check: {e}"), false),
         None => (
@@ -1899,6 +1907,17 @@ async fn checked(o: Outcome, folder: &Path) -> Outcome {
         summary: format!("{note}\n{}", o.summary),
         failed: o.failed || failed,
     }
+}
+
+/// How many tests a runner says failed: the sum of every "<N> failed" in its
+/// output (cargo prints one per test binary, pytest one line). 0 when none.
+fn failure_count(text: &str) -> usize {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words
+        .windows(2)
+        .filter(|w| w[1].trim_end_matches([';', ',', '.']) == "failed")
+        .filter_map(|w| w[0].parse::<usize>().ok())
+        .sum()
 }
 
 /// Puts "Started fresh" in front of a follow-up's summary when its session was gone.
@@ -2773,6 +2792,14 @@ mod tests {
         );
         assert!(open_worktree(&dir, &repo).is_none());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn failures_are_counted_from_runner_output() {
+        let cargo = "test result: FAILED. 3 passed; 2 failed; 0 ignored\ntest result: FAILED. 0 passed; 1 failed; 0 ignored";
+        assert_eq!(failure_count(cargo), 3);
+        assert_eq!(failure_count("=== 4 failed, 10 passed in 2s ==="), 4);
+        assert_eq!(failure_count("all good"), 0);
     }
 
     #[test]

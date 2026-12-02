@@ -770,6 +770,9 @@ contains "the card and consent are in the help" "$(bash "$F" help 2>&1)" "consen
 : >"$LOG.argv"; bash "$F" incidents --days 2 >/dev/null 2>&1
 contains "friday incidents reaches friday-ctl" "$(cat "$LOG.argv")" "incidents --days 2"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday incidents"
+: >"$LOG.argv"; bash "$F" fix-it >/dev/null 2>&1
+contains "friday fix-it reaches friday-ctl" "$(cat "$LOG.argv")" "fix-it"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday fix-it"
 : >"$LOG.argv"; bash "$F" why --hours 3 >/dev/null 2>&1
 contains "friday why reaches friday-ctl" "$(cat "$LOG.argv")" "why --hours 3"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday why"
