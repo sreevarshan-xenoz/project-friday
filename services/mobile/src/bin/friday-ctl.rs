@@ -2862,6 +2862,7 @@ async fn main() -> std::process::ExitCode {
                 let yes = raw.iter().any(|a| a == "--yes");
                 friday_mobile::agent_steer::give_back(&dir, id, yes)
             }
+            (Some("capsule"), Some(id)) => friday_mobile::agent_runs::show_capsule(&dir, id),
             (Some("tidy"), _) => {
                 // A --days that isn't 1 to 365 is refused, never read as 14.
                 let days = match raw.iter().position(|a| a == "--days") {
@@ -2884,6 +2885,7 @@ async fn main() -> std::process::ExitCode {
             }
             _ => Err(
                 "usage: friday-ctl agents accept|discard|compare|notes|take|give-back <id> | say <id> <note> | tidy [--days N] [--yes] (say and notes need the agent-steer feature, take and give-back agent-takeover)"
+                "usage: friday-ctl agents accept|discard|compare|capsule <id> | tidy [--days N] [--yes]"
                     .into(),
             ),
         };
