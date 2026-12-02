@@ -131,6 +131,19 @@ pub fn say_no(dir: &Path, id: &str, now: i64) -> bool {
     true
 }
 
+/// The first wish not said no to, without marking it shown.
+pub fn pending(dir: &Path, now: i64) -> Option<Wish> {
+    if !crate::features::on("wish-list") {
+        return None;
+    }
+    let st = load(dir);
+    let egress = std::fs::read_to_string(dir.join("egress.jsonl")).unwrap_or_default();
+    candidates(&egress, now)
+        .0
+        .into_iter()
+        .find(|w| st.no.get(w.id).is_none_or(|t| now - t >= NO_FOR))
+}
+
 /// The brief's one line, or None. Counts as shown only when it is returned.
 pub fn brief_line(dir: &Path, now: i64) -> Option<String> {
     if !crate::features::on("wish-list") {

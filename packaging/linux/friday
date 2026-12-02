@@ -6013,6 +6013,7 @@ escalation-ladder|A waiting agent step shows on screen first and reaches your ph
 look-in|FRIDAY's drawer shows the coding-agent runs going or waiting now, with Deny and Allow for a waiting step
 daily-report|A short report each day at a time you choose (what FRIDAY did without asking, what is waiting), by notification, phone or voice; off until you turn on the report and each way of hearing it
 getting-to-know|Up to five optional questions, at most one a day in the morning brief or friday know (what to call you, answer length, quiet hours, private folders or apps, language)
+wrap-up-question|The daily report ends with one question at most, taken from what is really pending (a wish, an open promise, an unread research report, a getting-to-know question), never the same one within a week
 ledger|friday ledger lists what FRIDAY did without asking at autonomy act, and the morning brief says how many
 trust-page|friday trust lists how often each kind of action ran without asking and how often you undid it over the last 30 days (read-only)
 hear-engines|Choose another speech-to-text engine than whisper (friday voice hear parakeet: the one FRIDAY recommends, or moonshine for short asks); each is downloaded only when you set it up, and whisper stays the default
@@ -6047,6 +6048,7 @@ crash-watch|FRIDAY hears when a program crashes (systemd-coredump writes it to t
 failure-watch|FRIDAY hears the moment a service on your computer fails (systemd tells it; nothing is polled) and says so once, again only if it keeps failing (three times in ten minutes), at most four notices an hour and never on a call or in quiet; friday incidents lists them; it only reads, it never restarts anything
 win-watch|Windows only: every ten minutes FRIDAY reads the Windows event log for apps that crashed and services that stopped unexpectedly, and keeps the program or service name (never a folder) in friday incidents; it only reads, it never restarts anything
 missions|friday mission <goal> --until 7d: a goal FRIDAY keeps working on for days, looking every few hours, doing only what can be undone and keeping notes
+wait-parking|a mission step that needs a file, a service or your answer is parked on its own while the other steps carry on, shown in friday mission list, and given up on at the mission end with a note (friday mission wait <id> <step> file, unit or person)
 mission-card|friday mission card <id> shows the limits of a mission on one screen (done when, folders, end, steps and tokens a look, trust level) and a look stops at its step limit or outside its folders; friday mission consent <id> web-search lets that mission search the web without asking each look until it ends, and friday panic or private mode ends it at once
 presence|FRIDAY knows coarsely what you are doing (the app in front, on a call, away) from window and microphone events, never a title or content, and keeps it on this computer
 etiquette|The desktop pet steps aside while an app reads a video stream (a screen share, a camera) and during do-not-disturb, and comes back without a word
