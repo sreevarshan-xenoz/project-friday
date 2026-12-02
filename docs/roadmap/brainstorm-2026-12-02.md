@@ -138,3 +138,43 @@ Keep: real-model eval, and run it on Windows too.
 2. Then proof and reach: the use ledger (done), Windows idle and core-eval in CI,
    Authenticode signing application, demo clip and one-screen README, AUR/winget.
 3. Then the first-hour card and accessibility names on the answer pill.
+
+## Round 3: full texts of the web chats and the late CLI runs
+
+The web answers were first read in part; their full texts were then saved from
+the browser and read whole, and the two ccode runs (glm-5.3, kimi-k3.1) arrived.
+They repeat the themes above; the ideas that are new:
+
+- **Shadow mode for autonomy** (Z.ai): propose-not-act for a week, then show the
+  acceptance rate per action class: real data for earned trust (A7) instead of
+  guesses. A **panic drill** button (test the kill switch, get a report of what
+  stopped) and **per-feature auto-disable** when a switch's error rate spikes
+  after an update (one notice, one-click re-enable).
+- **Flight recorder** (Z.ai, ccode): a 24-hour local ring buffer of events,
+  exported as a sanitized bundle you read before attaching (extends `friday
+  report`), and `friday trace <ask>`: the exact bytes, endpoint and stage
+  timings of one ask.
+- **Persistent context tree** (Mistral, ccode): subscribe to AT-SPI/UIA trees and
+  keep one cached tree per window instead of scraping per question; extension
+  context first, pixels as the fallback (DeepSeek, Gemini).
+- **Zero-poll enforcement** (Mistral): a CI check that fails on a new sleep-loop
+  timer in the daemon; with a lived-in-profile idle run it protects the idle budget.
+- **Switch scaffolding and a generated switch catalog** (DeepSeek): `friday new-switch`
+  emits flag, UI toggle, test and doc stub; a searchable catalog generated from
+  the registry. Fits the pruning work.
+- **Record-to-recipe** (DeepSeek, ccode): show a task once, get a recipe with
+  approval points, typed confirmation on risky steps for the first runs.
+- **Shadow updates** (DeepSeek, ccode): run the new daemon beside the old for a day,
+  roll back on a crash loop; staged updates with an offline golden ask.
+- **"Where was I?"** (DeepSeek, ccode): on demand only, ephemeral, with a visible
+  scope; and a return-to-task recap.
+- **Memory provenance and decay** (Mistral): source and age on every memory;
+  unconfirmed ones fade (this is A6).
+- Smaller: local speaker identification for voice commands, a portable no-admin
+  Windows zip, multilingual answers and dictation, a reading-mode extraction
+  before anything leaves the machine, QR anchors, `friday awake` (what kept the
+  machine up), a two-tier answer (a local draft at once, the hosted one replaces
+  it), a one-shared-capture-pipeline refactor, a versioned local automation API.
+
+Same blind spot from every one: no measured definition of a useful answer and no
+non-technical person in the loop.
