@@ -86,7 +86,9 @@ fn parse_time(v: &str) -> Option<(NaiveDateTime, bool)> {
 
 fn weekday(s: &str) -> Option<Weekday> {
     // "MO", or "1MO" / "-1FR" (the count is ignored).
-    let s = s.trim().trim_start_matches(['+', '-', '0'..='9']);
+    let s = s
+        .trim()
+        .trim_start_matches(|c: char| c == '+' || c == '-' || c.is_ascii_digit());
     Some(match s {
         "MO" => Weekday::Mon,
         "TU" => Weekday::Tue,
