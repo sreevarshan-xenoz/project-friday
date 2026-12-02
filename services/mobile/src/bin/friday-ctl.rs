@@ -2174,6 +2174,8 @@ async fn main() -> std::process::ExitCode {
         } else {
             println!("{}", friday_mobile::tidy::preview(&moves, &folder));
         }
+        return std::process::ExitCode::SUCCESS;
+    }
     // Disk SMART health: read-only, never uses sudo.
     #[cfg(target_os = "linux")]
     if raw.first().map(String::as_str) == Some("disk-health") {
