@@ -1015,7 +1015,10 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
             )
         {
             store.tasks.retain(|t| {
-                matches!(t.trigger, Trigger::Once { .. } | Trigger::BatteryBelow { .. })
+                matches!(
+                    t.trigger,
+                    Trigger::Once { .. } | Trigger::BatteryBelow { .. }
+                )
             });
             if store.tasks.is_empty() {
                 continue;
