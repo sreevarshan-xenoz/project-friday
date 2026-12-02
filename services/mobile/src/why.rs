@@ -69,6 +69,34 @@ pub fn parse_pacman_log(text: &str, since: i64) -> Vec<Event> {
     out
 }
 
+/// What a kernel message means, in plain words, for the patterns that explain
+/// freezes and resets (the journal's kernel stream, read only).
+pub fn kernel_label(msg: &str) -> Option<&'static str> {
+    let m = msg.to_lowercase();
+    if m.contains("out of memory") || m.contains("oom-kill") || m.contains("oom_kill") {
+        Some("ran out of memory; a program was killed")
+    } else if m.contains("nvrm: xid")
+        || (m.contains("amdgpu")
+            && (m.contains("ring") && m.contains("timeout") || m.contains("gpu reset")))
+        || m.contains("gpu hang")
+    {
+        Some("the graphics card hung")
+    } else if m.contains("i/o error") && (m.contains("nvme") || m.contains("blk_update_request")) {
+        Some("the disk reported read or write errors")
+    } else if m.contains("btrfs error")
+        || m.contains("ext4-fs error")
+        || m.contains("xfs") && m.contains("corruption")
+    {
+        Some("the file system reported an error")
+    } else if m.contains("machine check") || m.contains("mce:") && m.contains("hardware error") {
+        Some("the processor reported a hardware error")
+    } else if m.contains("throttled") && (m.contains("thermal") || m.contains("temperature")) {
+        Some("the processor slowed down from heat")
+    } else {
+        None
+    }
+}
+
 /// Errors from `journalctl -o json`, the same message once with a count.
 pub fn parse_journal(text: &str, since: i64) -> Vec<Event> {
     let mut groups: Vec<(String, Event, usize)> = Vec::new();
@@ -116,10 +144,19 @@ pub fn parse_journal(text: &str, since: i64) -> Vec<Event> {
                 ts,
                 kind: Kind::Error,
                 // Cut here, so the count added later is never cut off.
-                text: format!("{who}: {}", msg.replace('\n', " "))
-                    .chars()
-                    .take(MAX_LINE)
-                    .collect::<String>(),
+                text: format!(
+                    "{who}{}: {}",
+                    // The kernel's own stream, named in plain words.
+                    if who == "kernel" {
+                        kernel_label(&msg).map_or(String::new(), |l| format!(" [{l}]"))
+                    } else {
+                        String::new()
+                    },
+                    msg.replace('\n', " ")
+                )
+                .chars()
+                .take(MAX_LINE)
+                .collect::<String>(),
             },
             1,
         ));
@@ -459,6 +496,50 @@ mod tests {
         let e = parse_pacman_log(log, since);
         assert_eq!(e.len(), 2);
         assert!(e[0].text.contains("upgraded mesa") && e[1].text.contains("installed foo"));
+    }
+
+    #[test]
+    fn kernel_messages_that_explain_a_freeze_are_named() {
+        for (msg, want) in [
+            (
+                "Out of memory: Killed process 4242 (chrome)",
+                "out of memory",
+            ),
+            (
+                "NVRM: Xid (PCI:0000:01:00): 79, GPU has fallen off the bus",
+                "graphics card",
+            ),
+            (
+                "amdgpu 0000:03:00.0: ring gfx timeout, signaled seq=1",
+                "graphics card",
+            ),
+            ("nvme0n1: I/O error, dev nvme0n1, sector 5", "disk"),
+            (
+                "BTRFS error (device nvme0n1p2): bad tree block",
+                "file system",
+            ),
+            (
+                "mce: [Hardware Error]: Machine check events logged",
+                "hardware error",
+            ),
+            (
+                "CPU0: Core temperature above threshold, cpu clock throttled (thermal)",
+                "heat",
+            ),
+        ] {
+            let l = kernel_label(msg).unwrap_or_else(|| panic!("{msg}"));
+            assert!(l.contains(want), "{msg}: {l}");
+        }
+        assert!(kernel_label("usb 1-1: new high-speed USB device").is_none());
+        let j = r#"{"__REALTIME_TIMESTAMP":"1800000100000000","SYSLOG_IDENTIFIER":"kernel","MESSAGE":"Out of memory: Killed process 7 (x)"}"#;
+        let e = parse_journal(j, 0);
+        assert!(
+            e[0].text.starts_with("kernel [ran out of memory"),
+            "{}",
+            e[0].text
+        );
+        let other = r#"{"__REALTIME_TIMESTAMP":"1800000100000000","SYSLOG_IDENTIFIER":"app","MESSAGE":"Out of memory in my own pool"}"#;
+        assert!(!parse_journal(other, 0)[0].text.contains('['));
     }
 
     #[test]
