@@ -105,6 +105,8 @@ Autonomous Agent & Cognitive Loop:
   friday agents [show|open|allow|deny|reply|accept|discard|compare <id>|tidy [--yes]|hooks|test "<cmd>"|check|worktree|sandbox [on|off]|status|on|off]
                                    Coding agents FRIDAY runs for you (opencode, agy, Claude Code, Codex): follow, answer, turn off
   friday ask --json [--web] [--new] <question>  The answer as one JSON object, for scripts
+  friday letter <file> [--explain|--remind]  Read a letter or bill here: who from, amount, due date, next step; --remind keeps a reminder
+  friday deadlines                 The letter deadlines you asked to be reminded of
   friday brief [--say]             What you missed: agents, standing tasks, today's reminders (local only)
   friday week                      The last seven days in numbers: answers, agent runs, thoughts, AI calls (local only)
   friday limit [2M|500k|off]       A monthly cap on tokens used on paid providers
@@ -5868,6 +5870,7 @@ desktop-widgets|Clock, FRIDAY, computer and music widgets on the desktop; drag t
 screen-ocr|A window with no text of its own is asked about with its words read off the screen here, not its picture
 usage-page|friday usage: calls, failures, free-limit hits and speed per AI provider
 memory-changes|A changed fact (\"I moved to Pune\") closes the old one with a date in memory.md
+letter-reader|friday letter <file> reads a bill or letter on this computer and finds who it is from, the amount and the due date; --remind keeps a reminder, friday deadlines lists them, and the morning brief names one within 3 days. The text goes to a model only with --explain, never in private mode
 brief|\"What did I miss?\" answered from FRIDAY's own records (agents, standing tasks, reminders)
 call-pause|\"Hey Friday\" rests while a call or meeting app uses the microphone
 action-check|Before a risky action, say what will change; after it, check and say done, partly or failed
@@ -5933,6 +5936,56 @@ friday_timers() {
       echo "Timer cancelled." ;;
     *) echo "Usage: friday timers [list|cancel <pid>]" >&2; return 2 ;;
   esac
+}
+# `friday letter <file> [--explain|--remind]`: reads a letter or bill on this
+# computer (no model), says who it is from, the amount and the due date.
+# --explain also asks a model, in plain words (the text, secrets masked and cut
+# at 6000 characters, never goes out in private mode); --remind keeps a
+# reminder a day before the deadline and lists it in `friday deadlines`.
+friday_letter() {
+  local file="" explain=false remind=false a
+  for a in "$@"; do
+    case "$a" in --explain) explain=true ;; --remind) remind=true ;; *) file="$a" ;; esac
+  done
+  friday_feature_on letter-reader || { echo "The letter reader is turned off (friday feature letter-reader on)."; return 0; }
+  [ -n "$file" ] || { echo "Usage: friday letter <file> [--explain|--remind]" >&2; return 2; }
+  [ -r "$file" ] || { echo "I can't read $file." >&2; return 1; }
+  local found due from label
+  found=$(friday-ctl letter read "$file") || return 1
+  jq -r '.summary' <<<"$found"
+  due=$(jq -r '.due // empty' <<<"$found"); from=$(jq -r '.from' <<<"$found")
+  if $explain; then
+    local text private=false env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env" prompt reply out
+    if [ "$(jq -r '.private // false' "${XDG_STATE_HOME:-$HOME/.local/state}/friday/state.json" 2>/dev/null || true)" = "true" ] \
+       || { [ -r "$env_file" ] && grep -qE '^FRIDAY_PRIVATE=(1|true)' "$env_file" 2>/dev/null; }; then private=true; fi
+    text=$(friday-ctl letter text "$file" | friday_redact | cut -c1-6000 | head -c 6000)
+    prompt=$(printf 'Explain this letter in plain words: what it asks of me, what happens if I do nothing, and the one next step. Be short.\n\n"""\n%s\n"""' "$text")
+    echo
+    if reply=$(friday_ask_local "$prompt" 2>/dev/null); then
+      echo "$reply"
+    elif $private; then
+      echo "Private mode is on and there is no local model, so nothing was sent."
+    else
+      out=$(friday-ctl goal --wait - <<<"$prompt" 2>&1) || true
+      reply=$(jq -rs 'map(select(type == "object" and .outcome? == "completed")) | last | .result // empty' <<<"$out" 2>/dev/null || true)
+      [ -n "$reply" ] && echo "$reply" || echo "The model gave no answer."
+    fi
+  fi
+  [ -n "$due" ] || return 0
+  label="$from, due $due"
+  if $remind; then
+    local at secs
+    at=$(date -d "$due 09:00" +%s 2>/dev/null) || { echo "Couldn't read the date $due." >&2; return 1; }
+    secs=$(( at - 86400 - $(date +%s) ))
+    (( secs > 60 )) || secs=$(( at - $(date +%s) ))
+    (( secs > 60 )) || { echo "That deadline is too close to set a reminder."; return 0; }
+    friday-ctl letter add "$due" "$from" || return 1
+    friday_timer_start "$secs" "Letter: $from, due $due" "Letter from $from is due $due."
+    echo "I'll remind you before $due (friday deadlines lists it; the reminder is a timer, so it stops if you log out)."
+  else
+    echo
+    echo "To be reminded: friday letter $(printf '%q' "$file") --remind"
+  fi
 }
 # `friday storage`: how much room FRIDAY's own data takes, largest first,
 # and what frees each (read-only: it never deletes anything itself).
@@ -8710,6 +8763,14 @@ In three to five short lines say what you would look at, what you might change (
     # The last seven days in numbers (answers, agent runs, standing tasks,
     # thoughts, AI calls), from FRIDAY's own files.
     exec friday-ctl week
+    ;;
+  letter)
+    shift; friday_letter "$@"; exit $?
+    ;;
+  deadlines)
+    shift
+    friday_feature_on letter-reader || { echo "The letter reader is turned off (friday feature letter-reader on)."; exit 0; }
+    exec friday-ctl letter list
     ;;
   brief)
     # What happened while you were away (agents, standing tasks, reminders

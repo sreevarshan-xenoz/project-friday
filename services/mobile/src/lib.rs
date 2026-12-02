@@ -48,6 +48,7 @@ pub mod ledger;
 pub mod lessons;
 pub mod listen;
 pub mod local_ai;
+pub mod letter;
 pub mod local_docs;
 pub mod mcp_serve;
 pub mod mcp_servers;

@@ -116,6 +116,15 @@ if [[ "\$1" == activity ]]; then
   echo 'Standing tasks'
   exit 0
 fi
+if [[ "\$1" == letter ]]; then
+  printf 'friday-ctl-letter %s\n' "\$*" >> "$LOG"
+  case "\$2" in
+    read) echo '{"from":"Example Power Ltd","due":"2099-12-15","summary":"From: Example Power Ltd\\nAmount: \$40.00\\nDue: 15 December 2099"}' ;;
+    text) cat "\$3" ;;
+    list) echo 'No letter deadlines kept' ;;
+  esac
+  exit 0
+fi
 if [[ "\$1" == brief ]]; then
   printf 'friday-ctl-brief %s\n' "\$*" >> "$LOG"
   echo 'opencode finished "fix the tests": all pass.'
@@ -2384,6 +2393,20 @@ contains "what did I miss: the brief, from FRIDAY's own records" "$(cat "$state/
 if grep -q "^friday-ctl " "$LOG"; then fail "what did I miss went to the model"; else pass "what did I miss asks no model"; fi
 : >"$LOG"; bash "$F" ask "Good morning, Friday"; sleep 0.3
 contains "good morning gives the brief too" "$(cat "$LOG")" "friday-ctl-brief brief"
+# friday letter: findings, no reminder unless asked, the model only on --explain.
+printf 'From: Example Power Ltd\nTotal due: $40.00 pay by 15 December 2099\n' >"$W/bill.txt"
+: >"$LOG"; out=$(bash "$F" letter "$W/bill.txt")
+contains "letter: says who it is from" "$out" "From: Example Power Ltd"
+contains "letter: offers the reminder command" "$out" "--remind"
+if grep -q "letter add\|goal" "$LOG"; then fail "letter set a reminder or asked a model on its own"; else pass "letter keeps nothing and asks no model by itself"; fi
+: >"$LOG"; out=$(bash "$F" letter "$W/bill.txt" --remind)
+contains "letter --remind keeps the deadline" "$(cat "$LOG")" "friday-ctl-letter letter add 2099-12-15 Example Power Ltd"
+contains "letter --remind says so" "$out" "remind you before 2099-12-15"
+contains "deadlines lists them" "$(bash "$F" deadlines)" "No letter deadlines kept"
+bash "$F" feature letter-reader off >/dev/null
+contains "letter is off when switched off" "$(bash "$F" letter "$W/bill.txt")" "turned off"
+bash "$F" feature letter-reader on >/dev/null
+for p in $(cut -f2 "$tf"); do kill "$p" 2>/dev/null; done; : >"$tf"
 # Undo puts back what the volume was before (0.55 from get-volume).
 : >"$LOG"; out=$(bash "$F" undo)
 contains "undo: the volume goes back" "$(cat "$LOG")" "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.55"

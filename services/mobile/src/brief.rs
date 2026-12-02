@@ -146,6 +146,14 @@ pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
         lines.push(line);
     }
 
+    if crate::features::on("letter-reader") {
+        if let Some(line) =
+            crate::letter::brief_line(state_dir, chrono::Local::now().date_naive())
+        {
+            lines.push(line);
+        }
+    }
+
     if let Some(line) = crate::disk_full::brief_line() {
         lines.push(line);
     }
