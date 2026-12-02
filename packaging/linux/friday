@@ -157,6 +157,7 @@ Autonomous Agent & Cognitive Loop:
   friday self                      What I can tell you about myself, from my own records: last model, how much I do alone, what went wrong, what I remember, what I cannot see
   friday net                       My internet does not work: five checks (link, router, internet, names, a secure page), the first failure named with what to try
   friday slow                      Why is my computer slow? What is waiting (processor, memory, disk), who waited most, what is busiest; it only looks
+  friday tidy [apply|undo] [folder]  Sort loose files in Downloads into folders by kind: preview first, apply moves them, undo puts them back; never deletes or overwrites
   friday why [--hours N]           What went wrong lately and what changed just before: errors, crashes, updates, failed services, in time order
   friday incidents [--days N]      Services that failed (FRIDAY sees it the moment it happens and says so once)
   friday ledger [--days N]         What FRIDAY did without asking (at friday autonomy act); files it wrote: friday undo
@@ -5684,6 +5685,7 @@ promises|A look-into that does not finish within 15 minutes is owned once in the
 owning-mistakes|After friday undo FRIDAY says in one line that it got that wrong and keeps what you undid as a lesson that comes back with a similar ask; it never changes what it is allowed to do
 wish-list|friday wishes lists at most two things FRIDAY could use (a local model, your own key), each tied to a count from its own log, the free way first and what it needs; the brief (what did I miss) says one a week at most, never within an hour of a failure, never on a call, and a no is kept 30 days; it never asks for money and cannot buy anything
 self-card|friday self is one page in the first person built only from FRIDAY's own records: the model that answered last, how much it may do alone, what it did without asking this week, what went wrong, how many things it remembers and what it cannot see; nothing is invented and it only reads
+downloads-tidy|friday tidy previews, then (friday tidy apply) moves loose files in Downloads older than a day into Images, Documents, Archives, Videos, Audio and Programs folders inside it; never folders, hidden or half-downloaded files, never over a file already there, never deletes; friday tidy undo puts the last run back
 why|friday why [--hours N] lists, in time order and with secrets masked, the errors in your journal (kernel ones that explain a freeze, like running out of memory, a graphics card hang or disk errors, are named in plain words), crashes, package updates, failed services and what FRIDAY saw, and says "likely" when the first problem came within half an hour of an update; it only reads logs
 failure-watch|FRIDAY hears the moment a service on your computer fails (systemd tells it; nothing is polled) and says so once, again only if it keeps failing (three times in ten minutes), at most four notices an hour and never on a call or in quiet; friday incidents lists them; it only reads, it never restarts anything
 missions|friday mission <goal> --until 7d: a goal FRIDAY keeps working on for days, looking every few hours, doing only what can be undone and keeping notes
@@ -8412,6 +8414,11 @@ $offer"
       status) if friday_feature_on self-fix && [ -e "$f" ]; then echo "Self-fix: on"; else echo "Self-fix: off (friday self-fix on)"; fi ;;
       *) echo "Usage: friday self-fix [on|off|status]" >&2; exit 1 ;;
     esac
+    ;;
+  tidy)
+    # Preview first; apply moves, undo puts back.
+    shift
+    exec friday-ctl tidy "$@"
     ;;
   why)
     # What happened lately, from logs; reads only.
