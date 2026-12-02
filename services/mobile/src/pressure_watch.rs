@@ -302,6 +302,9 @@ pub fn start(state_dir: PathBuf) {
     let last: Arc<Mutex<HashMap<&'static str, (i64, bool)>>> = Arc::new(Mutex::new(HashMap::new()));
     let dir = state_dir;
     let on_stall: OnStall = Arc::new(move |res, who| {
+        if !crate::features::on("pressure-watch") {
+            return;
+        }
         let now = chrono::Utc::now().timestamp();
         {
             let mut l = last.lock().unwrap_or_else(|e| e.into_inner());

@@ -404,6 +404,10 @@ pub fn due(task: &Task, now: NaiveDateTime, now_ts: i64, battery: Option<Battery
     if task.paused {
         return false;
     }
+    // Switch `missions`: with it off a mission waits, its notes kept.
+    if task.mission.is_some() && !crate::features::on("missions") {
+        return false;
+    }
     let last = task.last_run.unwrap_or(task.created);
     match &task.trigger {
         Trigger::Daily {

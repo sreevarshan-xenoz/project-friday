@@ -212,7 +212,6 @@ public static class AppSettings
         ("this-window", "\"Close this window\" acts on the window in front when you asked, even if you switch while FRIDAY thinks"),
         ("voice-preview", "With \"Show what was heard first\" on (Voice page), what you said opens in the ask box to edit or drop"),
         ("point-ask", "A click instead of a drag in the area picker asks about that one control; only it and its neighbours go, as text"),
-        ("retention", "Finished agent runs and wrong-answer reports go after 30 days"),
         ("retention", "Finished agent runs, the agent hooks log and wrong-answer reports go after 30 days"),
         ("state-sounds", "With Quiet sounds on (Voice page): soft cues for listening, an answer done and one that failed"),
         ("screen-quote", "An answer about a window shows the exact line it relied on, checked against what was sent"),

@@ -616,6 +616,17 @@ async fn main() {
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tick.tick().await;
+                // Switch `daemon-watchdog`: while it is on only the runtime reports in.
+                if friday_mobile::features::on("daemon-watchdog") {
+                    sd_notify("WATCHDOG=1");
+                }
+            }
+        });
+        // While it is off a plain thread reports in instead, so a hung
+        // runtime is no longer restarted.
+        std::thread::spawn(move || loop {
+            std::thread::sleep(every);
+            if !friday_mobile::features::on("daemon-watchdog") {
                 sd_notify("WATCHDOG=1");
             }
         });

@@ -201,11 +201,8 @@ Desktop & System Substrate:
   friday lock                      Lock the screen (hyprlock in FRIDAY's colours)
   friday idle                      Dim, lock and turn the screen off when idle (hypridle)
   friday theme [list|set <name>]   Switch desktop visual theme (22 available)
-  friday bar [toggle|reload]       Configure Quickshell bar and widgets
-  friday update                    Update system and OS components
   friday app-instructions [list|set <app> <text>|rm <app>]  How FRIDAY answers in an app
   friday upgrade [status|now|auto on|off]  Upgrade safely: settings saved, reverted if FRIDAY breaks
-  friday wifi [scan|connect]        Manage network connections
   friday audio [mute|vol-up]        Audio volume and device control
   friday menu                      Launch system control menu
   friday commands [--all|--json]   List all desktop substrate commands
@@ -5832,22 +5829,29 @@ friday_storage_size() {
   else echo "$kb KB"; fi
 }
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
+# What the Features list shows: self-fix also needs its own flag file.
+friday_feature_shown() {
+  friday_feature_on "$1" || return 1
+  [ "$1" != self-fix ] || [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/self-fix" ]
+}
 friday_feature() {
   local f name what
   f=$(friday_features_file)
   case "${1:-list}" in
     list)
       while IFS='|' read -r name what; do
-        if friday_feature_on "$name"; then printf 'on   %-17s %s\n' "$name" "$what"; else printf 'off  %-17s %s\n' "$name" "$what"; fi
+        if friday_feature_shown "$name"; then printf 'on   %-17s %s\n' "$name" "$what"; else printf 'off  %-17s %s\n' "$name" "$what"; fi
       done <<<"$FRIDAY_FEATURES" ;;
     *)
       name="$1"
       [[ "$name" =~ ^[a-z-]+$ ]] && grep -q "^$name|" <<<"$FRIDAY_FEATURES" 2>/dev/null \
         || { echo "friday: no feature called \"$name\" (friday feature list)" >&2; return 1; }
       case "${2:-status}" in
-        status) if friday_feature_on "$name"; then echo "$name: on"; else echo "$name: off"; fi ;;
-        on) [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; }; echo "$name: on" ;;
-        off) mkdir -p "$(dirname "$f")"; friday_feature_on "$name" && echo "$name" >>"$f"; echo "$name: off" ;;
+        status) if friday_feature_shown "$name"; then echo "$name: on"; else echo "$name: off"; fi ;;
+        on) [ "$name" != self-fix ] || { mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/friday"; : >"${XDG_CONFIG_HOME:-$HOME/.config}/friday/self-fix"; }
+            [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; }; echo "$name: on" ;;
+        off) [ "$name" != self-fix ] || rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/self-fix"
+            mkdir -p "$(dirname "$f")"; friday_feature_on "$name" && echo "$name" >>"$f"; echo "$name: off" ;;
         *) echo "Usage: friday feature [list | <name> status|on|off]" >&2; return 1 ;;
       esac
       # The window borders follow the wallpaper's accent or the palette's.

@@ -361,6 +361,9 @@ async fn listen_once(
         if failed_now.len() > 2000 {
             failed_now.clear();
         }
+        if !crate::features::on("failure-watch") {
+            continue;
+        }
         // A service that fails again because FRIDAY is restarting it is not news.
         if !system && crate::fix_policy::is_working(&unit) {
             continue;
