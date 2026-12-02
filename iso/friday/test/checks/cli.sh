@@ -748,6 +748,12 @@ echo "ledger"
 contains "friday ledger asks the daemon tool" "$(cat "$LOG.argv")" "ledger --days 2"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday ledger"
 
+echo "trust"
+: >"$LOG.argv"; bash "$F" trust >/dev/null 2>&1
+contains "friday trust reaches friday-ctl" "$(cat "$LOG.argv")" "trust"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday trust"
+contains "the trust page has its switch" "$(bash "$F" feature list 2>&1)" "trust-page"
+
 echo "job workspace"
 contains "friday job is in the help" "$(bash "$F" help 2>&1)" "friday job"
 contains "the job workspace has its switch" "$(bash "$F" feature list 2>&1)" "job-workspace"

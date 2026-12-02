@@ -2234,6 +2234,18 @@ async fn main() -> std::process::ExitCode {
         );
         return std::process::ExitCode::SUCCESS;
     }
+    // Earned trust per action class, read-only: `trust`.
+    if raw.first().map(String::as_str) == Some("trust") {
+        if !friday_mobile::features::on("trust-page") {
+            println!("The trust page is turned off (friday feature trust-page on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        let now = chrono::Local::now().timestamp();
+        println!("{}", friday_mobile::trust::report(dir, now));
+        return std::process::ExitCode::SUCCESS;
+    }
     // Missions: goals that last days, with notes between looks (standing tasks).
     if raw.first().map(String::as_str) == Some("mission") {
         return mission_cmd(&raw[1..]);
