@@ -94,6 +94,7 @@ pub mod timings;
 pub mod tinyvoca;
 pub mod transform;
 pub mod transport;
+pub mod trust;
 pub mod unit_watch;
 pub mod upgrade;
 pub mod usage;

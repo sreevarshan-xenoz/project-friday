@@ -170,6 +170,7 @@ Autonomous Agent & Cognitive Loop:
   friday incidents [--days N]      Services that failed (FRIDAY sees it the moment it happens and says so once)
   friday character [none|dry|warm|terse|status]  A fixed temperament for how answers are worded (default none); facts, asking and limits never change
   friday ledger [--days N]         What FRIDAY did without asking (at friday autonomy act); files it wrote: friday undo
+  friday trust                     What FRIDAY did on its own over 30 days and what you undid (read-only)
   friday guard "<command>" [--every 10m] [--then "<goal>"]  When your check starts failing (a build, a test), FRIDAY says so once and starts on it
   friday watch <url> [--every 6h]  Tell me when a web page changes (a price, a release page, a notice); friday watch list, stop <id>; it only looks
   friday mission "<goal>" [--until 7d] [--every 3h] [--plan]  A goal FRIDAY keeps working on for days, with notes (friday mission list, notes <id>, say <id> <change>, done <id>)
@@ -5994,6 +5995,7 @@ look-in|FRIDAY's drawer shows the coding-agent runs going or waiting now, with D
 daily-report|A short report each day at a time you choose (what FRIDAY did without asking, what is waiting), by notification, phone or voice; off until you turn on the report and each way of hearing it
 getting-to-know|Up to five optional questions, at most one a day in the morning brief or friday know (what to call you, answer length, quiet hours, private folders or apps, language)
 ledger|friday ledger lists what FRIDAY did without asking at autonomy act, and the morning brief says how many
+trust-page|friday trust lists how often each kind of action ran without asking and how often you undid it over the last 30 days (read-only)
 hear-engines|Choose another speech-to-text engine than whisper (friday voice hear parakeet: the one FRIDAY recommends, or moonshine for short asks); each is downloaded only when you set it up, and whisper stays the default
 voice-conversation|Conversation mode: after a spoken answer FRIDAY listens twelve seconds with no chime and goes on until you say thanks or stay quiet (friday voice conversation on)
 tell-as-it-happens|At the do-and-tell level FRIDAY shows a short notice when it does something without asking (not on a call or in quiet; at most one every few seconds)
@@ -8905,6 +8907,11 @@ $offer"
     # What FRIDAY did without asking (friday autonomy act), from the action log.
     shift
     exec friday-ctl ledger "$@"
+    ;;
+  trust)
+    # Earned trust per action class, read-only.
+    shift
+    exec friday-ctl trust "$@"
     ;;
   guard)
     # A check of yours that, when it starts failing, starts FRIDAY on it.
