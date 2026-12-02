@@ -3893,4 +3893,23 @@ if grep -rqa "FRIDAY-PRIV-CANARY" "$state" 2>/dev/null; then fail "a private win
 else pass "and nothing of it was kept"; fi
 rm -f "$S/hyprctl"
 
+echo "friday check and first-hour"
+cat >"$S/hyprctl" <<'HYPR'
+#!/bin/bash
+[ "$1" = binds ] && echo '[{"modmask":64,"key":"Y","description":"FRIDAY: Ask"},{"modmask":72,"key":"Y","description":"FRIDAY: Ask about selection"}]'
+exit 0
+HYPR
+chmod +x "$S/hyprctl"
+ck=$(HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" check 2>&1) && ckrc=0 || ckrc=$?
+contains "check names the daemon" "$ck" "daemon"
+contains "check says a missing bind and the step to fix it" "$ck" "hotkeys: not bound: Super+Ctrl+Y"
+contains "check gives the fix line" "$ck" "fix: friday keys update"
+contains "check covers notifications" "$ck" "notifications"
+contains "check covers the screen tool" "$ck" "screen capture"
+[ "$ckrc" = 1 ] && pass "check exits 1 on a problem" || fail "check exit was $ckrc"
+rm -f "$S/hyprctl"
+bash "$F" first-hour done >/dev/null
+expect "first-hour done keeps the skip marker" test -e "$HOME/.local/state/friday/first-hour-done"
+refuse "first-hour needs done" bash "$F" first-hour
+
 finish
