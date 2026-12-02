@@ -2075,6 +2075,30 @@ async fn main() -> std::process::ExitCode {
         println!("{}", friday_mobile::wishes::list(dir, now));
         return std::process::ExitCode::SUCCESS;
     }
+    // Your calendar files, read only: `calendar [today|tomorrow|week]`.
+    if raw.first().map(String::as_str) == Some("calendar") {
+        if !friday_mobile::features::on("calendar") {
+            println!("The calendar is turned off (friday feature calendar on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let now = chrono::Local::now().naive_local();
+        let day = now.date().and_time(chrono::NaiveTime::MIN);
+        let (from, days, title) = match raw.get(1).map(String::as_str) {
+            None | Some("today") => (day, 1, "today"),
+            Some("tomorrow") => (day + chrono::Duration::days(1), 1, "tomorrow"),
+            Some("week") => (day, 7, "in the next 7 days"),
+            _ => {
+                eprintln!("Usage: friday calendar [today|tomorrow|week]");
+                return std::process::ExitCode::from(2);
+            }
+        };
+        let events = friday_mobile::calendar::load(from, from + chrono::Duration::days(days));
+        println!(
+            "{}",
+            friday_mobile::calendar::list(&events, title, days > 1)
+        );
+        return std::process::ExitCode::SUCCESS;
+    }
     // One honest page about FRIDAY itself, from its own records: `self`.
     if raw.first().map(String::as_str) == Some("self") {
         if !friday_mobile::features::on("self-card") {

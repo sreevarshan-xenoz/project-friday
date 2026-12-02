@@ -722,6 +722,10 @@ contains "and is in the help" "$(bash "$F" help 2>&1)" "friday self "
 : >"$LOG.argv"; bash "$F" wishes no own-key >/dev/null 2>&1
 contains "friday wishes reaches friday-ctl" "$(cat "$LOG.argv")" "wishes no own-key"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday wishes"
+: >"$LOG.argv"; bash "$F" calendar week >/dev/null 2>&1
+contains "friday calendar reaches friday-ctl" "$(cat "$LOG.argv")" "calendar week"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday calendar"
+contains "the calendar and its heads-up have switches" "$(bash "$F" feature list 2>&1)" "meeting-heads-up"
 : >"$LOG.argv"; bash "$F" slow >/dev/null 2>&1
 contains "friday slow reaches friday-ctl" "$(cat "$LOG.argv")" "slow"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday slow"

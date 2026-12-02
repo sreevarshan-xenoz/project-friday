@@ -25,6 +25,7 @@ pub mod boot_time;
 pub mod bridge;
 pub mod brief;
 pub mod browser_host;
+pub mod calendar;
 pub mod commands;
 pub mod context_read;
 pub mod desktop_tool;
