@@ -2187,6 +2187,9 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("guard") {
         return guard_cmd(&raw[1..]);
     }
+    if raw.first().map(String::as_str) == Some("watch") {
+        return watch_cmd(&raw[1..]);
+    }
     if raw.first().map(String::as_str) == Some("agent-check") {
         return agent_check(&raw[1..]);
     }
@@ -3820,6 +3823,109 @@ fn guard_cmd(args: &[String]) -> std::process::ExitCode {
         Err(e) => {
             eprintln!("friday guard: {e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// `friday watch <url> [--every 6h]`, `friday watch list`, `friday watch stop
+/// <id>`: tells when a web page changes. Looks only; nothing is acted on.
+fn watch_cmd(args: &[String]) -> std::process::ExitCode {
+    use friday_mobile::page_watch;
+    use friday_mobile::standing::{self, Store, Trigger};
+    use std::process::ExitCode;
+    if !friday_mobile::features::on("page-watch") {
+        println!("Page watching is turned off (friday feature page-watch on).");
+        return ExitCode::SUCCESS;
+    }
+    let path = standing::store_path();
+    let mut store = Store::load(&path);
+    let watched = |t: &standing::Task| match &t.trigger {
+        Trigger::PageChanges { url, minutes } => Some((url.clone(), *minutes)),
+        _ => None,
+    };
+    match args.first().map(String::as_str) {
+        None | Some("list") => {
+            let seen = page_watch::load(&page_watch::state_path());
+            let mut any = false;
+            for t in &store.tasks {
+                if let Some((url, minutes)) = watched(t) {
+                    any = true;
+                    let note = seen
+                        .get(&t.id)
+                        .map(|s| s.extract.chars().take(60).collect::<String>())
+                        .filter(|e| !e.is_empty())
+                        .map_or("not looked at yet".to_string(), |e| {
+                            format!("last saw: {e}")
+                        });
+                    println!("{}  {url}  every {minutes} minutes  ({note})", t.id);
+                }
+            }
+            if !any {
+                println!("No pages are watched. Add one: friday watch <url> [--every 6h]");
+            }
+            ExitCode::SUCCESS
+        }
+        Some("stop") => {
+            let Some(id) = args.get(1) else {
+                eprintln!("usage: friday watch stop <id>");
+                return ExitCode::from(2);
+            };
+            if !store
+                .tasks
+                .iter()
+                .any(|t| &t.id == id && watched(t).is_some())
+            {
+                eprintln!("friday watch: no watched page {id} (friday watch list)");
+                return ExitCode::FAILURE;
+            }
+            store.tasks.retain(|t| &t.id != id);
+            if let Err(e) = store.save(&path) {
+                eprintln!("Could not save: {e}");
+                return ExitCode::FAILURE;
+            }
+            let sp = page_watch::state_path();
+            let mut seen = page_watch::load(&sp);
+            if seen.remove(id.as_str()).is_some() {
+                page_watch::save(&sp, &seen);
+            }
+            println!("Stopped watching {id}.");
+            ExitCode::SUCCESS
+        }
+        Some(url) => {
+            let minutes = match args
+                .iter()
+                .position(|a| a == "--every")
+                .and_then(|i| args.get(i + 1))
+            {
+                None => page_watch::DEFAULT_MINUTES,
+                Some(e) => match standing::parse_span(e).map(|s| s / 60) {
+                    Some(m) if m >= 1 => m.min(u32::MAX as i64) as u32,
+                    _ => {
+                        eprintln!("--every takes a time like 30m or 6h");
+                        return ExitCode::from(2);
+                    }
+                },
+            };
+            let now = chrono::Local::now().timestamp();
+            let trigger = Trigger::PageChanges {
+                url: url.to_string(),
+                minutes,
+            };
+            match store.add(&format!("Watch {url} for changes"), trigger, now) {
+                Ok(task) => {
+                    let id = task.id.clone();
+                    if let Err(e) = store.save(&path) {
+                        eprintln!("Could not save: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                    println!("Watching {url} every {minutes} minutes ({id}). FRIDAY says when it changes and does nothing else. Stop: friday watch stop {id}.");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("friday watch: {e}");
+                    ExitCode::FAILURE
+                }
+            }
         }
     }
 }

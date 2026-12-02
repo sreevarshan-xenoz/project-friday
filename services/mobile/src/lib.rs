@@ -52,6 +52,7 @@ pub mod model_jobs;
 pub mod net_ladder;
 pub mod offline_proof;
 pub mod page_read;
+pub mod page_watch;
 pub mod pet_life;
 pub mod presence;
 pub mod pressure_watch;
