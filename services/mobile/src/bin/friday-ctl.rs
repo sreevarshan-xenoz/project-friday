@@ -2122,6 +2122,16 @@ async fn main() -> std::process::ExitCode {
         );
         return std::process::ExitCode::SUCCESS;
     }
+    // Disk SMART health: read-only, never uses sudo.
+    #[cfg(target_os = "linux")]
+    if raw.first().map(String::as_str) == Some("disk-health") {
+        if !friday_mobile::features::on("disk-health") {
+            println!("friday disk-health is turned off (friday feature disk-health on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        println!("{}", friday_mobile::disk_health::cli_report());
+        return std::process::ExitCode::SUCCESS;
+    }
     // What happened lately and what changed just before: `why [--hours N]`.
     if raw.first().map(String::as_str) == Some("why") {
         if !friday_mobile::features::on("why") {
