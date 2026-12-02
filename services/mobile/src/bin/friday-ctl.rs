@@ -2187,7 +2187,7 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("guard") {
         return guard_cmd(&raw[1..]);
     }
-    if raw.first().map(String::as_str) == Some("watch") {
+    if raw.first().map(String::as_str) == Some("page-watch") {
         return watch_cmd(&raw[1..]);
     }
     if raw.first().map(String::as_str) == Some("agent-check") {
