@@ -3478,6 +3478,12 @@ fn answer_prompt(
          on it, and say so when it doesn't contain the answer. If an action was taken, \
          say what happened.\n\n",
     );
+    let state =
+        friday_intelligence::egress::state_dir_from(|k| std::env::var(k).ok(), cfg!(windows));
+    if let Some(style) = crate::character::line(&state) {
+        p.push_str(style);
+        p.push_str("\n\n");
+    }
     if let Some(resp) = web_response {
         if !resp.results.is_empty() {
             let label = if resp.backend.is_empty() {

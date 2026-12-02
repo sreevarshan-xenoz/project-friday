@@ -743,6 +743,15 @@ contains "mission --plan shows the estimate" "$planned" "I would read the build 
 contains "and says nothing was started when no one can answer" "$planned" "Not started"
 if grep -q "^mission " "$LOG.argv"; then fail "mission --plan started the mission without a yes"; else pass "mission --plan starts nothing without a yes"; fi
 
+echo "character"
+contains "character is none to start with" "$(bash "$F" character)" "Character: none"
+contains "character dry is set" "$(bash "$F" character dry)" "Character: dry"
+[ "$(cat "$XDG_STATE_HOME/friday/character")" = dry ] && pass "and its choice is the file" || fail "character file is wrong"
+contains "character status says dry" "$(bash "$F" character status)" "Character: dry"
+bash "$F" character rude >/dev/null 2>&1 && fail "character took a name it does not know" || pass "character refuses an unknown name"
+bash "$F" character none >/dev/null
+[ ! -e "$XDG_STATE_HOME/friday/character" ] && pass "none removes the file" || fail "character file is still there"
+contains "character is in the help" "$(bash "$F" help 2>&1)" "friday character"
 echo "ledger"
 : >"$LOG.argv"; bash "$F" ledger --days 2 >/dev/null 2>&1
 contains "friday ledger asks the daemon tool" "$(cat "$LOG.argv")" "ledger --days 2"

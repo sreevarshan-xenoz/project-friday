@@ -100,6 +100,10 @@ fn answer_for(answers: &str, goal: &str, after: i64) -> Option<String> {
 pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
     let mut lines = Vec::new();
 
+    if let Some(line) = crate::identity::note(state_dir, &crate::speech::voice_dir()) {
+        lines.push(line);
+    }
+
     let mut runs: Vec<Run> = crate::agent_runs::list(&state_dir.join("agents"));
     runs.sort_by_key(|r| r.ended.unwrap_or(r.started));
     for r in &runs {
