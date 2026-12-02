@@ -117,15 +117,21 @@ pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
                     .map(|p| format!(": {}", piece(&p.why)))
                     .unwrap_or_default()
             )),
-            Status::Done if r.ended.is_some_and(|e| e >= since) => lines.push(format!(
-                "{who} finished \"{}\"{}",
-                piece(&r.request),
-                if r.summary.trim().is_empty() {
-                    ".".to_string()
+            Status::Done if r.ended.is_some_and(|e| e >= since) => lines.push(
+                format!(
+                    "{who} finished \"{}\"{}",
+                    piece(&r.request),
+                    if r.summary.trim().is_empty() {
+                        ".".to_string()
+                    } else {
+                        format!(": {}", piece(&r.summary))
+                    }
+                ) + &if crate::features::on("resume-capsule") {
+                    format!(" Where it got to: friday agents capsule {}", r.id)
                 } else {
-                    format!(": {}", piece(&r.summary))
-                }
-            )),
+                    String::new()
+                },
+            ),
             Status::Failed if r.ended.is_some_and(|e| e >= since) => {
                 lines.push(format!("{who} couldn't finish \"{}\".", piece(&r.request)))
             }
@@ -183,6 +189,10 @@ pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
         .single()
         .and_then(|d| crate::calendar::brief_line(d.naive_local()))
     {
+        lines.push(line);
+    }
+
+    if let Some(line) = crate::quiet_hours::suggestion(state_dir) {
         lines.push(line);
     }
 
@@ -487,7 +497,7 @@ mod tests {
         assert_eq!(
             lines,
             vec![
-                "opencode finished \"fix the tests\": All 12 tests pass now.",
+                "opencode finished \"fix the tests\": All 12 tests pass now. Where it got to: friday agents capsule a",
                 "opencode is waiting for you on \"fix the tests\": it deletes the build folder.",
                 "\"summarise the news\" ran at 08:30: Rates held; markets up.",
                 "Reminder at 10:00: call the bank",

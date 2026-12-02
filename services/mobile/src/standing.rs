@@ -188,7 +188,26 @@ pub struct Mission {
     /// rest of the mission and shown to every look, newest last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steer: Vec<String>,
+    /// The mission card (`friday mission card`): what done looks like, the
+    /// folders its looks may touch, and the most steps and tokens a look may
+    /// use. Missions saved before the card load with none of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_when: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_steps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    /// The one standing consent it holds (one of [`CONSENTS`]); it lasts as
+    /// long as the mission and `friday panic` or private mode ends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent: Option<String>,
 }
+
+/// What a mission can be given leave to use without asking each look. Never
+/// the microphone or camera, never the four things that always ask.
+pub const CONSENTS: [&str; 2] = ["screen-text", "web-search"];
 
 /// Notes kept per mission, and the longest one.
 pub const MISSION_NOTES: usize = 8;
@@ -200,6 +219,66 @@ pub const MISSION_EVERY_MINUTES: u32 = 180;
 pub const MISSION_STEER: usize = 5;
 
 impl Mission {
+    /// Whether the mission may use `name` without asking: it holds that
+    /// consent, its time is not up, and neither panic nor private mode is on.
+    pub fn consent_active(&self, name: &str, now: i64, revoked: bool) -> bool {
+        !revoked && self.consent.as_deref() == Some(name) && self.until.is_none_or(|u| now < u)
+    }
+
+    /// Whether a look may go on: `steps` already taken, and the file it
+    /// touches (if any). The error says which limit stopped it.
+    pub fn check_step(&self, steps: u32, path: Option<&str>) -> Result<(), String> {
+        if let Some(max) = self.max_steps {
+            if steps >= max {
+                return Err(format!(
+                    "This mission allows {max} steps a look and this one has used them, so it stopped here (friday mission card)."
+                ));
+            }
+        }
+        if let Some(p) = path {
+            if !folder_allowed(&self.folders, p) {
+                return Err(format!(
+                    "{p} is outside the folders this mission may use (friday mission card). Ask for it yourself to do it."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The card, plainly: every limit on one screen.
+    pub fn card(&self, goal: &str, trust: &str, now: i64) -> String {
+        let or = |o: Option<String>| o.unwrap_or_else(|| "not set".into());
+        let ends = self.until.map_or("until you end it".to_string(), |u| {
+            chrono::DateTime::from_timestamp(u, 0)
+                .map(|d| d.with_timezone(&Local).format("%a %d %b %H:%M").to_string())
+                .unwrap_or_default()
+        });
+        let consent = match &self.consent {
+            Some(c) if self.consent_active(c, now, false) => {
+                format!("{c} (ends with the mission; friday mission consent <id> off)")
+            }
+            _ => "none".into(),
+        };
+        format!(
+            "Mission: {goal}
+Done when: {}
+Folders: {}
+Ends: {ends}
+Max steps a look: {}
+Max tokens a look: {}
+Trust level: {trust}
+Standing consent: {consent}",
+            or(self.done_when.clone()),
+            if self.folders.is_empty() {
+                "any".to_string()
+            } else {
+                self.folders.join(", ")
+            },
+            or(self.max_steps.map(|n| n.to_string())),
+            or(self.max_tokens.map(|n| n.to_string())),
+        )
+    }
+
     /// Adds an instruction from the person for the next looks, dropping the
     /// oldest past the limit.
     pub fn steer_with(&mut self, text: &str) -> bool {
@@ -408,8 +487,7 @@ impl Store {
         let task = self.tasks.last_mut().expect("just pushed");
         task.mission = Some(Mission {
             until,
-            notes: Vec::new(),
-            steer: Vec::new(),
+            ..Mission::default()
         });
         Ok(&*task)
     }
@@ -999,7 +1077,9 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
                 continue;
             }
             tracing::info!("[standing] checking mission {id}");
+            set_look(Some(&id));
             runner.run(&mission_prompt(&task)).await;
+            set_look(None);
             if let Some(line) = last_answer_line() {
                 let mut store = Store::load(&path);
                 if let Some(m) = store
@@ -1014,6 +1094,99 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
             }
         }
     }
+}
+
+/// Whether `path` is inside one of `folders` (none listed: anywhere). A `~/`
+/// start means the home folder; a path with `..` is never inside.
+pub fn folder_allowed(folders: &[String], path: &str) -> bool {
+    if folders.is_empty() {
+        return true;
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let expand = |p: &str| match p.strip_prefix("~/") {
+        Some(rest) => Path::new(&home).join(rest),
+        None => PathBuf::from(p),
+    };
+    let p = expand(path);
+    if p.components().any(|c| c == std::path::Component::ParentDir) {
+        return false;
+    }
+    folders.iter().any(|f| p.starts_with(expand(f)))
+}
+
+/// The mission whose look is running now, and the steps it has taken. One
+/// look runs at a time (the loop awaits it).
+static LOOK: std::sync::Mutex<Option<(String, u32)>> = std::sync::Mutex::new(None);
+
+fn look_state() -> std::sync::MutexGuard<'static, Option<(String, u32)>> {
+    LOOK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether panic or private mode is on: standing consent is off at once.
+fn consent_revoked() -> bool {
+    store_path().with_file_name("panic").exists()
+        || std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+/// Whether the running mission look may use `name` without asking. Checked
+/// at every use; when panic or private mode is on the consent is also
+/// deleted, so it does not come back when they end.
+pub fn consent_active(name: &str) -> bool {
+    if !crate::features::on("mission-card") {
+        return false;
+    }
+    let Some((id, _)) = look_state().clone() else {
+        return false;
+    };
+    let path = store_path();
+    let mut store = Store::load(&path);
+    let revoked = consent_revoked();
+    let Some(m) = store
+        .tasks
+        .iter_mut()
+        .find(|t| t.id == id)
+        .and_then(|t| t.mission.as_mut())
+    else {
+        return false;
+    };
+    if revoked && m.consent.take().is_some() {
+        let _ = store.save(&path);
+        return false;
+    }
+    m.consent_active(name, chrono::Local::now().timestamp(), revoked)
+}
+
+/// A mission look is starting (`None` ends it).
+fn set_look(id: Option<&str>) {
+    *look_state() = id.map(|i| (i.to_string(), 0));
+}
+
+/// Called before each step of a mission's look (and with the file's path
+/// before it is read or written): `Err` says which limit stopped it. Always
+/// `Ok` outside a mission look, or with the switch off.
+pub fn look_step(path: Option<&str>, count: bool) -> Result<(), String> {
+    if !crate::features::on("mission-card") {
+        return Ok(());
+    }
+    let Some((id, steps)) = look_state().clone() else {
+        return Ok(());
+    };
+    let store = Store::load(&store_path());
+    let Some(m) = store
+        .tasks
+        .iter()
+        .find(|t| t.id == id)
+        .and_then(|t| t.mission.as_ref())
+    else {
+        return Ok(());
+    };
+    m.check_step(steps, path)?;
+    if count {
+        if let Some(s) = look_state().as_mut() {
+            s.1 += 1;
+        }
+    }
+    Ok(())
 }
 
 /// What a mission asks each time it looks: the goal, what it noted before,
@@ -1492,6 +1665,45 @@ mod tests {
             many.add("Watch it", trig.clone(), 0).unwrap();
         }
         assert!(many.add("Watch it", trig, 0).is_err());
+    }
+
+    #[test]
+    fn a_look_stops_at_its_step_limit_and_outside_its_folders() {
+        let m = Mission {
+            max_steps: Some(2),
+            folders: vec!["/work/site".into()],
+            ..Mission::default()
+        };
+        assert!(m.check_step(1, Some("/work/site/a.txt")).is_ok());
+        assert!(m.check_step(2, None).unwrap_err().contains("2 steps"));
+        assert!(m.check_step(0, Some("/etc/passwd")).is_err());
+        assert!(m.check_step(0, Some("/work/site/../x")).is_err());
+        assert!(m.check_step(0, Some("/work/site2/a")).is_err());
+        // No limits set (an old mission): anything goes.
+        assert!(Mission::default()
+            .check_step(99, Some("/etc/passwd"))
+            .is_ok());
+        let old: Mission = serde_json::from_str(r#"{"notes":["a"]}"#).unwrap();
+        assert!(old.folders.is_empty() && old.consent.is_none());
+    }
+
+    #[test]
+    fn a_consent_ends_with_the_mission_and_with_panic_or_private() {
+        let m = Mission {
+            until: Some(1_000),
+            consent: Some("web-search".into()),
+            ..Mission::default()
+        };
+        assert!(m.consent_active("web-search", 999, false));
+        assert!(!m.consent_active("screen-text", 999, false));
+        assert!(!m.consent_active("web-search", 1_000, false));
+        assert!(!m.consent_active("web-search", 999, true));
+        assert!(!Mission::default().consent_active("web-search", 1, false));
+        assert!(m
+            .card("g", "act", 999)
+            .contains("Standing consent: web-search"));
+        assert!(m.card("g", "act", 1_001).contains("Standing consent: none"));
+        assert!(!CONSENTS.contains(&"microphone"));
     }
 
     #[test]

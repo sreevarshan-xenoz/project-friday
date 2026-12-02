@@ -100,6 +100,11 @@ if [[ "\$1" == undo-file ]]; then
   echo 'notes.txt is back as it was before FRIDAY wrote it.'
   exit 0
 fi
+if [[ "\$1" == rehearse ]]; then
+  printf 'friday-ctl-rehearse %s\n' "\${*:2}" >> "$LOG"
+  echo 'Plan (estimate: the real run may differ). Nothing has run.'
+  exit 0
+fi
 if [[ "\$1" == risks ]]; then
   printf 'friday-ctl-risks\n' >> "$LOG"
   echo 'Asks first, with the exact action'
@@ -757,9 +762,17 @@ echo "missions"
 : >"$LOG.argv"; bash "$F" mission "keep the build green" --until 7d >/dev/null 2>&1
 contains "friday mission asks the daemon tool" "$(cat "$LOG.argv")" "mission keep the build green --until 7d"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday mission"
+: >"$LOG.argv"; bash "$F" mission "tidy notes" --folders /tmp/a,/tmp/b --max-steps 5 --done-when "inbox empty" >/dev/null 2>&1
+contains "mission limits reach the daemon tool" "$(cat "$LOG.argv")" "--folders /tmp/a,/tmp/b --max-steps 5"
+: >"$LOG.argv"; bash "$F" mission consent m1 web-search >/dev/null 2>&1
+contains "mission consent asks the daemon tool" "$(cat "$LOG.argv")" "mission consent m1 web-search"
+contains "the card and consent are in the help" "$(bash "$F" help 2>&1)" "consent <id> web-search"
 : >"$LOG.argv"; bash "$F" incidents --days 2 >/dev/null 2>&1
 contains "friday incidents reaches friday-ctl" "$(cat "$LOG.argv")" "incidents --days 2"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday incidents"
+: >"$LOG.argv"; bash "$F" fix-it >/dev/null 2>&1
+contains "friday fix-it reaches friday-ctl" "$(cat "$LOG.argv")" "fix-it"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday fix-it"
 : >"$LOG.argv"; bash "$F" why --hours 3 >/dev/null 2>&1
 contains "friday why reaches friday-ctl" "$(cat "$LOG.argv")" "why --hours 3"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday why"
@@ -768,6 +781,14 @@ contains "friday look-into starts the background job" "$(cat "$LOG.argv")" "rese
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday look-into"
 : >"$LOG.argv"; bash "$F" research inbox show 2 >/dev/null 2>&1
 contains "friday research inbox reaches friday-ctl" "$(cat "$LOG.argv")" "research inbox show 2"
+: >"$LOG.argv"; bash "$F" context wrong app:kitty >/dev/null 2>&1
+contains "friday context reaches friday-ctl" "$(cat "$LOG.argv")" "context wrong app:kitty"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday context"
+contains "and has its switch" "$(bash "$F" feature list 2>&1)" "context-card"
+: >"$LOG.argv"; bash "$F" quiet hours 22:00-07:00 >/dev/null 2>&1
+contains "friday quiet hours reaches friday-ctl" "$(cat "$LOG.argv")" "quiet-hours 22:00-07:00"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday quiet hours"
+contains "and has its switch" "$(bash "$F" feature list 2>&1)" "learned-quiet"
 : >"$LOG.argv"; bash "$F" self >/dev/null 2>&1
 contains "friday self reaches friday-ctl" "$(cat "$LOG.argv")" "self"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday self "
@@ -951,6 +972,7 @@ bash "$F" agents worktree on >/dev/null
 contains "on writes the setting" "$(cat "$HOME/.config/friday/friday.env")" "FRIDAY_AGENT_WORKTREE=1"
 bash "$F" agents worktree off >/dev/null
 contains "accept needs a run id" "$(bash "$F" agents accept nope 2>&1)" "usage: friday agents accept <id>"
+contains "capsule needs a run id" "$(bash "$F" agents capsule nope 2>&1)" "usage: friday agents capsule <id>"
 contains "compare needs a run id" "$(bash "$F" agents compare nope 2>&1)" "usage: friday agents compare <id>"
 # A checked backup, and a restore through friday-ctl.
 : >"$LOG"; contains "friday backup makes a checked backup" "$(bash "$F" backup)" "checked them"
@@ -964,6 +986,12 @@ contains "friday risks shows the table" "$(bash "$F" risks)" "Asks first"
 bash "$F" feature risk-table off >/dev/null
 contains "the risk table can be turned off" "$(bash "$F" risks)" "turned off"
 bash "$F" feature risk-table on >/dev/null
+# The plan for a goal, before anything acts.
+: >"$LOG"; contains "friday rehearse shows an estimate" "$(bash "$F" rehearse "list my files")" "estimate"
+contains "rehearse passes the goal on" "$(cat "$LOG")" "friday-ctl-rehearse list my files"
+bash "$F" feature rehearsal off >/dev/null
+contains "rehearsal can be turned off" "$(bash "$F" rehearse "list my files")" "turned off"
+bash "$F" feature rehearsal on >/dev/null
 : >"$LOG"; contains "friday doctor --offline proves it" "$(bash "$F" doctor --offline)" "nothing went"
 contains "for the last day by default" "$(cat "$LOG")" "friday-ctl-offline-proof 24"
 : >"$LOG"; contains "friday tasks recipes lists them" "$(bash "$F" tasks recipes)" "weather"
@@ -1637,6 +1665,18 @@ bash "$F" agents deny r1a2b3 >/dev/null
 bash "$F" agents allow 'x; rm' >/dev/null 2>&1 && fail "agents allow accepted a bad id" || pass "agents allow refuses a bad id"
 bash "$F" agents reply r1a2b3 use the MIT license >/dev/null
 [[ "$(cat "$FD/agents/r1a2b3.answer")" == "reply:use the MIT license" ]] && pass "agents reply passes the answer on" || fail "agents reply didn't write the answer"
+# Steering and taking over a run: the CLI checks the id and the switch, the daemon's code does the rest.
+printf '%s\n' '{"id":"r5e5e5","agent":"opencode","folder":"/w/site","request":"x","task":"x","status":"running","started":1,"summary":"","approved_by_friday":0,"approved_by_you":0,"rejected":0}' >"$FD/agents/r5e5e5.json"
+: >"$LOG.argv"; bash "$F" agents say r5e5e5 use tabs >/dev/null
+contains "agents say passes the note on" "$(cat "$LOG.argv")" "agents say r5e5e5 use tabs"
+: >"$LOG.argv"; bash "$F" agents take r5e5e5 >/dev/null
+contains "agents take asks the daemon side" "$(cat "$LOG.argv")" "agents take r5e5e5"
+bash "$F" agents say 'x; rm' hi >/dev/null 2>&1 && fail "agents say accepted a bad id" || pass "agents say refuses a bad id"
+bash "$F" feature agent-steer off >/dev/null
+contains "agents say says when steering is off" "$(bash "$F" agents say r5e5e5 hi 2>&1 || true)" "Steering agents is off"
+bash "$F" feature agent-takeover off >/dev/null
+contains "agents take says when take-over is off" "$(bash "$F" agents take r5e5e5 2>&1 || true)" "Taking over agents is off"
+bash "$F" feature agent-steer on >/dev/null; bash "$F" feature agent-takeover on >/dev/null
 rm -rf "$FD/agents"
 if bash "$F" actions oops >/dev/null 2>&1; then fail "actions took a non-number"; else pass "actions refuses a non-number"; fi
 contains "forget actions reports counts" "$(bash "$F" forget actions --yes)" "Deleted 2 entries from the log of desktop actions"

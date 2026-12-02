@@ -91,6 +91,12 @@ impl ConfirmationGate {
         exact_action: &str,
         preview: Option<String>,
     ) -> Result<(), ToolResult> {
+        // A mission's look stops at its step limit.
+        if self.scheduled {
+            if let Err(e) = crate::standing::look_step(None, true) {
+                return Err(ToolResult::error(e));
+            }
+        }
         if let Some(c) = &self.confirm {
             if c.trim() == exact_action.trim() {
                 return Ok(());
@@ -156,6 +162,14 @@ impl ConfirmationGate {
             "Confirm to run: {}",
             exact_action
         )))
+    }
+
+    /// A mission's look may read or write only inside the folders on its card.
+    pub(crate) fn check_folder(&self, path: &str) -> Result<(), ToolResult> {
+        if !self.scheduled {
+            return Ok(());
+        }
+        crate::standing::look_step(Some(path), false).map_err(ToolResult::error)
     }
 
     /// Asks first only when the goal carries quoted text ([`Self::quoted`]):
@@ -312,6 +326,9 @@ impl Tool for FilesystemCapabilityTool {
         if verb == "write_file" {
             let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
             let exact = format!("write {}", path);
+            if let Err(err) = self.gate.lock().unwrap().check_folder(path) {
+                return err;
+            }
             let content_len = params
                 .get("content")
                 .and_then(|v| v.as_str())
@@ -335,6 +352,9 @@ impl Tool for FilesystemCapabilityTool {
         if verb == "read_file" {
             let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
             let exact = format!("read {}", path);
+            if let Err(err) = self.gate.lock().unwrap().check_folder(path) {
+                return err;
+            }
             if let Err(err) = self
                 .gate
                 .lock()
@@ -1067,7 +1087,7 @@ fn observe_pixels() -> bool {
     std::env::var("FRIDAY_OBSERVE_PIXELS").is_ok_and(|v| v == "1")
 }
 
-fn command_from_instruction(instruction: &str) -> String {
+pub(crate) fn command_from_instruction(instruction: &str) -> String {
     // Only the user's own words: selected text and context blocks never run.
     let trimmed = friday_goal_execution::planning::goal_segment(instruction);
     for prefix in ["run ", "Run ", "RUN ", "execute ", "Execute ", "EXECUTE "] {
@@ -1217,7 +1237,7 @@ fn url_from_instruction(instruction: &str) -> Option<String> {
 /// The bare filename an instruction names, e.g. `planning.rs` from "Read the
 /// contents of planning.rs". Requires a `.` extension; relative paths like
 /// `src/main.rs` are kept whole so they can be joined to the working dir.
-fn filename_token(instruction: &str) -> Option<String> {
+pub(crate) fn filename_token(instruction: &str) -> Option<String> {
     for tok in instruction.split_whitespace() {
         // Quotes and brackets around it, a full stop after it: not the
         // name. A leading `/`, `~` or `.` is (an absolute or home path).
@@ -2671,6 +2691,7 @@ impl GoalRunner {
         // "How is the weather in Chennai?" needs the web even unasked; never
         // in private mode, where nothing leaves for a search.
         let web = opts.web
+            || (opts.scheduled && crate::standing::consent_active("web-search"))
             || (crate::features::on("live-web")
                 && !std::env::var("FRIDAY_PRIVATE")
                     .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))

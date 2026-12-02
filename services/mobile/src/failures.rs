@@ -143,10 +143,110 @@ pub fn plain_screen_error(e: &ContextReadError) -> String {
         ContextReadError::Provider(raw) => plain_model_error(raw),
         ContextReadError::PrivateWindow => {
             "That's a private window, so FRIDAY doesn't read it or take a screenshot. \
-             Nothing was sent. Questions that don't need the screen still work."
+             Nothing was sent. Ask without the screen, or select text and ask about it."
                 .to_string()
         }
     }
+}
+
+/// `friday fix-it`: what went wrong in a failed ask or agent run, in one
+/// sentence, and the one thing to do next. Reads the daemon's raw error (or
+/// the plain sentence made from it); runs nothing.
+pub fn fix_it(raw: &str) -> (&'static str, &'static str) {
+    let r = raw.to_ascii_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|n| r.contains(n));
+    if has(&["private mode is on", "private window"]) {
+        return (
+            "Private mode (or a private window) blocked this on purpose.",
+            "Ask without the screen or the web, or turn private mode off with `friday private off`.",
+        );
+    }
+    if has(&[
+        "window is gone",
+        "windownotfound",
+        "no such window",
+        "window closed",
+    ]) {
+        return (
+            "The window FRIDAY was working in is gone.",
+            "Open the window again and ask again.",
+        );
+    }
+    if has(&["go-ahead", "not authorized", "permission", "screenshot"]) {
+        return (
+            "FRIDAY has no permission to look at the screen right now.",
+            "Ask again and say yes to the screenshot, or select the text and press the ask-about-selection key.",
+        );
+    }
+    if has(&[
+        "no model registered",
+        "not registered",
+        "no ai provider is available",
+        " 401",
+        " 403",
+        "unauthorized",
+        "invalid api key",
+        "invalid_api_key",
+    ]) {
+        return (
+            "There is no working AI key or provider.",
+            "Run `friday setup-ai` and choose a provider or paste a key.",
+        );
+    }
+    if has(&[
+        "too many requests",
+        " 429",
+        "rate limit",
+        "rate_limit",
+        "quota",
+        "free limit",
+        "freeusagelimit",
+        "busy right now",
+        "monthly ai limit",
+    ]) {
+        return (
+            "The AI provider's limit was reached (free models share one).",
+            "Wait a minute and ask again, or add your own key with `friday setup-ai`.",
+        );
+    }
+    if has(&[
+        "timed out",
+        "timeout",
+        "didn't answer in time",
+        "after ten minutes",
+    ]) {
+        return (
+            "The AI provider did not answer in time.",
+            "Ask again in a moment; if it keeps happening, switch provider with `friday setup-ai`.",
+        );
+    }
+    if has(&["local model server", "localhost", "127.0.0.1"]) {
+        return (
+            "The local model server is down.",
+            "Start Ollama or llama.cpp, or choose another provider with `friday setup-ai`.",
+        );
+    }
+    if has(&[
+        "reach your ai provider",
+        "error sending request",
+        "connection refused",
+        "dns error",
+        "failed to lookup",
+        "network is unreachable",
+        "connection reset",
+        "tcp connect",
+        "offline",
+        "no eligible providers",
+    ]) {
+        return (
+            "FRIDAY could not reach the AI provider: the computer looks offline.",
+            "Check your internet connection, then ask again.",
+        );
+    }
+    (
+        "The last ask failed for a reason FRIDAY has no plain name for.",
+        "Run `friday why` to see what happened lately, then ask again.",
+    )
 }
 
 #[cfg(test)]
@@ -235,8 +335,48 @@ mod tests {
             let plain = plain_screen_error(&e);
             assert!(plain.contains("Select the text you mean"), "{plain}");
         }
-        assert!(plain_screen_error(&ContextReadError::PrivateWindow).contains("still work"));
+        assert!(
+            plain_screen_error(&ContextReadError::PrivateWindow).contains("Ask without the screen")
+        );
         let provider = ContextReadError::Provider("request timed out: no answer for 15s".into());
         assert!(plain_screen_error(&provider).contains("didn't answer in time"));
+    }
+
+    #[test]
+    fn every_known_failure_has_a_cause_and_one_step() {
+        let cases = [
+            (
+                "None of your AI providers (x) can see images. Private mode is on",
+                "Private mode",
+            ),
+            (
+                "That's a private window, so FRIDAY doesn't read it",
+                "Private mode",
+            ),
+            ("that window is gone", "window"),
+            ("The screenshot needs your go-ahead each time", "permission"),
+            ("provider gemini not registered", "no working AI key"),
+            (
+                "Provider groq returned error status 401 Unauthorized",
+                "no working AI key",
+            ),
+            (
+                "Provider groq returned error status 429 Too Many Requests",
+                "limit",
+            ),
+            ("FreeUsageLimitError", "limit"),
+            ("request timed out: no answer for 15s", "did not answer"),
+            (
+                "tcp connect error: Connection refused (http://127.0.0.1:9)",
+                "local model server",
+            ),
+            ("dns error: failed to lookup address", "offline"),
+            ("something odd", "no plain name"),
+        ];
+        for (raw, cause) in cases {
+            let (c, step) = fix_it(raw);
+            assert!(c.contains(cause), "{raw}: {c}");
+            assert!(step.ends_with('.') && !step.contains("  "), "{raw}: {step}");
+        }
     }
 }

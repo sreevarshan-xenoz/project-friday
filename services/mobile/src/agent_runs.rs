@@ -258,7 +258,24 @@ impl Recorder {
     pub fn save(&self) -> std::io::Result<()> {
         let tmp = self.file("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(&self.run)?)?;
-        std::fs::rename(tmp, self.file("json"))
+        std::fs::rename(tmp, self.file("json"))?;
+        if crate::features::on("resume-capsule") {
+            self.write_capsule();
+        }
+        Ok(())
+    }
+
+    /// Where the run got to, kept beside its record when it ends or waits.
+    fn write_capsule(&self) {
+        if matches!(self.run.status, Status::Queued | Status::Running) {
+            return;
+        }
+        let log = std::fs::read_to_string(self.file("jsonl")).unwrap_or_default();
+        let cap = capsule(&self.run, &log, &changed_names(self.run.workdir()));
+        let _ = std::fs::write(
+            self.file("capsule"),
+            serde_json::to_vec_pretty(&cap).unwrap_or_default(),
+        );
     }
 
     /// Appends one event to the run's log.
@@ -590,6 +607,8 @@ pub struct Driver<'a, W> {
     pub(crate) poll: Duration,
     /// A follow-up whose session the agent no longer had: it started fresh.
     pub(crate) lost_session: bool,
+    /// What the agent hears at its next turn (after a hand-back).
+    carry: Option<String>,
 }
 
 impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
@@ -604,6 +623,7 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
             refused: None,
             poll: Duration::from_secs(1),
             lost_session: false,
+            carry: None,
         }
     }
 
@@ -729,6 +749,7 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
     /// false when the agent offers no way to allow it just this once.
     /// Records who decided.
     pub(crate) async fn decide_step(&mut self, what: &str, step: &Step, can_allow: bool) -> bool {
+        self.pause_if_taken().await;
         let why = match agent_policy::decide(step, self.rec.run.workdir()) {
             Decision::Allow if can_allow => {
                 self.rec.run.approved_by_friday += 1;
@@ -762,6 +783,38 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
         }
         let _ = self.rec.save();
         allowed
+    }
+
+    /// A take-over the person asked for (`friday agents take`): pauses here,
+    /// between steps, until they give the run back; what changed meanwhile
+    /// goes to the agent with its next prompt.
+    async fn pause_if_taken(&mut self) {
+        if !crate::features::on("agent-takeover") {
+            return;
+        }
+        let id = self.rec.run.id.clone();
+        let dir = self.rec.dir.clone();
+        let wd = self.rec.run.workdir().to_path_buf();
+        if let Some(next) = crate::agent_steer::pause_if_held(&dir, &id, &wd, self.poll).await {
+            self.rec.log(json!({"event": "taken_over_and_back"}));
+            self.carry = Some(next);
+        }
+    }
+
+    /// At the end of a turn: the prompt for the next one, from a hand-back
+    /// and the notes the person queued, if there are any.
+    async fn next_prompt(&mut self) -> Option<String> {
+        self.pause_if_taken().await;
+        let mut parts: Vec<String> = self.carry.take().into_iter().collect();
+        if crate::features::on("agent-steer") {
+            let now = chrono::Utc::now().timestamp();
+            let id = self.rec.run.id.clone();
+            if let Some(n) = crate::agent_steer::apply_queued(&self.rec.dir, &id, now) {
+                self.rec.log(json!({"event": "note_applied"}));
+                parts.push(n);
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
     }
 
     /// Pauses the run until the person answers, or rejects after a while.
@@ -999,6 +1052,10 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
                 });
             }
             if !said.trim_end().ends_with('?') {
+                if let Some(next) = self.next_prompt().await {
+                    text = next;
+                    continue;
+                }
                 let summary = match self.refused.take() {
                     Some(step) if said.is_empty() => {
                         format!("Stopped: it wasn't allowed to run {step}")
@@ -1307,7 +1364,7 @@ fn worktree_on() -> bool {
 }
 
 /// Runs git in `dir`; its output when it worked.
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -1414,6 +1471,103 @@ fn forget_copy(dir: &Path, tree: &Path) {
             }
         }
     }
+}
+
+/// Where a run got to, in plain words (`<id>.capsule`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Capsule {
+    pub asked: String,
+    pub done: Vec<String>,
+    pub stopped: String,
+    pub next: String,
+    pub files: Vec<String>,
+}
+
+/// Builds the capsule from what the run already stored: its record, its
+/// event log (one JSON event a line) and the names of the files it changed.
+pub fn capsule(run: &Run, log: &str, files: &[String]) -> Capsule {
+    let done: Vec<String> = log
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|e| e["event"] == "step_done")
+        .filter_map(|e| e["step"].as_str().map(first_line))
+        .collect();
+    let skip = done.len().saturating_sub(8);
+    let (stopped, next) = match run.status {
+        Status::WaitingForYou => {
+            let p = run.pending.clone().unwrap_or(Pending {
+                step: "a step".into(),
+                why: String::new(),
+            });
+            (
+                format!(
+                    "waiting for your yes or no on: {} ({})",
+                    first_line(&p.step),
+                    first_line(&p.why)
+                ),
+                format!(
+                    "friday agents allow {id} or friday agents deny {id}",
+                    id = run.id
+                ),
+            )
+        }
+        Status::Failed => (
+            format!("couldn't finish: {}", first_line(&run.summary)),
+            format!(
+                "friday agents show {} to see what went wrong, then ask again",
+                run.id
+            ),
+        ),
+        Status::Done => (
+            format!("finished: {}", first_line(&run.summary)),
+            "look over the changes and keep or drop them".into(),
+        ),
+        _ => ("still going".into(), "wait for it to finish".into()),
+    };
+    Capsule {
+        asked: first_line(&run.request),
+        done: done.into_iter().skip(skip).collect(),
+        stopped,
+        next,
+        files: files.iter().take(30).cloned().collect(),
+    }
+}
+
+/// "Where I got to: ... Next: ...", for the person.
+pub fn describe_capsule(c: &Capsule) -> String {
+    let mut out = format!("Where I got to: you asked: {}\n", c.asked);
+    for d in &c.done {
+        out.push_str(&format!("  done: {d}\n"));
+    }
+    out.push_str(&format!("  stopped: {}\n", c.stopped));
+    if !c.files.is_empty() {
+        out.push_str(&format!("  files changed: {}\n", c.files.join(", ")));
+    }
+    out.push_str(&format!("Next: {}\n", c.next));
+    out
+}
+
+/// Names of files changed in a folder, never their contents.
+fn changed_names(dir: &Path) -> Vec<String> {
+    git(dir, &["status", "--porcelain"])
+        .map(|s| {
+            s.lines()
+                .filter_map(|l| l.get(3..))
+                .map(|n| n.trim().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `friday agents capsule <id>`.
+pub fn show_capsule(dir: &Path, id: &str) -> Result<String, String> {
+    let bytes = std::fs::read(dir.join(format!("{id}.capsule"))).map_err(|_| {
+        format!(
+            "run {id} has no capsule yet (it is still going, or the resume-capsule switch is off)"
+        )
+    })?;
+    let c: Capsule = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    Ok(describe_capsule(&c))
 }
 
 /// `friday agents compare <id>`: the two runs on one brief side by side:
@@ -1732,7 +1886,15 @@ async fn checked(o: Outcome, folder: &Path) -> Outcome {
         Some(Ok(_)) => {
             let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
             let tail = lines[lines.len().saturating_sub(12)..].join("\n");
-            (format!("FRIDAY ran {shown}: the tests fail.\n{tail}"), true)
+            let count = match failure_count(&text) {
+                0 => String::new(),
+                1 => " (1 failure)".to_string(),
+                n => format!(" ({n} failures)"),
+            };
+            (
+                format!("FRIDAY ran {shown}: the tests fail{count}.\n{tail}"),
+                true,
+            )
         }
         Some(Err(e)) => (format!("FRIDAY couldn't run {shown} to check: {e}"), false),
         None => (
@@ -1745,6 +1907,17 @@ async fn checked(o: Outcome, folder: &Path) -> Outcome {
         summary: format!("{note}\n{}", o.summary),
         failed: o.failed || failed,
     }
+}
+
+/// How many tests a runner says failed: the sum of every "<N> failed" in its
+/// output (cargo prints one per test binary, pytest one line). 0 when none.
+fn failure_count(text: &str) -> usize {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words
+        .windows(2)
+        .filter(|w| w[1].trim_end_matches([';', ',', '.']) == "failed")
+        .filter_map(|w| w[0].parse::<usize>().ok())
+        .sum()
 }
 
 /// Puts "Started fresh" in front of a follow-up's summary when its session was gone.
@@ -2440,6 +2613,24 @@ impl friday_goal_execution::Tool for AgentsTool {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn capsule_says_where_it_stopped() {
+        let mut r: Run = serde_json::from_str(
+            r#"{"id":"r1","agent":"opencode","folder":"/w","request":"fix the tests","task":"t","status":"waiting_for_you","started":1,"pending":{"step":"run rm -r build","why":"deletes"}}"#,
+        )
+        .unwrap();
+        let log = "{\"event\":\"step_done\",\"step\":\"read main.rs\"}\n{\"event\":\"approved\"}\nnot json\n";
+        let c = capsule(&r, log, &["src/a.rs".into()]);
+        assert_eq!(c.done, vec!["read main.rs"]);
+        assert!(c.stopped.contains("run rm -r build"));
+        assert!(c.next.contains("friday agents allow r1"));
+        let t = describe_capsule(&c);
+        assert!(t.starts_with("Where I got to:") && t.contains("Next:") && t.contains("src/a.rs"));
+        r.status = Status::Failed;
+        r.summary = "tests still fail".into();
+        assert!(capsule(&r, "", &[]).stopped.contains("tests still fail"));
+    }
+
     use super::*;
 
     fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
@@ -2601,6 +2792,14 @@ mod tests {
         );
         assert!(open_worktree(&dir, &repo).is_none());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn failures_are_counted_from_runner_output() {
+        let cargo = "test result: FAILED. 3 passed; 2 failed; 0 ignored\ntest result: FAILED. 0 passed; 1 failed; 0 ignored";
+        assert_eq!(failure_count(cargo), 3);
+        assert_eq!(failure_count("=== 4 failed, 10 passed in 2s ==="), 4);
+        assert_eq!(failure_count("all good"), 0);
     }
 
     #[test]

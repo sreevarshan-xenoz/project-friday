@@ -2054,6 +2054,30 @@ async fn main() -> std::process::ExitCode {
         }
         return std::process::ExitCode::SUCCESS;
     }
+    // What FRIDAY believes about your situation: `context [wrong <key>|pin <folder>|off]`.
+    // The other forms (`context screen ...`, `context text ...`) are the ask's own.
+    if raw.first().map(String::as_str) == Some("context")
+        && matches!(
+            raw.get(1).map(String::as_str),
+            None | Some("wrong") | Some("pin")
+        )
+    {
+        return context_cmd(&raw[1..]);
+    }
+    // Quiet hours: `quiet-hours <HH:MM-HH:MM>|off|status`; `quiet-learn on|dismiss`
+    // counts one explicit act (counts only, never content).
+    if raw.first().map(String::as_str) == Some("quiet-hours") {
+        return quiet_hours_cmd(&raw[1..]);
+    }
+    if raw.first().map(String::as_str) == Some("quiet-learn") {
+        if friday_mobile::features::on("learned-quiet") {
+            let dir = friday_mobile::shell_state::ShellState::default_path();
+            let dir = dir.parent().unwrap_or(std::path::Path::new("."));
+            let on = raw.get(1).map(String::as_str) == Some("on");
+            let _ = friday_mobile::quiet_hours::record(dir, on, chrono::Local::now().naive_local());
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
     // What FRIDAY could use, from its own counts: `wishes [no <id>]`.
     if raw.first().map(String::as_str) == Some("wishes") {
         if !friday_mobile::features::on("wish-list") {
@@ -2222,6 +2246,31 @@ async fn main() -> std::process::ExitCode {
             return std::process::ExitCode::SUCCESS;
         }
         println!("{}", friday_mobile::disk_health::cli_report());
+        return std::process::ExitCode::SUCCESS;
+    }
+    // The last failure's cause and the one step to take: `fix-it`. Runs nothing.
+    if raw.first().map(String::as_str) == Some("fix-it") {
+        if !friday_mobile::features::on("fix-it") {
+            println!("friday fix-it is turned off (friday feature fix-it on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let json: serde_json::Value = std::fs::read_to_string(&state)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let last = &json["last_goal"];
+        let failed = matches!(
+            last["outcome"].as_str(),
+            Some("failed") | Some("recoverable")
+        );
+        match last["error"].as_str().filter(|_| failed) {
+            Some(e) => {
+                let (cause, step) = friday_mobile::failures::fix_it(e);
+                println!("What went wrong: {cause}\nWhat to do: {step}");
+            }
+            None => println!("The last ask did not fail, so there is nothing to fix."),
+        }
         return std::process::ExitCode::SUCCESS;
     }
     // What happened lately and what changed just before: `why [--hours N]`.
@@ -2580,6 +2629,23 @@ async fn main() -> std::process::ExitCode {
         println!("{}", friday_mobile::risk_table::report());
         return std::process::ExitCode::SUCCESS;
     }
+    // The plan for a goal and each step's risk class; nothing runs.
+    if raw.first().map(String::as_str) == Some("rehearse") {
+        if !friday_mobile::features::on("rehearsal") {
+            println!("Rehearsal is turned off (Settings, Features: rehearsal).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let goal = raw[1..].join(" ");
+        if goal.trim().is_empty() {
+            eprintln!("usage: friday rehearse \"<goal>\"");
+            return std::process::ExitCode::from(2);
+        }
+        println!(
+            "{}",
+            friday_mobile::rehearsal::render(&friday_mobile::rehearsal::plan_steps(&goal))
+        );
+        return std::process::ExitCode::SUCCESS;
+    }
     // Whether the action log is as FRIDAY wrote it (each line chained to
     // the one before).
     if raw.first().map(String::as_str) == Some("verify-log") {
@@ -2831,6 +2897,21 @@ async fn main() -> std::process::ExitCode {
             (Some("accept"), Some(id)) => friday_mobile::agent_runs::accept(&dir, id),
             (Some("discard"), Some(id)) => friday_mobile::agent_runs::discard(&dir, id),
             (Some("compare"), Some(id)) => friday_mobile::agent_runs::compare(&dir, id),
+            (Some("say"), Some(id)) if friday_mobile::features::on("agent-steer") => {
+                let note = raw[3..].join(" ");
+                friday_mobile::agent_steer::say(&dir, id, &note, chrono::Utc::now().timestamp())
+            }
+            (Some("notes"), Some(id)) if friday_mobile::features::on("agent-steer") => {
+                friday_mobile::agent_steer::show_notes(&dir, id)
+            }
+            (Some("take"), Some(id)) if friday_mobile::features::on("agent-takeover") => {
+                friday_mobile::agent_steer::take(&dir, id)
+            }
+            (Some("give-back"), Some(id)) if friday_mobile::features::on("agent-takeover") => {
+                let yes = raw.iter().any(|a| a == "--yes");
+                friday_mobile::agent_steer::give_back(&dir, id, yes)
+            }
+            (Some("capsule"), Some(id)) => friday_mobile::agent_runs::show_capsule(&dir, id),
             (Some("tidy"), _) => {
                 // A --days that isn't 1 to 365 is refused, never read as 14.
                 let days = match raw.iter().position(|a| a == "--days") {
@@ -2852,7 +2933,7 @@ async fn main() -> std::process::ExitCode {
                 })
             }
             _ => Err(
-                "usage: friday-ctl agents accept|discard|compare <id> | tidy [--days N] [--yes]"
+                "usage: friday-ctl agents accept|discard|compare|capsule|notes|take|give-back <id> | say <id> <note> | tidy [--days N] [--yes] (say and notes need the agent-steer feature, take and give-back agent-takeover)"
                     .into(),
             ),
         };
@@ -3962,6 +4043,102 @@ fn presence_cmd(args: &[String]) -> std::process::ExitCode {
     ExitCode::SUCCESS
 }
 
+fn context_cmd(args: &[String]) -> std::process::ExitCode {
+    use std::process::ExitCode;
+    if !friday_mobile::features::on("context-card") {
+        println!("The context card is turned off (friday feature context-card on).");
+        return ExitCode::SUCCESS;
+    }
+    let state = friday_mobile::shell_state::ShellState::default_path();
+    let dir = state.parent().unwrap_or(std::path::Path::new("."));
+    let now = chrono::Local::now().timestamp();
+    let done = |r: std::io::Result<()>, said: String| match r {
+        Ok(()) => {
+            println!("{said}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("Could not save that: {e}");
+            ExitCode::FAILURE
+        }
+    };
+    match (args.first().map(String::as_str), args.get(1)) {
+        (Some("wrong"), Some(key)) => done(
+            friday_mobile::context_card::mark_wrong(dir, key, now),
+            format!("Noted: I will not use {key} for 30 days."),
+        ),
+        (Some("pin"), Some(f)) if f == "off" => done(
+            friday_mobile::context_card::pin(dir, None),
+            "Project pin removed.".into(),
+        ),
+        (Some("pin"), Some(f)) => done(
+            friday_mobile::context_card::pin(dir, Some(f)),
+            format!("Project pinned to {f} (friday context pin off)."),
+        ),
+        (None, _) => {
+            println!(
+                "{}",
+                friday_mobile::context_card::render(dir, &friday_mobile::workspace::dir(), now)
+            );
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprintln!("Usage: friday context [wrong <app:name|project:name> | pin <folder>|off]");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn quiet_hours_cmd(args: &[String]) -> std::process::ExitCode {
+    use friday_mobile::quiet_hours as q;
+    use std::process::ExitCode;
+    if !friday_mobile::features::on("learned-quiet") {
+        println!("Quiet hours are turned off (friday feature learned-quiet on).");
+        return ExitCode::SUCCESS;
+    }
+    let state = friday_mobile::shell_state::ShellState::default_path();
+    let dir = state.parent().unwrap_or(std::path::Path::new("."));
+    match args.first().map(String::as_str) {
+        None | Some("status") => {
+            match q::get(dir) {
+                Some((a, b)) => println!(
+                    "Quiet hours: {}-{} (friday quiet hours off)",
+                    q::clock(a),
+                    q::clock(b)
+                ),
+                None => println!("Quiet hours: off (friday quiet hours 22:00-07:00)"),
+            }
+            ExitCode::SUCCESS
+        }
+        Some("off") => match q::set(dir, None) {
+            Ok(()) => {
+                println!("Quiet hours: off.");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("Could not save that: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some(w) => match q::parse(w) {
+            Some(win) => match q::set(dir, Some(win)) {
+                Ok(()) => {
+                    println!("Quiet hours: {}-{}.", q::clock(win.0), q::clock(win.1));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("Could not save that: {e}");
+                    ExitCode::FAILURE
+                }
+            },
+            None => {
+                eprintln!("Usage: friday quiet hours <HH:MM-HH:MM>|off|status");
+                ExitCode::from(2)
+            }
+        },
+    }
+}
+
 /// `friday guard "<command>" [--every 10m] [--then "<goal>"]`: when the
 /// command starts failing, FRIDAY says so once and starts on the goal.
 fn guard_cmd(args: &[String]) -> std::process::ExitCode {
@@ -4322,6 +4499,46 @@ fn mission_cmd(args: &[String]) -> std::process::ExitCode {
                 }
             }
         }
+        "card" | "consent" => {
+            let Some(id) = args.get(1) else {
+                eprintln!("usage: friday mission card <id>   |   friday mission consent <id> web-search|screen-text|off");
+                return ExitCode::from(2);
+            };
+            let Some(i) = store
+                .tasks
+                .iter()
+                .position(|t| &t.id == id && t.mission.is_some())
+            else {
+                eprintln!("No mission {id}. See: friday mission");
+                return ExitCode::FAILURE;
+            };
+            if word == "consent" {
+                let what = args.get(2).map(String::as_str).unwrap_or("");
+                let m = store.tasks[i].mission.as_mut().expect("a mission");
+                if what == "off" {
+                    m.consent = None;
+                } else if standing::CONSENTS.contains(&what) {
+                    m.consent = Some(what.to_string());
+                } else {
+                    eprintln!("A mission can hold one consent: web-search or screen-text (or off). Never the microphone or camera.");
+                    return ExitCode::from(2);
+                }
+                if let Err(e) = store.save(&path) {
+                    eprintln!("Could not save: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            let t = &store.tasks[i];
+            let trust = format!("{:?}", friday_mobile::autonomy::level()).to_lowercase();
+            println!(
+                "{}",
+                t.mission
+                    .as_ref()
+                    .expect("a mission")
+                    .card(&t.goal, &trust, now)
+            );
+            ExitCode::SUCCESS
+        }
         "notes" | "done" | "pause" | "resume" => {
             let Some(id) = args.get(1) else {
                 eprintln!("usage: friday mission {word} <id>   (friday mission lists them)");
@@ -4395,9 +4612,24 @@ fn mission_cmd(args: &[String]) -> std::process::ExitCode {
                     }
                 },
             };
+            let num =
+                |name: &str| flag(name).and_then(|v| v.parse::<u32>().ok().filter(|n| *n > 0));
             match store.add_mission(&goal, every, until, now) {
                 Ok(task) => {
                     let id = task.id.clone();
+                    if let Some(m) = store.tasks.last_mut().and_then(|t| t.mission.as_mut()) {
+                        m.done_when = flag("--done-when");
+                        m.folders = flag("--folders")
+                            .map(|f| {
+                                f.split(',')
+                                    .map(|d| d.trim().to_string())
+                                    .filter(|d| !d.is_empty())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        m.max_steps = num("--max-steps");
+                        m.max_tokens = num("--max-tokens");
+                    }
                     if let Err(e) = store.save(&path) {
                         eprintln!("Could not save: {e}");
                         return ExitCode::FAILURE;
