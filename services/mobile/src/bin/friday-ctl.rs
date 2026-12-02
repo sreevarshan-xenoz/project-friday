@@ -2101,6 +2101,18 @@ async fn main() -> std::process::ExitCode {
         println!("{}", friday_mobile::self_card::render(&facts));
         return std::process::ExitCode::SUCCESS;
     }
+    // "Why is my computer slow?": one look at what is waiting and what is busy.
+    if raw.first().map(String::as_str) == Some("slow") {
+        if !friday_mobile::features::on("slow-why") {
+            println!("friday slow is turned off (friday feature slow-why on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        println!(
+            "{}",
+            friday_mobile::slow::render(&friday_mobile::slow::read())
+        );
+        return std::process::ExitCode::SUCCESS;
+    }
     // What happened lately and what changed just before: `why [--hours N]`.
     if raw.first().map(String::as_str) == Some("why") {
         if !friday_mobile::features::on("why") {

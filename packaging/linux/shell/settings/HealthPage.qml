@@ -18,14 +18,16 @@ ColumnLayout {
   Cmd { id: check; args: ["doctor"] }
   Cmd { id: report; args: ["report"] }
   Cmd { id: restart; args: ["daemon", "restart"] }
+  Cmd { id: slow; args: ["slow"] }
 
   Flow {
     Layout.fillWidth: true
     spacing: 8
     Chip { primary: true; text: "How is my computer doing?"; onClicked: Quickshell.execDetached(["friday", "ask", "How is my computer doing?"]) }
+    Chip { text: slow.running ? "Looking…" : "Why is it slow?"; onClicked: slow.run() }
     Chip { text: check.running ? "Checking…" : "Check FRIDAY itself"; onClicked: check.run() }
     Chip { text: restart.running ? "Restarting…" : "Restart FRIDAY"; onClicked: restart.run() }
     Chip { text: report.running ? "Saving…" : "Save a report to share"; onClicked: report.run() }
   }
-  Output { text: check.output !== "" ? check.output : report.output !== "" ? report.output : restart.output }
+  Output { text: slow.output !== "" ? slow.output : check.output !== "" ? check.output : report.output !== "" ? report.output : restart.output }
 }
