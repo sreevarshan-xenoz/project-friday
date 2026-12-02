@@ -735,6 +735,16 @@ contains "the switch list shows self-fix off with no flag" "$(bash "$F" feature 
 bash "$F" feature self-fix on >/dev/null; contains "feature on also turns self-fix on" "$(bash "$F" self-fix status)" "Self-fix: on"
 bash "$F" feature self-fix off >/dev/null; contains "feature off also turns self-fix off" "$(bash "$F" self-fix status)" "Self-fix: off"
 bash "$F" feature self-fix on >/dev/null; bash "$F" feature self-fix off >/dev/null; bash "$F" feature self-fix on >/dev/null; bash "$F" self-fix off >/dev/null
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday power-profile"
+contains "power-profile starts off" "$(bash "$F" power-profile status)" "Power profile: off"
+bash "$F" power-profile on >/dev/null; contains "power-profile on" "$(bash "$F" power-profile status)" "Power profile: on"
+bash "$F" power-profile off >/dev/null; contains "power-profile off again" "$(bash "$F" power-profile status)" "Power profile: off"
+contains "the switch list shows power-profile off with no flag" "$(bash "$F" feature power-profile status)" "power-profile: off"
+bash "$F" feature power-profile on >/dev/null; contains "feature on also turns power-profile on" "$(bash "$F" power-profile status)" "Power profile: on"
+bash "$F" feature power-profile off >/dev/null; contains "feature off also turns power-profile off" "$(bash "$F" power-profile status)" "Power profile: off"
+bash "$F" power-profile on >/dev/null; contains "power-profile on clears features-off too" "$(bash "$F" power-profile status)" "Power profile: on"
+bash "$F" power-profile off >/dev/null
+out=$(bash "$F" power-profile bogus 2>&1 || true); contains "power-profile refuses bogus arg" "$out" "Usage: friday power-profile"
 : >"$LOG.argv"; planned=$(bash "$F" mission "keep the build green" --plan </dev/null 2>&1)
 contains "mission --plan shows the estimate" "$planned" "I would read the build log."
 contains "and says nothing was started when no one can answer" "$planned" "Not started"

@@ -53,6 +53,8 @@ pub mod net_ladder;
 pub mod offline_proof;
 pub mod page_read;
 pub mod pet_life;
+#[cfg(target_os = "linux")]
+pub mod power_profile;
 pub mod presence;
 pub mod pressure_watch;
 pub mod probe;
