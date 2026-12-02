@@ -21,12 +21,12 @@ ColumnLayout {
   property var facts: []
   function parse(out) {
     // The "- " lines before "No longer true:" are the facts in use.
-    var head = out.split("No longer true:")[0];
+    var head = out.split("\nNo longer true:")[0];
     page.facts = head.split("\n").filter(function (l) { return l.indexOf("- ") === 0; }).map(function (l) { return l.substring(2); });
   }
 
   Cmd { id: list; args: ["memory", "list"]; onFinished: output => page.parse(output) }
-  Cmd { id: forget; args: ["memory", "forget"]; onFinished: list.run() }
+  Cmd { id: forget; args: ["memory", "forget", "--exact"]; onFinished: list.run() }
   Component.onCompleted: list.run()
 
   Label {
@@ -44,7 +44,7 @@ ColumnLayout {
       Layout.fillWidth: true
       spacing: 8
       Label { Layout.fillWidth: true; text: parent.modelData; wrapMode: Text.Wrap; elide: Text.ElideNone; color: Theme.text }
-      Chip { text: "Forget"; onClicked: forget.run([parent.modelData]) }
+      Chip { text: forget.running ? "…" : "Forget"; onClicked: forget.run([parent.modelData]) }
     }
   }
   Output { text: forget.output }

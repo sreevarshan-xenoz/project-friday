@@ -5028,12 +5028,20 @@ friday_memory() {
       [ -s "$f" ] || printf '# What FRIDAY remembers about you. Edit freely: one "- " line each.\n' >"$f"
       "${VISUAL:-${EDITOR:-nano}}" "$f" ;;
     forget)
+      # `forget --exact <fact>` (the Settings page): only that whole line.
+      local exact=false
+      if [ "${2:-}" = --exact ]; then exact=true; shift; fi
       local words="${*:2}" n
-      [ -n "$words" ] || { echo "usage: friday memory forget <words in the line>" >&2; return 2; }
+      [ -n "$words" ] || { echo "usage: friday memory forget [--exact] <words in the line>" >&2; return 2; }
       # Only its "- " lines: headings and notes in the file are yours.
-      n=$(awk -v w="${words,,}" '/^- / && index(tolower($0), w) { n++ } END { print n + 0 }' "$f" 2>/dev/null || echo 0)
+      if $exact; then
+        n=$(L="- $words" awk '$0 == ENVIRON["L"] { n++ } END { print n + 0 }' "$f" 2>/dev/null || echo 0)
+      else
+        n=$(awk -v w="${words,,}" '/^- / && index(tolower($0), w) { n++ } END { print n + 0 }' "$f" 2>/dev/null || echo 0)
+      fi
       if [ "${n:-0}" -gt 0 ]; then
-        awk -v w="${words,,}" '!(/^- / && index(tolower($0), w))' "$f" >"$f.tmp" && mv -f "$f.tmp" "$f"
+        if $exact; then L="- $words" awk '$0 != ENVIRON["L"]' "$f" >"$f.tmp" && mv -f "$f.tmp" "$f"
+        else awk -v w="${words,,}" '!(/^- / && index(tolower($0), w))' "$f" >"$f.tmp" && mv -f "$f.tmp" "$f"; fi
         echo "Forgot $n line(s) with \"$words\"."
       else
         echo "No line of $f has \"$words\"."

@@ -938,6 +938,9 @@ contains "and every copy of it" "$(cat "$LOG")" "friday-ctl-forget-everywhere --
 if grep -q "^- my editor is Helix" "$HOME/.config/friday/memory.md"; then fail "the line is still there"; else pass "the line is gone, the rest stays"; fi
 contains "the rest stays" "$(cat "$HOME/.config/friday/memory.md")" "- I use fish"
 contains "headings stay too" "$(cat "$HOME/.config/friday/memory.md")" "# mine, about helix too"
+printf -- '- I use fish and starship\n' >>"$HOME/.config/friday/memory.md"
+contains "forget --exact takes only that whole line" "$(bash "$F" memory forget --exact I use fish)" "Forgot 1 line(s)"
+contains "a longer fact with the same start stays" "$(cat "$HOME/.config/friday/memory.md")" "- I use fish and starship"
 bash "$F" forget memory --yes >/dev/null
 [ ! -e "$HOME/.config/friday/memory.md" ] && pass "friday forget memory clears it" || fail "forget memory left the memory file"
 

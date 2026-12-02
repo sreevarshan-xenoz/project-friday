@@ -12,31 +12,38 @@ ColumnLayout {
 
   Label {
     Layout.fillWidth: true
-    text: "What FRIDAY did on its own, what went wrong lately, and what it looked into for you. These only read; nothing here changes anything."
+    text: "What FRIDAY did on its own, what went wrong lately, and what it looked into for you. The lists only read; looking into something only reads the web."
     wrapMode: Text.Wrap
     elide: Text.ElideNone
     color: Theme.subtext
   }
 
-  Cmd { id: self; args: ["self"] }
-  Cmd { id: ledger; args: ["ledger"] }
-  Cmd { id: incidents; args: ["incidents"] }
-  Cmd { id: why; args: ["why"] }
-  Cmd { id: inbox; args: ["research", "inbox"] }
+  // One command at a time, so the box always shows the last one asked.
+  Cmd { id: view }
   Cmd { id: lookInto; args: ["look-into"]; onFinished: topic.text = "" }
 
   Flow {
     Layout.fillWidth: true
     spacing: 8
-    Chip { primary: true; text: self.running ? "…" : "About me"; onClicked: self.run() }
-    Chip { text: ledger.running ? "…" : "What I did without asking"; onClicked: ledger.run() }
-    Chip { text: incidents.running ? "…" : "Services that failed"; onClicked: incidents.run() }
-    Chip { text: why.running ? "…" : "What went wrong lately"; onClicked: why.run() }
-    Chip { text: inbox.running ? "…" : "Research reports"; onClicked: inbox.run() }
+    Repeater {
+      model: [
+        { label: "About me", args: ["self"] },
+        { label: "What I did without asking", args: ["ledger"] },
+        { label: "Services that failed", args: ["incidents"] },
+        { label: "What went wrong lately", args: ["why"] },
+        { label: "Research reports", args: ["research", "inbox"] }
+      ]
+      Chip {
+        required property var modelData
+        text: modelData.label
+        primary: view.args === modelData.args
+        onClicked: { view.args = modelData.args; view.run(); }
+      }
+    }
   }
   Output {
     maxHeight: 300
-    text: self.output !== "" ? self.output : ledger.output !== "" ? ledger.output : incidents.output !== "" ? incidents.output : why.output !== "" ? why.output : inbox.output
+    text: view.running ? "…" : view.output
   }
 
   Label { text: "Look into something"; color: Theme.text; font.pixelSize: Theme.fontM }
