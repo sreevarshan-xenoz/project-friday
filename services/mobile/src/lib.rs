@@ -111,8 +111,8 @@ pub mod why;
 pub mod win_insert;
 pub mod win_watch;
 pub mod wishes;
-pub mod wrapup;
 pub mod workspace;
+pub mod wrapup;
 
 /// Where FRIDAY keeps its small runtime files (pid files, recordings):
 /// `$XDG_RUNTIME_DIR`, which is this user's own; without one, `run` in

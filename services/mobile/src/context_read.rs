@@ -3180,6 +3180,42 @@ mod tests {
             .starts_with("SCREEN_CAPTURE"));
     }
 
+    /// The order: the window's own text, then its words read off the screen,
+    /// then the screenshot. A window with only a few words of its own (a
+    /// title bar and a menu) goes on to the screen's words.
+    #[tokio::test]
+    async fn a_window_with_tiny_text_goes_on_to_the_words_on_screen() {
+        let reader = ScreenReader::new(collector_with_window(), RecordingSeam::default(), "fabric")
+            .with_text(Arc::new(FewWords("File Edit View")))
+            .with_area_text(Arc::new(FakeOcr(Some(AREA_WORDS.into()))));
+        reader.consent();
+        let (_, sent) = reader
+            .ask_routed(Some("why?"), None, &|_| {}, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(sent, ScreenSent::ScreenOcr);
+        assert!(reader.provider.last().unwrap().contains("mismatched types"));
+    }
+
+    /// Reading the screen is a capture: without consent nothing is read.
+    #[tokio::test]
+    async fn words_on_screen_are_not_read_without_consent() {
+        struct NeverOcr;
+        #[async_trait]
+        impl ImageText for NeverOcr {
+            async fn image_text(&self, _: &[u8]) -> Option<String> {
+                panic!("the screen was read without consent")
+            }
+        }
+        let reader = ScreenReader::new(collector_with_window(), RecordingSeam::default(), "fabric")
+            .with_area_text(Arc::new(NeverOcr));
+        assert!(matches!(
+            reader.ask_routed(None, None, &|_| {}, &|_| {}).await,
+            Err(ContextReadError::NotAuthorized { .. })
+        ));
+        assert_eq!(reader.provider.sent(), 0);
+    }
+
     /// A window whose few words are given as they are (no padding).
     struct FewWords(&'static str);
 
