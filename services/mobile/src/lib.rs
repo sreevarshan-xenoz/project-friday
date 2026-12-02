@@ -74,6 +74,7 @@ pub mod speech;
 pub mod standing;
 pub mod system_tool;
 pub mod thoughts;
+pub mod tidy;
 pub mod timeline;
 pub mod timings;
 pub mod tinyvoca;

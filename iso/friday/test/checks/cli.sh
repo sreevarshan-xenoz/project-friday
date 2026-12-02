@@ -725,6 +725,9 @@ contains "and is in the help" "$(bash "$F" help 2>&1)" "friday wishes"
 : >"$LOG.argv"; bash "$F" slow >/dev/null 2>&1
 contains "friday slow reaches friday-ctl" "$(cat "$LOG.argv")" "slow"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday slow"
+: >"$LOG.argv"; bash "$F" tidy apply >/dev/null 2>&1
+contains "friday tidy reaches friday-ctl" "$(cat "$LOG.argv")" "tidy apply"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday tidy"
 contains "self-fix starts off" "$(bash "$F" self-fix status)" "Self-fix: off"
 bash "$F" self-fix on >/dev/null; contains "self-fix on" "$(bash "$F" self-fix status)" "Self-fix: on"
 bash "$F" self-fix off >/dev/null; contains "self-fix off again" "$(bash "$F" self-fix status)" "Self-fix: off"
