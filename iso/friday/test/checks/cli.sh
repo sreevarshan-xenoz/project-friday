@@ -760,6 +760,11 @@ echo "missions"
 : >"$LOG.argv"; bash "$F" mission "keep the build green" --until 7d >/dev/null 2>&1
 contains "friday mission asks the daemon tool" "$(cat "$LOG.argv")" "mission keep the build green --until 7d"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday mission"
+: >"$LOG.argv"; bash "$F" mission "tidy notes" --folders /tmp/a,/tmp/b --max-steps 5 --done-when "inbox empty" >/dev/null 2>&1
+contains "mission limits reach the daemon tool" "$(cat "$LOG.argv")" "--folders /tmp/a,/tmp/b --max-steps 5"
+: >"$LOG.argv"; bash "$F" mission consent m1 web-search >/dev/null 2>&1
+contains "mission consent asks the daemon tool" "$(cat "$LOG.argv")" "mission consent m1 web-search"
+contains "the card and consent are in the help" "$(bash "$F" help 2>&1)" "consent <id> web-search"
 : >"$LOG.argv"; bash "$F" incidents --days 2 >/dev/null 2>&1
 contains "friday incidents reaches friday-ctl" "$(cat "$LOG.argv")" "incidents --days 2"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday incidents"
