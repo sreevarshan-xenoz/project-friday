@@ -2147,6 +2147,9 @@ async fn main() -> std::process::ExitCode {
         let dir = state.parent().unwrap_or(std::path::Path::new("."));
         let facts = friday_mobile::self_card::gather(dir, chrono::Local::now().timestamp());
         println!("{}", friday_mobile::self_card::render(&facts));
+        if let Some(line) = friday_mobile::battery_sched::paused_line() {
+            println!("{line}");
+        }
         return std::process::ExitCode::SUCCESS;
     }
     // "My internet doesn't work": five checks in order, the first failure named.

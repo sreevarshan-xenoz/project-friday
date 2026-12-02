@@ -1024,6 +1024,21 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
         if store.tasks.is_empty() {
             continue;
         }
+        // Low battery, battery saver or heat: what FRIDAY started on its own
+        // waits for a later tick (left out here, so the file keeps it as is).
+        if crate::features::on("battery-aware")
+            && crate::battery_sched::defer_background(
+                crate::battery_sched::read(),
+                crate::battery_sched::WorkKind::Background,
+            )
+        {
+            store.tasks.retain(|t| {
+                matches!(t.trigger, Trigger::Once { .. } | Trigger::BatteryBelow { .. })
+            });
+            if store.tasks.is_empty() {
+                continue;
+            }
+        }
         let before = store.clone();
         // A check of yours (friday guard) or a look at the running programs
         // can take a while: not on an async worker, or the daemon's own
