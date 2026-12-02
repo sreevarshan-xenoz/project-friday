@@ -5679,6 +5679,7 @@ self-fix|When a harmless user service (sound, portals, notification daemons) fai
 research-inbox|friday look-into <topic> starts a background look that leaves one report (the short answer first, what it rests on, what it could not confirm) in friday research inbox; nothing pops up, the morning brief has one quiet line, a report goes after seven days unless you save it, five looks a day at most, never in private mode
 net-ladder|friday net runs five quick read-only checks in order (connected, the router answers, the internet answers, names resolve, a secure page loads) and names the first that fails with what to try; its only traffic is a ping to your router and one to a public address, a name lookup and one request to example.com; it changes nothing
 boot-regression|The brief says so once when this start took 30% and at least 10 seconds longer than your usual of the last few (kernel and user space, from systemd-analyze time) and points at systemd-analyze blame; it keeps one number per start and changes nothing
+command-ledger|friday notes the name of each command you run (never what you typed after it) and the day, on this computer only; friday usage commands shows which you use and which you never have, so unused ones can be dropped
 slow-why|friday slow looks once at what programs are waiting for right now (processor, memory, disk, from the kernel), who waited most and which three programs use the most processor and memory, by name only; it changes nothing
 disk-full|When your home disk is 90% used or more the brief says so in one line with the free space and where to look (friday storage); it reads one number and never deletes anything
 promises|A look-into that does not finish within 15 minutes is owned once in the next brief (I said I would look into it and it did not finish); it only counts what FRIDAY itself started and never promises anything new
@@ -6820,6 +6821,25 @@ friday_private() {
   esac
 }
 
+# What is used (switch: command-ledger): the command's name and the day, kept
+# on this computer only, never its arguments; `friday usage commands` shows
+# them so what nobody uses can be dropped.
+friday_command_note() {
+  local f="${XDG_STATE_HOME:-$HOME/.local/state}/friday/command-use.log" name="${1:-}"
+  [[ "$name" =~ ^[a-z][a-z-]{0,30}$ ]] || return 0
+  # What the Settings pages run by themselves (a status check for each switch
+  # when a page opens) is not your choice and is not counted.
+  [ -z "${FRIDAY_NO_LEDGER:-}" ] || return 0
+  friday_feature_on command-ledger || return 0
+  mkdir -p "${f%/*}" 2>/dev/null || return 0
+  printf '%s %s\n' "$(date +%F)" "$name" >>"$f" 2>/dev/null || return 0
+  # Kept small: past 2000 lines only the last 1000 stay.
+  if [ "$(wc -l <"$f" 2>/dev/null || echo 0)" -gt 2000 ]; then
+    tail -n 1000 "$f" >"$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f"
+  fi
+  return 0
+}
+friday_command_note "${1:-}"
 case "${1:-}" in
   ""|"-h"|"--help"|"help")
     show_help
@@ -8369,6 +8389,22 @@ $offer"
     # computer's egress log: `friday usage [days]`.
     shift
     friday_feature_on usage-page || { echo "The usage page is turned off (friday feature usage-page on)."; exit 0; }
+    if [ "${1:-}" = commands ]; then
+      # Which commands you ran lately, and which you never have: from the
+      # local command-use.log (names only).
+      f="${XDG_STATE_HOME:-$HOME/.local/state}/friday/command-use.log"
+      days="${2:-30}"; [[ "$days" =~ ^[0-9]+$ ]] || days=30
+      since=$(date -d "-$days days" +%F)
+      used=$(awk -v s="$since" '$1 >= s { n[$2]++ } END { for (c in n) printf "%d %s\n", n[c], c }' "$f" 2>/dev/null | sort -rn || true)
+      if [ -z "$used" ]; then echo "No commands noted yet (they are counted from now on; friday feature command-ledger off stops it)."; exit 0; fi
+      echo "Commands you ran in the last $days day(s) (names only, kept on this computer; what Settings pages run by themselves is not counted):"
+      sed 's/^/  /' <<<"$used" | head -n 25
+      echo
+      echo "In the help but not run in that time:"
+      bash "$0" help 2>/dev/null | sed -n 's/^  friday \([a-z][a-z-]*\).*/\1/p' | sort -u | grep -vxF -f <(awk '{print $2}' <<<"$used") | tr '\n' ' ' | fold -s -w 100 | sed 's/^/  /'
+      echo
+      exit 0
+    fi
     if [ -n "${1:-}" ]; then exec friday-ctl usage --days "$1"; fi
     exec friday-ctl usage
     ;;
