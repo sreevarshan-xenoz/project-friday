@@ -3,7 +3,7 @@
 //! free way first, what it needs and what it costs. It never asks for money
 //! and never pushes: the rules below are in code, not in a prompt.
 //!
-//! * Only in the morning brief, at most one wish a week.
+//! * Only in the brief ("what did I miss?", the morning one), at most one wish a week.
 //! * Never within an hour of a failed ask, nor while on a call or in quiet.
 //! * A "no" (`friday wishes no <id>`) is remembered for 30 days.
 //! * `friday wishes` lists them any time; that never counts as shown.
