@@ -141,6 +141,10 @@ pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
         }
     }
 
+    if let Some(line) = crate::disk_full::brief_line() {
+        lines.push(line);
+    }
+
     if let Some(line) = crate::promises::brief_line(state_dir, now) {
         lines.push(line);
     }
