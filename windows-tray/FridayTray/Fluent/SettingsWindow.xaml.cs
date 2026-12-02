@@ -442,6 +442,13 @@ internal sealed partial class SettingsWindow : FluentWindow
         MessageBox.Show(this, said.Trim(), "Everything running", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
+    /// <summary>What a read-only friday-ctl command prints, in a box.</summary>
+    private async void ShowCtl(string title, params string[] args)
+    {
+        var (_, said) = await Ctl.RunAsync(_install, args, TimeSpan.FromSeconds(15));
+        MessageBox.Show(this, said.Trim(), title, MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
     /// <summary>Calls, failures, free-limit hits and speed per provider, from this PC's egress log.</summary>
     private async void ShowUsage()
     {
@@ -1170,6 +1177,12 @@ internal sealed partial class SettingsWindow : FluentWindow
 
         if (AppSettings.FeatureOn(env, "activity"))
             yield return Row(Pill("Everything running…", SymbolRegular.TaskListLtr24), ShowActivity);
+        if (AppSettings.FeatureOn(env, "ledger"))
+            yield return Row(Pill("What FRIDAY did without asking…", SymbolRegular.DocumentCheckmark24), () => ShowCtl("What FRIDAY did without asking", "ledger"));
+        if (AppSettings.FeatureOn(env, "self-card"))
+            yield return Row(Pill("About FRIDAY…", SymbolRegular.Info24), () => ShowCtl("About FRIDAY", "self"));
+        if (AppSettings.FeatureOn(env, "research-inbox"))
+            yield return Row(Pill("Research reports…", SymbolRegular.Bookmark24), () => ShowCtl("Research reports", "research", "inbox"));
 
         var approved = AgentRuns.HooksApprovedSince(_install.Paths.AgentsDir, DateTimeOffset.UtcNow.AddDays(-1).ToUnixTimeSeconds());
         var steps = approved == 1 ? "1 routine step" : $"{approved} routine steps";

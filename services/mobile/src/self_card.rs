@@ -62,7 +62,7 @@ pub fn gather(dir: &Path, now: i64) -> Facts {
             &std::fs::read_to_string(crate::about::path()).unwrap_or_default(),
         )
         .len(),
-        private: std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1"),
+        private: std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v == "true"),
     }
 }
 

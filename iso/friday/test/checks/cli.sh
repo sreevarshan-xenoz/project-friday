@@ -718,6 +718,10 @@ contains "and is in the help" "$(bash "$F" help 2>&1)" "friday self "
 contains "self-fix starts off" "$(bash "$F" self-fix status)" "Self-fix: off"
 bash "$F" self-fix on >/dev/null; contains "self-fix on" "$(bash "$F" self-fix status)" "Self-fix: on"
 bash "$F" self-fix off >/dev/null; contains "self-fix off again" "$(bash "$F" self-fix status)" "Self-fix: off"
+contains "the switch list shows self-fix off with no flag" "$(bash "$F" feature self-fix status)" "self-fix: off"
+bash "$F" feature self-fix on >/dev/null; contains "feature on also turns self-fix on" "$(bash "$F" self-fix status)" "Self-fix: on"
+bash "$F" feature self-fix off >/dev/null; contains "feature off also turns self-fix off" "$(bash "$F" self-fix status)" "Self-fix: off"
+bash "$F" feature self-fix on >/dev/null; bash "$F" feature self-fix off >/dev/null; bash "$F" feature self-fix on >/dev/null; bash "$F" self-fix off >/dev/null
 : >"$LOG.argv"; planned=$(bash "$F" mission "keep the build green" --plan </dev/null 2>&1)
 contains "mission --plan shows the estimate" "$planned" "I would read the build log."
 contains "and says nothing was started when no one can answer" "$planned" "Not started"
@@ -934,6 +938,9 @@ contains "and every copy of it" "$(cat "$LOG")" "friday-ctl-forget-everywhere --
 if grep -q "^- my editor is Helix" "$HOME/.config/friday/memory.md"; then fail "the line is still there"; else pass "the line is gone, the rest stays"; fi
 contains "the rest stays" "$(cat "$HOME/.config/friday/memory.md")" "- I use fish"
 contains "headings stay too" "$(cat "$HOME/.config/friday/memory.md")" "# mine, about helix too"
+printf -- '- I use fish and starship\n' >>"$HOME/.config/friday/memory.md"
+contains "forget --exact takes only that whole line" "$(bash "$F" memory forget --exact I use fish)" "Forgot 1 line(s)"
+contains "a longer fact with the same start stays" "$(cat "$HOME/.config/friday/memory.md")" "- I use fish and starship"
 bash "$F" forget memory --yes >/dev/null
 [ ! -e "$HOME/.config/friday/memory.md" ] && pass "friday forget memory clears it" || fail "forget memory left the memory file"
 
