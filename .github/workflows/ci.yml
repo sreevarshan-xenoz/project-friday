@@ -325,6 +325,11 @@ jobs:
         run: bash tests/e2e/desktop.sh "$LOCALAPPDATA/Programs/FRIDAY"
       - name: End-to-end hotkeys (the tray, keys pressed on the desktop)
         run: pwsh tests/e2e/hotkeys.ps1
+      # Informational until the numbers are known on this runner; then it
+      # becomes a gate (drop continue-on-error).
+      - name: Idle budget on the installed daemon (CPU and memory at rest)
+        continue-on-error: true
+        run: pwsh tests/e2e/idle.ps1
       - name: Uninstall silently
         run: |
           $p = Start-Process msiexec -ArgumentList '/x', '${{ steps.build.outputs.msi }}', '/qn', '/l*v', "$env:RUNNER_TEMP\uninstall.log" -Wait -PassThru
