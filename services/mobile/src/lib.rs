@@ -61,6 +61,7 @@ pub mod promises;
 pub mod protocol;
 pub mod provider_status;
 pub mod recall;
+pub mod rehearsal;
 pub mod research;
 pub mod research_inbox;
 pub mod retention;

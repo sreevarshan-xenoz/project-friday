@@ -2440,6 +2440,23 @@ async fn main() -> std::process::ExitCode {
         println!("{}", friday_mobile::risk_table::report());
         return std::process::ExitCode::SUCCESS;
     }
+    // The plan for a goal and each step's risk class; nothing runs.
+    if raw.first().map(String::as_str) == Some("rehearse") {
+        if !friday_mobile::features::on("rehearsal") {
+            println!("Rehearsal is turned off (Settings, Features: rehearsal).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let goal = raw[1..].join(" ");
+        if goal.trim().is_empty() {
+            eprintln!("usage: friday rehearse \"<goal>\"");
+            return std::process::ExitCode::from(2);
+        }
+        println!(
+            "{}",
+            friday_mobile::rehearsal::render(&friday_mobile::rehearsal::plan_steps(&goal))
+        );
+        return std::process::ExitCode::SUCCESS;
+    }
     // Whether the action log is as FRIDAY wrote it (each line chained to
     // the one before).
     if raw.first().map(String::as_str) == Some("verify-log") {

@@ -1067,7 +1067,7 @@ fn observe_pixels() -> bool {
     std::env::var("FRIDAY_OBSERVE_PIXELS").is_ok_and(|v| v == "1")
 }
 
-fn command_from_instruction(instruction: &str) -> String {
+pub(crate) fn command_from_instruction(instruction: &str) -> String {
     // Only the user's own words: selected text and context blocks never run.
     let trimmed = friday_goal_execution::planning::goal_segment(instruction);
     for prefix in ["run ", "Run ", "RUN ", "execute ", "Execute ", "EXECUTE "] {
@@ -1217,7 +1217,7 @@ fn url_from_instruction(instruction: &str) -> Option<String> {
 /// The bare filename an instruction names, e.g. `planning.rs` from "Read the
 /// contents of planning.rs". Requires a `.` extension; relative paths like
 /// `src/main.rs` are kept whole so they can be joined to the working dir.
-fn filename_token(instruction: &str) -> Option<String> {
+pub(crate) fn filename_token(instruction: &str) -> Option<String> {
     for tok in instruction.split_whitespace() {
         // Quotes and brackets around it, a full stop after it: not the
         // name. A leading `/`, `~` or `.` is (an absolute or home path).
