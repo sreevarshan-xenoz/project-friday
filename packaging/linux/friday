@@ -150,7 +150,8 @@ Autonomous Agent & Cognitive Loop:
                                    FRIDAY answers out loud, in a voice made on this computer
   friday say "text"                Say something now (friday say --stop to stop)
   friday job [show]                Show (and again hide) the windows FRIDAY opened in the background for a job
-  friday daily [on [HH:MM]|off|via notify|phone|voice on|off|now]  A daily report of your day with FRIDAY (opt-in; each way of hearing it is opt-in)
+  friday daily [on [HH:MM]|off|via notify|phone|voice on|off|now [--force]]  A daily report of your day with FRIDAY (opt-in; each way of hearing it is opt-in)
+  friday know [answer <id> <text>|skip <id>|reset]  What FRIDAY knows from your answers, and up to five optional questions (at most one a day)
   friday self-fix [on|off|status]  Let FRIDAY restart a few harmless user services (sound, portals, notifications) when they fail; off until you turn it on
   friday look-into "<topic>"       Look into something in the background; one report waits in friday research inbox (answer, sources, what it could not confirm)
   friday wishes [no <id>]          What I could use to do better, from my own counts (at most one a week, only in the brief; a no is kept 30 days)
@@ -3099,16 +3100,26 @@ friday_daily_set() {
   { grep -v "^$1=" "$f" 2>/dev/null || true; echo "$1=$2"; } >"$f.tmp" && mv "$f.tmp" "$f"
 }
 friday_daily_text() {
-  local led act
-  led=$(friday-ctl ledger --days 1 2>/dev/null || true)
-  act=$(friday-ctl activity 2>/dev/null || true)
-  printf 'Your day with FRIDAY\n\n%s\n' "${led:-Nothing was done without asking.}"
-  [ -z "$act" ] || printf '\n%s\n' "$act"
+  friday-ctl daily "$@" 2>/dev/null || true
 }
 friday_daily_now() {
-  local text d sent=""
+  local force=0 text d sent=""
+  case "${1:-}" in
+    "") ;;
+    --force) force=1 ;;
+    *) echo "Usage: friday daily now [--force]" >&2; return 1 ;;
+  esac
   d="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
-  text=$(friday_daily_text)
+  if [ "$force" = 1 ]; then
+    text=$(friday_daily_text --force)
+    [ -n "$text" ] || text=$'Your day with FRIDAY\n\nNothing to report today.'
+  else
+    text=$(friday_daily_text)
+    if [ -z "$text" ]; then
+      echo "Nothing to report today."
+      return 0
+    fi
+  fi
   if [ "$(friday_daily_get notify)" = 1 ]; then
     notify-send -a FRIDAY -- "Your day with FRIDAY" "$(head -c 600 <<<"${text#*$'\n\n'}")" 2>/dev/null && sent="$sent notification"
   fi
@@ -3148,8 +3159,8 @@ friday_daily() {
     via)
       ch="${2:-}"; case "$ch" in notify|phone|voice) ;; *) echo "Usage: friday daily via notify|phone|voice on|off" >&2; return 1 ;; esac
       case "${3:-}" in on) friday_daily_set "$ch" 1; echo "Report by $ch: on." ;; off) friday_daily_set "$ch" 0; echo "Report by $ch: off." ;; *) echo "Usage: friday daily via $ch on|off" >&2; return 1 ;; esac ;;
-    now) friday_daily_now ;;
-    *) echo "Usage: friday daily [status|on [HH:MM]|off|via notify|phone|voice on|off|now]" >&2; return 1 ;;
+    now) shift; friday_daily_now "$@" ;;
+    *) echo "Usage: friday daily [status|on [HH:MM]|off|via notify|phone|voice on|off|now [--force]]" >&2; return 1 ;;
   esac
 }
 
@@ -5667,6 +5678,7 @@ quiet-delivery|While you are on a call or quiet is on, FRIDAY holds back telling
 escalation-ladder|A waiting agent step shows on screen first and reaches your phone two minutes later if you are at the computer; when you are away the phone is asked at once
 look-in|FRIDAY's drawer shows the coding-agent runs going or waiting now, with Deny and Allow for a waiting step
 daily-report|A short report each day at a time you choose (what FRIDAY did without asking, what is waiting), by notification, phone or voice; off until you turn on the report and each way of hearing it
+getting-to-know|Up to five optional questions, at most one a day in the morning brief or friday know (what to call you, answer length, quiet hours, private folders or apps, language)
 ledger|friday ledger lists what FRIDAY did without asking at autonomy act, and the morning brief says how many
 hear-engines|Choose another speech-to-text engine than whisper (friday voice hear parakeet: the one FRIDAY recommends, or moonshine for short asks); each is downloaded only when you set it up, and whisper stays the default
 voice-conversation|Conversation mode: after a spoken answer FRIDAY listens twelve seconds with no chime and goes on until you say thanks or stay quiet (friday voice conversation on)
@@ -8402,6 +8414,12 @@ $offer"
     shift
     friday_daily "$@"
     exit $?
+    ;;
+  know)
+    # Up to five optional getting-to-know-you questions, at most one a day.
+    friday_feature_on getting-to-know || { echo "Getting to know you is turned off (friday feature getting-to-know on)."; exit 0; }
+    shift
+    exec friday-ctl know "$@"
     ;;
   self-fix)
     # Off until turned on: a flag file, like conversation mode.

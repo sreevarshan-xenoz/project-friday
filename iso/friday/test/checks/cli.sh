@@ -116,6 +116,20 @@ if [[ "\$1" == activity ]]; then
   echo 'Standing tasks'
   exit 0
 fi
+if [[ "\$1" == daily ]]; then
+  printf 'friday-ctl-daily %s\n' "\$*" >> "$LOG"
+  if [ -n "\${DAILY_REPORT:-}" ]; then
+    printf 'Your day with FRIDAY\n\n%s\n' "\$DAILY_REPORT"
+  elif [[ " \$* " == *" --force "* ]]; then
+    printf 'Your day with FRIDAY\n\nNothing to report today.\n'
+  fi
+  exit 0
+fi
+if [[ "\$1" == know ]]; then
+  printf 'friday-ctl-know %s\n' "\$*" >> "$LOG"
+  echo 'What I know about you: nothing set yet.'
+  exit 0
+fi
 if [[ "\$1" == brief ]]; then
   printf 'friday-ctl-brief %s\n' "\$*" >> "$LOG"
   echo 'opencode finished "fix the tests": all pass.'
@@ -679,8 +693,11 @@ echo "daily report"
 out=$(bash "$F" daily status 2>&1)
 contains "the daily report starts off" "$out" "Daily report: off"
 contains "and every way of hearing it starts off" "$out" "notify: off"
-out=$(bash "$F" daily now 2>&1)
-contains "with no way to hear it on, nothing is sent" "$out" "No way to hear it is on yet"
+: >"$LOG"; out=$(bash "$F" daily now 2>&1)
+contains "empty day is skipped" "$out" "Nothing to report today."
+[[ "$(cat "$LOG")" != *"notify"* ]] && pass "empty day sends no notification" || fail "empty day sent notification: $(cat "$LOG")"
+out=$(bash "$F" daily now --force 2>&1)
+contains "forced with no way to hear it on says so" "$out" "No way to hear it is on yet"
 : >"$LOG"; out=$(bash "$F" daily on 19:30 2>&1)
 contains "daily on sets the time" "$out" "every day at 19:30"
 contains "and writes the timer" "$(cat "$HOME/.config/systemd/user/friday-daily.timer")" "OnCalendar=*-*-* 19:30:00"
@@ -688,11 +705,32 @@ contains "and starts it" "$(cat "$LOG")" "friday-daily.timer"
 out=$(bash "$F" daily on 25:99 2>&1 || true); contains "a bad time is refused" "$out" "Usage: friday daily on"
 bash "$F" daily via notify on >/dev/null
 : >"$LOG"; out=$(bash "$F" daily now 2>&1)
-contains "daily now says it was sent" "$out" "Report sent: notification"
+contains "empty day with notify on still skips" "$out" "Nothing to report today."
+[[ "$(cat "$LOG")" != *"notify"* ]] && pass "empty day with notify on sends no notification" || fail "empty day sent notification with notify on: $(cat "$LOG")"
+: >"$LOG"; out=$(bash "$F" daily now --force 2>&1)
+contains "daily now --force sends on an empty day" "$out" "Report sent: notification"
 contains "as a notification" "$(cat "$LOG")" "Your day with FRIDAY"
+: >"$LOG"; out=$(DAILY_REPORT="1 thing(s) done without asking" bash "$F" daily now 2>&1)
+contains "daily now sends when there is something to report" "$out" "Report sent: notification"
+contains "and notifies with it" "$(cat "$LOG")" "1 thing(s) done without asking"
 bash "$F" daily off >/dev/null
 [ ! -e "$HOME/.config/systemd/user/friday-daily.timer" ] && pass "daily off removes the timer" || fail "the daily timer is still there"
 rm -f "$HOME/.config/friday/daily"
+
+echo "getting to know you"
+: >"$LOG.argv"; out=$(bash "$F" know 2>&1)
+contains "friday know reaches friday-ctl" "$(cat "$LOG.argv")" "know"
+: >"$LOG.argv"; bash "$F" know answer name Ada >/dev/null 2>&1
+contains "friday know answer reaches friday-ctl" "$(cat "$LOG.argv")" "know answer name Ada"
+: >"$LOG.argv"; bash "$F" know skip quiet >/dev/null 2>&1
+contains "friday know skip reaches friday-ctl" "$(cat "$LOG.argv")" "know skip quiet"
+: >"$LOG.argv"; bash "$F" know reset >/dev/null 2>&1
+contains "friday know reset reaches friday-ctl" "$(cat "$LOG.argv")" "know reset"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday know"
+contains "and has its switch" "$(bash "$F" feature list 2>&1)" "getting-to-know"
+bash "$F" feature getting-to-know off >/dev/null
+contains "know can be turned off" "$(bash "$F" know 2>&1)" "turned off"
+bash "$F" feature getting-to-know on >/dev/null
 echo "voice conversation"
 contains "conversation mode starts off" "$(bash "$F" voice conversation status)" "Conversation: off"
 contains "conversation on says what changes" "$(bash "$F" voice conversation on)" "12 seconds"

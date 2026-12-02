@@ -2292,6 +2292,78 @@ async fn main() -> std::process::ExitCode {
         );
         return std::process::ExitCode::SUCCESS;
     }
+    // Evening wrap-up: skips empty days unless --force is passed.
+    if raw.first().map(String::as_str) == Some("daily") {
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        let force = raw.iter().any(|a| a == "--force");
+        let now = chrono::Local::now().timestamp();
+        if let Some(text) = friday_mobile::brief::daily(dir, now, force) {
+            println!("{text}");
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+    // Getting to know you: up to 5 optional questions, at most once a day.
+    if raw.first().map(String::as_str) == Some("know") {
+        if !friday_mobile::features::on("getting-to-know") {
+            println!("Getting to know you is turned off (friday feature getting-to-know on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        let now = chrono::Local::now().timestamp();
+        return match raw.get(1).map(String::as_str) {
+            None | Some("status") => {
+                println!("{}", friday_mobile::know::status(dir, now));
+                std::process::ExitCode::SUCCESS
+            }
+            Some("answer") => {
+                let id = raw.get(2).map(String::as_str).unwrap_or_default();
+                let text = if raw.len() > 3 {
+                    raw[3..].join(" ")
+                } else {
+                    String::new()
+                };
+                match friday_mobile::know::answer(dir, id, &text, now) {
+                    Ok(msg) => {
+                        println!("{msg}");
+                        std::process::ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::ExitCode::from(2)
+                    }
+                }
+            }
+            Some("skip") => {
+                let id = raw.get(2).map(String::as_str).unwrap_or_default();
+                match friday_mobile::know::skip(dir, id, now) {
+                    Ok(msg) => {
+                        println!("{msg}");
+                        std::process::ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::ExitCode::from(2)
+                    }
+                }
+            }
+            Some("reset") => match friday_mobile::know::reset(dir, now) {
+                Ok(msg) => {
+                    println!("{msg}");
+                    std::process::ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::ExitCode::from(1)
+                }
+            },
+            _ => {
+                eprintln!("Usage: friday know [answer <id> <text> | skip <id> | reset]");
+                std::process::ExitCode::from(2)
+            }
+        };
+    }
     // The week in numbers, from FRIDAY's own files: nothing sent anywhere.
     if raw.first().map(String::as_str) == Some("week") {
         if !friday_mobile::features::on("week-look-back") {
