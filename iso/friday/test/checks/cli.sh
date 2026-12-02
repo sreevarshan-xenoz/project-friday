@@ -715,6 +715,9 @@ contains "and every way of hearing it starts off" "$out" "notify: off"
 : >"$LOG"; out=$(bash "$F" daily now 2>&1)
 contains "empty day is skipped" "$out" "Nothing to report today."
 [[ "$(cat "$LOG")" != *"notify"* ]] && pass "empty day sends no notification" || fail "empty day sent notification: $(cat "$LOG")"
+contains "the wrap-up question has its switch" "$(bash "$F" feature list 2>&1)" "wrap-up-question"
+out=$(DAILY_REPORT="One question: Should I carry on with it?" bash "$F" daily now --force 2>&1)
+contains "a wrap-up question is shown in the report" "$out" "One question:"
 out=$(bash "$F" daily now --force 2>&1)
 contains "forced with no way to hear it on says so" "$out" "No way to hear it is on yet"
 : >"$LOG"; out=$(bash "$F" daily on 19:30 2>&1)

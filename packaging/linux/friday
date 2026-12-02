@@ -6013,6 +6013,7 @@ escalation-ladder|A waiting agent step shows on screen first and reaches your ph
 look-in|FRIDAY's drawer shows the coding-agent runs going or waiting now, with Deny and Allow for a waiting step
 daily-report|A short report each day at a time you choose (what FRIDAY did without asking, what is waiting), by notification, phone or voice; off until you turn on the report and each way of hearing it
 getting-to-know|Up to five optional questions, at most one a day in the morning brief or friday know (what to call you, answer length, quiet hours, private folders or apps, language)
+wrap-up-question|The daily report ends with one question at most, taken from what is really pending (a wish, an open promise, an unread research report, a getting-to-know question), never the same one within a week
 ledger|friday ledger lists what FRIDAY did without asking at autonomy act, and the morning brief says how many
 trust-page|friday trust lists how often each kind of action ran without asking and how often you undid it over the last 30 days (read-only)
 hear-engines|Choose another speech-to-text engine than whisper (friday voice hear parakeet: the one FRIDAY recommends, or moonshine for short asks); each is downloaded only when you set it up, and whisper stays the default

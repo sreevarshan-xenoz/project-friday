@@ -110,6 +110,7 @@ pub mod why;
 pub mod win_insert;
 pub mod win_watch;
 pub mod wishes;
+pub mod wrapup;
 pub mod workspace;
 
 /// Where FRIDAY keeps its small runtime files (pid files, recordings):

@@ -429,6 +429,9 @@ pub fn daily(state_dir: &Path, now: i64, force: bool) -> Option<String> {
     if !waiting.is_empty() {
         sections.push(waiting.join("\n"));
     }
+    if let Some(q) = crate::wrapup::one_question(state_dir, now) {
+        sections.push(q);
+    }
     Some(format!("Your day with FRIDAY\n\n{}", sections.join("\n\n")))
 }
 
