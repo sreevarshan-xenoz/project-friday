@@ -53,6 +53,7 @@ pub mod presence;
 pub mod pressure_watch;
 pub mod probe;
 pub mod project;
+pub mod promises;
 pub mod protocol;
 pub mod provider_status;
 pub mod recall;

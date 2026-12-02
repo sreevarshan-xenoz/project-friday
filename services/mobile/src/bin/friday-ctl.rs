@@ -3843,6 +3843,14 @@ async fn research_job(args: &[String]) -> std::process::ExitCode {
         );
         return ExitCode::SUCCESS;
     }
+    // Said out loud: a look that is not done in 15 minutes is owned in the brief.
+    let promise_id = format!("look-into-{now}");
+    friday_mobile::promises::make(
+        &dir,
+        &promise_id,
+        &format!("look into \"{topic}\""),
+        now + 900,
+    );
     // What people say: free sources, no model.
     let evidence = friday_mobile::research::run(topic, 30, now).await;
     let mut sources = inbox::sources_from(&evidence);
@@ -3918,6 +3926,7 @@ async fn research_job(args: &[String]) -> std::process::ExitCode {
     let report = inbox::build(topic, now, answer_text.as_deref(), all);
     match inbox::add(&dir, &report) {
         Ok(()) => {
+            friday_mobile::promises::keep(&dir, &promise_id);
             println!(
                 "Done: a report on \"{}\" is waiting. Read it: friday research inbox",
                 report.topic
