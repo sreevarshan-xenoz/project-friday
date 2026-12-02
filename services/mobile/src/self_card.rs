@@ -32,12 +32,15 @@ fn level_words(l: crate::autonomy::Level) -> &'static str {
 pub fn gather(dir: &Path, now: i64) -> Facts {
     let since = now - WEEK;
     let lines = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
-    let last_answer = crate::provider_status::report(dir, chrono::Utc::now())
-        .lines()
-        .find_map(|l| {
-            l.strip_prefix("Last answer: ")
-                .map(|a| a.replace(" · -", ""))
-        });
+    let last_answer = crate::provider_status::report(
+        dir,
+        chrono::DateTime::from_timestamp(now, 0).unwrap_or_default(),
+    )
+    .lines()
+    .find_map(|l| {
+        l.strip_prefix("Last answer: ")
+            .map(|a| a.replace(" · -", ""))
+    });
     let failed_units = lines("incidents.jsonl")
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
