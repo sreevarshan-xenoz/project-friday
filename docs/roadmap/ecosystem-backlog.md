@@ -49,4 +49,8 @@ graph TD
 - **`charmbracelet/crush`**: Beautiful terminal agent for interactive coding.
 - **`avante-corp/avante.nvim`**: Cursor AI-like Neovim configuration pre-bundled in default skeleton.
 
+### Watch only
+- **`trymirai/uzu`**: on-device inference engine; watch for a Rust-embeddable local model route.
+- **`NourMtir0722/echo-ui`**: React design system with an agent check; ideas taken in `echo-ui-ideas.md`, no code.
+
 ---
