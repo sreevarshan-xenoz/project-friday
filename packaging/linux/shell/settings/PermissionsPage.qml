@@ -44,6 +44,22 @@ ColumnLayout {
   }
 
   Toggle {
+    title: "Stop everything (panic)"
+    detail: "Stops agents, standing tasks, voice, screen recall, clips and captions at once, and keeps them off until you turn this off. Also on Super+Ctrl+Shift+Escape."
+    statusArgs: ["panic", "status"]
+    onArgs: ["panic", "on"]
+    offArgs: ["panic", "off"]
+    onText: "Stopped by the panic switch"
+  }
+  Toggle {
+    title: "Restart harmless services that fail"
+    detail: "When sound, portals or a notification daemon fails, FRIDAY restarts it, checks 20 seconds later and tells you. At most twice an hour, never as root, never a system service. Every restart is in what I did without asking."
+    statusArgs: ["self-fix", "status"]
+    onArgs: ["self-fix", "on"]
+    offArgs: ["self-fix", "off"]
+    onText: "Self-fix: on"
+  }
+  Toggle {
     title: "Control my windows and apps"
     detail: "FRIDAY can focus, move and open windows, change the volume and music, and press buttons in apps. Closing a window or pressing something like Delete asks first. Turning it off restarts FRIDAY."
     statusArgs: ["desktop", "status"]
