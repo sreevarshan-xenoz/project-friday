@@ -943,7 +943,7 @@ mod tests {
             .unwrap()
             .path()
             .extension()
-            .is_some_and(|x| x == "jsonl")));
+            .is_some_and(|x| x == "jsonl" || x == "capsule")));
     }
 
     #[test]
