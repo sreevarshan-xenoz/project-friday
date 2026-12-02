@@ -171,6 +171,10 @@ pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
         lines.push(line);
     }
 
+    if let Some(line) = crate::know::brief_line(state_dir, now) {
+        lines.push(line);
+    }
+
     let store = Store::load(standing);
     let answers = std::fs::read_to_string(state_dir.join("answers.md")).unwrap_or_default();
     let mut ran: Vec<_> = store
@@ -317,6 +321,90 @@ pub fn week(state_dir: &Path, standing: &Path, egress: &str, now: i64) -> String
         clock(since, now),
         lines.join("\n")
     )
+}
+
+/// The evening wrap-up (`friday daily`): ledger entries, finished/failed
+/// (or waiting) agent runs, answers, and open promises from the last 24 hours.
+/// Returns `None` on empty days unless `force` is true.
+pub fn daily(state_dir: &Path, now: i64, force: bool) -> Option<String> {
+    let since = now - 86_400;
+    let mut sections = Vec::new();
+
+    let ledger_entries = if crate::features::on("ledger") {
+        crate::ledger::unasked(state_dir, since)
+    } else {
+        Vec::new()
+    };
+    if !ledger_entries.is_empty() {
+        sections.push(crate::ledger::report(&ledger_entries, 1));
+    }
+
+    let mut runs: Vec<Run> = crate::agent_runs::list(&state_dir.join("agents"));
+    runs.sort_by_key(|r| r.ended.unwrap_or(r.started));
+    let mut finished_or_failed = Vec::new();
+    let mut waiting = Vec::new();
+    for r in &runs {
+        let who = r.agent.name();
+        match r.status {
+            Status::Done if r.ended.is_some_and(|e| e >= since && e <= now) => {
+                finished_or_failed.push(format!(
+                    "{who} finished \"{}\"{}",
+                    piece(&r.request),
+                    if r.summary.trim().is_empty() {
+                        ".".to_string()
+                    } else {
+                        format!(": {}", piece(&r.summary))
+                    }
+                ));
+            }
+            Status::Failed if r.ended.is_some_and(|e| e >= since && e <= now) => {
+                finished_or_failed.push(format!("{who} couldn't finish \"{}\".", piece(&r.request)));
+            }
+            Status::WaitingForYou => {
+                waiting.push(format!("{who} is waiting for you on \"{}\".", piece(&r.request)));
+            }
+            _ => {}
+        }
+    }
+    if !finished_or_failed.is_empty() {
+        sections.push(finished_or_failed.join("\n"));
+    }
+
+    let answers = std::fs::read_to_string(state_dir.join("answers.md")).unwrap_or_default();
+    let asked = answers
+        .split("<!-- friday answer -->")
+        .skip(1)
+        .filter_map(kept_at)
+        .filter(|&t| t >= since && t <= now)
+        .count();
+    if asked > 0 {
+        sections.push(format!(
+            "{asked} {} answered today.",
+            if asked == 1 { "question" } else { "questions" }
+        ));
+    }
+
+    let open_promises = crate::promises::open(state_dir, now);
+    if !open_promises.is_empty() {
+        sections.push(
+            open_promises
+                .into_iter()
+                .map(|w| format!("Open promise: {w}."))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+
+    if sections.is_empty() {
+        if !force {
+            return None;
+        }
+        return Some("Your day with FRIDAY\n\nNothing to report today.".to_string());
+    }
+    if !waiting.is_empty() {
+        sections.push(waiting.join("\n"));
+    }
+    Some(format!("Your day with FRIDAY\n\n{}", sections.join("\n\n")))
 }
 
 #[cfg(test)]
@@ -495,5 +583,111 @@ mod tests {
         assert!(w.contains("1 thoughts kept."), "{w}");
         assert!(w.contains("2 AI calls, 1 failed"), "{w}");
         assert!(!w.contains("standing"), "{w}");
+    }
+
+    #[test]
+    fn daily_skips_empty_days_unless_forced_and_includes_activity() {
+        let d = dir("daily");
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 2, 18, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp();
+
+        // Empty day: skipped unless forced.
+        assert_eq!(daily(&d, now, false), None);
+        let forced = daily(&d, now, true).expect("forced report");
+        assert!(forced.contains("Your day with FRIDAY"), "{forced}");
+        assert!(forced.contains("Nothing to report today."), "{forced}");
+
+        // Old items (>24h ago) still leave today empty.
+        let old = now - 2 * 86_400;
+        std::fs::write(
+            d.join("agents/old.json"),
+            format!(
+                r#"{{"id":"old","agent":"opencode","folder":"/w","request":"old job","task":"t","status":"done","started":{},"ended":{old},"summary":""}}"#,
+                old - 60
+            ),
+        )
+        .unwrap();
+        assert_eq!(daily(&d, now, false), None);
+
+        // Today's answer in answers.md triggers the report.
+        let today_str = Local
+            .timestamp_opt(now - 3600, 0)
+            .single()
+            .unwrap()
+            .format("%Y-%m-%d %H:%M");
+        std::fs::write(
+            d.join("answers.md"),
+            format!("<!-- friday answer -->\n# q\n_{today_str}_\n\nanswer\n"),
+        )
+        .unwrap();
+        let with_ans = daily(&d, now, false).expect("report with answer");
+        assert!(with_ans.contains("1 question answered today."), "{with_ans}");
+
+        // Finished or failed run triggers the report.
+        let d2 = dir("daily-run");
+        std::fs::write(
+            d2.join("agents/a.json"),
+            format!(
+                r#"{{"id":"a","agent":"opencode","folder":"/w","request":"fix tests","task":"t","status":"failed","started":{},"ended":{}}}"#,
+                now - 120,
+                now - 60
+            ),
+        )
+        .unwrap();
+        let with_run = daily(&d2, now, false).expect("report with failed run");
+        assert!(with_run.contains("couldn't finish \"fix tests\""), "{with_run}");
+
+        // Open promise triggers the report.
+        let d3 = dir("daily-promise");
+        crate::promises::make(&d3, "p1", "look into \"rust\"", now + 900);
+        let with_prom = daily(&d3, now, false).expect("report with promise");
+        assert!(with_prom.contains("Open promise: look into \"rust\"."), "{with_prom}");
+
+        // Ledger entry triggers the report.
+        let d4 = dir("daily-ledger");
+        let ts = chrono::DateTime::from_timestamp(now - 600, 0)
+            .unwrap()
+            .to_rfc3339();
+        crate::action_log::append(
+            &d4,
+            &serde_json::json!({"ts": ts, "verb": "did_without_asking", "tool": "files", "action": "tidied folder"}),
+        );
+        let with_led = daily(&d4, now, false).expect("report with ledger");
+        assert!(with_led.contains("tidied folder"), "{with_led}");
+
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&d2);
+        let _ = std::fs::remove_dir_all(&d3);
+        let _ = std::fs::remove_dir_all(&d4);
+    }
+
+    #[test]
+    fn brief_includes_one_know_question_after_first_day() {
+        let d = dir("know-brief");
+        let day1 = Local
+            .with_ymd_and_hms(2026, 12, 1, 9, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp();
+        let day2 = day1 + 86_400;
+
+        // First day: nothing asked.
+        let b1 = text(&d, &d.join("none.json"), day1 - 3600, day1);
+        assert!(!b1.contains("A question, only if you want:"), "{b1}");
+
+        // Second day: asks once.
+        let b2 = text(&d, &d.join("none.json"), day2 - 3600, day2);
+        assert!(
+            b2.contains("A question, only if you want: ") && b2.contains("(friday know answer name ...)"),
+            "{b2}"
+        );
+        // Same day again: not asked a second time.
+        let b2b = text(&d, &d.join("none.json"), day2 - 60, day2 + 60);
+        assert!(!b2b.contains("A question, only if you want:"), "{b2b}");
+
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

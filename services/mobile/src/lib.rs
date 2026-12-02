@@ -44,6 +44,7 @@ pub mod goal_runner;
 pub mod hear;
 pub mod import;
 pub mod jsonl;
+pub mod know;
 pub mod ledger;
 pub mod lessons;
 pub mod listen;

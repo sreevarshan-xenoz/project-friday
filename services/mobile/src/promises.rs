@@ -109,6 +109,18 @@ pub fn make(dir: &Path, id: &str, what: &str, due: i64) {
     }
 }
 
+/// Unkept promises still within the report window (read-only).
+pub fn open(dir: &Path, now: i64) -> Vec<String> {
+    if !crate::features::on("promises") {
+        return Vec::new();
+    }
+    load(dir)
+        .into_iter()
+        .filter(|(_, p)| now - p.due < STALE)
+        .map(|(_, p)| p.what)
+        .collect()
+}
+
 /// The promise was kept: nothing is left of it.
 pub fn keep(dir: &Path, id: &str) {
     let _ = std::fs::remove_file(file_of(dir, id));
