@@ -118,6 +118,7 @@ Autonomous Agent & Cognitive Loop:
                                    creative work, installed in one go (no argument: pick)
   friday keys conflicts            FRIDAY keys that something else in Hyprland is bound to too
   friday keys update               Add FRIDAY keys from a newer version to your key file (FRIDAY OS)
+  friday config-guard [save|status|diff|revert [--yes]]  Keep a last-good copy of ~/.config/hypr and revert on config errors (backs up broken files first)
   friday status | system-info      Inspect daemon state, memory, and telemetry
   friday context screen [--yes]    Share screen context with assistant
   friday daemon <status|restart|logs> Control friday-linux-daemon service
@@ -974,6 +975,28 @@ friday_doctor() {
       if [ -n "$clash" ]; then warn "something else is bound to $clash too" "friday keys conflicts shows what; remove or move the other bind"
       else ok "no other bind has FRIDAY's keys"; fi
     fi
+    local hypr_dir="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+    if friday_feature_on config-guard && [ -d "$hypr_dir" ]; then
+      local cg_errs="" cg_rc=0
+      cg_errs=$(friday_config_guard_check) || cg_rc=$?
+      if [ "$cg_rc" -eq 0 ]; then
+        friday_config_guard_refresh
+        local cg_stamp="${XDG_STATE_HOME:-$HOME/.local/state}/friday/hypr-last-good.stamp"
+        local cg_lg="${XDG_STATE_HOME:-$HOME/.local/state}/friday/hypr-last-good"
+        local cg_ts="" cg_when=""
+        if [ -d "$cg_lg" ]; then
+          cg_ts=$(sed -n '1p' "$cg_stamp" 2>/dev/null || stat -c %Y "$cg_lg" 2>/dev/null || true)
+          cg_when=$(friday_config_guard_when "$cg_ts" 2>/dev/null || true)
+          ok "Hyprland config: OK${cg_when:+ (last-good saved $cg_when)}"
+        else
+          ok "Hyprland config: OK"
+        fi
+      elif [ "$cg_rc" -eq 1 ]; then
+        bad "Hyprland config: has errors: friday config-guard diff / revert" "review the diff, then: friday config-guard revert --yes"
+      else
+        warn "Hyprland config: couldn't check errors" "hyprctl configerrors failed"
+      fi
+    fi
   else warn "not inside a Hyprland session" "desktop checks below may not apply over SSH/TTY"; fi
   # FRIDAY OS copies its key file into a new home once; keys added later
   # (voice typing) don't reach a home made before them.
@@ -1760,6 +1783,167 @@ friday panic toggle|"friday cancel")|o.bind("SUPER + CTRL + SHIFT + Escape", "FR
 KEYS
       $added || echo "Your keys are up to date." ;;
     *) echo "Usage: friday keys [list|update]" >&2; return 1 ;;
+  esac
+}
+
+# Hyprland config guard: keep a last-good copy of ~/.config/hypr (text files
+# up to 2 MB) when `hyprctl configerrors` prints nothing, and let the person
+# diff or revert (with --yes, after backing up the broken folder).
+friday_config_guard_when() {
+  local ts="${1:-}" now age
+  [ -n "$ts" ] && [[ "$ts" =~ ^[0-9]+$ ]] || return 1
+  now=$(date +%s)
+  age=$((now - ts))
+  if (( age < 90 )); then echo "just now"
+  elif (( age < 3600 )); then echo "$(( (age + 30) / 60 )) min ago"
+  elif (( age < 86400 )); then date -d "@$ts" '+%H:%M'
+  else date -d "@$ts" '+%Y-%m-%d %H:%M'; fi
+}
+friday_config_guard_sig() {
+  local cfg="$1"
+  find "$cfg" -maxdepth 8 -not -path '*/.git/*' -type f -printf '%P\t%s\t%T@\n' 2>/dev/null \
+    | LC_ALL=C sort | sha256sum | cut -d' ' -f1
+}
+friday_config_guard_copy() {
+  local src="$1" dst="$2" max=$((2 * 1024 * 1024)) total=0 count=0 sz rel
+  mkdir -p "$dst" || return 1
+  while IFS= read -r -d '' sz && IFS= read -r -d '' rel; do
+    [ -n "$rel" ] || continue
+    (( sz <= max )) || continue
+    if (( sz == 0 )) || grep -Iq '' "$src/$rel" 2>/dev/null; then
+      (( total + sz <= max )) || continue
+      total=$((total + sz))
+      mkdir -p "$dst/$(dirname "$rel")" || return 1
+      cp -p -- "$src/$rel" "$dst/$rel" || return 1
+      count=$((count + 1))
+    fi
+  done < <(find "$src" -maxdepth 8 -not -path '*/.git/*' -type f -printf '%s\0%P\0' 2>/dev/null)
+  printf '%s' "$count"
+}
+# Prints configerrors output. Returns 0 if clean, 1 if errors exist, 2 if Hyprland is unavailable.
+friday_config_guard_check() {
+  [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>&1 || return 2
+  local errs rc=0
+  errs=$(timeout 3 hyprctl configerrors 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || return 2
+  if [ -n "${errs//[[:space:]]/}" ]; then
+    printf '%s\n' "$errs"
+    return 1
+  fi
+  return 0
+}
+friday_config_guard_save_inner() {
+  local cfg="$1" state_dir="$2"
+  local last_good="$state_dir/hypr-last-good"
+  local stamp="$state_dir/hypr-last-good.stamp"
+  local errs rc=0
+  errs=$(friday_config_guard_check) || rc=$?
+  if [ "$rc" -eq 1 ]; then
+    echo "Hyprland reports config errors; not saving over last-good copy:" >&2
+    printf '%s\n' "$errs" >&2
+    return 1
+  elif [ "$rc" -ne 0 ]; then
+    echo "Hyprland is not running (or hyprctl failed); can't verify config before saving." >&2
+    return 1
+  fi
+  local tmp="${last_good}.tmp.$$" count=0
+  rm -rf "$tmp"
+  count=$(friday_config_guard_copy "$cfg" "$tmp") || { rm -rf "$tmp"; return 1; }
+  if [ "$count" -eq 0 ]; then
+    rm -rf "$tmp"
+    echo "No text config files found in $cfg." >&2
+    return 1
+  fi
+  mkdir -p "$state_dir" || { rm -rf "$tmp"; return 1; }
+  rm -rf "$last_good"
+  mv -f "$tmp" "$last_good" || return 1
+  {
+    date +%s
+    friday_config_guard_sig "$cfg"
+  } >"$stamp.tmp.$$" && mv -f "$stamp.tmp.$$" "$stamp" || rm -f "$stamp.tmp.$$"
+  echo "Saved Hyprland config ($count file(s)) to $last_good."
+}
+friday_config_guard_refresh() {
+  friday_feature_on config-guard || return 0
+  [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>&1 || return 0
+  local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+  [ -d "$cfg" ] || return 0
+  local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
+  local last_good="$state_dir/hypr-last-good"
+  local stamp="$state_dir/hypr-last-good.stamp"
+  local sig prev
+  if [ -d "$last_good" ] && [ -r "$stamp" ]; then
+    sig=$(friday_config_guard_sig "$cfg")
+    prev=$(sed -n '2p' "$stamp" 2>/dev/null || true)
+    [ -n "$prev" ] && [ "$sig" = "$prev" ] && return 0
+  fi
+  friday_config_guard_save_inner "$cfg" "$state_dir" >/dev/null 2>&1 || true
+}
+friday_config_guard() {
+  friday_feature_on config-guard || { echo "Hyprland config guard is turned off (friday feature config-guard on)."; return 0; }
+  local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+  local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
+  local last_good="$state_dir/hypr-last-good"
+  local stamp="$state_dir/hypr-last-good.stamp"
+  case "${1:-status}" in
+    save)
+      [ -d "$cfg" ] || { echo "No Hyprland config folder at $cfg." >&2; return 1; }
+      friday_config_guard_save_inner "$cfg" "$state_dir" ;;
+    status)
+      local saved_msg ts when errs="" rc=0
+      if [ -d "$last_good" ]; then
+        ts=$(sed -n '1p' "$stamp" 2>/dev/null || stat -c %Y "$last_good" 2>/dev/null || true)
+        when=$(friday_config_guard_when "$ts" 2>/dev/null || echo "unknown")
+        saved_msg="last-good saved $when ($last_good)"
+      else
+        saved_msg="no last-good copy saved yet (run: friday config-guard save)"
+      fi
+      errs=$(friday_config_guard_check) || rc=$?
+      case "$rc" in
+        0) echo "Hyprland config: OK ($saved_msg)" ;;
+        1)
+          echo "Hyprland config: has errors ($saved_msg)"
+          printf '%s\n' "$errs"
+          echo "Inspect changes: friday config-guard diff"
+          echo "Go back:         friday config-guard revert" ;;
+        *) echo "Hyprland is not running (or hyprctl failed); $saved_msg" ;;
+      esac ;;
+    diff)
+      [ -d "$last_good" ] || { echo "No last-good Hyprland config saved yet (run: friday config-guard save)." >&2; return 1; }
+      [ -d "$cfg" ] || { echo "No Hyprland config folder at $cfg." >&2; return 1; }
+      local rc=0
+      diff -ru "$last_good" "$cfg" || rc=$?
+      if [ "$rc" -eq 0 ]; then echo "No differences between last-good copy and $cfg."
+      elif [ "$rc" -gt 1 ]; then return 1; fi ;;
+    revert)
+      [ -d "$last_good" ] || { echo "No last-good Hyprland config saved yet (run: friday config-guard save)." >&2; return 1; }
+      if [ "${2:-}" != --yes ]; then
+        if [ -d "$cfg" ]; then
+          local rc=0
+          diff -ru "$last_good" "$cfg" || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "Current config matches the last-good copy."
+            return 0
+          fi
+        fi
+        echo
+        echo "Nothing changed. Restoring overwrites $cfg (after backing up current files)."
+        echo "Run: friday config-guard revert --yes"
+        return 0
+      fi
+      local broken="$state_dir/hypr-broken-$(date +%Y%m%d-%H%M%S)"
+      [ -e "$broken" ] && broken="${broken}-$$"
+      if [ -d "$cfg" ]; then
+        friday_config_guard_copy "$cfg" "$broken" >/dev/null || { echo "Couldn't back up $cfg to $broken; aborting revert." >&2; return 1; }
+      fi
+      mkdir -p "$cfg" || return 1
+      if [ -n "$(ls -A "$last_good" 2>/dev/null)" ]; then
+        cp -rp -- "$last_good"/. "$cfg"/ || return 1
+      fi
+      if command -v hyprctl >/dev/null 2>&1; then timeout 3 hyprctl reload >/dev/null 2>&1 || true; fi
+      [ -d "$broken" ] && echo "Backed up current config to $broken"
+      echo "Restored last-good Hyprland config to $cfg." ;;
+    *) echo "Usage: friday config-guard [save|status|diff|revert [--yes]]" >&2; return 2 ;;
   esac
 }
 
@@ -3462,6 +3646,7 @@ friday_local_command() {
     :
   elif friday_feature_on brief && [[ "$q" =~ ^((so\ )?what\ did\ i\ miss|catch\ me\ up|brief\ me|(my\ |the\ )?morning\ brief|good\ morning,?(\ friday)?)$ ]]; then
     # From FRIDAY's own state: nothing is sent anywhere.
+    friday_config_guard_refresh
     friday-ctl brief 2>/dev/null || return 1
   elif [[ "$q" =~ ^(battery|battery\ (level|status)|how\ much\ battery(\ is\ left|\ do\ i\ have)?)$ ]]; then
     local b; b=$(ls -d /sys/class/power_supply/BAT* 2>/dev/null | head -n 1)
@@ -5752,7 +5937,8 @@ workspace-overview|Super+Tab shows every workspace with its windows; drag a wind
 wallpaper-accent|A new wallpaper brings its own accent colour to FRIDAY Shell and the window borders (the background stays dark)
 screen-corners|The screen's corners are rounded, so the desktop and full-screen windows meet the edge in a curve
 agent-firewall|A coding agent running on its own still stops for you before sudo, a script from the internet, your keys or login files
-screenshot|Super+Shift+S drags an area (friday shot window or screen for the others), saved to Pictures/Screenshots and copied (off: Omarchy's tool)"
+screenshot|Super+Shift+S drags an area (friday shot window or screen for the others), saved to Pictures/Screenshots and copied (off: Omarchy's tool)
+config-guard|Keeps a last-good copy of your Hyprland config (~/.config/hypr) when error-free and lets friday config-guard revert go back after backing up the broken files"
 friday_features_file() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/friday/features-off"; }
 # friday_feature_on <name>: on unless switched off.
 # Your own prompts (~/.config/friday/prompts) that bring their own context
@@ -8285,6 +8471,11 @@ $offer"
     shift
     friday_keys "$@"
     ;;
+  config-guard)
+    shift
+    friday_config_guard "$@"
+    exit $?
+    ;;
   app-context)
     shift
     friday_app_context_cmd "$@"
@@ -8523,6 +8714,7 @@ In three to five short lines say what you would look at, what you might change (
     # What happened while you were away (agents, standing tasks, reminders
     # today), from FRIDAY's own state; --say reads it aloud.
     shift
+    friday_config_guard_refresh
     exec friday-ctl brief "$@"
     ;;
   status|system-info)
