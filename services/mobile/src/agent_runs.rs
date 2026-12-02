@@ -258,7 +258,24 @@ impl Recorder {
     pub fn save(&self) -> std::io::Result<()> {
         let tmp = self.file("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(&self.run)?)?;
-        std::fs::rename(tmp, self.file("json"))
+        std::fs::rename(tmp, self.file("json"))?;
+        if crate::features::on("resume-capsule") {
+            self.write_capsule();
+        }
+        Ok(())
+    }
+
+    /// Where the run got to, kept beside its record when it ends or waits.
+    fn write_capsule(&self) {
+        if matches!(self.run.status, Status::Queued | Status::Running) {
+            return;
+        }
+        let log = std::fs::read_to_string(self.file("jsonl")).unwrap_or_default();
+        let cap = capsule(&self.run, &log, &changed_names(self.run.workdir()));
+        let _ = std::fs::write(
+            self.file("capsule"),
+            serde_json::to_vec_pretty(&cap).unwrap_or_default(),
+        );
     }
 
     /// Appends one event to the run's log.
@@ -1416,6 +1433,103 @@ fn forget_copy(dir: &Path, tree: &Path) {
     }
 }
 
+/// Where a run got to, in plain words (`<id>.capsule`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Capsule {
+    pub asked: String,
+    pub done: Vec<String>,
+    pub stopped: String,
+    pub next: String,
+    pub files: Vec<String>,
+}
+
+/// Builds the capsule from what the run already stored: its record, its
+/// event log (one JSON event a line) and the names of the files it changed.
+pub fn capsule(run: &Run, log: &str, files: &[String]) -> Capsule {
+    let done: Vec<String> = log
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|e| e["event"] == "step_done")
+        .filter_map(|e| e["step"].as_str().map(first_line))
+        .collect();
+    let skip = done.len().saturating_sub(8);
+    let (stopped, next) = match run.status {
+        Status::WaitingForYou => {
+            let p = run.pending.clone().unwrap_or(Pending {
+                step: "a step".into(),
+                why: String::new(),
+            });
+            (
+                format!(
+                    "waiting for your yes or no on: {} ({})",
+                    first_line(&p.step),
+                    first_line(&p.why)
+                ),
+                format!(
+                    "friday agents allow {id} or friday agents deny {id}",
+                    id = run.id
+                ),
+            )
+        }
+        Status::Failed => (
+            format!("couldn't finish: {}", first_line(&run.summary)),
+            format!(
+                "friday agents show {} to see what went wrong, then ask again",
+                run.id
+            ),
+        ),
+        Status::Done => (
+            format!("finished: {}", first_line(&run.summary)),
+            "look over the changes and keep or drop them".into(),
+        ),
+        _ => ("still going".into(), "wait for it to finish".into()),
+    };
+    Capsule {
+        asked: first_line(&run.request),
+        done: done.into_iter().skip(skip).collect(),
+        stopped,
+        next,
+        files: files.iter().take(30).cloned().collect(),
+    }
+}
+
+/// "Where I got to: ... Next: ...", for the person.
+pub fn describe_capsule(c: &Capsule) -> String {
+    let mut out = format!("Where I got to: you asked: {}\n", c.asked);
+    for d in &c.done {
+        out.push_str(&format!("  done: {d}\n"));
+    }
+    out.push_str(&format!("  stopped: {}\n", c.stopped));
+    if !c.files.is_empty() {
+        out.push_str(&format!("  files changed: {}\n", c.files.join(", ")));
+    }
+    out.push_str(&format!("Next: {}\n", c.next));
+    out
+}
+
+/// Names of files changed in a folder, never their contents.
+fn changed_names(dir: &Path) -> Vec<String> {
+    git(dir, &["status", "--porcelain"])
+        .map(|s| {
+            s.lines()
+                .filter_map(|l| l.get(3..))
+                .map(|n| n.trim().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `friday agents capsule <id>`.
+pub fn show_capsule(dir: &Path, id: &str) -> Result<String, String> {
+    let bytes = std::fs::read(dir.join(format!("{id}.capsule"))).map_err(|_| {
+        format!(
+            "run {id} has no capsule yet (it is still going, or the resume-capsule switch is off)"
+        )
+    })?;
+    let c: Capsule = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    Ok(describe_capsule(&c))
+}
+
 /// `friday agents compare <id>`: the two runs on one brief side by side:
 /// how each went, how long it took, what it changed, and its last words.
 pub fn compare(dir: &Path, id: &str) -> Result<String, String> {
@@ -2440,6 +2554,24 @@ impl friday_goal_execution::Tool for AgentsTool {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn capsule_says_where_it_stopped() {
+        let mut r: Run = serde_json::from_str(
+            r#"{"id":"r1","agent":"opencode","folder":"/w","request":"fix the tests","task":"t","status":"waiting_for_you","started":1,"pending":{"step":"run rm -r build","why":"deletes"}}"#,
+        )
+        .unwrap();
+        let log = "{\"event\":\"step_done\",\"step\":\"read main.rs\"}\n{\"event\":\"approved\"}\nnot json\n";
+        let c = capsule(&r, log, &["src/a.rs".into()]);
+        assert_eq!(c.done, vec!["read main.rs"]);
+        assert!(c.stopped.contains("run rm -r build"));
+        assert!(c.next.contains("friday agents allow r1"));
+        let t = describe_capsule(&c);
+        assert!(t.starts_with("Where I got to:") && t.contains("Next:") && t.contains("src/a.rs"));
+        r.status = Status::Failed;
+        r.summary = "tests still fail".into();
+        assert!(capsule(&r, "", &[]).stopped.contains("tests still fail"));
+    }
+
     use super::*;
 
     fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
