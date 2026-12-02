@@ -46,7 +46,10 @@ pub fn one_question(dir: &Path, now: i64) -> Option<String> {
     {
         options.push((
             format!("research:{}", r.topic),
-            format!("Your research on \"{}\" is unread: friday research inbox", r.topic),
+            format!(
+                "Your research on \"{}\" is unread: friday research inbox",
+                r.topic
+            ),
         ));
     }
     let know = crate::know::load_or_init(dir, now);
@@ -96,9 +99,8 @@ mod tests {
         let t = T + 2 * 86_400;
         let q = one_question(&d, t).unwrap();
         assert!(q.starts_with("One question: What should I call you?"));
-        // The same thing is not asked again within 7 days: the next question comes instead.
-        let q2 = one_question(&d, t + 3600).unwrap();
-        assert!(q2.contains("brief, normal, or detailed"));
+        // The same thing is not asked again within 7 days.
+        assert_eq!(one_question(&d, t + 3600), None);
         // Eight days on, the first is fresh again.
         let q3 = one_question(&d, t + 8 * 86_400).unwrap();
         assert!(q3.contains("What should I call you?"));
@@ -116,5 +118,6 @@ mod tests {
         assert_eq!(q.lines().count(), 1);
         // Asked once: the next call moves on to the next pending thing.
         assert!(one_question(&d, t + 60).unwrap().contains("call you"));
+        assert_eq!(one_question(&d, t + 120), None);
     }
 }
