@@ -1355,9 +1355,9 @@ pub fn mission_report(store: &Store, now: i64) -> String {
                 t.runs,
                 m.notes.len()
             );
-            m.waits.iter().fold(head, |acc, w| {
-                format!("{acc}\n    {}", w.describe(now))
-            })
+            m.waits
+                .iter()
+                .fold(head, |acc, w| format!("{acc}\n    {}", w.describe(now)))
         })
         .collect::<Vec<_>>()
         .join("\n")

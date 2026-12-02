@@ -137,7 +137,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("report.txt");
         let mut w = Vec::new();
-        park(&mut w, "send summary", Condition::FileExists(f.display().to_string()), 100);
+        park(
+            &mut w,
+            "send summary",
+            Condition::FileExists(f.display().to_string()),
+            100,
+        );
         park(&mut w, "restart", Condition::UnitActive("db".into()), 100);
         assert!(sweep(&mut w, 200, None, &none).is_empty());
         assert_eq!(w.len(), 2);
@@ -156,7 +161,12 @@ mod tests {
     #[test]
     fn it_gives_up_at_the_limit_with_a_plain_note() {
         let mut w = Vec::new();
-        park(&mut w, "a", Condition::FileExists("/nonexistent/x".into()), 100);
+        park(
+            &mut w,
+            "a",
+            Condition::FileExists("/nonexistent/x".into()),
+            100,
+        );
         assert!(sweep(&mut w, 100 + DEFAULT_LIMIT - 1, None, &none).is_empty());
         let notes = sweep(&mut w, 100 + DEFAULT_LIMIT, None, &none);
         assert!(notes[0].contains("Gave up waiting"));
@@ -187,6 +197,9 @@ mod tests {
             on: Condition::UnitActive("db".into()),
             since: 0,
         };
-        assert_eq!(w.describe(7200), "build: waiting for db to be running since 2 hour(s) ago");
+        assert_eq!(
+            w.describe(7200),
+            "build: waiting for db to be running since 2 hour(s) ago"
+        );
     }
 }

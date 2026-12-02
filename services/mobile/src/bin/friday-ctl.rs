@@ -4511,7 +4511,9 @@ fn mission_cmd(args: &[String]) -> std::process::ExitCode {
                 ("unit", false) => Condition::UnitActive(arg),
                 ("person", _) => Condition::PersonAnswers,
                 _ => {
-                    eprintln!("usage: friday mission wait <id> <step> file <path>|unit <name>|person");
+                    eprintln!(
+                        "usage: friday mission wait <id> <step> file <path>|unit <name>|person"
+                    );
                     return ExitCode::from(2);
                 }
             };
