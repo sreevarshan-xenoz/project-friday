@@ -61,6 +61,17 @@ pub enum Trigger {
     /// when first seen is only noted); checked every
     /// `minutes`. Made only by `friday guard`, never by the model.
     CheckFails { command: String, minutes: u32 },
+    /// Each time the web page at `url` reads differently than at the last
+    /// look, every `minutes`. Tells, never acts (`friday watch`).
+    PageChanges {
+        url: String,
+        #[serde(default = "watch_minutes")]
+        minutes: u32,
+    },
+}
+
+fn watch_minutes() -> u32 {
+    crate::page_watch::DEFAULT_MINUTES
 }
 
 impl Trigger {
@@ -90,6 +101,10 @@ impl Trigger {
             Trigger::CheckFails { command, minutes } => {
                 format!("when `{command}` starts failing (checked every {minutes} minutes)")
             }
+            Trigger::PageChanges { url, minutes } => format!(
+                "when {} changes (looked at every {minutes} minutes)",
+                crate::page_watch::short_name(url)
+            ),
         }
     }
 
@@ -138,6 +153,17 @@ impl Trigger {
                     Err("give a command of up to 200 characters".into())
                 } else if !(MIN_EVERY_MINUTES..=24 * 60).contains(minutes) {
                     Err(format!("check every {MIN_EVERY_MINUTES} minutes to a day"))
+                } else {
+                    Ok(())
+                }
+            }
+            Trigger::PageChanges { url, minutes } => {
+                crate::page_watch::check_url(url)?;
+                if !(crate::page_watch::MIN_MINUTES..=7 * 24 * 60).contains(minutes) {
+                    Err(format!(
+                        "look every {} minutes to a week",
+                        crate::page_watch::MIN_MINUTES
+                    ))
                 } else {
                     Ok(())
                 }
@@ -321,6 +347,19 @@ impl Store {
             return Err("a standing task can't create another one; say only what to do".into());
         }
         trigger.valid()?;
+        if matches!(trigger, Trigger::PageChanges { .. })
+            && self
+                .tasks
+                .iter()
+                .filter(|t| matches!(t.trigger, Trigger::PageChanges { .. }))
+                .count()
+                >= crate::page_watch::MAX_WATCHES
+        {
+            return Err(format!(
+                "there are already {} watched pages; stop one first",
+                crate::page_watch::MAX_WATCHES
+            ));
+        }
         if self.tasks.len() >= MAX_TASKS {
             return Err(format!(
                 "there are already {MAX_TASKS} standing tasks; delete one first"
@@ -424,6 +463,10 @@ pub fn due(task: &Task, now: NaiveDateTime, now_ts: i64, battery: Option<Battery
             now >= at && now < at + CATCH_UP && local_naive(last) < at
         }
         Trigger::Every { minutes } => now_ts - last >= i64::from(*minutes) * 60,
+        // The first look is at once (it only remembers the page).
+        Trigger::PageChanges { minutes, .. } => {
+            task.last_run.is_none() || now_ts - last >= i64::from(*minutes) * 60
+        }
         Trigger::BatteryBelow { percent } => {
             task.armed && battery.is_some_and(|b| !b.charging && b.percent < *percent)
         }
@@ -677,8 +720,10 @@ pub fn tick(
         };
         if happened || due(t, now, now_ts, battery) {
             // Quiet hours hold recurring tasks; the day's limit holds the rest.
-            let recurring = matches!(t.trigger, Trigger::Daily { .. } | Trigger::Every { .. })
-                || t.trigger.is_event();
+            let recurring = matches!(
+                t.trigger,
+                Trigger::Daily { .. } | Trigger::Every { .. } | Trigger::PageChanges { .. }
+            ) || t.trigger.is_event();
             // (A reminder is never held by the limit: it would go unsaid.)
             let reminder = matches!(t.trigger, Trigger::Once { .. });
             if (quiet_now && recurring) || (ran_today >= cap && !reminder) {
@@ -874,11 +919,16 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
     loop {
         interval.tick().await;
         let mut store = Store::load(&path);
+        let now = Local::now();
+        let quiet_now = store.quiet.is_some_and(|q| in_quiet(now.hour(), q));
+        let state = crate::shell_state::ShellState::default_path();
+        if let Some(dir) = state.parent() {
+            crate::calendar::heads_up(dir, now.naive_local(), quiet_now);
+        }
         if store.tasks.is_empty() {
             continue;
         }
         let before = store.clone();
-        let now = Local::now();
         // A check of yours (friday guard) or a look at the running programs
         // can take a while: not on an async worker, or the daemon's own
         // watchdog report could be starved on a machine with one core.
@@ -923,6 +973,18 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
                 .into_iter()
                 .find(|t| t.id == id && t.mission.is_some());
             let Some(task) = mission else {
+                // A watched page is only looked at: no ask, no model.
+                let watched = Store::load(&path)
+                    .tasks
+                    .into_iter()
+                    .find_map(|t| match t.trigger {
+                        Trigger::PageChanges { url, .. } if t.id == id => Some(url),
+                        _ => None,
+                    });
+                if let Some(url) = watched {
+                    crate::page_watch::look(&id, &url).await;
+                    continue;
+                }
                 tracing::info!("[standing] running {id}");
                 runner.run(&goal).await;
                 continue;
@@ -1341,6 +1403,11 @@ impl friday_goal_execution::Tool for StandingTool {
                         "a check that runs a command has to be set up by the person: friday guard",
                     );
                 }
+                if matches!(trigger, Trigger::PageChanges { .. }) {
+                    return ToolResult::error(
+                        "watching a web page has to be set up by the person: friday watch",
+                    );
+                }
                 let mut store = Store::load(&self.path);
                 let made = match store.add(what, trigger, now) {
                     Ok(t) => format!("{}: {} · {}", t.id, t.trigger.describe(), t.goal),
@@ -1376,6 +1443,56 @@ impl friday_goal_execution::Tool for StandingTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_watched_page_is_looked_at_at_once_then_every_so_often_and_old_stores_load() {
+        let url = "https://example.com/releases".to_string();
+        let trig = Trigger::PageChanges {
+            url: url.clone(),
+            minutes: 60,
+        };
+        let now = at(2026, 12, 2, 10, 0);
+        let mut store = Store::default();
+        store.add("Watch it", trig.clone(), ts(now)).unwrap();
+        let t = store.tasks[0].clone();
+        assert!(due(&t, now, ts(now), None), "first look at once");
+        let mut t = t;
+        t.last_run = Some(ts(now));
+        assert!(!due(&t, now, ts(now) + 59 * 60, None));
+        assert!(due(&t, now, ts(now) + 60 * 60, None));
+        // Minutes default when a stored task lacks them; other kinds still load.
+        let old: Trigger =
+            serde_json::from_str(r#"{"kind":"page_changes","url":"https://example.com/"}"#)
+                .unwrap();
+        assert_eq!(
+            old,
+            Trigger::PageChanges {
+                url: "https://example.com/".into(),
+                minutes: 360
+            }
+        );
+        let every: Trigger = serde_json::from_str(r#"{"kind":"every","minutes":30}"#).unwrap();
+        assert_eq!(every, Trigger::Every { minutes: 30 });
+        // Too often, or a private address, is refused.
+        for bad in [
+            Trigger::PageChanges {
+                url: url.clone(),
+                minutes: 29,
+            },
+            Trigger::PageChanges {
+                url: "http://192.168.1.1/".into(),
+                minutes: 60,
+            },
+        ] {
+            assert!(Store::default().add("Watch it", bad, 0).is_err());
+        }
+        // At most 20.
+        let mut many = Store::default();
+        for _ in 0..crate::page_watch::MAX_WATCHES {
+            many.add("Watch it", trig.clone(), 0).unwrap();
+        }
+        assert!(many.add("Watch it", trig, 0).is_err());
+    }
 
     #[test]
     fn what_the_person_says_reaches_every_later_look_and_is_kept_to_five() {

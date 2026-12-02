@@ -639,7 +639,10 @@ async fn main() {
         .unwrap_or_default();
     friday_mobile::unit_watch::start(state_dir.clone());
     friday_mobile::crash_watch::start(state_dir.clone());
-    friday_mobile::pressure_watch::start(state_dir);
+    friday_mobile::win_watch::start(state_dir.clone());
+    friday_mobile::pressure_watch::start(state_dir.clone());
+    #[cfg(target_os = "linux")]
+    friday_mobile::power_profile::start(state_dir.clone());
 
     // Mark state `running` and publish once for the shell's first read.
     {
@@ -682,6 +685,8 @@ async fn main() {
         st.status = if failed { "failed" } else { "stopped" }.into();
         write_state(&state_path, &render(&st));
     }
+    #[cfg(target_os = "linux")]
+    friday_mobile::power_profile::restore_on_exit(&state_dir).await;
     sd_notify("STOPPING=1\nSTATUS=FRIDAY stopped\n");
     tracing::info!("FRIDAY linux daemon stopped");
     if failed {

@@ -116,6 +116,29 @@ if [[ "\$1" == activity ]]; then
   echo 'Standing tasks'
   exit 0
 fi
+if [[ "\$1" == letter ]]; then
+  printf 'friday-ctl-letter %s\n' "\$*" >> "$LOG"
+  case "\$2" in
+    read) echo '{"from":"Example Power Ltd","due":"2099-12-15","summary":"From: Example Power Ltd\\nAmount: \$40.00\\nDue: 15 December 2099"}' ;;
+    text) cat "\$3" ;;
+    list) echo 'No letter deadlines kept' ;;
+  esac
+  exit 0
+fi
+if [[ "\$1" == daily ]]; then
+  printf 'friday-ctl-daily %s\n' "\$*" >> "$LOG"
+  if [ -n "\${DAILY_REPORT:-}" ]; then
+    printf 'Your day with FRIDAY\n\n%s\n' "\$DAILY_REPORT"
+  elif [[ " \$* " == *" --force "* ]]; then
+    printf 'Your day with FRIDAY\n\nNothing to report today.\n'
+  fi
+  exit 0
+fi
+if [[ "\$1" == know ]]; then
+  printf 'friday-ctl-know %s\n' "\$*" >> "$LOG"
+  echo 'What I know about you: nothing set yet.'
+  exit 0
+fi
 if [[ "\$1" == brief ]]; then
   printf 'friday-ctl-brief %s\n' "\$*" >> "$LOG"
   echo 'opencode finished "fix the tests": all pass.'
@@ -684,8 +707,11 @@ echo "daily report"
 out=$(bash "$F" daily status 2>&1)
 contains "the daily report starts off" "$out" "Daily report: off"
 contains "and every way of hearing it starts off" "$out" "notify: off"
-out=$(bash "$F" daily now 2>&1)
-contains "with no way to hear it on, nothing is sent" "$out" "No way to hear it is on yet"
+: >"$LOG"; out=$(bash "$F" daily now 2>&1)
+contains "empty day is skipped" "$out" "Nothing to report today."
+[[ "$(cat "$LOG")" != *"notify"* ]] && pass "empty day sends no notification" || fail "empty day sent notification: $(cat "$LOG")"
+out=$(bash "$F" daily now --force 2>&1)
+contains "forced with no way to hear it on says so" "$out" "No way to hear it is on yet"
 : >"$LOG"; out=$(bash "$F" daily on 19:30 2>&1)
 contains "daily on sets the time" "$out" "every day at 19:30"
 contains "and writes the timer" "$(cat "$HOME/.config/systemd/user/friday-daily.timer")" "OnCalendar=*-*-* 19:30:00"
@@ -693,11 +719,32 @@ contains "and starts it" "$(cat "$LOG")" "friday-daily.timer"
 out=$(bash "$F" daily on 25:99 2>&1 || true); contains "a bad time is refused" "$out" "Usage: friday daily on"
 bash "$F" daily via notify on >/dev/null
 : >"$LOG"; out=$(bash "$F" daily now 2>&1)
-contains "daily now says it was sent" "$out" "Report sent: notification"
+contains "empty day with notify on still skips" "$out" "Nothing to report today."
+[[ "$(cat "$LOG")" != *"notify"* ]] && pass "empty day with notify on sends no notification" || fail "empty day sent notification with notify on: $(cat "$LOG")"
+: >"$LOG"; out=$(bash "$F" daily now --force 2>&1)
+contains "daily now --force sends on an empty day" "$out" "Report sent: notification"
 contains "as a notification" "$(cat "$LOG")" "Your day with FRIDAY"
+: >"$LOG"; out=$(DAILY_REPORT="1 thing(s) done without asking" bash "$F" daily now 2>&1)
+contains "daily now sends when there is something to report" "$out" "Report sent: notification"
+contains "and notifies with it" "$(cat "$LOG")" "1 thing(s) done without asking"
 bash "$F" daily off >/dev/null
 [ ! -e "$HOME/.config/systemd/user/friday-daily.timer" ] && pass "daily off removes the timer" || fail "the daily timer is still there"
 rm -f "$HOME/.config/friday/daily"
+
+echo "getting to know you"
+: >"$LOG.argv"; out=$(bash "$F" know 2>&1)
+contains "friday know reaches friday-ctl" "$(cat "$LOG.argv")" "know"
+: >"$LOG.argv"; bash "$F" know answer name Ada >/dev/null 2>&1
+contains "friday know answer reaches friday-ctl" "$(cat "$LOG.argv")" "know answer name Ada"
+: >"$LOG.argv"; bash "$F" know skip quiet >/dev/null 2>&1
+contains "friday know skip reaches friday-ctl" "$(cat "$LOG.argv")" "know skip quiet"
+: >"$LOG.argv"; bash "$F" know reset >/dev/null 2>&1
+contains "friday know reset reaches friday-ctl" "$(cat "$LOG.argv")" "know reset"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday know"
+contains "and has its switch" "$(bash "$F" feature list 2>&1)" "getting-to-know"
+bash "$F" feature getting-to-know off >/dev/null
+contains "know can be turned off" "$(bash "$F" know 2>&1)" "turned off"
+bash "$F" feature getting-to-know on >/dev/null
 echo "voice conversation"
 contains "conversation mode starts off" "$(bash "$F" voice conversation status)" "Conversation: off"
 contains "conversation on says what changes" "$(bash "$F" voice conversation on)" "12 seconds"
@@ -727,6 +774,10 @@ contains "and is in the help" "$(bash "$F" help 2>&1)" "friday self "
 : >"$LOG.argv"; bash "$F" wishes no own-key >/dev/null 2>&1
 contains "friday wishes reaches friday-ctl" "$(cat "$LOG.argv")" "wishes no own-key"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday wishes"
+: >"$LOG.argv"; bash "$F" calendar week >/dev/null 2>&1
+contains "friday calendar reaches friday-ctl" "$(cat "$LOG.argv")" "calendar week"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday calendar"
+contains "the calendar and its heads-up have switches" "$(bash "$F" feature list 2>&1)" "meeting-heads-up"
 : >"$LOG.argv"; bash "$F" slow >/dev/null 2>&1
 contains "friday slow reaches friday-ctl" "$(cat "$LOG.argv")" "slow"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday slow"
@@ -753,6 +804,9 @@ contains "and is in the help" "$(bash "$F" help 2>&1)" "friday disk-health"
 contains "disk-health has its switch" "$(bash "$F" feature list 2>&1)" "disk-health"
 bash "$F" feature disk-health off >/dev/null; contains "disk-health switch turns off" "$(bash "$F" feature disk-health status)" "disk-health: off"
 bash "$F" feature disk-health on >/dev/null; contains "and back on" "$(bash "$F" feature disk-health status)" "disk-health: on"
+: >"$LOG.argv"; bash "$F" downgrade mesa >/dev/null 2>&1
+contains "friday downgrade reaches friday-ctl" "$(cat "$LOG.argv")" "downgrade mesa"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday downgrade"
 contains "self-fix starts off" "$(bash "$F" self-fix status)" "Self-fix: off"
 bash "$F" self-fix on >/dev/null; contains "self-fix on" "$(bash "$F" self-fix status)" "Self-fix: on"
 bash "$F" self-fix off >/dev/null; contains "self-fix off again" "$(bash "$F" self-fix status)" "Self-fix: off"
@@ -760,15 +814,40 @@ contains "the switch list shows self-fix off with no flag" "$(bash "$F" feature 
 bash "$F" feature self-fix on >/dev/null; contains "feature on also turns self-fix on" "$(bash "$F" self-fix status)" "Self-fix: on"
 bash "$F" feature self-fix off >/dev/null; contains "feature off also turns self-fix off" "$(bash "$F" self-fix status)" "Self-fix: off"
 bash "$F" feature self-fix on >/dev/null; bash "$F" feature self-fix off >/dev/null; bash "$F" feature self-fix on >/dev/null; bash "$F" self-fix off >/dev/null
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday power-profile"
+contains "power-profile starts off" "$(bash "$F" power-profile status)" "Power profile: off"
+bash "$F" power-profile on >/dev/null; contains "power-profile on" "$(bash "$F" power-profile status)" "Power profile: on"
+bash "$F" power-profile off >/dev/null; contains "power-profile off again" "$(bash "$F" power-profile status)" "Power profile: off"
+contains "the switch list shows power-profile off with no flag" "$(bash "$F" feature power-profile status)" "power-profile: off"
+bash "$F" feature power-profile on >/dev/null; contains "feature on also turns power-profile on" "$(bash "$F" power-profile status)" "Power profile: on"
+bash "$F" feature power-profile off >/dev/null; contains "feature off also turns power-profile off" "$(bash "$F" power-profile status)" "Power profile: off"
+bash "$F" power-profile on >/dev/null; contains "power-profile on clears features-off too" "$(bash "$F" power-profile status)" "Power profile: on"
+bash "$F" power-profile off >/dev/null
+out=$(bash "$F" power-profile bogus 2>&1 || true); contains "power-profile refuses bogus arg" "$out" "Usage: friday power-profile"
 : >"$LOG.argv"; planned=$(bash "$F" mission "keep the build green" --plan </dev/null 2>&1)
 contains "mission --plan shows the estimate" "$planned" "I would read the build log."
 contains "and says nothing was started when no one can answer" "$planned" "Not started"
 if grep -q "^mission " "$LOG.argv"; then fail "mission --plan started the mission without a yes"; else pass "mission --plan starts nothing without a yes"; fi
 
+echo "character"
+contains "character is none to start with" "$(bash "$F" character)" "Character: none"
+contains "character dry is set" "$(bash "$F" character dry)" "Character: dry"
+[ "$(cat "$XDG_STATE_HOME/friday/character")" = dry ] && pass "and its choice is the file" || fail "character file is wrong"
+contains "character status says dry" "$(bash "$F" character status)" "Character: dry"
+bash "$F" character rude >/dev/null 2>&1 && fail "character took a name it does not know" || pass "character refuses an unknown name"
+bash "$F" character none >/dev/null
+[ ! -e "$XDG_STATE_HOME/friday/character" ] && pass "none removes the file" || fail "character file is still there"
+contains "character is in the help" "$(bash "$F" help 2>&1)" "friday character"
 echo "ledger"
 : >"$LOG.argv"; bash "$F" ledger --days 2 >/dev/null 2>&1
 contains "friday ledger asks the daemon tool" "$(cat "$LOG.argv")" "ledger --days 2"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday ledger"
+
+echo "trust"
+: >"$LOG.argv"; bash "$F" trust >/dev/null 2>&1
+contains "friday trust reaches friday-ctl" "$(cat "$LOG.argv")" "trust"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday trust"
+contains "the trust page has its switch" "$(bash "$F" feature list 2>&1)" "trust-page"
 
 echo "job workspace"
 contains "friday job is in the help" "$(bash "$F" help 2>&1)" "friday job"
@@ -2374,6 +2453,20 @@ contains "what did I miss: the brief, from FRIDAY's own records" "$(cat "$state/
 if grep -q "^friday-ctl " "$LOG"; then fail "what did I miss went to the model"; else pass "what did I miss asks no model"; fi
 : >"$LOG"; bash "$F" ask "Good morning, Friday"; sleep 0.3
 contains "good morning gives the brief too" "$(cat "$LOG")" "friday-ctl-brief brief"
+# friday letter: findings, no reminder unless asked, the model only on --explain.
+printf 'From: Example Power Ltd\nTotal due: $40.00 pay by 15 December 2099\n' >"$W/bill.txt"
+: >"$LOG"; out=$(bash "$F" letter "$W/bill.txt")
+contains "letter: says who it is from" "$out" "From: Example Power Ltd"
+contains "letter: offers the reminder command" "$out" "--remind"
+if grep -q "letter add\|goal" "$LOG"; then fail "letter set a reminder or asked a model on its own"; else pass "letter keeps nothing and asks no model by itself"; fi
+: >"$LOG"; out=$(bash "$F" letter "$W/bill.txt" --remind)
+contains "letter --remind keeps the deadline" "$(cat "$LOG")" "friday-ctl-letter letter add 2099-12-15 Example Power Ltd"
+contains "letter --remind says so" "$out" "remind you before 2099-12-15"
+contains "deadlines lists them" "$(bash "$F" deadlines)" "No letter deadlines kept"
+bash "$F" feature letter-reader off >/dev/null
+contains "letter is off when switched off" "$(bash "$F" letter "$W/bill.txt")" "turned off"
+bash "$F" feature letter-reader on >/dev/null
+for p in $(cut -f2 "$tf"); do kill "$p" 2>/dev/null; done; : >"$tf"
 # Undo puts back what the volume was before (0.55 from get-volume).
 : >"$LOG"; out=$(bash "$F" undo)
 contains "undo: the volume goes back" "$(cat "$LOG")" "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.55"
@@ -2849,6 +2942,75 @@ contains "and by the other bind's own words" "$kc" "Clipboard history"
 dk=$(HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor 2>&1 || true)
 contains "doctor warns about the clash" "$dk" "something else is bound to Super+Alt+V, Super+Y too"
 rm -f "$S/hyprctl"
+
+echo "config-guard (Hyprland last-good copy and revert)"
+cat >"$S/hyprctl" <<STUB
+#!/bin/bash
+echo "hyprctl \$*" >>"$LOG"
+if [[ "\$*" == "configerrors" ]]; then
+  [ -n "\${HYPR_CFG_ERR:-}" ] && printf '%s\n' "\$HYPR_CFG_ERR"
+  exit 0
+fi
+exit 0
+STUB
+chmod +x "$S/hyprctl"
+mkdir -p "$HOME/.config/hypr/custom"
+printf 'general = { gaps_in = 4 }\n' >"$HOME/.config/hypr/hyprland.lua"
+printf 'rounding = 8\n' >"$HOME/.config/hypr/custom/look.conf"
+printf '\x89PNG\x00\x01\x02' >"$HOME/.config/hypr/wall.bin"
+dd if=/dev/zero bs=1024 count=2100 2>/dev/null | tr '\0' 'x' >"$HOME/.config/hypr/huge.txt"
+rm -rf "$state"/hypr-*
+refuse "config-guard save refuses when Hyprland is not running" env -u HYPRLAND_INSTANCE_SIGNATURE bash "$F" config-guard save
+out=$(HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" config-guard save)
+contains "config-guard save copies good config" "$out" "Saved Hyprland config"
+[ -f "$state/hypr-last-good/hyprland.lua" ] && [ -f "$state/hypr-last-good/custom/look.conf" ] \
+  && pass "last-good keeps nested text config files" || fail "last-good missing saved config files"
+[ ! -e "$state/hypr-last-good/wall.bin" ] && [ ! -e "$state/hypr-last-good/huge.txt" ] \
+  && pass "last-good skips binary and >2MB files" || fail "last-good copied binary or >2MB file"
+printf 'general = { broken_syntax\n' >"$HOME/.config/hypr/hyprland.lua"
+refuse "config-guard save blocks when configerrors are present" env HYPRLAND_INSTANCE_SIGNATURE=test HYPR_CFG_ERR="Config error in hyprland.lua" bash "$F" config-guard save
+contains "blocked save keeps earlier last-good copy" "$(cat "$state/hypr-last-good/hyprland.lua")" "gaps_in = 4"
+out=$(HYPRLAND_INSTANCE_SIGNATURE=test HYPR_CFG_ERR="Config error in hyprland.lua" bash "$F" config-guard status)
+contains "config-guard status reports errors" "$out" "has errors"
+contains "config-guard status says when last-good was saved" "$out" "last-good saved"
+out=$(bash "$F" config-guard diff)
+contains "config-guard diff shows diff -ru output" "$out" "broken_syntax"
+: >"$LOG"
+out=$(HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" config-guard revert)
+contains "revert without --yes shows diff" "$out" "broken_syntax"
+contains "revert without --yes asks for --yes" "$out" "friday config-guard revert --yes"
+contains "revert without --yes changes nothing" "$(cat "$HOME/.config/hypr/hyprland.lua")" "broken_syntax"
+if grep -q "hyprctl reload" "$LOG" || compgen -G "$state/hypr-broken-*" >/dev/null; then
+  fail "revert without --yes reloaded or backed up"
+else
+  pass "revert without --yes neither reloads nor backs up"
+fi
+: >"$LOG"
+out=$(HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" config-guard revert --yes)
+contains "revert --yes says where it backed up" "$out" "Backed up current config to"
+contains "revert --yes says it restored" "$out" "Restored last-good Hyprland config"
+contains "revert --yes restores last-good over config" "$(cat "$HOME/.config/hypr/hyprland.lua")" "gaps_in = 4"
+broken_dir=$(compgen -G "$state/hypr-broken-*" | head -n1 || true)
+[ -n "$broken_dir" ] && grep -q "broken_syntax" "$broken_dir/hyprland.lua" 2>/dev/null \
+  && pass "revert --yes backs up broken config before overwriting" || fail "revert --yes did not back up broken config"
+contains "revert --yes runs hyprctl reload" "$(cat "$LOG")" "hyprctl reload"
+printf 'general = { gaps_in = 6 }\n' >"$HOME/.config/hypr/hyprland.lua"
+out=$(HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor --quick 2>&1 || true)
+contains "doctor reports OK and saved time" "$out" "Hyprland config: OK (last-good saved"
+contains "doctor refreshes last-good when error-free and changed" "$(cat "$state/hypr-last-good/hyprland.lua")" "gaps_in = 6"
+printf 'general = { gaps_in = 8 }\n' >"$HOME/.config/hypr/hyprland.lua"
+HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" brief >/dev/null
+contains "brief refreshes last-good when error-free and changed" "$(cat "$state/hypr-last-good/hyprland.lua")" "gaps_in = 8"
+printf 'general = { oops\n' >"$HOME/.config/hypr/hyprland.lua"
+HYPRLAND_INSTANCE_SIGNATURE=test HYPR_CFG_ERR="syntax error" bash "$F" brief >/dev/null || true
+contains "brief does not overwrite last-good when errors exist" "$(cat "$state/hypr-last-good/hyprland.lua")" "gaps_in = 8"
+out=$(HYPRLAND_INSTANCE_SIGNATURE=test HYPR_CFG_ERR="syntax error" bash "$F" doctor --quick 2>&1 || true)
+contains "doctor reports errors and diff/revert hint" "$out" "has errors: friday config-guard diff / revert"
+bash "$F" feature config-guard off >/dev/null
+contains "config-guard switch turns it off" "$(bash "$F" config-guard status)" "turned off"
+bash "$F" feature config-guard on >/dev/null
+rm -rf "$HOME/.config/hypr" "$S/hyprctl" "$state"/hypr-*
+
 # Every command `friday` takes is in its help (the Settings Commands page), apart from aliases and internal ones.
 hl=$(bash "$F" help)
 missing="" n=0
@@ -3226,6 +3388,11 @@ contains "setup kokoro installs the expressive voice" "$(cat "$LOG")" "friday-ct
 : >"$LOG.argv"; bash "$F" guard "make test" --every 5m >/dev/null 2>&1
 contains "friday guard reaches friday-ctl with the command" "$(cat "$LOG.argv")" "guard make test --every 5m"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday guard"
+bash "$F" watch https://example.com/releases --every 2h >/dev/null 2>&1
+contains "friday watch <url> reaches friday-ctl page-watch" "$(tail -n1 "$LOG.argv")" "page-watch https://example.com/releases --every 2h"
+bash "$F" watch stop t3 >/dev/null 2>&1
+contains "friday watch stop <id> stops a page watch" "$(tail -n1 "$LOG.argv")" "page-watch stop t3"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday watch"
 : >"$LOG"; bash "$F" voice speak setup >/dev/null
 contains "setup with no name installs Pocket, the default voice (tiny voca under 4 GB)" "$(cat "$LOG")" "friday-ctl-say --setup pocket"
 : >"$LOG"; bash "$F" voice speak setup tinyvoca >/dev/null

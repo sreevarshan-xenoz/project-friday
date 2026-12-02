@@ -29,6 +29,7 @@ ColumnLayout {
       model: [
         { label: "About me", args: ["self"] },
         { label: "What I did without asking", args: ["ledger"] },
+        { label: "What I earned", args: ["trust"] },
         { label: "Services that failed", args: ["incidents"] },
         { label: "What went wrong lately", args: ["why"] },
         { label: "Research reports", args: ["research", "inbox"] },

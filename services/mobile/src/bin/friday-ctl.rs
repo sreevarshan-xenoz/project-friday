@@ -2075,6 +2075,30 @@ async fn main() -> std::process::ExitCode {
         println!("{}", friday_mobile::wishes::list(dir, now));
         return std::process::ExitCode::SUCCESS;
     }
+    // Your calendar files, read only: `calendar [today|tomorrow|week]`.
+    if raw.first().map(String::as_str) == Some("calendar") {
+        if !friday_mobile::features::on("calendar") {
+            println!("The calendar is turned off (friday feature calendar on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let now = chrono::Local::now().naive_local();
+        let day = now.date().and_time(chrono::NaiveTime::MIN);
+        let (from, days, title) = match raw.get(1).map(String::as_str) {
+            None | Some("today") => (day, 1, "today"),
+            Some("tomorrow") => (day + chrono::Duration::days(1), 1, "tomorrow"),
+            Some("week") => (day, 7, "in the next 7 days"),
+            _ => {
+                eprintln!("Usage: friday calendar [today|tomorrow|week]");
+                return std::process::ExitCode::from(2);
+            }
+        };
+        let events = friday_mobile::calendar::load(from, from + chrono::Duration::days(days));
+        println!(
+            "{}",
+            friday_mobile::calendar::list(&events, title, days > 1)
+        );
+        return std::process::ExitCode::SUCCESS;
+    }
     // One honest page about FRIDAY itself, from its own records: `self`.
     if raw.first().map(String::as_str) == Some("self") {
         if !friday_mobile::features::on("self-card") {
@@ -2108,6 +2132,20 @@ async fn main() -> std::process::ExitCode {
             return std::process::ExitCode::SUCCESS;
         }
         println!("{}", friday_mobile::net_ladder::run());
+        return std::process::ExitCode::SUCCESS;
+    }
+    // "Go back after a bad update": the steps as text; nothing is run.
+    #[cfg(target_os = "linux")]
+    if raw.first().map(String::as_str) == Some("downgrade") {
+        if !friday_mobile::features::on("downgrade-help") {
+            println!("friday downgrade is turned off (friday feature downgrade-help on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let Some(pkg) = raw.get(1) else {
+            println!("Usage: friday downgrade <package>");
+            return std::process::ExitCode::from(2);
+        };
+        println!("{}", friday_mobile::downgrade::steps(pkg));
         return std::process::ExitCode::SUCCESS;
     }
     // "Why is my computer slow?": one look at what is waiting and what is busy.
@@ -2244,6 +2282,18 @@ async fn main() -> std::process::ExitCode {
         );
         return std::process::ExitCode::SUCCESS;
     }
+    // Earned trust per action class, read-only: `trust`.
+    if raw.first().map(String::as_str) == Some("trust") {
+        if !friday_mobile::features::on("trust-page") {
+            println!("The trust page is turned off (friday feature trust-page on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        let now = chrono::Local::now().timestamp();
+        println!("{}", friday_mobile::trust::report(dir, now));
+        return std::process::ExitCode::SUCCESS;
+    }
     // Missions: goals that last days, with notes between looks (standing tasks).
     if raw.first().map(String::as_str) == Some("mission") {
         return mission_cmd(&raw[1..]);
@@ -2251,8 +2301,16 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("guard") {
         return guard_cmd(&raw[1..]);
     }
+    if raw.first().map(String::as_str) == Some("page-watch") {
+        return watch_cmd(&raw[1..]);
+    }
     if raw.first().map(String::as_str) == Some("agent-check") {
         return agent_check(&raw[1..]);
+    }
+    // `friday letter`: read a letter or bill on this computer (read, text,
+    // add, list); the model is only asked by the shell, and only on request.
+    if raw.first().map(String::as_str) == Some("letter") {
+        return letter(&raw[1..]);
     }
     // "What did I miss?": from FRIDAY's own state, nothing sent anywhere.
     if raw.first().map(String::as_str) == Some("brief") {
@@ -2355,6 +2413,78 @@ async fn main() -> std::process::ExitCode {
                 .await
         );
         return std::process::ExitCode::SUCCESS;
+    }
+    // Evening wrap-up: skips empty days unless --force is passed.
+    if raw.first().map(String::as_str) == Some("daily") {
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        let force = raw.iter().any(|a| a == "--force");
+        let now = chrono::Local::now().timestamp();
+        if let Some(text) = friday_mobile::brief::daily(dir, now, force) {
+            println!("{text}");
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+    // Getting to know you: up to 5 optional questions, at most once a day.
+    if raw.first().map(String::as_str) == Some("know") {
+        if !friday_mobile::features::on("getting-to-know") {
+            println!("Getting to know you is turned off (friday feature getting-to-know on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        let now = chrono::Local::now().timestamp();
+        return match raw.get(1).map(String::as_str) {
+            None | Some("status") => {
+                println!("{}", friday_mobile::know::status(dir, now));
+                std::process::ExitCode::SUCCESS
+            }
+            Some("answer") => {
+                let id = raw.get(2).map(String::as_str).unwrap_or_default();
+                let text = if raw.len() > 3 {
+                    raw[3..].join(" ")
+                } else {
+                    String::new()
+                };
+                match friday_mobile::know::answer(dir, id, &text, now) {
+                    Ok(msg) => {
+                        println!("{msg}");
+                        std::process::ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::ExitCode::from(2)
+                    }
+                }
+            }
+            Some("skip") => {
+                let id = raw.get(2).map(String::as_str).unwrap_or_default();
+                match friday_mobile::know::skip(dir, id, now) {
+                    Ok(msg) => {
+                        println!("{msg}");
+                        std::process::ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::ExitCode::from(2)
+                    }
+                }
+            }
+            Some("reset") => match friday_mobile::know::reset(dir, now) {
+                Ok(msg) => {
+                    println!("{msg}");
+                    std::process::ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::ExitCode::from(1)
+                }
+            },
+            _ => {
+                eprintln!("Usage: friday know [answer <id> <text> | skip <id> | reset]");
+                std::process::ExitCode::from(2)
+            }
+        };
     }
     // The week in numbers, from FRIDAY's own files: nothing sent anywhere.
     if raw.first().map(String::as_str) == Some("week") {
@@ -3890,6 +4020,109 @@ fn guard_cmd(args: &[String]) -> std::process::ExitCode {
     }
 }
 
+/// `friday watch <url> [--every 6h]`, `friday watch list`, `friday watch stop
+/// <id>`: tells when a web page changes. Looks only; nothing is acted on.
+fn watch_cmd(args: &[String]) -> std::process::ExitCode {
+    use friday_mobile::page_watch;
+    use friday_mobile::standing::{self, Store, Trigger};
+    use std::process::ExitCode;
+    if !friday_mobile::features::on("page-watch") {
+        println!("Page watching is turned off (friday feature page-watch on).");
+        return ExitCode::SUCCESS;
+    }
+    let path = standing::store_path();
+    let mut store = Store::load(&path);
+    let watched = |t: &standing::Task| match &t.trigger {
+        Trigger::PageChanges { url, minutes } => Some((url.clone(), *minutes)),
+        _ => None,
+    };
+    match args.first().map(String::as_str) {
+        None | Some("list") => {
+            let seen = page_watch::load(&page_watch::state_path());
+            let mut any = false;
+            for t in &store.tasks {
+                if let Some((url, minutes)) = watched(t) {
+                    any = true;
+                    let note = seen
+                        .get(&t.id)
+                        .map(|s| s.extract.chars().take(60).collect::<String>())
+                        .filter(|e| !e.is_empty())
+                        .map_or("not looked at yet".to_string(), |e| {
+                            format!("last saw: {e}")
+                        });
+                    println!("{}  {url}  every {minutes} minutes  ({note})", t.id);
+                }
+            }
+            if !any {
+                println!("No pages are watched. Add one: friday watch <url> [--every 6h]");
+            }
+            ExitCode::SUCCESS
+        }
+        Some("stop") => {
+            let Some(id) = args.get(1) else {
+                eprintln!("usage: friday watch stop <id>");
+                return ExitCode::from(2);
+            };
+            if !store
+                .tasks
+                .iter()
+                .any(|t| &t.id == id && watched(t).is_some())
+            {
+                eprintln!("friday watch: no watched page {id} (friday watch list)");
+                return ExitCode::FAILURE;
+            }
+            store.tasks.retain(|t| &t.id != id);
+            if let Err(e) = store.save(&path) {
+                eprintln!("Could not save: {e}");
+                return ExitCode::FAILURE;
+            }
+            let sp = page_watch::state_path();
+            let mut seen = page_watch::load(&sp);
+            if seen.remove(id.as_str()).is_some() {
+                page_watch::save(&sp, &seen);
+            }
+            println!("Stopped watching {id}.");
+            ExitCode::SUCCESS
+        }
+        Some(url) => {
+            let minutes = match args
+                .iter()
+                .position(|a| a == "--every")
+                .and_then(|i| args.get(i + 1))
+            {
+                None => page_watch::DEFAULT_MINUTES,
+                Some(e) => match standing::parse_span(e).map(|s| s / 60) {
+                    Some(m) if m >= 1 => m.min(u32::MAX as i64) as u32,
+                    _ => {
+                        eprintln!("--every takes a time like 30m or 6h");
+                        return ExitCode::from(2);
+                    }
+                },
+            };
+            let now = chrono::Local::now().timestamp();
+            let trigger = Trigger::PageChanges {
+                url: url.to_string(),
+                minutes,
+            };
+            match store.add(&format!("Watch {url} for changes"), trigger, now) {
+                Ok(task) => {
+                    let id = task.id.clone();
+                    if let Err(e) = store.save(&path) {
+                        eprintln!("Could not save: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                    println!("Watching {url} every {minutes} minutes ({id}). FRIDAY says when it changes and does nothing else. Stop: friday watch stop {id}.");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("friday watch: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+    }
+}
+
 /// `research-job <topic>`: gathers what people say (Hacker News, GitHub) and a
 /// web-grounded answer, and leaves one report in the inbox. Never in private
 /// mode, five a day at most; a report never carries a secret.
@@ -4183,6 +4416,50 @@ fn mission_cmd(args: &[String]) -> std::process::ExitCode {
             }
         }
     }
+}
+
+/// `friday-ctl letter read|text <file>` / `add <date> <label>` / `list`.
+fn letter(args: &[String]) -> std::process::ExitCode {
+    use friday_mobile::letter;
+    let state = friday_mobile::shell_state::ShellState::default_path();
+    let dir = state.parent().unwrap_or(std::path::Path::new("."));
+    let today = chrono::Local::now().date_naive();
+    let fail = |m: &str| {
+        eprintln!("{m}");
+        std::process::ExitCode::from(1)
+    };
+    match (args.first().map(String::as_str), args.get(1)) {
+        (Some("list"), _) => println!("{}", letter::list_text(dir, today)),
+        (Some("add"), Some(date)) => {
+            let Ok(date) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") else {
+                return fail("usage: friday-ctl letter add YYYY-MM-DD <label>");
+            };
+            if letter::add(dir, date, &args[2..].join(" ")).is_err() {
+                return fail("Couldn't keep the deadline.");
+            }
+        }
+        (Some(kind @ ("read" | "text")), Some(file)) => {
+            let Some(text) = letter::read_text(std::path::Path::new(file)) else {
+                return fail("I couldn't read any text in that file (a scan has none: this version doesn't read images).");
+            };
+            if kind == "text" {
+                println!("{}", text.chars().take(6000).collect::<String>());
+            } else {
+                let from = letter::from_line(&text);
+                let due = letter::find_due(&text);
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "from": from,
+                        "due": due.as_ref().map(|d| d.date.to_string()),
+                        "summary": letter::summary(due.as_ref(), &from),
+                    })
+                );
+            }
+        }
+        _ => return fail("usage: friday-ctl letter read|text <file> | add <date> <label> | list"),
+    }
+    std::process::ExitCode::SUCCESS
 }
 
 #[cfg(test)]

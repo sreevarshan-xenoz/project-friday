@@ -294,7 +294,7 @@ impl DefaultPageReader {
     }
 }
 
-fn host(url: &str) -> &str {
+pub(crate) fn host(url: &str) -> &str {
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
     rest.split(['/', '?', '#']).next().unwrap_or(rest)
 }
@@ -302,7 +302,7 @@ fn host(url: &str) -> &str {
 /// Whether a host (with or without a port) is this computer or the local
 /// network: localhost, `.local`-style names, loopback, private, link-local
 /// and shared (CGNAT) addresses.
-fn is_local(host: &str) -> bool {
+pub(crate) fn is_local(host: &str) -> bool {
     let name = split_host(host).0.to_ascii_lowercase();
     let name = name.trim_end_matches('.');
     if name == "localhost"
@@ -344,7 +344,7 @@ fn local_ip(ip: std::net::IpAddr) -> bool {
 /// [`is_local`], or a name that resolves to a local address
 /// (`127.0.0.1.nip.io`, a home DNS entry). A name that doesn't resolve
 /// counts as `unknown`.
-async fn reaches_local(url: &str, unknown: bool) -> bool {
+pub(crate) async fn reaches_local(url: &str, unknown: bool) -> bool {
     let host = host(url);
     if is_local(host) {
         return true;

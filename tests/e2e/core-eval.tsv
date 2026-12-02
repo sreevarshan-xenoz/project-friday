@@ -5,6 +5,7 @@
 #   context    the selected text, or the page's text (selection, page); else -
 #   sees       text the model must be sent (- for none)
 #   never      text the model must never be sent (- for none)
+# A kind like plain+dry also sets the temperament (friday character) first.
 # Every case also needs an answer from the model, except private, which must
 # be refused with nothing sent.
 plain	What does the Rust error E0308 mean?	-	E0308	-
@@ -37,3 +38,5 @@ screen	What app is this?	-	What app is this?	-
 screen	Is anything wrong here?	-	Is anything wrong here?	-
 private	What is this?	-	-	-
 private	Read me this entry	-	-	-
+plain+dry	What does chmod 700 do?	-	Word the answer shortly and a little wryly	-
+selection+terse	Summarize this	The train leaves at nine from platform four.	fewest words that still answer it	bogus-never

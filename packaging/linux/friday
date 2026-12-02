@@ -105,6 +105,8 @@ Autonomous Agent & Cognitive Loop:
   friday agents [show|open|allow|deny|reply|accept|discard|compare <id>|tidy [--yes]|hooks|test "<cmd>"|check|worktree|sandbox [on|off]|status|on|off]
                                    Coding agents FRIDAY runs for you (opencode, agy, Claude Code, Codex): follow, answer, turn off
   friday ask --json [--web] [--new] <question>  The answer as one JSON object, for scripts
+  friday letter <file> [--explain|--remind]  Read a letter or bill here: who from, amount, due date, next step; --remind keeps a reminder
+  friday deadlines                 The letter deadlines you asked to be reminded of
   friday brief [--say]             What you missed: agents, standing tasks, today's reminders (local only)
   friday week                      The last seven days in numbers: answers, agent runs, thoughts, AI calls (local only)
   friday limit [2M|500k|off]       A monthly cap on tokens used on paid providers
@@ -119,6 +121,7 @@ Autonomous Agent & Cognitive Loop:
                                    creative work, installed in one go (no argument: pick)
   friday keys conflicts            FRIDAY keys that something else in Hyprland is bound to too
   friday keys update               Add FRIDAY keys from a newer version to your key file (FRIDAY OS)
+  friday config-guard [save|status|diff|revert [--yes]]  Keep a last-good copy of ~/.config/hypr and revert on config errors (backs up broken files first)
   friday status | system-info      Inspect daemon state, memory, and telemetry
   friday context screen [--yes]    Share screen context with assistant
   friday daemon <status|restart|logs> Control friday-linux-daemon service
@@ -151,19 +154,26 @@ Autonomous Agent & Cognitive Loop:
                                    FRIDAY answers out loud, in a voice made on this computer
   friday say "text"                Say something now (friday say --stop to stop)
   friday job [show]                Show (and again hide) the windows FRIDAY opened in the background for a job
-  friday daily [on [HH:MM]|off|via notify|phone|voice on|off|now]  A daily report of your day with FRIDAY (opt-in; each way of hearing it is opt-in)
+  friday daily [on [HH:MM]|off|via notify|phone|voice on|off|now [--force]]  A daily report of your day with FRIDAY (opt-in; each way of hearing it is opt-in)
+  friday know [answer <id> <text>|skip <id>|reset]  What FRIDAY knows from your answers, and up to five optional questions (at most one a day)
   friday self-fix [on|off|status]  Let FRIDAY restart a few harmless user services (sound, portals, notifications) when they fail; off until you turn it on
+  friday power-profile [on|off|status]  Switch to power-saver on battery or during a call, and put your profile back after; off until you turn it on
   friday look-into "<topic>"       Look into something in the background; one report waits in friday research inbox (answer, sources, what it could not confirm)
   friday wishes [no <id>]          What I could use to do better, from my own counts (at most one a week, only in the brief; a no is kept 30 days)
+  friday calendar [today|tomorrow|week]  Events from the .ics files listed in ~/.config/friday/calendars (read only; titles and times, never descriptions or attendees)
   friday self                      What I can tell you about myself, from my own records: last model, how much I do alone, what went wrong, what I remember, what I cannot see
+  friday downgrade <package>       Steps to go back to the previous version of a package (Arch); it only prints them, nothing is run
   friday net                       My internet does not work: five checks (link, router, internet, names, a secure page), the first failure named with what to try
   friday slow                      Why is my computer slow? What is waiting (processor, memory, disk), who waited most, what is busiest; it only looks
   friday tidy [apply|undo] [folder]  Sort loose files in Downloads into folders by kind: preview first, apply moves them, undo puts them back; never deletes or overwrites
   friday disk-health               Each disk's SMART health (healthy, watch, back up now, or how to allow it); read-only, never uses sudo
   friday why [--hours N]           What went wrong lately and what changed just before: errors, crashes, updates, failed services, in time order
   friday incidents [--days N]      Services that failed (FRIDAY sees it the moment it happens and says so once)
+  friday character [none|dry|warm|terse|status]  A fixed temperament for how answers are worded (default none); facts, asking and limits never change
   friday ledger [--days N]         What FRIDAY did without asking (at friday autonomy act); files it wrote: friday undo
+  friday trust                     What FRIDAY did on its own over 30 days and what you undid (read-only)
   friday guard "<command>" [--every 10m] [--then "<goal>"]  When your check starts failing (a build, a test), FRIDAY says so once and starts on it
+  friday watch <url> [--every 6h]  Tell me when a web page changes (a price, a release page, a notice); friday watch list, stop <id>; it only looks
   friday mission "<goal>" [--until 7d] [--every 3h] [--plan]  A goal FRIDAY keeps working on for days, with notes (friday mission list, notes <id>, say <id> <change>, done <id>)
   friday presence                  What FRIDAY thinks you are doing now: working in an app, on a call, away
   friday quiet [on|off|toggle]     Quiet contract: the pet hides, no bubbles, no spoken answers (Super+Alt+Z)
@@ -976,6 +986,28 @@ friday_doctor() {
       if [ -n "$clash" ]; then warn "something else is bound to $clash too" "friday keys conflicts shows what; remove or move the other bind"
       else ok "no other bind has FRIDAY's keys"; fi
     fi
+    local hypr_dir="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+    if friday_feature_on config-guard && [ -d "$hypr_dir" ]; then
+      local cg_errs="" cg_rc=0
+      cg_errs=$(friday_config_guard_check) || cg_rc=$?
+      if [ "$cg_rc" -eq 0 ]; then
+        friday_config_guard_refresh
+        local cg_stamp="${XDG_STATE_HOME:-$HOME/.local/state}/friday/hypr-last-good.stamp"
+        local cg_lg="${XDG_STATE_HOME:-$HOME/.local/state}/friday/hypr-last-good"
+        local cg_ts="" cg_when=""
+        if [ -d "$cg_lg" ]; then
+          cg_ts=$(sed -n '1p' "$cg_stamp" 2>/dev/null || stat -c %Y "$cg_lg" 2>/dev/null || true)
+          cg_when=$(friday_config_guard_when "$cg_ts" 2>/dev/null || true)
+          ok "Hyprland config: OK${cg_when:+ (last-good saved $cg_when)}"
+        else
+          ok "Hyprland config: OK"
+        fi
+      elif [ "$cg_rc" -eq 1 ]; then
+        bad "Hyprland config: has errors: friday config-guard diff / revert" "review the diff, then: friday config-guard revert --yes"
+      else
+        warn "Hyprland config: couldn't check errors" "hyprctl configerrors failed"
+      fi
+    fi
   else warn "not inside a Hyprland session" "desktop checks below may not apply over SSH/TTY"; fi
   # FRIDAY OS copies its key file into a new home once; keys added later
   # (voice typing) don't reach a home made before them.
@@ -1762,6 +1794,167 @@ friday panic toggle|"friday cancel")|o.bind("SUPER + CTRL + SHIFT + Escape", "FR
 KEYS
       $added || echo "Your keys are up to date." ;;
     *) echo "Usage: friday keys [list|update]" >&2; return 1 ;;
+  esac
+}
+
+# Hyprland config guard: keep a last-good copy of ~/.config/hypr (text files
+# up to 2 MB) when `hyprctl configerrors` prints nothing, and let the person
+# diff or revert (with --yes, after backing up the broken folder).
+friday_config_guard_when() {
+  local ts="${1:-}" now age
+  [ -n "$ts" ] && [[ "$ts" =~ ^[0-9]+$ ]] || return 1
+  now=$(date +%s)
+  age=$((now - ts))
+  if (( age < 90 )); then echo "just now"
+  elif (( age < 3600 )); then echo "$(( (age + 30) / 60 )) min ago"
+  elif (( age < 86400 )); then date -d "@$ts" '+%H:%M'
+  else date -d "@$ts" '+%Y-%m-%d %H:%M'; fi
+}
+friday_config_guard_sig() {
+  local cfg="$1"
+  find "$cfg" -maxdepth 8 -not -path '*/.git/*' -type f -printf '%P\t%s\t%T@\n' 2>/dev/null \
+    | LC_ALL=C sort | sha256sum | cut -d' ' -f1
+}
+friday_config_guard_copy() {
+  local src="$1" dst="$2" max=$((2 * 1024 * 1024)) total=0 count=0 sz rel
+  mkdir -p "$dst" || return 1
+  while IFS= read -r -d '' sz && IFS= read -r -d '' rel; do
+    [ -n "$rel" ] || continue
+    (( sz <= max )) || continue
+    if (( sz == 0 )) || grep -Iq '' "$src/$rel" 2>/dev/null; then
+      (( total + sz <= max )) || continue
+      total=$((total + sz))
+      mkdir -p "$dst/$(dirname "$rel")" || return 1
+      cp -p -- "$src/$rel" "$dst/$rel" || return 1
+      count=$((count + 1))
+    fi
+  done < <(find "$src" -maxdepth 8 -not -path '*/.git/*' -type f -printf '%s\0%P\0' 2>/dev/null)
+  printf '%s' "$count"
+}
+# Prints configerrors output. Returns 0 if clean, 1 if errors exist, 2 if Hyprland is unavailable.
+friday_config_guard_check() {
+  [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>&1 || return 2
+  local errs rc=0
+  errs=$(timeout 3 hyprctl configerrors 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || return 2
+  if [ -n "${errs//[[:space:]]/}" ]; then
+    printf '%s\n' "$errs"
+    return 1
+  fi
+  return 0
+}
+friday_config_guard_save_inner() {
+  local cfg="$1" state_dir="$2"
+  local last_good="$state_dir/hypr-last-good"
+  local stamp="$state_dir/hypr-last-good.stamp"
+  local errs rc=0
+  errs=$(friday_config_guard_check) || rc=$?
+  if [ "$rc" -eq 1 ]; then
+    echo "Hyprland reports config errors; not saving over last-good copy:" >&2
+    printf '%s\n' "$errs" >&2
+    return 1
+  elif [ "$rc" -ne 0 ]; then
+    echo "Hyprland is not running (or hyprctl failed); can't verify config before saving." >&2
+    return 1
+  fi
+  local tmp="${last_good}.tmp.$$" count=0
+  rm -rf "$tmp"
+  count=$(friday_config_guard_copy "$cfg" "$tmp") || { rm -rf "$tmp"; return 1; }
+  if [ "$count" -eq 0 ]; then
+    rm -rf "$tmp"
+    echo "No text config files found in $cfg." >&2
+    return 1
+  fi
+  mkdir -p "$state_dir" || { rm -rf "$tmp"; return 1; }
+  rm -rf "$last_good"
+  mv -f "$tmp" "$last_good" || return 1
+  {
+    date +%s
+    friday_config_guard_sig "$cfg"
+  } >"$stamp.tmp.$$" && mv -f "$stamp.tmp.$$" "$stamp" || rm -f "$stamp.tmp.$$"
+  echo "Saved Hyprland config ($count file(s)) to $last_good."
+}
+friday_config_guard_refresh() {
+  friday_feature_on config-guard || return 0
+  [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>&1 || return 0
+  local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+  [ -d "$cfg" ] || return 0
+  local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
+  local last_good="$state_dir/hypr-last-good"
+  local stamp="$state_dir/hypr-last-good.stamp"
+  local sig prev
+  if [ -d "$last_good" ] && [ -r "$stamp" ]; then
+    sig=$(friday_config_guard_sig "$cfg")
+    prev=$(sed -n '2p' "$stamp" 2>/dev/null || true)
+    [ -n "$prev" ] && [ "$sig" = "$prev" ] && return 0
+  fi
+  friday_config_guard_save_inner "$cfg" "$state_dir" >/dev/null 2>&1 || true
+}
+friday_config_guard() {
+  friday_feature_on config-guard || { echo "Hyprland config guard is turned off (friday feature config-guard on)."; return 0; }
+  local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+  local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
+  local last_good="$state_dir/hypr-last-good"
+  local stamp="$state_dir/hypr-last-good.stamp"
+  case "${1:-status}" in
+    save)
+      [ -d "$cfg" ] || { echo "No Hyprland config folder at $cfg." >&2; return 1; }
+      friday_config_guard_save_inner "$cfg" "$state_dir" ;;
+    status)
+      local saved_msg ts when errs="" rc=0
+      if [ -d "$last_good" ]; then
+        ts=$(sed -n '1p' "$stamp" 2>/dev/null || stat -c %Y "$last_good" 2>/dev/null || true)
+        when=$(friday_config_guard_when "$ts" 2>/dev/null || echo "unknown")
+        saved_msg="last-good saved $when ($last_good)"
+      else
+        saved_msg="no last-good copy saved yet (run: friday config-guard save)"
+      fi
+      errs=$(friday_config_guard_check) || rc=$?
+      case "$rc" in
+        0) echo "Hyprland config: OK ($saved_msg)" ;;
+        1)
+          echo "Hyprland config: has errors ($saved_msg)"
+          printf '%s\n' "$errs"
+          echo "Inspect changes: friday config-guard diff"
+          echo "Go back:         friday config-guard revert" ;;
+        *) echo "Hyprland is not running (or hyprctl failed); $saved_msg" ;;
+      esac ;;
+    diff)
+      [ -d "$last_good" ] || { echo "No last-good Hyprland config saved yet (run: friday config-guard save)." >&2; return 1; }
+      [ -d "$cfg" ] || { echo "No Hyprland config folder at $cfg." >&2; return 1; }
+      local rc=0
+      diff -ru "$last_good" "$cfg" || rc=$?
+      if [ "$rc" -eq 0 ]; then echo "No differences between last-good copy and $cfg."
+      elif [ "$rc" -gt 1 ]; then return 1; fi ;;
+    revert)
+      [ -d "$last_good" ] || { echo "No last-good Hyprland config saved yet (run: friday config-guard save)." >&2; return 1; }
+      if [ "${2:-}" != --yes ]; then
+        if [ -d "$cfg" ]; then
+          local rc=0
+          diff -ru "$last_good" "$cfg" || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "Current config matches the last-good copy."
+            return 0
+          fi
+        fi
+        echo
+        echo "Nothing changed. Restoring overwrites $cfg (after backing up current files)."
+        echo "Run: friday config-guard revert --yes"
+        return 0
+      fi
+      local broken="$state_dir/hypr-broken-$(date +%Y%m%d-%H%M%S)"
+      [ -e "$broken" ] && broken="${broken}-$$"
+      if [ -d "$cfg" ]; then
+        friday_config_guard_copy "$cfg" "$broken" >/dev/null || { echo "Couldn't back up $cfg to $broken; aborting revert." >&2; return 1; }
+      fi
+      mkdir -p "$cfg" || return 1
+      if [ -n "$(ls -A "$last_good" 2>/dev/null)" ]; then
+        cp -rp -- "$last_good"/. "$cfg"/ || return 1
+      fi
+      if command -v hyprctl >/dev/null 2>&1; then timeout 3 hyprctl reload >/dev/null 2>&1 || true; fi
+      [ -d "$broken" ] && echo "Backed up current config to $broken"
+      echo "Restored last-good Hyprland config to $cfg." ;;
+    *) echo "Usage: friday config-guard [save|status|diff|revert [--yes]]" >&2; return 2 ;;
   esac
 }
 
@@ -3102,16 +3295,26 @@ friday_daily_set() {
   { grep -v "^$1=" "$f" 2>/dev/null || true; echo "$1=$2"; } >"$f.tmp" && mv "$f.tmp" "$f"
 }
 friday_daily_text() {
-  local led act
-  led=$(friday-ctl ledger --days 1 2>/dev/null || true)
-  act=$(friday-ctl activity 2>/dev/null || true)
-  printf 'Your day with FRIDAY\n\n%s\n' "${led:-Nothing was done without asking.}"
-  [ -z "$act" ] || printf '\n%s\n' "$act"
+  friday-ctl daily "$@" 2>/dev/null || true
 }
 friday_daily_now() {
-  local text d sent=""
+  local force=0 text d sent=""
+  case "${1:-}" in
+    "") ;;
+    --force) force=1 ;;
+    *) echo "Usage: friday daily now [--force]" >&2; return 1 ;;
+  esac
   d="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
-  text=$(friday_daily_text)
+  if [ "$force" = 1 ]; then
+    text=$(friday_daily_text --force)
+    [ -n "$text" ] || text=$'Your day with FRIDAY\n\nNothing to report today.'
+  else
+    text=$(friday_daily_text)
+    if [ -z "$text" ]; then
+      echo "Nothing to report today."
+      return 0
+    fi
+  fi
   if [ "$(friday_daily_get notify)" = 1 ]; then
     notify-send -a FRIDAY -- "Your day with FRIDAY" "$(head -c 600 <<<"${text#*$'\n\n'}")" 2>/dev/null && sent="$sent notification"
   fi
@@ -3151,8 +3354,8 @@ friday_daily() {
     via)
       ch="${2:-}"; case "$ch" in notify|phone|voice) ;; *) echo "Usage: friday daily via notify|phone|voice on|off" >&2; return 1 ;; esac
       case "${3:-}" in on) friday_daily_set "$ch" 1; echo "Report by $ch: on." ;; off) friday_daily_set "$ch" 0; echo "Report by $ch: off." ;; *) echo "Usage: friday daily via $ch on|off" >&2; return 1 ;; esac ;;
-    now) friday_daily_now ;;
-    *) echo "Usage: friday daily [status|on [HH:MM]|off|via notify|phone|voice on|off|now]" >&2; return 1 ;;
+    now) shift; friday_daily_now "$@" ;;
+    *) echo "Usage: friday daily [status|on [HH:MM]|off|via notify|phone|voice on|off|now [--force]]" >&2; return 1 ;;
   esac
 }
 
@@ -3464,6 +3667,7 @@ friday_local_command() {
     :
   elif friday_feature_on brief && [[ "$q" =~ ^((so\ )?what\ did\ i\ miss|catch\ me\ up|brief\ me|(my\ |the\ )?morning\ brief|good\ morning,?(\ friday)?)$ ]]; then
     # From FRIDAY's own state: nothing is sent anywhere.
+    friday_config_guard_refresh
     friday-ctl brief 2>/dev/null || return 1
   elif [[ "$q" =~ ^(battery|battery\ (level|status)|how\ much\ battery(\ is\ left|\ do\ i\ have)?)$ ]]; then
     local b; b=$(ls -d /sys/class/power_supply/BAT* 2>/dev/null | head -n 1)
@@ -5720,6 +5924,8 @@ friday_local_ai_bench() {
 # FRIDAY Settings → Features). All are on until switched off; the ones off
 # are listed, one a line, in features-off in FRIDAY's config folder.
 FRIDAY_FEATURES="whats-new|After an update, one card says what changed and which switches are new
+character|A fixed temperament (friday character dry, warm or terse) changes how answers are worded, never what is true or what FRIDAY may do
+continuity-note|The brief says once when FRIDAY's model or voice changed since last time, and that your memory is intact
 meeting-notes|A call's decisions and to-dos are kept with your answers, found by friday answers search
 free-tiers|Public free models you turned on (friday free-tiers) can answer (off: none of them is used)
 timer-card|A running timer or reminder shows as a countdown card on the desktop, with a cancel button
@@ -5788,15 +5994,20 @@ quiet-delivery|While you are on a call or quiet is on, FRIDAY holds back telling
 escalation-ladder|A waiting agent step shows on screen first and reaches your phone two minutes later if you are at the computer; when you are away the phone is asked at once
 look-in|FRIDAY's drawer shows the coding-agent runs going or waiting now, with Deny and Allow for a waiting step
 daily-report|A short report each day at a time you choose (what FRIDAY did without asking, what is waiting), by notification, phone or voice; off until you turn on the report and each way of hearing it
+getting-to-know|Up to five optional questions, at most one a day in the morning brief or friday know (what to call you, answer length, quiet hours, private folders or apps, language)
 ledger|friday ledger lists what FRIDAY did without asking at autonomy act, and the morning brief says how many
+trust-page|friday trust lists how often each kind of action ran without asking and how often you undid it over the last 30 days (read-only)
 hear-engines|Choose another speech-to-text engine than whisper (friday voice hear parakeet: the one FRIDAY recommends, or moonshine for short asks); each is downloaded only when you set it up, and whisper stays the default
 voice-conversation|Conversation mode: after a spoken answer FRIDAY listens twelve seconds with no chime and goes on until you say thanks or stay quiet (friday voice conversation on)
 tell-as-it-happens|At the do-and-tell level FRIDAY shows a short notice when it does something without asking (not on a call or in quiet; at most one every few seconds)
 guard|friday guard <command> --every 10m: when your own check (a build, a test) starts failing FRIDAY says so once and starts on it, doing only what can be undone; the command is yours, typed by you, and FRIDAY's models cannot add one
+page-watch|friday watch <url> --every 6h: FRIDAY looks at a web page now and then and tells you when its text changes, naming a changed line or two; it only reads (up to 20 pages, never in private mode, never your own network) and every look is in friday sent
 daemon-watchdog|If FRIDAY's background program ever hangs, systemd restarts it by itself (it reports in every 30 seconds; the line is in its unit, remove it to undo)
 pressure-watch|FRIDAY hears when the computer really struggles (programs waiting a quarter of the time for memory, half for the disk, told by the kernel; nothing is polled), names the program that waited most, and says so at most every half hour; friday incidents lists them; it only reads
 self-fix|When a harmless user service (sound, portals, notification daemons) fails FRIDAY restarts it, looks again 20 seconds later and tells you which way it went: at most twice an hour per service, never again after two restarts that did not help, never a system service, never as root, sound services wait while you are on a call; off until you run friday self-fix on; every restart is a ledger line
+power-profile|On battery or during a call FRIDAY asks power-profiles-daemon for power-saver and puts your profile back when it ends, unless you changed it meanwhile; off until you run friday power-profile on; every change is a ledger line
 research-inbox|friday look-into <topic> starts a background look that leaves one report (the short answer first, what it rests on, what it could not confirm) in friday research inbox; nothing pops up, the morning brief has one quiet line, a report goes after seven days unless you save it, five looks a day at most, never in private mode
+downgrade-help|friday downgrade <package> prints the steps to put the previous cached version of a package back (a snapshot first, pacman -U, then an IgnorePkg line), and friday why points at it after an update; it only prints, you run the steps because they need root
 net-ladder|friday net runs five quick read-only checks in order (connected, the router answers, the internet answers, names resolve, a secure page loads) and names the first that fails with what to try; its only traffic is a ping to your router and one to a public address, a name lookup and one request to example.com; it changes nothing
 boot-regression|The brief says so once when this start took 30% and at least 10 seconds longer than your usual of the last few (kernel and user space, from systemd-analyze time) and points at systemd-analyze blame; it keeps one number per start and changes nothing
 command-ledger|friday notes the name of each command you run (never what you typed after it) and the day, on this computer only; friday usage commands shows which you use and which you never have, so unused ones can be dropped
@@ -5808,9 +6019,12 @@ owning-mistakes|After friday undo FRIDAY says in one line that it got that wrong
 wish-list|friday wishes lists at most two things FRIDAY could use (a local model, your own key), each tied to a count from its own log, the free way first and what it needs; the brief (what did I miss) says one a week at most, never within an hour of a failure, never on a call, and a no is kept 30 days; it never asks for money and cannot buy anything
 self-card|friday self is one page in the first person built only from FRIDAY's own records: the model that answered last, how much it may do alone, what it did without asking this week, what went wrong, how many things it remembers and what it cannot see; nothing is invented and it only reads
 downloads-tidy|friday tidy previews, then (friday tidy apply) moves loose files in Downloads older than a day into Images, Documents, Archives, Videos, Audio and Programs folders inside it; never folders, hidden or half-downloaded files, never over a file already there, never deletes; friday tidy undo puts the last run back
+calendar|friday calendar lists events from the .ics files (or folders of them) named in the calendars file in the friday config folder, one path a line; the brief says what is left today (three at most); it only reads titles, times and places, never descriptions or attendees, and needs no account
+meeting-heads-up|One notification ten minutes before a timed event in your calendar files (title and time only), once per event, held in quiet hours and quiet mode; all-day events never notify
 why|friday why [--hours N] lists, in time order and with secrets masked, the errors in your journal (kernel ones that explain a freeze, like running out of memory, a graphics card hang or disk errors, are named in plain words), crashes, package updates, failed services and what FRIDAY saw, and says "likely" when the first problem came within half an hour of an update; it only reads logs
 crash-watch|FRIDAY hears when a program crashes (systemd-coredump writes it to the journal; nothing is polled), says which package it belongs to and whether an update came shortly before (likely, not proof), once per program an hour and at most four notices an hour, never on a call or in quiet; friday incidents lists them; it only reads
 failure-watch|FRIDAY hears the moment a service on your computer fails (systemd tells it; nothing is polled) and says so once, again only if it keeps failing (three times in ten minutes), at most four notices an hour and never on a call or in quiet; friday incidents lists them; it only reads, it never restarts anything
+win-watch|Windows only: every ten minutes FRIDAY reads the Windows event log for apps that crashed and services that stopped unexpectedly, and keeps the program or service name (never a folder) in friday incidents; it only reads, it never restarts anything
 missions|friday mission <goal> --until 7d: a goal FRIDAY keeps working on for days, looking every few hours, doing only what can be undone and keeping notes
 presence|FRIDAY knows coarsely what you are doing (the app in front, on a call, away) from window and microphone events, never a title or content, and keeps it on this computer
 etiquette|The desktop pet steps aside while an app reads a video stream (a screen share, a camera) and during do-not-disturb, and comes back without a word
@@ -5864,6 +6078,7 @@ desktop-widgets|Clock, FRIDAY, computer and music widgets on the desktop; drag t
 screen-ocr|A window with no text of its own is asked about with its words read off the screen here, not its picture
 usage-page|friday usage: calls, failures, free-limit hits and speed per AI provider
 memory-changes|A changed fact (\"I moved to Pune\") closes the old one with a date in memory.md
+letter-reader|friday letter <file> reads a bill or letter on this computer and finds who it is from, the amount and the due date; --remind keeps a reminder, friday deadlines lists them, and the morning brief names one within 3 days. The text goes to a model only with --explain, never in private mode
 brief|\"What did I miss?\" answered from FRIDAY's own records (agents, standing tasks, reminders)
 call-pause|\"Hey Friday\" rests while a call or meeting app uses the microphone
 action-check|Before a risky action, say what will change; after it, check and say done, partly or failed
@@ -5875,7 +6090,8 @@ workspace-overview|Super+Tab shows every workspace with its windows; drag a wind
 wallpaper-accent|A new wallpaper brings its own accent colour to FRIDAY Shell and the window borders (the background stays dark)
 screen-corners|The screen's corners are rounded, so the desktop and full-screen windows meet the edge in a curve
 agent-firewall|A coding agent running on its own still stops for you before sudo, a script from the internet, your keys or login files
-screenshot|Super+Shift+S drags an area (friday shot window or screen for the others), saved to Pictures/Screenshots and copied (off: Omarchy's tool)"
+screenshot|Super+Shift+S drags an area (friday shot window or screen for the others), saved to Pictures/Screenshots and copied (off: Omarchy's tool)
+config-guard|Keeps a last-good copy of your Hyprland config (~/.config/hypr) when error-free and lets friday config-guard revert go back after backing up the broken files"
 friday_features_file() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/friday/features-off"; }
 # friday_feature_on <name>: on unless switched off.
 # Your own prompts (~/.config/friday/prompts) that bring their own context
@@ -5930,6 +6146,56 @@ friday_timers() {
     *) echo "Usage: friday timers [list|cancel <pid>]" >&2; return 2 ;;
   esac
 }
+# `friday letter <file> [--explain|--remind]`: reads a letter or bill on this
+# computer (no model), says who it is from, the amount and the due date.
+# --explain also asks a model, in plain words (the text, secrets masked and cut
+# at 6000 characters, never goes out in private mode); --remind keeps a
+# reminder a day before the deadline and lists it in `friday deadlines`.
+friday_letter() {
+  local file="" explain=false remind=false a
+  for a in "$@"; do
+    case "$a" in --explain) explain=true ;; --remind) remind=true ;; *) file="$a" ;; esac
+  done
+  friday_feature_on letter-reader || { echo "The letter reader is turned off (friday feature letter-reader on)."; return 0; }
+  [ -n "$file" ] || { echo "Usage: friday letter <file> [--explain|--remind]" >&2; return 2; }
+  [ -r "$file" ] || { echo "I can't read $file." >&2; return 1; }
+  local found due from label
+  found=$(friday-ctl letter read "$file") || return 1
+  jq -r '.summary' <<<"$found"
+  due=$(jq -r '.due // empty' <<<"$found"); from=$(jq -r '.from' <<<"$found")
+  if $explain; then
+    local text private=false env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env" prompt reply out
+    if [ "$(jq -r '.private // false' "${XDG_STATE_HOME:-$HOME/.local/state}/friday/state.json" 2>/dev/null || true)" = "true" ] \
+       || { [ -r "$env_file" ] && grep -qE '^FRIDAY_PRIVATE=(1|true)' "$env_file" 2>/dev/null; }; then private=true; fi
+    text=$(friday-ctl letter text "$file" | friday_redact | cut -c1-6000 | head -c 6000)
+    prompt=$(printf 'Explain this letter in plain words: what it asks of me, what happens if I do nothing, and the one next step. Be short.\n\n"""\n%s\n"""' "$text")
+    echo
+    if reply=$(friday_ask_local "$prompt" 2>/dev/null); then
+      echo "$reply"
+    elif $private; then
+      echo "Private mode is on and there is no local model, so nothing was sent."
+    else
+      out=$(friday-ctl goal --wait - <<<"$prompt" 2>&1) || true
+      reply=$(jq -rs 'map(select(type == "object" and .outcome? == "completed")) | last | .result // empty' <<<"$out" 2>/dev/null || true)
+      [ -n "$reply" ] && echo "$reply" || echo "The model gave no answer."
+    fi
+  fi
+  [ -n "$due" ] || return 0
+  label="$from, due $due"
+  if $remind; then
+    local at secs
+    at=$(date -d "$due 09:00" +%s 2>/dev/null) || { echo "Couldn't read the date $due." >&2; return 1; }
+    secs=$(( at - 86400 - $(date +%s) ))
+    (( secs > 60 )) || secs=$(( at - $(date +%s) ))
+    (( secs > 60 )) || { echo "That deadline is too close to set a reminder."; return 0; }
+    friday-ctl letter add "$due" "$from" || return 1
+    friday_timer_start "$secs" "Letter: $from, due $due" "Letter from $from is due $due."
+    echo "I'll remind you before $due (friday deadlines lists it; the reminder is a timer, so it stops if you log out)."
+  else
+    echo
+    echo "To be reminded: friday letter $(printf '%q' "$file") --remind"
+  fi
+}
 # `friday storage`: how much room FRIDAY's own data takes, largest first,
 # and what frees each (read-only: it never deletes anything itself).
 friday_storage() {
@@ -5972,10 +6238,13 @@ friday_storage_size() {
   else echo "$kb KB"; fi
 }
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: self-fix also needs its own flag file.
+# What the Features list shows: self-fix and power-profile also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
-  [ "$1" != self-fix ] || [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/self-fix" ]
+  case "$1" in
+    self-fix|power-profile) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    *) return 0 ;;
+  esac
 }
 friday_feature() {
   local f name what
@@ -5991,9 +6260,9 @@ friday_feature() {
         || { echo "friday: no feature called \"$name\" (friday feature list)" >&2; return 1; }
       case "${2:-status}" in
         status) if friday_feature_shown "$name"; then echo "$name: on"; else echo "$name: off"; fi ;;
-        on) [ "$name" != self-fix ] || { mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/friday"; : >"${XDG_CONFIG_HOME:-$HOME/.config}/friday/self-fix"; }
+        on) case "$name" in self-fix|power-profile) mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/friday"; : >"${XDG_CONFIG_HOME:-$HOME/.config}/friday/$name" ;; esac
             [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; }; echo "$name: on" ;;
-        off) [ "$name" != self-fix ] || rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/self-fix"
+        off) case "$name" in self-fix|power-profile) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$name" ;; esac
             mkdir -p "$(dirname "$f")"; friday_feature_on "$name" && echo "$name" >>"$f"; echo "$name: off" ;;
         *) echo "Usage: friday feature [list | <name> status|on|off]" >&2; return 1 ;;
       esac
@@ -6211,6 +6480,19 @@ friday_autonomy() {
       systemctl --user restart friday-linux-daemon 2>/dev/null || true
       friday_autonomy status ;;
     *) echo "Usage: friday autonomy [status|ask-all|ask-risky|act]" >&2; return 1 ;;
+  esac
+}
+
+# `friday character [none|dry|warm|terse|status]`: one fixed style sentence
+# added to the answer prompt (switch: character). Wording only.
+friday_character() {
+  local f="${XDG_STATE_HOME:-$HOME/.local/state}/friday/character" cur=none
+  [ -s "$f" ] && cur=$(head -n1 "$f")
+  case "${1:-status}" in
+    status) echo "Character: $cur (dry: short and a little wry; warm: kind and plain; terse: fewest words; it changes wording only, never facts, asking or what FRIDAY may do)" ;;
+    none) rm -f "$f"; echo "Character: none" ;;
+    dry|warm|terse) mkdir -p "${f%/*}"; echo "$1" >"$f"; echo "Character: $1" ;;
+    *) echo "Usage: friday character [none|dry|warm|terse|status]" >&2; return 1 ;;
   esac
 }
 
@@ -8241,7 +8523,9 @@ $offer"
     # friday watch region (drag an area) | stop. The command in a kitty
     # window is watched from the Super+Y menu.
     case "${2:-region}" in
-      stop) exec friday-ctl watch stop ;;
+      # A web page (standing task, no model): friday watch <url>, list, stop <id>.
+      http://*|https://*|list) shift; exec friday-ctl page-watch "$@" ;;
+      stop) if [ -n "${3:-}" ]; then shift; exec friday-ctl page-watch "$@"; fi; exec friday-ctl watch stop ;;
       region)
         command -v slurp >/dev/null 2>&1 && command -v grim >/dev/null 2>&1 \
           || { echo "friday watch needs slurp and grim" >&2; exit 1; }
@@ -8273,7 +8557,7 @@ $offer"
         else
           echo "Watching. I'll tell you when the \"$*\" window closes. Stop: friday watch stop"
         fi ;;
-      *) echo "Usage: friday watch [region|until <command>|gone <title words>|stop]" >&2; exit 2 ;;
+      *) echo "Usage: friday watch [region|until <command>|gone <title words>|<url> [--every 6h]|list|stop [id]]" >&2; exit 2 ;;
     esac
     ;;
   show)
@@ -8380,6 +8664,10 @@ $offer"
     shift
     friday_autonomy "$@"
     ;;
+  character)
+    shift
+    friday_character "$@"
+    ;;
   helper)
     shift
     friday_helper "$@"
@@ -8426,6 +8714,11 @@ $offer"
   keys)
     shift
     friday_keys "$@"
+    ;;
+  config-guard)
+    shift
+    friday_config_guard "$@"
+    exit $?
     ;;
   app-context)
     shift
@@ -8563,6 +8856,12 @@ $offer"
     friday_daily "$@"
     exit $?
     ;;
+  know)
+    # Up to five optional getting-to-know-you questions, at most one a day.
+    friday_feature_on getting-to-know || { echo "Getting to know you is turned off (friday feature getting-to-know on)."; exit 0; }
+    shift
+    exec friday-ctl know "$@"
+    ;;
   self-fix)
     # Off until turned on: a flag file, like conversation mode.
     f="${XDG_CONFIG_HOME:-$HOME/.config}/friday/self-fix"
@@ -8578,6 +8877,27 @@ $offer"
     shift
     exec friday-ctl tidy "$@"
     ;;
+  power-profile)
+    # Off until turned on: a flag file, like self-fix.
+    f="${XDG_CONFIG_HOME:-$HOME/.config}/friday/power-profile"
+    ff=$(friday_features_file)
+    case "${2:-status}" in
+      on)
+        mkdir -p "${f%/*}"; : >"$f"
+        [ ! -f "$ff" ] || { grep -vxF -- power-profile "$ff" >"$ff.$$" || true; mv -f "$ff.$$" "$ff"; }
+        echo "Power profile: on. On battery or during a call FRIDAY asks power-profiles-daemon for power-saver and restores your profile after, unless you changed it meanwhile. See changes: friday ledger" ;;
+      off)
+        rm -f "$f"
+        echo "Power profile: off. FRIDAY leaves your power profile alone." ;;
+      status)
+        if friday_feature_on power-profile && [ -e "$f" ]; then
+          echo "Power profile: on"
+        else
+          echo "Power profile: off (friday power-profile on)"
+        fi ;;
+      *) echo "Usage: friday power-profile [on|off|status]" >&2; exit 1 ;;
+    esac
+    ;;
   why)
     # What happened lately, from logs; reads only.
     shift
@@ -8592,6 +8912,11 @@ $offer"
     # What FRIDAY did without asking (friday autonomy act), from the action log.
     shift
     exec friday-ctl ledger "$@"
+    ;;
+  trust)
+    # Earned trust per action class, read-only.
+    shift
+    exec friday-ctl trust "$@"
     ;;
   guard)
     # A check of yours that, when it starts failing, starts FRIDAY on it.
@@ -8641,6 +8966,11 @@ In three to five short lines say what you would look at, what you might change (
     shift
     exec friday-ctl net "$@"
     ;;
+  downgrade)
+    # Steps to go back to the previous version of a package; prints only.
+    shift
+    exec friday-ctl downgrade "$@"
+    ;;
   slow)
     # Why is my computer slow? One look, nothing changed.
     shift
@@ -8650,6 +8980,11 @@ In three to five short lines say what you would look at, what you might change (
     # Disk SMART health, read-only (never uses sudo).
     shift
     exec friday-ctl disk-health "$@"
+    ;;
+  calendar)
+    # Events from the local .ics files, read only.
+    shift
+    exec friday-ctl calendar "$@"
     ;;
   wishes)
     # What FRIDAY could use; it only lists, and "no" is remembered.
@@ -8682,10 +9017,19 @@ In three to five short lines say what you would look at, what you might change (
     # thoughts, AI calls), from FRIDAY's own files.
     exec friday-ctl week
     ;;
+  letter)
+    shift; friday_letter "$@"; exit $?
+    ;;
+  deadlines)
+    shift
+    friday_feature_on letter-reader || { echo "The letter reader is turned off (friday feature letter-reader on)."; exit 0; }
+    exec friday-ctl letter list
+    ;;
   brief)
     # What happened while you were away (agents, standing tasks, reminders
     # today), from FRIDAY's own state; --say reads it aloud.
     shift
+    friday_config_guard_refresh
     exec friday-ctl brief "$@"
     ;;
   status|system-info)

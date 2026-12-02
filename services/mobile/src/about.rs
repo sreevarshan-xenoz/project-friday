@@ -506,8 +506,8 @@ pub fn apply(text: &str, new: &[String], today: &str) -> (Vec<String>, Vec<(Stri
     (lines, done)
 }
 
-fn remember_at(
-    p: &Path,
+pub fn remember_at(
+    p: &std::path::Path,
     new: &[String],
     today: &str,
     source: &str,
