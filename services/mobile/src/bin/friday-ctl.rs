@@ -2848,6 +2848,20 @@ async fn main() -> std::process::ExitCode {
             (Some("accept"), Some(id)) => friday_mobile::agent_runs::accept(&dir, id),
             (Some("discard"), Some(id)) => friday_mobile::agent_runs::discard(&dir, id),
             (Some("compare"), Some(id)) => friday_mobile::agent_runs::compare(&dir, id),
+            (Some("say"), Some(id)) if friday_mobile::features::on("agent-steer") => {
+                let note = raw[3..].join(" ");
+                friday_mobile::agent_steer::say(&dir, id, &note, chrono::Utc::now().timestamp())
+            }
+            (Some("notes"), Some(id)) if friday_mobile::features::on("agent-steer") => {
+                friday_mobile::agent_steer::show_notes(&dir, id)
+            }
+            (Some("take"), Some(id)) if friday_mobile::features::on("agent-takeover") => {
+                friday_mobile::agent_steer::take(&dir, id)
+            }
+            (Some("give-back"), Some(id)) if friday_mobile::features::on("agent-takeover") => {
+                let yes = raw.iter().any(|a| a == "--yes");
+                friday_mobile::agent_steer::give_back(&dir, id, yes)
+            }
             (Some("tidy"), _) => {
                 // A --days that isn't 1 to 365 is refused, never read as 14.
                 let days = match raw.iter().position(|a| a == "--days") {
@@ -2869,7 +2883,7 @@ async fn main() -> std::process::ExitCode {
                 })
             }
             _ => Err(
-                "usage: friday-ctl agents accept|discard|compare <id> | tidy [--days N] [--yes]"
+                "usage: friday-ctl agents accept|discard|compare|notes|take|give-back <id> | say <id> <note> | tidy [--days N] [--yes] (say and notes need the agent-steer feature, take and give-back agent-takeover)"
                     .into(),
             ),
         };

@@ -1646,6 +1646,18 @@ bash "$F" agents deny r1a2b3 >/dev/null
 bash "$F" agents allow 'x; rm' >/dev/null 2>&1 && fail "agents allow accepted a bad id" || pass "agents allow refuses a bad id"
 bash "$F" agents reply r1a2b3 use the MIT license >/dev/null
 [[ "$(cat "$FD/agents/r1a2b3.answer")" == "reply:use the MIT license" ]] && pass "agents reply passes the answer on" || fail "agents reply didn't write the answer"
+# Steering and taking over a run: the CLI checks the id and the switch, the daemon's code does the rest.
+printf '%s\n' '{"id":"r5e5e5","agent":"opencode","folder":"/w/site","request":"x","task":"x","status":"running","started":1,"summary":"","approved_by_friday":0,"approved_by_you":0,"rejected":0}' >"$FD/agents/r5e5e5.json"
+: >"$LOG.argv"; bash "$F" agents say r5e5e5 use tabs >/dev/null
+contains "agents say passes the note on" "$(cat "$LOG.argv")" "agents say r5e5e5 use tabs"
+: >"$LOG.argv"; bash "$F" agents take r5e5e5 >/dev/null
+contains "agents take asks the daemon side" "$(cat "$LOG.argv")" "agents take r5e5e5"
+bash "$F" agents say 'x; rm' hi >/dev/null 2>&1 && fail "agents say accepted a bad id" || pass "agents say refuses a bad id"
+bash "$F" feature agent-steer off >/dev/null
+contains "agents say says when steering is off" "$(bash "$F" agents say r5e5e5 hi 2>&1 || true)" "Steering agents is off"
+bash "$F" feature agent-takeover off >/dev/null
+contains "agents take says when take-over is off" "$(bash "$F" agents take r5e5e5 2>&1 || true)" "Taking over agents is off"
+bash "$F" feature agent-steer on >/dev/null; bash "$F" feature agent-takeover on >/dev/null
 rm -rf "$FD/agents"
 if bash "$F" actions oops >/dev/null 2>&1; then fail "actions took a non-number"; else pass "actions refuses a non-number"; fi
 contains "forget actions reports counts" "$(bash "$F" forget actions --yes)" "Deleted 2 entries from the log of desktop actions"

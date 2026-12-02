@@ -103,7 +103,7 @@ Autonomous Agent & Cognitive Loop:
   friday panic [on|off|status]     Stop agents, voice, capture and routines at once, until off (Super+Ctrl+Shift+Escape)
   friday tasks [pause|resume|delete <id>|recipes|recipe <name>|status|on|off]
                                    Standing tasks ("every morning ..."): list, pause, delete, turn all off
-  friday agents [show|open|allow|deny|reply|accept|discard|compare <id>|tidy [--yes]|hooks|test "<cmd>"|check|worktree|sandbox [on|off]|status|on|off]
+  friday agents [show|open|allow|deny|reply|say|notes|take|give-back|accept|discard|compare <id>|tidy [--yes]|hooks|test "<cmd>"|check|worktree|sandbox [on|off]|status|on|off]
                                    Coding agents FRIDAY runs for you (opencode, agy, Claude Code, Codex): follow, answer, turn off
   friday ask --json [--web] [--new] <question>  The answer as one JSON object, for scripts
   friday letter <file> [--explain|--remind]  Read a letter or bill here: who from, amount, due date, next step; --remind keeps a reminder
@@ -5649,6 +5649,16 @@ friday_agents() {
     tidy)
       # Copies of runs that ended long ago: listed; --yes drops them.
       shift; friday-ctl agents tidy "$@" ;;
+    say|notes|take|give-back)
+      # Steer a running agent with a note (applied when its turn ends), or
+      # take it over and hand it back; the daemon's files do the work.
+      [[ "$id" =~ ^r[0-9a-f]+$ ]] && [ -f "$d/$id.json" ] \
+        || { echo "usage: friday agents $cmd <id>...   (ids are in: friday agents)" >&2; return 2; }
+      case "$cmd" in
+        say|notes) friday_feature_on agent-steer || { echo "Steering agents is off (friday feature agent-steer on)" >&2; return 1; } ;;
+        *) friday_feature_on agent-takeover || { echo "Taking over agents is off (friday feature agent-takeover on)" >&2; return 1; } ;;
+      esac
+      friday-ctl agents "$cmd" "${@:2}" ;;
     accept|discard|compare)
       [[ "$id" =~ ^r[0-9a-f]+$ ]] && [ -f "$d/$id.json" ] \
         || { echo "usage: friday agents $cmd <id>   (ids are in: friday agents)" >&2; return 2; }
@@ -5958,6 +5968,8 @@ area-text|A picked screen area goes as its text when it has enough (read here by
 screen-secret-check|No screenshot leaves when the window or area shows a key or password (its text is checked here first)
 couldnt-check|Say when an answer comes from general knowledge, with nothing on this computer checked
 easy-local|With local AI set up, short general questions are answered on this computer first
+agent-steer|A note left for a running coding agent (friday agents say) reaches it when its turn ends
+agent-takeover|Take a running coding agent over and hand it back (friday agents take, give-back)
 agent-resume|A follow-up to a coding agent goes on in its session (\"tell opencode to also add tests\")
 self-docs|Questions about FRIDAY are answered from its own guide
 sensitive-warn|Mail and chat apps: say where their text goes before sending it, or answer with the local model

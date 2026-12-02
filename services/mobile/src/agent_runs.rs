@@ -590,6 +590,8 @@ pub struct Driver<'a, W> {
     pub(crate) poll: Duration,
     /// A follow-up whose session the agent no longer had: it started fresh.
     pub(crate) lost_session: bool,
+    /// What the agent hears at its next turn (after a hand-back).
+    carry: Option<String>,
 }
 
 impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
@@ -604,6 +606,7 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
             refused: None,
             poll: Duration::from_secs(1),
             lost_session: false,
+            carry: None,
         }
     }
 
@@ -729,6 +732,7 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
     /// false when the agent offers no way to allow it just this once.
     /// Records who decided.
     pub(crate) async fn decide_step(&mut self, what: &str, step: &Step, can_allow: bool) -> bool {
+        self.pause_if_taken().await;
         let why = match agent_policy::decide(step, self.rec.run.workdir()) {
             Decision::Allow if can_allow => {
                 self.rec.run.approved_by_friday += 1;
@@ -762,6 +766,38 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
         }
         let _ = self.rec.save();
         allowed
+    }
+
+    /// A take-over the person asked for (`friday agents take`): pauses here,
+    /// between steps, until they give the run back; what changed meanwhile
+    /// goes to the agent with its next prompt.
+    async fn pause_if_taken(&mut self) {
+        if !crate::features::on("agent-takeover") {
+            return;
+        }
+        let id = self.rec.run.id.clone();
+        let dir = self.rec.dir.clone();
+        let wd = self.rec.run.workdir().to_path_buf();
+        if let Some(next) = crate::agent_steer::pause_if_held(&dir, &id, &wd, self.poll).await {
+            self.rec.log(json!({"event": "taken_over_and_back"}));
+            self.carry = Some(next);
+        }
+    }
+
+    /// At the end of a turn: the prompt for the next one, from a hand-back
+    /// and the notes the person queued, if there are any.
+    async fn next_prompt(&mut self) -> Option<String> {
+        self.pause_if_taken().await;
+        let mut parts: Vec<String> = self.carry.take().into_iter().collect();
+        if crate::features::on("agent-steer") {
+            let now = chrono::Utc::now().timestamp();
+            let id = self.rec.run.id.clone();
+            if let Some(n) = crate::agent_steer::apply_queued(&self.rec.dir, &id, now) {
+                self.rec.log(json!({"event": "note_applied"}));
+                parts.push(n);
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
     }
 
     /// Pauses the run until the person answers, or rejects after a while.
@@ -999,6 +1035,10 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
                 });
             }
             if !said.trim_end().ends_with('?') {
+                if let Some(next) = self.next_prompt().await {
+                    text = next;
+                    continue;
+                }
                 let summary = match self.refused.take() {
                     Some(step) if said.is_empty() => {
                         format!("Stopped: it wasn't allowed to run {step}")
@@ -1307,7 +1347,7 @@ fn worktree_on() -> bool {
 }
 
 /// Runs git in `dir`; its output when it worked.
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
