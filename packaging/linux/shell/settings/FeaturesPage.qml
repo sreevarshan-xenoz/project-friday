@@ -34,10 +34,38 @@ ColumnLayout {
   }
   Component.onCompleted: list.run()
 
+  property string query: ""
+  Rectangle {
+    Layout.fillWidth: true
+    implicitHeight: 38
+    radius: Theme.radiusS
+    color: Theme.surface
+    border.width: 1
+    border.color: find.activeFocus ? Theme.accent : Theme.outline
+    TextInput {
+      id: find
+      anchors.fill: parent
+      anchors.margins: 10
+      color: Theme.text
+      font.family: Theme.sans
+      font.pixelSize: Theme.fontM
+      clip: true
+      onTextChanged: page.query = text.trim().toLowerCase()
+      Text {
+        visible: find.text === "" && !find.activeFocus
+        text: "Search the switches"
+        color: Theme.faint
+        font: find.font
+      }
+    }
+  }
+
   Repeater {
     model: page.features
     Toggle {
       required property var modelData
+      // Hidden, not rebuilt: each switch asks its own state once.
+      visible: page.query === "" || modelData.name.indexOf(page.query) >= 0 || modelData.what.toLowerCase().indexOf(page.query) >= 0
       title: modelData.what
       detail: "friday feature " + modelData.name + " on|off"
       statusArgs: ["feature", modelData.name, "status"]

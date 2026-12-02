@@ -68,6 +68,18 @@ Rectangle {
       color: Theme.warn
     }
     Glyph {
+      visible: Friday.panicked
+      text: Icons.stop
+      size: 15
+      color: Theme.error
+    }
+    Glyph {
+      visible: Friday.privateMode
+      text: Icons.lock
+      size: 15
+      color: Theme.accent
+    }
+    Glyph {
       visible: root.recalling
       text: Icons.history
       size: 15
