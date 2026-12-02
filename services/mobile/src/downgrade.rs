@@ -192,13 +192,17 @@ pub fn steps(pkg: &str) -> String {
 mod tests {
     use super::*;
 
+    // Package file names hold a ':' (the epoch), which Windows can't create.
+    #[cfg(unix)]
     struct Dir(PathBuf);
+    #[cfg(unix)]
     impl Drop for Dir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
+    #[cfg(unix)]
     fn cache(files: &[&str]) -> (Dir, Vec<(String, PathBuf)>, String) {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let p = std::env::temp_dir().join(format!(
@@ -217,6 +221,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn names_with_dashes_and_epochs_parse_and_sort_newest_first() {
         let (_d, v, _) = cache(&[
             "lib-foo-bar-1:2.3-1-x86_64.pkg.tar.zst",
@@ -232,6 +237,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn steps_pick_the_file_just_before_the_installed_version() {
         let (_d, v, dir) = cache(&[
             "lib-foo-bar-1:2.3-1-x86_64.pkg.tar.zst",
@@ -254,6 +260,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn no_older_file_points_at_the_archive_by_name() {
         let (_d, v, _) = cache(&["lib-foo-bar-1:3.0-1-x86_64.pkg.tar.zst"]);
         let s = steps_for("lib-foo-bar", Some("1:3.0-1"), &v, false);
