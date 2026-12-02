@@ -20,6 +20,8 @@ pub mod agent_sandbox;
 pub mod auth;
 pub mod autonomy;
 pub mod backup;
+#[cfg(target_os = "linux")]
+pub mod boot_time;
 pub mod bridge;
 pub mod brief;
 pub mod browser_host;
