@@ -91,6 +91,10 @@ if [[ "\$1" == tasks ]]; then
   echo 'weather: Every morning at 7:30'
   exit 0
 fi
+if [[ "\$1" == lesson-undone ]]; then
+  printf 'friday-ctl-lesson-undone %s\n' "\${*:2}" >> "$LOG"
+  exit 0
+fi
 if [[ "\$1" == undo-file ]]; then
   printf 'friday-ctl-undo-file %s\n' "\${*:2}" >> "$LOG"
   echo 'notes.txt is back as it was before FRIDAY wrote it.'
@@ -1159,6 +1163,7 @@ rm -f "$W/looks"
 rm -f "$W/looks"; : >"$LOG"; out=$(bash "$F" undo)
 contains "undo after a rewrite: Ctrl+Z in that window" "$(cat "$LOG")" 'send_key_state({ mods = "CTRL", key = "Z", state = "down" })'
 contains "and says what it undid" "$out" "Undid the rewrite"
+contains "an undo is kept as a lesson" "$(cat "$LOG")" "friday-ctl-lesson-undone"
 : >"$LOG"; PRIMARY="teh quick fox" PICK="Rewrite: fix grammar and spelling" bash "$F" ask --selection; sleep 0.5
 rm -f "$W/looks"; : >"$LOG"; out=$(MOVE_AFTER=1 bash "$F" undo)
 if grep -q 'key = "Z"' "$LOG"; then fail "sent Ctrl+Z to another window"; else pass "another window in front: no Ctrl+Z"; fi
