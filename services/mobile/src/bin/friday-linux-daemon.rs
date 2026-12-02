@@ -639,6 +639,7 @@ async fn main() {
         .unwrap_or_default();
     friday_mobile::unit_watch::start(state_dir.clone());
     friday_mobile::crash_watch::start(state_dir.clone());
+    friday_mobile::win_watch::start(state_dir.clone());
     friday_mobile::pressure_watch::start(state_dir);
     friday_mobile::pressure_watch::start(state_dir.clone());
     #[cfg(target_os = "linux")]
