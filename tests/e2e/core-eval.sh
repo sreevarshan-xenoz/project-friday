@@ -74,7 +74,11 @@ while IFS=$'\t' read -r kind question context sees never; do
   total=$((total + 1))
   context="${context//\\n/$'\n'}"
   : >"$W/model.log"
-  rm -f "$W/front.json"
+  rm -f "$W/front.json" "$W/character"
+  # "plain+dry": the kind, then a temperament written to the state folder.
+  if [[ "$kind" == *+* ]]; then
+    printf '%s\n' "${kind#*+}" >"$W/character"; kind="${kind%%+*}"
+  fi
   t0=${EPOCHREALTIME/./}
   case "$kind" in
     plain) out=$("${run[@]}" timeout 120 "$CTL_BIN" goal --wait --new-conversation "$question" </dev/null 2>&1) || true ;;

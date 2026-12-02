@@ -167,6 +167,7 @@ Autonomous Agent & Cognitive Loop:
   friday disk-health               Each disk's SMART health (healthy, watch, back up now, or how to allow it); read-only, never uses sudo
   friday why [--hours N]           What went wrong lately and what changed just before: errors, crashes, updates, failed services, in time order
   friday incidents [--days N]      Services that failed (FRIDAY sees it the moment it happens and says so once)
+  friday character [none|dry|warm|terse|status]  A fixed temperament for how answers are worded (default none); facts, asking and limits never change
   friday ledger [--days N]         What FRIDAY did without asking (at friday autonomy act); files it wrote: friday undo
   friday guard "<command>" [--every 10m] [--then "<goal>"]  When your check starts failing (a build, a test), FRIDAY says so once and starts on it
   friday watch <url> [--every 6h]  Tell me when a web page changes (a price, a release page, a notice); friday watch list, stop <id>; it only looks
@@ -5736,6 +5737,8 @@ friday_local_ai_bench() {
 # FRIDAY Settings → Features). All are on until switched off; the ones off
 # are listed, one a line, in features-off in FRIDAY's config folder.
 FRIDAY_FEATURES="whats-new|After an update, one card says what changed and which switches are new
+character|A fixed temperament (friday character dry, warm or terse) changes how answers are worded, never what is true or what FRIDAY may do
+continuity-note|The brief says once when FRIDAY's model or voice changed since last time, and that your memory is intact
 meeting-notes|A call's decisions and to-dos are kept with your answers, found by friday answers search
 free-tiers|Public free models you turned on (friday free-tiers) can answer (off: none of them is used)
 timer-card|A running timer or reminder shows as a countdown card on the desktop, with a cancel button
@@ -6285,6 +6288,19 @@ friday_autonomy() {
       systemctl --user restart friday-linux-daemon 2>/dev/null || true
       friday_autonomy status ;;
     *) echo "Usage: friday autonomy [status|ask-all|ask-risky|act]" >&2; return 1 ;;
+  esac
+}
+
+# `friday character [none|dry|warm|terse|status]`: one fixed style sentence
+# added to the answer prompt (switch: character). Wording only.
+friday_character() {
+  local f="${XDG_STATE_HOME:-$HOME/.local/state}/friday/character" cur=none
+  [ -s "$f" ] && cur=$(head -n1 "$f")
+  case "${1:-status}" in
+    status) echo "Character: $cur (dry: short and a little wry; warm: kind and plain; terse: fewest words; it changes wording only, never facts, asking or what FRIDAY may do)" ;;
+    none) rm -f "$f"; echo "Character: none" ;;
+    dry|warm|terse) mkdir -p "${f%/*}"; echo "$1" >"$f"; echo "Character: $1" ;;
+    *) echo "Usage: friday character [none|dry|warm|terse|status]" >&2; return 1 ;;
   esac
 }
 
@@ -8455,6 +8471,10 @@ $offer"
   autonomy)
     shift
     friday_autonomy "$@"
+    ;;
+  character)
+    shift
+    friday_character "$@"
     ;;
   helper)
     shift
