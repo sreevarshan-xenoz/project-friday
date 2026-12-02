@@ -776,6 +776,14 @@ contains "friday look-into starts the background job" "$(cat "$LOG.argv")" "rese
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday look-into"
 : >"$LOG.argv"; bash "$F" research inbox show 2 >/dev/null 2>&1
 contains "friday research inbox reaches friday-ctl" "$(cat "$LOG.argv")" "research inbox show 2"
+: >"$LOG.argv"; bash "$F" context wrong app:kitty >/dev/null 2>&1
+contains "friday context reaches friday-ctl" "$(cat "$LOG.argv")" "context wrong app:kitty"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday context"
+contains "and has its switch" "$(bash "$F" feature list 2>&1)" "context-card"
+: >"$LOG.argv"; bash "$F" quiet hours 22:00-07:00 >/dev/null 2>&1
+contains "friday quiet hours reaches friday-ctl" "$(cat "$LOG.argv")" "quiet-hours 22:00-07:00"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday quiet hours"
+contains "and has its switch" "$(bash "$F" feature list 2>&1)" "learned-quiet"
 : >"$LOG.argv"; bash "$F" self >/dev/null 2>&1
 contains "friday self reaches friday-ctl" "$(cat "$LOG.argv")" "self"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday self "

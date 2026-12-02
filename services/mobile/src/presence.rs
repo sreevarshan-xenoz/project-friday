@@ -125,6 +125,11 @@ pub fn hold_reason(state_dir: &Path, now: i64) -> Option<&'static str> {
     if crate::shell_state::quiet_flag_in(state_dir).exists() {
         return Some("quiet is on");
     }
+    if chrono::DateTime::from_timestamp(now, 0).is_some_and(|t| {
+        crate::quiet_hours::holding(state_dir, t.with_timezone(&chrono::Local).naive_local())
+    }) {
+        return Some("it is your quiet hours");
+    }
     current(state_dir, now)
         .filter(|p| p.state == "in-call")
         .map(|_| "on a call")
