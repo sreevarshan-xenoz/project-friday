@@ -2,6 +2,12 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.17.0
+- The bar shows a red stop mark while the panic switch is on and a lock in private mode; the Features page in Settings has a search box.
+- If a look-into does not finish in 15 minutes, the next brief says so once instead of letting it go quiet.
+- friday why names the kernel messages that explain a freeze in plain words: out of memory, a graphics card hang, disk or file system errors, heat.
+- The brief says in one line when your home disk is 90% full. It reads one number and never deletes anything.
+- Forgetting a fact now also removes research reports and promises that hold it.
 ## 0.16.0
 - FRIDAY hears the moment one of your services fails (systemd tells it) and when the computer really struggles (the kernel tells it), and says so once. friday incidents lists them; friday why puts what went wrong in time order next to what changed just before (updates, crashes).
 - friday self-fix (off until you turn it on) restarts a few harmless user services, like sound, when they fail, checks, and tells you; every restart is in friday ledger.
