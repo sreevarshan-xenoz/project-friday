@@ -20,9 +20,18 @@ ColumnLayout {
 
   property var facts: []
   function parse(out) {
-    // The "- " lines before "No longer true:" are the facts in use.
+    // The "- " lines before "No longer true:" are the facts in use;
+    // a "    added ..." line right after a fact is its provenance.
     var head = out.split("\nNo longer true:")[0];
-    page.facts = head.split("\n").filter(function (l) { return l.indexOf("- ") === 0; }).map(function (l) { return l.substring(2); });
+    var items = [];
+    for (const l of head.split("\n")) {
+      if (l.indexOf("- ") === 0) {
+        items.push({ fact: l.substring(2), meta: "" });
+      } else if (l.indexOf("    added ") === 0 && items.length > 0) {
+        items[items.length - 1].meta = l.trim();
+      }
+    }
+    page.facts = items;
   }
 
   Cmd { id: list; args: ["memory", "list"]; onFinished: output => page.parse(output) }
@@ -40,11 +49,25 @@ ColumnLayout {
   Repeater {
     model: page.facts
     RowLayout {
-      required property string modelData
+      id: row
+      required property var modelData
       Layout.fillWidth: true
       spacing: 8
-      Label { Layout.fillWidth: true; text: parent.modelData; wrapMode: Text.Wrap; elide: Text.ElideNone; color: Theme.text }
-      Chip { text: forget.running ? "…" : "Forget"; onClicked: forget.run([parent.modelData]) }
+      ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 2
+        Label { Layout.fillWidth: true; text: row.modelData.fact; wrapMode: Text.Wrap; elide: Text.ElideNone; color: Theme.text }
+        Label {
+          visible: row.modelData.meta !== ""
+          Layout.fillWidth: true
+          text: row.modelData.meta
+          wrapMode: Text.Wrap
+          elide: Text.ElideNone
+          color: Theme.subtext
+          font.pixelSize: Theme.fontS + 1
+        }
+      }
+      Chip { text: forget.running ? "…" : "Forget"; onClicked: forget.run([row.modelData.fact]) }
     }
   }
   Output { text: forget.output }
