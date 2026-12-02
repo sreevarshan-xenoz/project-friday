@@ -162,7 +162,7 @@ Autonomous Agent & Cognitive Loop:
   friday incidents [--days N]      Services that failed (FRIDAY sees it the moment it happens and says so once)
   friday ledger [--days N]         What FRIDAY did without asking (at friday autonomy act); files it wrote: friday undo
   friday guard "<command>" [--every 10m] [--then "<goal>"]  When your check starts failing (a build, a test), FRIDAY says so once and starts on it
-  friday mission "<goal>" [--until 7d] [--every 3h] [--plan]  A goal FRIDAY keeps working on for days, with notes (friday mission list, notes <id>, say <id> <change>, done <id>)
+  friday mission "<goal>" [--until 7d] [--every 3h] [--plan] [--done-when <text>] [--folders a,b] [--max-steps N] [--max-tokens N]  A goal FRIDAY keeps working on for days, with notes (friday mission list, notes <id>, say <id> <change>, done <id>, card <id>, consent <id> web-search|screen-text|off)
   friday presence                  What FRIDAY thinks you are doing now: working in an app, on a call, away
   friday quiet [on|off|toggle]     Quiet contract: the pet hides, no bubbles, no spoken answers (Super+Alt+Z)
   friday hold start|end --type     Voice typing: Super+Shift+Y, hold and speak, the words are typed where you are
@@ -5690,6 +5690,7 @@ downloads-tidy|friday tidy previews, then (friday tidy apply) moves loose files 
 why|friday why [--hours N] lists, in time order and with secrets masked, the errors in your journal (kernel ones that explain a freeze, like running out of memory, a graphics card hang or disk errors, are named in plain words), crashes, package updates, failed services and what FRIDAY saw, and says "likely" when the first problem came within half an hour of an update; it only reads logs
 failure-watch|FRIDAY hears the moment a service on your computer fails (systemd tells it; nothing is polled) and says so once, again only if it keeps failing (three times in ten minutes), at most four notices an hour and never on a call or in quiet; friday incidents lists them; it only reads, it never restarts anything
 missions|friday mission <goal> --until 7d: a goal FRIDAY keeps working on for days, looking every few hours, doing only what can be undone and keeping notes
+mission-card|friday mission card <id> shows the limits of a mission on one screen (done when, folders, end, steps and tokens a look, trust level) and a look stops at its step limit or outside its folders; friday mission consent <id> web-search lets that mission search the web without asking each look until it ends, and friday panic or private mode ends it at once
 presence|FRIDAY knows coarsely what you are doing (the app in front, on a call, away) from window and microphone events, never a title or content, and keeps it on this computer
 etiquette|The desktop pet steps aside while an app reads a video stream (a screen share, a camera) and during do-not-disturb, and comes back without a word
 pet-eggs|The pet may gift you another egg after weeks of good care (off: you keep the pets you have)

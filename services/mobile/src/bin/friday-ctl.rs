@@ -4066,6 +4066,46 @@ fn mission_cmd(args: &[String]) -> std::process::ExitCode {
                 }
             }
         }
+        "card" | "consent" => {
+            let Some(id) = args.get(1) else {
+                eprintln!("usage: friday mission card <id>   |   friday mission consent <id> web-search|screen-text|off");
+                return ExitCode::from(2);
+            };
+            let Some(i) = store
+                .tasks
+                .iter()
+                .position(|t| &t.id == id && t.mission.is_some())
+            else {
+                eprintln!("No mission {id}. See: friday mission");
+                return ExitCode::FAILURE;
+            };
+            if word == "consent" {
+                let what = args.get(2).map(String::as_str).unwrap_or("");
+                let m = store.tasks[i].mission.as_mut().expect("a mission");
+                if what == "off" {
+                    m.consent = None;
+                } else if standing::CONSENTS.contains(&what) {
+                    m.consent = Some(what.to_string());
+                } else {
+                    eprintln!("A mission can hold one consent: web-search or screen-text (or off). Never the microphone or camera.");
+                    return ExitCode::from(2);
+                }
+                if let Err(e) = store.save(&path) {
+                    eprintln!("Could not save: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            let t = &store.tasks[i];
+            let trust = format!("{:?}", friday_mobile::autonomy::level()).to_lowercase();
+            println!(
+                "{}",
+                t.mission
+                    .as_ref()
+                    .expect("a mission")
+                    .card(&t.goal, &trust, now)
+            );
+            ExitCode::SUCCESS
+        }
         "notes" | "done" | "pause" | "resume" => {
             let Some(id) = args.get(1) else {
                 eprintln!("usage: friday mission {word} <id>   (friday mission lists them)");
@@ -4139,9 +4179,24 @@ fn mission_cmd(args: &[String]) -> std::process::ExitCode {
                     }
                 },
             };
+            let num =
+                |name: &str| flag(name).and_then(|v| v.parse::<u32>().ok().filter(|n| *n > 0));
             match store.add_mission(&goal, every, until, now) {
                 Ok(task) => {
                     let id = task.id.clone();
+                    if let Some(m) = store.tasks.last_mut().and_then(|t| t.mission.as_mut()) {
+                        m.done_when = flag("--done-when");
+                        m.folders = flag("--folders")
+                            .map(|f| {
+                                f.split(',')
+                                    .map(|d| d.trim().to_string())
+                                    .filter(|d| !d.is_empty())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        m.max_steps = num("--max-steps");
+                        m.max_tokens = num("--max-tokens");
+                    }
                     if let Err(e) = store.save(&path) {
                         eprintln!("Could not save: {e}");
                         return ExitCode::FAILURE;
