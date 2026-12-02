@@ -2,6 +2,12 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.19.0
+- friday check tests each part of FRIDAY (the background program, a model, the hotkeys, the shell, notifications, the screen tool) and says what to do for any that fails; the brief shows a one-time card with three things to try first.
+- The answer card now speaks to screen readers: it is named for your question, says whether FRIDAY is working or done, and announces the answer; Forget buttons say which memory they remove.
+- Background work (page watches, recurring tasks) waits when the battery is low, battery saver is on, or the computer is hot; reminders and anything you asked for are never delayed.
+- A mission step that is waiting for a file, a service or your answer is parked on its own while the other steps carry on (friday mission wait). The evening report ends with one question at most, never the same one twice in a week.
+- The Windows idle budget (CPU, memory) now fails the build if exceeded, and a generated table, docs/PARITY.md, lists which switches are on Linux, Windows or both.
 ## 0.18.0
 - friday trust shows what FRIDAY did on its own, by kind, and what was undone. friday context shows what it believes about your situation, with the source of each belief; friday context wrong <key> stops a wrong guess for 30 days. friday quiet hours HH:MM-HH:MM sets a daily quiet window.
 - friday letter reads a bill or letter and finds who, how much and when it is due; friday deadlines lists them and the brief names one that is close. friday calendar lists events from your .ics files and warns ten minutes before a meeting.
