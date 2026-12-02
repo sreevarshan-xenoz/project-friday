@@ -163,6 +163,11 @@ pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    if let Some(line) = crate::first_hour::brief_line(state_dir) {
+        lines.push(line);
+    }
+
     if let Some(line) = crate::disk_full::brief_line() {
         lines.push(line);
     }
@@ -443,6 +448,8 @@ mod tests {
         let d = std::env::temp_dir().join(format!("friday-brief-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("agents")).unwrap();
+        // The first-hour card is shown once; these tests are about the rest.
+        std::fs::write(d.join("first-hour-done"), "").unwrap();
         d
     }
 

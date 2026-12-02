@@ -1,0 +1,102 @@
+# Switch on one side only, on purpose or not yet. Format: name, then the reason.
+# Adding a switch to one platform needs a line here (or the same switch on both).
+action-check in the tray list only (no Linux switch row yet)
+activity in the tray list only (no Linux switch row yet)
+agent-compare in the tray list only (no Linux switch row yet)
+agent-firewall in the tray list only (no Linux switch row yet)
+agent-resume in the tray list only (no Linux switch row yet)
+answer-cards in the tray list only (no Linux switch row yet)
+app-bundles not on Windows yet
+ask-timings in the tray list only (no Linux switch row yet)
+backup in the tray list only (no Linux switch row yet)
+backup-new-home in the tray list only (no Linux switch row yet)
+battery-model in the tray list only (no Linux switch row yet)
+big-output-file in the tray list only (no Linux switch row yet)
+blank-secret-fields in the tray list only (no Linux switch row yet)
+brief in the tray list only (no Linux switch row yet)
+call-pause in the tray list only (no Linux switch row yet)
+capture-receipt in the tray list only (no Linux switch row yet)
+character not on Windows yet
+clipboard-expiry in the tray list only (no Linux switch row yet)
+config-import in the tray list only (no Linux switch row yet)
+continuity-note not on Windows yet
+couldnt-check in the tray list only (no Linux switch row yet)
+day-summary in the tray list only (no Linux switch row yet)
+dictation-cleanup in the tray list only (no Linux switch row yet)
+dictation-latch in the tray list only (no Linux switch row yet)
+escalation-ladder in the tray list only (no Linux switch row yet)
+event-tasks in the tray list only (no Linux switch row yet)
+extension-autoinstall in the tray list only (no Linux switch row yet)
+forget-everywhere in the tray list only (no Linux switch row yet)
+guard in the tray list only (no Linux switch row yet)
+hear-engines in the tray list only (no Linux switch row yet)
+hold-to-talk in the tray list only (no Linux switch row yet)
+instant-answers not on Windows yet
+key-check not on Windows yet
+key-pools in the tray list only (no Linux switch row yet)
+ledger in the tray list only (no Linux switch row yet)
+live-web in the tray list only (no Linux switch row yet)
+log-chain in the tray list only (no Linux switch row yet)
+machine-facts not on Windows yet
+mask-history in the tray list only (no Linux switch row yet)
+mcp-import not on Windows yet
+mcp-tools in the tray list only (no Linux switch row yet)
+mcp-tools-on-demand in the tray list only (no Linux switch row yet)
+meeting-notes not on Windows yet
+memory-changes in the tray list only (no Linux switch row yet)
+memory-file in the tray list only (no Linux switch row yet)
+memory-tidy in the tray list only (no Linux switch row yet)
+missions in the tray list only (no Linux switch row yet)
+model-per-job in the tray list only (no Linux switch row yet)
+monthly-limit in the tray list only (no Linux switch row yet)
+motion not on Windows yet
+offline-proof in the tray list only (no Linux switch row yet)
+panic-key not on Windows yet
+past-answers in the tray list only (no Linux switch row yet)
+pet-agents Linux desktop only (Hyprland, systemd, FRIDAY Shell or Arch)
+phone-send not on Windows yet
+point-ask in the tray list only (no Linux switch row yet)
+presence in the tray list only (no Linux switch row yet)
+propose-memories in the tray list only (no Linux switch row yet)
+question-card in the tray list only (no Linux switch row yet)
+quick-transforms in the tray list only (no Linux switch row yet)
+quiet-delivery in the tray list only (no Linux switch row yet)
+research in the tray list only (no Linux switch row yet)
+research-inbox in the tray list only (no Linux switch row yet)
+retention in the tray list only (no Linux switch row yet)
+risk-table in the tray list only (no Linux switch row yet)
+routine-offer in the tray list only (no Linux switch row yet)
+screen-ocr in the tray list only (no Linux switch row yet)
+screen-quote in the tray list only (no Linux switch row yet)
+screen-secret-check in the tray list only (no Linux switch row yet)
+screen-what-changed in the tray list only (no Linux switch row yet)
+self-card in the tray list only (no Linux switch row yet)
+self-docs in the tray list only (no Linux switch row yet)
+sensitive-warn in the tray list only (no Linux switch row yet)
+small-kv-cache not on Windows yet
+speak-as-it-comes in the tray list only (no Linux switch row yet)
+spoken-length in the tray list only (no Linux switch row yet)
+standing-reversible in the tray list only (no Linux switch row yet)
+state-sounds in the tray list only (no Linux switch row yet)
+status-orb in the tray list only (no Linux switch row yet)
+task-recipes in the tray list only (no Linux switch row yet)
+thread-compaction in the tray list only (no Linux switch row yet)
+timer-card not on Windows yet
+tree-trim in the tray list only (no Linux switch row yet)
+typed-confirm not on Windows yet
+undo-file-writes in the tray list only (no Linux switch row yet)
+update-check in the tray list only (no Linux switch row yet)
+update-rollback in the tray list only (no Linux switch row yet)
+upgrade-restore in the tray list only (no Linux switch row yet)
+usage-page in the tray list only (no Linux switch row yet)
+voice-dynamic-pace in the tray list only (no Linux switch row yet)
+voice-preview in the tray list only (no Linux switch row yet)
+watch-until in the tray list only (no Linux switch row yet)
+week-look-back in the tray list only (no Linux switch row yet)
+what-changed not on Windows yet
+what-works not on Windows yet
+whats-new not on Windows yet
+which-this in the tray list only (no Linux switch row yet)
+win-watch in the tray list only (no Linux switch row yet)
+wish-list in the tray list only (no Linux switch row yet)
+wrong-button in the tray list only (no Linux switch row yet)

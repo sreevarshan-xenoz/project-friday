@@ -75,6 +75,12 @@ PanelWindow {
     clip: true
     focus: true
     Keys.onEscapePressed: Answer.close()
+    // A screen reader hears the card as a dialog named for the question, and
+    // its state (listening, working, answered) as the description.
+    Accessible.role: Accessible.Dialog
+    Accessible.name: Answer.goal !== "" ? "FRIDAY: " + Answer.goal : "FRIDAY"
+    Accessible.description: win.answering ? (Answer.ok ? "Answer ready" : "Something went wrong")
+      : Answer.state === "listening" ? "Listening" : "Working"
     opacity: Answer.visible ? 1 : Math.min(1, height / 40)
     property bool followUpOpen: false
     property bool memoriesOpen: false
@@ -123,6 +129,8 @@ PanelWindow {
         }
         Label {
           Layout.fillWidth: true
+          Accessible.role: Accessible.StaticText
+          Accessible.name: text
           text: win.answering ? Answer.goal
             : Answer.state === "listening" ? "Listening… " + Answer.listenHint
             : (Answer.goal ? "Working on: " + Answer.goal : "Working…")
@@ -142,6 +150,7 @@ PanelWindow {
           icon: Icons.stop
           size: 26
           tooltip: "Stop"
+          Accessible.description: "Stop the answer in progress"
           onClicked: Friday.cancel()
         }
       }
@@ -204,6 +213,11 @@ PanelWindow {
           text: Answer.body
           textFormat: win.answering ? Text.MarkdownText : Text.PlainText
           wrapMode: Text.Wrap
+          // The answer announces itself: its text is the name, and while it
+          // streams the name changes, which a screen reader reads as an update.
+          Accessible.role: Accessible.StaticText
+          Accessible.name: Answer.body
+          Accessible.description: win.answering ? "FRIDAY's answer" : "FRIDAY's answer, still arriving"
           color: Theme.text
           font.family: Theme.sans
           // The answer reads a step larger than the question above it.
@@ -296,6 +310,7 @@ PanelWindow {
 
             Chip {
               text: "Forget"
+              Accessible.name: "Forget memory: " + modelData
               implicitHeight: 24
               onClicked: Answer.forgetMemory(index)
             }
@@ -322,6 +337,9 @@ PanelWindow {
           font.family: Theme.sans
           font.pixelSize: Theme.fontM
           clip: true
+          Accessible.role: Accessible.EditableText
+          Accessible.name: "Follow-up question"
+          Accessible.description: "Press Enter to ask, Escape to close"
           onAccepted: {
             Answer.followUp(text);
             Answer.dismiss();

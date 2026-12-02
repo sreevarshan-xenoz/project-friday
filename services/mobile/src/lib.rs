@@ -21,6 +21,7 @@ pub mod agent_steer;
 pub mod auth;
 pub mod autonomy;
 pub mod backup;
+pub mod battery_sched;
 #[cfg(target_os = "linux")]
 pub mod boot_time;
 pub mod bridge;
@@ -43,6 +44,8 @@ pub mod error;
 pub mod failures;
 pub mod features;
 pub mod file_undo;
+#[cfg(target_os = "linux")]
+pub mod first_hour;
 pub mod fix_policy;
 pub mod forget;
 pub mod goal_runner;
