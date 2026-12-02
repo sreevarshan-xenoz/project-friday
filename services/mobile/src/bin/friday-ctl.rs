@@ -3856,7 +3856,17 @@ async fn research_job(args: &[String]) -> std::process::ExitCode {
         println!("Private mode is on: nothing is looked up on the web.");
         return ExitCode::SUCCESS;
     }
+    let (cfg, spend) = friday_intelligence::budget::default_dirs();
+    if let Some(why) = inbox::budget_stop(
+        friday_mobile::features::on("monthly-limit"),
+        friday_intelligence::budget::limit_in(&cfg),
+        friday_intelligence::budget::used_in(&spend, &friday_intelligence::budget::month_now()),
+    ) {
+        println!("{why}");
+        return ExitCode::SUCCESS;
+    }
     let now = chrono::Utc::now().timestamp();
+    let started = std::time::Instant::now();
     if !inbox::take_job(&dir, now) {
         println!(
             "That is {} looks for today; the inbox keeps it small. Tomorrow.",
@@ -3944,7 +3954,8 @@ async fn research_job(args: &[String]) -> std::process::ExitCode {
     };
     let mut all = named;
     all.append(&mut sources);
-    let report = inbox::build(topic, now, answer_text.as_deref(), all);
+    let mut report = inbox::build(topic, now, answer_text.as_deref(), all);
+    report.took_secs = started.elapsed().as_secs();
     match inbox::add(&dir, &report) {
         Ok(()) => {
             friday_mobile::promises::keep(&dir, &promise_id);
