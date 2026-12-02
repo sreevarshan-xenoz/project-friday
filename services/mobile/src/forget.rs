@@ -1,7 +1,7 @@
 //! `friday memory forget <words>` forgets everywhere a fact was copied, not
 //! only its line in memory.md: the memory journal, conversations, lessons,
-//! day summaries, the screen recall index, the answer and ask history, and a
-//! pending tidy proposal. Every record holding the words (any case) goes;
+//! day summaries, the screen recall index, the answer and ask history,
+//! research reports, promises and a pending tidy proposal. Every record holding the words (any case) goes;
 //! the rest stays. The person's own thoughts are notes, not copies, and stay.
 
 use std::path::{Path, PathBuf};
@@ -160,6 +160,24 @@ pub fn everywhere(places: &Places, words: &str) -> Result<Vec<(&'static str, usi
             add("answers", gone);
         }
     }
+    // Research reports and promises: one file each, gone whole when it
+    // holds the words (a report can quote what was asked about).
+    for (dir, what) in [
+        (s.join("research"), "research reports"),
+        (s.join("promises"), "promises"),
+    ] {
+        let mut n = 0;
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "json")
+                && std::fs::read_to_string(&p).is_ok_and(|t| holds(&t, &w))
+                && std::fs::remove_file(&p).is_ok()
+            {
+                n += 1;
+            }
+        }
+        add(what, n);
+    }
     // A pending tidy proposal that still has it: gone whole.
     if std::fs::read_to_string(&places.proposal).is_ok_and(|t| t.to_lowercase().contains(&w))
         && std::fs::remove_file(&places.proposal).is_ok()
@@ -218,6 +236,20 @@ mod tests {
             "{\"text\":\"move out of Pune\"}\n",
         )
         .unwrap();
+        for d in ["research", "promises"] {
+            std::fs::create_dir_all(s.join(d)).unwrap();
+        }
+        std::fs::write(
+            s.join("research/1-pune.json"),
+            r#"{"topic":"flats in Pune","answer":"x"}"#,
+        )
+        .unwrap();
+        std::fs::write(s.join("research/2-rust.json"), r#"{"topic":"rust async"}"#).unwrap();
+        std::fs::write(
+            s.join("promises/a.json"),
+            r#"{"id":"a","what":"look into \"Pune flats\"","due":1,"told":false}"#,
+        )
+        .unwrap();
         let proposal = base.join("memory-tidy.md");
         std::fs::write(&proposal, "- Lives in Pune\n").unwrap();
         let places = Places {
@@ -231,7 +263,11 @@ mod tests {
         assert!(everywhere(&places, "text").unwrap().is_empty());
         assert!(!holds("{\"q\":\"weather\"}", "the"));
         let done = everywhere(&places, "PUNE").unwrap();
-        assert_eq!(done.len(), 8, "{done:?}");
+        assert_eq!(done.len(), 10, "{done:?}");
+        assert!(
+            !s.join("research/1-pune.json").exists() && s.join("research/2-rust.json").exists()
+        );
+        assert!(!s.join("promises/a.json").exists());
         let all = |p: PathBuf| {
             std::fs::read_to_string(p)
                 .unwrap_or_default()
