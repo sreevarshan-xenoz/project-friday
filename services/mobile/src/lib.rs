@@ -32,6 +32,8 @@ pub mod desktop_tool;
 pub mod desktop_windows;
 pub mod diagnose;
 pub mod disk_full;
+#[cfg(target_os = "linux")]
+pub mod disk_health;
 pub mod error;
 pub mod failures;
 pub mod features;

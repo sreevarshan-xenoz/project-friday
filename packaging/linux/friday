@@ -158,6 +158,7 @@ Autonomous Agent & Cognitive Loop:
   friday net                       My internet does not work: five checks (link, router, internet, names, a secure page), the first failure named with what to try
   friday slow                      Why is my computer slow? What is waiting (processor, memory, disk), who waited most, what is busiest; it only looks
   friday tidy [apply|undo] [folder]  Sort loose files in Downloads into folders by kind: preview first, apply moves them, undo puts them back; never deletes or overwrites
+  friday disk-health               Each disk's SMART health (healthy, watch, back up now, or how to allow it); read-only, never uses sudo
   friday why [--hours N]           What went wrong lately and what changed just before: errors, crashes, updates, failed services, in time order
   friday incidents [--days N]      Services that failed (FRIDAY sees it the moment it happens and says so once)
   friday ledger [--days N]         What FRIDAY did without asking (at friday autonomy act); files it wrote: friday undo
@@ -5682,6 +5683,7 @@ boot-regression|The brief says so once when this start took 30% and at least 10 
 command-ledger|friday notes the name of each command you run (never what you typed after it) and the day, on this computer only; friday usage commands shows which you use and which you never have, so unused ones can be dropped
 slow-why|friday slow looks once at what programs are waiting for right now (processor, memory, disk, from the kernel), who waited most and which three programs use the most processor and memory, by name only; it changes nothing
 disk-full|When your home disk is 90% used or more the brief says so in one line with the free space and where to look (friday storage); it reads one number and never deletes anything
+disk-health|friday disk-health checks each disk with smartctl (read-only, never uses sudo) and says once a week in the brief when one needs watching or backing up
 promises|A look-into that does not finish within 15 minutes is owned once in the next brief (I said I would look into it and it did not finish); it only counts what FRIDAY itself started and never promises anything new
 owning-mistakes|After friday undo FRIDAY says in one line that it got that wrong and keeps what you undid as a lesson that comes back with a similar ask; it never changes what it is allowed to do
 wish-list|friday wishes lists at most two things FRIDAY could use (a local model, your own key), each tied to a count from its own log, the free way first and what it needs; the brief (what did I miss) says one a week at most, never within an hour of a failure, never on a call, and a no is kept 30 days; it never asks for money and cannot buy anything
@@ -8524,6 +8526,11 @@ In three to five short lines say what you would look at, what you might change (
     # Why is my computer slow? One look, nothing changed.
     shift
     exec friday-ctl slow "$@"
+    ;;
+  disk-health)
+    # Disk SMART health, read-only (never uses sudo).
+    shift
+    exec friday-ctl disk-health "$@"
     ;;
   wishes)
     # What FRIDAY could use; it only lists, and "no" is remembered.

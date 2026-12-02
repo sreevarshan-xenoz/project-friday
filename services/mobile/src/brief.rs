@@ -150,6 +150,11 @@ pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
         lines.push(line);
     }
 
+    #[cfg(target_os = "linux")]
+    if let Some(line) = crate::disk_health::brief_line(state_dir, now) {
+        lines.push(line);
+    }
+
     if let Some(line) = crate::promises::brief_line(state_dir, now) {
         lines.push(line);
     }

@@ -121,6 +121,11 @@ if [[ "\$1" == brief ]]; then
   echo 'opencode finished "fix the tests": all pass.'
   exit 0
 fi
+if [[ "\$1" == disk-health ]]; then
+  printf 'friday-ctl-disk-health %s\n' "\$*" >> "$LOG"
+  echo 'nvme0n1: healthy'
+  exit 0
+fi
 if [[ "\$1" == watch ]]; then
   printf 'friday-ctl-watch %s\n' "\$*" >> "$LOG"
   exit 0
@@ -741,6 +746,13 @@ contains "and is in the help" "$(bash "$F" help 2>&1)" "friday tidy"
 : >"$LOG.argv"; bash "$F" net >/dev/null 2>&1
 contains "friday net reaches friday-ctl" "$(cat "$LOG.argv")" "net"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday net"
+: >"$LOG.argv"; dh_out=$(bash "$F" disk-health 2>&1)
+contains "friday disk-health reaches friday-ctl" "$(cat "$LOG.argv")" "disk-health"
+contains "disk-health prints its verdict" "$dh_out" "nvme0n1: healthy"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday disk-health"
+contains "disk-health has its switch" "$(bash "$F" feature list 2>&1)" "disk-health"
+bash "$F" feature disk-health off >/dev/null; contains "disk-health switch turns off" "$(bash "$F" feature disk-health status)" "disk-health: off"
+bash "$F" feature disk-health on >/dev/null; contains "and back on" "$(bash "$F" feature disk-health status)" "disk-health: on"
 contains "self-fix starts off" "$(bash "$F" self-fix status)" "Self-fix: off"
 bash "$F" self-fix on >/dev/null; contains "self-fix on" "$(bash "$F" self-fix status)" "Self-fix: on"
 bash "$F" self-fix off >/dev/null; contains "self-fix off again" "$(bash "$F" self-fix status)" "Self-fix: off"
