@@ -1665,6 +1665,9 @@ mod tests {
             many.add("Watch it", trig.clone(), 0).unwrap();
         }
         assert!(many.add("Watch it", trig, 0).is_err());
+    }
+
+    #[test]
     fn a_look_stops_at_its_step_limit_and_outside_its_folders() {
         let m = Mission {
             max_steps: Some(2),

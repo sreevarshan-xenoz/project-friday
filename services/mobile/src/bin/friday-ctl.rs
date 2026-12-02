@@ -2884,8 +2884,7 @@ async fn main() -> std::process::ExitCode {
                 })
             }
             _ => Err(
-                "usage: friday-ctl agents accept|discard|compare|notes|take|give-back <id> | say <id> <note> | tidy [--days N] [--yes] (say and notes need the agent-steer feature, take and give-back agent-takeover)"
-                "usage: friday-ctl agents accept|discard|compare|capsule <id> | tidy [--days N] [--yes]"
+                "usage: friday-ctl agents accept|discard|compare|capsule|notes|take|give-back <id> | say <id> <note> | tidy [--days N] [--yes] (say and notes need the agent-steer feature, take and give-back agent-takeover)"
                     .into(),
             ),
         };

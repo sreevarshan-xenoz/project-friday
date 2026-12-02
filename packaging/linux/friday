@@ -5661,7 +5661,6 @@ friday_agents() {
         *) friday_feature_on agent-takeover || { echo "Taking over agents is off (friday feature agent-takeover on)" >&2; return 1; } ;;
       esac
       friday-ctl agents "$cmd" "${@:2}" ;;
-    accept|discard|compare)
     accept|discard|compare|capsule)
       [[ "$id" =~ ^r[0-9a-f]+$ ]] && [ -f "$d/$id.json" ] \
         || { echo "usage: friday agents $cmd <id>   (ids are in: friday agents)" >&2; return 2; }
