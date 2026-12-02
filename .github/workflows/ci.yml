@@ -64,6 +64,8 @@ jobs:
           cargo build -p friday-mobile --bin friday-linux-daemon --bin friday-ctl
           bash tests/e2e/ask.sh
           bash tests/e2e/conversation.sh
+      - name: Parity (every switch on one platform only is declared in docs/parity-declared.txt)
+        run: python3 tests/parity.py && git diff --exit-code docs/PARITY.md
       - name: Idle budget (the daemon at rest stays under the CPU, wakeup and memory budget)
         run: IDLE_SECS=45 bash tests/e2e/idle.sh
       - name: Core ask eval (30 fixed asks, real daemon, fake model; pass rate in the job summary)
@@ -325,10 +327,8 @@ jobs:
         run: bash tests/e2e/desktop.sh "$LOCALAPPDATA/Programs/FRIDAY"
       - name: End-to-end hotkeys (the tray, keys pressed on the desktop)
         run: pwsh tests/e2e/hotkeys.ps1
-      # Informational until the numbers are known on this runner; then it
-      # becomes a gate (drop continue-on-error).
+      # Measured on this runner: 0% CPU, 17 MB; the budget is 0.5% and 150 MB.
       - name: Idle budget on the installed daemon (CPU and memory at rest)
-        continue-on-error: true
         run: pwsh tests/e2e/idle.ps1
       - name: Uninstall silently
         run: |
