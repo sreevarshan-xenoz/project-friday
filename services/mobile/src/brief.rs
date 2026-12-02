@@ -194,7 +194,6 @@ pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
 
     if let Some(line) = crate::quiet_hours::suggestion(state_dir) {
         lines.push(line);
-        lines.push(line);
     }
 
     let store = Store::load(standing);
