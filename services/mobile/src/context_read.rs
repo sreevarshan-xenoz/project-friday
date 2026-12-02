@@ -3186,7 +3186,7 @@ mod tests {
     #[tokio::test]
     async fn a_window_with_tiny_text_goes_on_to_the_words_on_screen() {
         let reader = ScreenReader::new(collector_with_window(), RecordingSeam::default(), "fabric")
-            .with_text(Arc::new(FakeText(Some("File Edit View".into()))))
+            .with_text(Arc::new(FewWords("File Edit View")))
             .with_area_text(Arc::new(FakeOcr(Some(AREA_WORDS.into()))));
         reader.consent();
         let (_, sent) = reader
