@@ -100,6 +100,11 @@ if [[ "\$1" == undo-file ]]; then
   echo 'notes.txt is back as it was before FRIDAY wrote it.'
   exit 0
 fi
+if [[ "\$1" == rehearse ]]; then
+  printf 'friday-ctl-rehearse %s\n' "\${*:2}" >> "$LOG"
+  echo 'Plan (estimate: the real run may differ). Nothing has run.'
+  exit 0
+fi
 if [[ "\$1" == risks ]]; then
   printf 'friday-ctl-risks\n' >> "$LOG"
   echo 'Asks first, with the exact action'
@@ -962,6 +967,12 @@ contains "friday risks shows the table" "$(bash "$F" risks)" "Asks first"
 bash "$F" feature risk-table off >/dev/null
 contains "the risk table can be turned off" "$(bash "$F" risks)" "turned off"
 bash "$F" feature risk-table on >/dev/null
+# The plan for a goal, before anything acts.
+: >"$LOG"; contains "friday rehearse shows an estimate" "$(bash "$F" rehearse "list my files")" "estimate"
+contains "rehearse passes the goal on" "$(cat "$LOG")" "friday-ctl-rehearse list my files"
+bash "$F" feature rehearsal off >/dev/null
+contains "rehearsal can be turned off" "$(bash "$F" rehearse "list my files")" "turned off"
+bash "$F" feature rehearsal on >/dev/null
 : >"$LOG"; contains "friday doctor --offline proves it" "$(bash "$F" doctor --offline)" "nothing went"
 contains "for the last day by default" "$(cat "$LOG")" "friday-ctl-offline-proof 24"
 : >"$LOG"; contains "friday tasks recipes lists them" "$(bash "$F" tasks recipes)" "weather"
