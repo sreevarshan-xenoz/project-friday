@@ -220,6 +220,8 @@ pub fn parse_incidents(text: &str, since: i64) -> Vec<Event> {
                     "the computer waited for {}{who}",
                     v["resource"].as_str().unwrap_or("?")
                 )
+            } else if v["kind"] == "crash" {
+                format!("{} crashed", v["program"].as_str().unwrap_or("?"))
             } else {
                 let what = if v["kind"] == "crash-loop" {
                     "keeps failing"

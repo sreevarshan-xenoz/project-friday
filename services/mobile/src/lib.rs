@@ -27,6 +27,7 @@ pub mod brief;
 pub mod browser_host;
 pub mod commands;
 pub mod context_read;
+pub mod crash_watch;
 pub mod desktop_tool;
 pub mod desktop_windows;
 pub mod diagnose;
