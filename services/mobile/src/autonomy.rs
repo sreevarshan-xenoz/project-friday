@@ -100,9 +100,13 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
         "terminal" => command_stop(exact),
         "filesystem.write" => {
             let path = exact.strip_prefix("write ").unwrap_or(exact).trim();
-            Path::new(path)
-                .exists()
-                .then_some("it would overwrite a file that is there")
+            if Path::new(path).exists() {
+                Some("it would overwrite a file that is there")
+            } else if runs_at_login(path) {
+                Some("it would make something run by itself at login or startup")
+            } else {
+                None
+            }
         }
         // Moving a window, opening an app, the volume: nothing is lost.
         // Everything else on the desktop (closing a window, clicking a
@@ -117,6 +121,58 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
         // System changes and other tools' calls can install, send or spend.
         _ => Some("it is not something FRIDAY can take back"),
     }
+}
+
+/// Whether `path` is a place where a new file makes code run later by
+/// itself: login and startup entries, user services, git hooks, shell and
+/// session start files, programs on the PATH, the desktop's own config, SSH
+/// keys. Judged on the path's words after `..` and `\\` are resolved, so a
+/// new file there is a stop even though nothing is overwritten.
+fn runs_at_login(path: &str) -> bool {
+    let norm = path.replace('\\', "/").to_ascii_lowercase();
+    let mut parts: Vec<&str> = Vec::new();
+    for p in norm.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    let joined = format!("/{}", parts.join("/"));
+    const PLACES: [&str; 14] = [
+        "/.config/autostart/",
+        "/.config/systemd/",
+        "/.config/environment.d/",
+        "/.config/hypr/",
+        "/.config/fish/",
+        "/.local/bin/",
+        "/.git/hooks/",
+        "/.ssh/",
+        "/etc/",
+        "/start menu/programs/startup/",
+        "/var/spool/cron/",
+        "/.local/share/applications/",
+        "/library/launchagents/",
+        "/.config/nvim/",
+    ];
+    if PLACES.iter().any(|p| joined.contains(p)) {
+        return true;
+    }
+    // Files the shell or the session reads at login.
+    const FILES: [&str; 9] = [
+        ".bashrc",
+        ".bash_profile",
+        ".zshrc",
+        ".zprofile",
+        ".zshenv",
+        ".profile",
+        ".xprofile",
+        ".xinitrc",
+        ".xsession",
+    ];
+    parts.last().is_some_and(|f| FILES.contains(f))
 }
 
 /// Desktop verbs that only move, open or adjust things.
@@ -256,6 +312,38 @@ fn git_ok(rest: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_file_where_code_runs_by_itself_is_a_stop_but_an_ordinary_one_is_not() {
+        for p in [
+            "/home/u/.config/autostart/x.desktop",
+            "~/.config/systemd/user/x.service",
+            "/home/u/proj/.git/hooks/pre-commit",
+            "/home/u/.bashrc",
+            "/home/u/.local/bin/ls",
+            "/home/u/.config/hypr/extra.conf",
+            "/home/u/notes/../.config/autostart/x.desktop",
+            "C:\\Users\\u\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\x.bat",
+            "/home/u/.ssh/authorized_keys",
+        ] {
+            assert!(
+                hard_stop("filesystem.write", &format!("write {p}"))
+                    .is_some_and(|r| r.contains("by itself")),
+                "{p}"
+            );
+        }
+        for p in [
+            "/home/u/notes/todo.md",
+            "/home/u/Documents/autostart-ideas.txt",
+            "/home/u/.config/myapp/settings.json",
+            "/tmp/friday-new-file",
+        ] {
+            assert!(
+                hard_stop("filesystem.write", &format!("write {p}")).is_none(),
+                "{p}"
+            );
+        }
+    }
 
     #[test]
     fn the_notice_is_throttled_and_short() {
