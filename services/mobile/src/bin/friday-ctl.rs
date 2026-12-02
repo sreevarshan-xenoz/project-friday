@@ -2040,6 +2040,27 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("presence") {
         return presence_cmd(&raw[1..]);
     }
+    // What FRIDAY could use, from its own counts: `wishes [no <id>]`.
+    if raw.first().map(String::as_str) == Some("wishes") {
+        if !friday_mobile::features::on("wish-list") {
+            println!("The wish list is turned off (friday feature wish-list on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        let now = chrono::Local::now().timestamp();
+        if raw.get(1).map(String::as_str) == Some("no") {
+            let id = raw.get(2).map(String::as_str).unwrap_or_default();
+            if friday_mobile::wishes::say_no(dir, id, now) {
+                println!("Noted: I will not bring up {id} for 30 days.");
+                return std::process::ExitCode::SUCCESS;
+            }
+            eprintln!("friday wishes no <id>: see friday wishes for the names.");
+            return std::process::ExitCode::from(2);
+        }
+        println!("{}", friday_mobile::wishes::list(dir, now));
+        return std::process::ExitCode::SUCCESS;
+    }
     // One honest page about FRIDAY itself, from its own records: `self`.
     if raw.first().map(String::as_str) == Some("self") {
         if !friday_mobile::features::on("self-card") {

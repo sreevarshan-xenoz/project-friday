@@ -715,6 +715,9 @@ contains "friday research inbox reaches friday-ctl" "$(cat "$LOG.argv")" "resear
 : >"$LOG.argv"; bash "$F" self >/dev/null 2>&1
 contains "friday self reaches friday-ctl" "$(cat "$LOG.argv")" "self"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday self "
+: >"$LOG.argv"; bash "$F" wishes no own-key >/dev/null 2>&1
+contains "friday wishes reaches friday-ctl" "$(cat "$LOG.argv")" "wishes no own-key"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday wishes"
 contains "self-fix starts off" "$(bash "$F" self-fix status)" "Self-fix: off"
 bash "$F" self-fix on >/dev/null; contains "self-fix on" "$(bash "$F" self-fix status)" "Self-fix: on"
 bash "$F" self-fix off >/dev/null; contains "self-fix off again" "$(bash "$F" self-fix status)" "Self-fix: off"

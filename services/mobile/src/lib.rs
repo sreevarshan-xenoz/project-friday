@@ -84,6 +84,7 @@ pub mod watch;
 pub mod web_search;
 pub mod why;
 pub mod win_insert;
+pub mod wishes;
 pub mod workspace;
 
 /// Where FRIDAY keeps its small runtime files (pid files, recordings):

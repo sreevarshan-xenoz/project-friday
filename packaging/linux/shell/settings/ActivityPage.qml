@@ -31,7 +31,8 @@ ColumnLayout {
         { label: "What I did without asking", args: ["ledger"] },
         { label: "Services that failed", args: ["incidents"] },
         { label: "What went wrong lately", args: ["why"] },
-        { label: "Research reports", args: ["research", "inbox"] }
+        { label: "Research reports", args: ["research", "inbox"] },
+        { label: "What I could use", args: ["wishes"] }
       ]
       Chip {
         required property var modelData

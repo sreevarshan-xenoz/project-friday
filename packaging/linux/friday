@@ -153,6 +153,7 @@ Autonomous Agent & Cognitive Loop:
   friday daily [on [HH:MM]|off|via notify|phone|voice on|off|now]  A daily report of your day with FRIDAY (opt-in; each way of hearing it is opt-in)
   friday self-fix [on|off|status]  Let FRIDAY restart a few harmless user services (sound, portals, notifications) when they fail; off until you turn it on
   friday look-into "<topic>"       Look into something in the background; one report waits in friday research inbox (answer, sources, what it could not confirm)
+  friday wishes [no <id>]          What I could use to do better, from my own counts (at most one a week in the morning brief; a no is kept 30 days)
   friday self                      What I can tell you about myself, from my own records: last model, how much I do alone, what went wrong, what I remember, what I cannot see
   friday why [--hours N]           What went wrong lately and what changed just before: errors, crashes, updates, failed services, in time order
   friday incidents [--days N]      Services that failed (FRIDAY sees it the moment it happens and says so once)
@@ -5673,6 +5674,7 @@ daemon-watchdog|If FRIDAY's background program ever hangs, systemd restarts it b
 pressure-watch|FRIDAY hears when the computer really struggles (programs waiting a quarter of the time for memory, half for the disk, told by the kernel; nothing is polled), names the program that waited most, and says so at most every half hour; friday incidents lists them; it only reads
 self-fix|When a harmless user service (sound, portals, notification daemons) fails FRIDAY restarts it, looks again 20 seconds later and tells you which way it went: at most twice an hour per service, never again after two restarts that did not help, never a system service, never as root, sound services wait while you are on a call; off until you run friday self-fix on; every restart is a ledger line
 research-inbox|friday look-into <topic> starts a background look that leaves one report (the short answer first, what it rests on, what it could not confirm) in friday research inbox; nothing pops up, the morning brief has one quiet line, a report goes after seven days unless you save it, five looks a day at most, never in private mode
+wish-list|friday wishes lists at most two things FRIDAY could use (a local model, your own key), each tied to a count from its own log, the free way first and what it needs; the morning brief says one a week at most, never within an hour of a failure, never on a call, and a no is kept 30 days; it never asks for money and cannot buy anything
 self-card|friday self is one page in the first person built only from FRIDAY's own records: the model that answered last, how much it may do alone, what it did without asking this week, what went wrong, how many things it remembers and what it cannot see; nothing is invented and it only reads
 why|friday why [--hours N] lists, in time order and with secrets masked, the errors in your journal, crashes, package updates, failed services and what FRIDAY saw, and says "likely" when the first problem came within half an hour of an update; it only reads logs
 failure-watch|FRIDAY hears the moment a service on your computer fails (systemd tells it; nothing is polled) and says so once, again only if it keeps failing (three times in ten minutes), at most four notices an hour and never on a call or in quiet; friday incidents lists them; it only reads, it never restarts anything
@@ -8453,6 +8455,11 @@ In three to five short lines say what you would look at, what you might change (
     # lists the reports a background look-into left.
     shift
     exec friday-ctl research "$@"
+    ;;
+  wishes)
+    # What FRIDAY could use; it only lists, and "no" is remembered.
+    shift
+    exec friday-ctl wishes "$@"
     ;;
   self)
     # One honest page about FRIDAY itself.
