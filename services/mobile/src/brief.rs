@@ -163,6 +163,11 @@ pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    if let Some(line) = crate::first_hour::brief_line(state_dir) {
+        lines.push(line);
+    }
+
     if let Some(line) = crate::disk_full::brief_line() {
         lines.push(line);
     }

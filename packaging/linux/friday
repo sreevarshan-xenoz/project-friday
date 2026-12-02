@@ -128,6 +128,8 @@ Autonomous Agent & Cognitive Loop:
   friday context screen [--yes]    Share screen context with assistant
   friday daemon <status|restart|logs> Control friday-linux-daemon service
   friday health                    Each part of FRIDAY (voice, memory, local AI, providers, screen), whether it works here, and its switches
+  friday check                     First-hour self-test: one line per part and the step to fix a problem
+  friday first-hour done           Stop the brief's one-time try-three-things card
   friday doctor [--quick] [--fix]  Check daemon, AI provider and desktop health, then a real ask (--quick: no ask;
                                    --fix: restart what's stopped and put keys back, then check again)
   friday report [file]             Write a redacted bug report to read and share
@@ -799,6 +801,46 @@ friday_health() {
   if command -v tesseract >/dev/null 2>&1; then printf '  %b Screen words read here: tesseract\n' "$on"
   else printf '  %b Screen words read here: needs tesseract (sudo pacman -S tesseract tesseract-data-eng)\n' "$off"; fi
   sw screen-what-changed screen-secret-check blank-secret-fields screen-ocr tree-trim point-ask screen-quote look-again
+}
+
+# `friday check`: the first-hour self-test, one line per part and, for a
+# problem, the one step that fixes it. Read-only: no prompt is sent and
+# nothing is captured. Exit 1 if any part has a problem.
+friday_check() {
+  local bad=0 state="${XDG_STATE_HOME:-$HOME/.local/state}/friday/state.json"
+  local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env"
+  okl() { printf '  \e[32mok\e[0m       %s\n' "$1"; }
+  prob() { printf '  \e[31mproblem\e[0m  %s\n           fix: %s\n' "$1" "$2"; bad=1; }
+  echo "FRIDAY check"
+  local listen host port
+  listen=$(jq -r '.listen // empty' "$state" 2>/dev/null || true)
+  listen="${listen:-127.0.0.1:18432}"; host="${listen%:*}" port="${listen##*:}"
+  if (exec 3<>"/dev/tcp/$host/$port") 2>/dev/null; then okl "daemon answers on $listen"
+  else prob "daemon does not answer on $listen" "friday daemon start (then friday daemon logs)"; fi
+  local key_var=""
+  [ ! -r "$env_file" ] || key_var=$(grep -oE '^[A-Z_]+_API_KEY=.+' "$env_file" | head -n1 | cut -d= -f1 || true)
+  if [ -n "$key_var" ]; then okl "model: your $key_var is set"
+  elif [ -r "$env_file" ] && grep -qE '^FRIDAY_PRIVATE=(1|true)' "$env_file"; then okl "model: private mode (local)"
+  elif curl -sS -o /dev/null --max-time 6 "https://opencode.ai/" 2>/dev/null; then okl "model: the free default is configured and reachable"
+  else prob "model: the free default can't be reached" "check the network, or add your own key: friday setup-ai"; fi
+  if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+    prob "hotkeys: not inside a Hyprland session" "sign in to the Hyprland session"
+  else
+    local binds miss="" m
+    binds=$(timeout 3 hyprctl binds -j 2>/dev/null) || binds="[]"
+    for m in 64:Super+Y 72:Super+Alt+Y 68:Super+Ctrl+Y; do
+      jq -e --argjson m "${m%%:*}" 'any(.[]; .modmask == $m and (.key | ascii_upcase) == "Y" and ((.description // "") | startswith("FRIDAY")))' <<<"$binds" >/dev/null 2>&1 || miss+="${m#*:} "
+    done
+    if [ -z "$miss" ]; then okl "hotkeys: Super+Y, Super+Alt+Y and Super+Ctrl+Y are bound"
+    else prob "hotkeys: not bound: ${miss% }" "friday keys update, then sign in again"; fi
+  fi
+  if pgrep -f 'quickshell.*friday/shell' >/dev/null 2>&1; then okl "shell is running"
+  else prob "FRIDAY Shell is not running" "friday shell start"; fi
+  if command -v notify-send >/dev/null 2>&1; then okl "notifications: notify-send is installed"
+  else prob "notifications: notify-send is missing" "sudo pacman -S libnotify"; fi
+  if command -v grim >/dev/null 2>&1 && command -v slurp >/dev/null 2>&1; then okl "screen capture: grim and slurp are installed"
+  else prob "screen capture: grim or slurp is missing" "sudo pacman -S grim slurp"; fi
+  return "$bad"
 }
 
 friday_doctor() {
@@ -6088,6 +6130,7 @@ dictation-latch|Tap Super+Shift+Y twice to keep voice typing without holding it;
 past-answers|What did you tell me about X last week, and friday answers search: past answers with their dates, read on this computer
 answer-cards|Answers show tables and steps, and each code block gets its own Copy
 blank-secret-fields|Password and card fields the window shows are painted over before a screenshot of it leaves
+friday-check|friday check tests the daemon, model setup, hotkeys, shell, notifications and screen tool, and the brief shows a try-three-things card once to new users; it sends no prompt and captures nothing
 doctor-fix|friday doctor --fix repairs what it can by itself: a stopped daemon, missing keys, FRIDAY Shell not running
 config-import|friday import: keys and a model from OpenCode, Aider or your environment, previewed first
 watch-until|friday watch until <command> / gone <window>: told when it works or closes, checked less often over time
@@ -8435,6 +8478,16 @@ $offer"
   doctor)
     shift
     friday_doctor "$@"
+    ;;
+  check)
+    friday_feature_on friday-check || { echo "friday check is turned off (friday feature friday-check on)."; exit 0; }
+    friday_check
+    ;;
+  first-hour)
+    # `friday first-hour done`: the brief stops suggesting the first three things.
+    [ "${2:-}" = done ] || { echo "Usage: friday first-hour done" >&2; exit 1; }
+    d="${XDG_STATE_HOME:-$HOME/.local/state}/friday"; mkdir -p "$d" && : >"$d/first-hour-done"
+    echo "Done: the brief won't suggest the first three things again."
     ;;
   report)
     shift
