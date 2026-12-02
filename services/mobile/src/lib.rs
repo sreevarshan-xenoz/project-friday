@@ -28,6 +28,7 @@ pub mod context_read;
 pub mod desktop_tool;
 pub mod desktop_windows;
 pub mod diagnose;
+pub mod disk_full;
 pub mod error;
 pub mod failures;
 pub mod features;
