@@ -97,15 +97,31 @@ fn base_name(s: &str) -> String {
         .to_string()
 }
 
+/// Each `<Event ...> ... </Event>` of wevtutil's output (the text between its
+/// tags). A longer tag name such as `<EventData>` or `<EventID>` is not one.
+fn events(xml: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find("<Event") {
+        let after = &rest[i + 6..];
+        if !matches!(after.as_bytes().first(), Some(b' ' | b'>')) {
+            rest = after;
+            continue;
+        }
+        let Some(end) = after.find("</Event>") else {
+            break;
+        };
+        out.push(&after[..end]);
+        rest = &after[end + 8..];
+    }
+    out
+}
+
 /// The incidents in `wevtutil ... /f:xml` output that happened after `since`
 /// (unix seconds). An event that lacks a field is skipped, never guessed.
 pub fn parse_events(xml: &str, since: i64) -> Vec<Incident> {
     let mut out: Vec<Incident> = Vec::new();
-    for ev in xml.split("<Event").skip(1) {
-        // `<Events>` or a longer tag name is not an event.
-        if !matches!(ev.as_bytes().first(), Some(b' ' | b'>')) {
-            continue;
-        }
+    for ev in events(xml) {
         let Some(id) = first_tag(ev, "EventID").and_then(|t| t.trim().parse::<u32>().ok()) else {
             continue;
         };
