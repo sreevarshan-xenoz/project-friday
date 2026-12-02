@@ -2055,7 +2055,13 @@ async fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     // What FRIDAY believes about your situation: `context [wrong <key>|pin <folder>|off]`.
-    if raw.first().map(String::as_str) == Some("context") {
+    // The other forms (`context screen ...`, `context text ...`) are the ask's own.
+    if raw.first().map(String::as_str) == Some("context")
+        && matches!(
+            raw.get(1).map(String::as_str),
+            None | Some("wrong") | Some("pin")
+        )
+    {
         return context_cmd(&raw[1..]);
     }
     // Quiet hours: `quiet-hours <HH:MM-HH:MM>|off|status`; `quiet-learn on|dismiss`

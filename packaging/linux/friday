@@ -9027,11 +9027,6 @@ In three to five short lines say what you would look at, what you might change (
     shift
     exec friday-ctl wishes "$@"
     ;;
-  context)
-    # What FRIDAY believes about your situation, with sources.
-    shift
-    exec friday-ctl context "$@"
-    ;;
   self)
     # One honest page about FRIDAY itself.
     shift
