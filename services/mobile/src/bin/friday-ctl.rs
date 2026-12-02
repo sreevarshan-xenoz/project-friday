@@ -3844,7 +3844,7 @@ async fn research_job(args: &[String]) -> std::process::ExitCode {
         return ExitCode::SUCCESS;
     }
     // Said out loud: a look that is not done in 15 minutes is owned in the brief.
-    let promise_id = format!("look-into-{now}");
+    let promise_id = format!("look-into-{now}-{}", std::process::id());
     friday_mobile::promises::make(
         &dir,
         &promise_id,

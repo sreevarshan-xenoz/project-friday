@@ -17,41 +17,64 @@ struct Promise {
     id: String,
     what: String,
     due: i64,
-    #[serde(default)]
-    kept: bool,
     /// Already said in a brief.
     #[serde(default)]
     told: bool,
 }
 
-fn file(dir: &Path) -> PathBuf {
-    dir.join("promises.json")
+/// One file per promise, so two jobs at once never rewrite each other's.
+fn folder(dir: &Path) -> PathBuf {
+    dir.join("promises")
 }
 
-fn load(dir: &Path) -> Vec<Promise> {
-    std::fs::read_to_string(file(dir))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+fn file_of(dir: &Path, id: &str) -> PathBuf {
+    let safe: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    folder(dir).join(format!("{safe}.json"))
 }
 
-fn save(dir: &Path, all: &[Promise]) {
+fn load(dir: &Path) -> Vec<(PathBuf, Promise)> {
+    let Ok(rd) = std::fs::read_dir(folder(dir)) else {
+        return Vec::new();
+    };
+    rd.filter_map(Result::ok)
+        .filter_map(|e| {
+            let p =
+                serde_json::from_str::<Promise>(&std::fs::read_to_string(e.path()).ok()?).ok()?;
+            Some((e.path(), p))
+        })
+        .collect()
+}
+
+fn write(path: &Path, p: &Promise) -> bool {
     use std::io::Write;
-    let tmp = file(dir).with_extension("tmp");
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return false;
+    }
+    let tmp = path.with_extension("tmp");
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    let ok = opts
-        .open(&tmp)
-        .and_then(|mut f| f.write_all(serde_json::to_string(all).unwrap_or_default().as_bytes()))
-        .is_ok();
-    if ok {
-        let _ = std::fs::rename(&tmp, file(dir));
-    }
+    opts.open(&tmp)
+        .and_then(|mut f| f.write_all(serde_json::to_string(p).unwrap_or_default().as_bytes()))
+        .is_ok()
+        && std::fs::rename(&tmp, path).is_ok()
 }
 
 /// Writes down a promise to have `what` done by `due`. `what` is masked here.
+/// `id` must be unique to the job (a time and the process number).
 pub fn make(dir: &Path, id: &str, what: &str, due: i64) {
     if !crate::features::on("promises") {
         return;
@@ -61,26 +84,34 @@ pub fn make(dir: &Path, id: &str, what: &str, due: i64) {
         .chars()
         .take(120)
         .collect();
+    write(
+        &file_of(dir, id),
+        &Promise {
+            id: id.to_string(),
+            what,
+            due,
+            told: false,
+        },
+    );
+    // Old ones go, then only the newest KEEP stay.
     let mut all = load(dir);
-    all.retain(|p| p.id != id);
-    all.push(Promise {
-        id: id.to_string(),
-        what,
-        due,
-        kept: false,
-        told: false,
-    });
-    let skip = all.len().saturating_sub(KEEP);
-    save(dir, &all[skip..]);
+    for (path, p) in &all {
+        if p.due + STALE < due {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    all.retain(|(_, p)| p.due + STALE >= due);
+    if all.len() > KEEP {
+        all.sort_by_key(|(_, p)| p.due);
+        for (path, _) in all.iter().take(all.len() - KEEP) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
-/// The promise was kept.
+/// The promise was kept: nothing is left of it.
 pub fn keep(dir: &Path, id: &str) {
-    let mut all = load(dir);
-    if let Some(p) = all.iter_mut().find(|p| p.id == id) {
-        p.kept = true;
-        save(dir, &all);
-    }
+    let _ = std::fs::remove_file(file_of(dir, id));
 }
 
 /// The brief's line for promises that went past their time unkept and were
@@ -89,18 +120,18 @@ pub fn brief_line(dir: &Path, now: i64) -> Option<String> {
     if !crate::features::on("promises") {
         return None;
     }
-    let mut all = load(dir);
     let mut said = Vec::new();
-    for p in all.iter_mut() {
-        if !p.kept && !p.told && p.due < now && now - p.due < STALE {
+    for (path, mut p) in load(dir) {
+        if !p.told && p.due < now && now - p.due < STALE {
             p.told = true;
-            said.push(p.what.clone());
+            if write(&path, &p) {
+                said.push(p.what.clone());
+            }
         }
     }
     if said.is_empty() {
         return None;
     }
-    save(dir, &all);
     let more = said.len().saturating_sub(2);
     let mut line = said
         .iter()
@@ -153,7 +184,10 @@ mod tests {
             "look into sk-abcdefghijklmnopqrstuvwxyz0123456789",
             T + 1,
         );
-        let text = std::fs::read_to_string(file(&d)).unwrap();
+        let text = std::fs::read_dir(folder(&d))
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect::<String>();
         assert!(!text.contains("sk-abcdefghijklmnop"), "{text}");
         let _ = std::fs::remove_dir_all(&d);
     }
