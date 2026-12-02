@@ -18,6 +18,16 @@ const KEEP_DAYS: i64 = 7;
 pub const JOBS_PER_DAY: usize = 5;
 /// Lines of the short answer.
 const ANSWER_LINES: usize = 5;
+/// Characters of the short answer.
+const ANSWER_CHARS: usize = 600;
+/// Sources a report keeps.
+const MAX_SOURCES: usize = 5;
+/// Characters of one source line, and of the could-not-confirm sentence.
+const SOURCE_CHARS: usize = 160;
+const UNCONFIRMED_CHARS: usize = 240;
+/// Lines `friday research inbox show` prints, at the most.
+const SHOW_LINES: usize = 25;
+const NO_SOURCE_PREFIX: &str = "Not backed by a source: ";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Report {
@@ -33,6 +43,62 @@ pub struct Report {
     pub saved: bool,
     #[serde(default)]
     pub seen: bool,
+    /// How long the look took, in seconds (0 for old reports).
+    #[serde(default)]
+    pub took_secs: u64,
+    /// Rough size: characters of answer and sources (0 for old reports).
+    #[serde(default)]
+    pub chars: usize,
+}
+
+/// `s` cut to at most `max` characters at the end of a sentence, else of a
+/// word, never mid-word, with an ellipsis when something was cut.
+pub fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let cut: String = s.chars().take(max.saturating_sub(1)).collect();
+    let next_is_break = s
+        .chars()
+        .nth(cut.chars().count())
+        .is_none_or(char::is_whitespace);
+    let half = max / 2;
+    let sentence = cut
+        .char_indices()
+        .filter(|(_, c)| matches!(c, '.' | '!' | '?'))
+        .map(|(i, c)| i + c.len_utf8())
+        .rfind(|&i| cut[i..].chars().next().is_none_or(char::is_whitespace))
+        .filter(|&i| cut[..i].chars().count() > half);
+    let end = match sentence {
+        Some(i) => i,
+        None if next_is_break => cut.len(),
+        None => cut
+            .rfind(char::is_whitespace)
+            .filter(|&i| i > 0)
+            .unwrap_or(cut.len()),
+    };
+    format!("{}…", cut[..end].trim_end())
+}
+
+/// Whether a month's tokens on paid providers stop a new look: the cap
+/// (`friday limit`) is set, the switch is on, and the count has reached it.
+/// The count only holds paid providers, so free ones never add to it.
+pub fn budget_stop(limit_on: bool, cap: Option<u64>, used: u64) -> Option<String> {
+    let cap = cap.filter(|_| limit_on)?;
+    (used >= cap).then(|| {
+        format!(
+            "Your monthly AI limit is reached ({used} of {cap} tokens), so no look-into starts now. See it with friday limit."
+        )
+    })
+}
+
+/// "took 2 min" for the list.
+fn took(secs: u64) -> String {
+    if secs < 60 {
+        format!("took {secs} s")
+    } else {
+        format!("took {} min", (secs + 30) / 60)
+    }
 }
 
 pub fn dir(state_dir: &Path) -> PathBuf {
@@ -60,13 +126,14 @@ fn mask(s: &str) -> String {
 
 /// The first `ANSWER_LINES` non-empty lines of a model's reply, masked.
 pub fn short_answer(reply: &str) -> String {
-    mask(reply)
+    let lines = mask(reply)
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .take(ANSWER_LINES)
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    clip(&lines, ANSWER_CHARS)
 }
 
 /// "title - link" pairs from the text `friday research` prints (a title
@@ -113,24 +180,36 @@ pub fn answer_part(reply: &str) -> String {
 
 /// Builds a report from what the job found.
 pub fn build(topic: &str, now: i64, answer: Option<&str>, sources: Vec<String>) -> Report {
-    let answer = answer.map(short_answer).unwrap_or_default();
+    let mut answer = answer.map(short_answer).unwrap_or_default();
     let unconfirmed = if answer.is_empty() && sources.is_empty() {
         Some("I found nothing I could stand behind: no answer and no sources.".to_string())
     } else if answer.is_empty() {
         Some("There is no written answer (the model could not be reached); these are only the links.".to_string())
     } else if sources.is_empty() {
-        Some("The answer has no sources behind it, so treat it as unconfirmed.".to_string())
+        answer = format!(
+            "{NO_SOURCE_PREFIX}{}",
+            clip(&answer, ANSWER_CHARS - NO_SOURCE_PREFIX.len())
+        );
+        Some("No sources found: treat the answer as unconfirmed.".to_string())
     } else {
         None
     };
+    let sources: Vec<String> = sources
+        .iter()
+        .map(|s| clip(&mask(s), SOURCE_CHARS))
+        .take(MAX_SOURCES)
+        .collect();
+    let chars = answer.chars().count() + sources.iter().map(|s| s.chars().count()).sum::<usize>();
     Report {
         ts: now,
         topic: mask(topic).chars().take(120).collect(),
         answer,
-        sources: sources.iter().map(|s| mask(s)).take(8).collect(),
-        unconfirmed,
+        sources,
+        unconfirmed: unconfirmed.map(|u| clip(&u, UNCONFIRMED_CHARS)),
         saved: false,
         seen: false,
+        took_secs: 0,
+        chars,
     }
 }
 
@@ -248,11 +327,16 @@ pub fn list_text(state_dir: &Path, now: i64) -> String {
             ""
         };
         out.push(format!(
-            "{}  {}  {}{}\n    {}",
+            "{}  {}  {}{}{}\n    {}",
             i + 1,
             when(r.ts),
             r.topic,
             mark,
+            if r.took_secs > 0 {
+                format!(" ({})", took(r.took_secs))
+            } else {
+                String::new()
+            },
             first.chars().take(100).collect::<String>()
         ));
     }
@@ -280,7 +364,7 @@ pub fn show_text(state_dir: &Path, n: usize, now: i64) -> Option<String> {
     out.push(String::new());
     out.push("What it rests on".to_string());
     if r.sources.is_empty() {
-        out.push("(no sources)".to_string());
+        out.push("(no sources found)".to_string());
     }
     for s in &r.sources {
         out.push(format!("- {s}"));
@@ -290,6 +374,7 @@ pub fn show_text(state_dir: &Path, n: usize, now: i64) -> Option<String> {
         out.push("Could not confirm".to_string());
         out.push(u.clone());
     }
+    out.truncate(SHOW_LINES);
     Some(out.join("\n"))
 }
 
@@ -454,6 +539,76 @@ mod tests {
             .map(|e| std::fs::read_to_string(e.path()).unwrap())
             .collect::<String>();
         assert!(!all.contains(secret));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn clip_cuts_at_a_sentence_or_word_never_mid_word() {
+        assert_eq!(clip("short.", 20), "short.");
+        let t = "A fairly long first sentence is here. Tail words go on and on";
+        assert_eq!(clip(t, 50), "A fairly long first sentence is here.…");
+        let w = "alpha beta gamma delta epsilon";
+        assert_eq!(clip(w, 14), "alpha beta…");
+        assert_eq!(clip("abcdefghijklmnop", 8), "abcdefg…");
+    }
+
+    #[test]
+    fn a_report_is_one_screen() {
+        let d = tmp();
+        let long = "word ".repeat(400);
+        let many: Vec<String> = (0..9)
+            .map(|i| format!("t{i} - https://e.com/{i}"))
+            .collect();
+        let r = build("t", T, Some(&long), many);
+        assert!(r.answer.chars().count() <= ANSWER_CHARS && r.answer.ends_with('…'));
+        assert_eq!(r.sources.len(), MAX_SOURCES);
+        let r2 = build(
+            "t",
+            T,
+            Some("a"),
+            vec![format!("x - https://e.com/{}", "p".repeat(400))],
+        );
+        assert!(r2.sources[0].chars().count() <= SOURCE_CHARS);
+        add(&d, &r).unwrap();
+        assert!(show_text(&d, 1, T).unwrap().lines().count() <= SHOW_LINES);
+        let mut big = r.clone();
+        big.unconfirmed = Some("x ".repeat(500));
+        assert!(
+            clip(big.unconfirmed.as_deref().unwrap(), UNCONFIRMED_CHARS)
+                .chars()
+                .count()
+                <= UNCONFIRMED_CHARS
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_answer_with_no_sources_says_so() {
+        let r = build("t", T, Some(&"word ".repeat(300)), vec![]);
+        assert!(r.answer.starts_with(NO_SOURCE_PREFIX));
+        assert!(r.answer.chars().count() <= ANSWER_CHARS);
+        assert!(r.unconfirmed.unwrap().contains("No sources found"));
+        let ok = build("t", T, Some("Yes."), vec!["a - http://a".into()]);
+        assert!(!ok.answer.starts_with(NO_SOURCE_PREFIX));
+    }
+
+    #[test]
+    fn the_monthly_limit_stops_a_look_and_old_reports_still_load() {
+        assert!(budget_stop(true, None, 999).is_none());
+        assert!(budget_stop(true, Some(1000), 999).is_none());
+        assert!(budget_stop(true, Some(1000), 1000)
+            .unwrap()
+            .contains("limit"));
+        assert!(budget_stop(true, Some(1000), 5000).is_some());
+        assert!(budget_stop(false, Some(1000), 5000).is_none());
+        let old = r#"{"ts":1,"topic":"x","answer":"a","sources":[],"unconfirmed":null}"#;
+        let r: Report = serde_json::from_str(old).unwrap();
+        assert_eq!((r.took_secs, r.chars), (0, 0));
+        let d = tmp();
+        let mut r = build("x", T, Some("a"), vec!["s - u".into()]);
+        r.took_secs = 120;
+        add(&d, &r).unwrap();
+        assert!(list_text(&d, T).contains("took 2 min"));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

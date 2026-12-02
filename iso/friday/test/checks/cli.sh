@@ -121,6 +121,11 @@ if [[ "\$1" == brief ]]; then
   echo 'opencode finished "fix the tests": all pass.'
   exit 0
 fi
+if [[ "\$1" == disk-health ]]; then
+  printf 'friday-ctl-disk-health %s\n' "\$*" >> "$LOG"
+  echo 'nvme0n1: healthy'
+  exit 0
+fi
 if [[ "\$1" == watch ]]; then
   printf 'friday-ctl-watch %s\n' "\$*" >> "$LOG"
   exit 0
@@ -741,6 +746,13 @@ contains "and is in the help" "$(bash "$F" help 2>&1)" "friday tidy"
 : >"$LOG.argv"; bash "$F" net >/dev/null 2>&1
 contains "friday net reaches friday-ctl" "$(cat "$LOG.argv")" "net"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday net"
+: >"$LOG.argv"; dh_out=$(bash "$F" disk-health 2>&1)
+contains "friday disk-health reaches friday-ctl" "$(cat "$LOG.argv")" "disk-health"
+contains "disk-health prints its verdict" "$dh_out" "nvme0n1: healthy"
+contains "and is in the help" "$(bash "$F" help 2>&1)" "friday disk-health"
+contains "disk-health has its switch" "$(bash "$F" feature list 2>&1)" "disk-health"
+bash "$F" feature disk-health off >/dev/null; contains "disk-health switch turns off" "$(bash "$F" feature disk-health status)" "disk-health: off"
+bash "$F" feature disk-health on >/dev/null; contains "and back on" "$(bash "$F" feature disk-health status)" "disk-health: on"
 contains "self-fix starts off" "$(bash "$F" self-fix status)" "Self-fix: off"
 bash "$F" self-fix on >/dev/null; contains "self-fix on" "$(bash "$F" self-fix status)" "Self-fix: on"
 bash "$F" self-fix off >/dev/null; contains "self-fix off again" "$(bash "$F" self-fix status)" "Self-fix: off"
@@ -994,7 +1006,38 @@ if grep -qF -- '- C:\notes\today is my folder' "$HOME/.config/friday/memory.md";
 printf 'my editor is Helix\n' >"$HOME/.local/state/friday/last-memories"
 bash "$F" memory used forget 1 >/dev/null
 contains "empty again" "$(bash "$F" memory used)" "No remembered facts were used in the last answer"
-rm -f "$HOME/.local/state/friday/last-memories" "$HOME/.config/friday/memory.md"
+rm -f "$HOME/.local/state/friday/last-memories" "$HOME/.config/friday/memory.md" "$HOME/.config/friday/memory-meta.json"
+
+echo "memory provenance and expiry"
+contains "help lists memory expire" "$(bash "$F" help 2>&1)" "friday memory expire"
+printf '# mine\n- I use fish\n- my editor is Helix\n' >"$HOME/.config/friday/memory.md"
+touch -d "2026-11-30 12:00:00" "$HOME/.config/friday/memory.md"
+cat >"$HOME/.config/friday/memory-meta.json" <<'EOF'
+{
+  "my editor is Helix": {
+    "added": 1796083200,
+    "source": "you said"
+  }
+}
+EOF
+list_out=$(bash "$F" memory list)
+contains "hand-edited fact shows file mtime and edited by hand" "$list_out" "    added 2026-11-30, edited by hand"
+contains "sidecar fact shows added date and source" "$list_out" "    added 2026-12-01, you said"
+contains "expire sets until without asking" "$(bash "$F" memory expire helix 7)" "Will stop using 1 line(s) with \"helix\" after 7 day(s)"
+exp_until=$(jq -r '.["my editor is Helix"].until // empty' "$HOME/.config/friday/memory-meta.json")
+[ -n "$exp_until" ] && pass "expire stored until in sidecar" || fail "expire did not set until"
+exp_date=$(date -d "@$exp_until" +%Y-%m-%d)
+contains "list shows until date" "$(bash "$F" memory list)" "    added 2026-12-01, you said, until $exp_date"
+contains "expire never clears until" "$(bash "$F" memory expire helix never)" "Cleared expiry on 1 line(s)"
+jq -e '.["my editor is Helix"] | has("until") | not' "$HOME/.config/friday/memory-meta.json" >/dev/null && pass "until cleared from sidecar" || fail "until still in sidecar"
+contains "forget removes sidecar entry too" "$(bash "$F" memory forget helix)" "Forgot 1 line(s)"
+jq -e 'has("my editor is Helix") | not' "$HOME/.config/friday/memory-meta.json" >/dev/null && pass "forgotten fact gone from sidecar" || fail "forgotten fact stayed in sidecar"
+bash "$F" feature memory-provenance off >/dev/null
+rm -f "$HOME/.config/friday/memory-meta.json"
+contains "expire is a no-op when memory-provenance is off" "$(bash "$F" memory expire fish 7)" "turned off"
+[ ! -e "$HOME/.config/friday/memory-meta.json" ] && pass "no sidecar written when memory-provenance is off" || fail "sidecar written while memory-provenance off"
+bash "$F" feature memory-provenance on >/dev/null
+rm -f "$HOME/.config/friday/memory.md" "$HOME/.config/friday/memory-meta.json"
 
 echo "friday ask --json"
 : >"$LOG"; bash "$F" ask --json --web --new "jsonq words" >/dev/null 2>&1
