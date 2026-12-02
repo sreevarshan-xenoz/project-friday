@@ -20,6 +20,8 @@ pub mod agent_sandbox;
 pub mod auth;
 pub mod autonomy;
 pub mod backup;
+#[cfg(target_os = "linux")]
+pub mod boot_time;
 pub mod bridge;
 pub mod brief;
 pub mod browser_host;
@@ -47,6 +49,7 @@ pub mod local_docs;
 pub mod mcp_serve;
 pub mod mcp_servers;
 pub mod model_jobs;
+pub mod net_ladder;
 pub mod offline_proof;
 pub mod page_read;
 pub mod pet_life;

@@ -5,7 +5,10 @@ import qs.common
 import qs.components
 
 ColumnLayout {
+  id: page
   spacing: 16
+  // What the last command printed.
+  property string shown: ""
 
   Label {
     Layout.fillWidth: true
@@ -15,19 +18,21 @@ ColumnLayout {
     color: Theme.subtext
   }
 
-  Cmd { id: check; args: ["doctor"] }
-  Cmd { id: report; args: ["report"] }
-  Cmd { id: restart; args: ["daemon", "restart"] }
-  Cmd { id: slow; args: ["slow"] }
+  Cmd { id: check; args: ["doctor"]; onFinished: out => page.shown = out }
+  Cmd { id: report; args: ["report"]; onFinished: out => page.shown = out }
+  Cmd { id: restart; args: ["daemon", "restart"]; onFinished: out => page.shown = out }
+  Cmd { id: slow; args: ["slow"]; onFinished: out => page.shown = out }
+  Cmd { id: net; args: ["net"]; onFinished: out => page.shown = out }
 
   Flow {
     Layout.fillWidth: true
     spacing: 8
     Chip { primary: true; text: "How is my computer doing?"; onClicked: Quickshell.execDetached(["friday", "ask", "How is my computer doing?"]) }
+    Chip { text: net.running ? "Checking…" : "My internet doesn't work"; onClicked: net.run() }
     Chip { text: slow.running ? "Looking…" : "Why is it slow?"; onClicked: slow.run() }
     Chip { text: check.running ? "Checking…" : "Check FRIDAY itself"; onClicked: check.run() }
     Chip { text: restart.running ? "Restarting…" : "Restart FRIDAY"; onClicked: restart.run() }
     Chip { text: report.running ? "Saving…" : "Save a report to share"; onClicked: report.run() }
   }
-  Output { text: slow.output !== "" ? slow.output : check.output !== "" ? check.output : report.output !== "" ? report.output : restart.output }
+  Output { text: page.shown }
 }

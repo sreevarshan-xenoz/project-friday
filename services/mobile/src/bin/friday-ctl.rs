@@ -2101,6 +2101,15 @@ async fn main() -> std::process::ExitCode {
         println!("{}", friday_mobile::self_card::render(&facts));
         return std::process::ExitCode::SUCCESS;
     }
+    // "My internet doesn't work": five checks in order, the first failure named.
+    if raw.first().map(String::as_str) == Some("net") {
+        if !friday_mobile::features::on("net-ladder") {
+            println!("friday net is turned off (friday feature net-ladder on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        println!("{}", friday_mobile::net_ladder::run());
+        return std::process::ExitCode::SUCCESS;
+    }
     // "Why is my computer slow?": one look at what is waiting and what is busy.
     if raw.first().map(String::as_str) == Some("slow") {
         if !friday_mobile::features::on("slow-why") {
