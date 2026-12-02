@@ -919,11 +919,16 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
     loop {
         interval.tick().await;
         let mut store = Store::load(&path);
+        let now = Local::now();
+        let quiet_now = store.quiet.is_some_and(|q| in_quiet(now.hour(), q));
+        let state = crate::shell_state::ShellState::default_path();
+        if let Some(dir) = state.parent() {
+            crate::calendar::heads_up(dir, now.naive_local(), quiet_now);
+        }
         if store.tasks.is_empty() {
             continue;
         }
         let before = store.clone();
-        let now = Local::now();
         // A check of yours (friday guard) or a look at the running programs
         // can take a while: not on an async worker, or the daemon's own
         // watchdog report could be starved on a machine with one core.

@@ -26,6 +26,7 @@ pub mod bridge;
 pub mod brief;
 pub mod browser_host;
 pub mod character;
+pub mod calendar;
 pub mod commands;
 pub mod context_read;
 pub mod crash_watch;

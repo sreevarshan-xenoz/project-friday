@@ -160,6 +160,7 @@ Autonomous Agent & Cognitive Loop:
   friday power-profile [on|off|status]  Switch to power-saver on battery or during a call, and put your profile back after; off until you turn it on
   friday look-into "<topic>"       Look into something in the background; one report waits in friday research inbox (answer, sources, what it could not confirm)
   friday wishes [no <id>]          What I could use to do better, from my own counts (at most one a week, only in the brief; a no is kept 30 days)
+  friday calendar [today|tomorrow|week]  Events from the .ics files listed in ~/.config/friday/calendars (read only; titles and times, never descriptions or attendees)
   friday self                      What I can tell you about myself, from my own records: last model, how much I do alone, what went wrong, what I remember, what I cannot see
   friday downgrade <package>       Steps to go back to the previous version of a package (Arch); it only prints them, nothing is run
   friday net                       My internet does not work: five checks (link, router, internet, names, a secure page), the first failure named with what to try
@@ -6018,6 +6019,8 @@ owning-mistakes|After friday undo FRIDAY says in one line that it got that wrong
 wish-list|friday wishes lists at most two things FRIDAY could use (a local model, your own key), each tied to a count from its own log, the free way first and what it needs; the brief (what did I miss) says one a week at most, never within an hour of a failure, never on a call, and a no is kept 30 days; it never asks for money and cannot buy anything
 self-card|friday self is one page in the first person built only from FRIDAY's own records: the model that answered last, how much it may do alone, what it did without asking this week, what went wrong, how many things it remembers and what it cannot see; nothing is invented and it only reads
 downloads-tidy|friday tidy previews, then (friday tidy apply) moves loose files in Downloads older than a day into Images, Documents, Archives, Videos, Audio and Programs folders inside it; never folders, hidden or half-downloaded files, never over a file already there, never deletes; friday tidy undo puts the last run back
+calendar|friday calendar lists events from the .ics files (or folders of them) named in the calendars file in the friday config folder, one path a line; the brief says what is left today (three at most); it only reads titles, times and places, never descriptions or attendees, and needs no account
+meeting-heads-up|One notification ten minutes before a timed event in your calendar files (title and time only), once per event, held in quiet hours and quiet mode; all-day events never notify
 why|friday why [--hours N] lists, in time order and with secrets masked, the errors in your journal (kernel ones that explain a freeze, like running out of memory, a graphics card hang or disk errors, are named in plain words), crashes, package updates, failed services and what FRIDAY saw, and says "likely" when the first problem came within half an hour of an update; it only reads logs
 crash-watch|FRIDAY hears when a program crashes (systemd-coredump writes it to the journal; nothing is polled), says which package it belongs to and whether an update came shortly before (likely, not proof), once per program an hour and at most four notices an hour, never on a call or in quiet; friday incidents lists them; it only reads
 failure-watch|FRIDAY hears the moment a service on your computer fails (systemd tells it; nothing is polled) and says so once, again only if it keeps failing (three times in ten minutes), at most four notices an hour and never on a call or in quiet; friday incidents lists them; it only reads, it never restarts anything
@@ -8975,6 +8978,10 @@ In three to five short lines say what you would look at, what you might change (
     # Disk SMART health, read-only (never uses sudo).
     shift
     exec friday-ctl disk-health "$@"
+  calendar)
+    # Events from the local .ics files, read only.
+    shift
+    exec friday-ctl calendar "$@"
     ;;
   wishes)
     # What FRIDAY could use; it only lists, and "no" is remembered.

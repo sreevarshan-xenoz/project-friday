@@ -176,6 +176,11 @@ pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
     }
 
     if let Some(line) = crate::know::brief_line(state_dir, now) {
+    if let Some(line) = Local
+        .timestamp_opt(now, 0)
+        .single()
+        .and_then(|d| crate::calendar::brief_line(d.naive_local()))
+    {
         lines.push(line);
     }
 
