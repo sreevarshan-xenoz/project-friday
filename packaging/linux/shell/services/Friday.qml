@@ -60,6 +60,16 @@ Singleton {
     onLoaded: root.speaking = text().trim() !== ""
     onLoadFailed: root.speaking = false
   }
+  // The panic switch (`friday panic`): while its flag file exists everything is stopped.
+  property bool panicked: false
+  FileView {
+    path: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/friday/panic"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.panicked = true
+    onLoadFailed: root.panicked = false
+  }
   Timer {
     interval: 500
     running: true
@@ -68,6 +78,8 @@ Singleton {
   }
 
   readonly property string status: str(parsed.status)
+  // Private mode (local models only), from state.json.
+  readonly property bool privateMode: parsed.private === true
   readonly property bool present: status !== ""
   readonly property bool running: status === "running"
 
