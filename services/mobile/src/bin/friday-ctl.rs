@@ -2101,6 +2101,15 @@ async fn main() -> std::process::ExitCode {
         println!("{}", friday_mobile::self_card::render(&facts));
         return std::process::ExitCode::SUCCESS;
     }
+    // "My internet doesn't work": five checks in order, the first failure named.
+    if raw.first().map(String::as_str) == Some("net") {
+        if !friday_mobile::features::on("net-ladder") {
+            println!("friday net is turned off (friday feature net-ladder on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        println!("{}", friday_mobile::net_ladder::run());
+        return std::process::ExitCode::SUCCESS;
+    }
     // "Why is my computer slow?": one look at what is waiting and what is busy.
     if raw.first().map(String::as_str) == Some("slow") {
         if !friday_mobile::features::on("slow-why") {
@@ -2111,6 +2120,60 @@ async fn main() -> std::process::ExitCode {
             "{}",
             friday_mobile::slow::render(&friday_mobile::slow::read())
         );
+        return std::process::ExitCode::SUCCESS;
+    }
+    // Loose files in Downloads into folders by kind: `tidy [apply|undo] [folder]`.
+    if raw.first().map(String::as_str) == Some("tidy") {
+        if !friday_mobile::features::on("downloads-tidy") {
+            println!("friday tidy is turned off (friday feature downloads-tidy on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let state_dir = state
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+            .to_path_buf();
+        let word = raw.get(1).map(String::as_str).unwrap_or("preview");
+        if word == "undo" {
+            let (back, left) = friday_mobile::tidy::undo(&state_dir);
+            println!(
+                "{back} file(s) put back{}.",
+                if left > 0 {
+                    format!(", {left} left where they are (changed since)")
+                } else {
+                    String::new()
+                }
+            );
+            return std::process::ExitCode::SUCCESS;
+        }
+        let folder = raw
+            .iter()
+            .skip(if word == "apply" || word == "preview" {
+                2
+            } else {
+                1
+            })
+            .find(|a| !a.starts_with('-'))
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("Downloads"))
+            });
+        let Some(folder) = folder.filter(|f| f.is_dir()) else {
+            eprintln!("friday tidy: no Downloads folder here; name one: friday tidy <folder>");
+            return std::process::ExitCode::from(2);
+        };
+        let moves = friday_mobile::tidy::plan(&folder, chrono::Utc::now().timestamp());
+        if word == "apply" {
+            match friday_mobile::tidy::apply(&state_dir, &moves) {
+                Ok(n) => println!("{n} file(s) moved. Put them back: friday tidy undo"),
+                Err(e) => {
+                    eprintln!("friday tidy: {e}");
+                    return std::process::ExitCode::FAILURE;
+                }
+            }
+        } else {
+            println!("{}", friday_mobile::tidy::preview(&moves, &folder));
+        }
         return std::process::ExitCode::SUCCESS;
     }
     // What happened lately and what changed just before: `why [--hours N]`.
