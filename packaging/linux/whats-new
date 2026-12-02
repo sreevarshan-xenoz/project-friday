@@ -2,6 +2,13 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.18.0
+- friday trust shows what FRIDAY did on its own, by kind, and what was undone. friday context shows what it believes about your situation, with the source of each belief; friday context wrong <key> stops a wrong guess for 30 days. friday quiet hours HH:MM-HH:MM sets a daily quiet window.
+- friday letter reads a bill or letter and finds who, how much and when it is due; friday deadlines lists them and the brief names one that is close. friday calendar lists events from your .ics files and warns ten minutes before a meeting.
+- friday watch <url> tells you when a web page changes. friday know asks at most one getting-to-know question a day. friday character picks one of three ways it words things.
+- friday downgrade <package> prints the steps to go back to the previous version; it runs none of them. friday config-guard keeps your last good Hyprland config and puts it back if a change breaks it.
+- friday power-profile (off until you turn it on) switches to power-saver on battery or during a call. FRIDAY notes app crashes and unexpected service stops on Windows too.
+- Agents: leave a note for a running agent, take a run over and hand it back, see where a run got to (friday agents capsule), and one mission card with its limits. friday rehearse shows a goal's planned steps and runs nothing. friday fix-it says what went wrong in the last failed ask and the one step to take.
 ## 0.17.0
 - The bar shows a red stop mark while the panic switch is on and a lock in private mode; the Features page in Settings has a search box.
 - If a look-into does not finish in 15 minutes, the next brief says so once instead of letting it go quiet.
