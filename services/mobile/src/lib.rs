@@ -38,14 +38,14 @@ pub mod desktop_windows;
 pub mod diagnose;
 pub mod disk_full;
 #[cfg(target_os = "linux")]
-pub mod first_hour;
-#[cfg(target_os = "linux")]
 pub mod disk_health;
 pub mod downgrade;
 pub mod error;
 pub mod failures;
 pub mod features;
 pub mod file_undo;
+#[cfg(target_os = "linux")]
+pub mod first_hour;
 pub mod fix_policy;
 pub mod forget;
 pub mod goal_runner;

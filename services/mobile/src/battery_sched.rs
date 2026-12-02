@@ -94,9 +94,8 @@ pub fn read_from(supplies: &Path, thermal: &Path, profile: &Path) -> PowerState 
 
 /// The line shown in `friday self` while background work waits.
 pub fn paused_line() -> Option<&'static str> {
-    (crate::features::on("battery-aware")
-        && defer_background(read(), WorkKind::Background))
-    .then_some("Background work paused on battery.")
+    (crate::features::on("battery-aware") && defer_background(read(), WorkKind::Background))
+        .then_some("Background work paused on battery.")
 }
 
 #[cfg(test)]
@@ -122,16 +121,34 @@ mod tests {
 
     #[test]
     fn plugged_in_or_enough_charge_defers_nothing() {
-        assert!(!defer_background(st(Some(10), true, false, false), WorkKind::Background));
-        assert!(!defer_background(st(Some(30), false, false, false), WorkKind::Background));
-        assert!(!defer_background(PowerState::default(), WorkKind::Background));
+        assert!(!defer_background(
+            st(Some(10), true, false, false),
+            WorkKind::Background
+        ));
+        assert!(!defer_background(
+            st(Some(30), false, false, false),
+            WorkKind::Background
+        ));
+        assert!(!defer_background(
+            PowerState::default(),
+            WorkKind::Background
+        ));
     }
 
     #[test]
     fn saver_or_heat_defers_even_when_plugged_in() {
-        assert!(defer_background(st(None, false, true, false), WorkKind::Background));
-        assert!(defer_background(st(Some(90), true, false, true), WorkKind::Background));
-        assert!(!defer_background(st(Some(90), true, true, true), WorkKind::Asked));
+        assert!(defer_background(
+            st(None, false, true, false),
+            WorkKind::Background
+        ));
+        assert!(defer_background(
+            st(Some(90), true, false, true),
+            WorkKind::Background
+        ));
+        assert!(!defer_background(
+            st(Some(90), true, true, true),
+            WorkKind::Asked
+        ));
     }
 
     #[test]
