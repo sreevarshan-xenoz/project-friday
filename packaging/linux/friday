@@ -164,6 +164,8 @@ Autonomous Agent & Cognitive Loop:
   friday guard "<command>" [--every 10m] [--then "<goal>"]  When your check starts failing (a build, a test), FRIDAY says so once and starts on it
   friday mission "<goal>" [--until 7d] [--every 3h] [--plan]  A goal FRIDAY keeps working on for days, with notes (friday mission list, notes <id>, say <id> <change>, done <id>)
   friday presence                  What FRIDAY thinks you are doing now: working in an app, on a call, away
+  friday context [wrong <key>|pin <folder>|off]  What I believe about your situation and where each belief comes from; mark one wrong or pin the project
+  friday quiet hours <HH:MM-HH:MM>|off|status  Hold questions back every day between two times (never set by itself)
   friday quiet [on|off|toggle]     Quiet contract: the pet hides, no bubbles, no spoken answers (Super+Alt+Z)
   friday hold start|end --type     Voice typing: Super+Shift+Y, hold and speak, the words are typed where you are
   friday settings [page]           Open FRIDAY Settings (Super+I), e.g. friday settings keys
@@ -5685,6 +5687,8 @@ disk-full|When your home disk is 90% used or more the brief says so in one line 
 promises|A look-into that does not finish within 15 minutes is owned once in the next brief (I said I would look into it and it did not finish); it only counts what FRIDAY itself started and never promises anything new
 owning-mistakes|After friday undo FRIDAY says in one line that it got that wrong and keeps what you undid as a lesson that comes back with a similar ask; it never changes what it is allowed to do
 wish-list|friday wishes lists at most two things FRIDAY could use (a local model, your own key), each tied to a count from its own log, the free way first and what it needs; the brief (what did I miss) says one a week at most, never within an hour of a failure, never on a call, and a no is kept 30 days; it never asks for money and cannot buy anything
+context-card|friday context shows what FRIDAY believes about your situation (the app you are in, the project it guessed) and where each belief comes from; friday context wrong <key> stops one guess for 30 days and friday context pin <folder> sets the project by hand; it only reads
+learned-quiet|friday quiet hours 22:00-07:00 holds questions back every day in that window; FRIDAY counts only when you turn quiet on, never what you did, and may offer a window once in the brief but never sets it by itself
 self-card|friday self is one page in the first person built only from FRIDAY's own records: the model that answered last, how much it may do alone, what it did without asking this week, what went wrong, how many things it remembers and what it cannot see; nothing is invented and it only reads
 downloads-tidy|friday tidy previews, then (friday tidy apply) moves loose files in Downloads older than a day into Images, Documents, Archives, Videos, Audio and Programs folders inside it; never folders, hidden or half-downloaded files, never over a file already there, never deletes; friday tidy undo puts the last run back
 why|friday why [--hours N] lists, in time order and with secrets masked, the errors in your journal (kernel ones that explain a freeze, like running out of memory, a graphics card hang or disk errors, are named in plain words), crashes, package updates, failed services and what FRIDAY saw, and says "likely" when the first problem came within half an hour of an update; it only reads logs
@@ -8413,7 +8417,8 @@ $offer"
     # shell watches it (the pet hides) and the daemon's voice honours it.
     flag="${XDG_STATE_HOME:-$HOME/.local/state}/friday/quiet"
     case "${2:-toggle}" in
-      on)  mkdir -p "${flag%/*}" && : >"$flag"; friday-ctl say --stop >/dev/null 2>&1 || true; echo "Quiet: on (friday quiet off to end it)." ;;
+      hours) shift 2; exec friday-ctl quiet-hours "$@" ;;
+      on)  mkdir -p "${flag%/*}" && : >"$flag"; friday-ctl say --stop >/dev/null 2>&1 || true; friday-ctl quiet-learn on >/dev/null 2>&1 || true; echo "Quiet: on (friday quiet off to end it)." ;;
       off) rm -f "$flag"; echo "Quiet: off." ;;
       toggle) if [ -e "$flag" ]; then rm -f "$flag"; echo "Quiet: off."; else mkdir -p "${flag%/*}" && : >"$flag"; friday-ctl say --stop >/dev/null 2>&1 || true; echo "Quiet: on (friday quiet off to end it)."; fi ;;
       status) [ -e "$flag" ] && echo on || echo off ;;
@@ -8528,6 +8533,11 @@ In three to five short lines say what you would look at, what you might change (
     # What FRIDAY could use; it only lists, and "no" is remembered.
     shift
     exec friday-ctl wishes "$@"
+    ;;
+  context)
+    # What FRIDAY believes about your situation, with sources.
+    shift
+    exec friday-ctl context "$@"
     ;;
   self)
     # One honest page about FRIDAY itself.

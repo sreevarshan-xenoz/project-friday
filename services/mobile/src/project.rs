@@ -49,6 +49,36 @@ fn known_folders(state_dir: &Path, workspaces: &Path) -> Vec<String> {
 /// Only the ask's first line counts (`friday ask` adds what it restored
 /// below, which may name other folders).
 pub fn resolve(state_dir: &Path, workspaces: &Path, goal: &str) -> Option<PathBuf> {
+    resolve_named(state_dir, workspaces, goal).or_else(|| pinned(state_dir))
+}
+
+/// The folder the person pinned by hand (`friday context pin`), used when
+/// an ask names no project (switch: context-card).
+fn pinned(state_dir: &Path) -> Option<PathBuf> {
+    crate::features::on("context-card")
+        .then(|| crate::context_card::pinned(state_dir))
+        .flatten()
+}
+
+/// The newest known project folder that was not marked wrong, for the
+/// `friday context` card.
+pub fn latest(state_dir: &Path, workspaces: &Path, now: i64) -> Option<String> {
+    known_folders(state_dir, workspaces)
+        .into_iter()
+        .rev()
+        .find(|f| !corrected(state_dir, f, now))
+}
+
+fn corrected(state_dir: &Path, folder: &str, now: i64) -> bool {
+    let key = format!(
+        "project:{}",
+        crate::thoughts::project_name(folder).to_lowercase()
+    );
+    crate::features::on("context-card") && crate::context_card::is_wrong(state_dir, &key, now)
+}
+
+fn resolve_named(state_dir: &Path, workspaces: &Path, goal: &str) -> Option<PathBuf> {
+    let now = chrono::Local::now().timestamp();
     use friday_goal_execution::significant_tokens;
     let goal = goal.lines().next().unwrap_or_default().to_lowercase();
     // "on Friday" / "last Friday" is a day, not the FRIDAY project.
@@ -89,6 +119,9 @@ pub fn resolve(state_dir: &Path, workspaces: &Path, goal: &str) -> Option<PathBu
     // friday-mobile and friday-desktop names neither.
     let mut tied = false;
     for folder in known_folders(state_dir, workspaces) {
+        if corrected(state_dir, &folder, now) {
+            continue;
+        }
         let s = score(&folder);
         if s.0 == 0 {
             continue;
@@ -255,6 +288,29 @@ mod tests {
         );
         assert!(text.contains("add the workspace module"), "{text}");
         assert!(facts(&root).is_none(), "not a repository");
+    }
+
+    #[test]
+    fn a_wrong_guess_is_skipped_and_a_pin_fills_in() {
+        let root = std::env::temp_dir().join(format!("friday-ctxpin-{}", uuid::Uuid::new_v4()));
+        let state = root.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join("answers.md"),
+            "<!-- friday answer -->\n# a\n\n_2026-11-20 10:00_\n\n_project: /c/project-friday_\n\nA\n",
+        )
+        .unwrap();
+        let ws = root.join("ws");
+        let now = chrono::Local::now().timestamp();
+        assert!(resolve(&state, &ws, "continue FRIDAY").is_some());
+        crate::context_card::mark_wrong(&state, "project:project-friday", now).unwrap();
+        assert!(resolve(&state, &ws, "continue FRIDAY").is_none());
+        assert_eq!(latest(&state, &ws, now), None);
+        crate::context_card::pin(&state, Some("/c/site")).unwrap();
+        assert_eq!(
+            resolve(&state, &ws, "continue FRIDAY"),
+            Some(PathBuf::from("/c/site"))
+        );
     }
 
     #[test]
