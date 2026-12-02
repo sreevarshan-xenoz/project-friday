@@ -730,6 +730,8 @@ bash "$F" feature status >/dev/null 2>&1; bash "$F" feature status >/dev/null 2>
 contains "commands are counted by name" "$(bash "$F" usage commands 2>&1)" "2 feature"
 contains "and a command never run is listed as unused" "$(bash "$F" usage commands 2>&1)" "In the help but not run"
 if grep -q "status" "$HOME/.local/state/friday/command-use.log"; then fail "the ledger kept an argument"; else pass "only names are kept, never arguments"; fi
+rm -f "$HOME/.local/state/friday/command-use.log"; FRIDAY_NO_LEDGER=1 bash "$F" panic status >/dev/null 2>&1
+if [ -s "$HOME/.local/state/friday/command-use.log" ]; then fail "a Settings page's command was counted"; else pass "commands the Settings pages run themselves are not counted"; fi
 bash "$F" feature command-ledger off >/dev/null; rm -f "$HOME/.local/state/friday/command-use.log"; bash "$F" panic status >/dev/null 2>&1
 if [ -s "$HOME/.local/state/friday/command-use.log" ]; then fail "command-ledger off still wrote"; else pass "command-ledger off writes nothing"; fi
 bash "$F" feature command-ledger on >/dev/null

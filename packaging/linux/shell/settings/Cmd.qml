@@ -18,7 +18,7 @@ Item {
     if (proc.running) return;
     root.output = "";
     root.pending = input === undefined ? "" : input + "\n";
-    proc.command = ["bash", "-c", "friday \"$@\" 2>&1", "friday"].concat(root.args, extra || []);
+    proc.command = ["bash", "-c", "FRIDAY_NO_LEDGER=1 friday \"$@\" 2>&1", "friday"].concat(root.args, extra || []);
     proc.running = true;
   }
 

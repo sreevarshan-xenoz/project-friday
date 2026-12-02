@@ -6823,6 +6823,9 @@ friday_private() {
 friday_command_note() {
   local f="${XDG_STATE_HOME:-$HOME/.local/state}/friday/command-use.log" name="${1:-}"
   [[ "$name" =~ ^[a-z][a-z-]{0,30}$ ]] || return 0
+  # What the Settings pages run by themselves (a status check for each switch
+  # when a page opens) is not your choice and is not counted.
+  [ -z "${FRIDAY_NO_LEDGER:-}" ] || return 0
   friday_feature_on command-ledger || return 0
   mkdir -p "${f%/*}" 2>/dev/null || return 0
   printf '%s %s\n' "$(date +%F)" "$name" >>"$f" 2>/dev/null || return 0
@@ -8390,7 +8393,7 @@ $offer"
       since=$(date -d "-$days days" +%F)
       used=$(awk -v s="$since" '$1 >= s { n[$2]++ } END { for (c in n) printf "%d %s\n", n[c], c }' "$f" 2>/dev/null | sort -rn || true)
       if [ -z "$used" ]; then echo "No commands noted yet (they are counted from now on; friday feature command-ledger off stops it)."; exit 0; fi
-      echo "Commands you ran in the last $days day(s) (names only, kept on this computer):"
+      echo "Commands you ran in the last $days day(s) (names only, kept on this computer; what Settings pages run by themselves is not counted):"
       sed 's/^/  /' <<<"$used" | head -n 25
       echo
       echo "In the help but not run in that time:"
