@@ -4,7 +4,26 @@
 //! that I use fish" adds one; every ask carries them (`about you:` in
 //! `[memory]`); `friday memory forget` or an edit takes one out.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub const SOURCE_YOU_SAID: &str = "you said";
+pub const SOURCE_IMPORTED: &str = "imported";
+pub const SOURCE_TIDIED: &str = "tidied";
+pub const SOURCE_EDITED_BY_HAND: &str = "edited by hand";
+
+/// Provenance and optional expiry for one fact in `memory.md`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FactMeta {
+    pub added: i64,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
+pub type MetaMap = BTreeMap<String, FactMeta>;
 
 /// The most of the file an ask carries.
 /// The most of the memory file an ask carries.
@@ -35,15 +54,180 @@ pub fn facts(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Path to `memory-meta.json` beside `memory.md`.
+pub fn meta_path() -> PathBuf {
+    meta_path_for(&path())
+}
+
+/// Sidecar path beside `memory_path` (`memory-meta.json` for `memory.md`).
+pub fn meta_path_for(memory_path: &Path) -> PathBuf {
+    if memory_path
+        .file_name()
+        .is_some_and(|n| n == std::ffi::OsStr::new("memory.md"))
+    {
+        memory_path.with_file_name("memory-meta.json")
+    } else {
+        memory_path.with_extension("meta.json")
+    }
+}
+
+/// Loads `memory-meta.json`, returning an empty map if missing or unreadable.
+pub fn load_meta(p: &Path) -> MetaMap {
+    std::fs::read_to_string(p)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Saves `memory-meta.json` atomically with `0600` permissions on Unix.
+pub fn save_meta(p: &Path, meta: &MetaMap) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = p.with_extension("json.tmp");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut f = opts.open(&tmp)?;
+    let body = serde_json::to_string_pretty(meta).map_err(std::io::Error::other)? + "\n";
+    f.write_all(body.as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, p)
+}
+
+fn file_mtime_secs(p: &Path) -> Option<i64> {
+    std::fs::metadata(p)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs() as i64)
+}
+
+/// Provenance for `fact`: its sidecar entry, or `"edited by hand"` with
+/// `memory_path`'s mtime when no entry exists.
+pub fn provenance_for(memory_path: &Path, meta: &MetaMap, fact: &str) -> FactMeta {
+    meta.get(fact).cloned().unwrap_or_else(|| FactMeta {
+        added: file_mtime_secs(memory_path).unwrap_or(0),
+        source: SOURCE_EDITED_BY_HAND.to_string(),
+        until: None,
+    })
+}
+
+/// Records `fact` as added from `source` right now (no-op when
+/// `memory-provenance` is off).
+pub fn note_added(fact: &str, source: &str) -> std::io::Result<()> {
+    if !crate::features::on("memory-provenance") {
+        return Ok(());
+    }
+    note_added_at(&meta_path(), fact, source, chrono::Utc::now().timestamp())
+}
+
+/// Records `fact` as added from `source` at `now` in `meta_path`.
+pub fn note_added_at(meta_path: &Path, fact: &str, source: &str, now: i64) -> std::io::Result<()> {
+    let key = fact.trim();
+    if key.is_empty() {
+        return Ok(());
+    }
+    let mut meta = load_meta(meta_path);
+    meta.insert(
+        key.to_string(),
+        FactMeta {
+            added: now,
+            source: source.to_string(),
+            until: None,
+        },
+    );
+    save_meta(meta_path, &meta)
+}
+
+/// Updates the sidecar after `friday memory tidy apply`: drops facts no longer
+/// in `new`, keeps existing entries for unchanged facts, and records new or
+/// merged facts as `"tidied"` (no-op when `memory-provenance` is off).
+pub fn note_tidied(have: &[String], new: &[String]) -> std::io::Result<()> {
+    if !crate::features::on("memory-provenance") {
+        return Ok(());
+    }
+    note_tidied_at(&meta_path(), have, new, chrono::Utc::now().timestamp())
+}
+
+/// Pure helper for [`note_tidied`] against `meta_path` at `now`.
+pub fn note_tidied_at(
+    meta_path: &Path,
+    have: &[String],
+    new: &[String],
+    now: i64,
+) -> std::io::Result<()> {
+    let mut meta = load_meta(meta_path);
+    let mut changed = false;
+    for old in have {
+        if !new.iter().any(|n| n == old) && meta.remove(old).is_some() {
+            changed = true;
+        }
+    }
+    for f in new {
+        if !have.iter().any(|h| h == f) {
+            meta.insert(
+                f.clone(),
+                FactMeta {
+                    added: now,
+                    source: SOURCE_TIDIED.to_string(),
+                    until: None,
+                },
+            );
+            changed = true;
+        }
+    }
+    if changed {
+        save_meta(meta_path, &meta)?;
+    }
+    Ok(())
+}
+
 /// The line an ask carries, at most `MAX_CHARS`, secrets masked, or None
-/// with nothing kept (or `memory-file` off).
+/// with nothing kept (or `memory-file` off). Facts whose `until` is past are
+/// skipped (unless `memory-provenance` is off).
 pub fn context_line() -> Option<String> {
+    context_line_at(&path(), &meta_path(), chrono::Utc::now().timestamp())
+}
+
+/// [`context_line`] against explicit paths and timestamp.
+pub fn context_line_at(mem_path: &Path, meta_path: &Path, now: i64) -> Option<String> {
     if !crate::features::on("memory-file") {
         return None;
     }
-    let all = facts(&std::fs::read_to_string(path()).ok()?);
+    let text = std::fs::read_to_string(mem_path).ok()?;
+    let hide_expired = crate::features::on("memory-provenance");
+    let meta = if hide_expired {
+        load_meta(meta_path)
+    } else {
+        MetaMap::new()
+    };
+    context_line_from(&text, &meta, now, hide_expired)
+}
+
+/// Formats `context_line` from `text` and `meta` at `now`.
+pub fn context_line_from(
+    text: &str,
+    meta: &MetaMap,
+    now: i64,
+    hide_expired: bool,
+) -> Option<String> {
+    let all = facts(text);
     let mut line = String::from("about you: ");
     for f in all {
+        if hide_expired && meta.get(&f).and_then(|m| m.until).is_some_and(|u| u <= now) {
+            continue;
+        }
         if line.len() + f.len() + 2 > MAX_CHARS {
             continue;
         }
@@ -139,7 +323,7 @@ pub fn importable(notes: &str, have: &[String]) -> Vec<String> {
 /// facts it replaced ("I moved to Pune" ends "I live in Chennai").
 pub fn remember(fact: &str) -> std::io::Result<Vec<String>> {
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    remember_at(&path(), &[fact.to_string()], &today).map(|(_, closed)| closed)
+    remember_at(&path(), &[fact.to_string()], &today, SOURCE_YOU_SAID).map(|(_, closed)| closed)
 }
 
 /// The heading over facts that stopped being true; its lines (`* <fact>
@@ -193,7 +377,7 @@ pub fn subject(fact: &str) -> Option<String> {
 /// Adds each fact the file doesn't have yet; how many it added.
 pub fn remember_all(new: &[String]) -> std::io::Result<usize> {
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    remember_at(&path(), new, &today).map(|(n, _)| n)
+    remember_at(&path(), new, &today, SOURCE_IMPORTED).map(|(n, _)| n)
 }
 
 /// What the file says now: empty when there's none yet, an error when it is
@@ -323,9 +507,10 @@ pub fn apply(text: &str, new: &[String], today: &str) -> (Vec<String>, Vec<(Stri
 }
 
 fn remember_at(
-    p: &std::path::Path,
+    p: &Path,
     new: &[String],
     today: &str,
+    source: &str,
 ) -> std::io::Result<(usize, Vec<String>)> {
     let text = read(p)?;
     let (lines, done) = apply(&text, new, today);
@@ -343,7 +528,26 @@ fn remember_at(
     f.sync_all()?;
     drop(f);
     std::fs::rename(tmp, p)?;
-    let closed = done.iter().flat_map(|(_, c)| c.clone()).collect();
+    let closed: Vec<String> = done.iter().flat_map(|(_, c)| c.clone()).collect();
+    if crate::features::on("memory-provenance") {
+        let mp = meta_path_for(p);
+        let mut meta = load_meta(&mp);
+        for c in &closed {
+            meta.remove(c);
+        }
+        let now = chrono::Utc::now().timestamp();
+        for (fact, _) in &done {
+            meta.insert(
+                fact.clone(),
+                FactMeta {
+                    added: now,
+                    source: source.to_string(),
+                    until: None,
+                },
+            );
+        }
+        let _ = save_meta(&mp, &meta);
+    }
     Ok((done.len(), closed))
 }
 
@@ -413,16 +617,23 @@ mod tests {
             std::process::id(),
             rand::random::<u32>()
         ));
-        remember_at(&p, &["I use fish".into()], "2026-11-23").unwrap();
+        remember_at(&p, &["I use fish".into()], "2026-11-23", SOURCE_YOU_SAID).unwrap();
         std::fs::write(p.with_extension("md.tmp"), "# What FRIDAY rem").unwrap();
         assert_eq!(facts(&read(&p).unwrap()), vec!["I use fish".to_string()]);
-        remember_at(&p, &["I live in Lisbon".into()], "2026-11-23").unwrap();
+        remember_at(
+            &p,
+            &["I live in Lisbon".into()],
+            "2026-11-23",
+            SOURCE_YOU_SAID,
+        )
+        .unwrap();
         assert_eq!(
             facts(&read(&p).unwrap()),
             vec!["I use fish".to_string(), "I live in Lisbon".to_string()]
         );
         assert!(!p.with_extension("md.tmp").exists());
         let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_file(meta_path_for(&p));
     }
 
     #[test]
@@ -454,22 +665,29 @@ mod tests {
             remember_at(
                 &p,
                 &["a fact".into(), "A FACT".into(), "two".into()],
-                "2026-11-23"
+                "2026-11-23",
+                SOURCE_IMPORTED,
             )
             .unwrap()
             .0,
             2
         );
-        assert_eq!(remember_at(&p, &["two".into()], "2026-11-23").unwrap().0, 0);
+        assert_eq!(
+            remember_at(&p, &["two".into()], "2026-11-23", SOURCE_IMPORTED)
+                .unwrap()
+                .0,
+            0
+        );
         let text = std::fs::read_to_string(&p).unwrap();
         assert_eq!(facts(&text), vec!["a fact".to_string(), "two".to_string()]);
         assert!(text.starts_with("# What FRIDAY remembers"));
         // A file that can't be read is never written over.
         let odd = [0xff, 0xfe, b'-', 0, b' ', 0];
         std::fs::write(&p, odd).unwrap();
-        assert!(remember_at(&p, &["three".into()], "2026-11-23").is_err());
+        assert!(remember_at(&p, &["three".into()], "2026-11-23", SOURCE_IMPORTED).is_err());
         assert_eq!(std::fs::read(&p).unwrap(), odd);
         let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_file(meta_path_for(&p));
         assert!(!too_long(&["short".into()]));
         assert!(too_long(&vec!["x".repeat(100); 20]));
     }
@@ -489,10 +707,22 @@ mod tests {
             "# mine\n- I live in Chennai\n- my editor is Helix\n- I use fish\n",
         )
         .unwrap();
-        let (n, closed) = remember_at(&p, &["I moved to Pune".into()], "2026-11-23").unwrap();
+        let (n, closed) = remember_at(
+            &p,
+            &["I moved to Pune".into()],
+            "2026-11-23",
+            SOURCE_YOU_SAID,
+        )
+        .unwrap();
         assert_eq!((n, closed), (1, vec!["I live in Chennai".to_string()]));
-        remember_at(&p, &["my editor is Zed".into()], "2026-12-01").unwrap();
-        remember_at(&p, &["I have a cat".into()], "2026-12-02").unwrap();
+        remember_at(
+            &p,
+            &["my editor is Zed".into()],
+            "2026-12-01",
+            SOURCE_YOU_SAID,
+        )
+        .unwrap();
+        remember_at(&p, &["I have a cat".into()], "2026-12-02", SOURCE_YOU_SAID).unwrap();
         let text = std::fs::read_to_string(&p).unwrap();
         // Only what is true now goes with an ask; the old facts stay, dated.
         assert_eq!(
@@ -510,6 +740,7 @@ mod tests {
             "{text}"
         );
         let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_file(meta_path_for(&p));
     }
 
     #[test]
@@ -536,5 +767,95 @@ mod tests {
             ),
             vec!["I use fish"]
         );
+    }
+
+    #[test]
+    fn context_line_skips_expired_keeps_unlisted_and_masks_secrets() {
+        let now = 1_800_000_000;
+        let text = "# mine\n- I live in Chennai\n- I use fish\n- my editor is Helix\n- token is sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789\n";
+        let mut meta = MetaMap::new();
+        meta.insert(
+            "I live in Chennai".into(),
+            FactMeta {
+                added: now - 1000,
+                source: SOURCE_YOU_SAID.into(),
+                until: Some(now - 10),
+            },
+        );
+        meta.insert(
+            "my editor is Helix".into(),
+            FactMeta {
+                added: now - 500,
+                source: SOURCE_IMPORTED.into(),
+                until: Some(now + 3600),
+            },
+        );
+
+        let line = context_line_from(text, &meta, now, true).unwrap();
+        assert!(!line.contains("Chennai"), "expired skipped: {line}");
+        assert!(line.contains("I use fish"), "no entry means shown: {line}");
+        assert!(
+            line.contains("my editor is Helix"),
+            "future until still shown: {line}"
+        );
+        assert!(!line.contains("sk-ant-api03-"), "secrets masked: {line}");
+
+        // With memory-provenance off, nothing is hidden.
+        let unhidden = context_line_from(text, &meta, now, false).unwrap();
+        assert!(unhidden.contains("I live in Chennai"), "{unhidden}");
+    }
+
+    #[test]
+    fn sidecar_saves_atomically_0600_tracks_sources_and_falls_back_to_hand_edit() {
+        let dir = std::env::temp_dir().join(format!(
+            "friday-test-meta-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mem = dir.join("memory.md");
+        let meta_p = meta_path_for(&mem);
+        assert_eq!(meta_p, dir.join("memory-meta.json"));
+
+        remember_at(&mem, &["I use fish".into()], "2026-12-01", SOURCE_YOU_SAID).unwrap();
+        note_added_at(
+            &meta_p,
+            "I prefer short answers",
+            SOURCE_IMPORTED,
+            1_796_000_000,
+        )
+        .unwrap();
+        note_tidied_at(
+            &meta_p,
+            &["I use fish".into(), "I prefer short answers".into()],
+            &["I use fish".into(), "Concise answers".into()],
+            1_796_100_000,
+        )
+        .unwrap();
+
+        let loaded = load_meta(&meta_p);
+        assert_eq!(
+            loaded.get("I use fish").map(|m| m.source.as_str()),
+            Some(SOURCE_YOU_SAID)
+        );
+        assert!(!loaded.contains_key("I prefer short answers"));
+        assert_eq!(
+            loaded.get("Concise answers").map(|m| m.source.as_str()),
+            Some(SOURCE_TIDIED)
+        );
+
+        // No entry counts as "edited by hand" with the file's mtime.
+        let hand = provenance_for(&mem, &loaded, "written by me");
+        assert_eq!(hand.source, SOURCE_EDITED_BY_HAND);
+        assert!(hand.added > 0);
+        assert_eq!(hand.until, None);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&meta_p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

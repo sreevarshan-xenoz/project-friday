@@ -981,7 +981,38 @@ if grep -qF -- '- C:\notes\today is my folder' "$HOME/.config/friday/memory.md";
 printf 'my editor is Helix\n' >"$HOME/.local/state/friday/last-memories"
 bash "$F" memory used forget 1 >/dev/null
 contains "empty again" "$(bash "$F" memory used)" "No remembered facts were used in the last answer"
-rm -f "$HOME/.local/state/friday/last-memories" "$HOME/.config/friday/memory.md"
+rm -f "$HOME/.local/state/friday/last-memories" "$HOME/.config/friday/memory.md" "$HOME/.config/friday/memory-meta.json"
+
+echo "memory provenance and expiry"
+contains "help lists memory expire" "$(bash "$F" help 2>&1)" "friday memory expire"
+printf '# mine\n- I use fish\n- my editor is Helix\n' >"$HOME/.config/friday/memory.md"
+touch -d "2026-11-30 12:00:00" "$HOME/.config/friday/memory.md"
+cat >"$HOME/.config/friday/memory-meta.json" <<'EOF'
+{
+  "my editor is Helix": {
+    "added": 1796083200,
+    "source": "you said"
+  }
+}
+EOF
+list_out=$(bash "$F" memory list)
+contains "hand-edited fact shows file mtime and edited by hand" "$list_out" "    added 2026-11-30, edited by hand"
+contains "sidecar fact shows added date and source" "$list_out" "    added 2026-12-01, you said"
+contains "expire sets until without asking" "$(bash "$F" memory expire helix 7)" "Will stop using 1 line(s) with \"helix\" after 7 day(s)"
+exp_until=$(jq -r '.["my editor is Helix"].until // empty' "$HOME/.config/friday/memory-meta.json")
+[ -n "$exp_until" ] && pass "expire stored until in sidecar" || fail "expire did not set until"
+exp_date=$(date -d "@$exp_until" +%Y-%m-%d)
+contains "list shows until date" "$(bash "$F" memory list)" "    added 2026-12-01, you said, until $exp_date"
+contains "expire never clears until" "$(bash "$F" memory expire helix never)" "Cleared expiry on 1 line(s)"
+jq -e '.["my editor is Helix"] | has("until") | not' "$HOME/.config/friday/memory-meta.json" >/dev/null && pass "until cleared from sidecar" || fail "until still in sidecar"
+contains "forget removes sidecar entry too" "$(bash "$F" memory forget helix)" "Forgot 1 line(s)"
+jq -e 'has("my editor is Helix") | not' "$HOME/.config/friday/memory-meta.json" >/dev/null && pass "forgotten fact gone from sidecar" || fail "forgotten fact stayed in sidecar"
+bash "$F" feature memory-provenance off >/dev/null
+rm -f "$HOME/.config/friday/memory-meta.json"
+contains "expire is a no-op when memory-provenance is off" "$(bash "$F" memory expire fish 7)" "turned off"
+[ ! -e "$HOME/.config/friday/memory-meta.json" ] && pass "no sidecar written when memory-provenance is off" || fail "sidecar written while memory-provenance off"
+bash "$F" feature memory-provenance on >/dev/null
+rm -f "$HOME/.config/friday/memory.md" "$HOME/.config/friday/memory-meta.json"
 
 echo "friday ask --json"
 : >"$LOG"; bash "$F" ask --json --web --new "jsonq words" >/dev/null 2>&1

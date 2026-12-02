@@ -110,6 +110,7 @@ Autonomous Agent & Cognitive Loop:
   friday limit [2M|500k|off]       A monthly cap on tokens used on paid providers
   friday research <topic> [--days N]  What people said about it lately: Hacker News and GitHub, by their own scores
   friday memory [list|edit|forget <words>]  What FRIDAY remembers about you (memory.md)
+  friday memory expire <words> <days|never>  Hide a fact from asks after N days (never: clear)
   friday memory import <file> [--apply]  Bring in another assistant's notes (a preview first)
   friday secrets [status|keychain|file]  API keys in your desktop keyring, or back in friday.env
   friday desktop [status|on|off]   Let FRIDAY control your windows, apps, volume and music
@@ -764,7 +765,7 @@ friday_health() {
   fi
   journal=$( { wc -l <"$mem_dir/episodes.jsonl"; } 2>/dev/null || echo 0)
   printf '  %b Memory: %s facts you set, %s past asks in the journal (friday memory)\n' "$on" "${facts:-0}" "${journal// /}"
-  sw memory-file propose-memories memory-changes forget-everywhere
+  sw memory-file propose-memories memory-changes memory-provenance forget-everywhere
   local ai
   ai=$(timeout 8 bash "$0" local-ai status 2>/dev/null | grep '^Local AI' | head -n1 || true)
   printf '  %b %s\n' "$( [[ "$ai" == "Local AI: on,"* ]] && echo "$on" || echo "$off" )" "${ai:-Local AI: no answer in time (friday local-ai status)}"
@@ -5004,7 +5005,7 @@ friday_forget() {
       was_up=true; systemctl --user stop friday-linux-daemon 2>/dev/null || true
     fi
     rm -f "$mem_dir/episodes.jsonl" "$state_dir/conversations.json" "$state_dir/conversation" "$state_dir/lessons.jsonl" "$state_dir/thoughts.jsonl" "$state_dir/dictations.jsonl" \
-      "$(friday_memory_file)"
+      "$(friday_memory_file)" "$(friday_memory_meta_file)"
     if $was_up; then systemctl --user start friday-linux-daemon 2>/dev/null || true; fi
     echo "Deleted ${n_mem:-0} remembered things."
   fi
@@ -5012,8 +5013,24 @@ friday_forget() {
 }
 
 # memory.md: what you asked FRIDAY to remember, one "- " line each; every
-# ask carries it. `friday memory [list|edit|forget <words>|import <file> [--apply]]`.
+# ask carries it. `friday memory [list|edit|forget <words>|expire <words> <days|never>|import <file> [--apply]]`.
 friday_memory_file() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/friday/memory.md"; }
+friday_memory_meta_file() { echo "$(dirname "$(friday_memory_file)")/memory-meta.json"; }
+friday_memory_meta_drop() {
+  local meta; meta=$(friday_memory_meta_file)
+  [ -s "$meta" ] && jq -e 'type == "object"' "$meta" >/dev/null 2>&1 || return 0
+  local tmp; tmp=$(mktemp "$meta.tmp.XXXXXX")
+  if jq -Rs --slurpfile m "$meta" '
+    (split("\n") | map(select(length > 0))) as $keys
+    | ($m[0] // {})
+    | reduce $keys[] as $k (.; del(.[$k]))
+  ' >"$tmp" 2>/dev/null; then
+    chmod 0600 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$meta"
+  else
+    rm -f "$tmp"
+  fi
+}
 friday_memory() {
   local f; f=$(friday_memory_file)
   case "${1:-list}" in
@@ -5023,7 +5040,35 @@ friday_memory() {
         return 0
       fi
       echo "What FRIDAY remembers about you ($f; every ask carries it):"
-      grep '^- ' "$f"
+      if friday_feature_on memory-provenance; then
+        local meta mtime
+        meta=$(friday_memory_meta_file)
+        mtime=$(stat -c %Y "$f" 2>/dev/null || date +%s)
+        if [ -s "$meta" ] && jq -e 'type == "object"' "$meta" >/dev/null 2>&1; then
+          grep '^- ' "$f" | jq -Rrn --slurpfile m "$meta" --argjson mt "$mtime" '
+            ($m[0] // {}) as $meta
+            | inputs | . as $line
+            | (sub("^- "; "") | gsub("^\\s+|\\s+$"; "")) as $fact
+            | ($meta[$fact] // null) as $e
+            | $line,
+              if $fact == "" then empty
+              elif $e == null then "    added \($mt | strflocaltime("%Y-%m-%d")), edited by hand"
+              else "    added \((($e.added // $mt)) | strflocaltime("%Y-%m-%d")), \($e.source // "edited by hand")" + (if ($e.until // null) != null then ", until \($e.until | strflocaltime("%Y-%m-%d"))" else "" end)
+              end
+          '
+        else
+          grep '^- ' "$f" | jq -Rrn --argjson mt "$mtime" '
+            inputs | . as $line
+            | (sub("^- "; "") | gsub("^\\s+|\\s+$"; "")) as $fact
+            | $line,
+              if $fact == "" then empty
+              else "    added \($mt | strflocaltime("%Y-%m-%d")), edited by hand"
+              end
+          '
+        fi
+      else
+        grep '^- ' "$f"
+      fi
       # What stopped being true (a newer fact replaced it): kept, never sent.
       if grep -q '^## No longer true' "$f"; then echo; echo "No longer true:"; sed -n '/^## No longer true/,$p' "$f" | grep '^\* ' | sed 's/^\* /  /'; fi ;;
     edit)
@@ -5034,17 +5079,20 @@ friday_memory() {
       # `forget --exact <fact>` (the Settings page): only that whole line.
       local exact=false
       if [ "${2:-}" = --exact ]; then exact=true; shift; fi
-      local words="${*:2}" n
+      local words="${*:2}" n matched=""
       [ -n "$words" ] || { echo "usage: friday memory forget [--exact] <words in the line>" >&2; return 2; }
       # Only its "- " lines: headings and notes in the file are yours.
       if $exact; then
         n=$(L="- $words" awk '$0 == ENVIRON["L"] { n++ } END { print n + 0 }' "$f" 2>/dev/null || echo 0)
+        [ "${n:-0}" -gt 0 ] && matched="$words"
       else
-        n=$(awk -v w="${words,,}" '/^- / && index(tolower($0), w) { n++ } END { print n + 0 }' "$f" 2>/dev/null || echo 0)
+        n=$(W="${words,,}" awk '/^- / && index(tolower($0), ENVIRON["W"]) { n++ } END { print n + 0 }' "$f" 2>/dev/null || echo 0)
+        matched=$(W="${words,,}" awk '/^- / && index(tolower($0), ENVIRON["W"]) { s = substr($0, 3); gsub(/^[ \t]+|[ \t]+$/, "", s); if (s != "") print s }' "$f" 2>/dev/null || true)
       fi
       if [ "${n:-0}" -gt 0 ]; then
         if $exact; then L="- $words" awk '$0 != ENVIRON["L"]' "$f" >"$f.tmp" && mv -f "$f.tmp" "$f"
-        else awk -v w="${words,,}" '!(/^- / && index(tolower($0), w))' "$f" >"$f.tmp" && mv -f "$f.tmp" "$f"; fi
+        else W="${words,,}" awk '!(/^- / && index(tolower($0), ENVIRON["W"]))' "$f" >"$f.tmp" && mv -f "$f.tmp" "$f"; fi
+        [ -z "$matched" ] || printf '%s\n' "$matched" | friday_memory_meta_drop
         echo "Forgot $n line(s) with \"$words\"."
       else
         echo "No line of $f has \"$words\"."
@@ -5059,6 +5107,75 @@ friday_memory() {
       fi
       friday-ctl forget-everywhere --daemon-stopped "$words" || true
       if $was_up; then systemctl --user start friday-linux-daemon 2>/dev/null || true; fi ;;
+    expire)
+      shift
+      if [ "$#" -lt 2 ]; then
+        echo "usage: friday memory expire <words in the line> <days|never>" >&2; return 2
+      fi
+      local -a args=("$@")
+      local when="${args[-1]}"
+      unset 'args[-1]'
+      local words="${args[*]}"
+      [ -n "$words" ] || { echo "usage: friday memory expire <words in the line> <days|never>" >&2; return 2; }
+      if [ "$when" != never ] && ! [[ "$when" =~ ^[0-9]+$ ]]; then
+        echo "usage: friday memory expire <words in the line> <days|never>" >&2; return 2
+      fi
+      friday_feature_on memory-provenance || { echo "Memory provenance is turned off (friday feature memory-provenance on)."; return 0; }
+      local matched
+      matched=$(W="${words,,}" awk '/^- / && index(tolower($0), ENVIRON["W"]) { s = substr($0, 3); gsub(/^[ \t]+|[ \t]+$/, "", s); if (s != "") print s }' "$f" 2>/dev/null || true)
+      if [ -z "$matched" ]; then
+        echo "No line of $f has \"$words\"."
+        return 0
+      fi
+      local meta tmp n
+      meta=$(friday_memory_meta_file)
+      n=$(wc -l <<<"$matched")
+      if [ "$when" = never ]; then
+        if [ -s "$meta" ] && jq -e 'type == "object"' "$meta" >/dev/null 2>&1; then
+          mkdir -p "$(dirname "$meta")"
+          tmp=$(mktemp "$meta.tmp.XXXXXX")
+          if printf '%s\n' "$matched" | jq -Rs --slurpfile m "$meta" '
+            (split("\n") | map(select(length > 0))) as $keys
+            | ($m[0] // {})
+            | reduce $keys[] as $k (.; if has($k) then .[$k] |= del(.until) else . end)
+          ' >"$tmp" 2>/dev/null; then
+            chmod 0600 "$tmp" 2>/dev/null || true
+            mv -f "$tmp" "$meta"
+          else
+            rm -f "$tmp"
+            return 1
+          fi
+        fi
+        echo "Cleared expiry on $n line(s) with \"$words\"."
+      else
+        local now until mtime until_date
+        now=$(date +%s)
+        until=$(( now + when * 86400 ))
+        mtime=$(stat -c %Y "$f" 2>/dev/null || echo "$now")
+        mkdir -p "$(dirname "$meta")"
+        tmp=$(mktemp "$meta.tmp.XXXXXX")
+        if [ -s "$meta" ] && jq -e 'type == "object"' "$meta" >/dev/null 2>&1; then
+          printf '%s\n' "$matched" | jq -Rs --slurpfile m "$meta" --argjson until "$until" --argjson mt "$mtime" '
+            (split("\n") | map(select(length > 0))) as $keys
+            | ($m[0] // {})
+            | reduce $keys[] as $k (.; if has($k) then .[$k].until = $until else .[$k] = {added: $mt, source: "edited by hand", until: $until} end)
+          ' >"$tmp" 2>/dev/null
+        else
+          printf '%s\n' "$matched" | jq -Rs --argjson until "$until" --argjson mt "$mtime" '
+            (split("\n") | map(select(length > 0))) as $keys
+            | reduce $keys[] as $k ({}; .[$k] = {added: $mt, source: "edited by hand", until: $until})
+          ' >"$tmp" 2>/dev/null
+        fi
+        if [ $? -eq 0 ] && [ -s "$tmp" ]; then
+          chmod 0600 "$tmp" 2>/dev/null || true
+          mv -f "$tmp" "$meta"
+        else
+          rm -f "$tmp"
+          return 1
+        fi
+        until_date=$(date -d "@$until" +%Y-%m-%d 2>/dev/null || echo "$when days")
+        echo "Will stop using $n line(s) with \"$words\" after $when day(s) (until $until_date)."
+      fi ;;
     import)
       # Another assistant's notes (a CLAUDE.md, an exported memory list):
       # a preview of what would be added, then --apply adds it.
@@ -5095,6 +5212,7 @@ friday_memory() {
           # Through the environment: awk -v would turn backslashes into escapes.
           if L="- $fact" awk '$0 == ENVIRON["L"] { n++ } END { exit !n }' "$f" 2>/dev/null; then
             L="- $fact" awk '$0 != ENVIRON["L"]' "$f" >"$f.tmp" && mv -f "$f.tmp" "$f"
+            printf '%s\n' "$fact" | friday_memory_meta_drop
             echo "Forgot: $fact"
           else
             echo "\"$fact\" isn't in $f any more."
@@ -5105,7 +5223,7 @@ friday_memory() {
         *) echo "usage: friday memory used [forget <n> [the fact]]" >&2; return 2 ;;
       esac
       ;;
-    *) echo "Usage: friday memory [list|edit|forget <words>|import <file> [--apply]|tidy [apply]|used [forget <n>]]" >&2; return 2 ;;
+    *) echo "Usage: friday memory [list|edit|forget <words>|expire <words> <days|never>|import <file> [--apply]|tidy [apply]|used [forget <n>]]" >&2; return 2 ;;
   esac
 }
 
@@ -5639,6 +5757,7 @@ which-this|\"Explain this\" with nothing picked: ask whether it means the select
 dictation-cleanup|Speech drops \"um\" and \"uh\" and uses your own words (~/.config/friday/dictionary)
 propose-memories|\"I use fish …\" in a question: offer to remember it (nothing is kept unless you say so)
 memory-file|Every ask carries what you asked FRIDAY to remember (~/.config/friday/memory.md)
+memory-provenance|Each remembered fact shows when it was added and from where, and friday memory expire hides one after N days (off: no sidecar is written and nothing is hidden)
 memories-used|An answer shows which remembered facts shaped it, each with Forget
 live-web|Questions about the weather, news, scores or prices search the web without \"search\" first
 mcp-tools|Tools from MCP servers you switch on, each asked before it runs

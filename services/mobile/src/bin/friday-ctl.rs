@@ -2492,6 +2492,7 @@ async fn main() -> std::process::ExitCode {
             ),
             state,
             proposal: friday_mobile::about::tidy_path(),
+            meta: friday_mobile::about::meta_path(),
         };
         return match friday_mobile::forget::everywhere(&places, &words) {
             Ok(done) if done.is_empty() => {
@@ -3482,6 +3483,7 @@ fn memory_tidy(args: &[String]) -> Result<(), String> {
         std::fs::write(&tmp, about::with_facts(&text, &new))
             .and_then(|()| std::fs::rename(&tmp, &dest))
             .map_err(|e| format!("{}: {e}", dest.display()))?;
+        let _ = about::note_tidied(&have, &new);
         let _ = std::fs::remove_file(&proposal);
         println!(
             "Memory now holds {} facts (was {}). The old file is {}.",

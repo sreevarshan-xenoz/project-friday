@@ -14,6 +14,8 @@ pub struct Places {
     pub memory: PathBuf,
     /// memory.md's tidy proposal.
     pub proposal: PathBuf,
+    /// memory-meta.json provenance sidecar beside memory.md.
+    pub meta: PathBuf,
 }
 
 fn write(path: &Path, text: &str) -> std::io::Result<()> {
@@ -184,6 +186,24 @@ pub fn everywhere(places: &Places, words: &str) -> Result<Vec<(&'static str, usi
     {
         add("memory tidy proposal", 1);
     }
+    // Memory provenance sidecar: remove entries for forgotten facts (if a
+    // sibling memory.md still keeps a fact, e.g. --exact, leave its entry).
+    if let Ok(text) = std::fs::read_to_string(&places.meta) {
+        if let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str(&text) {
+            let kept = std::fs::read_to_string(places.meta.with_file_name("memory.md"))
+                .map(|t| crate::about::facts(&t))
+                .unwrap_or_default();
+            let before = map.len();
+            map.retain(|k, _| !has_words(&k.to_lowercase(), &w) || kept.iter().any(|f| f == k));
+            if map.len() < before
+                && serde_json::to_string_pretty(&map)
+                    .ok()
+                    .is_some_and(|s| write(&places.meta, &(s + "\n")).is_ok())
+            {
+                add("memory provenance", before - map.len());
+            }
+        }
+    }
     Ok(done)
 }
 
@@ -256,6 +276,7 @@ mod tests {
             state: s.clone(),
             memory: m.clone(),
             proposal: proposal.clone(),
+            meta: base.join("memory-meta.json"),
         };
 
         assert!(everywhere(&places, "pu").is_err(), "too short to be safe");
@@ -297,6 +318,59 @@ mod tests {
             all(s.join("thoughts.jsonl")).contains("pune"),
             "your own notes stay"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_forgotten_fact_leaves_nothing_in_the_sidecar() {
+        let base = std::env::temp_dir().join(format!(
+            "friday-forget-meta-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let (s, m) = (base.join("state"), base.join("state/memory"));
+        std::fs::create_dir_all(&m).unwrap();
+        let meta = base.join("memory-meta.json");
+        let mut map = crate::about::MetaMap::new();
+        map.insert(
+            "I live in Pune".into(),
+            crate::about::FactMeta {
+                added: 1_796_000_000,
+                source: crate::about::SOURCE_YOU_SAID.into(),
+                until: Some(1_798_000_000),
+            },
+        );
+        map.insert(
+            "I use fish".into(),
+            crate::about::FactMeta {
+                added: 1_796_000_000,
+                source: crate::about::SOURCE_IMPORTED.into(),
+                until: None,
+            },
+        );
+        crate::about::save_meta(&meta, &map).unwrap();
+
+        let places = Places {
+            state: s,
+            memory: m,
+            proposal: base.join("memory-tidy.md"),
+            meta: meta.clone(),
+        };
+        let done = everywhere(&places, "PUNE").unwrap();
+        assert_eq!(done, vec![("memory provenance", 1)]);
+
+        let after = crate::about::load_meta(&meta);
+        assert!(!after.contains_key("I live in Pune"));
+        assert!(after.contains_key("I use fish"));
+        let raw = std::fs::read_to_string(&meta).unwrap();
+        assert!(!raw.to_lowercase().contains("pune"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&meta).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 }
