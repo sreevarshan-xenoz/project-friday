@@ -2110,6 +2110,20 @@ async fn main() -> std::process::ExitCode {
         println!("{}", friday_mobile::net_ladder::run());
         return std::process::ExitCode::SUCCESS;
     }
+    // "Go back after a bad update": the steps as text; nothing is run.
+    #[cfg(target_os = "linux")]
+    if raw.first().map(String::as_str) == Some("downgrade") {
+        if !friday_mobile::features::on("downgrade-help") {
+            println!("friday downgrade is turned off (friday feature downgrade-help on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let Some(pkg) = raw.get(1) else {
+            println!("Usage: friday downgrade <package>");
+            return std::process::ExitCode::from(2);
+        };
+        println!("{}", friday_mobile::downgrade::steps(pkg));
+        return std::process::ExitCode::SUCCESS;
+    }
     // "Why is my computer slow?": one look at what is waiting and what is busy.
     if raw.first().map(String::as_str) == Some("slow") {
         if !friday_mobile::features::on("slow-why") {

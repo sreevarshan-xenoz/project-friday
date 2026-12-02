@@ -363,6 +363,10 @@ pub fn render(events: Vec<Event>, hours: i64, notes: &[String]) -> String {
             change.text.trim_start_matches("package: "),
             clock(change.ts)
         )));
+        let hint = cfg!(target_os = "linux") && crate::features::on("downgrade-help");
+        if let (true, Some(pkg)) = (hint, changed_package(&change.text)) {
+            out.push(format!("To go back: friday downgrade {pkg}"));
+        }
     }
     if !notes.is_empty() {
         out.push(String::new());
@@ -372,6 +376,20 @@ pub fn render(events: Vec<Event>, hours: i64, notes: &[String]) -> String {
         ));
     }
     out.join("\n")
+}
+
+/// The package name in "package: upgraded mesa (1 -> 2)", if it is a plain one.
+fn changed_package(text: &str) -> Option<&str> {
+    let name = text
+        .trim_start_matches("package: ")
+        .split_whitespace()
+        .nth(1)?;
+    (!name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"@._+-".contains(&b)))
+    .then_some(name)
 }
 
 /// Runs a read-only command for at most six seconds (then killed outright).
@@ -617,6 +635,15 @@ mod tests {
             said.contains("Likely: the first problem")
                 && said.contains("Timing is a clue, not proof")
         );
+        assert_eq!(
+            said.contains("To go back: friday downgrade mesa"),
+            crate::features::on("downgrade-help") && cfg!(target_os = "linux")
+        );
+        assert_eq!(
+            changed_package("package: upgraded mesa (1 -> 2)"),
+            Some("mesa")
+        );
+        assert_eq!(changed_package("package: upgraded $(x) (1 -> 2)"), None);
     }
 
     #[test]

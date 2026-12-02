@@ -160,6 +160,7 @@ Autonomous Agent & Cognitive Loop:
   friday look-into "<topic>"       Look into something in the background; one report waits in friday research inbox (answer, sources, what it could not confirm)
   friday wishes [no <id>]          What I could use to do better, from my own counts (at most one a week, only in the brief; a no is kept 30 days)
   friday self                      What I can tell you about myself, from my own records: last model, how much I do alone, what went wrong, what I remember, what I cannot see
+  friday downgrade <package>       Steps to go back to the previous version of a package (Arch); it only prints them, nothing is run
   friday net                       My internet does not work: five checks (link, router, internet, names, a secure page), the first failure named with what to try
   friday slow                      Why is my computer slow? What is waiting (processor, memory, disk), who waited most, what is busiest; it only looks
   friday tidy [apply|undo] [folder]  Sort loose files in Downloads into folders by kind: preview first, apply moves them, undo puts them back; never deletes or overwrites
@@ -5815,6 +5816,7 @@ pressure-watch|FRIDAY hears when the computer really struggles (programs waiting
 self-fix|When a harmless user service (sound, portals, notification daemons) fails FRIDAY restarts it, looks again 20 seconds later and tells you which way it went: at most twice an hour per service, never again after two restarts that did not help, never a system service, never as root, sound services wait while you are on a call; off until you run friday self-fix on; every restart is a ledger line
 power-profile|On battery or during a call FRIDAY asks power-profiles-daemon for power-saver and puts your profile back when it ends, unless you changed it meanwhile; off until you run friday power-profile on; every change is a ledger line
 research-inbox|friday look-into <topic> starts a background look that leaves one report (the short answer first, what it rests on, what it could not confirm) in friday research inbox; nothing pops up, the morning brief has one quiet line, a report goes after seven days unless you save it, five looks a day at most, never in private mode
+downgrade-help|friday downgrade <package> prints the steps to put the previous cached version of a package back (a snapshot first, pacman -U, then an IgnorePkg line), and friday why points at it after an update; it only prints, you run the steps because they need root
 net-ladder|friday net runs five quick read-only checks in order (connected, the router answers, the internet answers, names resolve, a secure page loads) and names the first that fails with what to try; its only traffic is a ping to your router and one to a public address, a name lookup and one request to example.com; it changes nothing
 boot-regression|The brief says so once when this start took 30% and at least 10 seconds longer than your usual of the last few (kernel and user space, from systemd-analyze time) and points at systemd-analyze blame; it keeps one number per start and changes nothing
 command-ledger|friday notes the name of each command you run (never what you typed after it) and the day, on this computer only; friday usage commands shows which you use and which you never have, so unused ones can be dropped
@@ -8740,6 +8742,11 @@ In three to five short lines say what you would look at, what you might change (
     # My internet does not work: the first failing step, named.
     shift
     exec friday-ctl net "$@"
+    ;;
+  downgrade)
+    # Steps to go back to the previous version of a package; prints only.
+    shift
+    exec friday-ctl downgrade "$@"
     ;;
   slow)
     # Why is my computer slow? One look, nothing changed.
