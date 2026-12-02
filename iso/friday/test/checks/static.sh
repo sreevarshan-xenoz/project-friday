@@ -76,6 +76,14 @@ unnamed=$(grep -rn -A8 'IconButton {' "$REPO_ROOT/packaging/linux/shell" --inclu
   | awk '/IconButton \{/ { if (n) print at; at = $0; n = 1; if ($0 ~ /tooltip:/) n = 0; next } /tooltip:/ { n = 0 } /^--$/ { if (n) print at; n = 0 } END { if (n) print at }' \
   | grep -v 'components/IconButton.qml' || true)
 [ -z "$unnamed" ] && pass "every icon button has a name" || fail "icon buttons with no tooltip (name): $unnamed"
+# The answer pill: every Chip there has a label (its accessible name), and
+# the card, the answer text and the follow-up box announce themselves.
+PILL="$REPO_ROOT/packaging/linux/shell/answer/AnswerPill.qml"
+chipless=$(awk '/Chip \{/ { if (open && !has) bad++; open = 1; has = ($0 ~ /text:/); next } open && /text:/ { has = 1 } /^      }$/ { if (open && !has) bad++; open = 0 } END { print bad + 0 }' "$PILL")
+[ "$chipless" = 0 ] && pass "every answer pill chip has a label" || fail "answer pill: $chipless chip(s) with no text (no accessible name)"
+for need in 'Accessible.role: Accessible.Dialog' 'Accessible.role: Accessible.StaticText' 'Accessible.role: Accessible.EditableText'; do
+  grep -qF -- "$need" "$PILL" && pass "answer pill has $need" || fail "answer pill lacks $need"
+done
 
 echo "FRIDAY Shell's look reaches Hyprland"
 F_CLI="$REPO_ROOT/packaging/linux/friday"
