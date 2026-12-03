@@ -261,6 +261,11 @@ PanelWindow {
           primary: card.followUpOpen
           onClicked: { card.followUpOpen = true; followUp.forceActiveFocus(); }
         }
+        Chip {
+          visible: Config.featureOn("keep-earlier-answer") && Answer.hasEarlier
+          text: Answer.showingEarlier ? "Newer answer" : "Earlier answer"
+          onClicked: { Answer.toggleEarlier(); quiet.restart(); }
+        }
         Chip { visible: card.moreOpen; icon: Icons.history; text: "Full answer"; onClicked: Answer.openFull() }
         Chip { visible: card.moreOpen; icon: Icons.restart; text: "Ask again"; onClicked: { Answer.askAgain(); Answer.dismiss(); } }
         Chip {
