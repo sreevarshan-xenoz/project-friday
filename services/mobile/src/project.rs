@@ -142,11 +142,7 @@ fn resolve_named(state_dir: &Path, workspaces: &Path, goal: &str) -> Option<Path
 }
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
+    let mut child = friday_actions::safe_git::safe_git(dir, args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
