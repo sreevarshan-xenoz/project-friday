@@ -2986,6 +2986,25 @@ dk=$(HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor 2>&1 || true)
 contains "doctor warns about the clash" "$dk" "something else is bound to Super+Alt+V, Super+Y too"
 rm -f "$S/hyprctl"
 
+echo "hotkey recovery (friday binds repair, doctor line per bind)"
+cat >"$S/hyprctl" <<'HYPR'
+#!/bin/bash
+[[ "$*" == "binds -j" ]] && echo '[{"modmask":64,"key":"Y","description":"FRIDAY: Ask","release":false},{"modmask":72,"key":"Y","description":"FRIDAY: Ask about selected text","release":false}]'
+exit 0
+HYPR
+chmod +x "$S/hyprctl"
+cat >"$S/friday-binds.lua" <<'LUA'
+hl.bind("SUPER + CTRL + Y", hl.dsp.exec_cmd("friday ask --screen"), { description = "FRIDAY: Ask about the screen" })
+LUA
+br=$(FRIDAY_HYPR_LUA="$S/friday-binds.lua" bash "$F" binds repair)
+contains "binds repair names the missing key" "$br" "Not bound: Super+Ctrl+Y"
+contains "and prints the line to add" "$br" 'hl.bind("SUPER + CTRL + Y"'
+[[ "$br" != *"Super+Alt+Y"* ]] && pass "a bound key isn't listed" || fail "binds repair lists a bound key"
+dk=$(HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor 2>&1 || true)
+contains "doctor says a bound key is present" "$dk" "Super+Y: present"
+contains "doctor says a missing key and the command" "$dk" "Super+Ctrl+Y: missing: run \`friday binds repair\`"
+rm -f "$S/hyprctl" "$S/friday-binds.lua"
+
 echo "config-guard (Hyprland last-good copy and revert)"
 cat >"$S/hyprctl" <<STUB
 #!/bin/bash

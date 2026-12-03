@@ -41,6 +41,7 @@ _friday() {
     'tasks:Standing tasks (every morning ...): list, pause, delete, turn off'
     'desktop:Let FRIDAY control your windows, apps, volume and music'
     'keys:Add FRIDAY keys from a newer version to your key file'
+    'binds:Show the line to add for each FRIDAY key that is not bound'
     'context:Share screen context with the assistant'
     'daemon:Control the friday-linux-daemon service'
     'create-skill:Create a new skill template'
@@ -76,6 +77,7 @@ _friday() {
     tasks)    _values 'action' list --json pause resume delete status on off ;;
     desktop)  _values 'action' status on off ;;
     keys)     _values 'action' update ;;
+    binds)    _values 'action' repair ;;
     connect|disconnect) _values 'account' claude codex agy cline hermes ;;
     private)  _values 'action' status on off ;;
     local-ai) _values 'action' summary presets install status order bench off ;;
