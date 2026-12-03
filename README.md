@@ -20,14 +20,14 @@ A desktop assistant for Linux and Windows. Free AI models out of the box, and yo
 </p>
 
 <p align="center">
-  <img src="docs/assets/mascots/crew.png" alt="FRIDAY's six desktop pets: Mote, Bolt, Ferro, Iris, Kiri and Nox" width="760">
+  <img src="docs/assets/mascots/crew.gif" alt="FRIDAY's six desktop pets, animated: Mote, Bolt, Ferro, Iris, Kiri and Nox" width="760">
 </p>
 
 <!-- A short demo clip goes here once it is recorded. -->
 
 ## In ten seconds
 
-<img align="right" src="docs/assets/mascots/mote.png" alt="Mote" width="150">
+<img align="right" src="docs/assets/mascots/mote-think.gif" alt="Mote thinking" width="150">
 
 | You want to… | Press (Linux) | Press (Windows) |
 |---|---|---|
@@ -61,7 +61,7 @@ Then press the key. More detail in [the reference](docs/REFERENCE.md#installatio
 
 ## What it can do
 
-<img align="right" src="docs/assets/mascots/kiri.png" alt="Kiri" width="130">
+<img align="right" src="docs/assets/mascots/kiri-happy.gif" alt="Kiri, happy" width="130">
 
 - **Ask about your screen or selection**, with a one-time OK for a screenshot. "What is on my screen?" works in plain words.
 - **Explain errors, rewrite text, summarise pages**: the key knows which app you are in and suggests what fits.
@@ -75,7 +75,7 @@ Then press the key. More detail in [the reference](docs/REFERENCE.md#installatio
 
 ## Can you trust it?
 
-<img align="right" src="docs/assets/mascots/bolt.png" alt="Bolt" width="130">
+<img align="right" src="docs/assets/mascots/bolt-happy.gif" alt="Bolt, happy" width="130">
 
 - **Four hard stops always ask**, however the request arrives. A page or file FRIDAY read cannot talk it into doing more.
 - **Private mode and `friday panic` always win.** Panic stops agents, voice, capture and routines until you turn it off.
@@ -84,18 +84,7 @@ Then press the key. More detail in [the reference](docs/REFERENCE.md#installatio
 
 ## The crew
 
-FRIDAY Shell has six desktop pets: **Mote, Bolt, Ferro, Iris, Kiri and Nox**. A new install starts with a random pet as an egg that hatches in about three days, and it lives its own small life (`friday feature pet-life off` turns that off). Meet them in [Using FRIDAY](docs/USING.md).
-
-<table align="center">
-  <tr>
-    <td align="center"><img src="docs/assets/mascots/mote.png" alt="Mote" width="100"><br><sub><b>Mote</b></sub></td>
-    <td align="center"><img src="docs/assets/mascots/bolt.png" alt="Bolt" width="100"><br><sub><b>Bolt</b></sub></td>
-    <td align="center"><img src="docs/assets/mascots/ferro.png" alt="Ferro" width="100"><br><sub><b>Ferro</b></sub></td>
-    <td align="center"><img src="docs/assets/mascots/iris.png" alt="Iris" width="100"><br><sub><b>Iris</b></sub></td>
-    <td align="center"><img src="docs/assets/mascots/kiri.png" alt="Kiri" width="100"><br><sub><b>Kiri</b></sub></td>
-    <td align="center"><img src="docs/assets/mascots/nox.png" alt="Nox" width="100"><br><sub><b>Nox</b></sub></td>
-  </tr>
-</table>
+FRIDAY Shell has six desktop pets, left to right at the top of this page: **Mote, Bolt, Ferro, Iris, Kiri and Nox**. A new install starts with a random pet as an egg that hatches in about three days, and it lives its own small life (`friday feature pet-life off` turns that off). Meet them in [Using FRIDAY](docs/USING.md).
 
 ## Help build it
 
