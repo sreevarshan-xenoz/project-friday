@@ -20,14 +20,16 @@ A desktop assistant for Linux and Windows. Free AI models out of the box, and yo
 </p>
 
 <p align="center">
-  <img src="docs/assets/mascots/crew.gif" alt="FRIDAY's six desktop pets, animated: Mote, Bolt, Ferro, Iris, Kiri and Nox" width="760">
+  <img src="docs/assets/mascots/mote.gif" alt="Mote" height="170"><img src="docs/assets/mascots/say-mote.png" alt="Mote says: Hi, I'm Mote! Press a key, ask about your screen, and I'll help." height="170">
 </p>
 
 <!-- A short demo clip goes here once it is recorded. -->
 
 ## In ten seconds
 
-<img align="right" src="docs/assets/mascots/mote-think.gif" alt="Mote thinking" width="150">
+<p>
+  <img src="docs/assets/mascots/bolt.gif" alt="Bolt" height="150"><img src="docs/assets/mascots/say-bolt.png" alt="Bolt says: Select some text, press Super+Alt+Y, and I'll explain it." height="150">
+</p>
 
 | You want to… | Press (Linux) | Press (Windows) |
 |---|---|---|
@@ -39,11 +41,19 @@ Type the question, and the answer shows up in a small card with **Copy** and **A
 
 ## Why people like it
 
+<p>
+  <img src="docs/assets/mascots/ferro.gif" alt="Ferro" height="150"><img src="docs/assets/mascots/say-ferro.png" alt="Ferro says: Free models to start. Bring your own key whenever you like." height="150">
+</p>
+
 - **Free to start, yours when you want.** Free models by default, clearly labelled. Your own key always takes precedence. Local models work too.
 - **It asks before anything risky.** Four hard stops always ask first: spending money, sending as you, deleting or overwriting, and installing or using admin rights.
 - **Your data stays yours.** Screen capture needs your OK every time, private windows are never captured, `friday private on` keeps every ask on your computer, and `friday sent` shows everything that left. No telemetry.
 
 ## Install
+
+<p>
+  <img src="docs/assets/mascots/iris.gif" alt="Iris" height="150"><img src="docs/assets/mascots/say-iris.png" alt="Iris says: One command on Arch, one installer on Windows. Then press the key." height="150">
+</p>
 
 **Arch Linux** (from the AUR)
 
@@ -61,7 +71,9 @@ Then press the key. More detail in [the reference](docs/REFERENCE.md#installatio
 
 ## What it can do
 
-<img align="right" src="docs/assets/mascots/kiri-happy.gif" alt="Kiri, happy" width="130">
+<p>
+  <img src="docs/assets/mascots/kiri.gif" alt="Kiri" height="150"><img src="docs/assets/mascots/say-kiri.png" alt="Kiri says: I can open apps, read your page and tell you why your laptop is slow." height="150">
+</p>
 
 - **Ask about your screen or selection**, with a one-time OK for a screenshot. "What is on my screen?" works in plain words.
 - **Explain errors, rewrite text, summarise pages**: the key knows which app you are in and suggests what fits.
@@ -75,22 +87,26 @@ Then press the key. More detail in [the reference](docs/REFERENCE.md#installatio
 
 ## Can you trust it?
 
-<img align="right" src="docs/assets/mascots/bolt-happy.gif" alt="Bolt, happy" width="130">
+<p>
+  <img src="docs/assets/mascots/nox.gif" alt="Nox" height="150"><img src="docs/assets/mascots/say-nox.png" alt="Nox says: I always ask before I spend, send, delete or install." height="150">
+</p>
 
 - **Four hard stops always ask**, however the request arrives. A page or file FRIDAY read cannot talk it into doing more.
 - **Private mode and `friday panic` always win.** Panic stops agents, voice, capture and routines until you turn it off.
 - **Everything that left is listed** (`friday sent`), with secrets masked, and each answer says what it sent.
 - **Open source, AGPL-3.0**, with continuous tests on every change. Report a vulnerability privately through [SECURITY.md](SECURITY.md).
 
-## The crew
-
-FRIDAY Shell has six desktop pets, left to right at the top of this page: **Mote, Bolt, Ferro, Iris, Kiri and Nox**. A new install starts with a random pet as an egg that hatches in about three days, and it lives its own small life (`friday feature pet-life off` turns that off). Meet them in [Using FRIDAY](docs/USING.md).
-
 ## Help build it
+
+<p>
+  <img src="docs/assets/mascots/mote-happy.gif" alt="Mote" height="150"><img src="docs/assets/mascots/say-mote-help.png" alt="Mote says: Want to help? Ten good first tasks are waiting for you." height="150">
+</p>
 
 Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) gets you from clone to a passing test in about fifteen minutes and lists ten good first tasks. The plan is in [docs/roadmap](docs/roadmap).
 
 If FRIDAY is useful to you, a star helps other people find it.
+
+The pets are Mote, Bolt, Ferro, Iris, Kiri and Nox. They live in FRIDAY Shell: a new install starts with a random pet as an egg that hatches in about three days, and `friday feature pet-life off` turns that life off.
 
 ## Learn more
 
