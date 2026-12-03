@@ -6,6 +6,12 @@
 <title>FRIDAY: press a key, ask your screen</title>
 <meta name="description" content="A desktop assistant for Linux and Windows. Press a key, ask about what you're looking at, get an answer. Free by default, and it tells you what it sent.">
 <meta name="theme-color" content="#0d0f13">
+<link rel="icon" type="image/svg+xml" href="img/friday.svg">
+<meta property="og:title" content="FRIDAY: press a key, ask your screen">
+<meta property="og:description" content="A desktop assistant for Linux and Windows. Free by default, and it tells you what it sent.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://sreevarshan-xenoz.github.io/project-friday/img/social.png">
+<meta name="twitter:card" content="summary_large_image">
 <style>
   /* The four palettes are the ones FRIDAY Shell ships (ember, frost, moss, dawn). */
   :root, [data-palette="ember"] {
@@ -36,6 +42,7 @@
   /* top bar */
   nav { display:flex; align-items:center; gap:20px; padding:18px 0; }
   .brand { font-weight:700; letter-spacing:.14em; color:var(--text); text-decoration:none; display:flex; align-items:center; gap:10px; }
+  .logo { display:block; border-radius:50%; }
   .orb { width:14px; height:14px; border-radius:50%; background:radial-gradient(circle at 35% 30%, var(--accent), color-mix(in srgb, var(--accent) 40%, var(--bg)) 70%); box-shadow:0 0 14px color-mix(in srgb, var(--accent) 60%, transparent); }
   nav .links { margin-left:auto; display:flex; gap:20px; align-items:center; }
   nav .links a { color:var(--subtext); text-decoration:none; font-size:.95rem; }
@@ -231,7 +238,7 @@
 <body>
 <div class="wrap">
   <nav>
-    <a class="brand" href="#top"><span class="orb"></span>FRIDAY</a>
+    <a class="brand" href="#top"><img class="logo" src="img/friday.svg" alt="" width="28" height="28">FRIDAY</a>
     <div class="links">
       <a href="#features">What it does</a>
       <a href="#phone">Phone</a>
