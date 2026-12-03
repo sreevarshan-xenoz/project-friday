@@ -122,6 +122,7 @@ Autonomous Agent & Cognitive Loop:
   friday bundles [list|install <bundle>...]  Apps for developer, gaming, productivity or
                                    creative work, installed in one go (no argument: pick)
   friday keys conflicts            FRIDAY keys that something else in Hyprland is bound to too
+  friday binds repair              Show the line to add for each FRIDAY ask key that is not bound
   friday keys update               Add FRIDAY keys from a newer version to your key file (FRIDAY OS)
   friday config-guard [save|status|diff|revert [--yes]]  Keep a last-good copy of ~/.config/hypr and revert on config errors (backs up broken files first)
   friday status | system-info      Inspect daemon state, memory, and telemetry
@@ -1023,7 +1024,17 @@ friday_doctor() {
   if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
     ok "inside a Hyprland session"
     # The key everything starts from: bound, or nothing happens on Super+Y.
-    if hyprctl binds -j 2>/dev/null | jq -e 'any(.[]; .modmask == 64 and .key == "Y" and .description == "FRIDAY: Ask")' >/dev/null 2>&1; then
+    if friday_feature_on hotkey-recovery; then
+      # One line per FRIDAY bind: bound, or how to get it back.
+      local hk_miss hk_m
+      hk_miss=$(friday_binds_missing)
+      for hk_m in Super+Y Super+Alt+Y Super+Ctrl+Y; do
+        if [[ " $hk_miss " == *" $hk_m "* ]]; then
+          if [ "$hk_m" = Super+Y ]; then bad "$hk_m: missing: run \`friday binds repair\`" "friday binds repair"; can_fix keys
+          else warn "$hk_m: missing: run \`friday binds repair\`" "friday binds repair"; fi
+        else ok "$hk_m: present"; fi
+      done
+    elif hyprctl binds -j 2>/dev/null | jq -e 'any(.[]; .modmask == 64 and .key == "Y" and .description == "FRIDAY: Ask")' >/dev/null 2>&1; then
       ok "Super+Y is bound to FRIDAY"
     else
       bad "Super+Y isn't bound to FRIDAY (pressing it does nothing)" "friday keys update, then sign in again"; can_fix keys
@@ -1804,6 +1815,40 @@ friday_keys_conflicts() {
     | [ $b[] | select(friday) | [.c, .r, .s] ] as $mine
     | $b[] | select((friday | not) and ([.c, .r, .s] as $k | $mine | index([$k])))
     | "\(.c)\t\(what)"' <<<"$binds" 2>/dev/null | sort -u || true
+}
+# FRIDAY's three ask binds that Hyprland lacks (Super+Y ...), space separated.
+friday_binds_missing() {
+  local binds m miss=""
+  binds=$(timeout 3 hyprctl binds -j 2>/dev/null) || binds="[]"
+  for m in 64:Super+Y 72:Super+Alt+Y 68:Super+Ctrl+Y; do
+    jq -e --argjson m "${m%%:*}" 'any(.[]; .modmask == $m and (.key | ascii_upcase) == "Y" and ((.description // "") | startswith("FRIDAY")))' <<<"$binds" >/dev/null 2>&1 || miss+="${m#*:} "
+  done
+  echo "${miss% }"
+}
+# `friday binds repair`: for each missing ask bind, the line to add to your
+# Hyprland key file, taken from the file the package ships. Prints only; your
+# own config is never edited.
+friday_binds() {
+  case "${1:-}" in
+    repair)
+      command -v hyprctl >/dev/null 2>&1 || { echo "Binds need Hyprland (hyprctl isn't here)."; return 1; }
+      local src="${FRIDAY_HYPR_LUA:-/usr/share/friday/hyprland/friday.lua}" miss m desc
+      miss=$(friday_binds_missing)
+      if [ -z "$miss" ]; then echo "All three FRIDAY ask keys are bound."; return 0; fi
+      echo "Not bound: $miss"
+      if [ -r "$src" ]; then
+        echo "Add these lines to your Hyprland key file (your own file isn't changed), then: hyprctl reload"
+        for m in $miss; do
+          case "$m" in
+            Super+Y) desc='"FRIDAY: Ask"' ;;
+            Super+Alt+Y) desc='"FRIDAY: Ask about selected text"' ;;
+            *) desc='"FRIDAY: Ask about the screen"' ;;
+          esac
+          grep -F "description = $desc" "$src" | sed 's/^/  /'
+        done
+      else echo "The package's key file ($src) isn't here; try: friday keys update"; fi ;;
+    *) echo "Usage: friday binds repair" >&2; return 1 ;;
+  esac
 }
 friday_keys() {
   local keys="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bindings.lua"
@@ -6005,6 +6050,7 @@ free-tiers-everywhere|Public free models you turned on answer every ask, the scr
 ui-recovery|A step that failed isn't tried again; a click that finds nothing names the closest safe control; three failures stop
 panic-key|Super+Ctrl+Shift+Escape stops agents, voice, capture and routines at once (friday panic)
 voice-vad|A small speech detector checks a piece has a voice in it before whisper runs
+hotkey-recovery|friday doctor says which FRIDAY ask key is missing and friday binds repair shows the line to add; on Windows Settings lets you pick another key when one is taken
 key-check|friday doctor says when another bind has one of FRIDAY's keys
 instant-answers|Arithmetic and unit conversions worked out here at once
 motion|FRIDAY Shell's animations: the answer card, drawers and the pulsing orb (off: everything changes at once)
@@ -8803,6 +8849,10 @@ $offer"
   keys)
     shift
     friday_keys "$@"
+    ;;
+  binds)
+    shift
+    friday_binds "$@"
     ;;
   config-guard)
     shift
