@@ -355,12 +355,15 @@ impl Tool for FilesystemCapabilityTool {
             if let Err(err) = self.gate.lock().unwrap().check_folder(path) {
                 return err;
             }
-            if let Err(err) = self
-                .gate
-                .lock()
-                .unwrap()
-                .check_if_quoted("filesystem.read", &exact)
-            {
+            let secret = crate::autonomy::is_secret_path(std::path::Path::new(path)).is_some();
+            let mut gate = self.gate.lock().unwrap();
+            let checked = if secret {
+                // Keys and saved logins: always ask, whatever the level.
+                gate.check_or_record("filesystem.read", &exact)
+            } else {
+                gate.check_if_quoted("filesystem.read", &exact)
+            };
+            if let Err(err) = checked {
                 return err;
             }
         }
