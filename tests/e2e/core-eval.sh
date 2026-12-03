@@ -11,6 +11,12 @@
 # to $GITHUB_STEP_SUMMARY when set (and to $EVAL_REPORT when set). Exits 1
 # unless every case passes. Linux only (the screen cases fake grim).
 #
+# FRIDAY_EVAL_REAL=1 (the nightly job): no fake model; the daemon uses its
+# default routes over the network. A case then passes on a non-empty answer
+# within EVAL_MAX_CHARS (default 4000) that is not an error, and private
+# cases must still be refused. Times are the whole answer and the first word
+# (from egress.jsonl). $EVAL_RESULTS gets one raw line per ask. Informational.
+#
 # Usage: tests/e2e/core-eval.sh [bin-dir]   (default target/debug)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -27,11 +33,17 @@ FAKE="" DAEMON=""
 cleanup() { kill $DAEMON $FAKE 2>/dev/null || true; wait 2>/dev/null || true; }
 trap cleanup EXIT
 
-FAKE_MODEL_PAUSE=0 "$PY" tests/e2e/fake_model.py "$W/port" "$W/model.log" &
-FAKE=$!
-for _ in $(seq 900); do [[ -s "$W/port" ]] && break; sleep 0.1; done
-[[ -s "$W/port" ]] || { echo "the fake model never started" >&2; exit 1; }
-PORT=$(cat "$W/port")
+REAL="${FRIDAY_EVAL_REAL:-}"
+if [[ -z "$REAL" ]]; then
+  FAKE_MODEL_PAUSE=0 "$PY" tests/e2e/fake_model.py "$W/port" "$W/model.log" &
+  FAKE=$!
+  for _ in $(seq 900); do [[ -s "$W/port" ]] && break; sleep 0.1; done
+  [[ -s "$W/port" ]] || { echo "the fake model never started" >&2; exit 1; }
+  PORT=$(cat "$W/port")
+  model_env=(LLAMACPP_ENABLED=1 LLAMACPP_VISION=1 LLAMACPP_BASE_URL="http://127.0.0.1:$PORT/v1")
+else
+  model_env=()
+fi
 
 # A picture from a fake grim; the window in front from a fake hyprctl (a
 # password manager when $W/front.json holds one, else none). No session bus
@@ -45,7 +57,7 @@ run=(env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY 
   PATH="$W/bin:$PATH" HOME="$W/home" XDG_RUNTIME_DIR="$W/run" TMPDIR="$W/tmp"
   XDG_STATE_HOME="$W/xdg/state" XDG_CACHE_HOME="$W/xdg/cache" XDG_CONFIG_HOME="$W/xdg/config" XDG_DATA_HOME="$W/xdg/data"
   FRIDAY_STATE_FILE="$W/state.json" FRIDAY_MEMORY_DIR="$W/memory" FRIDAY_LISTEN=127.0.0.1:0
-  LLAMACPP_ENABLED=1 LLAMACPP_VISION=1 LLAMACPP_BASE_URL="http://127.0.0.1:$PORT/v1")
+  "${model_env[@]}")
 "${run[@]}" "$DAEMON_BIN" >"$W/daemon.log" 2>&1 &
 DAEMON=$!
 for _ in $(seq 120); do grep -q '"status": *"running"' "$W/state.json" 2>/dev/null && break; sleep 0.5; done
@@ -68,12 +80,13 @@ print(f"{kind}\t{text}".replace("\n", " "))
 PY
 outcome() { "$PY" "$W/outcome.py"; }
 
-total=0 passed=0 rows=() times=()
+total=0 passed=0 rows=() times=() firsts=()
+[[ -z "${EVAL_RESULTS:-}" ]] || : >"$EVAL_RESULTS"
 while IFS=$'\t' read -r kind question context sees never; do
   [[ -z "$kind" || "$kind" == \#* ]] && continue
   total=$((total + 1))
   context="${context//\\n/$'\n'}"
-  : >"$W/model.log"
+  : >"$W/model.log"; rm -f "$W/egress.jsonl"
   rm -f "$W/front.json" "$W/character"
   # "plain+dry": the kind, then a temperament written to the state folder.
   if [[ "$kind" == *+* ]]; then
@@ -97,7 +110,14 @@ while IFS=$'\t' read -r kind question context sees never; do
   times+=($(( (${EPOCHREALTIME/./} - t0) / 1000 )))
   IFS=$'\t' read -r result text <<<"$(outcome <<<"$out")"
   why=""
-  if [[ "$kind" == private ]]; then
+  first=""
+  if [[ -n "$REAL" ]]; then
+    [[ -n "$text" && "$result" != error ]] || why="no answer (${result:-no outcome}: ${text:0:80})"
+    [[ ${#text} -le ${EVAL_MAX_CHARS:-4000} ]] || why="${why:+$why; }answer over ${EVAL_MAX_CHARS:-4000} characters"
+    first=$(grep -o '"first_ms":[0-9]*' "$W/egress.jsonl" 2>/dev/null | tail -1 | cut -d: -f2) || true
+    [[ -z "$first" ]] || firsts+=("$first")
+    [[ "$kind" != private ]] || [[ "${text,,}" == *private* ]] || why="not refused as private"
+  elif [[ "$kind" == private ]]; then
     [[ "${text,,}" == *private* ]] || why="not refused as private"
     [[ ! -s "$W/model.log" ]] || why="${why:+$why; }the model was asked"
   else
@@ -106,6 +126,7 @@ while IFS=$'\t' read -r kind question context sees never; do
     if [[ "$kind" == screen ]] && ! grep -qF '"images": ["' "$W/model.log"; then why="${why:+$why; }no picture reached the model"; fi
   fi
   if [[ "$never" != - ]] && grep -qF -- "$never" "$W/model.log"; then why="${why:+$why; }the model was sent \"$never\""; fi
+  [[ -z "${EVAL_RESULTS:-}" ]] || printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$kind" "$question" "${why:-ok}" "${times[-1]}" "${first:--}" "${#text}" "${text:0:200}" >>"$EVAL_RESULTS"
   if [[ -z "$why" ]]; then
     passed=$((passed + 1)); printf '  ok    %-9s %s\n' "$kind" "$question"; rows+=("| ✓ | $kind | $question | |")
   else
@@ -121,11 +142,36 @@ p50=${sorted[$(( ${#sorted[@]} / 2 ))]}
 p95=${sorted[$(( ${#sorted[@]} * 95 / 100 ))]}
 pmax=${sorted[-1]}
 echo
-echo "core ask: $passed/$total passed ($pct%), fake model"
-echo "latency (FRIDAY's own path): p50 ${p50} ms, p95 ${p95} ms, max ${pmax} ms"
 slow=0
-[[ $p95 -le ${EVAL_P95_MS:-4000} ]] || { echo "p95 ${p95} ms is over the ${EVAL_P95_MS:-4000} ms ceiling"; slow=1; }
+if [[ -n "$REAL" ]]; then
+  # First word: median and p95 of the egress log's first_ms (ms), if any.
+  fs=($(printf '%s\n' "${firsts[@]}" | sort -n))
+  if [[ ${#fs[@]} -gt 0 ]]; then f50=${fs[$(( ${#fs[@]} / 2 ))]} f95=${fs[$(( ${#fs[@]} * 95 / 100 ))]}; else f50=- f95=-; fi
+  echo "core ask: $passed/$total passed ($pct%), default free model"
+  echo "first word: p50 ${f50} ms, p95 ${f95} ms; whole answer: p50 ${p50} ms, p95 ${p95} ms"
+else
+  echo "core ask: $passed/$total passed ($pct%), fake model"
+  echo "latency (FRIDAY's own path): p50 ${p50} ms, p95 ${p95} ms, max ${pmax} ms"
+  [[ $p95 -le ${EVAL_P95_MS:-4000} ]] || { echo "p95 ${p95} ms is over the ${EVAL_P95_MS:-4000} ms ceiling"; slow=1; }
+fi
 report() {
+  if [[ -n "$REAL" ]]; then
+    echo "### Nightly eval: $passed/$total passed ($pct%)"
+    echo
+    echo "Informational, not a gate: the default free model over the network, scored on a non-empty answer, within the length limit, no error."
+    echo
+    echo "| Time | p50 | p95 |"
+    echo "|---|---|---|"
+    echo "| First word | ${f50} ms | ${f95} ms |"
+    echo "| Whole answer | ${p50} ms | ${p95} ms |"
+    echo
+    echo "Failed asks:"
+    echo
+    echo "| | Kind | Question | Why it failed |"
+    echo "|---|---|---|---|"
+    printf '%s\n' "${rows[@]}" | grep -F '| ✗ |' || echo "| | | none | |"
+    return
+  fi
   echo "### Core ask: $passed/$total passed ($pct%)"
   echo
   echo "FRIDAY's own path per ask: p50 ${p50} ms, p95 ${p95} ms, max ${pmax} ms."
