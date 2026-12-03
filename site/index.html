@@ -37,7 +37,10 @@
   a { color: var(--accent); }
   a:focus-visible, button:focus-visible { outline:2px solid var(--accent); outline-offset:3px; border-radius:8px; }
   .wrap { max-width: 1040px; margin: 0 auto; padding: 0 20px; }
-  .mono { font-family: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace; }
+  /* OpenMono (SIL OFL 1.1, by Anomaly, built on Iosevka): code, keys and small labels. Licence: fonts/OFL-OpenMono.txt */
+  @font-face { font-family:"OpenMono"; src:url(fonts/OpenMono-Regular.woff2) format("woff2"); font-weight:400; font-display:swap; }
+  @font-face { font-family:"OpenMono"; src:url(fonts/OpenMono-SemiBold.woff2) format("woff2"); font-weight:600 700; font-display:swap; }
+  .mono { font-family: "OpenMono", "OpenMono", ui-monospace, Menlo, Consolas, monospace; }
 
   /* top bar */
   nav { display:flex; align-items:center; gap:20px; padding:18px 0; }
@@ -92,7 +95,7 @@
   .bar .clock { margin-left:auto; }
   .keys { display:flex; flex-wrap:wrap; gap:10px; justify-content:center; padding:20px 16px 0; }
   .key { display:flex; flex-direction:column; align-items:center; gap:6px; background:none; border:0; padding:0; cursor:pointer; color:var(--subtext); font:inherit; }
-  .keycap { font:600 .9rem ui-monospace, Menlo, Consolas, monospace; padding:9px 14px; border-radius:10px; background:var(--raised); border:1px solid var(--outline); border-bottom-width:3px; color:var(--text); transition: transform .08s, background .2s, border-color .2s; white-space:nowrap; }
+  .keycap { font:600 .9rem "OpenMono", ui-monospace, Menlo, Consolas, monospace; padding:9px 14px; border-radius:10px; background:var(--raised); border:1px solid var(--outline); border-bottom-width:3px; color:var(--text); transition: transform .08s, background .2s, border-color .2s; white-space:nowrap; }
   .key small { font-size:.78rem; }
   .key[aria-selected="true"] .keycap { background:var(--accent); border-color:color-mix(in srgb, var(--accent) 70%, #000); color:var(--on-accent); }
   .key[aria-selected="true"] { color:var(--text); }
@@ -159,7 +162,7 @@
 
   /* sections */
   section { padding: 72px 0 0; }
-  .eyebrow { color:var(--accent); font:600 .8rem ui-monospace, Menlo, Consolas, monospace; letter-spacing:.14em; text-transform:uppercase; margin:0 0 10px; }
+  .eyebrow { color:var(--accent); font:600 .8rem "OpenMono", ui-monospace, Menlo, Consolas, monospace; letter-spacing:.14em; text-transform:uppercase; margin:0 0 10px; }
   h2 { font-size: clamp(1.7rem, 4vw, 2.5rem); letter-spacing:-.02em; line-height:1.15; margin:0 0 14px; }
   .sub { color:var(--subtext); max-width:40em; margin:0 0 28px; }
 
@@ -173,7 +176,7 @@
   @media (max-width: 800px) { .phone-wrap { grid-template-columns: 1fr; } .phone { margin:0 auto; } }
   .phone { width:280px; border:1px solid var(--outline); border-radius:36px; background:var(--bg); padding:14px 12px 16px; box-shadow:0 20px 60px rgba(0,0,0,.35); }
   .phone .ph-head { display:flex; align-items:center; gap:10px; padding:6px 6px 10px; border-bottom:1px solid var(--outline); }
-  .phone .ph-head b { font:600 .8rem ui-monospace, Menlo, Consolas, monospace; letter-spacing:.2em; }
+  .phone .ph-head b { font:600 .8rem "OpenMono", ui-monospace, Menlo, Consolas, monospace; letter-spacing:.2em; }
   .phone .ph-head small { display:block; color:var(--subtext); font-size:.72rem; }
   .phone .ph-chat { display:flex; flex-direction:column; gap:8px; padding:12px 4px; min-height:300px; }
   .phone .me, .phone .fr { max-width:85%; padding:8px 12px; font-size:.86rem; line-height:1.35; }
@@ -220,8 +223,8 @@
   @media (max-width: 800px) { .steps3 { grid-template-columns: 1fr; } }
   .steps3 div { padding:16px 18px; border-left:3px solid var(--accent); background:var(--surface); border-radius:0 14px 14px 0; color:var(--subtext); font-size:.95rem; }
   .steps3 b { color:var(--text); display:block; margin-bottom:2px; }
-  kbd { font:.88em ui-monospace, Menlo, Consolas, monospace; background:var(--raised); border:1px solid var(--outline); border-radius:6px; padding:1px 7px; white-space:nowrap; color:var(--text); }
-  code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size:.92em; }
+  kbd { font:.88em "OpenMono", ui-monospace, Menlo, Consolas, monospace; background:var(--raised); border:1px solid var(--outline); border-radius:6px; padding:1px 7px; white-space:nowrap; color:var(--text); }
+  code { font-family: "OpenMono", ui-monospace, Menlo, Consolas, monospace; font-size:.92em; }
 
   .real { display:grid; grid-template-columns: 1fr 1fr; gap:28px; align-items:center; }
   @media (max-width: 800px) { .real { grid-template-columns: 1fr; } }
