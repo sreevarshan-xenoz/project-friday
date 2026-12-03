@@ -6,7 +6,6 @@
 //! commits. Every line is a fact from git; nothing is guessed.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 /// Folders FRIDAY has seen projects in, newest knowledge last.
@@ -233,6 +232,7 @@ pub fn facts(dir: &Path) -> Option<String> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn run(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")
