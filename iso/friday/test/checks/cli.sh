@@ -888,6 +888,13 @@ contains "friday job is in the help" "$(bash "$F" help 2>&1)" "friday job"
 contains "the job workspace has its switch" "$(bash "$F" feature list 2>&1)" "job-workspace"
 out=$(bash "$F" job bogus 2>&1); contains "friday job refuses an unknown word" "$out" "Usage: friday job"
 
+echo "keep-earlier-answer switch"
+contains "keep-earlier-answer starts on" "$(bash "$F" feature keep-earlier-answer status)" "keep-earlier-answer: on"
+contains "keep-earlier-answer is listed on by default" "$(bash "$F" feature list)" "on   keep-earlier-answer"
+bash "$F" feature keep-earlier-answer off >/dev/null; contains "keep-earlier-answer turns off" "$(bash "$F" feature keep-earlier-answer status)" "keep-earlier-answer: off"
+contains "keep-earlier-answer is listed off when disabled" "$(bash "$F" feature list)" "off  keep-earlier-answer"
+bash "$F" feature keep-earlier-answer on >/dev/null; contains "keep-earlier-answer turns back on" "$(bash "$F" feature keep-earlier-answer status)" "keep-earlier-answer: on"
+
 echo "suggestions for the app you're in"
 printf '#!/bin/bash\necho "hyprctl $*" >> %q\n[[ "$*" == "activewindow -j" ]] && printf %%s "$HYPR_WIN"\nexit 0\n' "$LOG" >"$S/hyprctl"; chmod +x "$S/hyprctl"
 printf '#!/bin/bash\ncat >%q\necho "$PICK"\n' "$W/menu.txt" >"$S/fuzzel"

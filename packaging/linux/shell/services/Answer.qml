@@ -36,6 +36,18 @@ Singleton {
   // Memory facts that shaped the last answer.
   property var memories: []
 
+  // One earlier answer kept in memory for the current card when retried
+  // ("Ask again" / "Try another model"). Never written to disk, and never
+  // kept in private mode or for private/local-only answers.
+  property var _newer: null
+  property var _earlier: null
+  property bool showingEarlier: false
+  readonly property bool hasEarlier: _earlier !== null && _newer !== null
+    && Config.featureOn("keep-earlier-answer") && !Friday.privateMode
+  property var _retrySnapshot: null
+  property bool _retryPending: false
+  property bool _keepOnDismiss: false
+
   readonly property string memoriesFile: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state")
     + "/friday/last-memories"
 
@@ -73,6 +85,76 @@ Singleton {
     }
   }
 
+  function isPrivateOrLocal(meta) {
+    if (Friday.privateMode)
+      return true;
+    const m = String(meta || "");
+    return m.indexOf("Private ·") !== -1
+      || m === "Private"
+      || m.indexOf("On this computer · nothing was sent") !== -1;
+  }
+
+  function snapshotCurrent() {
+    return {
+      ok: root.ok,
+      goal: root.goal,
+      body: root.body,
+      meta: root.meta,
+      mode: root.mode,
+      served: root.served
+    };
+  }
+
+  function applySnapshot(snap) {
+    root.mode = snap.mode || "";
+    root.served = snap.served || "";
+    root.ok = snap.ok;
+    root.goal = snap.goal;
+    root.body = snap.body;
+    root.meta = snap.meta;
+  }
+
+  function clearEarlier(resetRetry) {
+    if (root.showingEarlier && root._newer)
+      root.applySnapshot(root._newer);
+    root._earlier = null;
+    root._newer = null;
+    root.showingEarlier = false;
+    if (resetRetry) {
+      root._retryPending = false;
+      root._retrySnapshot = null;
+      root._keepOnDismiss = false;
+    }
+  }
+
+  function toggleEarlier() {
+    if (!root.hasEarlier)
+      return;
+    root.showingEarlier = !root.showingEarlier;
+    root.applySnapshot(root.showingEarlier ? root._earlier : root._newer);
+  }
+
+  function prepareRetry() {
+    root._keepOnDismiss = false;
+    root._retryPending = false;
+    root._retrySnapshot = null;
+    if (!Config.featureOn("keep-earlier-answer") || !root.ok || root.goal === ""
+        || root.body === "" || root.isPrivateOrLocal(root.meta)) {
+      root.clearEarlier(false);
+      return;
+    }
+    if (root._earlier && root.isPrivateOrLocal(root._earlier.meta))
+      root._earlier = null;
+    root._retrySnapshot = {
+      displayed: root.snapshotCurrent(),
+      newer: root._newer || root.snapshotCurrent(),
+      earlier: root._earlier,
+      showingEarlier: root.showingEarlier
+    };
+    root._retryPending = true;
+    root._keepOnDismiss = true;
+  }
+
   readonly property bool visible: state !== "idle"
 
   // A goal FRIDAY starts from anywhere (Super+Y, the drawer, the CLI) opens the
@@ -81,6 +163,11 @@ Singleton {
     target: Friday
     function onWorkingChanged() {
       if (Friday.working) {
+        root._keepOnDismiss = false;
+        if (root._retryPending && root._retrySnapshot && Friday.goal !== "" && Friday.goal !== root._retrySnapshot.displayed.goal)
+          root.clearEarlier(true);
+        else if (!root._retryPending)
+          root.clearEarlier(false);
         root.state = "working";
         root.goal = Friday.goal;
         root.body = Friday.partial;
@@ -91,8 +178,26 @@ Singleton {
         settle.restart();
       }
     }
-    function onGoalChanged() { if (root.state === "working" && Friday.goal) root.goal = Friday.goal; }
+    function onGoalChanged() {
+      if (root.state === "working" && Friday.goal) {
+        if (root._retryPending && root._retrySnapshot && Friday.goal !== root._retrySnapshot.displayed.goal)
+          root.clearEarlier(true);
+        root.goal = Friday.goal;
+      }
+    }
     function onPartialChanged() { if (root.state === "working" && Friday.partial) root.body = Friday.partial; }
+    function onPrivateModeChanged() {
+      if (Friday.privateMode)
+        root.clearEarlier(true);
+    }
+  }
+
+  Connections {
+    target: Config
+    function onFeaturesOffChanged() {
+      if (!Config.featureOn("keep-earlier-answer"))
+        root.clearEarlier(true);
+    }
   }
 
   // `friday ask` hands over the answer right after the goal ends; a goal
@@ -110,6 +215,46 @@ Singleton {
 
   function show(ok, goal, body, meta, mode, served) {
     settle.stop();
+    root._keepOnDismiss = false;
+    const snap = root._retryPending ? root._retrySnapshot : null;
+    root._retryPending = false;
+    root._retrySnapshot = null;
+
+    if (snap && goal === snap.displayed.goal) {
+      if (!ok) {
+        // Retry failed or was cancelled: keep the original answer as it was.
+        root._newer = snap.earlier ? snap.newer : null;
+        root._earlier = snap.earlier;
+        root.showingEarlier = snap.showingEarlier;
+        root.applySnapshot(snap.displayed);
+        root.state = "answer";
+        root.serial++;
+        return;
+      }
+      if (Config.featureOn("keep-earlier-answer")
+          && !root.isPrivateOrLocal(meta)
+          && !root.isPrivateOrLocal(snap.displayed.meta)) {
+        root._newer = {
+          ok: ok,
+          goal: goal,
+          body: body,
+          meta: meta || "",
+          mode: mode || "",
+          served: served || ""
+        };
+        root._earlier = snap.displayed;
+        root.showingEarlier = false;
+      } else {
+        root._newer = null;
+        root._earlier = null;
+        root.showingEarlier = false;
+      }
+    } else {
+      root._newer = null;
+      root._earlier = null;
+      root.showingEarlier = false;
+    }
+
     root.mode = mode || "";
     root.served = served || "";
     root.ok = ok;
@@ -131,6 +276,11 @@ Singleton {
   }
 
   function sent(goal, text) {
+    root._keepOnDismiss = false;
+    if (root._retryPending && root._retrySnapshot && goal && goal !== root._retrySnapshot.displayed.goal)
+      root.clearEarlier(true);
+    else if (!root._retryPending)
+      root.clearEarlier(false);
     sentGiveUp.restart();
     if (root.state !== "working") {
       settle.stop();
@@ -145,9 +295,18 @@ Singleton {
     root.receipt = text;
   }
 
-  function dismiss() { root.state = "idle"; }
+  function dismiss() {
+    if (root._keepOnDismiss) {
+      root._keepOnDismiss = false;
+      root.state = "idle";
+      return;
+    }
+    root.clearEarlier(true);
+    root.state = "idle";
+  }
   // Put away by the person (Esc, the close button): the reading stops too.
   function close() {
+    root._keepOnDismiss = false;
     root.dismiss();
     Quickshell.execDetached(["friday", "say", "--stop"]);
   }
@@ -158,6 +317,7 @@ Singleton {
   // Super+Y held with voice on: shown until the words are asked. Super+Shift+Y
   // (voice typing): shown until the words are typed.
   function listening(typing) {
+    root.clearEarlier(true);
     root.listenHint = typing === true ? "let go of Super+Shift+Y to type" : "let go of Super+Y to ask";
     settle.stop();
     root.ok = true;
@@ -201,6 +361,7 @@ Singleton {
     if (q) Quickshell.execDetached(["friday", "ask", "--follow-up", q]);
   }
   function askAgain() {
+    root.prepareRetry();
     const args = ["friday", "ask"];
     if (["--selection", "--screen", "--region"].indexOf(root.mode) !== -1)
       args.push(root.mode);
@@ -220,6 +381,7 @@ Singleton {
   }
   // The same question again, answered with more care by a different model.
   function tryAnother() {
+    root.prepareRetry();
     const args = ["friday", "ask"];
     if (root.mode === "--selection") args.push("--selection");
     args.push("--another", root.served || "none/none", root.goal);
@@ -239,5 +401,11 @@ Singleton {
     function dictating(): void { root.listening(true); }
     function dictatingLatched(): void { root.listening(true); root.listenHint = "press Super+Shift+Y again to type it"; }
     function state(): string { return root.state; }
+    function body(): string { return root.body; }
+    function hasEarlier(): bool { return root.hasEarlier; }
+    function showingEarlier(): bool { return root.showingEarlier; }
+    function toggleEarlier(): void { root.toggleEarlier(); }
+    function retry(): void { root.askAgain(); root.dismiss(); }
+    function retryAnother(): void { root.tryAnother(); root.dismiss(); }
   }
 }

@@ -33,6 +33,7 @@ hear-engines in the tray list only (no Linux switch row yet)
 hedged-first-answer not on Windows yet
 hold-to-talk in the tray list only (no Linux switch row yet)
 instant-answers not on Windows yet
+keep-earlier-answer not on Windows yet
 key-check not on Windows yet
 key-pools in the tray list only (no Linux switch row yet)
 ledger in the tray list only (no Linux switch row yet)
