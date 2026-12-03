@@ -1778,14 +1778,16 @@ impl InferenceFabric {
     /// `free-tiers-everywhere` on (the default) they serve every ask like any
     /// other provider (private mode still keeps everything local); switched
     /// off, the guard: only an ask that opened the gate. A typed-in endpoint
-    /// (`custom`) always has the guard, whatever the switch says: nobody
-    /// vouches for it, so it never sees a screen, a selection or memory.
+    /// (`custom`) and apisfreellm.com always have the guard, whatever the
+    /// switch says: nobody vouches for them, so it never sees a screen, a selection or memory.
     fn fenced(&self, provider: &str) -> bool {
         self.public.contains(provider)
             && public_tier_shut(
                 self.public_off.contains(provider),
                 feature_on("free-tiers"),
-                provider == "custom" || !feature_on("free-tiers-everywhere"),
+                provider == "custom"
+                    || provider == "apisfreellm"
+                    || !feature_on("free-tiers-everywhere"),
                 public_tier_gate_open(),
             )
     }
@@ -2771,6 +2773,11 @@ impl InferenceFabric {
             fabric.set_private_mode(true);
         }
         (fabric.public, fabric.public_off) = public_tiers_from_config();
+        // apisfreellm.com is the last-resort fallback (owner, 2026-12-03): listed
+        // unless the person turned it off (`!apisfreellm`), and always fenced to
+        // a plain typed ask (see `fenced`), so it never sees a screen, selection,
+        // clipboard or memory.
+        fabric.public.insert("apisfreellm".to_string());
         let security_vault = Arc::new(SecretsVault::new());
 
         // Attempt to load dynamic model registry from workspace config file
@@ -6978,6 +6985,15 @@ mod tests {
             !unlisted.providers.contains_key("freeinference"),
             "not listed"
         );
+    }
+
+    /// apisfreellm.com is a last-resort fallback: outside an ask that opened
+    /// the typed-question gate it is always fenced, whatever else is on.
+    #[test]
+    fn apisfreellm_is_always_fenced_outside_the_typed_gate() {
+        let mut fabric = InferenceFabric::new();
+        fabric.public.insert("apisfreellm".to_string());
+        assert!(fabric.fenced("apisfreellm"));
     }
 
     /// apisfreellm.com is registered only when turned on, never on its own,
