@@ -86,6 +86,35 @@ fn lines_in(path: &Path, w: &str) -> usize {
     gone
 }
 
+/// Drops memory-refusal records whose `snippet` holds `w` (whole words, any case).
+fn refusals_in(path: &Path, w: &str) -> usize {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return 0;
+    };
+    let mut gone = 0;
+    let mut kept = String::new();
+    for l in text.lines() {
+        let matched = serde_json::from_str::<serde_json::Value>(l)
+            .ok()
+            .and_then(|v| {
+                v.get("snippet")
+                    .and_then(|s| s.as_str())
+                    .map(str::to_lowercase)
+            })
+            .is_some_and(|s| has_words(&s, w));
+        if matched {
+            gone += 1;
+        } else {
+            kept.push_str(l);
+            kept.push('\n');
+        }
+    }
+    if gone > 0 && write(path, &kept).is_err() {
+        return 0;
+    }
+    gone
+}
+
 /// Removes every copy of `words` from `places`. Returns (what, how many)
 /// for each place where something went.
 pub fn everywhere(places: &Places, words: &str) -> Result<Vec<(&'static str, usize)>, String> {
@@ -105,6 +134,10 @@ pub fn everywhere(places: &Places, words: &str) -> Result<Vec<(&'static str, usi
         lines_in(&places.memory.join("episodes.jsonl"), &w),
     );
     add("lessons", lines_in(&s.join("lessons.jsonl"), &w));
+    add(
+        "memory refusals",
+        refusals_in(&s.join("memory-refusals.jsonl"), &w),
+    );
     add("ask history", lines_in(&s.join("ask-history"), &w));
     // Conversations: a whole conversation that held it.
     let conv = s.join("conversations.json");
@@ -369,6 +402,80 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&meta).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_forgotten_fact_removes_matching_refusal_snippets_and_keeps_others() {
+        let base = std::env::temp_dir().join(format!(
+            "friday-forget-refusals-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let (s, m) = (base.join("state"), base.join("state/memory"));
+        std::fs::create_dir_all(&m).unwrap();
+        let refusals = s.join("memory-refusals.jsonl");
+        crate::memory_refusals::record_with_switch_at(
+            &refusals,
+            true,
+            100,
+            crate::memory_refusals::RefusalKind::Fact,
+            crate::memory_refusals::RefusalReason::Duplicate,
+            None,
+            Some("I live in Pune"),
+        )
+        .unwrap();
+        crate::memory_refusals::record_with_switch_at(
+            &refusals,
+            true,
+            101,
+            crate::memory_refusals::RefusalKind::Fact,
+            crate::memory_refusals::RefusalReason::Duplicate,
+            None,
+            Some("I use fish"),
+        )
+        .unwrap();
+        // Private / secret refusals have no snippet and must stay even when
+        // forgetting words that happen to appear in their reason string.
+        crate::memory_refusals::record_with_switch_at(
+            &refusals,
+            true,
+            102,
+            crate::memory_refusals::RefusalKind::Fact,
+            crate::memory_refusals::RefusalReason::Secret,
+            None,
+            Some("sk-ant-api03-PLANTED0123456789abcdefghij"),
+        )
+        .unwrap();
+
+        let places = Places {
+            state: s,
+            memory: m,
+            proposal: base.join("memory-tidy.md"),
+            meta: base.join("memory-meta.json"),
+        };
+        assert!(everywhere(&places, "secret").unwrap().is_empty());
+        let done = everywhere(&places, "pune").unwrap();
+        assert_eq!(done, vec![("memory refusals", 1)]);
+
+        let after = crate::memory_refusals::load_at(&refusals);
+        assert_eq!(after.len(), 2);
+        assert!(after
+            .iter()
+            .all(|r| r.snippet.as_deref() != Some("I live in Pune")));
+        assert!(after
+            .iter()
+            .any(|r| r.snippet.as_deref() == Some("I use fish")));
+        assert!(after
+            .iter()
+            .any(|r| r.category == crate::memory_refusals::RefusalReason::Secret));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&refusals).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
         let _ = std::fs::remove_dir_all(&base);

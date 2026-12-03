@@ -95,6 +95,13 @@ pub fn from_outside(tool: Option<&str>, ok: bool) -> bool {
     }
 }
 
+/// Whether there is an open (unfixed) lesson matching `goal` and `project`.
+pub fn has_open(path: &Path, now: i64, goal: &str, project: Option<&str>) -> bool {
+    load(path, now)
+        .iter()
+        .any(|l| l.fixed.is_none() && alike(goal, &l.goal) && l.project.as_deref() == project)
+}
+
 /// Learns from a finished goal: a failure is kept; a success closes the
 /// newest open lesson for a similar ask. `goal` and `text` must already be
 /// masked.
@@ -110,7 +117,14 @@ pub fn learn(
     if text.is_empty() {
         return Ok(());
     }
-    let mut all = load(path, now);
+    let parsed: Vec<Lesson> = std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Lesson>(l).ok())
+        .collect();
+    let (mut all, expired): (Vec<Lesson>, Vec<Lesson>) = parsed
+        .into_iter()
+        .partition(|l| (0..=KEEP_SECS).contains(&(now - l.ts)));
     if ok {
         let open = all
             .iter_mut()
@@ -135,6 +149,19 @@ pub fn learn(
             fixed: None,
             project: project.map(String::from),
         });
+    }
+    if !expired.is_empty() {
+        let refusals = path.with_file_name("memory-refusals.jsonl");
+        for l in &expired {
+            let _ = crate::memory_refusals::record_at(
+                &refusals,
+                now,
+                crate::memory_refusals::RefusalKind::Note,
+                crate::memory_refusals::RefusalReason::DeferredOrExpired,
+                Some("expired (older than 30 days)"),
+                Some(&l.goal),
+            );
+        }
     }
     save(path, &all)
 }
@@ -378,6 +405,18 @@ mod tests {
         )
         .unwrap();
         assert!(!std::fs::read_to_string(&p).unwrap().contains("nginx"));
+        let refusals = crate::memory_refusals::list_newest_first_at(
+            &p.with_file_name("memory-refusals.jsonl"),
+        );
+        assert_eq!(refusals.len(), 1);
+        assert_eq!(
+            refusals[0].category,
+            crate::memory_refusals::RefusalReason::DeferredOrExpired
+        );
+        assert_eq!(
+            refusals[0].snippet.as_deref(),
+            Some("restart the nginx service")
+        );
         // A long cause is cut.
         let long = "x".repeat(CAP * 3);
         learn(

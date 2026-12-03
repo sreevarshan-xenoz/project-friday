@@ -43,10 +43,10 @@ use friday_actions::{
 };
 use friday_core::event::{Event, EventBus};
 use friday_goal_execution::{
-    Action, AdapterTool, AdmissionVerdict, Capability, CognitiveBlackboard, CognitiveEpisode,
-    ExecutionContext, Executive, ExecutiveReport, GoalResult, GoalResultKind, MemoryJournal,
-    Observer, ResolvingWebTool, Tool, ToolResult, WebFetchProvider, WebSearchProvider, WorldState,
-    JINA_READER_PREFIX,
+    Action, AdapterTool, AdmissionReason, AdmissionVerdict, Capability, CognitiveBlackboard,
+    CognitiveEpisode, ExecutionContext, Executive, ExecutiveReport, GoalResult, GoalResultKind,
+    MemoryJournal, Observer, ResolvingWebTool, Tool, ToolResult, WebFetchProvider,
+    WebSearchProvider, WorldState, JINA_READER_PREFIX,
 };
 use friday_intelligence::InferenceFabric;
 use friday_investigation::{InvestigationEngine, LlmStrategyClient};
@@ -942,7 +942,10 @@ struct MemoryRecallTool {
 /// episode — whose description carries the fact — passes the admission gate and
 /// is stored + journaled by the Executive, so the fact enters the same
 /// persistent memory the recall tool reads.
-struct MemoryRememberTool {}
+struct MemoryRememberTool {
+    refusals: Arc<Mutex<Option<std::path::PathBuf>>>,
+    private: Arc<std::sync::atomic::AtomicBool>,
+}
 
 #[async_trait]
 impl Tool for MemoryRecallTool {
@@ -1017,30 +1020,60 @@ impl Tool for MemoryRememberTool {
         // (crate::about) as well as the episode.
         let request = friday_goal_execution::planning::goal_segment(&action.instruction);
         // Private mode leaves nothing on disk.
-        let private = std::env::var("FRIDAY_PRIVATE")
-            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let private = self.private.load(std::sync::atomic::Ordering::SeqCst)
+            || std::env::var("FRIDAY_PRIVATE")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let rpath = self
+            .refusals
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(crate::memory_refusals::default_path);
         let mut said = format!("remembered: {}", action.instruction);
-        if let Some(fact) = crate::about::fact_in(request).filter(|_| !private) {
-            match crate::about::remember(&fact) {
-                // "I moved to Pune" ends "I live in Chennai": say so.
-                Ok(closed) => {
-                    if !closed.is_empty() {
-                        said.push_str(&format!(" (no longer: {})", closed.join("; ")));
+        if let Some(fact) = crate::about::fact_in(request) {
+            if private {
+                let _ = crate::memory_refusals::record_at(
+                    &rpath,
+                    chrono::Utc::now().timestamp(),
+                    crate::memory_refusals::RefusalKind::Fact,
+                    crate::memory_refusals::RefusalReason::PrivateMode,
+                    None,
+                    None,
+                );
+            } else if fact.contains(friday_goal_execution::MASKED_PLACEHOLDER)
+                || friday_goal_execution::mask_secrets(&fact).1 > 0
+            {
+                let _ = crate::memory_refusals::record_at(
+                    &rpath,
+                    chrono::Utc::now().timestamp(),
+                    crate::memory_refusals::RefusalKind::Fact,
+                    crate::memory_refusals::RefusalReason::Secret,
+                    Some("looked like a secret"),
+                    None,
+                );
+                said = "not remembered: looked like a secret".to_string();
+            } else {
+                match crate::about::remember_with_refusals(&fact, Some(&rpath)) {
+                    // "I moved to Pune" ends "I live in Chennai": say so.
+                    Ok(closed) => {
+                        if !closed.is_empty() {
+                            said.push_str(&format!(" (no longer: {})", closed.join("; ")));
+                        }
+                        // Past what an ask carries: later facts are left out.
+                        let all = crate::about::read(&crate::about::path())
+                            .map(|t| crate::about::facts(&t))
+                            .unwrap_or_default();
+                        if crate::about::too_long(&all) && crate::features::on("memory-tidy") {
+                            let how = if cfg!(windows) {
+                                "Settings > Privacy > Tidy what FRIDAY remembers"
+                            } else {
+                                "friday memory tidy"
+                            };
+                            said.push_str(&format!(" Memory is now fuller than an ask carries, so the newest facts are left out; {how} proposes a shorter list for you to approve."));
+                        }
                     }
-                    // Past what an ask carries: later facts are left out.
-                    let all = crate::about::read(&crate::about::path())
-                        .map(|t| crate::about::facts(&t))
-                        .unwrap_or_default();
-                    if crate::about::too_long(&all) && crate::features::on("memory-tidy") {
-                        let how = if cfg!(windows) {
-                            "Settings > Privacy > Tidy what FRIDAY remembers"
-                        } else {
-                            "friday memory tidy"
-                        };
-                        said.push_str(&format!(" Memory is now fuller than an ask carries, so the newest facts are left out; {how} proposes a shorter list for you to approve."));
-                    }
+                    Err(e) => tracing::warn!("couldn't write the memory file: {e}"),
                 }
-                Err(e) => tracing::warn!("couldn't write the memory file: {e}"),
             }
         }
         ToolResult::success(said)
@@ -1979,6 +2012,9 @@ pub struct GoalRunner {
     /// Private mode (FRIDAY_PRIVATE): nothing leaves the machine, so a web
     /// search is never made.
     private_mode: bool,
+    /// Shared refusal-log path + private-mode flag for `MemoryRememberTool`.
+    remember_refusals: Arc<Mutex<Option<std::path::PathBuf>>>,
+    remember_private: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The in-flight goal the control subscriber matches `task.cancel` /
@@ -2063,6 +2099,12 @@ impl GoalRunner {
     /// Keep lessons from failed goals in `path` and bring them back for
     /// similar asks.
     pub fn with_lessons(mut self, path: std::path::PathBuf) -> Self {
+        {
+            let mut slot = self.remember_refusals.lock().unwrap();
+            if slot.is_none() {
+                *slot = Some(path.with_file_name("memory-refusals.jsonl"));
+            }
+        }
         self.lessons = Some(path);
         self
     }
@@ -2070,13 +2112,28 @@ impl GoalRunner {
     /// Answer asks about the past ("continue where we stopped") from the
     /// logs in `state_dir`.
     pub fn with_timeline(mut self, state_dir: std::path::PathBuf) -> Self {
+        *self.remember_refusals.lock().unwrap() = Some(state_dir.join("memory-refusals.jsonl"));
         self.timeline = Some(state_dir);
         self
     }
 
     pub fn with_private_mode(mut self, enabled: bool) -> Self {
         self.private_mode = enabled;
+        self.remember_private
+            .store(enabled, std::sync::atomic::Ordering::SeqCst);
         self
+    }
+
+    fn refusals_path(&self) -> std::path::PathBuf {
+        self.timeline
+            .as_ref()
+            .map(|d| d.join("memory-refusals.jsonl"))
+            .or_else(|| {
+                self.lessons
+                    .as_ref()
+                    .map(|p| p.with_file_name("memory-refusals.jsonl"))
+            })
+            .unwrap_or_else(crate::memory_refusals::default_path)
     }
 
     /// Override the page reader (tests).
@@ -2183,6 +2240,11 @@ impl GoalRunner {
         if let Some(observer) = observer {
             executive = executive.with_observer(observer);
         }
+        let remember_refusals = Arc::new(Mutex::new(None));
+        let private_mode = std::env::var("FRIDAY_PRIVATE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        let remember_private = Arc::new(std::sync::atomic::AtomicBool::new(private_mode));
         if let Some(journal) = &journal {
             // One journal, one memory: seed the Executive's episode store from
             // it and give the built-in SearchMemory capability a real tool that
@@ -2191,7 +2253,10 @@ impl GoalRunner {
             executive.register_tool(Box::new(MemoryRecallTool {
                 journal: journal.clone(),
             }));
-            executive.register_tool(Box::new(MemoryRememberTool {}));
+            executive.register_tool(Box::new(MemoryRememberTool {
+                refusals: remember_refusals.clone(),
+                private: remember_private.clone(),
+            }));
         }
 
         // The dedicated filesystem tool first: the planner's direct goals carry
@@ -2450,9 +2515,9 @@ impl GoalRunner {
             confirmation_gate,
             web_searcher: Arc::new(ChainedWebSearcher::default_chain()),
             page_reader: Arc::new(crate::page_read::DefaultPageReader::default()),
-            private_mode: std::env::var("FRIDAY_PRIVATE")
-                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-                .unwrap_or(false),
+            private_mode,
+            remember_refusals,
+            remember_private,
         }
     }
 
@@ -2942,6 +3007,69 @@ impl GoalRunner {
             exec.add_goal(composed.clone(), 0.9);
             exec.cycle(&self.workspace).await
         };
+        if !report.cancelled && !report.paused {
+            let rpath = self.refusals_path();
+            let now = chrono::Utc::now().timestamp();
+            let snip = if self.private_mode {
+                None
+            } else {
+                Some(friday_goal_execution::planning::goal_segment(&goal))
+            };
+            match report.admission_verdict {
+                Some(AdmissionVerdict::Store) | None => {}
+                Some(AdmissionVerdict::Pending(AdmissionReason::Sensitive)) => {
+                    let _ = crate::memory_refusals::record_at(
+                        &rpath,
+                        now,
+                        crate::memory_refusals::RefusalKind::Note,
+                        crate::memory_refusals::RefusalReason::Secret,
+                        Some("deferred for confirmation (looked sensitive)"),
+                        None,
+                    );
+                }
+                Some(AdmissionVerdict::Pending(_)) => {
+                    let _ = crate::memory_refusals::record_at(
+                        &rpath,
+                        now,
+                        crate::memory_refusals::RefusalKind::Note,
+                        crate::memory_refusals::RefusalReason::DeferredOrExpired,
+                        Some("deferred for confirmation"),
+                        snip,
+                    );
+                }
+                Some(AdmissionVerdict::Reject(reason)) => {
+                    let (cat, msg) = match reason {
+                        AdmissionReason::Sensitive => (
+                            crate::memory_refusals::RefusalReason::Secret,
+                            Some("looked like a secret or sensitive content"),
+                        ),
+                        AdmissionReason::Duplicate => {
+                            (crate::memory_refusals::RefusalReason::Duplicate, None)
+                        }
+                        AdmissionReason::LowImportance => (
+                            crate::memory_refusals::RefusalReason::LowConfidence,
+                            Some("low confidence (too routine to remember)"),
+                        ),
+                        AdmissionReason::Unreliable => (
+                            crate::memory_refusals::RefusalReason::LowConfidence,
+                            Some("low confidence (action failed or was unverified)"),
+                        ),
+                        AdmissionReason::NoEvidence => (
+                            crate::memory_refusals::RefusalReason::DeferredOrExpired,
+                            Some("deferred (no execution evidence to confirm)"),
+                        ),
+                    };
+                    let _ = crate::memory_refusals::record_at(
+                        &rpath,
+                        now,
+                        crate::memory_refusals::RefusalKind::Note,
+                        cat,
+                        msg,
+                        snip,
+                    );
+                }
+            }
+        }
 
         // Tools from MCP servers the person switched on (`friday mcp on`): the
         // model picks one or none, the person confirms the exact call, and its
@@ -3248,24 +3376,41 @@ impl GoalRunner {
         // A failed goal is a lesson for the next similar ask; a success
         // closes one. Errors from the provider or web search aren't about
         // the goal. Private mode leaves nothing on disk.
-        if let (Some(path), false, false, false, None, Some(r)) = (
+        if let (Some(path), false, false, None, Some(r)) = (
             &self.lessons,
-            self.private_mode,
             report.cancelled,
             report.paused,
             &pending_confirmation,
             &report.result,
         ) {
-            if !crate::lessons::from_outside(r.tool.as_deref(), r.success) {
+            let now = chrono::Utc::now().timestamp();
+            let rpath = self.refusals_path();
+            if self.private_mode {
+                if !r.success && !crate::lessons::from_outside(r.tool.as_deref(), r.success) {
+                    let _ = crate::memory_refusals::record_at(
+                        &rpath,
+                        now,
+                        crate::memory_refusals::RefusalKind::Note,
+                        crate::memory_refusals::RefusalReason::PrivateMode,
+                        None,
+                        None,
+                    );
+                }
+            } else if crate::lessons::from_outside(r.tool.as_deref(), r.success) {
+                if !r.success || crate::lessons::has_open(path, now, &goal, project.as_deref()) {
+                    let _ = crate::memory_refusals::record_at(
+                        &rpath,
+                        now,
+                        crate::memory_refusals::RefusalKind::Note,
+                        crate::memory_refusals::RefusalReason::UntrustedSource,
+                        Some("came from page or file text instead of the person"),
+                        Some(friday_goal_execution::planning::goal_segment(&goal)),
+                    );
+                }
+            } else {
                 let (text, _) = friday_goal_execution::mask_secrets(&r.text);
-                let _ = crate::lessons::learn(
-                    path,
-                    chrono::Utc::now().timestamp(),
-                    &goal,
-                    r.success,
-                    &text,
-                    project.as_deref(),
-                );
+                let _ =
+                    crate::lessons::learn(path, now, &goal, r.success, &text, project.as_deref());
             }
         }
         // Private mode leaves nothing on disk.
@@ -8593,5 +8738,43 @@ mod tests {
             mb_out.chars().count(),
             20_000 + 1 + ANSWER_CUT_NOTE.chars().count()
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn private_mode_and_sensitive_goal_record_refusals_without_content() {
+        let dir = std::env::temp_dir().join(format!(
+            "friday-goal-refusals-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = MemoryJournal::open(dir.join("episodes.jsonl")).unwrap();
+        let bus = EventBus::new();
+        let mut rx = bus.subscribe();
+        GoalRunner::with_memory(bus.clone(), journal)
+            .with_timeline(dir.clone())
+            .with_private_mode(true)
+            .start();
+
+        let _ = drive_goal(
+            &bus,
+            &mut rx,
+            json!({ "goal": "Remember that my secret word is obsidian" }),
+        )
+        .await;
+
+        let refusals_path = dir.join("memory-refusals.jsonl");
+        let raw = std::fs::read_to_string(&refusals_path).unwrap();
+        assert!(!raw.contains("obsidian"), "private/secret leaked: {raw}");
+        let list = crate::memory_refusals::list_newest_first_at(&refusals_path);
+        assert!(list.iter().all(|r| r.snippet.is_none()));
+        assert!(list
+            .iter()
+            .any(|r| r.category == crate::memory_refusals::RefusalReason::PrivateMode));
+        assert!(list
+            .iter()
+            .any(|r| r.category == crate::memory_refusals::RefusalReason::Secret));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -66,6 +66,7 @@ pub mod local_ai;
 pub mod local_docs;
 pub mod mcp_serve;
 pub mod mcp_servers;
+pub mod memory_refusals;
 pub mod model_jobs;
 pub mod net_ladder;
 pub mod offline_proof;

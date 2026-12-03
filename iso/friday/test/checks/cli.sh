@@ -86,6 +86,15 @@ if [[ "\$1" == memory && "\$2" == tidy ]]; then
   echo 'Everything fits'
   exit 0
 fi
+if [[ "\$1" == memory && "\$2" == refused ]]; then
+  printf 'friday-ctl memory refused %s\n' "\${*:3}" >> "$LOG"
+  echo 'No refused memories recorded yet.'
+  exit 0
+fi
+if [[ "\$1" == memory && "\$2" == refuse ]]; then
+  printf 'friday-ctl memory refuse %s\n' "\${*:3}" >> "$LOG"
+  exit 0
+fi
 if [[ "\$1" == tasks ]]; then
   printf 'friday-ctl-tasks %s\n' "\${*:2}" >> "$LOG"
   echo 'weather: Every morning at 7:30'
@@ -1172,6 +1181,22 @@ contains "expire is a no-op when memory-provenance is off" "$(bash "$F" memory e
 [ ! -e "$HOME/.config/friday/memory-meta.json" ] && pass "no sidecar written when memory-provenance is off" || fail "sidecar written while memory-provenance off"
 bash "$F" feature memory-provenance on >/dev/null
 rm -f "$HOME/.config/friday/memory.md" "$HOME/.config/friday/memory-meta.json"
+
+echo "memory refusals"
+contains "help lists memory refused" "$(bash "$F" help 2>&1)" "friday memory refused"
+contains "memory-refusals starts on" "$(bash "$F" feature memory-refusals status)" "memory-refusals: on"
+contains "memory-refusals is listed on by default" "$(bash "$F" feature list)" "on   memory-refusals"
+: >"$LOG"
+contains "friday memory refused calls friday-ctl" "$(bash "$F" memory refused)" "No refused memories recorded yet."
+contains "and logs the command" "$(cat "$LOG")" "friday-ctl memory refused"
+bash "$F" feature memory-refusals off >/dev/null
+contains "memory-refusals turns off" "$(bash "$F" feature memory-refusals status)" "memory-refusals: off"
+bash "$F" feature memory-refusals on >/dev/null
+contains "memory-refusals turns back on" "$(bash "$F" feature memory-refusals status)" "memory-refusals: on"
+mkdir -p "$HOME/.local/state/friday"
+printf '{"ts":1,"kind":"fact","category":"duplicate","reason":"duplicate of an existing memory","snippet":"I use fish"}\n' >"$HOME/.local/state/friday/memory-refusals.jsonl"
+bash "$F" forget memory --yes >/dev/null
+[ ! -e "$HOME/.local/state/friday/memory-refusals.jsonl" ] && pass "friday forget memory clears refusals" || fail "friday forget memory left memory-refusals.jsonl"
 
 echo "friday ask --json"
 : >"$LOG"; bash "$F" ask --json --web --new "jsonq words" >/dev/null 2>&1
