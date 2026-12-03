@@ -64,10 +64,19 @@ jobs:
           cargo build -p friday-mobile --bin friday-linux-daemon --bin friday-ctl
           bash tests/e2e/ask.sh
           bash tests/e2e/conversation.sh
+          bash tests/e2e/injection.sh
+      - name: "Chaos (informational - kill the model, unwritable state, huge answer)"
+        # Not a gate yet: the first runs showed the daemon falls back to hosted
+        # models when the local one is down, hangs with an unwritable state
+        # folder and does not cut a 1 MB answer. See docs/roadmap/chaos-findings.md.
+        continue-on-error: true
+        run: bash tests/e2e/chaos.sh
       - name: Parity (every switch on one platform only is declared in docs/parity-declared.txt)
         run: python3 tests/parity.py && git diff --exit-code docs/PARITY.md
       - name: Idle budget (the daemon at rest stays under the CPU, wakeup and memory budget)
         run: IDLE_SECS=45 bash tests/e2e/idle.sh
+      - name: Zero-poll (no new short-interval timer in the daemon; allow-list in tests/zero-poll-allow.txt)
+        run: bash tests/zero-poll.sh
       - name: Core ask eval (30 fixed asks, real daemon, fake model; pass rate in the job summary)
         run: bash tests/e2e/core-eval.sh
       - name: End-to-end hotkeys (shipped keymaps, each key's command to its answer)
@@ -423,3 +432,34 @@ jobs:
       - name: Pytest
         # Exit 5 = no tests collected (there are none yet); any real failure fails CI.
         run: uvx pytest || [ $? -eq 5 ]
+
+  audits:
+    # Non-gating: findings go to the job summary, nothing here fails CI.
+    name: Audits (shellcheck, cargo audit; non-gating)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck (packaging/linux/friday and iso/friday scripts)
+        continue-on-error: true
+        run: |
+          files=$(git ls-files packaging/linux/friday 'iso/friday/*.sh' | sort -u)
+          shellcheck --severity=warning --format=gcc $files > shellcheck.txt || true
+          {
+            echo "### shellcheck: $(wc -l < shellcheck.txt) findings (warning and above)"
+            echo '```'
+            head -20 shellcheck.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo audit
+        continue-on-error: true
+        run: |
+          cargo install --locked cargo-audit --version 0.21.2
+          cargo audit > audit.txt 2>&1 || true
+          {
+            echo "### cargo audit"
+            echo "$(grep -c '^Crate:' audit.txt || true) advisories"
+            echo '```'
+            grep -E '^(Crate|Version|Title|ID):' audit.txt | head -40
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
