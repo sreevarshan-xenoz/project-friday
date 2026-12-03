@@ -1,17 +1,17 @@
 {
   "obscura": {
     "repo": "h4ckf0r0day/obscura",
-    "version": "0.2.7",
+    "version": "0.2.8",
     "license": "Apache-2.0",
     "about": "a small headless browser FRIDAY reads web pages with (friday obscura install)",
     "assets": {
       "linux-x86_64": {
         "name": "obscura-x86_64-linux-no-render.tar.gz",
-        "sha256": "d64c8521b95bb7cd0efb479b29c88bb5cd297949f6ccf2b7cca82f40e8d26948"
+        "sha256": "e83dbb78f09245b89cca32a06a238c801d6405901539ab6b6c57a0c08e9a13bf"
       },
       "windows-x86_64": {
         "name": "obscura-x86_64-windows-no-render.zip",
-        "sha256": "a2ac7d8b08e93e3ed31f6f14cc7057d822725d3f55d91fc7992a6f2d3e0ad1b6"
+        "sha256": "0d9be793ef74ca094019bbe9c4cecf74b0365ba4abbc69b1f3cb9b2d76484b47"
       }
     },
     "smoke": {
@@ -27,17 +27,17 @@
   },
   "llmfit": {
     "repo": "AlexsJones/llmfit",
-    "version": "1.1.21",
+    "version": "1.1.22",
     "license": "MIT",
     "about": "says which local models fit this computer (friday local-ai fit)",
     "assets": {
       "linux-x86_64": {
         "name": "llmfit-v{version}-x86_64-unknown-linux-musl.tar.gz",
-        "sha256": "5cb718af4ff5b38ed128dbb484be72aded58d40068bf3b8428d0726ce9c7d748"
+        "sha256": "c92cafcf4edf214642ea141111e16091cf3c160767f16ea6bbb6d3772f709483"
       },
       "windows-x86_64": {
         "name": "llmfit-v{version}-x86_64-pc-windows-msvc.zip",
-        "sha256": "c2f98f41121d01df68eb2dd4b86c3269537c8c96d24dd22de3e07e093c329d43"
+        "sha256": "cb798f48a361beaed9e59b916cb43266407782e11816e6adc64c0e5adfb1b8c4"
       }
     },
     "smoke": {
