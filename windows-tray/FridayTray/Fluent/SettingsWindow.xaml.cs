@@ -38,7 +38,8 @@ internal sealed record SettingsActions(
     Action LocalAiChanged,
     Action StopLlama,
     Func<TimeSpan> LlamaUptime,
-    IReadOnlyDictionary<AskKind, string> Hotkeys);
+    IReadOnlyDictionary<AskKind, string> Hotkeys,
+    Func<AskKind, Chord, bool> SetHotkey);
 
 /// <summary>
 /// FRIDAY's settings: sections on the left, cards on the right. A switch takes
@@ -1361,8 +1362,57 @@ internal sealed partial class SettingsWindow : FluentWindow
             (AskKind.Selection, "Ask about the selected text"),
             (AskKind.Screen, "Ask about the screen"),
         })
+        {
             yield return Pair(label, _do.Hotkeys.TryGetValue(kind, out var key) ? key : "not available (taken by another program)");
-        yield return Note("Changing the keys is not available yet.");
+            if (AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), HotkeyChords.Feature))
+            {
+                var change = Pill("Pick another key");
+                yield return Row(change, () => RecordChord(kind, change));
+            }
+        }
+        yield return Note("To change a key, click Pick another key and press the new keys (Esc cancels). It needs Ctrl, Alt or Win and a letter or number. Windows keeps some Win combinations for itself; use Ctrl+Alt if one doesn't register.");
+    }
+
+    /// <summary>The chord picker: the next key press with modifiers becomes the new key, if it is free.</summary>
+    private void RecordChord(AskKind kind, Button button)
+    {
+        button.Content = new TextBlock { Text = "Press the new keys…" };
+        System.Windows.Input.KeyEventHandler? handler = null;
+        handler = (_, e) =>
+        {
+            var key = e.Key == System.Windows.Input.Key.System ? e.SystemKey : e.Key;
+            e.Handled = true;
+            if (key is System.Windows.Input.Key.LeftCtrl or System.Windows.Input.Key.RightCtrl or System.Windows.Input.Key.LeftAlt
+                or System.Windows.Input.Key.RightAlt or System.Windows.Input.Key.LeftShift or System.Windows.Input.Key.RightShift
+                or System.Windows.Input.Key.LWin or System.Windows.Input.Key.RWin)
+                return;
+            PreviewKeyDown -= handler;
+            if (key == System.Windows.Input.Key.Escape)
+            {
+                Show("Shortcuts");
+                return;
+            }
+            var m = System.Windows.Input.Keyboard.Modifiers;
+            uint mods = (m.HasFlag(System.Windows.Input.ModifierKeys.Windows) ? HotkeyChords.Win : 0)
+                | (m.HasFlag(System.Windows.Input.ModifierKeys.Control) ? HotkeyChords.Ctrl : 0)
+                | (m.HasFlag(System.Windows.Input.ModifierKeys.Alt) ? HotkeyChords.Alt : 0)
+                | (m.HasFlag(System.Windows.Input.ModifierKeys.Shift) ? HotkeyChords.Shift : 0);
+            var ch = key is >= System.Windows.Input.Key.A and <= System.Windows.Input.Key.Z ? (char)('A' + (key - System.Windows.Input.Key.A))
+                : key is >= System.Windows.Input.Key.D0 and <= System.Windows.Input.Key.D9 ? (char)('0' + (key - System.Windows.Input.Key.D0))
+                : '\0';
+            var chord = new Chord(mods, ch);
+            Show("Shortcuts");
+            if (!HotkeyChords.Valid(chord))
+                Said("That needs Ctrl, Alt or Win and a letter or number.");
+            else if (!_do.SetHotkey(kind, chord))
+                Said(chord.Label + " is used by another program. Try another key.");
+            else
+            {
+                ChangeEnv(env => HotkeyChords.WithChord(env, kind, chord), restart: false);
+                Show("Shortcuts");
+            }
+        };
+        PreviewKeyDown += handler;
     }
 
     private IEnumerable<UIElement> About()
