@@ -197,21 +197,67 @@ pub fn note_tidied_at(
 /// with nothing kept (or `memory-file` off). Facts whose `until` is past are
 /// skipped (unless `memory-provenance` is off).
 pub fn context_line() -> Option<String> {
-    context_line_at(&path(), &meta_path(), chrono::Utc::now().timestamp())
+    context_line_recording_at(
+        &path(),
+        &meta_path(),
+        Some(&crate::memory_refusals::default_path()),
+        chrono::Utc::now().timestamp(),
+    )
 }
 
 /// [`context_line`] against explicit paths and timestamp.
 pub fn context_line_at(mem_path: &Path, meta_path: &Path, now: i64) -> Option<String> {
+    context_line_recording_at(
+        mem_path,
+        meta_path,
+        Some(&crate::memory_refusals::default_path()),
+        now,
+    )
+}
+
+/// [`context_line_at`] recording switched-off or expired facts into `refusals_path`.
+pub fn context_line_recording_at(
+    mem_path: &Path,
+    meta_path: &Path,
+    refusals_path: Option<&Path>,
+    now: i64,
+) -> Option<String> {
+    let text = std::fs::read_to_string(mem_path).ok()?;
     if !crate::features::on("memory-file") {
+        if let Some(rp) = refusals_path.filter(|_| !facts(&text).is_empty()) {
+            let _ = crate::memory_refusals::record_once_at(
+                rp,
+                now,
+                crate::memory_refusals::RefusalKind::Fact,
+                crate::memory_refusals::RefusalReason::SwitchedOff,
+                Some("memory file is switched off (memory-file)"),
+                None,
+            );
+        }
         return None;
     }
-    let text = std::fs::read_to_string(mem_path).ok()?;
     let hide_expired = crate::features::on("memory-provenance");
     let meta = if hide_expired {
         load_meta(meta_path)
     } else {
         MetaMap::new()
     };
+    if hide_expired {
+        if let Some(rp) = refusals_path {
+            for f in facts(&text) {
+                if meta.get(&f).and_then(|m| m.until).is_some_and(|u| u <= now) {
+                    let _ = crate::memory_refusals::record_once_at(
+                        rp,
+                        now,
+                        crate::memory_refusals::RefusalKind::Fact,
+                        crate::memory_refusals::RefusalReason::DeferredOrExpired,
+                        Some("expired (past its until date)"),
+                        Some(&f),
+                    );
+                }
+            }
+        }
+    }
     context_line_from(&text, &meta, now, hide_expired)
 }
 
@@ -259,6 +305,16 @@ pub fn fact_in(request: &str) -> Option<String> {
 /// headings, code, tables, long lines, anything holding a secret, nor what
 /// `have` already says.
 pub fn importable(notes: &str, have: &[String]) -> Vec<String> {
+    importable_recording(notes, have, None, 0)
+}
+
+/// Like [`importable`], recording skipped secrets and duplicates to `refusals_path`.
+pub fn importable_recording(
+    notes: &str,
+    have: &[String],
+    refusals_path: Option<&Path>,
+    now: i64,
+) -> Vec<String> {
     let (mut listed, mut plain) = (Vec::new(), Vec::new());
     let (mut in_code, mut closed) = (false, false);
     // A file saved by Windows tools often starts with a BOM.
@@ -308,11 +364,34 @@ pub fn importable(notes: &str, have: &[String]) -> Vec<String> {
             || f.trim_end_matches(['*', '_']).ends_with(':')
             || !f.contains(' ')
             || !f.chars().any(char::is_alphabetic)
-            || friday_goal_execution::mask_secrets(&f).0 != f
         {
             continue;
         }
-        if !have.iter().chain(&out).any(|h| h.eq_ignore_ascii_case(&f)) {
+        if friday_goal_execution::mask_secrets(&f).0 != f {
+            if let Some(rp) = refusals_path {
+                let _ = crate::memory_refusals::record_at(
+                    rp,
+                    now,
+                    crate::memory_refusals::RefusalKind::Fact,
+                    crate::memory_refusals::RefusalReason::Secret,
+                    Some("looked like a secret"),
+                    None,
+                );
+            }
+            continue;
+        }
+        if have.iter().chain(&out).any(|h| h.eq_ignore_ascii_case(&f)) {
+            if let Some(rp) = refusals_path {
+                let _ = crate::memory_refusals::record_at(
+                    rp,
+                    now,
+                    crate::memory_refusals::RefusalKind::Fact,
+                    crate::memory_refusals::RefusalReason::Duplicate,
+                    Some("duplicate of an existing memory"),
+                    Some(&f),
+                );
+            }
+        } else {
             out.push(f);
         }
     }
@@ -322,8 +401,24 @@ pub fn importable(notes: &str, have: &[String]) -> Vec<String> {
 /// Adds the fact to the file (once), keeping everything else in it; the
 /// facts it replaced ("I moved to Pune" ends "I live in Chennai").
 pub fn remember(fact: &str) -> std::io::Result<Vec<String>> {
+    remember_with_refusals(fact, Some(&crate::memory_refusals::default_path()))
+}
+
+/// Adds the fact to the default file, recording duplicate refusals to `refusals_path`.
+pub fn remember_with_refusals(
+    fact: &str,
+    refusals_path: Option<&Path>,
+) -> std::io::Result<Vec<String>> {
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    remember_at(&path(), &[fact.to_string()], &today, SOURCE_YOU_SAID).map(|(_, closed)| closed)
+    remember_recording_at(
+        &path(),
+        refusals_path,
+        &[fact.to_string()],
+        &today,
+        SOURCE_YOU_SAID,
+        chrono::Utc::now().timestamp(),
+    )
+    .map(|(_, closed)| closed)
 }
 
 /// The heading over facts that stopped being true; its lines (`* <fact>
@@ -377,7 +472,15 @@ pub fn subject(fact: &str) -> Option<String> {
 /// Adds each fact the file doesn't have yet; how many it added.
 pub fn remember_all(new: &[String]) -> std::io::Result<usize> {
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    remember_at(&path(), new, &today, SOURCE_IMPORTED).map(|(n, _)| n)
+    remember_recording_at(
+        &path(),
+        Some(&crate::memory_refusals::default_path()),
+        new,
+        &today,
+        SOURCE_IMPORTED,
+        chrono::Utc::now().timestamp(),
+    )
+    .map(|(n, _)| n)
 }
 
 /// What the file says now: empty when there's none yet, an error when it is
@@ -512,8 +615,40 @@ pub fn remember_at(
     today: &str,
     source: &str,
 ) -> std::io::Result<(usize, Vec<String>)> {
+    remember_recording_at(p, None, new, today, source, chrono::Utc::now().timestamp())
+}
+
+/// Like [`remember_at`], recording skipped duplicates to `refusals_path`.
+pub fn remember_recording_at(
+    p: &std::path::Path,
+    refusals_path: Option<&Path>,
+    new: &[String],
+    today: &str,
+    source: &str,
+    now: i64,
+) -> std::io::Result<(usize, Vec<String>)> {
     let text = read(p)?;
     let (lines, done) = apply(&text, new, today);
+    if let Some(rp) = refusals_path {
+        let mut remaining: Vec<&str> = done.iter().map(|(f, _)| f.as_str()).collect();
+        for candidate in new {
+            if let Some(pos) = remaining
+                .iter()
+                .position(|a| a.eq_ignore_ascii_case(candidate))
+            {
+                remaining.remove(pos);
+            } else {
+                let _ = crate::memory_refusals::record_at(
+                    rp,
+                    now,
+                    crate::memory_refusals::RefusalKind::Fact,
+                    crate::memory_refusals::RefusalReason::Duplicate,
+                    Some("duplicate of an existing memory"),
+                    Some(candidate),
+                );
+            }
+        }
+    }
     if done.is_empty() {
         return Ok((0, Vec::new()));
     }
@@ -856,6 +991,73 @@ mod tests {
             let mode = std::fs::metadata(&meta_p).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_secret_and_expired_facts_record_refusals() {
+        let dir = std::env::temp_dir().join(format!(
+            "friday-test-about-refusals-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mem = dir.join("memory.md");
+        let meta_p = meta_path_for(&mem);
+        let refusals = dir.join("memory-refusals.jsonl");
+        let now = 1_800_000_000;
+
+        remember_recording_at(
+            &mem,
+            Some(&refusals),
+            &["I use fish".into(), "I use fish".into()],
+            "2026-12-01",
+            SOURCE_YOU_SAID,
+            now,
+        )
+        .unwrap();
+
+        let kept = importable_recording(
+            "- I use fish\n- token: sk-ant-api03-PLANTED0123456789abcdefghij\n- I live in Pune\n",
+            &["I use fish".into()],
+            Some(&refusals),
+            now + 1,
+        );
+        assert_eq!(kept, vec!["I live in Pune"]);
+
+        let mut meta = MetaMap::new();
+        meta.insert(
+            "I use fish".into(),
+            FactMeta {
+                added: now - 100,
+                source: SOURCE_YOU_SAID.into(),
+                until: Some(now - 5),
+            },
+        );
+        save_meta(&meta_p, &meta).unwrap();
+        assert!(context_line_recording_at(&mem, &meta_p, Some(&refusals), now + 2).is_none());
+        // A second read-time pass does not duplicate the expired refusal.
+        assert!(context_line_recording_at(&mem, &meta_p, Some(&refusals), now + 3).is_none());
+
+        let raw = std::fs::read_to_string(&refusals).unwrap();
+        assert!(!raw.contains("PLANTED"), "secret leaked: {raw}");
+
+        let list = crate::memory_refusals::list_newest_first_at(&refusals);
+        assert_eq!(list.len(), 4, "{list:?}");
+        assert_eq!(
+            list[0].category,
+            crate::memory_refusals::RefusalReason::DeferredOrExpired
+        );
+        assert_eq!(list[0].snippet.as_deref(), Some("I use fish"));
+        assert!(list.iter().any(|r| {
+            r.category == crate::memory_refusals::RefusalReason::Secret && r.snippet.is_none()
+        }));
+        assert_eq!(
+            list.iter()
+                .filter(|r| r.category == crate::memory_refusals::RefusalReason::Duplicate)
+                .count(),
+            2
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -64,7 +64,7 @@ Windows answer card); nothing is kept unless you click it. `friday feature
 propose-memories off` (Windows: Settings → Features) stops the offers. What FRIDAY remembers about you lives in one plain file you can read and edit,
 `~/.config/friday/memory.md` (Windows: `%APPDATA%\friday\memory.md`, or Settings → Privacy, "What FRIDAY
 remembers about you"), one `- ` line each; every ask carries it, and the line under an answer says so.
-`friday memory` lists it, `friday memory edit` opens it, `friday memory forget <words>` takes a line out, and
+`friday memory` lists it, `friday memory edit` opens it, `friday memory forget <words>` takes a line out, `friday memory refused` shows what FRIDAY chose not to keep and why (never storing secret-like or private content; `friday feature memory-refusals off` stops recording them), and
 `friday forget memory` clears it with the rest. Only "remember that …" adds a line ("remember to buy milk" doesn't), anything shaped like
 a key is masked before it goes out, and `friday feature memory-file off` stops asks carrying it.
 - Past answers are searchable in the FRIDAY drawer.

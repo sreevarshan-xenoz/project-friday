@@ -114,6 +114,7 @@ Autonomous Agent & Cognitive Loop:
   friday limit [2M|500k|off]       A monthly cap on tokens used on paid providers
   friday research <topic> [--days N]  What people said about it lately: Hacker News and GitHub, by their own scores
   friday memory [list|edit|forget <words>]  What FRIDAY remembers about you (memory.md)
+  friday memory refused             Why FRIDAY chose not to remember something, newest first
   friday memory expire <words> <days|never>  Hide a fact from asks after N days (never: clear)
   friday memory import <file> [--apply]  Bring in another assistant's notes (a preview first)
   friday secrets [status|keychain|file]  API keys in your desktop keyring, or back in friday.env
@@ -788,7 +789,7 @@ friday_health() {
   fi
   journal=$( { wc -l <"$mem_dir/episodes.jsonl"; } 2>/dev/null || echo 0)
   printf '  %b Memory: %s facts you set, %s past asks in the journal (friday memory)\n' "$on" "${facts:-0}" "${journal// /}"
-  sw memory-file propose-memories memory-changes memory-provenance forget-everywhere
+  sw memory-file propose-memories memory-changes memory-provenance memory-refusals forget-everywhere
   local ai
   ai=$(timeout 8 bash "$0" local-ai status 2>/dev/null | grep '^Local AI' | head -n1 || true)
   printf '  %b %s\n' "$( [[ "$ai" == "Local AI: on,"* ]] && echo "$on" || echo "$off" )" "${ai:-Local AI: no answer in time (friday local-ai status)}"
@@ -4588,7 +4589,7 @@ friday_memory_proposal() {
   # "I use it for work", "I run into errors" name nothing.
   case "${words[0]:-}" in ""|it|this|that|these|those|them|a|an|the|into|across|out|up|over) return 1 ;; esac
   # Nothing shaped like a key or token, word by word.
-  for w in "${words[@]}"; do ! friday_secret_shaped "$w" || return 1; done
+  for w in "${words[@]}"; do ! friday_secret_shaped "$w" || return 2; done
   case "$verb" in
     "i use") echo "you use $what" ;; "i prefer") echo "you prefer $what" ;;
     "i work with") echo "you work with $what" ;; "i'm on") echo "you're on $what" ;;
@@ -5315,7 +5316,7 @@ friday_forget() {
       was_up=true; systemctl --user stop friday-linux-daemon 2>/dev/null || true
     fi
     rm -f "$mem_dir/episodes.jsonl" "$state_dir/conversations.json" "$state_dir/conversation" "$state_dir/lessons.jsonl" "$state_dir/thoughts.jsonl" "$state_dir/dictations.jsonl" \
-      "$(friday_memory_file)" "$(friday_memory_meta_file)"
+      "$state_dir/memory-refusals.jsonl" "$(friday_memory_file)" "$(friday_memory_meta_file)"
     if $was_up; then systemctl --user start friday-linux-daemon 2>/dev/null || true; fi
     echo "Deleted ${n_mem:-0} remembered things."
   fi
@@ -5495,6 +5496,9 @@ friday_memory() {
       # Fuller than an ask carries: your AI provider proposes a shorter list;
       # `friday memory tidy apply` puts exactly that in place.
       friday-ctl memory tidy "${@:2}" ;;
+    refused)
+      # Candidates FRIDAY chose not to keep (with plain-language reasons).
+      friday-ctl memory refused "${@:2}" ;;
     used)
       local mem_file="${XDG_STATE_HOME:-$HOME/.local/state}/friday/last-memories"
       case "${2:-list}" in
@@ -5533,7 +5537,7 @@ friday_memory() {
         *) echo "usage: friday memory used [forget <n> [the fact]]" >&2; return 2 ;;
       esac
       ;;
-    *) echo "Usage: friday memory [list|edit|forget <words>|expire <words> <days|never>|import <file> [--apply]|tidy [apply]|used [forget <n>]]" >&2; return 2 ;;
+    *) echo "Usage: friday memory [list|edit|forget <words>|expire <words> <days|never>|import <file> [--apply]|tidy [apply]|refused|used [forget <n>]]" >&2; return 2 ;;
   esac
 }
 
@@ -6092,6 +6096,7 @@ dictation-cleanup|Speech drops \"um\" and \"uh\" and uses your own words (~/.con
 propose-memories|\"I use fish …\" in a question: offer to remember it (nothing is kept unless you say so)
 memory-file|Every ask carries what you asked FRIDAY to remember (~/.config/friday/memory.md)
 memory-provenance|Each remembered fact shows when it was added and from where, and friday memory expire hides one after N days (off: no sidecar is written and nothing is hidden)
+memory-refusals|Keep a short log of why FRIDAY chose not to remember something (friday memory refused)
 memories-used|An answer shows which remembered facts shaped it, each with Forget
 egress-receipt|Each answer says in one line what left this computer for it (size, provider, screenshot or not), and friday sent --last shows it
 live-web|Questions about the weather, news, scores or prices search the web without \"search\" first
@@ -8265,20 +8270,36 @@ $offer"
         fi
       fi
       # "I use fish …": offer to remember it; nothing is kept unless you say so.
-      local proposal=""
-      if $ans_ok && ! $use_selection && ! $use_screen && ! ${is_private:-false} \
-          && friday_feature_on propose-memories && proposal=$(friday_memory_proposal "$goal"); then
-        (
-          pick=$(notify-send -a FRIDAY -t 20000 -A remember="Remember" -- "FRIDAY" "Remember: $proposal?" 2>/dev/null || true)
-          if [ "$pick" = remember ]; then
-            # Said back as the person's own words, so memory keeps it as theirs.
-            mine=$(sed -e 's/^you are /I am /' -e "s/^you're /I'm /" -e 's/^you /I /' -e 's/^your /my /' <<<"$proposal")
-            if timeout 60 friday-ctl goal --wait - <<<"remember that $mine" >/dev/null 2>&1; then
-              notify-send -a FRIDAY -- "FRIDAY" "Remembered: $proposal. (friday answers search shows what FRIDAY remembers.)" 2>/dev/null || true
+      local proposal="" prop_rc=0
+      if $ans_ok; then
+        proposal=$(friday_memory_proposal "$goal") || prop_rc=$?
+        if [ "$prop_rc" -eq 2 ]; then
+          friday-ctl memory refuse fact secret >/dev/null 2>&1 || true
+        elif [ "$prop_rc" -eq 0 ] && [ -n "$proposal" ]; then
+          if ${is_private:-false}; then
+            friday-ctl memory refuse fact private >/dev/null 2>&1 || true
+          elif $use_selection || $use_screen; then
+            if $use_screen; then
+              friday-ctl memory refuse fact untrusted >/dev/null 2>&1 || true
+            else
+              friday-ctl memory refuse fact untrusted "$proposal" >/dev/null 2>&1 || true
             fi
+          elif ! friday_feature_on propose-memories; then
+            friday-ctl memory refuse fact off "$proposal" >/dev/null 2>&1 || true
+          else
+            (
+              pick=$(notify-send -a FRIDAY -t 20000 -A remember="Remember" -- "FRIDAY" "Remember: $proposal?" 2>/dev/null || true)
+              if [ "$pick" = remember ]; then
+                # Said back as the person's own words, so memory keeps it as theirs.
+                mine=$(sed -e 's/^you are /I am /' -e "s/^you're /I'm /" -e 's/^you /I /' -e 's/^your /my /' <<<"$proposal")
+                if timeout 60 friday-ctl goal --wait - <<<"remember that $mine" >/dev/null 2>&1; then
+                  notify-send -a FRIDAY -- "FRIDAY" "Remembered: $proposal. (friday answers search shows what FRIDAY remembers.)" 2>/dev/null || true
+                fi
+              fi
+            ) </dev/null >/dev/null 2>&1 &
+            disown 2>/dev/null || true
           fi
-        ) </dev/null >/dev/null 2>&1 &
-        disown 2>/dev/null || true
+        fi
       fi
       # The pill shows the whole answer and its own buttons; a notification
       # only when it isn't there, or for "Start FRIDAY", which only a

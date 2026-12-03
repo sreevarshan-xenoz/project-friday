@@ -2790,12 +2790,14 @@ async fn main() -> std::process::ExitCode {
         println!("{}", friday_mobile::usage::report(&log, since, days));
         return std::process::ExitCode::SUCCESS;
     }
-    // Another assistant's notes into memory.md: a preview first, --apply adds.
+    // Another assistant's notes into memory.md: a preview first, --apply adds;
+    // `memory refused` lists candidates FRIDAY chose not to keep.
     if raw.first().map(String::as_str) == Some("memory") {
-        let done = if raw.get(1).map(String::as_str) == Some("tidy") {
-            memory_tidy(&raw[2..])
-        } else {
-            memory_import(&raw[1..])
+        let done = match raw.get(1).map(String::as_str) {
+            Some("tidy") => memory_tidy(&raw[2..]),
+            Some("refused") => memory_refused(),
+            Some("refuse") => memory_refuse(&raw[2..]),
+            _ => memory_import(&raw[1..]),
         };
         return match done {
             Ok(()) => std::process::ExitCode::SUCCESS,
@@ -3742,8 +3744,14 @@ async fn exchange(
 /// go as quoted text: no action can come of it); the proposal is shown and
 /// kept, and `apply` puts exactly it in place, the old file kept beside it.
 fn memory_tidy(args: &[String]) -> Result<(), String> {
-    use friday_mobile::about;
+    use friday_mobile::{about, memory_refusals};
     if !friday_mobile::features::on("memory-file") || !friday_mobile::features::on("memory-tidy") {
+        let _ = memory_refusals::record(
+            memory_refusals::RefusalKind::Fact,
+            memory_refusals::RefusalReason::SwitchedOff,
+            Some("memory tidy is switched off"),
+            None,
+        );
         return Err("tidying memory is turned off (friday feature memory-tidy on)".into());
     }
     let dest = about::path();
@@ -3831,13 +3839,53 @@ fn memory_tidy(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn memory_refused() -> Result<(), String> {
+    use friday_mobile::memory_refusals;
+    if !friday_mobile::features::on("memory-refusals") {
+        println!("Memory refusal log is turned off (friday feature memory-refusals on).");
+        return Ok(());
+    }
+    let list = memory_refusals::list_newest_first_at(&memory_refusals::default_path());
+    println!("{}", memory_refusals::format_list(&list));
+    Ok(())
+}
+
+fn memory_refuse(args: &[String]) -> Result<(), String> {
+    use friday_mobile::memory_refusals::{self, RefusalKind, RefusalReason};
+    let (Some(kind_s), Some(reason_s)) = (
+        args.first().map(String::as_str),
+        args.get(1).map(String::as_str),
+    ) else {
+        return Err(
+            "usage: friday-ctl memory refuse <fact|preference|note> <reason> [snippet]".into(),
+        );
+    };
+    let kind = RefusalKind::parse(kind_s)
+        .ok_or_else(|| format!("unknown memory refusal kind: {kind_s}"))?;
+    let category = RefusalReason::parse(reason_s)
+        .ok_or_else(|| format!("unknown memory refusal reason: {reason_s}"))?;
+    let snippet = if args.len() > 2 {
+        Some(args[2..].join(" "))
+    } else {
+        None
+    };
+    memory_refusals::record(kind, category, None, snippet.as_deref())
+        .map_err(|e| format!("couldn't write memory refusal: {e}"))
+}
+
 fn memory_import(args: &[String]) -> Result<(), String> {
-    use friday_mobile::about;
+    use friday_mobile::{about, memory_refusals};
     let file = args.iter().skip(1).find(|a| !a.starts_with("--"));
     let (Some("import"), Some(file)) = (args.first().map(String::as_str), file) else {
         return Err("usage: friday-ctl memory import <file> [--apply]".into());
     };
     if !friday_mobile::features::on("memory-file") {
+        let _ = memory_refusals::record(
+            memory_refusals::RefusalKind::Fact,
+            memory_refusals::RefusalReason::SwitchedOff,
+            Some("memory file is switched off (memory-file)"),
+            None,
+        );
         return Err("the memory file is turned off (friday feature memory-file on)".into());
     }
     let apply = args.iter().any(|a| a == "--apply");
@@ -3848,7 +3896,16 @@ fn memory_import(args: &[String]) -> Result<(), String> {
     let notes = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let dest = about::path();
     let have = about::facts(&about::read(&dest).map_err(|e| format!("{}: {e}", dest.display()))?);
-    let new = about::importable(&notes, &have);
+    let new = if apply {
+        about::importable_recording(
+            &notes,
+            &have,
+            Some(&memory_refusals::default_path()),
+            chrono::Utc::now().timestamp(),
+        )
+    } else {
+        about::importable(&notes, &have)
+    };
     if new.is_empty() {
         println!("Nothing new to bring in from {file}.");
         return Ok(());

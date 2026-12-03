@@ -72,6 +72,7 @@ pub struct Targets {
     pub voice_settings: PathBuf,
     pub standing: PathBuf,
     pub private_windows: PathBuf,
+    pub refusals: Option<PathBuf>,
 }
 
 impl Targets {
@@ -83,6 +84,7 @@ impl Targets {
             voice_settings: crate::speech::voice_dir().join("settings.json"),
             standing: crate::standing::store_path(),
             private_windows: cfg.join("private-windows"),
+            refusals: Some(crate::memory_refusals::default_path()),
         }
     }
 
@@ -93,6 +95,7 @@ impl Targets {
             voice_settings: data_dir.join("voice").join("settings.json"),
             standing: state_dir.join("standing.json"),
             private_windows: config_dir.join("private-windows"),
+            refusals: Some(state_dir.join("memory-refusals.jsonl")),
         }
     }
 }
@@ -198,7 +201,12 @@ fn clean_prefixed<'a>(raw: &'a str, prefixes: &[&str]) -> &'a str {
     trimmed
 }
 
-fn check_plain(text: &str, max_len: usize) -> Result<(), String> {
+fn check_plain(
+    text: &str,
+    max_len: usize,
+    refusals: Option<&Path>,
+    now: i64,
+) -> Result<(), String> {
     if text.is_empty() {
         return Err("Please provide a non-empty answer.".into());
     }
@@ -208,6 +216,16 @@ fn check_plain(text: &str, max_len: usize) -> Result<(), String> {
         ));
     }
     if friday_goal_execution::mask_secrets(text).0 != text {
+        if let Some(rp) = refusals {
+            let _ = crate::memory_refusals::record_at(
+                rp,
+                now,
+                crate::memory_refusals::RefusalKind::Preference,
+                crate::memory_refusals::RefusalReason::Secret,
+                Some("looked like a secret"),
+                None,
+            );
+        }
         return Err("Please don't put a secret or key here.".into());
     }
     Ok(())
@@ -242,7 +260,7 @@ fn parse_quiet(raw: &str) -> Result<Option<[u32; 2]>, String> {
     Err("Please answer like 22-7 (hours, 0-23) or off.".into())
 }
 
-fn parse_private(raw: &str) -> Result<Vec<String>, String> {
+fn parse_private(raw: &str, refusals: Option<&Path>, now: i64) -> Result<Vec<String>, String> {
     let t = raw.trim();
     if matches!(t.to_lowercase().as_str(), "none" | "no" | "nothing") {
         return Ok(Vec::new());
@@ -253,7 +271,7 @@ fn parse_private(raw: &str) -> Result<Vec<String>, String> {
         if item.is_empty() {
             continue;
         }
-        check_plain(item, 120)?;
+        check_plain(item, 120, refusals, now)?;
         if !items.iter().any(|x: &String| x.eq_ignore_ascii_case(item)) {
             items.push(item.to_string());
         }
@@ -301,11 +319,18 @@ fn apply_private(path: &Path, items: &[String]) -> Result<(), String> {
     write_atomic(path, out.as_bytes()).map_err(|e| format!("Couldn't save {}: {e}", path.display()))
 }
 
-fn apply_answer(targets: &Targets, id: &str, text: &str, today: &str) -> Result<String, String> {
+fn apply_answer(
+    targets: &Targets,
+    id: &str,
+    text: &str,
+    today: &str,
+    now: i64,
+) -> Result<String, String> {
+    let refusals = targets.refusals.as_deref();
     match id {
         "name" => {
             let name = clean_prefixed(text, &["my name is ", "call me ", "i'm ", "i am "]);
-            check_plain(name, 80)?;
+            check_plain(name, 80, refusals, now)?;
             crate::about::remember_at(
                 &targets.memory,
                 &[format!("My name is {name}")],
@@ -333,7 +358,7 @@ fn apply_answer(targets: &Targets, id: &str, text: &str, today: &str) -> Result<
             })
         }
         "private" => {
-            let items = parse_private(text)?;
+            let items = parse_private(text, refusals, now)?;
             apply_private(&targets.private_windows, &items)?;
             if items.is_empty() {
                 Ok("none".to_string())
@@ -343,7 +368,7 @@ fn apply_answer(targets: &Targets, id: &str, text: &str, today: &str) -> Result<
         }
         "language" => {
             let lang = clean_prefixed(text, &["my preferred language is ", "answer in "]);
-            check_plain(lang, 60)?;
+            check_plain(lang, 60, refusals, now)?;
             crate::about::remember_at(
                 &targets.memory,
                 &[format!("My preferred language is {lang}")],
@@ -398,7 +423,7 @@ pub fn answer_to(
         return Err(unknown_id(id));
     }
     let today = day_of(now).ok_or_else(|| "Invalid timestamp.".to_string())?;
-    let stored = apply_answer(targets, id, text, &today)?;
+    let stored = apply_answer(targets, id, text, &today, now)?;
     let mut state = load_or_init(state_dir, now);
     state.answers.insert(id.to_string(), stored.clone());
     state.skipped.retain(|s| s != id);
@@ -667,6 +692,19 @@ mod tests {
             day2
         )
         .is_err());
+
+        let refusals =
+            crate::memory_refusals::list_newest_first_at(targets.refusals.as_ref().unwrap());
+        assert_eq!(refusals.len(), 1);
+        assert_eq!(
+            refusals[0].kind,
+            crate::memory_refusals::RefusalKind::Preference
+        );
+        assert_eq!(
+            refusals[0].category,
+            crate::memory_refusals::RefusalReason::Secret
+        );
+        assert_eq!(refusals[0].snippet, None);
 
         let _ = std::fs::remove_dir_all(root);
     }

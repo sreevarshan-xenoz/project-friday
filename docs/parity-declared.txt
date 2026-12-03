@@ -47,6 +47,7 @@ mcp-tools-on-demand in the tray list only (no Linux switch row yet)
 meeting-notes not on Windows yet
 memory-changes in the tray list only (no Linux switch row yet)
 memory-file in the tray list only (no Linux switch row yet)
+memory-refusals not on Windows yet
 memory-tidy in the tray list only (no Linux switch row yet)
 missions in the tray list only (no Linux switch row yet)
 model-per-job in the tray list only (no Linux switch row yet)
