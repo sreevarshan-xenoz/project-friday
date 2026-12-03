@@ -40,9 +40,51 @@ pub const PROVIDER_ENV_VARS: [(&str, &str); 17] = [
     ("CUSTOM_API_KEY", "custom"),
 ];
 
+/// How long a hedged ask waits for the first provider's first token (or full
+/// response when non-streaming) before starting the next provider in the ladder.
+pub const HEDGE_DELAY: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Which candidate answered when a hedged ask fired.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HedgeOutcome {
+    pub second_won: bool,
+    pub provider: String,
+    pub model: String,
+}
+
+#[derive(Debug, Default)]
+struct HedgeSlot {
+    outcome: std::sync::Mutex<Option<HedgeOutcome>>,
+}
+
 tokio::task_local! {
     /// Set by an ask that may use public free tiers (LAI-6); see [`public_tier_gate`].
     static PUBLIC_GATE: Arc<std::sync::atomic::AtomicBool>;
+    /// Set by an ordinary typed ask when `hedged-first-answer` is on; see [`with_hedged_answer`].
+    static HEDGE_SLOT: Arc<HedgeSlot>;
+}
+
+/// Run `f` with hedged first-answer enabled for this task. Returns `f`'s
+/// output and, when a hedge fired and produced an answer, which candidate won.
+pub async fn with_hedged_answer<F: std::future::Future>(f: F) -> (F::Output, Option<HedgeOutcome>) {
+    let slot = Arc::new(HedgeSlot::default());
+    let out = HEDGE_SLOT.scope(slot.clone(), f).await;
+    let outcome = slot.outcome.lock().unwrap().clone();
+    (out, outcome)
+}
+
+fn hedge_gate_open() -> bool {
+    HEDGE_SLOT.try_with(|_| ()).is_ok()
+}
+
+fn record_hedge_outcome(second_won: bool, provider: &str, model: &str) {
+    let _ = HEDGE_SLOT.try_with(|slot| {
+        *slot.outcome.lock().unwrap() = Some(HedgeOutcome {
+            second_won,
+            provider: provider.to_string(),
+            model: model.to_string(),
+        });
+    });
 }
 
 /// Run `f` with a closed gate for public free tiers: providers in
@@ -4249,8 +4291,17 @@ fn github_models_key(
     }
 }
 
+struct HedgedSide<'a> {
+    idx: usize,
+    second_won: bool,
+    model: &'a ModelInfo,
+    provider_name: &'a str,
+    prompt: &'a str,
+    began: Instant,
+    first: &'a std::sync::Mutex<(Option<u64>, u32)>,
+}
+
 impl InferenceFabric {
-    /// Requirement-driven completion — the **Model Budget** path. Callers
     /// express [`RequestRequirements`]; the fabric filters and ranks within
     /// them (free-first cascade: local models first when privacy prefers it,
     /// then vision/long-context/tool matches, then quality/speed/health).
@@ -4277,8 +4328,15 @@ impl InferenceFabric {
             req.latency_ms
         );
         let candidates = self.select_for(req);
-        self.complete_candidates(&request_id, candidates, prompt)
-            .await
+        self.complete_candidates_as(
+            &request_id,
+            candidates,
+            prompt,
+            None,
+            false,
+            req.privacy != Preference::Required,
+        )
+        .await
     }
 
     /// [`InferenceFabric::complete_with`] for an answer that must be one
@@ -4301,7 +4359,7 @@ impl InferenceFabric {
     ) -> Result<String, String> {
         let request_id = uuid::Uuid::new_v4().to_string();
         let candidates = self.select_preferring(req, prefer, None);
-        self.complete_candidates_as(&request_id, candidates, prompt, None, true)
+        self.complete_candidates_as(&request_id, candidates, prompt, None, true, false)
             .await
     }
 
@@ -4315,8 +4373,15 @@ impl InferenceFabric {
     ) -> Result<String, String> {
         let request_id = uuid::Uuid::new_v4().to_string();
         let candidates = self.select_for(req);
-        self.complete_candidates_reporting(&request_id, candidates, prompt, Some(progress))
-            .await
+        self.complete_candidates_as(
+            &request_id,
+            candidates,
+            prompt,
+            Some(progress),
+            false,
+            req.privacy != Preference::Required,
+        )
+        .await
     }
 
     /// [`InferenceFabric::complete_with`] restricted to `providers`: nothing
@@ -4367,8 +4432,15 @@ impl InferenceFabric {
     ) -> Result<String, String> {
         let request_id = uuid::Uuid::new_v4().to_string();
         let candidates = self.select_preferring(req, prefer, among);
-        self.complete_candidates_reporting(&request_id, candidates, prompt, progress)
-            .await
+        self.complete_candidates_as(
+            &request_id,
+            candidates,
+            prompt,
+            progress,
+            false,
+            req.privacy != Preference::Required,
+        )
+        .await
     }
 
     /// Candidates for a thorough answer (the person asked for a better
@@ -4411,7 +4483,7 @@ impl InferenceFabric {
     ) -> Result<String, String> {
         let request_id = uuid::Uuid::new_v4().to_string();
         let candidates = self.select_thorough(req, avoid);
-        self.complete_candidates_reporting(&request_id, candidates, prompt, progress)
+        self.complete_candidates_as(&request_id, candidates, prompt, progress, false, false)
             .await
     }
 
@@ -4450,8 +4522,688 @@ impl InferenceFabric {
         prompt: &str,
         progress: Option<&(dyn for<'s> Fn(&'s str) + Send + Sync)>,
     ) -> Result<String, String> {
-        self.complete_candidates_as(request_id, candidates, prompt, progress, false)
+        self.complete_candidates_as(request_id, candidates, prompt, progress, false, true)
             .await
+    }
+
+    fn is_candidate_local(model: &ModelInfo, provider_name: &str) -> bool {
+        model.capabilities.contains(&ModelCapability::Local)
+            || provider_name == "ollama"
+            || provider_name == "llamacpp"
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_candidate_success(
+        &self,
+        request_id: &str,
+        model: &ModelInfo,
+        provider_name: &str,
+        prompt: &str,
+        began: Instant,
+        first_ms: Option<u64>,
+        start: Instant,
+        attempts: usize,
+        mut decision: RoutingDecision,
+    ) {
+        let is_local = Self::is_candidate_local(model, provider_name);
+        self.log_egress_call(
+            provider_name,
+            &model.id,
+            prompt,
+            is_local,
+            "ok",
+            CallFacts {
+                ms: ms_since(began),
+                first_ms,
+                ..Default::default()
+            },
+        );
+        let latency_ms = start.elapsed().as_millis() as u64;
+        tracing::info!(
+            "[Inference Request {}] Success on candidate {}/{} ({}ms)",
+            request_id,
+            provider_name,
+            model.id,
+            latency_ms
+        );
+
+        // Record which vendor model actually served AND why, so evidence packs
+        // show the real path rather than the declared target.
+        decision.served = Some((provider_name.to_string(), model.id.clone()));
+        self.record_decision(decision);
+
+        {
+            let mut guard = self.health_scores.lock().unwrap();
+            let (before, after) = if let Some(score) = guard.get_mut(provider_name) {
+                let before = *score;
+                *score = (*score + 0.1).min(1.0);
+                (before, *score)
+            } else {
+                (0.0, 0.0)
+            };
+            drop(guard);
+            if (after - before).abs() > f64::EPSILON {
+                self.log_health_change(provider_name, before, after, "success", "recovered");
+            }
+        }
+
+        {
+            let mut cb_guard = self.circuits.lock().unwrap();
+            if let Some(cb) = cb_guard.get_mut(provider_name) {
+                cb.record_success();
+            }
+        }
+
+        self.persist_health();
+
+        let metrics = InferenceMetrics {
+            request_id: request_id.to_string(),
+            timestamp: chrono::Utc::now(),
+            provider: provider_name.to_string(),
+            model: model.id.clone(),
+            latency_ms,
+            success: true,
+            retry_count: attempts.saturating_sub(1),
+            error: None,
+        };
+        self.log_metrics(&metrics);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_candidate_failure(
+        &self,
+        request_id: &str,
+        model: &ModelInfo,
+        provider_name: &str,
+        prompt: &str,
+        began: Instant,
+        first_ms: Option<u64>,
+        err: &str,
+        decision: &mut RoutingDecision,
+    ) {
+        let is_local = Self::is_candidate_local(model, provider_name);
+        self.log_egress_call(
+            provider_name,
+            &model.id,
+            prompt,
+            is_local,
+            "error",
+            CallFacts {
+                ms: ms_since(began),
+                first_ms,
+                error: Some(err.to_string()),
+                ..Default::default()
+            },
+        );
+        tracing::warn!(
+            "[Inference Request {}] Candidate {}/{} failed: {}. Retrying next...",
+            request_id,
+            provider_name,
+            model.id,
+            err
+        );
+
+        let (health_before, health_after) = {
+            let mut guard = self.health_scores.lock().unwrap();
+            let (before, after) = if let Some(score) = guard.get_mut(provider_name) {
+                let before = *score;
+                *score = (*score - 0.2).max(0.0);
+                (before, *score)
+            } else {
+                (0.0, 0.0)
+            };
+            drop(guard);
+            (before, after)
+        };
+
+        let circuit_opened = {
+            let mut cb_guard = self.circuits.lock().unwrap();
+            if let Some(cb) = cb_guard.get_mut(provider_name) {
+                let state_before = cb.state;
+                cb.record_error(err);
+                state_before != cb.state && cb.state == CircuitState::Open
+            } else {
+                false
+            }
+        };
+
+        if (health_after - health_before).abs() > f64::EPSILON {
+            self.log_health_change(
+                provider_name,
+                health_before,
+                health_after,
+                classify_failure_reason(err),
+                if circuit_opened {
+                    "demoted"
+                } else {
+                    "degraded"
+                },
+            );
+        }
+
+        self.persist_health();
+        decision.failures.push(CandidateFailure {
+            provider: provider_name.to_string(),
+            model: model.id.clone(),
+            error: sanitize_candidate_error(err),
+        });
+    }
+
+    fn first_words_ms(first: &std::sync::Mutex<(Option<u64>, u32)>) -> Option<u64> {
+        match *first.lock().unwrap() {
+            (Some(ms), pieces) if pieces > 1 => Some(ms),
+            _ => None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_hedged_attempt<'a>(
+        &'a self,
+        idx: usize,
+        model: &'a ModelInfo,
+        provider: &'a dyn Provider,
+        prompt: &'a str,
+        count: usize,
+        progress: Option<&'a (dyn for<'s> Fn(&'s str) + Send + Sync)>,
+        began: Instant,
+        first: &'a std::sync::Mutex<(Option<u64>, u32)>,
+        winner: &'a tokio::sync::watch::Sender<Option<usize>>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        let timeout = at_least(
+            self.timeout_for_prompt(prompt),
+            provider.min_request_timeout(),
+        );
+        let first_words = self.first_words_timeout.filter(|_| {
+            idx + 1 < count
+                && provider.min_request_timeout().is_none()
+                && held_to_first_words(prompt)
+        });
+        Box::pin(async move {
+            match progress {
+                Some(p) => {
+                    let noted = |text: &str| {
+                        {
+                            let mut f = first.lock().unwrap();
+                            f.0.get_or_insert_with(|| began.elapsed().as_millis() as u64);
+                            f.1 += 1;
+                        }
+                        if !text.is_empty() {
+                            let mut forward = false;
+                            winner.send_if_modified(|w| match *w {
+                                None => {
+                                    *w = Some(idx);
+                                    forward = true;
+                                    true
+                                }
+                                Some(win) => {
+                                    forward = win == idx;
+                                    false
+                                }
+                            });
+                            if forward {
+                                p(text);
+                            }
+                        }
+                    };
+                    run_streaming_attempt(timeout, first_words, provider, &model.id, prompt, &noted)
+                        .await
+                }
+                None => run_attempt(timeout, provider.complete(&model.id, prompt, false)).await,
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_hedged_result(
+        &self,
+        request_id: &str,
+        model: &ModelInfo,
+        provider_name: &str,
+        prompt: &str,
+        began: Instant,
+        first_ms: Option<u64>,
+        start: Instant,
+        attempts: usize,
+        decision: &mut RoutingDecision,
+        res: Result<String, String>,
+        record_hedge: Option<bool>,
+    ) -> Option<String> {
+        match res {
+            Ok(resp) => {
+                if let Some(second_won) = record_hedge {
+                    record_hedge_outcome(second_won, provider_name, &model.id);
+                }
+                self.record_candidate_success(
+                    request_id,
+                    model,
+                    provider_name,
+                    prompt,
+                    began,
+                    first_ms,
+                    start,
+                    attempts,
+                    decision.clone(),
+                );
+                Some(resp)
+            }
+            Err(err) => {
+                self.record_candidate_failure(
+                    request_id,
+                    model,
+                    provider_name,
+                    prompt,
+                    began,
+                    first_ms,
+                    &err,
+                    decision,
+                );
+                None
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn resolve_hedged_arm(
+        &self,
+        request_id: &str,
+        start: Instant,
+        attempts: usize,
+        decision: &mut RoutingDecision,
+        tried: &mut [bool],
+        progress: Option<&(dyn for<'s> Fn(&'s str) + Send + Sync)>,
+        winner: &tokio::sync::watch::Sender<Option<usize>>,
+        done: HedgedSide<'_>,
+        res_done: Result<String, String>,
+        other: HedgedSide<'_>,
+        fut_other: std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<String, String>> + Send + '_>,
+        >,
+    ) -> Result<Option<String>, String> {
+        let claimed = *winner.borrow();
+        if claimed == Some(other.idx) {
+            match res_done {
+                Err(err) => {
+                    let _ = self.finish_hedged_result(
+                        request_id,
+                        done.model,
+                        done.provider_name,
+                        done.prompt,
+                        done.began,
+                        Self::first_words_ms(done.first),
+                        start,
+                        attempts,
+                        decision,
+                        Err(err),
+                        None,
+                    );
+                    tried[done.idx] = true;
+                    let res_other = fut_other.await;
+                    let ok = self.finish_hedged_result(
+                        request_id,
+                        other.model,
+                        other.provider_name,
+                        other.prompt,
+                        other.began,
+                        Self::first_words_ms(other.first),
+                        start,
+                        attempts,
+                        decision,
+                        res_other,
+                        Some(other.second_won),
+                    );
+                    tried[other.idx] = ok.is_none();
+                    return Ok(ok);
+                }
+                Ok(resp_done) => {
+                    let res_other = fut_other.await;
+                    if let Some(resp_other) = self.finish_hedged_result(
+                        request_id,
+                        other.model,
+                        other.provider_name,
+                        other.prompt,
+                        other.began,
+                        Self::first_words_ms(other.first),
+                        start,
+                        attempts,
+                        decision,
+                        res_other,
+                        Some(other.second_won),
+                    ) {
+                        return Ok(Some(resp_other));
+                    }
+                    tried[other.idx] = true;
+                    if let Some(p) = progress {
+                        if !resp_done.is_empty() {
+                            p(&resp_done);
+                        }
+                    }
+                    let ok = self.finish_hedged_result(
+                        request_id,
+                        done.model,
+                        done.provider_name,
+                        done.prompt,
+                        done.began,
+                        Self::first_words_ms(done.first),
+                        start,
+                        attempts,
+                        decision,
+                        Ok(resp_done),
+                        Some(done.second_won),
+                    );
+                    return Ok(ok);
+                }
+            }
+        }
+
+        if let Some(resp_done) = self.finish_hedged_result(
+            request_id,
+            done.model,
+            done.provider_name,
+            done.prompt,
+            done.began,
+            Self::first_words_ms(done.first),
+            start,
+            attempts,
+            decision,
+            res_done,
+            Some(done.second_won),
+        ) {
+            drop(fut_other);
+            return Ok(Some(resp_done));
+        }
+
+        // First-token claimant failed before the loop observed it: release the
+        // winner slot so the survivor's streaming progress callback stays active.
+        if claimed == Some(done.idx) {
+            winner.send_replace(None);
+        }
+        tried[done.idx] = true;
+        let res_other = fut_other.await;
+        let ok = self.finish_hedged_result(
+            request_id,
+            other.model,
+            other.provider_name,
+            other.prompt,
+            other.began,
+            Self::first_words_ms(other.first),
+            start,
+            attempts,
+            decision,
+            res_other,
+            Some(other.second_won),
+        );
+        if let (Some(resp_other), Some(p)) = (&ok, progress) {
+            if *winner.borrow() != Some(other.idx) && !resp_other.is_empty() {
+                p(resp_other);
+            }
+        }
+        tried[other.idx] = ok.is_none();
+        Ok(ok)
+    }
+
+    /// Try candidate 0 and, if no first token (or response, when non-streaming)
+    /// arrives within [`HEDGE_DELAY`], also start candidate `hedge_idx`, use
+    /// whichever answers first, and drop the loser.
+    #[allow(clippy::too_many_arguments)]
+    async fn complete_hedged_pair(
+        &self,
+        request_id: &str,
+        candidates: &[(ModelInfo, &dyn Provider)],
+        hedge_idx: usize,
+        prompt: &str,
+        progress: Option<&(dyn for<'s> Fn(&'s str) + Send + Sync)>,
+        start: Instant,
+        attempts: &mut usize,
+        decision: &mut RoutingDecision,
+        tried: &mut [bool],
+    ) -> Result<Option<String>, String> {
+        let count = candidates.len();
+        let (m0, p0) = &candidates[0];
+        let (m1, p1) = &candidates[hedge_idx];
+        let p0 = *p0;
+        let p1 = *p1;
+
+        *attempts += 1;
+        let prompt0 = match self.egress_process(p0.name(), prompt) {
+            Ok(p) => p,
+            Err(e) => {
+                decision.failures.push(CandidateFailure {
+                    provider: p0.name().to_string(),
+                    model: m0.id.clone(),
+                    error: sanitize_candidate_error(&e),
+                });
+                self.record_decision(decision.clone());
+                return Err(e);
+            }
+        };
+        let (winner, mut win_rx) = tokio::sync::watch::channel(None::<usize>);
+        let began0 = Instant::now();
+        let first0 = std::sync::Mutex::new((None::<u64>, 0u32));
+        let mut fut0 = Some(self.build_hedged_attempt(
+            0, m0, p0, &prompt0, count, progress, began0, &first0, &winner,
+        ));
+
+        let mut hedge_fired = false;
+        let early0 = {
+            let sleep = tokio::time::sleep(HEDGE_DELAY);
+            tokio::pin!(sleep);
+            loop {
+                if winner.borrow().is_some() {
+                    break None;
+                }
+                tokio::select! {
+                    res = fut0.as_mut().unwrap() => break Some(res),
+                    changed = win_rx.changed() => {
+                        if changed.is_err() || winner.borrow().is_some() {
+                            break None;
+                        }
+                    }
+                    _ = &mut sleep => {
+                        hedge_fired = true;
+                        break None;
+                    }
+                }
+            }
+        };
+
+        if let Some(res0) = early0 {
+            drop(fut0.take());
+            let ok = self.finish_hedged_result(
+                request_id,
+                m0,
+                p0.name(),
+                &prompt0,
+                began0,
+                Self::first_words_ms(&first0),
+                start,
+                *attempts,
+                decision,
+                res0,
+                None,
+            );
+            tried[0] = ok.is_none();
+            return Ok(ok);
+        }
+
+        if !hedge_fired || winner.borrow().is_some() {
+            // Candidate 0 produced its first token before HEDGE_DELAY (or in the
+            // same poll): no second call, no egress check, no extra attempt.
+            let res0 = fut0.take().unwrap().await;
+            let ok = self.finish_hedged_result(
+                request_id,
+                m0,
+                p0.name(),
+                &prompt0,
+                began0,
+                Self::first_words_ms(&first0),
+                start,
+                *attempts,
+                decision,
+                res0,
+                None,
+            );
+            tried[0] = ok.is_none();
+            return Ok(ok);
+        }
+
+        // Hedge fires: run the same egress gate before sending to the second candidate.
+        let prompt1 = match self.egress_process(p1.name(), prompt) {
+            Ok(p) => p,
+            Err(e) => {
+                decision.failures.push(CandidateFailure {
+                    provider: p1.name().to_string(),
+                    model: m1.id.clone(),
+                    error: sanitize_candidate_error(&e),
+                });
+                let res0 = fut0.take().unwrap().await;
+                if let Some(resp) = self.finish_hedged_result(
+                    request_id,
+                    m0,
+                    p0.name(),
+                    &prompt0,
+                    began0,
+                    Self::first_words_ms(&first0),
+                    start,
+                    *attempts,
+                    decision,
+                    res0,
+                    None,
+                ) {
+                    return Ok(Some(resp));
+                }
+                self.record_decision(decision.clone());
+                return Err(e);
+            }
+        };
+
+        tracing::info!(
+            "[Inference Request {}] Hedging with candidate {}/{} after {:?}",
+            request_id,
+            p1.name(),
+            m1.id,
+            HEDGE_DELAY
+        );
+        *attempts += 1;
+        let began1 = Instant::now();
+        let first1 = std::sync::Mutex::new((None::<u64>, 0u32));
+        let mut fut1 = Some(self.build_hedged_attempt(
+            hedge_idx, m1, p1, &prompt1, count, progress, began1, &first1, &winner,
+        ));
+
+        loop {
+            let win_idx = *win_rx.borrow_and_update();
+            if let Some(win_idx) = win_idx {
+                if win_idx == 0 {
+                    drop(fut1.take());
+                    let res0 = fut0.take().unwrap().await;
+                    let ok = self.finish_hedged_result(
+                        request_id,
+                        m0,
+                        p0.name(),
+                        &prompt0,
+                        began0,
+                        Self::first_words_ms(&first0),
+                        start,
+                        *attempts,
+                        decision,
+                        res0,
+                        Some(false),
+                    );
+                    tried[0] = ok.is_none();
+                    return Ok(ok);
+                }
+                drop(fut0.take());
+                let res1 = fut1.take().unwrap().await;
+                let ok = self.finish_hedged_result(
+                    request_id,
+                    m1,
+                    p1.name(),
+                    &prompt1,
+                    began1,
+                    Self::first_words_ms(&first1),
+                    start,
+                    *attempts,
+                    decision,
+                    res1,
+                    Some(true),
+                );
+                tried[hedge_idx] = ok.is_none();
+                return Ok(ok);
+            }
+
+            tokio::select! {
+                res0 = fut0.as_mut().unwrap() => {
+                    drop(fut0.take());
+                    return self.resolve_hedged_arm(
+                        request_id,
+                        start,
+                        *attempts,
+                        decision,
+                        tried,
+                        progress,
+                        &winner,
+                        HedgedSide {
+                            idx: 0,
+                            second_won: false,
+                            model: m0,
+                            provider_name: p0.name(),
+                            prompt: &prompt0,
+                            began: began0,
+                            first: &first0,
+                        },
+                        res0,
+                        HedgedSide {
+                            idx: hedge_idx,
+                            second_won: true,
+                            model: m1,
+                            provider_name: p1.name(),
+                            prompt: &prompt1,
+                            began: began1,
+                            first: &first1,
+                        },
+                        fut1.take().unwrap(),
+                    ).await;
+                }
+                res1 = fut1.as_mut().unwrap() => {
+                    drop(fut1.take());
+                    return self.resolve_hedged_arm(
+                        request_id,
+                        start,
+                        *attempts,
+                        decision,
+                        tried,
+                        progress,
+                        &winner,
+                        HedgedSide {
+                            idx: hedge_idx,
+                            second_won: true,
+                            model: m1,
+                            provider_name: p1.name(),
+                            prompt: &prompt1,
+                            began: began1,
+                            first: &first1,
+                        },
+                        res1,
+                        HedgedSide {
+                            idx: 0,
+                            second_won: false,
+                            model: m0,
+                            provider_name: p0.name(),
+                            prompt: &prompt0,
+                            began: began0,
+                            first: &first0,
+                        },
+                        fut0.take().unwrap(),
+                    ).await;
+                }
+                changed = win_rx.changed() => {
+                    if changed.is_err() {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
     }
 
     /// [`Self::complete_candidates_reporting`]; `json`: the answer must be
@@ -4463,6 +5215,7 @@ impl InferenceFabric {
         prompt: &str,
         progress: Option<&(dyn for<'s> Fn(&'s str) + Send + Sync)>,
         json: bool,
+        allow_hedge: bool,
     ) -> Result<String, String> {
         if candidates.is_empty() {
             let err_msg = if self.private_mode {
@@ -4514,7 +5267,48 @@ impl InferenceFabric {
         let start = Instant::now();
 
         let count = candidates.len();
+        let mut tried = vec![false; count];
+        let can_hedge = allow_hedge
+            && !json
+            && hedge_gate_open()
+            && !self.private_mode
+            && self.default_mode != RoutingMode::Local
+            && !self.required_capabilities.contains(&ModelCapability::Local)
+            && count >= 2
+            && !candidates
+                .iter()
+                .all(|(m, p)| Self::is_candidate_local(m, p.name()));
+        if can_hedge {
+            let p0_name = candidates[0].1.name();
+            let hedge_idx = candidates
+                .iter()
+                .enumerate()
+                .skip(1)
+                .find(|(_, (_, p))| p.name() != p0_name)
+                .map(|(i, _)| i)
+                .unwrap_or(1);
+            if let Some(resp) = self
+                .complete_hedged_pair(
+                    request_id,
+                    &candidates,
+                    hedge_idx,
+                    prompt,
+                    progress,
+                    start,
+                    &mut attempts,
+                    &mut decision,
+                    &mut tried,
+                )
+                .await?
+            {
+                return Ok(resp);
+            }
+        }
+
         for (index, (model, provider)) in candidates.into_iter().enumerate() {
+            if tried[index] {
+                continue;
+            }
             tracing::info!(
                 "[Inference Request {}] Attempting candidate: {}/{}...",
                 request_id,
@@ -4576,157 +5370,33 @@ impl InferenceFabric {
                 }
                 None => run_attempt(timeout, provider.complete(&model.id, &prompt, json)).await,
             };
-            let first_ms = match *first.lock().unwrap() {
-                (Some(ms), pieces) if pieces > 1 => Some(ms),
-                _ => None,
-            };
-            let is_local = model.capabilities.contains(&ModelCapability::Local)
-                || provider.name() == "ollama"
-                || provider.name() == "llamacpp";
+            let first_ms = Self::first_words_ms(&first);
             match attempt {
                 Ok(response) => {
-                    self.log_egress_call(
-                        provider.name(),
-                        &model.id,
-                        &prompt,
-                        is_local,
-                        "ok",
-                        CallFacts {
-                            ms: ms_since(began),
-                            first_ms,
-                            ..Default::default()
-                        },
-                    );
-                    let latency_ms = start.elapsed().as_millis() as u64;
-                    tracing::info!(
-                        "[Inference Request {}] Success on candidate {}/{} ({}ms)",
+                    self.record_candidate_success(
                         request_id,
+                        &model,
                         provider.name(),
-                        model.id,
-                        latency_ms
+                        &prompt,
+                        began,
+                        first_ms,
+                        start,
+                        attempts,
+                        decision,
                     );
-
-                    // Record which vendor model actually served AND why, so
-                    // evidence packs show the real path (e.g. auto route quota
-                    // → free-model fallback) rather than the declared target.
-                    decision.served = Some((provider.name().to_string(), model.id.clone()));
-                    self.record_decision(decision);
-
-                    // Update reliability score
-                    {
-                        let mut guard = self.health_scores.lock().unwrap();
-                        let (before, after) = if let Some(score) = guard.get_mut(provider.name()) {
-                            let before = *score;
-                            *score = (*score + 0.1).min(1.0);
-                            (before, *score)
-                        } else {
-                            (0.0, 0.0)
-                        };
-                        drop(guard);
-                        if (after - before).abs() > f64::EPSILON {
-                            self.log_health_change(
-                                provider.name(),
-                                before,
-                                after,
-                                "success",
-                                "recovered",
-                            );
-                        }
-                    }
-
-                    // Reset circuit breaker consecutive failure counter
-                    {
-                        let mut cb_guard = self.circuits.lock().unwrap();
-                        if let Some(cb) = cb_guard.get_mut(provider.name()) {
-                            cb.record_success();
-                        }
-                    }
-
-                    self.persist_health();
-
-                    // Log metrics
-                    let metrics = InferenceMetrics {
-                        request_id: request_id.to_string(),
-                        timestamp: chrono::Utc::now(),
-                        provider: provider.name().to_string(),
-                        model: model.id.clone(),
-                        latency_ms,
-                        success: true,
-                        retry_count: attempts - 1,
-                        error: None,
-                    };
-                    self.log_metrics(&metrics);
-
                     return Ok(response);
                 }
                 Err(err) => {
-                    self.log_egress_call(
-                        provider.name(),
-                        &model.id,
-                        &prompt,
-                        is_local,
-                        "error",
-                        CallFacts {
-                            ms: ms_since(began),
-                            first_ms,
-                            error: Some(err.clone()),
-                            ..Default::default()
-                        },
-                    );
-                    tracing::warn!(
-                        "[Inference Request {}] Candidate {}/{} failed: {}. Retrying next...",
+                    self.record_candidate_failure(
                         request_id,
+                        &model,
                         provider.name(),
-                        model.id,
-                        err
+                        &prompt,
+                        began,
+                        first_ms,
+                        &err,
+                        &mut decision,
                     );
-
-                    // Degrade reliability rating
-                    let (health_before, health_after) = {
-                        let mut guard = self.health_scores.lock().unwrap();
-                        let (before, after) = if let Some(score) = guard.get_mut(provider.name()) {
-                            let before = *score;
-                            *score = (*score - 0.2).max(0.0);
-                            (before, *score)
-                        } else {
-                            (0.0, 0.0)
-                        };
-                        drop(guard);
-                        (before, after)
-                    };
-
-                    // Trip circuit failure
-                    let circuit_opened = {
-                        let mut cb_guard = self.circuits.lock().unwrap();
-                        if let Some(cb) = cb_guard.get_mut(provider.name()) {
-                            let state_before = cb.state;
-                            cb.record_error(&err);
-                            state_before != cb.state && cb.state == CircuitState::Open
-                        } else {
-                            false
-                        }
-                    };
-
-                    if (health_after - health_before).abs() > f64::EPSILON {
-                        self.log_health_change(
-                            provider.name(),
-                            health_before,
-                            health_after,
-                            classify_failure_reason(&err),
-                            if circuit_opened {
-                                "demoted"
-                            } else {
-                                "degraded"
-                            },
-                        );
-                    }
-
-                    self.persist_health();
-                    decision.failures.push(CandidateFailure {
-                        provider: provider.name().to_string(),
-                        model: model.id.clone(),
-                        error: sanitize_candidate_error(&err),
-                    });
                 }
             }
         }
@@ -7076,6 +7746,537 @@ mod tests {
             .await
             .expect("the only candidate keeps its whole deadline");
         assert_eq!(text, "xx");
+    }
+
+    struct HedgeProbeProvider {
+        name: &'static str,
+        delay: std::time::Duration,
+        chunk_gap: std::time::Duration,
+        reply: &'static str,
+        stream_chunks: usize,
+        fail_after_first_chunk: bool,
+        gate: Option<tokio::sync::watch::Receiver<bool>>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        dropped_early: Arc<std::sync::atomic::AtomicBool>,
+        finished: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl HedgeProbeProvider {
+        fn new(
+            name: &'static str,
+            delay_ms: u64,
+            reply: &'static str,
+            stream_chunks: usize,
+        ) -> Self {
+            Self {
+                name,
+                delay: std::time::Duration::from_millis(delay_ms),
+                chunk_gap: std::time::Duration::from_millis(10),
+                reply,
+                stream_chunks,
+                fail_after_first_chunk: false,
+                gate: None,
+                calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                dropped_early: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                finished: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            }
+        }
+
+        fn with_chunk_gap(mut self, gap_ms: u64) -> Self {
+            self.chunk_gap = std::time::Duration::from_millis(gap_ms);
+            self
+        }
+
+        fn with_fail_after_first_chunk(mut self) -> Self {
+            self.fail_after_first_chunk = true;
+            self
+        }
+
+        fn with_gate(mut self, gate: tokio::sync::watch::Receiver<bool>) -> Self {
+            self.gate = Some(gate);
+            self
+        }
+    }
+
+    #[async_trait]
+    impl Provider for HedgeProbeProvider {
+        fn name(&self) -> &str {
+            self.name
+        }
+        async fn complete(&self, _m: &str, _p: &str, _j: bool) -> Result<String, String> {
+            struct DropGuard {
+                completed: bool,
+                dropped_early: Arc<std::sync::atomic::AtomicBool>,
+            }
+            impl Drop for DropGuard {
+                fn drop(&mut self) {
+                    if !self.completed {
+                        self.dropped_early
+                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            }
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut guard = DropGuard {
+                completed: false,
+                dropped_early: self.dropped_early.clone(),
+            };
+            if let Some(mut gate) = self.gate.clone() {
+                let _ = gate.wait_for(|v| *v).await;
+            } else {
+                tokio::time::sleep(self.delay).await;
+            }
+            guard.completed = true;
+            self.finished
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(self.reply.to_string())
+        }
+        async fn complete_streaming(
+            &self,
+            m: &str,
+            p: &str,
+            j: bool,
+            progress: &(dyn for<'s> Fn(&'s str) + Send + Sync),
+        ) -> Result<String, String> {
+            if self.stream_chunks <= 1 && !self.fail_after_first_chunk {
+                let text = self.complete(m, p, j).await?;
+                progress(&text);
+                return Ok(text);
+            }
+            struct DropGuard {
+                completed: bool,
+                dropped_early: Arc<std::sync::atomic::AtomicBool>,
+            }
+            impl Drop for DropGuard {
+                fn drop(&mut self) {
+                    if !self.completed {
+                        self.dropped_early
+                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            }
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut guard = DropGuard {
+                completed: false,
+                dropped_early: self.dropped_early.clone(),
+            };
+            if let Some(mut gate) = self.gate.clone() {
+                let _ = gate.wait_for(|v| *v).await;
+            } else {
+                tokio::time::sleep(self.delay).await;
+            }
+            let mut out = String::new();
+            for i in 0..self.stream_chunks {
+                if i > 0 {
+                    tokio::time::sleep(self.chunk_gap).await;
+                }
+                out.push_str(self.reply);
+                progress(&out);
+                if self.fail_after_first_chunk {
+                    guard.completed = true;
+                    return Err("boom after first chunk".to_string());
+                }
+            }
+            guard.completed = true;
+            self.finished
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(out)
+        }
+        async fn check_health(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn hedged_fast_first_provider_never_calls_second() {
+        let p1 = HedgeProbeProvider::new("opencode", 20, "from-first", 0);
+        let p2 = HedgeProbeProvider::new("kilo", 20, "from-second", 0);
+        let p2_calls = p2.calls.clone();
+        let mut fabric = InferenceFabric::new();
+        fabric.egress_log_path =
+            std::env::temp_dir().join(format!("friday-hedge-fast-{}.jsonl", uuid::Uuid::new_v4()));
+        fabric.register_provider(Box::new(p1));
+        fabric.register_provider(Box::new(p2));
+        fabric.register_model(mi("m1", "opencode", 50, &[]));
+        fabric.register_model(mi("m2", "kilo", 100, &[]));
+
+        let (res, hedge) =
+            with_hedged_answer(fabric.complete_with(&RequestRequirements::default(), "hello"))
+                .await;
+        assert_eq!(res.unwrap(), "from-first");
+        assert_eq!(hedge, None);
+        assert_eq!(p2_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Streaming fast first provider also never calls second.
+        let partials = std::sync::Mutex::new(Vec::<String>::new());
+        let (res_s, hedge_s) = with_hedged_answer(fabric.complete_with_progress(
+            &RequestRequirements::default(),
+            "hello",
+            &|t| partials.lock().unwrap().push(t.to_string()),
+        ))
+        .await;
+        assert_eq!(res_s.unwrap(), "from-first");
+        assert_eq!(hedge_s, None);
+        assert_eq!(p2_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let _ = std::fs::remove_file(&fabric.egress_log_path);
+    }
+
+    #[tokio::test]
+    async fn hedged_slow_first_provider_second_wins_and_first_is_dropped() {
+        for streaming in [false, true] {
+            let p1 =
+                HedgeProbeProvider::new("opencode", 5000, "slow", if streaming { 2 } else { 0 });
+            let p2 = HedgeProbeProvider::new("kilo", 20, "fast", if streaming { 2 } else { 0 });
+            let p1_dropped = p1.dropped_early.clone();
+            let p1_finished = p1.finished.clone();
+            let p2_calls = p2.calls.clone();
+            let mut fabric = InferenceFabric::new();
+            fabric.request_timeout = Some(std::time::Duration::from_millis(6000));
+            fabric.egress_log_path = std::env::temp_dir()
+                .join(format!("friday-hedge-win-{}.jsonl", uuid::Uuid::new_v4()));
+            fabric.register_provider(Box::new(p1));
+            fabric.register_provider(Box::new(p2));
+            fabric.register_model(mi("m1", "opencode", 50, &[]));
+            fabric.register_model(mi("m2", "kilo", 100, &[]));
+
+            let start = tokio::time::Instant::now();
+            let (res, hedge) = if streaming {
+                let partials = std::sync::Mutex::new(Vec::<String>::new());
+                with_hedged_answer(fabric.complete_with_progress(
+                    &RequestRequirements::default(),
+                    "hello",
+                    &|t| partials.lock().unwrap().push(t.to_string()),
+                ))
+                .await
+            } else {
+                with_hedged_answer(fabric.complete_with(&RequestRequirements::default(), "hello"))
+                    .await
+            };
+            let elapsed = start.elapsed();
+            let expected = if streaming { "fastfast" } else { "fast" };
+            assert_eq!(res.unwrap(), expected);
+            assert!(
+                elapsed >= HEDGE_DELAY && elapsed < std::time::Duration::from_millis(3000),
+                "expected hedge win shortly after 1.5s, got {elapsed:?}"
+            );
+            assert_eq!(p2_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert!(
+                p1_dropped.load(std::sync::atomic::Ordering::SeqCst),
+                "losing first provider future must be dropped"
+            );
+            assert!(
+                !p1_finished.load(std::sync::atomic::Ordering::SeqCst),
+                "losing first provider must not finish"
+            );
+            assert_eq!(
+                hedge,
+                Some(HedgeOutcome {
+                    second_won: true,
+                    provider: "kilo".to_string(),
+                    model: "m2".to_string(),
+                })
+            );
+            let egress = std::fs::read_to_string(&fabric.egress_log_path).unwrap();
+            let entries: Vec<crate::egress::EgressEntry> = egress
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            assert_eq!(
+                entries.len(),
+                1,
+                "egress records the winner only: {entries:?}"
+            );
+            assert_eq!(entries[0].provider, "kilo");
+            assert_eq!(entries[0].outcome, "ok");
+            let _ = std::fs::remove_file(&fabric.egress_log_path);
+        }
+    }
+
+    #[tokio::test]
+    async fn hedged_switch_off_runs_sequentially_as_before() {
+        let p1 = HedgeProbeProvider::new("opencode", 1700, "from-first", 0);
+        let p2 = HedgeProbeProvider::new("kilo", 20, "from-second", 0);
+        let p2_calls = p2.calls.clone();
+        let mut fabric = InferenceFabric::new();
+        fabric.request_timeout = Some(std::time::Duration::from_millis(3000));
+        fabric.egress_log_path =
+            std::env::temp_dir().join(format!("friday-hedge-off-{}.jsonl", uuid::Uuid::new_v4()));
+        fabric.register_provider(Box::new(p1));
+        fabric.register_provider(Box::new(p2));
+        fabric.register_model(mi("m1", "opencode", 50, &[]));
+        fabric.register_model(mi("m2", "kilo", 100, &[]));
+
+        let res = fabric
+            .complete_with(&RequestRequirements::default(), "hello")
+            .await;
+        assert_eq!(res.unwrap(), "from-first");
+        assert_eq!(p2_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let _ = std::fs::remove_file(&fabric.egress_log_path);
+    }
+
+    #[tokio::test]
+    async fn hedged_private_mode_and_local_only_never_hedge() {
+        // Private mode: even inside with_hedged_answer, never hedges (only local runs).
+        let p1 = HedgeProbeProvider::new("ollama", 1700, "local-1", 0);
+        let p2 = HedgeProbeProvider::new("llamacpp", 20, "local-2", 0);
+        let p3 = HedgeProbeProvider::new("groq", 10, "cloud", 0);
+        let p2_calls = p2.calls.clone();
+        let p3_calls = p3.calls.clone();
+        let mut fabric = InferenceFabric::new().with_private_mode(true);
+        fabric.request_timeout = Some(std::time::Duration::from_millis(3000));
+        fabric.egress_log_path =
+            std::env::temp_dir().join(format!("friday-hedge-priv-{}.jsonl", uuid::Uuid::new_v4()));
+        fabric.register_provider(Box::new(p1));
+        fabric.register_provider(Box::new(p2));
+        fabric.register_provider(Box::new(p3));
+        fabric.register_model(mi("m1", "ollama", 50, &[ModelCapability::Local]));
+        fabric.register_model(mi("m2", "llamacpp", 100, &[ModelCapability::Local]));
+        fabric.register_model(mi("m3", "groq", 10, &[]));
+
+        let (res, hedge) =
+            with_hedged_answer(fabric.complete_with(&RequestRequirements::default(), "hello"))
+                .await;
+        assert_eq!(res.unwrap(), "local-1");
+        assert_eq!(hedge, None);
+        assert_eq!(p2_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(p3_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Non-private fabric, but local-only request (Preference::Required): never hedges.
+        fabric.set_private_mode(false);
+        let req = RequestRequirements {
+            privacy: Preference::Required,
+            ..RequestRequirements::default()
+        };
+        let (res2, hedge2) = with_hedged_answer(fabric.complete_with(&req, "hello")).await;
+        assert_eq!(res2.unwrap(), "local-1");
+        assert_eq!(hedge2, None);
+        assert_eq!(p2_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(p3_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let _ = std::fs::remove_file(&fabric.egress_log_path);
+    }
+
+    #[tokio::test]
+    async fn hedged_egress_block_on_second_prevents_sending() {
+        let p1 = HedgeProbeProvider::new("opencode", 1700, "from-first", 0);
+        let p2 = HedgeProbeProvider::new("kilo", 20, "from-second", 0);
+        let p2_calls = p2.calls.clone();
+        let vault = Arc::new(crate::secrets::SecretsVault::new());
+        vault.store("api", "tok", "super-secret-value-123456");
+        let gate = Arc::new(
+            crate::egress::EgressGate::new(vault)
+                .with_provider_policy("opencode", crate::egress::EgressMode::LogOnly)
+                .with_provider_policy("kilo", crate::egress::EgressMode::Block),
+        );
+        let mut fabric = InferenceFabric::new().with_egress(gate);
+        fabric.request_timeout = Some(std::time::Duration::from_millis(3000));
+        fabric.egress_log_path = std::env::temp_dir().join(format!(
+            "friday-hedge-egress-{}.jsonl",
+            uuid::Uuid::new_v4()
+        ));
+        fabric.register_provider(Box::new(p1));
+        fabric.register_provider(Box::new(p2));
+        fabric.register_model(mi("m1", "opencode", 50, &[]));
+        fabric.register_model(mi("m2", "kilo", 100, &[]));
+
+        let (res, hedge) = with_hedged_answer(fabric.complete_with(
+            &RequestRequirements::default(),
+            "check super-secret-value-123456",
+        ))
+        .await;
+        assert_eq!(res.unwrap(), "from-first");
+        assert_eq!(hedge, None);
+        assert_eq!(p2_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let _ = std::fs::remove_file(&fabric.egress_log_path);
+    }
+
+    #[tokio::test]
+    async fn hedged_same_poll_race_keeps_answer_progress_and_outcome_consistent() {
+        let mut futs = Vec::new();
+        for first_streams in [false, true] {
+            for _ in 0..12 {
+                futs.push(async move {
+                    let (gate_tx, gate_rx) = tokio::sync::watch::channel(false);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(HEDGE_DELAY + std::time::Duration::from_millis(50))
+                            .await;
+                        let _ = gate_tx.send(true);
+                    });
+                    let p1 = HedgeProbeProvider::new(
+                        "opencode",
+                        0,
+                        "first",
+                        if first_streams { 2 } else { 1 },
+                    )
+                    .with_chunk_gap(20)
+                    .with_gate(gate_rx.clone());
+                    let p2 = HedgeProbeProvider::new(
+                        "kilo",
+                        0,
+                        "second",
+                        if first_streams { 1 } else { 2 },
+                    )
+                    .with_chunk_gap(20)
+                    .with_gate(gate_rx);
+                    let mut fabric = InferenceFabric::new();
+                    fabric.request_timeout = Some(std::time::Duration::from_millis(5000));
+                    fabric.egress_log_path = std::env::temp_dir()
+                        .join(format!("friday-hedge-race-{}.jsonl", uuid::Uuid::new_v4()));
+                    fabric.register_provider(Box::new(p1));
+                    fabric.register_provider(Box::new(p2));
+                    fabric.register_model(mi("m1", "opencode", 50, &[]));
+                    fabric.register_model(mi("m2", "kilo", 100, &[]));
+
+                    let partials = std::sync::Mutex::new(Vec::<String>::new());
+                    let (res, hedge) = with_hedged_answer(fabric.complete_with_progress(
+                        &RequestRequirements::default(),
+                        "hello",
+                        &|t| partials.lock().unwrap().push(t.to_string()),
+                    ))
+                    .await;
+                    let answer = res.unwrap();
+                    let partials = partials.into_inner().unwrap();
+                    let (exp_first, exp_second) = if first_streams {
+                        ("firstfirst", "second")
+                    } else {
+                        ("first", "secondsecond")
+                    };
+                    if answer == exp_first {
+                        let expected_partials: Vec<&str> = if first_streams {
+                            vec!["first", "firstfirst"]
+                        } else {
+                            vec!["first"]
+                        };
+                        assert_eq!(partials, expected_partials);
+                        assert_eq!(
+                            hedge,
+                            Some(HedgeOutcome {
+                                second_won: false,
+                                provider: "opencode".to_string(),
+                                model: "m1".to_string(),
+                            })
+                        );
+                        assert_eq!(
+                            fabric.last_served(),
+                            Some(("opencode".to_string(), "m1".to_string()))
+                        );
+                    } else {
+                        assert_eq!(answer, exp_second);
+                        let expected_partials: Vec<&str> = if first_streams {
+                            vec!["second"]
+                        } else {
+                            vec!["second", "secondsecond"]
+                        };
+                        assert_eq!(partials, expected_partials);
+                        assert_eq!(
+                            hedge,
+                            Some(HedgeOutcome {
+                                second_won: true,
+                                provider: "kilo".to_string(),
+                                model: "m2".to_string(),
+                            })
+                        );
+                        assert_eq!(
+                            fabric.last_served(),
+                            Some(("kilo".to_string(), "m2".to_string()))
+                        );
+                    }
+                    let _ = std::fs::remove_file(&fabric.egress_log_path);
+                });
+            }
+        }
+        futures::future::join_all(futs).await;
+    }
+
+    #[tokio::test]
+    async fn hedged_first_token_before_delay_skips_second_egress_call_and_attempt() {
+        let futs = (0..10).map(|_| async {
+            let p1 = HedgeProbeProvider::new("opencode", 100, "first", 2).with_chunk_gap(1600);
+            let p2 = HedgeProbeProvider::new("kilo", 20, "second", 2);
+            let p2_calls = p2.calls.clone();
+            let vault = Arc::new(crate::secrets::SecretsVault::new());
+            vault.store("api", "tok", "super-secret-value-123456");
+            let gate = Arc::new(
+                crate::egress::EgressGate::new(vault)
+                    .with_provider_policy("opencode", crate::egress::EgressMode::LogOnly)
+                    .with_provider_policy("kilo", crate::egress::EgressMode::Block),
+            );
+            let dir = std::env::temp_dir().join(format!("friday-hedge-c-{}", uuid::Uuid::new_v4()));
+            let mut fabric = InferenceFabric::new().with_egress(gate);
+            fabric.fabric_dir = dir.clone();
+            fabric.request_timeout = Some(std::time::Duration::from_millis(5000));
+            fabric.egress_log_path = dir.join("egress.jsonl");
+            fabric.register_provider(Box::new(p1));
+            fabric.register_provider(Box::new(p2));
+            fabric.register_model(mi("m1", "opencode", 50, &[]));
+            fabric.register_model(mi("m2", "kilo", 100, &[]));
+
+            let partials = std::sync::Mutex::new(Vec::<String>::new());
+            let (res, hedge) = with_hedged_answer(fabric.complete_with_progress(
+                &RequestRequirements::default(),
+                "check super-secret-value-123456",
+                &|t| partials.lock().unwrap().push(t.to_string()),
+            ))
+            .await;
+            assert_eq!(res.unwrap(), "firstfirst");
+            assert_eq!(hedge, None);
+            assert_eq!(p2_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+            assert_eq!(partials.into_inner().unwrap(), vec!["first", "firstfirst"]);
+            assert!(
+                fabric.last_decision().unwrap().failures.is_empty(),
+                "second provider egress gate must not run when first already claimed winner"
+            );
+            let metrics_raw = std::fs::read_to_string(dir.join("metrics.jsonl")).unwrap();
+            let metrics: InferenceMetrics =
+                serde_json::from_str(metrics_raw.lines().last().unwrap()).unwrap();
+            assert_eq!(metrics.retry_count, 0);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+        futures::future::join_all(futs).await;
+    }
+
+    #[tokio::test]
+    async fn hedged_winner_failure_hands_over_to_survivor_with_progress_enabled() {
+        let p1 = HedgeProbeProvider::new("opencode", 1600, "bad", 2).with_fail_after_first_chunk();
+        let p2 = HedgeProbeProvider::new("kilo", 200, "good", 2);
+        let p2_calls = p2.calls.clone();
+        let mut fabric = InferenceFabric::new();
+        fabric.request_timeout = Some(std::time::Duration::from_millis(5000));
+        fabric.egress_log_path = std::env::temp_dir().join(format!(
+            "friday-hedge-handover-{}.jsonl",
+            uuid::Uuid::new_v4()
+        ));
+        fabric.register_provider(Box::new(p1));
+        fabric.register_provider(Box::new(p2));
+        fabric.register_model(mi("m1", "opencode", 50, &[]));
+        fabric.register_model(mi("m2", "kilo", 100, &[]));
+
+        let partials = std::sync::Mutex::new(Vec::<String>::new());
+        let (res, hedge) = with_hedged_answer(fabric.complete_with_progress(
+            &RequestRequirements::default(),
+            "hello",
+            &|t| partials.lock().unwrap().push(t.to_string()),
+        ))
+        .await;
+        assert_eq!(res.unwrap(), "goodgood");
+        assert_eq!(p2_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            partials.into_inner().unwrap(),
+            vec!["bad", "good", "goodgood"]
+        );
+        assert_eq!(
+            hedge,
+            Some(HedgeOutcome {
+                second_won: true,
+                provider: "kilo".to_string(),
+                model: "m2".to_string(),
+            })
+        );
+        assert_eq!(
+            fabric.last_served(),
+            Some(("kilo".to_string(), "m2".to_string()))
+        );
+        assert_eq!(fabric.last_decision().unwrap().failures.len(), 1);
+        let _ = std::fs::remove_file(&fabric.egress_log_path);
     }
 
     #[test]

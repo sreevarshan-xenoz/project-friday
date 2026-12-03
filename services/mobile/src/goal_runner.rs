@@ -3098,10 +3098,32 @@ impl GoalRunner {
                     web_response.as_ref(),
                     &opts,
                 );
-                let composed_answer = tokio::select! {
-                    r = composing => Some(r),
-                    _ = cancelled => None,
+                let hedge_eligible = crate::features::opt_in_on("hedged-first-answer")
+                    && may_hedge_ask(
+                        &opts,
+                        &goal,
+                        &report,
+                        web_response.as_ref(),
+                        mcp_note.is_none(),
+                        self.private_mode,
+                        web,
+                        page_asked,
+                    );
+                let (composed_answer, hedge_outcome) = if hedge_eligible {
+                    tokio::select! {
+                        (r, h) = friday_intelligence::with_hedged_answer(composing) => (Some(r), h),
+                        _ = cancelled => (None, None),
+                    }
+                } else {
+                    let res = tokio::select! {
+                        r = composing => Some(r),
+                        _ = cancelled => None,
+                    };
+                    (res, None)
                 };
+                if let Some(hedge) = hedge_outcome {
+                    crate::timings::hedge(&id, hedge.second_won, &hedge.provider);
+                }
                 match composed_answer {
                     None => report.cancelled = true,
                     Some(Ok(mut answer)) => {
@@ -3695,6 +3717,49 @@ fn may_use_public_tiers(opts: &AskOptions, goal: &str, composed: &str, masked: u
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
+/// Whether this ask may hedge the first answer (switch `hedged-first-answer`):
+/// only an ordinary typed ask with private mode off and no action/tool step.
+#[allow(clippy::too_many_arguments)]
+fn may_hedge_ask(
+    opts: &AskOptions,
+    goal: &str,
+    report: &ExecutiveReport,
+    web_response: Option<&SearchResponse>,
+    no_mcp_note: bool,
+    private_mode: bool,
+    web: bool,
+    page_asked: bool,
+) -> bool {
+    if private_mode
+        || std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    {
+        return false;
+    }
+    if !opts.typed
+        || opts.scheduled
+        || opts.web
+        || opts.thorough
+        || web
+        || page_asked
+        || !no_mcp_note
+        || web_response.is_some()
+    {
+        return false;
+    }
+    if carries_quoted_text(goal) || goal.contains("\n\n[") {
+        return false;
+    }
+    let tool_ran = report.result.as_ref().is_some_and(|r| {
+        !(r.tool.as_deref() == Some("memory") && r.text.trim() == "no memory matches yet")
+    });
+    !tool_ran
+        && report.evidence_trail.is_empty()
+        && report
+            .evidence
+            .as_ref()
+            .is_none_or(|e| e.set.items.is_empty())
+}
+
 /// Put first in a thorough answer's prompt.
 const THOROUGH_NOTE: &str = "The person asked again for a better answer than the last one. \
 Take more care this time: think the question through, check facts, numbers and steps, \
@@ -4206,6 +4271,97 @@ mod tests {
             ..Default::default()
         };
         assert_ne!(answer_prompt(q, &ran, None), bare);
+    }
+
+    #[test]
+    fn only_an_ordinary_typed_ask_with_no_tool_step_may_hedge() {
+        let typed = AskOptions {
+            typed: true,
+            ..Default::default()
+        };
+        let empty = ExecutiveReport::default();
+        let q = "What does the Rust error E0308 mean?";
+        let usable = !std::env::var("FRIDAY_PRIVATE")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        assert_eq!(
+            may_hedge_ask(&typed, q, &empty, None, true, false, false, false),
+            usable
+        );
+        // Empty memory recall is not an action/tool step.
+        let mem_empty = ExecutiveReport {
+            result: Some(
+                GoalResult::from_tool_result(&ToolResult::success("no memory matches yet"))
+                    .with_tool("memory"),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            may_hedge_ask(&typed, q, &mem_empty, None, true, false, false, false),
+            usable
+        );
+        // Private mode never hedges.
+        assert!(!may_hedge_ask(
+            &typed, q, &empty, None, true, true, false, false
+        ));
+        // Non-typed, scheduled, web, thorough, page, MCP, quoted, or tool steps never hedge.
+        assert!(!may_hedge_ask(
+            &AskOptions::default(),
+            q,
+            &empty,
+            None,
+            true,
+            false,
+            false,
+            false
+        ));
+        assert!(!may_hedge_ask(
+            &AskOptions {
+                typed: true,
+                scheduled: true,
+                ..Default::default()
+            },
+            q,
+            &empty,
+            None,
+            true,
+            false,
+            false,
+            false
+        ));
+        assert!(!may_hedge_ask(
+            &AskOptions {
+                typed: true,
+                thorough: true,
+                ..Default::default()
+            },
+            q,
+            &empty,
+            None,
+            true,
+            false,
+            false,
+            false
+        ));
+        assert!(!may_hedge_ask(
+            &typed, q, &empty, None, true, false, true, false
+        ));
+        assert!(!may_hedge_ask(
+            &typed, q, &empty, None, true, false, false, true
+        ));
+        assert!(!may_hedge_ask(
+            &typed, q, &empty, None, false, false, false, false
+        ));
+        let quoted = format!("{q}\n\nUse this text as context:\n\"\"\"\nfoo\n\"\"\"");
+        assert!(!may_hedge_ask(
+            &typed, &quoted, &empty, None, true, false, false, false
+        ));
+        let tool_ran = ExecutiveReport {
+            result: Some(GoalResult::from_tool_result(&ToolResult::success("ok")).with_tool("git")),
+            ..Default::default()
+        };
+        assert!(!may_hedge_ask(
+            &typed, q, &tool_ran, None, true, false, false, false
+        ));
     }
 
     /// Streams its reply in words, with pauses longer than the progress
