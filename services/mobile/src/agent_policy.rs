@@ -610,10 +610,7 @@ fn runs_project_code(cmd: &str) -> bool {
 
 /// Whether git shows any uncommitted change in `folder` (or can't tell).
 fn has_changes(folder: &Path) -> bool {
-    std::process::Command::new("git")
-        .arg("-C")
-        .arg(folder)
-        .args(["status", "--porcelain", "--untracked-files=all"])
+    friday_actions::safe_git::safe_git(folder, &["status", "--porcelain", "--untracked-files=all"])
         .stderr(std::process::Stdio::null())
         .output()
         .map(|o| !o.status.success() || !o.stdout.is_empty())
@@ -622,10 +619,7 @@ fn has_changes(folder: &Path) -> bool {
 
 /// Whether git ignores `path` in `folder` (false when it isn't a repository).
 fn git_ignores(path: &str, folder: &Path) -> bool {
-    std::process::Command::new("git")
-        .arg("-C")
-        .arg(folder)
-        .args(["check-ignore", "-q", "--"])
+    friday_actions::safe_git::safe_git(folder, &["check-ignore", "-q", "--"])
         .arg(resolve(path, folder))
         .stderr(std::process::Stdio::null())
         .status()

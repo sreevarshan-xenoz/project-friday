@@ -1549,7 +1549,12 @@ pub fn describe_capsule(c: &Capsule) -> String {
 
 /// Names of files changed in a folder, never their contents.
 fn changed_names(dir: &Path) -> Vec<String> {
-    git(dir, &["status", "--porcelain"])
+    friday_actions::safe_git::safe_git(dir, &["status", "--porcelain"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .map(|s| {
             s.lines()
                 .filter_map(|l| l.get(3..))

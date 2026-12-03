@@ -104,7 +104,7 @@ impl ActionAdapter for GitAdapter {
             }
             "status" => {
                 let repo = Self::repo_path(&req);
-                run_git(&repo, &["status", "--porcelain"])
+                run_git_ro(&repo, &["status", "--porcelain"])
             }
             "add" => {
                 let repo = Self::repo_path(&req);
@@ -161,7 +161,7 @@ impl ActionAdapter for GitAdapter {
                         let args = vec!["branch".to_string(), name];
                         run_git(&repo, &args)
                     }
-                    None => run_git(&repo, &["branch", "--list"]),
+                    None => run_git_ro(&repo, &["branch", "--list"]),
                 }
             }
             "merge" => {
@@ -178,7 +178,7 @@ impl ActionAdapter for GitAdapter {
                 let extra = Self::string_array(&req, "args");
                 let mut args = vec!["diff".to_string()];
                 args.extend(extra);
-                run_git(&repo, &args)
+                run_git_ro(&repo, &args)
             }
             "push" => {
                 let repo = Self::repo_path(&req);
@@ -211,6 +211,15 @@ impl ActionAdapter for GitAdapter {
 /// [`ActionResult`].
 fn run_git(cwd: &Path, args: &[impl AsRef<OsStr>]) -> ActionResult {
     let output = Command::new("git").current_dir(cwd).args(args).output();
+    git_result(output)
+}
+
+/// Like [`run_git`] for read-only verbs: repo config cannot run programs.
+fn run_git_ro(cwd: &Path, args: &[impl AsRef<OsStr>]) -> ActionResult {
+    git_result(crate::safe_git::safe_git(cwd, args).output())
+}
+
+fn git_result(output: std::io::Result<std::process::Output>) -> ActionResult {
     match output {
         Ok(o) => {
             let stdout = String::from_utf8_lossy(&o.stdout).to_string();
