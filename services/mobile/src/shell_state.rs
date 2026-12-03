@@ -79,6 +79,9 @@ pub struct GoalState {
     /// What went into the answer besides the question ("your timeline", …).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<Vec<String>>,
+    /// What left the computer for this answer, in one line (egress-receipt).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<String>,
 }
 
 /// Details of the provider and model that served the answer.
@@ -303,6 +306,7 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
                     served_by: None,
                     masked: None,
                     used: None,
+                    sent: None,
                 });
             }
         }
@@ -380,6 +384,9 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
                 }
                 if let Some(u) = ev.payload.get("used") {
                     cur.used = serde_json::from_value(u.clone()).ok();
+                }
+                if let Some(s) = ev.payload.get("sent").and_then(|v| v.as_str()) {
+                    cur.sent = Some(s.to_string());
                 }
             }
             if matches!(kind, "goal.completed" | "goal.failed" | "goal.cancelled") {
