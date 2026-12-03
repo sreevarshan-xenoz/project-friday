@@ -15,12 +15,13 @@ pub fn on() -> bool {
 }
 
 /// Folders and files in the home folder an agent never sees.
-const HIDDEN: [&str; 12] = [
+const HIDDEN: [&str; 13] = [
     ".ssh",
     ".gnupg",
     ".password-store",
     ".local/share/keyrings",
     ".config/friday",
+    ".local/state/friday",
     ".aws",
     ".azure",
     ".kube",
@@ -29,6 +30,12 @@ const HIDDEN: [&str; 12] = [
     ".netrc",
     ".git-credentials",
 ];
+
+/// Whether an agent can read FRIDAY's own folders: only when it runs
+/// outside the sandbox (off, or bubblewrap missing).
+pub fn agents_can_read_friday(sandbox_on: bool, bwrap_found: bool) -> bool {
+    !(sandbox_on && bwrap_found)
+}
 
 /// What each agent keeps for itself (its sign-in, sessions, caches).
 fn own_state(agent: Agent) -> &'static [&'static str] {
@@ -138,6 +145,15 @@ pub fn home() -> Option<PathBuf> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    #[test]
+    fn friday_folders_are_hidden_and_seen_only_without_the_sandbox() {
+        assert!(super::HIDDEN.contains(&".local/state/friday"));
+        assert!(super::HIDDEN.contains(&".config/friday"));
+        assert!(!super::agents_can_read_friday(true, true));
+        assert!(super::agents_can_read_friday(true, false));
+        assert!(super::agents_can_read_friday(false, true));
+    }
+
     use super::*;
 
     /// The real thing: under bubblewrap (when this machine has it), with a

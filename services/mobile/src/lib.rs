@@ -49,6 +49,8 @@ pub mod first_hour;
 pub mod fix_policy;
 pub mod forget;
 pub mod goal_runner;
+#[cfg(test)]
+mod hardstop_matrix;
 pub mod hear;
 pub mod identity;
 pub mod import;

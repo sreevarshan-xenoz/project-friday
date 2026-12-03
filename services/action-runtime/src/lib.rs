@@ -17,6 +17,7 @@ pub mod kernel;
 pub mod permission;
 pub mod request;
 pub mod runtime;
+pub mod safe_git;
 
 pub use agent_driver::SkillAgentDriver;
 

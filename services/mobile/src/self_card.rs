@@ -19,6 +19,8 @@ pub struct Facts {
     pub lessons: (usize, usize),
     pub remembered: usize,
     pub private: bool,
+    /// Whether coding agents FRIDAY runs can read its state and config folders.
+    pub agents_see_folder: bool,
 }
 
 fn level_words(l: crate::autonomy::Level) -> &'static str {
@@ -27,6 +29,18 @@ fn level_words(l: crate::autonomy::Level) -> &'static str {
         crate::autonomy::Level::AskRisky => "I ask before anything risky",
         crate::autonomy::Level::Act => "I do what can be taken back and tell you",
     }
+}
+
+#[cfg(target_os = "linux")]
+fn agents_see_folder() -> bool {
+    let bwrap = std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("bwrap").is_file()));
+    crate::agent_sandbox::agents_can_read_friday(crate::agent_sandbox::on(), bwrap)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn agents_see_folder() -> bool {
+    true
 }
 
 pub fn gather(dir: &Path, now: i64) -> Facts {
@@ -63,6 +77,7 @@ pub fn gather(dir: &Path, now: i64) -> Facts {
         )
         .len(),
         private: std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v == "true"),
+        agents_see_folder: agents_see_folder(),
     }
 }
 
@@ -97,6 +112,14 @@ pub fn render(f: &Facts) -> String {
             f.failed_units
         ));
     }
+    out.push(format!(
+        "Agents can read my folder: {}.",
+        if f.agents_see_folder {
+            "yes (friday agents sandbox on hides it)"
+        } else {
+            "no"
+        }
+    ));
     out.push(match f.remembered {
         0 => "I remember nothing about you that you did not put in a file.".to_string(),
         n => format!("I remember {n} thing(s) you asked me to: friday memory."),
@@ -123,6 +146,7 @@ mod tests {
         assert!(!quiet.contains("wrong or could not finish"));
         assert!(!quiet.contains("service failure"));
         assert!(!quiet.contains("Private mode"));
+        assert!(quiet.contains("Agents can read my folder: no"));
     }
 
     #[test]
@@ -135,6 +159,7 @@ mod tests {
             lessons: (4, 1),
             remembered: 5,
             private: true,
+            agents_see_folder: true,
         });
         for want in [
             "last answer came from Zen",
@@ -143,6 +168,7 @@ mod tests {
             "2 service failure(s)",
             "remember 5 thing(s)",
             "Private mode is on",
+            "Agents can read my folder: yes",
         ] {
             assert!(busy.contains(want), "{want}");
         }

@@ -6,7 +6,6 @@
 //! commits. Every line is a fact from git; nothing is guessed.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 /// Folders FRIDAY has seen projects in, newest knowledge last.
@@ -142,11 +141,7 @@ fn resolve_named(state_dir: &Path, workspaces: &Path, goal: &str) -> Option<Path
 }
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
+    let mut child = friday_actions::safe_git::safe_git(dir, args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -237,6 +232,7 @@ pub fn facts(dir: &Path) -> Option<String> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn run(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")

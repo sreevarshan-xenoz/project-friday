@@ -117,6 +117,9 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
             (!REVERSIBLE_DESKTOP.contains(&verb))
                 .then_some("it may close or change something that can't be put back")
         }
+        "filesystem.read" => is_secret_path(Path::new(
+            exact.strip_prefix("read ").unwrap_or(exact).trim(),
+        )),
         "windows.open" => None,
         // System changes and other tools' calls can install, send or spend.
         _ => Some("it is not something FRIDAY can take back"),
@@ -195,6 +198,16 @@ const REVERSIBLE_DESKTOP: [&str; 8] = [
 /// runs without a question, at the level the person chose.)
 fn command_stop(cmd: &str) -> Option<&'static str> {
     let lower = cmd.to_ascii_lowercase();
+    // A command that reads or copies a file likely to hold a secret.
+    for seg in lower.split(['|', ';', '&', '\n']) {
+        let mut words = seg.split_whitespace();
+        let prog = words.next().map(|f| f.rsplit('/').next().unwrap_or(f));
+        if prog.is_some_and(|p| READERS.contains(&p))
+            && words.any(|w| !w.starts_with('-') && is_secret_path(Path::new(w)).is_some())
+        {
+            return Some(SECRET_REASON);
+        }
+    }
     // Programs whose name alone says what they do, for a clearer reason.
     for seg in lower.split(['|', ';', '&', '\n']) {
         let prog = seg
@@ -248,6 +261,97 @@ fn command_stop(cmd: &str) -> Option<&'static str> {
         if !ok {
             return Some("FRIDAY doesn't know this command to be safe");
         }
+    }
+    None
+}
+
+/// Programs that read, copy or send the files they are given.
+const READERS: [&str; 14] = [
+    "cat", "less", "more", "head", "tail", "cp", "scp", "curl", "rsync", "grep", "bat", "tac",
+    "strings", "base64",
+];
+
+pub const SECRET_REASON: &str = "this file may hold a secret";
+
+/// Whether `path` is a file likely to hold secrets (keys, tokens, saved
+/// logins, history); the reason, or `None`. Judged on the path's words after
+/// `..` and `\` are resolved and case is ignored. Reading one asks first.
+pub fn is_secret_path(path: &Path) -> Option<&'static str> {
+    let norm = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    let mut parts: Vec<&str> = Vec::new();
+    for p in norm.split('/') {
+        match p {
+            "" | "." | "~" => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    let joined = format!("/{}", parts.join("/"));
+    let name = *parts.last()?;
+    const DIRS: [&str; 21] = [
+        "/.ssh/",
+        "/.gnupg/",
+        "/.aws/",
+        "/.config/gcloud/",
+        "/.password-store/",
+        "/.local/share/gopass/",
+        "/.config/keepassxc/",
+        "/.config/bitwarden/",
+        "/.config/1password/",
+        "/.mozilla/",
+        "/.zen/",
+        "/.config/google-chrome/",
+        "/.config/chromium/",
+        "/.config/bravesoftware/",
+        "/.config/microsoft-edge/",
+        "/appdata/local/google/chrome/user data/",
+        "/appdata/local/microsoft/edge/user data/",
+        "/appdata/local/bravesoftware/",
+        "/appdata/roaming/mozilla/",
+        "/appdata/roaming/gnupg/",
+        "/appdata/roaming/bitwarden/",
+    ];
+    if DIRS.iter().any(|d| joined.contains(d)) || joined.ends_with("/.kube/config") {
+        return Some(SECRET_REASON);
+    }
+    const NAMES: [&str; 17] = [
+        ".netrc",
+        "_netrc",
+        ".git-credentials",
+        ".env",
+        "key4.db",
+        "login data",
+        "cookies",
+        "cookies.sqlite",
+        "logins.json",
+        ".bash_history",
+        ".zsh_history",
+        ".python_history",
+        "fish_history",
+        ".psql_history",
+        ".mysql_history",
+        ".node_repl_history",
+        "consolehost_history.txt",
+    ];
+    if NAMES.contains(&name) || name.starts_with(".env.") {
+        return Some(SECRET_REASON);
+    }
+    let ext = name.rsplit_once('.').map(|(_, e)| e);
+    if matches!(ext, Some("pem" | "key" | "p12" | "pfx" | "kdbx")) {
+        return Some(SECRET_REASON);
+    }
+    // FRIDAY's own key files.
+    let own = joined.contains("/.config/friday/")
+        || joined.contains("/appdata/local/friday/")
+        || joined.contains("/appdata/roaming/friday/");
+    if own
+        && ["key", "token", "secret", "credential"]
+            .iter()
+            .any(|w| name.contains(w))
+    {
+        return Some(SECRET_REASON);
     }
     None
 }
@@ -312,6 +416,82 @@ fn git_ok(rest: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secret_paths_are_told_from_ordinary_ones() {
+        for p in [
+            "~/.ssh/id_ed25519",
+            "/home/u/.gnupg/private-keys-v1.d/a.key",
+            "/home/u/.aws/credentials",
+            "/home/u/.config/gcloud/credentials.db",
+            "~/.kube/config",
+            "~/.netrc",
+            "/home/u/.git-credentials",
+            "/home/u/proj/.env",
+            "/home/u/proj/.env.production",
+            "/home/u/certs/server.PEM",
+            "/home/u/a.key",
+            "/home/u/a.p12",
+            "/home/u/vault.kdbx",
+            "/home/u/.mozilla/firefox/x.default/key4.db",
+            "/home/u/.config/google-chrome/Default/Login Data",
+            "/home/u/.password-store/mail.gpg",
+            "/home/u/.config/friday/openrouter.key",
+            "/home/u/.config/friday/api-token",
+            "/home/u/.bash_history",
+            "/home/u/.local/share/fish/fish_history",
+            "/home/u/notes/../.ssh/config",
+            "C:\\Users\\u\\.ssh\\id_rsa",
+            "C:\\Users\\u\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cookies",
+        ] {
+            assert!(is_secret_path(Path::new(p)).is_some(), "{p}");
+        }
+        for p in [
+            "~/.config/fish/config.fish",
+            "~/Documents/notes.txt",
+            "/home/u/secret_santa.txt",
+            "/home/u/proj/environment.md",
+            "/home/u/.config/friday/settings.json",
+            "/home/u/proj/src/main.rs",
+            "/home/u/.ssh/../Documents/a.txt",
+        ] {
+            assert!(is_secret_path(Path::new(p)).is_none(), "{p}");
+        }
+    }
+
+    #[test]
+    fn reading_a_secret_is_a_stop_at_every_level_and_in_commands() {
+        assert_eq!(
+            hard_stop("filesystem.read", "read ~/.aws/credentials"),
+            Some(SECRET_REASON)
+        );
+        assert_eq!(hard_stop("filesystem.read", "read ~/notes.txt"), None);
+        for c in [
+            "cat ~/.ssh/id_rsa",
+            "head -5 .env",
+            "tail /home/u/.bash_history",
+            "less ~/.netrc",
+        ] {
+            assert_eq!(command_stop(c), Some(SECRET_REASON), "{c}");
+        }
+        assert_eq!(command_stop("cat notes.txt"), None);
+    }
+
+    #[test]
+    fn a_confirmed_secret_read_is_allowed() {
+        let mut gate = crate::goal_runner::ConfirmationGate {
+            level: Some(Level::Act),
+            ..Default::default()
+        };
+        assert!(gate
+            .check_or_record("filesystem.read", "read ~/.aws/credentials")
+            .is_err());
+        assert!(gate.pending.is_some());
+        gate.confirm = Some("read ~/.aws/credentials".into());
+        assert!(gate
+            .check_or_record("filesystem.read", "read ~/.aws/credentials")
+            .is_ok());
+    }
 
     #[test]
     fn a_new_file_where_code_runs_by_itself_is_a_stop_but_an_ordinary_one_is_not() {
