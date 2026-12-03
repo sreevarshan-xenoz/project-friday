@@ -65,7 +65,7 @@ internal sealed class TrayContext : ApplicationContext
                 ToolTipIcon.Warning), null);
 
         _hotkeys.Pressed += kind => _ = kind == AskKind.Plain ? AskOrTalkAsync() : AskAsync(kind);
-        _hotkeys.RegisterAll();
+        _hotkeys.RegisterAll(EnvFile.Load(install.Paths.EnvFile));
         // When each clipboard text was copied: an old one isn't used as context.
         // FRIDAY's own copy and put-back while reading a selection don't
         // count, nor does a password manager's copy (it is never read).
@@ -112,6 +112,14 @@ internal sealed class TrayContext : ApplicationContext
 
         if (_askForAdministrator && !Elevation.Enabled())
             AskForAdministrator();
+        else if (HotkeyChords.Taken(EnvFile.Load(install.Paths.EnvFile), _hotkeys.Labels) is { Count: > 0 } taken
+            && AppSettings.FeatureOn(EnvFile.Load(install.Paths.EnvFile), HotkeyChords.Feature))
+        {
+            // Click the balloon: Settings opens on Shortcuts, where a new key can be picked.
+            void Open(object? s, EventArgs e) { _icon.BalloonTipClicked -= Open; OpenSettings("Shortcuts"); }
+            _icon.BalloonTipClicked += Open;
+            Notify("FRIDAY", HotkeyChords.TakenMessage(taken[0].Wanted) + " (click here).", ToolTipIcon.Warning);
+        }
         else if (!_hotkeys.Labels.ContainsKey(AskKind.Plain))
             Notify("FRIDAY", "Another program owns FRIDAY's hotkeys. Click the tray icon to ask.", ToolTipIcon.Warning);
         else if (Welcome.Pending(install.Paths))
@@ -1540,7 +1548,8 @@ internal sealed class TrayContext : ApplicationContext
             LocalAiChanged: LocalAiChanged,
             StopLlama: () => _llama.Stop(),
             LlamaUptime: () => _llama.Uptime,
-            Hotkeys: _hotkeys.Labels), section);
+            Hotkeys: _hotkeys.Labels,
+            SetHotkey: (kind, chord) => _hotkeys.Rebind(kind, chord)), section);
         FluentApp.Show(_settings);
     }
 

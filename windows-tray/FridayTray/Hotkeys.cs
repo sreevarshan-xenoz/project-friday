@@ -5,7 +5,8 @@ namespace FridayTray;
 /// <summary>
 /// System-wide hotkeys. Each action tries the Windows key first (the same
 /// keys as Super on Linux) and falls back to Ctrl+Alt if another program
-/// already owns it. <see cref="Labels"/> says which ones were actually taken.
+/// already owns it; a key the person picked in Settings goes first.
+/// <see cref="Labels"/> says which ones were actually taken.
 /// </summary>
 internal sealed class Hotkeys : NativeWindow, IDisposable
 {
@@ -26,29 +27,50 @@ internal sealed class Hotkeys : NativeWindow, IDisposable
         CreateHandle(new CreateParams());
     }
 
-    public void RegisterAll()
+    public void RegisterAll(IReadOnlyDictionary<string, string> env)
     {
-        Register(1, AskKind.Plain,
-            (Native.MOD_WIN, 'Y', "Win+Y"), (Native.MOD_CONTROL | Native.MOD_ALT, 'Y', "Ctrl+Alt+Y"));
-        Register(2, AskKind.Selection,
-            (Native.MOD_WIN | Native.MOD_ALT, 'Y', "Win+Alt+Y"),
-            (Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_SHIFT, 'Y', "Ctrl+Alt+Shift+Y"));
-        Register(3, AskKind.Screen,
-            (Native.MOD_WIN | Native.MOD_CONTROL, 'Y', "Win+Ctrl+Y"),
-            (Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_SHIFT, 'S', "Ctrl+Alt+Shift+S"));
+        foreach (var kind in new[] { AskKind.Plain, AskKind.Selection, AskKind.Screen })
+            Register(kind, HotkeyChords.Choices(env, kind));
     }
 
-    private void Register(int id, AskKind kind, params (uint mods, char key, string label)[] choices)
+    /// <summary>Settings' chord picker: tries just <paramref name="chord"/> now; the old key stays if it is taken.</summary>
+    public bool Rebind(AskKind kind, Chord chord)
     {
+        if (!HotkeyChords.Valid(chord))
+            return false;
+        var id = (int)kind + 1;
+        if (Labels.TryGetValue(kind, out var current) && current == chord.Label)
+            return true;
+        Native.UnregisterHotKey(Handle, id);
+        if (Native.RegisterHotKey(Handle, id, chord.Mods | Native.MOD_NOREPEAT, chord.Key))
+        {
+            _ids[id] = kind;
+            Labels[kind] = chord.Label;
+            return true;
+        }
+        // Put back what worked before.
+        var back = Labels.ContainsKey(kind) && HotkeyChords.TryParse(Labels[kind], out var old)
+            && Native.RegisterHotKey(Handle, id, old.Mods | Native.MOD_NOREPEAT, old.Key);
+        if (!back)
+        {
+            _ids.Remove(id);
+            Labels.Remove(kind);
+        }
+        return false;
+    }
+
+    private void Register(AskKind kind, IReadOnlyList<Chord> choices)
+    {
+        var id = (int)kind + 1;
         var (ok, chosen) = HotkeyRegistration.RegisterWithRetry(
             choices,
-            c => Native.RegisterHotKey(Handle, id, c.mods | Native.MOD_NOREPEAT, c.key),
+            c => Native.RegisterHotKey(Handle, id, c.Mods | Native.MOD_NOREPEAT, c.Key),
             delay: _delay);
 
         if (ok)
         {
             _ids[id] = kind;
-            Labels[kind] = chosen.label;
+            Labels[kind] = chosen.Label;
         }
     }
 
