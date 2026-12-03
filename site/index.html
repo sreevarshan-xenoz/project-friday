@@ -58,6 +58,22 @@
   .ver { color:var(--faint); font-size:.9rem; }
   .alpha { color:var(--faint); font-size:.9rem; margin-top:18px; max-width:40em; }
 
+  /* the pets: a transparent animated pet and a speech bubble in the page's own colours */
+  .pet { display:flex; align-items:center; gap:18px; margin:22px 0 6px; }
+  .pet picture, .pet img { display:block; width:120px; height:auto; flex:none; }
+  .pet .say { position:relative; margin:0; padding:14px 18px; max-width:32em; background:var(--surface); color:var(--text); border:1.5px solid var(--accent); border-radius:18px; font-size:1.02rem; line-height:1.45; }
+  .pet .say::before { content:""; position:absolute; left:-9px; top:50%; width:16px; height:16px; background:var(--surface); border-left:1.5px solid var(--accent); border-bottom:1.5px solid var(--accent); transform:translateY(-50%) rotate(45deg); }
+  .pet .say a { font-weight:600; }
+  .pet .who { display:block; margin-top:6px; color:var(--faint); font-size:.82rem; letter-spacing:.06em; text-transform:uppercase; }
+  @media (max-width: 560px) { .pet { gap:12px; } .pet picture, .pet img { width:84px; } .pet .say { padding:11px 14px; font-size:.96rem; } }
+  /* scroll effects: the pet hops in from the side, then its bubble pops; it drifts a little as you scroll and hops when you point at it */
+  .pet picture { opacity:0; transform:translateX(-70px) scale(.55) rotate(-8deg); translate:0 var(--py, 0px); transition:opacity .35s ease, transform .8s cubic-bezier(.34,1.7,.5,1); }
+  .pet .say { opacity:0; transform:scale(.3); transform-origin:-8px 50%; transition:opacity .3s ease .45s, transform .55s cubic-bezier(.34,1.6,.5,1) .45s; }
+  .pet.in picture, .pet.in .say { opacity:1; transform:none; }
+  .pet.in picture:hover { animation:pethop .55s ease; }
+  @keyframes pethop { 0%, 100% { transform:none; } 35% { transform:translateY(-14px) scale(1.06); } 60% { transform:translateY(0) scale(.98); } }
+  .no-js .pet picture, .no-js .pet .say, .reduced .pet picture, .reduced .pet .say { opacity:1; transform:none; transition:none; }
+
   /* the demo: a little desktop with the answer card on it */
   .stage { position:relative; border:1px solid var(--outline); border-radius:22px; background:
       radial-gradient(120% 90% at 85% 0%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 55%),
@@ -236,6 +252,7 @@
       <a class="btn" href="https://github.com/sreevarshan-xenoz/project-friday/blob/dev/docs/USING.md">How to use it</a>
       <span class="ver" id="ver"></span>
     </div>
+    <div class="pet"><picture><source media="(prefers-reduced-motion: reduce)" srcset="img/pets/mote.png"><img src="img/pets/mote.gif" width="184" height="184" alt="Mote, one of FRIDAY's desktop pets"></picture><p class="say">Hi, I'm Mote! Press a key, ask about your screen, and I'll help.<span class="who">Mote</span></p></div>
     <figure class="monitor" style="margin-bottom:0">
       <div class="frame" id="frame"><picture><source id="hero-m" media="(max-width: 700px)" srcset="img/answer-ember-m.webp"><img id="hero-shot" src="img/answer-ember.webp" width="1600" height="400" alt="FRIDAY Shell on a desktop: the answer card under the bar, with a short answer about what is using the disk and the buttons Copy, Type it, Follow up, Full answer, Ask again and Try another model."></picture></div>
       <figcaption class="cap">A real screenshot of FRIDAY Shell on FRIDAY OS. Try the colour swatches at the top.</figcaption>
@@ -253,6 +270,7 @@
     <p class="eyebrow">Try it</p>
     <h2>Three keys. Tap one.</h2>
     <p class="sub">A simulation of what each key does. The answers are made up for the demo.</p>
+    <div class="pet"><picture><source media="(prefers-reduced-motion: reduce)" srcset="img/pets/bolt.png"><img src="img/pets/bolt.gif" width="184" height="184" alt="Bolt, one of FRIDAY's desktop pets" loading="lazy"></picture><p class="say">Select some text, press <b>Super+Alt+Y</b>, and I'll explain it.<span class="who">Bolt</span></p></div>
     <div class="stage" aria-label="A simulation of FRIDAY's answer card">
       <div class="bar"><span class="dot on"></span><span class="dot"></span><span class="dot"></span><span>FRIDAY</span><span class="clock mono">tap a key below</span></div>
       <div class="keys" role="tablist" aria-label="The three keys">
@@ -277,6 +295,7 @@
     <p class="eyebrow">What it does</p>
     <h2>Small card, real work.</h2>
     <p class="sub">Answers stream in under the bar. From there you can copy, type into the window you were in, follow up, or ask a different model. The rest of FRIDAY stays out of the way until you ask.</p>
+    <div class="pet"><picture><source media="(prefers-reduced-motion: reduce)" srcset="img/pets/kiri.png"><img src="img/pets/kiri.gif" width="184" height="184" alt="Kiri, one of FRIDAY's desktop pets" loading="lazy"></picture><p class="say">I can open apps, read your page and tell you why your laptop is slow.<span class="who">Kiri</span></p></div>
     <div class="bento">
       <div class="tile reveal t4"><span class="ic">🗣️</span><h3>Answers out loud, made on your computer</h3><p>A small CPU voice (tiny voca, about 50 MB) runs inside FRIDAY and starts speaking at once. No GPU, and nothing is sent anywhere to speak. Kokoro is there when you want something more expressive. On Linux, hold <kbd>Super+Y</kbd> to talk instead of type.</p>
         <div class="wave" aria-hidden="true"><i style="animation-delay:-.1s"></i><i style="animation-delay:-.5s"></i><i style="animation-delay:-.3s"></i><i style="animation-delay:-.8s"></i><i style="animation-delay:-.2s"></i><i style="animation-delay:-.6s"></i><i style="animation-delay:-.4s"></i><i style="animation-delay:-.9s"></i><i style="animation-delay:-.15s"></i><i style="animation-delay:-.7s"></i><i style="animation-delay:-.35s"></i><i style="animation-delay:-.55s"></i><i style="animation-delay:-.05s"></i><i style="animation-delay:-.65s"></i><i style="animation-delay:-.25s"></i><i style="animation-delay:-.85s"></i></div></div>
@@ -330,6 +349,7 @@
   <section id="privacy" class="reveal">
     <p class="eyebrow">What it sends, and when</p>
     <h2>It tells you what left your computer.</h2>
+    <div class="pet"><picture><source media="(prefers-reduced-motion: reduce)" srcset="img/pets/nox.png"><img src="img/pets/nox.gif" width="184" height="184" alt="Nox, one of FRIDAY's desktop pets" loading="lazy"></picture><p class="say">I always ask before I spend, send, delete or install.<span class="who">Nox</span></p></div>
     <div class="privacy">
       <ul class="rules">
         <li><span class="tick">✓</span><span><b>Only when you ask</b>A screenshot is sent only for a screen question, and only that once.</span></li>
@@ -355,6 +375,7 @@
     <div class="gallery">
       <div>
         <h2>Always one click away.</h2>
+        <div class="pet"><picture><source media="(prefers-reduced-motion: reduce)" srcset="img/pets/ferro.png"><img src="img/pets/ferro.gif" width="184" height="184" alt="Ferro, one of FRIDAY's desktop pets" loading="lazy"></picture><p class="say">Free models to start. Bring your own key whenever you like.<span class="who">Ferro</span></p></div>
         <p class="sub" style="margin-bottom:0">Click the orb in the bar and the FRIDAY drawer opens: ask, start a selection or screen question, look back through past answers, check on FRIDAY. FRIDAY Shell ships four colour themes and three bar styles, and follows your desktop theme if you use one.</p>
         <ul><li>Past answers, searchable</li><li>Your standing tasks, with pause and delete</li><li>Health check and settings, for people who don't use a terminal</li></ul>
       </div>
@@ -365,13 +386,14 @@
   <section id="install" class="reveal">
     <p class="eyebrow">Install</p>
     <h2>Three ways in.</h2>
+    <div class="pet"><picture><source media="(prefers-reduced-motion: reduce)" srcset="img/pets/iris.png"><img src="img/pets/iris.gif" width="184" height="184" alt="Iris, one of FRIDAY's desktop pets" loading="lazy"></picture><p class="say">Want the full experience? Boot FRIDAY OS. Or add me to Arch or Windows.<span class="who">Iris</span></p></div>
     <div class="tabs" role="tablist" aria-label="Pick your system">
       <button class="tab" role="tab" aria-selected="true" data-p="os">FRIDAY OS</button>
       <button class="tab" role="tab" aria-selected="false" data-p="win">Windows</button>
       <button class="tab" role="tab" aria-selected="false" data-p="arch">Arch Linux</button>
     </div>
     <div class="panel" id="p-os" role="tabpanel">
-      <p>An Arch-based desktop with FRIDAY built in. Download the ISO from the releases page, write it to a USB stick and boot it. The installer asks what FRIDAY may do and can talk you through setup.</p>
+      <p>The full experience: an Arch-based desktop with FRIDAY built in, with FRIDAY Shell, the pets and a first-login tour. Download the ISO (about 1.9 GB) from the releases page, check it against the published checksums, write it to a USB stick or try it in a virtual machine, and boot it. The installer can install alongside Windows, asks what FRIDAY may do and can talk you through setup. It needs a UEFI computer.</p>
       <a class="btn primary" data-asset="iso" href="https://github.com/sreevarshan-xenoz/project-friday/releases/latest">Get the ISO</a>
     </div>
     <div class="panel" id="p-win" role="tabpanel" hidden>
@@ -380,10 +402,9 @@
       <a class="btn primary" data-asset="msi" href="https://github.com/sreevarshan-xenoz/project-friday/releases/latest">Get the MSI</a>
     </div>
     <div class="panel" id="p-arch" role="tabpanel" hidden>
-      <p>Build the package from the repository, then start the daemon.</p>
-      <div class="code"><pre>git clone https://github.com/sreevarshan-xenoz/project-friday
-cd project-friday/packaging/arch &amp;&amp; makepkg -si
-systemctl --user enable --now friday-linux-daemon</pre><button class="copy" data-copy="git clone https://github.com/sreevarshan-xenoz/project-friday&#10;cd project-friday/packaging/arch && makepkg -si&#10;systemctl --user enable --now friday-linux-daemon">Copy</button></div>
+      <p>Install the latest release from the AUR, then start the daemon. For the newest, possibly unfinished code, use <code>friday-git</code> instead.</p>
+      <div class="code"><pre>yay -S friday
+systemctl --user enable --now friday-linux-daemon</pre><button class="copy" data-copy="yay -S friday&#10;systemctl --user enable --now friday-linux-daemon">Copy</button></div>
     </div>
     <div class="steps3">
       <div><b>1. Install</b>Pick your system above.</div>
@@ -391,6 +412,8 @@ systemctl --user enable --now friday-linux-daemon</pre><button class="copy" data
       <div><b>3. Not working?</b><code>friday doctor</code> checks that everything is running.</div>
     </div>
   </section>
+
+  <div class="pet"><picture><source media="(prefers-reduced-motion: reduce)" srcset="img/pets/mote-happy.png"><img src="img/pets/mote-happy.gif" width="184" height="184" alt="Mote, one of FRIDAY's desktop pets" loading="lazy"></picture><p class="say">Want to help? Ten good first tasks are waiting for you. <a href="https://github.com/sreevarshan-xenoz/project-friday/blob/dev/CONTRIBUTING.md">Start here</a>.<span class="who">Mote</span></p></div>
 
   <footer>
     <span>FRIDAY is open source.</span>
@@ -435,7 +458,22 @@ systemctl --user enable --now friday-linux-daemon</pre><button class="copy" data
   if (reduced || !("IntersectionObserver" in window)) document.documentElement.classList.add("reduced");
   else {
     var io = new IntersectionObserver(function (es) { es.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } }); }, { threshold: 0.12 });
-    all(".reveal").forEach(function (n) { io.observe(n); });
+    all(".reveal, .pet").forEach(function (n) { io.observe(n); });
+    /* the pets drift a little against the scroll, a few pixels either way */
+    var pets = all(".pet"), tick = false;
+    function drift() {
+      tick = false;
+      var h = window.innerHeight;
+      pets.forEach(function (p) {
+        var r = p.getBoundingClientRect();
+        var d = Math.max(-1, Math.min(1, (r.top + r.height / 2 - h / 2) / h));
+        p.style.setProperty("--py", (-14 * d).toFixed(1) + "px");
+      });
+    }
+    if (pets.length) {
+      addEventListener("scroll", function () { if (!tick) { tick = true; requestAnimationFrame(drift); } }, { passive: true });
+      drift();
+    }
     var fr = $("#frame");
     if (fr && matchMedia("(hover: hover)").matches) {
       fr.parentNode.addEventListener("pointermove", function (e) {
