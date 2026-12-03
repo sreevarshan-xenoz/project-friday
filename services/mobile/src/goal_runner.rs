@@ -1830,6 +1830,37 @@ fn save_whole_output(
     Some(path)
 }
 
+/// Maximum characters in a finalised answer (`cap_answer`).
+const MAX_ANSWER_CHARS: usize = 20_000;
+/// Lookback window (in characters) to prefer cutting on a line break.
+const ANSWER_CUT_NEWLINE_WINDOW: usize = 500;
+const ANSWER_CUT_NOTE: &str = "[answer cut at 20,000 characters]";
+
+/// Cap a finalised answer at [`MAX_ANSWER_CHARS`] Unicode characters, cutting
+/// on a char boundary (preferring a line break in the last
+/// [`ANSWER_CUT_NEWLINE_WINDOW`] characters) and appending [`ANSWER_CUT_NOTE`]
+/// as the final line when cut.
+pub fn cap_answer(text: &str) -> String {
+    let Some((byte_end, _)) = text.char_indices().nth(MAX_ANSWER_CHARS) else {
+        return text.to_string();
+    };
+    let prefix = &text[..byte_end];
+    let window_start = prefix
+        .char_indices()
+        .nth(MAX_ANSWER_CHARS.saturating_sub(ANSWER_CUT_NEWLINE_WINDOW))
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    let cut_byte = prefix[window_start..]
+        .rfind('\n')
+        .map(|rel| window_start + rel)
+        .filter(|&b| b > 0)
+        .unwrap_or(byte_end);
+    let cut = prefix[..cut_byte]
+        .strip_suffix('\r')
+        .unwrap_or(&prefix[..cut_byte]);
+    format!("{cut}\n{ANSWER_CUT_NOTE}")
+}
+
 fn truncate(s: &str, max: usize) -> String {
     let count = s.chars().count();
     if count <= max {
@@ -3188,6 +3219,9 @@ impl GoalRunner {
                     });
                 }
             }
+        }
+        if let Some(r) = report.result.as_mut() {
+            r.text = cap_answer(&r.text);
         }
 
         // Record the finished turn for the next goal in this session.
@@ -8335,5 +8369,41 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cap_answer_bounds_length_at_char_boundaries() {
+        // Short answer is unchanged.
+        assert_eq!(cap_answer("hello"), "hello");
+
+        // Exactly 20,000 characters is unchanged (no cut note).
+        let exact = "a".repeat(20_000);
+        let exact_out = cap_answer(&exact);
+        assert_eq!(exact_out.chars().count(), 20_000);
+        assert!(!exact_out.contains(ANSWER_CUT_NOTE));
+
+        // 20,001 characters is cut with the note on its own final line.
+        let over = "a".repeat(20_001);
+        let over_out = cap_answer(&over);
+        assert!(over_out.ends_with(&format!("\n{ANSWER_CUT_NOTE}")));
+        assert_eq!(
+            over_out.chars().count(),
+            20_000 + 1 + ANSWER_CUT_NOTE.chars().count()
+        );
+
+        // Prefers a line break within the last 500 characters.
+        let with_nl = format!("{}\n{}", "x".repeat(19_800), "y".repeat(500));
+        let nl_out = cap_answer(&with_nl);
+        assert_eq!(nl_out, format!("{}\n{ANSWER_CUT_NOTE}", "x".repeat(19_800)));
+
+        // Multi-byte UTF-8 characters are never split.
+        let mb = "🚀".repeat(20_005);
+        let mb_out = cap_answer(&mb);
+        assert!(mb_out.starts_with(&"🚀".repeat(20_000)));
+        assert!(mb_out.ends_with(&format!("\n{ANSWER_CUT_NOTE}")));
+        assert_eq!(
+            mb_out.chars().count(),
+            20_000 + 1 + ANSWER_CUT_NOTE.chars().count()
+        );
     }
 }

@@ -149,6 +149,24 @@ pub fn plain_screen_error(e: &ContextReadError) -> String {
     }
 }
 
+/// Say why FRIDAY couldn't save to its state folder, without raw OS error codes.
+pub fn plain_state_error(err: &std::io::Error) -> String {
+    // ENOSPC on Unix (28) / Windows (112); EROFS on Unix (30).
+    if err.raw_os_error() == Some(28) || err.raw_os_error() == Some(112) {
+        return "FRIDAY can't save to its state folder because the disk is full. \
+                Free some space, then try again."
+            .to_string();
+    }
+    if err.kind() == std::io::ErrorKind::PermissionDenied || err.raw_os_error() == Some(30) {
+        return "FRIDAY can't save to its state folder (it is read-only or doesn't allow writing). \
+                Fix the folder's permissions, then try again."
+            .to_string();
+    }
+    "FRIDAY can't save to its state folder (it is read-only or full). \
+     Free some space or fix the folder's permissions, then try again."
+        .to_string()
+}
+
 /// `friday fix-it`: what went wrong in a failed ask or agent run, in one
 /// sentence, and the one thing to do next. Reads the daemon's raw error (or
 /// the plain sentence made from it); runs nothing.
@@ -241,6 +259,12 @@ pub fn fix_it(raw: &str) -> (&'static str, &'static str) {
         return (
             "FRIDAY could not reach the AI provider: the computer looks offline.",
             "Check your internet connection, then ask again.",
+        );
+    }
+    if has(&["state folder", "read-only", "disk is full"]) {
+        return (
+            "FRIDAY could not save to its state folder.",
+            "Free some disk space or fix the folder's permissions, then ask again.",
         );
     }
     (
@@ -378,5 +402,28 @@ mod tests {
             assert!(c.contains(cause), "{raw}: {c}");
             assert!(step.ends_with('.') && !step.contains("  "), "{raw}: {step}");
         }
+    }
+
+    #[test]
+    fn state_errors_say_what_happened_without_raw_os_codes() {
+        let ro = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "os error 13");
+        let ro_msg = plain_state_error(&ro);
+        assert!(ro_msg.contains("state folder"), "{ro_msg}");
+        assert!(ro_msg.contains("read-only"), "{ro_msg}");
+        assert!(ro_msg.contains("permissions"), "{ro_msg}");
+        assert!(!ro_msg.contains("os error"), "{ro_msg}");
+
+        let full_code = if cfg!(windows) { 112 } else { 28 };
+        let full = std::io::Error::from_raw_os_error(full_code);
+        let full_msg = plain_state_error(&full);
+        assert!(full_msg.contains("state folder"), "{full_msg}");
+        assert!(full_msg.contains("full"), "{full_msg}");
+        assert!(full_msg.contains("Free some space"), "{full_msg}");
+        assert!(!full_msg.contains("os error"), "{full_msg}");
+
+        let other = std::io::Error::other("disk i/o error");
+        let other_msg = plain_state_error(&other);
+        assert!(other_msg.contains("state folder"), "{other_msg}");
+        assert!(!other_msg.contains("disk i/o error"), "{other_msg}");
     }
 }
