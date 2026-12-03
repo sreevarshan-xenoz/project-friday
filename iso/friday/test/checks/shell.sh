@@ -136,6 +136,78 @@ if timeout 10 qs -p "$FS" ipc call answer present true "What's using my disk?" "
   sleep 1
   [[ "$(timeout 10 qs -p "$FS" ipc call answer state 2>/dev/null)" == idle ]] \
     && pass "answer pill dismisses" || fail "answer pill did not dismiss"
+  # Earlier answer kept in memory on retry ("Ask again" / "Try another model").
+  timeout 10 qs -p "$FS" ipc call answer present true "What is Rust?" "First answer" "via OpenCode Zen · 1.0 s" "" "opencode/m1" >/dev/null 2>&1 || true
+  [[ "$(timeout 10 qs -p "$FS" ipc call answer hasEarlier 2>/dev/null)" == false ]] \
+    && pass "fresh answer has no earlier answer" || fail "fresh answer unexpectedly had an earlier answer"
+  timeout 10 qs -p "$FS" ipc call answer retry >/dev/null 2>&1 || true
+  timeout 10 qs -p "$FS" ipc call answer present true "What is Rust?" "Second answer" "via Kilo · 1.2 s" "" "kilo/m2" >/dev/null 2>&1 || true
+  [[ "$(timeout 10 qs -p "$FS" ipc call answer hasEarlier 2>/dev/null)" == true ]] \
+    && [[ "$(timeout 10 qs -p "$FS" ipc call answer showingEarlier 2>/dev/null)" == false ]] \
+    && [[ "$(timeout 10 qs -p "$FS" ipc call answer body 2>/dev/null)" == "Second answer" ]] \
+    && pass "retry keeps the earlier answer and shows the newer one" \
+    || fail "retry state wrong (hasEarlier=$(timeout 10 qs -p "$FS" ipc call answer hasEarlier 2>/dev/null) body=$(timeout 10 qs -p "$FS" ipc call answer body 2>/dev/null))"
+  timeout 10 qs -p "$FS" ipc call answer toggleEarlier >/dev/null 2>&1 || true
+  [[ "$(timeout 10 qs -p "$FS" ipc call answer showingEarlier 2>/dev/null)" == true ]] \
+    && [[ "$(timeout 10 qs -p "$FS" ipc call answer body 2>/dev/null)" == "First answer" ]] \
+    && pass "Earlier answer swaps card to the earlier text" || fail "toggleEarlier did not swap to earlier text"
+  timeout 10 qs -p "$FS" ipc call answer toggleEarlier >/dev/null 2>&1 || true
+  [[ "$(timeout 10 qs -p "$FS" ipc call answer showingEarlier 2>/dev/null)" == false ]] \
+    && [[ "$(timeout 10 qs -p "$FS" ipc call answer body 2>/dev/null)" == "Second answer" ]] \
+    && pass "Newer answer swaps card back to the newer text" || fail "toggleEarlier did not swap back to newer text"
+  # Only one earlier answer is kept (one step back), also via Try another model.
+  timeout 10 qs -p "$FS" ipc call answer retryAnother >/dev/null 2>&1 || true
+  timeout 10 qs -p "$FS" ipc call answer present true "What is Rust?" "Third answer" "via OpenCode Zen · 1.1 s" "" "opencode/m1" >/dev/null 2>&1 || true
+  timeout 10 qs -p "$FS" ipc call answer toggleEarlier >/dev/null 2>&1 || true
+  [[ "$(timeout 10 qs -p "$FS" ipc call answer body 2>/dev/null)" == "Second answer" ]] \
+    && pass "second retry keeps only the immediately previous answer" || fail "second retry kept wrong answer"
+  timeout 10 qs -p "$FS" ipc call answer toggleEarlier >/dev/null 2>&1 || true
+  # Failed retry keeps the original answer as it was.
+  timeout 10 qs -p "$FS" ipc call answer retry >/dev/null 2>&1 || true
+  timeout 10 qs -p "$FS" ipc call answer present false "What is Rust?" "Timed out" "" "" "" >/dev/null 2>&1 || true
+  [[ "$(timeout 10 qs -p "$FS" ipc call answer state 2>/dev/null)" == answer ]] \
+    && [[ "$(timeout 10 qs -p "$FS" ipc call answer body 2>/dev/null)" == "Third answer" ]] \
+    && pass "failed retry restores the original answer as it was" \
+    || fail "failed retry lost original answer (state=$(timeout 10 qs -p "$FS" ipc call answer state 2>/dev/null) body=$(timeout 10 qs -p "$FS" ipc call answer body 2>/dev/null))"
+  # Different question clears the earlier answer.
+  timeout 10 qs -p "$FS" ipc call answer present true "Another question" "Other answer" "" "" "" >/dev/null 2>&1 || true
+  [[ "$(timeout 10 qs -p "$FS" ipc call answer hasEarlier 2>/dev/null)" == false ]] \
+    && pass "different question clears the earlier answer" || fail "different question kept an earlier answer"
+  # Closing/dismissing the card clears the earlier answer.
+  timeout 10 qs -p "$FS" ipc call answer retry >/dev/null 2>&1 || true
+  timeout 10 qs -p "$FS" ipc call answer present true "Another question" "Other answer 2" "" "" "" >/dev/null 2>&1 || true
+  [[ "$(timeout 10 qs -p "$FS" ipc call answer hasEarlier 2>/dev/null)" == true ]] || fail "retry before dismiss failed"
+  timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true
+  timeout 10 qs -p "$FS" ipc call answer present true "Another question" "Fresh answer" "" "" "" >/dev/null 2>&1 || true
+  [[ "$(timeout 10 qs -p "$FS" ipc call answer hasEarlier 2>/dev/null)" == false ]] \
+    && pass "closing the card clears the earlier answer" || fail "dismiss did not clear the earlier answer"
+  # Private/local-only answers never keep an earlier answer.
+  timeout 10 qs -p "$FS" ipc call answer present true "Local secret" "Local 1" "On this computer · nothing was sent" "" "" >/dev/null 2>&1 || true
+  timeout 10 qs -p "$FS" ipc call answer retry >/dev/null 2>&1 || true
+  timeout 10 qs -p "$FS" ipc call answer present true "Local secret" "Local 2" "On this computer · nothing was sent" "" "" >/dev/null 2>&1 || true
+  [[ "$(timeout 10 qs -p "$FS" ipc call answer hasEarlier 2>/dev/null)" == false ]] \
+    && pass "local-only answer never keeps an earlier answer" || fail "local-only answer kept an earlier answer"
+  cp "$XDG_STATE_HOME/friday/state.json" "$W/state-before-priv.json"
+  echo '{"status":"running","private":true,"current":null,"last_goal":null}' >"$XDG_STATE_HOME/friday/state.json"
+  sleep 3.5
+  timeout 10 qs -p "$FS" ipc call answer present true "Private q" "Private 1" "via OpenCode Zen · 1.0 s" "" "" >/dev/null 2>&1 || true
+  timeout 10 qs -p "$FS" ipc call answer retry >/dev/null 2>&1 || true
+  timeout 10 qs -p "$FS" ipc call answer present true "Private q" "Private 2" "via OpenCode Zen · 1.0 s" "" "" >/dev/null 2>&1 || true
+  [[ "$(timeout 10 qs -p "$FS" ipc call answer hasEarlier 2>/dev/null)" == false ]] \
+    && pass "private mode never keeps an earlier answer" || fail "private mode kept an earlier answer"
+  cp "$W/state-before-priv.json" "$XDG_STATE_HOME/friday/state.json"
+  sleep 3.5
+  # Feature switch keep-earlier-answer off disables it; removing turns it back on.
+  printf 'keep-earlier-answer\n' >"$HOME/.config/friday/features-off"
+  sleep 2.5
+  timeout 10 qs -p "$FS" ipc call answer present true "Switched q" "Switched 1" "via OpenCode Zen · 1.0 s" "" "" >/dev/null 2>&1 || true
+  timeout 10 qs -p "$FS" ipc call answer retry >/dev/null 2>&1 || true
+  timeout 10 qs -p "$FS" ipc call answer present true "Switched q" "Switched 2" "via OpenCode Zen · 1.0 s" "" "" >/dev/null 2>&1 || true
+  [[ "$(timeout 10 qs -p "$FS" ipc call answer hasEarlier 2>/dev/null)" == false ]] \
+    && pass "keep-earlier-answer switch off keeps no earlier answer" || fail "keep-earlier-answer switch off still kept an earlier answer"
+  rm -f "$HOME/.config/friday/features-off"
+  sleep 2.5
+  timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true
 else
   fail "nothing answers the answer pill's IPC target"
 fi
