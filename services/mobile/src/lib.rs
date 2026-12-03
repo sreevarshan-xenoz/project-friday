@@ -40,6 +40,7 @@ pub mod disk_full;
 #[cfg(target_os = "linux")]
 pub mod disk_health;
 pub mod downgrade;
+pub mod egress_receipt;
 pub mod error;
 pub mod failures;
 pub mod features;
@@ -52,7 +53,6 @@ pub mod goal_runner;
 #[cfg(test)]
 mod hardstop_matrix;
 pub mod hear;
-pub mod egress_receipt;
 pub mod identity;
 pub mod import;
 pub mod jsonl;
