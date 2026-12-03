@@ -9,7 +9,9 @@
 #
 # Prints a line per case and the pass rate, and writes the same as Markdown
 # to $GITHUB_STEP_SUMMARY when set (and to $EVAL_REPORT when set). Exits 1
-# unless every case passes. Linux only (the screen cases fake grim).
+# unless every case passes. The screen and private cases fake grim and
+# hyprctl, so on Windows (Git Bash, bin-dir = the MSI's install folder) only
+# the plain, selection and page cases run, and the summary says so.
 #
 # FRIDAY_EVAL_REAL=1 (the nightly job): no fake model; the daemon uses its
 # default routes over the network. A case then passes on a non-empty answer
@@ -21,12 +23,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 BIN="${1:-target/debug}"
-DAEMON_BIN="$BIN/friday-linux-daemon" CTL_BIN="$BIN/friday-ctl"
-[[ -x "$DAEMON_BIN" && -x "$CTL_BIN" ]] || {
+pick() { local f; for f in "$@"; do [[ -x "$BIN/$f" ]] && { echo "$BIN/$f"; return; }; done; }
+DAEMON_BIN=$(pick friday-linux-daemon friday-linux-daemon.exe friday-daemon.exe)
+CTL_BIN=$(pick friday-ctl friday-ctl.exe)
+LINUX=0; [[ "$(uname -s)" != Linux ]] || LINUX=1
+[[ -n "$DAEMON_BIN" && -n "$CTL_BIN" ]] || {
   echo "no daemon/friday-ctl in $BIN (cargo build -p friday-mobile --bin friday-linux-daemon --bin friday-ctl)" >&2
   exit 2
 }
-PY=$(command -v python3)
+PY=$(command -v python3 || command -v python)
 
 W=$(mktemp -d)
 FAKE="" DAEMON=""
@@ -84,6 +89,7 @@ total=0 passed=0 rows=() times=() firsts=()
 [[ -z "${EVAL_RESULTS:-}" ]] || : >"$EVAL_RESULTS"
 while IFS=$'\t' read -r kind question context sees never; do
   [[ -z "$kind" || "$kind" == \#* ]] && continue
+  case "${kind%%+*}" in screen|private) [[ $LINUX -eq 1 ]] || continue ;; esac
   total=$((total + 1))
   context="${context//\\n/$'\n'}"
   : >"$W/model.log"; rm -f "$W/egress.jsonl"
@@ -174,6 +180,7 @@ report() {
   fi
   echo "### Core ask: $passed/$total passed ($pct%)"
   echo
+  [[ $LINUX -eq 1 ]] || { echo "Windows, installed daemon, informational (not a gate yet): the screen and private cases are Linux-only and skipped."; echo; }
   echo "FRIDAY's own path per ask: p50 ${p50} ms, p95 ${p95} ms, max ${pmax} ms."
   echo
   echo "The real daemon, with a fake model that echoes the request: this measures FRIDAY's path (what reaches the model, what never does), not a model's answers."
