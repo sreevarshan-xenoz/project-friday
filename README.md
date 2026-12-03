@@ -24,7 +24,10 @@ A desktop assistant for Linux and Windows. Free AI models out of the box, and yo
   <img src="docs/assets/mascots/cookie.gif" alt="Cookie" height="170"><img src="docs/assets/mascots/say-cookie.png" alt="Cookie says: Hi, I'm Cookie! Press a key, ask about your screen, and I'll help." height="170">
 </p>
 
-<!-- A short demo clip goes here once it is recorded. -->
+<p align="center">
+  <a href="https://sreevarshan-xenoz.github.io/project-friday/#demo"><img src="docs/assets/demo/friday-demo-short.gif" alt="A 40 second motion demo of FRIDAY: press a key, ask about your screen, get an answer; it asks first before anything risky; the six pets." width="720"></a><br>
+  <sub><a href="https://sreevarshan-xenoz.github.io/project-friday/media/friday-demo-full.mp4">Watch the full demo (5 min 40 s)</a> · <a href="https://github.com/sreevarshan-xenoz/project-friday/releases/tag/demo-media">1080p with sound</a></sub>
+</p>
 
 ## In ten seconds
 
