@@ -1,0 +1,25 @@
+services/action-runtime/src/adapters/ui.rs|tokio::time::sleep(std::time::Duration::from_millis(1500)).await;|existing when the check was added
+services/goal-execution/src/verifiers.rs|std::thread::sleep(Duration::from_millis(20));|existing when the check was added
+services/mobile/src/agent_claude.rs|tokio::time::sleep(Duration::from_millis(10)).await;|existing when the check was added
+services/mobile/src/agent_claude.rs|tokio::time::sleep(Duration::from_millis(10)).await;|existing when the check was added
+services/mobile/src/agent_hooks.rs|None => std::thread::sleep(std::time::Duration::from_millis(500)),|existing when the check was added
+services/mobile/src/agent_hooks.rs|std::thread::sleep(std::time::Duration::from_millis(20));|existing when the check was added
+services/mobile/src/agent_runs.rs|tokio::time::sleep(Duration::from_secs(2)).await|existing when the check was added
+services/mobile/src/agent_runs.rs|tokio::time::sleep(Duration::from_millis(10)).await;|existing when the check was added
+services/mobile/src/agent_runs.rs|tokio::time::sleep(Duration::from_millis(10)).await;|existing when the check was added
+services/mobile/src/agent_runs.rs|tokio::time::sleep(Duration::from_millis(100)).await;|existing when the check was added
+services/mobile/src/agent_runs.rs|tokio::time::sleep(Duration::from_millis(60)).await;|existing when the check was added
+services/mobile/src/bin/friday-ctl.rs|std::thread::sleep(Duration::from_secs(1));|existing when the check was added
+services/mobile/src/browser_host.rs|tokio::time::sleep(std::time::Duration::from_millis(100)).await;|existing when the check was added
+services/mobile/src/goal_runner.rs|tokio::time::sleep(std::time::Duration::from_millis(100)).await;|existing when the check was added
+services/mobile/src/listen.rs|std::thread::sleep(std::time::Duration::from_millis(50));|existing when the check was added
+services/mobile/src/listen.rs|std::thread::sleep(std::time::Duration::from_millis(20));|existing when the check was added
+services/mobile/src/listen.rs|std::thread::sleep(std::time::Duration::from_millis(20));|existing when the check was added
+services/mobile/src/project.rs|std::thread::sleep(Duration::from_millis(20))|existing when the check was added
+services/mobile/src/screen_rank.rs|tokio::time::sleep(std::time::Duration::from_millis(1500)).await;|existing when the check was added
+services/mobile/src/speech.rs|Ok(None) => std::thread::sleep(Duration::from_millis(40)),|existing when the check was added
+services/mobile/src/speech.rs|std::thread::sleep(Duration::from_millis(10));|existing when the check was added
+services/mobile/src/speech.rs|std::thread::sleep(Duration::from_millis(30));|existing when the check was added
+services/mobile/src/speech.rs|std::thread::sleep(Duration::from_millis(40));|existing when the check was added
+services/mobile/src/speech.rs|std::thread::sleep(Duration::from_millis(40));|existing when the check was added
+services/mobile/src/standing.rs|std::thread::sleep(Duration::from_millis(100));|existing when the check was added
