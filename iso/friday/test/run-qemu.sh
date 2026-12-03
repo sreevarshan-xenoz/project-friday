@@ -7,6 +7,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
 ISO_PATH=""
 DISK_SIZE="25G"
+MEMORY="6G"
 MODE="gui"
 DISK_PATH="/tmp/friday-test-ssd.qcow2"
 OVMF_VARS="/tmp/friday-ovmf-vars.fd"
@@ -24,6 +25,7 @@ usage() {
   echo "  --iso <path>         Path to FRIDAY ISO (default: latest in /tmp/friday-iso-out/)"
   echo "  --disk <path>        Custom disk path (default: $DISK_PATH)"
   echo "  --disk-size <size>   Virtual SSD size (default: $DISK_SIZE)"
+  echo "  --mem <size>         Guest RAM (default: $MEMORY)"
   echo "  --boot <cdrom|disk>  Boot device priority (default: cdrom)"
   echo "  --headless, --debug  Run QEMU headless with serial and monitor control sockets"
   echo "  --gui                Run QEMU with graphical window"
@@ -46,6 +48,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --disk-size)
       DISK_SIZE="$2"
+      shift 2
+      ;;
+    --mem)
+      MEMORY="$2"
       shift 2
       ;;
     --boot)
@@ -97,6 +103,7 @@ echo "          FRIDAY ISO QEMU/KVM TEST & DEBUG HARNESS          "
 echo "============================================================"
 echo "ISO Image:     $ISO_PATH"
 echo "Target Disk:   $DISK_PATH ($DISK_SIZE)"
+echo "Memory:        $MEMORY"
 echo "Execution:     $MODE"
 echo "Boot Target:   $BOOT_TARGET"
 echo "SSH Port:      127.0.0.1:$SSH_PORT -> Guest 22"
@@ -153,7 +160,7 @@ fi
 QEMU_CMD=(
   qemu-system-x86_64
   "${ACCEL_OPT[@]}"
-  -m 6G
+  -m "$MEMORY"
   -smp 4
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd
   -drive if=pflash,format=raw,file="$OVMF_VARS"
