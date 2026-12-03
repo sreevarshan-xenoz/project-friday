@@ -86,11 +86,16 @@ Then press the key. More detail in [the reference](docs/REFERENCE.md#installatio
 
 FRIDAY Shell has six desktop pets: **Mote, Bolt, Ferro, Iris, Kiri and Nox**. A new install starts with a random pet as an egg that hatches in about three days, and it lives its own small life (`friday feature pet-life off` turns that off). Meet them in [Using FRIDAY](docs/USING.md).
 
-<p align="center">
-  <img src="docs/assets/mascots/ferro.png" alt="Ferro" width="110">
-  <img src="docs/assets/mascots/iris.png" alt="Iris" width="110">
-  <img src="docs/assets/mascots/nox.png" alt="Nox" width="110">
-</p>
+<table align="center">
+  <tr>
+    <td align="center"><img src="docs/assets/mascots/mote.png" alt="Mote" width="100"><br><sub><b>Mote</b></sub></td>
+    <td align="center"><img src="docs/assets/mascots/bolt.png" alt="Bolt" width="100"><br><sub><b>Bolt</b></sub></td>
+    <td align="center"><img src="docs/assets/mascots/ferro.png" alt="Ferro" width="100"><br><sub><b>Ferro</b></sub></td>
+    <td align="center"><img src="docs/assets/mascots/iris.png" alt="Iris" width="100"><br><sub><b>Iris</b></sub></td>
+    <td align="center"><img src="docs/assets/mascots/kiri.png" alt="Kiri" width="100"><br><sub><b>Kiri</b></sub></td>
+    <td align="center"><img src="docs/assets/mascots/nox.png" alt="Nox" width="100"><br><sub><b>Nox</b></sub></td>
+  </tr>
+</table>
 
 ## Help build it
 
