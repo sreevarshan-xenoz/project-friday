@@ -48,6 +48,19 @@ New here? [Using FRIDAY](docs/USING.md) is the short tour: the keys, the answer 
 - **Its own look**: the aperture-F mark and the Core palette (obsidian and red) across FRIDAY Shell, the Windows tray, the boot splash and the login, with the other palettes a switch away.
 - **Private by default where it counts**: free models are the starting point and are labelled as such; your own key, an account you already have, or a local model are one click away; a log shows what left the machine.
 
+## What you can count on
+
+- **Free by default, yours when you want.** FRIDAY starts on free models with no key; a key of your own takes precedence. Free models may keep what you send them.
+- **Four hard stops always ask:** spending money, sending as you, deleting or overwriting, and installing or sudo.
+- **Screen capture needs your consent** each time, and a private window is never captured.
+- **Private mode and `friday panic` win.** `friday private on` keeps every ask on this computer; `friday panic on` stops agents, voice, capture and routines until you turn it off.
+- **You can see what left.** `friday sent` lists every request that went to an AI provider, with secrets masked first.
+- **No usage reporting.** FRIDAY sends no analytics or telemetry to anyone; its own measurements stay on your computer.
+- **Upgrades back up your settings first** (`friday upgrade now` saves them, and puts the old versions back if FRIDAY or the desktop no longer starts). It does not yet merge your edits to files FRIDAY installs.
+- **AGPL-3.0 with an attribution term:** the source is open, and anything that ships or serves FRIDAY keeps its credit line ([LICENSE](LICENSE), [NOTICE](NOTICE)).
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md). To help, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## How it fits together
 
 ```mermaid
