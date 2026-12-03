@@ -3585,6 +3585,14 @@ contains "the bar's auto-hide is off unless turned on" "$("${sh_env[@]}" bash "$
 contains "autohide on" "$("${sh_env[@]}" bash "$F" shell autohide)" "Auto-hide bar: on"
 if [[ "$(jq -r '.barAutoHide' "$conf")" == true && "$(jq -r '.style' "$conf")" == island ]]; then pass "autohide on is saved beside the other settings"
 else fail "shell.json after autohide on: $(cat "$conf" 2>/dev/null)"; fi
+contains "text size is 1 unless set" "$("${sh_env[@]}" bash "$F" shell text-size)" "Text size: 1"
+"${sh_env[@]}" bash "$F" shell text-size 3 >/dev/null
+if [[ "$(jq -r '.textSize' "$conf")" == 3 && "$(jq -r '.style' "$conf")" == island ]]; then pass "text-size is saved beside the other settings"
+else fail "shell.json after text-size 3: $(cat "$conf" 2>/dev/null)"; fi
+"${sh_env[@]}" bash "$F" shell text-size 9 >/dev/null 2>&1 && fail "text-size accepted 9" || pass "text-size refuses a step that is not 1 to 4"
+contains "high contrast is off unless turned on" "$("${sh_env[@]}" bash "$F" shell high-contrast)" "High contrast: off"
+"${sh_env[@]}" bash "$F" shell high-contrast on >/dev/null
+contains "high-contrast on" "$("${sh_env[@]}" bash "$F" shell high-contrast)" "High contrast: on"
 "${sh_env[@]}" bash "$F" shell autohide off >/dev/null
 contains "autohide off" "$("${sh_env[@]}" bash "$F" shell autohide)" "Auto-hide bar: off"
 contains "the bar's corners are on unless turned off" "$("${sh_env[@]}" bash "$F" shell corners)" "Bar corners: on"

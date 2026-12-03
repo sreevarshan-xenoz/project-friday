@@ -218,6 +218,8 @@ Desktop & System Substrate:
   friday shell autohide [on|off]   The bar slides away until the pointer reaches its edge
   friday shell corners [on|off]    The curved corners where the bar meets the screen (off: plain)
   friday shell background [on|off] The bar's own background (off: its parts sit on the wallpaper)
+  friday shell text-size [1-4]     Text size in FRIDAY Shell: 1 normal, 2 large, 3 larger, 4 largest
+  friday shell high-contrast [on|off]  The strongest text and edges, thick focus ring, no glass
   friday shell style [name]        Shell style: ember, lean, island, dock, rail, keystone, orbit, statusline, glaze, blade, taskbar, neon, monolith (lists without a name)
   friday shell preset [name]       A matched style and palette: core, desk, rose, nocturne, mauve, neon (mix them after)
   friday shell palette [name]      Shell colours: core, ember, polar, frost, moss, dawn, walnut, rose, nocturne, mauve, neon, contrast, classic
@@ -9352,6 +9354,33 @@ In three to five short lines say what you would look at, what you might change (
           *) echo "Usage: friday shell $1 [on|off|status]" >&2; exit 2 ;;
         esac
         exit 0 ;;
+      text-size|high-contrast)
+        # Text size (1 to 4: 1.0, 1.15, 1.3, 1.5 times) and high contrast, in
+        # shell.json beside the other settings; both off unless turned on.
+        conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json"
+        if [ "$1" = text-size ]; then
+          case "${2:-status}" in
+            1|2|3|4)
+              mkdir -p "$(dirname "$conf")"; tmp=$(mktemp "$conf.XXXXXX")
+              jq --argjson v "$2" '.textSize = $v' "$conf" >"$tmp" 2>/dev/null || jq -n --argjson v "$2" '{textSize: $v}' >"$tmp"
+              mv -f "$tmp" "$conf"; echo "Text size: $2." ;;
+            status) echo "Text size: $(jq -r '.textSize // 1' "$conf" 2>/dev/null || echo 1) (friday shell text-size 1|2|3|4)" ;;
+            *) echo "Usage: friday shell text-size [1|2|3|4|status]" >&2; exit 2 ;;
+          esac
+        else
+          case "${2:-status}" in
+            on|off)
+              mkdir -p "$(dirname "$conf")"; tmp=$(mktemp "$conf.XXXXXX")
+              v=false; [ "$2" = on ] && v=true
+              jq --argjson v "$v" '.highContrast = $v' "$conf" >"$tmp" 2>/dev/null || jq -n --argjson v "$v" '{highContrast: $v}' >"$tmp"
+              mv -f "$tmp" "$conf"; echo "High contrast: $2." ;;
+            status)
+              v=$(jq -r 'if has("highContrast") then .highContrast else empty end' "$conf" 2>/dev/null || true)
+              if [ "$v" = true ]; then echo "High contrast: on"; else echo "High contrast: off (friday shell high-contrast on)"; fi ;;
+            *) echo "Usage: friday shell high-contrast [on|off|status]" >&2; exit 2 ;;
+          esac
+        fi
+        exit 0 ;;
       preset)
         # A style and palette that go together (Look > Presets); either can be
         # changed on its own afterwards. Keep in step with Config.qml presets.
@@ -9407,7 +9436,7 @@ In three to five short lines say what you would look at, what you might change (
                exec quickshell -p "$dir" ipc call shell toggle "$1" ;;
       overview) exec quickshell -p "$dir" ipc call overview toggle ;;
       wallpaper) exec quickshell -p "$dir" ipc call wallpaper toggle ;;
-      *) echo "Usage: friday shell [start|restart|stop|close|friday|control|calendar|launcher|session|overview|wallpaper|dock [on|off]|shelf [on|off]|pet [name|off]|autohide|corners|background [on|off]|preset [name]|style [name]|palette [name]|ipc <target> <fn> [args]]" >&2; exit 1 ;;
+      *) echo "Usage: friday shell [start|restart|stop|close|friday|control|calendar|launcher|session|overview|wallpaper|dock [on|off]|shelf [on|off]|pet [name|off]|autohide|corners|background [on|off]|text-size [1-4]|high-contrast [on|off]|preset [name]|style [name]|palette [name]|ipc <target> <fn> [args]]" >&2; exit 1 ;;
     esac
     ;;
   daemon)

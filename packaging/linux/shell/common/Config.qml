@@ -33,6 +33,8 @@ import Quickshell.Io
 //     "dock": true,             // a dock along the bottom, up when the pointer
 //                               // reaches the edge (off unless turned on);
 //     "dockApps": ["firefox"],  // its pinned apps, as desktop entry ids
+//     "textSize": 1,            // 1 to 4: text 1.0, 1.15, 1.3 or 1.5 times as big
+//     "highContrast": false,    // the strongest text and edges, no glass
 //     "polkit": true            // FRIDAY Shell asks for administrator passwords
 //                               // (FRIDAY OS); off = your desktop's agent does
 //   }
@@ -65,6 +67,10 @@ Singleton {
   readonly property bool clock24h: pick("clock24h", true) === true
   readonly property int workspaces: Math.max(1, Math.min(10, Number(pick("workspaces", 5)) || 5))
   readonly property int notificationTimeout: Math.max(2, Number(pick("notificationTimeout", 6)) || 6)
+  // Text size step 1-4 (1.0, 1.15, 1.3, 1.5 times) and high contrast (both off
+  // unless turned on: friday shell text-size, friday shell high-contrast).
+  readonly property int textSize: Math.max(1, Math.min(4, Math.round(Number(pick("textSize", 1)) || 1)))
+  readonly property bool highContrast: pick("highContrast", false) === true
   readonly property bool polkit: pick("polkit", false) === true
   // The workspaces show their apps' icons (off unless turned on).
   readonly property bool workspaceIcons: pick("workspaceIcons", false) === true

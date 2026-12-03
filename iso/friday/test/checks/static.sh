@@ -29,6 +29,9 @@ for page in Home AI Voice Permissions Privacy Features Health; do
 done
 grep -qF -- "Health & updates" "$REPO_ROOT/windows-tray/FridayTray/Fluent/SettingsWindow.xaml.cs" && pass "Windows has the Health & updates page" || fail "Windows lacks the Health & updates page"
 
+echo "FRIDAY Shell text size goes through Theme"
+if grep -nE 'font\.pixelSize: *[0-9]' "$REPO_ROOT/packaging/linux/shell/answer/AnswerPill.qml" >/dev/null; then fail "the answer pill has a literal font.pixelSize (use Theme.fontS/M/L/XL or Theme.px)"; else pass "the answer pill has no literal font.pixelSize"; fi
+
 echo "Hyprland Lua configs parse"
 LUAC=$(command -v luac5.4 || command -v luac || true)
 if [[ -n "$LUAC" ]]; then

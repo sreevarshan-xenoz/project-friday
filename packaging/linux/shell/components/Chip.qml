@@ -17,7 +17,7 @@ Rectangle {
   color: primary ? (mouse.containsMouse ? Qt.lighter(Theme.accent, 1.08) : Theme.accent)
     : (mouse.containsMouse ? Theme.overlay : Theme.raised)
   Behavior on color { ColorAnimation { duration: Theme.fast } }
-  border.width: activeFocus ? 2 : 0
+  border.width: activeFocus ? Theme.focusWidth : 0
   border.color: Theme.text
   activeFocusOnTab: true
   // What a screen reader says, and pressing it from one.
