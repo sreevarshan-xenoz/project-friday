@@ -3343,10 +3343,8 @@ impl GoalRunner {
                 .unwrap_or_else(|| "action failed after bounded recovery".to_string());
             let _ = self
                 .bus
-                .publish(Event::new(
-                    "goal.failed",
-                    "planner",
-                    json!({
+                .publish(Event::new("goal.failed", "planner", {
+                    let mut payload = json!({
                         "goal": goal,
                         "id": id,
                         "session_id": session_id,
@@ -3356,23 +3354,35 @@ impl GoalRunner {
                         "failed_reason": report.failed_reason,
                         "recovery_attempts": report.recovery_attempts,
                         "last_observed_state": report.last_observed_state,
-                    }),
-                ))
+                    });
+                    if crate::evidence_labels::enabled() {
+                        payload["evidence"] = json!(crate::evidence_labels::label(
+                            crate::evidence_labels::Stage::Failed,
+                            Some(&reason),
+                        ));
+                    }
+                    payload
+                }))
                 .await;
         } else if let Some(reason) = &answer_failure {
             let _ = self
                 .bus
-                .publish(Event::new(
-                    "goal.failed",
-                    "planner",
-                    json!({
+                .publish(Event::new("goal.failed", "planner", {
+                    let mut payload = json!({
                         "goal": goal,
                         "id": id,
                         "session_id": session_id,
                         "session_turn": next_turn,
                         "error": reason,
-                    }),
-                ))
+                    });
+                    if crate::evidence_labels::enabled() {
+                        payload["evidence"] = json!(crate::evidence_labels::label(
+                            crate::evidence_labels::Stage::Failed,
+                            Some(reason),
+                        ));
+                    }
+                    payload
+                }))
                 .await;
         } else if report.plan_executed {
             // The fabric is called for the investigation and the answer step;
@@ -3445,6 +3455,12 @@ impl GoalRunner {
             });
             if masked_count > 0 {
                 payload["masked"] = json!(masked_count);
+            }
+            if crate::evidence_labels::enabled() {
+                payload["evidence"] = json!(crate::evidence_labels::label(
+                    crate::evidence_labels::Stage::Failed,
+                    Some(&reason),
+                ));
             }
             let _ = self
                 .bus
@@ -3888,6 +3904,83 @@ async fn compose_answer(
 /// answered, `heuristic` = the fallback planned). The portal chat renders
 /// these as the task-card detail so the user sees *what evidence was gathered,
 /// which model answered, and what FRIDAY actually produced*.
+/// Plain-English stage and proof label for a goal's execution report.
+pub fn goal_evidence_label(report: &ExecutiveReport) -> String {
+    use crate::evidence_labels::{label, Stage};
+    if report.cancelled {
+        return label(Stage::Failed, Some("cancelled by you"));
+    }
+    if report.paused {
+        return label(Stage::Planned, None);
+    }
+    if report.recoverable {
+        return label(Stage::Failed, report.failed_reason.as_deref());
+    }
+    if !report.plan_executed {
+        return match report.error.as_deref() {
+            Some(err) => label(Stage::Failed, Some(err)),
+            None => label(Stage::Planned, None),
+        };
+    }
+    if let Some(r) = &report.result {
+        if !r.success {
+            let why = (!r.text.trim().is_empty()).then_some(r.text.as_str());
+            return label(Stage::Failed, why);
+        }
+    }
+    if !report.evidence_trail.is_empty() {
+        let failed: Vec<&str> = report
+            .evidence_trail
+            .records
+            .iter()
+            .filter(|r| !r.verified || !r.tool_success)
+            .map(|r| r.channel.as_str())
+            .collect();
+        if !failed.is_empty() {
+            return label(
+                Stage::Failed,
+                Some(&format!("{} check failed", failed.join(", "))),
+            );
+        }
+        if report.evidence_trail.all_verified() {
+            let channels: Vec<&str> = report
+                .evidence_trail
+                .records
+                .iter()
+                .map(|r| r.channel.as_str())
+                .collect();
+            return label(
+                Stage::Checked,
+                Some(&format!("{} check passed", channels.join(", "))),
+            );
+        }
+        return label(Stage::Claimed, None);
+    }
+    if let Some(r) = &report.result {
+        if r.tool.as_deref() == Some("terminal") && r.success {
+            return label(Stage::Checked, Some("command exited 0"));
+        }
+        if r.tool.as_deref() == Some("desktop") && r.success {
+            if r.text.contains(": failed") {
+                return label(Stage::Failed, Some("a desktop step failed"));
+            }
+            let steps = r
+                .text
+                .split("\nSteps taken:\n")
+                .nth(1)
+                .map(|s| s.lines().filter(|l| l.starts_with("- ")).count())
+                .unwrap_or(0);
+            if steps > 0 {
+                return label(
+                    Stage::Checked,
+                    Some(&format!("{steps} desktop step(s) ran ok")),
+                );
+            }
+        }
+    }
+    label(Stage::Claimed, None)
+}
+
 fn completed_payload(
     goal: &str,
     id: &str,
@@ -3895,6 +3988,26 @@ fn completed_payload(
     served: Option<&(String, String)>,
     served_by: Option<crate::shell_state::ServedBy>,
     masked: usize,
+) -> serde_json::Value {
+    completed_payload_with(
+        goal,
+        id,
+        report,
+        served,
+        served_by,
+        masked,
+        crate::evidence_labels::enabled(),
+    )
+}
+
+fn completed_payload_with(
+    goal: &str,
+    id: &str,
+    report: &ExecutiveReport,
+    served: Option<&(String, String)>,
+    served_by: Option<crate::shell_state::ServedBy>,
+    masked: usize,
+    evidence_labels: bool,
 ) -> serde_json::Value {
     let channels: Vec<serde_json::Value> = report
         .evidence_trail
@@ -3950,6 +4063,9 @@ fn completed_payload(
     }
     if masked > 0 {
         payload["masked"] = json!(masked);
+    }
+    if evidence_labels {
+        payload["evidence"] = json!(goal_evidence_label(report));
     }
     payload
 }
@@ -5625,6 +5741,78 @@ mod tests {
         assert!(p.get("model").is_none());
         // The channels are still the evidence-gated plan's channels.
         assert_eq!(p["channels"][0]["channel"], "git");
+    }
+
+    #[test]
+    fn completed_payload_labels_planned_claimed_checked_and_failed_goals() {
+        use friday_goal_execution::{
+            EvidenceActionRecord, EvidenceTrail, ExecutionState, GoalResult, ToolResult,
+        };
+
+        // Planned, not run.
+        let planned = ExecutiveReport::default();
+        assert_eq!(goal_evidence_label(&planned), "planned, not run");
+
+        // Model/agent answered with no verified checks or command exit -> Claimed, never Checked.
+        let claimed = ExecutiveReport {
+            plan_executed: true,
+            result: Some(
+                GoalResult::from_tool_result(&ToolResult::success("All tests pass."))
+                    .with_tool("answer"),
+            ),
+            ..ExecutiveReport::default()
+        };
+        let p_claimed = completed_payload_with("g", "c1", &claimed, None, None, 0, true);
+        assert_eq!(
+            p_claimed["evidence"],
+            "reported done by the agent, nothing checked it"
+        );
+        assert!(!p_claimed["evidence"].as_str().unwrap().contains("checked:"));
+
+        // Multi-step evidence trail where all channels verified -> Checked.
+        let checked = ExecutiveReport {
+            plan_executed: true,
+            evidence_trail: EvidenceTrail {
+                goal: "check repo".into(),
+                records: vec![
+                    EvidenceActionRecord {
+                        step: 0,
+                        instruction: "gather evidence: git (git.status)".into(),
+                        capability: "git.status".into(),
+                        channel: "git".into(),
+                        execution_state: ExecutionState::Verified,
+                        verified: true,
+                        tool_success: true,
+                        duration_ms: 2,
+                    },
+                    EvidenceActionRecord {
+                        step: 1,
+                        instruction: "gather evidence: docs (docs.search)".into(),
+                        capability: "docs.search".into(),
+                        channel: "docs".into(),
+                        execution_state: ExecutionState::Verified,
+                        verified: true,
+                        tool_success: true,
+                        duration_ms: 3,
+                    },
+                ],
+            },
+            ..ExecutiveReport::default()
+        };
+        let p_checked = completed_payload_with("g", "c2", &checked, None, None, 0, true);
+        assert_eq!(p_checked["evidence"], "checked: git, docs check passed");
+
+        // Multi-step evidence trail where one channel failed -> Failed.
+        let mut failed_trail = checked.clone();
+        failed_trail.evidence_trail.records[1].verified = false;
+        failed_trail.evidence_trail.records[1].tool_success = false;
+        failed_trail.evidence_trail.records[1].execution_state = ExecutionState::Failed;
+        let p_failed = completed_payload_with("g", "c3", &failed_trail, None, None, 0, true);
+        assert_eq!(p_failed["evidence"], "failed: docs check failed");
+
+        // Switch off omits the evidence field.
+        let p_off = completed_payload_with("g", "c4", &checked, None, None, 0, false);
+        assert!(p_off.get("evidence").is_none());
     }
 
     #[test]

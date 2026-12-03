@@ -264,6 +264,7 @@ mod tests {
                 follows: None,
                 worktree: None,
                 compared: None,
+                verified_check: None,
             },
         )
         .unwrap()

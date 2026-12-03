@@ -25,6 +25,7 @@ day-summary in the tray list only (no Linux switch row yet)
 dictation-cleanup in the tray list only (no Linux switch row yet)
 dictation-latch in the tray list only (no Linux switch row yet)
 escalation-ladder in the tray list only (no Linux switch row yet)
+evidence-labels not on Windows yet
 event-tasks in the tray list only (no Linux switch row yet)
 extension-autoinstall in the tray list only (no Linux switch row yet)
 forget-everywhere in the tray list only (no Linux switch row yet)

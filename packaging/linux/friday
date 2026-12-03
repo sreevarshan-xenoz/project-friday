@@ -6076,6 +6076,7 @@ typed-confirm|Answer a confirmation by typing yes or no
 voice-confirm|Asked by voice: say run or cancel after the sound to answer a confirmation
 voice-followup|Asked by voice: after a spoken answer and a sound, a follow-up needs no key
 suggestions|Suggested asks for the app you're in, in the ask box
+evidence-labels|Mission cards, agent runs, goal results and the evening report name their stage and what checked them (never calling an unchecked claim verified)
 phone-send|\"Send the answer to my phone\"
 area-text|A picked screen area goes as its text when it has enough (read here by tesseract)
 screen-secret-check|No screenshot leaves when the window or area shows a key or password (its text is checked here first)

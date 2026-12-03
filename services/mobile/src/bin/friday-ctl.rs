@@ -3275,6 +3275,9 @@ async fn wait_for_goal(
             if let Some(m) = done.get("masked").filter(|v| !v.is_null()) {
                 summary["masked"] = m.clone();
             }
+            if let Some(ev) = done.get("evidence").filter(|v| !v.is_null()) {
+                summary["evidence"] = ev.clone();
+            }
             // --json: one line, so a script reads the last line.
             let shown = if json {
                 summary.to_string()
@@ -4586,7 +4589,7 @@ fn mission_cmd(args: &[String]) -> std::process::ExitCode {
                 t.mission
                     .as_ref()
                     .expect("a mission")
-                    .card(&t.goal, &trust, now)
+                    .card_with_runs(&t.goal, &trust, t.runs, now)
             );
             ExitCode::SUCCESS
         }
@@ -4615,8 +4618,17 @@ fn mission_cmd(args: &[String]) -> std::process::ExitCode {
                     return ExitCode::SUCCESS;
                 }
                 "done" => {
-                    store.tasks.remove(i);
-                    println!("Mission {id} is done.");
+                    let removed = store.tasks.remove(i);
+                    if friday_mobile::evidence_labels::enabled() {
+                        let status = removed
+                            .mission
+                            .as_ref()
+                            .map(|m| m.status_label(removed.runs))
+                            .unwrap_or_default();
+                        println!("Mission {id} stopped ({status}).");
+                    } else {
+                        println!("Mission {id} is done.");
+                    }
                 }
                 "pause" => {
                     store.tasks[i].paused = true;

@@ -82,6 +82,9 @@ pub struct GoalState {
     /// What left the computer for this answer, in one line (egress-receipt).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent: Option<String>,
+    /// Plain-English stage and proof label for this goal (`evidence-labels`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
 }
 
 /// Details of the provider and model that served the answer.
@@ -307,6 +310,7 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
                     masked: None,
                     used: None,
                     sent: None,
+                    evidence: None,
                 });
             }
         }
@@ -387,6 +391,9 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
                 }
                 if let Some(s) = ev.payload.get("sent").and_then(|v| v.as_str()) {
                     cur.sent = Some(s.to_string());
+                }
+                if let Some(ev_lbl) = ev.payload.get("evidence").and_then(|v| v.as_str()) {
+                    cur.evidence = Some(ev_lbl.to_string());
                 }
             }
             if matches!(kind, "goal.completed" | "goal.failed" | "goal.cancelled") {

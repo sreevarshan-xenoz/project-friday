@@ -665,6 +665,7 @@ pub fn wait_for_person(
         follows: None,
         worktree: None,
         compared: None,
+        verified_check: None,
     };
     let Ok(rec) = Recorder::new(dir, run) else {
         return false;

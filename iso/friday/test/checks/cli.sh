@@ -895,6 +895,13 @@ bash "$F" feature keep-earlier-answer off >/dev/null; contains "keep-earlier-ans
 contains "keep-earlier-answer is listed off when disabled" "$(bash "$F" feature list)" "off  keep-earlier-answer"
 bash "$F" feature keep-earlier-answer on >/dev/null; contains "keep-earlier-answer turns back on" "$(bash "$F" feature keep-earlier-answer status)" "keep-earlier-answer: on"
 
+echo "evidence-labels switch"
+contains "evidence-labels starts on" "$(bash "$F" feature evidence-labels status)" "evidence-labels: on"
+contains "evidence-labels is listed on by default" "$(bash "$F" feature list)" "on   evidence-labels"
+bash "$F" feature evidence-labels off >/dev/null; contains "evidence-labels turns off" "$(bash "$F" feature evidence-labels status)" "evidence-labels: off"
+contains "evidence-labels is listed off when disabled" "$(bash "$F" feature list)" "off  evidence-labels"
+bash "$F" feature evidence-labels on >/dev/null; contains "evidence-labels turns back on" "$(bash "$F" feature evidence-labels status)" "evidence-labels: on"
+
 echo "suggestions for the app you're in"
 printf '#!/bin/bash\necho "hyprctl $*" >> %q\n[[ "$*" == "activewindow -j" ]] && printf %%s "$HYPR_WIN"\nexit 0\n' "$LOG" >"$S/hyprctl"; chmod +x "$S/hyprctl"
 printf '#!/bin/bash\ncat >%q\necho "$PICK"\n' "$W/menu.txt" >"$S/fuzzel"
