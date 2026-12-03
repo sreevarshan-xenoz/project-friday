@@ -206,6 +206,12 @@ pub struct Mission {
     /// Steps parked until something is there (`friday mission wait`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waits: Vec<crate::wait_park::Waiting>,
+    /// Latest recorded stage and proof for this mission's looks. Set only
+    /// from real run outcomes or recorded checks, never from an answer's claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_stage: Option<crate::evidence_labels::Stage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_proof: Option<String>,
 }
 
 /// What a mission can be given leave to use without asking each look. Never
@@ -248,8 +254,71 @@ impl Mission {
         Ok(())
     }
 
+    /// Records the stage and proof of the latest mission look.
+    /// A `Checked` stage without non-empty proof is downgraded to `Claimed`.
+    pub fn record_look(&mut self, stage: crate::evidence_labels::Stage, proof: Option<&str>) {
+        use crate::evidence_labels::{short, Stage};
+        let clean = proof.map(|p| short(p, 120)).filter(|p| !p.is_empty());
+        match (stage, clean) {
+            (Stage::Checked, Some(p)) => {
+                self.last_stage = Some(Stage::Checked);
+                self.last_proof = Some(p);
+            }
+            (Stage::Checked, None) | (Stage::Claimed, _) => {
+                self.last_stage = Some(Stage::Claimed);
+                self.last_proof = None;
+            }
+            (Stage::Planned, _) => {
+                self.last_stage = Some(Stage::Planned);
+                self.last_proof = None;
+            }
+            (Stage::Failed, p) => {
+                self.last_stage = Some(Stage::Failed);
+                self.last_proof = p;
+            }
+        }
+    }
+
+    /// Plain-English stage and proof label for this mission.
+    pub fn status_label(&self, runs: u32) -> String {
+        self.status_label_with(runs, crate::evidence_labels::enabled())
+    }
+
+    pub(crate) fn status_label_with(&self, runs: u32, evidence: bool) -> String {
+        use crate::evidence_labels::{label, Stage};
+        if !evidence {
+            return if runs == 0 {
+                "not run yet".into()
+            } else {
+                format!("{runs} look(s)")
+            };
+        }
+        match self.last_stage {
+            Some(stage) => label(stage, self.last_proof.as_deref()),
+            None if runs == 0 => label(Stage::Planned, None),
+            None => label(Stage::Claimed, None),
+        }
+    }
+
     /// The card, plainly: every limit on one screen.
     pub fn card(&self, goal: &str, trust: &str, now: i64) -> String {
+        let runs = u32::from(!self.notes.is_empty() || self.last_stage.is_some());
+        self.card_with_runs(goal, trust, runs, now)
+    }
+
+    /// The card, plainly: every limit and recorded status on one screen.
+    pub fn card_with_runs(&self, goal: &str, trust: &str, runs: u32, now: i64) -> String {
+        self.card_inner(goal, trust, runs, now, crate::evidence_labels::enabled())
+    }
+
+    pub(crate) fn card_inner(
+        &self,
+        goal: &str,
+        trust: &str,
+        runs: u32,
+        now: i64,
+        evidence: bool,
+    ) -> String {
         let or = |o: Option<String>| o.unwrap_or_else(|| "not set".into());
         let ends = self.until.map_or("until you end it".to_string(), |u| {
             chrono::DateTime::from_timestamp(u, 0)
@@ -262,8 +331,13 @@ impl Mission {
             }
             _ => "none".into(),
         };
+        let status_line = if evidence {
+            format!("\nStatus: {}", self.status_label_with(runs, true))
+        } else {
+            String::new()
+        };
         format!(
-            "Mission: {goal}
+            "Mission: {goal}{status_line}
 Done when: {}
 Folders: {}
 Ends: {ends}
@@ -1113,10 +1187,13 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
                 continue;
             }
             tracing::info!("[standing] checking mission {id}");
+            let before_ms = last_goal_completed_ms();
             set_look(Some(&id));
             runner.run(&mission_prompt(&task)).await;
             set_look(None);
-            if let Some(line) = last_answer_line() {
+            let look_outcome = mission_look_outcome(before_ms);
+            let line = last_answer_line();
+            if line.is_some() || look_outcome.is_some() {
                 let mut store = Store::load(&path);
                 if let Some(m) = store
                     .tasks
@@ -1124,7 +1201,13 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
                     .find(|t| t.id == id)
                     .and_then(|t| t.mission.as_mut())
                 {
-                    m.note(&line);
+                    if let Some(l) = line {
+                        m.note(&l);
+                    }
+                    match look_outcome {
+                        Some((stage, proof)) => m.record_look(stage, proof.as_deref()),
+                        None => m.record_look(crate::evidence_labels::Stage::Claimed, None),
+                    }
                     let _ = store.save(&path);
                 }
             }
@@ -1273,6 +1356,39 @@ pub fn mission_prompt(task: &Task) -> String {
     )
 }
 
+fn last_goal_completed_ms() -> Option<u64> {
+    let text = std::fs::read_to_string(crate::shell_state::ShellState::default_path()).ok()?;
+    let st: crate::shell_state::ShellState = serde_json::from_str(&text).ok()?;
+    st.last_goal.and_then(|g| g.completed_ms)
+}
+
+fn mission_look_outcome(
+    before_ms: Option<u64>,
+) -> Option<(crate::evidence_labels::Stage, Option<String>)> {
+    use crate::evidence_labels::Stage;
+    let text = std::fs::read_to_string(crate::shell_state::ShellState::default_path()).ok()?;
+    let st: crate::shell_state::ShellState = serde_json::from_str(&text).ok()?;
+    let g = st.last_goal?;
+    if g.completed_ms == before_ms {
+        return None;
+    }
+    match g.outcome.as_deref() {
+        Some("failed") | Some("recoverable") => Some((Stage::Failed, g.error)),
+        Some("completed") => {
+            if let Some(proof) = g
+                .evidence
+                .as_deref()
+                .and_then(|e| e.strip_prefix("checked: "))
+            {
+                Some((Stage::Checked, Some(proof.to_string())))
+            } else {
+                Some((Stage::Claimed, None))
+            }
+        }
+        _ => None,
+    }
+}
+
 /// The first lines of FRIDAY's last answer, for a mission's note.
 fn last_answer_line() -> Option<String> {
     let dir = crate::shell_state::ShellState::default_path();
@@ -1295,6 +1411,12 @@ fn finish_mission(path: &Path, id: &str) {
     };
     task.paused = true;
     let goal = task.goal.clone();
+    let status_line = task
+        .mission
+        .as_ref()
+        .filter(|_| crate::evidence_labels::enabled())
+        .map(|m| format!("{}\n", m.status_label(task.runs)))
+        .unwrap_or_default();
     let notes = task
         .mission
         .as_ref()
@@ -1312,7 +1434,9 @@ fn finish_mission(path: &Path, id: &str) {
             .collect();
         let _ = std::process::Command::new("notify-send")
             .args(["--app-name=FRIDAY", "--", "Mission finished"])
-            .arg(format!("{goal}\n{short}\nfriday mission notes {id}"))
+            .arg(format!(
+                "{goal}\n{status_line}{short}\nfriday mission notes {id}"
+            ))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -1350,6 +1474,10 @@ pub fn parse_until(s: &str, now: i64) -> Option<i64> {
 
 /// The list for `friday mission`.
 pub fn mission_report(store: &Store, now: i64) -> String {
+    mission_report_with(store, now, crate::evidence_labels::enabled())
+}
+
+pub(crate) fn mission_report_with(store: &Store, now: i64, evidence: bool) -> String {
     let missions: Vec<&Task> = store.tasks.iter().filter(|t| t.mission.is_some()).collect();
     if missions.is_empty() {
         return "No missions. Start one: friday mission \"keep the build green\" --until 7d".into();
@@ -1364,8 +1492,13 @@ pub fn mission_report(store: &Store, now: i64) -> String {
                 None => "until you say done".to_string(),
             };
             let state = if t.paused { "paused" } else { "active" };
+            let status = if evidence {
+                format!("; {}", m.status_label_with(t.runs, true))
+            } else {
+                String::new()
+            };
             let head = format!(
-                "{}  {}  ({}, {}, {} look(s), {} note(s))",
+                "{}  {}  ({}, {}, {} look(s), {} note(s){status})",
                 t.id,
                 t.goal,
                 state,
@@ -1820,10 +1953,62 @@ mod tests {
     fn a_first_look_says_so_and_a_past_end_is_refused() {
         let mut store = Store::default();
         store.add_mission("tidy downloads", 60, None, 100).unwrap();
-        assert!(mission_prompt(&store.tasks[0]).contains("first look"));
+        let prompt = mission_prompt(&store.tasks[0]);
+        assert!(prompt.contains("first look"));
         assert!(store.add_mission("x", 60, Some(50), 100).is_err());
         // A mission is a standing task: it cannot make another schedule.
         assert!(store.add_mission("every day do x", 60, None, 100).is_err());
+    }
+
+    #[test]
+    fn mission_card_and_report_show_planned_claimed_checked_and_failed_labels() {
+        use crate::evidence_labels::Stage;
+        let mut store = Store::default();
+        store
+            .add_mission("keep the build green", 180, None, 1_000)
+            .unwrap();
+        {
+            let m = store.tasks[0].mission.as_ref().unwrap();
+            assert!(m
+                .card_inner("keep the build green", "act", 0, 1_000, true)
+                .contains("Status: planned, not run"));
+        }
+        assert!(mission_report_with(&store, 1_000, true).contains("planned, not run"));
+
+        // Running without a recorded check stays Claimed, never Checked.
+        {
+            let t = &mut store.tasks[0];
+            t.runs = 1;
+            let m = t.mission.as_mut().unwrap();
+            m.record_look(Stage::Checked, Some("   "));
+            let card = m.card_inner("keep the build green", "act", 1, 1_000, true);
+            assert!(
+                card.contains("Status: reported done by the agent, nothing checked it"),
+                "{card}"
+            );
+            assert!(!card.contains("Status: checked:"), "{card}");
+
+            // A real recorded check shows checked.
+            m.record_look(Stage::Checked, Some("cargo test passed"));
+            let card = m.card_inner("keep the build green", "act", 2, 1_000, true);
+            assert!(
+                card.contains("Status: checked: cargo test passed"),
+                "{card}"
+            );
+        }
+        assert!(mission_report_with(&store, 1_000, true).contains("checked: cargo test passed"));
+
+        // Failure names what failed.
+        let m = store.tasks[0].mission.as_mut().unwrap();
+        m.record_look(Stage::Failed, Some("2 tests failed"));
+        assert!(m
+            .card_inner("keep the build green", "act", 3, 1_000, true)
+            .contains("Status: failed: 2 tests failed"));
+
+        // Switch off omits the evidence status line.
+        assert!(!m
+            .card_inner("keep the build green", "act", 3, 1_000, false)
+            .contains("Status:"));
     }
 
     #[test]

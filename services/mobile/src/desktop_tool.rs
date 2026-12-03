@@ -492,6 +492,33 @@ fn gave_up_message(last: &str, steps: &[String]) -> String {
     )
 }
 
+fn desktop_done_status(
+    steps: &[String],
+    failed: &[String],
+    last_failure: &str,
+    evidence: bool,
+) -> Option<String> {
+    use crate::evidence_labels::{label, Stage};
+    if !evidence {
+        return None;
+    }
+    Some(if steps.is_empty() {
+        label(Stage::Claimed, None)
+    } else if !failed.is_empty() {
+        let why = if last_failure.trim().is_empty() {
+            format!("{} step(s) failed", failed.len())
+        } else {
+            last_failure.to_string()
+        };
+        label(Stage::Failed, Some(&why))
+    } else {
+        label(
+            Stage::Checked,
+            Some(&format!("{} desktop step(s) ran ok", steps.len())),
+        )
+    })
+}
+
 fn stopped_message(steps: &[String]) -> String {
     if steps.is_empty() {
         "Stopped. Nothing was changed.".to_string()
@@ -643,6 +670,14 @@ impl Tool for DesktopControlTool {
                 let mut out = format!("Done: {done}");
                 if !steps.is_empty() {
                     out.push_str(&format!("\nSteps taken:\n{}", steps.join("\n")));
+                }
+                if let Some(status) = desktop_done_status(
+                    &steps,
+                    &failed,
+                    &last_failure,
+                    crate::evidence_labels::enabled(),
+                ) {
+                    out.push_str(&format!("\nStatus: {status}"));
                 }
                 if undoable {
                     out.push_str("\nSaying \"undo\" puts the moved window back; end your answer by saying so.");
@@ -1024,6 +1059,12 @@ mod tests {
         );
         assert!(
             r.output.contains("- move_window") && r.output.contains("- media"),
+            "{}",
+            r.output
+        );
+        assert!(
+            r.output
+                .contains("Status: checked: 3 desktop step(s) ran ok"),
             "{}",
             r.output
         );
@@ -1952,5 +1993,21 @@ mod tests {
             desktop_verdict(true, "closed window"),
             "Done: closed window"
         );
+    }
+
+    #[tokio::test]
+    async fn desktop_done_without_steps_is_claimed_never_checked() {
+        let model = Script::new(&[r#"{"done":"Already done."}"#]);
+        let stub = Arc::new(Stub::default());
+        let t = tool(model, stub, Arc::default());
+        let r = run(&t, "put firefox on workspace 2").await;
+        assert!(r.success);
+        assert!(
+            r.output
+                .contains("Status: reported done by the agent, nothing checked it"),
+            "{}",
+            r.output
+        );
+        assert!(!r.output.contains("Status: checked:"), "{}", r.output);
     }
 }

@@ -222,6 +222,8 @@ Add `--plan` to see first what FRIDAY expects to do (`friday mission "keep the b
 
 Change a mission on the way with `friday mission say <id> "leave the docs alone"`: every later look is told, until the mission ends (the last five are kept).
 
+Missions, agent runs, `friday trust`, multi-step goal results and the evening report name their stage and what checked them (`planned, not run`, `reported done by the agent, nothing checked it`, `checked: …`, or `failed: …`), and only count a run as checked when a recorded check actually passed (`friday feature evidence-labels off` turns the labels off).
+
 `friday guard "cargo test" --every 10m` (any command of yours) looks every so often and, when it starts failing, says so once and starts FRIDAY on it, doing only what can be undone (a finished fix still asks before anything that can't be). Only you can set one up, not FRIDAY's models. Stop it with `friday tasks delete <id>`; the switch is `guard`.
 
 Hearing you uses whisper.cpp unless you pick another engine, each opt-in and downloaded only when you set it up (checked against a pinned checksum): `friday voice hear` lists them; `friday voice hear setup parakeet` installs and picks the one FRIDAY recommends (NVIDIA Parakeet 110M: the most accurate here, about a second for a long ask, 0.3 GB); `friday voice hear setup moonshine` the lightest (0.15 GB, best for short asks); `friday voice hear whisper` goes back to the default. It runs on this computer; the audio is never kept or sent. The Features switch is `hear-engines`.

@@ -234,6 +234,7 @@ impl<W: AsyncWrite + Unpin> Driver<'_, W> {
                                 .trim()
                                 .to_string(),
                             failed: true,
+                            verified_check: None,
                         });
                     }
                     if !said.ends_with('?') {
@@ -246,6 +247,7 @@ impl<W: AsyncWrite + Unpin> Driver<'_, W> {
                         return Ok(Outcome {
                             summary,
                             failed: false,
+                            verified_check: None,
                         });
                     }
                     let by_friday = if replies < MAX_REPLIES {
@@ -264,6 +266,7 @@ impl<W: AsyncWrite + Unpin> Driver<'_, W> {
                         return Ok(Outcome {
                             summary: said,
                             failed: false,
+                            verified_check: None,
                         });
                     };
                     self.said.clear();
@@ -315,6 +318,7 @@ mod tests {
                 follows: None,
                 worktree: None,
                 compared: None,
+                verified_check: None,
             },
         )
         .unwrap()

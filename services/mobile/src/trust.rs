@@ -180,6 +180,11 @@ fn runs_word(n: usize) -> &'static str {
 
 /// Renders the plain-text trust report from summarized rows.
 pub fn render(rows: &[Row]) -> String {
+    render_with(rows, crate::evidence_labels::enabled())
+}
+
+pub(crate) fn render_with(rows: &[Row], evidence: bool) -> String {
+    use crate::evidence_labels::{label, Stage};
     if rows.is_empty() {
         return format!("Nothing was done without asking in the last {WINDOW_DAYS} days.");
     }
@@ -194,9 +199,19 @@ pub fn render(rows: &[Row]) -> String {
                 runs_word(r.runs)
             )
         } else if r.undone > 0 {
-            format!("undone {} of {}", r.undone, r.runs)
+            let base = format!("undone {} of {}", r.undone, r.runs);
+            if evidence {
+                format!("{base} ({})", label(Stage::Failed, Some(&base)))
+            } else {
+                base
+            }
         } else {
-            format!("clean: {} {}, no undo", r.runs, runs_word(r.runs))
+            let base = format!("clean: {} {}, no undo", r.runs, runs_word(r.runs));
+            if evidence {
+                format!("{base} ({})", label(Stage::Claimed, None))
+            } else {
+                base
+            }
         };
         out.push(format!("  {} / {}: {verdict}", r.tool, r.verb));
         if r.promotable {
@@ -428,5 +443,29 @@ mod tests {
             "{out}"
         );
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn trust_rows_never_claim_checked_without_a_check_and_name_failures() {
+        let entries = vec![
+            entry("terminal", "mkdir -p a", 1),
+            entry("desktop", "move_window {\"target\":\"kitty\"}", 1),
+        ];
+        let undos = vec![undo("window", "moving kitty", "0x1", 1)];
+        let rows = summarize(&entries, &undos, NOW);
+        let on = render_with(&rows, true);
+        assert!(
+            on.contains("reported done by the agent, nothing checked it"),
+            "{on}"
+        );
+        assert!(on.contains("failed: undone 1 of 1"), "{on}");
+        assert!(
+            !on.contains("checked:"),
+            "unasked log rows have no check and must never be called checked: {on}"
+        );
+
+        let off = render_with(&rows, false);
+        assert!(!off.contains("reported done by the agent"), "{off}");
+        assert!(off.contains("clean: 1 run, no undo"), "{off}");
     }
 }

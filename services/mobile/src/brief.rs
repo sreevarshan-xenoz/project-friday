@@ -96,8 +96,72 @@ fn answer_for(answers: &str, goal: &str, after: i64) -> Option<String> {
     found
 }
 
+/// One finished or failed agent run line, shared by the morning brief and
+/// the evening wrap-up (`friday daily`).
+pub(crate) fn format_agent_run_line(r: &Run, with_capsule: bool, evidence: bool) -> Option<String> {
+    let who = r.agent.name();
+    match r.status {
+        Status::Done => {
+            let capsule = if with_capsule && crate::features::on("resume-capsule") {
+                format!(" Where it got to: friday agents capsule {}", r.id)
+            } else {
+                String::new()
+            };
+            if evidence {
+                let lbl = crate::agent_runs::run_status_label_with(r, true);
+                let summary = if r.summary.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {}", piece(&r.summary))
+                };
+                Some(format!(
+                    "{who} on \"{}\": {lbl}{summary}{capsule}",
+                    piece(&r.request)
+                ))
+            } else {
+                Some(
+                    format!(
+                        "{who} finished \"{}\"{}",
+                        piece(&r.request),
+                        if r.summary.trim().is_empty() {
+                            ".".to_string()
+                        } else {
+                            format!(": {}", piece(&r.summary))
+                        }
+                    ) + &capsule,
+                )
+            }
+        }
+        Status::Failed => {
+            if evidence {
+                let lbl = crate::agent_runs::run_status_label_with(r, true);
+                Some(format!("{who} on \"{}\": {lbl}", piece(&r.request)))
+            } else {
+                Some(format!("{who} couldn't finish \"{}\".", piece(&r.request)))
+            }
+        }
+        _ => None,
+    }
+}
+
 /// The brief since `since`, one line each, plainly worded to be read or said.
 pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
+    text_with(
+        state_dir,
+        standing,
+        since,
+        now,
+        crate::evidence_labels::enabled(),
+    )
+}
+
+pub(crate) fn text_with(
+    state_dir: &Path,
+    standing: &Path,
+    since: i64,
+    now: i64,
+    evidence: bool,
+) -> String {
     let mut lines = Vec::new();
 
     if let Some(line) = crate::identity::note(state_dir, &crate::speech::voice_dir()) {
@@ -117,23 +181,10 @@ pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
                     .map(|p| format!(": {}", piece(&p.why)))
                     .unwrap_or_default()
             )),
-            Status::Done if r.ended.is_some_and(|e| e >= since) => lines.push(
-                format!(
-                    "{who} finished \"{}\"{}",
-                    piece(&r.request),
-                    if r.summary.trim().is_empty() {
-                        ".".to_string()
-                    } else {
-                        format!(": {}", piece(&r.summary))
-                    }
-                ) + &if crate::features::on("resume-capsule") {
-                    format!(" Where it got to: friday agents capsule {}", r.id)
-                } else {
-                    String::new()
-                },
-            ),
-            Status::Failed if r.ended.is_some_and(|e| e >= since) => {
-                lines.push(format!("{who} couldn't finish \"{}\".", piece(&r.request)))
+            Status::Done | Status::Failed if r.ended.is_some_and(|e| e >= since) => {
+                if let Some(line) = format_agent_run_line(r, true, evidence) {
+                    lines.push(line);
+                }
             }
             _ => {}
         }
@@ -353,6 +404,15 @@ pub fn week(state_dir: &Path, standing: &Path, egress: &str, now: i64) -> String
 /// (or waiting) agent runs, answers, and open promises from the last 24 hours.
 /// Returns `None` on empty days unless `force` is true.
 pub fn daily(state_dir: &Path, now: i64, force: bool) -> Option<String> {
+    daily_with(state_dir, now, force, crate::evidence_labels::enabled())
+}
+
+pub(crate) fn daily_with(
+    state_dir: &Path,
+    now: i64,
+    force: bool,
+    evidence: bool,
+) -> Option<String> {
     let since = now - 86_400;
     let mut sections = Vec::new();
 
@@ -372,20 +432,10 @@ pub fn daily(state_dir: &Path, now: i64, force: bool) -> Option<String> {
     for r in &runs {
         let who = r.agent.name();
         match r.status {
-            Status::Done if r.ended.is_some_and(|e| e >= since && e <= now) => {
-                finished_or_failed.push(format!(
-                    "{who} finished \"{}\"{}",
-                    piece(&r.request),
-                    if r.summary.trim().is_empty() {
-                        ".".to_string()
-                    } else {
-                        format!(": {}", piece(&r.summary))
-                    }
-                ));
-            }
-            Status::Failed if r.ended.is_some_and(|e| e >= since && e <= now) => {
-                finished_or_failed
-                    .push(format!("{who} couldn't finish \"{}\".", piece(&r.request)));
+            Status::Done | Status::Failed if r.ended.is_some_and(|e| e >= since && e <= now) => {
+                if let Some(line) = format_agent_run_line(r, false, evidence) {
+                    finished_or_failed.push(line);
+                }
             }
             Status::WaitingForYou => {
                 waiting.push(format!(
@@ -507,12 +557,17 @@ mod tests {
         assert_eq!(
             lines,
             vec![
-                "opencode finished \"fix the tests\": All 12 tests pass now. Where it got to: friday agents capsule a",
+                "opencode on \"fix the tests\": reported done by the agent, nothing checked it — All 12 tests pass now. Where it got to: friday agents capsule a",
                 "opencode is waiting for you on \"fix the tests\": it deletes the build folder.",
                 "\"summarise the news\" ran at 08:30: Rates held; markets up.",
                 "Reminder at 10:00: call the bank",
             ],
             "{said}"
+        );
+        let off = text_with(&d, &standing, now - MAX_BACK, now, false);
+        assert!(
+            off.contains("opencode finished \"fix the tests\": All 12 tests pass now."),
+            "{off}"
         );
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -677,9 +732,44 @@ mod tests {
         .unwrap();
         let with_run = daily(&d2, now, false).expect("report with failed run");
         assert!(
-            with_run.contains("couldn't finish \"fix tests\""),
+            with_run.contains("opencode on \"fix tests\": failed: stopped before finishing"),
             "{with_run}"
         );
+
+        // Checked vs claimed runs in the evening wrap-up.
+        let d_ev = dir("daily-evidence");
+        std::fs::write(
+            d_ev.join("agents/claimed.json"),
+            format!(
+                r#"{{"id":"claimed","agent":"opencode","folder":"/w","request":"tidy","task":"t","status":"done","started":{},"ended":{},"summary":"All tests pass."}}"#,
+                now - 120,
+                now - 60
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            d_ev.join("agents/checked.json"),
+            format!(
+                r#"{{"id":"checked","agent":"opencode","folder":"/w","request":"build","task":"t","status":"done","started":{},"ended":{},"summary":"Done.","verified_check":"cargo test --quiet passed"}}"#,
+                now - 100,
+                now - 30
+            ),
+        )
+        .unwrap();
+        let ev_rep = daily(&d_ev, now, false).expect("evening report");
+        assert!(
+            ev_rep.contains("opencode on \"tidy\": reported done by the agent, nothing checked it"),
+            "{ev_rep}"
+        );
+        assert!(
+            !ev_rep.contains("\"tidy\": checked:"),
+            "a claim without a check must never be worded as checked: {ev_rep}"
+        );
+        assert!(
+            ev_rep.contains("opencode on \"build\": checked: cargo test --quiet passed"),
+            "{ev_rep}"
+        );
+        let _ = std::fs::remove_dir_all(&d_ev);
 
         // Open promise triggers the report.
         let d3 = dir("daily-promise");

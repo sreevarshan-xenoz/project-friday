@@ -42,6 +42,7 @@ pub mod disk_health;
 pub mod downgrade;
 pub mod egress_receipt;
 pub mod error;
+pub mod evidence_labels;
 pub mod failures;
 pub mod features;
 pub mod file_undo;
