@@ -133,20 +133,23 @@ impl Agent {
     }
 }
 
-/// The environment variables holding keys that `agent` doesn't get: every
-/// `…_API_KEY` and FRIDAY's provider keys, but its own vendor's key.
+/// The environment variables holding secrets that `agent` doesn't get: every
+/// `…_API_KEY`, `…_TOKEN`, `…_SECRET`, `…_PASSWORD` (FRIDAY's own control
+/// token among them) and FRIDAY's provider keys, but its own vendor's key.
 fn keys_to_strip(agent: Agent, names: impl Iterator<Item = String>) -> Vec<String> {
     let own: &[&str] = match agent {
         Agent::Opencode => &["OPENCODE_API_KEY"],
         Agent::Agy => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-        Agent::Claude => &["ANTHROPIC_API_KEY"],
+        Agent::Claude => &["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
         Agent::Codex => &["OPENAI_API_KEY", "CODEX_API_KEY"],
     };
     // Upper and lower case alike: Windows doesn't tell them apart.
     names
         .filter(|k| {
             let up = k.to_ascii_uppercase();
-            (up.ends_with("_API_KEY")
+            (["_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD"]
+                .iter()
+                .any(|s| up.ends_with(s))
                 || friday_intelligence::providers::PROVIDER_ENV_VARS
                     .iter()
                     .any(|(v, _)| *v == up))
@@ -3191,6 +3194,21 @@ mod tests {
                 assert!(got.contains(&k.to_string()), "{agent:?} kept {k}");
             }
         }
+        // FRIDAY's own token and any secret-shaped name go too; Claude keeps
+        // its own sign-in token and the harmless names stay.
+        let more = [
+            "FRIDAY_CONTROL_TOKEN",
+            "DB_PASSWORD",
+            "APP_SECRET",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "FRIDAY_AGENT_SANDBOX",
+            "TOKENIZERS_PARALLELISM",
+        ]
+        .map(String::from);
+        let got = keys_to_strip(Agent::Claude, more.clone().into_iter());
+        assert_eq!(got, ["FRIDAY_CONTROL_TOKEN", "DB_PASSWORD", "APP_SECRET"]);
+        let got = keys_to_strip(Agent::Opencode, more.into_iter());
+        assert!(got.contains(&"CLAUDE_CODE_OAUTH_TOKEN".to_string()));
         // Windows doesn't tell upper and lower case apart.
         let mixed = ["groq_api_key", "Github_Token", "openai_api_key"].map(String::from);
         let got = keys_to_strip(Agent::Codex, mixed.into_iter());
