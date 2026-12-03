@@ -46,7 +46,7 @@ ColumnLayout {
       implicitHeight: 22
       radius: 11
       color: root.checked ? Theme.accent : Theme.overlay
-      border.width: activeFocus ? 2 : 0
+      border.width: activeFocus ? Theme.focusWidth : 0
       border.color: Theme.text
       activeFocusOnTab: true
       Accessible.role: Accessible.CheckBox

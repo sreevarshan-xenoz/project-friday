@@ -331,6 +331,11 @@ jobs:
         run: |
           bash tests/e2e/ask.sh "$LOCALAPPDATA/Programs/FRIDAY"
           bash tests/e2e/conversation.sh "$LOCALAPPDATA/Programs/FRIDAY"
+      # Informational: becomes a gate (drop continue-on-error) after three green runs.
+      - name: Core-ask eval on the installed daemon (informational; fake model, no network)
+        shell: bash
+        continue-on-error: true
+        run: bash tests/e2e/core-eval.sh "$LOCALAPPDATA/Programs/FRIDAY"
       - name: End-to-end desktop control (the real daemon and Windows host; fake model lists the windows)
         shell: bash
         run: bash tests/e2e/desktop.sh "$LOCALAPPDATA/Programs/FRIDAY"

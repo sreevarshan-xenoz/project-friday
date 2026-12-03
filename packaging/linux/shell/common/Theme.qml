@@ -264,7 +264,21 @@ Singleton {
 
   readonly property var own: ({ core: core, ember: ember, polar: polar, frost: frost, moss: moss, dawn: dawn, contrast: contrast,
     walnut: walnut, rose: rose, nocturne: nocturne, mauve: mauve, neon: neon })
-  readonly property bool highContrast: Config.palette === "contrast"
+  // High contrast: the contrast palette, the Appearance page's switch, or the
+  // desktop's own setting (org.freedesktop.appearance contrast, read once).
+  property bool desktopContrast: false
+  readonly property bool highContrast: Config.palette === "contrast" || Config.highContrast || desktopContrast
+  // The strongest text colour on this background, used when high contrast is
+  // on in a palette that is not the contrast one.
+  readonly property color strongest: bg.hslLightness > 0.5 ? "#000000" : "#ffffff"
+  readonly property int borderWidth: highContrast ? 2 : 1
+  readonly property int focusWidth: highContrast ? 4 : 2
+  Process {
+    command: ["busctl", "--user", "call", "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+      "org.freedesktop.portal.Settings", "ReadOne", "ss", "org.freedesktop.appearance", "contrast"]
+    running: true
+    stdout: StdioCollector { onStreamFinished: root.desktopContrast = /u 1\s*$/.test(text.trim()) }
+  }
   readonly property var palette: own[Config.palette] || core
 
   property var omarchy: ({})
@@ -297,10 +311,10 @@ Singleton {
   readonly property color surface: c("surface")
   readonly property color raised: c("raised")
   readonly property color overlay: c("overlay")
-  readonly property color outline: c("outline")
-  readonly property color text: c("text")
-  readonly property color subtext: c("subtext")
-  readonly property color faint: c("faint")
+  readonly property color outline: highContrast ? strongest : c("outline")
+  readonly property color text: highContrast ? strongest : c("text")
+  readonly property color subtext: highContrast ? strongest : c("subtext")
+  readonly property color faint: highContrast ? strongest : c("faint")
   // The wallpaper's own accent (`friday wallpaper` works it out; switch:
   // wallpaper-accent), else the palette's. Text on it is dark or light by
   // its brightness.
@@ -336,10 +350,13 @@ Singleton {
   readonly property string sans: "Space Grotesk"
   readonly property string display: "Michroma"
   readonly property string mono: "JetBrainsMono Nerd Font Propo"
-  readonly property int fontS: 12
-  readonly property int fontM: 13
-  readonly property int fontL: 16
-  readonly property int fontXL: 22
+  // Text size: one of four steps (Config.textSize 1-4), applied here only.
+  readonly property real fontScale: [1.0, 1.15, 1.3, 1.5][Config.textSize - 1]
+  function px(n) { return Math.round(n * fontScale); }
+  readonly property int fontS: px(12)
+  readonly property int fontM: px(13)
+  readonly property int fontL: px(16)
+  readonly property int fontXL: px(22)
 
   // Style. `floating` styles keep the bar off the screen edge by `barInset`.
   readonly property string style: Config.style
