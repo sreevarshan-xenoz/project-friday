@@ -42,9 +42,17 @@ Chatterbox, Orpheus, NeuTTS and Qwen3-TTS need a GPU or several GB.
 
 1. **The default voice.** Waiting for the owner's pick (samples sent).
 2. **Warm engine.** `ptts` is started per sentence (about 0.3 s to load 64 MB).
-   Keep one resident through its C library (`ptts-ffi`) or its local server,
-   unload after a minute idle (resource budget), and stream frames as they are
-   made so the first words come sooner.
+   Tried 2026-12-03 and **parked**: the `ptts` program has no server mode (text
+   in, one WAV out), so a resident engine means linking the `ptts` library into
+   a worker. A prototype (about 1,600 lines, the library with 75 new crates, a
+   resident worker unloaded after 60 s idle) built and passed its fake-engine
+   tests, but it never produced a measured first-audio time, and the library's
+   `hf` feature downloads models from Hugging Face at run time, which FRIDAY
+   must not do without consent (it would need to be built without it). Not
+   worth that weight for 0.3 s a sentence until it is measured. Before trying
+   again: measure the cold first-audio time here, ask Gradium for a `ptts
+   serve` mode or a small C library (`ptts-ffi`), and keep the library out of
+   the daemon (a separate small worker program).
 3. **Hear it think.** A short natural filler ("mm", "let me look") when a
    model is slow, from a few clips made once at setup, off by default.
 4. **Barge-in.** Talk-over exists (echo cancelled microphone); tune the grace
