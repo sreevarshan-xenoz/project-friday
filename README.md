@@ -75,7 +75,7 @@ friday doctor                # checks that everything works
 
 **Windows 10 or 11:** download `FRIDAY-<version>-x64.msi` from the [latest release](https://github.com/sreevarshan-xenoz/project-friday/releases/latest) and run it. It installs just for you (no administrator rights) and starts from the tray. Windows may warn about an "unknown publisher": the installer is not code-signed yet. Check it against `SHA256SUMS` ([how](docs/VERIFY.md)); the warning fades as more people install it.
 
-Then press the key. More install detail, updates and the signed package repository are in [the reference](docs/REFERENCE.md#installation).
+Then press the key. More install detail, updates and the signed package repository are in [the reference](docs/REFERENCE.md#installation). Using a coding agent? Tell it to follow [INSTALL_FOR_AGENTS.md](INSTALL_FOR_AGENTS.md): it asks you before anything that needs admin rights.
 
 ## What it can do
 
