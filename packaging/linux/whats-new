@@ -2,6 +2,13 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.21.0
+- Mote, the first pet, is now called Cookie. If you had Mote, you keep it: your setting, its mood and its family carry over, and friday shell pet mote still works.
+- After you retry an answer (Ask again or Try another model), an Earlier answer button brings back the one before it, and Newer answer goes forward again. Nothing is saved to disk, and private answers are never kept (switch: keep-earlier-answer).
+- Plain-language mode makes answers use short sentences and everyday words, with a one-line explanation for any technical term (off until you turn it on: friday feature plain-language on).
+- Hedged first answer: if a model gives no first words in 1.5 seconds, the next one is asked too and the first to answer wins. Typed questions only, never in private mode, never with an action; it can use more of a free quota, so it is off until you turn it on (friday feature hedged-first-answer on).
+- If FRIDAY cannot save to its state folder (full disk or read-only), an ask now says so at once and works again as soon as the folder is writable, instead of hanging. Answers are cut at 20,000 characters, with a line saying so.
+- A coding agent's firewall no longer stops on text it was only asked to write to a file or hand to a program, such as a document that mentions sudo; real commands are still held.
 ## 0.20.0
 - Every answer says what left your computer for it: "Sent 2 KB of text to Kilo, no image" or "Nothing left this computer: answered locally" (friday sent --last shows it again). It never includes the question or the answer.
 - Text size (four steps) and a high contrast setting for FRIDAY Shell, in Settings under Appearance (friday shell text-size, friday shell high-contrast).
