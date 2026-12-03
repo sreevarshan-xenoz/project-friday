@@ -80,7 +80,7 @@ Autonomous Agent & Cognitive Loop:
   friday app-context [on|off]      Whether a question about selected text names the app it came from
   friday forget [what]             Show what FRIDAY keeps on this computer, or wipe it
   friday actions [N]               Show what FRIDAY did on your desktop (windows, apps, media)
-  friday sent [N]                  Show what left this machine for AI providers (egress log)
+  friday sent [N|--last]           Show what left this machine for AI providers (egress log); --last: the last answer's one-line receipt
   friday usage [days]              Calls, failures, free-limit hits and speed per AI provider
   friday backup [folder|check <f>|restore <f>]  Back up settings, memory and history; check or restore one
   friday backup github [setup|now|restore|status|off]  Encrypted daily backup to a private GitHub repo
@@ -5821,6 +5821,13 @@ friday_agents() {
 friday_sent() {
   local n="${1:-20}"
   local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
+  if [ "$n" = --last ]; then
+    # What left the computer for the last answer, in one line (egress-receipt).
+    friday_feature_on egress-receipt || { echo "Answer receipts are turned off (friday feature egress-receipt on)."; return 0; }
+    jq -r '.last_goal.sent // "No receipt for the last answer yet."' "$state_dir/state.json" 2>/dev/null \
+      || echo "No receipt for the last answer yet."
+    return 0
+  fi
   local f="$state_dir/egress.jsonl"
   if [ ! -f "$f" ] || [ ! -s "$f" ]; then
     echo "Nothing has been sent yet."
@@ -6084,6 +6091,7 @@ propose-memories|\"I use fish …\" in a question: offer to remember it (nothing
 memory-file|Every ask carries what you asked FRIDAY to remember (~/.config/friday/memory.md)
 memory-provenance|Each remembered fact shows when it was added and from where, and friday memory expire hides one after N days (off: no sidecar is written and nothing is hidden)
 memories-used|An answer shows which remembered facts shaped it, each with Forget
+egress-receipt|Each answer says in one line what left this computer for it (size, provider, screenshot or not), and friday sent --last shows it
 live-web|Questions about the weather, news, scores or prices search the web without \"search\" first
 mcp-tools|Tools from MCP servers you switch on, each asked before it runs
 pet-packs|friday shell pet add <folder> adds your own pet (three 1280x960 sprite sheets), picked like FRIDAY's
@@ -8207,6 +8215,12 @@ $offer"
           fi
           preview="$preview\nvia $p_name · ${sec} s"
           meta="via $p_name · ${sec} s"
+        fi
+        local sent_line
+        sent_line=$(jq -r '.sent // empty' <<<"$summary_json" 2>/dev/null || true)
+        if [ -n "$sent_line" ] && ! $is_private && friday_feature_on egress-receipt; then
+          preview="$preview\n$sent_line"
+          meta="${meta:+$meta · }$sent_line"
         fi
         local masked_count
         masked_count=$(jq -r '.masked // empty' <<<"$summary_json" 2>/dev/null || true)
