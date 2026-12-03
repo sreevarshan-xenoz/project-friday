@@ -2,6 +2,12 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.20.0
+- Every answer says what left your computer for it: "Sent 2 KB of text to Kilo, no image" or "Nothing left this computer: answered locally" (friday sent --last shows it again). It never includes the question or the answer.
+- Text size (four steps) and a high contrast setting for FRIDAY Shell, in Settings under Appearance (friday shell text-size, friday shell high-contrast).
+- If another program already uses one of FRIDAY's keys, Windows tells you once and lets you pick another key; on Linux, friday doctor says which keys are missing and friday binds repair prints the lines to add.
+- Safer by default: reading a file that may hold a secret (ssh keys, .env files, password stores, browser profiles) always asks first; read-only git calls no longer run programs named in a project's own settings; coding agents no longer inherit FRIDAY's tokens or see its state folder when the sandbox is on.
+- SECURITY.md, CONTRIBUTING.md and a "What you can count on" section in the README.
 ## 0.19.0
 - friday check tests each part of FRIDAY (the background program, a model, the hotkeys, the shell, notifications, the screen tool) and says what to do for any that fails; the brief shows a one-time card with three things to try first.
 - The answer card now speaks to screen readers: it is named for your question, says whether FRIDAY is working or done, and announces the answer; Forget buttons say which memory they remove.
