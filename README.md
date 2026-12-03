@@ -17,6 +17,7 @@ A desktop assistant for Linux and Windows. Free AI models out of the box, and yo
   <a href="https://github.com/sreevarshan-xenoz/project-friday/actions/workflows/ci.yml"><img src="https://github.com/sreevarshan-xenoz/project-friday/actions/workflows/ci.yml/badge.svg?branch=dev" alt="CI"></a>
   <a href="#install"><img src="https://img.shields.io/badge/Linux%20%C2%B7%20Windows-111318" alt="Linux and Windows"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-111318" alt="License: AGPL-3.0"></a>
+  <a href="https://sreevarshan-xenoz.github.io/project-friday/"><img src="https://img.shields.io/badge/website-live-D42D51" alt="Website"></a>
 </p>
 
 <p align="center">
@@ -61,10 +62,10 @@ Type the question, and the answer shows up in a small card with **Copy** and **A
 2. Write it to a USB stick with your usual tool (Ventoy, balenaEtcher or `dd`), or boot it in a virtual machine first to try it.
 3. Boot it and follow the installer: disk (it can install **alongside Windows**), keyboard, your name and password, optional disk encryption, desktop and look, then your AI (free models, or paste a key). It needs a UEFI computer.
 
-**Already on Arch Linux?** Install just FRIDAY from the AUR:
+**Already on Arch Linux?** Install just FRIDAY from the AUR. `friday` builds the latest release; `friday-git` builds the newest development code, which may be unfinished.
 
 ```bash
-yay -S friday-git            # or paru -S friday-git
+yay -S friday                # or paru -S friday; use friday-git for the newest code
 systemctl --user enable --now friday-linux-daemon
 friday doctor                # checks that everything works
 ```
@@ -114,6 +115,7 @@ The pets are Mote, Bolt, Ferro, Iris, Kiri and Nox. They live in FRIDAY Shell: a
 
 ## Learn more
 
+- [The website](https://sreevarshan-xenoz.github.io/project-friday/): a live demo of the three keys, screenshots in every colour theme, and the install steps.
 - [Using FRIDAY](docs/USING.md): the short tour: the keys, the answer card and where your data goes.
 - [Reference](docs/REFERENCE.md): how it fits together, every key and command, installation details, the repository layout.
 - [Settings pages](docs/SETTINGS-PAGES.md), [Security](docs/Security.md), [Roadmap](docs/roadmap).
