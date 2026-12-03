@@ -557,7 +557,6 @@ async fn main() {
                     .cancel(task_id, &result_out, &state_cmd_lock, &state_cmd_path)
                     .await;
             }
-            let result = gateway.dispatch(&cmd).await;
             if cmd.method == friday_mobile::method::PLANNER_GOAL {
                 let goal = cmd
                     .params
@@ -565,13 +564,33 @@ async fn main() {
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
                 let mut st = state_cmd_lock.lock().await;
+                let prev = st.command.take();
                 st.command = Some(CommandRecord {
                     method: cmd.method.clone(),
                     accepted_ms: now_ms(),
                     goal,
                 });
-                write_state(&state_cmd_path, &render(&st));
+                if let Err(e) =
+                    friday_mobile::shell_state::try_write_state(&state_cmd_path, &render(&st))
+                {
+                    st.command = prev;
+                    drop(st);
+                    tracing::warn!(
+                        "state: cannot record start of goal in {}: {e}",
+                        state_cmd_path.display()
+                    );
+                    let _ =
+                        result_out.send(friday_mobile::protocol::ServerMessage::CommandResult {
+                            id: cmd.id.clone(),
+                            ok: false,
+                            result: serde_json::json!({
+                                "error": friday_mobile::failures::plain_state_error(&e)
+                            }),
+                        });
+                    continue;
+                }
             }
+            let result = gateway.dispatch(&cmd).await;
             // A broadcast send fails when no client is connected (the asker
             // went away first): drop the result, never the loop, or every
             // later command goes unanswered (same as the bus bridge).

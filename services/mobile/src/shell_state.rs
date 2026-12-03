@@ -452,44 +452,45 @@ pub fn memory_dir(
         .unwrap_or_else(|| legacy.to_path_buf())
 }
 
-pub fn write_state(path: &std::path::Path, value: &serde_json::Value) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+/// Atomically write the state document (tmp + rename) so any inotify watch
+/// never observes a half-written file. Owner-only (0600): it carries the
+/// session token that authorizes commands.
+pub fn try_write_state(path: &std::path::Path, value: &serde_json::Value) -> std::io::Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("json.tmp");
-    let mut f = match std::fs::File::create(&tmp) {
-        Ok(f) => f,
-        Err(e) => {
-            tracing::warn!("state: cannot open tmp {}: {e}", tmp.display());
-            return;
+    let mut f = std::fs::File::create(&tmp)?;
+    let write_res = (|| -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(e) = f.set_permissions(std::fs::Permissions::from_mode(0o600)) {
-            tracing::warn!("state: cannot restrict {}: {e}", tmp.display());
-            return;
+        let bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+        use std::io::Write;
+        f.write_all(&bytes)?;
+        if let Err(e) = f.sync_all() {
+            tracing::warn!("state: sync failed: {e}");
         }
-    }
-    let bytes = match serde_json::to_vec_pretty(value) {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::warn!("state: serialize failed: {e}");
-            return;
-        }
-    };
-    use std::io::Write;
-    if let Err(e) = f.write_all(&bytes) {
-        tracing::warn!("state: write failed: {e}");
-        return;
-    }
-    if let Err(e) = f.sync_all() {
-        tracing::warn!("state: sync failed: {e}");
-    }
+        Ok(())
+    })();
     drop(f);
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     if let Err(e) = std::fs::rename(&tmp, path) {
-        tracing::warn!("state: rename failed: {e}");
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Write the state document, logging any failure and continuing.
+pub fn write_state(path: &std::path::Path, value: &serde_json::Value) {
+    if let Err(e) = try_write_state(path, value) {
+        tracing::warn!("state: cannot write {}: {e}", path.display());
     }
 }
 
@@ -1054,6 +1055,28 @@ mod tests {
         let parsed_priv: ShellState =
             serde_json::from_str(priv_json).expect("private state.json parses");
         assert!(parsed_priv.r#private);
+    }
+
+    #[test]
+    fn try_write_state_reports_errors_and_write_state_continues() {
+        let dir = std::env::temp_dir().join(format!(
+            "friday-state-write-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("state.json");
+        try_write_state(&good, &serde_json::json!({ "status": "running" })).unwrap();
+        assert!(good.exists());
+
+        // Parent path is a regular file: write cannot succeed.
+        let blocked = dir.join("blocked");
+        std::fs::write(&blocked, "file").unwrap();
+        let bad = blocked.join("state.json");
+        assert!(try_write_state(&bad, &serde_json::json!({ "status": "running" })).is_err());
+        // Non-essential write_state logs and returns without panicking.
+        write_state(&bad, &serde_json::json!({ "status": "running" }));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
