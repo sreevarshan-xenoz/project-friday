@@ -125,7 +125,10 @@ keys, but their free tiers may keep or train on what is sent. Add a key with
 `friday setup-ai --keep-others groq`, then turn it on with
 `friday free-tiers on groq`: it says so in red first.
 
-`friday free-tiers on apisfreellm` needs no key at all: apisfreellm.com
+apisfreellm.com is also the last-resort fallback when every other model has
+failed: on by default, for a plain typed question only (never a screen,
+selection, clipboard or memory), and `friday free-tiers off apisfreellm` turns
+it off. `friday free-tiers on apisfreellm` needs no key at all: apisfreellm.com
 answers with one ~35B model (`free-ai`, 32k context, about 10,000 requests a
 day). It names no operator and no terms, and it records each request's IP
 address and reads every prompt, so never send it anything private.
