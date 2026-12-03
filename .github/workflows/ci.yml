@@ -65,7 +65,7 @@ jobs:
           bash tests/e2e/ask.sh
           bash tests/e2e/conversation.sh
           bash tests/e2e/injection.sh
-      - name: Chaos (informational: kill the model, unwritable state, huge answer)
+      - name: "Chaos (informational - kill the model, unwritable state, huge answer)"
         # Not a gate yet: the first runs showed the daemon falls back to hosted
         # models when the local one is down, hangs with an unwritable state
         # folder and does not cut a 1 MB answer. See docs/roadmap/chaos-findings.md.

@@ -199,7 +199,9 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> None:
     port_file, log_file = sys.argv[1], sys.argv[2]
     Handler.log_path = log_file
-    server = ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("FAKE_MODEL_PORT", "0"))), Handler)
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", int(os.environ.get("FAKE_MODEL_PORT", "0"))), Handler
+    )
     with open(port_file, "w", encoding="utf-8") as f:
         f.write(str(server.server_address[1]))
     server.serve_forever()
