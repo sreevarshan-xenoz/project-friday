@@ -6,6 +6,12 @@
 <title>FRIDAY: press a key, ask your screen</title>
 <meta name="description" content="A desktop assistant for Linux and Windows. Press a key, ask about what you're looking at, get an answer. Free by default, and it tells you what it sent.">
 <meta name="theme-color" content="#0d0f13">
+<link rel="icon" type="image/svg+xml" href="img/friday.svg">
+<meta property="og:title" content="FRIDAY: press a key, ask your screen">
+<meta property="og:description" content="A desktop assistant for Linux and Windows. Free by default, and it tells you what it sent.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://sreevarshan-xenoz.github.io/project-friday/img/social.png">
+<meta name="twitter:card" content="summary_large_image">
 <style>
   /* The four palettes are the ones FRIDAY Shell ships (ember, frost, moss, dawn). */
   :root, [data-palette="ember"] {
@@ -31,11 +37,15 @@
   a { color: var(--accent); }
   a:focus-visible, button:focus-visible { outline:2px solid var(--accent); outline-offset:3px; border-radius:8px; }
   .wrap { max-width: 1040px; margin: 0 auto; padding: 0 20px; }
-  .mono { font-family: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace; }
+  /* OpenMono (SIL OFL 1.1, by Anomaly, built on Iosevka): code, keys and small labels. Licence: fonts/OFL-OpenMono.txt */
+  @font-face { font-family:"OpenMono"; src:url(fonts/OpenMono-Regular.woff2) format("woff2"); font-weight:400; font-display:swap; }
+  @font-face { font-family:"OpenMono"; src:url(fonts/OpenMono-SemiBold.woff2) format("woff2"); font-weight:600 700; font-display:swap; }
+  .mono { font-family: "OpenMono", "OpenMono", ui-monospace, Menlo, Consolas, monospace; }
 
   /* top bar */
   nav { display:flex; align-items:center; gap:20px; padding:18px 0; }
   .brand { font-weight:700; letter-spacing:.14em; color:var(--text); text-decoration:none; display:flex; align-items:center; gap:10px; }
+  .logo { display:block; border-radius:50%; }
   .orb { width:14px; height:14px; border-radius:50%; background:radial-gradient(circle at 35% 30%, var(--accent), color-mix(in srgb, var(--accent) 40%, var(--bg)) 70%); box-shadow:0 0 14px color-mix(in srgb, var(--accent) 60%, transparent); }
   nav .links { margin-left:auto; display:flex; gap:20px; align-items:center; }
   nav .links a { color:var(--subtext); text-decoration:none; font-size:.95rem; }
@@ -85,7 +95,7 @@
   .bar .clock { margin-left:auto; }
   .keys { display:flex; flex-wrap:wrap; gap:10px; justify-content:center; padding:20px 16px 0; }
   .key { display:flex; flex-direction:column; align-items:center; gap:6px; background:none; border:0; padding:0; cursor:pointer; color:var(--subtext); font:inherit; }
-  .keycap { font:600 .9rem ui-monospace, Menlo, Consolas, monospace; padding:9px 14px; border-radius:10px; background:var(--raised); border:1px solid var(--outline); border-bottom-width:3px; color:var(--text); transition: transform .08s, background .2s, border-color .2s; white-space:nowrap; }
+  .keycap { font:600 .9rem "OpenMono", ui-monospace, Menlo, Consolas, monospace; padding:9px 14px; border-radius:10px; background:var(--raised); border:1px solid var(--outline); border-bottom-width:3px; color:var(--text); transition: transform .08s, background .2s, border-color .2s; white-space:nowrap; }
   .key small { font-size:.78rem; }
   .key[aria-selected="true"] .keycap { background:var(--accent); border-color:color-mix(in srgb, var(--accent) 70%, #000); color:var(--on-accent); }
   .key[aria-selected="true"] { color:var(--text); }
@@ -146,13 +156,16 @@
   .gallery img { width:100%; height:auto; display:block; border-radius:18px; border:1px solid var(--outline); box-shadow:0 30px 70px -30px color-mix(in srgb, var(--accent) 50%, transparent); }
   .gallery ul { margin:14px 0 0; padding-left:1.1em; color:var(--subtext); } .gallery li { margin-bottom:6px; }
 
+  .demo video { width:100%; height:auto; border-radius:20px; border:1px solid var(--outline); display:block; background:#111318; }
+  .demo .more { margin-top:12px; color:var(--subtext); font-size:.95rem; }
+  .demo .more a { color:var(--accent); font-weight:600; }
   .reveal { opacity:0; transform: translateY(22px); transition: opacity .7s ease, transform .7s ease; }
   .reveal.in { opacity:1; transform:none; }
   .no-js .reveal, .reduced .reveal { opacity:1; transform:none; transition:none; }
 
   /* sections */
   section { padding: 72px 0 0; }
-  .eyebrow { color:var(--accent); font:600 .8rem ui-monospace, Menlo, Consolas, monospace; letter-spacing:.14em; text-transform:uppercase; margin:0 0 10px; }
+  .eyebrow { color:var(--accent); font:600 .8rem "OpenMono", ui-monospace, Menlo, Consolas, monospace; letter-spacing:.14em; text-transform:uppercase; margin:0 0 10px; }
   h2 { font-size: clamp(1.7rem, 4vw, 2.5rem); letter-spacing:-.02em; line-height:1.15; margin:0 0 14px; }
   .sub { color:var(--subtext); max-width:40em; margin:0 0 28px; }
 
@@ -166,7 +179,7 @@
   @media (max-width: 800px) { .phone-wrap { grid-template-columns: 1fr; } .phone { margin:0 auto; } }
   .phone { width:280px; border:1px solid var(--outline); border-radius:36px; background:var(--bg); padding:14px 12px 16px; box-shadow:0 20px 60px rgba(0,0,0,.35); }
   .phone .ph-head { display:flex; align-items:center; gap:10px; padding:6px 6px 10px; border-bottom:1px solid var(--outline); }
-  .phone .ph-head b { font:600 .8rem ui-monospace, Menlo, Consolas, monospace; letter-spacing:.2em; }
+  .phone .ph-head b { font:600 .8rem "OpenMono", ui-monospace, Menlo, Consolas, monospace; letter-spacing:.2em; }
   .phone .ph-head small { display:block; color:var(--subtext); font-size:.72rem; }
   .phone .ph-chat { display:flex; flex-direction:column; gap:8px; padding:12px 4px; min-height:300px; }
   .phone .me, .phone .fr { max-width:85%; padding:8px 12px; font-size:.86rem; line-height:1.35; }
@@ -213,8 +226,8 @@
   @media (max-width: 800px) { .steps3 { grid-template-columns: 1fr; } }
   .steps3 div { padding:16px 18px; border-left:3px solid var(--accent); background:var(--surface); border-radius:0 14px 14px 0; color:var(--subtext); font-size:.95rem; }
   .steps3 b { color:var(--text); display:block; margin-bottom:2px; }
-  kbd { font:.88em ui-monospace, Menlo, Consolas, monospace; background:var(--raised); border:1px solid var(--outline); border-radius:6px; padding:1px 7px; white-space:nowrap; color:var(--text); }
-  code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size:.92em; }
+  kbd { font:.88em "OpenMono", ui-monospace, Menlo, Consolas, monospace; background:var(--raised); border:1px solid var(--outline); border-radius:6px; padding:1px 7px; white-space:nowrap; color:var(--text); }
+  code { font-family: "OpenMono", ui-monospace, Menlo, Consolas, monospace; font-size:.92em; }
 
   .real { display:grid; grid-template-columns: 1fr 1fr; gap:28px; align-items:center; }
   @media (max-width: 800px) { .real { grid-template-columns: 1fr; } }
@@ -231,8 +244,9 @@
 <body>
 <div class="wrap">
   <nav>
-    <a class="brand" href="#top"><span class="orb"></span>FRIDAY</a>
+    <a class="brand" href="#top"><img class="logo" src="img/friday.svg" alt="" width="28" height="28">FRIDAY</a>
     <div class="links">
+      <a href="#demo">Demo</a>
       <a href="#features">What it does</a>
       <a href="#phone">Phone</a>
       <a href="#privacy">Privacy</a>
@@ -252,7 +266,7 @@
       <a class="btn" href="https://github.com/sreevarshan-xenoz/project-friday/blob/dev/docs/USING.md">How to use it</a>
       <span class="ver" id="ver"></span>
     </div>
-    <div class="pet"><picture><source media="(prefers-reduced-motion: reduce)" srcset="img/pets/mote.png"><img src="img/pets/mote.gif" width="184" height="184" alt="Mote, one of FRIDAY's desktop pets"></picture><p class="say">Hi, I'm Mote! Press a key, ask about your screen, and I'll help.<span class="who">Mote</span></p></div>
+    <div class="pet"><picture><source media="(prefers-reduced-motion: reduce)" srcset="img/pets/cookie.png"><img src="img/pets/cookie.gif" width="184" height="184" alt="Cookie, one of FRIDAY's desktop pets"></picture><p class="say">Hi, I'm Cookie! Press a key, ask about your screen, and I'll help.<span class="who">Cookie</span></p></div>
     <figure class="monitor" style="margin-bottom:0">
       <div class="frame" id="frame"><picture><source id="hero-m" media="(max-width: 700px)" srcset="img/answer-ember-m.webp"><img id="hero-shot" src="img/answer-ember.webp" width="1600" height="400" alt="FRIDAY Shell on a desktop: the answer card under the bar, with a short answer about what is using the disk and the buttons Copy, Type it, Follow up, Full answer, Ask again and Try another model."></picture></div>
       <figcaption class="cap">A real screenshot of FRIDAY Shell on FRIDAY OS. Try the colour swatches at the top.</figcaption>
@@ -265,6 +279,14 @@
     </div>
     <p class="alpha">Alpha. It runs and is tested in virtual machines and in CI; it hasn't had a pass on real hardware yet, so expect rough edges.</p>
   </header>
+
+  <section id="demo" class="demo reveal">
+    <p class="eyebrow">See it</p>
+    <h2>Forty seconds of FRIDAY.</h2>
+    <p class="sub">Press a key, ask, get an answer, and what it asks before anything risky. Sound on if you like.</p>
+    <video controls preload="metadata" playsinline poster="media/poster.webp" width="1280" height="720" aria-label="A forty second motion demo of FRIDAY"><source src="media/friday-demo-short.mp4" type="video/mp4"></video>
+    <p class="more"><a href="media/friday-demo-full.mp4">Watch the full demo (5 min 40 s, 13 chapters)</a> · <a href="https://github.com/sreevarshan-xenoz/project-friday/releases/tag/demo-media">1080p downloads</a></p>
+  </section>
 
   <section id="try" class="reveal">
     <p class="eyebrow">Try it</p>
@@ -413,7 +435,7 @@ systemctl --user enable --now friday-linux-daemon</pre><button class="copy" data
     </div>
   </section>
 
-  <div class="pet"><picture><source media="(prefers-reduced-motion: reduce)" srcset="img/pets/mote-happy.png"><img src="img/pets/mote-happy.gif" width="184" height="184" alt="Mote, one of FRIDAY's desktop pets" loading="lazy"></picture><p class="say">Want to help? Ten good first tasks are waiting for you. <a href="https://github.com/sreevarshan-xenoz/project-friday/blob/dev/CONTRIBUTING.md">Start here</a>.<span class="who">Mote</span></p></div>
+  <div class="pet"><picture><source media="(prefers-reduced-motion: reduce)" srcset="img/pets/cookie-happy.png"><img src="img/pets/cookie-happy.gif" width="184" height="184" alt="Cookie, one of FRIDAY's desktop pets" loading="lazy"></picture><p class="say">Want to help? Ten good first tasks are waiting for you. <a href="https://github.com/sreevarshan-xenoz/project-friday/blob/dev/CONTRIBUTING.md">Start here</a>.<span class="who">Cookie</span></p></div>
 
   <footer>
     <span>FRIDAY is open source.</span>

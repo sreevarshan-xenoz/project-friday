@@ -8,7 +8,7 @@ import qs.common
 import qs.components
 import qs.services
 
-// The desktop pet (shell.json "pet": "mote" and the others; "off" hides it;
+// The desktop pet (shell.json "pet": "cookie" and the others; "off" hides it;
 // switch: desktop-pet). A small creature in the bottom-right corner that
 // shows what FRIDAY is doing: it thinks while FRIDAY works and cheers when
 // an answer is ready. A click opens the ask box; a file dropped on it is
@@ -58,7 +58,7 @@ PanelWindow {
   // Its own tempo (percent of normal) and bubble patience, from the engine.
   property int tempo: 100
   property int persist: 7000
-  readonly property var debut: ({ mote: "…oh. hello.", ferro: "online.", iris: "so bright!", bolt: "ready!", kiri: "mm. hi.", nox: "…too bright." })
+  readonly property var debut: ({ cookie: "…oh. hello.", ferro: "online.", iris: "so bright!", bolt: "ready!", kiri: "mm. hi.", nox: "…too bright." })
   readonly property bool lives: Config.featureOn("pet-life")
   // A pet you added is shown as picked, its sheets from your data folder
   // (friday shell pet add); FRIDAY's own come with the shell.

@@ -65,21 +65,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("friday-optin-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(!opt_in_on_in(&dir, "", "", "hedged-first-answer"));
-        std::fs::write(dir.join("hedged-first-answer"), "").unwrap();
-        assert!(opt_in_on_in(&dir, "", "", "hedged-first-answer"));
+        assert!(!opt_in_on_in(&dir, "", "", "plain-language"));
+        std::fs::write(dir.join("plain-language"), "").unwrap();
+        assert!(opt_in_on_in(&dir, "", "", "plain-language"));
         assert!(!opt_in_on_in(
             &dir,
-            "hedged-first-answer\n",
+            "plain-language\n",
             "",
-            "hedged-first-answer"
+            "plain-language"
         ));
-        assert!(!opt_in_on_in(
-            &dir,
-            "",
-            "hedged-first-answer",
-            "hedged-first-answer"
-        ));
+        assert!(!opt_in_on_in(&dir, "", "plain-language", "plain-language"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

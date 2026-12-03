@@ -1,4 +1,4 @@
-//! The desktop pet's inner life (Mote and the others). A tiny state file in
+//! The desktop pet's inner life (Cookie and the others). A tiny state file in
 //! FRIDAY's state directory; nothing runs while you are away: on the next
 //! look `wake` plays the missing time forward in a few capped steps, so the
 //! pet was "doing something" without costing any CPU. The pet cannot read
@@ -108,12 +108,28 @@ pub struct Reaction {
     pub persist_ms: u32,
 }
 
+/// Cookie was called Mote before 2026-12-03; an old name in a saved file or a
+/// setting means Cookie.
+pub fn canon(species: &str) -> &str {
+    if species == "mote" {
+        "cookie"
+    } else {
+        species
+    }
+}
+
 /// Each pet keeps its own file, so no two pets share a memory.
 pub fn file(state_dir: &Path, species: &str) -> PathBuf {
-    state_dir.join(format!("pet-life-{species}.json"))
+    state_dir.join(format!("pet-life-{}.json", canon(species)))
 }
 
 pub fn load(state_dir: &Path, species: &str) -> Life {
+    let species = canon(species);
+    // Cookie's life used to be saved as pet-life-mote.json: carry it over.
+    let old = state_dir.join("pet-life-mote.json");
+    if species == "cookie" && !file(state_dir, species).exists() && old.exists() {
+        let _ = std::fs::rename(&old, file(state_dir, species));
+    }
     std::fs::read_to_string(file(state_dir, species))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -127,13 +143,14 @@ pub fn load(state_dir: &Path, species: &str) -> Life {
 }
 
 pub fn save(state_dir: &Path, species: &str, life: &Life) -> std::io::Result<()> {
+    let species = canon(species);
     std::fs::create_dir_all(state_dir)?;
     let tmp = file(state_dir, species).with_extension("tmp");
     std::fs::write(&tmp, serde_json::to_vec(life).unwrap_or_default())?;
     std::fs::rename(tmp, file(state_dir, species))
 }
 
-pub const SPECIES: &[&str] = &["mote", "ferro", "iris", "bolt", "kiri", "nox"];
+pub const SPECIES: &[&str] = &["cookie", "ferro", "iris", "bolt", "kiri", "nox"];
 /// Days an egg takes to hatch.
 const HATCH_SECS: i64 = 3 * 86_400;
 /// Days of good care before the next egg is given.
@@ -206,6 +223,14 @@ pub fn load_family(state_dir: &Path) -> Family {
     std::fs::read_to_string(family_file(state_dir))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
+        .map(|mut f: Family| {
+            for m in &mut f.members {
+                if m.species == "mote" {
+                    m.species = "cookie".into();
+                }
+            }
+            f
+        })
         .unwrap_or_default()
 }
 
@@ -553,7 +578,7 @@ pub fn temperament(species: &str) -> Temperament {
         max_words,
     };
     match species {
-        "mote" => t(80, 3, 6_000, (7, 23), 8),
+        "cookie" => t(80, 3, 6_000, (7, 23), 8),
         "ferro" => t(60, 1, 14_000, (8, 20), 4),
         "iris" => t(70, 2, 9_000, (9, 22), 8),
         "bolt" => t(100, 4, 3_000, (6, 18), 5),
@@ -625,7 +650,7 @@ pub fn speak(l: &mut Life, now: i64, hour: u32, returned: bool) -> Option<&'stat
     };
     // Each pet also has a line only it says, so they do not sound alike.
     let own = match l.species.as_str() {
-        "mote" => "drifting.",
+        "cookie" => "drifting.",
         "ferro" => "steady.",
         "iris" => "look, the light.",
         "bolt" => "ready!",
@@ -663,6 +688,25 @@ mod tests {
     use super::*;
 
     const DAY: i64 = 86_400;
+
+    #[test]
+    fn an_old_mote_file_and_name_become_cookie() {
+        let dir = std::env::temp_dir().join(format!("friday-cookie-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let l = Life::new("cookie");
+        std::fs::write(
+            dir.join("pet-life-mote.json"),
+            serde_json::to_vec(&l).unwrap(),
+        )
+        .unwrap();
+        let got = load(&dir, "mote");
+        assert!(dir.join("pet-life-cookie.json").exists());
+        assert!(!dir.join("pet-life-mote.json").exists());
+        assert_eq!(canon("mote"), "cookie");
+        assert_eq!(got.species, "cookie");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn first_wake_starts_the_clock_without_acting() {
@@ -765,11 +809,11 @@ mod tests {
     #[test]
     fn save_and_load_round_trip() {
         let dir = std::env::temp_dir().join(format!("pet-life-{}", std::process::id()));
-        let mut l = Life::new("mote");
+        let mut l = Life::new("cookie");
         wake(&mut l, 1_000, 12);
         touch(&mut l, "pet", 1_100, 12);
-        save(&dir, "mote", &l).unwrap();
-        assert_eq!(load(&dir, "mote"), l);
+        save(&dir, "cookie", &l).unwrap();
+        assert_eq!(load(&dir, "cookie"), l);
         assert_ne!(load(&dir, "nox"), l, "another pet has its own memory");
         std::fs::remove_dir_all(dir).ok();
     }
@@ -887,7 +931,7 @@ mod tests {
             }
         }
         for (sp, own) in [
-            ("mote", "drifting."),
+            ("cookie", "drifting."),
             ("bolt", "ready!"),
             ("nox", "…night."),
         ] {
@@ -984,14 +1028,14 @@ mod tests {
     #[test]
     fn visits_are_rare_need_a_sibling_and_an_awake_pet() {
         let mut f = Family::default();
-        start(&mut f, 0, 1, Some("mote"));
+        start(&mut f, 0, 1, Some("cookie"));
         let t = 10 * 86_400;
         assert!(maybe_visit(&mut f, t, 12, 0).is_none(), "nobody to visit");
         f.members.push(Member::grown("kiri"));
         assert!(maybe_visit(&mut f, t, 12, 1).is_none(), "the seed said no");
         assert!(
             maybe_visit(&mut f, t, 3, 0).is_none(),
-            "mote is asleep at 3"
+            "cookie is asleep at 3"
         );
         assert_eq!(maybe_visit(&mut f, t, 12, 0).as_deref(), Some("kiri"));
         assert!(
@@ -1012,17 +1056,17 @@ mod tests {
     fn the_den_lists_everyone_without_advancing_anyone() {
         let dir = std::env::temp_dir().join(format!("den-{}", std::process::id()));
         let mut f = Family::default();
-        start(&mut f, 0, 1, Some("mote"));
+        start(&mut f, 0, 1, Some("cookie"));
         f.members.push(Member::egg("nox", 9_999_999));
-        let mut l = Life::new("mote");
+        let mut l = Life::new("cookie");
         l.stones = 5;
-        save(&dir, "mote", &l).unwrap();
+        save(&dir, "cookie", &l).unwrap();
         let d = den(&dir, &f, 100);
         assert_eq!(d.len(), 2);
         assert!(d[0].active && d[0].stones == 5 && !d[0].egg);
         assert!(d[1].egg && d[1].stones == 0);
         assert_eq!(
-            load(&dir, "mote").ts,
+            load(&dir, "cookie").ts,
             l.ts,
             "reading the den changes nothing"
         );
@@ -1062,7 +1106,7 @@ mod tests {
         assert!(turn(&mut f, &second, 600, 8).is_none(), "once per egg");
         // A hatched pet cannot be turned.
         let mut g = Family::default();
-        start(&mut g, 0, 1, Some("mote"));
-        assert!(turn(&mut g, "mote", 10, 3).is_none());
+        start(&mut g, 0, 1, Some("cookie"));
+        assert!(turn(&mut g, "cookie", 10, 3).is_none());
     }
 }
