@@ -151,7 +151,7 @@ if [[ -n "$own_line" && -n "$style_line" ]] && (( own_line < style_line )) \
 else
   fail "installer doesn't save the style, or runs friday shell style before the user owns ~/.config/friday"
 fi
-for opt in "Lean (thin borders, small gaps, no blur" "FRIDAY Shell Core" "FRIDAY Shell Polar" "Island (floating pills along the top)" "Dock (floating bar along the bottom)" "Rail (a slim column down the left edge)" "Keystone (one notch in the middle of the top edge)" "Orbit (two floating pills, the middle left clear)" "Statusline (one slim line along the bottom, like a terminal's)" "Glaze (one floating glass bar along the top, a lit rim)" "Blade (flush, a hairline that follows the workspace; sliders on hover)" "Taskbar (along the bottom, the way Windows lays it out)" "Neon (slim and square-cut, a hairline of accent under it)" "Monolith (one solid square slab along the top, like a HUD)" "Mote (a little smoke creature; it thinks while FRIDAY works)" "Ferro (a cyber fox)" "Iris (a little drone with a camera eye)" "Bolt (a robot cat)" "Kiri (an origami bird)" "Nox (a moth spirit)" "No pet" "FRIDAY Shell Dawn" "FRIDAY Shell Neon"; do
+for opt in "Lean (thin borders, small gaps, no blur" "FRIDAY Shell Core" "FRIDAY Shell Polar" "Island (floating pills along the top)" "Dock (floating bar along the bottom)" "Rail (a slim column down the left edge)" "Keystone (one notch in the middle of the top edge)" "Orbit (two floating pills, the middle left clear)" "Statusline (one slim line along the bottom, like a terminal's)" "Glaze (one floating glass bar along the top, a lit rim)" "Blade (flush, a hairline that follows the workspace; sliders on hover)" "Taskbar (along the bottom, the way Windows lays it out)" "Neon (slim and square-cut, a hairline of accent under it)" "Monolith (one solid square slab along the top, like a HUD)" "Cookie (a little smoke creature; it thinks while FRIDAY works)" "Ferro (a cyber fox)" "Iris (a little drone with a camera eye)" "Bolt (a robot cat)" "Kiri (an origami bird)" "Nox (a moth spirit)" "No pet" "FRIDAY Shell Dawn" "FRIDAY Shell Neon"; do
   grep -qF "$opt" "$AIROOTFS/root/configurator" && pass "installer offers: $opt" || fail "installer no longer offers: $opt"
 done
 
@@ -345,8 +345,8 @@ done
 if need jq; then
   # The installer's FRIDAY Shell settings: polkit on, the theme's wallpaper, the pet.
   line=$(grep -A2 'jq -n --arg style "$SHELL_STYLE_ID"' "$AIROOTFS/root/installer" | sed -n "s/^ *'\(.*\)' \\\\$/\1/p")
-  out=$(jq -nc --arg style lean --arg palette core --arg wp /usr/share/friday/wallpapers/core/a.jpg --arg pet mote "$line" 2>&1)
-  [[ "$out" == '{"style":"lean","palette":"core","polkit":true,"pet":"mote","wallpaper":"/usr/share/friday/wallpapers/core/a.jpg"}' ]] \
+  out=$(jq -nc --arg style lean --arg palette core --arg wp /usr/share/friday/wallpapers/core/a.jpg --arg pet cookie "$line" 2>&1)
+  [[ "$out" == '{"style":"lean","palette":"core","polkit":true,"pet":"cookie","wallpaper":"/usr/share/friday/wallpapers/core/a.jpg"}' ]] \
     && pass "installer turns on FRIDAY's password prompt, wallpaper and pet" || fail "installer's shell.json: $out"
 fi
 grep -q 'OMARCHY_PATH=/usr/share/omarchy PATH=/usr/share/omarchy/bin:\\$PATH omarchy-theme-set' "$AIROOTFS/root/installer" \

@@ -21,7 +21,7 @@ A desktop assistant for Linux and Windows. Free AI models out of the box, and yo
 </p>
 
 <p align="center">
-  <img src="docs/assets/mascots/mote.gif" alt="Mote" height="170"><img src="docs/assets/mascots/say-mote.png" alt="Mote says: Hi, I'm Mote! Press a key, ask about your screen, and I'll help." height="170">
+  <img src="docs/assets/mascots/cookie.gif" alt="Cookie" height="170"><img src="docs/assets/mascots/say-cookie.png" alt="Cookie says: Hi, I'm Cookie! Press a key, ask about your screen, and I'll help." height="170">
 </p>
 
 <!-- A short demo clip goes here once it is recorded. -->
@@ -104,14 +104,14 @@ Then press the key. More install detail, updates and the signed package reposito
 ## Help build it
 
 <p>
-  <img src="docs/assets/mascots/mote-happy.gif" alt="Mote" height="150"><img src="docs/assets/mascots/say-mote-help.png" alt="Mote says: Want to help? Ten good first tasks are waiting for you." height="150">
+  <img src="docs/assets/mascots/cookie-happy.gif" alt="Cookie" height="150"><img src="docs/assets/mascots/say-cookie-help.png" alt="Cookie says: Want to help? Ten good first tasks are waiting for you." height="150">
 </p>
 
 Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) gets you from clone to a passing test in about fifteen minutes and lists ten good first tasks. The plan is in [docs/roadmap](docs/roadmap).
 
 If FRIDAY is useful to you, a star helps other people find it.
 
-The pets are Mote, Bolt, Ferro, Iris, Kiri and Nox. They live in FRIDAY Shell: a new install starts with a random pet as an egg that hatches in about three days, and `friday feature pet-life off` turns that life off.
+The pets are Cookie, Bolt, Ferro, Iris, Kiri and Nox. They live in FRIDAY Shell: a new install starts with a random pet as an egg that hatches in about three days, and `friday feature pet-life off` turns that life off.
 
 ## Learn more
 

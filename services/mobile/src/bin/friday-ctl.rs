@@ -3887,7 +3887,9 @@ fn dirs_config_pet() -> Option<String> {
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config")))?;
     let text = std::fs::read_to_string(base.join("friday/shell.json")).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    v.get("pet")?.as_str().map(str::to_string)
+    v.get("pet")?
+        .as_str()
+        .map(|p| friday_mobile::pet_life::canon(p).to_string())
 }
 
 fn pet(args: &[String]) -> std::process::ExitCode {
@@ -3905,7 +3907,7 @@ fn pet(args: &[String]) -> std::process::ExitCode {
     let hour = chrono::Timelike::hour(&chrono::Local::now());
     let mut family = life::load_family(&dir);
     // An install that has been used for a day or more already shows a pet
-    // (shell.json's pick, else Mote): it keeps that one. Only a new install
+    // (shell.json's pick, else Cookie): it keeps that one. Only a new install
     // gets an egg.
     let existing = {
         let age = std::fs::read_dir(&dir).ok().and_then(|d| {
@@ -3917,7 +3919,7 @@ fn pet(args: &[String]) -> std::process::ExitCode {
             .and_then(|t| t.elapsed().ok())
             .is_some_and(|e| e.as_secs() > 86_400);
         let conf = dirs_config_pet();
-        conf.or(old.then(|| "mote".to_string()))
+        conf.or(old.then(|| "cookie".to_string()))
     };
     life::start(
         &mut family,

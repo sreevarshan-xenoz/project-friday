@@ -21,7 +21,7 @@ HOSTNAME="" USERNAME="" PASSWORD=""
 KEYBOARD="us" TIMEZONE="UTC"
 THEME="FRIDAY Shell Core (obsidian and core red; the FRIDAY OS look)"
 SHELL_STYLE="Lean (thin borders, small gaps, no blur; the FRIDAY OS look)"
-SHELL_PET="Mote (a little smoke creature; it thinks while FRIDAY works)"
+SHELL_PET="Cookie (a little smoke creature; it thinks while FRIDAY works)"
 SESSION="Hyprland (tiling, the FRIDAY OS default)"
 SDDM_THEME="SilentSDDM FRIDAY Edition (Deep Ice & Purple / Material You)"
 BROWSERS=""
@@ -435,7 +435,7 @@ step_look() {
     friday_head "Desktop pet"
     friday_note "  A small creature in the corner that shows when FRIDAY is thinking; click it to ask."
     v=$(gum choose --cursor="$FRIDAY_CURSOR" --height=8 --selected="$SHELL_PET" \
-      "Mote (a little smoke creature; it thinks while FRIDAY works)" \
+      "Cookie (a little smoke creature; it thinks while FRIDAY works)" \
       "Ferro (a cyber fox)" \
       "Iris (a little drone with a camera eye)" \
       "Bolt (a robot cat)" \

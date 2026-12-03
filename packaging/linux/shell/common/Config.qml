@@ -80,10 +80,12 @@ Singleton {
   readonly property bool shelf: pick("shelf", false) === true
   // The desktop pet: one of FRIDAY's characters, or "off" (switch: desktop-pet).
   // Pets you added (friday shell pet add <folder>) come after them.
-  readonly property var builtInPets: ["mote", "ferro", "iris", "bolt", "kiri", "nox"]
+  readonly property var builtInPets: ["cookie", "ferro", "iris", "bolt", "kiri", "nox"]
   readonly property var pets: builtInPets.concat((Array.isArray(pick("customPets", [])) ? pick("customPets", []) : [])
     .filter(p => typeof p === "string" && /^[a-z0-9-]{2,20}$/.test(p) && !builtInPets.includes(p)))
-  readonly property string pet: pets.includes(pick("pet", "mote")) ? pick("pet", "mote") : "off"
+  // Cookie was called Mote before 2026-12-03: an old setting still means Cookie.
+  readonly property string petPick: pick("pet", "cookie") === "mote" ? "cookie" : pick("pet", "cookie")
+  readonly property string pet: pets.includes(petPick) ? petPick : "off"
   readonly property bool petShown: pet !== "off" && featureOn("desktop-pet")
   // The bar slides away until the pointer reaches its edge (off unless on).
   readonly property bool barAutoHide: pick("barAutoHide", false) === true

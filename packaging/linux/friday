@@ -214,7 +214,7 @@ Desktop & System Substrate:
   friday shell ipc <target> <fn>   Call FRIDAY Shell IPC (e.g. notifications dismissAll)
   friday shell dock [on|off]       A dock of pinned and running apps along the bottom (up at the edge)
   friday shell shelf [on|off]      A shelf on the right edge: drop files or text to keep, recent copies
-  friday shell pet [name|off]      The desktop pet: mote, ferro, iris, bolt, kiri or nox (it thinks while FRIDAY works; click it to ask)
+  friday shell pet [name|off]      The desktop pet: cookie, ferro, iris, bolt, kiri or nox (it thinks while FRIDAY works; click it to ask)
   friday shell autohide [on|off]   The bar slides away until the pointer reaches its edge
   friday shell corners [on|off]    The curved corners where the bar meets the screen (off: plain)
   friday shell background [on|off] The bar's own background (off: its parts sit on the wallpaper)
@@ -9301,9 +9301,9 @@ In three to five short lines say what you would look at, what you might change (
         exit 0 ;;
       pet)
         # The desktop pet (shell.json "pet"): one of FRIDAY's characters, or
-        # off. Mote unless picked; the desktop-pet switch turns it off too.
+        # off. Cookie unless picked; the desktop-pet switch turns it off too.
         conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json"
-        pets="mote ferro iris bolt kiri nox"
+        pets="cookie ferro iris bolt kiri nox"
         petdir="${XDG_DATA_HOME:-$HOME/.local/share}/friday/pets"
         # Your own pets: a folder of three sheets (idle, think, happy), each
         # 48 frames of 160 px, 8 to a row (1280x960 PNG), like FRIDAY's.
@@ -9316,7 +9316,7 @@ In three to five short lines say what you would look at, what you might change (
             [ -d "$petdir/$name" ] || { echo "No pet called $name." >&2; exit 1; }
             rm -rf -- "${petdir:?}/$name"
             tmp=$(mktemp "$conf.XXXXXX")
-            jq --arg n "$name" '.customPets = ((.customPets // []) - [$n]) | if .pet == $n then .pet = "mote" else . end' "$conf" >"$tmp" 2>/dev/null && mv -f "$tmp" "$conf" || rm -f "$tmp"
+            jq --arg n "$name" '.customPets = ((.customPets // []) - [$n]) | if .pet == $n then .pet = "cookie" else . end' "$conf" >"$tmp" 2>/dev/null && mv -f "$tmp" "$conf" || rm -f "$tmp"
             echo "Removed $name."; exit 0
           fi
           for st in idle think happy; do
@@ -9337,9 +9337,11 @@ In three to five short lines say what you would look at, what you might change (
         pets="$pets $(jq -r '.customPets // [] | .[] | select(type == "string" and test("^[a-z0-9-]{2,20}$"))' "$conf" 2>/dev/null | while read -r p; do [ -d "$petdir/$p" ] && echo "$p"; done | paste -sd' ' -)"
         pets="${pets% }"
         set -- "$1" "${2:-status}"
+        [ "$2" = mote ] && set -- "$1" cookie   # Cookie's old name
         if [ "$2" = status ]; then
-          p=$(jq -r '.pet // "mote"' "$conf" 2>/dev/null || echo mote)
-          if [ "$p" = off ]; then echo "Pet: off (friday shell pet mote)"; else echo "Pet: $p (pets: ${pets// /, }; off hides it)"; fi
+          p=$(jq -r '.pet // "cookie"' "$conf" 2>/dev/null || echo cookie)
+          [ "$p" = mote ] && p=cookie
+          if [ "$p" = off ]; then echo "Pet: off (friday shell pet cookie)"; else echo "Pet: $p (pets: ${pets// /, }; off hides it)"; fi
           exit 0
         fi
         case " $pets off " in *" $2 "*) ;; *) echo "Usage: friday shell pet [${pets// /|}|off|status|add <folder>|remove <name>]" >&2; exit 2 ;; esac
