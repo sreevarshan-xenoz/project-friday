@@ -156,6 +156,9 @@
   .gallery img { width:100%; height:auto; display:block; border-radius:18px; border:1px solid var(--outline); box-shadow:0 30px 70px -30px color-mix(in srgb, var(--accent) 50%, transparent); }
   .gallery ul { margin:14px 0 0; padding-left:1.1em; color:var(--subtext); } .gallery li { margin-bottom:6px; }
 
+  .demo video { width:100%; height:auto; border-radius:20px; border:1px solid var(--outline); display:block; background:#111318; }
+  .demo .more { margin-top:12px; color:var(--subtext); font-size:.95rem; }
+  .demo .more a { color:var(--accent); font-weight:600; }
   .reveal { opacity:0; transform: translateY(22px); transition: opacity .7s ease, transform .7s ease; }
   .reveal.in { opacity:1; transform:none; }
   .no-js .reveal, .reduced .reveal { opacity:1; transform:none; transition:none; }
@@ -243,6 +246,7 @@
   <nav>
     <a class="brand" href="#top"><img class="logo" src="img/friday.svg" alt="" width="28" height="28">FRIDAY</a>
     <div class="links">
+      <a href="#demo">Demo</a>
       <a href="#features">What it does</a>
       <a href="#phone">Phone</a>
       <a href="#privacy">Privacy</a>
@@ -275,6 +279,14 @@
     </div>
     <p class="alpha">Alpha. It runs and is tested in virtual machines and in CI; it hasn't had a pass on real hardware yet, so expect rough edges.</p>
   </header>
+
+  <section id="demo" class="demo reveal">
+    <p class="eyebrow">See it</p>
+    <h2>Forty seconds of FRIDAY.</h2>
+    <p class="sub">Press a key, ask, get an answer, and what it asks before anything risky. Sound on if you like.</p>
+    <video controls preload="metadata" playsinline poster="media/poster.webp" width="1280" height="720" aria-label="A forty second motion demo of FRIDAY"><source src="media/friday-demo-short.mp4" type="video/mp4"></video>
+    <p class="more"><a href="media/friday-demo-full.mp4">Watch the full demo (5 min 40 s, 13 chapters)</a> · <a href="https://github.com/sreevarshan-xenoz/project-friday/releases/tag/demo-media">1080p downloads</a></p>
+  </section>
 
   <section id="try" class="reveal">
     <p class="eyebrow">Try it</p>
