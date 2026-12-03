@@ -862,6 +862,11 @@ bash "$F" character rude >/dev/null 2>&1 && fail "character took a name it does 
 bash "$F" character none >/dev/null
 [ ! -e "$XDG_STATE_HOME/friday/character" ] && pass "none removes the file" || fail "character file is still there"
 contains "character is in the help" "$(bash "$F" help 2>&1)" "friday character"
+contains "hedged-first-answer starts off" "$(bash "$F" feature hedged-first-answer status)" "hedged-first-answer: off"
+contains "hedged-first-answer is listed off by default" "$(bash "$F" feature list)" "off  hedged-first-answer"
+bash "$F" feature hedged-first-answer on >/dev/null; contains "hedged-first-answer turns on" "$(bash "$F" feature hedged-first-answer status)" "hedged-first-answer: on"
+contains "hedged-first-answer is listed on when enabled" "$(bash "$F" feature list)" "on   hedged-first-answer"
+bash "$F" feature hedged-first-answer off >/dev/null; contains "hedged-first-answer turns off again" "$(bash "$F" feature hedged-first-answer status)" "hedged-first-answer: off"
 contains "plain-language starts off" "$(bash "$F" feature plain-language status)" "plain-language: off"
 contains "plain-language is listed off by default" "$(bash "$F" feature list)" "off  plain-language"
 bash "$F" feature plain-language on >/dev/null; contains "plain-language turns on" "$(bash "$F" feature plain-language status)" "plain-language: on"

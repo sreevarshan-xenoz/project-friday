@@ -36,6 +36,19 @@ pub fn end(key: &str, stage: &str) {
     }
 }
 
+/// Format the stage label for a hedged answer (`hedge:first:<provider>` or
+/// `hedge:second:<provider>`), fitting the `{ts, stage, ms}` schema.
+pub fn hedge_stage(second_won: bool, provider: &str) -> String {
+    let which = if second_won { "second" } else { "first" };
+    format!("hedge:{which}:{provider}")
+}
+
+/// Record that a hedge fired for `key` and which candidate won (`first` or
+/// `second`, with its provider name).
+pub fn hedge(key: &str, second_won: bool, provider: &str) {
+    lap(key, &hedge_stage(second_won, provider));
+}
+
 fn path() -> std::path::PathBuf {
     friday_intelligence::egress::default_state_dir().join("timings.jsonl")
 }
@@ -86,6 +99,7 @@ fn secs(ms: u64) -> String {
 /// The stages since `since` (unix seconds), p50 and p95 each.
 pub fn report(timings: &str, egress: &str, since: i64, days: u32) -> String {
     let mut by: HashMap<String, Vec<u64>> = HashMap::new();
+    let (mut hedge_total, mut hedge_second) = (0usize, 0usize);
     for line in timings.lines() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
@@ -96,6 +110,12 @@ pub fn report(timings: &str, egress: &str, since: i64, days: u32) -> String {
             continue;
         };
         if ts >= since {
+            if let Some(rest) = stage.strip_prefix("hedge:") {
+                hedge_total += 1;
+                if rest.starts_with("second:") {
+                    hedge_second += 1;
+                }
+            }
             by.entry(stage.to_string()).or_default().push(ms);
         }
     }
@@ -127,6 +147,11 @@ pub fn report(timings: &str, egress: &str, since: i64, days: u32) -> String {
                 secs(pct(v, 95))
             ));
         }
+    }
+    if hedge_total > 0 {
+        out.push(format!(
+            "  hedged answers: {hedge_total} (2nd won {hedge_second})"
+        ));
     }
     if out.len() == 1 {
         return format!("No asks timed in the last {days} day(s).");
@@ -174,5 +199,18 @@ mod tests {
         end("g1", "answer");
         assert!(!OPEN.lock().unwrap().contains_key("g1"));
         end("never", "answer");
+    }
+
+    #[test]
+    fn hedge_records_which_won_without_schema_change() {
+        assert_eq!(hedge_stage(false, "opencode"), "hedge:first:opencode");
+        assert_eq!(hedge_stage(true, "groq"), "hedge:second:groq");
+        let t = concat!(
+            "{\"ts\":100,\"stage\":\"answer\",\"ms\":1800}\n",
+            "{\"ts\":100,\"stage\":\"hedge:second:groq\",\"ms\":1600}\n",
+            "{\"ts\":101,\"stage\":\"hedge:first:opencode\",\"ms\":1700}\n",
+        );
+        let out = report(t, "", 50, 7);
+        assert!(out.contains("hedged answers: 2 (2nd won 1)"), "{out}");
     }
 }

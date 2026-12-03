@@ -30,6 +30,7 @@ extension-autoinstall in the tray list only (no Linux switch row yet)
 forget-everywhere in the tray list only (no Linux switch row yet)
 guard in the tray list only (no Linux switch row yet)
 hear-engines in the tray list only (no Linux switch row yet)
+hedged-first-answer not on Windows yet
 hold-to-talk in the tray list only (no Linux switch row yet)
 instant-answers not on Windows yet
 keep-earlier-answer not on Windows yet
