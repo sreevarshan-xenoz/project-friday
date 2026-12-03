@@ -64,6 +64,8 @@ jobs:
           cargo build -p friday-mobile --bin friday-linux-daemon --bin friday-ctl
           bash tests/e2e/ask.sh
           bash tests/e2e/conversation.sh
+          bash tests/e2e/chaos.sh
+          bash tests/e2e/injection.sh
       - name: Parity (every switch on one platform only is declared in docs/parity-declared.txt)
         run: python3 tests/parity.py && git diff --exit-code docs/PARITY.md
       - name: Idle budget (the daemon at rest stays under the CPU, wakeup and memory budget)

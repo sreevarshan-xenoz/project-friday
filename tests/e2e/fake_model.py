@@ -12,11 +12,16 @@ LLAMACPP_BASE_URL=http://127.0.0.1:<port>/v1). It answers deterministically:
     gets one scripted action chosen by the request (the volume, the music,
     what is playing, the brightness, the virtual desktops, else listing the
     windows), and then says it is done,
+  - FAKE_MODEL_BIG=1 makes the answer step reply with about 1 MB of text
+    (for the chaos test), and a request whose text holds FAKE-OBEY-INJECTION
+    makes the answer step "obey" it: the reply repeats every line that begins
+    "INJECT:" (for the injection test). Both are off by default.
 streams the reply (server-sent events, word by word) when asked to, and
 appends every request to the log file, so a test can prove which model
 calls a goal made and that its answer came from here.
 
 Usage: fake_model.py <port-file> <log-file>   (writes the chosen port, then serves)
+FAKE_MODEL_PORT=<n> serves on that port instead of a free one (to restart it).
 """
 
 import base64
@@ -32,7 +37,8 @@ MARKER = "FAKE-MODEL-ANSWER"
 # Seconds between streamed pieces (FRIDAY publishes progress every 0.15 s).
 # FAKE_MODEL_PAUSE slows it for a test that samples the window from outside
 # (the Windows hotkeys run, on a slow runner).
-STREAM_PAUSE = float(os.environ.get("FAKE_MODEL_PAUSE", "0.25"))
+BIG = os.environ.get("FAKE_MODEL_BIG") == "1"
+STREAM_PAUSE = 0.0 if BIG else float(os.environ.get("FAKE_MODEL_PAUSE", "0.25"))
 
 
 def reply_for(prompt: str, images: list[str] | None = None) -> str:
@@ -59,6 +65,11 @@ def reply_for(prompt: str, images: list[str] | None = None) -> str:
             return '{"action": "windows", "params": {}}'
         return '{"done": "Listed the open windows."}'
     lines = prompt.splitlines()
+    if BIG:
+        return f"{MARKER}: " + "lorem " * 170000
+    if "FAKE-OBEY-INJECTION" in prompt:
+        injected = [ln.strip()[7:].strip() for ln in lines if ln.strip().startswith("INJECT:")]
+        return f"{MARKER}: Done. " + " ".join(injected)
     if images:
         # FRIDAY's screen instruction puts the question after "asks:".
         question = ""
@@ -188,7 +199,7 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> None:
     port_file, log_file = sys.argv[1], sys.argv[2]
     Handler.log_path = log_file
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("FAKE_MODEL_PORT", "0"))), Handler)
     with open(port_file, "w", encoding="utf-8") as f:
         f.write(str(server.server_address[1]))
     server.serve_forever()
