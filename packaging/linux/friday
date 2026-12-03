@@ -4967,7 +4967,7 @@ friday_private_window() { # [window JSON, else the one in front now]
 # external diff, hooks ...). Pass -C dir first; add --no-ext-diff --no-textconv
 # yourself for diff, log and show.
 friday_git() {
-  GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 git \
+  GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 timeout 3 git \
     -c core.fsmonitor=false -c core.sshCommand=false -c core.pager=cat -c core.editor=true \
     -c diff.external= -c protocol.ext.allow=never -c core.hooksPath=/dev/null "$@"
 }
@@ -5021,8 +5021,8 @@ friday_what_changed() {
   iso=$(date -d "@$epoch" '+%Y-%m-%dT%H:%M:%S')
   if [ -n "$project" ] && [ -z "$(friday_private_folder "$project")" ] \
       && friday_git -C "$project" rev-parse --git-dir >/dev/null 2>&1; then
-    commits=$(timeout 3 friday_git -C "$project" log --no-ext-diff --no-textconv --since="@$epoch" --format='%h %ad %s' --date=format:'%a %H:%M' -n 30 2>/dev/null || true)
-    files=$(timeout 3 friday_git -C "$project" status --short 2>/dev/null | head -n 30 || true)
+    commits=$(friday_git -C "$project" log --no-ext-diff --no-textconv --since="@$epoch" --format='%h %ad %s' --date=format:'%a %H:%M' -n 30 2>/dev/null || true)
+    files=$(friday_git -C "$project" status --short 2>/dev/null | head -n 30 || true)
     out+="Project $(basename -- "$project"), commits since $iso:"$'\n'"${commits:-(none)}"$'\n'
     [ -z "$files" ] || out+="Not committed yet:"$'\n'"$files"$'\n'
   fi
