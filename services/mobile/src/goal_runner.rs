@@ -3357,6 +3357,13 @@ impl GoalRunner {
             if answered_by_model && !used.is_empty() {
                 payload["used"] = json!(used);
             }
+            if answered_by_model && crate::features::on("egress-receipt") {
+                if let Some(f) = self.fabric.as_ref() {
+                    if let Some(line) = crate::egress_receipt::for_goal(&f.egress_log_path, &id) {
+                        payload["sent"] = json!(line);
+                    }
+                }
+            }
             let memories = used_memories(
                 &recalled,
                 friday_goal_execution::planning::goal_segment(&goal),

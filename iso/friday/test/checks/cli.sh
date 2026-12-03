@@ -1927,6 +1927,11 @@ out1=$(bash "$F" sent 1 2>&1 || true)
 contains "limit N prints last entry" "$out1" "Kilo"
 if grep -q "1,240 chars" <<<"$out1"; then fail "sent 1 printed older entries"; else pass "sent 1 limits table to last entry"; fi
 
+printf '{"last_goal":{"outcome":"completed","sent":"Sent 2 KB of text to Kilo, no image"}}\n' >"$state/state.json"
+contains "sent --last prints the last answer's receipt" "$(bash "$F" sent --last 2>&1)" "Sent 2 KB of text to Kilo, no image"
+rm -f "$state/state.json"
+contains "sent --last with no receipt says so" "$(bash "$F" sent --last 2>&1)" "No receipt"
+
 echo "recall (what was that?)"
 : >"$LOG"; out=$(bash "$F" recall on </dev/null)
 contains "recall on asks first; no answer changes nothing" "$out" "Nothing changed."

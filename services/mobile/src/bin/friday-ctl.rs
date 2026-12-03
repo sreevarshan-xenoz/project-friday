@@ -3269,6 +3269,9 @@ async fn wait_for_goal(
             if let Some(u) = done.get("used").filter(|v| !v.is_null()) {
                 summary["used"] = u.clone();
             }
+            if let Some(s) = done.get("sent").filter(|v| !v.is_null()) {
+                summary["sent"] = s.clone();
+            }
             if let Some(m) = done.get("masked").filter(|v| !v.is_null()) {
                 summary["masked"] = m.clone();
             }

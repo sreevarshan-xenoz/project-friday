@@ -52,6 +52,7 @@ pub mod goal_runner;
 #[cfg(test)]
 mod hardstop_matrix;
 pub mod hear;
+pub mod egress_receipt;
 pub mod identity;
 pub mod import;
 pub mod jsonl;
