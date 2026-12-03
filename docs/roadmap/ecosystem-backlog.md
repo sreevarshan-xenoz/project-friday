@@ -52,5 +52,7 @@ graph TD
 ### Watch only
 - **`trymirai/uzu`**: on-device inference engine; watch for a Rust-embeddable local model route.
 - **`NourMtir0722/echo-ui`**: React design system with an agent check; ideas taken in `echo-ui-ideas.md`, no code.
+- **`RealDealCPA-VR/Iron-Jarvis`**: Windows AI control plane (Apache-2.0 + Commons Clause, so not open source); ideas taken in `iron-jarvis-ideas.md`, no code.
+- **`wrong-nebula/forma`**: pure-Rust headless 3D modeling engine with an MCP server (GPL-3.0-or-later, created 2026-12-02, one squashed commit); a possible optional "3D" recipe run as a separate pinned process, revisit in about a month if it is still maintained.
 
 ---
