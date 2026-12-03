@@ -52,10 +52,16 @@ Type the question, and the answer shows up in a small card with **Copy** and **A
 ## Install
 
 <p>
-  <img src="docs/assets/mascots/iris.gif" alt="Iris" height="150"><img src="docs/assets/mascots/say-iris.png" alt="Iris says: One command on Arch, one installer on Windows. Then press the key." height="150">
+  <img src="docs/assets/mascots/iris.gif" alt="Iris" height="150"><img src="docs/assets/mascots/say-iris.png" alt="Iris says: Want the full experience? Boot FRIDAY OS. Or add me to Arch or Windows." height="150">
 </p>
 
-**Arch Linux** (from the AUR)
+**FRIDAY OS: the full experience.** A complete Arch-based desktop with FRIDAY built in: FRIDAY Shell (the bar, the answer card, settings and the pets), Hyprland or niri, and a first-login tour that walks you through it.
+
+1. Download `friday-os-<version>-x86_64.iso` (about 1.9 GB) from the [latest release](https://github.com/sreevarshan-xenoz/project-friday/releases/latest), and check it against `SHA256SUMS` ([how](docs/VERIFY.md)).
+2. Write it to a USB stick with your usual tool (Ventoy, balenaEtcher or `dd`), or boot it in a virtual machine first to try it.
+3. Boot it and follow the installer: disk (it can install **alongside Windows**), keyboard, your name and password, optional disk encryption, desktop and look, then your AI (free models, or paste a key). It needs a UEFI computer.
+
+**Already on Arch Linux?** Install just FRIDAY from the AUR:
 
 ```bash
 yay -S friday-git            # or paru -S friday-git
@@ -63,11 +69,9 @@ systemctl --user enable --now friday-linux-daemon
 friday doctor                # checks that everything works
 ```
 
-**Windows 10 or 11**: download `FRIDAY-<version>-x64.msi` from the [latest release](https://github.com/sreevarshan-xenoz/project-friday/releases/latest) and run it. It installs just for you (no administrator rights) and starts from the tray. Windows may warn about an "unknown publisher": the installer is not code-signed yet, and we have applied for free signing.
+**Windows 10 or 11:** download `FRIDAY-<version>-x64.msi` from the [latest release](https://github.com/sreevarshan-xenoz/project-friday/releases/latest) and run it. It installs just for you (no administrator rights) and starts from the tray. Windows may warn about an "unknown publisher": the installer is not code-signed yet, and we have applied for free signing.
 
-**FRIDAY OS**: a full Arch-based desktop with FRIDAY built in. Download the ISO from the [latest release](https://github.com/sreevarshan-xenoz/project-friday/releases/latest) and boot it.
-
-Then press the key. More detail in [the reference](docs/REFERENCE.md#installation).
+Then press the key. More install detail, updates and the signed package repository are in [the reference](docs/REFERENCE.md#installation).
 
 ## What it can do
 
