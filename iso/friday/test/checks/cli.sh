@@ -862,6 +862,11 @@ bash "$F" character rude >/dev/null 2>&1 && fail "character took a name it does 
 bash "$F" character none >/dev/null
 [ ! -e "$XDG_STATE_HOME/friday/character" ] && pass "none removes the file" || fail "character file is still there"
 contains "character is in the help" "$(bash "$F" help 2>&1)" "friday character"
+contains "plain-language starts off" "$(bash "$F" feature plain-language status)" "plain-language: off"
+contains "plain-language is listed off by default" "$(bash "$F" feature list)" "off  plain-language"
+bash "$F" feature plain-language on >/dev/null; contains "plain-language turns on" "$(bash "$F" feature plain-language status)" "plain-language: on"
+contains "plain-language is listed on when enabled" "$(bash "$F" feature list)" "on   plain-language"
+bash "$F" feature plain-language off >/dev/null; contains "plain-language turns off again" "$(bash "$F" feature plain-language status)" "plain-language: off"
 echo "ledger"
 : >"$LOG.argv"; bash "$F" ledger --days 2 >/dev/null 2>&1
 contains "friday ledger asks the daemon tool" "$(cat "$LOG.argv")" "ledger --days 2"

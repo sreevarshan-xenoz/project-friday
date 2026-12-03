@@ -3502,6 +3502,11 @@ async fn forward_progress(
 /// How much tool output / evidence goes into the answer prompt.
 const ANSWER_SOURCE_CHARS: usize = 6000;
 
+/// Appended to the answer system prompt only when `plain-language` is on.
+const PLAIN_LANGUAGE_INSTRUCTION: &str =
+    "Use plain language: write short sentences with everyday words and no jargon; \
+     if you must use a technical term, add a one-line explanation of it.";
+
 /// The prompt for the answer step: the user's request (with any session
 /// context and recalled memory the runner composed), then what FRIDAY did and
 /// found. The model answers from those; it is told not to invent beyond them
@@ -3510,6 +3515,20 @@ fn answer_prompt(
     request: &str,
     report: &ExecutiveReport,
     web_response: Option<&SearchResponse>,
+) -> String {
+    answer_prompt_with(
+        request,
+        report,
+        web_response,
+        crate::features::opt_in_on("plain-language"),
+    )
+}
+
+fn answer_prompt_with(
+    request: &str,
+    report: &ExecutiveReport,
+    web_response: Option<&SearchResponse>,
+    plain_language: bool,
 ) -> String {
     let mut p = String::from(
         "You are FRIDAY, a desktop assistant. Answer the user's request directly and \
@@ -3525,6 +3544,10 @@ fn answer_prompt(
         friday_intelligence::egress::state_dir_from(|k| std::env::var(k).ok(), cfg!(windows));
     if let Some(style) = crate::character::line(&state) {
         p.push_str(style);
+        p.push_str("\n\n");
+    }
+    if plain_language {
+        p.push_str(PLAIN_LANGUAGE_INSTRUCTION);
         p.push_str("\n\n");
     }
     if let Some(resp) = web_response {
@@ -5103,6 +5126,26 @@ mod tests {
         );
         assert!(p.contains("What FRIDAY did (terminal, output):\n42 tests passed"));
         assert!(p.trim_end().ends_with("Answer:"));
+    }
+
+    #[test]
+    fn answer_prompt_plain_language_switch_off_and_on() {
+        let report = ExecutiveReport::default();
+        let off = answer_prompt_with("what is DNS?", &report, None, false);
+        let on = answer_prompt_with("what is DNS?", &report, None, true);
+
+        assert!(!off.contains(PLAIN_LANGUAGE_INSTRUCTION), "{off}");
+        assert_eq!(off, answer_prompt("what is DNS?", &report, None));
+
+        assert!(on.contains(PLAIN_LANGUAGE_INSTRUCTION), "{on}");
+        assert!(on.contains("short sentences"));
+        assert!(on.contains("everyday words"));
+        assert!(on.contains("no jargon"));
+        assert!(on.contains("one-line explanation"));
+        assert_eq!(
+            on.replace(&format!("{PLAIN_LANGUAGE_INSTRUCTION}\n\n"), ""),
+            off
+        );
     }
 
     /// event — a failed model call is never a failed goal.
