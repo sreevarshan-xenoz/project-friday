@@ -862,6 +862,11 @@ bash "$F" character rude >/dev/null 2>&1 && fail "character took a name it does 
 bash "$F" character none >/dev/null
 [ ! -e "$XDG_STATE_HOME/friday/character" ] && pass "none removes the file" || fail "character file is still there"
 contains "character is in the help" "$(bash "$F" help 2>&1)" "friday character"
+contains "hedged-first-answer starts off" "$(bash "$F" feature hedged-first-answer status)" "hedged-first-answer: off"
+contains "hedged-first-answer is listed off by default" "$(bash "$F" feature list)" "off  hedged-first-answer"
+bash "$F" feature hedged-first-answer on >/dev/null; contains "hedged-first-answer turns on" "$(bash "$F" feature hedged-first-answer status)" "hedged-first-answer: on"
+contains "hedged-first-answer is listed on when enabled" "$(bash "$F" feature list)" "on   hedged-first-answer"
+bash "$F" feature hedged-first-answer off >/dev/null; contains "hedged-first-answer turns off again" "$(bash "$F" feature hedged-first-answer status)" "hedged-first-answer: off"
 echo "ledger"
 : >"$LOG.argv"; bash "$F" ledger --days 2 >/dev/null 2>&1
 contains "friday ledger asks the daemon tool" "$(cat "$LOG.argv")" "ledger --days 2"
