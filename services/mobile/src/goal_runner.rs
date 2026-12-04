@@ -3768,6 +3768,93 @@ const PLAIN_LANGUAGE_INSTRUCTION: &str =
     "Use plain language: write short sentences with everyday words and no jargon; \
      if you must use a technical term, add a one-line explanation of it.";
 
+/// Map an ISO 639-1 two-letter language code (from a POSIX locale) to its
+/// English language name. Returns `None` for English (`en`), `C`, `POSIX`,
+/// empty, or unknown codes so no extra instruction is injected.
+fn locale_language(locale: &str) -> Option<&'static str> {
+    let base = locale
+        .trim()
+        .split('@')
+        .next()
+        .unwrap_or("")
+        .split('.')
+        .next()
+        .unwrap_or("");
+    let code = base.split(['_', '-']).next().unwrap_or("");
+    match code.to_ascii_lowercase().as_str() {
+        "" | "en" | "c" | "posix" => None,
+        "ar" => Some("Arabic"),
+        "bg" => Some("Bulgarian"),
+        "bn" => Some("Bengali"),
+        "ca" => Some("Catalan"),
+        "cs" => Some("Czech"),
+        "da" => Some("Danish"),
+        "de" => Some("German"),
+        "el" => Some("Greek"),
+        "es" => Some("Spanish"),
+        "et" => Some("Estonian"),
+        "fa" => Some("Persian"),
+        "fi" => Some("Finnish"),
+        "fr" => Some("French"),
+        "gu" => Some("Gujarati"),
+        "he" => Some("Hebrew"),
+        "hi" => Some("Hindi"),
+        "hr" => Some("Croatian"),
+        "hu" => Some("Hungarian"),
+        "id" => Some("Indonesian"),
+        "it" => Some("Italian"),
+        "ja" => Some("Japanese"),
+        "kn" => Some("Kannada"),
+        "ko" => Some("Korean"),
+        "lt" => Some("Lithuanian"),
+        "lv" => Some("Latvian"),
+        "ml" => Some("Malayalam"),
+        "mr" => Some("Marathi"),
+        "ms" => Some("Malay"),
+        "nb" | "nn" | "no" => Some("Norwegian"),
+        "nl" => Some("Dutch"),
+        "pa" => Some("Punjabi"),
+        "pl" => Some("Polish"),
+        "pt" => Some("Portuguese"),
+        "ro" => Some("Romanian"),
+        "ru" => Some("Russian"),
+        "sk" => Some("Slovak"),
+        "sl" => Some("Slovenian"),
+        "sr" => Some("Serbian"),
+        "sv" => Some("Swedish"),
+        "ta" => Some("Tamil"),
+        "te" => Some("Telugu"),
+        "th" => Some("Thai"),
+        "tr" => Some("Turkish"),
+        "uk" => Some("Ukrainian"),
+        "ur" => Some("Urdu"),
+        "vi" => Some("Vietnamese"),
+        "zh" => Some("Chinese"),
+        _ => None,
+    }
+}
+
+/// Resolve the OS locale's language name from `LC_ALL`, then `LC_MESSAGES`,
+/// then `LANG` (never reading any other environment variable).
+fn os_language_from(env: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Some(val) = env(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return locale_language(trimmed);
+            }
+        }
+    }
+    None
+}
+
+fn os_language_from_env() -> Option<&'static str> {
+    if !crate::features::on("reply-in-os-language") {
+        return None;
+    }
+    os_language_from(|k| std::env::var(k).ok())
+}
+
 /// The prompt for the answer step: the user's request (with any session
 /// context and recalled memory the runner composed), then what FRIDAY did and
 /// found. The model answers from those; it is told not to invent beyond them
@@ -3782,6 +3869,7 @@ fn answer_prompt(
         report,
         web_response,
         crate::features::opt_in_on("plain-language"),
+        os_language_from_env(),
     )
 }
 
@@ -3790,6 +3878,7 @@ fn answer_prompt_with(
     report: &ExecutiveReport,
     web_response: Option<&SearchResponse>,
     plain_language: bool,
+    os_language: Option<&str>,
 ) -> String {
     let mut p = String::from(
         "You are FRIDAY, a desktop assistant. Answer the user's request directly and \
@@ -3810,6 +3899,11 @@ fn answer_prompt_with(
     if plain_language {
         p.push_str(PLAIN_LANGUAGE_INSTRUCTION);
         p.push_str("\n\n");
+    }
+    if let Some(lang) = os_language {
+        p.push_str(&format!(
+            "Answer in the language the question is written in; if that is unclear, answer in {lang}.\n\n"
+        ));
     }
     if let Some(resp) = web_response {
         if !resp.results.is_empty() {
@@ -5626,8 +5720,9 @@ mod tests {
     #[test]
     fn answer_prompt_plain_language_switch_off_and_on() {
         let report = ExecutiveReport::default();
-        let off = answer_prompt_with("what is DNS?", &report, None, false);
-        let on = answer_prompt_with("what is DNS?", &report, None, true);
+        let os_lang = os_language_from_env();
+        let off = answer_prompt_with("what is DNS?", &report, None, false, os_lang);
+        let on = answer_prompt_with("what is DNS?", &report, None, true, os_lang);
 
         assert!(!off.contains(PLAIN_LANGUAGE_INSTRUCTION), "{off}");
         assert_eq!(off, answer_prompt("what is DNS?", &report, None));
@@ -5641,6 +5736,96 @@ mod tests {
             on.replace(&format!("{PLAIN_LANGUAGE_INSTRUCTION}\n\n"), ""),
             off
         );
+    }
+
+    #[test]
+    fn os_language_precedence_and_locale_parsing() {
+        let os_lang = |pairs: &[(&str, &str)]| {
+            os_language_from(|k| {
+                assert!(
+                    matches!(k, "LC_ALL" | "LC_MESSAGES" | "LANG"),
+                    "unexpected env key {k}"
+                );
+                pairs
+                    .iter()
+                    .find(|(ek, _)| *ek == k)
+                    .map(|(_, ev)| (*ev).to_string())
+            })
+        };
+
+        // Precedence: LC_ALL > LC_MESSAGES > LANG.
+        assert_eq!(
+            os_lang(&[
+                ("LC_ALL", "fr_FR.UTF-8"),
+                ("LC_MESSAGES", "es_ES.UTF-8"),
+                ("LANG", "de_DE.UTF-8"),
+            ]),
+            Some("French")
+        );
+        assert_eq!(os_lang(&[("LC_ALL", "C"), ("LANG", "de_DE.UTF-8")]), None);
+        assert_eq!(
+            os_lang(&[
+                ("LC_ALL", ""),
+                ("LC_MESSAGES", "es_ES.UTF-8"),
+                ("LANG", "de_DE.UTF-8"),
+            ]),
+            Some("Spanish")
+        );
+        assert_eq!(
+            os_lang(&[("LC_MESSAGES", ""), ("LANG", "ja_JP.UTF-8")]),
+            Some("Japanese")
+        );
+
+        // English, C, POSIX, unset -> None.
+        assert_eq!(os_lang(&[]), None);
+        for loc in [
+            "en",
+            "en_US",
+            "en_US.UTF-8",
+            "en_GB.UTF-8",
+            "en_IE@euro",
+            "C",
+            "C.UTF-8",
+            "POSIX",
+        ] {
+            assert_eq!(os_lang(&[("LANG", loc)]), None, "expected None for {loc}");
+        }
+
+        // Codeset and @modifier stripped.
+        assert_eq!(os_lang(&[("LANG", "de_DE.UTF-8")]), Some("German"));
+        assert_eq!(os_lang(&[("LANG", "de_DE@euro")]), Some("German"));
+        assert_eq!(os_lang(&[("LANG", "de_DE.UTF-8@euro")]), Some("German"));
+        assert_eq!(
+            os_lang(&[("LANG", "fr_FR.ISO-8859-1@euro")]),
+            Some("French")
+        );
+
+        // Unknown code -> None.
+        assert_eq!(os_lang(&[("LANG", "xx_YY.UTF-8")]), None);
+        assert_eq!(os_lang(&[("LANG", "zz")]), None);
+    }
+
+    #[test]
+    fn answer_prompt_os_language_line_for_de_and_not_for_en() {
+        let report = ExecutiveReport::default();
+        let de = os_language_from(|k| (k == "LANG").then(|| "de_DE.UTF-8".to_string()));
+        let en = os_language_from(|k| (k == "LANG").then(|| "en_US.UTF-8".to_string()));
+
+        let de_prompt = answer_prompt_with("Was ist DNS?", &report, None, false, de);
+        let en_prompt = answer_prompt_with("what is DNS?", &report, None, false, en);
+        let unset_prompt = answer_prompt_with("what is DNS?", &report, None, false, None);
+
+        assert!(
+            de_prompt.contains(
+                "Answer in the language the question is written in; if that is unclear, answer in German."
+            ),
+            "{de_prompt}"
+        );
+        assert!(
+            !en_prompt.contains("language the question is written in"),
+            "{en_prompt}"
+        );
+        assert_eq!(en_prompt, unset_prompt);
     }
 
     /// event — a failed model call is never a failed goal.

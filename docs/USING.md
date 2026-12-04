@@ -68,6 +68,7 @@ remembers about you"), one `- ` line each; every ask carries it, and the line un
 `friday forget memory` clears it with the rest. Only "remember that …" adds a line ("remember to buy milk" doesn't), anything shaped like
 a key is masked before it goes out, and `friday feature memory-file off` stops asks carrying it.
 - Past answers are searchable in the FRIDAY drawer.
+- Answers come back in the language you asked in, or your OS locale's language when that is unclear and not English (`friday feature reply-in-os-language off`, or Settings → Features on Windows).
 
 ## Without a model
 

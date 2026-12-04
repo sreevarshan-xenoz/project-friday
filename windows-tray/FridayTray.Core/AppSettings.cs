@@ -250,6 +250,7 @@ public static class AppSettings
         ("backup-new-home", "A backup restored on another computer points saved folders at the new home"),
         ("hotkey-recovery", "When another program owns a FRIDAY key, a notice says so and Settings lets you pick another one"),
         ("agent-firewall", "A coding agent running on its own still stops for you before an admin command, a script from the internet, your keys or startup files"),
+        ("reply-in-os-language", "Answers come back in the language you asked in, or your OS locale's language when that is unclear and not English"),
     ];
 
     public static bool ExtensionAutoinstallOn(IReadOnlyDictionary<string, string> env) =>

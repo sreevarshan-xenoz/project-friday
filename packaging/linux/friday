@@ -6466,6 +6466,7 @@ FRIDAY_FEATURES="whats-new|After an update, one card says what changed and which
 character|A fixed temperament (friday character dry, warm or terse) changes how answers are worded, never what is true or what FRIDAY may do
 hedged-first-answer|When a typed question gets no first words within 1.5 s, ask the next model too and keep whichever answers first; off until you turn it on
 plain-language|Answers use short sentences, everyday words and no jargon, with a one-line explanation for any technical term they must use; off until you turn it on
+reply-in-os-language|Answers come back in the language you asked in, or your OS locale's language when that is unclear and not English
 ai-companion|Optional AI companions (riko, airi, utsuwa; plus a docs link for vtuber); may talk to online services using your own keys; off until you turn it on
 continuity-note|The brief says once when FRIDAY's model or voice changed since last time, and that your memory is intact
 meeting-notes|A call's decisions and to-dos are kept with your answers, found by friday answers search
