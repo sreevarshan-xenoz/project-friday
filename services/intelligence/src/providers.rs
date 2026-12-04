@@ -20,16 +20,18 @@ use crate::secrets::SecretsVault;
 /// [`crate::secrets::SecretsVault::seed_from_env`] to register production
 /// keys into the vault (so the egress gate can scan for them and nothing
 /// auto-prints them). Mirrors the provider-qual environment matrix.
-pub const PROVIDER_ENV_VARS: [(&str, &str); 17] = [
+pub const PROVIDER_ENV_VARS: [(&str, &str); 19] = [
     ("OMNIROUTE_API_KEY", "omniroute"),
     ("OPENROUTER_API_KEY", "openrouter"),
     ("GROQ_API_KEY", "groq"),
     ("CEREBRAS_API_KEY", "cerebras"),
+    ("OLLAMA_API_KEY", "ollama-cloud"),
     ("GEMINI_API_KEY", "gemini"),
     ("OPENCODE_API_KEY", "opencode"),
     ("KILO_API_KEY", "kilo"),
     ("NVIDIA_NIM_API_KEY", "nvidia-nim"),
     ("OPENGATEWAY_API_KEY", "opengateway"),
+    ("SAMBANOVA_API_KEY", "sambanova"),
     ("SAMBA_API_KEY", "sambanova"),
     ("GITHUB_TOKEN", "github-models"),
     ("SILICONFLOW_API_KEY", "siliconflow"),
@@ -140,10 +142,11 @@ fn public_tier_gate_open() -> bool {
 }
 
 /// The public free tiers a person may turn on (`friday free-tiers`).
-pub const PUBLIC_TIER_PROVIDERS: [&str; 8] = [
+pub const PUBLIC_TIER_PROVIDERS: [&str; 9] = [
     "openrouter",
     "groq",
     "cerebras",
+    "sambanova",
     "gemini",
     "nvidia-nim",
     "apisfreellm",
@@ -2379,6 +2382,7 @@ impl InferenceFabric {
                             model.provider == "gemini"
                                 || model.provider == "groq"
                                 || model.provider == "cerebras"
+                                || model.provider == "ollama-cloud"
                                 || model.provider == "nvidia-nim"
                                 || model.provider == "copilot"
                         }
@@ -2393,6 +2397,7 @@ impl InferenceFabric {
                                 || model.provider == "sambanova"
                                 || model.provider == "github-models"
                                 || model.provider == "copilot"
+                                || model.provider == "ollama-cloud"
                         }
                     }
             };
@@ -3081,6 +3086,30 @@ impl InferenceFabric {
             }
         }
 
+        // Ollama cloud (paid BYOK, zero data retention per its docs)
+        if let Ok(key) = std::env::var("OLLAMA_API_KEY") {
+            let key = key.trim().to_string();
+            if !key.is_empty() {
+                fabric.register_provider(Box::new(OpenAiProvider {
+                    name: "ollama-cloud".to_string(),
+                    base_url: "https://ollama.com/v1".to_string(),
+                    api_key: key,
+                }));
+                if !registry_loaded {
+                    fabric.register_model(ModelInfo {
+                        id: "glm-5.3-flash".to_string(),
+                        family: "glm-5.3-flash".to_string(),
+                        provider: "ollama-cloud".to_string(),
+                        latency_ms: 800,
+                        reliability: 1.0,
+                        capabilities: vec![ModelCapability::Json, ModelCapability::Tools],
+                        max_context: 131_072,
+                        tier: None,
+                    });
+                }
+            }
+        }
+
         // Google AI Studio
         if let Ok(key) = std::env::var("GEMINI_API_KEY") {
             fabric.register_provider(Box::new(OpenAiProvider {
@@ -3365,10 +3394,18 @@ impl InferenceFabric {
         }
 
         // SambaNova Cloud (free tier) — OpenAI-compatible, US-hosted, no card.
-        // Free tier: 20 req/min, 20 req/day, 200K tokens/day; solid open models
-        // (Llama-3.3-70B, DeepSeek-V3.1, gpt-oss-120b). Base URL overridable
+        // Free tier: 20 req/min, 20 req/day, 200K tokens/day per model; solid open
+        // models (gpt-oss-120b, Llama-3.3-70B, DeepSeek-V3.1). Base URL overridable
         // via SAMBA_BASE_URL (in case the hosting moves post-acquisition).
-        if let Ok(key) = std::env::var("SAMBA_API_KEY") {
+        if let Some(key) = std::env::var("SAMBANOVA_API_KEY")
+            .ok()
+            .filter(|k| !k.trim().is_empty())
+            .or_else(|| {
+                std::env::var("SAMBA_API_KEY")
+                    .ok()
+                    .filter(|k| !k.trim().is_empty())
+            })
+        {
             let base_url = std::env::var("SAMBA_BASE_URL")
                 .unwrap_or_else(|_| "https://api.sambanova.ai/v1".to_string());
             fabric.register_provider(Box::new(OpenAiProvider {
@@ -3968,10 +4005,24 @@ pub fn opengateway_models() -> Vec<ModelInfo> {
 pub fn sambanova_models() -> Vec<ModelInfo> {
     vec![
         ModelInfo {
+            id: "gpt-oss-120b".to_string(),
+            family: "gpt-oss-120b".to_string(),
+            provider: "sambanova".to_string(),
+            latency_ms: 900,
+            reliability: 1.0,
+            capabilities: vec![
+                ModelCapability::Json,
+                ModelCapability::Tools,
+                ModelCapability::LongContext,
+            ],
+            max_context: 131_072,
+            tier: None,
+        },
+        ModelInfo {
             id: "Meta-Llama-3.3-70B-Instruct".to_string(),
             family: "llama-3.3-70b".to_string(),
             provider: "sambanova".to_string(),
-            latency_ms: 900,
+            latency_ms: 1000,
             reliability: 1.0,
             capabilities: vec![
                 ModelCapability::Json,
@@ -3986,20 +4037,6 @@ pub fn sambanova_models() -> Vec<ModelInfo> {
             family: "deepseek-v3.1".to_string(),
             provider: "sambanova".to_string(),
             latency_ms: 1200,
-            reliability: 1.0,
-            capabilities: vec![
-                ModelCapability::Json,
-                ModelCapability::Tools,
-                ModelCapability::LongContext,
-            ],
-            max_context: 131_072,
-            tier: None,
-        },
-        ModelInfo {
-            id: "gpt-oss-120b".to_string(),
-            family: "gpt-oss-120b".to_string(),
-            provider: "sambanova".to_string(),
-            latency_ms: 1100,
             reliability: 1.0,
             capabilities: vec![
                 ModelCapability::Json,
@@ -7025,20 +7062,112 @@ mod tests {
 
     #[test]
     fn the_public_tier_list_keeps_known_ids_only() {
-        let (listed, off) =
-            public_tiers_from_str("groq\n# note\n  gemini  \nsomething-else\ngroq\n!cerebras\n");
+        let (listed, off) = public_tiers_from_str(
+            "groq\n# note\n  gemini  \nsomething-else\ngroq\n!cerebras\nsambanova\nollama-cloud\n",
+        );
         assert_eq!(
             listed.into_iter().collect::<Vec<_>>(),
             vec![
                 "cerebras".to_string(),
                 "gemini".to_string(),
-                "groq".to_string()
+                "groq".to_string(),
+                "sambanova".to_string(),
             ]
         );
         assert_eq!(
             off.into_iter().collect::<Vec<_>>(),
             vec!["cerebras".to_string()]
         );
+    }
+
+    #[test]
+    fn ollama_cloud_key_registers_paid_provider_and_is_not_public_tier() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _guard = EnvVarGuard("OLLAMA_API_KEY");
+        std::env::remove_var("OLLAMA_API_KEY");
+        assert!(!InferenceFabric::default_from_env()
+            .providers
+            .contains_key("ollama-cloud"));
+
+        std::env::set_var("OLLAMA_API_KEY", "ollama-test-key");
+        let fabric = InferenceFabric::default_from_env();
+        assert!(fabric.providers.contains_key("ollama-cloud"));
+        assert!(fabric
+            .models
+            .iter()
+            .any(|m| m.provider == "ollama-cloud" && m.id == "glm-5.3-flash"));
+        assert!(!PUBLIC_TIER_PROVIDERS.contains(&"ollama-cloud"));
+        assert!(!is_free_provider("ollama-cloud"));
+        assert!(fabric
+            .user_providers()
+            .contains(&"ollama-cloud".to_string()));
+        assert!(!fabric
+            .select_for(&RequestRequirements::default())
+            .iter()
+            .any(|(m, _)| m.provider == "ollama-cloud"));
+        assert!(fabric
+            .select_for(&RequestRequirements {
+                budget: Budget::Bounded,
+                ..RequestRequirements::default()
+            })
+            .iter()
+            .any(|(m, _)| m.provider == "ollama-cloud"));
+        assert!(fabric
+            .select_candidates(RoutingMode::Quality)
+            .iter()
+            .any(|(m, _)| m.provider == "ollama-cloud"));
+    }
+
+    #[test]
+    fn sambanova_key_registers_provider_with_gpt_oss_default() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _guard = EnvVarGuard("SAMBANOVA_API_KEY");
+        let _legacy = EnvVarGuard("SAMBA_API_KEY");
+        std::env::remove_var("SAMBANOVA_API_KEY");
+        std::env::remove_var("SAMBA_API_KEY");
+        assert!(!InferenceFabric::default_from_env()
+            .providers
+            .contains_key("sambanova"));
+
+        std::env::set_var("SAMBANOVA_API_KEY", "sn-test-key");
+        let fabric = InferenceFabric::default_from_env();
+        assert!(fabric.providers.contains_key("sambanova"));
+        assert_eq!(
+            fabric
+                .models
+                .iter()
+                .find(|m| m.provider == "sambanova")
+                .map(|m| m.id.as_str()),
+            Some("gpt-oss-120b")
+        );
+        assert!(PUBLIC_TIER_PROVIDERS.contains(&"sambanova"));
+    }
+
+    #[tokio::test]
+    async fn sambanova_is_fenced_like_other_public_tiers() {
+        guard_on_for_test();
+        let mut fabric = provider_fabric(
+            "sambanova",
+            "https://api.sambanova.ai/v1",
+            sambanova_models(),
+        );
+        fabric.public.insert("sambanova".to_string());
+        assert!(!fabric.user_providers().contains(&"sambanova".to_string()));
+        let picks = |f: &InferenceFabric| -> Vec<String> {
+            f.select_for(&RequestRequirements::default())
+                .into_iter()
+                .map(|(m, _)| m.provider)
+                .collect()
+        };
+        assert!(!picks(&fabric).contains(&"sambanova".to_string()));
+        let closed = public_tier_gate(async { picks(&fabric) }).await;
+        assert!(!closed.contains(&"sambanova".to_string()));
+        let open = public_tier_gate(async {
+            open_public_tier_gate();
+            picks(&fabric)
+        })
+        .await;
+        assert!(open.contains(&"sambanova".to_string()));
     }
 
     /// A thorough answer ranks for quality: a connected account, then a

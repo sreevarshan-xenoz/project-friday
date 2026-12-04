@@ -16,12 +16,14 @@ pub struct Found {
 }
 
 /// A provider's own name in other tools, and FRIDAY's key and model prefix.
-const PROVIDERS: [(&str, &str, &str); 8] = [
+const PROVIDERS: [(&str, &str, &str); 10] = [
     ("openrouter", "OPENROUTER_API_KEY", "openrouter"),
     ("groq", "GROQ_API_KEY", "groq"),
     ("google", "GEMINI_API_KEY", "gemini"),
     ("gemini", "GEMINI_API_KEY", "gemini"),
     ("cerebras", "CEREBRAS_API_KEY", "cerebras"),
+    ("ollama-cloud", "OLLAMA_API_KEY", "ollama-cloud"),
+    ("sambanova", "SAMBANOVA_API_KEY", "sambanova"),
     ("opencode", "OPENCODE_API_KEY", "opencode-zen"),
     ("nvidia", "NVIDIA_NIM_API_KEY", "nvidia"),
     ("zhipuai", "ZHIPU_API_KEY", "zhipu"),
@@ -320,6 +322,8 @@ mod tests {
         let vars = [
             ("GROQ_API_KEY", "gsk_example0123456789"),
             ("GOOGLE_API_KEY", "AIzaExample0123456789"),
+            ("OLLAMA_API_KEY", "ollama_example012345"),
+            ("SAMBANOVA_API_KEY", "sn_example0123456789"),
             ("AWS_SECRET_ACCESS_KEY", "notours0123456789"),
             ("OPENROUTER_API_KEY", "short"),
         ]
@@ -328,6 +332,14 @@ mod tests {
             .into_iter()
             .map(|f| f.name)
             .collect();
-        assert_eq!(names, ["GROQ_API_KEY", "GEMINI_API_KEY"]);
+        assert_eq!(
+            names,
+            [
+                "GROQ_API_KEY",
+                "GEMINI_API_KEY",
+                "OLLAMA_API_KEY",
+                "SAMBANOVA_API_KEY"
+            ]
+        );
     }
 }
