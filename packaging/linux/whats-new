@@ -2,6 +2,15 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.22.0
+- FRIDAY's default voice is now Linnet: a small, natural voice that starts speaking in a fraction of a second and uses far less memory than before. Kokoro and the other voices are still there (friday voice).
+- Natural turn-taking: FRIDAY waits when you pause in the middle of a sentence and ignores a short "mm-hm" while it speaks (switch: natural-turns).
+- On the phone: a pet card that shows your desktop pet and lets you pet it, a "What FRIDAY did" list with an Undo for file changes, and cards for when you walk away (how many agents are still running) and when you come back (what FRIDAY did meanwhile). Each has its own switch; none shows text from your computer, only counts.
+- Questions that need a yes now show the exact thing on the phone and in agent cards (up to four lines, secrets blanked). A change FRIDAY made without asking that then failed is no longer listed as done.
+- friday export writes your memory, preferences, saved answers and question history to one readable file (switch: readable-export).
+- More free model options: Ollama cloud, SambaNova, Cloudflare Workers AI and a last-resort public fallback, all opt-in and for typed questions only.
+- An optional AI companion, off until you turn it on (friday feature ai-companion on): friday companion installs and runs Riko, AIRI or Utsuwa from pinned, checksum-verified downloads, and points to Open-LLM-VTuber. They use their own keys and may talk to online services.
+- Missions, agent runs and reports say what stage they are at and what checked them (switch: evidence-labels), and friday memory refused says why FRIDAY chose not to remember something.
 ## 0.21.0
 - Mote, the first pet, is now called Cookie. If you had Mote, you keep it: your setting, its mood and its family carry over, and friday shell pet mote still works.
 - After you retry an answer (Ask again or Try another model), an Earlier answer button brings back the one before it, and Newer answer goes forward again. Nothing is saved to disk, and private answers are never kept (switch: keep-earlier-answer).
