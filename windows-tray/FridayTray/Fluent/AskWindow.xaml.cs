@@ -27,6 +27,8 @@ public partial class AskWindow : Window
 
     private readonly IReadOnlyList<string> _history;
     private readonly List<Border> _rows = [];
+    private readonly bool _starterEnabled;
+    private IReadOnlyList<string> _suggested = [];
     private int _index = -1;
     private bool _wasActive;
     private bool _done;
@@ -38,6 +40,7 @@ public partial class AskWindow : Window
     {
         InitializeComponent();
         _history = history;
+        _starterEnabled = kind == AskKind.Plain && StarterChipsEnabled();
 
         switch (kind)
         {
@@ -95,6 +98,7 @@ public partial class AskWindow : Window
             Input.Focus();
             Keyboard.Focus(Input);
         };
+        RefreshStarterChips();
     }
 
     /// <summary>Agents' folders, for the folder chip (null: agents are off).</summary>
@@ -118,11 +122,13 @@ public partial class AskWindow : Window
     {
         init
         {
+            _suggested = value;
             foreach (var s in value)
                 AddRow(s);
             Quick.Visibility = _rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             if (_rows.Count > 0)
                 Keys.Text = "↑↓ suggestions, then recent questions   ·   ↵ ask   ·   esc close";
+            RefreshStarterChips();
         }
     }
 
@@ -138,6 +144,7 @@ public partial class AskWindow : Window
         var empty = Input.Text.Length == 0;
         Placeholder.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         EnterKey.BeginAnimation(OpacityProperty, new DoubleAnimation(empty ? 0 : 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = Motion.Out });
+        RefreshStarterChips();
     }
 
     private void OnKey(object sender, KeyEventArgs e)
@@ -213,6 +220,55 @@ public partial class AskWindow : Window
     }
 
     // ---- look ----
+
+    private static bool StarterChipsEnabled()
+    {
+        try { return AppSettings.FeatureOn(EnvFile.Load(Paths.ForCurrentUser().EnvFile), "starter-chips"); }
+        catch (Exception) { return true; }
+    }
+
+    private void RefreshStarterChips()
+    {
+        var chips = _starterEnabled
+            ? StarterChips.For(_suggested, Input.Text.Length == 0)
+            : [];
+        if (chips.Count == 0)
+        {
+            StarterRow.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (StarterRow.Children.Count == 0)
+        {
+            foreach (var text in chips)
+                StarterRow.Children.Add(MakeStarterChip(text));
+        }
+        StarterRow.Visibility = Visibility.Visible;
+    }
+
+    private Border MakeStarterChip(string text)
+    {
+        var chip = new Border
+        {
+            Style = (Style)FindResource("Chip"),
+            Cursor = System.Windows.Input.Cursors.Hand,
+            Margin = new Thickness(0, 0, 6, 4),
+            Child = new TextBlock
+            {
+                Text = text,
+                FontSize = 12,
+                Foreground = Resource("Subtext"),
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+        chip.MouseEnter += (_, _) => chip.Background = new SolidColorBrush(Hover);
+        chip.MouseLeave += (_, _) => chip.ClearValue(Border.BackgroundProperty);
+        chip.MouseLeftButtonUp += (_, _) =>
+        {
+            Input.Text = text;
+            Finish(true);
+        };
+        return chip;
+    }
 
     private void ShowContext(SymbolRegular icon, string text, Brush color)
     {
