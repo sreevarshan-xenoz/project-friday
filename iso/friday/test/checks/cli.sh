@@ -2937,6 +2937,66 @@ bash "$F" feature panic-key off >/dev/null; pn toggle >/dev/null
 [ ! -e "$PF" ] && pass "with panic-key off the key does nothing" || fail "the key worked while switched off"
 bash "$F" feature panic-key on >/dev/null; rm -f "$PF"
 
+echo "panic drill"
+PD="$W/panic-drill"
+rm -rf "$PD"; mkdir -p "$PD/state/friday/agents" "$PD/empty" "$PD/run" "$PD/bin" "$PD/bad-bin" "$PD/bad-phone"
+printf '#!/bin/sh\n[ "$1" = devices ] && echo '\''{"api":1,"devices":[{"id":"placeholder-phone-1"}],"server_running":true}'\'' && exit 0\nexit 0\n' >"$PD/bin/friday-mobile"
+printf '#!/bin/sh\nexit 1\n' >"$PD/bin/pgrep"
+printf '#!/bin/bash\necho "pkill $*" >>%q\n' "$LOG" >"$PD/bin/pkill"
+chmod +x "$PD/bin"/*
+printf '%s\n' '{"id":"r111111","agent":"opencode","folder":"/placeholder/project-a","request":"PLACEHOLDER_RUN_REQ_1","task":"PLACEHOLDER_RUN_TASK_1","status":"running","started":1}' >"$PD/state/friday/agents/r111111.json"
+printf '%s\n' '{"id":"r222222","agent":"codex","folder":"/placeholder/project-b","request":"PLACEHOLDER_RUN_REQ_2","task":"PLACEHOLDER_RUN_TASK_2","status":"waiting_for_you","started":2,"pending":{"step":"PLACEHOLDER_PENDING_CMD","why":"placeholder"}}' >"$PD/state/friday/agents/r222222.json"
+printf '%s\n' '{"id":"r333333","agent":"opencode","folder":"/placeholder/project-c","request":"done","task":"done","status":"done","started":3}' >"$PD/state/friday/agents/r333333.json"
+printf '%s\n' '{"tasks":[{"id":"t1","goal":"PLACEHOLDER_MISSION_GOAL","trigger":{"kind":"every","minutes":60},"paused":false,"mission":{"notes":[]}},{"id":"t2","goal":"PLACEHOLDER_TASK_GOAL","trigger":{"kind":"every","minutes":30},"paused":false,"mission":null},{"id":"t3","goal":"paused","trigger":{"kind":"every","minutes":30},"paused":true,"mission":{"notes":[]}}]}' >"$PD/state/friday/standing.json"
+printf '%s\n' '{"status":"running","current":{"active":true,"goal":"PLACEHOLDER_ACTIVE_GOAL"}}' >"$PD/state/friday/state.json"
+: >"$LOG"
+out=$(XDG_STATE_HOME="$PD/state" XDG_RUNTIME_DIR="$PD/run" PATH="$PD/bin:$PATH" STUB_INACTIVE= bash "$F" panic drill 2>&1); rc=$?
+[ "$rc" -eq 0 ] && pass "panic drill succeeds when all parts are reachable" || fail "panic drill exited $rc: $out"
+contains "drill lists daemon" "$out" "daemon: would stop"
+contains "drill lists active goal" "$out" "goals: 1 would stop"
+contains "drill lists active agent runs" "$out" "agent runs: 2 would stop"
+contains "drill lists active missions" "$out" "missions: 1 would stop"
+contains "drill lists active standing tasks" "$out" "standing tasks: 1 would stop"
+contains "drill lists voice listening" "$out" "voice: would stop listening"
+contains "drill lists phone link reachable" "$out" "phone link: reachable"
+contains "drill gives reachable verdict" "$out" "the kill switch would reach everything it should"
+if grep -qE 'PLACEHOLDER_|/placeholder/|placeholder-phone-1|r111111|r222222' <<<"$out"; then
+  fail "panic drill leaked commands, paths, titles or ids"
+else
+  pass "panic drill prints counts and kinds only"
+fi
+if [ -f "$PD/state/friday/agents/r111111.json" ] && grep -q '"status":"running"' "$PD/state/friday/agents/r111111.json" && [ -f "$PD/state/friday/standing.json" ] && [ ! -e "$PD/state/friday/panic" ]; then
+  pass "panic drill leaves planted markers intact and writes no panic marker"
+else
+  fail "panic drill changed state files or wrote panic marker"
+fi
+if grep -qE 'systemctl --user stop|watch stop|say --stop|^pkill ' "$LOG"; then
+  fail "panic drill ran a stop/kill command: $(cat "$LOG")"
+else
+  pass "panic drill ran no stop or kill commands"
+fi
+
+out_idle=$(XDG_STATE_HOME="$PD/empty" XDG_RUNTIME_DIR="$PD/run" PATH="$PD/bin:$PATH" STUB_INACTIVE=1 bash "$F" panic drill 2>&1); rc=$?
+[ "$rc" -eq 0 ] && pass "panic drill succeeds when idle" || fail "idle panic drill exited $rc"
+contains "idle drill reports no agent runs" "$out_idle" "agent runs: none running"
+contains "idle drill reports no missions" "$out_idle" "missions: none running"
+contains "idle drill reports voice none running" "$out_idle" "voice: none running"
+contains "idle drill reports phone link off" "$out_idle" "phone link: off"
+
+printf '#!/bin/bash\n[[ "$*" == *show-environment* ]] && exit 1\nexit 0\n' >"$PD/bad-bin/systemctl"; chmod +x "$PD/bad-bin/systemctl"
+out_bad=$(XDG_STATE_HOME="$PD/empty" XDG_RUNTIME_DIR="$PD/run" PATH="$PD/bad-bin:$PD/bin:$PATH" bash "$F" panic drill 2>&1); rc=$?
+[ "$rc" -ne 0 ] && pass "panic drill fails when systemd is unreachable" || fail "panic drill did not fail when systemd unreachable"
+contains "unreachable verdict names first unreachable part" "$out_bad" "could not reach daemon:"
+
+printf '#!/bin/sh\nexit 1\n' >"$PD/bad-phone/friday-mobile"; chmod +x "$PD/bad-phone/friday-mobile"
+out_bad_phone=$(XDG_STATE_HOME="$PD/empty" XDG_RUNTIME_DIR="$PD/run" PATH="$PD/bad-phone:$PD/bin:$PATH" STUB_INACTIVE= bash "$F" panic drill 2>&1); rc=$?
+[ "$rc" -ne 0 ] && pass "panic drill fails when phone link does not answer" || fail "panic drill did not fail on unreachable phone"
+contains "unreachable phone verdict names phone link" "$out_bad_phone" "could not reach phone link:"
+
+bash "$F" feature panic-drill off >/dev/null
+contains "panic-drill switch off disables drill" "$(XDG_STATE_HOME="$PD/empty" XDG_RUNTIME_DIR="$PD/run" bash "$F" panic drill 2>&1)" "turned off"
+bash "$F" feature panic-drill on >/dev/null
+
 echo "cancel"
 : >"$LOG"
 out=$(HAVE_GOAL=1 bash "$F" cancel 2>&1); rc=$?
