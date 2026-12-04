@@ -6670,8 +6670,12 @@ mod tests {
         let result = payload["result"].as_object().expect("result object");
         assert_eq!(result["kind"], "text");
         let text = result["text"].as_str().unwrap_or_default();
+        // The tool's output is capped, so a growing src/ can push Cargo.toml
+        // past the cap: a real tree is what counts, not one particular file.
         assert!(
-            text.contains("tree") && text.contains("Cargo.toml"),
+            text.contains("tree")
+                && text.contains("is_dir")
+                && (text.contains("Cargo.toml") || text.contains("src")),
             "the result is a real directory tree: {text}"
         );
     }
