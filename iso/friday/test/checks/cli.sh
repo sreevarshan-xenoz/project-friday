@@ -1897,6 +1897,16 @@ for sub in install start stop; do
   contains "companion $sub says turned off" "$out" "turned off"
   contains "companion $sub shows how to turn on" "$out" "friday feature ai-companion on"
 done
+for cname in airi utsuwa; do
+  refuse "companion $cname install refuses when off" env XDG_DATA_HOME="$CD" bash "$F" companion install "$cname"
+  refuse "companion $cname start refuses when off" env XDG_DATA_HOME="$CD" bash "$F" companion start "$cname"
+  refuse "companion $cname stop refuses when off" env XDG_DATA_HOME="$CD" bash "$F" companion stop "$cname"
+done
+out_badname=$(XDG_DATA_HOME="$CD" bash "$F" companion install unknown-comp 2>&1 || true)
+refuse "companion: unknown name refuses" env XDG_DATA_HOME="$CD" bash "$F" companion install unknown-comp
+for cname in riko airi utsuwa vtuber; do
+  contains "companion: unknown name lists $cname" "$out_badname" "$cname"
+done
 bash "$F" feature ai-companion on >/dev/null
 contains "ai-companion turns on" "$(bash "$F" feature ai-companion status)" "ai-companion: on"
 refuse "companion: wrong checksum refuses" env XDG_DATA_HOME="$CD/bad" FRIDAY_COMPANION_TARBALL="$CT/good.tar.gz" FRIDAY_COMPANION_SHA256="0000000000000000000000000000000000000000000000000000000000000000" bash "$F" companion install
@@ -1928,6 +1938,10 @@ contains "companion: status shows installed" "$out_stat" "installed"
 contains "companion: status shows pinned commit" "$out_stat" "3ac7a9253e5da2fc525d98c3ca942c8042b95410"
 contains "companion: status shows switch on" "$out_stat" "Switch: on"
 contains "companion: status shows .env yes" "$out_stat" ".env: yes"
+contains "companion: status lists riko" "$out_stat" "riko:"
+contains "companion: status lists airi" "$out_stat" "airi:"
+contains "companion: status lists utsuwa" "$out_stat" "utsuwa:"
+contains "companion: status lists vtuber as docs link only" "$out_stat" "vtuber: docs link only"
 XDG_DATA_HOME="$CD" bash "$F" companion start >"$CT/start.log" 2>&1 &
 spid=$!; for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$CD/friday/riko/.pid" ] && break; sleep 0.1; done
 [ -s "$CD/friday/riko/.pid" ] && pass "companion: start records pid file" || fail "companion: start did not record pid file"
@@ -1941,6 +1955,63 @@ contains "companion: remove names target folder" "$out_rem" "$CD/friday/riko"
 all_out="$out_nouv$out_inst$out_stat$out_stop$out_rem$(cat "$CT/start.log" 2>/dev/null || true)"
 [[ "$all_out" != *"fk-test-placeholder-0000"* ]] && pass "companion: .env contents absent from every output" || fail "companion: leaked .env contents"
 rm -f "$S/uv"; [ -e "$S/uv.keep" ] && mv "$S/uv.keep" "$S/uv"
+cat >"$CT/fake.AppImage" <<'APPI'
+#!/bin/sh
+echo "appimage running"
+sleep 30
+APPI
+acsum=$(sha256sum "$CT/fake.AppImage" | cut -d' ' -f1)
+for cname in airi utsuwa; do
+  refuse "companion $cname: wrong checksum refuses" env XDG_DATA_HOME="$CD/bad" FRIDAY_COMPANION_APPIMAGE="$CT/fake.AppImage" FRIDAY_COMPANION_SHA256="0000000000000000000000000000000000000000000000000000000000000000" bash "$F" companion install "$cname"
+  [ ! -e "$CD/bad/friday/$cname" ] && pass "companion $cname: wrong checksum installs nothing" || fail "companion $cname: wrong checksum left files behind"
+done
+# Size printed before download (stub curl fails so nothing downloads).
+[ -e "$S/curl" ] && mv "$S/curl" "$S/curl.keep"
+cat >"$S/curl" <<'CURLEOF'
+#!/bin/sh
+exit 1
+CURLEOF
+chmod +x "$S/curl"
+out_airi_dl=$(XDG_DATA_HOME="$CD/dl" bash "$F" companion install airi 2>&1 || true)
+contains "companion airi: says size before downloading" "$out_airi_dl" "583 MB"
+out_utsuwa_dl=$(XDG_DATA_HOME="$CD/dl" bash "$F" companion install utsuwa 2>&1 || true)
+contains "companion utsuwa: says size before downloading" "$out_utsuwa_dl" "153 MB"
+rm -f "$S/curl"; [ -e "$S/curl.keep" ] && mv "$S/curl.keep" "$S/curl"
+# Install, start, stop (only its own recorded PID), and remove (only its own folder).
+for cname in airi utsuwa; do
+  out_ai=$(XDG_DATA_HOME="$CD" FRIDAY_COMPANION_APPIMAGE="$CT/fake.AppImage" FRIDAY_COMPANION_SHA256="$acsum" bash "$F" companion install "$cname" 2>&1)
+  contains "companion $cname: install verifies checksum" "$out_ai" "checksum verified"
+  expect "companion $cname: AppImage executable" test -x "$CD/friday/$cname/$cname.AppImage"
+done
+out_stat_all=$(XDG_DATA_HOME="$CD" bash "$F" companion status 2>&1)
+contains "companion: status shows airi installed" "$out_stat_all" "airi: installed"
+contains "companion: status shows utsuwa installed" "$out_stat_all" "utsuwa: installed"
+XDG_DATA_HOME="$CD" bash "$F" companion start airi >"$CT/airi.log" 2>&1 &
+apid=$!; for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$CD/friday/airi/.pid" ] && break; sleep 0.1; done
+XDG_DATA_HOME="$CD" bash "$F" companion start utsuwa >"$CT/utsuwa.log" 2>&1 &
+upid=$!; for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$CD/friday/utsuwa/.pid" ] && break; sleep 0.1; done
+[ -s "$CD/friday/airi/.pid" ] && pass "companion airi: start records pid file" || fail "companion airi: missing pid file"
+[ -s "$CD/friday/utsuwa/.pid" ] && pass "companion utsuwa: start records pid file" || fail "companion utsuwa: missing pid file"
+utsuwa_rec_pid=$(cat "$CD/friday/utsuwa/.pid" 2>/dev/null || true)
+out_stop_airi=$(XDG_DATA_HOME="$CD" bash "$F" companion stop airi 2>&1)
+contains "companion airi: stop stops by pid" "$out_stop_airi" "Stopped AI companion"
+wait "$apid" 2>/dev/null || true
+[ ! -e "$CD/friday/airi/.pid" ] && pass "companion airi: stop clears pid file" || fail "companion airi: pid file remained"
+kill -0 "$utsuwa_rec_pid" 2>/dev/null && pass "companion airi: stop leaves utsuwa PID alive" || fail "companion airi: stop killed utsuwa PID"
+XDG_DATA_HOME="$CD" bash "$F" companion stop utsuwa >/dev/null 2>&1
+wait "$upid" 2>/dev/null || true
+[ ! -e "$CD/friday/utsuwa/.pid" ] && pass "companion utsuwa: stop clears pid file" || fail "companion utsuwa: pid file remained"
+XDG_DATA_HOME="$CD" bash "$F" companion remove airi >/dev/null 2>&1
+[ ! -e "$CD/friday/airi" ] && pass "companion airi: remove deletes airi folder" || fail "companion airi: folder remained"
+[ -x "$CD/friday/utsuwa/utsuwa.AppImage" ] && pass "companion airi: remove leaves utsuwa folder" || fail "companion airi: remove deleted utsuwa"
+XDG_DATA_HOME="$CD" bash "$F" companion remove utsuwa >/dev/null 2>&1
+[ ! -e "$CD/friday/utsuwa" ] && pass "companion utsuwa: remove deletes utsuwa folder" || fail "companion utsuwa: folder remained"
+for vsub in install start stop remove; do
+  out_vt=$(XDG_DATA_HOME="$CD" bash "$F" companion "$vsub" vtuber 2>&1)
+  contains "companion vtuber $vsub: prints link" "$out_vt" "https://github.com/Open-LLM-VTuber/Open-LLM-VTuber"
+  contains "companion vtuber $vsub: prints uv sync note" "$out_vt" "follow its README to set it up (uv sync); FRIDAY does not install, run or update it"
+  [ ! -e "$CD/friday/vtuber" ] && pass "companion vtuber $vsub: creates no files" || fail "companion vtuber $vsub: created files"
+done
 bash "$F" feature ai-companion off >/dev/null
 contains "ai-companion turns off again" "$(bash "$F" feature ai-companion status)" "ai-companion: off"
 out_rem_off=$(XDG_DATA_HOME="$CD/nouv" bash "$F" companion remove 2>&1)
