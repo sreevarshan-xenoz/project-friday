@@ -1,0 +1,21 @@
+name: Idea or request
+description: Something FRIDAY could do, or do better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: What would you like FRIDAY to do?
+      description: Say what you are trying to get done, not how to build it.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: What do you do today instead?
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Where would you use it?
+      multiple: true
+      options: [Linux (FRIDAY OS), Linux (Arch package), Windows (MSI), Phone app]
