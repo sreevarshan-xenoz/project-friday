@@ -99,6 +99,7 @@ pub mod show_me;
 pub mod slow;
 pub mod speech;
 pub mod standing;
+pub mod stop_detail;
 pub mod system_tool;
 pub mod thoughts;
 pub mod tidy;

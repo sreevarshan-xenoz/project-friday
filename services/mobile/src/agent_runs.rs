@@ -345,30 +345,63 @@ pub(crate) fn phone_question(agent: &str, why: &str, what: &str) -> String {
     format!("{agent} wants your OK. It {why}: {what}")
 }
 
-/// Asks the owner's phone (`<bin> ask --wait <secs> <question>`, args, never
-/// a shell) and writes its Yes or No as the person's answer to run `id`. No
-/// answer, or no phone set up to answer, writes nothing. Aborting the task
-/// kills the ask.
+/// Asks the owner's phone (`<bin> ask --wait <secs> [--stop <kind> --detail <line>...] <question>`,
+/// args, never a shell) and writes its Yes or No as the person's answer to run
+/// `id`. No answer, or no phone set up to answer, writes nothing. Aborting the
+/// task kills the ask. Falls back to plain `ask` when an older phone CLI rejects
+/// `--stop`.
 fn ask_phone(
     bin: PathBuf,
     dir: PathBuf,
     id: String,
     question: String,
+    stop: Option<crate::stop_detail::StopDetail>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let out = tokio::process::Command::new(&bin)
-            .arg("ask")
-            .arg("--wait")
-            .arg(PERSON_TIMEOUT.as_secs().min(3600).to_string())
-            .arg(&question)
+        let wait_secs = PERSON_TIMEOUT.as_secs().min(3600).to_string();
+        let masked_question = crate::stop_detail::mask_stop_text(&question);
+        let mut cmd = tokio::process::Command::new(&bin);
+        cmd.arg("ask").arg("--wait").arg(&wait_secs);
+        if let Some(stop) = &stop {
+            cmd.arg("--stop").arg(stop.kind.as_str());
+            for line in &stop.details {
+                if line.starts_with('-') {
+                    cmd.arg(format!("--detail={line}"));
+                } else {
+                    cmd.arg("--detail").arg(line);
+                }
+            }
+        }
+        let out = cmd
+            .arg(&masked_question)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
             .kill_on_drop(true)
-            .status()
+            .output()
             .await;
+        let out = match out {
+            Ok(o)
+                if stop.is_some()
+                    && o.status.code() == Some(2)
+                    && is_unknown_flag_err(&o.stderr) =>
+            {
+                tokio::process::Command::new(&bin)
+                    .arg("ask")
+                    .arg("--wait")
+                    .arg(&wait_secs)
+                    .arg(&masked_question)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .kill_on_drop(true)
+                    .output()
+                    .await
+            }
+            other => other,
+        };
         // friday-mobile ask: 0 yes, 1 no, anything else no answer.
-        match out.ok().and_then(|s| s.code()) {
+        match out.ok().and_then(|o| o.status.code()) {
             Some(0) => {
                 let _ = answer(&dir, &id, true);
             }
@@ -378,6 +411,14 @@ fn ask_phone(
             _ => {}
         }
     })
+}
+
+fn is_unknown_flag_err(stderr: &[u8]) -> bool {
+    let err = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    err.contains("unexpected argument")
+        || err.contains("unrecognized")
+        || err.contains("unknown option")
+        || err.contains("found argument")
 }
 
 /// Writes the person's answer to a waiting step (`friday agents allow <id>`).
@@ -737,6 +778,35 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
         }
     }
 
+    /// Diff or content from an ACP permission request, for overwrite stop cards.
+    fn edit_context_from_acp(tool_call: &Value) -> Option<crate::stop_detail::EditContext> {
+        if let Some(items) = tool_call["content"].as_array() {
+            for item in items {
+                if item["type"].as_str() == Some("diff") {
+                    if let (Some(old), Some(new)) =
+                        (item["oldText"].as_str(), item["newText"].as_str())
+                    {
+                        return Some(crate::stop_detail::EditContext::replace(old, new));
+                    }
+                }
+            }
+        }
+        let raw = &tool_call["rawInput"];
+        let old = ["old_string", "oldText", "OldText"]
+            .iter()
+            .find_map(|k| raw[*k].as_str());
+        let new = ["new_string", "newText", "NewText"]
+            .iter()
+            .find_map(|k| raw[*k].as_str());
+        if let (Some(o), Some(n)) = (old, new) {
+            return Some(crate::stop_detail::EditContext::replace(o, n));
+        }
+        if let Some(content) = raw["content"].as_str().or_else(|| raw["Content"].as_str()) {
+            return Some(crate::stop_detail::EditContext::content(content));
+        }
+        None
+    }
+
     /// Decides a permission request: by the rules, else by the person.
     async fn permission(&mut self, params: &Value) -> Value {
         let call = &params["toolCall"];
@@ -746,7 +816,12 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
             one_time(&options, "reject_once"),
         );
         let allowed = self
-            .decide_step(&describe(call), &step_from_acp(call), allow.is_some())
+            .decide_step_with(
+                &describe(call),
+                &step_from_acp(call),
+                allow.is_some(),
+                Self::edit_context_from_acp(call),
+            )
             .await;
         match if allowed { allow } else { reject } {
             Some(id) => json!({"outcome": {"outcome": "selected", "optionId": id}}),
@@ -757,7 +832,13 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
     /// Decides one step: by the rules, else by the person. `can_allow` is
     /// false when the agent offers no way to allow it just this once.
     /// Records who decided.
-    pub(crate) async fn decide_step(&mut self, what: &str, step: &Step, can_allow: bool) -> bool {
+    pub(crate) async fn decide_step_with(
+        &mut self,
+        what: &str,
+        step: &Step,
+        can_allow: bool,
+        edit_ctx: Option<crate::stop_detail::EditContext>,
+    ) -> bool {
         self.pause_if_taken().await;
         let why = match agent_policy::decide(step, self.rec.run.workdir()) {
             Decision::Allow if can_allow => {
@@ -779,7 +860,9 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
                 return false;
             }
         };
-        let allowed = self.ask_person(what, &why).await && can_allow;
+        let stop =
+            crate::stop_detail::for_agent_step(step, self.rec.run.workdir(), edit_ctx.as_ref());
+        let allowed = self.ask_person(what, &why, stop).await && can_allow;
         if allowed {
             self.rec.run.approved_by_you += 1;
             self.rec
@@ -827,7 +910,12 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
     }
 
     /// Pauses the run until the person answers, or rejects after a while.
-    async fn ask_person(&mut self, what: &str, why: &str) -> bool {
+    async fn ask_person(
+        &mut self,
+        what: &str,
+        why: &str,
+        stop: Option<crate::stop_detail::StopDetail>,
+    ) -> bool {
         let id = self.rec.run.id.clone();
         // A phone's answer that came just after an earlier step was decided
         // at the desk must not decide this one.
@@ -877,7 +965,7 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
                     if let Some(wait) = ladder_wait(&dir) {
                         tokio::time::sleep(wait).await;
                     }
-                    phone_app().map(|bin| AbortOnDrop(ask_phone(bin, dir, id, phone_text)))
+                    phone_app().map(|bin| AbortOnDrop(ask_phone(bin, dir, id, phone_text, stop)))
                 } else {
                     None
                 };
@@ -3967,7 +4055,7 @@ mod tests {
             // test forks: try again before calling it wrong.
             let mut got = None;
             for _ in 0..3 {
-                ask_phone(fake(code), dir.clone(), id.clone(), "q".into())
+                ask_phone(fake(code), dir.clone(), id.clone(), "q".into(), None)
                     .await
                     .unwrap();
                 got = std::fs::read_to_string(dir.join(format!("{id}.answer"))).ok();
@@ -3977,6 +4065,122 @@ mod tests {
             }
             assert_eq!(got.as_deref(), want, "exit {code}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ask_phone_sends_masked_stop_details_and_falls_back_on_old_cli() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("friday-phone-stop-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let bare = [
+            "bare", "Tok", "0123", "4567", "abcd", "efgh", "8901", "ijkl",
+        ]
+        .join("_");
+        let labelled = format!("{}={}", ["api", "key"].join("_"), bare);
+
+        let log = dir.join("argv.log");
+        let new_cli = dir.join("friday-mobile-new");
+        std::fs::write(
+            &new_cli,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> {}; done\nexit 0\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&new_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let id = "run-stop".to_string();
+        std::fs::write(dir.join(format!("{id}.json")), "{}").unwrap();
+        let stop = crate::stop_detail::StopDetail::new(
+            crate::stop_detail::StopKind::Send,
+            [
+                "Recipient: alice@example.com".to_string(),
+                format!("Subject: {bare}"),
+                "-old line".to_string(),
+                format!("Extra: {labelled}"),
+                "Line 5 dropped".to_string(),
+            ],
+        );
+        let q = format!(
+            "opencode wants your OK. It sends something: curl https://x.com/{bare} {labelled}"
+        );
+        for _ in 0..3 {
+            let _ = std::fs::remove_file(&log);
+            let _ = std::fs::remove_file(dir.join(format!("{id}.answer")));
+            ask_phone(
+                new_cli.clone(),
+                dir.clone(),
+                id.clone(),
+                q.clone(),
+                Some(stop.clone()),
+            )
+            .await
+            .unwrap();
+            if log.is_file() {
+                break;
+            }
+        }
+        let logged = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = logged.lines().collect();
+        assert_eq!(lines[0], "ask");
+        assert_eq!(lines[1], "--wait");
+        assert!(lines.contains(&"--stop"));
+        assert!(lines.contains(&"send"));
+        assert!(lines.contains(&"Recipient: alice@example.com"));
+        assert!(lines.contains(&"Subject: ***"));
+        assert!(lines.contains(&"--detail=-old line"));
+        assert!(!logged.contains(&bare), "bare token leaked: {logged}");
+        assert!(!logged.contains("Line 5 dropped"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join(format!("{id}.answer")))
+                .ok()
+                .as_deref(),
+            Some("allow")
+        );
+
+        // Older phone CLI that rejects --stop falls back to plain ask.
+        let old_log = dir.join("old-argv.log");
+        let old_cli = dir.join("friday-mobile-old");
+        std::fs::write(
+            &old_cli,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--stop\" ] && {{ echo \"error: unexpected argument '--stop' found\" >&2; exit 2; }}; done\nprintf '%s\\n' \"$*\" >> {}\nexit 0\n",
+                old_log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&old_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let id_old = "run-old".to_string();
+        std::fs::write(dir.join(format!("{id_old}.json")), "{}").unwrap();
+        for _ in 0..3 {
+            let _ = std::fs::remove_file(&old_log);
+            let _ = std::fs::remove_file(dir.join(format!("{id_old}.answer")));
+            ask_phone(
+                old_cli.clone(),
+                dir.clone(),
+                id_old.clone(),
+                "opencode wants your OK".into(),
+                Some(stop.clone()),
+            )
+            .await
+            .unwrap();
+            if old_log.is_file() {
+                break;
+            }
+        }
+        let old_logged = std::fs::read_to_string(&old_log).unwrap();
+        assert!(!old_logged.contains("--stop"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join(format!("{id_old}.answer")))
+                .ok()
+                .as_deref(),
+            Some("allow")
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

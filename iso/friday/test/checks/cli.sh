@@ -272,7 +272,8 @@ if [[ "\$*" == *gated* ]]; then
     printf '{\n "outcome": "failed",\n "error": "Confirm to run: %s",\n "needs_confirmation": {\n   "tool": "desktop",\n   "action": "%s",\n   "preview": "%s"\n }\n}\n' "\$act" "\$act" "\$GATED_PREVIEW"
   else
     if [ -n "\${GATED_QUOTED:-}" ]; then q=',\n   "quoted": true'; else q=''; fi
-    printf '{\n "outcome": "failed",\n "error": "Confirm to run: %s",\n "needs_confirmation": {\n   "tool": "terminal",\n   "action": "%s"%b\n }\n}\n' "\$act" "\$act" "\$q"
+    if [ -n "\${GATED_STOP:-}" ]; then st=",\n   \"stop\": \$GATED_STOP"; else st=''; fi
+    printf '{\n "outcome": "failed",\n "error": "Confirm to run: %s",\n "needs_confirmation": {\n   "tool": "terminal",\n   "action": "%s"%b%b\n }\n}\n' "\$act" "\$act" "\$q" "\$st"
   fi
   exit 3
 fi
@@ -3236,6 +3237,39 @@ start=$SECONDS; r=$(NS_ANSWER=run NS_DELAY=5 PD_ANSWER=yes conf)
 [[ "$(NS_ANSWER=run NS_DELAY=5 PD_ANSWER=no conf)" == cancel ]] && pass "confirm: the phone's No cancels" || fail "confirm: phone No"
 [[ "$(NS_ANSWER= PD_ANSWER=none conf)" == cancel ]] && pass "confirm: no answer anywhere is a cancel" || fail "confirm: no answer"
 contains "confirm: the phone is asked the exact action" "$(cat "$PD_LOG")" "FRIDAY wants to run: git push origin main"
+contains "confirm: hard stop passes --stop and --detail to the phone" "$(cat "$PD_LOG")" "--stop send --detail Recipient: origin main"
+# Non-hard-stop confirmations still work without --stop.
+: >"$PD_LOG"
+[[ "$(NS_ANSWER=run PD_ANSWER=none PATH="$CS:$PATH" friday_confirm "git status" "")" == run ]] \
+  && ! grep -q -- "--stop" "$PD_LOG" \
+  && pass "confirm: non-hard-stop sends no --stop" || fail "confirm: non-hard-stop sent --stop"
+# Structured stop masks labelled & bare secrets and caps at 4 lines of 120 chars.
+_fake_bare="$(printf '%s' 'tok_' 'Bare_' '0123_' '4567_' 'abcd_' 'efgh_' '8901_' 'ijkl')"
+_fake_label="$(printf '%s=%s' 'api_key' "$_fake_bare")"
+_long_line="Payee: $(printf 'p%.0s' {1..140})"
+: >"$PD_LOG"
+NS_ANSWER=run NS_DELAY=1 PD_ANSWER=none PATH="$CS:$PATH" friday_confirm "pay" "" "" true spend \
+  "Amount: \$49.00" "$_long_line" "Note: $_fake_label" "Url: https://x.com/$_fake_bare" "Line5" >/dev/null
+_pd_masked="$(cat "$PD_LOG")"
+if grep -qF "$_fake_bare" <<<"$_pd_masked"; then fail "confirm: bare token leaked to phone"
+elif grep -qF "Line5" <<<"$_pd_masked"; then fail "confirm: more than 4 detail lines sent"
+elif grep -q -- "--stop spend" <<<"$_pd_masked" && grep -q -- 'Note: api_key=\[secret masked\]' <<<"$_pd_masked" && grep -q -- 'https://x\.com/\*\*\*' <<<"$_pd_masked" && grep -q '…' <<<"$_pd_masked"; then
+  pass "confirm: structured stop masks secrets and caps lines"
+else
+  fail "confirm: structured stop check failed ($_pd_masked)"
+fi
+# Older phone CLI that rejects --stop falls back to plain ask.
+cat >"$CS/pocketdesk-old" <<'EOF2'
+#!/bin/sh
+echo "$*" >>"${PD_LOG:-/dev/null}"
+for a in "$@"; do [ "$a" = "--stop" ] && { echo "error: unexpected argument '--stop' found" >&2; exit 2; }; done
+echo yes; exit 0
+EOF2
+chmod +x "$CS/pocketdesk-old"
+mv "$CS/pocketdesk" "$CS/pocketdesk.bak"; mv "$CS/pocketdesk-old" "$CS/pocketdesk"
+: >"$PD_LOG"
+[[ "$(NS_ANSWER= PD_ANSWER=none conf)" == run ]] && pass "confirm: older phone CLI without --stop still works" || fail "confirm: older phone CLI failed"
+mv "$CS/pocketdesk.bak" "$CS/pocketdesk"
 # "yes" typed in the ask box answers it too; "no" cancels.
 start=$SECONDS; (NS_ANSWER= NS_DELAY=8 PD_ANSWER=none conf >"$W/conf.out") &
 sleep 1; said=$(bash "$F" ask "yes" 2>&1; cat "$LOG" | tail -n 3); wait

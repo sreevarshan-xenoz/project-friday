@@ -2322,7 +2322,12 @@ friday_chime() {
 }
 friday_confirm_pending() { echo "${XDG_STATE_HOME:-$HOME/.local/state}/friday/confirm-pending"; }
 friday_confirm() {
-  local action="$1" nid="${2:-}" preview="${3:-}" quoted="${4:-true}" t desk_pid phone_pid="" got="" pending
+  local action="$1" nid="${2:-}" preview="${3:-}" quoted="${4:-true}" stop_kind="${5:-}" t desk_pid phone_pid="" got="" pending
+  local -a raw_details=()
+  if [ "$#" -gt 5 ]; then
+    shift 5
+    raw_details=("$@")
+  fi
   t=$(mktemp -d) || return 1
   pending=$(friday_confirm_pending)
   # Its wait folder, the action, and who waits (a typed answer counts only
@@ -2364,7 +2369,157 @@ friday_confirm() {
   local pd
   if pd=$(friday_phone_app); then
     (
-      case "$("$pd" ask --wait 120 "FRIDAY wants to run: $action" 2>/dev/null)" in
+      _mask_line() {
+        local s="$1"
+        if command -v friday-ctl >/dev/null 2>&1; then
+          s=$(printf '%s' "$s" | friday-ctl mask - 2>/dev/null || printf '%s' "$s")
+        fi
+        printf '%s' "$s" | awk '
+          BEGIN { ORS = "" }
+          {
+            s = $0
+            gsub(/\t/, " ", s)
+            gsub(/[[:cntrl:]]/, "", s)
+            # Labelled secret fallback when friday-ctl is absent or minimal.
+            out = ""
+            while (match(s, /([Bb][Ee][Aa][Rr][Ee][Rr][ ]+|[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]=|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]=|[Tt][Oo][Kk][Ee][Nn]=|[Ss][Ee][Cc][Rr][Ee][Tt]=)[^[:space:]"'\'';,]+/)) {
+              pre = substr(s, 1, RSTART - 1)
+              m = substr(s, RSTART, RLENGTH)
+              eq = index(m, "=")
+              if (eq > 0) {
+                k = substr(m, 1, eq)
+                v = substr(m, eq + 1)
+              } else {
+                sp = index(m, " ")
+                k = substr(m, 1, sp)
+                while (substr(m, sp + 1, 1) == " ") { sp++; k = k " " }
+                v = substr(m, sp + 1)
+              }
+              if (v !~ /^\[secret/) {
+                m = k "[secret masked]"
+              }
+              out = out pre m
+              s = substr(s, RSTART + RLENGTH)
+            }
+            s = out s
+            # Bare token-like run: >=32 chars of [A-Za-z0-9_-] with >=1 letter and >=1 digit.
+            out = ""
+            while (match(s, /[A-Za-z0-9_-]+/)) {
+              out = out substr(s, 1, RSTART - 1)
+              tok = substr(s, RSTART, RLENGTH)
+              if (RLENGTH >= 32 && tok ~ /[A-Za-z]/ && tok ~ /[0-9]/) {
+                out = out "***"
+              } else {
+                out = out tok
+              }
+              s = substr(s, RSTART + RLENGTH)
+            }
+            res = out s
+            sub(/[[:space:]]+$/, "", res)
+            if (length(res) > 120) {
+              res = substr(res, 1, 119)
+              sub(/[[:space:]]+$/, "", res)
+              res = res "…"
+            }
+            print res
+          }
+        '
+      }
+      if [ -z "$stop_kind" ]; then
+        case "$action" in
+          "write "*)
+            _wp="${action#write }"
+            if [ -e "$_wp" ]; then
+              stop_kind="delete"
+              raw_details=("Path: $_wp")
+              if [ -f "$_wp" ]; then
+                _sz=$(wc -c < "$_wp" 2>/dev/null || true)
+                [ -z "$_sz" ] || raw_details+=("Size: ${_sz##* } bytes")
+              fi
+            fi
+            ;;
+          "system update"*)
+            stop_kind="install"
+            raw_details=("Command: pacman -Syu")
+            ;;
+          "system install "*)
+            _pkg="${action#system install }"; _pkg="${_pkg%% *}"
+            stop_kind="install"
+            raw_details=("Package: $_pkg" "Command: pacman -S --needed $_pkg")
+            ;;
+          "system remove "*)
+            _pkg="${action#system remove }"; _pkg="${_pkg%% *}"
+            stop_kind="delete"
+            raw_details=("Package: $_pkg" "Command: pacman -R $_pkg")
+            ;;
+          *)
+            _prog="${action%% *}"
+            _prog="${_prog##*/}"
+            case "$_prog" in
+              sudo|su|doas|pkexec|run0|systemctl|crontab)
+                stop_kind="install"
+                raw_details=("Command: $action")
+                ;;
+              pacman|yay|paru|apt|apt-get|dnf|zypper|flatpak|snap|brew|pip|pip3|pipx|gem|npm|pnpm|yarn|cargo|go)
+                if [[ "$action" == *" -S"* || "$action" == *" install"* || "$action" == *" i "* || "$action" == *" add "* || "$action" == *" upgrade"* ]]; then
+                  stop_kind="install"
+                  raw_details=("Command: $action")
+                fi
+                ;;
+              rm|rmdir|shred|unlink|mv|cp|dd|truncate|tee)
+                stop_kind="delete"
+                raw_details=("Command: $action")
+                ;;
+              git)
+                case "$action" in
+                  "git push"*)
+                    stop_kind="send"
+                    _rest="${action#git push}"
+                    _rest="${_rest# }"
+                    if [ -n "$_rest" ]; then
+                      raw_details=("Recipient: $_rest" "Command: $action")
+                    else
+                      raw_details=("Command: $action")
+                    fi
+                    ;;
+                  "git clean"*|"git reset --hard"*|"git checkout --"*)
+                    stop_kind="delete"
+                    raw_details=("Command: $action")
+                    ;;
+                esac
+                ;;
+              mail|sendmail|msmtp|mutt|swaks|scp|rsync|ssh|curl|wget)
+                stop_kind="send"
+                raw_details=("Command: $action")
+                ;;
+            esac
+            ;;
+        esac
+      fi
+      phone_q=$(_mask_line "FRIDAY wants to run: $action")
+      ask_args=(--wait 120)
+      if [ -n "$stop_kind" ]; then
+        ask_args+=(--stop "$stop_kind")
+        count=0
+        for raw_d in "${raw_details[@]}"; do
+          [ "$count" -lt 4 ] || break
+          cleaned_d=$(_mask_line "$raw_d")
+          [ -n "${cleaned_d//[[:space:]]/}" ] || continue
+          if [[ "$cleaned_d" == -* ]]; then
+            ask_args+=("--detail=$cleaned_d")
+          else
+            ask_args+=(--detail "$cleaned_d")
+          fi
+          count=$((count + 1))
+        done
+      fi
+      ask_args+=("$phone_q")
+      out=$("$pd" ask "${ask_args[@]}" 2>"$t/phone.err")
+      rc=$?
+      if [ "$rc" -eq 2 ] && [ -n "$stop_kind" ] && grep -qiE 'unexpected argument|unrecognized|unknown option|found argument' "$t/phone.err" 2>/dev/null; then
+        out=$("$pd" ask --wait 120 "$phone_q" 2>/dev/null)
+      fi
+      case "$out" in
         yes) echo run ;;
         no) echo cancel ;;
       esac
@@ -7839,7 +7994,7 @@ case "${1:-}" in
         sensitive_win=$(friday_sensitive_window "$sens_json")
       fi
       if [ -n "$sensitive_win" ] && ! $sens_seen && ! friday_local_ready; then
-        [ "$(friday_confirm "send what's in $sensitive_win to your AI provider")" = run ] || exit 0
+        [ "$(friday_confirm "send what's in $sensitive_win to your AI provider" "" "" true send "Recipient: AI provider" "Subject: what's in $sensitive_win")" = run ] || exit 0
       fi
     else
       sensitive_win=""
@@ -8520,6 +8675,11 @@ $offer"
     action_to_confirm=$(jq -r '.needs_confirmation.action // empty' <<<"$summary" 2>/dev/null || true)
     preview_to_confirm=$(jq -r '.needs_confirmation.preview // empty' <<<"$summary" 2>/dev/null || true)
     quoted_to_confirm=$(jq -r '.needs_confirmation.quoted == true' <<<"$summary" 2>/dev/null || echo true)
+    stop_kind_to_confirm=$(jq -r '.needs_confirmation.stop.kind // empty' <<<"$summary" 2>/dev/null || true)
+    stop_details_to_confirm=()
+    while IFS= read -r _d; do
+      [ -z "$_d" ] || stop_details_to_confirm+=("$_d")
+    done < <(jq -r '.needs_confirmation.stop.details[]? // empty' <<<"$summary" 2>/dev/null || true)
     if [ "$ctl_rc" -eq 3 ] && [ -n "$action_to_confirm" ]; then
       # A question before acting is not an answer to read out.
       if [ -n "${say_fd:-}" ]; then
@@ -8536,7 +8696,7 @@ $offer"
           action=run
           notify-send -a FRIDAY -- "FRIDAY ran it (you always allow this)" "$action_to_confirm"$'\n'"(friday always-allow list to change this)" 2>/dev/null || true
         else
-          action=$(friday_confirm "$action_to_confirm" "${nid:-}" "$preview_to_confirm" "$quoted_to_confirm")
+          action=$(friday_confirm "$action_to_confirm" "${nid:-}" "$preview_to_confirm" "$quoted_to_confirm" "$stop_kind_to_confirm" "${stop_details_to_confirm[@]}")
         fi
         case "$action" in
           run)

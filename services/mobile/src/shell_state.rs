@@ -106,6 +106,9 @@ pub struct NeedConfirmation {
     /// that may hold instructions: this always asks, whatever the autonomy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quoted: bool,
+    /// Structured detail for a hard-stop approval card on the paired phone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<crate::stop_detail::StopDetail>,
 }
 
 /// The live file-backed contract the shell reads.
@@ -706,6 +709,39 @@ mod tests {
         assert_eq!(nc.tool, "filesystem.write");
         assert_eq!(nc.action, "write notes.txt");
         assert_eq!(nc.preview.as_deref(), Some("Creates notes.txt (12 bytes)."));
+        assert_eq!(nc.stop, None);
+    }
+
+    #[test]
+    fn failed_goal_records_needs_confirmation_with_stop_detail() {
+        let s1 = apply_event(state(), &goal_event());
+        let failed = Event::new(
+            "goal.failed",
+            "planner",
+            serde_json::json!({
+                "error": "Confirm to run: rm notes.txt",
+                "needs_confirmation": {
+                    "tool": "terminal",
+                    "action": "rm notes.txt",
+                    "stop": {
+                        "kind": "delete",
+                        "details": ["Path: notes.txt", "Command: rm notes.txt"]
+                    }
+                }
+            }),
+        );
+        let s2 = apply_event(s1, &failed);
+        let last = s2.last_goal.expect("failed goal preserved");
+        let nc = last.needs_confirmation.expect("needs confirmation set");
+        let stop = nc.stop.expect("stop detail parsed");
+        assert_eq!(stop.kind, crate::stop_detail::StopKind::Delete);
+        assert_eq!(
+            stop.details,
+            vec![
+                "Path: notes.txt".to_string(),
+                "Command: rm notes.txt".to_string()
+            ]
+        );
     }
 
     #[test]
