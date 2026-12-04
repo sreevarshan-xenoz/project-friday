@@ -3,7 +3,7 @@
 //! Usage:
 //!   provider-qual                  # real mode: talks to the configured gateway
 //!   provider-qual --mock           # in-process mock, no gateway required
-//!   provider-qual --provider NAME  # omniroute (default) | ollama | llamacpp | openrouter | groq | cerebras | gemini | opengateway | sambanova | github-models | siliconflow | zhipu
+//!   provider-qual --provider NAME  # omniroute (default) | ollama | llamacpp | openrouter | groq | cerebras | ollama-cloud | gemini | opengateway | sambanova | github-models | siliconflow | zhipu
 //!   provider-qual --out DIR        # evidence pack directory
 //!   provider-qual --scenario ID    # run only the scenario with this id
 //!   provider-qual --replay PATH    # re-run the scenario recorded in PATH
@@ -136,6 +136,13 @@ fn build_target(provider: &str, mock: bool) -> (Target, String, String) {
             "llama3.3-70b",
             RoutingMode::Fast,
         ),
+        "ollama-cloud" => (
+            "ollama-cloud",
+            "https://ollama.com/v1".to_string(),
+            std::env::var("OLLAMA_API_KEY").unwrap_or_default(),
+            "glm-5.3-flash",
+            RoutingMode::Quality,
+        ),
         "gemini" => (
             "gemini",
             "https://generativelanguage.googleapis.com/v1beta/openai/".to_string(),
@@ -155,8 +162,10 @@ fn build_target(provider: &str, mock: bool) -> (Target, String, String) {
             "sambanova",
             std::env::var("SAMBA_BASE_URL")
                 .unwrap_or_else(|_| "https://api.sambanova.ai/v1".to_string()),
-            std::env::var("SAMBA_API_KEY").unwrap_or_default(),
-            "Meta-Llama-3.3-70B-Instruct",
+            std::env::var("SAMBANOVA_API_KEY")
+                .or_else(|_| std::env::var("SAMBA_API_KEY"))
+                .unwrap_or_default(),
+            "gpt-oss-120b",
             RoutingMode::Free,
         ),
         "github-models" => (
@@ -184,7 +193,7 @@ fn build_target(provider: &str, mock: bool) -> (Target, String, String) {
             RoutingMode::Free,
         ),
         other => panic!(
-            "unknown provider: {other} (supported: omniroute, ollama, llamacpp, openrouter, groq, cerebras, gemini, opengateway, sambanova, github-models, siliconflow, zhipu)"
+            "unknown provider: {other} (supported: omniroute, ollama, llamacpp, openrouter, groq, cerebras, ollama-cloud, gemini, opengateway, sambanova, github-models, siliconflow, zhipu)"
         ),
     };
 

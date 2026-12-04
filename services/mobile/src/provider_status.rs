@@ -54,6 +54,8 @@ pub fn display_name(id: &str) -> String {
         "nvidia-nim" => "NVIDIA NIM",
         "openrouter" => "OpenRouter",
         "cerebras" => "Cerebras",
+        "ollama-cloud" => "Ollama cloud",
+        "sambanova" => "SambaNova",
         "runcrate" => "Runcrate",
         "axforge" => "AxForge",
         "claude-code" => "Claude Code",
@@ -209,5 +211,11 @@ mod tests {
         let d = std::env::temp_dir().join(format!("friday-provstatus-{}", uuid::Uuid::new_v4()));
         let r = report(&d, now());
         assert!(r.starts_with("No provider has been asked yet."), "{r}");
+    }
+
+    #[test]
+    fn display_names_cover_ollama_cloud_and_sambanova() {
+        assert_eq!(display_name("ollama-cloud"), "Ollama cloud");
+        assert_eq!(display_name("sambanova"), "SambaNova");
     }
 }

@@ -679,6 +679,14 @@ bash "$F" feature free-tiers-everywhere off >/dev/null
 contains "with everywhere off, the list says the guard is on" "$(bash "$F" free-tiers list)" "Guard on"
 contains "and turning one on says so" "$(bash "$F" free-tiers on groq --yes 2>&1)" "only plain typed questions"
 bash "$F" feature free-tiers-everywhere on >/dev/null
+refuse "ollama-cloud is not a public free tier" bash "$F" free-tiers on ollama-cloud --yes
+refuse "sambanova free tier needs its key first" bash "$F" free-tiers on sambanova --yes
+echo "SAMBANOVA_API_KEY=placeholder-key" >>"$HOME/.config/friday/friday.env"
+out=$(bash "$F" free-tiers on sambanova --yes 2>&1)
+contains "turning sambanova on shows the red warning" "$out" "treat it as public"
+contains "and sambanova is listed on" "$(bash "$F" free-tiers list)" "sambanova   on"
+bash "$F" free-tiers off sambanova >/dev/null
+contains "and sambanova off is listed off" "$(bash "$F" free-tiers list)" "sambanova   off"
 out=$(bash "$F" free-tiers on apisfreellm --yes 2>&1)
 contains "apisfreellm needs no key and says it records IPs and prompts" "$out" "records each request's IP address"
 contains "and is listed on" "$(bash "$F" free-tiers list)" "apisfreellm on"
@@ -705,7 +713,7 @@ contains "and its flag is the file" "$(ls "$XDG_STATE_HOME/friday")" "quiet"
 contains "status says on" "$(bash "$F" quiet status)" "on"
 out=$(bash "$F" quiet toggle 2>&1); contains "toggle turns it off" "$out" "Quiet: off"
 [ ! -e "$XDG_STATE_HOME/friday/quiet" ] && pass "and the flag is gone" || fail "the quiet flag is still there"
-rm -f "$HOME/.config/friday/public-providers"; sed -i '/^GROQ_API_KEY=placeholder-key$/d; /^FREEINFERENCE_API_KEY=hyi-placeholder$/d' "$HOME/.config/friday/friday.env"
+rm -f "$HOME/.config/friday/public-providers"; sed -i '/^GROQ_API_KEY=placeholder-key$/d; /^SAMBANOVA_API_KEY=placeholder-key$/d; /^FREEINFERENCE_API_KEY=hyi-placeholder$/d' "$HOME/.config/friday/friday.env"
 rm -f "$S/qalc"
 shapes=$(bash -c 'source <(sed -n "/^friday_calc_expr() {/,/^}/p" "$1"); shift; for q in "$@"; do friday_calc_expr "$q" >/dev/null && printf "Y" || printf "."; done' _ "$F" \
   "2026-11-22" "123-456-7890" "192.0.2.1/24" "1.0.0-1" "24/7" "50/50" "--5 + 2" "10 - 3" "-40 c to f")
@@ -2795,6 +2803,11 @@ contains "a text-only provider leaves screen questions where they were" "$(cat "
 contains "all three keys kept" "$(grep -c '_API_KEY=' "$envf")" "3"
 expect "--only replaces every key" bash -c "echo AIzaSyTestKey_12345 | bash '$F' setup-ai --only gemini"
 if [[ $(grep -c '_API_KEY=' "$envf") == 1 ]]; then pass "--only leaves one key"; else fail "--only kept other keys"; fi
+expect "--keep-others accepts ollama-cloud key" bash -c "echo ollama_key_123 | bash '$F' setup-ai --keep-others ollama-cloud"
+contains "saves OLLAMA_API_KEY" "$(cat "$envf")" "OLLAMA_API_KEY=ollama_key_123"
+expect "--keep-others accepts sambanova key" bash -c "echo sn_key_12345 | bash '$F' setup-ai --keep-others sambanova"
+contains "saves SAMBANOVA_API_KEY" "$(cat "$envf")" "SAMBANOVA_API_KEY=sn_key_12345"
+contains "text-only providers keep screen context on gemini" "$(cat "$envf")" "FRIDAY_CONTEXT_PROVIDER=gemini"
 
 echo "voice (hold Super+Y)"
 export XDG_RUNTIME_DIR="$W/run"; mkdir -p "$XDG_RUNTIME_DIR"

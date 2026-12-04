@@ -118,10 +118,19 @@ judgment, so they hold the same. FRIDAY does not offer hosted "uncensored"
 services: nobody names an operator or terms for them, and they would see your
 questions.
 
+## Ollama cloud
+
+Ollama cloud (`friday setup-ai ollama-cloud`, using your own `OLLAMA_API_KEY`)
+has no free tier: it costs money per token on the person's own key, and Ollama
+says it keeps no prompt content (zero data retention). It is off unless the key
+is set.
+
 ## Public free models
 
-Groq, Cerebras, Gemini, NVIDIA NIM and OpenRouter's free models give out free
-keys, but their free tiers may keep or train on what is sent. Add a key with
+Groq, Cerebras, SambaNova, Gemini, NVIDIA NIM and OpenRouter's free models give out free
+keys, but their free tiers may keep or train on what is sent (SambaNova's free
+tier allows 20 requests and 200K tokens a day per model, with no written
+retention terms). Add a key with
 `friday setup-ai --keep-others groq`, then turn it on with
 `friday free-tiers on groq`: it says so in red first.
 
