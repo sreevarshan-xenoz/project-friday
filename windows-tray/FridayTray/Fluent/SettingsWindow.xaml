@@ -15,7 +15,7 @@
     </Grid.ColumnDefinitions>
 
     <!-- Sidebar: a darker pane of glass; the marker glides to the page you pick. -->
-    <Border Grid.Column="0" Background="#B80C0E12" BorderBrush="{StaticResource Hairline}" BorderThickness="0,0,1,0">
+    <Border Grid.Column="0" Background="{DynamicResource SidebarBg}" BorderBrush="{DynamicResource Hairline}" BorderThickness="0,0,1,0">
       <Grid Margin="12,48,12,16">
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto" />
@@ -23,19 +23,21 @@
         </Grid.RowDefinitions>
         <StackPanel Orientation="Horizontal" Margin="10,0,0,22">
           <Grid Width="18" Height="18" VerticalAlignment="Center">
-            <Ellipse Fill="{StaticResource Ember}" Opacity="0.22" />
-            <Ellipse Width="9" Height="9" Fill="{StaticResource EmberFill}" />
+            <Ellipse Fill="{DynamicResource Ember}" Opacity="0.22" />
+            <Ellipse Width="9" Height="9" Fill="{DynamicResource EmberFill}" />
           </Grid>
-          <TextBlock Text="FRIDAY" Margin="10,0,0,0" FontFamily="{StaticResource DisplayFont}" FontSize="16" FontWeight="SemiBold"
-                     Foreground="{StaticResource Text}" VerticalAlignment="Center" />
+          <TextBlock Text="FRIDAY" Margin="10,0,0,0" FontFamily="{StaticResource DisplayFont}" FontSize="{DynamicResource FontSizeIcon}" FontWeight="SemiBold"
+                     Foreground="{DynamicResource Text}" VerticalAlignment="Center" />
         </StackPanel>
-        <Grid Grid.Row="1">
-          <Border x:Name="Marker" Height="36" VerticalAlignment="Top" CornerRadius="8" Background="{StaticResource EmberTint}">
-            <Border.RenderTransform><TranslateTransform x:Name="MarkerMove" /></Border.RenderTransform>
-            <Border Width="3" Height="16" HorizontalAlignment="Left" Margin="0,0,0,0" CornerRadius="1.5" Background="{StaticResource Ember}" />
-          </Border>
-          <StackPanel x:Name="Nav" KeyboardNavigation.DirectionalNavigation="Cycle" />
-        </Grid>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Focusable="False">
+          <Grid>
+            <Border x:Name="Marker" Height="36" VerticalAlignment="Top" CornerRadius="8" Background="{DynamicResource EmberTint}">
+              <Border.RenderTransform><TranslateTransform x:Name="MarkerMove" /></Border.RenderTransform>
+              <Border Width="3" Height="16" HorizontalAlignment="Left" Margin="0,0,0,0" CornerRadius="1.5" Background="{DynamicResource Ember}" />
+            </Border>
+            <StackPanel x:Name="Nav" KeyboardNavigation.DirectionalNavigation="Cycle" />
+          </Grid>
+        </ScrollViewer>
       </Grid>
     </Border>
 
@@ -46,11 +48,11 @@
 
     <!-- What just happened ("Saved. FRIDAY restarted."): a toast that rises and fades. -->
     <Border x:Name="Toast" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,22"
-            CornerRadius="10" Padding="14,8" Background="#F2202329" BorderBrush="{StaticResource Hairline}" BorderThickness="1"
+            CornerRadius="10" Padding="14,8" Background="{DynamicResource ToastBg}" BorderBrush="{DynamicResource Hairline}" BorderThickness="1"
             Opacity="0" IsHitTestVisible="False">
       <StackPanel Orientation="Horizontal">
-        <ui:SymbolIcon Symbol="CheckmarkCircle24" FontSize="15" Foreground="{StaticResource Signal}" Margin="0,0,8,0" VerticalAlignment="Center" />
-        <TextBlock x:Name="ToastText" FontSize="13" Foreground="{StaticResource Text}" VerticalAlignment="Center" />
+        <ui:SymbolIcon Symbol="CheckmarkCircle24" FontSize="{DynamicResource FontSizeToastIcon}" Foreground="{DynamicResource Signal}" Margin="0,0,8,0" VerticalAlignment="Center" />
+        <TextBlock x:Name="ToastText" FontSize="{DynamicResource FontSizePair}" Foreground="{DynamicResource Text}" VerticalAlignment="Center" />
       </StackPanel>
     </Border>
 

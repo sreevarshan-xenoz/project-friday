@@ -9,6 +9,7 @@ using Brush = System.Windows.Media.Brush;
 using Button = System.Windows.Controls.Button;
 using Color = System.Windows.Media.Color;
 using ComboBox = System.Windows.Controls.ComboBox;
+using Control = System.Windows.Controls.Control;
 using HorizontalAlignment = System.Windows.HorizontalAlignment;
 using Brushes = System.Windows.Media.Brushes;
 using FontFamily = System.Windows.Media.FontFamily;
@@ -53,6 +54,7 @@ internal sealed partial class SettingsWindow : FluentWindow
     [
         ("Home", SymbolRegular.Home24),
         ("General", SymbolRegular.Settings24),
+        ("Appearance", SymbolRegular.Color24),
         ("Privacy", SymbolRegular.ShieldLock24),
         ("AI", SymbolRegular.BrainCircuit24),
         ("Local AI", SymbolRegular.HardDrive24),
@@ -85,7 +87,17 @@ internal sealed partial class SettingsWindow : FluentWindow
             _nav[name] = b;
             Nav.Children.Add(b);
         }
-        Closed += (_, _) => IsClosed = true;
+        void OnThemeChanged() => Dispatcher.BeginInvoke(() =>
+        {
+            if (!IsClosed && _current.Length > 0)
+                Show(_current, animate: false);
+        });
+        FluentApp.ThemeChanged += OnThemeChanged;
+        Closed += (_, _) =>
+        {
+            IsClosed = true;
+            FluentApp.ThemeChanged -= OnThemeChanged;
+        };
         // Every card as wide as the page, up to a comfortable reading width.
         Scroll.SizeChanged += (_, _) => Page.Width = Math.Max(300, Math.Min(760, Scroll.ActualWidth - 72));
         Loaded += (_, _) =>
@@ -111,25 +123,24 @@ internal sealed partial class SettingsWindow : FluentWindow
             MarkerMove.Y = y;
         }
         foreach (var (n, b) in _nav)
-            b.Foreground = Resource(n == name ? "Text" : "Subtext");
+            b.SetResourceReference(Control.ForegroundProperty, n == name ? "Text" : "Subtext");
 
         var same = name == _current;
         _current = name;
         Page.Children.Clear();
-        var title = new TextBlock
+        var title = StyledText(new TextBlock
         {
             Text = name,
             FontFamily = (FontFamily)FindResource("DisplayFont"),
-            FontSize = 26,
             FontWeight = FontWeights.SemiBold,
-            Foreground = Resource("Text"),
             Margin = new Thickness(0, 0, 0, 18),
-        };
+        }, "FontSizeHeading");
         Page.Children.Add(title);
         foreach (var e in Group(name switch
         {
             "Home" => Home(),
             "General" => General(),
+            "Appearance" => Appearance(),
             "Privacy" => Privacy(),
             "AI" => Ai(),
             "Local AI" => LocalAiSection(),
@@ -320,26 +331,6 @@ internal sealed partial class SettingsWindow : FluentWindow
             admin,
             SetAdministrator);
 
-        yield return Caption("Colours");
-        var palette = AppSettings.PaletteName(EnvFile.Load(_install.Paths.EnvFile));
-        var colours = new StackPanel { Orientation = Orientation.Horizontal };
-        foreach (var p in AppSettings.Palettes)
-        {
-            var label = char.ToUpperInvariant(p[0]) + p[1..];
-            var pick = Pill(label, primary: p == palette);
-            pick.Margin = new Thickness(0, 0, 8, 0);
-            var chosen = p;
-            pick.Click += (_, _) =>
-            {
-                ChangeEnv(e => AppSettings.WithPalette(e, chosen), restart: false);
-                FluentApp.ApplyPalette(chosen);
-                Show("General");
-            };
-            colours.Children.Add(pick);
-        }
-        yield return colours;
-        yield return Note("Windows you open from now on use it; restart the tray for the menu and icon colours.");
-
         // Features, each with its switch (all on to start). The daemon reads
         // its own (couldnt-check, agent-resume) when it starts, so those restart it.
         yield return Caption("Features");
@@ -349,6 +340,63 @@ internal sealed partial class SettingsWindow : FluentWindow
                 on => ChangeEnv(e => AppSettings.WithFeature(e, name, on), restart: name is "couldnt-check" or "agent-resume" or "memory-file" or "screen-secret-check" or "live-web" or "model-per-job" or "screen-ocr"));
         yield return Row(Pill("Restart FRIDAY", SymbolRegular.ArrowSync24), () => { _do.RestartDaemon(); Said("FRIDAY restarted."); });
         yield return Row(Pill("Open logs", SymbolRegular.DocumentBulletList24), _do.OpenLogs);
+    }
+
+    private IEnumerable<UIElement> Appearance()
+    {
+        var env = EnvFile.Load(_install.Paths.EnvFile);
+
+        yield return Caption("Text size");
+        var textScale = AppSettings.TextScalePercent(env);
+        var sizes = new WrapPanel { Orientation = Orientation.Horizontal };
+        foreach (var step in AppSettings.TextScaleSteps)
+        {
+            var pick = Pill($"{step}%", primary: step == textScale);
+            pick.Margin = new Thickness(0, 0, 8, 8);
+            var chosen = step;
+            pick.Click += (_, _) =>
+            {
+                ChangeEnv(e => AppSettings.WithTextScale(e, chosen), restart: false);
+                FluentApp.ApplyTheme();
+                Show("Appearance", animate: false);
+            };
+            sizes.Children.Add(pick);
+        }
+        yield return sizes;
+        yield return Note("Scales text across FRIDAY's windows (100%, 115%, 130%, or 150%).");
+
+        yield return Caption("High contrast");
+        yield return Switch(
+            "Follow Windows high contrast",
+            "When Windows high contrast is on, FRIDAY uses your Windows high-contrast colours instead of its dark palette.",
+            AppSettings.HighContrastFollowOn(env),
+            on =>
+            {
+                ChangeEnv(e => AppSettings.WithHighContrastFollow(e, on), restart: false);
+                FluentApp.ApplyTheme();
+                Show("Appearance", animate: false);
+            });
+        yield return Pair("Windows high contrast", SystemParameters.HighContrast ? "On" : "Off");
+
+        yield return Caption("Colours");
+        var palette = AppSettings.PaletteName(env);
+        var colours = new WrapPanel { Orientation = Orientation.Horizontal };
+        foreach (var p in AppSettings.Palettes)
+        {
+            var label = char.ToUpperInvariant(p[0]) + p[1..];
+            var pick = Pill(label, primary: p == palette);
+            pick.Margin = new Thickness(0, 0, 8, 8);
+            var chosen = p;
+            pick.Click += (_, _) =>
+            {
+                ChangeEnv(e => AppSettings.WithPalette(e, chosen), restart: false);
+                FluentApp.ApplyPalette(chosen);
+                Show("Appearance", animate: false);
+            };
+            colours.Children.Add(pick);
+        }
+        yield return colours;
+        yield return Note("Windows you open from now on use it; restart the tray for the menu and icon colours.");
     }
 
     private IEnumerable<UIElement> Privacy()
@@ -534,28 +582,27 @@ internal sealed partial class SettingsWindow : FluentWindow
     private UIElement ModelPickRow(string job, string variable, string what, string current)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
-        var label = new TextBlock
+        var label = StyledText(new TextBlock
         {
             Text = job,
             ToolTip = what,
-            Width = 70,
-            FontSize = 13.5,
-            Foreground = Resource("Text"),
+            MinWidth = 84,
+            Margin = new Thickness(0, 0, 12, 0),
             VerticalAlignment = VerticalAlignment.Center,
-        };
+        }, "FontSizeNav");
         var box = new TextBox
         {
             Text = current,
             Width = 280,
-            FontSize = 13,
-            Foreground = Resource("Text"),
-            CaretBrush = Resource("Ember"),
-            Background = Resource("Well"),
-            BorderBrush = Resource("Hairline"),
             Padding = new Thickness(8, 5, 8, 5),
             Margin = new Thickness(0, 0, 8, 0),
             VerticalContentAlignment = VerticalAlignment.Center,
         };
+        box.SetResourceReference(Control.FontSizeProperty, "FontSizePair");
+        box.SetResourceReference(Control.ForegroundProperty, "Text");
+        box.SetResourceReference(System.Windows.Controls.Primitives.TextBoxBase.CaretBrushProperty, "Ember");
+        box.SetResourceReference(Control.BackgroundProperty, "Well");
+        box.SetResourceReference(Control.BorderBrushProperty, "Hairline");
         AutomationProperties.SetName(box, $"Model for {job.ToLowerInvariant()}: {what}");
         var save = Pill("Save", SymbolRegular.Checkmark24);
         save.Click += (_, _) =>
@@ -586,36 +633,27 @@ internal sealed partial class SettingsWindow : FluentWindow
 
         LocalAiInfo? recommendedInfo = null;
 
-        var machineVal = new TextBlock
+        var machineVal = StyledText(new TextBlock
         {
             Text = "Detecting...",
-            FontSize = 13,
-            Foreground = Resource("Text"),
             TextWrapping = TextWrapping.Wrap,
-        };
-        var modelVal = new TextBlock
+        }, "FontSizePair");
+        var modelVal = StyledText(new TextBlock
         {
             Text = "Checking presets...",
-            FontSize = 13,
-            Foreground = Resource("Text"),
             TextWrapping = TextWrapping.Wrap,
-        };
-        var stateVal = new TextBlock
+        }, "FontSizePair");
+        var stateVal = StyledText(new TextBlock
         {
             Text = isOn ? $"on: {currentModel}" : "not set up",
-            FontSize = 13,
-            Foreground = Resource("Text"),
             TextWrapping = TextWrapping.Wrap,
-        };
-        var progressText = new TextBlock
+        }, "FontSizePair");
+        var progressText = StyledText(new TextBlock
         {
-            FontSize = 12.5,
-            LineHeight = 18,
-            Foreground = Resource("Subtext"),
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 8, 0, 0),
             Visibility = Visibility.Collapsed,
-        };
+        }, "FontSizeSmall", "Subtext", "LineHeightSmall");
         var progressBar = new System.Windows.Controls.ProgressBar
         {
             Minimum = 0,
@@ -625,15 +663,12 @@ internal sealed partial class SettingsWindow : FluentWindow
             Visibility = Visibility.Collapsed,
         };
         AutomationProperties.SetName(progressBar, "Download progress");
-        var errorText = new TextBlock
+        var errorText = StyledText(new TextBlock
         {
-            FontSize = 12.5,
-            LineHeight = 18,
-            Foreground = Resource("Ember"),
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 8, 0, 0),
             Visibility = Visibility.Collapsed,
-        };
+        }, "FontSizeSmall", "Ember", "LineHeightSmall");
 
         // Which engine runs the model: Ollama (its own app and service) or
         // llama.cpp (its release build, run by FRIDAY itself).
@@ -641,11 +676,11 @@ internal sealed partial class SettingsWindow : FluentWindow
         var useOllama = Pill("Ollama", SymbolRegular.Box24);
         var useLlama = Pill("llama.cpp", SymbolRegular.Box24);
         useLlama.Margin = new Thickness(10, 0, 0, 0);
-        var engineNote = new TextBlock { FontSize = 12.5, Foreground = Resource("Subtext"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
+        var engineNote = StyledText(new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) }, "FontSizeSmall", "Subtext");
         void ShowEngine()
         {
-            useOllama.Style = (Style)FindResource(engine == "ollama" ? "PrimaryPill" : "Pill");
-            useLlama.Style = (Style)FindResource(engine == "llamacpp" ? "PrimaryPill" : "Pill");
+            useOllama.SetResourceReference(FrameworkElement.StyleProperty, engine == "ollama" ? "PrimaryPill" : "Pill");
+            useLlama.SetResourceReference(FrameworkElement.StyleProperty, engine == "llamacpp" ? "PrimaryPill" : "Pill");
             engineNote.Text = engine == "ollama"
                 ? "Ollama: installed with winget if it isn't here; it keeps running in the background and other apps can use it too."
                 : "llama.cpp: its official build (pinned, checked) runs inside FRIDAY only while local AI is on, and sleeps after five idle minutes.";
@@ -813,9 +848,9 @@ internal sealed partial class SettingsWindow : FluentWindow
 
         var stack = new StackPanel();
         stack.Children.Add(PairRow("This computer", machineVal));
-        stack.Children.Add(new Border { Height = 1, Background = Resource("Hairline"), Opacity = 0.6 });
+        stack.Children.Add(HairlineDivider());
         stack.Children.Add(PairRow("Recommended model", modelVal));
-        stack.Children.Add(new Border { Height = 1, Background = Resource("Hairline"), Opacity = 0.6 });
+        stack.Children.Add(HairlineDivider());
         stack.Children.Add(PairRow("Current state", stateVal));
         stack.Children.Add(progressText);
         stack.Children.Add(progressBar);
@@ -920,9 +955,9 @@ internal sealed partial class SettingsWindow : FluentWindow
                 found.Children.Add(Caption("Already on this PC"));
                 foreach (var engine in engines)
                 {
-                    found.Children.Add(new TextBlock { Text = engine.Title, FontSize = 12.5, Foreground = Resource("Subtext"), Margin = new Thickness(0, 4, 0, 4) });
+                    found.Children.Add(StyledText(new TextBlock { Text = engine.Title, Margin = new Thickness(0, 4, 0, 4) }, "FontSizeSmall", "Subtext"));
                     if (engine.Models.Count == 0)
-                        found.Children.Add(new TextBlock { Text = "No models downloaded yet.", FontSize = 12.5, Foreground = Resource("Subtext") });
+                        found.Children.Add(StyledText(new TextBlock { Text = "No models downloaded yet." }, "FontSizeSmall", "Subtext"));
                     var row = new WrapPanel();
                     foreach (var m in engine.Models)
                     {
@@ -986,7 +1021,7 @@ internal sealed partial class SettingsWindow : FluentWindow
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(210) });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         Grid.SetColumn(valueBlock, 1);
-        grid.Children.Add(new TextBlock { Text = name, Foreground = Resource("Subtext"), FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis });
+        grid.Children.Add(StyledText(new TextBlock { Text = name, TextTrimming = TextTrimming.CharacterEllipsis }, "FontSizePair", "Subtext"));
         grid.Children.Add(valueBlock);
         return grid;
     }
@@ -1272,8 +1307,8 @@ internal sealed partial class SettingsWindow : FluentWindow
         });
 
         var text = new StackPanel();
-        text.Children.Add(new TextBlock { Text = title, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Resource("Text"), TextWrapping = TextWrapping.Wrap });
-        text.Children.Add(new TextBlock { Text = detail, FontSize = 12.5, LineHeight = 18, Foreground = Resource("Subtext"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
+        text.Children.Add(StyledText(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap }, "FontSizeBody"));
+        text.Children.Add(StyledText(new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) }, "FontSizeSmall", "Subtext", "LineHeightSmall"));
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1431,13 +1466,31 @@ internal sealed partial class SettingsWindow : FluentWindow
         return $"{v?.Major}.{v?.Minor}.{v?.Build}";
     }
 
-    private Brush Resource(string key) => (Brush)FindResource(key);
+    private static TextBlock StyledText(TextBlock tb, string sizeKey, string foregroundKey = "Text", string? lineHeightKey = null)
+    {
+        tb.SetResourceReference(TextBlock.FontSizeProperty, sizeKey);
+        tb.SetResourceReference(TextBlock.ForegroundProperty, foregroundKey);
+        if (lineHeightKey is not null)
+            tb.SetResourceReference(TextBlock.LineHeightProperty, lineHeightKey);
+        return tb;
+    }
+
+    private static Border HairlineDivider()
+    {
+        var border = new Border { Height = 1, Opacity = 0.6 };
+        border.SetResourceReference(Border.BackgroundProperty, "Hairline");
+        return border;
+    }
 
     private Button NavButton(string name, SymbolRegular icon)
     {
         var content = new StackPanel { Orientation = Orientation.Horizontal };
-        content.Children.Add(new SymbolIcon { Symbol = icon, FontSize = 16, Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center });
-        content.Children.Add(new TextBlock { Text = name, FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center });
+        var sym = new SymbolIcon { Symbol = icon, Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
+        sym.SetResourceReference(Control.FontSizeProperty, "FontSizeIcon");
+        content.Children.Add(sym);
+        var label = new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center };
+        label.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeNav");
+        content.Children.Add(label);
         var b = new Button
         {
             Content = content,
@@ -1448,10 +1501,10 @@ internal sealed partial class SettingsWindow : FluentWindow
             HorizontalContentAlignment = HorizontalAlignment.Left,
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
-            Foreground = Resource("Subtext"),
             Cursor = System.Windows.Input.Cursors.Hand,
-            Style = (Style)FindResource("NavItem"),
         };
+        b.SetResourceReference(Control.ForegroundProperty, "Subtext");
+        b.SetResourceReference(FrameworkElement.StyleProperty, "NavItem");
         AutomationProperties.SetName(b, name);
         b.Click += (_, _) => Show(name);
         return b;
@@ -1460,9 +1513,12 @@ internal sealed partial class SettingsWindow : FluentWindow
     private Button Pill(string text, SymbolRegular icon, bool primary = false)
     {
         var content = new StackPanel { Orientation = Orientation.Horizontal };
-        content.Children.Add(new SymbolIcon { Symbol = icon, FontSize = 14, Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center });
+        var sym = new SymbolIcon { Symbol = icon, Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
+        sym.SetResourceReference(Control.FontSizeProperty, "FontSizeBody");
+        content.Children.Add(sym);
         content.Children.Add(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
-        var b = new Button { Content = content, Style = (Style)FindResource(primary ? "PrimaryPill" : "Pill") };
+        var b = new Button { Content = content };
+        b.SetResourceReference(FrameworkElement.StyleProperty, primary ? "PrimaryPill" : "Pill");
         AutomationProperties.SetName(b, text);
         return b;
     }
@@ -1472,8 +1528,8 @@ internal sealed partial class SettingsWindow : FluentWindow
         var b = new Button
         {
             Content = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center },
-            Style = (Style)FindResource(primary ? "PrimaryPill" : "Pill"),
         };
+        b.SetResourceReference(FrameworkElement.StyleProperty, primary ? "PrimaryPill" : "Pill");
         AutomationProperties.SetName(b, text);
         return b;
     }
@@ -1486,8 +1542,8 @@ internal sealed partial class SettingsWindow : FluentWindow
         toggle.Checked += (_, _) => set(true);
         toggle.Unchecked += (_, _) => set(false);
         var text = new StackPanel();
-        text.Children.Add(new TextBlock { Text = title, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Resource(enabled ? "Text" : "Subtext"), TextWrapping = TextWrapping.Wrap });
-        text.Children.Add(new TextBlock { Text = detail, FontSize = 12.5, LineHeight = 18, Foreground = Resource("Subtext"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
+        text.Children.Add(StyledText(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap }, "FontSizeBody", enabled ? "Text" : "Subtext"));
+        text.Children.Add(StyledText(new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) }, "FontSizeSmall", "Subtext", "LineHeightSmall"));
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1501,8 +1557,8 @@ internal sealed partial class SettingsWindow : FluentWindow
     private UIElement Card(string title, string detail, bool dim, params Button[] buttons)
     {
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(new TextBlock { Text = title, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Resource(dim ? "Subtext" : "Text"), TextWrapping = TextWrapping.Wrap });
-        text.Children.Add(new TextBlock { Text = detail, FontSize = 12.5, Foreground = Resource("Subtext"), Margin = new Thickness(0, 3, 0, 0) });
+        text.Children.Add(StyledText(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap }, "FontSizeBody", dim ? "Subtext" : "Text"));
+        text.Children.Add(StyledText(new TextBlock { Text = detail, Margin = new Thickness(0, 3, 0, 0) }, "FontSizeSmall", "Subtext"));
         var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         foreach (var b in buttons)
             row.Children.Add(b);
@@ -1515,35 +1571,34 @@ internal sealed partial class SettingsWindow : FluentWindow
         return Surface(grid);
     }
 
-    private Border Surface(UIElement child) => new()
+    private Border Surface(UIElement child)
     {
-        Background = Resource("Well"),
-        BorderBrush = Resource("Hairline"),
-        BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(10),
-        Padding = new Thickness(16, 13, 16, 13),
-        Margin = new Thickness(0, 0, 0, 10),
-        Child = child,
-    };
+        var b = new Border
+        {
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(16, 13, 16, 13),
+            Margin = new Thickness(0, 0, 0, 10),
+            Child = child,
+        };
+        b.SetResourceReference(Border.BackgroundProperty, "Well");
+        b.SetResourceReference(Border.BorderBrushProperty, "Hairline");
+        return b;
+    }
 
-    private UIElement Note(string text) => new TextBlock
+    private UIElement Note(string text) => StyledText(new TextBlock
     {
         Text = text,
-        FontSize = 12.5,
-        LineHeight = 18,
-        Foreground = Resource("Subtext"),
         TextWrapping = TextWrapping.Wrap,
         Margin = new Thickness(2, 4, 0, 14),
-    };
+    }, "FontSizeSmall", "Subtext", "LineHeightSmall");
 
-    private UIElement Caption(string text) => new TextBlock
+    private UIElement Caption(string text) => StyledText(new TextBlock
     {
         Text = text.ToUpperInvariant(),
-        FontSize = 11,
         FontWeight = FontWeights.SemiBold,
-        Foreground = Resource("Faint"),
         Margin = new Thickness(2, 10, 0, 8),
-    };
+    }, "FontSizeMicro", "Faint");
 
     private static Button Row(Button button, Action click)
     {
@@ -1557,9 +1612,9 @@ internal sealed partial class SettingsWindow : FluentWindow
         var grid = new Grid { Tag = PairTag, Margin = new Thickness(0, 9, 0, 9) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(210) });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
-        var v = new TextBlock { Text = value, Foreground = Resource("Text"), FontSize = 13, TextWrapping = TextWrapping.Wrap };
+        var v = StyledText(new TextBlock { Text = value, TextWrapping = TextWrapping.Wrap }, "FontSizePair");
         Grid.SetColumn(v, 1);
-        grid.Children.Add(new TextBlock { Text = name, Foreground = Resource("Subtext"), FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis });
+        grid.Children.Add(StyledText(new TextBlock { Text = name, TextTrimming = TextTrimming.CharacterEllipsis }, "FontSizePair", "Subtext"));
         grid.Children.Add(v);
         return grid;
     }
@@ -1584,7 +1639,7 @@ internal sealed partial class SettingsWindow : FluentWindow
                     yield return card;
                 }
                 else
-                    pairs.Children.Add(new Border { Height = 1, Background = Resource("Hairline"), Opacity = 0.6 });
+                    pairs.Children.Add(HairlineDivider());
                 pairs.Children.Add(e);
                 continue;
             }
