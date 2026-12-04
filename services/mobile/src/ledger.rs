@@ -14,7 +14,7 @@ pub struct Entry {
 
 /// The end of the log (at most 4 MB, from a whole line): it only grows, and the
 /// ledger looks at recent days.
-fn tail_of(path: &Path) -> String {
+pub(crate) fn tail_of(path: &Path) -> String {
     use std::io::{Read, Seek, SeekFrom};
     const MAX: u64 = 4 * 1024 * 1024;
     let Ok(mut f) = std::fs::File::open(path) else {

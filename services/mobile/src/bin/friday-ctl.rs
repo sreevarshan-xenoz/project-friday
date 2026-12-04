@@ -2921,6 +2921,49 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    // Recent things FRIDAY did on its own for the paired phone, and phone file-undo.
+    if raw.first().map(String::as_str) == Some("undo-feed") {
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        let json_mode = raw.iter().any(|a| a == "--json");
+        if raw.get(1).map(String::as_str) == Some("undo") {
+            let Some(id) = raw.get(2).filter(|s| !s.starts_with("--")) else {
+                eprintln!("usage: friday-ctl undo-feed undo <id> [--json]");
+                return std::process::ExitCode::from(2);
+            };
+            let reply = friday_mobile::undo_feed::undo(dir, id);
+            if json_mode {
+                println!("{}", serde_json::to_string(&reply).unwrap_or_default());
+            } else if reply.ok {
+                println!("{}", reply.message.as_deref().unwrap_or("Undone."));
+            } else {
+                println!(
+                    "Can't undo that: {}.",
+                    reply.error.as_deref().unwrap_or("failed")
+                );
+            }
+            return if reply.ok {
+                std::process::ExitCode::SUCCESS
+            } else {
+                std::process::ExitCode::from(1)
+            };
+        }
+        let now = chrono::Local::now().timestamp();
+        let feed = friday_mobile::undo_feed::read(dir, now);
+        if json_mode {
+            println!("{}", serde_json::to_string(&feed).unwrap_or_default());
+        } else if feed.off {
+            println!("The phone undo feed is turned off (friday feature phone-undo-feed on).");
+        } else if feed.entries.is_empty() {
+            println!("Nothing FRIDAY did on its own lately.");
+        } else {
+            for e in &feed.entries {
+                let tag = if e.undoable { " [undo]" } else { "" };
+                println!("{}  {}{}", e.when, e.what, tag);
+            }
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
     // A run's separate copy: brought in (staged) or dropped.
     if raw.first().map(String::as_str) == Some("agents") {
         let dir = friday_mobile::agent_runs::runs_dir();
