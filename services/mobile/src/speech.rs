@@ -25,7 +25,7 @@ use serde_json::Value;
 /// Which model is speaking. Supertonic is recognised by its files; the others
 /// are named in `settings.json`. TinyVoca runs in this process (the sherpa-onnx
 /// engine package only lends it ONNX Runtime); the rest run the engine program.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Kind {
     Supertonic,
     Kitten,
@@ -36,6 +36,7 @@ pub enum Kind {
     Phonon,
     TinyVoca,
     /// VoxRT's Linnet 35M: tiny, streaming, pure Rust (Apache-2.0).
+    #[default]
     Linnet,
 }
 
@@ -127,6 +128,19 @@ pub fn voice_names(kind: Kind) -> Vec<String> {
 }
 
 impl Kind {
+    /// The canonical CLI/settings name for this engine.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Supertonic => "supertonic",
+            Kind::Kitten => "kitten",
+            Kind::Kokoro => "kokoro",
+            Kind::Pocket => "pocket",
+            Kind::Phonon => "phonon",
+            Kind::TinyVoca => "tinyvoca",
+            Kind::Linnet => "linnet",
+        }
+    }
+
     fn parse(s: &str) -> Option<Kind> {
         match s.trim().to_ascii_lowercase().as_str() {
             "supertonic" => Some(Kind::Supertonic),
@@ -206,8 +220,8 @@ fn engine_name() -> &'static str {
 
 /// The voice installed in `dir`, if there is one: `dir/bin/<engine>`, the model in
 /// `dir/model`, and `dir/settings.json` naming its kind (and, optionally, the
-/// speaker, speed and threads). A model that looks like Supertonic's is
-/// recognised without a settings file.
+/// speaker, speed and threads). Models whose files identify them (Supertonic,
+/// Linnet) are recognised when `settings.json` names no kind.
 pub fn detect(dir: &Path) -> Option<Voice> {
     let model = dir.join("model");
     if !model.is_dir() {
@@ -223,15 +237,22 @@ pub fn detect(dir: &Path) -> Option<Voice> {
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null);
-    let kind = settings["kind"]
+    let kind = match settings["kind"]
         .as_str()
-        .and_then(Kind::parse)
-        .or_else(|| {
-            model
-                .join("duration_predictor.int8.onnx")
-                .is_file()
-                .then_some(Kind::Supertonic)
-        })?;
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(name) => Kind::parse(name)?,
+        None => {
+            if model.join("duration_predictor.int8.onnx").is_file() {
+                Kind::Supertonic
+            } else if model.join("linnet-en-35m.fp16.safetensors").is_file() {
+                Kind::default()
+            } else {
+                return None;
+            }
+        }
+    };
     if kind != Kind::Linnet && !engine.is_file() {
         return None;
     }
@@ -3093,6 +3114,40 @@ mod tests {
             (v.speed - 1.6).abs() < 1e-6,
             "speed is kept within a natural range"
         );
+        // Persisted settings win over model files when a kind is named.
+        std::fs::write(dir.join("model/linnet-en-35m.fp16.safetensors"), "").unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"kind":"kokoro","speaker":2}"#,
+        )
+        .unwrap();
+        let kept = detect(&dir).unwrap();
+        assert_eq!((kept.kind, kept.speaker), (Kind::Kokoro, 2));
+        // An explicit unknown kind is refused rather than guessed.
+        std::fs::write(dir.join("settings.json"), r#"{"kind":"unknown"}"#).unwrap();
+        assert!(detect(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn linnet_is_default_and_detected_without_kind_in_settings() {
+        assert_eq!(Kind::default(), Kind::Linnet);
+        assert_eq!(Kind::default().name(), "linnet");
+        let dir =
+            std::env::temp_dir().join(format!("friday-linnet-default-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("model")).unwrap();
+        std::fs::write(dir.join("model/linnet-en-35m.fp16.safetensors"), "").unwrap();
+        // No settings.json yet -> Linnet.
+        let v = detect(&dir).unwrap();
+        assert_eq!((v.kind, v.speaker), (Kind::Linnet, 0));
+        // Settings without a kind field keep speaker and detect Linnet.
+        std::fs::write(dir.join("settings.json"), r#"{"speaker":1}"#).unwrap();
+        let v = detect(&dir).unwrap();
+        assert_eq!((v.kind, v.speaker), (Kind::Linnet, 1));
+        // Empty kind field also falls back to Linnet.
+        std::fs::write(dir.join("settings.json"), r#"{"kind":""}"#).unwrap();
+        assert_eq!(detect(&dir).unwrap().kind, Kind::Linnet);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
