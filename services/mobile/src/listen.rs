@@ -310,6 +310,177 @@ impl Dictionary {
     }
 }
 
+/// Words that leave a thought unfinished when they come at the end of a piece.
+const CONNECTORS: &[&str] = &[
+    "and", "but", "so", "because", "or", "then", "if", "that", "which", "to", "of", "the", "a",
+    "with", "for", "like", "also", "plus",
+];
+
+/// Short standalone utterances that are complete on their own (never wait for more).
+const SHORT_COMMANDS: &[&str] = &[
+    "stop",
+    "yes",
+    "no",
+    "cancel",
+    "run",
+    "ok",
+    "okay",
+    "yeah",
+    "yep",
+    "nope",
+    "sure",
+    "thanks",
+    "thank you",
+    "goodbye",
+    "bye",
+    "done",
+    "quit",
+    "pause",
+    "quiet",
+    "be quiet",
+    "enough",
+    "undo",
+    "nevermind",
+    "never mind",
+    "thats all",
+    "that's all",
+    "that's it",
+    "thats it",
+    "no thanks",
+    "yes please",
+    "go ahead",
+    "run it",
+    "do it",
+];
+
+/// Short acknowledgments while someone else speaks: not meant to interrupt.
+const BACKCHANNELS: &[&str] = &[
+    "mm-hm", "mm-hmm", "mhm", "uh-huh", "uh huh", "yeah", "yep", "okay", "ok", "right", "i see",
+    "got it", "sure", "hmm",
+];
+
+/// Words that always stop FRIDAY speaking, even alongside a backchannel.
+const BARGE_STOP: &[&str] = &["wait", "stop", "hold on", "no", "pause", "cancel"];
+
+fn bare_word(w: &str) -> String {
+    w.trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase()
+}
+
+/// Whether the transcript of a finished piece suggests the person has not
+/// finished speaking (a trailing comma/ellipsis/dash, a trailing connector,
+/// or a 1-2 word fragment that isn't a standalone command).
+pub fn continues(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    while let Some(&last) = tokens.last() {
+        let bare = bare_word(last);
+        if !bare.is_empty() && FILLERS.contains(&bare.as_str()) {
+            tokens.pop();
+        } else {
+            break;
+        }
+    }
+    let words: Vec<String> = tokens
+        .iter()
+        .map(|t| bare_word(t))
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() {
+        return false;
+    }
+    if let Some(last_raw) = tokens.last() {
+        if last_raw.ends_with(',')
+            || last_raw.ends_with("...")
+            || last_raw.ends_with('…')
+            || last_raw.ends_with('-')
+            || last_raw.ends_with('–')
+            || last_raw.ends_with('—')
+        {
+            return true;
+        }
+    }
+    if words
+        .last()
+        .is_some_and(|w| CONNECTORS.contains(&w.as_str()))
+    {
+        return true;
+    }
+    if words.len() <= 2 {
+        return !SHORT_COMMANDS.contains(&words.join(" ").as_str());
+    }
+    false
+}
+
+/// Whether a piece heard while FRIDAY is speaking is only a backchannel or
+/// non-speech marker (and not a stop/interrupt word like "wait" or "stop").
+pub fn is_backchannel(text: &str) -> bool {
+    let mut outside = String::new();
+    let mut depth = 0usize;
+    let mut marker_non_empty = false;
+    let mut saw_marker = false;
+    for c in text.trim().chars() {
+        match c {
+            '[' | '(' => {
+                if depth == 0 {
+                    marker_non_empty = false;
+                }
+                depth += 1;
+            }
+            ']' | ')' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 && marker_non_empty {
+                    saw_marker = true;
+                }
+            }
+            _ if depth > 0 => {
+                if !c.is_whitespace() {
+                    marker_non_empty = true;
+                }
+            }
+            c => outside.push(c),
+        }
+    }
+    let words: Vec<String> = outside
+        .split_whitespace()
+        .map(bare_word)
+        .filter(|w| !w.is_empty())
+        .collect();
+    for i in 0..words.len() {
+        if BARGE_STOP.contains(&words[i].as_str()) {
+            return false;
+        }
+        if i + 1 < words.len() {
+            let pair = format!("{} {}", words[i], words[i + 1]);
+            if BARGE_STOP.contains(&pair.as_str()) {
+                return false;
+            }
+        }
+    }
+    if words.is_empty() {
+        return saw_marker;
+    }
+    let mut i = 0;
+    while i < words.len() {
+        if i + 1 < words.len() {
+            let pair = format!("{} {}", words[i], words[i + 1]);
+            if BACKCHANNELS.contains(&pair.as_str()) {
+                i += 2;
+                continue;
+            }
+        }
+        if BACKCHANNELS.contains(&words[i].as_str()) {
+            i += 1;
+            continue;
+        }
+        return false;
+    }
+    true
+}
+
 /// Whether the text starts with "hey Friday" (or "ok / okay / hi Friday"),
 /// and what follows it. "Friday" alone isn't enough: it is a day of the week.
 pub fn wake_phrase(text: &str) -> Option<String> {
@@ -379,7 +550,14 @@ pub fn heard(text: &str, conversing: bool, speaking: bool) -> Heard {
             return Heard::Stop;
         }
         return if speaking {
-            Heard::Interrupt(rest)
+            if !rest.trim().is_empty()
+                && crate::features::on("natural-turns")
+                && is_backchannel(&rest)
+            {
+                Heard::Ignore
+            } else {
+                Heard::Interrupt(rest)
+            }
         } else {
             Heard::Ask(rest)
         };
@@ -740,6 +918,63 @@ pub fn run_hold() -> u8 {
 
 /// How long a spoken answer may take to begin after the chime.
 pub const ANSWER_WAIT_FRAMES: usize = 60;
+/// How long `run_answer` waits for a continuing piece after a trailing pause (2 s).
+pub const CONTINUE_WAIT_FRAMES: usize = 20;
+/// Maximum number of pieces joined into one spoken turn.
+pub const MAX_TURN_PIECES: usize = 3;
+
+fn answer_with(
+    frames: impl Iterator<Item = Vec<i16>>,
+    wait: usize,
+    natural_turns: bool,
+    mut on_listening: impl FnMut(),
+    mut transcribe_piece: impl FnMut(&[i16]) -> Option<String>,
+) -> Option<String> {
+    let mut seg = Segmenter::new(6, 40);
+    let mut frames = frames.enumerate();
+    let mut joined: Option<String> = None;
+    for (n, frame) in frames.by_ref() {
+        if n >= CALIBRATE + wait {
+            break;
+        }
+        let piece = seg.feed(&frame);
+        if n + 1 == CALIBRATE {
+            on_listening();
+        }
+        if let Some(text) = piece.and_then(|p| transcribe_piece(&p)) {
+            joined = Some(text);
+            break;
+        }
+    }
+    let mut text = joined?;
+    if !natural_turns || !continues(&text) {
+        return Some(text);
+    }
+    let mut pieces = 1usize;
+    let (mut idle, mut total) = (0usize, 0usize);
+    for (_, frame) in frames {
+        total += 1;
+        let piece = seg.feed(&frame);
+        if let Some(next) = piece.and_then(|p| transcribe_piece(&p)) {
+            text.push(' ');
+            text.push_str(&next);
+            pieces += 1;
+            if pieces >= MAX_TURN_PIECES || !continues(&text) {
+                break;
+            }
+            idle = 0;
+            total = 0;
+            continue;
+        }
+        if !seg.speaking {
+            idle += 1;
+        }
+        if idle >= CONTINUE_WAIT_FRAMES || total >= CONTINUE_WAIT_FRAMES + 40 {
+            break;
+        }
+    }
+    Some(text)
+}
 
 /// One short spoken answer, for Run/Cancel by voice: the first second learns
 /// the room ("listening" is printed then, for the caller's chime), then the
@@ -759,22 +994,22 @@ pub fn run_answer(wait_secs: Option<usize>) -> u8 {
         eprintln!("friday-ctl: couldn't open the microphone");
         return 4;
     };
-    let mut seg = Segmenter::new(6, 40);
-    for (n, frame) in frames.enumerate() {
-        if n >= CALIBRATE + wait {
-            break;
-        }
-        let piece = seg.feed(&frame);
-        if n + 1 == CALIBRATE {
+    match answer_with(
+        frames,
+        wait,
+        crate::features::on("natural-turns"),
+        || {
             println!("listening");
             let _ = std::io::stdout().flush();
-        }
-        if let Some(text) = piece.and_then(|p| transcribe(&whisper, &model, &p)) {
+        },
+        |p| transcribe(&whisper, &model, p),
+    ) {
+        Some(text) => {
             println!("{text}");
-            return 0;
+            0
         }
+        None => 1,
     }
-    1
 }
 
 /// The microphone as 100 ms frames: PipeWire on Linux, WASAPI on Windows.
@@ -831,6 +1066,57 @@ pub fn talk_over_on() -> bool {
 /// click or a cough doesn't.
 pub const BARGE_FRAMES: usize = 4;
 
+fn barge_with(
+    frames: impl Iterator<Item = Vec<i16>>,
+    natural_turns: bool,
+    mut speaking: impl FnMut() -> bool,
+    mut stop_speech: impl FnMut(),
+    mut transcribe_piece: impl FnMut(&[i16]) -> Option<String>,
+) -> Option<String> {
+    let mut seg = Segmenter::new(8, 150);
+    let (mut loud, mut started, mut stopped, mut n) = (0, false, false, 0usize);
+    for frame in frames {
+        n += 1;
+        if !stopped {
+            // The reading may not have begun yet; once it has, its end ends this.
+            if speaking() {
+                started = true;
+            } else if started || n > 30 {
+                return None;
+            }
+        } else if n > 80 {
+            // Stopped for something that never became words.
+            return None;
+        }
+        let level = rms(&frame);
+        let piece = seg.feed(&frame);
+        if !stopped && !natural_turns {
+            let clear = seg.heard >= CALIBRATE && level > (seg.floor * 3.0).max(MIN_LOUD);
+            loud = if clear { loud + 1 } else { 0 };
+            if loud >= BARGE_FRAMES {
+                stop_speech();
+                stopped = true;
+                n = 0;
+            }
+        }
+        if let Some(p) = piece {
+            if !natural_turns {
+                if !stopped {
+                    continue;
+                }
+                return transcribe_piece(&p);
+            }
+            if let Some(text) = transcribe_piece(&p) {
+                if !is_backchannel(&text) {
+                    stop_speech();
+                    return Some(text);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Talking over FRIDAY (talk-over on): while it speaks, listens on the
 /// echo-cancelled microphone; once the person has spoken for a moment, the
 /// speech stops and what they say is printed. Exit 0 with the text; 1 when
@@ -845,46 +1131,21 @@ pub fn run_barge() -> u8 {
     let Ok(frames) = frames_from(Some(ECHO_SOURCE)) else {
         return 3;
     };
-    let mut seg = Segmenter::new(8, 150);
-    let (mut loud, mut started, mut stopped, mut n) = (0, false, false, 0usize);
-    for frame in frames {
-        n += 1;
-        if !stopped {
-            // The reading may not have begun yet; once it has, its end ends this.
-            if crate::speech::speaking() {
-                started = true;
-            } else if started || n > 30 {
-                return 1;
-            }
-        } else if n > 80 {
-            // Stopped for something that never became words.
-            return 1;
+    match barge_with(
+        frames,
+        crate::features::on("natural-turns"),
+        crate::speech::speaking,
+        || {
+            crate::speech::stop_running();
+        },
+        |p| transcribe(&whisper, &model, p),
+    ) {
+        Some(text) => {
+            println!("{text}");
+            0
         }
-        let level = rms(&frame);
-        let piece = seg.feed(&frame);
-        if !stopped {
-            let clear = seg.heard >= CALIBRATE && level > (seg.floor * 3.0).max(MIN_LOUD);
-            loud = if clear { loud + 1 } else { 0 };
-            if loud >= BARGE_FRAMES {
-                crate::speech::stop_running();
-                stopped = true;
-                n = 0;
-            }
-        }
-        if let Some(p) = piece {
-            if !stopped {
-                continue;
-            }
-            return match transcribe(&whisper, &model, &p) {
-                Some(text) => {
-                    println!("{text}");
-                    0
-                }
-                None => 1,
-            };
-        }
+        None => 1,
     }
-    1
 }
 
 /// Frames of 100 ms from PipeWire: what is heard (`sink`: the sound the
@@ -1093,12 +1354,22 @@ pub fn run_wake() -> u8 {
             }
             Heard::Interrupt(rest) => {
                 crate::speech::stop_running();
-                // "Hey Friday, stop" only stops the speech.
+                // "Hey Friday, stop" (or wait/pause/cancel) only stops the speech.
+                let plain_rest = rest
+                    .trim()
+                    .to_lowercase()
+                    .trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_string();
                 if matches!(
-                    rest.trim()
-                        .to_lowercase()
-                        .trim_matches(|c: char| !c.is_alphanumeric()),
-                    "stop" | "quiet" | "be quiet" | "enough"
+                    plain_rest.as_str(),
+                    "stop"
+                        | "quiet"
+                        | "be quiet"
+                        | "enough"
+                        | "wait"
+                        | "hold on"
+                        | "pause"
+                        | "cancel"
                 ) {
                     continue;
                 }
@@ -1701,5 +1972,231 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
         // Anything else is not a "no": the piece goes to whisper as before.
         assert_eq!(speech_segments("error: failed to detect speech"), None);
         assert_eq!(speech_segments(""), None);
+    }
+
+    #[test]
+    fn continues_detects_unfinished_pieces_and_lets_normal_ones_finish() {
+        // Continuing endings: connectors, trailing punctuation, trailing fillers.
+        for s in [
+            "Open the browser and",
+            "I was going to, um.",
+            "Check the logs because",
+            "Tell me about the",
+            "Open it with",
+            "I want to check,",
+            "Well...",
+            "Actually…",
+            "Wait a second—",
+            "I meant -",
+            "Do this OR.",
+            "So, uh",
+        ] {
+            assert!(continues(s), "expected continues({s:?}) = true");
+        }
+        // Normal endings.
+        for s in [
+            "What time is it in Tokyo?",
+            "Open the browser now.",
+            "Run the tests please!",
+        ] {
+            assert!(!continues(s), "expected continues({s:?}) = false");
+        }
+        // One- and two-word pieces vs short commands.
+        assert!(continues("Open"));
+        assert!(continues("Check it"));
+        assert!(continues("Python"));
+        assert!(!continues("Stop"));
+        assert!(!continues("yes."));
+        assert!(!continues("NO!"));
+        assert!(!continues("Cancel"));
+        assert!(!continues("Thank you."));
+        // Empty and filler-only strings.
+        assert!(!continues(""));
+        assert!(!continues("   "));
+        assert!(!continues("um"));
+        assert!(!continues("..."));
+    }
+
+    #[test]
+    fn backchannels_and_markers_do_not_interrupt_but_real_words_and_wait_do() {
+        // Backchannels alone.
+        for s in [
+            "mm-hm",
+            "MHM.",
+            "uh-huh!",
+            "Yeah",
+            "yep",
+            "  Okay, ok  ",
+            "right",
+            "I see.",
+            "Got it!",
+            "sure",
+            "hmm",
+            "yeah, okay, sure",
+        ] {
+            assert!(is_backchannel(s), "expected is_backchannel({s:?}) = true");
+        }
+        // Non-speech markers.
+        for s in [
+            "[cough]",
+            "(coughs)",
+            "[laughter]",
+            "[noise]",
+            "[breath]",
+            "[cough] yeah",
+        ] {
+            assert!(is_backchannel(s), "expected is_backchannel({s:?}) = true");
+        }
+        // Mixed with real words.
+        assert!(!is_backchannel("yeah, what about Rust?"));
+        assert!(!is_backchannel("I see the problem now"));
+        assert!(!is_backchannel("okay tell me more"));
+        // Always-stop words, alone or mixed with backchannels.
+        for s in [
+            "wait",
+            "WAIT",
+            "stop",
+            "hold on",
+            "no",
+            "pause",
+            "cancel",
+            "yeah, wait",
+            "okay hold on",
+            "[cough] stop",
+        ] {
+            assert!(!is_backchannel(s), "expected is_backchannel({s:?}) = false");
+        }
+        // Empty / punctuation only.
+        assert!(!is_backchannel(""));
+        assert!(!is_backchannel("   "));
+        assert!(!is_backchannel("..."));
+    }
+
+    #[test]
+    fn heard_ignores_backchannels_while_speaking_but_stops_on_wait() {
+        assert_eq!(heard("Hey Friday, yeah", true, true), Heard::Ignore);
+        assert_eq!(heard("Okay Friday, mm-hm", false, true), Heard::Ignore);
+        assert_eq!(
+            heard("Hey Friday, wait", true, true),
+            Heard::Interrupt("wait".into())
+        );
+        assert_eq!(
+            heard("Hey Friday, hold on", false, true),
+            Heard::Interrupt("hold on".into())
+        );
+    }
+
+    fn push_piece(frames: &mut Vec<Vec<i16>>, speech_len: usize, quiet_after: usize) {
+        frames.extend(std::iter::repeat_n(tone(4000), speech_len));
+        frames.extend(std::iter::repeat_n(tone(20), quiet_after));
+    }
+
+    #[test]
+    fn answer_joins_continuing_pieces_up_to_three_and_stops_on_normal_ending() {
+        // Calibration + 2 quiet frames, piece 1 (8 spoken + 6 hang), 4 quiet frames (<2s),
+        // piece 2 (8 spoken + 6 hang), 4 quiet frames, piece 3, 4 quiet frames, piece 4.
+        let mut frames = vec![tone(20); CALIBRATE + 2];
+        push_piece(&mut frames, 8, 6);
+        frames.extend(std::iter::repeat_n(tone(20), 4));
+        push_piece(&mut frames, 8, 6);
+        frames.extend(std::iter::repeat_n(tone(20), 4));
+        push_piece(&mut frames, 8, 6);
+        frames.extend(std::iter::repeat_n(tone(20), 4));
+        push_piece(&mut frames, 8, 6);
+
+        let transcripts = std::cell::RefCell::new(
+            vec![
+                "Open the browser and".to_string(),
+                "check the logs because".to_string(),
+                "they might have".to_string(),
+                "extra errors.".to_string(),
+            ]
+            .into_iter(),
+        );
+        let got = answer_with(
+            frames.clone().into_iter(),
+            60,
+            true,
+            || {},
+            |_| transcripts.borrow_mut().next(),
+        );
+        // Capped at 3 pieces.
+        assert_eq!(
+            got.as_deref(),
+            Some("Open the browser and check the logs because they might have")
+        );
+
+        // Normal ending finishes at once without waiting for piece 2.
+        let calls = std::cell::Cell::new(0);
+        let got_normal = answer_with(
+            frames.clone().into_iter(),
+            60,
+            true,
+            || {},
+            |_| {
+                calls.set(calls.get() + 1);
+                Some("What time is it?".into())
+            },
+        );
+        assert_eq!(got_normal.as_deref(), Some("What time is it?"));
+        assert_eq!(calls.get(), 1);
+
+        // Feature off: even a continuing piece finishes at once.
+        let calls_off = std::cell::Cell::new(0);
+        let got_off = answer_with(
+            frames.into_iter(),
+            60,
+            false,
+            || {},
+            |_| {
+                calls_off.set(calls_off.get() + 1);
+                Some("Open the browser and".into())
+            },
+        );
+        assert_eq!(got_off.as_deref(), Some("Open the browser and"));
+        assert_eq!(calls_off.get(), 1);
+    }
+
+    #[test]
+    fn answer_stops_waiting_after_two_seconds_of_silence() {
+        let mut frames = vec![tone(20); CALIBRATE + 2];
+        push_piece(&mut frames, 8, 6);
+        frames.extend(std::iter::repeat_n(tone(20), CONTINUE_WAIT_FRAMES + 5));
+        push_piece(&mut frames, 8, 6);
+
+        let calls = std::cell::Cell::new(0);
+        let got = answer_with(
+            frames.into_iter(),
+            60,
+            true,
+            || {},
+            |_| {
+                calls.set(calls.get() + 1);
+                Some("Check the".into())
+            },
+        );
+        assert_eq!(got.as_deref(), Some("Check the"));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn barge_skips_backchannels_and_stops_on_wait_or_real_speech() {
+        let mut frames = vec![tone(20); CALIBRATE + 2];
+        push_piece(&mut frames, 6, 8); // piece 1: backchannel
+        frames.extend(std::iter::repeat_n(tone(20), 2));
+        push_piece(&mut frames, 6, 8); // piece 2: stop word
+
+        let transcripts =
+            std::cell::RefCell::new(vec!["yeah".to_string(), "wait".to_string()].into_iter());
+        let stopped = std::cell::Cell::new(0);
+        let got = barge_with(
+            frames.into_iter(),
+            true,
+            || true,
+            || stopped.set(stopped.get() + 1),
+            |_| transcripts.borrow_mut().next(),
+        );
+        assert_eq!(got.as_deref(), Some("wait"));
+        assert_eq!(stopped.get(), 1);
     }
 }

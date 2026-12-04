@@ -773,7 +773,7 @@ friday_health() {
   echo "FRIDAY's parts"
   if friday_voice_ready; then printf '  %b Voice in: hold Super+Y and speak (on this computer)\n' "$on"
   else printf '  %b Voice in: not set up (friday voice setup)\n' "$off"; fi
-  sw dictation-cleanup voice-followup dictation-latch voice-preview voice-vad
+  sw dictation-cleanup voice-followup dictation-latch voice-preview voice-vad natural-turns
   if friday_speak_ready && [ -e "$(friday_speak_flag)" ]; then printf '  %b Spoken answers: on\n' "$on"
   elif friday_speak_ready; then printf '  %b Spoken answers: installed, off (friday voice speak on)\n' "$off"
   else printf '  %b Spoken answers: not installed (friday voice speak setup)\n' "$off"; fi
@@ -6065,6 +6065,7 @@ free-tiers-everywhere|Public free models you turned on answer every ask, the scr
 ui-recovery|A step that failed isn't tried again; a click that finds nothing names the closest safe control; three failures stop
 panic-key|Super+Ctrl+Shift+Escape stops agents, voice, capture and routines at once (friday panic)
 voice-vad|A small speech detector checks a piece has a voice in it before whisper runs
+natural-turns|Voice waits a moment when a sentence trails off and keeps speaking through mm-hm or yeah
 hotkey-recovery|friday doctor says which FRIDAY ask key is missing and friday binds repair shows the line to add; on Windows Settings lets you pick another key when one is taken
 key-check|friday doctor says when another bind has one of FRIDAY's keys
 instant-answers|Arithmetic and unit conversions worked out here at once
