@@ -517,3 +517,11 @@ With a phone paired in FRIDAY Mobile, the desktop pet shows on the phone's home 
 
 Under a computer's menu on the phone, **What FRIDAY did** lists the latest things FRIDAY did on its own (secrets masked, 120 characters per line) and offers **Undo** for file writes that still have a kept copy; hard-stop actions are never undone from the phone (`friday feature phone-undo-feed off` turns it off).
 
+## AI companion (optional, Linux)
+
+`friday companion` is an optional, default-off add-on that installs and runs the open-source [Riko](https://github.com/rayenfeng/riko_project) project (a push-to-talk voice companion with a VRM avatar in the browser). It is off until you turn it on with `friday feature ai-companion on`.
+
+Riko talks to online services — OpenAI, and Fish Audio unless you configure a local voice — using your own keys in `~/.local/share/friday/riko/.env` (FRIDAY never reads, prints, copies, or logs that file). It runs in your terminal on demand and may run even when FRIDAY's private mode is on; FRIDAY never starts it from the daemon or at login.
+
+You need [`uv`](https://docs.astral.sh/uv/) installed. Run `friday companion install` to fetch the pinned, checksum-verified Riko commit and copy `.env.example` to `.env`, add your keys to `.env`, then run `friday companion start` (`friday companion stop` stops the started process by PID, and `friday companion status` checks whether it is installed and configured). To remove it, run `friday companion remove` (which deletes `~/.local/share/friday/riko`) and `friday feature ai-companion off`.
+

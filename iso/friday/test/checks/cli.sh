@@ -1882,6 +1882,69 @@ jq -e '.obscura.assets["linux-x86_64"].sha256 | test("^[0-9a-f]{64}$")' "$REPO_R
   && pass "tools.json pins obscura by checksum" || fail "tools.json has no checksum for obscura"
 jq -e '.llmfit.assets["linux-x86_64"].sha256 | test("^[0-9a-f]{64}$")' "$REPO_ROOT/packaging/tools/tools.json" >/dev/null \
   && pass "tools.json pins llmfit by checksum" || fail "tools.json has no checksum for llmfit"
+echo "ai companion (friday companion)"
+CT="$W/companion"; CD="$W/compdata"; rm -rf "$CT" "$CD"; mkdir -p "$CT/pkg/riko_project-test" "$CD"
+printf 'print("riko ok")\n' >"$CT/pkg/riko_project-test/main.py"
+printf 'OPENAI_API_KEY=fk-test-placeholder-0000\n' >"$CT/pkg/riko_project-test/.env.example"
+tar -czf "$CT/good.tar.gz" -C "$CT/pkg" riko_project-test
+csum=$(sha256sum "$CT/good.tar.gz" | cut -d' ' -f1)
+contains "ai-companion starts off" "$(bash "$F" feature ai-companion status)" "ai-companion: off"
+contains "ai-companion is listed off by default" "$(bash "$F" feature list)" "off  ai-companion"
+contains "companion status works when off" "$(XDG_DATA_HOME="$CD" bash "$F" companion status)" "3ac7a9253e5da2fc525d98c3ca942c8042b95410"
+refuse "companion install refuses when off" env XDG_DATA_HOME="$CD" FRIDAY_COMPANION_TARBALL="$CT/good.tar.gz" FRIDAY_COMPANION_SHA256="$csum" bash "$F" companion install
+for sub in install start stop; do
+  out=$(XDG_DATA_HOME="$CD" bash "$F" companion "$sub" 2>&1 || true)
+  contains "companion $sub says turned off" "$out" "turned off"
+  contains "companion $sub shows how to turn on" "$out" "friday feature ai-companion on"
+done
+bash "$F" feature ai-companion on >/dev/null
+contains "ai-companion turns on" "$(bash "$F" feature ai-companion status)" "ai-companion: on"
+refuse "companion: wrong checksum refuses" env XDG_DATA_HOME="$CD/bad" FRIDAY_COMPANION_TARBALL="$CT/good.tar.gz" FRIDAY_COMPANION_SHA256="0000000000000000000000000000000000000000000000000000000000000000" bash "$F" companion install
+[ ! -e "$CD/bad/friday/riko" ] && pass "companion: wrong checksum installs nothing" || fail "companion: wrong checksum left files behind"
+# Missing uv: prints docs.astral.sh/uv/ and leaves unpacked files in place.
+mkdir -p "$CT/nouv"
+for cmd in bash mkdir mktemp cp rm mv chmod cat cut grep sha256sum tar gzip ls dirname basename tr sed awk; do
+  p=$(command -v "$cmd" 2>/dev/null || true); [ -n "$p" ] && ln -sf "$p" "$CT/nouv/$cmd"
+done
+out_nouv=$(PATH="$CT/nouv" XDG_DATA_HOME="$CD/nouv" FRIDAY_COMPANION_TARBALL="$CT/good.tar.gz" FRIDAY_COMPANION_SHA256="$csum" bash "$F" companion install 2>&1 || true)
+contains "companion: missing uv points to docs.astral.sh/uv/" "$out_nouv" "https://docs.astral.sh/uv/"
+expect "companion: missing uv keeps unpacked files" test -f "$CD/nouv/friday/riko/main.py"
+[ -e "$S/uv" ] && mv "$S/uv" "$S/uv.keep"
+cat >"$S/uv" <<UVEOF
+#!/bin/sh
+echo "uv \$*" >>"$CT/uv.log"
+if [ "\$1" = run ]; then sleep 30; fi
+exit 0
+UVEOF
+chmod +x "$S/uv"
+out_inst=$(XDG_DATA_HOME="$CD" FRIDAY_COMPANION_TARBALL="$CT/good.tar.gz" FRIDAY_COMPANION_SHA256="$csum" bash "$F" companion install 2>&1)
+contains "companion: install verifies checksum" "$out_inst" "checksum verified"
+expect "companion: top folder stripped" test -f "$CD/friday/riko/main.py"
+[ ! -d "$CD/friday/riko/riko_project-test" ] && pass "companion: no nested repo dir" || fail "companion: top folder was not stripped"
+expect "companion: .env copied from .env.example" test -f "$CD/friday/riko/.env"
+contains "companion: uv sync ran" "$(cat "$CT/uv.log")" "uv sync"
+out_stat=$(XDG_DATA_HOME="$CD" bash "$F" companion status 2>&1)
+contains "companion: status shows installed" "$out_stat" "installed"
+contains "companion: status shows pinned commit" "$out_stat" "3ac7a9253e5da2fc525d98c3ca942c8042b95410"
+contains "companion: status shows switch on" "$out_stat" "Switch: on"
+contains "companion: status shows .env yes" "$out_stat" ".env: yes"
+XDG_DATA_HOME="$CD" bash "$F" companion start >"$CT/start.log" 2>&1 &
+spid=$!; for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$CD/friday/riko/.pid" ] && break; sleep 0.1; done
+[ -s "$CD/friday/riko/.pid" ] && pass "companion: start records pid file" || fail "companion: start did not record pid file"
+out_stop=$(XDG_DATA_HOME="$CD" bash "$F" companion stop 2>&1)
+contains "companion: stop stops by pid" "$out_stop" "Stopped AI companion"
+wait "$spid" 2>/dev/null || true
+[ ! -e "$CD/friday/riko/.pid" ] && pass "companion: stop clears pid file" || fail "companion: pid file remained after stop"
+out_rem=$(XDG_DATA_HOME="$CD" bash "$F" companion remove 2>&1)
+contains "companion: remove names target folder" "$out_rem" "$CD/friday/riko"
+[ ! -e "$CD/friday/riko" ] && pass "companion: remove deletes the folder" || fail "companion: folder remained after remove"
+all_out="$out_nouv$out_inst$out_stat$out_stop$out_rem$(cat "$CT/start.log" 2>/dev/null || true)"
+[[ "$all_out" != *"fk-test-placeholder-0000"* ]] && pass "companion: .env contents absent from every output" || fail "companion: leaked .env contents"
+rm -f "$S/uv"; [ -e "$S/uv.keep" ] && mv "$S/uv.keep" "$S/uv"
+bash "$F" feature ai-companion off >/dev/null
+contains "ai-companion turns off again" "$(bash "$F" feature ai-companion status)" "ai-companion: off"
+out_rem_off=$(XDG_DATA_HOME="$CD/nouv" bash "$F" companion remove 2>&1)
+[ ! -e "$CD/nouv/friday/riko" ] && pass "companion: remove works when switch is off" || fail "companion: remove failed when switch is off"
 echo "local-ai fit (llmfit)"
 LF="$W/lfdata/friday/llmfit"; mkdir -p "$LF"
 cat >"$LF/llmfit" <<LFEOF

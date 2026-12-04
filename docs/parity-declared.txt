@@ -5,6 +5,7 @@ activity in the tray list only (no Linux switch row yet)
 agent-compare in the tray list only (no Linux switch row yet)
 agent-firewall in the tray list only (no Linux switch row yet)
 agent-resume in the tray list only (no Linux switch row yet)
+ai-companion not on Windows yet
 answer-cards in the tray list only (no Linux switch row yet)
 app-bundles not on Windows yet
 ask-timings in the tray list only (no Linux switch row yet)
