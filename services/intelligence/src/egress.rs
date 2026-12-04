@@ -79,6 +79,33 @@ pub struct EgressEntry {
     /// Why it failed, in one word: `free_limit`, `timeout` or `other`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Endpoint host only (never full URL, query string, keys, or headers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// Request payload size in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_bytes: Option<usize>,
+    /// Response payload size in bytes, when answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_bytes: Option<usize>,
+    /// `true` when private mode was active (no trace details kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private: Option<bool>,
+}
+
+/// Extract only the host from a URL (never scheme, userinfo, path, query, or port).
+pub fn url_host(url: &str) -> Option<String> {
+    let raw = url.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(raw)
+        .or_else(|_| reqwest::Url::parse(&format!("https://{raw}")))
+        .ok()?;
+    parsed
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .map(str::to_string)
 }
 
 /// A failed call's error in one word for the usage page (never its text).

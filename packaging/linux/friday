@@ -81,6 +81,7 @@ Autonomous Agent & Cognitive Loop:
   friday forget [what]             Show what FRIDAY keeps on this computer, or wipe it
   friday actions [N]               Show what FRIDAY did on your desktop (windows, apps, media)
   friday sent [N|--last]           Show what left this machine for AI providers (egress log); --last: the last answer's one-line receipt
+  friday trace [ask-id|last]       What one past ask sent, to whom (host only), and how long each stage took
   friday usage [days]              Calls, failures, free-limit hits and speed per AI provider
   friday export <folder>                        Write memory, preferences, answers and questions as one readable file
   friday backup [folder|check <f>|restore <f>]  Back up settings, memory and history; check or restore one
@@ -6657,7 +6658,8 @@ config-guard|Keeps a last-good copy of your Hyprland config (~/.config/hypr) whe
 keep-earlier-answer|When you retry an answer in FRIDAY Shell (Ask again or Try another model), keep the earlier answer in memory so you can switch back and compare (never for private answers)
 phone-undo-feed|The paired phone shows the latest things FRIDAY did on its own and lets you undo file writes that can be put back (off: nothing is read or undone from the phone)
 arrive-card|When your paired phone reconnects after being away, the summary counts how many things FRIDAY did on its own since it left (off: count stays 0)
-walk-away-card|While linked, reports how many coding agents are running so your paired phone can show one quiet card after you step away (off: nothing is reported)"
+walk-away-card|While linked, reports how many coding agents are running so your paired phone can show one quiet card after you step away (off: nothing is reported)
+trace|friday trace shows what one past ask sent, to whom (host only), byte sizes and stage timings (read-only, kept on this computer)"
 friday_features_file() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/friday/features-off"; }
 # friday_feature_on <name>: on unless switched off.
 # Your own prompts (~/.config/friday/prompts) that bring their own context
@@ -9446,6 +9448,11 @@ $offer"
     fi
     if [ -n "${1:-}" ]; then exec friday-ctl usage --days "$1"; fi
     exec friday-ctl usage
+    ;;
+  trace)
+    shift
+    friday_feature_on trace || { echo "Ask traces are turned off (friday feature trace on)."; exit 0; }
+    exec friday-ctl trace "$@"
     ;;
   quiet)
     # The quiet contract: one flag file in FRIDAY's state directory. The

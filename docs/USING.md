@@ -334,6 +334,7 @@ Web search happens only when you ask for it, and never in private mode.
 - `friday sent` lists what left this computer: which provider, text or
   screenshot, how many secrets were masked first. Keys, passwords and tokens in
   what you send are masked before sending.
+- `friday trace [ask-id|last]` shows what one past ask sent, to whom (host only, never keys or text), byte sizes and stage timings (`friday feature trace off` turns it off).
 - `friday private on` answers with a local model (Ollama) and sends nothing; it also starts no coding agent, since an agent sends the folder's code to its own AI.
 - `friday app-context off` stops sending the app name and window title.
 - The panic switch, Super+Ctrl+Shift+Escape (or `friday panic on`), stops everything FRIDAY does on its own at once: coding agents, goals and standing tasks (the daemon), "hey Friday", screen recall, clips, captions, watches, speech and listening. They stay off, after a restart too, until you press it again or run `friday panic off`, which starts again only what was running. Super+Ctrl+Escape still just cancels the current goal. Linux; switch: `friday feature panic-key off`.

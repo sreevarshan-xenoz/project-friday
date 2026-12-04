@@ -107,6 +107,7 @@ pub mod tidy;
 pub mod timeline;
 pub mod timings;
 pub mod tinyvoca;
+pub mod trace;
 pub mod transform;
 pub mod transport;
 pub mod trust;
