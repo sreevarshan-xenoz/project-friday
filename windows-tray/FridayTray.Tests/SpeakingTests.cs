@@ -63,6 +63,16 @@ public class SpeakingTests : IDisposable
     }
 
     [Fact]
+    public void Linnet_is_installed_without_an_external_engine_binary()
+    {
+        var dir = Speaking.VoiceDir(_paths);
+        Directory.CreateDirectory(Path.Combine(dir, "model"));
+        Assert.False(Speaking.Installed(_paths));
+        File.WriteAllText(Path.Combine(dir, "model", "linnet-en-35m.fp16.safetensors"), "");
+        Assert.True(Speaking.Installed(_paths));
+    }
+
+    [Fact]
     public void Turning_it_off_when_it_was_never_on_is_fine()
     {
         Speaking.SetEnabled(_paths, false);

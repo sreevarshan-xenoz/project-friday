@@ -1540,6 +1540,7 @@ dependencies = [
  "futures",
  "http 1.4.2",
  "libc",
+ "linnet-tts",
  "ort",
  "png",
  "rand 0.8.7",
@@ -2385,6 +2386,21 @@ checksum = "a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10"
 dependencies = [
  "cfg-if",
  "windows-link",
+]
+
+[[package]]
+name = "linnet-ops"
+version = "0.2.1"
+source = "git+https://github.com/VoxRT/LinnetTTS?tag=v0.2.1#f7a59bc14bfb0694630436c30b246f81ea9eb5d6"
+
+[[package]]
+name = "linnet-tts"
+version = "0.2.1"
+source = "git+https://github.com/VoxRT/LinnetTTS?tag=v0.2.1#f7a59bc14bfb0694630436c30b246f81ea9eb5d6"
+dependencies = [
+ "linnet-ops",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

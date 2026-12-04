@@ -3533,6 +3533,8 @@ contains "and is in the help" "$(bash "$F" help 2>&1)" "friday watch"
 contains "setup with no name installs Pocket, the default voice (tiny voca under 4 GB)" "$(cat "$LOG")" "friday-ctl-say --setup pocket"
 : >"$LOG"; bash "$F" voice speak setup tinyvoca >/dev/null
 contains "setup tinyvoca installs the lightest voice" "$(cat "$LOG")" "friday-ctl-say --setup tinyvoca"
+: >"$LOG"; bash "$F" voice speak setup linnet >/dev/null
+contains "setup linnet installs the Linnet voice" "$(cat "$LOG")" "friday-ctl-say --setup linnet"
 : >"$LOG"; bash "$F" voice speak voices >/dev/null
 contains "voices asks friday-ctl for the installed voice's names" "$(cat "$LOG")" "friday-ctl-say --voices"
 : >"$LOG"; bash "$F" voice speak try 1 >/dev/null

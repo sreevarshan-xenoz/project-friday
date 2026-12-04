@@ -8,7 +8,7 @@ mod g2p;
 mod homographs;
 mod morphology;
 mod normalize;
-mod numbers;
+pub(crate) mod numbers;
 mod sentence;
 mod symbols;
 mod tables;
