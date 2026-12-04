@@ -1,0 +1,63 @@
+# Prism: a Rust shell as an option for FRIDAY (looked at 2026-12-04)
+
+Source: <https://github.com/Hellcat5011/prism> (GPL-3.0-or-later, 42 stars,
+first commit 2026-10-29, one squashed commit, "fully vibe-coded" by its own
+README). Read only, nothing built or run on the owner's laptop.
+
+## What it is
+
+A whole Wayland shell in one Rust workspace, about 92,000 lines: bar, dock,
+launcher and search, notification server and center, desktop widgets, lock
+screen, greeter, polkit agent, its own Secret Service keyring, screenshots,
+recording and OCR, phone sync through KDE Connect, a settings app. It draws
+with cairo and pango straight into Wayland layer surfaces (`wayland-client`,
+`wlr` layer shell, `zbus`, `pipewire`), runs one resident process
+(`prismd`), and claims 0% CPU at rest. It started as a Quickshell/QML shell,
+like FRIDAY Shell. Targets MangoWM; Niri and Hyprland get config snippets
+(`deploy/prism-hyprland.lua`).
+
+## Against FRIDAY Shell today
+
+| | FRIDAY Shell | Prism |
+|---|---|---|
+| Language | QML on Quickshell, 10.5k lines, 89 files | Rust, 92k lines, own cairo drawing code |
+| Process model | Quickshell plus separate daemon, state read from `state.json` | one resident process |
+| Memory | about 60 MB per always-on surface measured in the VM | not measured here; native drawing should be lighter |
+| Talks to FRIDAY core | files and the socket | could call the Rust core in the same process |
+| Motion, blur, layout | QML gives them for free | has to be drawn by hand |
+| Accessibility | Qt/AT-SPI | none seen |
+| Windows | no | no (Windows stays WPF) |
+
+## Is it worth it
+
+Worth keeping as an option, not worth a rewrite now.
+
+For: the resource budget is a hard rule here, and a native single process is
+the clearest way to cut the per-surface cost. FRIDAY's core is already Rust,
+so a Rust shell could use it directly. The licence allows porting (AGENTS.md:
+GPL/AGPL/MIT rices may be ported with the upstream header kept and a line in
+`CREDITS.md`, each port switchable).
+
+Against: rewriting FRIDAY Shell's 89 QML files on a hand-drawn cairo toolkit
+is months of work, and the spring motion and blur would have to be rebuilt.
+The project is five weeks old, one commit, no review history. Its lock
+screen, greeter and keyring replacement are security-sensitive and not
+something to ship unaudited. Hyprland support is a snippet, and it is not
+checked that it works with the Hyprland pinned in Omarchy's config.
+
+## Plan (small, behind a switch)
+
+1. **Measure first, in the VM only.** Build Prism in the test VM, run it next
+   to FRIDAY Shell on the same pinned Hyprland, and compare idle RAM, CPU
+   wakeups and first-frame time against FRIDAY's idle budget
+   (`tests/e2e/idle.sh`). Decide from the numbers.
+2. **If it wins:** offer it the way end-4's Dots-Hyprland is offered, a
+   vendored non-default option switchable in FRIDAY Settings, with its
+   copyright header and a CREDITS.md line. FRIDAY's ask box, answer card and
+   pet would need a small Rust or layer-shell front end; that is the real
+   cost, not the bar or launcher.
+3. **If it does not:** borrow single ideas (the 0%-idle redraw rule, the
+   Material You colours from matugen) into FRIDAY Shell and stop.
+
+Not decided: whether FRIDAY's own ask UI should ever be native Rust. That
+waits on step 1.
