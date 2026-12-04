@@ -39,6 +39,7 @@ pub fn capture(mode: Mode, provider_name: &str, base_url: &str, model_id: &str) 
         ("OPENGATEWAY_API_KEY", "opengateway"),
         ("SAMBANOVA_API_KEY", "sambanova"),
         ("SAMBA_API_KEY", "sambanova"),
+        ("CLOUDFLARE_API_TOKEN", "cloudflare-workers-ai"),
         ("GITHUB_TOKEN", "github-models"),
         ("GITHUB_MODELS_KEY", "github-models"),
         ("SILICONFLOW_API_KEY", "siliconflow"),

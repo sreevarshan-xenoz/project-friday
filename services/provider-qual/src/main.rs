@@ -168,6 +168,16 @@ fn build_target(provider: &str, mock: bool) -> (Target, String, String) {
             "gpt-oss-120b",
             RoutingMode::Free,
         ),
+        "cloudflare-workers-ai" => (
+            "cloudflare-workers-ai",
+            friday_intelligence::providers::cloudflare_base_url(
+                &std::env::var("CLOUDFLARE_ACCOUNT_ID").unwrap_or_default(),
+            )
+            .unwrap_or_default(),
+            std::env::var("CLOUDFLARE_API_TOKEN").unwrap_or_default(),
+            "@cf/openai/gpt-oss-20b",
+            RoutingMode::Free,
+        ),
         "github-models" => (
             "github-models",
             std::env::var("GITHUB_MODELS_BASE_URL")
@@ -193,7 +203,7 @@ fn build_target(provider: &str, mock: bool) -> (Target, String, String) {
             RoutingMode::Free,
         ),
         other => panic!(
-            "unknown provider: {other} (supported: omniroute, ollama, llamacpp, openrouter, groq, cerebras, ollama-cloud, gemini, opengateway, sambanova, github-models, siliconflow, zhipu)"
+            "unknown provider: {other} (supported: omniroute, ollama, llamacpp, openrouter, groq, cerebras, ollama-cloud, gemini, opengateway, sambanova, cloudflare-workers-ai, github-models, siliconflow, zhipu)"
         ),
     };
 
