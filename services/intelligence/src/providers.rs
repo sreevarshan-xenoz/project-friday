@@ -465,6 +465,11 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// Endpoint host only (never full URL, query, or credentials), when HTTP-backed.
+    fn endpoint_host(&self) -> Option<String> {
+        None
+    }
+
     /// Complete with usage metadata. The default delegates to `complete` and
     /// returns `None` for usage — providers that can extract token counts from
     /// the API response should override this.
@@ -721,17 +726,25 @@ fn parse_screen_capture(prompt: &str) -> Option<ScreenCapture> {
     })
 }
 
-/// Extract content kinds, text character count, and image byte count for egress logging.
-fn parse_payload_metadata(prompt: &str) -> (Vec<String>, usize, usize) {
+/// Extract content kinds, text character count, image byte count, and request byte count.
+fn parse_payload_metadata(prompt: &str) -> (Vec<String>, usize, usize, usize) {
     if let Some(cap) = parse_screen_capture(prompt) {
-        let text_chars = screen_instruction(cap.question.as_deref()).chars().count();
+        let instr = screen_instruction(cap.question.as_deref());
+        let text_chars = instr.chars().count();
+        let request_bytes = instr.len() + cap.bytes;
         (
             vec!["text".to_string(), "image".to_string()],
             text_chars,
             cap.bytes,
+            request_bytes,
         )
     } else {
-        (vec!["text".to_string()], prompt.chars().count(), 0)
+        (
+            vec!["text".to_string()],
+            prompt.chars().count(),
+            0,
+            prompt.len(),
+        )
     }
 }
 
@@ -977,6 +990,10 @@ impl Provider for OpenAiProvider {
         &self.name
     }
 
+    fn endpoint_host(&self) -> Option<String> {
+        crate::egress::url_host(&self.base_url)
+    }
+
     async fn complete(
         &self,
         model_id: &str,
@@ -1157,6 +1174,10 @@ impl OmniRouteProvider {
 impl Provider for OmniRouteProvider {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn endpoint_host(&self) -> Option<String> {
+        crate::egress::url_host(&self.base_url)
     }
 
     async fn complete(
@@ -1551,6 +1572,7 @@ pub struct CallFacts {
     pub ms: Option<u64>,
     pub first_ms: Option<u64>,
     pub tokens: Option<u64>,
+    pub response_bytes: Option<usize>,
     /// The error, reduced to its kind before it is written.
     pub error: Option<String>,
 }
@@ -1867,11 +1889,16 @@ impl InferenceFabric {
         facts: CallFacts,
     ) {
         let ctx = crate::egress::current_egress_context();
-        let (kinds, text_chars, image_bytes) = parse_payload_metadata(prompt);
+        let (kinds, text_chars, image_bytes, request_bytes) = parse_payload_metadata(prompt);
         let tokens = facts.tokens;
+        let host = if self.private_mode {
+            None
+        } else {
+            self.providers.get(provider).and_then(|p| p.endpoint_host())
+        };
         let entry = crate::egress::EgressEntry {
             ts: chrono::Utc::now().to_rfc3339(),
-            goal_id: ctx.goal_id,
+            goal_id: if self.private_mode { None } else { ctx.goal_id },
             provider: provider.to_string(),
             model: model.to_string(),
             kinds,
@@ -1886,6 +1913,18 @@ impl InferenceFabric {
             error: facts
                 .error
                 .map(|e| crate::egress::error_kind(&e).to_string()),
+            host,
+            request_bytes: if self.private_mode {
+                None
+            } else {
+                Some(request_bytes)
+            },
+            response_bytes: if self.private_mode {
+                None
+            } else {
+                facts.response_bytes
+            },
+            private: if self.private_mode { Some(true) } else { None },
         };
         crate::egress::append_entry(&self.egress_log_path, &entry);
         // A paid provider's tokens count toward the monthly cap (`friday limit`).
@@ -2297,6 +2336,7 @@ impl InferenceFabric {
                     "ok",
                     CallFacts {
                         ms: ms_since(began),
+                        response_bytes: Some(response.len()),
                         ..Default::default()
                     },
                 );
@@ -4641,6 +4681,7 @@ impl InferenceFabric {
         prompt: &str,
         began: Instant,
         first_ms: Option<u64>,
+        response_bytes: usize,
         start: Instant,
         attempts: usize,
         mut decision: RoutingDecision,
@@ -4655,6 +4696,7 @@ impl InferenceFabric {
             CallFacts {
                 ms: ms_since(began),
                 first_ms,
+                response_bytes: Some(response_bytes),
                 ..Default::default()
             },
         );
@@ -4881,6 +4923,7 @@ impl InferenceFabric {
                     prompt,
                     began,
                     first_ms,
+                    resp.len(),
                     start,
                     attempts,
                     decision.clone(),
@@ -5480,6 +5523,7 @@ impl InferenceFabric {
                         &prompt,
                         began,
                         first_ms,
+                        response.len(),
                         start,
                         attempts,
                         decision,
@@ -5606,6 +5650,7 @@ impl InferenceFabric {
                         CallFacts {
                             ms: Some(latency),
                             tokens: response.usage.as_ref().and_then(|u| u.total_tokens),
+                            response_bytes: Some(response.content.len()),
                             ..Default::default()
                         },
                     );

@@ -130,6 +130,11 @@ if [[ "\$1" == activity ]]; then
   echo 'Standing tasks'
   exit 0
 fi
+if [[ "\$1" == trace ]]; then
+  printf 'friday-ctl-trace %s\n' "\${*:2}" >> "$LOG"
+  echo 'Ask: placeholder-ask-1'
+  exit 0
+fi
 if [[ "\$1" == letter ]]; then
   printf 'friday-ctl-letter %s\n' "\$*" >> "$LOG"
   case "\$2" in
@@ -4246,5 +4251,55 @@ echo "phone-pet switch"
 bash "$F" feature phone-pet off >/dev/null
 contains "phone-pet can be switched off" "$(cat "$HOME/.config/friday/features-off")" "phone-pet"
 bash "$F" feature phone-pet on >/dev/null
+
+echo "friday trace"
+: >"$LOG"; out=$(bash "$F" trace)
+contains "friday trace invokes friday-ctl trace" "$(cat "$LOG")" "friday-ctl-trace"
+: >"$LOG"; bash "$F" trace last >/dev/null
+contains "friday trace last forwards last" "$(cat "$LOG")" "friday-ctl-trace last"
+: >"$LOG"; bash "$F" trace ask-placeholder-1 >/dev/null
+contains "friday trace <id> forwards the ask id" "$(cat "$LOG")" "friday-ctl-trace ask-placeholder-1"
+bash "$F" feature trace off >/dev/null
+contains "trace can be switched off" "$(cat "$HOME/.config/friday/features-off")" "trace"
+: >"$LOG"; out=$(bash "$F" trace)
+contains "with trace off it refuses without running friday-ctl" "$out" "Ask traces are turned off"
+if grep -q "friday-ctl-trace" "$LOG"; then fail "trace ran while switched off"; else pass "trace did not call friday-ctl when off"; fi
+bash "$F" feature trace on >/dev/null
+
+REAL_CTL="${FRIDAY_CTL_BIN:-$REPO_ROOT/target/debug/friday-ctl}"
+if [ ! -x "$REAL_CTL" ] || ! FRIDAY_STATE_FILE="$W/none/state.json" "$REAL_CTL" trace a b 2>&1 | grep -q "usage: friday-ctl trace"; then
+  skip "friday trace real binary (build friday-ctl: cargo build -p friday-mobile --bin friday-ctl)"
+else
+  T="$W/trace-real"; rm -rf "$T"; mkdir -p "$T/bin" "$T/home" "$T/cfg/friday" "$T/state/friday"
+  ln -s "$REAL_CTL" "$T/bin/friday-ctl"
+  printf '%s\n' \
+    '{"ts":"2026-12-05T00:10:00Z","goal_id":"ask-ph-1","provider":"opencode","model":"m1","kinds":["text"],"text_chars":20,"image_bytes":0,"outcome":"error","error":"timeout","host":"opencode.invalid","request_bytes":24}' \
+    '{"ts":"2026-12-05T00:10:02Z","goal_id":"ask-ph-1","provider":"kilo","model":"m2","kinds":["text"],"text_chars":20,"image_bytes":0,"outcome":"ok","ms":1200,"first_ms":300,"host":"api.kilo.invalid","request_bytes":24,"response_bytes":128}' \
+    >"$T/state/friday/egress.jsonl"
+  printf '%s\n' \
+    '{"ts":1796429400,"goal_id":"ask-ph-1","stage":"ask","ms":0,"screen":false,"selection":true}' \
+    '{"ts":1796429400,"goal_id":"ask-ph-1","stage":"context","ms":14}' \
+    '{"ts":1796429401,"goal_id":"ask-ph-1","stage":"first_word","ms":310}' \
+    '{"ts":1796429402,"goal_id":"ask-ph-1","stage":"answer","ms":1210}' \
+    >"$T/state/friday/timings.jsonl"
+  printf '{"private":false,"last_goal":{"id":"ask-ph-1","goal":"placeholder-question-never-shown","result":"placeholder-answer-never-shown","completed_ms":1796429402000}}' \
+    >"$T/state/friday/state.json"
+  ftrace() { env -u FRIDAY_STATE_FILE -u FRIDAY_EGRESS_FILE -u FRIDAY_PRIVATE HOME="$T/home" XDG_CONFIG_HOME="$T/cfg" XDG_STATE_HOME="$T/state" PATH="$T/bin:$PATH" bash "$F" trace "$@"; }
+  tr_out=$(ftrace)
+  contains "real trace shows ask id" "$tr_out" "Ask: ask-ph-1"
+  contains "real trace shows provider" "$tr_out" "Provider: kilo"
+  contains "real trace shows endpoint host" "$tr_out" "Endpoint host: api.kilo.invalid"
+  contains "real trace shows bytes" "$tr_out" "Request size: 24 bytes"
+  contains "real trace shows retries" "$tr_out" "Retries/fallbacks: opencode -> kilo"
+  contains "real trace shows selection yes" "$tr_out" "Selection context: yes"
+  contains "real trace shows context timing" "$tr_out" "context: 14 ms"
+  if [[ "$tr_out" == *"placeholder-question-never-shown"* || "$tr_out" == *"placeholder-answer-never-shown"* ]]; then
+    fail "real trace leaked question or answer text"
+  else
+    pass "real trace prints no question or answer text"
+  fi
+  printf '{"private":true,"last_goal":{"id":"ask-ph-1"}}' >"$T/state/friday/state.json"
+  contains "private state prints one line" "$(ftrace)" "a private ask: nothing about it is kept"
+fi
 
 finish

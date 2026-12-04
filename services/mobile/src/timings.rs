@@ -24,16 +24,43 @@ pub fn start(key: &str) {
 pub fn lap(key: &str, stage: &str) {
     let at = OPEN.lock().unwrap().get(key).copied();
     if let Some(t) = at {
-        record(stage, t.elapsed().as_millis() as u64);
+        record_for(Some(key), stage, t.elapsed().as_millis() as u64);
     }
 }
 
 /// `stage` took this long since `key` started; `key` is done.
 pub fn end(key: &str, stage: &str) {
+    end_for(key, Some(key), stage);
+}
+
+/// Like [`end`], attributing the timing line to `goal_id` when known.
+pub fn end_for(key: &str, goal_id: Option<&str>, stage: &str) {
     let at = OPEN.lock().unwrap().remove(key);
     if let Some(t) = at {
-        record(stage, t.elapsed().as_millis() as u64);
+        record_for(goal_id, stage, t.elapsed().as_millis() as u64);
     }
+}
+
+/// Record one stage duration directly for `goal_id`.
+pub fn record_stage(goal_id: &str, stage: &str, ms: u64) {
+    record_for(Some(goal_id), stage, ms);
+}
+
+/// Record whether screen or selection context was included for `goal_id` (booleans only).
+pub fn record_context_flags(goal_id: &str, screen: bool, selection: bool) {
+    if cfg!(test) || !crate::features::on("ask-timings") {
+        return;
+    }
+    let line = serde_json::json!({
+        "ts": chrono::Utc::now().timestamp(),
+        "goal_id": goal_id,
+        "stage": "ask",
+        "ms": 0,
+        "screen": screen,
+        "selection": selection,
+    })
+    .to_string();
+    write_line(&line);
 }
 
 /// Format the stage label for a hedged answer (`hedge:first:<provider>` or
@@ -53,19 +80,25 @@ fn path() -> std::path::PathBuf {
     friday_intelligence::egress::default_state_dir().join("timings.jsonl")
 }
 
-fn record(stage: &str, ms: u64) {
+fn record_for(goal_id: Option<&str>, stage: &str, ms: u64) {
     // Tests never write to the person's own folder.
     if cfg!(test) || !crate::features::on("ask-timings") {
         return;
     }
-    let p = path();
-    let line = serde_json::json!({
+    let mut obj = serde_json::json!({
         "ts": chrono::Utc::now().timestamp(),
         "stage": stage,
         "ms": ms,
-    })
-    .to_string();
-    let _ = crate::jsonl::append(&p, &line);
+    });
+    if let Some(gid) = goal_id.filter(|g| !g.is_empty() && *g != "screen") {
+        obj["goal_id"] = serde_json::json!(gid);
+    }
+    write_line(&obj.to_string());
+}
+
+fn write_line(line: &str) {
+    let p = path();
+    let _ = crate::jsonl::append(&p, line);
     // Kept small: the newest 2000 lines once it grows past about 200 KB.
     if std::fs::metadata(&p).is_ok_and(|m| m.len() > 200_000) {
         if let Ok(text) = std::fs::read_to_string(&p) {

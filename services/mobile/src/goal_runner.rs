@@ -2892,6 +2892,7 @@ impl GoalRunner {
         // in-memory episode store backs the same recall.
         // The project is picked once here and used again for lessons after
         // the answer (when answers.md has grown, so a second pick could differ).
+        let ctx_start = std::time::Instant::now();
         let (recalled, project): (Vec<String>, Option<String>) = {
             let exec = self.executive.lock().await;
             let hits: Vec<CognitiveEpisode> = match &self.journal {
@@ -3024,7 +3025,13 @@ impl GoalRunner {
         }
         let composed = compose_goal_with_context(&goal, &prior, &recalled);
         let goal_start = std::time::Instant::now();
-        crate::timings::start(&id);
+        if !self.private_mode {
+            crate::timings::record_stage(&id, "context", ctx_start.elapsed().as_millis() as u64);
+            let has_selection = carries_quoted_text(&goal)
+                || goal.replace("\r\n", "\n").contains("\n\n[text to rewrite]");
+            crate::timings::record_context_flags(&id, false, has_selection);
+            crate::timings::start(&id);
+        }
 
         let _ = self
             .bus

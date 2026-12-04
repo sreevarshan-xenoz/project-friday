@@ -76,6 +76,10 @@ pub trait ProviderSeam: Send + Sync {
     ) -> Result<String, String> {
         self.send_streaming(payload, progress).await
     }
+
+    fn is_private(&self) -> bool {
+        false
+    }
 }
 
 /// The words in the focused window, read from its accessibility tree, for a
@@ -727,7 +731,9 @@ where
             }
         }
 
-        crate::timings::start("screen");
+        if !self.provider.is_private() {
+            crate::timings::start("screen");
+        }
         // Every host and client gets this, not only FRIDAY's own CLI: a
         // private window is neither read nor captured, nor is an area that
         // covers it (or might: its place unknown).
@@ -1026,7 +1032,7 @@ where
             current_ctx
         };
 
-        crate::timings::end("screen", "capture");
+        crate::timings::end_for("screen", egress_ctx.goal_id.as_deref(), "capture");
         friday_intelligence::with_egress_context(
             egress_ctx,
             self.provider.send_streaming(&composed, progress),
@@ -1194,7 +1200,7 @@ where
         } else {
             current
         };
-        crate::timings::end("screen", "capture");
+        crate::timings::end_for("screen", ctx.goal_id.as_deref(), "capture");
         // The quote line never shows while the answer streams.
         let shown = |so_far: &str| progress(without_quote_line(so_far));
         let answer = friday_intelligence::with_egress_context(
@@ -1426,6 +1432,9 @@ where
                 goal_id: Some(task_cmd_id.clone()),
                 masked: None,
             };
+            if !reader.provider.is_private() {
+                crate::timings::record_context_flags(&task_cmd_id, true, false);
+            }
             let receipt_out = result_out.clone();
             let receipt_id = task_cmd_id.clone();
             let receipt = move |sent: String| {
@@ -1741,6 +1750,10 @@ impl ProviderSeam for FabricProviderSeam {
                 progress,
             )
             .await
+    }
+
+    fn is_private(&self) -> bool {
+        self.fabric.private_mode
     }
 }
 

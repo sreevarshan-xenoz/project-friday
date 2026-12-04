@@ -2745,6 +2745,51 @@ async fn main() -> std::process::ExitCode {
         );
         return std::process::ExitCode::SUCCESS;
     }
+    // What one past ask sent, to whom (host only), and how long each stage took.
+    if raw.first().map(String::as_str) == Some("trace") {
+        if !friday_mobile::features::on("trace") {
+            println!("Ask traces are turned off (friday feature trace on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        if raw.len() > 2 {
+            eprintln!("usage: friday-ctl trace [ask-id|last]");
+            return std::process::ExitCode::from(2);
+        }
+        let state_path = std::env::var("FRIDAY_STATE_FILE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| ShellState::default_path());
+        let dir = state_path.parent().unwrap_or(std::path::Path::new("."));
+        let env_file = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+            })
+            .map(|d| d.join("friday/friday.env"));
+        let env_private = std::env::var("FRIDAY_PRIVATE")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            || env_file.is_some_and(|p| {
+                std::fs::read_to_string(p).is_ok_and(|t| {
+                    t.lines()
+                        .any(|l| matches!(l.trim(), "FRIDAY_PRIVATE=1" | "FRIDAY_PRIVATE=true"))
+                })
+            });
+        return match friday_mobile::trace::from_state_dir(
+            dir,
+            &state_path,
+            raw.get(1).map(String::as_str),
+            env_private,
+        ) {
+            Ok(out) => {
+                println!("{out}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::from(1)
+            }
+        };
+    }
     // How long each kind of record stays.
     if raw.first().map(String::as_str) == Some("retention") {
         println!("{}", friday_mobile::retention::describe());
