@@ -1,0 +1,40 @@
+name: Bug report
+description: Something in FRIDAY did not work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please do not paste personal data: no keys, tokens, emails, file paths with your name, screenshots of private windows. `friday report` (Linux) writes a redacted bundle you can read before attaching.
+        Security problems: please do not open an issue; see SECURITY.md.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Where did it happen?
+      options: [Linux (FRIDAY OS), Linux (Arch package), Windows (MSI), Phone app]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: FRIDAY version
+      description: "`friday --version`, or Settings > About on Windows"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to repeat it
+      description: The keys you pressed and what you asked, if you can say it without private text.
+  - type: textarea
+    id: report
+    attributes:
+      label: Output of `friday doctor` or `friday report`
+      description: Read it first and remove anything private. Optional.
+      render: text
