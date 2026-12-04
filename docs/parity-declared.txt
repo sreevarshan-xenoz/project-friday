@@ -54,6 +54,7 @@ missions in the tray list only (no Linux switch row yet)
 model-per-job in the tray list only (no Linux switch row yet)
 monthly-limit in the tray list only (no Linux switch row yet)
 motion not on Windows yet
+natural-turns not on Windows yet
 offline-proof in the tray list only (no Linux switch row yet)
 panic-key not on Windows yet
 past-answers in the tray list only (no Linux switch row yet)
