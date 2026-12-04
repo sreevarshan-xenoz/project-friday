@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::pet_life::PhoneLook as PetLook;
 pub use friday_capabilities::model::Health;
 pub use friday_capabilities::orchestrator::{ServiceStatus, Telemetry};
 
@@ -58,6 +59,8 @@ pub enum ClientMessage {
     CommandAck { id: String, ok: bool },
     /// Subscribe to outbound event topics (e.g. `tasks`, `notifications`).
     Subscribe { topics: Vec<String> },
+    /// Pet the desktop pet from the phone (same touch path as desktop petting).
+    PetTouch,
     /// Keep-alive; the server answers with [`ServerMessage::Pong`].
     Ping,
 }
@@ -93,6 +96,8 @@ pub enum ServerMessage {
         ok: bool,
         result: serde_json::Value,
     },
+    /// Current look of the desktop pet, or `None` when hidden (off, private, or egg).
+    Pet { look: Option<PetLook> },
     /// Answer to [`ClientMessage::Ping`].
     Pong,
     /// Protocol-level error.
@@ -175,5 +180,30 @@ mod tests {
         assert!(s.contains("\"latency_ms\":183"));
         let back: ServerMessage = serde_json::from_str(&s).unwrap();
         matches!(back, ServerMessage::Health { .. });
+    }
+
+    #[test]
+    fn pet_messages_round_trip() {
+        let touch = serde_json::to_string(&ClientMessage::PetTouch).unwrap();
+        assert!(touch.contains("\"type\":\"pet_touch\""));
+        assert!(matches!(decode(&touch).unwrap(), ClientMessage::PetTouch));
+
+        let look = ServerMessage::Pet {
+            look: Some(PetLook {
+                kind: "cookie".into(),
+                mood: "calm".into(),
+                line: "drifting.".into(),
+                bond: 20,
+                energy: 70,
+                stones: 1,
+                finished: 0,
+            }),
+        };
+        let encoded = encode(&look).unwrap();
+        assert!(encoded.contains("\"type\":\"pet\""));
+        assert!(matches!(
+            decode_server(&encoded).unwrap(),
+            ServerMessage::Pet { look: Some(_) }
+        ));
     }
 }

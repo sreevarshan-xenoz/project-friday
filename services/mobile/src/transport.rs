@@ -437,6 +437,26 @@ async fn handle_client_text(
             sessions.update(session_id, |s| s.subscribed_events = subs);
         }
         Ok(ClientMessage::Ping) => send(ws, ServerMessage::Pong).await?,
+        Ok(ClientMessage::PetTouch) => {
+            if commands
+                .send(Command {
+                    session_id: session_id.to_string(),
+                    id: String::new(),
+                    method: crate::commands::method::PET_TOUCH.to_string(),
+                    params: serde_json::json!({}),
+                })
+                .is_err()
+            {
+                send(
+                    ws,
+                    ServerMessage::Error {
+                        code: "internal".into(),
+                        message: "command channel closed".into(),
+                    },
+                )
+                .await?;
+            }
+        }
         Ok(ClientMessage::Hello { client, .. }) => {
             // Open-mode sessions skip the handshake loop, so the hello arrives
             // here — capture device metadata just like the pairing path does.

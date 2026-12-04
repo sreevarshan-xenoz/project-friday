@@ -59,6 +59,7 @@ offline-proof in the tray list only (no Linux switch row yet)
 panic-key not on Windows yet
 past-answers in the tray list only (no Linux switch row yet)
 pet-agents Linux desktop only (Hyprland, systemd, FRIDAY Shell or Arch)
+phone-pet not on Windows yet
 phone-send not on Windows yet
 plain-language not on Windows yet
 point-ask in the tray list only (no Linux switch row yet)

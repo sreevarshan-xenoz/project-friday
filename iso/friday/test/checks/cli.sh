@@ -4108,4 +4108,9 @@ if [ ! -x "$REAL_CTL" ]; then skip "friday export (build friday-ctl: cargo build
   rm -f "$X/cfg/friday/features-off"
 fi
 
+echo "phone-pet switch"
+bash "$F" feature phone-pet off >/dev/null
+contains "phone-pet can be switched off" "$(cat "$HOME/.config/friday/features-off")" "phone-pet"
+bash "$F" feature phone-pet on >/dev/null
+
 finish

@@ -513,3 +513,5 @@ Once a phone is paired and has "Answer my questions" turned on (its Devices page
 
 To ask FRIDAY from the phone, add a deck button in FRIDAY Mobile's Settings ("Deck buttons"): a label like "Ask FRIDAY" that presses `super+y`. A tap on the phone opens FRIDAY's ask box on the computer, as if you had pressed the key.
 
+With a phone paired in FRIDAY Mobile, the desktop pet shows on the phone's home screen with its mood, one fixed line and a Pet button (`friday feature phone-pet off` hides it; it is always hidden in private mode).
+
