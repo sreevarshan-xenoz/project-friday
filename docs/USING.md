@@ -515,3 +515,5 @@ To ask FRIDAY from the phone, add a deck button in FRIDAY Mobile's Settings ("De
 
 With a phone paired in FRIDAY Mobile, the desktop pet shows on the phone's home screen with its mood, one fixed line and a Pet button (`friday feature phone-pet off` hides it; it is always hidden in private mode).
 
+Under a computer's menu on the phone, **What FRIDAY did** lists the latest things FRIDAY did on its own (secrets masked, 120 characters per line) and offers **Undo** for file writes that still have a kept copy; hard-stop actions are never undone from the phone (`friday feature phone-undo-feed off` turns it off).
+

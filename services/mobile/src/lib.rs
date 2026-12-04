@@ -110,6 +110,7 @@ pub mod tinyvoca;
 pub mod transform;
 pub mod transport;
 pub mod trust;
+pub mod undo_feed;
 pub mod unit_watch;
 pub mod upgrade;
 pub mod usage;

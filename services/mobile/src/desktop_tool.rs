@@ -171,11 +171,10 @@ pub(crate) fn window_undo(out: &str) -> Option<Value> {
     }))
 }
 
-/// Adds one entry to `undo.jsonl` in `dir` (the journal `friday undo`
-/// reads), keeping the last 20, owner-readable only. Holds `undo.jsonl.lock`
-/// while it rewrites, as the `friday` CLI does (`flock`), so an entry added
-/// by one never overwrites the other's.
-pub(crate) fn append_undo(dir: &std::path::Path, line: &Value) {
+/// Rewrites `undo.jsonl` in `dir` under `undo.jsonl.lock`, owner-readable only.
+/// Holds `undo.jsonl.lock` while it rewrites, as the `friday` CLI does (`flock`),
+/// so an entry added or removed by one never overwrites the other's.
+pub(crate) fn with_undo_journal(dir: &std::path::Path, f: impl FnOnce(Vec<String>) -> Vec<String>) {
     let path = dir.join("undo.jsonl");
     let _ = std::fs::create_dir_all(dir);
     let mut lock_opts = std::fs::OpenOptions::new();
@@ -186,7 +185,7 @@ pub(crate) fn append_undo(dir: &std::path::Path, line: &Value) {
         lock_opts.mode(0o600);
     }
     // Released when `_lock` closes at the end. Not got within 2 s (a stuck
-    // CLI): the entry is dropped rather than written over another.
+    // CLI): the rewrite is skipped rather than written over another.
     let _lock = lock_opts.open(dir.join("undo.jsonl.lock"));
     #[cfg(unix)]
     {
@@ -205,13 +204,13 @@ pub(crate) fn append_undo(dir: &std::path::Path, line: &Value) {
         }
     }
     let old = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut lines: Vec<&str> = old.lines().filter(|l| !l.trim().is_empty()).collect();
-    let keep = lines.len().saturating_sub(19);
-    lines.drain(..keep);
-    let text = format!(
-        "{}{line}\n",
-        lines.iter().map(|l| format!("{l}\n")).collect::<String>()
-    );
+    let lines: Vec<String> = old
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    let updated = f(lines);
+    let text: String = updated.into_iter().map(|l| format!("{l}\n")).collect();
     let tmp = dir.join("undo.jsonl.tmp");
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
@@ -221,13 +220,25 @@ pub(crate) fn append_undo(dir: &std::path::Path, line: &Value) {
         opts.mode(0o600);
     }
     let _ = std::fs::create_dir_all(dir);
-    let written = opts.open(&tmp).and_then(|mut f| {
+    let written = opts.open(&tmp).and_then(|mut file| {
         use std::io::Write;
-        f.write_all(text.as_bytes())
+        file.write_all(text.as_bytes())
     });
     if written.is_ok() {
         let _ = std::fs::rename(&tmp, &path);
     }
+}
+
+/// Adds one entry to `undo.jsonl` in `dir` (the journal `friday undo`
+/// reads), keeping the last 20, owner-readable only.
+pub(crate) fn append_undo(dir: &std::path::Path, line: &Value) {
+    let serialized = line.to_string();
+    with_undo_journal(dir, |mut lines| {
+        let keep = lines.len().saturating_sub(19);
+        lines.drain(..keep);
+        lines.push(serialized);
+        lines
+    });
 }
 
 /// The window `friday ask` names under "[window in front when asked]" (which
