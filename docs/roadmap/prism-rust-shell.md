@@ -28,6 +28,34 @@ like FRIDAY Shell. Targets MangoWM; Niri and Hyprland get config snippets
 | Accessibility | Qt/AT-SPI | none seen |
 | Windows | no | no (Windows stays WPF) |
 
+## Measured in the VM (2026-12-04)
+
+Installed FRIDAY OS v0.21.0 in the test VM (4 GB, 2 CPUs), pinned Hyprland,
+no windows open, 60 s idle windows from `/proc` deltas. Prism v0.3.2 was run
+from the extracted release package (checksum matched), never installed;
+its greeter, lock screen and keyring were not run. VM only.
+
+| | FRIDAY Shell | Prism |
+|---|---|---|
+| Shell RSS | quickshell 500 MB (PSS 443 MB) + daemon 31 MB | prismd 29 MB + prism-ui 67 MB = 96 MB |
+| Shell CPU | 1.55% | 0.06% |
+| Shell context switches/s | 53 | 0.1 |
+| Hyprland CPU | 6.1% | 0.07% |
+| Whole system | 5.4% of 2 CPUs | 0.29% of 2 CPUs |
+| Used memory | about 1220 MB | 925 MB (about 300 MB less) |
+
+Not like for like: Prism showed desktop widgets only, with no always-on bar,
+dock or pet, while FRIDAY Shell had its bar, pet and widgets. Prism's first-run
+guide, animating under a full-screen scrim, cost Hyprland 116% CPU until it
+was dismissed. Prism's notification server took over the moment FRIDAY Shell
+stopped and has no off switch. Cold start time and `perf` wakeups were not
+measured. The single quickshell process at 500 MB is far above the 60 MB per
+surface noted earlier and is worth its own look.
+
+Reading: the native single process is clearly lighter, enough to make the
+option worth building, but the comparison needs a bar and pet on Prism's side
+before it is a fair number.
+
 ## Is it worth it
 
 Worth keeping as an option, not worth a rewrite now.
@@ -47,10 +75,9 @@ checked that it works with the Hyprland pinned in Omarchy's config.
 
 ## Plan (small, behind a switch)
 
-1. **Measure first, in the VM only.** Build Prism in the test VM, run it next
-   to FRIDAY Shell on the same pinned Hyprland, and compare idle RAM, CPU
-   wakeups and first-frame time against FRIDAY's idle budget
-   (`tests/e2e/idle.sh`). Decide from the numbers.
+1. **Measured once (above); repeat it fairly.** Next: give Prism a bar and
+   pet-sized surface, count wakeups with `perf`, time a cold start, and
+   investigate why quickshell sits at 500 MB.
 2. **If it wins:** offer it the way end-4's Dots-Hyprland is offered, a
    vendored non-default option switchable in FRIDAY Settings, with its
    copyright header and a CREDITS.md line. FRIDAY's ask box, answer card and
