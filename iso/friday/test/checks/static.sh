@@ -318,6 +318,14 @@ while IFS= read -r mod; do
   [[ -d "$FSH/$(tr . / <<<"${mod#qs.}")" ]] || fail "FRIDAY Shell module $mod has no directory"
 done < <(grep -rhoE '^import qs(\.[A-Za-z0-9_]+)+' "$FSH" --include='*.qml' | awk '{print $2}' | sort -u)
 pass "FRIDAY Shell's internal QML modules resolve"
+DRAWER="$FSH/drawers/FridayDrawer.qml"
+grep -qF 'Config.featureOn("starter-chips")' "$DRAWER" \
+  && grep -qF 'input.text === ""' "$DRAWER" \
+  && grep -qF "What's on my screen?" "$DRAWER" \
+  && grep -qF "Summarize what I selected" "$DRAWER" \
+  && grep -qF "Explain this" "$DRAWER" \
+  && pass "FRIDAY drawer has the three starter chips when empty (switch: starter-chips)" \
+  || fail "FRIDAY drawer lacks the starter chips"
 grep -q 'THEME="${THEME:-FRIDAY Shell' "$AIROOTFS/root/installer" \
   && pass "installer defaults to FRIDAY Shell" || fail "installer does not default to FRIDAY Shell"
 grep -q '^THEME="FRIDAY Shell' "$AIROOTFS/root/configurator" \

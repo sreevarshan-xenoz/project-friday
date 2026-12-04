@@ -224,6 +224,25 @@ FocusScope {
       }
     }
 
+    // Starter chips when the ask box is empty (switch: starter-chips).
+    // Fixed strings: nothing is read or sent until one is clicked.
+    Flow {
+      Layout.fillWidth: true
+      visible: Config.featureOn("starter-chips") && input.text === ""
+      spacing: 6
+      Repeater {
+        model: ["What's on my screen?", "Summarize what I selected", "Explain this"]
+        Chip {
+          required property string modelData
+          text: modelData
+          onClicked: {
+            input.text = modelData;
+            root.send();
+          }
+        }
+      }
+    }
+
     // Past answers matching what's typed, newest first.
     ColumnLayout {
       Layout.fillWidth: true

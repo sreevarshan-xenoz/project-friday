@@ -942,6 +942,13 @@ bash "$F" feature natural-turns off >/dev/null; contains "natural-turns turns of
 contains "natural-turns is listed off when disabled" "$(bash "$F" feature list)" "off  natural-turns"
 bash "$F" feature natural-turns on >/dev/null; contains "natural-turns turns back on" "$(bash "$F" feature natural-turns status)" "natural-turns: on"
 
+echo "starter-chips switch"
+contains "starter-chips starts on" "$(bash "$F" feature starter-chips status)" "starter-chips: on"
+contains "starter-chips is listed on by default" "$(bash "$F" feature list)" "on   starter-chips"
+bash "$F" feature starter-chips off >/dev/null; contains "starter-chips turns off" "$(bash "$F" feature starter-chips status)" "starter-chips: off"
+contains "starter-chips is listed off when disabled" "$(bash "$F" feature list)" "off  starter-chips"
+bash "$F" feature starter-chips on >/dev/null; contains "starter-chips turns back on" "$(bash "$F" feature starter-chips status)" "starter-chips: on"
+
 echo "suggestions for the app you're in"
 printf '#!/bin/bash\necho "hyprctl $*" >> %q\n[[ "$*" == "activewindow -j" ]] && printf %%s "$HYPR_WIN"\nexit 0\n' "$LOG" >"$S/hyprctl"; chmod +x "$S/hyprctl"
 printf '#!/bin/bash\ncat >%q\necho "$PICK"\n' "$W/menu.txt" >"$S/fuzzel"
