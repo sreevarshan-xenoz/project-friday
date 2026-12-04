@@ -1147,6 +1147,13 @@ friday_doctor() {
     timeout 5 friday-ctl timings 2>/dev/null || true
   fi
 
+  local ad_notices
+  ad_notices=$(friday_auto_disable_notices)
+  if [ -n "$ad_notices" ]; then
+    echo
+    printf '%s\n' "$ad_notices"
+  fi
+
   echo
   if [ "$fails" -eq 0 ] && [ "$warns" -eq 0 ]; then
     echo "All good."
@@ -4650,6 +4657,9 @@ friday_whats_new() {
   fi
   body="$changes"
   [ -z "$switches" ] || body+="${body:+$'\n'}New switches, on unless you turn them off:"$'\n'"${switches%$'\n'}"
+  local ad_notices
+  ad_notices=$(friday_auto_disable_notices)
+  [ -z "$ad_notices" ] || body+="${body:+$'\n'}$ad_notices"
   if [ "${1:-}" = --login ]; then
     if [ -n "$body" ]; then
       # A card, not a wall: the first 8 lines, and where the rest are.
@@ -6854,7 +6864,8 @@ keep-earlier-answer|When you retry an answer in FRIDAY Shell (Ask again or Try a
 phone-undo-feed|The paired phone shows the latest things FRIDAY did on its own and lets you undo file writes that can be put back (off: nothing is read or undone from the phone)
 arrive-card|When your paired phone reconnects after being away, the summary counts how many things FRIDAY did on its own since it left (off: count stays 0)
 walk-away-card|While linked, reports how many coding agents are running so your paired phone can show one quiet card after you step away (off: nothing is reported)
-trace|friday trace shows what one past ask sent, to whom (host only), byte sizes and stage timings (read-only, kept on this computer)"
+trace|friday trace shows what one past ask sent, to whom (host only), byte sizes and stage timings (read-only, kept on this computer)
+auto-disable-features|If a feature that was working starts failing right after an update, turn that one feature off and say so once"
 friday_features_file() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/friday/features-off"; }
 # friday_feature_on <name>: on unless switched off.
 # Your own prompts (~/.config/friday/prompts) that bring their own context
@@ -7009,6 +7020,83 @@ friday_feature_shown() {
     *) return 0 ;;
   esac
 }
+friday_auto_disable_protected() {
+  case "$1" in
+    action-check|agent-firewall|always-allow|auto-disable-features|blank-secret-fields|\
+    capture-receipt|clipboard-clear|clipboard-expiry|config-guard|consent|daemon-watchdog|\
+    egress-receipt|forget-everywhere|free-tiers|free-tiers-everywhere|hard-stop|kill-switch|\
+    ledger|log-chain|mask-history|memory-refusals|monthly-limit|offline-proof|panic|\
+    panic-key|private-mode|rehearsal|retention|risk-table|screen-secret-check|\
+    sensitive-warn|standing-reversible|trust|trust-page|typed-confirm|update-rollback|\
+    upgrade-restore|voice-confirm)
+      return 0 ;;
+    *) return 1 ;;
+  esac
+}
+friday_auto_disable_mark_reenabled() {
+  local name="$1" state_dir ver="" marker
+  state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
+  if [ -n "${FRIDAY_VERSION:-}" ]; then
+    ver="${FRIDAY_VERSION%%.r*}"; ver="${ver%%-*}"
+  elif [ -r "$state_dir/feature-health.json" ] && command -v jq >/dev/null 2>&1; then
+    ver=$(jq -r '.version // empty' "$state_dir/feature-health.json" 2>/dev/null || true)
+  fi
+  [ -n "$ver" ] || ver=$(friday_whats_new_version 2>/dev/null || true)
+  [ -n "$ver" ] || return 0
+  marker="$state_dir/feature-reenabled"
+  mkdir -p "$state_dir"
+  grep -qxF -- "$name $ver" "$marker" 2>/dev/null || ( umask 077; printf '%s %s\n' "$name" "$ver" >>"$marker" )
+}
+friday_auto_disable_notices() {
+  local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
+  local health="$state_dir/feature-health.json"
+  local notices="$state_dir/auto-disable-notices"
+  local reenabled="$state_dir/feature-reenabled"
+  local off_file; off_file=$(friday_features_file)
+  if friday_feature_on auto-disable-features && [ -s "$health" ] && command -v jq >/dev/null 2>&1; then
+    local ver updated_at now feat runs failed prev_runs prev_failed
+    ver=$(jq -r '.version // empty' "$health" 2>/dev/null || true)
+    updated_at=$(jq -r '.updated_at // 0' "$health" 2>/dev/null || echo 0)
+    now=$(date +%s)
+    if [ -n "$ver" ] && [[ "$updated_at" =~ ^[0-9]+$ ]] && (( now >= updated_at && now - updated_at <= 86400 )); then
+      while IFS=$'\t' read -r feat runs failed prev_runs prev_failed; do
+        [ -n "$feat" ] || continue
+        [[ "$feat" =~ ^[a-z0-9-]+$ ]] || continue
+        friday_auto_disable_protected "$feat" && continue
+        friday_feature_on "$feat" || continue
+        grep -qxF -- "$feat $ver" "$reenabled" 2>/dev/null && continue
+        [[ "$runs" =~ ^[0-9]+$ && "$failed" =~ ^[0-9]+$ && "$prev_runs" =~ ^[0-9]+$ && "$prev_failed" =~ ^[0-9]+$ ]] || continue
+        (( failed > runs )) && failed=$runs
+        (( runs >= 5 && failed * 5 >= runs * 3 )) || continue
+        (( prev_failed > prev_runs )) && prev_failed=$prev_runs
+        (( prev_runs == 0 || prev_failed * 5 < prev_runs )) || continue
+        case "$feat" in self-fix|power-profile|plain-language|hedged-first-answer|ai-companion) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
+        mkdir -p "$(dirname "$off_file")"
+        ( umask 077
+          [ ! -s "$off_file" ] || [ -z "$(tail -c1 "$off_file")" ] || printf '\n' >>"$off_file"
+          printf '%s\n' "$feat" >>"$off_file"
+        )
+        mkdir -p "$state_dir"
+        ( umask 077; printf '%s was turned off because it failed %s of %s times since the update to %s. Turn it back on: friday feature %s on\n' \
+          "$feat" "$failed" "$runs" "$ver" "$feat" >>"$notices" )
+      done < <(jq -r '
+        . as $root |
+        (.current // {}) | to_entries[] |
+        .key as $k |
+        ($root.previous[$k].runs // 0) as $pr |
+        ($root.previous[$k].failed // 0) as $pf |
+        "\($k)\t\(.value.runs // 0)\t\(.value.failed // 0)\t\($pr)\t\($pf)"
+      ' "$health" 2>/dev/null || true)
+    fi
+  fi
+  if [ -s "$notices" ]; then
+    local tmp="$notices.$$"
+    if mv -f "$notices" "$tmp" 2>/dev/null; then
+      cat "$tmp"
+      rm -f "$tmp"
+    fi
+  fi
+}
 friday_feature() {
   local f name what
   f=$(friday_features_file)
@@ -7024,7 +7112,9 @@ friday_feature() {
       case "${2:-status}" in
         status) if friday_feature_shown "$name"; then echo "$name: on"; else echo "$name: off"; fi ;;
         on) case "$name" in self-fix|power-profile|plain-language|hedged-first-answer|ai-companion) mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/friday"; : >"${XDG_CONFIG_HOME:-$HOME/.config}/friday/$name" ;; esac
-            [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; }; echo "$name: on" ;;
+            [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; }
+            friday_auto_disable_mark_reenabled "$name"
+            echo "$name: on" ;;
         off) case "$name" in self-fix|power-profile|plain-language|hedged-first-answer|ai-companion) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$name" ;; esac
             mkdir -p "$(dirname "$f")"; friday_feature_on "$name" && echo "$name" >>"$f"; echo "$name: off" ;;
         *) echo "Usage: friday feature [list | <name> status|on|off]" >&2; return 1 ;;

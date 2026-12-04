@@ -286,6 +286,9 @@ pub async fn look(id: &str, url: &str) {
     let state = all.get(id).cloned().unwrap_or_default();
     let got = fetch(url, &state).await;
     log_fetch(url, got.is_ok());
+    if let Some(dir) = path.parent() {
+        crate::auto_disable::record(dir, "page-watch", got.is_ok());
+    }
     let resp = match got {
         Ok(r) => r,
         Err(e) => {

@@ -317,6 +317,7 @@ moves on. The steps offer buttons for turning on a voice and pairing a phone. Ta
 After an update, the first login shows one card with what changed since the version you last saw and any new
 feature switches. It shows once per version; `friday whats-new` shows it again, and `friday feature whats-new off`
 turns the card off (Linux; Windows to follow).
+If a feature that was working starts failing right after an update, FRIDAY turns that one feature off and says so once in the next `friday brief`, `friday doctor`, or `friday whats-new` (`friday feature auto-disable-features off` turns this off).
 
 ## Other ways to ask
 

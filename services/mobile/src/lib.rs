@@ -19,6 +19,7 @@ pub mod agent_runs;
 pub mod agent_sandbox;
 pub mod agent_steer;
 pub mod auth;
+pub mod auto_disable;
 pub mod autonomy;
 pub mod backup;
 pub mod battery_sched;

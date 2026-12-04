@@ -168,6 +168,8 @@ pub(crate) fn text_with(
         lines.push(line);
     }
 
+    lines.extend(crate::auto_disable::brief_lines(state_dir));
+
     let mut runs: Vec<Run> = crate::agent_runs::list(&state_dir.join("agents"));
     runs.sort_by_key(|r| r.ended.unwrap_or(r.started));
     for r in &runs {
