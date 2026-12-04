@@ -517,6 +517,10 @@ With a phone paired in FRIDAY Mobile, the desktop pet shows on the phone's home 
 
 Under a computer's menu on the phone, **What FRIDAY did** lists the latest things FRIDAY did on its own (secrets masked, 120 characters per line) and offers **Undo** for file writes that still have a kept copy; hard-stop actions are never undone from the phone (`friday feature phone-undo-feed off` turns it off).
 
+When your paired phone reconnects after 15 minutes or more apart, the while-you-were-away card also counts how many things FRIDAY did on its own since you left (counts only, no action text; tapping opens **What FRIDAY did**; `friday feature arrive-card off` turns that count off).
+
+While linked, the computer reports how many coding agents are running (counts only; no titles, windows, or paths): when the link drops for 60 seconds after being up, the phone shows one quiet dismissable card per leave if agents are still running, cleared when the link returns (`friday feature walk-away-card off` turns the report off).
+
 ## AI companion (optional, Linux)
 
 `friday companion` is an optional, default-off add-on (`friday feature ai-companion on`) that lets you install and run opt-in desktop companions under `~/.local/share/friday/<name>`. They run in your terminal on demand and may run even when FRIDAY's private mode is on; FRIDAY never starts them from the daemon or at login.

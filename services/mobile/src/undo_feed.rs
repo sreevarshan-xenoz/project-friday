@@ -15,6 +15,9 @@ use sha2::{Digest, Sha256};
 /// Feature switch name (`friday feature phone-undo-feed off`).
 pub const FEATURE: &str = "phone-undo-feed";
 
+/// Feature switch name (`friday feature arrive-card off`).
+pub const ARRIVE_FEATURE: &str = "arrive-card";
+
 /// Most entries returned to the phone.
 pub const MAX_ENTRIES: usize = 10;
 
@@ -261,6 +264,22 @@ fn find_matching_undo<'a>(
         .iter()
         .rev()
         .find(|r| !used.contains(&r.line_idx) && r.path == path && undo_ready(state_dir, r))
+}
+
+/// Count completed `did_without_asking` entries since `since_unix` (seconds),
+/// leaving out actions that did not complete. Returns 0 when `arrive-card` is off.
+pub fn count_since(state_dir: &Path, since_unix: i64) -> usize {
+    count_since_with(state_dir, since_unix, crate::features::on(ARRIVE_FEATURE))
+}
+
+pub(crate) fn count_since_with(state_dir: &Path, since_unix: i64, enabled: bool) -> usize {
+    if !enabled || since_unix <= 0 {
+        return 0;
+    }
+    recent_actions(state_dir, usize::MAX)
+        .into_iter()
+        .filter(|a| a.ok && a.ts >= since_unix)
+        .count()
 }
 
 /// Reads the last [`MAX_ENTRIES`] things FRIDAY did on its own from `state_dir`.
@@ -575,6 +594,40 @@ mod tests {
         assert!(feed.off);
         assert!(feed.entries.is_empty());
         assert!(!undo_with(&d, "0123456789abcdef", false).ok);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn arrive_count_filters_by_since_subtracts_incomplete_and_respects_switch() {
+        let d = dir();
+        // 2026-12-04T10:00:00Z = 1796378400
+        log_unasked(
+            &d,
+            "2026-12-04T09:50:00+00:00",
+            "power-profile",
+            "before away",
+        );
+        log_unasked(
+            &d,
+            "2026-12-04T10:05:00+00:00",
+            "power-profile",
+            "set power-saver",
+        );
+        log_unasked(
+            &d,
+            "2026-12-04T10:06:00+00:00",
+            "filesystem.write",
+            "write /tmp/x.txt",
+        );
+        crate::action_log::append(
+            &d,
+            &json!({"ts": "2026-12-04T10:06:01+00:00", "verb": "did_not_complete",
+                    "tool": "filesystem.write", "action": "write /tmp/x.txt", "ok": false}),
+        );
+        let since = 1_796_378_400;
+        assert_eq!(count_since_with(&d, since, true), 1);
+        assert_eq!(count_since_with(&d, since, false), 0);
+        assert_eq!(count_since_with(&d, 0, true), 0);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

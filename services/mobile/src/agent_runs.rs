@@ -2652,6 +2652,22 @@ fn carry_on_after_restart(dir: &Path, resume: bool, go_on: &dyn Fn(&Run, String)
     publish_at_start(dir);
 }
 
+/// Feature switch name (`friday feature walk-away-card off`).
+pub const WALK_AWAY_FEATURE: &str = "walk-away-card";
+
+/// How many agent runs are going right now (queued, running, or waiting for you),
+/// or `None` when the `walk-away-card` switch is off.
+pub fn walk_away_report(dir: &Path) -> Option<usize> {
+    walk_away_report_with(dir, crate::features::on(WALK_AWAY_FEATURE))
+}
+
+pub(crate) fn walk_away_report_with(dir: &Path, enabled: bool) -> Option<usize> {
+    if !enabled {
+        return None;
+    }
+    Some(list(dir).iter().filter(|r| still_going(r)).count())
+}
+
 /// Whether a run hasn't ended yet (a queued follow-up counts).
 fn still_going(r: &Run) -> bool {
     matches!(
@@ -4401,6 +4417,42 @@ mod tests {
         assert!(copy.is_dir(), "listing deleted something");
         let none = tidy(&dir, 60, false, now).unwrap();
         assert!(none.starts_with("No separate copies"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn walk_away_report_counts_only_going_runs_and_respects_switch() {
+        let root = std::env::temp_dir().join(format!("friday-walkaway-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("agents");
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |id: &str, status: Status| Run {
+            id: id.into(),
+            agent: Agent::Opencode,
+            folder: root.clone(),
+            request: "r".into(),
+            task: "t".into(),
+            status,
+            started: 0,
+            ended: None,
+            pending: None,
+            summary: String::new(),
+            approved_by_friday: 0,
+            approved_by_you: 0,
+            rejected: 0,
+            session: None,
+            follows: None,
+            worktree: None,
+            compared: None,
+            verified_check: None,
+        };
+        Recorder::new(&dir, make("r1", Status::Running)).unwrap();
+        Recorder::new(&dir, make("r2", Status::Queued)).unwrap();
+        Recorder::new(&dir, make("r3", Status::WaitingForYou)).unwrap();
+        Recorder::new(&dir, make("r4", Status::Done)).unwrap();
+        Recorder::new(&dir, make("r5", Status::Failed)).unwrap();
+
+        assert_eq!(walk_away_report_with(&dir, true), Some(3));
+        assert_eq!(walk_away_report_with(&dir, false), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

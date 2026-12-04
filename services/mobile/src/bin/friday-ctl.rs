@@ -2926,6 +2926,27 @@ async fn main() -> std::process::ExitCode {
         let state = friday_mobile::shell_state::ShellState::default_path();
         let dir = state.parent().unwrap_or(std::path::Path::new("."));
         let json_mode = raw.iter().any(|a| a == "--json");
+        if raw.get(1).map(String::as_str) == Some("count") {
+            let since = raw
+                .get(2)
+                .filter(|s| !s.starts_with("--"))
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(0);
+            let on = friday_mobile::features::on(friday_mobile::undo_feed::ARRIVE_FEATURE);
+            let count = friday_mobile::undo_feed::count_since(dir, since);
+            if json_mode {
+                let mut out = serde_json::json!({ "count": count });
+                if !on {
+                    out["off"] = serde_json::Value::Bool(true);
+                }
+                println!("{out}");
+            } else if !on {
+                println!("The arrive card is turned off (friday feature arrive-card on).");
+            } else {
+                println!("{count}");
+            }
+            return std::process::ExitCode::SUCCESS;
+        }
         if raw.get(1).map(String::as_str) == Some("undo") {
             let Some(id) = raw.get(2).filter(|s| !s.starts_with("--")) else {
                 eprintln!("usage: friday-ctl undo-feed undo <id> [--json]");
@@ -2960,6 +2981,30 @@ async fn main() -> std::process::ExitCode {
             for e in &feed.entries {
                 let tag = if e.undoable { " [undo]" } else { "" };
                 println!("{}  {}{}", e.when, e.what, tag);
+            }
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+    // How many agent runs are going right now, for the phone's walk-away card.
+    if raw.first().map(String::as_str) == Some("walk-away") {
+        let dir = friday_mobile::agent_runs::runs_dir();
+        let json_mode = raw.iter().any(|a| a == "--json");
+        match friday_mobile::agent_runs::walk_away_report(&dir) {
+            Some(n) => {
+                if json_mode {
+                    println!("{}", serde_json::json!({ "agents_running": n }));
+                } else {
+                    println!("{n} agent(s) running.");
+                }
+            }
+            None => {
+                if json_mode {
+                    println!(r#"{{"off":true}}"#);
+                } else {
+                    println!(
+                        "The walk-away card is turned off (friday feature walk-away-card on)."
+                    );
+                }
             }
         }
         return std::process::ExitCode::SUCCESS;
