@@ -10,6 +10,7 @@ namespace FridayTray.Core;
 public static class Speaking
 {
     public const int Voices = 10;
+    public const string DefaultKind = "linnet";
 
     public static string VoiceDir(Paths p) => Path.Combine(p.StateDir, "voice");
     public static string FlagFile(Paths p) => Path.Combine(p.ConfigDir, "speak");
@@ -43,6 +44,21 @@ public static class Speaking
             .Select(l => l.IndexOf(' ') is var at and > 0 && int.TryParse(l[..at], out _) ? l[(at + 1)..].Trim() : "")
             .Where(n => n.Length > 0)
             .ToList();
+
+    /// <summary>The chosen voice engine, or <see cref="DefaultKind"/> when settings name none.</summary>
+    public static string Kind(Paths p)
+    {
+        try
+        {
+            var kind = (string?)JsonNode.Parse(File.ReadAllText(SettingsFile(p)))?["kind"];
+            var trimmed = kind?.Trim();
+            return string.IsNullOrEmpty(trimmed) ? DefaultKind : trimmed;
+        }
+        catch (Exception e) when (e is IOException or System.Text.Json.JsonException or InvalidOperationException)
+        {
+            return DefaultKind;
+        }
+    }
 
     /// <summary>The chosen voice, 0 to <see cref="Voices"/> - 1 (0 when none was chosen).</summary>
     public static int Speaker(Paths p)

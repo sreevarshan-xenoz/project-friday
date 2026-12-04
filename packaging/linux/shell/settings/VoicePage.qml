@@ -10,7 +10,7 @@ ColumnLayout {
 
   Label {
     Layout.fillWidth: true
-    text: "FRIDAY can read its answers out loud, in a voice made on this computer. Nothing is sent anywhere to speak. It downloads once (about 50 MB) and needs no graphics card. Kokoro is a bigger, more expressive voice (about 150 MB)."
+    text: "FRIDAY can read its answers out loud, in a voice made on this computer. Nothing is sent anywhere to speak. It downloads once (about 85 MB) and needs no graphics card. Kokoro is a bigger, more expressive voice (about 150 MB)."
     wrapMode: Text.Wrap
     elide: Text.ElideNone
     color: Theme.subtext

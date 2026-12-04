@@ -3530,9 +3530,11 @@ bash "$F" watch stop t3 >/dev/null 2>&1
 contains "friday watch stop <id> stops a page watch" "$(tail -n1 "$LOG.argv")" "page-watch stop t3"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday watch"
 : >"$LOG"; bash "$F" voice speak setup >/dev/null
-contains "setup with no name installs Pocket, the default voice (tiny voca under 4 GB)" "$(cat "$LOG")" "friday-ctl-say --setup pocket"
+contains "setup with no name installs Linnet, the default voice" "$(cat "$LOG")" "friday-ctl-say --setup linnet"
 : >"$LOG"; bash "$F" voice speak setup tinyvoca >/dev/null
 contains "setup tinyvoca installs the lightest voice" "$(cat "$LOG")" "friday-ctl-say --setup tinyvoca"
+: >"$LOG"; bash "$F" voice speak setup pocket >/dev/null
+contains "setup pocket installs the Pocket voice" "$(cat "$LOG")" "friday-ctl-say --setup pocket"
 : >"$LOG"; bash "$F" voice speak setup linnet >/dev/null
 contains "setup linnet installs the Linnet voice" "$(cat "$LOG")" "friday-ctl-say --setup linnet"
 : >"$LOG"; bash "$F" voice speak voices >/dev/null

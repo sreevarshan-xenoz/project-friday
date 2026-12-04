@@ -113,17 +113,17 @@ connect_wifi() {
   sleep 3
 }
 
-# Optional: FRIDAY talks through the install. The voice (about 100 MB) is
+# Optional: FRIDAY talks through the install. The voice (about 85 MB) is
 # downloaded into RAM for this session only; nothing is kept on the new system.
 offer_voice() {
   [[ -e "$FRIDAY_LIVE_VOICE/on" ]] && return 0
   command -v friday-ctl >/dev/null || return 0
   gum confirm --default=No --affirmative="Yes, talk to me" --negative="No, stay quiet" \
-    "Want me to talk you through the install? (downloads a small voice, about 100 MB)" || return 0
+    "Want me to talk you through the install? (downloads a small voice, about 85 MB)" || return 0
   livecd-sound -u >/dev/null 2>&1 || true
   mkdir -p "$FRIDAY_LIVE_VOICE"
   if gum spin --spinner dot --title "Getting my voice…" -- \
-    env FRIDAY_VOICE_DIR="$FRIDAY_LIVE_VOICE" friday-ctl say --setup kitten; then
+    env FRIDAY_VOICE_DIR="$FRIDAY_LIVE_VOICE" friday-ctl say --setup; then
     : >"$FRIDAY_LIVE_VOICE/on"
     friday_say "That's me. I'll keep you posted as we go."
   else

@@ -21,7 +21,7 @@
 //!                                      computer; "-" reads the text from stdin;
 //!                                      a new say replaces the one speaking)
 //!   friday-ctl say --stop              (stop speaking)
-//!   friday-ctl say --setup [kitten]    (download and install the voice, checked
+//!   friday-ctl say --setup [linnet]    (download and install the voice, checked
 //!                                      against pinned checksums)
 //!   friday-ctl cancel                  (cancel the goal in flight)
 //!   friday-ctl agent-hook claude|agy   (Claude Code's / agy's permission hook)
@@ -1623,7 +1623,10 @@ async fn show(_args: &[String]) -> std::process::ExitCode {
 
 fn say(args: &[String]) -> std::process::ExitCode {
     if let Some(at) = args.iter().position(|a| a == "--setup") {
-        let name = args.get(at + 1).map(String::as_str).unwrap_or("tinyvoca");
+        let name = args
+            .get(at + 1)
+            .map(String::as_str)
+            .unwrap_or(friday_mobile::speech::Kind::default().name());
         let Some(kind) = friday_mobile::speech::kind_from_name(name) else {
             eprintln!(
                 "friday-ctl: unknown voice \"{name}\" (linnet, phonon, pocket, tinyvoca, kokoro, supertonic or kitten)"

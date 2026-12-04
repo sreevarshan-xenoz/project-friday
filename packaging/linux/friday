@@ -4008,11 +4008,10 @@ friday_voice_speak() {
       else echo "Spoken answers: not installed (friday voice speak setup)"; fi
       ;;
     setup)
-      # Pocket (natural) by default; tiny voca on a small computer (under 4 GB) or by name.
-      local pick="${2:-}" ram_mb
+      # Linnet by default (tiny, fast pure-Rust voice); any other engine by name.
+      local pick="${2:-}"
       if [ -z "$pick" ]; then
-        ram_mb=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null)
-        if [ "${ram_mb:-8192}" -lt 4096 ]; then pick=tinyvoca; else pick=pocket; fi
+        pick=linnet
         echo "Installing the $pick voice (friday voice speak setup tinyvoca for the lightest)."
       fi
       friday-ctl say --setup "$pick" || return 1

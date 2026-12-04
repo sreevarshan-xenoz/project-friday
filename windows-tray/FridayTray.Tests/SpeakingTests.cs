@@ -73,6 +73,26 @@ public class SpeakingTests : IDisposable
     }
 
     [Fact]
+    public void Linnet_is_the_default_engine_when_settings_name_none_and_persisted_engines_stay()
+    {
+        Assert.Equal("linnet", Speaking.DefaultKind);
+        Assert.Equal("linnet", Speaking.Kind(_paths));
+
+        var dir = Speaking.VoiceDir(_paths);
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "settings.json"), "{\"speaker\": 1}");
+        Assert.Equal("linnet", Speaking.Kind(_paths));
+
+        File.WriteAllText(Path.Combine(dir, "settings.json"), "{\"kind\": \"\", \"speaker\": 1}");
+        Assert.Equal("linnet", Speaking.Kind(_paths));
+
+        File.WriteAllText(Path.Combine(dir, "settings.json"), "{\"kind\": \"kokoro\", \"speaker\": 2}");
+        Assert.Equal("kokoro", Speaking.Kind(_paths));
+        Speaking.SetSpeaker(_paths, 3);
+        Assert.Equal("kokoro", Speaking.Kind(_paths));
+    }
+
+    [Fact]
     public void Turning_it_off_when_it_was_never_on_is_fine()
     {
         Speaking.SetEnabled(_paths, false);

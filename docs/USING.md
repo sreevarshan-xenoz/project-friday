@@ -254,9 +254,9 @@ FRIDAY can read its answers out loud in a small voice that is made on your compu
 anywhere to speak, and it needs no GPU.
 
 ```
-friday voice speak setup     download the voice once (about 50 MB, checked against a pinned checksum)
+friday voice speak setup     download the voice once (about 85 MB, checked against a pinned checksum)
 friday voice speak on        read every answer aloud (off: friday voice speak off)
-friday voice speak voices    the installed voice's names (Female, Male, ...); pick one: friday voice speak voice 1
+friday voice speak voices    the installed voice's names (f1, m1, ...); pick one: friday voice speak voice 1
 friday say "Hello"           say something now;  friday say --stop  stops it
 ```
 
@@ -264,16 +264,15 @@ The installer can talk you through the install too: after the network check it a
 voice into memory for that session only; nothing is kept on the new system.
 
 It speaks a sentence at a time, so you hear the start while the rest is still being made, and skips code
-blocks. A new answer replaces the one being read. The default is **tiny voca** (Apache-2.0, about 50 MB): a
-4.5-million-parameter voice (Female or Male) that runs inside FRIDAY itself, several times faster than real time
-on a laptop CPU, so speech starts at once. It is clear and natural. FRIDAY's own Rust port of its phonemizer
-(dizione, Apache-2.0) reads numbers, dates, money, units and web addresses aloud, and the tests check it against
-the original Python code. For something more expressive:
+blocks. A new answer replaces the one being read. **Linnet** (`linnet-en-35m` by VoxRT, Apache-2.0) is the
+default voice (about 85 MB, pure Rust with `f1` and `m1` and the fastest start to first audio), and you can
+switch to Kokoro with `friday voice speak setup kokoro`. Linnet has no built-in text normalisation, so FRIDAY
+spells out digits, dates, times, currency, percentages and symbols as words before speaking. Other voices you
+can install by name:
 
-- `friday voice speak setup linnet` installs **Linnet** (`linnet-en-35m` by VoxRT, Apache-2.0, about 85 MB to download): a
-  tiny, streaming pure-Rust voice with two built-in voices (`f1` and `m1`) and the fastest start to first audio. Linnet
-  has no built-in text normalisation, so FRIDAY spells out digits, dates, times, currency, percentages and symbols as
-  words before speaking.
+- `friday voice speak setup tinyvoca` installs **tiny voca** (Apache-2.0, about 50 MB): the lightest option, a
+  4.5-million-parameter voice (Female or Male) that runs inside FRIDAY itself, several times faster than real time
+  on a laptop CPU, using FRIDAY's own Rust port of its phonemizer (dizione, Apache-2.0).
 - `friday voice speak setup kokoro` installs **Kokoro** (Apache-2.0, about 150 MB), with Bella as the default
   voice and seven more to choose from (Heart, Nicole, Sarah, Sky, Nova, Emma, Isabella). It is the most
   expressive of the voices that run on a laptop, and also the heaviest: it makes speech at about real time on a
