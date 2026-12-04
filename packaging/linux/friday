@@ -103,7 +103,7 @@ Autonomous Agent & Cognitive Loop:
   friday model rank                Benchmark models on screen questions and pick the best
   friday goal "<objective>"        Dispatch an autonomous goal to FRIDAY agent
   friday cancel                    Cancel the goal FRIDAY is working on
-  friday panic [on|off|status]     Stop agents, voice, capture and routines at once, until off (Super+Ctrl+Shift+Escape)
+  friday panic [on|off|status|drill]  Stop agents, voice, capture and routines at once, until off (Super+Ctrl+Shift+Escape)
   friday tasks [pause|resume|delete <id>|recipes|recipe <name>|status|on|off]
                                    Standing tasks ("every morning ..."): list, pause, delete, turn all off
   friday agents [show|open|allow|deny|reply|say|notes|take|give-back|accept|discard|compare <id>|tidy [--yes]|hooks|test "<cmd>"|check|worktree|sandbox [on|off]|status|on|off]
@@ -4663,48 +4663,240 @@ friday_whats_new() {
   friday_whats_new --record
 }
 
-# `friday panic [on|off|toggle|status]`: one switch that stops everything
+# `friday panic [on|off|toggle|status|drill]`: one switch that stops everything
 # FRIDAY does on its own: the daemon (with the agents, goals and standing
 # tasks it runs), "hey Friday", screen recall, clips, captions, watches, speech
 # and listening. The marker keeps them off (the units won't start while it is
 # there, after a restart too) until `friday panic off`, which starts again
 # what was running. Super+Ctrl+Shift+Escape toggles it.
-FRIDAY_PANIC_UNITS="friday-linux-daemon friday-wake friday-recall friday-clips"
 friday_panic_file() { echo "${XDG_STATE_HOME:-$HOME/.local/state}/friday/panic"; }
+# Lists every target of `friday panic` as pipe-separated lines:
+#   kind|mech|arg|summary|ok|why
+# Shared by `friday panic on/off` (acts on the mechanisms) and
+# `friday panic drill` (--probe: reads state/counts and reachability without
+# stopping or changing anything). Counts and names of kinds only: never
+# commands, paths, titles or text from agent runs.
+friday_panic_targets() {
+  local probe=false
+  [ "${1:-}" = --probe ] && probe=true
+
+  local sys_ok=1 sys_why="" ctl_ok=1 ctl_why="" pkill_ok=1 pkill_why=""
+  local s_daemon="" s_goals="" s_agents="" s_missions="" s_tasks=""
+  local s_voice="" voice_ok=1 voice_why=""
+  local s_recall="" s_clips="" s_watch=""
+  local s_phone="" phone_ok=1 phone_why=""
+
+  if $probe; then
+    local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
+    local run_dir; run_dir=$(friday_run)
+    if ! command -v systemctl >/dev/null 2>&1; then
+      sys_ok=0; sys_why="systemctl is not installed"
+    elif ! systemctl --user show-environment >/dev/null 2>&1; then
+      sys_ok=0; sys_why="systemd user session is not reachable"
+    fi
+
+    local daemon_active=0 wake_active=0 recall_active=0 clips_active=0
+    if [ "$sys_ok" -eq 1 ]; then
+      systemctl --user is-active --quiet friday-linux-daemon 2>/dev/null && daemon_active=1 || true
+      systemctl --user is-active --quiet friday-wake 2>/dev/null && wake_active=1 || true
+      systemctl --user is-active --quiet friday-recall 2>/dev/null && recall_active=1 || true
+      systemctl --user is-active --quiet friday-clips 2>/dev/null && clips_active=1 || true
+    fi
+
+    if [ "$sys_ok" -eq 0 ]; then s_daemon="daemon: unreachable ($sys_why)"
+    elif [ "$daemon_active" -eq 1 ]; then s_daemon="daemon: would stop"
+    else s_daemon="daemon: not running"; fi
+
+    local goal_count=0
+    if [ -s "$state_dir/state.json" ] && [ "$(jq -r '.current.active // false' "$state_dir/state.json" 2>/dev/null || true)" = true ]; then
+      goal_count=1
+    fi
+    if [ "$sys_ok" -eq 0 ]; then s_goals="goals: unreachable ($sys_why)"
+    elif [ "$goal_count" -gt 0 ]; then s_goals="goals: $goal_count would stop"
+    else s_goals="goals: none running"; fi
+
+    local agent_count=0 f
+    if [ -d "$state_dir/agents" ]; then
+      for f in "$state_dir"/agents/r*.json; do
+        [ -f "$f" ] || continue
+        case "$(jq -r '.status // empty' "$f" 2>/dev/null || true)" in
+          running|queued|waiting_for_you) agent_count=$((agent_count + 1)) ;;
+        esac
+      done
+    fi
+    if [ "$sys_ok" -eq 0 ]; then s_agents="agent runs: unreachable ($sys_why)"
+    elif [ "$agent_count" -gt 0 ]; then s_agents="agent runs: $agent_count would stop"
+    else s_agents="agent runs: none running"; fi
+
+    local mission_count=0 task_count=0
+    if [ -s "$state_dir/standing.json" ]; then
+      mission_count=$(jq '[.tasks // [] | .[] | select(.mission != null and ((.paused // false) | not))] | length' "$state_dir/standing.json" 2>/dev/null || echo 0)
+      task_count=$(jq '[.tasks // [] | .[] | select(.mission == null and ((.paused // false) | not))] | length' "$state_dir/standing.json" 2>/dev/null || echo 0)
+    fi
+    [[ "$mission_count" =~ ^[0-9]+$ ]] || mission_count=0
+    [[ "$task_count" =~ ^[0-9]+$ ]] || task_count=0
+    if [ "$sys_ok" -eq 0 ]; then s_missions="missions: unreachable ($sys_why)"
+    elif [ "$mission_count" -gt 0 ]; then s_missions="missions: $mission_count would stop"
+    else s_missions="missions: none running"; fi
+
+    if [ "$sys_ok" -eq 0 ]; then s_tasks="standing tasks: unreachable ($sys_why)"
+    elif [ "$task_count" -gt 0 ]; then s_tasks="standing tasks: $task_count would stop"
+    else s_tasks="standing tasks: none running"; fi
+
+    command -v friday-ctl >/dev/null 2>&1 || { ctl_ok=0; ctl_why="friday-ctl is not installed"; }
+    command -v pkill >/dev/null 2>&1 || { pkill_ok=0; pkill_why="pkill is not installed"; }
+
+    local listen_active=0 say_active=0 pid=""
+    if [ "$wake_active" -eq 1 ]; then
+      listen_active=1
+    elif command -v pgrep >/dev/null 2>&1 && pgrep -u "$(id -u)" -f "friday-ctl listen" >/dev/null 2>&1; then
+      listen_active=1
+    else
+      local cap_pid="$run_dir/friday-captions-$(id -u).pid"
+      if [ -s "$cap_pid" ]; then
+        pid=$(tr -dc '0-9' <"$cap_pid" 2>/dev/null || true)
+        if [ -n "$pid" ] && [[ "$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)" == *"friday-ctl listen"* ]]; then
+          listen_active=1
+        fi
+      fi
+      local hold_dir="$run_dir/friday-hold-$(id -u)" rec_pid=""
+      [ -s "$hold_dir/rec.pid" ] && rec_pid=$(tr -dc '0-9' <"$hold_dir/rec.pid" 2>/dev/null || true)
+      if [ "$listen_active" -eq 0 ] && { [ -e "$hold_dir/recording" ] || [ -e "$hold_dir/latched" ] || { [ -n "$rec_pid" ] && [ -d "/proc/$rec_pid" ]; }; }; then
+        listen_active=1
+      fi
+    fi
+    local say_pid="$run_dir/friday-say.pid"
+    if [ -s "$say_pid" ]; then
+      pid=$(tr -dc '0-9' <"$say_pid" 2>/dev/null || true)
+      if [ -n "$pid" ] && [ -d "/proc/$pid" ]; then
+        say_active=1
+      fi
+    fi
+
+    if [ "$sys_ok" -eq 0 ]; then voice_ok=0; voice_why="$sys_why"
+    elif [ "$ctl_ok" -eq 0 ]; then voice_ok=0; voice_why="$ctl_why"
+    elif [ "$pkill_ok" -eq 0 ]; then voice_ok=0; voice_why="$pkill_why"
+    fi
+    if [ "$voice_ok" -eq 0 ]; then s_voice="voice: unreachable ($voice_why)"
+    elif [ "$listen_active" -eq 1 ] && [ "$say_active" -eq 1 ]; then s_voice="voice: would stop listening and speaking"
+    elif [ "$listen_active" -eq 1 ]; then s_voice="voice: would stop listening"
+    elif [ "$say_active" -eq 1 ]; then s_voice="voice: would stop speaking"
+    else s_voice="voice: none running"; fi
+
+    if [ "$sys_ok" -eq 0 ]; then s_recall="screen recall: unreachable ($sys_why)"
+    elif [ "$recall_active" -eq 1 ]; then s_recall="screen recall: would stop"
+    else s_recall="screen recall: not running"; fi
+
+    if [ "$sys_ok" -eq 0 ]; then s_clips="clips: unreachable ($sys_why)"
+    elif [ "$clips_active" -eq 1 ]; then s_clips="clips: would stop"
+    else s_clips="clips: not running"; fi
+
+    local watch_active=0 watch_pidfile="$run_dir/friday-watch.pid"
+    if [ -s "$watch_pidfile" ]; then
+      pid=$(tr -dc '0-9' <"$watch_pidfile" 2>/dev/null || true)
+      if [ -n "$pid" ] && [[ "$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)" == *"friday-ctl watch"* ]]; then
+        watch_active=1
+      fi
+    fi
+    if [ "$ctl_ok" -eq 0 ]; then s_watch="watches: unreachable ($ctl_why)"
+    elif [ "$watch_active" -eq 1 ]; then s_watch="watches: would stop"
+    else s_watch="watches: none running"; fi
+
+    local pd="" dev_json=""
+    pd=$(friday_phone_app 2>/dev/null) || pd=""
+    if [ -z "$pd" ]; then
+      s_phone="phone link: not set up"
+    elif [ "$sys_ok" -eq 0 ]; then
+      phone_ok=0; phone_why="$sys_why"
+      s_phone="phone link: unreachable ($phone_why)"
+    elif ! systemctl --user is-active --quiet "$pd" 2>/dev/null; then
+      s_phone="phone link: off"
+    elif dev_json=$("$pd" devices --json 2>/dev/null) && jq -e '.devices' <<<"$dev_json" >/dev/null 2>&1; then
+      s_phone="phone link: reachable"
+    else
+      phone_ok=0; phone_why="phone link service did not answer"
+      s_phone="phone link: unreachable ($phone_why)"
+    fi
+  fi
+
+  printf '%s|%s|%s|%s|%s|%s\n' \
+    "daemon" "unit" "friday-linux-daemon" "$s_daemon" "$sys_ok" "$sys_why" \
+    "goals" "via" "friday-linux-daemon" "$s_goals" "$sys_ok" "$sys_why" \
+    "agent runs" "via" "friday-linux-daemon" "$s_agents" "$sys_ok" "$sys_why" \
+    "missions" "via" "friday-linux-daemon" "$s_missions" "$sys_ok" "$sys_why" \
+    "standing tasks" "via" "friday-linux-daemon" "$s_tasks" "$sys_ok" "$sys_why" \
+    "voice" "unit" "friday-wake" "$s_voice" "$voice_ok" "$voice_why" \
+    "voice-say" "ctl" "say --stop" "" "$ctl_ok" "$ctl_why" \
+    "voice-listen" "pkill" "friday-ctl listen" "" "$pkill_ok" "$pkill_why" \
+    "screen recall" "unit" "friday-recall" "$s_recall" "$sys_ok" "$sys_why" \
+    "clips" "unit" "friday-clips" "$s_clips" "$sys_ok" "$sys_why" \
+    "watches" "ctl" "watch stop" "$s_watch" "$ctl_ok" "$ctl_why" \
+    "phone link" "check" "" "$s_phone" "$phone_ok" "$phone_why"
+}
+friday_panic_drill() {
+  local kind mech arg summary ok why first_bad=""
+  while IFS='|' read -r kind mech arg summary ok why; do
+    [ -z "$summary" ] || printf '%s\n' "$summary"
+    if [ "$ok" -eq 0 ] && [ -z "$first_bad" ]; then
+      first_bad="could not reach $kind: $why"
+    fi
+  done < <(friday_panic_targets --probe)
+  if [ -n "$first_bad" ]; then
+    printf '%s\n' "$first_bad"
+    return 1
+  fi
+  printf '%s\n' "the kill switch would reach everything it should"
+}
 friday_panic() {
-  local f u was=() back=()
+  local f u was=() back=() units=() ctls=() pkills=() kind mech arg _rest
   f=$(friday_panic_file)
   case "${1:-status}" in
     toggle)
       friday_feature_on panic-key || return 0
       if [ -e "$f" ]; then friday_panic off; else friday_panic on; fi ;;
+    drill)
+      friday_feature_on panic-drill || { echo "The panic drill is turned off (friday feature panic-drill on)."; return 0; }
+      friday_panic_drill ;;
     on)
-      for u in $FRIDAY_PANIC_UNITS; do
+      while IFS='|' read -r kind mech arg _rest; do
+        case "$mech" in
+          unit) units+=("$arg") ;;
+          ctl) ctls+=("$arg") ;;
+          pkill) pkills+=("$arg") ;;
+        esac
+      done < <(friday_panic_targets)
+      for u in "${units[@]}"; do
         systemctl --user is-active --quiet "$u" 2>/dev/null && was+=("$u")
       done
       mkdir -p "$(dirname "$f")"
       # Kept if already panicked: what to start again is what ran before.
       [ -e "$f" ] || printf '%s\n' "${was[@]}" >"$f"
-      systemctl --user stop $FRIDAY_PANIC_UNITS 2>/dev/null || true
-      friday-ctl watch stop >/dev/null 2>&1 || true
-      friday-ctl say --stop >/dev/null 2>&1 || true
-      # Captions and a held Super+Y both listen through friday-ctl listen.
-      pkill -u "$(id -u)" -f "friday-ctl listen" 2>/dev/null || true
+      [ "${#units[@]}" -eq 0 ] || systemctl --user stop "${units[@]}" 2>/dev/null || true
+      for arg in "${ctls[@]}"; do
+        read -r -a _ctl_args <<<"$arg"
+        friday-ctl "${_ctl_args[@]}" >/dev/null 2>&1 || true
+      done
+      for arg in "${pkills[@]}"; do
+        pkill -u "$(id -u)" -f "$arg" 2>/dev/null || true
+      done
       notify-send -a FRIDAY -u critical -- "FRIDAY is stopped" \
         "Agents, standing tasks, voice, screen recall, clips and captions are off, and stay off until you turn FRIDAY back on: Super+Ctrl+Shift+Escape or friday panic off" 2>/dev/null || true
       echo "FRIDAY is stopped: agents, standing tasks, voice, screen recall, clips and captions, until: friday panic off" ;;
     off)
       [ -e "$f" ] || { echo "FRIDAY isn't stopped."; return 0; }
+      while IFS='|' read -r kind mech arg _rest; do
+        [ "$mech" = unit ] && units+=("$arg")
+      done < <(friday_panic_targets)
       mapfile -t back <"$f"
       rm -f "$f"
       for u in "${back[@]}"; do
-        [[ " $FRIDAY_PANIC_UNITS " == *" $u "* ]] && systemctl --user start "$u" 2>/dev/null || true
+        [[ " ${units[*]} " == *" $u "* ]] && systemctl --user start "$u" 2>/dev/null || true
       done
       notify-send -a FRIDAY -- "FRIDAY is back" "What was running before is running again." 2>/dev/null || true
       echo "FRIDAY is back on.${back[*]:+ Started again: ${back[*]}}" ;;
     status)
       if [ -e "$f" ]; then echo "Stopped by the panic switch (turn back on: friday panic off)"; else echo "Not stopped (stop everything: friday panic on, or Super+Ctrl+Shift+Escape)"; fi ;;
-    *) echo "Usage: friday panic [on|off|status]" >&2; return 2 ;;
+    *) echo "Usage: friday panic [on|off|status|drill]" >&2; return 2 ;;
   esac
 }
 
@@ -6481,6 +6673,7 @@ small-kv-cache|On a computer with under 6 GB of memory, local AI (llama.cpp) kee
 free-tiers-everywhere|Public free models you turned on answer every ask, the screen and selections too (off: only plain typed questions with nothing added)
 ui-recovery|A step that failed isn't tried again; a click that finds nothing names the closest safe control; three failures stop
 panic-key|Super+Ctrl+Shift+Escape stops agents, voice, capture and routines at once (friday panic)
+panic-drill|friday panic drill reports what the panic switch would stop and whether each part is reachable, without stopping anything
 voice-vad|A small speech detector checks a piece has a voice in it before whisper runs
 natural-turns|Voice waits a moment when a sentence trails off and keeps speaking through mm-hm or yeah
 hotkey-recovery|friday doctor says which FRIDAY ask key is missing and friday binds repair shows the line to add; on Windows Settings lets you pick another key when one is taken

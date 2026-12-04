@@ -23,6 +23,7 @@ ColumnLayout {
   Cmd { id: restart; args: ["daemon", "restart"]; onFinished: out => page.shown = out }
   Cmd { id: slow; args: ["slow"]; onFinished: out => page.shown = out }
   Cmd { id: net; args: ["net"]; onFinished: out => page.shown = out }
+  Cmd { id: panicDrill; args: ["panic", "drill"]; onFinished: out => page.shown = out }
 
   Flow {
     Layout.fillWidth: true
@@ -33,6 +34,7 @@ ColumnLayout {
     Chip { text: check.running ? "Checking…" : "Check FRIDAY itself"; onClicked: check.run() }
     Chip { text: restart.running ? "Restarting…" : "Restart FRIDAY"; onClicked: restart.run() }
     Chip { text: report.running ? "Saving…" : "Save a report to share"; onClicked: report.run() }
+    Chip { text: panicDrill.running ? "Testing…" : "Test the kill switch"; onClicked: panicDrill.run() }
   }
   Output { text: page.shown }
 }

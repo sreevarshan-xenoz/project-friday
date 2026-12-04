@@ -57,6 +57,7 @@ monthly-limit in the tray list only (no Linux switch row yet)
 motion not on Windows yet
 natural-turns not on Windows yet
 offline-proof in the tray list only (no Linux switch row yet)
+panic-drill not on Windows yet
 panic-key not on Windows yet
 past-answers in the tray list only (no Linux switch row yet)
 pet-agents Linux desktop only (Hyprland, systemd, FRIDAY Shell or Arch)
