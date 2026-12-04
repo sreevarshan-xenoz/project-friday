@@ -289,6 +289,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&f.root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_the_file_is_written_with_private_modes() {
         use std::os::unix::fs::PermissionsExt;
@@ -320,6 +321,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&f.root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_a_file_and_an_own_folder_are_refused() {
         let f = fx("refuse");
