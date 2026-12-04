@@ -94,6 +94,7 @@ Autonomous Agent & Cognitive Loop:
   friday dictations [copy <n>|clear]  The last 20 voice-typed texts, to get one back
   friday llmfit [install|remove|status]  The tool behind friday local-ai fit (pinned, checksum-verified)
   friday obscura [install|remove|status]  A light browser FRIDAY reads web pages with (pinned, checksum-verified)
+  friday companion [install|start|stop|remove|status]  Optional Riko voice companion (opt-in, off by default; online, uses your own keys)
   friday sounds [on|neon|off]      Quiet sounds for listening, an answer done, one that failed (neon: FRIDAY's own set, in FRIDAY Shell too)
   friday activity                  Agent steps waiting for you, runs going now, standing tasks, runs finished lately
   friday providers                 How each AI provider is doing (limit hit, OK…) and who answered last
@@ -2316,6 +2317,145 @@ friday_tool() { # <name> [install|remove|status]
       rm -rf "$dir"; mkdir -p "$(dirname "$dir")" && mv "$top" "$dir"; rm -rf "$tmp"
       echo "$name $ver installed in $dir (checksum verified)." ;;
     *) echo "Usage: friday $name [install|remove|status]" >&2; return 2 ;;
+  esac
+}
+# Optional Riko voice companion (rayenfeng/riko_project, MIT), opt-in and
+# default off (switch: ai-companion). Pinned to a commit and tarball sha256;
+# talks to online services (OpenAI, and Fish Audio unless a local voice is
+# configured) using the user's own keys in $dir/.env.
+friday_companion() { # [install|start|stop|remove|status]
+  local repo="rayenfeng/riko_project"
+  local commit="3ac7a9253e5da2fc525d98c3ca942c8042b95410"
+  local pinned_sum="0cfa1f5eabe335268df0c6b86804422a9190517a76161c35f62916b322ece8f7"
+  local sum="${FRIDAY_COMPANION_SHA256:-$pinned_sum}"
+  local url="https://codeload.github.com/$repo/tar.gz/$commit"
+  local dir="${XDG_DATA_HOME:-$HOME/.local/share}/friday/riko"
+  local pid_file="$dir/.pid"
+  local cmd="${1:-status}"
+
+  case "$cmd" in
+    install|start|stop)
+      friday_feature_shown ai-companion || { echo "AI companion is turned off (friday feature ai-companion on)." >&2; return 1; }
+      ;;
+  esac
+
+  case "$cmd" in
+    status)
+      local sw="off (friday feature ai-companion on)"
+      friday_feature_shown ai-companion && sw="on"
+      local inst="not installed (friday companion install)"
+      if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
+        inst="installed ($dir)"
+      fi
+      local has_env="no"
+      [ -f "$dir/.env" ] && has_env="yes"
+      echo "AI companion: $inst"
+      echo "Pinned commit: $commit"
+      echo "Switch: $sw"
+      echo ".env: $has_env"
+      ;;
+    remove)
+      if [ ! -e "$dir" ]; then
+        echo "AI companion is not installed ($dir)."
+        return 0
+      fi
+      echo "Removing $dir..."
+      rm -rf -- "${dir:?}"
+      echo "AI companion: removed."
+      ;;
+    install)
+      [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "friday: invalid companion checksum" >&2; return 1; }
+      local tmp got
+      tmp=$(mktemp -d) || return 1
+      if [ -n "${FRIDAY_COMPANION_TARBALL:-}" ]; then
+        if [ ! -r "$FRIDAY_COMPANION_TARBALL" ] || ! cp -- "$FRIDAY_COMPANION_TARBALL" "$tmp/riko.tar.gz"; then
+          rm -rf "$tmp"
+          echo "friday: couldn't read $FRIDAY_COMPANION_TARBALL" >&2
+          return 1
+        fi
+      else
+        echo "Downloading Riko ($commit)..."
+        if ! curl -fsSL --proto '=https' --retry 2 -o "$tmp/riko.tar.gz" "$url"; then
+          rm -rf "$tmp"
+          echo "friday: couldn't download $url" >&2
+          return 1
+        fi
+      fi
+      got=$(sha256sum "$tmp/riko.tar.gz" | cut -d' ' -f1)
+      if [ "$got" != "$sum" ]; then
+        rm -rf "$tmp"
+        echo "friday: companion download doesn't match its pinned checksum; not installed" >&2
+        return 1
+      fi
+      mkdir -p "$tmp/x"
+      if ! tar -xzf "$tmp/riko.tar.gz" -C "$tmp/x" --strip-components=1; then
+        rm -rf "$tmp"
+        echo "friday: couldn't unpack Riko archive" >&2
+        return 1
+      fi
+      mkdir -p "$dir" || { rm -rf "$tmp"; return 1; }
+      [ -e "$dir/.env" ] && rm -f "$tmp/x/.env"
+      cp -af "$tmp/x"/. "$dir"/ || { rm -rf "$tmp"; return 1; }
+      rm -rf "$tmp"
+      if [ -f "$dir/.env.example" ] && [ ! -e "$dir/.env" ]; then
+        cp -- "$dir/.env.example" "$dir/.env"
+        chmod 0600 "$dir/.env" 2>/dev/null || true
+      fi
+      if ! command -v uv >/dev/null 2>&1; then
+        echo "uv is missing; install it from https://docs.astral.sh/uv/ and then run 'friday companion install' (files kept in $dir)." >&2
+        return 1
+      fi
+      (cd "$dir" && uv sync) || return 1
+      echo "Riko installed in $dir (checksum verified). Add your own OpenAI and Fish Audio keys to $dir/.env before starting."
+      ;;
+    start)
+      [ -d "$dir" ] && [ -f "$dir/main.py" ] || { echo "Riko is not installed (run: friday companion install)." >&2; return 1; }
+      command -v uv >/dev/null 2>&1 || { echo "uv is missing; install it from https://docs.astral.sh/uv/." >&2; return 1; }
+      [ -f "$dir/.env" ] || { echo "Missing $dir/.env; copy .env.example to .env and add your own keys." >&2; return 1; }
+      if [ -s "$pid_file" ]; then
+        local old_pid
+        old_pid=$(cat "$pid_file" 2>/dev/null || true)
+        if [[ "$old_pid" =~ ^[0-9]+$ ]] && kill -0 "$old_pid" 2>/dev/null; then
+          echo "AI companion is already running (PID $old_pid; stop with: friday companion stop)." >&2
+          return 1
+        fi
+        rm -f "$pid_file"
+      fi
+      local pid rc=0
+      (cd "$dir" && exec uv run main.py) <&0 &
+      pid=$!
+      printf '%s\n' "$pid" >"$pid_file"
+      trap 'kill -TERM "$pid" 2>/dev/null || true' INT TERM
+      wait "$pid" || rc=$?
+      trap - INT TERM
+      rm -f "$pid_file"
+      return "$rc"
+      ;;
+    stop)
+      if [ ! -s "$pid_file" ]; then
+        echo "AI companion is not running."
+        return 0
+      fi
+      local pid
+      pid=$(cat "$pid_file" 2>/dev/null || true)
+      if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+        rm -f "$pid_file"
+        echo "AI companion is not running."
+        return 0
+      fi
+      if kill -0 "$pid" 2>/dev/null; then
+        kill "$pid" 2>/dev/null || true
+        rm -f "$pid_file"
+        echo "Stopped AI companion (PID $pid)."
+      else
+        rm -f "$pid_file"
+        echo "AI companion is not running."
+      fi
+      ;;
+    *)
+      echo "Usage: friday companion [install|start|stop|remove|status]" >&2
+      return 2
+      ;;
   esac
 }
 friday_sounds() { # [on|neon|off|status]
@@ -6230,6 +6370,7 @@ FRIDAY_FEATURES="whats-new|After an update, one card says what changed and which
 character|A fixed temperament (friday character dry, warm or terse) changes how answers are worded, never what is true or what FRIDAY may do
 hedged-first-answer|When a typed question gets no first words within 1.5 s, ask the next model too and keep whichever answers first; off until you turn it on
 plain-language|Answers use short sentences, everyday words and no jargon, with a one-line explanation for any technical term they must use; off until you turn it on
+ai-companion|Optional Riko voice companion (rayenfeng/riko_project); talks to online services (OpenAI, and Fish Audio unless a local voice is set up) using your own keys; off until you turn it on
 continuity-note|The brief says once when FRIDAY's model or voice changed since last time, and that your memory is intact
 meeting-notes|A call's decisions and to-dos are kept with your answers, found by friday answers search
 free-tiers|Public free models you turned on (friday free-tiers) can answer (off: none of them is used)
@@ -6564,11 +6705,11 @@ friday_storage_size() {
   else echo "$kb KB"; fi
 }
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: self-fix, power-profile, plain-language and hedged-first-answer also need their own flag file.
+# What the Features list shows: self-fix, power-profile, plain-language, hedged-first-answer and ai-companion also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|hedged-first-answer) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|hedged-first-answer|ai-companion) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -6586,9 +6727,9 @@ friday_feature() {
         || { echo "friday: no feature called \"$name\" (friday feature list)" >&2; return 1; }
       case "${2:-status}" in
         status) if friday_feature_shown "$name"; then echo "$name: on"; else echo "$name: off"; fi ;;
-        on) case "$name" in self-fix|power-profile|plain-language|hedged-first-answer) mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/friday"; : >"${XDG_CONFIG_HOME:-$HOME/.config}/friday/$name" ;; esac
+        on) case "$name" in self-fix|power-profile|plain-language|hedged-first-answer|ai-companion) mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/friday"; : >"${XDG_CONFIG_HOME:-$HOME/.config}/friday/$name" ;; esac
             [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; }; echo "$name: on" ;;
-        off) case "$name" in self-fix|power-profile|plain-language|hedged-first-answer) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$name" ;; esac
+        off) case "$name" in self-fix|power-profile|plain-language|hedged-first-answer|ai-companion) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$name" ;; esac
             mkdir -p "$(dirname "$f")"; friday_feature_on "$name" && echo "$name" >>"$f"; echo "$name: off" ;;
         *) echo "Usage: friday feature [list | <name> status|on|off]" >&2; return 1 ;;
       esac
@@ -9151,6 +9292,10 @@ $offer"
   llmfit)
     # Which local models fit this computer, from its pinned release.
     shift; friday_tool llmfit "$@"; exit $?
+    ;;
+  companion)
+    # Optional Riko voice companion (opt-in, default off).
+    shift; friday_companion "$@"; exit $?
     ;;
   sounds)
     # Quiet cues for listening, done and failed (off unless turned on).
