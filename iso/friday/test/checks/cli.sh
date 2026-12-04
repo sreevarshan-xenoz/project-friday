@@ -688,6 +688,16 @@ contains "turning sambanova on shows the red warning" "$out" "treat it as public
 contains "and sambanova is listed on" "$(bash "$F" free-tiers list)" "sambanova   on"
 bash "$F" free-tiers off sambanova >/dev/null
 contains "and sambanova off is listed off" "$(bash "$F" free-tiers list)" "sambanova   off"
+refuse "cloudflare-workers-ai needs its token first" bash "$F" free-tiers on cloudflare-workers-ai --yes
+cf_tok="cf$(printf 'x%.0s' $(seq 24))"
+echo "CLOUDFLARE_API_TOKEN=$cf_tok" >>"$HOME/.config/friday/friday.env"
+refuse "cloudflare-workers-ai needs its account id too" bash "$F" free-tiers on cloudflare-workers-ai --yes
+echo "CLOUDFLARE_ACCOUNT_ID=0123456789abcdef" >>"$HOME/.config/friday/friday.env"
+out=$(bash "$F" free-tiers on cloudflare-workers-ai --yes 2>&1)
+contains "turning cloudflare-workers-ai on shows the red warning" "$out" "treat it as public"
+contains "and cloudflare-workers-ai is listed on" "$(bash "$F" free-tiers list)" "cloudflare-workers-ai on"
+bash "$F" free-tiers off cloudflare-workers-ai >/dev/null
+contains "and cloudflare-workers-ai off is listed off" "$(bash "$F" free-tiers list)" "cloudflare-workers-ai off"
 out=$(bash "$F" free-tiers on apisfreellm --yes 2>&1)
 contains "apisfreellm needs no key and says it records IPs and prompts" "$out" "records each request's IP address"
 contains "and is listed on" "$(bash "$F" free-tiers list)" "apisfreellm on"
@@ -714,7 +724,7 @@ contains "and its flag is the file" "$(ls "$XDG_STATE_HOME/friday")" "quiet"
 contains "status says on" "$(bash "$F" quiet status)" "on"
 out=$(bash "$F" quiet toggle 2>&1); contains "toggle turns it off" "$out" "Quiet: off"
 [ ! -e "$XDG_STATE_HOME/friday/quiet" ] && pass "and the flag is gone" || fail "the quiet flag is still there"
-rm -f "$HOME/.config/friday/public-providers"; sed -i '/^GROQ_API_KEY=placeholder-key$/d; /^SAMBANOVA_API_KEY=placeholder-key$/d; /^FREEINFERENCE_API_KEY=hyi-placeholder$/d' "$HOME/.config/friday/friday.env"
+rm -f "$HOME/.config/friday/public-providers"; sed -i '/^CLOUDFLARE_API_TOKEN=/d; /^CLOUDFLARE_ACCOUNT_ID=/d; /^GROQ_API_KEY=placeholder-key$/d; /^SAMBANOVA_API_KEY=placeholder-key$/d; /^FREEINFERENCE_API_KEY=hyi-placeholder$/d' "$HOME/.config/friday/friday.env"
 rm -f "$S/qalc"
 shapes=$(bash -c 'source <(sed -n "/^friday_calc_expr() {/,/^}/p" "$1"); shift; for q in "$@"; do friday_calc_expr "$q" >/dev/null && printf "Y" || printf "."; done' _ "$F" \
   "2026-11-22" "123-456-7890" "192.0.2.1/24" "1.0.0-1" "24/7" "50/50" "--5 + 2" "10 - 3" "-40 c to f")
@@ -2815,6 +2825,10 @@ expect "--keep-others accepts ollama-cloud key" bash -c "echo ollama_key_123 | b
 contains "saves OLLAMA_API_KEY" "$(cat "$envf")" "OLLAMA_API_KEY=ollama_key_123"
 expect "--keep-others accepts sambanova key" bash -c "echo sn_key_12345 | bash '$F' setup-ai --keep-others sambanova"
 contains "saves SAMBANOVA_API_KEY" "$(cat "$envf")" "SAMBANOVA_API_KEY=sn_key_12345"
+expect "--keep-others accepts cloudflare-workers-ai with an account id" bash -c "echo cf_$(printf 'y%.0s' $(seq 24)) | CLOUDFLARE_ACCOUNT_ID=0123456789abcdef bash '$F' setup-ai --keep-others cloudflare-workers-ai"
+contains "saves CLOUDFLARE_API_TOKEN" "$(cat "$envf")" "CLOUDFLARE_API_TOKEN=cf_yyyy"
+contains "saves CLOUDFLARE_ACCOUNT_ID" "$(cat "$envf")" "CLOUDFLARE_ACCOUNT_ID=0123456789abcdef"
+refuse "cloudflare-workers-ai without an account id is refused" bash -c "echo cf_$(printf 'y%.0s' $(seq 24)) | env -u CLOUDFLARE_ACCOUNT_ID bash '$F' setup-ai --keep-others cloudflare-workers-ai"
 contains "text-only providers keep screen context on gemini" "$(cat "$envf")" "FRIDAY_CONTEXT_PROVIDER=gemini"
 
 echo "voice (hold Super+Y)"

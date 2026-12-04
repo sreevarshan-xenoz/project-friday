@@ -20,7 +20,7 @@ use crate::secrets::SecretsVault;
 /// [`crate::secrets::SecretsVault::seed_from_env`] to register production
 /// keys into the vault (so the egress gate can scan for them and nothing
 /// auto-prints them). Mirrors the provider-qual environment matrix.
-pub const PROVIDER_ENV_VARS: [(&str, &str); 19] = [
+pub const PROVIDER_ENV_VARS: [(&str, &str); 20] = [
     ("OMNIROUTE_API_KEY", "omniroute"),
     ("OPENROUTER_API_KEY", "openrouter"),
     ("GROQ_API_KEY", "groq"),
@@ -33,6 +33,7 @@ pub const PROVIDER_ENV_VARS: [(&str, &str); 19] = [
     ("OPENGATEWAY_API_KEY", "opengateway"),
     ("SAMBANOVA_API_KEY", "sambanova"),
     ("SAMBA_API_KEY", "sambanova"),
+    ("CLOUDFLARE_API_TOKEN", "cloudflare-workers-ai"),
     ("GITHUB_TOKEN", "github-models"),
     ("SILICONFLOW_API_KEY", "siliconflow"),
     ("ZHIPU_API_KEY", "zhipu"),
@@ -142,11 +143,12 @@ fn public_tier_gate_open() -> bool {
 }
 
 /// The public free tiers a person may turn on (`friday free-tiers`).
-pub const PUBLIC_TIER_PROVIDERS: [&str; 9] = [
+pub const PUBLIC_TIER_PROVIDERS: [&str; 10] = [
     "openrouter",
     "groq",
     "cerebras",
     "sambanova",
+    "cloudflare-workers-ai",
     "gemini",
     "nvidia-nim",
     "apisfreellm",
@@ -3421,6 +3423,31 @@ impl InferenceFabric {
             tracing::info!("Registered SambaNova provider (free tier).");
         }
 
+        // Cloudflare Workers AI (free tier, opt-in public tier): OpenAI-compatible,
+        // 10,000 Neurons a day, no card. Needs the API token and the account id,
+        // which is part of the URL; registered only when both are set.
+        if let Some(key) = std::env::var("CLOUDFLARE_API_TOKEN")
+            .ok()
+            .filter(|k| !k.trim().is_empty())
+        {
+            if let Some(base_url) = std::env::var("CLOUDFLARE_ACCOUNT_ID")
+                .ok()
+                .and_then(|id| cloudflare_base_url(&id))
+            {
+                fabric.register_provider(Box::new(OpenAiProvider {
+                    name: "cloudflare-workers-ai".to_string(),
+                    base_url,
+                    api_key: key,
+                }));
+                if !registry_loaded {
+                    for m in cloudflare_models() {
+                        fabric.register_model(m);
+                    }
+                }
+                tracing::info!("Registered Cloudflare Workers AI provider (free tier).");
+            }
+        }
+
         // GitHub Models (free tier) — OpenAI-compatible, US-hosted. Free frontier
         // proprietary models (gpt-4o, o4-mini) + open models, no separate billing.
         // Free tier: 10-15 req/min, 50-150 req/day depending on model. Base URL
@@ -3593,6 +3620,7 @@ fn is_free_provider(name: &str) -> bool {
             | "gemini"
             | "opengateway"
             | "sambanova"
+            | "cloudflare-workers-ai"
             | "github-models"
             | "siliconflow"
             | "zhipu"
@@ -3996,6 +4024,34 @@ pub fn opengateway_models() -> Vec<ModelInfo> {
             tier: Some(CapabilityTier::ReasoningFree),
         },
     ]
+}
+
+/// Cloudflare Workers AI's OpenAI-compatible base URL for an account id.
+/// `None` when the id is empty or not a plain id (it goes into the URL path).
+pub fn cloudflare_base_url(account_id: &str) -> Option<String> {
+    let id = account_id.trim();
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(format!(
+        "https://api.cloudflare.com/client/v4/accounts/{id}/ai/v1"
+    ))
+}
+
+/// Cloudflare Workers AI free-tier catalog: one text model, listed in
+/// Cloudflare's Workers AI docs (developers.cloudflare.com/workers-ai, checked
+/// 2026-12-04).
+pub fn cloudflare_models() -> Vec<ModelInfo> {
+    vec![ModelInfo {
+        id: "@cf/openai/gpt-oss-20b".to_string(),
+        family: "gpt-oss-20b".to_string(),
+        provider: "cloudflare-workers-ai".to_string(),
+        latency_ms: 1200,
+        reliability: 1.0,
+        capabilities: vec![ModelCapability::Json, ModelCapability::Tools],
+        max_context: 131_072,
+        tier: None,
+    }]
 }
 
 /// SambaNova Cloud free-tier catalog — verified OpenAI-compatible endpoints,
@@ -7141,6 +7197,64 @@ mod tests {
             Some("gpt-oss-120b")
         );
         assert!(PUBLIC_TIER_PROVIDERS.contains(&"sambanova"));
+    }
+
+    #[test]
+    fn cloudflare_needs_token_and_account_id() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _t = EnvVarGuard("CLOUDFLARE_API_TOKEN");
+        let _a = EnvVarGuard("CLOUDFLARE_ACCOUNT_ID");
+        let has = || {
+            InferenceFabric::default_from_env()
+                .providers
+                .contains_key("cloudflare-workers-ai")
+        };
+        let token = format!("cf{}", "x".repeat(24));
+        std::env::remove_var("CLOUDFLARE_API_TOKEN");
+        std::env::remove_var("CLOUDFLARE_ACCOUNT_ID");
+        assert!(!has());
+        std::env::set_var("CLOUDFLARE_API_TOKEN", &token);
+        assert!(!has(), "token without account id");
+        std::env::remove_var("CLOUDFLARE_API_TOKEN");
+        std::env::set_var("CLOUDFLARE_ACCOUNT_ID", "0123456789abcdef");
+        assert!(!has(), "account id without token");
+        std::env::set_var("CLOUDFLARE_API_TOKEN", &token);
+        assert!(has());
+        assert!(PUBLIC_TIER_PROVIDERS.contains(&"cloudflare-workers-ai"));
+        assert_eq!(
+            cloudflare_base_url("0123456789abcdef").as_deref(),
+            Some("https://api.cloudflare.com/client/v4/accounts/0123456789abcdef/ai/v1")
+        );
+        assert_eq!(cloudflare_base_url("a/../b"), None);
+        assert_eq!(cloudflare_base_url("  "), None);
+    }
+
+    #[tokio::test]
+    async fn cloudflare_is_fenced_like_other_public_tiers() {
+        guard_on_for_test();
+        let mut fabric = provider_fabric(
+            "cloudflare-workers-ai",
+            "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef/ai/v1",
+            cloudflare_models(),
+        );
+        fabric.public.insert("cloudflare-workers-ai".to_string());
+        let id = "cloudflare-workers-ai".to_string();
+        assert!(!fabric.user_providers().contains(&id));
+        let picks = |f: &InferenceFabric| -> Vec<String> {
+            f.select_for(&RequestRequirements::default())
+                .into_iter()
+                .map(|(m, _)| m.provider)
+                .collect()
+        };
+        assert!(!picks(&fabric).contains(&id));
+        let closed = public_tier_gate(async { picks(&fabric) }).await;
+        assert!(!closed.contains(&id));
+        let open = public_tier_gate(async {
+            open_public_tier_gate();
+            picks(&fabric)
+        })
+        .await;
+        assert!(open.contains(&id));
     }
 
     #[tokio::test]

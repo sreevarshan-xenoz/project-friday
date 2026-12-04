@@ -945,6 +945,7 @@ friday_doctor() {
     CEREBRAS_API_KEY)   api_host=api.cerebras.ai ;;
     OLLAMA_API_KEY)     api_host=ollama.com ;;
     SAMBANOVA_API_KEY)  api_host=api.sambanova.ai ;;
+    CLOUDFLARE_API_TOKEN) api_host=api.cloudflare.com ;;
     NVIDIA_NIM_API_KEY) api_host=integrate.api.nvidia.com ;;
     RUNCRATE_API_KEY)   api_host=api.runcrate.ai ;;
     AXFORGE_API_KEY)    api_host=api.axforge.ai ;;
@@ -1278,10 +1279,10 @@ friday_setup_ai() {
       *) break ;;
     esac
   done
-  local provider="${1:-}"
+  local provider="${1:-}" cf_account=""
   if [ "$provider" = local ]; then shift; friday_setup_local "$@"; return; fi
   if [ -z "$provider" ]; then
-    command -v gum >/dev/null || { echo "usage: echo KEY | friday setup-ai <opencode|gemini|groq|nvidia-nim|openrouter|cerebras|ollama-cloud|sambanova|runcrate|axforge|local>" >&2; return 1; }
+    command -v gum >/dev/null || { echo "usage: echo KEY | friday setup-ai <opencode|gemini|groq|nvidia-nim|openrouter|cerebras|ollama-cloud|sambanova|cloudflare-workers-ai|runcrate|axforge|local>" >&2; return 1; }
     echo "FRIDAY thinks with a cloud language model. Pick a provider:"
     choice=$(gum choose --cursor="❯ " \
       "Free models: OpenCode Zen, then Kilo or OVHcloud (no key, no sign-in)" \
@@ -1291,13 +1292,14 @@ friday_setup_ai() {
       "Runcrate (six free models weekly, sign in with GitHub)" \
       "AxForge (3M free tokens a month, keeps nothing)" \
       "OpenRouter (many models, no screen context)" "Cerebras (fast, no screen context)" \
-      "Ollama cloud (paid per token, keeps nothing)" "SambaNova (free tier, 20 requests/day)") || return 1
+      "Ollama cloud (paid per token, keeps nothing)" "SambaNova (free tier, 20 requests/day)" \
+      "Cloudflare Workers AI (free tier, 10,000 Neurons/day)") || return 1
     case "$choice" in
       "Free models"*) provider=opencode; echo; echo "Note: $FRIDAY_FREE_NOTICE"; echo ;;
       "Connect an account"*) friday_connect; return ;;
       "Local AI"*) friday_setup_local; return ;;
       "Google Gemini"*) provider=gemini ;; "Groq"*) provider=groq ;; "NVIDIA NIM"*) provider=nvidia-nim ;;
-      "OpenRouter"*) provider=openrouter ;; "Cerebras"*) provider=cerebras ;; "Ollama cloud"*) provider=ollama-cloud ;; "SambaNova"*) provider=sambanova ;; "Runcrate"*) provider=runcrate ;; "AxForge"*) provider=axforge ;;
+      "OpenRouter"*) provider=openrouter ;; "Cerebras"*) provider=cerebras ;; "Ollama cloud"*) provider=ollama-cloud ;; "SambaNova"*) provider=sambanova ;; "Cloudflare"*) provider=cloudflare-workers-ai ;; "Runcrate"*) provider=runcrate ;; "AxForge"*) provider=axforge ;;
     esac
   fi
   case "$provider" in
@@ -1309,6 +1311,16 @@ friday_setup_ai() {
     cerebras)   var=CEREBRAS_API_KEY ;;
     ollama-cloud) var=OLLAMA_API_KEY ;;
     sambanova)  var=SAMBANOVA_API_KEY ;;
+    cloudflare-workers-ai) var=CLOUDFLARE_API_TOKEN
+                echo "Cloudflare Workers AI: 10,000 Neurons a day free, no card. Create an API token with the"
+                echo "'Workers AI' permission at https://dash.cloudflare.com/profile/api-tokens. FRIDAY also needs your"
+                echo "account id (not secret): the dashboard's Workers AI page, or the URL after dash.cloudflare.com/."
+                if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then cf_account="$CLOUDFLARE_ACCOUNT_ID"
+                elif [ -t 0 ] && command -v gum >/dev/null; then cf_account=$(gum input --prompt="Account id › ") || return 1
+                else echo "Set CLOUDFLARE_ACCOUNT_ID in the environment (the key is read from stdin)." >&2; return 1; fi
+                [[ "$cf_account" =~ ^[A-Za-z0-9]{8,64}$ ]] \
+                  || { echo "That doesn't look like an account id (letters and digits only)." >&2; return 1; }
+                echo "It only ever answers typed questions once turned on: friday free-tiers on cloudflare-workers-ai" ;;
     runcrate)   var=RUNCRATE_API_KEY;   vision=true
                 echo "Runcrate: sign in with GitHub at https://www.runcrate.ai (account 30+ days old), then copy a key"
                 echo "from the dashboard's API keys page. Six models are free each week (resets Mondays)." ;;
@@ -1334,7 +1346,7 @@ friday_setup_ai() {
                   || { echo "The address must be https://… (or http://127.0.0.1…), with no spaces or login in it." >&2; return 1; }
                 [[ "$custom_models" =~ ^[A-Za-z0-9._:/,\ -]+$ ]] \
                   || { echo "Model ids: letters, digits and . _ : / - only, separated by commas." >&2; return 1; } ;;
-    *) echo "unknown provider '$provider' (opencode, gemini, groq, nvidia-nim, openrouter, cerebras, ollama-cloud, sambanova, runcrate, axforge, freeinference, custom)" >&2; return 1 ;;
+    *) echo "unknown provider '$provider' (opencode, gemini, groq, nvidia-nim, openrouter, cerebras, ollama-cloud, sambanova, cloudflare-workers-ai, runcrate, axforge, freeinference, custom)" >&2; return 1 ;;
   esac
   if [ -t 0 ]; then
     local hint="paste your key"
@@ -1371,12 +1383,14 @@ friday_setup_ai() {
     $vision && drop="^(#|$var=|FRIDAY_CONTEXT_PROVIDER=)"
   fi
   [ "$provider" != custom ] || drop="${drop%)}|CUSTOM_API_BASE_URL=|CUSTOM_MODELS=)"
+  [ "$provider" != cloudflare-workers-ai ] || drop="${drop%)}|$var=|CLOUDFLARE_ACCOUNT_ID=)"
   (
     umask 077
     {
       echo "# FRIDAY AI provider credentials (friday setup-ai)."
       grep -vE "$drop" "$env_file" 2>/dev/null || true
       [ -z "$key" ] || printf '%s=%s\n' "$var" "$key"
+      [ "$provider" != cloudflare-workers-ai ] || printf 'CLOUDFLARE_ACCOUNT_ID=%s\n' "$cf_account"
       if [ "$provider" = custom ]; then
         printf 'CUSTOM_API_BASE_URL=%s\nCUSTOM_MODELS=%s\n' "$custom_url" "$custom_models"
       fi
@@ -6587,7 +6601,7 @@ friday_feature() {
 friday_free_tiers() {
   local file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/public-providers"
   local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env"
-  local ids="openrouter groq cerebras sambanova gemini nvidia-nim apisfreellm freeinference custom" sub="${1:-list}" id="${2:-}" var state
+  local ids="openrouter groq cerebras sambanova cloudflare-workers-ai gemini nvidia-nim apisfreellm freeinference custom" sub="${1:-list}" id="${2:-}" var state
   case "$sub" in
     list)
       echo "Public free models:"
@@ -6611,6 +6625,11 @@ friday_free_tiers() {
   [[ -n "$id" && "$id" != *[[:space:]]* && " $ids " == *" $id "* ]] || { echo "friday: choose one of: $ids" >&2; return 1; }
   if [ "$sub" = on ]; then
     var=$(tr 'a-z-' 'A-Z_' <<<"$id")_API_KEY
+    [ "$id" != cloudflare-workers-ai ] || var=CLOUDFLARE_API_TOKEN
+    if [ "$id" = cloudflare-workers-ai ] && ! grep -qE "^CLOUDFLARE_ACCOUNT_ID=[^[:space:]]" "$env_file" 2>/dev/null; then
+      echo "friday: $id needs its account id too: friday setup-ai --keep-others $id" >&2
+      return 1
+    fi
     if [ "$id" != apisfreellm ] && ! grep -qE "^${var}=[^[:space:]]" "$env_file" 2>/dev/null; then
       echo "friday: $id needs its free key first: friday setup-ai --keep-others $id" >&2
       return 1

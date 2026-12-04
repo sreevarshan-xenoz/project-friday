@@ -127,12 +127,19 @@ is set.
 
 ## Public free models
 
-Groq, Cerebras, SambaNova, Gemini, NVIDIA NIM and OpenRouter's free models give out free
+Groq, Cerebras, SambaNova, Cloudflare Workers AI, Gemini, NVIDIA NIM and OpenRouter's free models give out free
 keys, but their free tiers may keep or train on what is sent (SambaNova's free
 tier allows 20 requests and 200K tokens a day per model, with no written
 retention terms). Add a key with
 `friday setup-ai --keep-others groq`, then turn it on with
 `friday free-tiers on groq`: it says so in red first.
+
+Cloudflare Workers AI gives 10,000 Neurons a day free with no card, and Cloudflare's
+data-usage docs say it does not train on customer content; it is still a public
+tier, so treat it as public. It needs two values, an API token and your account
+id (not secret; both in the Cloudflare dashboard): `friday setup-ai
+--keep-others cloudflare-workers-ai`, then `friday free-tiers on
+cloudflare-workers-ai`. Typed questions only, never a default or a fallback.
 
 apisfreellm.com is also the last-resort fallback when every other model has
 failed: on by default, for a plain typed question only (never a screen,

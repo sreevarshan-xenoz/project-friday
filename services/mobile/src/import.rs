@@ -16,7 +16,7 @@ pub struct Found {
 }
 
 /// A provider's own name in other tools, and FRIDAY's key and model prefix.
-const PROVIDERS: [(&str, &str, &str); 10] = [
+const PROVIDERS: [(&str, &str, &str); 11] = [
     ("openrouter", "OPENROUTER_API_KEY", "openrouter"),
     ("groq", "GROQ_API_KEY", "groq"),
     ("google", "GEMINI_API_KEY", "gemini"),
@@ -24,6 +24,11 @@ const PROVIDERS: [(&str, &str, &str); 10] = [
     ("cerebras", "CEREBRAS_API_KEY", "cerebras"),
     ("ollama-cloud", "OLLAMA_API_KEY", "ollama-cloud"),
     ("sambanova", "SAMBANOVA_API_KEY", "sambanova"),
+    (
+        "cloudflare-workers-ai",
+        "CLOUDFLARE_API_TOKEN",
+        "cloudflare-workers-ai",
+    ),
     ("opencode", "OPENCODE_API_KEY", "opencode-zen"),
     ("nvidia", "NVIDIA_NIM_API_KEY", "nvidia"),
     ("zhipuai", "ZHIPU_API_KEY", "zhipu"),
