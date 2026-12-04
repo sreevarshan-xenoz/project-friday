@@ -87,6 +87,13 @@ chipless=$(awk '/Chip \{/ { if (open && !has) bad++; open = 1; has = ($0 ~ /text
 for need in 'Accessible.role: Accessible.Dialog' 'Accessible.role: Accessible.StaticText' 'Accessible.role: Accessible.EditableText'; do
   grep -qF -- "$need" "$PILL" && pass "answer pill has $need" || fail "answer pill lacks $need"
 done
+for need in 'That was wrong' 'Try a better model' 'Try another model' 'wrong-retry-button' '!card.showWrongRetry'; do
+  grep -qF -- "$need" "$PILL" && pass "answer pill has $need" || fail "answer pill lacks $need"
+done
+ANSWER_SVC="$REPO_ROOT/packaging/linux/shell/services/Answer.qml"
+grep -qF -- '!root.isPrivateOrLocal(root.meta)' "$ANSWER_SVC" \
+  && pass "Answer.qml blocks Try another/better model in private mode or local answers" \
+  || fail "Answer.qml lacks private/local guard on canTryAnother"
 
 echo "FRIDAY Shell's look reaches Hyprland"
 F_CLI="$REPO_ROOT/packaging/linux/friday"

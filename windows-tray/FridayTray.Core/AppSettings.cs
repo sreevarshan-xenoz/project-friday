@@ -252,7 +252,14 @@ public static class AppSettings
         ("hotkey-recovery", "When another program owns a FRIDAY key, a notice says so and Settings lets you pick another one"),
         ("agent-firewall", "A coding agent running on its own still stops for you before an admin command, a script from the internet, your keys or startup files"),
         ("reply-in-os-language", "Answers come back in the language you asked in, or your OS locale's language when that is unclear and not English"),
+        ("wrong-retry-button", "After \"That was wrong\" on an answer, offer a \"Try a better model\" button to ask a stronger model the same way"),
     ];
+
+    public const string Private = "FRIDAY_PRIVATE";
+
+    /// <summary>On when FRIDAY_PRIVATE is "1" or "true" (local models only).</summary>
+    public static bool PrivateModeOn(IReadOnlyDictionary<string, string> env) =>
+        env.TryGetValue(Private, out var v) && (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
 
     public static bool ExtensionAutoinstallOn(IReadOnlyDictionary<string, string> env) =>
         FeatureOn(env, "extension-autoinstall");

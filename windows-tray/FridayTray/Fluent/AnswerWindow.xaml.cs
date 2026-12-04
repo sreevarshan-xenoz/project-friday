@@ -46,6 +46,9 @@ public partial class AnswerWindow : Window
     /// <summary>Whether "Try another model" applies (a text ask, not a screen one).</summary>
     public bool CanAskAnother { get; set; }
 
+    /// <summary>Whether pressing "That was wrong" offers "Try a better model" (the wrong-retry-button switch).</summary>
+    public bool WrongRetryOn { get; set; } = true;
+
     /// <summary>What the question said about you, offered to remember ("you use fish"), or null.</summary>
     public string? Proposal { get; set; }
 
@@ -185,6 +188,15 @@ public partial class AnswerWindow : Window
         Footer.Visibility = Footer.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         var buttons = new List<Button>();
+        var initial = AnswerButtons.ForState(
+            outcome.Ok,
+            outcome.DaemonDown,
+            CanAskAnother,
+            Wrong is not null,
+            TryAnother is not null,
+            WrongRetryOn,
+            wrongNoted: false);
+        Button? another = null;
         if (outcome.DaemonDown)
         {
             var start = Pill("Start FRIDAY", SymbolRegular.Play24, primary: true);
@@ -206,9 +218,9 @@ public partial class AnswerWindow : Window
                 var follow = Pill("Follow up", SymbolRegular.Chat24);
                 follow.Click += (_, _) => { FollowUp?.Invoke(); CloseSoftly(); };
                 buttons.Add(follow);
-                if (CanAskAnother)
+                if (initial.ShowAnotherModel)
                 {
-                    var another = Pill("Another model", SymbolRegular.Sparkle24);
+                    another = Pill("Another model", SymbolRegular.Sparkle24);
                     another.ToolTip = "Ask a different model, told to take more care";
                     another.Click += (_, _) => { TryAnother?.Invoke(); CloseSoftly(); };
                     buttons.Add(another);
@@ -226,7 +238,7 @@ public partial class AnswerWindow : Window
                 };
                 buttons.Add(keep);
             }
-            if (Wrong is not null)
+            if (initial.ShowWrongButton)
             {
                 var wrong = Pill("That was wrong", SymbolRegular.ThumbDislike24);
                 wrong.ToolTip = "Keep a note of how this was asked and answered, to fix it (no question or answer text)";
@@ -235,6 +247,27 @@ public partial class AnswerWindow : Window
                     Wrong?.Invoke(outcome);
                     wrong.Content = "Thanks, noted";
                     wrong.IsEnabled = false;
+                    var after = AnswerButtons.ForState(
+                        outcome.Ok,
+                        outcome.DaemonDown,
+                        CanAskAnother,
+                        Wrong is not null,
+                        TryAnother is not null,
+                        WrongRetryOn,
+                        wrongNoted: true);
+                    if (!after.ShowTryBetterModel)
+                        return;
+                    if (another is not null)
+                        Buttons.Children.Remove(another);
+                    var better = Pill("Try a better model", SymbolRegular.Sparkle24, primary: true);
+                    better.ToolTip = "Ask a different model, told to take more care";
+                    better.Click += (_, _) => { TryAnother?.Invoke(); CloseSoftly(); };
+                    var idx = Buttons.Children.IndexOf(wrong);
+                    if (idx >= 0)
+                        Buttons.Children.Insert(idx + 1, better);
+                    else
+                        Buttons.Children.Add(better);
+                    Refit();
                 };
                 buttons.Add(wrong);
             }

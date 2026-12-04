@@ -928,6 +928,13 @@ bash "$F" feature keep-earlier-answer off >/dev/null; contains "keep-earlier-ans
 contains "keep-earlier-answer is listed off when disabled" "$(bash "$F" feature list)" "off  keep-earlier-answer"
 bash "$F" feature keep-earlier-answer on >/dev/null; contains "keep-earlier-answer turns back on" "$(bash "$F" feature keep-earlier-answer status)" "keep-earlier-answer: on"
 
+echo "wrong-retry-button switch"
+contains "wrong-retry-button starts on" "$(bash "$F" feature wrong-retry-button status)" "wrong-retry-button: on"
+contains "wrong-retry-button is listed on by default" "$(bash "$F" feature list)" "on   wrong-retry-button"
+bash "$F" feature wrong-retry-button off >/dev/null; contains "wrong-retry-button turns off" "$(bash "$F" feature wrong-retry-button status)" "wrong-retry-button: off"
+contains "wrong-retry-button is listed off when disabled" "$(bash "$F" feature list)" "off  wrong-retry-button"
+bash "$F" feature wrong-retry-button on >/dev/null; contains "wrong-retry-button turns back on" "$(bash "$F" feature wrong-retry-button status)" "wrong-retry-button: on"
+
 echo "evidence-labels switch"
 contains "evidence-labels starts on" "$(bash "$F" feature evidence-labels status)" "evidence-labels: on"
 contains "evidence-labels is listed on by default" "$(bash "$F" feature list)" "on   evidence-labels"
