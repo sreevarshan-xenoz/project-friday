@@ -1,5 +1,13 @@
 namespace FridayTray.Core;
 
+public enum ThemeKind
+{
+    Palette,
+    SystemHighContrast,
+}
+
+public sealed record ThemeDecision(ThemeKind Kind, string PaletteName);
+
 /// <summary>
 /// A dark palette's colours as "#rrggbb" strings, matching FRIDAY Shell on Linux.
 /// </summary>
@@ -61,6 +69,55 @@ public static class AppSettings
 
     public static string WithPalette(string existing, string palette) =>
         EnvFile.WithSetting(existing, Palette, palette is "ember" or "polar" or "frost" or "moss" ? palette : null);
+
+    public const string HighContrastFollow = "FRIDAY_HIGH_CONTRAST";
+
+    /// <summary>Follow Windows high contrast by default unless explicitly off ("0" or "false").</summary>
+    public static bool HighContrastFollowOn(IReadOnlyDictionary<string, string> env) =>
+        !env.TryGetValue(HighContrastFollow, out var v) || v.Trim() is not ("0" or "false");
+
+    public static string WithHighContrastFollow(string existing, bool on) =>
+        EnvFile.WithSetting(existing, HighContrastFollow, on ? null : "0");
+
+    /// <summary>Which palette the tray uses for the given Windows high-contrast
+    /// flag, follow preference and chosen palette.</summary>
+    public static ThemeDecision ResolveTheme(string chosenPalette, bool systemHighContrast, bool followHighContrast = true)
+    {
+        if (systemHighContrast && followHighContrast)
+            return new ThemeDecision(ThemeKind.SystemHighContrast, "high-contrast");
+        var normalized = chosenPalette.Trim().ToLowerInvariant();
+        return new ThemeDecision(ThemeKind.Palette, Palettes.Contains(normalized) ? normalized : "core");
+    }
+
+    public static ThemeDecision ResolveTheme(IReadOnlyDictionary<string, string> env, bool systemHighContrast) =>
+        ResolveTheme(PaletteName(env), systemHighContrast, HighContrastFollowOn(env));
+
+    public const string TextScale = "FRIDAY_TEXT_SCALE";
+    public static readonly int[] TextScaleSteps = [100, 115, 130, 150];
+
+    /// <summary>Returns <paramref name="percent"/> if it is one of the four steps (100, 115, 130, 150); otherwise 100.</summary>
+    public static int NormalizeTextScale(int percent) =>
+        Array.IndexOf(TextScaleSteps, percent) >= 0 ? percent : 100;
+
+    public static int TextScalePercent(string? raw) =>
+        int.TryParse(raw?.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var v)
+            ? NormalizeTextScale(v)
+            : 100;
+
+    public static int TextScalePercent(IReadOnlyDictionary<string, string> env) =>
+        env.TryGetValue(TextScale, out var v) ? TextScalePercent(v) : 100;
+
+    public static double TextScaleFactor(int percent) =>
+        NormalizeTextScale(percent) / 100.0;
+
+    public static double ScaleFontSize(double baseSize, int percent) =>
+        Math.Round(baseSize * TextScaleFactor(percent), 1);
+
+    public static string WithTextScale(string existing, int percent)
+    {
+        var normalized = NormalizeTextScale(percent);
+        return EnvFile.WithSetting(existing, TextScale, normalized == 100 ? null : normalized.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
 
     public const string DesktopControl = "FRIDAY_DESKTOP";
     public const string ScreenText = "FRIDAY_SCREEN_TEXT";
