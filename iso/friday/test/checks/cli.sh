@@ -4068,4 +4068,44 @@ bash "$F" first-hour done >/dev/null
 expect "first-hour done keeps the skip marker" test -e "$HOME/.local/state/friday/first-hour-done"
 refuse "first-hour needs done" bash "$F" first-hour
 
+echo "friday export"
+# The real friday-ctl in an isolated, fictional profile (built by cargo; the
+# stub above is only for the other checks).
+REAL_CTL="${FRIDAY_CTL_BIN:-$REPO_ROOT/target/debug/friday-ctl}"
+if [ ! -x "$REAL_CTL" ]; then skip "friday export (build friday-ctl: cargo build -p friday-mobile --bin friday-ctl)"; else
+  X="$W/export"; rm -rf "$X"; mkdir -p "$X/bin" "$X/home" "$X/cfg/friday" "$X/state/friday"
+  ln -s "$REAL_CTL" "$X/bin/friday-ctl"
+  fake_key="zz$(printf 'q%.0s' $(seq 24))"
+  printf -- '- I use the fish shell\n- my work key is %s\n' "$fake_key" >"$X/cfg/friday/memory.md"
+  printf 'EXAMPLE_API_KEY=%s\n' "$fake_key" >"$X/cfg/friday/friday.env"
+  printf '{"answers":{"length":"brief"}}' >"$X/state/friday/know.json"
+  printf '<!-- friday answer -->\nUse ls -la.\n\n---\n\n' >"$X/state/friday/answers.md"
+  printf 'how do I list files\n' >"$X/state/friday/ask-history"
+  printf 'receipt-marker' >"$X/state/friday/provider-receipt.json"
+  fexp() { env -u FRIDAY_STATE_FILE HOME="$X/home" XDG_CONFIG_HOME="$X/cfg" XDG_STATE_HOME="$X/state" PATH="$X/bin:$PATH" bash "$F" export "$@"; }
+  mkdir "$X/out"; cp "$X/cfg/friday/friday.env" "$X/envcopy"
+  fexp "$X/out" >/dev/null 2>&1 && pass "friday export writes into an empty folder" || fail "friday export failed"
+  exp=$(cat "$X/out/friday-export.md" 2>/dev/null)
+  contains "the memory note is in it" "$exp" "I use the fish shell"
+  contains "the preference is in it" "$exp" "length: brief"
+  contains "the saved answer is in it" "$exp" "Use ls -la."
+  contains "the question history is in it" "$exp" "how do I list files"
+  [[ "$exp" != *"$fake_key"* ]] && pass "a configured key planted in memory is blanked" || fail "the key is in the export"
+  [[ "$exp" != *receipt-marker* ]] && [ "$(ls -A "$X/out")" = friday-export.md ] && pass "no other file or setting is in it" || fail "something else was exported"
+  [ "$(stat -c %a "$X/out/friday-export.md")" = 600 ] && pass "the file is private (0600)" || fail "the file mode is wrong"
+  before=$(cat "$X/out/friday-export.md")
+  refuse "an existing export isn't overwritten" fexp "$X/out"
+  [ "$(cat "$X/out/friday-export.md")" = "$before" ] && pass "and it is unchanged" || fail "the export was overwritten"
+  mkdir "$X/hid"; : >"$X/hid/.keep"; hid_before=$(ls -laR "$X/hid" | grep -v '^total')
+  refuse "a folder with only a hidden file is refused" fexp "$X/hid"
+  [ "$(ls -laR "$X/hid" | grep -v '^total')" = "$hid_before" ] && pass "and it is left as it was" || fail "the refused folder changed"
+  mkdir "$X/real"; ln -s "$X/real" "$X/link"
+  refuse "a symlinked destination is refused" fexp "$X/link"
+  [ -z "$(ls -A "$X/real")" ] && pass "and nothing is written through it" || fail "wrote through the link"
+  refuse "a plain file as destination is refused" fexp "$X/envcopy"
+  mkdir -p "$X/off"; printf 'readable-export\n' >"$X/cfg/friday/features-off"
+  mkdir "$X/offdir"; fexp "$X/offdir" >/dev/null 2>&1; [ -z "$(ls -A "$X/offdir")" ] && pass "switched off, it writes nothing" || fail "export ran while switched off"
+  rm -f "$X/cfg/friday/features-off"
+fi
+
 finish

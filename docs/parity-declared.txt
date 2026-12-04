@@ -106,3 +106,4 @@ which-this in the tray list only (no Linux switch row yet)
 win-watch in the tray list only (no Linux switch row yet)
 wish-list in the tray list only (no Linux switch row yet)
 wrong-button in the tray list only (no Linux switch row yet)
+readable-export not on Windows yet

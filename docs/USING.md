@@ -337,6 +337,7 @@ Web search happens only when you ask for it, and never in private mode.
 - `friday app-context off` stops sending the app name and window title.
 - The panic switch, Super+Ctrl+Shift+Escape (or `friday panic on`), stops everything FRIDAY does on its own at once: coding agents, goals and standing tasks (the daemon), "hey Friday", screen recall, clips, captions, watches, speech and listening. They stay off, after a restart too, until you press it again or run `friday panic off`, which starts again only what was running. Super+Ctrl+Escape still just cancels the current goal. Linux; switch: `friday feature panic-key off`.
 - From a mail or chat app (Thunderbird, Outlook, Signal, Discord, Slack…), the ask box says the text goes to your AI provider first; with a local model it stays on this computer. Your own list: `~/.config/friday/sensitive-windows`; turn off with `friday feature sensitive-warn off`.
+- `friday export <folder>` writes what FRIDAY has stored about you (memory notes, your getting-to-know answers, saved answers and the question history) as one readable Markdown file, `friday-export.md`, in that folder. The folder must be empty or not exist yet; it refuses anything else, and never overwrites. Settings, `friday.env`, keys, receipts, screen context and device data are not read, and the value of any configured key or password is blanked wherever it appears. Nothing is sent anywhere. `friday feature readable-export off` turns it off.
 - `friday forget` shows what FRIDAY keeps (counts only) and wipes it:
   `friday forget answers|sent|memory|all`.
 

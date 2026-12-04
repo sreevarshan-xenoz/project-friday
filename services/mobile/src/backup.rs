@@ -199,7 +199,7 @@ fn walk(dir: &Path, rel: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Whether a `friday.env` line holds a secret: its value isn't backed up.
-fn secret_name(name: &str) -> bool {
+pub(crate) fn secret_name(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
     ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASS"]
         .iter()
@@ -229,6 +229,24 @@ fn rel_string(top: &str, rel: &Path) -> String {
     s
 }
 
+/// Refuses a `place` inside one of FRIDAY's own folders: what is put there
+/// would be read back as FRIDAY's own (a backup would copy itself).
+pub fn outside_sources(
+    place: &Path,
+    sources: &[(&str, PathBuf)],
+    what: &str,
+) -> Result<(), String> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let place_real = real(place);
+    if sources
+        .iter()
+        .any(|(_, dir)| place_real.starts_with(real(dir)))
+    {
+        return Err(format!("put {what} outside FRIDAY's own folders"));
+    }
+    Ok(())
+}
+
 /// Makes a backup of `sources` in a new folder under `parent` and checks it.
 /// Returns the folder and how many files it holds.
 pub fn create(
@@ -237,15 +255,7 @@ pub fn create(
     stamp: &str,
 ) -> Result<(PathBuf, usize), String> {
     let out = parent.join(format!("friday-backup-{stamp}"));
-    // Not inside a folder being backed up: it would copy itself.
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let parent_real = real(parent);
-    if sources
-        .iter()
-        .any(|(_, dir)| parent_real.starts_with(real(dir)))
-    {
-        return Err("put the backup outside FRIDAY's own folders".into());
-    }
+    outside_sources(parent, sources, "the backup")?;
     if out.exists() {
         return Err(format!("{} is there already", out.display()));
     }

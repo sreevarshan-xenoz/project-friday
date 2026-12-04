@@ -2562,6 +2562,29 @@ async fn main() -> std::process::ExitCode {
         );
         return std::process::ExitCode::SUCCESS;
     }
+    // `friday-ctl export <folder>`: memory notes, preferences, saved answers
+    // and question history as one readable Markdown file in an empty folder.
+    if raw.first().map(String::as_str) == Some("export") {
+        let Some(dest) = raw.get(1) else {
+            eprintln!("friday-ctl: usage: friday-ctl export <folder>");
+            return std::process::ExitCode::from(1);
+        };
+        let own = friday_mobile::backup::folders();
+        let src = friday_mobile::export::Sources::in_dirs(&own[0].1, &own[1].1);
+        let env = std::fs::read_to_string(own[0].1.join("friday.env")).unwrap_or_default();
+        let vars: Vec<(String, String)> = std::env::vars().collect();
+        let secrets = friday_mobile::export::credential_values(&env, &vars);
+        return match friday_mobile::export::run(std::path::Path::new(dest), &src, &own, &secrets) {
+            Ok(p) => {
+                println!("Wrote {}.", p.display());
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("friday-ctl: {e}");
+                std::process::ExitCode::from(1)
+            }
+        };
+    }
     // A checked backup of settings, memory and history, its check, and a
     // restore that checks first and keeps the current files aside.
     if raw.first().map(String::as_str) == Some("backup") {
