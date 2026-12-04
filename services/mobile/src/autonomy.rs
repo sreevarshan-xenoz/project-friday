@@ -131,7 +131,7 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
 /// session start files, programs on the PATH, the desktop's own config, SSH
 /// keys. Judged on the path's words after `..` and `\\` are resolved, so a
 /// new file there is a stop even though nothing is overwritten.
-fn runs_at_login(path: &str) -> bool {
+pub(crate) fn runs_at_login(path: &str) -> bool {
     let norm = path.replace('\\', "/").to_ascii_lowercase();
     let mut parts: Vec<&str> = Vec::new();
     for p in norm.split('/') {

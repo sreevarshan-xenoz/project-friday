@@ -55,6 +55,22 @@ fn describe(tool: &str, input: &Value) -> String {
         .collect()
 }
 
+fn edit_context_from_claude(input: &Value) -> Option<crate::stop_detail::EditContext> {
+    if let (Some(old), Some(new)) = (input["old_string"].as_str(), input["new_string"].as_str()) {
+        return Some(crate::stop_detail::EditContext::replace(old, new));
+    }
+    if let Some(first) = input["edits"].as_array().and_then(|a| a.first()) {
+        if let (Some(old), Some(new)) = (first["old_string"].as_str(), first["new_string"].as_str())
+        {
+            return Some(crate::stop_detail::EditContext::replace(old, new));
+        }
+    }
+    if let Some(content) = input["content"].as_str() {
+        return Some(crate::stop_detail::EditContext::content(content));
+    }
+    None
+}
+
 /// An `AskUserQuestion` as one message: each question with its choices.
 fn question_text(input: &Value) -> String {
     input["questions"]
@@ -131,7 +147,12 @@ impl<W: AsyncWrite + Unpin> Driver<'_, W> {
         }
         let what = describe(tool, input);
         if self
-            .decide_step(&what, &step_from_claude(tool, input), true)
+            .decide_step_with(
+                &what,
+                &step_from_claude(tool, input),
+                true,
+                edit_context_from_claude(input),
+            )
             .await
         {
             Ok(json!({"behavior": "allow", "updatedInput": input}))

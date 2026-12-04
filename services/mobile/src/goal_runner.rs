@@ -91,6 +91,17 @@ impl ConfirmationGate {
         exact_action: &str,
         preview: Option<String>,
     ) -> Result<(), ToolResult> {
+        let stop = crate::stop_detail::for_tool_action(tool, exact_action);
+        self.check_or_record_with_stop(tool, exact_action, preview, stop)
+    }
+
+    pub(crate) fn check_or_record_with_stop(
+        &mut self,
+        tool: &str,
+        exact_action: &str,
+        preview: Option<String>,
+        stop: Option<crate::stop_detail::StopDetail>,
+    ) -> Result<(), ToolResult> {
         // A mission's look stops at its step limit.
         if self.scheduled {
             if let Err(e) = crate::standing::look_step(None, true) {
@@ -156,6 +167,7 @@ impl ConfirmationGate {
                 action: exact_action.to_string(),
                 preview,
                 quoted: self.quoted,
+                stop,
             });
         }
         Err(ToolResult::error(format!(
@@ -329,21 +341,20 @@ impl Tool for FilesystemCapabilityTool {
             if let Err(err) = self.gate.lock().unwrap().check_folder(path) {
                 return err;
             }
-            let content_len = params
-                .get("content")
-                .and_then(|v| v.as_str())
-                .map(|c| c.len());
+            let content_str = params.get("content").and_then(|v| v.as_str());
+            let content_len = content_str.map(|c| c.len());
             let preview = if crate::features::on("action-check") {
                 Some(file_write_preview(std::path::Path::new(path), content_len))
             } else {
                 None
             };
-            if let Err(err) =
-                self.gate
-                    .lock()
-                    .unwrap()
-                    .check_or_record_with("filesystem.write", &exact, preview)
-            {
+            let stop = crate::stop_detail::for_write_with_content(path, content_str);
+            if let Err(err) = self.gate.lock().unwrap().check_or_record_with_stop(
+                "filesystem.write",
+                &exact,
+                preview,
+                stop,
+            ) {
                 return err;
             }
         }
@@ -3461,6 +3472,9 @@ impl GoalRunner {
             if let Some(preview) = &pending.preview {
                 nc["preview"] = json!(preview);
             }
+            if let Some(stop) = &pending.stop {
+                nc["stop"] = json!(stop);
+            }
             let _ = self
                 .bus
                 .publish(Event::new(
@@ -6490,6 +6504,35 @@ mod tests {
             })
         );
         assert_eq!(terminal.payload["error"], "Confirm to run: git status");
+    }
+
+    #[tokio::test]
+    async fn hard_stop_goal_includes_masked_structured_stop_in_needs_confirmation() {
+        let bus = EventBus::new();
+        let mut rx = bus.subscribe();
+        let runner = GoalRunner::new(bus.clone());
+        runner.start();
+
+        let bare = [
+            "tok", "bare", "0123", "4567", "abcd", "efgh", "8901", "mnop",
+        ]
+        .join("_");
+        let goal = format!("run sudo pacman -S jq --header={bare}");
+        let (_started, terminal) = drive_goal_event(&bus, &mut rx, json!({ "goal": goal })).await;
+
+        assert_eq!(terminal.kind, "goal.failed");
+        let nc = &terminal.payload["needs_confirmation"];
+        assert_eq!(nc["tool"], "terminal");
+        assert_eq!(nc["stop"]["kind"], "install");
+        let details = nc["stop"]["details"].as_array().expect("stop details");
+        assert!(details.iter().any(|d| d.as_str() == Some("Package: jq")));
+        let serialized = details
+            .iter()
+            .filter_map(|d| d.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!serialized.contains(&bare), "token leaked: {serialized}");
+        assert!(serialized.contains("***"), "expected *** in {serialized}");
     }
 
     /// A question another app sent over MCP: reading a file, which runs
