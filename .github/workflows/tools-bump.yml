@@ -70,8 +70,22 @@ jobs:
         run: |
           cp "$CHECK/tools.json" packaging/tools/tools.json
           python3 -c "import json,sys; json.load(open('packaging/tools/tools.json'))"
-          changed=$(git diff --name-only)
-          [ "$changed" = "packaging/tools/tools.json" ] || { echo "::error::unexpected changes: $changed"; exit 1; }
+          # The tray installs obscura from the same pin: move its constants too
+          # (the check job edits them in its own checkout, and only tools.json
+          # comes through the artifact).
+          python3 - <<'PY'
+          import importlib.util, json
+          spec = importlib.util.spec_from_file_location("bump", "packaging/tools/bump-tools.py")
+          bump = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(bump)
+          bump.tray_pins(json.load(open("packaging/tools/tools.json"))["obscura"])
+          PY
+          for f in $(git diff --name-only); do
+            case "$f" in
+              packaging/tools/tools.json|windows-tray/FridayTray.Core/ObscuraInstaller.cs) ;;
+              *) echo "::error::unexpected change: $f"; exit 1 ;;
+            esac
+          done
           branch="bump/tools-$(sha256sum packaging/tools/tools.json | cut -c1-12)"
           open=$(gh pr list --repo "${{ github.repository }}" --head "$branch" --state open --json number --jq 'length')
           if [ "${open:-0}" -gt 0 ]; then echo "A pull request for $branch is already open."; exit 0; fi
