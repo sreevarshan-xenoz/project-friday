@@ -52,9 +52,25 @@ stopped and has no off switch. Cold start time and `perf` wakeups were not
 measured. The single quickshell process at 500 MB is far above the 60 MB per
 surface noted earlier and is worth its own look.
 
-Reading: the native single process is clearly lighter, enough to make the
-option worth building, but the comparison needs a bar and pet on Prism's side
-before it is a fair number.
+### The 500 MB was mostly the VM (follow-up, same day)
+
+quickshell's memory is software OpenGL. The VM has no GPU, so Qt renders
+through Mesa llvmpipe (about 80 to 95 MB of CPU buffers per GL context, four
+contexts, plus libLLVM). Forcing Qt's own software backend
+(`QT_QUICK_BACKEND=software`) took quickshell from 507 MB to 164 MB RSS
+(anonymous memory 386 MB to 68 MB). Switching the pet off, `MALLOC_ARENA_MAX=2`
+and `LP_NUM_THREADS=0` changed nothing; `QSG_RENDER_LOOP=basic` cut anonymous
+memory by about 70 MB but not total RSS. The shell source has no blur effects
+or oversized images. Prism draws with cairo on the CPU and never creates a GL
+context, so the first table compares a software-GL shell with a CPU-drawn one;
+it says little about a machine with a real GPU, which was not measured.
+
+Reading: the 5x gap is mostly a VM artifact and is not by itself a reason to
+rewrite. The cheap fixes are to use the software scenegraph when the renderer
+is llvmpipe (extend `shell_software_render` in `packaging/linux/friday`) and
+to keep fewer full-screen always-up surfaces (`friday-corner`,
+`friday-desktop`). A fair comparison needs a real GPU and a bar and pet on
+Prism's side.
 
 ## Is it worth it
 
@@ -75,9 +91,9 @@ checked that it works with the Hyprland pinned in Omarchy's config.
 
 ## Plan (small, behind a switch)
 
-1. **Measured once (above); repeat it fairly.** Next: give Prism a bar and
-   pet-sized surface, count wakeups with `perf`, time a cold start, and
-   investigate why quickshell sits at 500 MB.
+1. **Measured twice (above).** Next, only if wanted: measure FRIDAY Shell on
+   a real GPU, give Prism a bar and pet-sized surface, count wakeups with
+   `perf`, and time a cold start.
 2. **If it wins:** offer it the way end-4's Dots-Hyprland is offered, a
    vendored non-default option switchable in FRIDAY Settings, with its
    copyright header and a CREDITS.md line. FRIDAY's ask box, answer card and
