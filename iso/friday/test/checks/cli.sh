@@ -4445,5 +4445,47 @@ cat >"$AD/state/friday/feature-health.json" <<EOF
 EOF
 ad_cli doctor --quick >/dev/null 2>&1 || true
 if grep -qxF "page-watch" "$AD/cfg/friday/features-off"; then fail "auto-disabled while switch was off"; else pass "auto-disable-features switch respected"; fi
+echo "friday simple mode"
+SM="$W/simple-mode"; rm -rf "$SM"; mkdir -p "$SM/home" "$SM/cfg/friday" "$SM/state/friday"
+fsimple() { HOME="$SM/home" XDG_CONFIG_HOME="$SM/cfg" XDG_STATE_HOME="$SM/state" bash "$F" "$@"; }
+printf 'mcp-tools\ninstant-answers\n' >"$SM/cfg/friday/features-off"
+printf 'FRIDAY_PRIVATE=1\nFRIDAY_AUTONOMY=ask-all\nGROQ_API_KEY=placeholder-key\n' >"$SM/cfg/friday/friday.env"
+contains "simple starts off" "$(fsimple simple status)" "Simple mode: off"
+contains "simple-mode feature starts off" "$(fsimple feature simple-mode status)" "simple-mode: off"
+contains "simple-mode is listed off by default" "$(fsimple feature list)" "off  simple-mode"
+contains "simple is in the help" "$(fsimple help 2>&1)" "friday simple"
+refuse "simple refuses unknown subcommand" fsimple simple bogus
+fsimple simple on >/dev/null
+contains "simple status says on" "$(fsimple simple status)" "Simple mode: on"
+contains "simple status lists changed switches" "$(fsimple simple status)" "Changed switches: plain-language"
+contains "simple-mode feature says on" "$(fsimple feature simple-mode status)" "simple-mode: on"
+contains "plain-language turned on" "$(fsimple feature plain-language status)" "plain-language: on"
+contains "missions turned off" "$(fsimple feature missions status)" "missions: off"
+contains "trace turned off" "$(fsimple feature trace status)" "trace: off"
+contains "ai-companion stays off when already off" "$(fsimple feature ai-companion status)" "ai-companion: off"
+contains "agent-firewall safety switch stays on" "$(fsimple feature agent-firewall status)" "agent-firewall: on"
+contains "standing-reversible safety switch stays on" "$(fsimple feature standing-reversible status)" "standing-reversible: on"
+contains "instant-answers non-simple switch stays off" "$(fsimple feature instant-answers status)" "instant-answers: off"
+contains "private mode untouched" "$(cat "$SM/cfg/friday/friday.env")" "FRIDAY_PRIVATE=1"
+contains "autonomy untouched" "$(cat "$SM/cfg/friday/friday.env")" "FRIDAY_AUTONOMY=ask-all"
+contains "provider key untouched" "$(cat "$SM/cfg/friday/friday.env")" "GROQ_API_KEY=placeholder-key"
+saved_before=$(cat "$SM/cfg/friday/simple-mode")
+if grep -q '^mcp-tools=' "$SM/cfg/friday/simple-mode"; then fail "already-off mcp-tools was recorded in simple-mode"; else pass "only changed switches saved in simple-mode"; fi
+if grep -q '^ai-companion=' "$SM/cfg/friday/simple-mode"; then fail "already-off ai-companion was recorded in simple-mode"; else pass "already-off opt-in switch not recorded"; fi
+fsimple simple on >/dev/null
+[ "$(cat "$SM/cfg/friday/simple-mode")" = "$saved_before" ] && pass "running simple on twice keeps first saved values" || fail "simple on twice overwrote saved values"
+fsimple simple off >/dev/null
+contains "simple off restores status" "$(fsimple simple status)" "Simple mode: off"
+[ ! -e "$SM/cfg/friday/simple-mode" ] && pass "simple off removes saved state file" || fail "simple-mode file remained after off"
+contains "plain-language restored to off" "$(fsimple feature plain-language status)" "plain-language: off"
+contains "missions restored to on" "$(fsimple feature missions status)" "missions: on"
+contains "trace restored to on" "$(fsimple feature trace status)" "trace: on"
+contains "hand-disabled mcp-tools stays off" "$(fsimple feature mcp-tools status)" "mcp-tools: off"
+contains "unrelated instant-answers stays off" "$(fsimple feature instant-answers status)" "instant-answers: off"
+fsimple feature simple-mode on >/dev/null
+contains "feature simple-mode on applies preset" "$(fsimple simple status)" "Simple mode: on"
+fsimple feature simple-mode off >/dev/null
+contains "feature simple-mode off restores preset" "$(fsimple simple status)" "Simple mode: off"
+contains "missions restored via feature simple-mode off" "$(fsimple feature missions status)" "missions: on"
 
 finish

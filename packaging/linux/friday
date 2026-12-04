@@ -201,6 +201,7 @@ Autonomous Agent & Cognitive Loop:
   friday always-allow [list|clear|forget <n>]  Harmless actions you said to always allow (30 days each)
                                    Ask about the screen with the window's text, not a screenshot
   friday phone [status|on|off|send [thread]] Pair a phone with FRIDAY Mobile; send it the last answer or this conversation
+  friday simple [on|off|status]    Plain-language answers with developer switches turned off (off puts them back)
   friday phone devices|unpair <phone>  The paired phones, last heard from; cut one off
   friday helper [status|enable|disable]
                                    System helper for package updates and installs
@@ -6669,6 +6670,7 @@ FRIDAY_FEATURES="whats-new|After an update, one card says what changed and which
 character|A fixed temperament (friday character dry, warm or terse) changes how answers are worded, never what is true or what FRIDAY may do
 hedged-first-answer|When a typed question gets no first words within 1.5 s, ask the next model too and keep whichever answers first; off until you turn it on
 plain-language|Answers use short sentences, everyday words and no jargon, with a one-line explanation for any technical term they must use; off until you turn it on
+simple-mode|Plain-language answers without coding-agent, MCP, mission or trace surfaces (friday simple on); off until you turn it on
 reply-in-os-language|Answers come back in the language you asked in, or your OS locale's language when that is unclear and not English
 ai-companion|Optional AI companions (riko, airi, utsuwa; plus a docs link for vtuber); may talk to online services using your own keys; off until you turn it on
 continuity-note|The brief says once when FRIDAY's model or voice changed since last time, and that your memory is intact
@@ -7011,12 +7013,18 @@ friday_storage_size() {
   elif (( kb >= 1024 )); then echo "$((kb / 1024)) MB"
   else echo "$kb KB"; fi
 }
+# Switches turned off by Simple mode (`friday simple on` / `friday feature simple-mode on`):
+# mcp-tools, coding-agent supervisor/hold UI, missions/standing tasks, companion,
+# and dev trace/report surfaces. Safety switches (such as agent-firewall and
+# standing-reversible) are never touched.
+FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-holds-phone look-in pet-agents activity escalation-ladder agent-steer agent-takeover agent-resume agent-compare agent-handoff resume-capsule walk-away-card missions mission-card wait-parking guard task-recipes event-tasks ai-companion trace ask-timings usage-page command-ledger rehearsal research research-inbox self-card ledger trust-page daily-report"
+
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: self-fix, power-profile, plain-language, hedged-first-answer and ai-companion also need their own flag file.
+# What the Features list shows: self-fix, power-profile, plain-language, hedged-first-answer, ai-companion and simple-mode also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|hedged-first-answer|ai-companion) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|hedged-first-answer|ai-companion|simple-mode) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -7097,9 +7105,92 @@ friday_auto_disable_notices() {
     fi
   fi
 }
-friday_feature() {
-  local f name what
+friday_feature_set() {
+  local name="$1" state="$2" f cfg
   f=$(friday_features_file)
+  cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
+  case "$state" in
+    on)
+      case "$name" in self-fix|power-profile|plain-language|hedged-first-answer|ai-companion) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
+      [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; } ;;
+    off)
+      case "$name" in
+        self-fix|power-profile|plain-language|hedged-first-answer|ai-companion)
+          rm -f "$cfg/$name" ;;
+        *)
+          mkdir -p "$(dirname "$f")"
+          if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
+      esac ;;
+    disabled)
+      case "$name" in self-fix|power-profile|plain-language|hedged-first-answer|ai-companion) rm -f "$cfg/$name" ;; esac
+      mkdir -p "$(dirname "$f")"
+      if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
+  esac
+}
+friday_simple() {
+  local cfg flag f tmp name prev changed=""
+  cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
+  flag="$cfg/simple-mode"
+  f=$(friday_features_file)
+  case "${1:-status}" in
+    on)
+      [ ! -f "$f" ] || { grep -vxF -- simple-mode "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; }
+      if [ -e "$flag" ]; then
+        echo "Simple mode: on."
+        return 0
+      fi
+      mkdir -p "$cfg"
+      tmp=$(mktemp "$flag.XXXXXX")
+      if ! friday_feature_shown plain-language; then
+        if friday_feature_on plain-language; then
+          printf '%s\n' "plain-language=off" >>"$tmp"
+        else
+          printf '%s\n' "plain-language=disabled" >>"$tmp"
+        fi
+        friday_feature_set plain-language on
+      fi
+      for name in $FRIDAY_SIMPLE_OFF; do
+        if friday_feature_shown "$name"; then
+          printf '%s\n' "$name=on" >>"$tmp"
+          friday_feature_set "$name" off
+        fi
+      done
+      mv -f "$tmp" "$flag"
+      echo "Simple mode: on." ;;
+    off)
+      [ ! -f "$f" ] || { grep -vxF -- simple-mode "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; }
+      if [ ! -e "$flag" ]; then
+        echo "Simple mode: off."
+        return 0
+      fi
+      while IFS='=' read -r name prev; do
+        [ -n "$name" ] || continue
+        friday_feature_set "$name" "$prev"
+      done <"$flag"
+      rm -f "$flag"
+      echo "Simple mode: off." ;;
+    status)
+      if friday_feature_shown simple-mode; then
+        echo "Simple mode: on"
+        if [ -s "$flag" ]; then
+          changed=$(cut -d= -f1 "$flag" | tr '\n' ' ')
+          changed="${changed% }"
+        fi
+        if [ -n "$changed" ]; then
+          echo "Changed switches: $changed"
+        else
+          echo "Changed switches: none"
+        fi
+      else
+        echo "Simple mode: off (friday simple on)"
+      fi ;;
+    *)
+      echo "Usage: friday simple [on|off|status]" >&2
+      return 1 ;;
+  esac
+}
+friday_feature() {
+  local name what
   case "${1:-list}" in
     list)
       while IFS='|' read -r name what; do
@@ -7111,12 +7202,21 @@ friday_feature() {
         || { echo "friday: no feature called \"$name\" (friday feature list)" >&2; return 1; }
       case "${2:-status}" in
         status) if friday_feature_shown "$name"; then echo "$name: on"; else echo "$name: off"; fi ;;
-        on) case "$name" in self-fix|power-profile|plain-language|hedged-first-answer|ai-companion) mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/friday"; : >"${XDG_CONFIG_HOME:-$HOME/.config}/friday/$name" ;; esac
-            [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; }
+        on)
+          if [ "$name" = simple-mode ]; then
+            friday_simple on >/dev/null
+          else
+            friday_feature_set "$name" on
             friday_auto_disable_mark_reenabled "$name"
-            echo "$name: on" ;;
-        off) case "$name" in self-fix|power-profile|plain-language|hedged-first-answer|ai-companion) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$name" ;; esac
-            mkdir -p "$(dirname "$f")"; friday_feature_on "$name" && echo "$name" >>"$f"; echo "$name: off" ;;
+          fi
+          echo "$name: on" ;;
+        off)
+          if [ "$name" = simple-mode ]; then
+            friday_simple off >/dev/null
+          else
+            friday_feature_set "$name" disabled
+          fi
+          echo "$name: off" ;;
         *) echo "Usage: friday feature [list | <name> status|on|off]" >&2; return 1 ;;
       esac
       # The window borders follow the wallpaper's accent or the palette's.
@@ -9550,6 +9650,10 @@ $offer"
   feature|features)
     shift
     friday_feature "$@"
+    ;;
+  simple)
+    shift
+    friday_simple "$@"
     ;;
   always-allow)
     shift

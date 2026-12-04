@@ -331,13 +331,23 @@ internal sealed partial class SettingsWindow : FluentWindow
             admin,
             SetAdministrator);
 
+        var env = EnvFile.Load(_install.Paths.EnvFile);
+        yield return Switch(
+            "Simple mode",
+            "Plain-language answers with short sentences and everyday words, and developer switches (MCP tools, coding-agent cards, missions, traces) turned off. Turning it off puts your switches back as they were.",
+            SimpleMode.IsOn(_install.Paths, env),
+            SetSimpleMode);
+
         // Features, each with its switch (all on to start). The daemon reads
         // its own (couldnt-check, agent-resume) when it starts, so those restart it.
         yield return Caption("Features");
-        var env = EnvFile.Load(_install.Paths.EnvFile);
         foreach (var (name, what) in AppSettings.Features)
+        {
+            if (name == SimpleMode.SwitchName)
+                continue;
             yield return Switch(what, "Switch off if you don't want it.", AppSettings.FeatureOn(env, name),
                 on => ChangeEnv(e => AppSettings.WithFeature(e, name, on), restart: name is "couldnt-check" or "agent-resume" or "memory-file" or "screen-secret-check" or "live-web" or "model-per-job" or "screen-ocr"));
+        }
         yield return Row(Pill("Restart FRIDAY", SymbolRegular.ArrowSync24), () => { _do.RestartDaemon(); Said("FRIDAY restarted."); });
         yield return Row(Pill("Open logs", SymbolRegular.DocumentBulletList24), _do.OpenLogs);
     }
@@ -1737,6 +1747,42 @@ internal sealed partial class SettingsWindow : FluentWindow
         }
         _do.RestartDaemon();
         Said("Saved. FRIDAY restarted.");
+    }
+
+    private void SetSimpleMode(bool on)
+    {
+        var paths = _install.Paths;
+        var flagFile = SimpleMode.FlagFile(paths);
+        var plainFile = SimpleMode.PlainLanguageFile(paths);
+        var existingSaved = File.Exists(flagFile) ? File.ReadAllText(flagFile) : null;
+        var plainOn = File.Exists(plainFile);
+        var currentEnv = File.Exists(paths.EnvFile) ? File.ReadAllText(paths.EnvFile) : "";
+        var result = on
+            ? SimpleMode.Apply(currentEnv, plainOn, existingSaved)
+            : SimpleMode.Restore(currentEnv, plainOn, existingSaved);
+        Directory.CreateDirectory(paths.ConfigDir);
+        if (result.PlainLanguageFlag)
+        {
+            var tmp = plainFile + ".tmp";
+            File.WriteAllText(tmp, "");
+            File.Move(tmp, plainFile, overwrite: true);
+        }
+        else if (File.Exists(plainFile))
+        {
+            File.Delete(plainFile);
+        }
+        if (result.SavedText is not null)
+        {
+            var tmp = flagFile + ".tmp";
+            File.WriteAllText(tmp, result.SavedText);
+            File.Move(tmp, flagFile, overwrite: true);
+        }
+        else if (File.Exists(flagFile))
+        {
+            File.Delete(flagFile);
+        }
+        ChangeEnv(_ => result.EnvText, restart: true);
+        Show("General", animate: false);
     }
 
     private void SetAdministrator(bool on)
