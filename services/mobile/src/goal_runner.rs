@@ -74,9 +74,36 @@ pub(crate) struct ConfirmationGate {
     /// The autonomy level for this gate; `None` reads `FRIDAY_AUTONOMY` (a
     /// test sets it instead of the environment).
     pub(crate) level: Option<crate::autonomy::Level>,
+    /// The action allowed without asking just now (tool, action), until its
+    /// result is known: a failure then goes in the log (`finish_auto`).
+    pub(crate) auto: Option<(String, String)>,
 }
 
 impl ConfirmationGate {
+    /// Says how the action allowed without asking turned out. The log line
+    /// "did without asking" is written before the action runs, so a failure
+    /// adds `did_not_complete` and the phone's feed leaves that action out.
+    pub(crate) fn finish_auto(&mut self, ok: bool) {
+        let Some((tool, action)) = self.auto.take() else {
+            return;
+        };
+        if ok {
+            return;
+        }
+        if let Some(dir) = crate::desktop_tool::audit_dir() {
+            crate::desktop_tool::append_audit(
+                &dir,
+                &serde_json::json!({
+                    "ts": chrono::Local::now().to_rfc3339(),
+                    "verb": "did_not_complete",
+                    "tool": tool,
+                    "action": action,
+                    "ok": false,
+                }),
+            );
+        }
+    }
+
     pub(crate) fn check_or_record(
         &mut self,
         tool: &str,
@@ -154,6 +181,7 @@ impl ConfirmationGate {
                 );
                 crate::autonomy::tell(&dir, exact_action);
             }
+            self.auto = Some((tool.to_string(), exact_action.to_string()));
             return Ok(());
         }
         if self.pending.is_none() {
@@ -263,6 +291,7 @@ impl Tool for TerminalCommandTool {
                 json!({ "command": exact }),
             ))
             .await;
+        self.gate.lock().unwrap().finish_auto(res.success);
         ToolResult {
             success: res.success,
             output: serde_json::to_string_pretty(&res.output).unwrap_or_default(),
@@ -432,6 +461,7 @@ impl Tool for FilesystemCapabilityTool {
         } else {
             res.success
         };
+        self.gate.lock().unwrap().finish_auto(success);
         ToolResult {
             success,
             output: output.clone(),
@@ -8678,6 +8708,33 @@ mod tests {
         assert!(at(Level::AskRisky)
             .check_or_record("terminal", "mkdir -p out")
             .is_err());
+    }
+
+    #[test]
+    fn a_failed_action_allowed_without_asking_is_logged_as_not_completed() {
+        use crate::autonomy::Level;
+        let dir = crate::desktop_tool::audit_dir().unwrap();
+        let action = format!("mkdir -p failed-{}", std::process::id());
+        let read =
+            || std::fs::read_to_string(dir.join(crate::action_log::FILE)).unwrap_or_default();
+        let mut g = ConfirmationGate {
+            level: Some(Level::Act),
+            ..Default::default()
+        };
+        assert!(g.check_or_record("terminal", &action).is_ok());
+        g.finish_auto(true);
+        assert!(!read()
+            .lines()
+            .any(|l| l.contains("did_not_complete") && l.contains(&action)));
+        assert!(g.check_or_record("terminal", &action).is_ok());
+        g.finish_auto(false);
+        assert!(read()
+            .lines()
+            .any(|l| l.contains("did_not_complete") && l.contains(&action)));
+        // Nothing left to finish: a second call writes nothing.
+        let before = read().lines().count();
+        g.finish_auto(false);
+        assert_eq!(read().lines().count(), before);
     }
 
     #[test]
