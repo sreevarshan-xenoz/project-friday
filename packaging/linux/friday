@@ -11,6 +11,30 @@ case ":$PATH:" in
 esac
 export PATH
 
+_friday_self="${BASH_SOURCE[0]:-$0}"
+if command -v readlink >/dev/null 2>&1; then
+  _friday_real=$(readlink -f "$_friday_self" 2>/dev/null || printf '%s' "$_friday_self")
+else
+  _friday_real="$_friday_self"
+fi
+_friday_bin_dir=$(cd "$(dirname "$_friday_real")" 2>/dev/null && pwd || dirname "$_friday_real")
+_friday_prefix=$(dirname "$_friday_bin_dir")
+if [ -d "$_friday_prefix/share/friday" ]; then
+  FRIDAY_SHARE_DIR="${FRIDAY_SHARE_DIR:-$_friday_prefix/share/friday}"
+else
+  FRIDAY_SHARE_DIR="${FRIDAY_SHARE_DIR:-/usr/share/friday}"
+fi
+if [ -d "$_friday_prefix/lib/friday" ]; then
+  FRIDAY_LIB_DIR="${FRIDAY_LIB_DIR:-$_friday_prefix/lib/friday}"
+else
+  FRIDAY_LIB_DIR="${FRIDAY_LIB_DIR:-/usr/lib/friday}"
+fi
+case ":$PATH:" in
+  *":$_friday_bin_dir:"*) ;;
+  *) [ -d "$_friday_bin_dir" ] && PATH="${PATH:+$PATH:}$_friday_bin_dir" ;;
+esac
+export FRIDAY_SHARE_DIR FRIDAY_LIB_DIR PATH
+
 show_help() {
   cat << 'HELP_EOF'
 FRIDAY OS Command Center (M7 Cognitive Edition)
@@ -531,7 +555,7 @@ friday_wallpaper() {
 # palette, $2 = key (bg, text, accent, ...). Prints the hex without "#".
 friday_palette_colour() {
   local theme="${FRIDAY_SHELL_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell}/common/Theme.qml"
-  [ -f "$theme" ] || theme=/usr/share/friday/shell/common/Theme.qml
+  [ -f "$theme" ] || theme="$FRIDAY_SHARE_DIR/shell/common/Theme.qml"
   sed -n "/readonly property var $1: ({/,/})/p" "$theme" 2>/dev/null \
     | sed -n "s/^ *$2: \"#\([0-9a-fA-F]\{6\}\)\".*/\1/p" | head -1
 }
@@ -557,7 +581,7 @@ friday_lock_conf() {
   [ -f "$face" ] && [[ "$face" != *"$nl"* ]] || face=""
   wp=${wp//#/##}; face=${face//#/##}
   # 24-hour clock unless shell.json says "clock24h": false; lock-info's lines.
-  local hfmt=%H info=/usr/share/friday/hypr/lock-info
+  local hfmt=%H info="$FRIDAY_SHARE_DIR/hypr/lock-info"
   [ "$(jq -r '.clock24h' "$conf" 2>/dev/null)" = false ] && hfmt=%I
   # The password field sits under your picture, or closer to the date without one.
   local field_y=-60
@@ -1012,7 +1036,7 @@ friday_doctor() {
   # What reads and presses things inside apps: agent-desktop when a 1.x copy is
   # installed (the package's, or FRIDAY_AGENT_DESKTOP), else FRIDAY's own reader.
   local ad_bin="" ad_ver=""
-  for ad_bin in "${FRIDAY_AGENT_DESKTOP:-}" /usr/lib/friday/agent-desktop "$(command -v agent-desktop 2>/dev/null || true)"; do
+  for ad_bin in "${FRIDAY_AGENT_DESKTOP:-}" "$FRIDAY_LIB_DIR/agent-desktop" /usr/lib/friday/agent-desktop "$(command -v agent-desktop 2>/dev/null || true)"; do
     [ -n "$ad_bin" ] && [ -x "$ad_bin" ] && break
     ad_bin=""
   done
@@ -1744,7 +1768,7 @@ friday_keys_list() {
 # "# Name: what it is" line, then a package a line ("aur:" for one built from
 # the AUR, as you). One that doesn't install never stops the rest; the end
 # says what did and what didn't, and a notification says it's done.
-friday_bundles_dir() { echo "${FRIDAY_BUNDLES_DIR:-/usr/share/friday/bundles}"; }
+friday_bundles_dir() { echo "${FRIDAY_BUNDLES_DIR:-$FRIDAY_SHARE_DIR/bundles}"; }
 friday_bundles() {
   local dir f; dir=$(friday_bundles_dir)
   case "${1:-pick}" in
@@ -1864,7 +1888,7 @@ friday_binds() {
   case "${1:-}" in
     repair)
       command -v hyprctl >/dev/null 2>&1 || { echo "Binds need Hyprland (hyprctl isn't here)."; return 1; }
-      local src="${FRIDAY_HYPR_LUA:-/usr/share/friday/hyprland/friday.lua}" miss m desc
+      local src="${FRIDAY_HYPR_LUA:-$FRIDAY_SHARE_DIR/hyprland/friday.lua}" miss m desc
       miss=$(friday_binds_missing)
       if [ -z "$miss" ]; then echo "All three FRIDAY ask keys are bound."; return 0; fi
       echo "Not bound: $miss"
@@ -2278,7 +2302,7 @@ friday_cue() { # listening|done|failed|wallpaper
     case "$1" in
       listening) f=listen ;; done) f=done ;; failed) f=error ;; wallpaper) f=wallpaper ;; *) return 0 ;;
     esac
-    f="${FRIDAY_NEON_SOUNDS_DIR:-/usr/share/friday/sounds/neon}/$f.oga"
+    f="${FRIDAY_NEON_SOUNDS_DIR:-$FRIDAY_SHARE_DIR/sounds/neon}/$f.oga"
   else
     case "$1" in
       listening) f=message ;; done) f=complete ;; failed) f=dialog-error ;; *) return 0 ;;
@@ -2292,7 +2316,7 @@ friday_cue() { # listening|done|failed|wallpaper
 # a pinned version and checksum, moved only by the weekly check after CI
 # passes, so nothing new runs here that wasn't tested. `friday obscura`:
 # a small headless browser for reading pages (switch: obscura-reader).
-friday_tools_json() { echo "${FRIDAY_TOOLS_JSON:-/usr/share/friday/tools.json}"; }
+friday_tools_json() { echo "${FRIDAY_TOOLS_JSON:-$FRIDAY_SHARE_DIR/tools.json}"; }
 friday_tool_dir() { echo "${XDG_DATA_HOME:-$HOME/.local/share}/friday/$1"; }
 friday_tool() { # <name> [install|remove|status]
   local name="$1" dir json ver repo asset sum url tmp got
@@ -2896,7 +2920,7 @@ EOF
 # Root D-Bus helper (org.friday.Helper1) for system updates and package operations.
 # Shipped inert in the package; enabled only on explicit user request.
 friday_helper_status() {
-  local bin=/usr/lib/friday/friday-os-helper
+  local bin="$FRIDAY_LIB_DIR/friday-os-helper"
   if [ ! -f "$bin" ]; then
     echo "System helper: not installed"
     return 0
@@ -2918,13 +2942,13 @@ friday_helper_status() {
 }
 
 friday_helper_enable() {
-  local bin=/usr/lib/friday/friday-os-helper
+  local bin="$FRIDAY_LIB_DIR/friday-os-helper"
   if [ ! -f "$bin" ]; then
     echo "friday: system helper binary not found ($bin); install the friday-git package first" >&2
     return 1
   fi
 
-  local src=/usr/share/friday/helper
+  local src="$FRIDAY_SHARE_DIR/helper"
   local yes=false
   local arg
   for arg in "$@"; do
@@ -3499,7 +3523,7 @@ friday_app_class() {
   timeout 2 hyprctl activewindow -j 2>/dev/null | jq -r '.class // empty' 2>/dev/null | tr '[:upper:]' '[:lower:]' || true
 }
 friday_browser() {
-  local host=/usr/lib/friday/friday-browser-host ext=/usr/share/friday/browser-extension d manifest
+  local host="$FRIDAY_LIB_DIR/friday-browser-host" ext="$FRIDAY_SHARE_DIR/browser-extension" d manifest
   case "${1:-status}" in
     setup)
       [ -x "$host" ] || host="$(dirname "$(readlink -f "$0")")/../browser/friday-browser-host"
@@ -4621,11 +4645,12 @@ friday_hold() {
 friday_whats_new_seen() { echo "${XDG_STATE_HOME:-$HOME/.local/state}/friday/whats-new-seen"; }
 friday_whats_new_version() {
   local v="${FRIDAY_VERSION:-}"
+  [ -n "$v" ] || [ ! -r "$FRIDAY_SHARE_DIR/version" ] || v=$(head -n1 "$FRIDAY_SHARE_DIR/version" 2>/dev/null || true)
   [ -n "$v" ] || v=$(pacman -Q friday-git 2>/dev/null | awk '{print $2}')
   v="${v%%.r*}"; echo "${v%%-*}"
 }
 friday_whats_new() {
-  local file="${FRIDAY_WHATS_NEW_FILE:-/usr/share/friday/whats-new}" seen_file feats_file ver seen changes switches name what body
+  local file="${FRIDAY_WHATS_NEW_FILE:-$FRIDAY_SHARE_DIR/whats-new}" seen_file feats_file ver seen changes switches name what body
   seen_file=$(friday_whats_new_seen); feats_file="$(dirname "$seen_file")/features-seen"
   ver=$(friday_whats_new_version)
   [ -n "$ver" ] || { echo "friday whats-new: FRIDAY isn't installed as a package here, so there's no version to compare." >&2; return 1; }
@@ -8107,6 +8132,16 @@ case "${1:-}" in
     show_help
     exit 0
     ;;
+  "-V"|"--version"|"version")
+    v="${FRIDAY_VERSION:-}"
+    [ -n "$v" ] || [ ! -r "$FRIDAY_SHARE_DIR/version" ] || v=$(head -n1 "$FRIDAY_SHARE_DIR/version" 2>/dev/null || true)
+    [ -n "$v" ] || v=$(friday_whats_new_version)
+    if [ -z "$v" ] && [ -r "$FRIDAY_SHARE_DIR/whats-new" ]; then
+      v=$(sed -n 's/^## \([0-9][0-9.]*\).*/\1/p' "$FRIDAY_SHARE_DIR/whats-new" | head -n1)
+    fi
+    echo "friday ${v:-unknown}"
+    exit 0
+    ;;
   ask)
     if [ -e "$(friday_panic_file)" ]; then
       notify-send -a FRIDAY -- "FRIDAY is stopped" "The panic switch is on. Turn FRIDAY back on: Super+Ctrl+Shift+Escape or friday panic off" 2>/dev/null || true
@@ -9978,14 +10013,14 @@ In three to five short lines say what you would look at, what you might change (
     # If FRIDAY's config can't be written (a full disk), the packaged plain
     # one still locks: never fail open.
     if conf=$(friday_lock_conf 2>/dev/null) && [ -s "$conf" ]; then exec hyprlock -c "$conf"; fi
-    exec hyprlock -c /usr/share/friday/hypr/hyprlock.conf
+    exec hyprlock -c "$FRIDAY_SHARE_DIR/hypr/hyprlock.conf"
     ;;
   idle)
     command -v hypridle >/dev/null 2>&1 || { echo "friday: hypridle is not installed" >&2; exit 1; }
     pgrep -u "$(id -u)" -x hypridle >/dev/null 2>&1 && { echo "hypridle is already running"; exit 0; }
     # Your own ~/.config/friday/hypridle.conf, else FRIDAY's.
     conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/hypridle.conf"
-    [ -f "$conf" ] || conf=/usr/share/friday/hypr/hypridle.conf
+    [ -f "$conf" ] || conf="$FRIDAY_SHARE_DIR/hypr/hypridle.conf"
     # Kept running: if hypridle dies, nothing would lock when idle or before
     # sleep. A clean exit (stopped on purpose) ends it; five crashes in a
     # minute stop the retries.
@@ -10008,7 +10043,7 @@ In three to five short lines say what you would look at, what you might change (
     # takes precedence over the packaged one, for people who want to edit it.
     shift
     dir="${FRIDAY_SHELL_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell}"
-    [ -f "$dir/shell.qml" ] || dir=/usr/share/friday/shell
+    [ -f "$dir/shell.qml" ] || dir="$FRIDAY_SHARE_DIR/shell"
     [ -f "$dir/shell.qml" ] || { echo "friday: FRIDAY Shell not found ($dir)" >&2; exit 1; }
     command -v quickshell >/dev/null 2>&1 || { echo "friday: quickshell is not installed" >&2; exit 1; }
     pidfile="$(friday_run)/friday-shell-$(id -u).pid"
@@ -10229,7 +10264,9 @@ In three to five short lines say what you would look at, what you might change (
     esac
     ;;
   create-skill|validate|publish)
-    if [ -x /usr/lib/friday/friday-skill-forge ]; then
+    if [ -x "$FRIDAY_LIB_DIR/friday-skill-forge" ]; then
+      exec "$FRIDAY_LIB_DIR/friday-skill-forge" "$@"
+    elif [ -x /usr/lib/friday/friday-skill-forge ]; then
       exec /usr/lib/friday/friday-skill-forge "$@"
     elif [ -x /usr/bin/friday-skill-forge ]; then
       exec /usr/bin/friday-skill-forge "$@"

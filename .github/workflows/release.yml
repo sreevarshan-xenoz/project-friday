@@ -31,6 +31,7 @@ on:
       - .github/workflows/release.yml
       - installer/windows/**
       - packaging/arch/**
+      - packaging/linux/tarball/**
       - iso/friday/build-iso.sh
       - iso/friday/profiledef.sh
       - iso/friday/packages.x86_64
@@ -175,6 +176,62 @@ jobs:
           path: packaging/arch/repo/
           if-no-files-found: error
 
+  tarball:
+    name: Linux tarball (x86_64)
+    needs: [version]
+    # Built on an older Ubuntu on purpose: binaries linked on Arch need Arch's
+    # newest OpenSSL and glibc, which other distros do not have yet.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev pkg-config
+          rustup default stable
+      - name: Build the binaries
+        run: |
+          cargo build --release \
+            --package friday-mobile --bin friday-linux-daemon --bin friday-ctl \
+            --package friday-skill-forge --bin friday
+      - name: Build the tarball
+        run: |
+          mkdir -p dist
+          bash packaging/linux/tarball/build-tarball.sh \
+            --version "${{ needs.version.outputs.version }}" \
+            --bin-dir target/release \
+            --out dist
+      - name: Smoke test (install, run, uninstall)
+        run: |
+          tmp=$(mktemp -d)
+          tar -xzf dist/friday-linux-x86_64-*.tar.gz -C "$tmp"
+          "$tmp/friday/install.sh" --prefix "$tmp/prefix"
+          out=$("$tmp/prefix/bin/friday" --version)
+          echo "$out"
+          [[ "$out" == "friday ${{ needs.version.outputs.version }}" ]]
+          # The compiled programs must find every library they link on this
+          # (older) system, not only the shell script.
+          for exe in "$tmp/prefix/bin/friday-linux-daemon" "$tmp/prefix/bin/friday-ctl"; do
+            if ldd "$exe" | grep -q "not found"; then
+              echo "::error::$exe has libraries that are missing here"
+              ldd "$exe"
+              exit 1
+            fi
+          done
+          "$tmp/prefix/bin/friday-ctl" --help >/dev/null 2>&1 || "$tmp/prefix/bin/friday-ctl" >/dev/null 2>&1 || true
+          "$tmp/friday/uninstall.sh" --prefix "$tmp/prefix"
+          if [[ -n "$(find "$tmp/prefix" -mindepth 1)" ]]; then
+            echo "::error::prefix not empty after uninstall.sh"
+            find "$tmp/prefix"
+            exit 1
+          fi
+          rm -rf "$tmp"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-tarball
+          path: dist/friday-linux-x86_64-*.tar.gz
+          if-no-files-found: error
+
   windows:
     name: Windows MSI
     needs: [version, ci]
@@ -269,7 +326,7 @@ jobs:
 
   release:
     name: Publish the release
-    needs: [version, arch, windows, iso]
+    needs: [version, arch, tarball, windows, iso]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -333,12 +390,12 @@ jobs:
             echo "### FRIDAY ${{ needs.version.outputs.version }} (${{ needs.version.outputs.publish == 'true' && 'published' || 'dry run, not published' }})"
             echo; echo '```'; ls -l; echo; cat SHA256SUMS; echo '```'
           } >>"$GITHUB_STEP_SUMMARY"
-          for f in friday-git-*.pkg.tar.zst FRIDAY-*.msi winget-manifests-*.zip friday-os-*.iso friday-*.spdx.json SHA256SUMS SHA256SUMS.sig; do
+          for f in friday-git-*.pkg.tar.zst friday-linux-x86_64-*.tar.gz FRIDAY-*.msi winget-manifests-*.zip friday-os-*.iso friday-*.spdx.json SHA256SUMS SHA256SUMS.sig; do
             compgen -G "$f" >/dev/null || { echo "::error::the release is missing $f"; exit 1; }
           done
           for f in *; do
             case "$f" in
-              friday-git-*.pkg.tar.zst|FRIDAY-*.msi|winget-manifests-*.zip|friday-os-*.iso|friday-*.spdx.json|SHA256SUMS|SHA256SUMS.sig) ;;
+              friday-git-*.pkg.tar.zst|friday-linux-x86_64-*.tar.gz|FRIDAY-*.msi|winget-manifests-*.zip|friday-os-*.iso|friday-*.spdx.json|SHA256SUMS|SHA256SUMS.sig) ;;
               *) echo "::error::unexpected file in the release: $f"; exit 1 ;;
             esac
           done

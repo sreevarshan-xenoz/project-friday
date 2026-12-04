@@ -148,6 +148,42 @@ jobs:
           name: friday-arch-package
           path: packaging/arch/*.pkg.tar.zst
 
+  tarball:
+    name: Linux tarball (build, install, smoke test)
+    needs: [package]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: friday-arch-package
+          path: arch-pkg
+      - name: Build and smoke-test tarball
+        run: |
+          sudo apt-get update && sudo apt-get install -y zstd
+          mkdir -p dist
+          ver="0.0.${{ github.run_number }}"
+          bash packaging/linux/tarball/build-tarball.sh \
+            --version "$ver" \
+            --from-pkg arch-pkg/friday-git-*.pkg.tar.zst \
+            --out dist
+          tmp=$(mktemp -d)
+          tar -xzf "dist/friday-linux-x86_64-${ver}.tar.gz" -C "$tmp"
+          "$tmp/friday/install.sh" --prefix "$tmp/prefix"
+          out=$("$tmp/prefix/bin/friday" --version)
+          echo "$out"
+          [[ "$out" == "friday $ver" ]]
+          if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+            "$tmp/prefix/bin/friday" doctor --quick
+          fi
+          "$tmp/friday/uninstall.sh" --prefix "$tmp/prefix"
+          if [[ -n "$(find "$tmp/prefix" -mindepth 1)" ]]; then
+            echo "::error::prefix not empty after uninstall.sh"
+            find "$tmp/prefix"
+            exit 1
+          fi
+          rm -rf "$tmp"
+
   windows-installer:
     # The per-user MSI, end to end on a clean Windows runner: build it,
     # install it silently, check what it put where, run the tray's headless
@@ -459,7 +495,7 @@ jobs:
       - name: shellcheck (packaging/linux/friday and iso/friday scripts)
         continue-on-error: true
         run: |
-          files=$(git ls-files packaging/linux/friday 'iso/friday/*.sh' | sort -u)
+          files=$(git ls-files packaging/linux/friday 'packaging/linux/tarball/*.sh' 'iso/friday/*.sh' | sort -u)
           shellcheck --severity=warning --format=gcc $files > shellcheck.txt || true
           {
             echo "### shellcheck: $(wc -l < shellcheck.txt) findings (warning and above)"
