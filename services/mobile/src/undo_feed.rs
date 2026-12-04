@@ -147,6 +147,21 @@ fn recent_actions(state_dir: &Path, limit: usize) -> Vec<ParsedAction> {
     let text = crate::ledger::tail_of(&state_dir.join(crate::action_log::FILE));
     let mut counts: HashMap<&str, usize> = HashMap::new();
     let mut out = Vec::new();
+    // Actions that were allowed without asking but then failed, and how many
+    // times: each takes out the latest matching entry, not every earlier one.
+    let mut failed: HashMap<(String, String), usize> = HashMap::new();
+    for line in text.lines() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+            if v["verb"] == "did_not_complete" {
+                *failed
+                    .entry((
+                        v["tool"].as_str().unwrap_or("").to_string(),
+                        v["action"].as_str().unwrap_or("").to_string(),
+                    ))
+                    .or_insert(0) += 1;
+            }
+        }
+    }
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let occ = counts.entry(line).or_insert(0);
         let idx = *occ;
@@ -164,19 +179,26 @@ fn recent_actions(state_dir: &Path, limit: usize) -> Vec<ParsedAction> {
         else {
             continue;
         };
+        let tool = v["tool"].as_str().unwrap_or("").to_string();
+        let action = v["action"].as_str().unwrap_or("").to_string();
         out.push(ParsedAction {
             id: entry_id(line, idx),
             ts,
-            tool: v["tool"].as_str().unwrap_or("").to_string(),
-            action: v["action"].as_str().unwrap_or("").to_string(),
+            tool,
+            action,
             ok: v.get("ok").and_then(serde_json::Value::as_bool) != Some(false),
         });
     }
-    if out.len() > limit {
-        out.drain(..out.len() - limit);
+    // Newest first: each failure takes out the latest matching entry.
+    let mut kept: Vec<ParsedAction> = Vec::new();
+    for a in out.into_iter().rev() {
+        match failed.get_mut(&(a.tool.clone(), a.action.clone())) {
+            Some(n) if *n > 0 => *n -= 1,
+            _ => kept.push(a),
+        }
     }
-    out.reverse();
-    out
+    kept.truncate(limit);
+    kept
 }
 
 fn file_undo_records(state_dir: &Path) -> Vec<UndoRecord> {
@@ -382,6 +404,32 @@ mod tests {
                 "ok": true,
             }),
         );
+    }
+
+    #[test]
+    fn an_action_that_failed_is_left_out_of_the_feed() {
+        let d = dir();
+        log_unasked(
+            &d,
+            "2026-12-04T10:00:00+00:00",
+            "filesystem.write",
+            "write /tmp/a.txt",
+        );
+        log_unasked(
+            &d,
+            "2026-12-04T10:01:00+00:00",
+            "filesystem.write",
+            "write /tmp/a.txt",
+        );
+        crate::action_log::append(
+            &d,
+            &json!({"ts": "2026-12-04T10:01:01+00:00", "verb": "did_not_complete",
+                    "tool": "filesystem.write", "action": "write /tmp/a.txt", "ok": false}),
+        );
+        let feed = read_with(&d, 1_800_000_000, true);
+        // Two were allowed, one failed: one entry is left, not none.
+        assert_eq!(feed.entries.len(), 1, "{feed:?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Built at run time so no secret-looking text sits in the source.
