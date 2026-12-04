@@ -2830,14 +2830,15 @@ impl GoalRunner {
     ) {
         // "How is the weather in Chennai?" needs the web even unasked; never
         // in private mode, where nothing leaves for a search.
+        let live_web = !opts.web
+            && !(opts.scheduled && crate::standing::consent_active("web-search"))
+            && crate::features::on("live-web")
+            && !std::env::var("FRIDAY_PRIVATE")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            && crate::web_search::wants_live(friday_goal_execution::planning::goal_segment(&goal));
         let web = opts.web
             || (opts.scheduled && crate::standing::consent_active("web-search"))
-            || (crate::features::on("live-web")
-                && !std::env::var("FRIDAY_PRIVATE")
-                    .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-                && crate::web_search::wants_live(friday_goal_execution::planning::goal_segment(
-                    &goal,
-                )));
+            || live_web;
         // Lengths only: the question and any selected text (which can hold a
         // password or token) never go to the log.
         let asked = friday_goal_execution::planning::goal_segment(&goal)
@@ -3164,7 +3165,11 @@ impl GoalRunner {
                     .unwrap()
                     .check_or_record("mcp", &exact);
                 if check.is_ok() {
-                    match crate::mcp_servers::call(&pick).await {
+                    let res = crate::mcp_servers::call(&pick).await;
+                    if let Some(dir) = self.timeline.as_deref() {
+                        crate::auto_disable::record(dir, "mcp-tools", res.is_ok());
+                    }
+                    match res {
                         Ok(result) => {
                             mcp_response = Some(SearchResponse {
                                 backend: format!("{} (MCP)", pick.server),
@@ -3210,7 +3215,14 @@ impl GoalRunner {
         } else if web {
             let search_query = friday_goal_execution::planning::goal_segment(&goal);
             let (masked_query, _) = friday_goal_execution::mask_secrets(search_query);
-            match self.web_searcher.search(&masked_query).await {
+            let out = self.web_searcher.search(&masked_query).await;
+            let ok = matches!(&out, Ok(resp) if !resp.results.is_empty());
+            if live_web {
+                if let Some(dir) = self.timeline.as_deref() {
+                    crate::auto_disable::record(dir, "live-web", ok);
+                }
+            }
+            match out {
                 Ok(resp) if !resp.results.is_empty() => (Some(resp), false),
                 _ => (None, true),
             }
@@ -6658,8 +6670,12 @@ mod tests {
         let result = payload["result"].as_object().expect("result object");
         assert_eq!(result["kind"], "text");
         let text = result["text"].as_str().unwrap_or_default();
+        // The tool's output is capped, so a growing src/ can push Cargo.toml
+        // past the cap: a real tree is what counts, not one particular file.
         assert!(
-            text.contains("tree") && text.contains("Cargo.toml"),
+            text.contains("tree")
+                && text.contains("is_dir")
+                && (text.contains("Cargo.toml") || text.contains("src")),
             "the result is a real directory tree: {text}"
         );
     }

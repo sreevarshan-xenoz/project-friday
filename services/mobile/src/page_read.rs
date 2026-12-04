@@ -217,6 +217,7 @@ impl PageReader for DefaultPageReader {
         let bin = self.obscura.clone().or_else(obscura_path);
         // A stand-in given by a test is used whatever this computer's switches say.
         let on = self.obscura.is_some() || crate::features::on("obscura-reader");
+        let tried_obscura = bin.is_some() && on && self.obscura.is_none();
         let light = match bin.filter(|_| on) {
             Some(bin) => {
                 tokio::time::timeout(Duration::from_secs(15), self.with_obscura(&bin, url))
@@ -225,6 +226,14 @@ impl PageReader for DefaultPageReader {
             }
             None => Err(String::new()),
         };
+        if tried_obscura {
+            let blocked_local = matches!(&light, Err(e) if e.contains("your own network"));
+            if !blocked_local {
+                if let Some(state_dir) = self.egress_log_path.parent() {
+                    crate::auto_disable::record(state_dir, "obscura-reader", light.is_ok());
+                }
+            }
+        }
         // A refusal stands: Chrome isn't asked to go there instead.
         if let Err(e) = &light {
             if e.contains("your own network") {

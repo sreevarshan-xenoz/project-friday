@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-fn config_dir() -> PathBuf {
+pub(crate) fn config_dir() -> PathBuf {
     #[cfg(windows)]
     let base = std::env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(not(windows))]
@@ -47,17 +47,67 @@ fn on_in(file: &str, var: &str, name: &str) -> bool {
     !file.lines().any(|l| l.trim() == name) && !var.split(',').any(|v| v.trim() == name)
 }
 
+pub(crate) fn on_in_dir(config_dir: &std::path::Path, name: &str) -> bool {
+    let file = std::fs::read_to_string(config_dir.join("features-off")).unwrap_or_default();
+    let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
+    on_in(&file, &var, name)
+}
+
+/// Write `name` to `features-off` in `config_dir` (same as `friday feature <name> off`),
+/// and remove any opt-in flag file so the feature is cleanly switched off.
+pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if matches!(
+        name,
+        "self-fix" | "power-profile" | "plain-language" | "hedged-first-answer" | "ai-companion"
+    ) {
+        let _ = std::fs::remove_file(config_dir.join(name));
+    }
+    let off = config_dir.join("features-off");
+    let existing = std::fs::read_to_string(&off).unwrap_or_default();
+    if existing.lines().any(|l| l.trim() == name) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(config_dir)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut f = opts.open(&off)?;
+    if !existing.is_empty() && !existing.ends_with('\n') {
+        writeln!(f)?;
+    }
+    writeln!(f, "{name}")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{on_in, opt_in_on_in};
+    use super::{disable_in, on_in, on_in_dir, opt_in_on_in};
 
     #[test]
     fn a_feature_is_on_unless_listed() {
         assert!(on_in("", "", "area-text"));
+        assert!(on_in("", "", "auto-disable-features"));
         assert!(!on_in("mentions\narea-text\n", "", "area-text"));
         assert!(!on_in("", "update-check, couldnt-check", "couldnt-check"));
         // Whole names only.
         assert!(on_in("area-text-old\n", "area", "area-text"));
+    }
+
+    #[test]
+    fn disable_in_writes_once_and_turns_feature_off() {
+        let dir = std::env::temp_dir().join(format!("friday-disable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(on_in_dir(&dir, "obscura-reader"));
+        disable_in(&dir, "obscura-reader").unwrap();
+        disable_in(&dir, "obscura-reader").unwrap();
+        assert!(!on_in_dir(&dir, "obscura-reader"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("features-off")).unwrap(),
+            "obscura-reader\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -4376,4 +4376,74 @@ else
   contains "private state prints one line" "$(ftrace)" "a private ask: nothing about it is kept"
 fi
 
+echo "auto-disable-features"
+AD="$W/auto-disable"; rm -rf "$AD"; mkdir -p "$AD/home" "$AD/cfg/friday" "$AD/state/friday"
+ad_now=$(date +%s)
+cat >"$AD/state/friday/feature-health.json" <<EOF
+{
+  "version": "0.22.0",
+  "updated_at": $((ad_now - 60)),
+  "current": {
+    "obscura-reader": { "runs": 5, "failed": 4 },
+    "screen-secret-check": { "runs": 5, "failed": 5 }
+  },
+  "prev_version": "0.21.0",
+  "previous": {
+    "obscura-reader": { "runs": 10, "failed": 0 }
+  }
+}
+EOF
+ad_cli() { HOME="$AD/home" XDG_CONFIG_HOME="$AD/cfg" XDG_STATE_HOME="$AD/state" FRIDAY_VERSION=0.22.0 bash "$F" "$@"; }
+ad_out=$(ad_cli doctor --quick 2>&1 || true)
+contains "auto-disable notice shown once in doctor" "$ad_out" "obscura-reader was turned off because it failed 4 of 5 times since the update to 0.22.0. Turn it back on: friday feature obscura-reader on"
+contains "failing feature written to features-off" "$(cat "$AD/cfg/friday/features-off")" "obscura-reader"
+[ "$(grep -cxF "obscura-reader" "$AD/cfg/friday/features-off")" -eq 1 ] && pass "written to features-off once" || fail "obscura-reader duplicated in features-off"
+if grep -qxF "screen-secret-check" "$AD/cfg/friday/features-off"; then fail "protected feature was auto-disabled"; else pass "protected feature stayed on"; fi
+ad_out2=$(ad_cli doctor --quick 2>&1 || true)
+if [[ "$ad_out2" == *"obscura-reader was turned off"* ]]; then fail "auto-disable note shown twice"; else pass "auto-disable note does not repeat"; fi
+
+# Manual re-enable sets marker so it is never auto-disabled again for that version.
+ad_cli feature obscura-reader on >/dev/null
+contains "manual re-enable writes version marker" "$(cat "$AD/state/friday/feature-reenabled")" "obscura-reader 0.22.0"
+ad_out3=$(ad_cli doctor --quick 2>&1 || true)
+if grep -qxF "obscura-reader" "$AD/cfg/friday/features-off" 2>/dev/null || [[ "$ad_out3" == *"obscura-reader was turned off"* ]]; then
+  fail "re-enabled feature was auto-disabled again in same version"
+else
+  pass "re-enabled feature stays on in same version"
+fi
+
+# whats-new also shows a newly triggered notice once.
+WN_AD="$AD/whats-new"; printf '# notes\n## 0.22.0\n- placeholder\n' >"$WN_AD"
+cat >"$AD/state/friday/feature-health.json" <<EOF
+{
+  "version": "0.22.0",
+  "updated_at": $((ad_now - 60)),
+  "current": {
+    "live-web": { "runs": 5, "failed": 3 }
+  },
+  "prev_version": "0.21.0",
+  "previous": {
+    "live-web": { "runs": 10, "failed": 1 }
+  }
+}
+EOF
+wn_out=$(FRIDAY_WHATS_NEW_FILE="$WN_AD" ad_cli whats-new 2>&1)
+contains "whats-new shows auto-disable notice once" "$wn_out" "live-web was turned off because it failed 3 of 5 times since the update to 0.22.0. Turn it back on: friday feature live-web on"
+wn_out2=$(FRIDAY_WHATS_NEW_FILE="$WN_AD" ad_cli whats-new 2>&1)
+if [[ "$wn_out2" == *"live-web was turned off"* ]]; then fail "whats-new showed notice twice"; else pass "whats-new does not repeat notice"; fi
+
+# With auto-disable-features switch off, failing features are left alone.
+ad_cli feature auto-disable-features off >/dev/null
+cat >"$AD/state/friday/feature-health.json" <<EOF
+{
+  "version": "0.22.0",
+  "updated_at": $((ad_now - 60)),
+  "current": {
+    "page-watch": { "runs": 5, "failed": 5 }
+  }
+}
+EOF
+ad_cli doctor --quick >/dev/null 2>&1 || true
+if grep -qxF "page-watch" "$AD/cfg/friday/features-off"; then fail "auto-disabled while switch was off"; else pass "auto-disable-features switch respected"; fi
+
 finish

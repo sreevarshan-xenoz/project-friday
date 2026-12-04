@@ -481,6 +481,7 @@ async fn main() {
     {
         // The same state folder the rest of FRIDAY uses (FRIDAY_STATE_FILE's).
         let state_dir = friday_intelligence::egress::default_state_dir();
+        friday_mobile::auto_disable::sync_version(&state_dir);
         tokio::spawn(async move {
             loop {
                 if friday_mobile::features::on("retention") {
