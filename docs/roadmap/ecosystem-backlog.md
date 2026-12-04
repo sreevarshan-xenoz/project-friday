@@ -56,5 +56,6 @@ graph TD
 - **`wrong-nebula/forma`**: pure-Rust headless 3D modeling engine with an MCP server (GPL-3.0-or-later, created 2026-12-02, one squashed commit); a possible optional "3D" recipe run as a separate pinned process, revisit in about a month if it is still maintained.
 - **`Jakubantalik/thinking-orbs`**: MIT dotted-orb "what the agent is doing" indicators (new, July 2026); ideas taken in `thinking-orbs-ideas.md`, nothing vendored.
 - **`rlaope/oh-my-hermes`**: MIT multi-agent coding harness for Hermes (June 2026, about 6k stars); ideas taken in `oh-my-hermes-ideas.md`, no code.
+- **`higurashi-ai/Haru`**: Apache-2.0 full-duplex spoken dialogue model (Haru-4B needs about a 12 GB NVIDIA GPU; a 122B preview needs far more); listens and speaks at once in 133 ms frames, so it handles barge-in and backchannel natively. A research base model that does not follow instructions or call tools, and it can imitate any reference voice, so not an assistant brain and not for FRIDAY's default. Watch as a possible optional "talk mode" engine on a GPU machine; for now only its ideas (barge-in, turn-taking) inform the voice items.
 
 ---
