@@ -84,6 +84,19 @@ impl Default for Life {
     }
 }
 
+/// What the paired phone shows for the active hatched pet: counts, mood word
+/// and one line from its fixed pool. Never carries private text.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PhoneLook {
+    pub kind: String,
+    pub mood: String,
+    pub line: String,
+    pub bond: i32,
+    pub energy: i32,
+    pub stones: u32,
+    pub finished: u32,
+}
+
 /// What the shell needs to show after a wake or a touch.
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
 pub struct Reaction {
@@ -613,21 +626,9 @@ impl Temperament {
     }
 }
 
-/// A bubble if the day's budget and the gap allow one. The budget grows with
-/// mood and bond (a content, close pet talks up to 6 times a day, a wary one
-/// once) and shrinks each time you shush it.
-pub fn speak(l: &mut Life, now: i64, hour: u32, returned: bool) -> Option<&'static str> {
+/// The fixed-pool lines that fit this pet at `hour` and mood.
+fn line_choices(l: &Life, hour: u32, returned: bool) -> Vec<&'static str> {
     let temper = temperament(&l.species);
-    // Asleep: no unprompted lines (a return still gets its one).
-    if !returned && !temper.awake_at(hour) {
-        return None;
-    }
-    let budget = ((1 + (l.mood.max(0) + l.bond) / 40) as u32).min(temper.bubbles) / l.hush.max(1);
-    let gap = 2 * 3600 * i64::from(l.hush);
-    if l.bubbles_today >= budget.max(u32::from(returned)) || now - l.last_bubble < gap.min(6 * 3600)
-    {
-        return None;
-    }
     let pool: &[&str] = if returned {
         match mood_name(l) {
             "wary" => &["oh. you're back.", "…hi."],
@@ -670,17 +671,138 @@ pub fn speak(l: &mut Life, now: i64, hour: u32, returned: bool) -> Option<&'stat
     if fitting.is_empty() {
         fitting.push("…");
     }
+    fitting
+}
+
+fn pick_line(l: &Life, fitting: &[&'static str], salt: u64) -> &'static str {
     let n = fitting.len() as u64;
-    let mut seed = l.seed ^ (now as u64);
+    let mut seed = l.seed ^ salt;
     // Close seeds give close first draws; mix before choosing.
     for _ in 0..3 {
         next(&mut seed);
     }
     let i = (next(&mut seed) >> 16) as usize % n as usize;
-    let line = fitting[i];
+    fitting[i]
+}
+
+/// One line from this pet's fixed pool without spending its daily bubble budget.
+pub fn fixed_line(l: &Life, hour: u32) -> &'static str {
+    let fitting = line_choices(l, hour, false);
+    pick_line(l, &fitting, l.ts as u64)
+}
+
+/// A bubble if the day's budget and the gap allow one. The budget grows with
+/// mood and bond (a content, close pet talks up to 6 times a day, a wary one
+/// once) and shrinks each time you shush it.
+pub fn speak(l: &mut Life, now: i64, hour: u32, returned: bool) -> Option<&'static str> {
+    let temper = temperament(&l.species);
+    // Asleep: no unprompted lines (a return still gets its one).
+    if !returned && !temper.awake_at(hour) {
+        return None;
+    }
+    let budget = ((1 + (l.mood.max(0) + l.bond) / 40) as u32).min(temper.bubbles) / l.hush.max(1);
+    let gap = 2 * 3600 * i64::from(l.hush);
+    if l.bubbles_today >= budget.max(u32::from(returned)) || now - l.last_bubble < gap.min(6 * 3600)
+    {
+        return None;
+    }
+    let fitting = line_choices(l, hour, returned);
+    let line = pick_line(l, &fitting, now as u64);
     l.bubbles_today += 1;
     l.last_bubble = now;
     Some(line)
+}
+
+fn friday_config_dir() -> PathBuf {
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    base.unwrap_or_default().join("friday")
+}
+
+/// Whether FRIDAY is in private mode (env var, `friday.env`, or `state.json`).
+pub fn is_private_in(state_dir: &Path, config_dir: &Path) -> bool {
+    if std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
+        return true;
+    }
+    if let Ok(env) = std::fs::read_to_string(config_dir.join("friday.env")) {
+        for line in env.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                if k.trim() == "FRIDAY_PRIVATE" {
+                    let v = v.trim().trim_matches('"');
+                    if v == "1" || v.eq_ignore_ascii_case("true") {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    std::fs::read_to_string(state_dir.join("state.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.get("private").and_then(|p| p.as_bool()))
+        .unwrap_or(false)
+}
+
+/// Whether the pet may be shown on the phone: switches on and not private.
+pub fn phone_allowed(state_dir: &Path) -> bool {
+    crate::features::on("phone-pet")
+        && crate::features::on("desktop-pet")
+        && crate::features::on("pet-life")
+        && !is_private_in(state_dir, &friday_config_dir())
+}
+
+fn to_phone_look(l: &Life, spoken: Option<&'static str>, hour: u32, speak: bool) -> PhoneLook {
+    PhoneLook {
+        kind: canon(&l.species).to_string(),
+        mood: mood_name(l).to_string(),
+        line: if speak {
+            spoken.unwrap_or_else(|| fixed_line(l, hour)).to_string()
+        } else {
+            String::new()
+        },
+        bond: l.bond,
+        energy: l.energy,
+        stones: l.stones,
+        finished: l.finished,
+    }
+}
+
+fn active_hatched(family: &Family, now: i64) -> Option<String> {
+    if family.active.is_empty() {
+        return None;
+    }
+    let egg = family
+        .members
+        .iter()
+        .any(|m| m.species == family.active && m.is_egg(now));
+    (!egg).then(|| canon(&family.active).to_string())
+}
+
+/// Read the active hatched pet's look for the phone (wakes missing time, saves
+/// if changed). Returns `None` if no hatched pet is active.
+pub fn phone_look(state_dir: &Path, now: i64, hour: u32, speak: bool) -> Option<PhoneLook> {
+    let family = load_family(state_dir);
+    let species = active_hatched(&family, now)?;
+    let mut l = load(state_dir, &species);
+    let r = wake(&mut l, now, hour);
+    let _ = save(state_dir, &species, &l);
+    Some(to_phone_look(&l, r.line, hour, speak))
+}
+
+/// Pet the active hatched pet from the phone using the same `touch("pet")` path
+/// as the desktop pet. Returns `None` if no hatched pet is active.
+pub fn phone_touch(state_dir: &Path, now: i64, hour: u32, speak: bool) -> Option<PhoneLook> {
+    let family = load_family(state_dir);
+    let species = active_hatched(&family, now)?;
+    let mut l = load(state_dir, &species);
+    let r = touch(&mut l, "pet", now, hour);
+    let _ = save(state_dir, &species, &l);
+    Some(to_phone_look(&l, r.line, hour, speak))
 }
 
 #[cfg(test)]
@@ -1108,5 +1230,60 @@ mod tests {
         let mut g = Family::default();
         start(&mut g, 0, 1, Some("cookie"));
         assert!(turn(&mut g, "cookie", 10, 3).is_none());
+    }
+
+    #[test]
+    fn phone_look_and_touch_use_pet_life_and_fixed_pool() {
+        let dir = std::env::temp_dir().join(format!("pet-phone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Egg has no life on the phone yet.
+        let mut f = Family::default();
+        start(&mut f, 1_000, 1, None);
+        save_family(&dir, &f).unwrap();
+        assert!(phone_look(&dir, 1_000, 12, true).is_none());
+
+        // Hatched pet returns kind, mood, fixed-pool line, bond, energy.
+        maybe_hatch(&mut f, 1_000 + HATCH_SECS, true);
+        save_family(&dir, &f).unwrap();
+        let look = phone_look(&dir, 1_000 + HATCH_SECS, 12, true).expect("hatched");
+        assert_eq!(look.kind, f.active);
+        assert!(!look.mood.is_empty());
+        assert!(!look.line.is_empty());
+        assert!(temperament(&look.kind).fits(&look.kind, &look.line));
+
+        // Petting from the phone uses the exact same touch("pet") path.
+        let before = load(&dir, &look.kind);
+        let after_look = phone_touch(&dir, 1_000 + HATCH_SECS + 10, 12, true).expect("touched");
+        let after = load(&dir, &look.kind);
+        assert_eq!(after.bond, (before.bond + 1).min(100));
+        assert_eq!(after.mood, (before.mood + 6).min(100));
+        assert_eq!(after_look.bond, after.bond);
+        assert_eq!(after_look.energy, after.energy);
+
+        // Quiet/no-speech leaves line empty.
+        let muted = phone_look(&dir, 1_000 + HATCH_SECS + 20, 12, false).expect("muted");
+        assert!(muted.line.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn private_mode_is_detected_from_env_file_or_state_json() {
+        let base = std::env::temp_dir().join(format!("pet-priv-{}", std::process::id()));
+        let state = base.join("state");
+        let cfg = base.join("cfg");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&cfg).unwrap();
+
+        assert!(!is_private_in(&state, &cfg));
+        std::fs::write(cfg.join("friday.env"), "FRIDAY_PRIVATE=true\n").unwrap();
+        assert!(is_private_in(&state, &cfg));
+        std::fs::remove_file(cfg.join("friday.env")).unwrap();
+
+        std::fs::write(state.join("state.json"), r#"{"private":true}"#).unwrap();
+        assert!(is_private_in(&state, &cfg));
+        std::fs::write(state.join("state.json"), r#"{"private":false}"#).unwrap();
+        assert!(!is_private_in(&state, &cfg));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

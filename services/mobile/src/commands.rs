@@ -27,6 +27,10 @@ pub mod method {
     /// Explicit, user-initiated Screen context read (R5-2-5-2). Composed by the
     /// daemon: collector → ContextGate → EgressGate → provider. Never ambient.
     pub const CONTEXT_READ: &str = "context.read";
+    /// Read the desktop pet's current look (counts + fixed-pool line only).
+    pub const PET_LOOK: &str = "pet.look";
+    /// Pet the desktop pet (same touch path as desktop petting).
+    pub const PET_TOUCH: &str = "pet.touch";
 }
 
 /// Translates structured mobile commands into bus events + command results.
@@ -130,6 +134,14 @@ impl CommandGateway {
                 let s = crate::probe::SystemProbe::sample();
                 serde_json::to_value(&s).unwrap_or_else(|_| json!({}))
             }
+            method::PET_LOOK | method::PET_TOUCH => {
+                let dir = crate::shell_state::ShellState::default_path()
+                    .parent()
+                    .unwrap_or(std::path::Path::new("."))
+                    .to_path_buf();
+                self.dispatch_pet(cmd.method == method::PET_TOUCH, &dir)
+                    .await
+            }
             other => {
                 return ServerMessage::CommandResult {
                     id,
@@ -143,6 +155,29 @@ impl CommandGateway {
             ok: true,
             result,
         }
+    }
+
+    async fn dispatch_pet(&self, is_touch: bool, state_dir: &std::path::Path) -> serde_json::Value {
+        if !crate::pet_life::phone_allowed(state_dir) {
+            return json!({ "hidden": true });
+        }
+        let now = chrono::Local::now().timestamp();
+        let hour = chrono::Timelike::hour(&chrono::Local::now());
+        let speak = crate::features::on("pet-speech") && !crate::shell_state::quiet_on();
+        let look = if is_touch {
+            crate::pet_life::phone_touch(state_dir, now, hour, speak)
+        } else {
+            crate::pet_life::phone_look(state_dir, now, hour, speak)
+        };
+        let body = match look {
+            Some(l) => serde_json::to_value(&l).unwrap_or_else(|_| json!({ "hidden": true })),
+            None => json!({ "hidden": true }),
+        };
+        let _ = self
+            .bus
+            .publish(Event::new("pet.look", "mobile", body.clone()))
+            .await;
+        body
     }
 
     fn track_task(&self, session_id: &str, method: &str, task_id: &str) {
@@ -289,5 +324,36 @@ mod tests {
             .expect("plan.goal must be published")
             .expect("bus alive");
         assert_eq!(ev.payload["scheduled"], true);
+    }
+
+    #[tokio::test]
+    async fn pet_look_and_touch_respect_private_mode_and_update_life() {
+        let dir = std::env::temp_dir().join(format!("cmd-pet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut f = crate::pet_life::Family::default();
+        crate::pet_life::start(&mut f, 100, 1, Some("cookie"));
+        crate::pet_life::save_family(&dir, &f).unwrap();
+
+        let bus = EventBus::new();
+        let mut rx = bus.subscribe();
+        let g = CommandGateway::new(bus, SessionRegistry::new());
+        let before = g.dispatch_pet(false, &dir).await;
+        assert_eq!(before["kind"], "cookie");
+        let after = g.dispatch_pet(true, &dir).await;
+        assert_eq!(
+            after["bond"].as_i64().unwrap(),
+            before["bond"].as_i64().unwrap() + 1
+        );
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev.kind, "pet.look");
+
+        // Private mode hides the pet even when a hatched pet exists.
+        std::fs::write(dir.join("state.json"), r#"{"private":true}"#).unwrap();
+        let hidden = g.dispatch_pet(false, &dir).await;
+        assert_eq!(hidden["hidden"], true);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

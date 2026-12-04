@@ -4015,6 +4015,24 @@ fn pet(args: &[String]) -> std::process::ExitCode {
     );
     let speak = friday_mobile::features::on("pet-speech");
     let sub = args.first().map(String::as_str).unwrap_or("wake");
+    if matches!(sub, "phone" | "phone-touch") {
+        if !life::phone_allowed(&dir) {
+            println!("{{\"hidden\":true}}");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let _ = life::save_family(&dir, &family);
+        let speak = speak && !friday_mobile::shell_state::quiet_on();
+        let look = if sub == "phone-touch" {
+            life::phone_touch(&dir, now, hour, speak)
+        } else {
+            life::phone_look(&dir, now, hour, speak)
+        };
+        match look {
+            Some(l) => println!("{}", serde_json::to_string(&l).unwrap_or_default()),
+            None => println!("{{\"hidden\":true}}"),
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
     if sub == "switch" {
         let ok = args
             .get(1)
