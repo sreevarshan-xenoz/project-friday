@@ -5,10 +5,10 @@ using System.Security.Cryptography;
 
 public static class ObscuraInstaller
 {
-    public const string Version = "0.2.7";
+    public const string Version = "0.2.8";
     public const string Repo = "h4ckf0r0day/obscura";
     public const string AssetName = "obscura-x86_64-windows-no-render.zip";
-    public const string ExpectedSha256 = "a2ac7d8b08e93e3ed31f6f14cc7057d822725d3f55d91fc7992a6f2d3e0ad1b6";
+    public const string ExpectedSha256 = "0d9be793ef74ca094019bbe9c4cecf74b0365ba4abbc69b1f3cb9b2d76484b47";
     public const string DownloadUrl = $"https://github.com/{Repo}/releases/download/v{Version}/{AssetName}";
     public const string ExeName = "obscura.exe";
 
