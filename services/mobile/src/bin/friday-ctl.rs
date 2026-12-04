@@ -1626,14 +1626,14 @@ fn say(args: &[String]) -> std::process::ExitCode {
         let name = args.get(at + 1).map(String::as_str).unwrap_or("tinyvoca");
         let Some(kind) = friday_mobile::speech::kind_from_name(name) else {
             eprintln!(
-                "friday-ctl: unknown voice \"{name}\" (phonon, pocket, tinyvoca, kokoro, supertonic or kitten)"
+                "friday-ctl: unknown voice \"{name}\" (linnet, phonon, pocket, tinyvoca, kokoro, supertonic or kitten)"
             );
             return std::process::ExitCode::from(2);
         };
-        let size = if kind == friday_mobile::speech::Kind::TinyVoca {
-            "about 50 MB"
-        } else {
-            "about 150 MB"
+        let size = match kind {
+            friday_mobile::speech::Kind::TinyVoca => "about 50 MB",
+            friday_mobile::speech::Kind::Linnet => "about 85 MB",
+            _ => "about 150 MB",
         };
         println!("Downloading FRIDAY's voice ({size}, once)...");
         return match friday_mobile::speech::setup(&friday_mobile::speech::voice_dir(), kind) {

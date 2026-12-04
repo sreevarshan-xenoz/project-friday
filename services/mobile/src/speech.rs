@@ -35,6 +35,8 @@ pub enum Kind {
     /// Gradium's Phonon 31m: small, fast and natural (Apache-2.0), run by its own `ptts` program.
     Phonon,
     TinyVoca,
+    /// VoxRT's Linnet 35M: tiny, streaming, pure Rust (Apache-2.0).
+    Linnet,
 }
 
 /// Kokoro's English female voices as (name, speaker id in the model). The
@@ -92,6 +94,21 @@ pub const PHONON_VOICES: [(&str, &str, &str); 6] = [
     ),
 ];
 
+/// Linnet's built-in English voices as (name, file name in `voices/`, sha256)
+/// from VoxRT/LinnetTTS `weights-v1` (Apache-2.0).
+pub const LINNET_VOICES: [(&str, &str, &str); 2] = [
+    (
+        "f1",
+        "linnet-en-f1.npy",
+        "fa3496447599a5a2f8075168c9795b8b8dc3f30490a35c0b4ad79c5aaf376145",
+    ),
+    (
+        "m1",
+        "linnet-en-m1.npy",
+        "86e3ec59fb7de1cb13362638df5504b4c9d99670c3b0263c2f1642452a6e42d0",
+    ),
+];
+
 /// The names of the voices `kind` offers, in the order the `speaker` setting counts them.
 pub fn voice_names(kind: Kind) -> Vec<String> {
     match kind {
@@ -105,6 +122,7 @@ pub fn voice_names(kind: Kind) -> Vec<String> {
         .into(),
         Kind::Supertonic => (1..=10).map(|n| format!("Voice {n}")).collect(),
         Kind::TinyVoca => crate::tinyvoca::VOICES.map(String::from).into(),
+        Kind::Linnet => LINNET_VOICES.iter().map(|(n, _, _)| (*n).into()).collect(),
     }
 }
 
@@ -117,6 +135,7 @@ impl Kind {
             "pocket" | "pocket-tts" => Some(Kind::Pocket),
             "phonon" => Some(Kind::Phonon),
             "tinyvoca" | "tiny-voca" => Some(Kind::TinyVoca),
+            "linnet" | "linnet-tts" => Some(Kind::Linnet),
             _ => None,
         }
     }
@@ -191,15 +210,15 @@ fn engine_name() -> &'static str {
 /// recognised without a settings file.
 pub fn detect(dir: &Path) -> Option<Voice> {
     let model = dir.join("model");
+    if !model.is_dir() {
+        return None;
+    }
     let phonon = dir.join("bin").join(phonon_engine_name());
     let engine = if phonon.is_file() {
         phonon
     } else {
         dir.join("bin").join(engine_name())
     };
-    if !engine.is_file() || !model.is_dir() {
-        return None;
-    }
     let settings: Value = std::fs::read_to_string(dir.join("settings.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -213,6 +232,9 @@ pub fn detect(dir: &Path) -> Option<Voice> {
                 .is_file()
                 .then_some(Kind::Supertonic)
         })?;
+    if kind != Kind::Linnet && !engine.is_file() {
+        return None;
+    }
     Some(Voice {
         engine,
         model,
@@ -409,7 +431,7 @@ pub fn engine_args(v: &Voice, text: &str, out: &Path) -> Vec<String> {
             ]);
         }
         // Handled above (its own program and flags), and in this process.
-        Kind::Phonon | Kind::TinyVoca => {}
+        Kind::Phonon | Kind::TinyVoca | Kind::Linnet => {}
     }
     a.push(text.to_string());
     a
@@ -1166,6 +1188,419 @@ impl Synth for TinyVocaSynth {
     }
 }
 
+/// Linnet (VoxRT, `linnet-en-35m`), run in this process in pure Rust.
+pub struct LinnetSynth {
+    model: linnet_tts::Linnet,
+    voice_state: linnet_tts::VoiceState,
+    threads: usize,
+}
+
+impl LinnetSynth {
+    pub fn load(v: &Voice) -> Result<Self, String> {
+        let model = linnet_tts::Linnet::load(
+            v.model.join("linnet-en-35m.fp16.safetensors"),
+            v.model.join("tokenizer.model"),
+        )
+        .map_err(|e| format!("couldn't load the Linnet voice model: {e}"))?;
+        let (_, voice_file, _) = LINNET_VOICES[(v.speaker as usize).min(LINNET_VOICES.len() - 1)];
+        let voice = linnet_tts::VoiceLatents::load(v.model.join("voices").join(voice_file))
+            .map_err(|e| format!("couldn't load the Linnet voice: {e}"))?;
+        let threads = v.threads as usize;
+        model.set_threads(threads);
+        let voice_state = model
+            .voice_state(&voice)
+            .map_err(|e| format!("couldn't prepare the Linnet voice: {e}"))?;
+        Ok(Self {
+            model,
+            voice_state,
+            threads,
+        })
+    }
+}
+
+impl Synth for LinnetSynth {
+    fn synth(&self, text: &str) -> Result<Pcm, String> {
+        let rate = self.model.sample_rate();
+        let spoken = normalize_for_linnet(text);
+        if !spoken.chars().any(char::is_alphanumeric) {
+            return Ok(Pcm {
+                rate,
+                samples: vec![0; rate as usize / 20],
+            });
+        }
+        let params = linnet_tts::SynthParams {
+            threads: self.threads,
+            ..linnet_tts::SynthParams::default()
+        };
+        let mut session =
+            linnet_tts::Session::with_voice_state(&self.model, &self.voice_state, params)
+                .map_err(|e| format!("couldn't start Linnet session: {e}"))?;
+        session
+            .prime(&spoken)
+            .map_err(|e| format!("the Linnet voice failed: {e}"))?;
+        let mut audio = Vec::new();
+        while let Some(chunk) = session.step() {
+            audio.extend_from_slice(chunk);
+        }
+        if audio.is_empty() {
+            return Ok(Pcm {
+                rate,
+                samples: vec![0; rate as usize / 20],
+            });
+        }
+        let peak = audio.iter().fold(0.0f32, |m, a| m.max(a.abs()));
+        let scale = if peak > 0.99 { 0.99 / peak } else { 1.0 };
+        let samples = audio
+            .iter()
+            .map(|a| (a * scale * 32767.0).round().clamp(-32768.0, 32767.0) as i16)
+            .collect();
+        Ok(Pcm { rate, samples })
+    }
+}
+
+/// Linnet has no text normalisation inside the model: spell out digits,
+/// dates, times, currency, percentages and symbols as words before synthesis.
+pub fn normalize_for_linnet(text: &str) -> String {
+    use crate::tinyvoca::numbers::{cardinal, digits, int, number_words, ordinal, year};
+    use fancy_regex::Regex;
+    use std::sync::OnceLock;
+
+    macro_rules! rx {
+        ($e:expr) => {{
+            static R: OnceLock<Regex> = OnceLock::new();
+            R.get_or_init(|| Regex::new($e).expect("valid linnet normalizer regex"))
+        }};
+    }
+
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+
+    fn sub(re: &Regex, text: &str, f: impl Fn(&fancy_regex::Captures<'_>) -> String) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut last = 0;
+        for cap in re.captures_iter(text).flatten() {
+            let Some(m) = cap.get(0) else { continue };
+            out.push_str(&text[last..m.start()]);
+            out.push_str(&f(&cap));
+            last = m.end();
+        }
+        out.push_str(&text[last..]);
+        out
+    }
+
+    fn cap_str<'a>(c: &'a fancy_regex::Captures<'a>, i: usize) -> &'a str {
+        c.get(i).map_or("", |m| m.as_str())
+    }
+
+    fn normalize_command_tokens(text: &str) -> String {
+        const PROSE_PAIRS: [&str; 10] = [
+            "and/or",
+            "yes/no",
+            "on/off",
+            "true/false",
+            "he/she",
+            "his/her",
+            "him/her",
+            "either/or",
+            "input/output",
+            "read/write",
+        ];
+        let numeric_date = rx!(r"^\d{1,4}/\d{1,2}(?:/\d{1,4})?$");
+        let cli_flag = rx!(r"^--?[A-Za-z][A-Za-z0-9_-]*$");
+
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while !rest.is_empty() {
+            let ws_len = rest
+                .find(|c: char| !c.is_whitespace())
+                .unwrap_or(rest.len());
+            out.push_str(&rest[..ws_len]);
+            rest = &rest[ws_len..];
+            if rest.is_empty() {
+                break;
+            }
+            let tok_len = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            let tok = &rest[..tok_len];
+            rest = &rest[tok_len..];
+
+            let lead_end = tok
+                .find(|c: char| !matches!(c, '"' | '\'' | '(' | '['))
+                .unwrap_or(tok.len());
+            let tail_start = tok
+                .rfind(|c: char| !matches!(c, '"' | '\'' | ')' | ']' | ',' | ';' | '!' | '?' | '.'))
+                .map_or(lead_end, |i| {
+                    i + tok[i..].chars().next().map_or(0, char::len_utf8)
+                });
+            // Keep trailing `.` if the core is `.` or `..` (e.g. `./a` or `../a`).
+            let (lead, core, tail) = if tail_start > lead_end {
+                (
+                    &tok[..lead_end],
+                    &tok[lead_end..tail_start],
+                    &tok[tail_start..],
+                )
+            } else {
+                ("", tok, "")
+            };
+            let lower = core.to_ascii_lowercase();
+            let is_flag = cli_flag.is_match(core).unwrap_or(false);
+            let is_path = core.contains('/')
+                && !lower.starts_with("http://")
+                && !lower.starts_with("https://")
+                && !PROSE_PAIRS.contains(&lower.as_str())
+                && !numeric_date.is_match(core).unwrap_or(false);
+
+            if is_flag || is_path {
+                let mut spoken = String::new();
+                for ch in core.chars() {
+                    match ch {
+                        '-' => spoken.push_str(" dash "),
+                        '/' => spoken.push_str(" slash "),
+                        _ => spoken.push(ch),
+                    }
+                }
+                out.push_str(lead);
+                out.push_str(spoken.trim());
+                out.push_str(tail);
+            } else {
+                out.push_str(tok);
+            }
+        }
+        out
+    }
+
+    // 1. Command flags and paths ("dash"/"slash" only inside commands).
+    let mut s = normalize_command_tokens(text);
+
+    // 2. Currency ($), e.g. $49.50 -> "forty nine dollars fifty cents", $1 -> "one dollar".
+    s = sub(
+        rx!(
+            r"(-)?\$\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(?:\s*(thousand|million|billion|trillion)\b)?"
+        ),
+        &s,
+        |c| {
+            let neg = !cap_str(c, 1).is_empty();
+            let whole_raw = cap_str(c, 2).replace(',', "");
+            let frac = cap_str(c, 3);
+            let scale = cap_str(c, 4);
+            let prefix = if neg { "minus " } else { "" };
+            if !scale.is_empty() {
+                let num = if frac.is_empty() {
+                    cardinal(int(&whole_raw))
+                } else {
+                    number_words(&format!("{whole_raw}.{frac}"))
+                };
+                return format!("{prefix}{num} {scale} dollars");
+            }
+            if !frac.is_empty() && frac.len() > 2 {
+                return format!(
+                    "{prefix}{} dollars",
+                    number_words(&format!("{whole_raw}.{frac}"))
+                );
+            }
+            let dollars = int(&whole_raw);
+            let cents = if frac.is_empty() {
+                0
+            } else {
+                let padded = format!("{frac:0<2}");
+                int(&padded[..2])
+            };
+            let mut parts = Vec::new();
+            if dollars > 0 || cents == 0 {
+                parts.push(format!(
+                    "{} {}",
+                    cardinal(dollars),
+                    if dollars == 1 { "dollar" } else { "dollars" }
+                ));
+            }
+            if cents > 0 {
+                parts.push(format!(
+                    "{} {}",
+                    cardinal(cents),
+                    if cents == 1 { "cent" } else { "cents" }
+                ));
+            }
+            format!("{prefix}{}", parts.join(" "))
+        },
+    );
+    s = s.replace('$', " dollars ");
+
+    // 3. Times, e.g. 2:15 PM -> "two fifteen P M", 9:05 AM -> "nine oh five A M", 14:00 -> "fourteen hundred".
+    s = sub(
+        rx!(r"(?<![\d.:])(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp])\.?[Mm]\.?)?(?![\d:])"),
+        &s,
+        |c| {
+            let hour = int(cap_str(c, 1));
+            let min = int(cap_str(c, 2));
+            let sec = cap_str(c, 3);
+            let half = cap_str(c, 4);
+            if hour > 24 || min > 59 {
+                return cap_str(c, 0).to_string();
+            }
+            let mut out = if min == 0 {
+                if !half.is_empty() {
+                    cardinal(hour)
+                } else if hour == 0 {
+                    "midnight".to_string()
+                } else if hour > 12 {
+                    format!("{} hundred", cardinal(hour))
+                } else {
+                    format!("{} o'clock", cardinal(hour))
+                }
+            } else if min < 10 {
+                format!("{} oh {}", cardinal(hour), cardinal(min))
+            } else {
+                format!("{} {}", cardinal(hour), cardinal(min))
+            };
+            if !sec.is_empty() {
+                let sv = int(sec);
+                out.push_str(&format!(
+                    " and {} {}",
+                    cardinal(sv),
+                    if sv == 1 { "second" } else { "seconds" }
+                ));
+            }
+            if !half.is_empty() {
+                out.push_str(&format!(" {} M", half.to_ascii_uppercase()));
+            }
+            out
+        },
+    );
+    s = sub(
+        rx!(r"\b(\d{1,2})\s*([AaPp])\.?[Mm]\.?(?![A-Za-z])"),
+        &s,
+        |c| {
+            let hour = int(cap_str(c, 1));
+            if hour == 0 || hour > 12 {
+                return cap_str(c, 0).to_string();
+            }
+            format!(
+                "{} {} M",
+                cardinal(hour),
+                cap_str(c, 2).to_ascii_uppercase()
+            )
+        },
+    );
+
+    // 4. Numeric dates: YYYY-MM-DD and DD/MM/YYYY or MM/DD/YYYY.
+    s = sub(
+        rx!(r"(?<![\d-])(\d{4})-(\d{1,2})-(\d{1,2})(?![\d-])"),
+        &s,
+        |c| {
+            let y = int(cap_str(c, 1));
+            let m = int(cap_str(c, 2));
+            let d = int(cap_str(c, 3));
+            if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+                return cap_str(c, 0).to_string();
+            }
+            format!("{} {} {}", MONTHS[m as usize - 1], ordinal(d), year(y))
+        },
+    );
+    s = sub(
+        rx!(r"(?<![\d/])(\d{1,2})/(\d{1,2})/(\d{2}|\d{4})(?![\d/])"),
+        &s,
+        |c| {
+            let a = int(cap_str(c, 1));
+            let b = int(cap_str(c, 2));
+            let y_raw = cap_str(c, 3);
+            let (month, day) = if a > 12 && b <= 12 { (b, a) } else { (a, b) };
+            if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+                return cap_str(c, 0).to_string();
+            }
+            let y_words = if y_raw.len() == 4 {
+                year(int(y_raw))
+            } else {
+                let y = int(y_raw);
+                if y < 10 {
+                    format!("oh {}", cardinal(y))
+                } else {
+                    cardinal(y)
+                }
+            };
+            format!(
+                "{} {} {}",
+                MONTHS[month as usize - 1],
+                ordinal(day),
+                y_words
+            )
+        },
+    );
+
+    // 5. Percentages and symbols (&, %, #).
+    s = sub(rx!(r"(\d[\d,]*(?:\.\d+)?)\s*%"), &s, |c| {
+        format!("{} percent", number_words(cap_str(c, 1)))
+    });
+    s = s.replace('%', " percent ");
+    s = s.replace('&', " and ");
+    s = sub(rx!(r"#(\d+)\b"), &s, |c| {
+        format!("number {}", cardinal(int(cap_str(c, 1))))
+    });
+    s = s.replace('#', " hash ");
+    s = s.replace('+', " plus ");
+    s = s.replace('=', " equals ");
+    s = s.replace('@', " at ");
+
+    // 6. Ordinals (1st-31st and general integer ordinals).
+    s = sub(rx!(r"(?i)\b(\d+)(?:st|nd|rd|th)\b"), &s, |c| {
+        ordinal(int(cap_str(c, 1)))
+    });
+
+    // 7. Dotted multi-part versions (e.g. 0.2.1 -> "zero point two point one").
+    s = sub(rx!(r"\b(\d+(?:\.\d+){2,})\b"), &s, |c| {
+        cap_str(c, 1)
+            .split('.')
+            .map(|p| {
+                if p.len() > 1 && p.starts_with('0') {
+                    digits(p, "zero")
+                } else {
+                    cardinal(int(p))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" point ")
+    });
+
+    // 8. Negative numbers, decimals, comma-grouped and plain integers.
+    s = sub(
+        rx!(r"(?<![\w.])(-)?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\b"),
+        &s,
+        |c| {
+            let neg = !cap_str(c, 1).is_empty();
+            let raw = match c.get(3) {
+                Some(frac) => format!("{}.{}", cap_str(c, 2), frac.as_str()),
+                None => cap_str(c, 2).to_string(),
+            };
+            let words = number_words(&raw);
+            if neg {
+                format!("minus {words}")
+            } else {
+                words
+            }
+        },
+    );
+
+    // 9. Hyphens between prose words -> space; collapse whitespace and tidy punctuation.
+    s = sub(rx!(r"(?<=[A-Za-z0-9])-(?=[A-Za-z0-9])"), &s, |_| " ".into());
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(" .", ".")
+        .replace(" ,", ",")
+        .replace(" !", "!")
+        .replace(" ?", "?")
+}
+
 /// Plays through the system's audio: one PipeWire, PulseAudio or ALSA player
 /// fed the whole answer on Linux, Windows' own audio output on Windows. With
 /// `dump` set (`FRIDAY_SAY_DUMP` names a folder), each sentence is saved there
@@ -1636,6 +2071,7 @@ fn say_from(input: mpsc::Receiver<String>) -> Result<Spoken, String> {
     // Loaded before anything is written, so a voice that can't load leaves nothing behind.
     let synth: Arc<dyn Synth> = match voice.kind {
         Kind::TinyVoca => Arc::new(TinyVocaSynth::load(&voice)?),
+        Kind::Linnet => Arc::new(LinnetSynth::load(&voice)?),
         _ => Arc::new(EngineSynth {
             voice,
             work_dir: work.clone(),
@@ -1747,6 +2183,7 @@ fn model_pin(kind: Kind) -> (&'static str, &'static str, &'static str) {
     match kind {
         Kind::TinyVoca => unreachable!("tiny-voca is not an engine model archive"),
         Kind::Phonon => unreachable!("Phonon is installed by setup_phonon"),
+        Kind::Linnet => unreachable!("Linnet is installed by setup_linnet"),
         Kind::Supertonic => (
             "tts-models",
             "sherpa-onnx-supertonic-tts-int8-2026-03-06.tar.bz2",
@@ -2010,11 +2447,72 @@ fn swap_in(new: &Path, dir: &Path, parts: &[&str]) -> Result<(), String> {
 /// Installs the voice into `dir`: the pinned engine and the chosen model, then
 /// `settings.json`. Anything already there is replaced; a failure leaves the old
 /// voice as it was.
+/// Installs Linnet (`linnet-en-35m`, Apache-2.0): weights, tokenizer, two
+/// voices (`f1`, `m1`), `LICENSE` and `NOTICE`, every file checked against its
+/// pinned checksum. Replaces any voice there; a failure leaves the old one as
+/// it was.
+const LINNET_RELEASE: &str = "https://github.com/VoxRT/LinnetTTS/releases/download/weights-v1";
+const LINNET_FILES: [(&str, &str); 4] = [
+    (
+        "linnet-en-35m.fp16.safetensors",
+        "af8186a83611498ddaf162d773d1318b13a0222a49f896c1ae05da00ecbce823",
+    ),
+    (
+        "tokenizer.model",
+        "359994b0d226d0aa0b13d3a8401d6ad064ef2605b338ab7283bc64a67696850d",
+    ),
+    (
+        "LICENSE",
+        "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    ),
+    (
+        "NOTICE",
+        "0bdb3ef3742a259c610da171c0912b428daa5840e449f8ad0919fdb05b2e55cf",
+    ),
+];
+
+fn setup_linnet(dir: &Path) -> Result<(), String> {
+    let parent = dir.parent().unwrap_or(dir);
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let work = parent.join(format!(".friday-voice-setup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let result = (|| {
+        let new = work.join("new");
+        let model = new.join("model");
+        std::fs::create_dir_all(model.join("voices")).map_err(|e| e.to_string())?;
+        for (file, sha) in LINNET_FILES {
+            download(&format!("{LINNET_RELEASE}/{file}"), &model.join(file), sha)?;
+        }
+        for (_, file, sha) in LINNET_VOICES {
+            download(
+                &format!("{LINNET_RELEASE}/{file}"),
+                &model.join("voices").join(file),
+                sha,
+            )?;
+        }
+        std::fs::write(
+            new.join("settings.json"),
+            "{\"kind\": \"linnet\", \"speaker\": 0}\n",
+        )
+        .map_err(|e| e.to_string())?;
+        swap_in(&new, dir, &VOICE_PARTS)?;
+        std::fs::copy(new.join("settings.json"), dir.join("settings.json"))
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
 pub fn setup(dir: &Path, kind: Kind) -> Result<(), String> {
     // A voice being read aloud holds the engine's libraries open (on Windows that blocks replacing them).
     stop_running();
     if kind == Kind::Phonon {
         return setup_phonon(dir);
+    }
+    if kind == Kind::Linnet {
+        return setup_linnet(dir);
     }
     // Beside the voice folder, not in the temp folder: the files are moved
     // into place at the end, and a move can't cross disks (/tmp is often RAM).
@@ -2056,6 +2554,7 @@ pub fn setup(dir: &Path, kind: Kind) -> Result<(), String> {
             Kind::Kokoro => "kokoro",
             Kind::Pocket => "pocket",
             Kind::Phonon => unreachable!("Phonon is installed by setup_phonon"),
+            Kind::Linnet => unreachable!("Linnet is installed by setup_linnet"),
             Kind::Supertonic => "supertonic",
             Kind::TinyVoca => "tinyvoca",
         };
@@ -2408,6 +2907,126 @@ mod tests {
         assert_eq!(voice_names(Kind::TinyVoca), ["Female", "Male"]);
         assert_eq!(kind_from_name("tinyvoca"), Some(Kind::TinyVoca));
         assert_eq!(kind_from_name("tiny-voca"), Some(Kind::TinyVoca));
+        assert_eq!(voice_names(Kind::Linnet), ["f1", "m1"]);
+        assert_eq!(kind_from_name("linnet"), Some(Kind::Linnet));
+        assert_eq!(kind_from_name("linnet-tts"), Some(Kind::Linnet));
+    }
+
+    #[test]
+    fn linnet_runs_in_this_process_without_an_external_binary() {
+        assert_eq!(
+            engine_args(&voice(Kind::Linnet), "hi", Path::new("/o.wav"))
+                .iter()
+                .filter(|a| a.starts_with("--kokoro") || a.starts_with("--kitten"))
+                .count(),
+            0
+        );
+        let dir = std::env::temp_dir().join(format!("friday-linnet-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("model")).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"kind":"linnet","speaker":1}"#,
+        )
+        .unwrap();
+        let v = detect(&dir).unwrap();
+        assert_eq!((v.kind, v.speaker), (Kind::Linnet, 1));
+        for (_, _, sha) in LINNET_VOICES {
+            assert!(sha.len() == 64 && sha.chars().all(|c| c.is_ascii_hexdigit()));
+        }
+        for (_, sha) in LINNET_FILES {
+            assert!(sha.len() == 64 && sha.chars().all(|c| c.is_ascii_hexdigit()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn linnet_normalizer_spells_digits_dates_times_money_symbols_and_commands() {
+        assert_eq!(
+            normalize_for_linnet("3 December at 2:15 PM and costs $49.50"),
+            "three December at two fifteen P M and costs forty nine dollars fifty cents"
+        );
+        assert_eq!(
+            normalize_for_linnet("$1.00 and $0.50 and $1,250,000"),
+            "one dollar and fifty cents and one million two hundred fifty thousand dollars"
+        );
+        assert_eq!(
+            normalize_for_linnet("9:05 AM, 2:00 PM, 14:00, 0:00"),
+            "nine oh five A M, two P M, fourteen hundred, midnight"
+        );
+        assert_eq!(
+            normalize_for_linnet("1st 2nd 3rd 4th 11th 12th 13th 21st 22nd 23rd 31st"),
+            "first second third fourth eleventh twelfth thirteenth twenty first twenty second twenty third thirty first"
+        );
+        assert_eq!(
+            normalize_for_linnet("1,234,567 and 3.14 and -42 and 0.2.1"),
+            "one million two hundred thirty four thousand five hundred sixty seven and three point one four and minus forty two and zero point two point one"
+        );
+        assert_eq!(
+            normalize_for_linnet("40% & #1 on 2026-12-04"),
+            "forty percent and number one on December fourth twenty twenty six"
+        );
+        assert_eq!(
+            normalize_for_linnet("Run git commit -m --all-targets in /usr/bin/env"),
+            "Run git commit dash m dash dash all dash targets in slash usr slash bin slash env"
+        );
+        assert_eq!(
+            normalize_for_linnet("A well-known twenty-one-day option and/or choice."),
+            "A well known twenty one day option and/or choice."
+        );
+    }
+
+    /// Synthesises two sentences with the real Linnet weights when `FRIDAY_LINNET_DATA`
+    /// points to a folder containing `linnet-en-35m.fp16.safetensors`, `tokenizer.model`
+    /// and `voices/linnet-en-{f1,m1}.npy`. Optionally writes sample WAVs if
+    /// `FRIDAY_LINNET_WAV` is set.
+    #[test]
+    fn linnet_speaks_sentences_when_weights_are_present() {
+        let Some(dir) = std::env::var_os("FRIDAY_LINNET_DATA").map(PathBuf::from) else {
+            return;
+        };
+        for (speaker, voice_name) in LINNET_VOICES.iter().enumerate() {
+            let v = Voice {
+                engine: PathBuf::new(),
+                model: dir.clone(),
+                kind: Kind::Linnet,
+                speaker: speaker as u32,
+                speed: 1.0,
+                threads: 2,
+                user_wps: None,
+                dynamic: false,
+            };
+            let synth = LinnetSynth::load(&v).expect("load linnet");
+            for (idx, text) in [
+                "Hello! This is Linnet speaking from FRIDAY.",
+                "3 December at 2:15 PM and costs $49.50.",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let pcm = synth.synth(text).expect("linnet synth");
+                assert_eq!(pcm.rate, 24_000);
+                let secs = pcm.samples.len() as f32 / pcm.rate as f32;
+                assert!((0.8..15.0).contains(&secs), "{secs} s of speech");
+                let peak = pcm
+                    .samples
+                    .iter()
+                    .map(|s| s.unsigned_abs())
+                    .max()
+                    .unwrap_or(0);
+                assert!(peak > 1500, "audio peak too low ({peak})");
+                assert!(peak < i16::MAX as u16, "audio clipped ({peak})");
+                if let Some(out) = std::env::var_os("FRIDAY_LINNET_WAV") {
+                    let out_dir = PathBuf::from(out);
+                    std::fs::create_dir_all(&out_dir).unwrap();
+                    std::fs::write(
+                        out_dir.join(format!("linnet-{}-{idx}.wav", voice_name.0)),
+                        write_wav(&pcm),
+                    )
+                    .unwrap();
+                }
+            }
+        }
     }
 
     #[test]

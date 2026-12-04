@@ -261,6 +261,10 @@ on a laptop CPU, so speech starts at once. It is clear and natural. FRIDAY's own
 (dizione, Apache-2.0) reads numbers, dates, money, units and web addresses aloud, and the tests check it against
 the original Python code. For something more expressive:
 
+- `friday voice speak setup linnet` installs **Linnet** (`linnet-en-35m` by VoxRT, Apache-2.0, about 85 MB to download): a
+  tiny, streaming pure-Rust voice with two built-in voices (`f1` and `m1`) and the fastest start to first audio. Linnet
+  has no built-in text normalisation, so FRIDAY spells out digits, dates, times, currency, percentages and symbols as
+  words before speaking.
 - `friday voice speak setup kokoro` installs **Kokoro** (Apache-2.0, about 150 MB), with Bella as the default
   voice and seven more to choose from (Heart, Nicole, Sarah, Sky, Nova, Emma, Isabella). It is the most
   expressive of the voices that run on a laptop, and also the heaviest: it makes speech at about real time on a

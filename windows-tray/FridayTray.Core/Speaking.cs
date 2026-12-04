@@ -16,8 +16,10 @@ public static class Speaking
     private static string SettingsFile(Paths p) => Path.Combine(VoiceDir(p), "settings.json");
 
     public static bool Installed(Paths p) =>
-        File.Exists(Path.Combine(VoiceDir(p), "bin", "sherpa-onnx-offline-tts.exe"))
-        && Directory.Exists(Path.Combine(VoiceDir(p), "model"));
+        Directory.Exists(Path.Combine(VoiceDir(p), "model"))
+        && (File.Exists(Path.Combine(VoiceDir(p), "bin", "sherpa-onnx-offline-tts.exe"))
+            || File.Exists(Path.Combine(VoiceDir(p), "bin", "ptts.exe"))
+            || File.Exists(Path.Combine(VoiceDir(p), "model", "linnet-en-35m.fp16.safetensors")));
 
     /// <summary>On only when the person turned it on and the voice is there to speak.</summary>
     public static bool Enabled(Paths p) => File.Exists(FlagFile(p)) && Installed(p);
