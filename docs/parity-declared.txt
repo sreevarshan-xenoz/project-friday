@@ -110,3 +110,5 @@ wish-list in the tray list only (no Linux switch row yet)
 wrong-button in the tray list only (no Linux switch row yet)
 readable-export not on Windows yet
 phone-undo-feed not on Windows yet
+arrive-card not on Windows yet
+walk-away-card not on Windows yet
