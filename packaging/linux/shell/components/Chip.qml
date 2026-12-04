@@ -19,7 +19,8 @@ Rectangle {
   Behavior on color { ColorAnimation { duration: Theme.fast } }
   border.width: activeFocus ? Theme.focusWidth : 0
   border.color: Theme.text
-  activeFocusOnTab: true
+  opacity: root.enabled ? 1 : 0.6
+  activeFocusOnTab: root.enabled
   // What a screen reader says, and pressing it from one.
   Accessible.role: Accessible.Button
   Accessible.name: root.text
@@ -50,7 +51,7 @@ Rectangle {
     id: mouse
     anchors.fill: parent
     hoverEnabled: true
-    cursorShape: Qt.PointingHandCursor
+    cursorShape: root.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
     onClicked: root.clicked()
   }
 }

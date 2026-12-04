@@ -1048,7 +1048,7 @@ internal sealed class TrayContext : ApplicationContext
             answer.ConfirmRun += onConfirm;
         }
 
-        answer.CanAskAnother = kind != AskKind.Screen;
+        answer.CanAskAnother = kind != AskKind.Screen && confirm is null && !PrivateModeOn();
         if (outcome.Ok)
         {
             // Another model, told to take more care and not the one that just answered.
@@ -1267,19 +1267,25 @@ internal sealed class TrayContext : ApplicationContext
         }
     }
 
+    private bool PrivateModeOn() =>
+        AppSettings.PrivateModeOn(EnvFile.Load(_install.Paths.EnvFile))
+        || DaemonState.Read(_install.Paths.StateFile).Private;
+
     private bool ReceiptOn() =>
         AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "capture-receipt");
 
     private AnswerWindow NewAnswerWindow(AskKind kind, string question, string waiting)
     {
+        var env = EnvFile.Load(_install.Paths.EnvFile);
         var form = new AnswerWindow(question, waiting)
         {
-            OrbOn = AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "status-orb"),
-            CardsOn = AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "answer-cards"),
+            OrbOn = AppSettings.FeatureOn(env, "status-orb"),
+            CardsOn = AppSettings.FeatureOn(env, "answer-cards"),
+            WrongRetryOn = AppSettings.FeatureOn(env, "wrong-retry-button"),
         };
         // Closing the card (or asking again) ends the reading.
         form.Closed += (_, _) => { if (Speaking.Enabled(_install.Paths)) Ctl.StopSaying(_install); };
-        form.CanAskAnother = kind != AskKind.Screen;
+        form.CanAskAnother = kind != AskKind.Screen && !PrivateModeOn();
         // "I use fish …": the card offers to remember it; kept only on a yes.
         if (kind == AskKind.Plain && AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "propose-memories"))
         {

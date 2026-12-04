@@ -86,6 +86,11 @@ PanelWindow {
     property bool memoriesOpen: false
     // The everyday chips show; the rest wait behind "More".
     property bool moreOpen: false
+    property bool wrongNoted: false
+    readonly property bool showWrongRetry: wrongNoted
+      && Config.featureOn("wrong-retry-button")
+      && Answer.ok
+      && Answer.canTryAnother
 
     HoverHandler { id: hover }
 
@@ -98,7 +103,7 @@ PanelWindow {
     }
     Connections {
       target: Answer
-      function onSerialChanged() { card.followUpOpen = false; card.memoriesOpen = false; card.moreOpen = false; followUp.text = ""; quiet.restart(); }
+      function onSerialChanged() { card.followUpOpen = false; card.memoriesOpen = false; card.moreOpen = false; card.wrongNoted = false; followUp.text = ""; quiet.restart(); }
     }
 
     ColumnLayout {
@@ -274,9 +279,31 @@ PanelWindow {
           text: "Look again"
           onClicked: Answer.lookAgain()
         }
-        Chip { visible: card.moreOpen && Answer.goal !== ""; icon: Icons.close; text: "That was wrong"; onClicked: { Answer.markWrong(); Answer.dismiss(); } }
         Chip {
-          visible: card.moreOpen && Answer.ok && Answer.canTryAnother
+          visible: card.moreOpen && Answer.goal !== ""
+          icon: Icons.close
+          enabled: !card.wrongNoted
+          text: card.wrongNoted ? "Thanks, noted" : "That was wrong"
+          onClicked: {
+            if (card.wrongNoted) return;
+            Answer.markWrong();
+            if (Config.featureOn("wrong-retry-button") && Answer.ok && Answer.canTryAnother) {
+              card.wrongNoted = true;
+              quiet.restart();
+            } else {
+              Answer.dismiss();
+            }
+          }
+        }
+        Chip {
+          visible: card.showWrongRetry
+          icon: Icons.restart
+          primary: true
+          text: "Try a better model"
+          onClicked: { Answer.tryAnother(); Answer.dismiss(); }
+        }
+        Chip {
+          visible: card.moreOpen && Answer.ok && Answer.canTryAnother && !card.showWrongRetry
           icon: Icons.restart
           text: "Try another model"
           onClicked: { Answer.tryAnother(); Answer.dismiss(); }

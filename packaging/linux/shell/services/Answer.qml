@@ -368,9 +368,14 @@ Singleton {
     args.push(root.goal);
     Quickshell.execDetached(args);
   }
-  // Whether another model can be asked: a question about text, not a
-  // screenshot (those go through the screen-reading path).
-  readonly property bool canTryAnother: root.goal !== "" && root.mode !== "--screen" && root.mode !== "--region"
+  // Whether another model can be asked: a question about text (not a
+  // screenshot or picked control), and never in private mode or for a
+  // local-only answer.
+  readonly property bool canTryAnother: root.goal !== ""
+    && root.mode !== "--screen"
+    && root.mode !== "--region"
+    && root.mode !== "--point"
+    && !root.isPrivateOrLocal(root.meta)
   // Whether the screen answer came from the window's text rather than a picture.
   // From this answer's own "Used:" line, never an earlier ask's receipt.
   readonly property bool usedWindowText: root.meta.indexOf("the window's text") !== -1

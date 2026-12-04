@@ -52,6 +52,7 @@ the pill shows ribbons of light that flow like a voice (slow while listening, qu
 - **Copy**, or **Type it** into the window you were in (replacing the selection).
 - **Follow up** asks about that answer; **Ask again** repeats the question the
   same way; **Try another model** asks a different model to answer with more care.
+- **That was wrong** keeps a note of how it was asked and answered (no text) and offers **Try a better model** (`friday feature wrong-retry-button off` turns that follow-up button off).
 - **Full answer** opens it in a terminal. Esc or a quiet minute puts it away.
 
 Questions asked within 15 minutes of each other are one conversation: FRIDAY
