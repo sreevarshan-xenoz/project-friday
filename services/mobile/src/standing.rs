@@ -1043,17 +1043,11 @@ fn tell_failure(goal: &str, why: &str) {
         return;
     }
     let short: String = goal.chars().take(120).collect();
-    let _ = std::process::Command::new("notify-send")
-        .args([
-            "--app-name=FRIDAY",
-            "--urgency=critical",
-            "A standing task failed",
-        ])
-        .arg(format!("{short}\n{why}. friday tasks lists it."))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    crate::notify::send(
+        &["--app-name=FRIDAY", "--urgency=critical", "--"],
+        "A standing task failed",
+        &format!("{short}\n{why}. friday tasks lists it."),
+    );
 }
 
 /// Where the daemon leaves due goals for the tray to ask (Windows).
@@ -1432,15 +1426,11 @@ fn finish_mission(path: &Path, id: &str) {
             .into_iter()
             .rev()
             .collect();
-        let _ = std::process::Command::new("notify-send")
-            .args(["--app-name=FRIDAY", "--", "Mission finished"])
-            .arg(format!(
-                "{goal}\n{status_line}{short}\nfriday mission notes {id}"
-            ))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+        crate::notify::send(
+            &["--app-name=FRIDAY", "--"],
+            "Mission finished",
+            &format!("{goal}\n{status_line}{short}\nfriday mission notes {id}"),
+        );
     }
 }
 

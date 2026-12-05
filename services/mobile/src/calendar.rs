@@ -435,13 +435,7 @@ pub fn heads_up(state_dir: &Path, now: NaiveDateTime, quiet: bool) {
     for e in due {
         let body = format!("{} at {}", mask(&e.title), e.start.format("%H:%M"));
         if cfg!(target_os = "linux") {
-            let _ = std::process::Command::new("notify-send")
-                .args(["--app-name=FRIDAY", "--", "Meeting in 10 minutes"])
-                .arg(body)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
+            crate::notify::send(&["--app-name=FRIDAY", "--"], "Meeting in 10 minutes", &body);
         }
     }
 }

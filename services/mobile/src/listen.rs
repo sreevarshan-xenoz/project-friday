@@ -1526,10 +1526,7 @@ fn tell(kind: &str, text: &str) {
     #[cfg(not(windows))]
     match kind {
         "note" => {
-            let _ = std::process::Command::new("notify-send")
-                .args(["-a", "FRIDAY", "-t", "4000", "--", "FRIDAY", text])
-                .stderr(std::process::Stdio::null())
-                .status();
+            crate::notify::send(&["-a", "FRIDAY", "-t", "4000", "--"], "FRIDAY", text);
         }
         "followup" => friday(&["ask", "--follow-up", text]),
         _ => friday(&["ask", text]),
