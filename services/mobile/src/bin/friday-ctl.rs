@@ -3131,6 +3131,9 @@ async fn main() -> std::process::ExitCode {
         );
         return std::process::ExitCode::SUCCESS;
     }
+    if raw.first().map(String::as_str) == Some("check") {
+        return run_check(&raw[1..]).await;
+    }
 
     // Resolve the daemon address + token, in precedence order: explicit CLI
     // flags, then env overrides, then the file-backed state.
@@ -4996,6 +4999,203 @@ fn letter(args: &[String]) -> std::process::ExitCode {
         _ => return fail("usage: friday-ctl letter read|text <file> | add <date> <label> | list"),
     }
     std::process::ExitCode::SUCCESS
+}
+
+/// `friday-ctl check [--json]`: checks daemon, AI, desktop/host, voice, and state folder.
+async fn run_check(args: &[String]) -> std::process::ExitCode {
+    use friday_mobile::check::{
+        all_ok, evaluate, format_json, format_text, is_dir_writable, CheckInput, VoiceProbe,
+    };
+
+    let mut json = false;
+    let mut addr_override: Option<String> = None;
+    let mut token_override: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            "--help" | "-h" => {
+                println!("usage: friday-ctl check [--json]");
+                return std::process::ExitCode::SUCCESS;
+            }
+            "--addr" if i + 1 < args.len() => {
+                addr_override = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--token" if i + 1 < args.len() => {
+                token_override = Some(args[i + 1].clone());
+                i += 2;
+            }
+            _ => {
+                eprintln!("usage: friday-ctl check [--json]");
+                return std::process::ExitCode::from(2);
+            }
+        }
+    }
+
+    if !friday_mobile::features::on("setup-check") {
+        if json {
+            println!("[]");
+        } else {
+            println!("friday-ctl check is turned off (friday feature setup-check on).");
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+
+    let env = merged_check_env();
+    let state_path = std::env::var("FRIDAY_STATE_FILE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(ShellState::default_path);
+    let state_dir = state_path.parent().unwrap_or(std::path::Path::new("."));
+    let state_writable = is_dir_writable(state_dir);
+
+    let addr = addr_override
+        .or_else(|| {
+            std::env::var("FRIDAY_CTL_ADDR")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| read_listen(&state_path))
+        .unwrap_or_else(|| "127.0.0.1:18432".to_string());
+    let token = token_override
+        .or_else(|| {
+            std::env::var("FRIDAY_CTL_TOKEN")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| read_token(&state_path));
+
+    let daemon_reachable = match token {
+        Some(tok) => tokio::time::timeout(
+            Duration::from_secs(5),
+            exchange(
+                &addr,
+                friday_mobile::method::SYSTEM_INFO,
+                serde_json::json!({ "token": tok }),
+                Duration::from_secs(5),
+                false,
+            ),
+        )
+        .await
+        .is_ok_and(|res| matches!(res, Ok((true, _)))),
+        None => false,
+    };
+
+    let key_providers = friday_mobile::provider_status::configured_key_providers(&env);
+    let private_mode = env
+        .get("FRIDAY_PRIVATE")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let llamacpp_off = env.get("LLAMACPP_ENABLED").is_some_and(|v| v == "0");
+    let engines = friday_mobile::local_ai::engines().await;
+    let mut local_models: Vec<String> = Vec::new();
+    for e in engines {
+        if e.models.is_empty() || (e.name == "llamacpp" && llamacpp_off && !e.running) {
+            continue;
+        }
+        let label = friday_mobile::provider_status::display_name(e.name);
+        if !local_models.contains(&label) {
+            local_models.push(label);
+        }
+    }
+    let free_default_available =
+        !private_mode && friday_mobile::provider_status::free_default_healthy(state_dir);
+
+    let desktop = probe_desktop(&env).await;
+
+    let voice_on = friday_mobile::features::config_dir()
+        .join("speak")
+        .is_file();
+    let voice = if !voice_on {
+        VoiceProbe::Off
+    } else {
+        match friday_mobile::speech::detect(&friday_mobile::speech::voice_dir()) {
+            Some(v) => VoiceProbe::Ready(v.kind.name().to_string()),
+            None => VoiceProbe::NotInstalled,
+        }
+    };
+
+    let items = evaluate(&CheckInput {
+        windows: cfg!(windows),
+        daemon_reachable,
+        key_providers,
+        local_models,
+        private_mode,
+        free_default_available,
+        desktop,
+        voice,
+        state_writable,
+    });
+    if json {
+        println!("{}", format_json(&items));
+    } else {
+        println!("{}", format_text(&items));
+    }
+    if all_ok(&items) {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::from(1)
+    }
+}
+
+fn merged_check_env() -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    let env_path = friday_mobile::features::config_dir().join("friday.env");
+    if let Ok(text) = std::fs::read_to_string(env_path) {
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                let k = k.trim();
+                let v = v.trim().trim_matches('"');
+                if !k.is_empty() && !v.is_empty() && v != friday_mobile::secrets::MARKER {
+                    map.insert(k.to_string(), v.to_string());
+                }
+            }
+        }
+    }
+    for (k, v) in std::env::vars() {
+        if !v.is_empty() && v != friday_mobile::secrets::MARKER {
+            map.insert(k, v);
+        }
+    }
+    map
+}
+
+#[cfg(windows)]
+async fn probe_desktop(
+    _env: &std::collections::HashMap<String, String>,
+) -> friday_mobile::check::DesktopProbe {
+    use friday_actions::ActionAdapter;
+    let session = std::env::var("FRIDAY_SESSION").unwrap_or_else(|_| "default".into());
+    let adapter = friday_windows::WindowsAdapter::for_session(&session);
+    let res = adapter
+        .execute(friday_actions::ActionRequest::new(
+            "windows",
+            "list",
+            serde_json::json!({}),
+        ))
+        .await;
+    if res.success || res.error.as_deref() != Some("HostUnavailable") {
+        friday_mobile::check::DesktopProbe::Reachable
+    } else {
+        friday_mobile::check::DesktopProbe::Unreachable(
+            "Windows desktop host is not reachable; restart FRIDAY from the tray icon.".to_string(),
+        )
+    }
+}
+
+#[cfg(not(windows))]
+async fn probe_desktop(
+    env: &std::collections::HashMap<String, String>,
+) -> friday_mobile::check::DesktopProbe {
+    friday_mobile::check::linux_desktop_probe(env)
 }
 
 #[cfg(test)]

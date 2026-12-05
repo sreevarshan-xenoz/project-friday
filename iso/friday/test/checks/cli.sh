@@ -4637,5 +4637,42 @@ refuse "HOME unset is refused" \
 refuse "HOME empty is refused" \
   env HOME="" XDG_STATE_HOME="$UN/home/.local/state" XDG_CONFIG_HOME="$UN/home/.config" XDG_DATA_HOME="$UN/home/.local/share" PATH="$UN/bin:$S:$PATH" bash "$F" uninstall --purge --yes
 expect "config folder survives when HOME is empty" test -f "$UN/home/.config/friday/keep.txt"
+echo "friday-ctl check"
+REAL_CTL="${FRIDAY_CTL_BIN:-$REPO_ROOT/target/debug/friday-ctl}"
+if [ ! -x "$REAL_CTL" ] || ! "$REAL_CTL" check --help 2>&1 | grep -q "friday-ctl check"; then
+  skip "friday-ctl check (build friday-ctl: cargo build -p friday-mobile --bin friday-ctl)"
+else
+  CK="$W/ctl-check"; rm -rf "$CK"; mkdir -p "$CK/home" "$CK/cfg/friday" "$CK/state/friday"
+  fake_ck_key="gsk_placeholder_canary_9876"
+  printf 'GROQ_API_KEY=%s\n' "$fake_ck_key" >"$CK/cfg/friday/friday.env"
+  run_ck() {
+    env -u HYPRLAND_INSTANCE_SIGNATURE -u NIRI_SOCKET -u WAYLAND_DISPLAY -u DISPLAY \
+        -u FRIDAY_PRIVATE -u FRIDAY_FEATURES_OFF -u FRIDAY_VOICE_DIR \
+        HOME="$CK/home" XDG_CONFIG_HOME="$CK/cfg" XDG_STATE_HOME="$CK/state" \
+        FRIDAY_STATE_FILE="$CK/state/friday/state.json" \
+        FRIDAY_CTL_ADDR="127.0.0.1:1" FRIDAY_CTL_TOKEN="tok-placeholder" \
+        "$REAL_CTL" check "$@"
+  }
+  ck_out=$(run_ck 2>&1) && ck_rc=0 || ck_rc=$?
+  [ "$ck_rc" = 1 ] && pass "friday-ctl check exits 1 when daemon is unreachable" || fail "friday-ctl check exit was $ck_rc"
+  contains "check reports daemon needs attention" "$ck_out" "daemon: needs attention"
+  contains "check reports ai ok without leaking key" "$ck_out" "a key is set: yes (Groq)"
+  contains "check reports desktop not checked in headless env" "$ck_out" "desktop: not checked"
+  contains "check reports voice is off" "$ck_out" "voice is off"
+  contains "check reports state folder writable" "$ck_out" "state: ok"
+  case "$ck_out" in *"$fake_ck_key"*|*"$CK"*) fail "friday-ctl check leaked key or path" ;; *) pass "friday-ctl check leaked no key or path" ;; esac
+
+  ck_json=$(run_ck --json 2>&1) && ck_jrc=0 || ck_jrc=$?
+  [ "$ck_jrc" = 1 ] && pass "friday-ctl check --json exits 1 when daemon is unreachable" || fail "friday-ctl check --json exit was $ck_jrc"
+  jq -e 'type == "array" and length == 5 and (.[0].name == "daemon") and (.[0].ok == false) and (.[1].ok == true) and (.[2].status == "not checked") and (.[2].ok == true) and (.[3].ok == true) and (.[4].ok == true)' <<<"$ck_json" >/dev/null 2>&1 \
+    && pass "friday-ctl check --json returns expected 5-item array" \
+    || fail "friday-ctl check --json shape unexpected: $ck_json"
+  case "$ck_json" in *"$fake_ck_key"*|*"$CK"*) fail "friday-ctl check --json leaked key or path" ;; *) pass "friday-ctl check --json leaked no key or path" ;; esac
+
+  printf 'setup-check\n' >"$CK/cfg/friday/features-off"
+  ck_off=$(run_ck 2>&1) && ck_orc=0 || ck_orc=$?
+  [ "$ck_orc" = 0 ] && pass "friday-ctl check exits 0 when setup-check switch is off" || fail "friday-ctl check off exit was $ck_orc"
+  contains "check mentions setup-check switch when off" "$ck_off" "turned off"
+fi
 
 finish

@@ -143,6 +143,42 @@ pub fn report(state_dir: &Path, now: DateTime<Utc>) -> String {
     out
 }
 
+/// Configured AI provider IDs whose credential variable is set in `env`
+/// (excluding empty values and unresolved `keyring:` markers), mapped to their
+/// display names via [`display_name`], deduplicated and sorted.
+pub fn configured_key_providers(env: &std::collections::HashMap<String, String>) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for (var, id) in friday_intelligence::providers::PROVIDER_ENV_VARS {
+        if let Some(val) = env.get(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() && trimmed != crate::secrets::MARKER {
+                seen.insert(display_name(id));
+            }
+        }
+    }
+    seen.into_iter().collect()
+}
+
+/// Whether the free default (`opencode` / `kilo`) has any non-open circuit in
+/// `fabric/provider_health.json` (or no health file has been written yet).
+pub fn free_default_healthy(state_dir: &Path) -> bool {
+    let path = state_dir.join("fabric").join("provider_health.json");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return true;
+    };
+    let Ok(health) = serde_json::from_str::<Vec<Health>>(&text) else {
+        return true;
+    };
+    let defaults: Vec<&Health> = health
+        .iter()
+        .filter(|h| h.name == "opencode" || h.name == "kilo")
+        .collect();
+    if defaults.is_empty() {
+        return true;
+    }
+    defaults.iter().any(|h| h.circuit_state != "Open")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

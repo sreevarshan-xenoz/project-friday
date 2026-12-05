@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-pub(crate) fn config_dir() -> PathBuf {
+pub fn config_dir() -> PathBuf {
     #[cfg(windows)]
     let base = std::env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(not(windows))]
