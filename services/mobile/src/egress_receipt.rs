@@ -66,6 +66,30 @@ pub fn for_goal(log: &Path, goal_id: &str) -> Option<String> {
         .map(|e| receipt_line(&e))
 }
 
+/// "OpenCode Zen was tried first and failed; Kilo answered": said only when
+/// the model that answered is not the one routing picked first, so a quiet
+/// switch to another provider is never hidden. Names only, no error text.
+pub fn fallback_note(d: &friday_intelligence::providers::RoutingDecision) -> Option<String> {
+    let (first, served) = (d.chosen.as_ref()?, d.served.as_ref()?);
+    if first == served {
+        return None;
+    }
+    Some(if first.0 == served.0 {
+        format!(
+            "{} tried {} first and failed; {} answered",
+            provider_name(&first.0),
+            first.1,
+            served.1
+        )
+    } else {
+        format!(
+            "{} was tried first and failed; {} answered",
+            provider_name(&first.0),
+            provider_name(&served.0)
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +162,37 @@ mod tests {
         );
         assert!(for_goal(&f, "g3").is_none());
         let _ = std::fs::remove_dir_all(&d);
+    }
+    fn decision(
+        first: (&str, &str),
+        served: Option<(&str, &str)>,
+    ) -> friday_intelligence::providers::RoutingDecision {
+        friday_intelligence::providers::RoutingDecision {
+            version: 1,
+            timestamp: String::new(),
+            requested_tier: None,
+            routing_mode: "free".into(),
+            candidates: vec![],
+            chosen: Some((first.0.into(), first.1.into())),
+            served: served.map(|(p, m)| (p.into(), m.into())),
+            failures: vec![],
+        }
+    }
+
+    #[test]
+    fn a_fallback_is_named_and_the_first_choice_is_not() {
+        assert_eq!(
+            fallback_note(&decision(("opencode", "a"), Some(("kilo", "b")))).as_deref(),
+            Some("OpenCode Zen was tried first and failed; Kilo answered")
+        );
+        assert_eq!(
+            fallback_note(&decision(("kilo", "a"), Some(("kilo", "b")))).as_deref(),
+            Some("Kilo tried a first and failed; b answered")
+        );
+        assert_eq!(
+            fallback_note(&decision(("kilo", "a"), Some(("kilo", "a")))),
+            None
+        );
+        assert_eq!(fallback_note(&decision(("kilo", "a"), None)), None);
     }
 }

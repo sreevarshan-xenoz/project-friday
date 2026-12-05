@@ -3717,7 +3717,14 @@ impl GoalRunner {
             }
             if answered_by_model && crate::features::on("egress-receipt") {
                 if let Some(f) = self.fabric.as_ref() {
-                    if let Some(line) = crate::egress_receipt::for_goal(&f.egress_log_path, &id) {
+                    if let Some(mut line) = crate::egress_receipt::for_goal(&f.egress_log_path, &id)
+                    {
+                        if let Some(note) = f
+                            .last_decision()
+                            .and_then(|d| crate::egress_receipt::fallback_note(&d))
+                        {
+                            line = format!("{line}. {note}");
+                        }
                         payload["sent"] = json!(line);
                     }
                 }
