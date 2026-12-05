@@ -439,14 +439,15 @@ internal sealed class TrayContext : ApplicationContext
             if (form.ShowDialog() != true)
                 return;
             var question = form.Question;
+            var attachedFile = form.AttachedFilePath;
             // A suggestion asks about the window in front, with the usual consent.
-            if (kind == AskKind.Plain && AppSuggestions.Picked(offered, question) is { } chip)
+            if (kind == AskKind.Plain && attachedFile is null && AppSuggestions.Picked(offered, question) is { } chip)
             {
                 question = chip.Question;
                 kind = AskKind.Screen;
             }
             _log.Remember(question);
-            if (form.AboutWindow)
+            if (attachedFile is null && form.AboutWindow)
                 kind = AskKind.Screen;
 
             // "Rewrite: …" on selected text: the rewrite replaces the selection.
@@ -457,7 +458,7 @@ internal sealed class TrayContext : ApplicationContext
             }
 
             // The battery, a timer, a settings page: answered here, nothing sent.
-            if (kind == AskKind.Plain && LocalCommands.Parse(question) is { } local && LocalOn(local))
+            if (kind == AskKind.Plain && attachedFile is null && LocalCommands.Parse(question) is { } local && LocalOn(local))
             {
                 if (local.Kind == LocalKind.Brief)
                     await RunBriefAsync(question);
@@ -485,8 +486,22 @@ internal sealed class TrayContext : ApplicationContext
                 }
             }
 
-            // @file mentions in question
+            // Dropped text file attached to the ask box: read only on Send, passed
+            // as quoted context (same mechanism as selected text).
             var isFileMention = false;
+            if (attachedFile is not null && AppSettings.FeatureOn(env, "drop-file"))
+            {
+                var (fileContext, readError) = DroppedFile.ReadForAsk(attachedFile);
+                if (readError != null)
+                {
+                    Notify("FRIDAY", readError, ToolTipIcon.Warning);
+                    return;
+                }
+                context = fileContext;
+                isFileMention = true;
+            }
+
+            // @file mentions in question
             if (AppSettings.FeatureOn(env, "mentions"))
             {
                 var (cleanedQuestion, mentionPath, mentionError) = FileMention.Parse(question);

@@ -42,11 +42,23 @@
           </Border>
         </Grid>
 
-        <!-- What goes with it (a selection, the screen). -->
+        <!-- What goes with it (a selection, the screen, or a drop refusal). -->
         <Border x:Name="Context" Style="{StaticResource Chip}" HorizontalAlignment="Left" Margin="30,12,0,0" Visibility="Collapsed">
           <StackPanel Orientation="Horizontal">
             <ui:SymbolIcon x:Name="ContextIcon" Symbol="TextQuote24" FontSize="13" Margin="0,0,6,0" VerticalAlignment="Center" />
-            <TextBlock x:Name="ContextText" FontSize="12" MaxWidth="560" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            <TextBlock x:Name="ContextText" FontSize="12" MaxWidth="560" TextWrapping="Wrap" VerticalAlignment="Center" />
+          </StackPanel>
+        </Border>
+
+        <!-- One dropped file attached to the ask, removable before sending. -->
+        <Border x:Name="FileChip" Style="{StaticResource Chip}" HorizontalAlignment="Left" Margin="30,12,0,0" Visibility="Collapsed">
+          <StackPanel Orientation="Horizontal">
+            <ui:SymbolIcon Symbol="Document24" FontSize="13" Margin="0,0,6,0" VerticalAlignment="Center" Foreground="{StaticResource Subtext}" />
+            <TextBlock x:Name="FileChipText" FontSize="12" MaxWidth="520" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{StaticResource Text}" />
+            <Border x:Name="FileChipRemove" Background="Transparent" Padding="6,2,2,2" Margin="4,0,0,0" Cursor="Hand"
+                    VerticalAlignment="Center" ToolTip="Remove attached file" AutomationProperties.Name="Remove attached file">
+              <ui:SymbolIcon Symbol="Dismiss24" FontSize="11" Foreground="{StaticResource Subtext}" />
+            </Border>
           </StackPanel>
         </Border>
 
