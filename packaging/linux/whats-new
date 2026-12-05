@@ -2,6 +2,9 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.25.1
+- On Windows, updating from Settings now closes FRIDAY first, runs the installer with a progress bar and no questions, and starts FRIDAY again, so the update no longer stops on "files in use" and Settings shows the new version afterwards.
+- On Windows, FRIDAY now has its own icon on the taskbar, in Alt-Tab and on shortcuts.
 ## 0.25.0
 - A look-into report now opens each source it cites and says next to it whether the page opened and holds the title, or could not be opened; sources that fail are named in could-not-confirm (switch: research-verify).
 - When two steps of a plan run side by side, a step that writes the same file as one already running waits for it, and a mission whose file write was re-read afterwards is labelled checked.
