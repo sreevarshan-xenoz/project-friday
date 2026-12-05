@@ -310,6 +310,7 @@ public static class AppSettings
         ("agent-firewall", "A coding agent running on its own still stops for you before an admin command, a script from the internet, your keys or startup files"),
         ("reply-in-os-language", "Answers come back in the language you asked in, or your OS locale's language when that is unclear and not English"),
         ("wrong-retry-button", "After \"That was wrong\" on an answer, offer a \"Try a better model\" button to ask a stronger model the same way"),
+        ("simple-mode", "Simple mode: plain-language answers without coding-agent, MCP, mission or trace surfaces (off until you turn it on)"),
     ];
 
     public const string Private = "FRIDAY_PRIVATE";

@@ -125,6 +125,11 @@ mod tests {
             "plain-language"
         ));
         assert!(!opt_in_on_in(&dir, "", "plain-language", "plain-language"));
+        assert!(!opt_in_on_in(&dir, "", "", "simple-mode"));
+        std::fs::write(dir.join("simple-mode"), "plain-language=off\n").unwrap();
+        assert!(opt_in_on_in(&dir, "", "", "simple-mode"));
+        assert!(!opt_in_on_in(&dir, "simple-mode\n", "", "simple-mode"));
+        assert!(!opt_in_on_in(&dir, "", "simple-mode", "simple-mode"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
