@@ -314,6 +314,7 @@ public static class AppSettings
         ("wrong-retry-button", "After \"That was wrong\" on an answer, offer a \"Try a better model\" button to ask a stronger model the same way"),
         ("simple-mode", "Simple mode: plain-language answers without coding-agent, MCP, mission or trace surfaces (off until you turn it on)"),
         ("setup-check", "Check whether FRIDAY is set up to work (friday-ctl check, and Check my setup in Settings)"),
+        ("drop-file", "Drop one text file onto the ask box to ask about it"),
     ];
 
     public const string Private = "FRIDAY_PRIVATE";

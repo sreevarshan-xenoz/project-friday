@@ -7,6 +7,9 @@ using FridayTray.Core;
 using Wpf.Ui.Controls;
 using Brush = System.Windows.Media.Brush;
 using Color = System.Windows.Media.Color;
+using DataFormats = System.Windows.DataFormats;
+using DragDropEffects = System.Windows.DragDropEffects;
+using DragEventArgs = System.Windows.DragEventArgs;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using TextBlock = System.Windows.Controls.TextBlock;
 
@@ -28,19 +31,26 @@ public partial class AskWindow : Window
     private readonly IReadOnlyList<string> _history;
     private readonly List<Border> _rows = [];
     private readonly bool _starterEnabled;
+    private readonly bool _dropEnabled;
     private IReadOnlyList<string> _suggested = [];
     private int _index = -1;
+    private string? _attachedFilePath;
+    private string? _attachedFileName;
     private bool _wasActive;
     private bool _done;
     private bool _modal;
 
     public string Question => Input.Text.Trim();
 
+    /// <summary>Path of the single text file dropped onto the ask box, if any.</summary>
+    public string? AttachedFilePath => _attachedFilePath;
+
     public AskWindow(AskKind kind, string? contextPreview, string? sensitiveFrom, IReadOnlyList<string> history)
     {
         InitializeComponent();
         _history = history;
-        _starterEnabled = kind == AskKind.Plain && StarterChipsEnabled();
+        _starterEnabled = kind == AskKind.Plain && FeatureOn("starter-chips");
+        _dropEnabled = kind == AskKind.Plain && contextPreview is null && FeatureOn("drop-file");
 
         switch (kind)
         {
@@ -71,6 +81,20 @@ public partial class AskWindow : Window
 
         Input.TextChanged += (_, _) => OnTyped();
         FolderChip.MouseLeftButtonUp += (_, _) => PickFolder();
+        FileChipRemove.MouseLeftButtonUp += (_, _) =>
+        {
+            ClearAttachedFile(clearPrefix: true);
+            Input.Focus();
+            Keyboard.Focus(Input);
+        };
+        if (_dropEnabled)
+        {
+            AllowDrop = true;
+            PreviewDragEnter += OnDragOver;
+            PreviewDragOver += OnDragOver;
+            PreviewDragLeave += OnDragLeave;
+            PreviewDrop += OnDrop;
+        }
         ThisChip.MouseLeftButtonUp += (_, _) =>
         {
             AboutWindow = true;
@@ -140,7 +164,7 @@ public partial class AskWindow : Window
         var chip = Folders?.Chip(Input.Text);
         FolderChip.Visibility = chip is null ? Visibility.Collapsed : Visibility.Visible;
         FolderText.Text = chip ?? "";
-        ThisChip.Visibility = OfferWindow && VagueThis.Matches(Input.Text) ? Visibility.Visible : Visibility.Collapsed;
+        ThisChip.Visibility = OfferWindow && _attachedFilePath is null && VagueThis.Matches(Input.Text) ? Visibility.Visible : Visibility.Collapsed;
         var empty = Input.Text.Length == 0;
         Placeholder.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         EnterKey.BeginAnimation(OpacityProperty, new DoubleAnimation(empty ? 0 : 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = Motion.Out });
@@ -221,10 +245,116 @@ public partial class AskWindow : Window
 
     // ---- look ----
 
-    private static bool StarterChipsEnabled()
+    private static bool FeatureOn(string name)
     {
-        try { return AppSettings.FeatureOn(EnvFile.Load(Paths.ForCurrentUser().EnvFile), "starter-chips"); }
+        try { return AppSettings.FeatureOn(EnvFile.Load(Paths.ForCurrentUser().EnvFile), name); }
         catch (Exception) { return true; }
+    }
+
+    private void OnDragOver(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop))
+            return;
+        e.Effects = DragDropEffects.Copy;
+        e.Handled = true;
+        SetDragHighlight(true);
+    }
+
+    private void OnDragLeave(object sender, DragEventArgs e)
+    {
+        var p = e.GetPosition(Card);
+        if (p.X < 0 || p.Y < 0 || p.X > Card.ActualWidth || p.Y > Card.ActualHeight)
+            SetDragHighlight(false);
+    }
+
+    private void OnDrop(object sender, DragEventArgs e)
+    {
+        SetDragHighlight(false);
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop))
+            return;
+        e.Handled = true;
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] { Length: > 0 } files)
+            return;
+        if (files.Length > 1)
+        {
+            RefuseDrop("drop one file at a time");
+            return;
+        }
+        AttachDroppedFile(files[0]);
+    }
+
+    private void SetDragHighlight(bool active)
+    {
+        Card.BorderBrush = Resource(active ? "Ember" : "Hairline");
+        Card.BorderThickness = new Thickness(active ? 1.5 : 1);
+    }
+
+    private void AttachDroppedFile(string path)
+    {
+        if (DroppedFile.CheckFile(path) is DropCheckResult.Refuse(var reason))
+        {
+            RefuseDrop(reason);
+            return;
+        }
+
+        Context.Visibility = Visibility.Collapsed;
+        var name = Path.GetFileName(path);
+        if (string.IsNullOrEmpty(name))
+            name = path;
+        var newPrefix = DroppedFile.InputPrefix(name);
+        if (_attachedFileName is not null)
+        {
+            var oldPrefix = DroppedFile.InputPrefix(_attachedFileName);
+            if (Input.Text.StartsWith(oldPrefix, StringComparison.Ordinal))
+                Input.Text = newPrefix + Input.Text[oldPrefix.Length..];
+            else if (string.IsNullOrWhiteSpace(Input.Text))
+                Input.Text = newPrefix;
+            else
+                Input.Text = newPrefix + Input.Text.TrimStart();
+        }
+        else if (string.IsNullOrWhiteSpace(Input.Text))
+        {
+            Input.Text = newPrefix;
+        }
+        else if (!Input.Text.StartsWith(newPrefix, StringComparison.Ordinal))
+        {
+            Input.Text = newPrefix + Input.Text.TrimStart();
+        }
+
+        _attachedFilePath = path;
+        _attachedFileName = name;
+        FileChipText.Text = name;
+        FileChip.Visibility = Visibility.Visible;
+        OnTyped();
+        Input.CaretIndex = Input.Text.Length;
+        Activate();
+        Input.Focus();
+        Keyboard.Focus(Input);
+    }
+
+    private void RefuseDrop(string reason)
+    {
+        ClearAttachedFile(clearPrefix: true);
+        ShowContext(SymbolRegular.Warning24, DroppedFile.FormatRefusal(reason), Resource("Warn"));
+        Activate();
+        Input.Focus();
+        Keyboard.Focus(Input);
+    }
+
+    private void ClearAttachedFile(bool clearPrefix)
+    {
+        var oldName = _attachedFileName;
+        _attachedFilePath = null;
+        _attachedFileName = null;
+        FileChipText.Text = "";
+        FileChip.Visibility = Visibility.Collapsed;
+        if (clearPrefix && oldName is not null)
+        {
+            var prefix = DroppedFile.InputPrefix(oldName);
+            if (Input.Text.StartsWith(prefix, StringComparison.Ordinal))
+                Input.Text = Input.Text[prefix.Length..];
+        }
+        OnTyped();
     }
 
     private void RefreshStarterChips()

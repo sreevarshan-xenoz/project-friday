@@ -25,6 +25,7 @@ couldnt-check in the tray list only (no Linux switch row yet)
 day-summary in the tray list only (no Linux switch row yet)
 dictation-cleanup in the tray list only (no Linux switch row yet)
 dictation-latch in the tray list only (no Linux switch row yet)
+drop-file in the tray list only (no Linux switch row yet)
 escalation-ladder in the tray list only (no Linux switch row yet)
 evidence-labels not on Windows yet
 event-tasks in the tray list only (no Linux switch row yet)
