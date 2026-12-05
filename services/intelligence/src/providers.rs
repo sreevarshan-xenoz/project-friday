@@ -638,6 +638,19 @@ impl CircuitBreaker {
         }
     }
 
+    /// A demoted provider is never tried while a healthier one answers, so its
+    /// score could not rise. Instead it earns 0.1 back per cooldown since its
+    /// last failure, which lets ranking probe it again; one success then
+    /// restores it, another failure costs it again.
+    pub fn score_earned_back(&self) -> f64 {
+        match self.last_failure {
+            Some(last) if self.cooldown_seconds > 0 => {
+                0.1 * (last.elapsed().as_secs() / self.cooldown_seconds) as f64
+            }
+            _ => 0.0,
+        }
+    }
+
     pub fn allow_request(&mut self) -> bool {
         match self.state {
             CircuitState::Closed => true,
@@ -2373,6 +2386,8 @@ impl InferenceFabric {
         let mut candidates = Vec::new();
         let mut circuit_guard = self.circuits.lock().unwrap();
         let mut probe_entered = None;
+        // Score a failed provider has earned back by waiting (see below).
+        let mut earned_back: HashMap<String, f64> = HashMap::new();
         // The monthly cap (`friday limit`) skips paid providers once reached.
         let over_budget = self.budget_reached();
 
@@ -2405,6 +2420,7 @@ impl InferenceFabric {
                 if state_before != cb.state && cb.state == CircuitState::HalfOpen {
                     probe_entered = Some(model.provider.clone());
                 }
+                earned_back.insert(model.provider.clone(), cb.score_earned_back());
             }
 
             // An account the person connected (`friday connect`) is theirs to
@@ -2467,8 +2483,9 @@ impl InferenceFabric {
         let scores = self.health_scores.clone();
         candidates.sort_by(|a, b| {
             let guard = scores.lock().unwrap();
-            let rel_a = guard.get(a.1.name()).copied().unwrap_or(1.0);
-            let rel_b = guard.get(b.1.name()).copied().unwrap_or(1.0);
+            let back = |name: &str| earned_back.get(name).copied().unwrap_or(0.0);
+            let rel_a = (guard.get(a.1.name()).copied().unwrap_or(1.0) + back(a.1.name())).min(1.0);
+            let rel_b = (guard.get(b.1.name()).copied().unwrap_or(1.0) + back(b.1.name())).min(1.0);
 
             // Primary sort: reliability descending
             let rel_cmp = rel_b
@@ -10111,6 +10128,69 @@ mod v2_tests {
             d.failures.iter().all(|f| f.provider != "openrouter"),
             "a breaker-excluded provider must not be attempted"
         );
+    }
+
+    /// Fails its first call, then answers.
+    struct FlakyOnce(std::sync::atomic::AtomicBool);
+    #[async_trait]
+    impl Provider for FlakyOnce {
+        fn name(&self) -> &str {
+            "openrouter"
+        }
+        async fn complete(&self, _m: &str, _p: &str, _j: bool) -> Result<String, String> {
+            if self.0.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                Err("boom".to_string())
+            } else {
+                Ok("alpha".to_string())
+            }
+        }
+        async fn check_health(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn a_demoted_provider_is_probed_again_after_the_cooldown_and_a_success_restores_it() {
+        let mut fabric = InferenceFabric::new();
+        fabric.default_mode = RoutingMode::Free;
+        fabric.register_provider(Box::new(FlakyOnce(std::sync::atomic::AtomicBool::new(
+            true,
+        ))));
+        fabric.register_provider(Box::new(F1HealthyProvider));
+        for (id, provider, latency_ms) in [
+            ("vend/alpha:free", "openrouter", 5),
+            ("vend/beta:free", "opengateway", 10),
+        ] {
+            fabric.register_model(ModelInfo {
+                id: id.to_string(),
+                family: id.to_string(),
+                provider: provider.to_string(),
+                latency_ms,
+                reliability: 1.0,
+                capabilities: vec![],
+                max_context: 4096,
+                tier: None,
+            });
+        }
+        let first =
+            |f: &InferenceFabric| f.select_candidates(RoutingMode::Free)[0].0.provider.clone();
+
+        assert_eq!(first(&fabric), "openrouter");
+        assert_eq!(fabric.complete("hi").await.unwrap(), "ok", "beta serves");
+        // Cooling down: the failed provider ranks behind the healthy one.
+        assert_eq!(first(&fabric), "opengateway");
+        let backdate = |secs: u64| {
+            let mut c = fabric.circuits.lock().unwrap();
+            c.get_mut("openrouter").unwrap().last_failure =
+                Some(Instant::now() - std::time::Duration::from_secs(secs));
+        };
+        backdate(31); // one cooldown earns 0.1: 0.9 is still below 1.0
+        assert_eq!(first(&fabric), "opengateway");
+        backdate(61); // two cooldowns: back to its place
+        assert_eq!(first(&fabric), "openrouter");
+        // It is tried first, answers, and keeps its rank.
+        assert_eq!(fabric.complete("hi").await.unwrap(), "alpha");
+        assert_eq!(first(&fabric), "openrouter");
     }
 
     #[tokio::test]

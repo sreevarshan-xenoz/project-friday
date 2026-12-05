@@ -297,8 +297,9 @@ async fn deadline_fact(id: &'static str, bad_fault: FaultMode) -> ChaosVerdict {
 
 /// S6: provider times out every other call. First success should go to the
 /// fast provider; the first transient timeout must fail over; and — the
-/// observed fact — the demoted provider does not get its place back for the
-/// rest of the run (no recovery/re-probe window exists).
+/// observed fact within this short run — the demoted provider does not get its
+/// place back (the real fabric earns it back 0.1 per breaker cooldown; a run of
+/// milliseconds never reaches one).
 pub async fn intermittent_timeouts() -> ChaosVerdict {
     let fabric = build_chaos_fabric(
         &[
@@ -339,7 +340,7 @@ pub async fn intermittent_timeouts() -> ChaosVerdict {
         passed,
         note: format!(
             "served pattern (openrouter?): {:?}; after the transient timeout at request 2, \
-             omniroute stays health-degraded and is never re-probed — no recovery window exists",
+             omniroute stays health-degraded and is not re-probed within this run (a recovery window is one breaker cooldown)",
             pattern
         ),
         observations,
