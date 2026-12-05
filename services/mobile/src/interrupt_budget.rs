@@ -34,13 +34,7 @@ const DAY_SECS: u64 = 86_400;
 const FILE_NAME: &str = "interrupt-budget.json";
 
 /// Proactive notice kinds that can be muted with `friday mute <kind>`.
-pub const KINDS: &[&str] = &[
-    "tell",
-    "unit-watch",
-    "crash-watch",
-    "routine-offer",
-    "pet",
-];
+pub const KINDS: &[&str] = &["tell", "unit-watch", "crash-watch", "routine-offer", "pet"];
 
 static FILE_LOCK: Mutex<()> = Mutex::new(());
 
