@@ -249,6 +249,7 @@ public static class AppSettings
         ("config-import", "friday import: keys and a model from other assistants, previewed first (Linux)"),
         ("watch-until", "Tell me when a command works or a window closes, checked less often over time (Linux)"),
         ("upgrade-restore", "When an upgrade is undone, settings and memory go back too (Linux)"),
+        ("first-hour-card", "The Welcome window shows three first questions to try, ticked off as you ask them, with a Skip"),
         ("mask-history", "Keys and passwords are masked in the questions and answers FRIDAY keeps"),
         ("key-pools", "A rate-limited provider is left alone a while; several keys for one provider (k1,k2) take turns"),
         ("log-chain", "Each action in the action log is chained to the one before, so a changed line shows"),

@@ -41,6 +41,8 @@
 
         <StackPanel x:Name="Keys" />
 
+        <StackPanel x:Name="FirstHourCard" Margin="0,8,0,0" Visibility="Collapsed" />
+
         <StackPanel x:Name="Tray" Orientation="Horizontal" Margin="2,10,0,0">
           <ui:SymbolIcon Symbol="ChevronUp24" FontSize="13" Foreground="{StaticResource Subtext}" Margin="0,1,8,0" VerticalAlignment="Top" />
           <TextBlock Style="{StaticResource Body}" FontSize="12.5" LineHeight="18" Foreground="{StaticResource Subtext}" MaxWidth="470"

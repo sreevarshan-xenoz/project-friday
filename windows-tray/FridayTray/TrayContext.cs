@@ -301,7 +301,9 @@ internal sealed class TrayContext : ApplicationContext
             return;
         }
         Welcome.MarkShown(_install.Paths);
-        _welcome = new WelcomeWindow(_hotkeys.Labels, ChooseProvider, () => OpenSettings(), () => _ = AskAsync(AskKind.Plain), () => OpenSettings("Browser"));
+        var rows = FirstHour.Rows(AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "first-hour-card"), FirstHour.Skipped(_install.Paths), _log.History());
+        _welcome = new WelcomeWindow(_hotkeys.Labels, ChooseProvider, () => OpenSettings(), () => _ = AskAsync(AskKind.Plain), () => OpenSettings("Browser"),
+            rows, q => _ = AskAsync(AskKind.Plain, prefill: q), () => FirstHour.Skip(_install.Paths));
         _welcome.Closed += (_, _) => _welcome = null;
         FluentApp.Show(_welcome);
     }
@@ -319,7 +321,7 @@ internal sealed class TrayContext : ApplicationContext
             await Task.Delay(50);
     }
 
-    private async Task AskAsync(AskKind kind, bool pickArea = false)
+    private async Task AskAsync(AskKind kind, bool pickArea = false, string? prefill = null)
     {
         await ReplaceInflightAsync();
         if (_asking)
@@ -427,6 +429,7 @@ internal sealed class TrayContext : ApplicationContext
                     && PrivateWindows.Match(_install.Paths, Native.ProcessNameOf(targetWindow), Native.GetWindowTitle(targetWindow)) is null
                     && SensitiveWindows.Match(_install.Paths, Native.ProcessNameOf(targetWindow), Native.GetWindowTitle(targetWindow)) is null,
                 Suggested = offered.Select(s => s.Label).ToList(),
+                Initial = prefill ?? "",
             };
             if (form.ShowDialog() != true)
                 return;
