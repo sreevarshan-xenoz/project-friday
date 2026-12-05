@@ -118,6 +118,39 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether an action can run without asking at `act`: it only looks, or its
+/// inverse is recorded for `friday undo` (a new file, a moved window). No
+/// inverse, no autonomy for that step. Hard stops are judged separately.
+pub fn has_inverse_or_reads(tool: &str, exact: &str) -> bool {
+    match tool {
+        "terminal" => only_reads(exact),
+        "filesystem.read" => true,
+        "filesystem.write" => crate::features::on("undo-file-writes"),
+        "desktop" => {
+            let verb = exact.strip_prefix("desktop ").unwrap_or(exact);
+            verb.split_whitespace().next() == Some("move_window")
+        }
+        _ => false,
+    }
+}
+
+/// A command whose every part only looks (`ls`, `cat`, `git status`...).
+fn only_reads(cmd: &str) -> bool {
+    let lower = cmd.to_ascii_lowercase();
+    lower.split(['|', ';', '&', '\n']).all(|seg| {
+        let words: Vec<&str> = seg.split_whitespace().collect();
+        let Some(first) = words.first() else {
+            return true;
+        };
+        match first.rsplit('/').next().unwrap_or(first) {
+            "ls" | "cat" | "head" | "tail" | "grep" | "wc" | "du" | "df" | "stat" | "pwd"
+            | "date" | "echo" => true,
+            "git" => matches!(words.get(1), Some(&("status" | "log" | "diff" | "show"))),
+            _ => false,
+        }
+    })
+}
+
 /// Whether `path` is a place where a new file makes code run later by
 /// itself: login and startup entries, user services, git hooks, shell and
 /// session start files, programs on the PATH, the desktop's own config, SSH

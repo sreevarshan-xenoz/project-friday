@@ -7105,6 +7105,7 @@ mask-history|Keys and passwords are masked in the questions and answers FRIDAY k
 key-pools|A rate-limited provider is left alone a while (an hour for a daily limit); several keys (GROQ_API_KEY=k1,k2) take turns
 log-chain|Each action in the action log is chained to the one before, so a changed line shows (friday verify-log)
 standing-reversible|A standing task runs only what can be undone; anything that would ask first is refused and logged
+no-inverse-asks|At the Act level a step with no recorded undo that is not just looking asks first, and says it cannot be undone
 memory-tidy|When memory is fuller than an ask carries, friday memory tidy proposes a shorter list to approve
 activity|One list of agent steps waiting for you, runs going now, standing tasks and runs finished lately
 model-per-job|friday model: a model picked for asks, screen questions or chores is tried first
