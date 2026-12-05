@@ -3402,7 +3402,7 @@ impl GoalRunner {
                     web_response.as_ref(),
                     &opts,
                 );
-                let hedge_eligible = crate::features::opt_in_on("hedged-first-answer")
+                let hedge_eligible = crate::features::on("hedged-first-answer")
                     && may_hedge_ask(
                         &opts,
                         &goal,
