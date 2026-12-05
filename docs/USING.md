@@ -393,7 +393,8 @@ alerts, and routine offers) share one interruption budget: at most 6 an hour and
 20 a day across all of them (`friday budget` shows `N of 6 this hour, M of 20
 today, muted: ...`, counts and kind names only). To stop one kind without
 turning everything off, run `friday mute <kind>` (`tell`, `unit-watch`,
-`crash-watch`, `routine-offer`); `friday unmute <kind>` turns it back on and
+`crash-watch`, `routine-offer`, `pet`: the pet's own unprompted lines, not its
+reply when you pet or ask it); `friday unmute <kind>` turns it back on and
 `friday mute list` shows the budget and muted kinds. Hard stops — approvals,
 hard-stop questions, `friday panic` and private-mode notices, agent holds, and
 answers to anything you asked for directly — are always exempt and never count

@@ -34,7 +34,13 @@ const DAY_SECS: u64 = 86_400;
 const FILE_NAME: &str = "interrupt-budget.json";
 
 /// Proactive notice kinds that can be muted with `friday mute <kind>`.
-pub const KINDS: &[&str] = &["tell", "unit-watch", "crash-watch", "routine-offer"];
+pub const KINDS: &[&str] = &[
+    "tell",
+    "unit-watch",
+    "crash-watch",
+    "routine-offer",
+    "pet",
+];
 
 static FILE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -330,6 +336,16 @@ mod tests {
             b.status_line(T + 1),
             "2 of 6 this hour, 2 of 20 today, muted: none"
         );
+    }
+
+    #[test]
+    fn pet_and_routine_offer_are_counted_and_mutable() {
+        assert!(is_known_kind("pet") && is_known_kind("routine-offer"));
+        let mut b = Budget::default();
+        assert!(b.allow("pet", T));
+        assert!(b.mute("routine-offer"));
+        assert!(!b.allow("routine-offer", T));
+        assert_eq!(b.counts(T), (1, 1));
     }
 
     #[test]

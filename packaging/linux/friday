@@ -217,7 +217,7 @@ Autonomous Agent & Cognitive Loop:
   friday quiet hours <HH:MM-HH:MM>|off|status  Hold questions back every day between two times (never set by itself)
   friday quiet [on|off|toggle]     Quiet contract: the pet hides, no bubbles, no spoken answers (Super+Alt+Z)
   friday budget                    How many proactive notices FRIDAY sent this hour and today, and what is muted
-  friday mute <kind|list>          Stop one kind of proactive notice (tell, unit-watch, crash-watch, routine-offer), or list them
+  friday mute <kind|list>          Stop one kind of proactive notice (tell, unit-watch, crash-watch, routine-offer, pet), or list them
   friday unmute <kind>             Turn a muted kind of proactive notice back on
   friday hold start|end --type     Voice typing: Super+Shift+Y, hold and speak, the words are typed where you are
   friday settings [page]           Open FRIDAY Settings (Super+I), e.g. friday settings keys

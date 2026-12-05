@@ -713,6 +713,13 @@ pub fn speak(l: &mut Life, now: i64, hour: u32, returned: bool) -> Option<&'stat
     Some(line)
 }
 
+/// A line the pet says on its own (a return, never a reply to a stroke, click
+/// or ask) only within the shared [`crate::interrupt_budget`] (kind "pet");
+/// over the cap or muted, it stays quiet this time.
+pub fn unprompted(state_dir: &Path, now: i64, line: Option<&'static str>) -> Option<&'static str> {
+    line.filter(|_| crate::interrupt_budget::allow(state_dir, "pet", now))
+}
+
 fn friday_config_dir() -> PathBuf {
     #[cfg(windows)]
     let base = std::env::var_os("APPDATA").map(PathBuf::from);
@@ -828,6 +835,29 @@ mod tests {
         assert_eq!(canon("mote"), "cookie");
         assert_eq!(got.species, "cookie");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unprompted_talk_follows_the_budget_but_replies_do_not() {
+        let d = std::env::temp_dir().join(format!("friday-pet-budget-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let t = 1_800_000_000;
+        for i in 0..crate::interrupt_budget::HOUR_CAP {
+            assert!(unprompted(&d, t + i as i64, Some("hi")).is_some());
+        }
+        assert!(unprompted(&d, t + 100, Some("hi")).is_none());
+        // A reply to a stroke is never capped.
+        let mut l = Life::new("cookie");
+        l.mood = 100;
+        l.bond = 100;
+        assert!(touch(&mut l, "pet", t + 100, 12).line.is_some());
+        // The hour rolls.
+        assert!(unprompted(&d, t + 3600 + 1, Some("hi")).is_some());
+        // No line, nothing counted; a muted kind stays quiet.
+        assert!(unprompted(&d, t + 7300, None).is_none());
+        crate::interrupt_budget::mute_in(&d, "pet").unwrap();
+        assert!(unprompted(&d, t + 99_999, Some("hi")).is_none());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
