@@ -247,7 +247,7 @@ Add `--plan` to see first what FRIDAY expects to do (`friday mission "keep the b
 
 When an action asks you first (writing over an existing file, running a command, or a window action), the confirmation card shows an estimate before it acts: a short masked diff for a text file (up to 12 changed lines with 2 lines of context, never for binary, over-256 KB, or secret files), or the first 3 lines of what `friday rehearse` says it would do. In private mode the diff stays on this computer and is not sent to your phone beyond the existing hard-stop detail lines. `friday feature rehearse-preview off` turns the preview off.
 
-At the Act autonomy level, a step runs without asking only when it just looks or its undo is recorded (a new file, a moved window); anything else asks first and the card says it cannot be undone. `friday feature no-inverse-asks off` restores the old behaviour.
+At the Act autonomy level, a step runs without asking when it just looks, its undo is recorded (a new file, a moved window), or it is a harmless create (a new folder or empty file, `git add`, a new or switched branch, opening an app); anything else with no undo asks first and the card says it cannot be undone. `friday feature no-inverse-asks off` restores the old behaviour.
 
 Change a mission on the way with `friday mission say <id> "leave the docs alone"`: every later look is told, until the mission ends (the last five are kept).
 

@@ -9015,21 +9015,24 @@ mod tests {
         assert!(at(true)
             .check_or_record("terminal", "ls -la | head -5")
             .is_ok());
-        // No inverse, not read-only: asks and says so.
+        // Harmless creates and opening an app run without asking at act.
         for (tool, act) in [
             ("terminal", "mkdir -p out"),
             ("terminal", "touch a.txt"),
+            ("terminal", "git add src"),
             ("windows.open", "open notepad"),
         ] {
-            let mut g = at(true);
-            assert!(g.check_or_record(tool, act).is_err(), "{act}");
-            let p = g.pending.expect("waiting for a yes");
-            assert!(p.preview.unwrap().contains("cannot be undone"), "{act}");
+            assert!(at(true).check_or_record(tool, act).is_ok(), "{act}");
         }
-        // Switch off: the old behaviour, it runs.
-        assert!(at(false)
-            .check_or_record("terminal", "mkdir -p out")
-            .is_ok());
+        // A redirect, a chain or a force flag is not harmless, and a read
+        // with a redirect is not a read.
+        for act in [
+            "echo hi > notes.txt",
+            "mkdir out && curl example.com",
+            "git branch -D old",
+        ] {
+            assert!(at(true).check_or_record("terminal", act).is_err(), "{act}");
+        }
         // A hard stop still asks, switch on or off.
         assert!(at(true)
             .check_or_record("terminal", "rm -rf build")
