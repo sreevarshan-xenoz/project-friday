@@ -75,4 +75,14 @@ public class DataFoldersTests : IDisposable
         Assert.True(File.Exists(Path.Combine(_other, "keep")));
         Assert.True(Directory.Exists(Path.Combine(_root, "local")));
     }
+
+    [Fact]
+    public void A_root_or_the_users_own_top_folder_is_never_deleted()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var failed = DataFolders.Remove(home, Path.GetPathRoot(home) ?? "/", DataFolders.Word);
+        Assert.NotNull(failed);
+        Assert.Equal(2, failed!.Count);
+        Assert.True(Directory.Exists(home));
+    }
 }

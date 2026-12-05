@@ -38,6 +38,11 @@ public static class DataFolders
         var failed = new List<string>();
         foreach (var dir in new[] { stateDir, configDir })
         {
+            if (TooBroad(dir))
+            {
+                failed.Add(dir);
+                continue;
+            }
             try
             {
                 if (Directory.Exists(dir))
@@ -49,5 +54,27 @@ public static class DataFolders
             }
         }
         return failed;
+    }
+
+    /// <summary>A root or one of the user's own top folders is never FRIDAY's data folder.</summary>
+    private static bool TooBroad(string dir)
+    {
+        if (string.IsNullOrWhiteSpace(dir))
+            return true;
+        var full = Path.GetFullPath(dir).TrimEnd('/', '\\');
+        if (full.Length == 0 || Path.GetPathRoot(full)?.TrimEnd('/', '\\') == full)
+            return true;
+        foreach (var f in new[]
+        {
+            Environment.SpecialFolder.UserProfile,
+            Environment.SpecialFolder.LocalApplicationData,
+            Environment.SpecialFolder.ApplicationData,
+        })
+        {
+            var special = Environment.GetFolderPath(f).TrimEnd('/', '\\');
+            if (special.Length > 0 && string.Equals(full, special, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 }
