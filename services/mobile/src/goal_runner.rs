@@ -4346,6 +4346,14 @@ pub fn goal_evidence_label(report: &ExecutiveReport) -> String {
         if r.tool.as_deref() == Some("terminal") && r.success {
             return label(Stage::Checked, Some("command exited 0"));
         }
+        // The write tool re-reads the file after writing (`action-check`): a
+        // "Done: wrote" line only comes from that check passing.
+        if r.tool.as_deref() == Some("filesystem")
+            && r.success
+            && r.text.starts_with("Done: wrote ")
+        {
+            return label(Stage::Checked, Some("the file was re-read after the write"));
+        }
         if r.tool.as_deref() == Some("desktop") && r.success {
             if r.text.contains(": failed") {
                 return label(Stage::Failed, Some("a desktop step failed"));
@@ -6229,6 +6237,25 @@ mod tests {
         // Planned, not run.
         let planned = ExecutiveReport::default();
         assert_eq!(goal_evidence_label(&planned), "planned, not run");
+
+        // A file write that was re-read afterwards is checked; a model answer is not.
+        let wrote = |text: &str| ExecutiveReport {
+            plan_executed: true,
+            result: Some(
+                GoalResult::from_tool_result(&ToolResult::success(text)).with_tool("filesystem"),
+            ),
+            ..ExecutiveReport::default()
+        };
+        assert_eq!(
+            goal_evidence_label(&wrote("Done: wrote /w/a.md (12 bytes).")),
+            "checked: the file was re-read after the write"
+        );
+        assert_eq!(
+            goal_evidence_label(&wrote(
+                "Partly: /w/a.md is there but holds 3 bytes, not 12."
+            )),
+            "reported done by the agent, nothing checked it"
+        );
 
         // Model/agent answered with no verified checks or command exit -> Claimed, never Checked.
         let claimed = ExecutiveReport {
