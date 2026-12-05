@@ -3078,8 +3078,8 @@ friday_undo() {
   case "$kind" in
     sound)
       wpctl set-volume @DEFAULT_AUDIO_SINK@ "$a0" 2>/dev/null || { echo "Couldn't change the sound back."; return 1; }
-      wpctl set-mute @DEFAULT_AUDIO_SINK@ "$a1" 2>/dev/null || true
       pct=$(awk -v v="$a0" 'BEGIN { printf "%d", v * 100 + 0.5 }')
+      wpctl set-mute @DEFAULT_AUDIO_SINK@ "$a1" 2>/dev/null || { echo "Partly undid $said: volume is back to $pct%, but the mute setting couldn't be put back."; return 1; }
       echo "Undid $said: volume back to $pct%$([ "$a1" = 1 ] && echo ", muted")." ;;
     dnd)
       bash "$0" shell ipc notifications setDnd "$a0" >/dev/null 2>&1 || { echo "Couldn't change Do not disturb back."; return 1; }
@@ -3105,7 +3105,7 @@ friday_undo() {
     window)
       # The daemon wrote it (desktop_tool::window_undo): a window address and
       # the workspace it was on, both checked again before use.
-      if ! [[ "$a0" =~ ^0x[0-9a-fA-F]+$ && "$a1" =~ ^[A-Za-z0-9_-]{1,24}$ ]]; then echo "Can't undo that."; return 1; fi
+      if ! [[ "$a0" =~ ^0x[0-9a-fA-F]+$ && "$a1" =~ ^[A-Za-z0-9_-]{1,24}$ ]]; then echo "Can't undo that: the saved window details don't look right, so nothing was moved."; return 1; fi
       if ! timeout 2 hyprctl clients -j 2>/dev/null | jq -e --arg a "$a0" 'any(.[]; .address == $a)' >/dev/null 2>&1; then
         echo "That window is closed, so there's nothing to put back."; return 1
       fi
@@ -3117,7 +3117,7 @@ friday_undo() {
       fi
       if [[ -n "$out" && "$out" != ok ]]; then echo "Couldn't move it back."; return 1; fi
       echo "Undid $said: it's back on workspace $a1." ;;
-    *) echo "Can't undo that."; return 1 ;;
+    *) echo "Can't undo that: this version of FRIDAY doesn't know how to undo \"$kind\"."; return 1 ;;
   esac
 }
 

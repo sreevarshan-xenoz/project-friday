@@ -10,7 +10,18 @@ pub struct Entry {
     pub at: i64,
     pub tool: String,
     pub action: String,
+    /// What set it going, when the log line says (one of [`BY`]).
+    pub by: Option<String>,
 }
+
+/// The only classes a log line's `by` may name: what triggered the action,
+/// never the goal's own words. Anything else in a line is ignored.
+pub const BY: [&str; 4] = [
+    "your ask",
+    "standing task or mission",
+    "unit watch",
+    "power profile",
+];
 
 /// The end of the log (at most 4 MB, from a whole line): it only grows, and the
 /// ledger looks at recent days.
@@ -51,6 +62,10 @@ pub fn unasked(state_dir: &Path, since: i64) -> Vec<Entry> {
                 at,
                 tool: v["tool"].as_str().unwrap_or("").to_string(),
                 action: v["action"].as_str().unwrap_or("").to_string(),
+                by: v["by"]
+                    .as_str()
+                    .filter(|b| BY.contains(b))
+                    .map(str::to_string),
             })
         })
         .collect()
@@ -160,7 +175,11 @@ fn render(entries: &[Entry], failed: &[bool], undoable: usize, days: i64, now: i
                         .to_string()
                 })
                 .unwrap_or_default();
-            out.push_str(&format!("  {when}  {}: {}\n", e.tool, e.action));
+            let by =
+                e.by.as_ref()
+                    .map(|b| format!("  ({b})"))
+                    .unwrap_or_default();
+            out.push_str(&format!("  {when}  {}: {}{by}\n", e.tool, e.action));
         }
         i = j;
     }
@@ -376,17 +395,46 @@ mod tests {
                 at: ts(3, 9),
                 tool: "t".into(),
                 action: "a".into(),
+                by: None,
             },
             Entry {
                 at: ts(4, 9),
                 tool: "t".into(),
                 action: "b".into(),
+                by: None,
             },
         ];
         let out = render(&entries, &[false, false], 0, 1, ts(4, 12));
         assert!(out.starts_with("2 things done without asking in the last day:\nYesterday\n"));
         assert!(out.contains("\nToday\n"));
         assert!(!out.contains("failed") && !out.contains("undone"));
+    }
+
+    #[test]
+    fn a_row_names_what_set_it_going_only_when_the_line_says_so_and_only_a_known_class() {
+        let d = dir();
+        let now = ts(4, 12);
+        let t = chrono::DateTime::from_timestamp(now - 600, 0)
+            .unwrap()
+            .to_rfc3339();
+        let line = |extra: &str, action: &str| {
+            format!(
+                "{{\"ts\":\"{t}\",\"verb\":\"did_without_asking\",\"tool\":\"terminal\",\"action\":\"{action}\"{extra}}}\n"
+            )
+        };
+        let log = [
+            line("", "old line"),
+            line(",\"by\":\"unit watch\"", "watched"),
+            line(",\"by\":\"fix my secret goal\"", "odd"),
+        ]
+        .concat();
+        std::fs::write(d.join(crate::action_log::FILE), log).unwrap();
+        let out = report_in(&d, 1, now);
+        assert!(out.contains("  terminal: old line\n"), "{out}");
+        assert!(out.contains("  terminal: watched  (unit watch)\n"), "{out}");
+        assert!(out.contains("  terminal: odd\n"), "{out}");
+        assert!(!out.contains("secret"), "{out}");
+        std::fs::remove_dir_all(d).ok();
     }
 
     #[test]

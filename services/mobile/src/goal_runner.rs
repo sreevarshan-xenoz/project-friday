@@ -186,6 +186,7 @@ impl ConfirmationGate {
                         "verb": "did_without_asking",
                         "tool": tool,
                         "action": exact_action,
+                        "by": if self.scheduled { "standing task or mission" } else { "your ask" },
                         "ok": true,
                     }),
                 );

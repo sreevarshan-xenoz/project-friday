@@ -303,6 +303,7 @@ mod tests {
             at: NOW - days_ago * 86_400,
             tool: tool.to_string(),
             action: action.to_string(),
+            by: None,
         }
     }
 

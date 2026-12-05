@@ -106,6 +106,7 @@ pub fn record_ledger(state_dir: &Path, action: &str) {
             "verb": "did_without_asking",
             "tool": "power-profile",
             "action": action,
+            "by": "power profile",
             "ok": true,
         }),
     );
