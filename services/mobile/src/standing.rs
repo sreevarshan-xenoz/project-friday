@@ -1091,13 +1091,19 @@ pub(crate) fn unsaid_failure(end: RunEnd) -> Option<&'static str> {
 
 /// A notification that a standing task failed, best effort (Linux).
 fn tell_failure(goal: &str, why: &str) {
+    tell_task("A standing task failed", "critical", goal, why);
+}
+
+/// A notice about a standing task, best effort (Linux): a failure is critical,
+/// a task that has stopped running is an ordinary notice.
+fn tell_task(title: &str, urgency: &str, goal: &str, why: &str) {
     if !cfg!(target_os = "linux") {
         return;
     }
     let short: String = goal.chars().take(120).collect();
     crate::notify::send(
-        &["--app-name=FRIDAY", "--urgency=critical", "--"],
-        "A standing task failed",
+        &["--app-name=FRIDAY", &format!("--urgency={urgency}"), "--"],
+        title,
         &format!("{short}\n{why}. friday tasks lists it."),
     );
 }
@@ -1211,7 +1217,7 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
                 .parent()
                 .is_none_or(|dir| crate::interrupt_budget::allow(dir, "stall", now.timestamp()));
             if told {
-                tell_failure(&goal, &why);
+                tell_task("A standing task has stopped running", "normal", &goal, &why);
             }
         }
         for (id, goal) in due {
