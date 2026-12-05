@@ -52,6 +52,7 @@ pub const PROTECTED_FEATURES: &[&str] = &[
     "mask-history",
     "memory-refusals",
     "monthly-limit",
+    "no-inverse-asks",
     "offline-proof",
     "panic",
     "panic-key",

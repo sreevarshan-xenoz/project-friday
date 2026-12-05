@@ -74,6 +74,8 @@ pub(crate) struct ConfirmationGate {
     /// The autonomy level for this gate; `None` reads `FRIDAY_AUTONOMY` (a
     /// test sets it instead of the environment).
     pub(crate) level: Option<crate::autonomy::Level>,
+    /// `no-inverse-asks`; `None` reads the switch (a test sets it instead).
+    pub(crate) inverse_asks: Option<bool>,
     /// The action allowed without asking just now (tool, action), until its
     /// result is known: a failure then goes in the log (`finish_auto`).
     pub(crate) auto: Option<(String, String)>,
@@ -104,6 +106,11 @@ impl ConfirmationGate {
                 }),
             );
         }
+    }
+
+    fn inverse_asks(&self) -> bool {
+        self.inverse_asks
+            .unwrap_or_else(|| crate::features::on("no-inverse-asks"))
     }
 
     pub(crate) fn check_or_record(
@@ -169,6 +176,7 @@ impl ConfirmationGate {
         if !self.quoted
             && self.level.unwrap_or_else(crate::autonomy::level) == crate::autonomy::Level::Act
             && crate::autonomy::hard_stop(tool, exact_action).is_none()
+            && (!self.inverse_asks() || crate::autonomy::has_inverse_or_reads(tool, exact_action))
         {
             if let Some(dir) = crate::desktop_tool::audit_dir() {
                 crate::desktop_tool::append_audit(
@@ -186,6 +194,32 @@ impl ConfirmationGate {
             self.auto = Some((tool.to_string(), exact_action.to_string()));
             return Ok(());
         }
+        // At act, a step with no inverse asks and says so (`no-inverse-asks`).
+        let cannot_undo = !self.quoted
+            && self.level.unwrap_or_else(crate::autonomy::level) == crate::autonomy::Level::Act
+            && self.inverse_asks()
+            && crate::autonomy::hard_stop(tool, exact_action).is_none();
+        if cannot_undo {
+            if let Some(dir) = crate::desktop_tool::audit_dir() {
+                crate::desktop_tool::append_audit(
+                    &dir,
+                    &serde_json::json!({
+                        "ts": chrono::Local::now().to_rfc3339(),
+                        "verb": "asked",
+                        "tool": tool,
+                        "action": exact_action,
+                        "why": "it cannot be undone",
+                        "ok": true,
+                    }),
+                );
+            }
+        }
+        let preview = if cannot_undo {
+            let note = "This cannot be undone.".to_string();
+            Some(preview.map_or(note.clone(), |p| format!("{note}\n{p}")))
+        } else {
+            preview
+        };
         if self.pending.is_none() {
             let rehearse_preview = crate::features::on("rehearse-preview");
             let preview = if crate::features::on("action-check") {
@@ -8948,7 +8982,7 @@ mod tests {
             ..Default::default()
         };
         assert!(at(Level::Act)
-            .check_or_record("terminal", "mkdir -p out")
+            .check_or_record("terminal", "git status")
             .is_ok());
         for stop in ["sudo pacman -Syu", "rm -rf build", "git push origin main"] {
             let mut g = at(Level::Act);
@@ -8958,10 +8992,53 @@ mod tests {
         // Text from outside the request: everything asks, as before.
         let mut quoted = at(Level::Act);
         quoted.quoted = true;
-        assert!(quoted.check_or_record("terminal", "mkdir -p out").is_err());
+        assert!(quoted.check_or_record("terminal", "git status").is_err());
         // Any other level asks as it always did.
         assert!(at(Level::AskRisky)
-            .check_or_record("terminal", "mkdir -p out")
+            .check_or_record("terminal", "git status")
+            .is_err());
+    }
+
+    #[test]
+    fn at_act_a_step_with_no_inverse_asks_unless_it_only_reads() {
+        use crate::autonomy::Level;
+        let at = |inverse_asks| ConfirmationGate {
+            level: Some(Level::Act),
+            inverse_asks: Some(inverse_asks),
+            ..Default::default()
+        };
+        // A window move has its inverse recorded: runs.
+        assert!(at(true)
+            .check_or_record("desktop", "move_window {\"target\":\"kate\"}")
+            .is_ok());
+        // Read-only: runs.
+        assert!(at(true)
+            .check_or_record("terminal", "ls -la | head -5")
+            .is_ok());
+        // Harmless creates and opening an app run without asking at act.
+        for (tool, act) in [
+            ("terminal", "mkdir -p out"),
+            ("terminal", "touch a.txt"),
+            ("terminal", "git add src"),
+            ("windows.open", "open notepad"),
+        ] {
+            assert!(at(true).check_or_record(tool, act).is_ok(), "{act}");
+        }
+        // A redirect, a chain or a force flag is not harmless, and a read
+        // with a redirect is not a read.
+        for act in [
+            "echo hi > notes.txt",
+            "mkdir out && curl example.com",
+            "git branch -D old",
+        ] {
+            assert!(at(true).check_or_record("terminal", act).is_err(), "{act}");
+        }
+        // A hard stop still asks, switch on or off.
+        assert!(at(true)
+            .check_or_record("terminal", "rm -rf build")
+            .is_err());
+        assert!(at(false)
+            .check_or_record("terminal", "rm -rf build")
             .is_err());
     }
 
@@ -8974,6 +9051,7 @@ mod tests {
             || std::fs::read_to_string(dir.join(crate::action_log::FILE)).unwrap_or_default();
         let mut g = ConfirmationGate {
             level: Some(Level::Act),
+            inverse_asks: Some(false),
             ..Default::default()
         };
         assert!(g.check_or_record("terminal", &action).is_ok());

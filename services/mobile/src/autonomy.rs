@@ -118,6 +118,79 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether an action can run without asking at `act`: it only looks, or its
+/// inverse is recorded for `friday undo` (a new file, a moved window). No
+/// inverse, no autonomy for that step. Hard stops are judged separately.
+pub fn has_inverse_or_reads(tool: &str, exact: &str) -> bool {
+    match tool {
+        "terminal" => only_reads(exact) || harmless_create(exact),
+        // Opening an app is harmless: closing it puts things back.
+        "windows.open" => true,
+        "filesystem.read" => true,
+        "filesystem.write" => crate::features::on("undo-file-writes"),
+        "desktop" => {
+            let verb = exact.strip_prefix("desktop ").unwrap_or(exact);
+            verb.split_whitespace().next() == Some("move_window")
+        }
+        _ => false,
+    }
+}
+
+/// A single plain command that only makes something new and harmless:
+/// `mkdir`, `touch`, `git add`, `git branch <name>`, `git switch`. No pipes,
+/// redirects, chaining or force/delete flags: anything else asks at `act`.
+fn harmless_create(cmd: &str) -> bool {
+    if cmd.contains(['|', ';', '&', '\n', '>', '<', '`', '$']) {
+        return false;
+    }
+    let words: Vec<&str> = cmd.split_whitespace().collect();
+    let forced = |w: &&str| {
+        matches!(
+            *w,
+            "-f" | "--force"
+                | "-d"
+                | "-D"
+                | "-m"
+                | "-M"
+                | "-c"
+                | "-C"
+                | "--delete"
+                | "--discard-changes"
+                | "--move"
+                | "--copy"
+        )
+    };
+    if words.iter().skip(1).any(forced) {
+        return false;
+    }
+    match words.first().map(|w| w.rsplit('/').next().unwrap_or(w)) {
+        Some("mkdir" | "touch") => true,
+        Some("git") => matches!(words.get(1), Some(&("add" | "branch" | "switch"))),
+        _ => false,
+    }
+}
+
+/// A command whose every part only looks (`ls`, `cat`, `git status`...).
+fn only_reads(cmd: &str) -> bool {
+    // A redirect or a substitution can write or run something: not a read.
+    if cmd.contains(['>', '<', '`', '$']) {
+        return false;
+    }
+    let lower = cmd.to_ascii_lowercase();
+    lower.split(['|', ';', '&', '\n']).all(|seg| {
+        let words: Vec<&str> = seg.split_whitespace().collect();
+        let Some(first) = words.first() else {
+            return true;
+        };
+        match first.rsplit('/').next().unwrap_or(first) {
+            "ls" | "cat" | "head" | "tail" | "grep" | "wc" | "du" | "df" | "stat" | "pwd"
+            | "date" | "echo" => true,
+            "git" => matches!(words.get(1), Some(&("status" | "log" | "diff" | "show"))),
+            _ => false,
+        }
+    })
+}
+
 /// Whether `path` is a place where a new file makes code run later by
 /// itself: login and startup entries, user services, git hooks, shell and
 /// session start files, programs on the PATH, the desktop's own config, SSH
@@ -408,6 +481,36 @@ fn git_ok(rest: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_reads_and_harmless_creates_run_without_an_inverse() {
+        for ok in [
+            "ls -la | head -5",
+            "git status",
+            "mkdir -p out",
+            "touch a.txt",
+            "git add src",
+            "git branch topic",
+            "git switch topic",
+        ] {
+            assert!(has_inverse_or_reads("terminal", ok), "{ok}");
+        }
+        for no in [
+            "echo hi > notes.txt",
+            "cat a < b",
+            "ls $(rm x)",
+            "mkdir out && curl example.com",
+            "git branch -D old",
+            "git switch -f main",
+            "touch a; rm a",
+            "chmod 600 a.txt",
+            "kill 1234",
+        ] {
+            assert!(!has_inverse_or_reads("terminal", no), "{no}");
+        }
+        assert!(has_inverse_or_reads("windows.open", "open notepad"));
+        assert!(!has_inverse_or_reads("mcp", "anything"));
+    }
 
     #[test]
     fn secret_paths_are_told_from_ordinary_ones() {
