@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FRIDAY: proof</title>
+<meta name="description" content="What FRIDAY's tests check on every change, and how to run them yourself.">
+<style>
+  :root { --bg:#0d0f13; --text:#ece8e2; --subtext:#a39e96; --accent:#ff8f4c; --ok:#6fcf97; --bad:#eb5757; }
+  body { margin:0; background:var(--bg); color:var(--text); font:17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width:720px; margin:0 auto; padding:40px 20px 60px; }
+  a { color:var(--accent); }
+  h1 { font-size:1.8rem; margin:0 0 4px; }
+  h2 { font-size:1.15rem; margin:32px 0 8px; }
+  .sub { color:var(--subtext); margin:0 0 24px; }
+  code { background:#1a1d24; padding:1px 6px; border-radius:4px; font-size:.92em; }
+  #ci { padding:12px 16px; border:1px solid #2a2e37; border-radius:8px; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Proof</h1>
+  <p class="sub">What is checked on every change, stated as limits you can run yourself. Nothing here is a claim a test doesn't back.</p>
+
+  <h2>Latest build</h2>
+  <p id="ci">Checking the latest build of the development branch…</p>
+
+  <h2>What the tests hold FRIDAY to</h2>
+  <p><b>Quiet at rest.</b> With nothing to do, the daemon must stay under 0.5% of a CPU, 10 wakeups a second and 120 MB. CI runs it for 45 seconds and fails the change if it goes over. Run it: <code>bash tests/e2e/idle.sh</code></p>
+  <p><b>The core ask works.</b> 30 fixed questions about a selection, a page, the screen or nothing are asked of the real daemon with a stand-in model. Each passes only when the model was sent what it needs and never what it must not (a key, anything from a private window). It measures FRIDAY's own path, not a model's quality. Run it: <code>bash tests/e2e/core-eval.sh</code></p>
+  <p><b>Hotkeys reach an answer.</b> The three hotkeys are driven from keymap to answer on Linux and Windows. Run it: <code>bash tests/e2e/hotkeys.sh</code></p>
+  <p><b>You can see what left.</b> Every ask that goes to an AI provider is written to a local log on your computer (provider, size, whether an image went). In private mode nothing leaves. See it: <code>friday sent</code></p>
+  <p><b>Installs and uninstalls.</b> The Arch package and the Windows installer are built, installed, smoke-tested and uninstalled in CI.</p>
+
+  <h2>Not covered</h2>
+  <p>The answer quality of the models you choose, and real-hardware behaviour not yet run on every machine. A real-hardware pass is still owed.</p>
+
+  <p><a href="https://github.com/sreevarshan-xenoz/project-friday/actions/workflows/ci.yml">All CI runs</a> · <a href="./">Back to FRIDAY</a></p>
+</main>
+<script>
+(function () {
+  var el = document.getElementById("ci");
+  var url = "https://api.github.com/repos/sreevarshan-xenoz/project-friday/actions/workflows/ci.yml/runs?branch=dev&status=completed&per_page=1";
+  fetch(url).then(function (r) { return r.json(); }).then(function (d) {
+    var run = d.workflow_runs && d.workflow_runs[0];
+    if (!run) { el.textContent = "No finished build found."; return; }
+    var when = new Date(run.updated_at).toLocaleString();
+    var ok = run.conclusion === "success";
+    el.innerHTML = "";
+    var s = document.createElement("span");
+    s.className = ok ? "ok" : "bad";
+    s.textContent = ok ? "Passing" : "Not passing (" + run.conclusion + ")";
+    el.appendChild(s);
+    el.appendChild(document.createTextNode(" on the development branch, finished " + when + ". "));
+    var a = document.createElement("a");
+    a.href = run.html_url; a.textContent = "See the run";
+    el.appendChild(a);
+  }).catch(function () {
+    el.textContent = "Couldn't load the latest build. See all CI runs below.";
+  });
+})();
+</script>
+</body>
+</html>
