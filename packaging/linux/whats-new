@@ -2,6 +2,12 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.25.0
+- A look-into report now opens each source it cites and says next to it whether the page opened and holds the title, or could not be opened; sources that fail are named in could-not-confirm (switch: research-verify).
+- When two steps of a plan run side by side, a step that writes the same file as one already running waits for it, and a mission whose file write was re-read afterwards is labelled checked.
+- An answer's sent line says when a fallback model answered instead of the first choice (switch: egress-receipt).
+- Optional: when you ask by voice and the first words take about 3 seconds, FRIDAY says mm, checking once (switch: thinking-filler, off until you turn it on).
+- A proof page on the website shows what the tests hold FRIDAY to and the latest build result.
 ## 0.24.0
 - friday-ctl check shows whether FRIDAY is set up to work, one line per item with how to fix it; Windows Settings > Health has a Check my setup button (switch: setup-check).
 - On Windows, drop one text file onto the ask box to ask about it; keys, binaries and big files are refused with a plain sentence (switch: drop-file).
