@@ -7111,6 +7111,7 @@ key-pools|A rate-limited provider is left alone a while (an hour for a daily lim
 log-chain|Each action in the action log is chained to the one before, so a changed line shows (friday verify-log)
 standing-reversible|A standing task runs only what can be undone; anything that would ask first is refused and logged
 no-inverse-asks|At the Act level a step with no recorded undo that is not just looking asks first, and says it cannot be undone
+stale-approvals|A yes to a question older than 30 minutes does not run it: FRIDAY says so and asks again from scratch
 memory-tidy|When memory is fuller than an ask carries, friday memory tidy proposes a shorter list to approve
 activity|One list of agent steps waiting for you, runs going now, standing tasks and runs finished lately
 model-per-job|friday model: a model picked for asks, screen questions or chores is tried first
@@ -7314,7 +7315,7 @@ friday_auto_disable_protected() {
     egress-receipt|forget-everywhere|free-tiers|free-tiers-everywhere|hard-stop|kill-switch|\
     ledger|log-chain|mask-history|memory-refusals|monthly-limit|offline-proof|panic|\
     panic-key|private-mode|rehearsal|retention|risk-table|screen-secret-check|\
-    sensitive-warn|standing-reversible|trust|trust-page|typed-confirm|update-rollback|\
+    sensitive-warn|stale-approvals|standing-reversible|trust|trust-page|typed-confirm|update-rollback|\
     upgrade-restore|voice-confirm)
       return 0 ;;
     *) return 1 ;;
