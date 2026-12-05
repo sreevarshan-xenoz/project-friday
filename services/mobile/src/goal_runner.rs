@@ -81,9 +81,59 @@ pub(crate) struct ConfirmationGate {
     pub(crate) auto: Option<(String, String)>,
     /// Private mode: local previews stay fine, nothing extra goes to the phone.
     pub(crate) private_mode: bool,
+    /// When each action was asked about (trimmed action, ms), so an answer
+    /// long after the question is not taken as a yes.
+    pub(crate) asked_at: std::collections::HashMap<String, u64>,
+    /// `stale-approvals`; `None` reads the switch (a test sets it instead).
+    pub(crate) stale_approvals: Option<bool>,
+    /// Set when the last confirm was too old: said in the new question.
+    pub(crate) stale_note: Option<String>,
 }
 
+/// A yes older than this does not run what was asked (30 minutes).
+pub(crate) const APPROVAL_MAX_AGE_MS: u64 = 30 * 60 * 1000;
+/// Most questions remembered; the oldest go first.
+const ASKED_AT_CAP: usize = 256;
+
 impl ConfirmationGate {
+    /// Takes the confirm that came with a goal. A confirm for a question
+    /// asked more than [`APPROVAL_MAX_AGE_MS`] before `now` is dropped, so
+    /// the action asks again from scratch and never runs on the old yes.
+    pub(crate) fn accept_confirm(&mut self, confirm: Option<String>, now: u64) -> Option<String> {
+        self.stale_note = None;
+        let c = confirm?;
+        let on = self
+            .stale_approvals
+            .unwrap_or_else(|| crate::features::on("stale-approvals"));
+        if !on {
+            return Some(c);
+        }
+        match self.asked_at.remove(c.trim()) {
+            Some(at) if now.saturating_sub(at) > APPROVAL_MAX_AGE_MS => {
+                let mins = now.saturating_sub(at) / 60_000;
+                self.stale_note = Some(format!(
+                    "That question is from {mins} minutes ago, so I did not do it. Ask again if you still want it."
+                ));
+                None
+            }
+            _ => Some(c),
+        }
+    }
+
+    fn note_asked(&mut self, action: &str, now: u64) {
+        if self.asked_at.len() >= ASKED_AT_CAP && !self.asked_at.contains_key(action.trim()) {
+            if let Some(oldest) = self
+                .asked_at
+                .iter()
+                .min_by_key(|(_, t)| **t)
+                .map(|(k, _)| k.clone())
+            {
+                self.asked_at.remove(&oldest);
+            }
+        }
+        self.asked_at.insert(action.trim().to_string(), now);
+    }
+
     /// Says how the action allowed without asking turned out. The log line
     /// "did without asking" is written before the action runs, so a failure
     /// adds `did_not_complete` and the phone's feed leaves that action out.
@@ -222,6 +272,7 @@ impl ConfirmationGate {
             preview
         };
         if self.pending.is_none() {
+            self.note_asked(exact_action, now_ms());
             let rehearse_preview = crate::features::on("rehearse-preview");
             let preview = if crate::features::on("action-check") {
                 if rehearse_preview {
@@ -2945,7 +2996,7 @@ impl GoalRunner {
         *self.in_flight.lock().unwrap() = Some(InFlightGoal { id: id.clone() });
         {
             let mut g = self.confirmation_gate.lock().unwrap();
-            g.confirm = confirm;
+            g.confirm = g.accept_confirm(confirm, now_ms());
             g.pending = None;
             g.quoted = carries_quoted_text(&goal);
             g.scheduled = opts.scheduled;
@@ -3278,11 +3329,11 @@ impl GoalRunner {
 
         // A confirmation is for this goal only: nothing that runs a tool later
         // (another goal, a background cycle) may reuse it.
-        let pending_confirmation = {
+        let (pending_confirmation, stale_note) = {
             let mut gate = self.confirmation_gate.lock().unwrap();
             gate.confirm = None;
             gate.quoted = false;
-            gate.pending.take()
+            (gate.pending.take(), gate.stale_note.take())
         };
 
         // Private mode: a web search would send the question out, so none is
@@ -3609,6 +3660,13 @@ impl GoalRunner {
             if let Some(stop) = &pending.stop {
                 nc["stop"] = json!(stop);
             }
+            let error = match &stale_note {
+                Some(note) => {
+                    nc["stale"] = json!(note);
+                    format!("{note} Confirm to run: {}", pending.action)
+                }
+                None => format!("Confirm to run: {}", pending.action),
+            };
             let _ = self
                 .bus
                 .publish(Event::new(
@@ -3619,7 +3677,7 @@ impl GoalRunner {
                         "id": id,
                         "session_id": session_id,
                         "session_turn": next_turn,
-                        "error": format!("Confirm to run: {}", pending.action),
+                        "error": error,
                         "needs_confirmation": nc,
                         "phases": report.phases_completed.len(),
                     }),
@@ -9007,6 +9065,81 @@ mod tests {
         assert!(received_terminal, "must receive terminal event");
         let _ = task.await;
         assert!(handle.is_idle());
+    }
+
+    #[test]
+    fn stale_approval_old_yes_is_dropped_and_says_so() {
+        let ask = |at: u64| {
+            let mut g = ConfirmationGate {
+                stale_approvals: Some(true),
+                ..Default::default()
+            };
+            g.asked_at.insert("rm x".into(), at);
+            g
+        };
+        let now = 10 * APPROVAL_MAX_AGE_MS;
+        // fresh: runs
+        let mut g = ask(now - 60_000);
+        assert_eq!(
+            g.accept_confirm(Some("rm x".into()), now).as_deref(),
+            Some("rm x")
+        );
+        assert!(g.stale_note.is_none());
+        // exactly at the limit: still runs
+        let mut g = ask(now - APPROVAL_MAX_AGE_MS);
+        assert!(g.accept_confirm(Some(" rm x ".into()), now).is_some());
+        // one ms over: does not run, says so
+        let mut g = ask(now - APPROVAL_MAX_AGE_MS - 1);
+        assert!(g.accept_confirm(Some("rm x".into()), now).is_none());
+        let note = g.stale_note.clone().expect("a note");
+        assert!(
+            note.contains("30 minutes ago, so I did not do it"),
+            "{note}"
+        );
+        // 40 minutes
+        let mut g = ask(now - 40 * 60_000);
+        assert!(g.accept_confirm(Some("rm x".into()), now).is_none());
+        assert!(g.stale_note.unwrap().contains("40 minutes ago"));
+        // the yes is used up: the same old yes cannot come back
+        let mut g = ask(now - 60_000);
+        assert!(g.accept_confirm(Some("rm x".into()), now).is_some());
+        assert!(g.asked_at.is_empty());
+    }
+
+    #[test]
+    fn stale_approval_switch_off_keeps_the_old_yes() {
+        let mut g = ConfirmationGate {
+            stale_approvals: Some(false),
+            ..Default::default()
+        };
+        g.asked_at.insert("rm x".into(), 0);
+        assert!(g
+            .accept_confirm(Some("rm x".into()), 100 * APPROVAL_MAX_AGE_MS)
+            .is_some());
+        assert!(g.stale_note.is_none());
+    }
+
+    #[test]
+    fn stale_approval_old_confirm_never_runs_and_asks_again() {
+        let mut g = ConfirmationGate {
+            stale_approvals: Some(true),
+            level: Some(crate::autonomy::Level::AskRisky),
+            ..Default::default()
+        };
+        // asked, then answered long after: the confirm is dropped
+        assert!(g.check_or_record("terminal", "touch a").is_err());
+        let at = g.asked_at.get("touch a").copied().expect("asked time kept");
+        g.pending = None;
+        g.confirm = g.accept_confirm(Some("touch a".into()), at + 2 * APPROVAL_MAX_AGE_MS);
+        assert!(
+            g.check_or_record("terminal", "touch a").is_err(),
+            "must not run"
+        );
+        assert!(g.pending.is_some(), "asks again");
+        // an answer in time runs
+        let at = g.asked_at.get("touch a").copied().unwrap();
+        g.confirm = g.accept_confirm(Some("touch a".into()), at + 1000);
+        assert!(g.check_or_record("terminal", "touch a").is_ok());
     }
 
     #[test]
