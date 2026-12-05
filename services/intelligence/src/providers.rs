@@ -7040,6 +7040,7 @@ mod tests {
     /// sane, and is never the person's own model.
     #[test]
     fn a_custom_endpoint_is_registered_only_when_listed_and_complete() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _g = [
             EnvVarGuard("CUSTOM_API_BASE_URL"),
             EnvVarGuard("CUSTOM_API_KEY"),
@@ -7091,6 +7092,7 @@ mod tests {
     /// never counts as the person's own model.
     #[test]
     fn freeinference_is_registered_only_when_listed_with_a_key() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _guard = EnvVarGuard("FREEINFERENCE_API_KEY");
         std::env::remove_var("FREEINFERENCE_API_KEY");
         let mut fabric = InferenceFabric::new();
