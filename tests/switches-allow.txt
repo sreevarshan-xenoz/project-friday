@@ -1,0 +1,2 @@
+# Switches read only through a pattern (prefix, generated name, loop over the list).
+# One per line: `name reason`. tests/switches.sh fails if a name here is gone or no longer dead.
