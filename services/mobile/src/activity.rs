@@ -199,6 +199,7 @@ mod tests {
                 armed: true,
                 mark: None,
                 mission: None,
+                stall_noted_at: None,
             }],
             ..Default::default()
         };

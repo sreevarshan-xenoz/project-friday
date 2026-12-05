@@ -89,6 +89,7 @@ setup-check in the tray list only (no Linux switch row yet)
 small-kv-cache not on Windows yet
 speak-as-it-comes in the tray list only (no Linux switch row yet)
 spoken-length in the tray list only (no Linux switch row yet)
+stall-notice not on Windows yet
 standing-reversible in the tray list only (no Linux switch row yet)
 state-sounds in the tray list only (no Linux switch row yet)
 status-orb in the tray list only (no Linux switch row yet)

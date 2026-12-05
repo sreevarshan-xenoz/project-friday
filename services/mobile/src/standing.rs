@@ -412,6 +412,10 @@ pub struct Task {
     /// Set for a mission.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mission: Option<Mission>,
+    /// When a stall was said (unix seconds); cleared by the next run, so a
+    /// stall is told once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_noted_at: Option<i64>,
 }
 
 fn yes() -> bool {
@@ -539,6 +543,7 @@ impl Store {
             armed: true,
             mark: None,
             mission: None,
+            stall_noted_at: None,
         });
         Ok(self.tasks.last().expect("just pushed"))
     }
@@ -834,6 +839,52 @@ fn resolve_once(when: serde_json::Value, now: NaiveDateTime, now_ts: i64) -> ser
     )
 }
 
+/// Whether a repeating task has stopped running: armed, not paused, not
+/// parked, and nothing run for more than three times its interval (at least
+/// 30 minutes). Returns the interval in minutes. Tasks with no interval, and
+/// guards (their last run only moves when the check fails), are never stalled.
+pub fn stalled(task: &Task, now_ts: i64) -> Option<u32> {
+    let (Trigger::Every { minutes } | Trigger::PageChanges { minutes, .. }) = task.trigger else {
+        return None;
+    };
+    let parked = task.mission.as_ref().is_some_and(|m| !m.waits.is_empty());
+    if task.paused || !task.armed || parked || minutes == 0 {
+        return None;
+    }
+    let limit = (i64::from(minutes) * 3).max(30) * 60;
+    let last = task.last_run.unwrap_or(task.created);
+    (now_ts - last > limit).then_some(minutes)
+}
+
+/// Marks the tasks that have newly stalled and returns `(goal, what to say)`
+/// for each, once: the mark clears when the task next runs.
+pub fn stall_sweep(store: &mut Store, now_ts: i64) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for t in &mut store.tasks {
+        if t.mission.is_some() && !crate::features::on("missions") {
+            continue;
+        }
+        let Some(minutes) = stalled(t, now_ts) else {
+            continue;
+        };
+        if t.stall_noted_at.is_some() {
+            continue;
+        }
+        t.stall_noted_at = Some(now_ts);
+        let mins = (now_ts - t.last_run.unwrap_or(t.created)) / 60;
+        let ago = if mins >= 120 {
+            format!("{} hours", mins / 60)
+        } else {
+            format!("{mins} minutes")
+        };
+        out.push((
+            t.goal.clone(),
+            format!("has not run for {ago} (it should run every {minutes} minutes)"),
+        ));
+    }
+    out
+}
+
 /// Re-arms battery tasks whose battery has recovered, marks the due tasks as
 /// run, and returns their `(id, goal)`. The caller saves the store.
 pub fn tick(
@@ -907,6 +958,7 @@ pub fn tick(
         if happened || due(t, now, now_ts, battery) {
             ran_today += 1;
             t.last_run = Some(now_ts);
+            t.stall_noted_at = None;
             t.runs += 1;
             if matches!(t.trigger, Trigger::BatteryBelow { .. }) {
                 t.armed = false;
@@ -1120,7 +1172,7 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
         // A check of yours (friday guard) or a look at the running programs
         // can take a while: not on an async worker, or the daemon's own
         // watchdog report could be starved on a machine with one core.
-        let Ok((checked, due)) = tokio::task::spawn_blocking(move || {
+        let Ok((checked, due, stalls)) = tokio::task::spawn_blocking(move || {
             let due = tick(
                 &mut store,
                 now.naive_local(),
@@ -1128,7 +1180,12 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
                 read_battery(),
                 &observe,
             );
-            (store, due)
+            let stalls = if !quiet_now && crate::features::on("stall-notice") {
+                stall_sweep(&mut store, now.timestamp())
+            } else {
+                Vec::new()
+            };
+            (store, due, stalls)
         })
         .await
         else {
@@ -1145,6 +1202,7 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
                     l.runs = t.runs;
                     l.armed = t.armed;
                     l.mark = t.mark;
+                    l.stall_noted_at = t.stall_noted_at;
                 }
             }
             latest.ran_on = store.ran_on.clone();
@@ -1152,6 +1210,14 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
             if let Err(e) = latest.save(&path) {
                 tracing::warn!("[standing] couldn't save {}: {e}", path.display());
                 continue;
+            }
+        }
+        for (goal, why) in stalls {
+            let told = state
+                .parent()
+                .is_none_or(|dir| crate::interrupt_budget::allow(dir, "stall", now.timestamp()));
+            if told {
+                tell_failure(&goal, &why);
             }
         }
         for (id, goal) in due {
@@ -2079,6 +2145,7 @@ mod tests {
             armed: true,
             mark: None,
             mission: None,
+            stall_noted_at: None,
         }
     }
 
@@ -2314,6 +2381,82 @@ mod tests {
         assert!(due(&t, created, ts(created) + 60 * 60, None));
         t.last_run = Some(ts(created) + 3600);
         assert!(!due(&t, created, ts(created) + 3600 + 59 * 60, None));
+    }
+
+    #[test]
+    fn a_task_is_stalled_only_past_three_intervals_and_30_minutes() {
+        let c = at(2026, 11, 16, 8, 0);
+        let t = task(Trigger::Every { minutes: 10 }, c);
+        assert_eq!(stalled(&t, ts(c) + 30 * 60), None); // exactly the limit
+        assert_eq!(stalled(&t, ts(c) + 30 * 60 + 1), Some(10));
+        let t = task(Trigger::Every { minutes: 60 }, c);
+        assert_eq!(stalled(&t, ts(c) + 180 * 60), None);
+        assert_eq!(stalled(&t, ts(c) + 181 * 60), Some(60));
+    }
+
+    #[test]
+    fn a_paused_parked_or_intervalless_task_is_never_stalled() {
+        let c = at(2026, 11, 16, 8, 0);
+        let late = ts(c) + 86_400;
+        let mut t = task(Trigger::Every { minutes: 10 }, c);
+        t.paused = true;
+        assert_eq!(stalled(&t, late), None);
+        let mut t = task(Trigger::Every { minutes: 10 }, c);
+        t.armed = false;
+        assert_eq!(stalled(&t, late), None);
+        let mut t = task(Trigger::Every { minutes: 10 }, c);
+        t.mission = Some(Mission {
+            waits: vec![crate::wait_park::Waiting {
+                step: "s".into(),
+                on: crate::wait_park::Condition::PersonAnswers,
+                since: ts(c),
+            }],
+            ..Mission::default()
+        });
+        assert_eq!(stalled(&t, late), None);
+        for trigger in [
+            Trigger::Daily {
+                hour: 9,
+                minute: 0,
+                weekdays_only: false,
+            },
+            Trigger::Once { at: ts(c) },
+            Trigger::DownloadDone,
+            Trigger::CheckFails {
+                command: "make test".into(),
+                minutes: 10,
+            },
+        ] {
+            assert_eq!(stalled(&task(trigger, c), late), None);
+        }
+    }
+
+    #[test]
+    fn a_stall_is_said_once_until_the_task_runs_again() {
+        let c = at(2026, 11, 16, 8, 0);
+        let mut store = Store {
+            tasks: vec![task(Trigger::Every { minutes: 10 }, c)],
+            ..Store::default()
+        };
+        let late = ts(c) + 3 * 3600;
+        let said = stall_sweep(&mut store, late);
+        assert_eq!(said.len(), 1);
+        assert!(said[0].1.contains("3 hours") && said[0].1.contains("every 10 minutes"));
+        assert!(stall_sweep(&mut store, late + 600).is_empty());
+        // A run clears it, and a later stall is said again.
+        store.tasks[0].last_run = Some(late);
+        store.tasks[0].stall_noted_at = None;
+        assert!(stall_sweep(&mut store, late + 60).is_empty());
+        assert_eq!(stall_sweep(&mut store, late + 3 * 3600).len(), 1);
+    }
+
+    #[test]
+    fn a_task_saved_before_stall_notes_still_loads() {
+        let t: Task = serde_json::from_str(
+            r#"{"id":"t1","goal":"g","trigger":{"kind":"every","minutes":10},"created":1}"#,
+        )
+        .unwrap();
+        assert_eq!(t.stall_noted_at, None);
     }
 
     #[test]
