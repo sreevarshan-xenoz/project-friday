@@ -332,6 +332,7 @@ fn restart_and_check(state_dir: &std::path::Path, unit: &str) {
                 "verb": "did_without_asking",
                 "tool": "systemd",
                 "action": action,
+                "by": "unit watch",
                 "ok": helped,
             }),
         );
