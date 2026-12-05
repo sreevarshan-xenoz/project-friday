@@ -6941,6 +6941,7 @@ meeting-notes|A call's decisions and to-dos are kept with your answers, found by
 free-tiers|Public free models you turned on (friday free-tiers) can answer (off: none of them is used)
 timer-card|A running timer or reminder shows as a countdown card on the desktop, with a cancel button
 task-failure-alerts|A standing task that fails without an answer (would not start, crashed, ran 10 minutes) still tells you
+stall-notice|A repeating task that has stopped running (nothing for three times its interval) tells you once
 agent-holds-phone|A coding agent run waiting for your OK asks your phone too (FRIDAY Mobile, with Answer my questions on); the first answer counts
 mcp-import|friday mcp import brings in the MCP servers you set up in Claude Code or OpenCode, switched off
 pet-agents|The pet shows when a coding agent run waits for your OK, and says when one ends
