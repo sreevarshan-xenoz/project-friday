@@ -216,6 +216,9 @@ Autonomous Agent & Cognitive Loop:
   friday context [wrong <key>|pin <folder>|off]  What I believe about your situation and where each belief comes from; mark one wrong or pin the project
   friday quiet hours <HH:MM-HH:MM>|off|status  Hold questions back every day between two times (never set by itself)
   friday quiet [on|off|toggle]     Quiet contract: the pet hides, no bubbles, no spoken answers (Super+Alt+Z)
+  friday budget                    How many proactive notices FRIDAY sent this hour and today, and what is muted
+  friday mute <kind|list>          Stop one kind of proactive notice (tell, unit-watch, crash-watch, routine-offer), or list them
+  friday unmute <kind>             Turn a muted kind of proactive notice back on
   friday hold start|end --type     Voice typing: Super+Shift+Y, hold and speak, the words are typed where you are
   friday settings [page]           Open FRIDAY Settings (Super+I), e.g. friday settings keys
   friday app                       The same
@@ -6946,6 +6949,7 @@ ui-recovery|A step that failed isn't tried again; a click that finds nothing nam
 panic-key|Super+Ctrl+Shift+Escape stops agents, voice, capture and routines at once (friday panic)
 panic-drill|friday panic drill reports what the panic switch would stop and whether each part is reachable, without stopping anything
 voice-vad|A small speech detector checks a piece has a voice in it before whisper runs
+interrupt-budget|One shared cap on how often FRIDAY notifies you (6 an hour, 20 a day, hard stops exempt), with friday mute <kind> to stop one kind
 natural-turns|Voice waits a moment when a sentence trails off and keeps speaking through mm-hm or yeah
 hotkey-recovery|friday doctor says which FRIDAY ask key is missing and friday binds repair shows the line to add; on Windows Settings lets you pick another key when one is taken
 key-check|friday doctor says when another bind has one of FRIDAY's keys
@@ -10306,6 +10310,21 @@ In three to five short lines say what you would look at, what you might change (
     # What you are doing now (app, on a call, away), from the shell's events.
     shift
     exec friday-ctl presence "$@"
+    ;;
+  budget)
+    # Shared hourly/daily interruption budget counts and muted proactive kinds.
+    shift
+    exec friday-ctl budget "$@"
+    ;;
+  mute)
+    # Mute a kind of proactive notice (or list budget and muted kinds).
+    shift
+    exec friday-ctl mute "$@"
+    ;;
+  unmute)
+    # Unmute a kind of proactive notice.
+    shift
+    exec friday-ctl unmute "$@"
     ;;
   research)
     # What people said about a topic lately (Hacker News, GitHub); `inbox`

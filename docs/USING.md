@@ -384,6 +384,19 @@ run `friday quiet off` or press it again. Typing and asking still work. It is a
 flag file (`quiet` in FRIDAY's state folder) that the shell watches and the
 daemon's voice honours.
 
+### Interruption budget
+
+Proactive notices (such as `tell-as-it-happens` updates, failed-service or crash
+alerts, and routine offers) share one interruption budget: at most 6 an hour and
+20 a day across all of them (`friday budget` shows `N of 6 this hour, M of 20
+today, muted: ...`, counts and kind names only). To stop one kind without
+turning everything off, run `friday mute <kind>` (`tell`, `unit-watch`,
+`crash-watch`, `routine-offer`); `friday unmute <kind>` turns it back on and
+`friday mute list` shows the budget and muted kinds. Hard stops — approvals,
+hard-stop questions, `friday panic` and private-mode notices, agent holds, and
+answers to anything you asked for directly — are always exempt and never count
+against the budget. `friday feature interrupt-budget off` turns the cap off.
+
 ### Simple mode
 
 `friday simple on` (or `friday feature simple-mode on`, and **Settings → General → Simple mode** on Windows; off by default) turns FRIDAY into the plain version for someone who just wants to ask questions: it turns on plain-language answers (short sentences and everyday words) and turns off developer-facing switches (MCP tools, coding-agent cards, missions and standing tasks, AI companions, and trace/report surfaces), while leaving safety switches (such as `agent-firewall`), private mode, autonomy level, hard stops, consent, panic, providers and keys untouched. It saves only the switches it changed in `simple-mode` in FRIDAY's config folder, so `friday simple off` restores every previous value as it was (`friday simple status` shows whether it is on and which switches it changed).
