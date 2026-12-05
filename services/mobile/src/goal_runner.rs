@@ -88,10 +88,29 @@ impl ConfirmationGate {
     /// "did without asking" is written before the action runs, so a failure
     /// adds `did_not_complete` and the phone's feed leaves that action out.
     pub(crate) fn finish_auto(&mut self, ok: bool) {
+        self.finish_auto_with(ok, None);
+    }
+
+    /// Like `finish_auto`; a `proof` (what a check after the action found)
+    /// goes in the log as a `checked` line when the action succeeded.
+    pub(crate) fn finish_auto_with(&mut self, ok: bool, proof: Option<&str>) {
         let Some((tool, action)) = self.auto.take() else {
             return;
         };
         if ok {
+            if let (Some(proof), Some(dir)) = (proof, crate::desktop_tool::audit_dir()) {
+                crate::desktop_tool::append_audit(
+                    &dir,
+                    &serde_json::json!({
+                        "ts": chrono::Local::now().to_rfc3339(),
+                        "verb": "checked",
+                        "tool": tool,
+                        "action": action,
+                        "proof": proof,
+                        "ok": true,
+                    }),
+                );
+            }
             return;
         }
         if let Some(dir) = crate::desktop_tool::audit_dir() {
@@ -362,7 +381,29 @@ impl Tool for TerminalCommandTool {
                 json!({ "command": exact }),
             ))
             .await;
-        self.gate.lock().unwrap().finish_auto(res.success);
+        // An action that ran without asking is looked at afterwards
+        // (`action-check`): the shell says "done" whatever happened.
+        let unasked = self.gate.lock().unwrap().auto.is_some();
+        let mut post = crate::autonomy::Post::Unchecked;
+        if unasked && res.success && crate::features::on("action-check") {
+            let cwd = self.shell_dir().await;
+            post = crate::autonomy::postcondition(&exact, cwd.as_deref(), &git_query);
+        }
+        match post {
+            crate::autonomy::Post::Failed(why) => {
+                self.gate.lock().unwrap().finish_auto(false);
+                return ToolResult::error(format!("Failed: {why}"));
+            }
+            crate::autonomy::Post::Proof(proof) => {
+                self.gate
+                    .lock()
+                    .unwrap()
+                    .finish_auto_with(res.success, Some(&proof));
+            }
+            crate::autonomy::Post::Unchecked => {
+                self.gate.lock().unwrap().finish_auto(res.success);
+            }
+        }
         ToolResult {
             success: res.success,
             output: serde_json::to_string_pretty(&res.output).unwrap_or_default(),
@@ -375,6 +416,38 @@ impl Tool for TerminalCommandTool {
             metadata: json!(res.metadata),
         }
     }
+}
+
+impl TerminalCommandTool {
+    /// The folder the persistent shell is in now, asked of the shell itself.
+    async fn shell_dir(&self) -> Option<std::path::PathBuf> {
+        if cfg!(windows) {
+            return None;
+        }
+        let res = self
+            .adapter
+            .execute(ActionRequest::new(
+                "terminal",
+                "run",
+                json!({ "command": "pwd" }),
+            ))
+            .await;
+        let out = res.output.get("stdout")?.as_str()?.trim().to_string();
+        std::path::Path::new(&out).is_absolute().then(|| out.into())
+    }
+}
+
+/// One git query in `dir`: its trimmed output when it succeeded.
+fn git_query(dir: &std::path::Path, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 #[async_trait]
@@ -9103,6 +9176,24 @@ mod tests {
         let before = read().lines().count();
         g.finish_auto(false);
         assert_eq!(read().lines().count(), before);
+    }
+
+    #[test]
+    fn a_checked_action_allowed_without_asking_logs_its_proof() {
+        use crate::autonomy::Level;
+        let dir = crate::desktop_tool::audit_dir().unwrap();
+        let action = format!("mkdir -p proof-{}", std::process::id());
+        let mut g = ConfirmationGate {
+            level: Some(Level::Act),
+            inverse_asks: Some(false),
+            ..Default::default()
+        };
+        assert!(g.check_or_record("terminal", &action).is_ok());
+        g.finish_auto_with(true, Some("the folder exists after mkdir"));
+        let log = std::fs::read_to_string(dir.join(crate::action_log::FILE)).unwrap_or_default();
+        assert!(log.lines().any(|l| l.contains("\"verb\":\"checked\"")
+            && l.contains(&action)
+            && l.contains("the folder exists after mkdir")));
     }
 
     #[test]

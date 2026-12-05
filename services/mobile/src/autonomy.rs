@@ -163,6 +163,114 @@ fn harmless_create(cmd: &str) -> bool {
     }
 }
 
+/// What a cheap local look found after a harmless create ran.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Post {
+    /// The effect is there; the short proof goes in the action log.
+    Proof(String),
+    /// The command was reported done but its effect is not there.
+    Failed(String),
+    /// Not a command or form that can be checked cheaply: it stays "reported
+    /// done, nothing checked it".
+    Unchecked,
+}
+
+/// Looks, right after a [`harmless_create`] command ran in `cwd`, whether
+/// its effect is there: the folder after `mkdir`, the file after `touch`,
+/// the branch after `git switch` or `git branch <name>`. `git` runs a git
+/// query in a folder and returns its trimmed output (injected by tests).
+/// Quotes, globs, `~`, flags other than `-p`, and `git add` are not checked.
+pub(crate) fn postcondition(
+    cmd: &str,
+    cwd: Option<&Path>,
+    git: &dyn Fn(&Path, &[&str]) -> Option<String>,
+) -> Post {
+    if !harmless_create(cmd) || cmd.contains(['\'', '"', '*', '?', '[', '~']) {
+        return Post::Unchecked;
+    }
+    let words: Vec<&str> = cmd.split_whitespace().collect();
+    let at = |w: &str| match cwd {
+        Some(c) => Some(c.join(w)),
+        None => Path::new(w)
+            .is_absolute()
+            .then(|| Path::new(w).to_path_buf()),
+    };
+    let first = words[0].rsplit('/').next().unwrap_or(words[0]);
+    match first {
+        "mkdir" | "touch" => {
+            let is_dir = first == "mkdir";
+            let kind = if is_dir { "folder" } else { "file" };
+            let mut targets = Vec::new();
+            for w in &words[1..] {
+                if *w == "-p" || (is_dir && *w == "-v") {
+                    continue;
+                }
+                if w.starts_with('-') {
+                    return Post::Unchecked;
+                }
+                targets.push(*w);
+            }
+            if targets.is_empty() {
+                return Post::Unchecked;
+            }
+            for w in &targets {
+                let Some(p) = at(w) else {
+                    return Post::Unchecked;
+                };
+                if !(if is_dir { p.is_dir() } else { p.is_file() }) {
+                    return Post::Failed(format!("I ran {first} but the {kind} is not there"));
+                }
+            }
+            Post::Proof(format!("the {kind} exists after {first}"))
+        }
+        "git" => {
+            let (sub, rest) = (words[1], &words[2..]);
+            let [name] = rest else {
+                return Post::Unchecked;
+            };
+            let Some(c) = cwd else {
+                return Post::Unchecked;
+            };
+            if name.starts_with('-') || !matches!(sub, "switch" | "branch") {
+                return Post::Unchecked;
+            }
+            let switch = sub == "switch";
+            let found = if switch {
+                git(c, &["rev-parse", "--abbrev-ref", "HEAD"]).is_some_and(|b| b == *name)
+            } else {
+                git(
+                    c,
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        &format!("refs/heads/{name}"),
+                    ],
+                )
+                .is_some()
+            };
+            let what = if switch {
+                "the current branch is the target"
+            } else {
+                "the branch exists"
+            };
+            if found {
+                Post::Proof(format!("git {sub}: {what}"))
+            } else {
+                Post::Failed(format!(
+                    "I ran git {sub} but {}",
+                    if switch {
+                        "the current branch is not the target"
+                    } else {
+                        "the branch is not there"
+                    }
+                ))
+            }
+        }
+        _ => Post::Unchecked,
+    }
+}
+
 /// A command whose every part only looks (`ls`, `cat`, `git status`...).
 fn only_reads(cmd: &str) -> bool {
     // A redirect or a substitution can write or run something: not a read.
@@ -714,6 +822,64 @@ mod tests {
             None
         );
         std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn postcondition_checks_each_create_kind() {
+        let d = std::env::temp_dir().join(format!("friday-post-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let nogit = |_: &Path, _: &[&str]| None;
+        let p = |c: &str| postcondition(c, Some(&d), &nogit);
+        // mkdir: there, then gone (removed between action and check).
+        std::fs::create_dir(d.join("a")).unwrap();
+        assert!(matches!(p("mkdir a"), Post::Proof(_)));
+        assert!(matches!(p("mkdir -p a"), Post::Proof(_)));
+        std::fs::remove_dir(d.join("a")).unwrap();
+        assert_eq!(
+            p("mkdir a"),
+            Post::Failed("I ran mkdir but the folder is not there".into())
+        );
+        // touch: a file there, then gone.
+        std::fs::write(d.join("f"), "").unwrap();
+        assert!(matches!(p("touch f"), Post::Proof(_)));
+        std::fs::remove_file(d.join("f")).unwrap();
+        assert!(matches!(p("touch f"), Post::Failed(_)));
+        // git switch / branch, with an injected git.
+        let on = |b: &'static str| move |_: &Path, _: &[&str]| Some(b.to_string());
+        assert!(matches!(
+            postcondition("git switch dev", Some(&d), &on("dev")),
+            Post::Proof(_)
+        ));
+        assert_eq!(
+            postcondition("git switch dev", Some(&d), &on("main")),
+            Post::Failed("I ran git switch but the current branch is not the target".into())
+        );
+        assert!(matches!(
+            postcondition("git branch x", Some(&d), &on("sha")),
+            Post::Proof(_)
+        ));
+        assert!(matches!(
+            postcondition("git branch x", Some(&d), &nogit),
+            Post::Failed(_)
+        ));
+        // Not checkable: stays unchecked.
+        for c in [
+            "git add .",
+            "mkdir 'a b'",
+            "mkdir -m 700 a",
+            "ls",
+            "mkdir a*",
+            "touch ~/x",
+        ] {
+            assert_eq!(p(c), Post::Unchecked, "{c}");
+        }
+        // No folder known: a relative path is not guessed, an absolute one is.
+        assert_eq!(postcondition("mkdir a", None, &nogit), Post::Unchecked);
+        std::fs::create_dir(d.join("abs")).unwrap();
+        let abs = format!("mkdir {}", d.join("abs").display());
+        assert!(matches!(postcondition(&abs, None, &nogit), Post::Proof(_)));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
