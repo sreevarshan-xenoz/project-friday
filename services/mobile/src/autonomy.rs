@@ -876,9 +876,14 @@ mod tests {
         }
         // No folder known: a relative path is not guessed, an absolute one is.
         assert_eq!(postcondition("mkdir a", None, &nogit), Post::Unchecked);
-        std::fs::create_dir(d.join("abs")).unwrap();
-        let abs = format!("mkdir {}", d.join("abs").display());
-        assert!(matches!(postcondition(&abs, None, &nogit), Post::Proof(_)));
+        // An absolute path is a Unix form: the act level and its allowlist run on
+        // Linux, and a Windows temp path (drive letter, backslashes) is not one.
+        #[cfg(unix)]
+        {
+            std::fs::create_dir(d.join("abs")).unwrap();
+            let abs = format!("mkdir {}", d.join("abs").display());
+            assert!(matches!(postcondition(&abs, None, &nogit), Post::Proof(_)));
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
