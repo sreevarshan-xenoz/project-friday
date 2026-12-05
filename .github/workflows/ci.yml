@@ -78,6 +78,8 @@ jobs:
         run: IDLE_SECS=45 bash tests/e2e/idle.sh
       - name: Zero-poll (no new short-interval timer in the daemon; allow-list in tests/zero-poll-allow.txt)
         run: bash tests/zero-poll.sh
+      - name: Switches (every switch is read somewhere; allow-list in tests/switches-allow.txt)
+        run: bash tests/switches.sh
       - name: Core ask eval (30 fixed asks, real daemon, fake model; pass rate in the job summary)
         run: bash tests/e2e/core-eval.sh
       - name: End-to-end hotkeys (shipped keymaps, each key's command to its answer)
