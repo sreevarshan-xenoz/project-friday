@@ -37,6 +37,40 @@ public static class AppSuggestions
         return [];
     }
 
+    /// <summary>
+    /// Suggestions for the focused window: when it looks like a system or app
+    /// error/alert dialog (class <c>#32770</c> or "Error"/"Warning"/"Alert" in
+    /// the title, or <paramref name="isDialog"/>), offers "Explain this error"
+    /// first, followed by any app-level suggestions from <see cref="For"/>.
+    /// Uses title and class only (the tray does not read the window rectangle).
+    /// </summary>
+    public static IReadOnlyList<Suggestion> ForWindow(
+        string? processName,
+        string? title,
+        string? className,
+        bool isDialog = false,
+        bool explainErrorEnabled = true)
+    {
+        var list = new List<Suggestion>();
+        if (explainErrorEnabled && IsErrorDialog(title, className, isDialog))
+            list.Add(new("Explain this error", "Explain this error"));
+        list.AddRange(For(processName));
+        return list;
+    }
+
+    public static bool IsErrorDialog(string? title, string? className, bool isDialog = false)
+    {
+        if (isDialog)
+            return true;
+        if (string.Equals(className?.Trim(), "#32770", StringComparison.Ordinal))
+            return true;
+        if (string.IsNullOrWhiteSpace(title))
+            return false;
+        return title.Contains("Error", StringComparison.OrdinalIgnoreCase)
+            || title.Contains("Warning", StringComparison.OrdinalIgnoreCase)
+            || title.Contains("Alert", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>The suggestion whose label was picked, if <paramref name="question"/> is one.</summary>
     public static Suggestion? Picked(IReadOnlyList<Suggestion> offered, string question)
     {

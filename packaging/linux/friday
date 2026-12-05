@@ -5512,9 +5512,18 @@ friday_snippet() {
 friday_app_suggestions() {
   friday_feature_on suggestions || return 0
   command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
-  local cls sel
-  cls=$(timeout 2 hyprctl activewindow -j 2>/dev/null | jq -r '.class // empty' 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
-  [ -n "$cls" ] || return 0
+  local win cls title sel
+  win=$(timeout 2 hyprctl activewindow -j 2>/dev/null || true)
+  [ -n "$win" ] || return 0
+  cls=$(jq -r '.class // empty' <<<"$win" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+  title=$(jq -r '.title // empty' <<<"$win" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+  [ -n "$cls$title" ] || return 0
+  if friday_feature_on explain-error-chip; then
+    case "$cls|$title" in
+      *dialog*|*error*|*alert*|*warning*|*"#32770"*)
+        printf 'Explain this error\t--screen\tExplain this error\n' ;;
+    esac
+  fi
   case "$cls" in
     *firefox*|*chromium*|*chrome*|*brave*|*librewolf*|zen|zen-*|*vivaldi*|*qutebrowser*|*zathura*|*okular*|*evince*|*papers*|*foliate*)
       printf 'Summarize this page\t--screen\tSummarize this page\n' ;;
@@ -6953,6 +6962,7 @@ typed-confirm|Answer a confirmation by typing yes or no
 voice-confirm|Asked by voice: say run or cancel after the sound to answer a confirmation
 voice-followup|Asked by voice: after a spoken answer and a sound, a follow-up needs no key
 suggestions|Suggested asks for the app you're in, in the ask box
+explain-error-chip|When the window in front is an error or alert dialog, offer \"Explain this error\" in the ask box
 starter-chips|Three starter chips in an empty ask box when no app suggestion applies
 evidence-labels|Mission cards, agent runs, goal results and the evening report name their stage and what checked them (never calling an unchecked claim verified)
 phone-pet|The desktop pet shows on your paired phone (mood, one fixed line, and a Pet button; off in private mode)

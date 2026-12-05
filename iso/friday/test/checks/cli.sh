@@ -972,6 +972,25 @@ contains "and a catch-up" "$(cat "$W/menu.txt")" "Catch me up"
 contains "picking it drafts from the screen" "$(cat "$LOG")" "Draft a short reply to the last message"
 : >"$LOG"; HYPR_WIN='{"class":"org.gnome.Calculator"}' PICK="what is rust" bash "$F" ask; sleep 0.3
 if grep -qE "Summarize|Explain the selected" "$W/menu.txt"; then fail "suggested something for an app with nothing to offer"; else pass "an app with no page and no selection: no suggestions"; fi
+
+echo "explain-error-chip switch and suggestions"
+contains "explain-error-chip starts on" "$(bash "$F" feature explain-error-chip status)" "explain-error-chip: on"
+contains "explain-error-chip is listed on by default" "$(bash "$F" feature list)" "on   explain-error-chip"
+: >"$LOG"; HYPR_WIN='{"class":"zenity","title":"Configuration Error"}' PICK="Explain this error" bash "$F" ask; sleep 0.3
+contains "an error dialog offers Explain this error" "$(head -n1 "$W/menu.txt")" "Explain this error"
+contains "picking it asks about the screen" "$(cat "$LOG")" "friday-ctl-context"
+contains "with Explain this error" "$(cat "$LOG")" "Explain this error"
+: >"$LOG"; HYPR_WIN='{"class":"org.gnome.Dialog","title":"Warning: disk full"}' PICK="Explain this error" bash "$F" ask; sleep 0.3
+contains "a warning dialog offers Explain this error" "$(head -n1 "$W/menu.txt")" "Explain this error"
+: >"$LOG"; HYPR_WIN='{"class":"code","title":"notes.txt - Code"}' PICK="what is rust" bash "$F" ask; sleep 0.3
+if grep -qF "Explain this error" "$W/menu.txt"; then fail "ordinary editor offered Explain this error"; else pass "ordinary editor does not offer Explain this error"; fi
+bash "$F" feature explain-error-chip off >/dev/null
+contains "explain-error-chip turns off" "$(bash "$F" feature explain-error-chip status)" "explain-error-chip: off"
+: >"$LOG"; HYPR_WIN='{"class":"zenity","title":"Configuration Error"}' PICK="what is rust" bash "$F" ask; sleep 0.3
+if grep -qF "Explain this error" "$W/menu.txt"; then fail "explain-error-chip off still offered Explain this error"; else pass "explain-error-chip off offers nothing for error dialog"; fi
+bash "$F" feature explain-error-chip on >/dev/null
+contains "explain-error-chip turns back on" "$(bash "$F" feature explain-error-chip status)" "explain-error-chip: on"
+
 printf '#!/bin/bash\necho "fuzzel $*" >> %q\necho "$PICK"\n' "$LOG" >"$S/fuzzel"; chmod +x "$S/fuzzel"
 rm -f "$S/hyprctl"
 

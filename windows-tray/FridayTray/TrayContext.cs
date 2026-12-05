@@ -338,9 +338,10 @@ internal sealed class TrayContext : ApplicationContext
             if (Native.GetClassName(targetWindow) is "Shell_TrayWnd" or "NotifyIconOverflowWindow" or "Shell_SecondaryTrayWnd")
                 targetWindow = IntPtr.Zero;
             _askTarget = targetWindow;
-            // The window's app and title at the keypress, read once.
+            // The window's app, title and class at the keypress, read once.
             var keyApp = targetWindow == IntPtr.Zero ? null : Native.ProcessNameOf(targetWindow);
             var keyTitle = targetWindow == IntPtr.Zero ? null : Native.GetWindowTitle(targetWindow);
+            var keyClass = targetWindow == IntPtr.Zero ? null : Native.GetClassName(targetWindow);
             // Drag out the area first: only that part of the screen is captured.
             PickedRegion? area = null;
             if (pickArea)
@@ -373,7 +374,11 @@ internal sealed class TrayContext : ApplicationContext
                 || PrivateWindows.Match(_install.Paths, frontApp, Native.GetWindowTitle(targetWindow)) is not null;
             IReadOnlyList<AppSuggestions.Suggestion> offered =
                 kind == AskKind.Plain && area is null && !frontPrivate && AppSettings.FeatureOn(env, "suggestions")
-                    ? AppSuggestions.For(frontApp)
+                    ? AppSuggestions.ForWindow(
+                        frontApp,
+                        keyTitle,
+                        keyClass,
+                        explainErrorEnabled: AppSettings.FeatureOn(env, "explain-error-chip"))
                     : [];
             // Picking one is the consent, so each says what goes.
             if (offered.Count > 0)
