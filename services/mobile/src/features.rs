@@ -59,12 +59,7 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
     use std::io::Write;
     if matches!(
         name,
-        "self-fix"
-            | "power-profile"
-            | "plain-language"
-            | "hedged-first-answer"
-            | "thinking-filler"
-            | "ai-companion"
+        "self-fix" | "power-profile" | "plain-language" | "thinking-filler" | "ai-companion"
     ) {
         let _ = std::fs::remove_file(config_dir.join(name));
     }
@@ -113,6 +108,20 @@ mod tests {
             std::fs::read_to_string(dir.join("features-off")).unwrap(),
             "obscura-reader\n"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_hedged_first_answer_is_on_without_a_flag_and_off_when_listed() {
+        let dir = std::env::temp_dir().join(format!("friday-hedge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(on_in_dir(&dir, "hedged-first-answer"));
+        assert!(on_in("", "", "hedged-first-answer"));
+        assert!(!on_in("hedged-first-answer\n", "", "hedged-first-answer"));
+        assert!(!on_in("", "x,hedged-first-answer", "hedged-first-answer"));
+        disable_in(&dir, "hedged-first-answer").unwrap();
+        assert!(!on_in_dir(&dir, "hedged-first-answer"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

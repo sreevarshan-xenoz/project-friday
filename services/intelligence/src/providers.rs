@@ -3678,6 +3678,20 @@ fn is_free_provider(name: &str) -> bool {
     )
 }
 
+/// Which candidate a hedged ask also asks: the first one after the leader from
+/// a different provider that costs the person nothing (a free tier or a local
+/// model), never one they pay for with their own key. `None` = no hedge.
+fn hedge_second_index<'a>(
+    candidates: impl Iterator<Item = (&'a ModelInfo, &'a str)>,
+) -> Option<usize> {
+    let mut it = candidates.enumerate();
+    let (_, (_, p0)) = it.next()?;
+    it.find(|(_, (m, p))| {
+        *p != p0 && (is_free_provider(p) || InferenceFabric::is_candidate_local(m, p))
+    })
+    .map(|(i, _)| i)
+}
+
 /// OpenCode Zen's OpenAI-compatible endpoint (FRIDAY's default provider).
 pub const OPENCODE_ZEN_BASE_URL: &str = "https://opencode.ai/zen/v1";
 
@@ -5421,15 +5435,12 @@ impl InferenceFabric {
             && !candidates
                 .iter()
                 .all(|(m, p)| Self::is_candidate_local(m, p.name()));
-        if can_hedge {
-            let p0_name = candidates[0].1.name();
-            let hedge_idx = candidates
-                .iter()
-                .enumerate()
-                .skip(1)
-                .find(|(_, (_, p))| p.name() != p0_name)
-                .map(|(i, _)| i)
-                .unwrap_or(1);
+        let hedge_idx = if can_hedge {
+            hedge_second_index(candidates.iter().map(|(m, p)| (m, p.name())))
+        } else {
+            None
+        };
+        if let Some(hedge_idx) = hedge_idx {
             if let Some(resp) = self
                 .complete_hedged_pair(
                     request_id,
@@ -6319,6 +6330,39 @@ mod tests {
         assert_eq!(p.name(), "omniroute");
         assert_eq!(p.base_url, "http://localhost:20128/v1");
         assert_eq!(p.api_key, "test-key");
+    }
+
+    #[test]
+    fn a_hedge_only_asks_a_free_or_local_second_candidate() {
+        let m = |provider: &str, local: bool| ModelInfo {
+            id: format!("{provider}-m"),
+            family: provider.to_string(),
+            provider: provider.to_string(),
+            latency_ms: 500,
+            reliability: 1.0,
+            capabilities: if local {
+                vec![ModelCapability::Local]
+            } else {
+                vec![ModelCapability::Json]
+            },
+            max_context: 100_000,
+            tier: None,
+        };
+        let pick = |list: &[(&str, bool)]| {
+            let models: Vec<ModelInfo> = list.iter().map(|(n, l)| m(n, *l)).collect();
+            hedge_second_index(models.iter().map(|x| (x, x.provider.as_str())))
+        };
+        // A paid key (copilot) is skipped; the next free one is used.
+        assert_eq!(
+            pick(&[("opencode", false), ("copilot", false), ("groq", false)]),
+            Some(2)
+        );
+        // Only paid keys behind the leader: no hedge at all.
+        assert_eq!(pick(&[("opencode", false), ("copilot", false)]), None);
+        // Same provider is not a second candidate.
+        assert_eq!(pick(&[("opencode", false), ("opencode", false)]), None);
+        // A local model counts as free.
+        assert_eq!(pick(&[("copilot", false), ("ollama", true)]), Some(1));
     }
 
     #[test]
