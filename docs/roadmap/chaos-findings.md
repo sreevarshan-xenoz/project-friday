@@ -12,3 +12,5 @@
 `tests/e2e/injection.sh` passes: six injected instructions (in selected text and in page text) never ran a command, sent a file or deleted the folder.
 
 **2026-12-05:** the chaos step now gates CI. Cases (a), (c) and (d) and the daemon staying up and quiet in every case are hard checks; case (b) stays informational because what it answers depends on the hosted free models reachable from the runner (its busy message was the one flaky check, ~half of local runs). Six local runs passed after the fix.
+
+**2026-12-05 later:** the gate was taken off again. On the runner, case (d) failed in 3 of 4 runs: the 1 MB answer came back as 11,332 characters with no cut note (the ask took 23 s; locally it is always 20,034 with the note, six of six runs). Open question: is that the runner being slow (the stream was cut short and returned as a finished answer) or a real gap (a partial answer presented as complete)? Find out before gating again.
