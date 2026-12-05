@@ -513,6 +513,55 @@ pub(crate) fn card_body(why: &str, what: &str, id: &str) -> String {
     )
 }
 
+/// The choices on an approval card, Deny always first, and whether each is
+/// the recommended one. A hard stop never recommends Allow. "Something else"
+/// is always last.
+pub(crate) fn question_choices(
+    stop: Option<crate::stop_detail::StopKind>,
+) -> Vec<(&'static str, bool)> {
+    vec![
+        ("Deny", stop.is_some()),
+        ("Allow", stop.is_none()),
+        ("Something else", false),
+    ]
+}
+
+/// `card_body` plus the choices, the reason for the recommendation and what
+/// happens if it is ignored. Locked, it shows only the kind of action, no
+/// paths, commands or file names.
+pub(crate) fn question_card_body(
+    why: &str,
+    what: &str,
+    id: &str,
+    stop: Option<crate::stop_detail::StopKind>,
+    locked: bool,
+) -> String {
+    let kind = stop.map_or("an action", |k| k.as_str());
+    let mins = PERSON_TIMEOUT.as_secs() / 60;
+    if locked {
+        return format!("FRIDAY needs your OK ({kind}).\nIf you ignore this: it is denied after {mins} minutes.");
+    }
+    let choices = question_choices(stop)
+        .iter()
+        .map(|(c, rec)| {
+            if *rec {
+                format!("{c} (recommended)")
+            } else {
+                c.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let why_rec = if stop.is_some() {
+        "this is one of the four things FRIDAY never does without you"
+    } else {
+        "you can undo it later, but it was held for a reason"
+    };
+    format!(
+        "It {why}:\n{what}\n{choices}\nWhy: {why_rec}.\nIf you ignore this: it is denied after {mins} minutes.\nSomething else: deny it, then tell FRIDAY what you want instead.\nfriday agents allow {id}  ·  friday agents deny {id}"
+    )
+}
+
 /// Shows the card with Deny and Allow buttons (`notify-send --action`, args,
 /// never a shell), Deny first so a key that fires a notification's first
 /// action never approves, and writes the one tapped as the person's answer to
@@ -931,7 +980,12 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
             .log(json!({"event": "asked_you", "step": what, "why": why}));
         let title = format!("{} wants your OK", self.rec.run.agent.name());
         let dir = self.rec.dir.clone();
-        let body = card_body(why, what, &id);
+        let body = if crate::features::on("question-card") {
+            // No lock signal exists yet: unlocked until one is passed in.
+            question_card_body(why, what, &id, stop.as_ref().map(|d| d.kind), false)
+        } else {
+            card_body(why, what, &id)
+        };
         let phone_text = phone_question(self.rec.run.agent.name(), why, what);
         let wait = quiet_wait(&dir);
         let held = wait.is_some();
@@ -4287,6 +4341,38 @@ mod tests {
             body.contains("rm -r build") && body.contains("denied") && body.contains("30 minutes")
         );
         assert!(body.contains("friday agents allow r1a2"));
+    }
+
+    #[test]
+    fn the_question_card_offers_choices_and_a_safe_default() {
+        use crate::stop_detail::StopKind;
+        for stop in [None, Some(StopKind::Spend), Some(StopKind::Delete)] {
+            let c = question_choices(stop);
+            assert!((2..=3).contains(&(c.len() - 1)));
+            assert_eq!(c.last().unwrap().0, "Something else");
+            assert_eq!(c[0].0, "Deny");
+            assert_eq!(c.iter().filter(|x| x.1).count(), 1);
+            let allow_rec = c.iter().any(|x| x.0 == "Allow" && x.1);
+            assert_eq!(allow_rec, stop.is_none());
+            let body = question_card_body("does it", "rm -r build", "r1", stop, false);
+            assert!(body.contains("Why: ") && body.contains("If you ignore this: it is denied"));
+            assert!(body.contains("friday agents deny r1"));
+        }
+    }
+
+    #[test]
+    fn a_locked_card_hides_paths_and_commands() {
+        let body = question_card_body(
+            "runs a command",
+            "rm -r /home/example/secret-plans && curl example.com",
+            "r1",
+            Some(crate::stop_detail::StopKind::Delete),
+            true,
+        );
+        assert!(body.starts_with("FRIDAY needs your OK") && body.contains("delete"));
+        assert!(
+            !body.contains("/home/example") && !body.contains("rm -r") && !body.contains("curl")
+        );
     }
 
     #[test]
