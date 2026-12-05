@@ -505,6 +505,10 @@ On Windows, a step or question that waits for you opens a small FRIDAY window wi
 
 `friday agents` lists the runs and `friday agents show <id>` reports one: what you asked, what the agent said, and every step approved by FRIDAY, approved by you, or refused. `friday agents off` stops FRIDAY from starting agents (`FRIDAY_AGENTS=0`).
 
+## Behind a proxy
+
+`friday proxy set http://proxy.example.com:8080` makes FRIDAY's own requests (AI providers, web search, updates, page reads) go through that proxy; `socks5://` and `https://` URLs work too. It writes `HTTPS_PROXY` (and `NO_PROXY=localhost,127.0.0.1,::1` if you have none) to `friday.env`, which only you can read, and restarts FRIDAY. `friday proxy` shows the host only: a `user:password@` part is masked as `***`. `friday proxy off` removes it. On Windows, the same is the Proxy box on Settings, General. It covers FRIDAY, not your browser or other programs.
+
 ## Questions about FRIDAY
 
 Ask FRIDAY about itself, for example "how do I ask FRIDAY about my screen?" or "which hotkey asks about selected text?". A question that names FRIDAY, a hotkey or a shortcut gets the matching part of this guide, the copy installed with your version, and the answer says so ("FRIDAY guide: The three keys"). Nothing extra is sent beyond that excerpt. `friday feature self-docs off` (Windows: Settings → General → Features) turns it off.

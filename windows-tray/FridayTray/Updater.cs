@@ -18,7 +18,15 @@ internal static class Updater
 
     private static HttpClient Http(TimeSpan timeout)
     {
-        var http = new HttpClient { Timeout = timeout };
+        var handler = new HttpClientHandler();
+        try
+        {
+            var proxy = ProxySetting.Current(EnvFile.Load(Paths.ForCurrentUser().EnvFile));
+            if (proxy is not null)
+                handler.Proxy = new System.Net.WebProxy(proxy);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or UriFormatException) { }
+        var http = new HttpClient(handler) { Timeout = timeout };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("FRIDAY-tray/" + Current);
         return http;
     }

@@ -4488,4 +4488,23 @@ fsimple feature simple-mode off >/dev/null
 contains "feature simple-mode off restores preset" "$(fsimple simple status)" "Simple mode: off"
 contains "missions restored via feature simple-mode off" "$(fsimple feature missions status)" "missions: on"
 
+echo "proxy"
+px_home="$W/proxy-home"; px_env="$px_home/.config/friday/friday.env"
+px_cli() { HOME="$px_home" XDG_STATE_HOME="" XDG_CONFIG_HOME="" bash "$F" proxy "$@"; }
+contains "proxy: none to start with" "$(px_cli status)" "Proxy: none"
+px_cli set http://proxy.example.com:8080 >/dev/null 2>&1
+contains "proxy set writes HTTPS_PROXY" "$(cat "$px_env")" "HTTPS_PROXY=http://proxy.example.com:8080"
+contains "proxy set adds NO_PROXY for local calls" "$(cat "$px_env")" "NO_PROXY=localhost,127.0.0.1,::1"
+[ "$(stat -c %a "$px_env")" = 600 ] && pass "proxy: friday.env stays mode 600" || fail "proxy: friday.env mode is $(stat -c %a "$px_env")"
+px_user="proxyuser"; px_pass="pw$RANDOM"
+px_cli set "http://$px_user:$px_pass@proxy.example.com:8080" >/dev/null 2>&1
+px_status="$(px_cli status)"
+contains "proxy status shows the host" "$px_status" "proxy.example.com:8080"
+case "$px_status" in *"$px_user"*|*"$px_pass"*) fail "proxy status leaked the credentials" ;; *) pass "proxy status masks the credentials" ;; esac
+[ "$(grep -c '^HTTPS_PROXY=' "$px_env")" = 1 ] && pass "proxy set keeps one HTTPS_PROXY line" || fail "proxy set left more than one HTTPS_PROXY line"
+if px_cli set ftp://proxy.example.com >/dev/null 2>&1; then fail "proxy accepted ftp://"; else pass "proxy refuses a bad scheme"; fi
+px_cli off >/dev/null 2>&1
+if grep -q '^HTTPS_PROXY=' "$px_env"; then fail "proxy off left HTTPS_PROXY"; else pass "proxy off removes HTTPS_PROXY"; fi
+[ "$(stat -c %a "$px_env")" = 600 ] && pass "proxy: still mode 600 after off" || fail "proxy: mode changed after off"
+
 finish
