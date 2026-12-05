@@ -4778,6 +4778,10 @@ async fn research_job(args: &[String]) -> std::process::ExitCode {
     let mut all = named;
     all.append(&mut sources);
     let mut report = inbox::build(topic, now, answer_text.as_deref(), all);
+    if friday_mobile::features::on("research-verify") {
+        let reader = friday_mobile::page_read::DefaultPageReader::default();
+        inbox::verify(&reader, &mut report).await;
+    }
     report.took_secs = started.elapsed().as_secs();
     match inbox::add(&dir, &report) {
         Ok(()) => {

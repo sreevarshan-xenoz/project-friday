@@ -213,6 +213,84 @@ pub fn build(topic: &str, now: i64, answer: Option<&str>, sources: Vec<String>) 
     }
 }
 
+/// Words of a title that say what the page is about (four letters or more).
+fn title_words(title: &str) -> Vec<String> {
+    let mut words: Vec<String> = title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 4)
+        .map(str::to_lowercase)
+        .collect();
+    words.sort();
+    words.dedup();
+    words
+}
+
+/// Whether at least half of a source's title words are on the page it names.
+fn title_on_page(title: &str, page: &crate::page_read::Page) -> bool {
+    let words = title_words(title);
+    if words.is_empty() {
+        return true;
+    }
+    let text = format!("{} {}", page.title, page.text).to_lowercase();
+    let found = words.iter().filter(|w| text.contains(w.as_str())).count();
+    found * 2 >= words.len()
+}
+
+/// What opening one `title - link` source showed, said as a suffix:
+/// "page opened, title found", "page opened, title not found on it" or
+/// "could not open". It never says "verified": a page that opens and holds
+/// the title's words shows the source exists, not that it backs the answer.
+pub async fn check_source(
+    reader: &dyn crate::page_read::PageReader,
+    source: &str,
+) -> (String, bool) {
+    let Some((title, url)) = source.rsplit_once(" - ") else {
+        return (source.to_string(), true);
+    };
+    let url = url.trim();
+    if !url.starts_with("http") {
+        return (source.to_string(), true);
+    }
+    match reader.read(url).await {
+        Ok(page) if title_on_page(title, &page) => {
+            (format!("{source} [page opened, title found]"), true)
+        }
+        Ok(_) => (
+            format!("{source} [page opened, title not found on it]"),
+            false,
+        ),
+        Err(_) => (format!("{source} [could not open]"), false),
+    }
+}
+
+/// Labels every source and, when some did not check out, adds that to what
+/// could not be confirmed. Opens at most `MAX_SOURCES` pages, one at a time.
+pub async fn verify(reader: &dyn crate::page_read::PageReader, report: &mut Report) {
+    let mut bad = 0;
+    let mut out = Vec::new();
+    for src in report.sources.iter().take(MAX_SOURCES) {
+        let (line, ok) = check_source(reader, src).await;
+        if !ok {
+            bad += 1;
+        }
+        out.push(line);
+    }
+    if out.is_empty() {
+        return;
+    }
+    let total = out.len();
+    report.sources = out;
+    if bad > 0 {
+        let note = format!(
+            "{bad} of {total} sources did not check out (could not open, or the title is not on the page)."
+        );
+        report.unconfirmed = Some(match report.unconfirmed.take() {
+            Some(u) => clip(&format!("{u} {note}"), UNCONFIRMED_CHARS + 100),
+            None => note,
+        });
+    }
+}
+
 fn make_dir(d: &Path) -> std::io::Result<()> {
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
@@ -610,5 +688,66 @@ mod tests {
         add(&d, &r).unwrap();
         assert!(list_text(&d, T).contains("took 2 min"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+    struct Stub;
+    #[async_trait::async_trait]
+    impl crate::page_read::PageReader for Stub {
+        async fn read(&self, url: &str) -> Result<crate::page_read::Page, String> {
+            match url {
+                "https://ok.example/a" => Ok(crate::page_read::Page {
+                    url: url.into(),
+                    title: "Tokio runtime guide".into(),
+                    text: "How the scheduler works".into(),
+                }),
+                "https://ok.example/b" => Ok(crate::page_read::Page {
+                    url: url.into(),
+                    title: "Cookies".into(),
+                    text: "Nothing about it".into(),
+                }),
+                _ => Err("gone".into()),
+            }
+        }
+    }
+
+    #[test]
+    fn sources_are_opened_and_the_ones_that_fail_are_said() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut r = build(
+            "tokio",
+            T,
+            Some("Tokio is a runtime."),
+            vec![
+                "Tokio runtime guide - https://ok.example/a".into(),
+                "Async scheduler internals - https://ok.example/b".into(),
+                "Invented paper - https://nope.example/c".into(),
+            ],
+        );
+        assert!(r.unconfirmed.is_none());
+        rt.block_on(verify(&Stub, &mut r));
+        assert!(r.sources[0].ends_with("[page opened, title found]"));
+        assert!(r.sources[1].ends_with("[page opened, title not found on it]"));
+        assert!(r.sources[2].ends_with("[could not open]"));
+        assert!(r
+            .unconfirmed
+            .unwrap()
+            .contains("2 of 3 sources did not check out"));
+    }
+
+    #[test]
+    fn a_report_with_all_sources_good_gets_no_warning() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut r = build(
+            "tokio",
+            T,
+            Some("Tokio."),
+            vec!["Tokio runtime guide - https://ok.example/a".into()],
+        );
+        rt.block_on(verify(&Stub, &mut r));
+        assert!(r.unconfirmed.is_none());
+        assert!(r.sources[0].contains("title found"));
     }
 }
