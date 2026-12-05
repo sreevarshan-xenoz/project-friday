@@ -116,3 +116,4 @@ arrive-card not on Windows yet
 auto-disable-features not on Windows yet
 walk-away-card not on Windows yet
 trace not on Windows yet
+uninstall-report Linux CLI only (Windows MSI has its own uninstaller)

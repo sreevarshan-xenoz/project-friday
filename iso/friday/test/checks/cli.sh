@@ -4507,4 +4507,116 @@ px_cli off >/dev/null 2>&1
 if grep -q '^HTTPS_PROXY=' "$px_env"; then fail "proxy off left HTTPS_PROXY"; else pass "proxy off removes HTTPS_PROXY"; fi
 [ "$(stat -c %a "$px_env")" = 600 ] && pass "proxy: still mode 600 after off" || fail "proxy: mode changed after off"
 
+echo "friday uninstall"
+UN="$W/uninstall"; rm -rf "$UN"; mkdir -p "$UN/home/.local/state" "$UN/home/.config" "$UN/home/.local/share" \
+  "$UN/home/xdg-state/friday/memory" "$UN/home/xdg-cfg/friday" "$UN/home/xdg-cfg/other-app" \
+  "$UN/home/xdg-data/friday/obscura" "$UN/home/Documents" "$UN/outside" "$UN/bin"
+printf 'placeholder-answer\n' >"$UN/home/xdg-state/friday/answers.md"
+printf 'placeholder-episode\n' >"$UN/home/xdg-state/friday/memory/episodes.jsonl"
+printf 'FRIDAY_PRIVATE=0\n' >"$UN/home/xdg-cfg/friday/friday.env"
+printf -- '- placeholder note\n' >"$UN/home/xdg-cfg/friday/memory.md"
+printf 'placeholder-tool\n' >"$UN/home/xdg-data/friday/obscura/obscura"
+printf 'sibling-config\n' >"$UN/home/xdg-cfg/other-app/keep.conf"
+printf 'sibling-doc\n' >"$UN/home/Documents/keep.txt"
+printf 'home-file\n' >"$UN/home/keep-me.txt"
+printf 'outside-target\n' >"$UN/outside/target.txt"
+
+funinst() {
+  HOME="$UN/home" XDG_STATE_HOME="$UN/home/xdg-state" XDG_CONFIG_HOME="$UN/home/xdg-cfg" XDG_DATA_HOME="$UN/home/xdg-data" \
+    PATH="$UN/bin:$S:$PATH" bash "$F" uninstall "$@"
+}
+
+contains "uninstall-report starts on" "$(HOME="$UN/home" XDG_CONFIG_HOME="$UN/home/xdg-cfg" bash "$F" feature uninstall-report status)" "uninstall-report: on"
+contains "uninstall-report is in feature list" "$(HOME="$UN/home" XDG_CONFIG_HOME="$UN/home/xdg-cfg" bash "$F" feature list)" "uninstall-report"
+contains "uninstall is in help" "$(bash "$F" help 2>&1)" "friday uninstall"
+refuse "uninstall refuses unknown flag" funinst --bogus
+
+cat >"$UN/bin/pacman" <<'EOF'
+#!/bin/bash
+[ "$1" = "-Qq" ] && [ "$2" = "friday-git" ] && exit 0
+exit 1
+EOF
+chmod +x "$UN/bin/pacman"
+un_rep=$(funinst)
+contains "report shows state folder" "$un_rep" "$UN/home/xdg-state/friday"
+contains "report shows config folder" "$un_rep" "$UN/home/xdg-cfg/friday"
+contains "report shows data folder" "$un_rep" "$UN/home/xdg-data/friday"
+contains "report shows file counts" "$un_rep" "2 file(s)"
+contains "report names contents in words (memory/answers/settings/tools)" "$un_rep" "answers history"
+contains "report names downloaded tools" "$un_rep" "obscura, riko, airi"
+contains "report detects friday-git via pacman" "$un_rep" "sudo pacman -R friday-git"
+contains "report shows friday export" "$un_rep" "friday export"
+contains "report shows friday uninstall --purge" "$un_rep" "friday uninstall --purge"
+if [[ "$un_rep" == *"episodes.jsonl"* || "$un_rep" == *"friday.env"* ]]; then
+  fail "uninstall report printed internal file names"
+else
+  pass "uninstall report hides internal file names"
+fi
+expect "report removes nothing (state survives)" test -f "$UN/home/xdg-state/friday/answers.md"
+expect "report removes nothing (config survives)" test -f "$UN/home/xdg-cfg/friday/friday.env"
+expect "report removes nothing (data survives)" test -f "$UN/home/xdg-data/friday/obscura/obscura"
+
+cat >"$UN/bin/pacman" <<'EOF'
+#!/bin/bash
+[ "$1" = "-Qq" ] && [ "$2" = "friday" ] && exit 0
+exit 1
+EOF
+chmod +x "$UN/bin/pacman"
+contains "report detects friday via pacman" "$(funinst)" "sudo pacman -R friday"
+
+cat >"$UN/bin/pacman" <<'EOF'
+#!/bin/bash
+exit 1
+EOF
+chmod +x "$UN/bin/pacman"
+contains "report falls back when pacman has neither package" "$(funinst)" "see how you installed it"
+
+HOME="$UN/home" XDG_CONFIG_HOME="$UN/home/xdg-cfg" bash "$F" feature uninstall-report off >/dev/null
+contains "uninstall-report off disables report" "$(funinst)" "Uninstall report is turned off"
+HOME="$UN/home" XDG_CONFIG_HOME="$UN/home/xdg-cfg" bash "$F" feature uninstall-report on >/dev/null
+
+refuse "purge without confirmation fails" bash -c 'HOME="$1" XDG_STATE_HOME="$1/xdg-state" XDG_CONFIG_HOME="$1/xdg-cfg" XDG_DATA_HOME="$1/xdg-data" PATH="$2:$3:$PATH" bash "$4" uninstall --purge </dev/null' _ "$UN/home" "$UN/bin" "$S" "$F"
+expect "state survives after missing confirmation" test -f "$UN/home/xdg-state/friday/answers.md"
+refuse "purge with wrong phrase fails" bash -c 'printf "yes\n" | HOME="$1" XDG_STATE_HOME="$1/xdg-state" XDG_CONFIG_HOME="$1/xdg-cfg" XDG_DATA_HOME="$1/xdg-data" PATH="$2:$3:$PATH" bash "$4" uninstall --purge' _ "$UN/home" "$UN/bin" "$S" "$F"
+expect "config survives after wrong phrase" test -f "$UN/home/xdg-cfg/friday/friday.env"
+
+: >"$LOG"
+purge_out=$(printf 'delete my FRIDAY data\n' | funinst --purge)
+contains "purge stops user daemon first" "$(cat "$LOG")" "systemctl --user stop friday-linux-daemon"
+contains "purge reports deleted counts" "$purge_out" "Deleted 3 folder(s) (7 file(s))."
+if [[ "$purge_out" == *"answers.md"* || "$purge_out" == *"friday.env"* ]]; then
+  fail "purge output printed internal file names"
+else
+  pass "purge output prints counts only"
+fi
+[ ! -e "$UN/home/xdg-state/friday" ] && [ ! -e "$UN/home/xdg-cfg/friday" ] && [ ! -e "$UN/home/xdg-data/friday" ] \
+  && pass "purge removes all three FRIDAY folders" || fail "purge left FRIDAY folders behind"
+expect "sibling config folder survives" test -f "$UN/home/xdg-cfg/other-app/keep.conf"
+expect "Documents folder survives" test -f "$UN/home/Documents/keep.txt"
+expect "file in HOME survives" test -f "$UN/home/keep-me.txt"
+
+mkdir -p "$UN/home/xdg-state/friday" "$UN/home/xdg-cfg/friday"
+printf 'x\n' >"$UN/home/xdg-state/friday/a"
+refuse "FRIDAY_AGENT=1 refuses --yes" env FRIDAY_AGENT=1 HOME="$UN/home" XDG_STATE_HOME="$UN/home/xdg-state" XDG_CONFIG_HOME="$UN/home/xdg-cfg" XDG_DATA_HOME="$UN/home/xdg-data" PATH="$UN/bin:$S:$PATH" bash "$F" uninstall --purge --yes
+refuse "FRIDAY_STANDING=1 refuses --yes" env FRIDAY_STANDING=1 HOME="$UN/home" XDG_STATE_HOME="$UN/home/xdg-state" XDG_CONFIG_HOME="$UN/home/xdg-cfg" XDG_DATA_HOME="$UN/home/xdg-data" PATH="$UN/bin:$S:$PATH" bash "$F" uninstall --purge --yes
+expect "data survives refused agent --yes" test -f "$UN/home/xdg-state/friday/a"
+expect "explicit --yes succeeds when not an agent" funinst --purge --yes
+[ ! -e "$UN/home/xdg-state/friday" ] && [ ! -e "$UN/home/xdg-cfg/friday" ] && pass "--yes purged folders" || fail "--yes failed to purge"
+expect "HOME file still survives after --yes" test -f "$UN/home/keep-me.txt"
+
+ln -s "$UN/outside" "$UN/home/.local/state/friday"
+mkdir -p "$UN/home/.config/friday"
+printf 'keep\n' >"$UN/home/.config/friday/keep.txt"
+refuse "symlinked state folder pointing outside HOME is refused" \
+  env HOME="$UN/home" XDG_STATE_HOME="" XDG_CONFIG_HOME="" XDG_DATA_HOME="" PATH="$UN/bin:$S:$PATH" bash "$F" uninstall --purge --yes
+expect "target outside HOME survives symlink refusal" test -f "$UN/outside/target.txt"
+expect "symlink itself was not removed" test -L "$UN/home/.local/state/friday"
+rm -f "$UN/home/.local/state/friday"
+
+refuse "HOME unset is refused" \
+  env -u HOME XDG_STATE_HOME="" XDG_CONFIG_HOME="" XDG_DATA_HOME="" PATH="$UN/bin:$S:$PATH" bash "$F" uninstall --purge --yes
+refuse "HOME empty is refused" \
+  env HOME="" XDG_STATE_HOME="$UN/home/.local/state" XDG_CONFIG_HOME="$UN/home/.config" XDG_DATA_HOME="$UN/home/.local/share" PATH="$UN/bin:$S:$PATH" bash "$F" uninstall --purge --yes
+expect "config folder survives when HOME is empty" test -f "$UN/home/.config/friday/keep.txt"
+
 finish

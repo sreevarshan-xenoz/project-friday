@@ -37,6 +37,7 @@ _friday() {
     'app:Open FRIDAY Settings'
     'app-context:Whether selected-text questions name the app they came from'
     'forget:Show what FRIDAY keeps, or wipe it'
+    'uninstall:Show what FRIDAY keeps and how to remove the program or your data'
     'actions:Show what FRIDAY did on your desktop'
     'tasks:Standing tasks (every morning ...): list, pause, delete, turn off'
     'desktop:Let FRIDAY control your windows, apps, volume and music'
@@ -73,6 +74,7 @@ _friday() {
     phone)    _values 'action' status on off ;;
     screen-text) _values 'action' status on off ;;
     forget)   _values 'what' answers sent memory actions all ;;
+    uninstall) _arguments '--purge[delete FRIDAY state, config, and data folders]' '--yes[skip the typed confirmation]' ;;
     actions)  _arguments '1:count:' ;;
     tasks)    _values 'action' list --json pause resume delete status on off ;;
     desktop)  _values 'action' status on off ;;

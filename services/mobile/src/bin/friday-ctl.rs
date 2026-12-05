@@ -2178,6 +2178,13 @@ async fn main() -> std::process::ExitCode {
         println!("{}", friday_mobile::downgrade::steps(pkg));
         return std::process::ExitCode::SUCCESS;
     }
+    // Safe user-data folder targets for `friday uninstall --purge`.
+    if raw.first().map(String::as_str) == Some("uninstall-targets") {
+        for p in friday_mobile::uninstall::purge_targets(|k| std::env::var(k).ok()) {
+            println!("{}", p.display());
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
     // "Why is my computer slow?": one look at what is waiting and what is busy.
     if raw.first().map(String::as_str) == Some("slow") {
         if !friday_mobile::features::on("slow-why") {

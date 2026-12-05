@@ -114,6 +114,7 @@ pub mod transform;
 pub mod transport;
 pub mod trust;
 pub mod undo_feed;
+pub mod uninstall;
 pub mod unit_watch;
 pub mod upgrade;
 pub mod usage;

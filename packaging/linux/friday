@@ -103,6 +103,7 @@ Autonomous Agent & Cognitive Loop:
   friday answers search <words> [--since today|yesterday|week|month|7d]  Find past answers, with their dates
   friday app-context [on|off]      Whether a question about selected text names the app it came from
   friday forget [what]             Show what FRIDAY keeps on this computer, or wipe it
+  friday uninstall [--purge] [--yes]  Show what FRIDAY keeps and how to remove the program or your data
   friday actions [N]               Show what FRIDAY did on your desktop (windows, apps, media)
   friday sent [N|--last]           Show what left this machine for AI providers (egress log); --last: the last answer's one-line receipt
   friday trace [ask-id|last]       What one past ask sent, to whom (host only), and how long each stage took
@@ -5967,6 +5968,229 @@ friday_forget() {
   return 0
 }
 
+# Report what FRIDAY keeps (state, config, data) and how to remove the program
+# or purge the person's data. Never touches system files, packages, documents,
+# backups outside XDG/HOME, or browser profiles, and never runs with sudo.
+friday_uninstall_dir_summary() {
+  local dir="$1" kb files
+  if [ -z "$dir" ]; then
+    echo "not set (HOME is unset)"
+    return 0
+  fi
+  if [ -L "$dir" ]; then
+    echo "symlink (not followed)"
+    return 0
+  fi
+  if [ -d "$dir" ]; then
+    kb=$(du -sk -- "$dir" 2>/dev/null | cut -f1)
+    [ -n "$kb" ] || kb=0
+    files=$(find "$dir" -type f 2>/dev/null | wc -l | tr -d ' ')
+    [ -n "$files" ] || files=0
+    echo "$(friday_storage_size "$kb"), $files file(s)"
+  else
+    echo "0 KB, 0 file(s) (not present)"
+  fi
+}
+
+friday_uninstall_remove_cmd() {
+  if command -v pacman >/dev/null 2>&1; then
+    if pacman -Qq friday-git >/dev/null 2>&1; then
+      echo "sudo pacman -R friday-git"
+      return 0
+    elif pacman -Qq friday >/dev/null 2>&1; then
+      echo "sudo pacman -R friday"
+      return 0
+    fi
+  fi
+  local script_dir=""
+  script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)
+  if [ -n "$script_dir" ] && [ -x "$script_dir/uninstall.sh" ]; then
+    echo "$script_dir/uninstall.sh"
+  elif [ -n "$script_dir" ] && [ -x "$script_dir/../share/friday/uninstall.sh" ]; then
+    echo "$script_dir/../share/friday/uninstall.sh"
+  else
+    echo "see how you installed it"
+  fi
+}
+
+friday_uninstall_resolve_targets() {
+  _targets=()
+  if [ -z "${HOME:-}" ] || [ "$HOME" = "/" ] || [[ "$HOME" != /* ]] || [ ! -d "$HOME" ]; then
+    echo "friday uninstall: refusing to delete data: HOME is unset, empty, or invalid." >&2
+    return 1
+  fi
+  local home_real
+  home_real=$(realpath -e -- "$HOME" 2>/dev/null) || {
+    echo "friday uninstall: refusing to delete data: cannot resolve HOME." >&2
+    return 1
+  }
+  if [ -z "$home_real" ] || [ "$home_real" = "/" ]; then
+    echo "friday uninstall: refusing to delete data: HOME resolves to root." >&2
+    return 1
+  fi
+
+  local -a specs=(
+    XDG_STATE_HOME .local/state
+    XDG_CONFIG_HOME .config
+    XDG_DATA_HOME .local/share
+  )
+  local -a seen=()
+  local i=0 xdg_name default_rel xdg_val base base_real base_norm target target_real s dup
+  while (( i < ${#specs[@]} )); do
+    xdg_name=${specs[i]}
+    default_rel=${specs[i + 1]}
+    i=$((i + 2))
+    xdg_val=${!xdg_name:-}
+
+    if [ -n "$xdg_val" ]; then
+      if [[ "$xdg_val" != /* ]] || [ "$xdg_val" = "/" ] || [[ "/$xdg_val/" == *"/../"* ]]; then
+        echo "friday uninstall: refusing unsafe $xdg_name path: $xdg_val" >&2
+        _targets=()
+        return 1
+      fi
+      base="$xdg_val"
+    else
+      base="$HOME/$default_rel"
+    fi
+
+    if [ -L "$base" ] || [ -e "$base" ]; then
+      base_real=$(realpath -e -- "$base" 2>/dev/null) || {
+        echo "friday uninstall: refusing unresolvable $xdg_name path: $base" >&2
+        _targets=()
+        return 1
+      }
+      if [ "$base_real" != "$home_real" ] && [[ "$base_real" != "$home_real/"* ]]; then
+        echo "friday uninstall: refusing $xdg_name path outside HOME: $base" >&2
+        _targets=()
+        return 1
+      fi
+    else
+      base_norm=$(realpath -m -- "$base" 2>/dev/null) || {
+        echo "friday uninstall: refusing invalid $xdg_name path: $base" >&2
+        _targets=()
+        return 1
+      }
+      if [ "$base_norm" != "$home_real" ] && [[ "$base_norm" != "$home_real/"* ]]; then
+        echo "friday uninstall: refusing $xdg_name path outside HOME: $base" >&2
+        _targets=()
+        return 1
+      fi
+    fi
+
+    target="$base/friday"
+    if [ -L "$target" ]; then
+      echo "friday uninstall: refusing symlinked FRIDAY folder: $target" >&2
+      _targets=()
+      return 1
+    fi
+    if [ -e "$target" ]; then
+      if [ ! -d "$target" ]; then
+        echo "friday uninstall: refusing non-directory FRIDAY path: $target" >&2
+        _targets=()
+        return 1
+      fi
+      target_real=$(realpath -e -- "$target" 2>/dev/null) || {
+        echo "friday uninstall: refusing unresolvable FRIDAY folder: $target" >&2
+        _targets=()
+        return 1
+      }
+      if [ -z "$target_real" ] || [ "$target_real" = "/" ] || [ "$target_real" = "$home_real" ] || [[ "$target_real" != "$home_real/"* ]]; then
+        echo "friday uninstall: refusing FRIDAY folder outside HOME: $target" >&2
+        _targets=()
+        return 1
+      fi
+      dup=0
+      for s in "${seen[@]}"; do
+        if [ "$s" = "$target_real" ]; then dup=1; break; fi
+      done
+      if [ "$dup" -eq 0 ]; then
+        seen+=("$target_real")
+        _targets+=("$target")
+      fi
+    fi
+  done
+  return 0
+}
+
+friday_uninstall_report() {
+  friday_feature_on uninstall-report || { echo "Uninstall report is turned off (friday feature uninstall-report on)."; return 0; }
+  local state_dir="" config_dir="" data_dir="" remove_cmd
+  if [ -n "${XDG_STATE_HOME:-}" ]; then state_dir="${XDG_STATE_HOME}/friday"
+  elif [ -n "${HOME:-}" ]; then state_dir="${HOME}/.local/state/friday"; fi
+  if [ -n "${XDG_CONFIG_HOME:-}" ]; then config_dir="${XDG_CONFIG_HOME}/friday"
+  elif [ -n "${HOME:-}" ]; then config_dir="${HOME}/.config/friday"; fi
+  if [ -n "${XDG_DATA_HOME:-}" ]; then data_dir="${XDG_DATA_HOME}/friday"
+  elif [ -n "${HOME:-}" ]; then data_dir="${HOME}/.local/share/friday"; fi
+  remove_cmd=$(friday_uninstall_remove_cmd)
+  echo "FRIDAY keeps your data in three folders (nothing was removed):"
+  printf '  %-6s  %s  (%s) - answers history, memory journal, standing tasks, agent runs\n' \
+    "State" "${state_dir:-unset}" "$(friday_uninstall_dir_summary "$state_dir")"
+  printf '  %-6s  %s  (%s) - settings, memory notes, feature switches\n' \
+    "Config" "${config_dir:-unset}" "$(friday_uninstall_dir_summary "$config_dir")"
+  printf '  %-6s  %s  (%s) - downloaded tools (such as obscura, riko, airi) and desktop pets\n' \
+    "Data" "${data_dir:-unset}" "$(friday_uninstall_dir_summary "$data_dir")"
+  echo
+  echo "Next steps:"
+  echo "  1. Export your memory and answers first (optional):"
+  echo "     friday export <folder>"
+  echo "  2. Remove the FRIDAY program:"
+  echo "     $remove_cmd"
+  echo "  3. Delete your FRIDAY data folders (asks for confirmation):"
+  echo "     friday uninstall --purge"
+}
+
+friday_uninstall() {
+  local purge=false yes=false arg
+  for arg in "$@"; do
+    case "$arg" in
+      --purge) purge=true ;;
+      --yes|-y) yes=true ;;
+      *) echo "Usage: friday uninstall [--purge] [--yes]" >&2; return 2 ;;
+    esac
+  done
+  if ! $purge; then
+    friday_uninstall_report
+    return $?
+  fi
+  if [ -n "${SUDO_USER:-}" ]; then
+    echo "friday uninstall: refusing to run under sudo." >&2
+    return 1
+  fi
+  if $yes; then
+    if { [ -n "${FRIDAY_AGENT:-}" ] && [ "${FRIDAY_AGENT}" != 0 ]; } \
+      || [ "${FRIDAY_STANDING:-}" = 1 ] \
+      || { [ -n "${FRIDAY_AGENT_RUN:-}" ] && [ "${FRIDAY_AGENT_RUN}" != 0 ]; }; then
+      echo "friday uninstall: refusing --yes when run by an agent; run interactively and type the confirmation." >&2
+      return 1
+    fi
+  fi
+  local -a _targets=()
+  friday_uninstall_resolve_targets || return 1
+  if ! $yes; then
+    local reply=""
+    printf "This will permanently delete FRIDAY's state, config, and data folders.\n"
+    printf "Type 'delete my FRIDAY data' to confirm: "
+    IFS= read -r reply || reply=""
+    if [ "$reply" != "delete my FRIDAY data" ]; then
+      echo "Nothing deleted."
+      return 1
+    fi
+  fi
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user stop friday-linux-daemon 2>/dev/null || true
+  fi
+  local deleted_dirs=0 total_files=0 d nfiles
+  for d in "${_targets[@]}"; do
+    nfiles=$(find "$d" -type f 2>/dev/null | wc -l | tr -d ' ')
+    [ -n "$nfiles" ] || nfiles=0
+    total_files=$((total_files + nfiles))
+    rm -rf -- "$d"
+    deleted_dirs=$((deleted_dirs + 1))
+  done
+  echo "Deleted $deleted_dirs folder(s) ($total_files file(s))."
+  return 0
+}
+
 # memory.md: what you asked FRIDAY to remember, one "- " line each; every
 # ask carries it. `friday memory [list|edit|forget <words>|expire <words> <days|never>|import <file> [--apply]]`.
 friday_memory_file() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/friday/memory.md"; }
@@ -6893,7 +7117,8 @@ phone-undo-feed|The paired phone shows the latest things FRIDAY did on its own a
 arrive-card|When your paired phone reconnects after being away, the summary counts how many things FRIDAY did on its own since it left (off: count stays 0)
 walk-away-card|While linked, reports how many coding agents are running so your paired phone can show one quiet card after you step away (off: nothing is reported)
 trace|friday trace shows what one past ask sent, to whom (host only), byte sizes and stage timings (read-only, kept on this computer)
-auto-disable-features|If a feature that was working starts failing right after an update, turn that one feature off and say so once"
+auto-disable-features|If a feature that was working starts failing right after an update, turn that one feature off and say so once
+uninstall-report|friday uninstall shows what FRIDAY keeps and the commands to export, remove the program, or delete your data"
 friday_features_file() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/friday/features-off"; }
 # friday_feature_on <name>: on unless switched off.
 # Your own prompts (~/.config/friday/prompts) that bring their own context
@@ -9816,6 +10041,11 @@ $offer"
   forget)
     shift
     friday_forget "$@"
+    ;;
+  uninstall)
+    shift
+    friday_uninstall "$@"
+    exit $?
     ;;
   memory)
     shift
