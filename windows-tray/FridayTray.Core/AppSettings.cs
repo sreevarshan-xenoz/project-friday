@@ -212,6 +212,7 @@ public static class AppSettings
     public const string FeaturesOff = "FRIDAY_FEATURES_OFF";
     public static readonly (string Name, string What)[] Features =
     [
+        ("data-removal", "Settings can list what FRIDAY keeps on this PC and remove it, after you type yes; the installer leaves it alone"),
         ("win-watch", "Every ten minutes, note apps that crashed and services that stopped unexpectedly (program name only; friday-ctl incidents lists them)"),
         ("mentions", "@file <path> in a question sends that file's text with it (a document, a PDF or a text file)"),
         ("screen-secret-check", "No screenshot leaves when the window shows a key or password (its text is checked here first)"),

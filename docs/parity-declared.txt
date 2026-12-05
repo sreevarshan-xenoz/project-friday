@@ -18,6 +18,7 @@ brief in the tray list only (no Linux switch row yet)
 call-pause in the tray list only (no Linux switch row yet)
 capture-receipt in the tray list only (no Linux switch row yet)
 character not on Windows yet
+data-removal in the tray list only (Linux has friday uninstall --purge)
 clipboard-expiry in the tray list only (no Linux switch row yet)
 config-import in the tray list only (no Linux switch row yet)
 continuity-note not on Windows yet

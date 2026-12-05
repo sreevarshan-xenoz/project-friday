@@ -355,6 +355,8 @@ Web search happens only when you ask for it, and never in private mode.
   `friday forget answers|sent|memory|all`.
 - `friday uninstall` reports what FRIDAY keeps on this computer (your state, config, and data folders with sizes, file counts, and what each holds) along with the exact commands to export your data first (`friday export`), remove the FRIDAY program (`sudo pacman -R friday` or `friday-git`, or your installer), or delete your FRIDAY data (`friday uninstall --purge`) without removing anything itself (`friday feature uninstall-report off` turns the report off). Passing `--purge` stops the user daemon and deletes only those three folders inside your home directory after you type `delete my FRIDAY data` (or pass `--yes` explicitly, which is refused when run by an agent via `FRIDAY_AGENT` or `FRIDAY_STANDING=1`); it never removes system files, packages, documents, backups, or browser profiles and never uses `sudo`.
 
+On Windows, uninstalling keeps your data; **Settings → Privacy → Remove my FRIDAY data…** lists the two folders (file counts and sizes only) and deletes them after you type `yes` (`FRIDAY_FEATURES_OFF=data-removal` hides it).
+
 On Windows, **Settings…** in the tray menu opens a normal window for all of this: start at
 sign-in, starting with administrator rights (so FRIDAY can control apps that run as
 administrator; Windows asks once), naming the app, reading a window's text, the AI provider

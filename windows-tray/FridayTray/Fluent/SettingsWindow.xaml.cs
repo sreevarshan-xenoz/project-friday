@@ -30,6 +30,7 @@ internal sealed record SettingsActions(
     Action ConnectAccounts,
     Action ShowEgress,
     Action ForgetSavedData,
+    Action RemoveMyData,
     Action OpenLogs,
     Action OpenDataFolder,
     Action RestartIntoAdministrator,
@@ -476,6 +477,11 @@ internal sealed partial class SettingsWindow : FluentWindow
         if (AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "memory-tidy"))
             yield return Row(Pill("Tidy what FRIDAY remembers…", SymbolRegular.Broom24), TidyMemory);
         yield return Row(Pill("Forget saved data…", SymbolRegular.Delete24), _do.ForgetSavedData);
+        if (AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "data-removal"))
+        {
+            yield return Note("My FRIDAY data: uninstalling FRIDAY keeps its folders. This lists them and removes them after you type yes.");
+            yield return Row(Pill("Remove my FRIDAY data…", SymbolRegular.Delete24), _do.RemoveMyData);
+        }
     }
 
     /// <summary>A checked backup of settings, memory and history, in "FRIDAY backups" in the user folder.</summary>

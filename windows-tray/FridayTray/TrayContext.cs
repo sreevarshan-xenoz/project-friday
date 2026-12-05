@@ -1416,6 +1416,40 @@ internal sealed class TrayContext : ApplicationContext
         Notify("FRIDAY", failed.Count == 0 ? "Deleted." : "Couldn't delete: " + string.Join(", ", failed), failed.Count == 0 ? ToolTipIcon.Info : ToolTipIcon.Warning);
     }
 
+    private void RemoveMyData()
+    {
+        var p = _install.Paths;
+        var ask = "FRIDAY keeps these folders (uninstalling leaves them):\n\n" +
+            string.Join("\n", DataFolders.List(p.StateDir, p.ConfigDir)) +
+            $"\n\nTo delete both folders for good, type {DataFolders.Word}. This can't be undone.";
+        var typed = TypedWord(ask);
+        if (typed != DataFolders.Word)
+            return;
+        // The daemon holds its files open: stop it first, and refuse if one is still running.
+        _daemon.Stop();
+        if (System.Diagnostics.Process.GetProcessesByName("friday-daemon").Length > 0)
+        {
+            _daemon.Start();
+            MessageBox.Show("FRIDAY's background program is still running. Quit FRIDAY from the tray menu and try again.", "FRIDAY", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        var failed = DataFolders.Remove(p.StateDir, p.ConfigDir, typed)!;
+        Notify("FRIDAY", failed.Count == 0 ? "Deleted. FRIDAY's background program is stopped; quit FRIDAY and uninstall it, or restart it from the tray." : "Couldn't delete: " + string.Join(", ", failed), failed.Count == 0 ? ToolTipIcon.Info : ToolTipIcon.Warning);
+    }
+
+    private static string TypedWord(string text)
+    {
+        using var form = new Form { Text = "Remove my FRIDAY data", StartPosition = FormStartPosition.CenterScreen, ClientSize = new System.Drawing.Size(520, 300), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
+        var label = new Label { Text = text, Left = 12, Top = 12, Width = 496, Height = 190 };
+        var box = new TextBox { Left = 12, Top = 212, Width = 496 };
+        var ok = new Button { Text = "Remove", Left = 340, Top = 250, DialogResult = DialogResult.OK };
+        var cancel = new Button { Text = "Cancel", Left = 428, Top = 250, DialogResult = DialogResult.Cancel };
+        form.Controls.AddRange([label, box, ok, cancel]);
+        form.AcceptButton = ok;
+        form.CancelButton = cancel;
+        return form.ShowDialog() == DialogResult.OK ? box.Text : "";
+    }
+
     private EgressWindow? _egress;
 
     private void ShowEgress()
@@ -1568,6 +1602,7 @@ internal sealed class TrayContext : ApplicationContext
             },
             ShowEgress: ShowEgress,
             ForgetSavedData: ForgetSavedData,
+            RemoveMyData: RemoveMyData,
             OpenLogs: () => Open(_install.Paths.LogDir),
             OpenDataFolder: () => Open(Path.GetDirectoryName(_install.Paths.EnvFile)!),
             RestartIntoAdministrator: RestartTray,
