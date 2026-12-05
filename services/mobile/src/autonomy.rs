@@ -38,24 +38,27 @@ pub fn level() -> Level {
 /// tell-as-it-happens), so do and tell tells at the time too; the ledger and
 /// the brief keep the record. Never while quiet is on or you are on a call,
 /// at most one every few seconds (a task of many steps is one notice) and
-/// [`TELL_PER_HOUR`] an hour; the ledger keeps every one.
+/// within the shared [`crate::interrupt_budget`]; the ledger keeps every one.
 pub fn tell(state_dir: &Path, action: &str) {
     use std::sync::Mutex;
-    static LAST: Mutex<Vec<std::time::Instant>> = Mutex::new(Vec::new());
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     if !cfg!(target_os = "linux") || !crate::features::on("tell-as-it-happens") {
+        return;
+    }
+    let ts = chrono::Local::now().timestamp();
+    if crate::presence::hold_reason(state_dir, ts).is_some() {
         return;
     }
     let now = std::time::Instant::now();
     {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        if !tell_due(&last, now) {
+        if !tell_due(*last, now) {
             return;
         }
-        last.retain(|t| now.duration_since(*t) < std::time::Duration::from_secs(3600));
-        last.push(now);
-    }
-    if crate::presence::hold_reason(state_dir, chrono::Local::now().timestamp()).is_some() {
-        return;
+        if !crate::interrupt_budget::allow(state_dir, "tell", ts) {
+            return;
+        }
+        *last = Some(now);
     }
     let _ = std::process::Command::new("notify-send")
         .args([
@@ -71,21 +74,10 @@ pub fn tell(state_dir: &Path, action: &str) {
         .spawn();
 }
 
-/// Most notices an hour; more are only in the ledger and the brief.
-const TELL_PER_HOUR: usize = 6;
-
-/// Whether a notice is due, given when the earlier ones were shown: 8 seconds
-/// since the last, and under the hour's limit.
-fn tell_due(shown: &[std::time::Instant], now: std::time::Instant) -> bool {
-    let hour = std::time::Duration::from_secs(3600);
-    shown
-        .last()
-        .is_none_or(|l| now.duration_since(*l) >= std::time::Duration::from_secs(8))
-        && shown
-            .iter()
-            .filter(|t| now.duration_since(**t) < hour)
-            .count()
-            < TELL_PER_HOUR
+/// Whether a notice is due, given when the last one was shown: 8 seconds
+/// since the last (hourly and daily caps are checked in `interrupt_budget`).
+fn tell_due(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last.is_none_or(|l| now.duration_since(l) >= std::time::Duration::from_secs(8))
 }
 
 fn tell_text(action: &str) -> String {
@@ -529,13 +521,9 @@ mod tests {
     fn the_notice_is_throttled_and_short() {
         let now = std::time::Instant::now();
         let secs = std::time::Duration::from_secs;
-        assert!(tell_due(&[], now));
-        assert!(!tell_due(&[now], now + secs(3)));
-        assert!(tell_due(&[now], now + secs(9)));
-        // Six in the last hour is the limit; an hour later it opens again.
-        let six: Vec<_> = (0..6).map(|i| now + secs(i * 60)).collect();
-        assert!(!tell_due(&six, now + secs(600)));
-        assert!(tell_due(&six, now + secs(3 * 3600)));
+        assert!(tell_due(None, now));
+        assert!(!tell_due(Some(now), now + secs(3)));
+        assert!(tell_due(Some(now), now + secs(9)));
         let long = "x".repeat(500);
         assert!(tell_text(&long).len() < 250);
         assert!(tell_text("mkdir -p out").contains("mkdir -p out"));

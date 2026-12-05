@@ -16,9 +16,6 @@ const LOOP_AT: usize = 3;
 const LOOP_WINDOW: i64 = 600;
 /// A unit that failed is not announced again for this long (a loop is).
 const QUIET_FOR: i64 = 6 * 3600;
-/// Notices an hour, whatever fails (the ledger of incidents keeps everything).
-#[cfg(target_os = "linux")]
-const NOTICES_PER_HOUR: usize = 4;
 /// Lines kept in the incident file.
 const KEEP_LINES: usize = 300;
 
@@ -259,21 +256,15 @@ pub fn notice_text(unit: &str, verdict: Verdict) -> (String, String) {
     (title.to_string(), body)
 }
 
-/// Shows one notice, unless the person is on a call or quiet is on, or four
-/// went out in the last hour (the incident file keeps all of them).
+/// Shows one notice, unless the person is on a call or quiet is on, or the
+/// shared interruption budget refuses `kind` (the incident file keeps all of them).
 #[cfg(target_os = "linux")]
-pub fn notice(state_dir: &Path, title: &str, body: &str, now: i64) {
-    static SHOWN: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
+pub fn notice_kind(state_dir: &Path, kind: &str, title: &str, body: &str, now: i64) {
     if crate::presence::hold_reason(state_dir, now).is_some() {
         return;
     }
-    {
-        let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
-        shown.retain(|t| now - t < 3600);
-        if shown.len() >= NOTICES_PER_HOUR {
-            return;
-        }
-        shown.push(now);
+    if !crate::interrupt_budget::allow(state_dir, kind, now) {
+        return;
     }
     if let Ok(mut child) = std::process::Command::new("notify-send")
         .args(["--app-name=FRIDAY", "--expire-time=10000", "--"])
@@ -289,6 +280,12 @@ pub fn notice(state_dir: &Path, title: &str, body: &str, now: i64) {
             let _ = child.wait();
         });
     }
+}
+
+/// Shows one `unit-watch` notice under the shared interruption budget.
+#[cfg(target_os = "linux")]
+pub fn notice(state_dir: &Path, title: &str, body: &str, now: i64) {
+    notice_kind(state_dir, "unit-watch", title, body, now);
 }
 
 #[cfg(target_os = "linux")]

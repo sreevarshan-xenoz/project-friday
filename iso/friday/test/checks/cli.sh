@@ -258,6 +258,11 @@ if [[ "\$1" == cancel ]]; then
   [[ -n "\$HAVE_GOAL" ]] && { echo '{"accepted":true}'; exit 0; }
   echo "no goal is running" >&2; exit 1
 fi
+if [[ "\$1" == budget || "\$1" == mute || "\$1" == unmute ]]; then
+  printf 'friday-ctl-%s %s\n' "\$1" "\${*:2}" >> "$LOG"
+  echo "0 of 6 this hour, 0 of 20 today, muted: none"
+  exit 0
+fi
 if [[ "\$1" == context ]]; then
   printf 'friday-ctl-context %s\n' "\$*" >> "$LOG"
   [ -z "\${RECEIPT:-}" ] || { printf '{"receipt":"%s"}\n' "\$RECEIPT"; sleep 1; }
@@ -4673,6 +4678,45 @@ else
   ck_off=$(run_ck 2>&1) && ck_orc=0 || ck_orc=$?
   [ "$ck_orc" = 0 ] && pass "friday-ctl check exits 0 when setup-check switch is off" || fail "friday-ctl check off exit was $ck_orc"
   contains "check mentions setup-check switch when off" "$ck_off" "turned off"
+fi
+
+echo "interrupt-budget and mute"
+: >"$LOG.argv"; bash "$F" budget >/dev/null 2>&1
+contains "friday budget reaches friday-ctl" "$(cat "$LOG.argv")" "budget"
+: >"$LOG.argv"; bash "$F" mute tell >/dev/null 2>&1
+contains "friday mute reaches friday-ctl" "$(cat "$LOG.argv")" "mute tell"
+: >"$LOG.argv"; bash "$F" unmute tell >/dev/null 2>&1
+contains "friday unmute reaches friday-ctl" "$(cat "$LOG.argv")" "unmute tell"
+contains "budget is in help" "$(bash "$F" help 2>&1)" "friday budget"
+contains "mute is in help" "$(bash "$F" help 2>&1)" "friday mute"
+contains "interrupt-budget is in feature list" "$(bash "$F" feature list 2>&1)" "on   interrupt-budget"
+
+REAL_CTL="${FRIDAY_CTL_BIN:-$REPO_ROOT/target/debug/friday-ctl}"
+if [ ! -x "$REAL_CTL" ] || ! FRIDAY_STATE_FILE="$W/none/state.json" "$REAL_CTL" budget --bad 2>&1 | grep -q "Usage: friday budget"; then
+  skip "interrupt-budget real binary (build friday-ctl: cargo build -p friday-mobile --bin friday-ctl)"
+else
+  IB="$W/interrupt-budget"; rm -rf "$IB"; mkdir -p "$IB/bin" "$IB/home" "$IB/cfg/friday" "$IB/state/friday" "$IB/data"
+  ln -s "$REAL_CTL" "$IB/bin/friday-ctl"
+  ib_now=$(date +%s)
+  printf '{"timestamps":[%d,%d,%d],"muted":[]}\n' $((ib_now - 10800)) $((ib_now - 120)) $((ib_now - 60)) >"$IB/state/friday/interrupt-budget.json"
+  printf '%s\n' \
+    '{"ts":"2026-01-01T00:00:00Z","verb":"launch_app","params":{"x":"a"},"risk":"reversible","ok":true,"goal":"g1"}' \
+    '{"ts":"2026-01-01T00:00:01Z","verb":"switch_workspace","params":{"x":"b"},"risk":"reversible","ok":true,"goal":"g1"}' \
+    '{"ts":"2026-01-01T00:05:00Z","verb":"launch_app","params":{"x":"a"},"risk":"reversible","ok":true,"goal":"g2"}' \
+    '{"ts":"2026-01-01T00:05:01Z","verb":"switch_workspace","params":{"x":"b"},"risk":"reversible","ok":true,"goal":"g2"}' \
+    '{"ts":"2026-01-01T00:10:00Z","verb":"launch_app","params":{"x":"a"},"risk":"reversible","ok":true,"goal":"g3"}' \
+    '{"ts":"2026-01-01T00:10:01Z","verb":"switch_workspace","params":{"x":"b"},"risk":"reversible","ok":true,"goal":"g3"}' \
+    >"$IB/state/friday/actions.jsonl"
+  fib() { env -u FRIDAY_STATE_FILE -u FRIDAY_FEATURES_OFF HOME="$IB/home" XDG_CONFIG_HOME="$IB/cfg" XDG_STATE_HOME="$IB/state" XDG_DATA_HOME="$IB/data" PATH="$IB/bin:$PATH" bash "$F" "$@"; }
+  contains "budget shows counts from placeholder state" "$(fib budget)" "2 of 6 this hour, 3 of 20 today, muted: none"
+  contains "mute confirms kind" "$(fib mute routine-offer)" "Muted routine-offer."
+  contains "mute list shows counts and muted kind" "$(fib mute list)" "2 of 6 this hour, 3 of 20 today, muted: routine-offer"
+  quiet_offer=$(env -u FRIDAY_STATE_FILE -u FRIDAY_FEATURES_OFF HOME="$IB/home" XDG_CONFIG_HOME="$IB/cfg" XDG_STATE_HOME="$IB/state" XDG_DATA_HOME="$IB/data" "$REAL_CTL" routine suggest 2>&1)
+  [ -z "$quiet_offer" ] && pass "muted routine-offer path stays quiet" || fail "muted routine-offer still spoke: $quiet_offer"
+  contains "unmute confirms kind" "$(fib unmute routine-offer)" "Unmuted routine-offer."
+  restored_offer=$(env -u FRIDAY_STATE_FILE -u FRIDAY_FEATURES_OFF HOME="$IB/home" XDG_CONFIG_HOME="$IB/cfg" XDG_STATE_HOME="$IB/state" XDG_DATA_HOME="$IB/data" "$REAL_CTL" routine suggest 2>&1)
+  contains "unmute restores routine-offer path" "$restored_offer" "Keep them as a routine"
+  contains "budget reflects new proactive offer" "$(fib budget)" "3 of 6 this hour, 4 of 20 today, muted: none"
 fi
 
 finish

@@ -523,6 +523,13 @@ async fn routine(args: &[String]) -> std::process::ExitCode {
             if seen.lines().any(|l| l == key) {
                 return ExitCode::SUCCESS;
             }
+            if !friday_mobile::interrupt_budget::allow(
+                &audit,
+                "routine-offer",
+                chrono::Utc::now().timestamp(),
+            ) {
+                return ExitCode::SUCCESS;
+            }
             let _ = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -2071,6 +2078,15 @@ async fn main() -> std::process::ExitCode {
     // counts one explicit act (counts only, never content).
     if raw.first().map(String::as_str) == Some("quiet-hours") {
         return quiet_hours_cmd(&raw[1..]);
+    }
+    if raw.first().map(String::as_str) == Some("budget") {
+        return budget_cmd(&raw[1..]);
+    }
+    if raw.first().map(String::as_str) == Some("mute") {
+        return mute_cmd(&raw[1..], true);
+    }
+    if raw.first().map(String::as_str) == Some("unmute") {
+        return mute_cmd(&raw[1..], false);
     }
     if raw.first().map(String::as_str) == Some("quiet-learn") {
         if friday_mobile::features::on("learned-quiet") {
@@ -4391,6 +4407,77 @@ fn quiet_hours_cmd(args: &[String]) -> std::process::ExitCode {
                 ExitCode::from(2)
             }
         },
+    }
+}
+
+fn budget_cmd(args: &[String]) -> std::process::ExitCode {
+    use std::process::ExitCode;
+    if !friday_mobile::features::on("interrupt-budget") {
+        println!("The interruption budget is turned off (friday feature interrupt-budget on).");
+        return ExitCode::SUCCESS;
+    }
+    if !args.is_empty() {
+        eprintln!("Usage: friday budget");
+        return ExitCode::from(2);
+    }
+    let state = friday_mobile::shell_state::ShellState::default_path();
+    let dir = state.parent().unwrap_or(std::path::Path::new("."));
+    let now = chrono::Utc::now().timestamp();
+    println!(
+        "{}",
+        friday_mobile::interrupt_budget::status_line_in(dir, now)
+    );
+    ExitCode::SUCCESS
+}
+
+fn mute_cmd(args: &[String], mute: bool) -> std::process::ExitCode {
+    use friday_mobile::interrupt_budget as ib;
+    use std::process::ExitCode;
+    if !friday_mobile::features::on("interrupt-budget") {
+        println!("The interruption budget is turned off (friday feature interrupt-budget on).");
+        return ExitCode::SUCCESS;
+    }
+    let state = friday_mobile::shell_state::ShellState::default_path();
+    let dir = state.parent().unwrap_or(std::path::Path::new("."));
+    let now = chrono::Utc::now().timestamp();
+    if mute && args.first().map(String::as_str) == Some("list") && args.len() == 1 {
+        println!("{}", ib::status_line_in(dir, now));
+        return ExitCode::SUCCESS;
+    }
+    if args.len() != 1 {
+        if mute {
+            eprintln!("Usage: friday mute <kind|list>");
+        } else {
+            eprintln!("Usage: friday unmute <kind>");
+        }
+        return ExitCode::from(2);
+    }
+    let kind = args[0].as_str();
+    if ib::is_exempt(kind) {
+        eprintln!("{kind} is exempt from the interruption budget and cannot be muted.");
+        return ExitCode::from(2);
+    }
+    if !ib::is_known_kind(kind) && (mute || !ib::is_muted_in(dir, kind)) {
+        eprintln!(
+            "Unknown kind \"{kind}\". Try one of: {}",
+            ib::KINDS.join(", ")
+        );
+        return ExitCode::from(2);
+    }
+    let res = if mute {
+        ib::mute_in(dir, kind)
+    } else {
+        ib::unmute_in(dir, kind)
+    };
+    match res {
+        Ok(_) => {
+            println!("{} {kind}.", if mute { "Muted" } else { "Unmuted" });
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("Could not save that: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 

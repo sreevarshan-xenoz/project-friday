@@ -184,7 +184,13 @@ fn handle(dir: &std::path::Path, limiter: &mut Limiter, c: Crash) {
         return;
     }
     let body = sentence(package.as_ref(), update.as_ref(), &c.signal);
-    crate::unit_watch::notice(dir, &format!("{} crashed", c.name), &body, now);
+    crate::unit_watch::notice_kind(
+        dir,
+        "crash-watch",
+        &format!("{} crashed", c.name),
+        &body,
+        now,
+    );
 }
 
 /// Follows the journal until it ends; true if it ever ran.

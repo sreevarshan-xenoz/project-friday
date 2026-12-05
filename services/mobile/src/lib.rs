@@ -59,6 +59,7 @@ mod hardstop_matrix;
 pub mod hear;
 pub mod identity;
 pub mod import;
+pub mod interrupt_budget;
 pub mod jsonl;
 pub mod know;
 pub mod ledger;
