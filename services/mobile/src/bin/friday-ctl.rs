@@ -2353,10 +2353,9 @@ async fn main() -> std::process::ExitCode {
             .and_then(|d| d.parse().ok())
             .filter(|d| (1..=365).contains(d))
             .unwrap_or(1);
-        let since = chrono::Local::now().timestamp() - days * 86_400;
         println!(
             "{}",
-            friday_mobile::ledger::report(&friday_mobile::ledger::unasked(dir, since), days)
+            friday_mobile::ledger::report_in(dir, days, chrono::Local::now().timestamp())
         );
         return std::process::ExitCode::SUCCESS;
     }
