@@ -4250,6 +4250,11 @@ fn pet(args: &[String]) -> std::process::ExitCode {
         if !speak || friday_mobile::shell_state::quiet_on() {
             r.line = None;
         }
+        // Its own talk on a wake counts against the interruption budget; a
+        // reply to a touch does not.
+        if sub != "touch" {
+            r.line = life::unprompted(&dir, now, r.line);
+        }
         let gift = if friday_mobile::features::on("pet-eggs") {
             life::maybe_gift(&mut family, &l, now, now as u64)
         } else {
