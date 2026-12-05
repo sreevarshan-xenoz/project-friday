@@ -119,11 +119,15 @@ internal static class Elevation
     /// tray can exit first: through its task when administrator start-up is on,
     /// else the program itself.
     /// </summary>
-    public static void RestartSoon(Install install)
-    {
-        var start = Enabled()
+    /// <summary>The command line that starts FRIDAY the way it starts at sign-in.</summary>
+    public static string StartCommand(Install install) =>
+        Enabled()
             ? $"schtasks /Run /TN {ElevatedStart.TaskName}"
             : $"start \"\" \"{install.TrayExe}\"";
+
+    public static void RestartSoon(Install install)
+    {
+        var start = StartCommand(install);
         Process.Start(new ProcessStartInfo("cmd.exe", $"/c timeout /t 2 /nobreak >nul & {start}")
         {
             CreateNoWindow = true,

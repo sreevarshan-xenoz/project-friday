@@ -1592,6 +1592,7 @@ internal sealed class TrayContext : ApplicationContext
         }
         _settings = new SettingsWindow(_install, new SettingsActions(
             RestartDaemon: () => _daemon.Restart(),
+            QuitForUpdate: ExitThread,
             ChooseProvider: ChooseProvider,
             ConnectAccounts: () =>
             {
