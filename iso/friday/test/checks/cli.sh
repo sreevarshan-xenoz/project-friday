@@ -2805,6 +2805,13 @@ contains "undo: a closed window is said so" "$out" "That window is closed"
 printf '{"ts":"t","said":"x","kind":"window","args":["0xabc1","1\\" })"]}\n' >"$state/undo.jsonl"
 : >"$LOG"; out=$(bash "$F" undo || true)
 if grep -q "dispatch" "$LOG"; then fail "undo dispatched an odd workspace"; else pass "undo: an odd entry is refused"; fi
+printf '{"ts":"t","said":"x","kind":"mystery","args":[]}\n' >"$state/undo.jsonl"
+out=$(bash "$F" undo || true)
+contains "undo: an unknown kind says why it can't" "$out" "doesn't know how to undo"
+printf '{"ts":"t","said":"the volume change","kind":"sound","args":["0.3","1"]}\n' >"$state/undo.jsonl"
+printf '#!/bin/sh\n[ "$1" = set-mute ] && exit 1\nexit 0\n' >"$S/wpctl-fail"; cp "$S/wpctl" "$S/wpctl-ok"; cp "$S/wpctl-fail" "$S/wpctl"
+out=$(bash "$F" undo || true); cp "$S/wpctl-ok" "$S/wpctl"; rm -f "$S/wpctl-fail" "$S/wpctl-ok"
+contains "undo: a mute that won't go back is said as partly undone" "$out" "Partly undid the volume change: volume is back to 30%, but the mute"
 rm -f "$S/hyprctl" "$state/undo.jsonl"
 # Writers at once (the daemon does too): the lock keeps every entry.
 bash -c 'source <(sed -n "/^friday_undo_file() {/p;/^friday_undo_add() {/,/^}/p" "$1"); for i in 1 2 3 4 5 6 7 8; do friday_undo_add "w$i" sound 0.5 0 & done; wait' _ "$F"
