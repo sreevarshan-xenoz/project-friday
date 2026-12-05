@@ -59,7 +59,12 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
     use std::io::Write;
     if matches!(
         name,
-        "self-fix" | "power-profile" | "plain-language" | "hedged-first-answer" | "ai-companion"
+        "self-fix"
+            | "power-profile"
+            | "plain-language"
+            | "hedged-first-answer"
+            | "thinking-filler"
+            | "ai-companion"
     ) {
         let _ = std::fs::remove_file(config_dir.join(name));
     }

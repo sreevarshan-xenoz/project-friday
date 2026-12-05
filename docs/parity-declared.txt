@@ -93,6 +93,7 @@ standing-reversible in the tray list only (no Linux switch row yet)
 state-sounds in the tray list only (no Linux switch row yet)
 status-orb in the tray list only (no Linux switch row yet)
 task-recipes in the tray list only (no Linux switch row yet)
+thinking-filler not on Windows yet
 thread-compaction in the tray list only (no Linux switch row yet)
 timer-card not on Windows yet
 tree-trim in the tray list only (no Linux switch row yet)

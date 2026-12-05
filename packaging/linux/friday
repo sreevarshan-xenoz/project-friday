@@ -6931,6 +6931,7 @@ friday_local_ai_bench() {
 FRIDAY_FEATURES="whats-new|After an update, one card says what changed and which switches are new
 character|A fixed temperament (friday character dry, warm or terse) changes how answers are worded, never what is true or what FRIDAY may do
 hedged-first-answer|When a typed question gets no first words within 1.5 s, ask the next model too and keep whichever answers first; off until you turn it on
+thinking-filler|When you ask by voice and the first words take longer than about 3 seconds, FRIDAY says mm, checking once so you know it heard you; spoken answers must be on; off until you turn it on
 plain-language|Answers use short sentences, everyday words and no jargon, with a one-line explanation for any technical term they must use; off until you turn it on
 simple-mode|Plain-language answers without coding-agent, MCP, mission or trace surfaces (friday simple on); off until you turn it on
 reply-in-os-language|Answers come back in the language you asked in, or your OS locale's language when that is unclear and not English
@@ -7288,11 +7289,11 @@ friday_storage_size() {
 FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-holds-phone look-in pet-agents activity escalation-ladder agent-steer agent-takeover agent-resume agent-compare agent-handoff resume-capsule walk-away-card missions mission-card wait-parking guard task-recipes event-tasks ai-companion trace ask-timings usage-page command-ledger rehearsal research research-inbox self-card ledger trust-page daily-report"
 
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: self-fix, power-profile, plain-language, hedged-first-answer, ai-companion and simple-mode also need their own flag file.
+# What the Features list shows: self-fix, power-profile, plain-language, hedged-first-answer, thinking-filler, ai-companion and simple-mode also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|hedged-first-answer|ai-companion|simple-mode) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|hedged-first-answer|thinking-filler|ai-companion|simple-mode) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -7346,7 +7347,7 @@ friday_auto_disable_notices() {
         (( runs >= 5 && failed * 5 >= runs * 3 )) || continue
         (( prev_failed > prev_runs )) && prev_failed=$prev_runs
         (( prev_runs == 0 || prev_failed * 5 < prev_runs )) || continue
-        case "$feat" in self-fix|power-profile|plain-language|hedged-first-answer|ai-companion) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
+        case "$feat" in self-fix|power-profile|plain-language|hedged-first-answer|thinking-filler|ai-companion) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
         mkdir -p "$(dirname "$off_file")"
         ( umask 077
           [ ! -s "$off_file" ] || [ -z "$(tail -c1 "$off_file")" ] || printf '\n' >>"$off_file"
@@ -7379,18 +7380,18 @@ friday_feature_set() {
   cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
   case "$state" in
     on)
-      case "$name" in self-fix|power-profile|plain-language|hedged-first-answer|ai-companion) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|hedged-first-answer|thinking-filler|ai-companion) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
       [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; } ;;
     off)
       case "$name" in
-        self-fix|power-profile|plain-language|hedged-first-answer|ai-companion)
+        self-fix|power-profile|plain-language|hedged-first-answer|thinking-filler|ai-companion)
           rm -f "$cfg/$name" ;;
         *)
           mkdir -p "$(dirname "$f")"
           if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
       esac ;;
     disabled)
-      case "$name" in self-fix|power-profile|plain-language|hedged-first-answer|ai-companion) rm -f "$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|hedged-first-answer|thinking-filler|ai-companion) rm -f "$cfg/$name" ;; esac
       mkdir -p "$(dirname "$f")"
       if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
   esac
@@ -9109,9 +9110,20 @@ case "${1:-}" in
       else "$@" --stream >"$outf" 2>&1 &
       fi
       ctl=$!
-      local receipt_shown="" sent
+      local receipt_shown="" sent waited=0 filler_done=false
+      # Asked by voice, spoken answers on, and still no first words after
+      # about 3 seconds: one short "mm, checking" (switch thinking-filler,
+      # off until turned on). The answer's own speech replaces it.
+      local filler_ok=false
+      [ -n "${FRIDAY_SPOKEN:-}" ] && [ -z "${rewrite:-}" ] && [ -e "$(friday_speak_flag)" ] && friday_speak_ready \
+        && friday_feature_shown thinking-filler && filler_ok=true
       while kill -0 "$ctl" 2>/dev/null; do
         sleep 0.4
+        waited=$((waited + 1))
+        if $filler_ok && ! $filler_done && [ "$waited" -ge 7 ]; then
+          filler_done=true
+          grep -q '^{"partial"' "$outf" 2>/dev/null || friday-ctl say "mm, checking" >/dev/null 2>&1 &
+        fi
         # What the daemon sent with a screen ask, before the first word (the
         # latest: a screenshot after the text got no answer replaces it).
         if friday_feature_on capture-receipt \
