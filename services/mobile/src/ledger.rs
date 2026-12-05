@@ -56,26 +56,113 @@ pub fn unasked(state_dir: &Path, since: i64) -> Vec<Entry> {
         .collect()
 }
 
-/// The list for `friday ledger`.
+/// Which entries failed: `did_not_complete` lines in the log take out the
+/// latest matching entry each, as the phone's feed does (`undo_feed`).
+fn failed_flags(state_dir: &Path, entries: &[Entry]) -> Vec<bool> {
+    let text = tail_of(&state_dir.join(crate::action_log::FILE));
+    let mut failed: std::collections::HashMap<(String, String), usize> = Default::default();
+    for v in text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["verb"] == "did_not_complete")
+    {
+        let key = (
+            v["tool"].as_str().unwrap_or("").to_string(),
+            v["action"].as_str().unwrap_or("").to_string(),
+        );
+        *failed.entry(key).or_insert(0) += 1;
+    }
+    let mut flags = vec![false; entries.len()];
+    for (i, e) in entries.iter().enumerate().rev() {
+        if let Some(n) = failed.get_mut(&(e.tool.clone(), e.action.clone())) {
+            if *n > 0 {
+                *n -= 1;
+                flags[i] = true;
+            }
+        }
+    }
+    flags
+}
+
+/// The list for `friday ledger`, with how many failed and can be undone.
+pub fn report_in(state_dir: &Path, days: i64, now: i64) -> String {
+    let entries = unasked(state_dir, now - days * 86_400);
+    let failed = failed_flags(state_dir, &entries);
+    let since = entries.first().map_or(now, |e| e.at);
+    let undoable = crate::undo_feed::undoable_since(state_dir, since);
+    render(&entries, &failed, undoable, days, now)
+}
+
+/// The list without failure or undo information (the brief).
 pub fn report(entries: &[Entry], days: i64) -> String {
+    render(
+        entries,
+        &vec![false; entries.len()],
+        0,
+        days,
+        chrono::Utc::now().timestamp(),
+    )
+}
+
+fn render(entries: &[Entry], failed: &[bool], undoable: usize, days: i64, now: i64) -> String {
     if entries.is_empty() {
         return format!(
             "Nothing was done without asking in the last {days} day(s). (It happens at friday autonomy act.)"
         );
     }
+    let local =
+        |at: i64| chrono::DateTime::from_timestamp(at, 0).map(|t| t.with_timezone(&chrono::Local));
+    let n = entries.len();
     let mut out = format!(
-        "{} thing(s) done without asking in the last {days} day(s):\n",
-        entries.len()
+        "{n} thing{} done without asking in the last {}",
+        if n == 1 { "" } else { "s" },
+        if days == 1 {
+            "day".to_string()
+        } else {
+            format!("{days} days")
+        }
     );
-    for e in entries {
-        let when = chrono::DateTime::from_timestamp(e.at, 0)
-            .map(|t| {
-                t.with_timezone(&chrono::Local)
-                    .format(if days > 1 { "%a %d %b %H:%M" } else { "%H:%M" })
-                    .to_string()
-            })
-            .unwrap_or_default();
-        out.push_str(&format!("  {when}  {}: {}\n", e.tool, e.action));
+    let nfailed = failed.iter().filter(|f| **f).count();
+    if nfailed > 0 {
+        out.push_str(&format!(", {nfailed} failed"));
+    }
+    if undoable > 0 {
+        out.push_str(&format!(", {undoable} can be undone"));
+    }
+    out.push_str(":\n");
+    let today = local(now).map(|t| t.date_naive());
+    let mut i = 0;
+    while i < n {
+        let day = local(entries[i].at).map(|t| t.date_naive());
+        let mut j = i;
+        while j < n && local(entries[j].at).map(|t| t.date_naive()) == day {
+            j += 1;
+        }
+        let mut rows: Vec<usize> = (i..j).collect();
+        rows.sort_by_key(|&k| !failed[k]); // stable: failed first, then in order
+        let nf = rows.iter().filter(|&&k| failed[k]).count();
+        let name = match (day, today) {
+            (Some(d), Some(t)) if d == t => "Today".to_string(),
+            (Some(d), Some(t)) if t.pred_opt() == Some(d) => "Yesterday".to_string(),
+            (Some(d), _) => d.format("%a %d %b").to_string(),
+            _ => String::new(),
+        };
+        if nf > 0 {
+            out.push_str(&format!("{name} ({nf} failed)\n"));
+        } else {
+            out.push_str(&format!("{name}\n"));
+        }
+        for k in rows {
+            let e = &entries[k];
+            let when = local(e.at)
+                .map(|t| {
+                    t.format(if days > 1 { "%a %d %b %H:%M" } else { "%H:%M" })
+                        .to_string()
+                })
+                .unwrap_or_default();
+            out.push_str(&format!("  {when}  {}: {}\n", e.tool, e.action));
+        }
+        i = j;
     }
     out.push_str("Files it wrote can be put back: friday undo.");
     out
@@ -210,6 +297,96 @@ mod tests {
     #[test]
     fn nothing_done_says_so() {
         assert!(report(&[], 2).contains("Nothing was done without asking"));
+    }
+
+    fn ts(day: u32, h: u32) -> i64 {
+        use chrono::TimeZone;
+        chrono::Local
+            .with_ymd_and_hms(2026, 12, day, h, 0, 0)
+            .unwrap()
+            .timestamp()
+    }
+
+    fn log_at(d: &Path, verb: &str, tool: &str, action: &str, at: i64) {
+        let t = chrono::DateTime::from_timestamp(at, 0)
+            .unwrap()
+            .to_rfc3339();
+        crate::action_log::append(
+            d,
+            &serde_json::json!({"ts": t, "verb": verb, "tool": tool, "action": action}),
+        );
+    }
+
+    #[test]
+    fn header_counts_failed_and_undoable_and_rows_are_grouped_by_day() {
+        let d = dir();
+        let file = d.join("out.txt");
+        std::fs::write(&file, "hello").unwrap();
+        let sum: String = <sha2::Sha256 as sha2::Digest>::digest(b"hello")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let action = format!("write {}", file.display());
+        std::fs::write(
+            d.join("undo.jsonl"),
+            format!(
+                "{{\"kind\":\"file\",\"ts\":1,\"args\":[{:?},\"\",\"{sum}\"]}}\n",
+                file.display().to_string()
+            ),
+        )
+        .unwrap();
+        log_at(&d, "did_without_asking", "terminal", "mkdir a", ts(2, 9));
+        log_at(&d, "did_without_asking", "terminal", "rm-ish b", ts(4, 8));
+        log_at(&d, "did_not_complete", "terminal", "rm-ish b", ts(4, 8));
+        log_at(&d, "did_without_asking", "terminal", "touch c", ts(4, 9));
+        log_at(
+            &d,
+            "did_without_asking",
+            "filesystem.write",
+            &action,
+            ts(4, 10),
+        );
+        let now = ts(4, 12);
+        let out = report_in(&d, 3, now);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines[0],
+            "4 things done without asking in the last 3 days, 1 failed, 1 can be undone:"
+        );
+        let two_days_ago = chrono::DateTime::from_timestamp(ts(2, 9), 0)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%a %d %b")
+            .to_string();
+        assert_eq!(lines[1], two_days_ago);
+        assert!(lines[2].ends_with("terminal: mkdir a"));
+        assert_eq!(lines[3], "Today (1 failed)");
+        // Failed first, the rest in order, rows keep their old text.
+        assert!(lines[4].starts_with("  ") && lines[4].ends_with("  terminal: rm-ish b"));
+        assert!(lines[5].ends_with("  terminal: touch c"));
+        assert!(lines[6].ends_with(&format!("  filesystem.write: {action}")));
+        assert!(lines[7].starts_with("Files it wrote"));
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn yesterday_is_named_and_a_clean_day_has_no_failure_note() {
+        let entries = vec![
+            Entry {
+                at: ts(3, 9),
+                tool: "t".into(),
+                action: "a".into(),
+            },
+            Entry {
+                at: ts(4, 9),
+                tool: "t".into(),
+                action: "b".into(),
+            },
+        ];
+        let out = render(&entries, &[false, false], 0, 1, ts(4, 12));
+        assert!(out.starts_with("2 things done without asking in the last day:\nYesterday\n"));
+        assert!(out.contains("\nToday\n"));
+        assert!(!out.contains("failed") && !out.contains("undone"));
     }
 
     #[test]

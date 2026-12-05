@@ -282,6 +282,22 @@ pub(crate) fn count_since_with(state_dir: &Path, since_unix: i64, enabled: bool)
         .count()
 }
 
+/// How many entries since `since` (unix seconds) can still be undone.
+pub fn undoable_since(state_dir: &Path, since: i64) -> usize {
+    let records = file_undo_records(state_dir);
+    let mut used = HashSet::new();
+    let mut n = 0;
+    for a in recent_actions(state_dir, usize::MAX) {
+        if let Some(rec) = find_matching_undo(state_dir, &records, &used, &a) {
+            used.insert(rec.line_idx);
+            if a.ts >= since {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 /// Reads the last [`MAX_ENTRIES`] things FRIDAY did on its own from `state_dir`.
 pub fn read(state_dir: &Path, now: i64) -> Feed {
     read_with(state_dir, now, crate::features::on(FEATURE))
