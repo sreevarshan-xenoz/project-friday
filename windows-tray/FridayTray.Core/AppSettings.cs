@@ -217,6 +217,7 @@ public static class AppSettings
         ("mentions", "@file <path> in a question sends that file's text with it (a document, a PDF or a text file)"),
         ("screen-secret-check", "No screenshot leaves when the window shows a key or password (its text is checked here first)"),
         ("update-check", "Tell me when a newer FRIDAY is out (asks GitHub once a minute after sign-in)"),
+        ("hedged-first-answer", "A slow typed question (no first words in 1.5 s) is also asked of the next free or local model, and the faster answer wins; that second model also sees the question; never for private mode, the screen, a selection, a page or a question with attached text; on by default"),
         ("update-rollback", "Go back to the version I had when an update doesn't start properly"),
         ("wrong-button", "\"That was wrong\" on answers (keeps how it was asked and answered, no text)"),
         ("couldnt-check", "Say when an answer comes from general knowledge, with nothing on this computer checked"),
