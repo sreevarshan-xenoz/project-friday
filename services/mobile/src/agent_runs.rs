@@ -444,12 +444,7 @@ fn write_answer(dir: &Path, id: &str, answer: &str) -> Result<(), String> {
 /// Tells the person something about a run, best effort.
 fn notify(title: &str, body: &str) {
     if cfg!(target_os = "linux") {
-        let _ = std::process::Command::new("notify-send")
-            .args(["--app-name=FRIDAY", title, body])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+        crate::notify::send(&["--app-name=FRIDAY", "--"], title, body);
     }
 }
 

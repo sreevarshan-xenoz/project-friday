@@ -221,6 +221,10 @@ pub(crate) fn text_with(
         lines.push(line);
     }
 
+    if let Some(line) = crate::notify::brief_line(state_dir) {
+        lines.push(line);
+    }
+
     if let Some(line) = crate::disk_full::brief_line() {
         lines.push(line);
     }

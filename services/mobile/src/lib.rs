@@ -73,6 +73,7 @@ pub mod mcp_servers;
 pub mod memory_refusals;
 pub mod model_jobs;
 pub mod net_ladder;
+pub mod notify;
 pub mod offline_proof;
 pub mod page_read;
 pub mod page_watch;

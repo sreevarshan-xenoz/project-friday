@@ -380,12 +380,7 @@ fn log(dir: &Path, mut event: Value) {
 
 fn notify(title: &str, body: &str) {
     if cfg!(target_os = "linux") {
-        let _ = std::process::Command::new("notify-send")
-            .args(["--app-name=FRIDAY", title, body])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+        crate::notify::send(&["--app-name=FRIDAY", "--"], title, body);
     }
 }
 

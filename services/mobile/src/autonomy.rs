@@ -60,18 +60,11 @@ pub fn tell(state_dir: &Path, action: &str) {
         }
         *last = Some(now);
     }
-    let _ = std::process::Command::new("notify-send")
-        .args([
-            "--app-name=FRIDAY",
-            "--expire-time=6000",
-            "--",
-            "FRIDAY did this",
-        ])
-        .arg(tell_text(action))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    crate::notify::send(
+        &["--app-name=FRIDAY", "--expire-time=6000", "--"],
+        "FRIDAY did this",
+        &tell_text(action),
+    );
 }
 
 /// Whether a notice is due, given when the last one was shown: 8 seconds
