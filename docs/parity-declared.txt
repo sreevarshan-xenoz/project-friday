@@ -73,6 +73,7 @@ propose-memories in the tray list only (no Linux switch row yet)
 question-card in the tray list only (no Linux switch row yet)
 quick-transforms in the tray list only (no Linux switch row yet)
 quiet-delivery in the tray list only (no Linux switch row yet)
+quiet-preset not on Windows yet
 research in the tray list only (no Linux switch row yet)
 research-inbox in the tray list only (no Linux switch row yet)
 retention in the tray list only (no Linux switch row yet)

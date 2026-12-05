@@ -4524,6 +4524,56 @@ fsimple feature simple-mode off >/dev/null
 contains "feature simple-mode off restores preset" "$(fsimple simple status)" "Simple mode: off"
 contains "missions restored via feature simple-mode off" "$(fsimple feature missions status)" "missions: on"
 
+echo "friday quiet preset"
+QP="$W/quiet-preset"; rm -rf "$QP"; mkdir -p "$QP/home" "$QP/cfg/friday" "$QP/state/friday"
+fquiet() { HOME="$QP/home" XDG_CONFIG_HOME="$QP/cfg" XDG_STATE_HOME="$QP/state" bash "$F" "$@"; }
+contains "quiet starts off" "$(fquiet quiet-preset status)" "Quiet preset: off"
+contains "quiet-preset is listed off by default" "$(fquiet feature list)" "off  quiet-preset"
+contains "quiet is in the help" "$(fquiet help 2>&1)" "friday quiet-preset"
+contains "quiet help says trust and hard stops stay" "$(fquiet help 2>&1)" "trust, autonomy and hard stops unchanged"
+refuse "quiet-preset refuses unknown subcommand" fquiet quiet-preset bogus
+fquiet feature pet-speech off >/dev/null
+fquiet quiet-preset on >/dev/null
+contains "quiet status says on" "$(fquiet quiet-preset status)" "Quiet preset: on"
+contains "quiet-preset feature says on" "$(fquiet feature quiet-preset status)" "quiet-preset: on"
+contains "quiet turns daily-report off" "$(fquiet feature daily-report status)" "daily-report: off"
+contains "quiet turns state-sounds off" "$(fquiet feature state-sounds status)" "state-sounds: off"
+contains "quiet turns meeting-heads-up off" "$(fquiet feature meeting-heads-up status)" "meeting-heads-up: off"
+contains "quiet leaves panic-key on" "$(fquiet feature panic-key status)" "panic-key: on"
+contains "quiet leaves agent-firewall on" "$(fquiet feature agent-firewall status)" "agent-firewall: on"
+contains "quiet leaves instant-answers (an ask feature) as it was" "$(fquiet feature instant-answers status)" "instant-answers: on"
+if grep -q '^pet-speech=' "$QP/cfg/friday/quiet-preset"; then fail "quiet recorded a switch the person had already turned off"; else pass "quiet does not record an already-off switch"; fi
+fquiet quiet-preset off >/dev/null
+contains "quiet off says off" "$(fquiet quiet-preset status)" "Quiet preset: off"
+[ ! -e "$QP/cfg/friday/quiet-preset" ] && pass "quiet off removes its saved list" || fail "quiet-preset file remained after off"
+contains "quiet off restores daily-report" "$(fquiet feature daily-report status)" "daily-report: on"
+contains "quiet off restores state-sounds" "$(fquiet feature state-sounds status)" "state-sounds: on"
+contains "quiet off leaves the hand-disabled pet-speech off" "$(fquiet feature pet-speech status)" "pet-speech: off"
+fquiet quiet-preset on >/dev/null
+fquiet feature daily-report on >/dev/null
+fquiet feature state-sounds on >/dev/null
+contains "quiet status shows Custom after a manual change" "$(fquiet quiet-preset status)" "Custom: 2 of the switches Quiet turned off were turned back on by you"
+fquiet quiet-preset off >/dev/null
+fquiet feature missions off >/dev/null
+fquiet simple on >/dev/null
+fquiet quiet-preset on >/dev/null
+fquiet simple off >/dev/null
+contains "simple off leaves quiet's switches off" "$(fquiet feature state-sounds status)" "state-sounds: off"
+fquiet quiet-preset off >/dev/null
+contains "both presets: quiet off restored its switch" "$(fquiet feature state-sounds status)" "state-sounds: on"
+contains "both presets: missions stays as the person left it" "$(fquiet feature missions status)" "missions: off"
+# The list never holds a safety or privacy switch, nor one Auto-disable protects.
+qlist=$(sed -n 's/^FRIDAY_QUIET_OFF="\(.*\)"$/\1/p' "$F")
+qprot=$(sed -n '/^friday_auto_disable_protected()/,/return 0 ;;/p' "$F" | grep -oE '[a-z][a-z0-9-]+' | grep -vxE 'friday_auto_disable_protected|case|return|in')
+qbad=""
+for n in $qlist; do
+  for x in tell-as-it-happens promises continuity-note panic-key panic-drill agent-firewall always-allow action-check evidence-labels capture-receipt egress-receipt typed-confirm voice-confirm screen-secret-check blank-secret-fields key-check config-guard undo-file-writes interrupt-budget stall-notice daemon-watchdog auto-disable-features log-chain ledger trust-page notices $qprot; do
+    [ "$n" != "$x" ] || qbad="$qbad $n"
+  done
+  case "$n" in *confirm*|*consent*|mask-*|secret-*|sensitive-*) qbad="$qbad $n" ;; esac
+done
+[ -n "$qlist" ] && [ -z "$qbad" ] && pass "quiet list holds no safety, privacy or protected switch" || fail "quiet list holds protected switches:$qbad"
+
 echo "proxy"
 px_home="$W/proxy-home"; px_env="$px_home/.config/friday/friday.env"
 px_cli() { HOME="$px_home" XDG_STATE_HOME="" XDG_CONFIG_HOME="" bash "$F" proxy "$@"; }

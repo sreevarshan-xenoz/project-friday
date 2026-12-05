@@ -231,6 +231,7 @@ Autonomous Agent & Cognitive Loop:
                                    Ask about the screen with the window's text, not a screenshot
   friday phone [status|on|off|send [thread]] Pair a phone with FRIDAY Mobile; send it the last answer or this conversation
   friday simple [on|off|status]    Plain-language answers with developer switches turned off (off puts them back)
+  friday quiet-preset [on|off|status]  FRIDAY stops volunteering: pet, nudges, suggestions and sounds off (asks still answered; trust, autonomy and hard stops unchanged; off puts back only what it turned off)
   friday phone devices|unpair <phone>  The paired phones, last heard from; cut one off
   friday helper [status|enable|disable]
                                    System helper for package updates and installs
@@ -6934,6 +6935,7 @@ hedged-first-answer|When a typed question gets no first words within 1.5 s, ask 
 thinking-filler|When you ask by voice and the first words take longer than about 3 seconds, FRIDAY says mm, checking once so you know it heard you; spoken answers must be on; off until you turn it on
 plain-language|Answers use short sentences, everyday words and no jargon, with a one-line explanation for any technical term they must use; off until you turn it on
 simple-mode|Plain-language answers without coding-agent, MCP, mission or trace surfaces (friday simple on); off until you turn it on
+quiet-preset|FRIDAY stops volunteering things: pet, nudges, reports, suggestions and sounds are turned off, asks still work and safety, trust and hard stops are unchanged (friday quiet-preset on); off until you turn it on
 reply-in-os-language|Answers come back in the language you asked in, or your OS locale's language when that is unclear and not English
 ai-companion|Optional AI companions (riko, airi, utsuwa; plus a docs link for vtuber); may talk to online services using your own keys; off until you turn it on
 continuity-note|The brief says once when FRIDAY's model or voice changed since last time, and that your memory is intact
@@ -7289,12 +7291,19 @@ friday_storage_size() {
 # standing-reversible) are never touched.
 FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-holds-phone look-in pet-agents activity escalation-ladder agent-steer agent-takeover agent-resume agent-compare agent-handoff resume-capsule walk-away-card missions mission-card wait-parking guard task-recipes event-tasks ai-companion trace ask-timings usage-page command-ledger rehearsal research research-inbox self-card ledger trust-page daily-report"
 
+# Switches turned off by the Quiet preset (`friday quiet-preset on`): things FRIDAY volunteers
+# (pet, nudges, reports, suggestion chips) and cosmetic motion and sounds.
+# Never a safety or privacy switch, never trust, autonomy or a hard stop. Never the notices that
+# tell you what FRIDAY did unasked or owes you (tell-as-it-happens, promises, continuity-note):
+# acting without telling is not quiet, it is silent.
+FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
+
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: self-fix, power-profile, plain-language, hedged-first-answer, thinking-filler, ai-companion and simple-mode also need their own flag file.
+# What the Features list shows: self-fix, power-profile, plain-language, hedged-first-answer, thinking-filler, ai-companion, simple-mode and quiet-preset also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|hedged-first-answer|thinking-filler|ai-companion|simple-mode) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|hedged-first-answer|thinking-filler|ai-companion|simple-mode|quiet-preset) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -7459,6 +7468,61 @@ friday_simple() {
       return 1 ;;
   esac
 }
+friday_quiet() {
+  local cfg flag f tmp name prev back=0
+  cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
+  flag="$cfg/quiet-preset"
+  f=$(friday_features_file)
+  case "${1:-status}" in
+    on)
+      [ ! -f "$f" ] || { grep -vxF -- quiet-preset "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; }
+      if [ -e "$flag" ]; then
+        echo "Quiet preset: on."
+        return 0
+      fi
+      mkdir -p "$cfg"
+      tmp=$(mktemp "$flag.XXXXXX")
+      for name in $FRIDAY_QUIET_OFF; do
+        friday_auto_disable_protected "$name" && continue
+        if friday_feature_shown "$name"; then
+          printf '%s\n' "$name=on" >>"$tmp"
+          friday_feature_set "$name" off
+        fi
+      done
+      mv -f "$tmp" "$flag"
+      echo "Quiet preset: on." ;;
+    off)
+      [ ! -f "$f" ] || { grep -vxF -- quiet-preset "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; }
+      if [ ! -e "$flag" ]; then
+        echo "Quiet preset: off."
+        return 0
+      fi
+      while IFS='=' read -r name prev; do
+        [ -n "$name" ] || continue
+        friday_feature_shown "$name" || friday_feature_set "$name" "$prev"
+      done <"$flag"
+      rm -f "$flag"
+      echo "Quiet preset: off." ;;
+    status)
+      if friday_feature_shown quiet-preset; then
+        echo "Quiet preset: on"
+        if [ -s "$flag" ]; then
+          while IFS='=' read -r name prev; do
+            [ -n "$name" ] || continue
+            ! friday_feature_shown "$name" || back=$((back + 1))
+          done <"$flag"
+        fi
+        if [ "$back" -gt 0 ]; then
+          echo "Custom: $back of the switches Quiet turned off were turned back on by you"
+        fi
+      else
+        echo "Quiet preset: off (friday quiet-preset on)"
+      fi ;;
+    *)
+      echo "Usage: friday quiet-preset [on|off|status]" >&2
+      return 1 ;;
+  esac
+}
 friday_feature() {
   local name what
   case "${1:-list}" in
@@ -7475,6 +7539,8 @@ friday_feature() {
         on)
           if [ "$name" = simple-mode ]; then
             friday_simple on >/dev/null
+          elif [ "$name" = quiet-preset ]; then
+            friday_quiet on >/dev/null
           else
             friday_feature_set "$name" on
             friday_auto_disable_mark_reenabled "$name"
@@ -7483,6 +7549,8 @@ friday_feature() {
         off)
           if [ "$name" = simple-mode ]; then
             friday_simple off >/dev/null
+          elif [ "$name" = quiet-preset ]; then
+            friday_quiet off >/dev/null
           else
             friday_feature_set "$name" disabled
           fi
@@ -9991,6 +10059,10 @@ $offer"
   simple)
     shift
     friday_simple "$@"
+    ;;
+  quiet-preset)
+    shift
+    friday_quiet "$@"
     ;;
   always-allow)
     shift
