@@ -85,6 +85,7 @@ On both: 18 of 129.
 | question-card | - | yes | in the tray list only (no Linux switch row yet) |
 | quick-transforms | - | yes | in the tray list only (no Linux switch row yet) |
 | quiet-delivery | - | yes | in the tray list only (no Linux switch row yet) |
+| rehearse-preview | yes | - | not on Windows yet |
 | reply-in-os-language | yes | yes |  |
 | research | - | yes | in the tray list only (no Linux switch row yet) |
 | research-inbox | - | yes | in the tray list only (no Linux switch row yet) |

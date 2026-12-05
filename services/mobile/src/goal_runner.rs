@@ -77,6 +77,8 @@ pub(crate) struct ConfirmationGate {
     /// The action allowed without asking just now (tool, action), until its
     /// result is known: a failure then goes in the log (`finish_auto`).
     pub(crate) auto: Option<(String, String)>,
+    /// Private mode: local previews stay fine, nothing extra goes to the phone.
+    pub(crate) private_mode: bool,
 }
 
 impl ConfirmationGate {
@@ -185,10 +187,44 @@ impl ConfirmationGate {
             return Ok(());
         }
         if self.pending.is_none() {
+            let rehearse_preview = crate::features::on("rehearse-preview");
             let preview = if crate::features::on("action-check") {
-                preview
+                if rehearse_preview {
+                    let est = crate::rehearsal::action_estimate(tool, exact_action);
+                    match (preview, est) {
+                        (Some(p), Some(e)) => Some(format!("{p}\n{e}")),
+                        (Some(p), None) => Some(p),
+                        (None, Some(e)) => Some(e),
+                        (None, None) => None,
+                    }
+                } else {
+                    preview
+                }
             } else {
                 None
+            };
+            let is_private = self.private_mode
+                || std::env::var("FRIDAY_PRIVATE")
+                    .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            let stop = match (stop, rehearse_preview && !is_private, preview.as_deref()) {
+                (Some(s), true, Some(p))
+                    if tool != "filesystem.write"
+                        && s.details.len() + 2 <= crate::stop_detail::MAX_DETAIL_LINES =>
+                {
+                    let mut extra = p
+                        .lines()
+                        .skip_while(|l| !l.starts_with("Estimate:"))
+                        .peekable();
+                    if extra.peek().is_some() {
+                        let mut combined: Vec<&str> =
+                            s.details.iter().map(String::as_str).collect();
+                        combined.extend(extra);
+                        Some(crate::stop_detail::StopDetail::new(s.kind, combined))
+                    } else {
+                        Some(s)
+                    }
+                }
+                (s, _, _) => s,
             };
             self.pending = Some(crate::shell_state::NeedConfirmation {
                 tool: tool.to_string(),
@@ -373,7 +409,17 @@ impl Tool for FilesystemCapabilityTool {
             let content_str = params.get("content").and_then(|v| v.as_str());
             let content_len = content_str.map(|c| c.len());
             let preview = if crate::features::on("action-check") {
-                Some(file_write_preview(std::path::Path::new(path), content_len))
+                let mut text = file_write_preview(std::path::Path::new(path), content_len);
+                if crate::features::on("rehearse-preview") {
+                    if let Some(est) = crate::rehearsal::file_write_estimate(
+                        std::path::Path::new(path),
+                        content_str,
+                    ) {
+                        text.push('\n');
+                        text.push_str(&est);
+                    }
+                }
+                Some(text)
             } else {
                 None
             };
@@ -2160,6 +2206,7 @@ impl GoalRunner {
 
     pub fn with_private_mode(mut self, enabled: bool) -> Self {
         self.private_mode = enabled;
+        self.confirmation_gate.lock().unwrap().private_mode = enabled;
         self.remember_private
             .store(enabled, std::sync::atomic::Ordering::SeqCst);
         self
@@ -2276,15 +2323,18 @@ impl GoalRunner {
         observer: Option<Observer>,
     ) -> Self {
         let workspace = CognitiveBlackboard::new();
-        let confirmation_gate = Arc::new(Mutex::new(ConfirmationGate::default()));
+        let private_mode = std::env::var("FRIDAY_PRIVATE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        let confirmation_gate = Arc::new(Mutex::new(ConfirmationGate {
+            private_mode,
+            ..Default::default()
+        }));
         let mut executive = Executive::new().with_investigation_engine(investigation);
         if let Some(observer) = observer {
             executive = executive.with_observer(observer);
         }
         let remember_refusals = Arc::new(Mutex::new(None));
-        let private_mode = std::env::var("FRIDAY_PRIVATE")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
         let remember_private = Arc::new(std::sync::atomic::AtomicBool::new(private_mode));
         if let Some(journal) = &journal {
             // One journal, one memory: seed the Executive's episode store from
@@ -6734,13 +6784,12 @@ mod tests {
             drive_goal_event(&bus, &mut rx, json!({ "goal": "git status" })).await;
 
         assert_eq!(terminal.kind, "goal.failed");
-        assert_eq!(
-            terminal.payload["needs_confirmation"],
-            json!({
-                "tool": "terminal",
-                "action": "git status"
-            })
-        );
+        let nc = &terminal.payload["needs_confirmation"];
+        assert_eq!(nc["tool"], "terminal");
+        assert_eq!(nc["action"], "git status");
+        let preview = nc["preview"].as_str().expect("terminal preview set");
+        assert!(preview.starts_with("Estimate:\n"), "{preview}");
+        assert!(preview.contains("run the command: git status"), "{preview}");
         assert_eq!(terminal.payload["error"], "Confirm to run: git status");
     }
 
@@ -6863,13 +6912,11 @@ mod tests {
         .await;
 
         assert_eq!(terminal.kind, "goal.failed");
-        assert_eq!(
-            terminal.payload["needs_confirmation"],
-            json!({
-                "tool": "terminal",
-                "action": "git status"
-            })
-        );
+        let nc = &terminal.payload["needs_confirmation"];
+        assert_eq!(nc["tool"], "terminal");
+        assert_eq!(nc["action"], "git status");
+        let preview = nc["preview"].as_str().expect("terminal preview set");
+        assert!(preview.starts_with("Estimate:\n"), "{preview}");
         assert_eq!(terminal.payload["error"], "Confirm to run: git status");
     }
 
@@ -9084,5 +9131,89 @@ mod tests {
             .any(|r| r.category == crate::memory_refusals::RefusalReason::Secret));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn write_file_confirmation_shows_bounded_diff_without_writing() {
+        let dir = std::env::temp_dir().join(format!(
+            "friday-write-preview-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.txt");
+        std::fs::write(&file, "line1\nold_val\nline3\n").unwrap();
+
+        let gate: Arc<Mutex<ConfirmationGate>> = Arc::default();
+        let tool = FilesystemCapabilityTool {
+            adapter: FilesystemAdapter::new(),
+            gate: gate.clone(),
+        };
+        let mut action = Action::single("write config.txt", Capability::WriteFile, "g-write");
+        action.parameters = json!({
+            "path": file.to_string_lossy(),
+            "content": "line1\nnew_val\nline3\n"
+        });
+        let res = tool.execute(&action, &ExecutionContext::default()).await;
+        assert!(!res.success);
+        // Never writes anything while asking.
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "line1\nold_val\nline3\n"
+        );
+        let pending = gate.lock().unwrap().pending.clone().expect("pending");
+        let preview = pending.preview.expect("preview set");
+        assert!(preview.contains("Replaces "), "{preview}");
+        assert!(preview.contains("Estimate of the change:\n"), "{preview}");
+        assert!(preview.contains("-old_val"), "{preview}");
+        assert!(preview.contains("+new_val"), "{preview}");
+        let stop = pending.stop.expect("overwrite stop detail");
+        assert!(stop.details.len() <= crate::stop_detail::MAX_DETAIL_LINES);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hard_stop_cap_and_private_mode_bound_phone_stop_detail() {
+        // Hard-stop command with 2 stop lines gets estimate lines up to the 4-line cap.
+        let mut gate = ConfirmationGate::default();
+        assert!(gate
+            .check_or_record("terminal", "sudo pacman -S jq")
+            .is_err());
+        let pending = gate.pending.expect("pending");
+        assert!(pending.preview.as_deref().unwrap().contains("Estimate:\n"));
+        let stop = pending.stop.expect("stop");
+        assert!(stop.details.len() <= crate::stop_detail::MAX_DETAIL_LINES);
+        assert!(stop.details.iter().any(|l| l == "Estimate:"));
+
+        // A delete: the card may or may not have room for estimate lines
+        // (they are added only when they fit), but never goes past the cap.
+        let mut at_cap = ConfirmationGate::default();
+        assert!(at_cap.check_or_record("terminal", "rm -rf build").is_err());
+        let stop_cap = at_cap.pending.expect("pending").stop.expect("stop");
+        assert!(stop_cap.details.len() <= crate::stop_detail::MAX_DETAIL_LINES);
+
+        // Private mode: local preview keeps Estimate:, phone stop does NOT get extra lines.
+        let mut priv_gate = ConfirmationGate {
+            private_mode: true,
+            ..Default::default()
+        };
+        assert!(priv_gate
+            .check_or_record("terminal", "sudo pacman -S jq")
+            .is_err());
+        let priv_pending = priv_gate.pending.expect("pending");
+        assert!(priv_pending
+            .preview
+            .as_deref()
+            .unwrap()
+            .contains("Estimate:\n"));
+        let priv_stop = priv_pending.stop.expect("stop");
+        assert_eq!(
+            priv_stop.details,
+            vec![
+                "Package: jq".to_string(),
+                "Command: sudo pacman -S jq".to_string()
+            ]
+        );
     }
 }

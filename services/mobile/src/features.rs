@@ -88,6 +88,7 @@ mod tests {
     fn a_feature_is_on_unless_listed() {
         assert!(on_in("", "", "area-text"));
         assert!(on_in("", "", "auto-disable-features"));
+        assert!(on_in("", "", "rehearse-preview"));
         assert!(!on_in("mentions\narea-text\n", "", "area-text"));
         assert!(!on_in("", "update-check, couldnt-check", "couldnt-check"));
         // Whole names only.
