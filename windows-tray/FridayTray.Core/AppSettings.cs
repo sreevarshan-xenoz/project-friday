@@ -313,6 +313,7 @@ public static class AppSettings
         ("reply-in-os-language", "Answers come back in the language you asked in, or your OS locale's language when that is unclear and not English"),
         ("wrong-retry-button", "After \"That was wrong\" on an answer, offer a \"Try a better model\" button to ask a stronger model the same way"),
         ("simple-mode", "Simple mode: plain-language answers without coding-agent, MCP, mission or trace surfaces (off until you turn it on)"),
+        ("setup-check", "Check whether FRIDAY is set up to work (friday-ctl check, and Check my setup in Settings)"),
     ];
 
     public const string Private = "FRIDAY_PRIVATE";

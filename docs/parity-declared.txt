@@ -83,6 +83,7 @@ screen-what-changed in the tray list only (no Linux switch row yet)
 self-card in the tray list only (no Linux switch row yet)
 self-docs in the tray list only (no Linux switch row yet)
 sensitive-warn in the tray list only (no Linux switch row yet)
+setup-check in the tray list only (no Linux switch row yet)
 small-kv-cache not on Windows yet
 speak-as-it-comes in the tray list only (no Linux switch row yet)
 spoken-length in the tray list only (no Linux switch row yet)

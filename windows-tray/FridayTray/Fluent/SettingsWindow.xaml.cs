@@ -254,9 +254,33 @@ internal sealed partial class SettingsWindow : FluentWindow
         yield return Note("When you sign in, FRIDAY asks GitHub whether a newer version is out. Updating downloads the new installer, checks it against the release's checksum and opens it; your settings and data are kept.");
         yield return Row(Pill("Check for updates", SymbolRegular.ArrowDownload24, primary: true), CheckForUpdates);
         yield return Row(Pill("Check my computer's health", SymbolRegular.HeartPulse24), () => _do.AskText("How is my computer doing?"));
+        if (AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "setup-check"))
+            yield return Row(Pill("Check my setup", SymbolRegular.CheckmarkCircle24), CheckSetup);
         yield return Row(Pill("Restart FRIDAY", SymbolRegular.ArrowSync24), () => { _do.RestartDaemon(); Said("FRIDAY restarted."); });
         yield return Note("Something wrong? Save a short report to your desktop to send to whoever is helping. It has versions and which switches are on; no questions, answers, logs or keys.");
         yield return Row(Pill("Save a support report", SymbolRegular.DocumentSave24), SaveReport);
+    }
+
+    private async void CheckSetup()
+    {
+        try
+        {
+            Said("Checking setup…");
+            var (ok, output, exitCode) = await Ctl.RunAsync(_install, ["check", "--json"], TimeSpan.FromSeconds(15));
+            var items = SetupCheck.Parse(output);
+            if (items.Count == 0)
+            {
+                var fallback = string.IsNullOrWhiteSpace(output) ? SetupCheck.Format(output) : output.Trim();
+                MessageBox.Show(this, fallback, "Check my setup", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            var icon = ok && exitCode == 0 ? MessageBoxImage.Information : MessageBoxImage.Warning;
+            MessageBox.Show(this, SetupCheck.Format(output), "Check my setup", MessageBoxButton.OK, icon);
+        }
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(this, e.Message, "Check my setup", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private async void CheckForUpdates()
