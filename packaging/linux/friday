@@ -6965,6 +6965,7 @@ suggestions|Suggested asks for the app you're in, in the ask box
 explain-error-chip|When the window in front is an error or alert dialog, offer \"Explain this error\" in the ask box
 starter-chips|Three starter chips in an empty ask box when no app suggestion applies
 evidence-labels|Mission cards, agent runs, goal results and the evening report name their stage and what checked them (never calling an unchecked claim verified)
+rehearse-preview|Before an action that asks, show an estimate of the change: a short masked diff for an existing file, or the planned steps for a command
 phone-pet|The desktop pet shows on your paired phone (mood, one fixed line, and a Pet button; off in private mode)
 wrong-retry-button|After \"That was wrong\" on an answer, offer a \"Try a better model\" button to ask a stronger model the same way
 phone-send|\"Send the answer to my phone\"

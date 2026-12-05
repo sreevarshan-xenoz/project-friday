@@ -304,7 +304,10 @@ fn overwrite_detail(
 
     let meta = std::fs::metadata(disk_path).ok();
     if let (Some(new_text), Some(m)) = (new_content, meta.as_ref()) {
-        if m.is_file() && m.len() <= 512 * 1024 {
+        if m.is_file()
+            && m.len() <= 512 * 1024
+            && crate::autonomy::is_secret_path(disk_path).is_none()
+        {
             if let Ok(old_text) = std::fs::read_to_string(disk_path) {
                 let diff = first_diff_lines(&old_text, new_text, 3);
                 if !diff.is_empty() {

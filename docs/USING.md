@@ -245,6 +245,8 @@ or fails, the piece goes to whisper as before. `friday feature voice-vad off` tu
 
 Add `--plan` to see first what FRIDAY expects to do (`friday mission "keep the build green" --plan`): a short estimate, nothing done, and it starts only when you answer yes.
 
+When an action asks you first (writing over an existing file, running a command, or a window action), the confirmation card shows an estimate before it acts: a short masked diff for a text file (up to 12 changed lines with 2 lines of context, never for binary, over-256 KB, or secret files), or the first 3 lines of what `friday rehearse` says it would do. In private mode the diff stays on this computer and is not sent to your phone beyond the existing hard-stop detail lines. `friday feature rehearse-preview off` turns the preview off.
+
 Change a mission on the way with `friday mission say <id> "leave the docs alone"`: every later look is told, until the mission ends (the last five are kept).
 
 Missions, agent runs, `friday trust`, multi-step goal results and the evening report name their stage and what checked them (`planned, not run`, `reported done by the agent, nothing checked it`, `checked: …`, or `failed: …`), and only count a run as checked when a recorded check actually passed (`friday feature evidence-labels off` turns the labels off).

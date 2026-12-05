@@ -1092,6 +1092,11 @@ contains "rehearse passes the goal on" "$(cat "$LOG")" "friday-ctl-rehearse list
 bash "$F" feature rehearsal off >/dev/null
 contains "rehearsal can be turned off" "$(bash "$F" rehearse "list my files")" "turned off"
 bash "$F" feature rehearsal on >/dev/null
+contains "rehearse-preview starts on" "$(bash "$F" feature rehearse-preview status)" "rehearse-preview: on"
+contains "rehearse-preview is in feature list" "$(bash "$F" feature list)" "rehearse-preview"
+bash "$F" feature rehearse-preview off >/dev/null
+contains "rehearse-preview can be turned off" "$(bash "$F" feature rehearse-preview status)" "rehearse-preview: off"
+bash "$F" feature rehearse-preview on >/dev/null
 : >"$LOG"; contains "friday doctor --offline proves it" "$(bash "$F" doctor --offline)" "nothing went"
 contains "for the last day by default" "$(cat "$LOG")" "friday-ctl-offline-proof 24"
 : >"$LOG"; contains "friday tasks recipes lists them" "$(bash "$F" tasks recipes)" "weather"
