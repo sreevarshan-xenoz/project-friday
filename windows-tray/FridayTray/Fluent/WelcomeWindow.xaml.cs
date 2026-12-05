@@ -27,13 +27,17 @@ public partial class WelcomeWindow : Window
     /// <summary>Closed; the tray makes a new one when asked again.</summary>
     public bool IsClosed { get; private set; }
 
-    public WelcomeWindow(IReadOnlyDictionary<AskKind, string> keys, Action chooseProvider, Action openSettings, Action tryIt, Action? connectBrowser = null)
+    public WelcomeWindow(IReadOnlyDictionary<AskKind, string> keys, Action chooseProvider, Action openSettings, Action tryIt, Action? connectBrowser = null,
+        IReadOnlyList<FirstHourRow>? firstHour = null, Action<string>? askWith = null, Action? skipFirstHour = null)
     {
         InitializeComponent();
         string Key(AskKind k, string fallback) => keys.TryGetValue(k, out var l) ? l : fallback;
         Keys.Children.Add(KeyRow(Key(AskKind.Plain, "Tray icon"), "Ask anything"));
         Keys.Children.Add(KeyRow(Key(AskKind.Selection, "Tray menu"), "Ask about the text you selected"));
         Keys.Children.Add(KeyRow(Key(AskKind.Screen, "Tray menu"), "Ask about your screen (a screenshot goes to your AI provider, this once)"));
+
+        if (firstHour is { Count: > 0 } && askWith is not null)
+            BuildFirstHour(firstHour, askWith, skipFirstHour);
 
         var provider = Pill("Choose my AI…", "Pill");
         provider.Click += (_, _) => chooseProvider();
@@ -56,6 +60,36 @@ public partial class WelcomeWindow : Window
         Loaded += (_, _) => Enter();
         // No title bar: the card itself moves the window.
         Card.MouseLeftButtonDown += (_, e) => { if (e.ButtonState == System.Windows.Input.MouseButtonState.Pressed) DragMove(); };
+    }
+
+    /// <summary>"Your first three asks": a button per question (ticked once asked) and a Skip that hides the card for good.</summary>
+    private void BuildFirstHour(IReadOnlyList<FirstHourRow> rows, Action<string> askWith, Action? skip)
+    {
+        var head = new Grid { Margin = new Thickness(2, 4, 0, 6) };
+        head.Children.Add(new TextBlock { Text = "Your first three asks", Style = (Style)FindResource("Body"), FontWeight = FontWeights.SemiBold, FontSize = 13.5, Foreground = Resource("Text") });
+        var skipButton = new Button { Content = "Skip", Style = (Style)FindResource("Pill"), HorizontalAlignment = HorizontalAlignment.Right, Padding = new Thickness(10, 2, 10, 2) };
+        skipButton.Click += (_, _) => { skip?.Invoke(); FirstHourCard.Visibility = Visibility.Collapsed; };
+        head.Children.Add(skipButton);
+        FirstHourCard.Children.Add(head);
+        foreach (var row in rows)
+        {
+            var q = row.Question;
+            var line = new Grid { Margin = new Thickness(2, 0, 0, 6) };
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(26) });
+            line.ColumnDefinitions.Add(new ColumnDefinition());
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            line.Children.Add(new TextBlock { Text = row.Done ? "✓" : "", Foreground = Resource("Ember"), FontSize = 14, VerticalAlignment = VerticalAlignment.Center });
+            var label = new TextBlock { Text = q, Style = (Style)FindResource("Body"), FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(label, 1);
+            line.Children.Add(label);
+            var ask = new Button { Content = "Ask", Style = (Style)FindResource("Pill"), Padding = new Thickness(12, 2, 12, 2) };
+            AutomationProperties.SetName(ask, "Ask: " + q + (row.Done ? " (done)" : ""));
+            ask.Click += (_, _) => { Close(); askWith(q); };
+            Grid.SetColumn(ask, 2);
+            line.Children.Add(ask);
+            FirstHourCard.Children.Add(line);
+        }
+        FirstHourCard.Visibility = Visibility.Visible;
     }
 
     /// <summary>The card rises in; the orb springs up and starts to glow; then the words, then each key.</summary>

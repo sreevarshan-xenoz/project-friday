@@ -42,6 +42,7 @@ ledger in the tray list only (no Linux switch row yet)
 live-web in the tray list only (no Linux switch row yet)
 log-chain in the tray list only (no Linux switch row yet)
 machine-facts not on Windows yet
+first-hour-card in the tray list only (no Linux switch row yet)
 mask-history in the tray list only (no Linux switch row yet)
 mcp-import not on Windows yet
 mcp-tools in the tray list only (no Linux switch row yet)

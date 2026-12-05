@@ -43,6 +43,7 @@ With a selection, the box offers quick actions (Summarize, Explain, Translate,
 Fix the grammar) and your own prompts, one per line in
 `~/.config/friday/prompts` (on Windows `%APPDATA%\friday\prompts`). A prompt that brings its own context with `@clip`, `@screen`, `@tab`, `@web` or `@file <path>` (for example `Summarize @clip`) is offered with nothing selected too, in the plain Super+Y list. Shift+Enter sends what you typed instead (on Windows, type your own and press Enter).
 When the ask box is empty and no app suggestion applies, three starter chips ("What's on my screen?", "Summarize what I selected", "Explain this") fill and send a question when clicked (`friday feature starter-chips off`, or Settings → Features on Windows).
+On Windows the Welcome window also lists "Your first three asks" (the same three questions, each opening the ask box with it filled in, ticked once you have asked it); Skip hides it for good (`first-hour-done`, as on Linux), and `friday feature first-hour-card off` (Settings → Features) turns it off.
 
 ## The answer pill
 
