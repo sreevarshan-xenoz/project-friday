@@ -38,4 +38,33 @@ public class AppProfilesTests
         Assert.NotNull(AppSuggestions.Picked(shown, "Draft a reply · this window goes to your AI"));
         Assert.NotNull(AppSuggestions.Picked(shown, "Draft a reply"));
     }
+
+    [Fact]
+    public void An_error_or_alert_dialog_offers_explain_this_error()
+    {
+        Assert.Equal(["Explain this error"],
+            AppSuggestions.ForWindow("explorer", "Location is not available", "#32770", isDialog: false).Select(s => s.Label));
+        Assert.Equal(["Explain this error"],
+            AppSuggestions.ForWindow("myapp", "Fatal Error", "SomeWindowClass", isDialog: false).Select(s => s.Label));
+        Assert.Equal(["Explain this error"],
+            AppSuggestions.ForWindow("myapp", "security warning", null, isDialog: false).Select(s => s.Label));
+        Assert.Equal(["Explain this error"],
+            AppSuggestions.ForWindow("myapp", "System Alert", null, isDialog: false).Select(s => s.Label));
+        Assert.Equal(["Explain this error"],
+            AppSuggestions.ForWindow("notepad", "Confirm", "Notepad", isDialog: true).Select(s => s.Label));
+
+        Assert.Empty(AppSuggestions.ForWindow("code", "main.cs - Visual Studio Code", "Chrome_WidgetWin_1", isDialog: false));
+        Assert.Empty(AppSuggestions.ForWindow("notepad", "notes.txt - Notepad", "Notepad", isDialog: false));
+        Assert.Empty(AppSuggestions.ForWindow(null, null, null, isDialog: false));
+        Assert.Empty(AppSuggestions.ForWindow("", "", "", isDialog: false));
+
+        Assert.Empty(AppSuggestions.ForWindow("explorer", "Fatal Error", "#32770", isDialog: true, explainErrorEnabled: false));
+        Assert.Equal(["Summarize this page"],
+            AppSuggestions.ForWindow("firefox", "Error 404", "#32770", isDialog: false, explainErrorEnabled: false).Select(s => s.Label));
+
+        var dialog = AppSuggestions.ForWindow("explorer", "Fatal Error", "#32770");
+        var shown = dialog.Select(s => s with { Label = s.Label + " · this window goes to your AI" }).ToList();
+        Assert.Equal("Explain this error", AppSuggestions.Picked(shown, "Explain this error · this window goes to your AI")!.Question);
+        Assert.Equal("Explain this error", AppSuggestions.Picked(shown, "Explain this error")!.Question);
+    }
 }

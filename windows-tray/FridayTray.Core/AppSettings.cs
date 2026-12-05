@@ -300,6 +300,7 @@ public static class AppSettings
         ("forget-everywhere", "Forgetting a fact also removes every copy of it: the journal, conversations, day summaries, screen recall and answers"),
         ("app-instructions", "Your instructions for each app (app-instructions in the config folder) go with asks from it"),
         ("suggestions", "Asks that fit the app in front (a page, an email, a chat) are offered first in the ask box"),
+        ("explain-error-chip", "When the window in front is an error or alert dialog, offer \"Explain this error\" in the ask box"),
         ("starter-chips", "Three starter chips in an empty ask box when no app suggestion applies"),
         ("clipboard-expiry", "A clipboard copied over 10 minutes ago is not used as context for a new question"),
         ("ask-timings", "How long each stage of an ask takes is kept on this computer (friday-ctl timings)"),
