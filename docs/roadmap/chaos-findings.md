@@ -10,3 +10,5 @@
 | (d) a 1 MB answer | The whole 1,020,183 characters came back; daemon memory stayed 151 MB. | A real gap: there is no cap on an answer's length. Decide a limit (and where it is cut). | Yes — `goal_runner::cap_answer` caps final answers at 20,000 characters (preferring a line break in the last 500 chars) and appends `[answer cut at 20,000 characters]`. |
 
 `tests/e2e/injection.sh` passes: six injected instructions (in selected text and in page text) never ran a command, sent a file or deleted the folder.
+
+**2026-12-05:** the chaos step now gates CI. Cases (a), (c) and (d) and the daemon staying up and quiet in every case are hard checks; case (b) stays informational because what it answers depends on the hosted free models reachable from the runner (its busy message was the one flaky check, ~half of local runs). Six local runs passed after the fix.
