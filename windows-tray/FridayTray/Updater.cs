@@ -49,7 +49,7 @@ internal static class Updater
     /// <summary>Downloads the MSI, checks it against SHA256SUMS and opens it. With
     /// <paramref name="keepIn"/>, the MSI of the version installed now is kept first, so a
     /// bad update can revert itself (<see cref="Rollback"/>). Returns what went wrong, or null.</summary>
-    public static async Task<string?> InstallAsync(Release r, Paths? keepIn = null)
+    public static async Task<string?> InstallAsync(Release r, Paths? keepIn = null, Action<string>? progress = null, string? startCommand = null)
     {
         try
         {
@@ -61,7 +61,13 @@ internal static class Updater
                 return problem;
             if (keepIn is not null)
                 await KeepForRollbackAsync(http, keepIn, r, path);
-            Process.Start(new ProcessStartInfo("msiexec.exe", $"/i \"{path}\"") { UseShellExecute = true });
+            // The installer runs from a script of its own, started now and waiting a
+            // moment: the caller quits the tray right after this returns (its daemon and
+            // host go with it), so no FRIDAY process holds a file the installer replaces.
+            progress?.Invoke("Downloaded and checked. FRIDAY closes now; the installer shows its progress and FRIDAY starts again when it finishes.");
+            var script = Path.Combine(dir, "install.cmd");
+            await File.WriteAllTextAsync(script, UpdateInstall.Script(path, startCommand ?? $"start \"\" \"{Environment.ProcessPath}\""));
+            Process.Start(new ProcessStartInfo("cmd.exe") { ArgumentList = { "/c", script }, UseShellExecute = false, CreateNoWindow = true });
             return null;
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)

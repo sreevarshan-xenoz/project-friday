@@ -26,6 +26,7 @@ namespace FridayTray.Fluent;
 /// <summary>What the Settings window asks the tray to do (it owns the daemon and the other windows).</summary>
 internal sealed record SettingsActions(
     Action RestartDaemon,
+    Action QuitForUpdate,
     Action ChooseProvider,
     Action ConnectAccounts,
     Action ShowEgress,
@@ -309,11 +310,18 @@ internal sealed partial class SettingsWindow : FluentWindow
         if (MessageBox.Show(this, $"FRIDAY {r.Version} is out (you have {Version()}). Download and install it now?\n\nFRIDAY closes while the installer runs and starts again when it finishes.",
                 "FRIDAY", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
             return;
-        Said($"Downloading FRIDAY {r.Version}…");
+        Said($"Downloading FRIDAY {r.Version}… (this can take a minute)");
         var keep = AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "update-rollback") ? _install.Paths : null;
-        var problem = await Updater.InstallAsync(r, keep);
+        var problem = await Updater.InstallAsync(r, keep, Said, Elevation.StartCommand(_install));
         if (problem is not null)
+        {
+            Said("FRIDAY wasn't updated.");
             MessageBox.Show(this, "FRIDAY wasn't updated:\n\n" + problem, "FRIDAY", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        // Long enough to read the line above, then FRIDAY quits so the installer can replace its files.
+        await Task.Delay(TimeSpan.FromSeconds(2));
+        _do.QuitForUpdate();
     }
 
     private void SaveReport()

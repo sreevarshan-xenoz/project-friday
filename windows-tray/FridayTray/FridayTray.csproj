@@ -20,6 +20,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Version>0.1.0</Version>
+    <!-- The emblem: the exe's icon in Explorer, shortcuts, Alt-Tab and the taskbar. -->
+    <ApplicationIcon>friday.ico</ApplicationIcon>
     <Product>FRIDAY</Product>
     <Company>Project FRIDAY</Company>
   </PropertyGroup>

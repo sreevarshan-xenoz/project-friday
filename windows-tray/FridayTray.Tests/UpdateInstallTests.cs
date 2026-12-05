@@ -1,0 +1,27 @@
+using FridayTray.Core;
+using Xunit;
+
+namespace FridayTray.Tests;
+
+public class UpdateInstallTests
+{
+    [Fact]
+    public void The_installer_runs_after_a_pause_with_a_progress_bar_and_no_questions()
+    {
+        var lines = UpdateInstall.Script(@"C:\Temp\friday-update-1\FRIDAY-0.25.0-x64.msi", "start \"\" \"C:\\x\\friday-tray.exe\"")
+            .Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal("@echo off", lines[0]);
+        Assert.StartsWith("ping -n", lines[1]);
+        Assert.Equal("start \"\" /wait msiexec /i \"C:\\Temp\\friday-update-1\\FRIDAY-0.25.0-x64.msi\" /passive /norestart", lines[2]);
+    }
+
+    [Fact]
+    public void FRIDAY_starts_again_after_the_installer_whether_or_not_it_worked()
+    {
+        var lines = UpdateInstall.Script("a.msi", "schtasks /Run /TN FRIDAY-elevated")
+            .Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal("schtasks /Run /TN FRIDAY-elevated", lines[^1]);
+        // No branch on the installer's exit code: a failed install still brings the old FRIDAY back.
+        Assert.DoesNotContain(lines, l => l.StartsWith("if "));
+    }
+}
