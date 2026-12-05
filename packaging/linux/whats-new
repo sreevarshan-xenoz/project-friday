@@ -2,6 +2,11 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.24.0
+- friday-ctl check shows whether FRIDAY is set up to work, one line per item with how to fix it; Windows Settings > Health has a Check my setup button (switch: setup-check).
+- On Windows, drop one text file onto the ask box to ask about it; keys, binaries and big files are refused with a plain sentence (switch: drop-file).
+- The notices FRIDAY shows on its own share one hourly and daily limit, and friday mute <kind>, friday unmute <kind> and friday budget let you say "stop doing that"; approvals and safety questions are never limited (switch: interrupt-budget).
+- A card that asks first now shows an estimate of what is about to change: a short diff for a file write, the first lines of what a command would do (switch: rehearse-preview).
 ## 0.23.0
 - Answers come back in the language you asked in (or your system's language when that is unclear and not English). English users see no change (switch: reply-in-os-language).
 - After "That was wrong" on an answer, a "Try a better model" button asks a stronger model the same way (switch: wrong-retry-button). The empty ask box shows three starter chips, and an error or alert dialog gets an "Explain this error" chip (switches: starter-chips, explain-error-chip).
