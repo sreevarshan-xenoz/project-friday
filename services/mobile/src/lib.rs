@@ -84,6 +84,7 @@ pub mod project;
 pub mod promises;
 pub mod protocol;
 pub mod provider_status;
+pub mod proxy;
 pub mod quiet_hours;
 pub mod recall;
 pub mod rehearsal;

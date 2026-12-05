@@ -337,6 +337,8 @@ internal sealed partial class SettingsWindow : FluentWindow
             "Plain-language answers with short sentences and everyday words, and developer switches (MCP tools, coding-agent cards, missions, traces) turned off. Turning it off puts your switches back as they were.",
             SimpleMode.IsOn(_install.Paths, env),
             SetSimpleMode);
+        yield return Caption("Proxy");
+        yield return ProxyRow(EnvFile.Load(_install.Paths.EnvFile));
 
         // Features, each with its switch (all on to start). The daemon reads
         // its own (couldnt-check, agent-resume) when it starts, so those restart it.
@@ -587,6 +589,46 @@ internal sealed partial class SettingsWindow : FluentWindow
         var env = EnvFile.Load(_install.Paths.EnvFile);
         foreach (var (job, variable, what) in AppSettings.ModelJobs)
             yield return ModelPickRow(job, variable, what, env.GetValueOrDefault(variable, ""));
+    }
+
+    private UIElement ProxyRow(IReadOnlyDictionary<string, string> env)
+    {
+        var current = ProxySetting.Current(env);
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
+        var box = new TextBox
+        {
+            Text = current is null ? "" : ProxySetting.Mask(current),
+            Width = 320,
+            Padding = new Thickness(8, 5, 8, 5),
+            Margin = new Thickness(0, 0, 8, 0),
+            VerticalContentAlignment = VerticalAlignment.Center,
+        };
+        box.SetResourceReference(Control.FontSizeProperty, "FontSizePair");
+        box.SetResourceReference(Control.ForegroundProperty, "Text");
+        box.SetResourceReference(System.Windows.Controls.Primitives.TextBoxBase.CaretBrushProperty, "Ember");
+        box.SetResourceReference(Control.BackgroundProperty, "Well");
+        box.SetResourceReference(Control.BorderBrushProperty, "Hairline");
+        AutomationProperties.SetName(box, "Proxy for FRIDAY's own requests");
+        var save = Pill("Save", SymbolRegular.Checkmark24);
+        save.Click += (_, _) =>
+        {
+            var text = box.Text.Trim();
+            if (text.Length > 0 && !ProxySetting.Valid(text))
+            {
+                Said("A proxy starts with http://, https:// or socks5:// and has a host. Empty removes it.");
+                return;
+            }
+            // The box shows the masked address; saving it unchanged keeps the stored one.
+            if (current is not null && text == ProxySetting.Mask(current))
+            {
+                Said("Saved.");
+                return;
+            }
+            ChangeEnv(e => ProxySetting.With(e, text));
+        };
+        row.Children.Add(box);
+        row.Children.Add(save);
+        return row;
     }
 
     private UIElement ModelPickRow(string job, string variable, string what, string current)

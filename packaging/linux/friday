@@ -121,6 +121,7 @@ Autonomous Agent & Cognitive Loop:
   friday memory expire <words> <days|never>  Hide a fact from asks after N days (never: clear)
   friday memory import <file> [--apply]  Bring in another assistant's notes (a preview first)
   friday secrets [status|keychain|file]  API keys in your desktop keyring, or back in friday.env
+  friday proxy [status|set <url>|off]  The proxy FRIDAY's own requests use (credentials are masked)
   friday desktop [status|on|off]   Let FRIDAY control your windows, apps, volume and music
   friday keys list                 Every key and what it does, read from Hyprland (Super+K)
   friday bundles [list|install <bundle>...]  Apps for developer, gaming, productivity or
@@ -7441,6 +7442,52 @@ friday_autonomy() {
   esac
 }
 
+# `friday proxy [status|set <url>|off]`: the proxy FRIDAY's own requests use,
+# kept as HTTPS_PROXY in friday.env (the daemon reads it; so does reqwest).
+# Same URL rules as services/mobile/src/proxy.rs and the Windows tray.
+friday_proxy_valid() { # <url>
+  case "$1" in *[[:space:]\"\'\\\$\`]*|"") return 1 ;; esac
+  local rest="${1#*://}" scheme="${1%%://*}" auth host
+  [ "$rest" != "$1" ] || return 1
+  case "${scheme,,}" in http|https|socks5) ;; *) return 1 ;; esac
+  auth="${rest%%[/?#]*}"; host="${auth##*@}"
+  case "$host" in
+    "["*) case "$host" in "[]"*) return 1 ;; *"]"*) return 0 ;; *) return 1 ;; esac ;;
+    ""|:*) return 1 ;;
+  esac
+}
+friday_proxy_mask() { # <url>: the user and secret before @ become ***
+  local rest="${1#*://}" scheme="${1%%://*}" auth tail
+  auth="${rest%%[/?#]*}"; tail="${rest#"$auth"}"
+  case "$auth" in *@*) auth="***@${auth##*@}" ;; esac
+  echo "$scheme://$auth$tail"
+}
+friday_proxy() {
+  local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env" cur
+  cur=$(sed -n 's/^HTTPS_PROXY=//p' "$env_file" 2>/dev/null | tail -n1 || true)
+  case "${1:-status}" in
+    status)
+      if [ -n "$cur" ]; then echo "Proxy: $(friday_proxy_mask "$cur") (FRIDAY's own requests go through it; friday proxy off removes it)"
+      else echo "Proxy: none (FRIDAY uses the system settings)"; fi ;;
+    set)
+      if ! friday_proxy_valid "${2:-}"; then
+        echo "A proxy URL starts with http://, https:// or socks5:// and has a host: friday proxy set http://proxy.example.com:8080" >&2
+        return 1
+      fi
+      friday_env_set HTTPS_PROXY "$2"
+      grep -q '^NO_PROXY=' "$env_file" || friday_env_set NO_PROXY "localhost,127.0.0.1,::1"
+      systemctl --user restart friday-linux-daemon 2>/dev/null || echo "Restart FRIDAY to use it: systemctl --user restart friday-linux-daemon"
+      friday_proxy status ;;
+    off)
+      if [ -f "$env_file" ]; then
+        ( umask 077; grep -v '^HTTPS_PROXY=' "$env_file" >"$env_file.tmp" || true; mv "$env_file.tmp" "$env_file" )
+      fi
+      systemctl --user restart friday-linux-daemon 2>/dev/null || true
+      friday_proxy status ;;
+    *) echo "Usage: friday proxy [status|set <url>|off]" >&2; return 1 ;;
+  esac
+}
+
 # `friday character [none|dry|warm|terse|status]`: one fixed style sentence
 # added to the answer prompt (switch: character). Wording only.
 friday_character() {
@@ -9662,6 +9709,10 @@ $offer"
   autonomy)
     shift
     friday_autonomy "$@"
+    ;;
+  proxy)
+    shift
+    friday_proxy "$@"
     ;;
   character)
     shift
