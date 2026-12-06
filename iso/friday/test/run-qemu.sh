@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # FRIDAY ISO QEMU/KVM Test Harness & Debug Harness
+# Secure Boot test: run-qemu.sh --secure-boot --headless --daemon --reset-disk
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -10,6 +11,7 @@ DISK_SIZE="25G"
 MEMORY="6G"
 MODE="gui"
 DISK_PATH="/tmp/friday-test-ssd.qcow2"
+OVMF_CODE="/usr/share/edk2/x64/OVMF_CODE.4m.fd"
 OVMF_VARS="/tmp/friday-ovmf-vars.fd"
 SSH_PORT="2222"
 MONITOR_SOCK="/tmp/friday-qemu-monitor.sock"
@@ -18,6 +20,7 @@ SERIAL_LOG="/tmp/friday-qemu-serial.log"
 BOOT_TARGET="cdrom"
 RESET_DISK=false
 DAEMONIZE=false
+SECURE_BOOT=false
 
 usage() {
   echo "Usage: $0 [options]"
@@ -32,6 +35,7 @@ usage() {
   echo "  --daemon             Run QEMU detached in background"
   echo "  --ssh-port <port>    Host SSH forwarding port (default: 2222)"
   echo "  --reset-disk         Remove existing test qcow2 disk before running"
+  echo "  --secure-boot        Boot with Secure Boot firmware (Setup Mode, no keys enrolled; own vars copy)"
   echo "  --help               Display this help message"
   exit 0
 }
@@ -78,6 +82,10 @@ while [[ $# -gt 0 ]]; do
       RESET_DISK=true
       shift
       ;;
+    --secure-boot)
+      SECURE_BOOT=true
+      shift
+      ;;
     --help)
       usage
       ;;
@@ -87,6 +95,12 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# Secure Boot: the secboot code image and its own blank vars (Setup Mode, no keys)
+if [[ "$SECURE_BOOT" == "true" ]]; then
+  OVMF_CODE="/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd"
+  OVMF_VARS="/tmp/friday-ovmf-vars-secboot.fd"
+fi
 
 # Find latest ISO if not specified
 if [[ -z "$ISO_PATH" ]]; then
@@ -106,6 +120,7 @@ echo "Target Disk:   $DISK_PATH ($DISK_SIZE)"
 echo "Memory:        $MEMORY"
 echo "Execution:     $MODE"
 echo "Boot Target:   $BOOT_TARGET"
+echo "Firmware:      $OVMF_CODE"
 echo "SSH Port:      127.0.0.1:$SSH_PORT -> Guest 22"
 echo "Monitor Sock:  $MONITOR_SOCK"
 echo "Serial Sock:   $SERIAL_SOCK"
@@ -162,7 +177,7 @@ QEMU_CMD=(
   "${ACCEL_OPT[@]}"
   -m "$MEMORY"
   -smp 4
-  -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd
+  -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE"
   -drive if=pflash,format=raw,file="$OVMF_VARS"
   -drive file="$DISK_PATH",if=virtio,format=qcow2,cache=unsafe,aio=threads
   -cdrom "$ISO_PATH"
