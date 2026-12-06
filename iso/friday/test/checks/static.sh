@@ -26,7 +26,7 @@ PERM="$REPO_ROOT/packaging/linux/shell/settings/PermissionsPage.qml"
 if [[ "$(grep -c 'phoneOn.run()' "$PERM")" == 1 ]] && grep 'phoneOn.run()' "$PERM" | grep -q 'confirmingPhone = false'; then
   pass "Settings runs 'phone on' only from its confirmation card"
 else fail "Settings may run 'phone on' without the confirmation card"; fi
-for page in Home AI Voice Permissions Privacy Features Health; do
+for page in Home AI Voice Permissions Privacy Features Health Accessibility; do
   [[ -f "$REPO_ROOT/packaging/linux/shell/settings/${page}Page.qml" ]] && pass "page file $page" || fail "missing ${page}Page.qml"
 done
 grep -qF -- "Health & updates" "$REPO_ROOT/windows-tray/FridayTray/Fluent/SettingsWindow.xaml.cs" && pass "Windows has the Health & updates page" || fail "Windows lacks the Health & updates page"
