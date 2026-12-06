@@ -4828,8 +4828,7 @@ if grep -q '^sbctl \(create\|enroll\|sign\)' "$SB/calls" || [ -e "$SB/hook" ]; t
 out=$(sbe disable --dry-run 2>&1 </dev/null); contains "secure-boot disable dry run names the hook" "$out" "would remove $SB/hook"
 contains "secure-boot disable says keys are kept" "$out" "nothing was deleted"
 out=$(printf 'yes\nstrict\n' | sbe enable 2>&1); contains "secure-boot enable with yes finishes" "$out" "Done."
-contains "secure-boot strict enrolls without Microsoft keys" "$(cat "$SB/calls")" "sbctl enroll-keys
-"
+if grep -q '^sbctl enroll-keys' "$SB/calls" && ! grep '^sbctl enroll-keys' "$SB/calls" | grep -q -- --microsoft; then pass "secure-boot strict enrolls without Microsoft keys"; else fail "secure-boot strict enrolls without Microsoft keys"; fi
 [ -f "$SB/hook" ] && grep -q 'sbctl sign-all' "$SB/hook" && pass "secure-boot enable wrote the pacman hook" || fail "secure-boot hook missing"
 out=$(sbe disable 2>&1 </dev/null); [ ! -e "$SB/hook" ] && pass "secure-boot disable removes the hook" || fail "secure-boot hook still there"
 if grep -q 'pacman -S' "$SB/calls"; then fail "secure-boot installed a package"; else pass "secure-boot never installs packages"; fi
