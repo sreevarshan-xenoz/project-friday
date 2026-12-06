@@ -24,7 +24,7 @@ On both: 98 of 222.
 | area-text | yes | - | not on Windows yet |
 | arrive-card | yes | - | not on Windows yet |
 | ask-timings | yes | yes |  |
-| auto-disable-features | yes | - | not on Windows yet |
+| auto-disable-features | yes | yes |  |
 | backup | yes | yes |  |
 | backup-new-home | yes | yes |  |
 | bar-resources | yes | - | not on Windows yet |

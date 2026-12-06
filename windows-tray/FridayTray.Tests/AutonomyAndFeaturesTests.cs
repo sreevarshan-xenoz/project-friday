@@ -51,4 +51,19 @@ public class AutonomyAndFeaturesTests
         // Switching one off twice lists it once.
         Assert.Equal(off, AppSettings.WithFeature(off, "update-check", false));
     }
+
+    [Fact]
+    public void Auto_disable_features_switch_is_listed_and_toggles_off_and_on()
+    {
+        var entry = Assert.Single(AppSettings.Features, f => f.Name == "auto-disable-features");
+        Assert.False(string.IsNullOrWhiteSpace(entry.What));
+        Assert.True(AppSettings.FeatureOn(Env(""), "auto-disable-features"));
+
+        var off = AppSettings.WithFeature("", "auto-disable-features", false);
+        Assert.False(AppSettings.FeatureOn(Env(off), "auto-disable-features"));
+
+        var back = AppSettings.WithFeature(off, "auto-disable-features", true);
+        Assert.True(AppSettings.FeatureOn(Env(back), "auto-disable-features"));
+        Assert.DoesNotContain("FRIDAY_FEATURES_OFF", back);
+    }
 }
