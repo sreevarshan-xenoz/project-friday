@@ -709,6 +709,7 @@ pub(crate) fn question_choices(
     ]
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const LOCK_CHECK_TIMEOUT: Duration = Duration::from_millis(500);
 
 pub(crate) type LockProbe = Arc<
@@ -754,6 +755,7 @@ async fn probe_session_locked() -> Result<bool, String> {
 }
 
 #[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_locked_hint(out: &std::process::Output) -> Result<bool, String> {
     if !out.status.success() {
         return Err(format!("loginctl exited with {}", out.status));
