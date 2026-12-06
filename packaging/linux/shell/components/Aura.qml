@@ -29,7 +29,7 @@ Item {
   // Time in seconds, advanced by the frame timer; the energy eases between modes.
   property real t: 0
   property real energy: fast ? 1.0 : mode === "speaking" ? 0.8 : 0.55
-  Behavior on energy { NumberAnimation { duration: 600; easing.type: Easing.InOutSine } }
+  Behavior on energy { NumberAnimation { duration: 600 * Theme.speedScale; easing.type: Theme.easing } }
 
   Timer {
     interval: 33

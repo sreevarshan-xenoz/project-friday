@@ -402,6 +402,10 @@ Singleton {
   readonly property int medium: motion ? 260 : 0
   readonly property int slow: motion ? 420 : 0
   readonly property int easing: Easing.OutCubic
+  // For one-off durations that no fast/medium/slow fits: scaled, so motion
+  // off makes them instant. (Loops don't use it; they don't run with motion off.)
+  readonly property real speedScale: motion ? 1.0 : 0
+  readonly property bool reduceMotion: !motion
   // Things that appear spring in: past their mark a little, then settle.
   readonly property int spring: motion ? Easing.OutBack : Easing.OutCubic
 
