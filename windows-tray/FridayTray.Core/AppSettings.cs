@@ -318,6 +318,7 @@ public static class AppSettings
         ("quiet-preset", "FRIDAY stops volunteering: suggestion chips, routine offers, the wish list, memory offers and quiet sounds are turned off, asks still work; turning it off puts back only what it turned off (off until you turn it on)"),
         ("setup-check", "Check whether FRIDAY is set up to work (friday-ctl check, and Check my setup in Settings)"),
         ("drop-file", "Drop one text file onto the ask box to ask about it"),
+        ("auto-disable-features", "If a feature that was working starts failing right after an update, turn that one feature off and say so once; safety features are never turned off this way"),
     ];
 
     public const string Private = "FRIDAY_PRIVATE";
