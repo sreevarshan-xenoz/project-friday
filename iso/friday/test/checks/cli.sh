@@ -961,6 +961,13 @@ bash "$F" feature starter-chips off >/dev/null; contains "starter-chips turns of
 contains "starter-chips is listed off when disabled" "$(bash "$F" feature list)" "off  starter-chips"
 bash "$F" feature starter-chips on >/dev/null; contains "starter-chips turns back on" "$(bash "$F" feature starter-chips status)" "starter-chips: on"
 
+echo "first-hour-card switch"
+contains "first-hour-card starts on" "$(bash "$F" feature first-hour-card status)" "first-hour-card: on"
+contains "first-hour-card is listed on by default" "$(bash "$F" feature list)" "on   first-hour-card"
+bash "$F" feature first-hour-card off >/dev/null; contains "first-hour-card turns off" "$(bash "$F" feature first-hour-card status)" "first-hour-card: off"
+contains "first-hour-card is listed off when disabled" "$(bash "$F" feature list)" "off  first-hour-card"
+bash "$F" feature first-hour-card on >/dev/null; contains "first-hour-card turns back on" "$(bash "$F" feature first-hour-card status)" "first-hour-card: on"
+
 echo "suggestions for the app you're in"
 printf '#!/bin/bash\necho "hyprctl $*" >> %q\n[[ "$*" == "activewindow -j" ]] && printf %%s "$HYPR_WIN"\nexit 0\n' "$LOG" >"$S/hyprctl"; chmod +x "$S/hyprctl"
 printf '#!/bin/bash\ncat >%q\necho "$PICK"\n' "$W/menu.txt" >"$S/fuzzel"

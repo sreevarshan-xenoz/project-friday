@@ -6,9 +6,10 @@ import Quickshell.Io
 import qs.common
 
 // The coding-agent runs going or waiting now (switch: look-in), for the card
-// in FRIDAY's drawer: who, what they were asked, their state, and the step
-// waiting for you. The daemon rewrites agents-live.json when a run starts,
-// waits, is answered or ends; this only reads it. Nothing is polled.
+// in FRIDAY's drawer: who, what they were asked, their state, the step
+// waiting for you, last_output, and files_changed. The daemon rewrites
+// agents-live.json when a run starts, progresses, waits, is answered or ends;
+// this only reads it. Nothing is polled.
 Singleton {
   id: root
 
@@ -21,6 +22,15 @@ Singleton {
     Quickshell.execDetached(["friday", "agents", allow ? "allow" : "deny", id]);
   }
 
+  function filesText(files) {
+    if (!Array.isArray(files) || files.length === 0)
+      return "";
+    const shown = files.slice(0, 4).join(", ");
+    return files.length > 4
+      ? "files: " + shown + " (+" + (files.length - 4) + " more)"
+      : "files: " + shown;
+  }
+
   FileView {
     path: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/friday/agents-live.json"
     watchChanges: true
@@ -29,7 +39,10 @@ Singleton {
     onLoaded: {
       try {
         const list = JSON.parse(text());
-        root.runs = Array.isArray(list) ? list : [];
+        root.runs = Array.isArray(list) ? list.filter(r => r && typeof r === "object").map(r => Object.assign({}, r, {
+          last_output: typeof r.last_output === "string" ? r.last_output : "",
+          files_changed: Array.isArray(r.files_changed) ? r.files_changed : []
+        })) : [];
       }
       catch (e) { root.runs = []; }
     }
