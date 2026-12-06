@@ -479,7 +479,7 @@ const QUIET_POLL: Duration = Duration::from_secs(15);
 /// is on), if it should (switch: quiet-delivery). The question is already
 /// waiting for them; only telling them is put off, never longer than half
 /// the time the step waits. Hard stops (`hard_stop = true`) never wait.
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 fn quiet_wait(runs_dir: &Path, hard_stop: bool) -> Option<&'static str> {
     quiet_wait_with(
         runs_dir,
