@@ -4785,4 +4785,52 @@ else
   contains "budget reflects new proactive offer" "$(fib budget)" "3 of 6 this hour, 4 of 20 today, muted: none"
 fi
 
+# friday secure-boot, with sbctl/bootctl/sudo stubbed on a temp PATH and temp paths for the
+# firmware, live-ISO marker and hook; nothing here touches the real boot chain.
+SB="$W/sb"; rm -rf "$SB"; mkdir -p "$SB/bin" "$SB/efi" "$SB/cfg/friday"
+cat >"$SB/bin/sbctl" <<EOF
+#!/bin/bash
+printf 'sbctl %s\n' "\$*" >>"$SB/calls"
+if [ "\$1" = status ]; then echo "Installed: ✓ sbctl is installed"; echo "Setup Mode: \${SB_SETUP:-✓ Enabled}"; fi
+EOF
+printf '#!/bin/bash\nprintf "bootctl %%s\\n" "$*" >>"%s/calls"\n[ "$1" = --print-esp-path ] && echo /boot\nexit 0\n' "$SB" >"$SB/bin/bootctl"
+printf '#!/bin/bash\nprintf "pacman %%s\\n" "$*" >>"%s/calls"\n' "$SB" >"$SB/bin/pacman"
+printf '#!/bin/bash\nprintf "sudo %%s\\n" "$*" >>"%s/calls"\nexec "$@"\n' "$SB" >"$SB/bin/sudo"
+printf '#!/bin/bash\nexit 1\n' >"$SB/bin/systemctl"
+chmod +x "$SB"/bin/*
+sbe() { env XDG_CONFIG_HOME="$SB/cfg" FRIDAY_SB_EFI="${SB_EFI:-$SB/efi}" FRIDAY_SB_LIVE="${SB_LIVE:-$SB/nolive}" FRIDAY_SB_HOOK="$SB/hook" PATH="${SB_PATH:-$SB/bin:$PATH}" bash "$F" secure-boot "$@"; }
+out=$(sbe status 2>&1 </dev/null); contains "secure-boot status shows UEFI" "$out" "Firmware: UEFI"
+contains "secure-boot status shows sbctl summary" "$out" "Setup Mode:"
+contains "secure-boot status shows systemd-boot" "$out" "systemd-boot: installed"
+contains "secure-boot status shows the update service" "$out" "systemd-boot-update.service: not enabled"
+contains "secure-boot status shows the switch off" "$out" "Switch: off"
+out=$(SB_EFI="$SB/none" sbe status 2>&1 </dev/null); contains "secure-boot status without UEFI" "$out" "not UEFI"
+if out=$(sbe enable --dry-run 2>&1 </dev/null); then fail "secure-boot enable ran with the switch off"; else contains "secure-boot enable refuses with the switch off" "$out" "turned off"; fi
+env XDG_CONFIG_HOME="$SB/cfg" bash "$F" feature secure-boot on >/dev/null
+if out=$(SB_LIVE="$SB" sbe enable --dry-run 2>&1 </dev/null); then fail "secure-boot enable ran on the live ISO"; else contains "secure-boot enable refuses on the live ISO" "$out" "live ISO"; fi
+if out=$(SB_EFI="$SB/none" sbe enable --dry-run 2>&1 </dev/null); then fail "secure-boot enable ran without UEFI"; else contains "secure-boot enable refuses without UEFI" "$out" "UEFI"; fi
+mkdir -p "$SB/nosbctl"
+for t in bootctl sudo systemctl; do ln -sf "$SB/bin/$t" "$SB/nosbctl/$t"; done
+if out=$(SB_PATH="$SB/nosbctl:/usr/bin:/bin" sbe enable --dry-run 2>&1 </dev/null); then fail "secure-boot enable ran without sbctl"; else contains "secure-boot enable refuses without sbctl" "$out" "sudo pacman -S sbctl"; fi
+if out=$(export SB_SETUP="✗ Disabled"; sbe enable --dry-run 2>&1 </dev/null); then fail "secure-boot enable ran outside Setup Mode"; else contains "secure-boot enable refuses outside Setup Mode" "$out" "Setup Mode"; fi
+: >"$SB/calls"
+out=$(sbe enable --dry-run 2>&1 </dev/null) || fail "secure-boot enable --dry-run failed"
+contains "secure-boot dry run prints create-keys" "$out" "sbctl create-keys"
+contains "secure-boot dry run prints enroll-keys" "$out" "sbctl enroll-keys --microsoft"
+contains "secure-boot dry run prints the kernel sign" "$out" "sbctl sign -s /boot/vmlinuz-linux"
+contains "secure-boot dry run prints the loader sign" "$out" "systemd-bootx64.efi"
+contains "secure-boot dry run prints the hook path" "$out" "$SB/hook"
+if grep -q '^sbctl \(create\|enroll\|sign\)' "$SB/calls" || [ -e "$SB/hook" ]; then fail "secure-boot dry run changed something"; else pass "secure-boot dry run changes nothing"; fi
+for ans in "" "no"; do
+  out=$(printf '%s\n' "$ans" | sbe enable 2>&1); contains "secure-boot answer '${ans:-blank}' changes nothing" "$out" "Nothing changed"
+done
+if grep -q '^sbctl \(create\|enroll\|sign\)' "$SB/calls" || [ -e "$SB/hook" ]; then fail "secure-boot enable changed things without yes"; else pass "secure-boot enable without yes ran no sbctl and wrote no hook"; fi
+out=$(sbe disable --dry-run 2>&1 </dev/null); contains "secure-boot disable dry run names the hook" "$out" "would remove $SB/hook"
+contains "secure-boot disable says keys are kept" "$out" "nothing was deleted"
+out=$(printf 'yes\nstrict\n' | sbe enable 2>&1); contains "secure-boot enable with yes finishes" "$out" "Done."
+if grep -q '^sbctl enroll-keys' "$SB/calls" && ! grep '^sbctl enroll-keys' "$SB/calls" | grep -q -- --microsoft; then pass "secure-boot strict enrolls without Microsoft keys"; else fail "secure-boot strict enrolls without Microsoft keys"; fi
+[ -f "$SB/hook" ] && grep -q 'sbctl sign-all' "$SB/hook" && pass "secure-boot enable wrote the pacman hook" || fail "secure-boot hook missing"
+out=$(sbe disable 2>&1 </dev/null); [ ! -e "$SB/hook" ] && pass "secure-boot disable removes the hook" || fail "secure-boot hook still there"
+if grep -q 'pacman -S' "$SB/calls"; then fail "secure-boot installed a package"; else pass "secure-boot never installs packages"; fi
+
 finish

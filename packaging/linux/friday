@@ -232,6 +232,7 @@ Autonomous Agent & Cognitive Loop:
   friday phone [status|on|off|send [thread]] Pair a phone with FRIDAY Mobile; send it the last answer or this conversation
   friday simple [on|off|status]    Plain-language answers with developer switches turned off (off puts them back)
   friday quiet-preset [on|off|status]  FRIDAY stops volunteering: pet, nudges, suggestions and sounds off (asks still answered; trust, autonomy and hard stops unchanged; off puts back only what it turned off)
+  friday secure-boot [status|enable|disable] [--dry-run]  Opt-in Secure Boot with your own keys (sbctl); asks first, installed UEFI system only, never done by a goal
   friday phone devices|unpair <phone>  The paired phones, last heard from; cut one off
   friday helper [status|enable|disable]
                                    System helper for package updates and installs
@@ -6935,6 +6936,7 @@ hedged-first-answer|When a typed question gets no first words within 1.5 s, ask 
 thinking-filler|When you ask by voice and the first words take longer than about 3 seconds, FRIDAY says mm, checking once so you know it heard you; spoken answers must be on; off until you turn it on
 plain-language|Answers use short sentences, everyday words and no jargon, with a one-line explanation for any technical term they must use; off until you turn it on
 simple-mode|Plain-language answers without coding-agent, MCP, mission or trace surfaces (friday simple on); off until you turn it on
+secure-boot|friday secure-boot enable signs the boot loader and kernel with keys made on this computer (sbctl) and adds a pacman hook that signs them again after updates; it asks you to type yes first, needs the firmware in Setup Mode, and is never done on its own; off until you turn it on
 quiet-preset|FRIDAY stops volunteering things: pet, nudges, reports, suggestions and sounds are turned off, asks still work and safety, trust and hard stops are unchanged (friday quiet-preset on); off until you turn it on
 reply-in-os-language|Answers come back in the language you asked in, or your OS locale's language when that is unclear and not English
 ai-companion|Optional AI companions (riko, airi, utsuwa; plus a docs link for vtuber); may talk to online services using your own keys; off until you turn it on
@@ -7300,11 +7302,11 @@ FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-
 FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
 
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, ai-companion, simple-mode and quiet-preset also need their own flag file.
+# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, ai-companion, simple-mode, quiet-preset and secure-boot also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|thinking-filler|ai-companion|simple-mode|quiet-preset) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|thinking-filler|ai-companion|simple-mode|quiet-preset|secure-boot) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -7358,7 +7360,7 @@ friday_auto_disable_notices() {
         (( runs >= 5 && failed * 5 >= runs * 3 )) || continue
         (( prev_failed > prev_runs )) && prev_failed=$prev_runs
         (( prev_runs == 0 || prev_failed * 5 < prev_runs )) || continue
-        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|ai-companion) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
+        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
         mkdir -p "$(dirname "$off_file")"
         ( umask 077
           [ ! -s "$off_file" ] || [ -z "$(tail -c1 "$off_file")" ] || printf '\n' >>"$off_file"
@@ -7391,18 +7393,18 @@ friday_feature_set() {
   cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
   case "$state" in
     on)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|ai-companion) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
       [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; } ;;
     off)
       case "$name" in
-        self-fix|power-profile|plain-language|thinking-filler|ai-companion)
+        self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot)
           rm -f "$cfg/$name" ;;
         *)
           mkdir -p "$(dirname "$f")"
           if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
       esac ;;
     disabled)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|ai-companion) rm -f "$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot) rm -f "$cfg/$name" ;; esac
       mkdir -p "$(dirname "$f")"
       if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
   esac
@@ -7521,6 +7523,78 @@ friday_quiet() {
       fi ;;
     *)
       echo "Usage: friday quiet-preset [on|off|status]" >&2
+      return 1 ;;
+  esac
+}
+friday_secure_boot() {
+  local efi="${FRIDAY_SB_EFI:-/sys/firmware/efi}" live="${FRIDAY_SB_LIVE:-/run/archiso}"
+  local hook="${FRIDAY_SB_HOOK:-/etc/pacman.d/hooks/zz-friday-sbctl.hook}"
+  local dry=0 sub="${1:-status}" a esp f ans mode="" sudo="" enroll="sbctl enroll-keys --microsoft"
+  local cmds=()
+  shift || true
+  for a in "$@"; do
+    [ "$a" = --dry-run ] && dry=1 || { echo "Usage: friday secure-boot [status|enable|disable] [--dry-run]" >&2; return 1; }
+  done
+  [ "$(id -u)" = 0 ] || sudo=sudo
+  case "$sub" in
+    status)
+      [ -d "$efi" ] && echo "Firmware: UEFI" || echo "Firmware: not UEFI (Secure Boot needs UEFI)"
+      if command -v sbctl >/dev/null 2>&1; then sbctl status 2>&1 || true; else echo "sbctl: not installed (sudo pacman -S sbctl)"; fi
+      if command -v bootctl >/dev/null 2>&1 && bootctl is-installed >/dev/null 2>&1; then echo "systemd-boot: installed"; else echo "systemd-boot: not installed"; fi
+      if systemctl is-enabled systemd-boot-update.service >/dev/null 2>&1; then echo "systemd-boot-update.service: enabled"; else echo "systemd-boot-update.service: not enabled"; fi
+      friday_feature_shown secure-boot && echo "Switch: on" || echo "Switch: off (friday feature secure-boot on)" ;;
+    enable)
+      friday_feature_shown secure-boot || { echo "Secure Boot setup is turned off (friday feature secure-boot on)." >&2; return 1; }
+      [ ! -e "$live" ] || { echo "This is the live ISO. Run this on the installed system." >&2; return 1; }
+      [ -d "$efi" ] || { echo "This computer did not boot in UEFI mode, so Secure Boot is not possible here." >&2; return 1; }
+      command -v sbctl >/dev/null 2>&1 || { echo "sbctl is not installed. Install it yourself: sudo pacman -S sbctl" >&2; return 1; }
+      sbctl status 2>&1 | grep -i 'setup mode' | grep -qi 'enabled' \
+        || { echo "The firmware is not in Setup Mode. Clear the Secure Boot keys in the firmware setup first, then run this again." >&2; return 1; }
+      esp=$(bootctl --print-esp-path 2>/dev/null || true); esp="${esp:-/boot}"
+      echo "This changes how this computer boots: it makes Secure Boot keys, enrolls them in the firmware, signs the boot loader and kernel, and adds a pacman hook ($hook)."
+      if [ "$dry" = 1 ]; then
+        echo "Dry run: nothing is changed. The commands would be:"
+      else
+        read -r -p "Type yes to continue: " ans || ans=""
+        [ "$ans" = yes ] || { echo "Nothing changed."; return 0; }
+        read -r -p "Microsoft's keys are kept (some hardware needs them). Type strict to remove them, or press Enter to keep them: " mode || mode=""
+        [ "$mode" != strict ] || enroll="sbctl enroll-keys"
+      fi
+      cmds=("sbctl create-keys" "$enroll")
+      for f in "$esp/EFI/systemd/systemd-bootx64.efi" "$esp/EFI/BOOT/BOOTX64.EFI" /boot/vmlinuz-linux; do
+        [ "$dry" = 1 ] || [ -e "$f" ] || continue
+        cmds+=("sbctl sign -s $f")
+      done
+      if [ "$dry" = 1 ]; then
+        for f in "${cmds[@]}"; do echo "${sudo:+$sudo }$f"; done
+        echo "write $hook (runs: sbctl sign-all, after linux, linux-lts, linux-zen or systemd updates)"
+        return 0
+      fi
+      for f in "${cmds[@]}"; do $sudo $f || { echo "Failed: $f. Stopped; nothing else was changed." >&2; return 1; }; done
+      $sudo mkdir -p "$(dirname "$hook")"
+      $sudo tee "$hook" >/dev/null <<'HOOK'
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = linux
+Target = linux-lts
+Target = linux-zen
+Target = systemd
+
+[Action]
+Description = Signing the kernel and boot loader for Secure Boot (FRIDAY)
+When = PostTransaction
+Exec = /usr/bin/sbctl sign-all
+Depends = sbctl
+HOOK
+      echo "Done. Turn Secure Boot on in the firmware setup, then reboot. Check with: friday secure-boot status" ;;
+    disable)
+      if [ "$dry" = 1 ]; then echo "Dry run: would remove $hook"
+      else $sudo rm -f "$hook"; echo "Removed $hook."; fi
+      echo "Your keys are kept (nothing was deleted). To turn Secure Boot off or clear its keys, open the firmware setup and change it there." ;;
+    *)
+      echo "Usage: friday secure-boot [status|enable|disable] [--dry-run]" >&2
       return 1 ;;
   esac
 }
@@ -10064,6 +10138,10 @@ $offer"
   quiet-preset)
     shift
     friday_quiet "$@"
+    ;;
+  secure-boot)
+    shift
+    friday_secure_boot "$@"
     ;;
   always-allow)
     shift

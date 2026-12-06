@@ -95,6 +95,7 @@ research-verify not on Windows yet
 resume-capsule not on Windows yet
 screen-corners not on Windows yet
 screenshot not on Windows yet
+secure-boot not on Windows (Linux boot chain)
 self-fix not on Windows yet
 setup-check in the tray list only (no Linux switch row yet)
 shell-sounds not on Windows yet
