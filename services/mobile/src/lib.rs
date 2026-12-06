@@ -77,6 +77,7 @@ pub mod notify;
 pub mod offline_proof;
 pub mod page_read;
 pub mod page_watch;
+pub mod panic_drill;
 pub mod pet_life;
 #[cfg(target_os = "linux")]
 pub mod power_profile;
