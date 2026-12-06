@@ -31,9 +31,11 @@ Shape {
     fillColor: root.color
     strokeWidth: Theme.highContrast ? Theme.borderWidth : -1
     strokeColor: Theme.text
-    startX: 0
+    // Starts at the top right and ends at the top left without closing: the fill
+    // closes along the bar edge by itself, and the stroke leaves it out (the
+    // old closed path made a 180 degree turn at each top corner, which flared).
+    startX: root.w
     startY: 0
-    PathLine { x: root.w; y: 0 }
     PathArc { x: root.w - root.r; y: root.r; radiusX: root.r; radiusY: root.r; direction: PathArc.Counterclockwise }
     PathLine { x: root.w - root.r; y: root.h - root.br }
     PathArc { x: root.w - root.r - root.br; y: root.h; radiusX: root.br; radiusY: root.br; direction: PathArc.Clockwise }
