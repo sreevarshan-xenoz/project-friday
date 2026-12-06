@@ -105,7 +105,6 @@ stall-notice not on Windows yet
 tell-as-it-happens not on Windows yet
 thinking-filler not on Windows yet
 timer-card not on Windows yet
-trace not on Windows yet
 trust-page not on Windows yet
 typed-confirm not on Windows yet
 uninstall-report Linux CLI only (Windows MSI has its own uninstaller)

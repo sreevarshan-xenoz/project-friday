@@ -261,6 +261,34 @@ internal sealed partial class SettingsWindow : FluentWindow
         yield return Row(Pill("Restart FRIDAY", SymbolRegular.ArrowSync24), () => { _do.RestartDaemon(); Said("FRIDAY restarted."); });
         yield return Note("Something wrong? Save a short report to your desktop to send to whoever is helping. It has versions and which switches are on; no questions, answers, logs or keys.");
         yield return Row(Pill("Save a support report", SymbolRegular.DocumentSave24), SaveReport);
+        if (AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), AskTrace.SwitchName))
+            yield return Row(Pill("Copy last ask trace", SymbolRegular.Copy24), CopyLastAskTrace);
+    }
+
+    private async void CopyLastAskTrace()
+    {
+        try
+        {
+            Said("Reading last ask trace…");
+            var (ok, output, _) = await Ctl.RunAsync(_install, AskTrace.CtlArgs, TimeSpan.FromSeconds(15));
+            var result = AskTrace.Interpret(ok, output);
+            if (!result.CanCopy)
+            {
+                if (ok)
+                    Said(result.Message);
+                else
+                    MessageBox.Show(this, result.Message, "Copy last ask trace", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (Selection.TrySetText(result.TraceText))
+                Said(result.Message);
+            else
+                MessageBox.Show(this, "The clipboard is busy, so the trace couldn't be copied.", "Copy last ask trace", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(this, e.Message, "Copy last ask trace", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private async void CheckSetup()

@@ -37,6 +37,7 @@ public static class SimpleMode
         "guard",
         "task-recipes",
         "event-tasks",
+        "trace",
         "ask-timings",
         "usage-page",
         "research",
