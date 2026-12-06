@@ -4482,9 +4482,9 @@ pub fn goal_evidence_label(report: &ExecutiveReport) -> String {
         return label(Stage::Claimed, None);
     }
     if let Some(r) = &report.result {
-        if r.tool.as_deref() == Some("terminal") && r.success {
-            return label(Stage::Checked, Some("command exited 0"));
-        }
+        // A terminal result is not "checked": the terminal tool never reads the
+        // command's exit status (it reports success whenever the shell session
+        // survives), so the line stays "reported done, nothing checked it".
         // The write tool re-reads the file after writing (`action-check`): a
         // "Done: wrote" line only comes from that check passing.
         if r.tool.as_deref() == Some("filesystem")
@@ -6376,6 +6376,19 @@ mod tests {
         // Planned, not run.
         let planned = ExecutiveReport::default();
         assert_eq!(goal_evidence_label(&planned), "planned, not run");
+
+        // A terminal command that ran is not checked: its exit status is never read.
+        let ran = ExecutiveReport {
+            plan_executed: true,
+            result: Some(
+                GoalResult::from_tool_result(&ToolResult::success("ok")).with_tool("terminal"),
+            ),
+            ..ExecutiveReport::default()
+        };
+        assert_eq!(
+            goal_evidence_label(&ran),
+            "reported done by the agent, nothing checked it"
+        );
 
         // A file write that was re-read afterwards is checked; a model answer is not.
         let wrote = |text: &str| ExecutiveReport {
