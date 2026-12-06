@@ -2064,12 +2064,13 @@ async fn main() -> std::process::ExitCode {
         }
         return std::process::ExitCode::SUCCESS;
     }
-    // What FRIDAY believes about your situation: `context [wrong <key>|pin <folder>|off]`.
+    // What FRIDAY believes about your situation:
+    // `context [wrong <key>|not-now <key>|pin <folder|off>|pin-task <text|off>]`.
     // The other forms (`context screen ...`, `context text ...`) are the ask's own.
     if raw.first().map(String::as_str) == Some("context")
         && matches!(
             raw.get(1).map(String::as_str),
-            None | Some("wrong") | Some("pin")
+            None | Some("wrong") | Some("not-now") | Some("pin") | Some("pin-task")
         )
     {
         return context_cmd(&raw[1..]);
@@ -4320,48 +4321,100 @@ fn presence_cmd(args: &[String]) -> std::process::ExitCode {
 }
 
 fn context_cmd(args: &[String]) -> std::process::ExitCode {
-    use std::process::ExitCode;
-    if !friday_mobile::features::on("context-card") {
-        println!("The context card is turned off (friday feature context-card on).");
-        return ExitCode::SUCCESS;
-    }
     let state = friday_mobile::shell_state::ShellState::default_path();
     let dir = state.parent().unwrap_or(std::path::Path::new("."));
     let now = chrono::Local::now().timestamp();
+    let (code, is_err, msg) = context_cmd_in(
+        dir,
+        &friday_mobile::workspace::dir(),
+        args,
+        now,
+        friday_mobile::features::on("context-card"),
+    );
+    if is_err {
+        eprintln!("{msg}");
+    } else {
+        println!("{msg}");
+    }
+    code
+}
+
+fn context_cmd_in(
+    dir: &std::path::Path,
+    workspaces: &std::path::Path,
+    args: &[String],
+    now: i64,
+    enabled: bool,
+) -> (std::process::ExitCode, bool, String) {
+    use std::process::ExitCode;
+    if !enabled {
+        return (
+            ExitCode::SUCCESS,
+            false,
+            "The context card is turned off (friday feature context-card on).".into(),
+        );
+    }
     let done = |r: std::io::Result<()>, said: String| match r {
-        Ok(()) => {
-            println!("{said}");
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("Could not save that: {e}");
-            ExitCode::FAILURE
-        }
+        Ok(()) => (ExitCode::SUCCESS, false, said),
+        Err(e) => (ExitCode::FAILURE, true, format!("Could not save that: {e}")),
+    };
+    let mask = |s: &str| friday_goal_execution::mask_secrets(s.trim()).0;
+    let usage = || {
+        (
+            ExitCode::from(2),
+            true,
+            "Usage: friday context [wrong <app:name|project:name|task> | not-now <key> | pin <folder|off> | pin-task <text|off>]".into(),
+        )
     };
     match (args.first().map(String::as_str), args.get(1)) {
-        (Some("wrong"), Some(key)) => done(
-            friday_mobile::context_card::mark_wrong(dir, key, now),
-            format!("Noted: I will not use {key} for 30 days."),
-        ),
-        (Some("pin"), Some(f)) if f == "off" => done(
+        (Some("wrong"), Some(key)) if args.len() == 2 && !key.trim().is_empty() => {
+            let shown = mask(key);
+            done(
+                friday_mobile::context_card::mark_wrong(dir, key, now),
+                format!("Noted: I will not use {shown} for 30 days."),
+            )
+        }
+        (Some("not-now"), Some(key)) if args.len() == 2 && !key.trim().is_empty() => {
+            let shown = mask(key);
+            done(
+                friday_mobile::context_card::snooze(dir, key, now),
+                format!("Noted: I will hide {shown} for 2 hours."),
+            )
+        }
+        (Some("pin"), Some(f)) if args.len() == 2 && f == "off" => done(
             friday_mobile::context_card::pin(dir, None),
             "Project pin removed.".into(),
         ),
-        (Some("pin"), Some(f)) => done(
-            friday_mobile::context_card::pin(dir, Some(f)),
-            format!("Project pinned to {f} (friday context pin off)."),
+        (Some("pin"), Some(f)) if args.len() == 2 && !f.trim().is_empty() => {
+            let shown = mask(f);
+            done(
+                friday_mobile::context_card::pin(dir, Some(f)),
+                format!("Project pinned to {shown} (friday context pin off)."),
+            )
+        }
+        (Some("pin-task"), Some(t)) if args.len() == 2 && t == "off" => done(
+            friday_mobile::context_card::pin_task(dir, None),
+            "Task pin removed.".into(),
         ),
-        (None, _) => {
-            println!(
-                "{}",
-                friday_mobile::context_card::render(dir, &friday_mobile::workspace::dir(), now)
-            );
-            ExitCode::SUCCESS
+        (Some("pin-task"), _) if args.len() >= 2 => {
+            let raw_task = args[1..].join(" ");
+            if raw_task.trim().is_empty() {
+                return usage();
+            }
+            let r = friday_mobile::context_card::pin_task(dir, Some(&raw_task));
+            let shown =
+                friday_mobile::context_card::pinned_task(dir).unwrap_or_else(|| mask(&raw_task));
+            done(
+                r,
+                format!("Task pinned to {shown} (friday context pin-task off)."),
+            )
         }
-        _ => {
-            eprintln!("Usage: friday context [wrong <app:name|project:name> | pin <folder>|off]");
-            ExitCode::from(2)
-        }
+        (None, _) => (
+            ExitCode::SUCCESS,
+            false,
+            friday_mobile::context_card::render(dir, workspaces, now),
+        ),
+        _ => usage(),
     }
 }
 
@@ -5600,5 +5653,52 @@ mod tests {
         let (ok, why) = probe_daemon(&missing, Some(addr), Some("tok".to_string())).await;
         assert!(ok, "expected reachable, got {why:?}");
         assert!(why.is_none());
+    }
+
+    #[test]
+    fn context_cmd_wires_not_now_and_pin_task_and_honours_switch() {
+        let dir = std::env::temp_dir().join(format!("friday-ctl-ctx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = dir.join("ws");
+        friday_mobile::presence::report(&dir, "kitty", false, false, 5000).unwrap();
+
+        let (code, is_err, msg) = context_cmd_in(
+            &dir,
+            &ws,
+            &["not-now".into(), "app:kitty".into()],
+            5001,
+            true,
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(msg.contains("hide app:kitty for 2 hours"));
+
+        let (_, _, card) = context_cmd_in(&dir, &ws, &[], 5002, true);
+        assert!(!card.contains("kitty"));
+
+        let (code, is_err, msg) = context_cmd_in(
+            &dir,
+            &ws,
+            &["pin-task".into(), "review".into(), "PR".into()],
+            5003,
+            true,
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(msg.contains("Task pinned to review PR"));
+
+        let (_, _, card) = context_cmd_in(&dir, &ws, &[], 5004, true);
+        assert!(card.contains("Task: review PR (source: you pinned it"));
+
+        let (code, _, msg) =
+            context_cmd_in(&dir, &ws, &["pin-task".into(), "off".into()], 5005, true);
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert_eq!(msg, "Task pin removed.");
+        assert_eq!(friday_mobile::context_card::pinned_task(&dir), None);
+
+        let (code, _, msg) = context_cmd_in(&dir, &ws, &[], 5006, false);
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(msg.contains("context-card"));
     }
 }
