@@ -14,12 +14,15 @@ root = Path(__file__).resolve().parent.parent
 linux = []
 lines = (root / "packaging/linux/friday").read_text().splitlines()
 start = next(i for i, row in enumerate(lines) if row.startswith('FRIDAY_FEATURES="'))
+# The list is one multi-line quoted string of `name|description` rows. A row may
+# itself end in a quote (an escaped one in its text), so the end is the first line
+# that is not a row, never the first line ending in a quote.
 for row in lines[start:]:
     if row.startswith('FRIDAY_FEATURES="'):
         row = row[len('FRIDAY_FEATURES="') :]
-    linux.append(row.split("|", 1)[0])
-    if row.endswith('"'):
+    if not re.match(r"[a-z0-9-]+\|", row):
         break
+    linux.append(row.split("|", 1)[0])
 
 tray_src = (root / "windows-tray/FridayTray.Core/AppSettings.cs").read_text()
 block = tray_src.split("Features =", 1)[1].split("];", 1)[0]
