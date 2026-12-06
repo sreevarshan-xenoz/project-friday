@@ -444,4 +444,8 @@ EOF
   contains "failure screen shows the log tail" "$out" "Installation stopped"
 else skip "progress screens (needs gum + python3)"; fi
 
+echo "boot manager"
+grep -q 'systemctl enable systemd-boot-update' "$ROOT/installer" && pass "the installer enables systemd-boot-update" || fail "the installer doesn't enable systemd-boot-update"
+grep -q 'initrd  /initramfs-linux-fallback.img' "$ROOT/installer" && grep -q 'entries/arch-fallback.conf' "$ROOT/installer" && pass "the installer writes a fallback boot entry" || fail "the installer writes no fallback boot entry"
+
 finish

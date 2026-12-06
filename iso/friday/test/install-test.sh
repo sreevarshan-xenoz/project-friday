@@ -187,6 +187,7 @@ check "Hyprland reports no deprecated options" 'out=$(hyprctl deprecated-config)
 check "Hyprland reports no config errors" 'out=$(hyprctl configerrors); echo "$out"; [ -z "$(echo "$out" | tr -d "[:space:]")" ]'
 # Lua binds show an internal id as `arg`, so match on the bind descriptions.
 check "FRIDAY OS keymap is live, Omarchy's defaults off" 'hyprctl binds -j | jq -e "any(.[]; .modmask == 64 and .key == \"Y\" and .description == \"FRIDAY: Ask\") and any(.[]; .key == \"Super_L\" and .release) and (any(.[]; .description == \"Pop window out (float & pin)\") | not)"'
+check "the boot manager is kept current (systemd-boot-update enabled)" 'systemctl is-enabled systemd-boot-update'
 check "FRIDAY daemon is active" 'systemctl --user is-active friday-linux-daemon'
 check "FRIDAY Shell is running" 'ps -eo args | grep -q "^quickshell .*/usr/share/friday/shell"'
 check "Omarchy's shell is not running (FRIDAY does its jobs)" '! ps -eo args | grep -q "^quickshell .*/usr/share/omarchy/shell"'

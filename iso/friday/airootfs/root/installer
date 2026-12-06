@@ -1125,6 +1125,8 @@ default arch.conf
 timeout 2
 EOF_LOADER
 fi
+# Keeps the boot manager on the ESP at the version of the installed systemd.
+arch-chroot /mnt systemctl enable systemd-boot-update.service 2>/dev/null || true
 
 # FRIDAY's boot splash, which also draws the disk-password prompt: plymouth
 # right after systemd/udev in the initramfs, and `quiet splash` below.
@@ -1153,6 +1155,13 @@ linux   /vmlinuz-linux
 initrd  /initramfs-linux.img
 options $ROOT_OPTIONS rw quiet splash ${SERIAL}console=tty1
 EOF_ENTRY
+# The same entry on the fallback initramfs, in case the default one is broken.
+cat << EOF_FALLBACK > /mnt/boot/loader/entries/arch-fallback.conf
+title   FRIDAY OS (fallback initramfs)
+linux   /vmlinuz-linux
+initrd  /initramfs-linux-fallback.img
+options $ROOT_OPTIONS rw quiet splash ${SERIAL}console=tty1
+EOF_FALLBACK
 
 chmod +x /root/configurator /root/installer
 
