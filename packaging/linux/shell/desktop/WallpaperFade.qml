@@ -53,8 +53,8 @@ Scope {
         // Held while the new swaybg starts (about 0.3 s), then faded.
         SequentialAnimation on opacity {
           running: old.status === Image.Ready
-          PauseAnimation { duration: 400 }
-          NumberAnimation { from: 1; to: 0; duration: 700; easing.type: Easing.InOutQuad }
+          PauseAnimation { duration: Theme.slow }
+          NumberAnimation { from: 1; to: 0; duration: 700 * Theme.speedScale; easing.type: Theme.easing }
           ScriptAction { script: fade.active = false }
         }
       }

@@ -262,9 +262,9 @@ PanelWindow {
   Timer { id: bubbleHide; interval: pet.persist; onTriggered: pet.line = "" }
   SequentialAnimation {
     id: flinch
-    NumberAnimation { target: body; property: "x"; to: -6; duration: 50 }
-    NumberAnimation { target: body; property: "x"; to: 6; duration: 50 }
-    NumberAnimation { target: body; property: "x"; to: 0; duration: 50 }
+    NumberAnimation { target: body; property: "x"; to: -6; duration: 50 * Theme.speedScale }
+    NumberAnimation { target: body; property: "x"; to: 6; duration: 50 * Theme.speedScale }
+    NumberAnimation { target: body; property: "x"; to: 0; duration: 50 * Theme.speedScale }
   }
 
   // Now and then, when nothing else is on, it breathes and blinks.
@@ -362,9 +362,9 @@ PanelWindow {
     SequentialAnimation on rotation {
       id: eggSway
       running: false
-      NumberAnimation { to: -5; duration: 90 }
-      NumberAnimation { to: 5; duration: 90 }
-      NumberAnimation { to: 0; duration: 90 }
+      NumberAnimation { to: -5; duration: 90 * Theme.speedScale }
+      NumberAnimation { to: 5; duration: 90 * Theme.speedScale }
+      NumberAnimation { to: 0; duration: 90 * Theme.speedScale }
     }
     Rectangle { x: 12; y: 16; width: 8; height: 8; radius: 4; color: Theme.bg; opacity: 0.5 }
     Rectangle { x: 26; y: 32; width: 6; height: 6; radius: 3; color: Theme.bg; opacity: 0.5 }
