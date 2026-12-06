@@ -71,6 +71,9 @@ Singleton {
   // unless turned on: friday shell text-size, friday shell high-contrast).
   readonly property int textSize: Math.max(1, Math.min(4, Math.round(Number(pick("textSize", 1)) || 1)))
   readonly property bool highContrast: pick("highContrast", false) === true
+  // Solid surfaces instead of glass (friday shell reduce-transparency), and
+  // the performance setting auto|full|low (friday shell performance; see Perf).
+  readonly property bool reduceTransparency: pick("reduceTransparency", false) === true
   readonly property bool polkit: pick("polkit", false) === true
   // The workspaces show their apps' icons (off unless turned on).
   readonly property bool workspaceIcons: pick("workspaceIcons", false) === true
