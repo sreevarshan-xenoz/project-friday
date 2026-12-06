@@ -481,6 +481,28 @@ step_features() {
   friday_ok "$(friday_features_label)"
 }
 
+# Optional and short: nothing changes unless the person says so. The answers
+# go where `friday shell text-size` and friends and `friday feature motion off`
+# keep them (friday_write_access).
+step_access() {
+  screen 7 "ACCESSIBILITY"
+  friday_head "Accessibility"
+  friday_say "Make FRIDAY easier to see and use. Skip this and nothing changes; every one of these can be changed later."
+  echo
+  A11Y_TEXT_SIZE=1 A11Y_CONTRAST=false A11Y_MOTION=false A11Y_TRANSPARENCY=false A11Y_READER=false
+  if gum confirm --default=false --affirmative="Yes, set it up" --negative="Skip" "Change any accessibility settings?"; then
+    local v
+    v=$(gum choose --cursor="$FRIDAY_CURSOR" --header="Text size" \
+      "Normal" "Large" "Larger" "Largest") || v=Normal
+    case "$v" in Large) A11Y_TEXT_SIZE=2 ;; Larger) A11Y_TEXT_SIZE=3 ;; Largest) A11Y_TEXT_SIZE=4 ;; esac
+    gum confirm --default=false --affirmative="Yes" --negative="No" "High contrast (strongest text and edges, no glass)?" && A11Y_CONTRAST=true
+    gum confirm --default=false --affirmative="Yes" --negative="No" "Reduce motion (no animations)?" && A11Y_MOTION=true
+    gum confirm --default=false --affirmative="Yes" --negative="No" "Reduce transparency?" && A11Y_TRANSPARENCY=true
+    gum confirm --default=false --affirmative="Yes" --negative="No" "Install the Orca screen reader?" && A11Y_READER=true
+  fi
+  friday_ok "Accessibility: $(friday_access_label)"
+}
+
 # One line for the review screen.
 friday_features_label() {
   local on=()
@@ -942,6 +964,7 @@ review() {
       "More apps   $(friday_apps_label "$MORE_APPS" "${FRIDAY_MORE[@]}")" \
       "Git         $([[ -n "$GIT_NAME$GIT_EMAIL" ]] && echo "${GIT_NAME:-no name} <${GIT_EMAIL:-no email}>" || echo "not set")$([[ -n "$GITHUB_USER" ]] && echo " · GitHub $GITHUB_USER")$([[ $GITHUB_BACKUP == true ]] && echo " · backups to GitHub")" \
       "Allowed     $(friday_features_label)" \
+      "Access      $(friday_access_label)" \
       "AI          $FRIDAY_AI_LABEL"
     echo
     if [[ "$INSTALL_MODE" == alongside ]]; then
@@ -953,7 +976,7 @@ review() {
     echo
     case "$(gum choose --cursor="$FRIDAY_CURSOR" \
         "Install FRIDAY OS" "Change disk" "Change names" "Change password" \
-        "Change region" "Change desktop" "Change what FRIDAY may do" "Change apps" "Change git and backup" "Change AI" "Quit setup")" in
+        "Change region" "Change desktop" "Change what FRIDAY may do" "Change accessibility" "Change apps" "Change git and backup" "Change AI" "Quit setup")" in
       "Install FRIDAY OS")
         if [[ "$INSTALL_MODE" == alongside ]]; then
           gum confirm --default=false --affirmative="Install alongside" --negative="Back" \
@@ -974,6 +997,7 @@ review() {
         fi ;;
       "Change desktop") step_look choose ;;
       "Change what FRIDAY may do") step_features ;;
+      "Change accessibility") step_access ;;
       "Change apps") step_apps ;;
       "Change git and backup") screen 4; step_git ;;
       "Change AI") step_ai ;;
@@ -993,6 +1017,7 @@ step_git
 step_security
 step_look
 step_features
+step_access
 step_apps
 step_ai
 review
@@ -1001,7 +1026,7 @@ friday_banner
 friday_say "Thanks, $USERNAME. I'll take it from here."
 sleep 1
 FRIDAY_HOSTNAME="$HOSTNAME"
-export INSTALL_MODE FRIDAY_SIZE_MB BOOT_DEFAULT BITLOCKER_ACK TARGET_DISK KEYBOARD HOSTNAME FRIDAY_HOSTNAME USERNAME PASSWORD TIMEZONE THEME SHELL_STYLE SHELL_PET SESSION SDDM_THEME FRIDAY_AI_PROVIDERS FRIDAY_AI_KEYS FRIDAY_LOCAL_ENGINE FRIDAY_LOCAL_BUDGET_MB FRIDAY_LOCAL_MODEL AUTOLOGIN ENCRYPT FEAT_DESKTOP FEAT_TASKS FEAT_APPNAME FEAT_SCREENTEXT FEAT_PHONE BROWSERS DEFAULT_BROWSER EDITORS AGENTS FILE_MANAGER TERMINAL_APP VIDEO_PLAYER IMAGE_VIEWER PDF_VIEWER MORE_APPS GIT_NAME GIT_EMAIL GITHUB_USER GITHUB_BACKUP
+export INSTALL_MODE FRIDAY_SIZE_MB BOOT_DEFAULT BITLOCKER_ACK TARGET_DISK KEYBOARD HOSTNAME FRIDAY_HOSTNAME USERNAME PASSWORD TIMEZONE THEME SHELL_STYLE SHELL_PET SESSION SDDM_THEME FRIDAY_AI_PROVIDERS FRIDAY_AI_KEYS FRIDAY_LOCAL_ENGINE FRIDAY_LOCAL_BUDGET_MB FRIDAY_LOCAL_MODEL AUTOLOGIN ENCRYPT FEAT_DESKTOP FEAT_TASKS FEAT_APPNAME FEAT_SCREENTEXT FEAT_PHONE BROWSERS DEFAULT_BROWSER EDITORS AGENTS FILE_MANAGER TERMINAL_APP VIDEO_PLAYER IMAGE_VIEWER PDF_VIEWER MORE_APPS GIT_NAME GIT_EMAIL GITHUB_USER GITHUB_BACKUP A11Y_TEXT_SIZE A11Y_CONTRAST A11Y_MOTION A11Y_TRANSPARENCY A11Y_READER
 # The person confirmed erasing this disk (or adding FRIDAY next to what's on
 # it) on the review screen.
 if [[ "$INSTALL_MODE" == alongside ]]; then

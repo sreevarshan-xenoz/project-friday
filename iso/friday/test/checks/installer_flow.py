@@ -87,6 +87,18 @@ STEPS = [
     (1, ENTER),
     *(
         [
+            (3, "y"),  # accessibility: set it up
+            (3, DOWN + ENTER),  # text size: Large
+            (2, "y"),  # high contrast
+            (2, "y"),  # reduce motion
+            (2, "n"),  # reduce transparency: no
+            (2, "y"),  # Orca
+        ]
+        if MULTI
+        else [(3, ENTER)]  # accessibility: skip
+    ),
+    *(
+        [
             (4, "x"),  # browsers: Brave
             (1, DOWN * 2 + "x"),  # Zen
             (1, ENTER),
@@ -212,10 +224,17 @@ if MULTI:
             "review shows git and the backup": (
                 "Alice Example <alice@example.com> · GitHub alice-gh · backups to GitHub" in text
             ),
+            "review shows the accessibility choices": (
+                "Access      large text, high contrast, less motion, screen reader (Orca)" in text
+            ),
+            "the installer got the accessibility choices": "a11y=[2|true|true|false|true]" in text,
             "review shows everyday apps": "Everyday    Thunar · Kitty · Loupe · Zathura" in text,
         }
     )
 else:
+    checks["accessibility is skipped by default"] = (
+        "Access      unchanged" in text and "a11y=[1|false|false|false|false]" in text
+    )
     checks["AI defaults to OpenCode Zen free models"] = "OpenCode Zen free models (no key)" in text
     checks["review shows default browser"] = "Chromium (default)" in text
 if ALONGSIDE:
