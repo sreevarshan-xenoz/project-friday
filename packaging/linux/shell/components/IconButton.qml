@@ -30,7 +30,7 @@ Item {
   Rectangle {
     anchors.fill: parent
     radius: Theme.round(height)
-    border.width: root.activeFocus ? 2 : 0
+    border.width: root.activeFocus ? Theme.focusWidth : 0
     border.color: Theme.text
     color: root.active ? root.tint
       : mouse.containsMouse ? Theme.overlay : "transparent"

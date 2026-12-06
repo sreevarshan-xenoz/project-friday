@@ -29,7 +29,8 @@ Shape {
 
   ShapePath {
     fillColor: root.color
-    strokeWidth: -1
+    strokeWidth: Theme.highContrast ? Theme.borderWidth : -1
+    strokeColor: Theme.text
     startX: 0
     startY: 0
     PathLine { x: root.w; y: 0 }

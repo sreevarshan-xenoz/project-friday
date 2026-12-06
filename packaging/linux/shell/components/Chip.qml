@@ -11,13 +11,13 @@ Rectangle {
   property bool primary: false
   signal clicked()
 
-  implicitHeight: 32
+  implicitHeight: Math.max(Theme.px(32), row.implicitHeight + Theme.px(10))
   implicitWidth: row.implicitWidth + 24
   radius: Theme.round(height)
   color: primary ? (mouse.containsMouse ? Qt.lighter(Theme.accent, 1.08) : Theme.accent)
     : (mouse.containsMouse ? Theme.overlay : Theme.raised)
   Behavior on color { ColorAnimation { duration: Theme.fast } }
-  border.width: activeFocus ? Theme.focusWidth : 0
+  border.width: activeFocus ? Theme.focusWidth : Theme.highContrast ? Theme.borderWidth : 0
   border.color: Theme.text
   opacity: root.enabled ? 1 : 0.6
   activeFocusOnTab: root.enabled
@@ -36,7 +36,7 @@ Rectangle {
     Glyph {
       visible: root.icon !== ""
       text: root.icon
-      size: 15
+      size: Theme.px(15)
       color: root.primary ? Theme.onAccent : Theme.text
     }
     Label {
