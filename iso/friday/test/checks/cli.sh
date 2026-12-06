@@ -3972,6 +3972,18 @@ else fail "shell.json after text-size 3: $(cat "$conf" 2>/dev/null)"; fi
 contains "high contrast is off unless turned on" "$("${sh_env[@]}" bash "$F" shell high-contrast)" "High contrast: off"
 "${sh_env[@]}" bash "$F" shell high-contrast on >/dev/null
 contains "high-contrast on" "$("${sh_env[@]}" bash "$F" shell high-contrast)" "High contrast: on"
+if command -v qmllint >/dev/null 2>&1; then
+  if qmllint "$REPO_ROOT/packaging/linux/shell/common/Perf.qml" "$REPO_ROOT/packaging/linux/shell/common/Theme.qml" "$REPO_ROOT/packaging/linux/shell/common/Config.qml" 2>&1 | grep -qiE 'syntax|error:'; then fail "Perf, Theme or Config QML does not parse"; else pass "Perf, Theme and Config QML parse"; fi
+fi
+contains "performance is auto unless set" "$("${sh_env[@]}" bash "$F" shell performance)" "Performance: auto"
+"${sh_env[@]}" bash "$F" shell performance low >/dev/null
+if [[ "$(jq -r '.performance' "$conf")" == low && "$(jq -r '.style' "$conf")" == island ]]; then pass "performance is saved beside the other settings"
+else fail "shell.json after performance low: $(cat "$conf" 2>/dev/null)"; fi
+"${sh_env[@]}" bash "$F" shell performance turbo >/dev/null 2>&1 && fail "performance accepted turbo" || pass "performance refuses a mode that is not auto, full or low"
+contains "reduce transparency is off unless turned on" "$("${sh_env[@]}" bash "$F" shell reduce-transparency)" "Reduce transparency: off"
+"${sh_env[@]}" bash "$F" shell reduce-transparency on >/dev/null
+contains "reduce-transparency on" "$("${sh_env[@]}" bash "$F" shell reduce-transparency)" "Reduce transparency: on"
+"${sh_env[@]}" bash "$F" shell reduce-transparency off >/dev/null
 "${sh_env[@]}" bash "$F" shell autohide off >/dev/null
 contains "autohide off" "$("${sh_env[@]}" bash "$F" shell autohide)" "Auto-hide bar: off"
 contains "the bar's corners are on unless turned off" "$("${sh_env[@]}" bash "$F" shell corners)" "Bar corners: on"
