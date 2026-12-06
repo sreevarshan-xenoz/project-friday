@@ -448,6 +448,14 @@ fn notify(title: &str, body: &str) {
     }
 }
 
+/// Like [`notify`], using an explicit `notify-send` binary and runs directory.
+fn notify_with(bin: &Path, runs_dir: &Path, title: &str, body: &str) {
+    if cfg!(target_os = "linux") {
+        let state_dir = runs_dir.parent().unwrap_or(runs_dir);
+        crate::notify::send_with(bin, state_dir, &["--app-name=FRIDAY", "--"], title, body);
+    }
+}
+
 /// A task that stops when this goes out of scope (a spawned task is
 /// otherwise left running when the handle is dropped).
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
@@ -699,6 +707,60 @@ pub(crate) fn question_choices(
         ("Allow", stop.is_none()),
         ("Something else", false),
     ]
+}
+
+const LOCK_CHECK_TIMEOUT: Duration = Duration::from_millis(500);
+
+pub(crate) type LockProbe = Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Returns true when the desktop session reports itself locked (`loginctl
+/// show-session self -p LockedHint --value` on Linux). Any error, timeout, or
+/// non-Linux host counts as not locked.
+pub(crate) async fn session_locked() -> bool {
+    session_locked_with(probe_session_locked).await
+}
+
+/// Evaluates an injectable lock detector; any error counts as not locked.
+pub(crate) async fn session_locked_with<F, Fut, E>(probe: F) -> bool
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<bool, E>>,
+{
+    probe().await.unwrap_or(false)
+}
+
+async fn probe_session_locked() -> Result<bool, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut cmd = tokio::process::Command::new("loginctl");
+        cmd.args(["show-session", "self", "-p", "LockedHint", "--value"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let out = tokio::time::timeout(LOCK_CHECK_TIMEOUT, cmd.output())
+            .await
+            .map_err(|_| "loginctl timed out".to_string())?
+            .map_err(|e| format!("loginctl failed: {e}"))?;
+        parse_locked_hint(&out)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(false)
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_locked_hint(out: &std::process::Output) -> Result<bool, String> {
+    if !out.status.success() {
+        return Err(format!("loginctl exited with {}", out.status));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .eq_ignore_ascii_case("yes"))
 }
 
 /// `card_body` plus the choices, the reason for the recommendation and what
@@ -1151,6 +1213,8 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
             QUIET_POLL,
             PathBuf::from("notify-send"),
             crate::features::on("agent-holds-phone"),
+            crate::features::on("question-card"),
+            None,
         )
         .await
     }
@@ -1166,6 +1230,8 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
         quiet_poll: Duration,
         notify_bin: PathBuf,
         use_phone: bool,
+        question_card_enabled: bool,
+        lock_probe: Option<LockProbe>,
     ) -> bool {
         let id = self.rec.run.id.clone();
         // A phone's answer that came just after an earlier step was decided
@@ -1182,15 +1248,10 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
             .log(json!({"event": "asked_you", "step": what, "why": why}));
         let title = format!("{} wants your OK", self.rec.run.agent.name());
         let dir = self.rec.dir.clone();
-        let body = if crate::features::on("question-card") {
-            // No lock signal exists yet: unlocked until one is passed in.
-            question_card_body(why, what, &id, stop.as_ref().map(|d| d.kind), false)
-        } else {
-            card_body(why, what, &id)
-        };
         let phone_text = phone_question(self.rec.run.agent.name(), why, what);
         let now = now_fn();
         let wait = quiet_wait_with(&dir, stop.is_some(), quiet_enabled, now);
+        let (what_s, why_s) = (what.to_string(), why.to_string());
         let _delivery = AbortOnDrop({
             let (id, dir) = (id.clone(), dir.clone());
             let now_fn = Arc::clone(&now_fn);
@@ -1199,11 +1260,20 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
                     wait_for_quiet_end_with(&dir, quiet_poll, move || now_fn()).await;
                     tracing::debug!("held a question back while {reason}");
                 }
+                let body = if question_card_enabled {
+                    let locked = match lock_probe {
+                        Some(probe) => session_locked_with(|| probe()).await,
+                        None => session_locked().await,
+                    };
+                    question_card_body(&why_s, &what_s, &id, stop.as_ref().map(|d| d.kind), locked)
+                } else {
+                    card_body(&why_s, &what_s, &id)
+                };
                 // The card, and the owner's phone too (FRIDAY Mobile; switch
                 // agent-holds-phone): its Yes (fingerprint or screen lock) or
                 // No is written as the answer. Both are dropped with this
                 // task once the step is answered.
-                let card = if cfg!(target_os = "linux") && crate::features::on("question-card") {
+                let card = if cfg!(target_os = "linux") && question_card_enabled {
                     Some(AbortOnDrop(ask_desktop(
                         notify_bin,
                         dir.clone(),
@@ -1212,7 +1282,7 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
                         body.clone(),
                     )))
                 } else {
-                    notify(&title, &body);
+                    notify_with(&notify_bin, &dir, &title, &body);
                     None
                 };
                 let phone = if use_phone {
@@ -5179,6 +5249,7 @@ mod tests {
             crate::stop_detail::StopKind::Delete,
             ["Path: /w/build"],
         );
+        let unlocked_probe: LockProbe = Arc::new(|| Box::pin(async { Ok(false) }));
         let allowed = driver
             .ask_person_with(
                 "rm -rf build",
@@ -5189,6 +5260,8 @@ mod tests {
                 Duration::from_millis(15),
                 fake_notify.clone(),
                 false,
+                true,
+                Some(Arc::clone(&unlocked_probe)),
             )
             .await;
         assert!(allowed);
@@ -5234,6 +5307,8 @@ mod tests {
                 Duration::from_millis(10),
                 fake_notify.clone(),
                 false,
+                true,
+                Some(Arc::clone(&unlocked_probe)),
             )
             .await;
         ender.await.unwrap();
@@ -5270,11 +5345,213 @@ mod tests {
                 Duration::from_millis(15),
                 fake_notify,
                 false,
+                true,
+                Some(unlocked_probe),
             )
             .await;
         assert!(allowed_off);
         assert!(marker.exists());
         assert!(!state.join(HELD_DOUBTS_FILE).exists());
+
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[tokio::test]
+    async fn session_locked_with_treats_errors_as_unlocked() {
+        assert!(session_locked_with(|| async { Ok::<bool, &str>(true) }).await);
+        assert!(!session_locked_with(|| async { Ok::<bool, &str>(false) }).await);
+        assert!(!session_locked_with(|| async { Err::<bool, &str>("loginctl missing") }).await);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parse_locked_hint_handles_yes_no_and_errors() {
+        use std::os::unix::process::ExitStatusExt;
+        let out = |code: i32, stdout: &[u8]| std::process::Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: stdout.to_vec(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(parse_locked_hint(&out(0, b"yes\n")), Ok(true));
+        assert_eq!(parse_locked_hint(&out(0, b"no\n")), Ok(false));
+        assert_eq!(parse_locked_hint(&out(0, b"")), Ok(false));
+        assert!(parse_locked_hint(&out(1, b"yes\n")).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn ask_person_redacts_when_locked_and_respects_question_card_switch() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let state = std::env::temp_dir().join(format!("friday-aw3-lock-{}", uuid::Uuid::new_v4()));
+        let runs = state.join("agents");
+        std::fs::create_dir_all(&runs).unwrap();
+
+        let captured = state.join("captured_body.txt");
+        let answer_file = runs.join("r1.answer");
+        let fake_notify = state.join("fake-notify-send");
+        // Record the last argument (body). For --wait (question-card on), echo allow;
+        // otherwise write the answer file so notify_with completes the wait cleanly.
+        std::fs::write(
+            &fake_notify,
+            format!(
+                "#!/bin/sh\nwait_mode=0\nlast=''\nfor a in \"$@\"; do\n  [ \"$a\" = \"--wait\" ] && wait_mode=1\n  last=\"$a\"\ndone\nprintf '%s' \"$last\" > {}\nif [ \"$wait_mode\" = \"1\" ]; then\n  echo allow\nelse\n  echo allow > {}\nfi\n",
+                captured.display(),
+                answer_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_notify, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut rec = Recorder::new(
+            &runs,
+            Run {
+                id: "r1".into(),
+                agent: Agent::Opencode,
+                folder: state.clone(),
+                request: "ship it".into(),
+                task: "ship it".into(),
+                status: Status::Running,
+                started: 1000,
+                ended: None,
+                pending: None,
+                summary: String::new(),
+                approved_by_friday: 0,
+                approved_by_you: 0,
+                rejected: 0,
+                session: None,
+                follows: None,
+                worktree: None,
+                compared: None,
+                verified_check: None,
+            },
+        )
+        .unwrap();
+        let (sink, _) = tokio::io::duplex(64);
+        let mut driver = Driver::new(&mut rec, sink, None);
+        driver.poll = Duration::from_millis(10);
+
+        let now_fn: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 1000);
+        let what = "rm -rf /home/alice/secret-project";
+        let why = "deletes local directory /home/alice/secret-project";
+        let stop = Some(crate::stop_detail::StopDetail::new(
+            crate::stop_detail::StopKind::Delete,
+            ["Path: /home/alice/secret-project"],
+        ));
+
+        #[allow(clippy::too_many_arguments)]
+        async fn run_case(
+            driver: &mut Driver<'_, tokio::io::DuplexStream>,
+            what: &str,
+            why: &str,
+            stop: Option<crate::stop_detail::StopDetail>,
+            now_fn: &Arc<dyn Fn() -> i64 + Send + Sync>,
+            fake_notify: &Path,
+            captured: &Path,
+            switch_on: bool,
+            probe: LockProbe,
+        ) -> String {
+            let _ = std::fs::remove_file(captured);
+            let allowed = driver
+                .ask_person_with(
+                    what,
+                    why,
+                    stop,
+                    Arc::clone(now_fn),
+                    false,
+                    Duration::from_millis(15),
+                    fake_notify.to_path_buf(),
+                    false,
+                    switch_on,
+                    Some(probe),
+                )
+                .await;
+            assert!(allowed);
+            std::fs::read_to_string(captured).unwrap()
+        }
+
+        // 1. Locked: redacts what and why, keeps kind and timeout.
+        let locked_probe: LockProbe = Arc::new(|| Box::pin(async { Ok(true) }));
+        let body_locked = run_case(
+            &mut driver,
+            what,
+            why,
+            stop.clone(),
+            &now_fn,
+            &fake_notify,
+            &captured,
+            true,
+            Arc::clone(&locked_probe),
+        )
+        .await;
+        assert!(
+            body_locked.starts_with("FRIDAY needs your OK (delete)."),
+            "{body_locked}"
+        );
+        assert!(
+            body_locked.contains("denied after 30 minutes"),
+            "{body_locked}"
+        );
+        assert!(!body_locked.contains(what), "{body_locked}");
+        assert!(!body_locked.contains(why), "{body_locked}");
+        assert!(!body_locked.contains("/home/alice"), "{body_locked}");
+
+        // 2. Unlocked: unchanged full card with what, why, choices, commands.
+        let unlocked_probe: LockProbe = Arc::new(|| Box::pin(async { Ok(false) }));
+        let body_unlocked = run_case(
+            &mut driver,
+            what,
+            why,
+            stop.clone(),
+            &now_fn,
+            &fake_notify,
+            &captured,
+            true,
+            unlocked_probe,
+        )
+        .await;
+        assert_eq!(
+            body_unlocked,
+            question_card_body(
+                why,
+                what,
+                "r1",
+                Some(crate::stop_detail::StopKind::Delete),
+                false
+            )
+        );
+
+        // 3. Detector error: counts as not locked.
+        let err_probe: LockProbe =
+            Arc::new(|| Box::pin(async { Err("loginctl failed".to_string()) }));
+        let body_err = run_case(
+            &mut driver,
+            what,
+            why,
+            stop.clone(),
+            &now_fn,
+            &fake_notify,
+            &captured,
+            true,
+            err_probe,
+        )
+        .await;
+        assert_eq!(body_err, body_unlocked);
+
+        // 4. Switch off: keeps the old card_body behaviour even when locked.
+        let body_off = run_case(
+            &mut driver,
+            what,
+            why,
+            stop,
+            &now_fn,
+            &fake_notify,
+            &captured,
+            false,
+            locked_probe,
+        )
+        .await;
+        assert_eq!(body_off, card_body(why, what, "r1"));
 
         let _ = std::fs::remove_dir_all(&state);
     }
