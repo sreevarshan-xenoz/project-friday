@@ -2,6 +2,16 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.25.2
+- A slow typed question is now also asked of a second free or local model, and the faster answer wins (hedged first answer, now on by default). That second model also sees the question text; it never applies in private mode or to screen, selection, page or attached-text asks, and never uses a model you pay for. Turn it off with friday feature hedged-first-answer off (Windows: Settings, Features).
+- A yes to a question that is more than 30 minutes old is not run: FRIDAY says so and asks again with a fresh card (switch: stale-approvals).
+- A task you set to repeat (a watch, a page check, a mission) that has stopped running now says so once (switch: stall-notice).
+- friday quiet-preset on turns off the things FRIDAY volunteers (pet, nudges, suggestions, sounds) and off puts back only those; it never touches the safety switches or what FRIDAY may do on its own (switch: quiet-preset, off until you turn it on).
+- friday ledger opens with how many things were done, how many failed and how many can be undone, groups them by day with failures first, and each row says what set it going.
+- friday undo says plainly when it only partly worked, and why it could not undo something.
+- A desktop notice that could not be shown is kept and mentioned in the next brief instead of being lost.
+- After an unasked mkdir, touch or git switch, FRIDAY checks the result and says so if it is not there; a command result is no longer called checked when nothing checked it.
+- A provider that failed once is tried again after about a minute, instead of staying behind the others for the rest of the session.
 ## 0.25.1
 - On Windows, updating from Settings now closes FRIDAY first, runs the installer with a progress bar and no questions, and starts FRIDAY again, so the update no longer stops on "files in use" and Settings shows the new version afterwards.
 - On Windows, FRIDAY now has its own icon on the taskbar, in Alt-Tab and on shortcuts.
