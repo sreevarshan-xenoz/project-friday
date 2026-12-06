@@ -200,6 +200,7 @@ mod tests {
                 mark: None,
                 mission: None,
                 stall_noted_at: None,
+                last_checked: None,
             }],
             ..Default::default()
         };
