@@ -8,7 +8,6 @@ always-allow not on Windows yet
 app-bundles not on Windows yet
 area-text not on Windows yet
 arrive-card not on Windows yet
-auto-disable-features not on Windows yet
 bar-resources not on Windows yet
 bar-tools not on Windows yet
 battery-aware not on Windows yet
