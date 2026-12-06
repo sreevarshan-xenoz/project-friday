@@ -235,9 +235,10 @@ impl Mission {
     }
 
     /// Whether a look may go on: `steps` already taken, and the file it
-    /// touches (if any). The error says which limit stopped it.
+    /// touches (if any). `0` or unset means no step limit. The error says
+    /// which limit stopped it.
     pub fn check_step(&self, steps: u32, path: Option<&str>) -> Result<(), String> {
-        if let Some(max) = self.max_steps {
+        if let Some(max) = self.max_steps.filter(|n| *n > 0) {
             if steps >= max {
                 return Err(format!(
                     "This mission allows {max} steps a look and this one has used them, so it stopped here (friday mission card)."
@@ -248,6 +249,19 @@ impl Mission {
             if !folder_allowed(&self.folders, p) {
                 return Err(format!(
                     "{p} is outside the folders this mission may use (friday mission card). Ask for it yourself to do it."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a look may go on: `tokens` already used by its model calls
+    /// (from `egress.jsonl`). `0` or unset means no limit.
+    pub fn check_tokens(&self, tokens: u64) -> Result<(), String> {
+        if let Some(max) = self.max_tokens.filter(|n| *n > 0) {
+            if tokens >= u64::from(max) {
+                return Err(format!(
+                    "This mission allows {max} tokens a look and this one has used them, so it stopped here (friday mission card)."
                 ));
             }
         }
@@ -1296,10 +1310,11 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
             let before_ms = last_goal_completed_ms();
             set_look(Some(&id));
             runner.run(&mission_prompt(&task)).await;
+            let token_stop = look_tokens().err();
             set_look(None);
             let look_outcome = mission_look_outcome(before_ms);
             let line = last_answer_line();
-            if line.is_some() || look_outcome.is_some() {
+            if line.is_some() || look_outcome.is_some() || token_stop.is_some() {
                 let mut store = Store::load(&path);
                 if let Some(m) = store
                     .tasks
@@ -1309,9 +1324,15 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
                 {
                     if let Some(l) = line {
                         m.note(&l);
+                    } else if let Some(ref why) = token_stop {
+                        m.note(why);
                     }
                     match look_outcome {
                         Some((stage, proof)) => m.record_look(stage, proof.as_deref()),
+                        None if token_stop.is_some() => m.record_look(
+                            crate::evidence_labels::Stage::Failed,
+                            token_stop.as_deref(),
+                        ),
                         None => m.record_look(crate::evidence_labels::Stage::Claimed, None),
                     }
                     let _ = store.save(&path);
@@ -1339,12 +1360,28 @@ pub fn folder_allowed(folders: &[String], path: &str) -> bool {
     folders.iter().any(|f| p.starts_with(expand(f)))
 }
 
-/// The mission whose look is running now, and the steps it has taken. One
-/// look runs at a time (the loop awaits it).
-static LOOK: std::sync::Mutex<Option<(String, u32)>> = std::sync::Mutex::new(None);
+#[derive(Clone, Debug)]
+struct LookState {
+    id: String,
+    steps: u32,
+    goal_id: Option<String>,
+    egress_path: PathBuf,
+    egress_offset: u64,
+}
 
-fn look_state() -> std::sync::MutexGuard<'static, Option<(String, u32)>> {
+/// The mission whose look is running now, the steps it has taken, and the
+/// egress log slice for counting its tokens. One look runs at a time (the loop awaits it).
+static LOOK: std::sync::Mutex<Option<LookState>> = std::sync::Mutex::new(None);
+
+fn look_state() -> std::sync::MutexGuard<'static, Option<LookState>> {
     LOOK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn egress_path_for(store: &Path) -> PathBuf {
+    std::env::var_os("FRIDAY_EGRESS_FILE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| store.with_file_name("egress.jsonl"))
 }
 
 /// Whether panic or private mode is on: standing consent is off at once.
@@ -1360,7 +1397,7 @@ pub fn consent_active(name: &str) -> bool {
     if !crate::features::on("mission-card") {
         return false;
     }
-    let Some((id, _)) = look_state().clone() else {
+    let Some(look) = look_state().clone() else {
         return false;
     };
     let path = store_path();
@@ -1369,7 +1406,7 @@ pub fn consent_active(name: &str) -> bool {
     let Some(m) = store
         .tasks
         .iter_mut()
-        .find(|t| t.id == id)
+        .find(|t| t.id == look.id)
         .and_then(|t| t.mission.as_mut())
     else {
         return false;
@@ -1382,33 +1419,154 @@ pub fn consent_active(name: &str) -> bool {
 }
 
 /// A mission look is starting (`None` ends it).
-fn set_look(id: Option<&str>) {
-    *look_state() = id.map(|i| (i.to_string(), 0));
+pub(crate) fn set_look(id: Option<&str>) {
+    *look_state() = id.map(|i| {
+        let egress_path = egress_path_for(&store_path());
+        let egress_offset = std::fs::metadata(&egress_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        LookState {
+            id: i.to_string(),
+            steps: 0,
+            goal_id: None,
+            egress_path,
+            egress_offset,
+        }
+    });
+}
+
+/// Attaches the running `GoalRunner` goal id and egress log path to the active
+/// mission look (if any), and detaches them when dropped.
+pub(crate) struct LookGoalGuard(Option<String>);
+
+impl LookGoalGuard {
+    pub(crate) fn attach(goal_id: &str, egress_path: &Path) -> Self {
+        let mut guard = look_state();
+        let attached = if let Some(look) = guard.as_mut() {
+            look.goal_id = Some(goal_id.to_string());
+            if look.egress_path != egress_path {
+                look.egress_path = egress_path.to_path_buf();
+                look.egress_offset = std::fs::metadata(egress_path).map(|m| m.len()).unwrap_or(0);
+            }
+            Some(goal_id.to_string())
+        } else {
+            None
+        };
+        Self(attached)
+    }
+}
+
+impl Drop for LookGoalGuard {
+    fn drop(&mut self) {
+        if let Some(goal_id) = self.0.take() {
+            let mut guard = look_state();
+            if let Some(look) = guard.as_mut() {
+                if look.goal_id.as_deref() == Some(goal_id.as_str()) {
+                    look.goal_id = None;
+                }
+            }
+        }
+    }
+}
+
+fn entry_tokens(e: &friday_intelligence::EgressEntry) -> u64 {
+    match e.tokens {
+        Some(t) => t,
+        None if e.outcome == "ok" => (e.text_chars as u64) / 4,
+        None => 0,
+    }
+}
+
+/// Accumulates tokens logged to `egress.jsonl` for the current look (provider
+/// count when reported, else `text_chars / 4` on `ok` calls, matching `usage`
+/// and `budget`).
+fn tokens_from_egress(egress_path: &Path, offset: u64, goal_id: Option<&str>) -> u64 {
+    let Ok(bytes) = std::fs::read(egress_path) else {
+        return 0;
+    };
+    let split = usize::try_from(offset)
+        .ok()
+        .filter(|&o| o <= bytes.len())
+        .unwrap_or(0);
+    let mut total: u64 = 0;
+    if split > 0 && goal_id.is_some() {
+        let before = String::from_utf8_lossy(&bytes[..split]);
+        for line in before.lines() {
+            let Ok(e) = serde_json::from_str::<friday_intelligence::EgressEntry>(line) else {
+                continue;
+            };
+            if e.goal_id.as_deref() == goal_id {
+                total = total.saturating_add(entry_tokens(&e));
+            }
+        }
+    }
+    let after = String::from_utf8_lossy(&bytes[split..]);
+    for line in after.lines() {
+        let Ok(e) = serde_json::from_str::<friday_intelligence::EgressEntry>(line) else {
+            continue;
+        };
+        let belongs = match goal_id {
+            Some(gid) => e.goal_id.as_deref() == Some(gid) || e.goal_id.is_none(),
+            None => true,
+        };
+        if belongs {
+            total = total.saturating_add(entry_tokens(&e));
+        }
+    }
+    total
+}
+
+fn active_mission_and_look() -> Option<(Mission, LookState)> {
+    if !crate::features::on("mission-card") {
+        return None;
+    }
+    let look = look_state().clone()?;
+    let store = Store::load(&store_path());
+    let m = store
+        .tasks
+        .into_iter()
+        .find(|t| t.id == look.id)
+        .and_then(|t| t.mission)?;
+    Some((m, look))
+}
+
+fn check_look_tokens(m: &Mission, look: &LookState) -> Result<(), String> {
+    let tokens = tokens_from_egress(
+        &look.egress_path,
+        look.egress_offset,
+        look.goal_id.as_deref(),
+    );
+    if let Err(why) = m.check_tokens(tokens) {
+        tracing::info!("[standing] mission {} stopped: {why}", look.id);
+        return Err(why);
+    }
+    Ok(())
+}
+
+/// Whether the running mission look is still within its `max_tokens` limit.
+/// Always `Ok` outside a mission look, or with `mission-card` off.
+pub fn look_tokens() -> Result<(), String> {
+    let Some((m, look)) = active_mission_and_look() else {
+        return Ok(());
+    };
+    check_look_tokens(&m, &look)
 }
 
 /// Called before each step of a mission's look (and with the file's path
 /// before it is read or written): `Err` says which limit stopped it. Always
 /// `Ok` outside a mission look, or with the switch off.
 pub fn look_step(path: Option<&str>, count: bool) -> Result<(), String> {
-    if !crate::features::on("mission-card") {
+    let Some((m, look)) = active_mission_and_look() else {
         return Ok(());
+    };
+    if let Err(why) = m.check_step(look.steps, path) {
+        tracing::info!("[standing] mission {} stopped: {why}", look.id);
+        return Err(why);
     }
-    let Some((id, steps)) = look_state().clone() else {
-        return Ok(());
-    };
-    let store = Store::load(&store_path());
-    let Some(m) = store
-        .tasks
-        .iter()
-        .find(|t| t.id == id)
-        .and_then(|t| t.mission.as_ref())
-    else {
-        return Ok(());
-    };
-    m.check_step(steps, path)?;
+    check_look_tokens(&m, &look)?;
     if count {
         if let Some(s) = look_state().as_mut() {
-            s.1 += 1;
+            s.steps += 1;
         }
     }
     Ok(())
@@ -1900,8 +2058,159 @@ impl friday_goal_execution::Tool for StandingTool {
 }
 
 #[cfg(test)]
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(crate) struct TestStateEnv {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    dir: PathBuf,
+    prev_state: Option<std::ffi::OsString>,
+    prev_egress: Option<std::ffi::OsString>,
+    prev_features_off: Option<std::ffi::OsString>,
+}
+
+#[cfg(test)]
+impl TestStateEnv {
+    pub(crate) fn new(prefix: &str) -> Self {
+        let lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prev_state = std::env::var_os("FRIDAY_STATE_FILE");
+        let prev_egress = std::env::var_os("FRIDAY_EGRESS_FILE");
+        let prev_features_off = std::env::var_os("FRIDAY_FEATURES_OFF");
+        std::env::set_var("FRIDAY_STATE_FILE", dir.join("state.json"));
+        std::env::remove_var("FRIDAY_EGRESS_FILE");
+        std::env::remove_var("FRIDAY_FEATURES_OFF");
+        Self {
+            _lock: lock,
+            dir,
+            prev_state,
+            prev_egress,
+            prev_features_off,
+        }
+    }
+
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestStateEnv {
+    fn drop(&mut self) {
+        set_look(None);
+        match &self.prev_state {
+            Some(v) => std::env::set_var("FRIDAY_STATE_FILE", v),
+            None => std::env::remove_var("FRIDAY_STATE_FILE"),
+        }
+        match &self.prev_egress {
+            Some(v) => std::env::set_var("FRIDAY_EGRESS_FILE", v),
+            None => std::env::remove_var("FRIDAY_EGRESS_FILE"),
+        }
+        match &self.prev_features_off {
+            Some(v) => std::env::set_var("FRIDAY_FEATURES_OFF", v),
+            None => std::env::remove_var("FRIDAY_FEATURES_OFF"),
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_stops_at_its_token_limit_and_ignores_unset_or_zero() {
+        let m = Mission {
+            max_tokens: Some(500),
+            ..Mission::default()
+        };
+        assert!(m.check_tokens(0).is_ok());
+        assert!(m.check_tokens(499).is_ok());
+        let err = m.check_tokens(500).unwrap_err();
+        assert!(err.contains("500 tokens"), "{err}");
+        assert!(m.check_tokens(900).is_err());
+        // 0 or unset means no limit, for both max_tokens and max_steps.
+        assert!(Mission::default().check_tokens(999_999).is_ok());
+        assert!(Mission {
+            max_tokens: Some(0),
+            max_steps: Some(0),
+            ..Mission::default()
+        }
+        .check_tokens(999_999)
+        .is_ok());
+        assert!(Mission {
+            max_steps: Some(0),
+            ..Mission::default()
+        }
+        .check_step(99, None)
+        .is_ok());
+    }
+
+    #[test]
+    fn mission_token_budget_with_temp_state_dir_and_fake_usage() {
+        let env = TestStateEnv::new("friday-mission-tokens");
+        let egress_path = env.dir().join("egress.jsonl");
+
+        let save_mission = |max_tokens: Option<u32>| {
+            let mut store = Store::default();
+            store
+                .add_mission("keep build green", 60, None, 100)
+                .unwrap();
+            store.tasks[0].mission.as_mut().unwrap().max_tokens = max_tokens;
+            store.save(&store_path()).unwrap();
+        };
+
+        let append_usage =
+            |goal_id: Option<&str>, outcome: &str, tokens: Option<u64>, text_chars: usize| {
+                let entry = friday_intelligence::EgressEntry {
+                    ts: "2026-12-06T12:00:00Z".into(),
+                    goal_id: goal_id.map(str::to_string),
+                    provider: "kilo".into(),
+                    model: "k".into(),
+                    kinds: vec!["text".into()],
+                    text_chars,
+                    outcome: outcome.into(),
+                    tokens,
+                    ..Default::default()
+                };
+                friday_intelligence::append_entry(&egress_path, &entry);
+            };
+
+        // Prior usage before the look starts does not count against the new look.
+        append_usage(Some("old-goal"), "ok", Some(10_000), 100);
+        save_mission(Some(300));
+        set_look(Some("t1"));
+        assert!(look_tokens().is_ok());
+        assert!(look_step(None, true).is_ok());
+
+        // Accumulates explicit tokens (120) and estimated ok tokens (400 / 4 = 100): 220 < 300.
+        append_usage(None, "ok", Some(120), 0);
+        append_usage(None, "ok", None, 400);
+        // Failed uncounted calls add 0.
+        append_usage(None, "error", None, 4000);
+        assert!(look_tokens().is_ok());
+        assert!(look_step(None, true).is_ok());
+
+        // Reaching the budget (220 + 80 = 300) stops the look cleanly.
+        append_usage(None, "ok", Some(80), 0);
+        let err = look_tokens().unwrap_err();
+        assert!(err.contains("300 tokens"), "{err}");
+        assert!(look_step(None, true).unwrap_err().contains("300 tokens"));
+
+        // With mission-card switch off, the limit is ignored.
+        std::env::set_var("FRIDAY_FEATURES_OFF", "mission-card");
+        assert!(look_tokens().is_ok());
+        assert!(look_step(None, true).is_ok());
+        std::env::remove_var("FRIDAY_FEATURES_OFF");
+
+        // Unset or 0 max_tokens ignores usage too.
+        for limit in [None, Some(0)] {
+            save_mission(limit);
+            assert!(look_tokens().is_ok());
+            assert!(look_step(None, true).is_ok());
+        }
+    }
 
     #[test]
     fn a_watched_page_is_looked_at_at_once_then_every_so_often_and_old_stores_load() {
