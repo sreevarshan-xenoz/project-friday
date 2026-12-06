@@ -89,7 +89,7 @@ Tests (all in `friday-mobile`, temp state dirs, fake clock):
 1. The score function as a table: every `risk_table` row crossed with the
    uncertainty signals; safe rows never reach the threshold.
 2. Gate at `act`: a reversible step on an exact target runs; the same step
-   after one failure, or on a fuzzy match inside a mission, asks with
+   at ask-level risk with two signals (for example a fuzzy match after one failure), asks with
    `why: "not sure"`.
 3. Hard stops, `confirm`, `standing-reversible`, `ask-all` and `ask-risky`
    behave as before with the switch on and off.
@@ -98,7 +98,7 @@ Tests (all in `friday-mobile`, temp state dirs, fake clock):
 
 ## Cost to you
 
-More questions in missions and after failures, none on plain typed asks with
+More questions after failures and on fuzzy targets, none on plain typed asks with
 a clear target. If it is noisy, turn the switch off; the threshold is one
 constant to change.
 
