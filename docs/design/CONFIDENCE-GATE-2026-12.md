@@ -28,20 +28,33 @@ Below it, nothing changes.
 | Factor | Source today | Values |
 |---|---|---|
 | risk | `risk_table` level of the action | safe 0.1, watched 0.4, ask 0.8 (block never reaches the gate) |
-| irreversibility | `has_inverse_or_reads` | has an inverse or only reads 0.1, otherwise 1.0 |
-| uncertainty | step facts, below | 0.1 to 1.0 |
+| irreversibility | `has_inverse_or_reads` | only reads 0.1, has an inverse 0.5, no inverse 1.0 |
+| uncertainty | step facts, below | no signal 0.1, one signal 0.5, two or more 1.0 |
 
-Uncertainty signals (each a plain yes/no the code already knows; the largest
-applies): the target was matched fuzzily rather than exactly; this step
-already failed once in this run; the run is past most of its step budget; the
-goal came from a standing task or mission rather than a typed ask; the model
-named no target and the tool had to guess. A typed ask on an exact target is
-0.1.
+A step with **no inverse already asks** today at `act` (`no-inverse-asks`), so
+the gate adds nothing there. Its job is the middle case: a step that *can* be
+undone (irreversibility 0.5) but where FRIDAY is unsure and the action is a
+risky kind. That is why a reversible step is 0.5 and not 0.1: reads stay at
+0.1 and never ask, and an inverse still costs something (you have to notice
+and undo).
 
-Threshold: **0.25**, fixed. No knob. Example scores: a safe read on an exact
-target 0.1 × 0.1 × 0.1 = 0.001 (runs); a reversible click on a fuzzy match in
-a mission 0.4 × 1.0 × 0.1 = 0.04 ... but the same step with no inverse is
-0.4 × 1.0 × 1.0 = 0.4 (asks).
+Uncertainty signals (each a plain yes/no the code already knows): the target
+was matched fuzzily rather than exactly; this step already failed once in
+this run; the run is past most of its step budget; the goal came from a
+standing task or mission rather than a typed ask; the model named no target
+and the tool had to guess. A typed ask on an exact target has none.
+
+Threshold: **0.25**, fixed. No knob. Worked examples (reversible steps):
+
+- safe read, one signal: 0.1 x 0.5 x 0.1 = 0.005, runs.
+- watched click, one signal: 0.4 x 0.5 x 0.5 = 0.10, runs.
+- watched click, two signals (fuzzy target inside a mission):
+  0.4 x 1.0 x 0.5 = 0.20, runs.
+- ask-level action, one signal: 0.8 x 0.5 x 0.5 = 0.20, runs.
+- ask-level action, two signals: 0.8 x 1.0 x 0.5 = **0.40, asks**.
+
+So in practice it asks for risky-kind actions when FRIDAY has two reasons to
+doubt itself, and stays out of the way otherwise.
 
 ## Where it plugs in
 
@@ -89,5 +102,5 @@ constant to change.
 1. Are the five uncertainty signals right, or should one go (the
    "standing task or mission" signal makes every unattended step a bit more
    likely to ask)?
-2. Threshold 0.25: stricter (0.15) or looser (0.35)?
+2. Threshold 0.25: stricter (0.15, so watched actions with two signals ask too: 0.20 > 0.15) or looser (0.35)?
 3. Should the ask card show the reason line, or stay as it is today?
