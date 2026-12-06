@@ -994,9 +994,11 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
             }
             "tool_call_update" if update["status"] == "completed" => {
                 self.rec.log(json!({"event": "step_done", "step": step}));
+                publish_waiting(&self.rec.dir);
             }
             "tool_call_update" if update["status"] == "failed" => {
                 self.rec.log(json!({"event": "step_failed", "step": step}));
+                publish_waiting(&self.rec.dir);
             }
             _ => {}
         }
@@ -1443,6 +1445,7 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
             }
             if !said.trim_end().ends_with('?') {
                 if let Some(next) = self.next_prompt().await {
+                    publish_waiting(&self.rec.dir);
                     text = next;
                     continue;
                 }
@@ -1669,6 +1672,7 @@ pub async fn run_agent(
                 rec.run.summary = format!("{}\n(FRIDAY is running the tests to check)", o.summary);
                 let _ = rec.save();
                 rec.log(json!({"event": "checking"}));
+                publish_waiting(&rec.dir);
                 Ok(checked(o, rec.run.workdir()).await)
             }
             other => other,
@@ -1970,11 +1974,12 @@ fn changed_names(dir: &Path) -> Vec<String> {
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim_end().to_string())
         .map(|s| {
             s.lines()
                 .filter_map(|l| l.get(3..))
                 .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty())
                 .collect()
         })
         .unwrap_or_default()
@@ -2499,15 +2504,60 @@ pub(crate) fn publish_waiting(dir: &Path) {
     publish_live(dir, &runs);
 }
 
+/// Most characters kept in `last_output` of `agents-live.json`.
+const LIVE_OUTPUT_MAX_CHARS: usize = 200;
+/// Most file names kept in `files_changed` of `agents-live.json`.
+const LIVE_FILES_LIMIT: usize = 10;
+
+/// Short, secret-masked tail of the run's own output or summary.
+fn live_last_output(dir: &Path, run: &Run) -> String {
+    let raw = if !run.summary.trim().is_empty() {
+        run.summary.clone()
+    } else {
+        std::fs::read_to_string(dir.join(format!("{}.jsonl", run.id)))
+            .ok()
+            .and_then(|log| {
+                log.lines()
+                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                    .filter(|e| e["event"] == "agent_said")
+                    .filter_map(|e| {
+                        e["text"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty())
+                            .map(str::to_string)
+                    })
+                    .last()
+            })
+            .unwrap_or_default()
+    };
+    if raw.trim().is_empty() {
+        return String::new();
+    }
+    let masked = crate::stop_detail::mask_stop_text(&raw);
+    let compact: String = masked.split_whitespace().collect::<Vec<_>>().join(" ");
+    let count = compact.chars().count();
+    if count <= LIVE_OUTPUT_MAX_CHARS {
+        return compact;
+    }
+    let skip = count.saturating_sub(LIVE_OUTPUT_MAX_CHARS.saturating_sub(1));
+    let tail: String = compact.chars().skip(skip).collect();
+    format!("…{tail}")
+}
+
 /// The runs going or waiting now, for the shell's look-in card
 /// (`agents-live.json`, beside the runs folder): who, what they were asked,
-/// their state and the step waiting for the person. Nothing about what the
-/// agent is reading or writing; the files stay in the run's own folder.
+/// their state, the step waiting for the person, a short masked tail of the
+/// run's output, and the changed file names (never file contents).
 pub(crate) fn publish_live(dir: &Path, runs: &[Run]) {
     let live: Vec<Value> = runs
         .iter()
         .filter(|r| matches!(r.status, Status::Running | Status::Queued | Status::WaitingForYou))
         .map(|r| {
+            let files_changed: Vec<String> = changed_names(r.workdir())
+                .into_iter()
+                .take(LIVE_FILES_LIMIT)
+                .collect();
             json!({
                 "id": r.id,
                 "agent": r.agent.name(),
@@ -2519,6 +2569,8 @@ pub(crate) fn publish_live(dir: &Path, runs: &[Run]) {
                 },
                 "since": r.started,
                 "step": r.pending.as_ref().map(|p| p.step.chars().take(200).collect::<String>()).unwrap_or_default(),
+                "last_output": live_last_output(dir, r),
+                "files_changed": files_changed,
                 "approved_by_you": r.approved_by_you,
                 "approved_by_friday": r.approved_by_friday,
                 "rejected": r.rejected,
@@ -4691,6 +4743,148 @@ mod tests {
             std::fs::read_to_string(root.join("agents-done")).unwrap(),
             "opencode\nstopped"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn look_in_publishes_masked_tail_output_and_bounded_file_names() {
+        let root = std::env::temp_dir().join(format!("friday-look-in-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("agents");
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let git_run = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=test", "-c", "user.email=t@example.com"])
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git_run(&["init", "-q"]);
+        std::fs::write(repo.join("tracked.txt"), "initial\n").unwrap();
+        git_run(&["add", "tracked.txt"]);
+        git_run(&["commit", "-qm", "init"]);
+
+        // Modify the tracked file (produces leading space ` M tracked.txt`) and
+        // create more untracked files than LIVE_FILES_LIMIT, with secret-like
+        // contents that must never appear in agents-live.json.
+        std::fs::write(repo.join("tracked.txt"), "SECRET_FILE_BODY_DO_NOT_LEAK\n").unwrap();
+        for i in 1..=14 {
+            std::fs::write(
+                repo.join(format!("file_{i:02}.txt")),
+                "SECRET_FILE_BODY_DO_NOT_LEAK\n",
+            )
+            .unwrap();
+        }
+
+        let secret_a = "sk-abcdefghijklmnopqrstuvwxyz0123456789ABCD";
+        let secret_b = "tok_secret_value_0123456789abcdef";
+        let long_tail = format!(
+            "{} middle output with API_KEY={secret_a} and final TAIL_MARKER_OK",
+            "x ".repeat(150)
+        );
+        let rec_a = Recorder::new(
+            &dir,
+            Run {
+                id: "r1".into(),
+                agent: Agent::Opencode,
+                folder: repo.clone(),
+                request: "fix tests".into(),
+                task: "fix tests".into(),
+                status: Status::Running,
+                started: 10,
+                ended: None,
+                pending: None,
+                summary: String::new(),
+                approved_by_friday: 0,
+                approved_by_you: 0,
+                rejected: 0,
+                session: None,
+                follows: None,
+                worktree: None,
+                compared: None,
+                verified_check: None,
+            },
+        )
+        .unwrap();
+        rec_a.log(json!({"event": "agent_said", "text": "earlier output"}));
+        rec_a.log(json!({"event": "agent_said", "text": long_tail}));
+
+        Recorder::new(
+            &dir,
+            Run {
+                id: "r2".into(),
+                agent: Agent::Claude,
+                folder: root.join("empty"),
+                request: "check status".into(),
+                task: "check status".into(),
+                status: Status::WaitingForYou,
+                started: 20,
+                ended: None,
+                pending: Some(Pending {
+                    step: "git push".into(),
+                    why: "pushes code".into(),
+                }),
+                summary: format!("waiting after check\nAuthorization: Bearer {secret_b}"),
+                approved_by_friday: 1,
+                approved_by_you: 0,
+                rejected: 0,
+                session: None,
+                follows: None,
+                worktree: None,
+                compared: None,
+                verified_check: None,
+            },
+        )
+        .unwrap();
+
+        publish_waiting(&dir);
+
+        let raw_live = std::fs::read_to_string(root.join("agents-live.json")).unwrap();
+        assert!(!raw_live.contains(secret_a), "{raw_live}");
+        assert!(!raw_live.contains(secret_b), "{raw_live}");
+        assert!(
+            !raw_live.contains("SECRET_FILE_BODY_DO_NOT_LEAK"),
+            "{raw_live}"
+        );
+
+        let live: Vec<Value> = serde_json::from_str(&raw_live).unwrap();
+        let entry = |id: &str| live.iter().find(|r| r["id"] == id).unwrap();
+
+        let a_out = entry("r1")["last_output"].as_str().unwrap();
+        assert!(a_out.starts_with('…'), "expected tail ellipsis: {a_out}");
+        assert!(a_out.ends_with("TAIL_MARKER_OK"), "expected tail: {a_out}");
+        assert!(
+            a_out.chars().count() <= LIVE_OUTPUT_MAX_CHARS,
+            "output too long: {}",
+            a_out.chars().count()
+        );
+        assert!(a_out.contains("[secret masked]"), "{a_out}");
+
+        let a_files = entry("r1")["files_changed"].as_array().unwrap();
+        assert_eq!(a_files.len(), LIVE_FILES_LIMIT, "{a_files:?}");
+        assert!(
+            a_files.iter().all(|v| {
+                let s = v.as_str().unwrap();
+                !s.is_empty() && !s.starts_with("M ") && !s.starts_with("?? ")
+            }),
+            "{a_files:?}"
+        );
+        assert!(
+            a_files.iter().any(|v| v.as_str() == Some("tracked.txt")),
+            "expected full tracked filename: {a_files:?}"
+        );
+
+        let b_out = entry("r2")["last_output"].as_str().unwrap();
+        assert!(b_out.contains("waiting after check"), "{b_out}");
+        assert!(b_out.contains("[secret masked]"), "{b_out}");
+        assert!(entry("r2")["files_changed"].as_array().unwrap().is_empty());
+
         let _ = std::fs::remove_dir_all(&root);
     }
 

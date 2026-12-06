@@ -150,6 +150,28 @@ FocusScope {
               elide: Text.ElideRight
               font.pixelSize: Theme.fontS + 1
             }
+            Label {
+              Layout.fillWidth: true
+              visible: (job.modelData.last_output || "") !== ""
+              text: job.modelData.last_output || ""
+              wrapMode: Text.Wrap
+              maximumLineCount: 2
+              elide: Text.ElideRight
+              textFormat: Text.PlainText
+              color: Theme.faint
+              font.pixelSize: Theme.fontS
+            }
+            Label {
+              Layout.fillWidth: true
+              visible: Array.isArray(job.modelData.files_changed) && job.modelData.files_changed.length > 0
+              text: Jobs.filesText(job.modelData.files_changed)
+              wrapMode: Text.Wrap
+              maximumLineCount: 2
+              elide: Text.ElideRight
+              textFormat: Text.PlainText
+              color: Theme.faint
+              font.pixelSize: Theme.fontS
+            }
             RowLayout {
               visible: job.modelData.state === "waiting"
               spacing: 6
