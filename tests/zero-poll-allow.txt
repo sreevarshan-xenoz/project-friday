@@ -23,3 +23,4 @@ services/mobile/src/speech.rs|std::thread::sleep(Duration::from_millis(30));|exi
 services/mobile/src/speech.rs|std::thread::sleep(Duration::from_millis(40));|existing when the check was added
 services/mobile/src/speech.rs|std::thread::sleep(Duration::from_millis(40));|existing when the check was added
 services/mobile/src/standing.rs|std::thread::sleep(Duration::from_millis(100));|existing when the check was added
+services/mobile/src/agent_runs.rs|tokio::time::sleep(Duration::from_millis(45)).await;|test only: waits for the delivery task in the quiet-delivery test
