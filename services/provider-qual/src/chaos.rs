@@ -117,7 +117,7 @@ async fn drive(
             .map(|(m, p)| format!("{}/{}", p.name(), m.id))
             .collect();
 
-        let start = std::time::Instant::now();
+        let start = tokio::time::Instant::now();
         let outcome = tokio::time::timeout(outer_budget, fabric.complete(prompt)).await;
         let elapsed_ms = start.elapsed().as_millis() as u64;
 
@@ -428,7 +428,7 @@ pub async fn partial_responses() -> ChaosVerdict {
         .map(|(m, p)| format!("{}/{}", p.name(), m.id))
         .collect();
 
-    let start = std::time::Instant::now();
+    let start = tokio::time::Instant::now();
     let outcome = tokio::time::timeout(Duration::from_millis(5000), fabric.complete(&prompt)).await;
     let elapsed_ms = start.elapsed().as_millis() as u64;
 
@@ -893,7 +893,9 @@ pub async fn run_all() -> Vec<ChaosVerdict> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    // Virtual time: the 2 s deadlines elapse instantly and exactly, so a
+    // loaded CI runner cannot stretch a scenario past its time bounds.
+    #[tokio::test(start_paused = true)]
     async fn phase1_scenarios_meet_pass_criteria() {
         for v in run_all().await {
             assert!(v.passed, "{}: {}", v.id, v.note);
