@@ -315,7 +315,7 @@ if [[ "\$target_arg" == *slowgoal* ]]; then echo '{"accepted":true}'; echo "time
 if [[ "\$target_arg" == *refused* ]]; then printf '{\n "outcome": "failed",\n "error": "Couldn'"'"'t reach your AI provider. Check your internet connection (or that your local model server is running)."\n}\n'; echo "llamacpp: tcp connect error: Connection refused" >&2; exit 1; fi
 if [[ "\$target_arg" == *localdown* ]]; then printf '{\n "outcome": "failed",\n "error": "Couldn'"'"'t reach your local model server, and no other AI provider could answer just now: free ones may be busy (wait a minute and try again)."\n}\n'; exit 1; fi
 if [[ "\$target_arg" == *limit* ]]; then printf '{\n "outcome": "failed",\n "error": "provider opencode: 429 FreeUsageLimitError"\n}\n'; exit 1; fi
-if [[ "\$target_arg" == *"rewritten text"* && "\$target_arg" == *teh* ]]; then printf '{\n "outcome": "completed",\n "result": "\\\\"The quick fox.\\\\""\n}\n'; exit 0; fi
+if [[ "\$target_arg" == *"rewritten text"* && "\$target_arg" == *teh* ]]; then : >"$W/answered"; printf '{\n "outcome": "completed",\n "result": "\\\\"The quick fox.\\\\""\n}\n'; exit 0; fi
 if [[ "\$target_arg" == *useditems* ]]; then printf '{\n "outcome": "completed",\n "result": "Done.",\n "used": ["your timeline", "a lesson from a failure"]\n}\n'; exit 0; fi
 if [[ "\$target_arg" == *"word: ready"* && -n "\${READY_FAILS:-}" ]]; then printf '{\n "outcome": "failed",\n "error": "All candidates failed (2 tried). opencode: 429"\n}\n'; exit 1; fi
 if [[ "\$target_arg" == *"word: ready"* && -n "\${READY_TIMES_OUT:-}" ]]; then printf '{"accepted":true}\n'; echo "timed out after 60s waiting for the goal to finish" >&2; exit 1; fi
@@ -1426,13 +1426,17 @@ rm -rf "$S/hyprctl" "$RUN/friday-term"
 
 echo "rewrite in place"
 # hyprctl: the focused window (tags from $WIN_TAGS). With $MOVE_AFTER=N, the
-# Nth look and later see another window (the person switched windows).
+# Nth look and later see another window (the person switched windows). With
+# $MOVE_AFTER_ANSWER set, every look from the moment the model has answered
+# (the stubbed friday-ctl creates $W/answered) sees another window, however
+# many looks FRIDAY made before that.
 cat >"$S/hyprctl" <<STUB
 #!/bin/bash
 echo "hyprctl \$*" >>"$LOG"
 if [[ "\$*" == "activewindow -j" ]]; then
   n=\$(( \$(cat "$W/looks" 2>/dev/null || echo 0) + 1 )); echo \$n >"$W/looks"
   addr=0xaaa; [ -n "\${MOVE_AFTER:-}" ] && (( n >= MOVE_AFTER )) && addr=0xbbb
+  [ -n "\${MOVE_AFTER_ANSWER:-}" ] && [ -e "$W/answered" ] && addr=0xbbb
   printf '{"class":"org.gnome.TextEditor","address":"%s","tags":[%s]}' "\$addr" "\${WIN_TAGS:-}"
 fi
 exit 0
@@ -1445,13 +1449,13 @@ contains "and is pasted over the selection (Ctrl+V down)" "$(cat "$LOG")" 'send_
 contains "and up again" "$(cat "$LOG")" 'state = "up"'
 if grep -q "Rewrite: fix grammar" "$HOME/.local/state/friday/ask-history" 2>/dev/null; then fail "a rewrite went into ask history"; else pass "a rewrite stays out of ask history"; fi
 # The person moved to another window while the model answered: no paste.
-# (Looks 1-5 are taken with the selection, the private check, the mail/chat
-# check and the window in front at the keypress; the 6th is when the answer
-# is back.)
-: >"$LOG"; rm -f "$W/looks"; MOVE_AFTER=6 PRIMARY="teh quick fox" PICK="Rewrite: fix grammar and spelling" bash "$F" ask --selection; sleep 0.5
+# (The stub moves the person the moment the model has answered, so the number
+# of window looks FRIDAY makes before that doesn't matter.)
+: >"$LOG"; rm -f "$W/looks" "$W/answered"; MOVE_AFTER_ANSWER=1 PRIMARY="teh quick fox" PICK="Rewrite: fix grammar and spelling" bash "$F" ask --selection; sleep 0.5
 if grep -q "send_key_state" "$LOG"; then fail "pasted into a window the person moved to"; else pass "another window by then: no paste"; fi
 contains "it says the rewrite is on the clipboard" "$(cat "$LOG")" "on your clipboard"
-rm -f "$W/looks"
+if [ -e "$W/answered" ]; then pass "the model had answered before the person moved"; else fail "the stubbed model never answered, so the move was never tested"; fi
+rm -f "$W/looks" "$W/answered"
 # Undo after a rewrite: Ctrl+Z in that window; another window in front: the
 # original goes on the clipboard.
 : >"$LOG"; PRIMARY="teh quick fox" PICK="Rewrite: fix grammar and spelling" bash "$F" ask --selection; sleep 0.5
