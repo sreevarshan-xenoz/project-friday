@@ -120,6 +120,8 @@ pub struct DesktopControlTool {
     /// `friday autonomy ask-all` (FRIDAY_AUTONOMY): every change is asked
     /// about, not only what can't be undone (looking never is).
     ask_all: bool,
+    #[cfg(test)]
+    features_dir: Option<PathBuf>,
 }
 
 /// The directory of `actions.jsonl`: beside state.json (`FRIDAY_STATE_FILE`,
@@ -296,7 +298,33 @@ impl DesktopControlTool {
             audit_dir,
             ui,
             ask_all: std::env::var("FRIDAY_AUTONOMY").is_ok_and(|v| v.trim() == "ask-all"),
+            #[cfg(test)]
+            features_dir: None,
         }
+    }
+
+    fn input_while_away_on(&self) -> bool {
+        #[cfg(test)]
+        if let Some(dir) = &self.features_dir {
+            return crate::features::on_in_dir(dir, "input-while-away");
+        }
+        crate::features::on("input-while-away")
+    }
+
+    /// Only proactive/background runs (`gate.scheduled`: standing tasks,
+    /// missions, guards) hold input while the person is active; a task the
+    /// person just asked for in the ask box is never held.
+    fn input_hold_reason(&self, verb: &str) -> Option<&'static str> {
+        if !is_input_verb(verb)
+            || !self.gate.lock().unwrap().scheduled
+            || !self.input_while_away_on()
+        {
+            return None;
+        }
+        let dir = self.audit_dir.as_deref()?;
+        let now = chrono::Local::now().timestamp();
+        let active = crate::presence::current(dir, now).is_some_and(|p| p.state != "away");
+        active.then_some("action held until you step away")
     }
 
     /// The instructions for this platform's verbs: FRIDAY OS's can move a
@@ -453,6 +481,14 @@ fn is_ui_verb(v: &str) -> bool {
     matches!(v, "apps" | "tree" | "find" | "read" | "click" | "type_text")
 }
 
+/// Verbs that inject pointer clicks or keystrokes into the desktop session.
+fn is_input_verb(verb: &str) -> bool {
+    matches!(
+        verb,
+        "ui_click" | "ui_type_text" | "click" | "type_text" | "key"
+    )
+}
+
 /// Preview for closing a window.
 pub(crate) fn desktop_close_window_preview(params: &Value) -> String {
     // The adapter names the window by `target` (its class or title).
@@ -540,6 +576,9 @@ fn stopped_message(steps: &[String]) -> String {
 
 impl DesktopControlTool {
     async fn run_verb(&self, verb: &str, params: Value) -> (bool, String) {
+        if let Some(reason) = self.input_hold_reason(verb) {
+            return (false, reason.to_string());
+        }
         let res = if let Some(ui_verb) = verb.strip_prefix("ui_") {
             match &self.ui {
                 Some(ui) if is_ui_verb(ui_verb) => ui.run(ui_verb, params).await,
@@ -713,6 +752,17 @@ impl Tool for DesktopControlTool {
                 log.push_str(&format!(
                     "{n}. {asked} -> not tried again: that exact step already failed. Do one different thing (another control, the closest one a failure named, reading the window first) or reply done saying what stopped you\n"
                 ));
+                continue;
+            }
+            if let Some(reason) = self.input_hold_reason(verb) {
+                self.record(verb, &params, false, &goal);
+                log.push_str(&format!("{n}. {verb} -> refused: {reason}\n"));
+                steps.push(format!("- {verb}: {reason}"));
+                failed.push(asked);
+                last_failure = reason.to_string();
+                if recovery && failed.len() >= MAX_FAILS {
+                    return ToolResult::error(gave_up_message(&last_failure, &steps));
+                }
                 continue;
             }
             let is_ui = verb.starts_with("ui_");
@@ -1763,6 +1813,149 @@ mod tests {
         assert_eq!(ran.len(), 1);
         assert_eq!(ran[0].1["confirmed"], true);
         assert!(model.prompts.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn input_verbs_are_held_only_for_background_runs_while_active() {
+        let state_dir = temp_dir("input-guard-state");
+        let cfg_dir = temp_dir("input-guard-cfg");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        let now = chrono::Local::now().timestamp();
+        let scheduled_gate = || {
+            Arc::new(Mutex::new(ConfirmationGate {
+                scheduled: true,
+                ..Default::default()
+            }))
+        };
+
+        // Person-asked run (scheduled == false) while active and switch on:
+        // ui_click, ui_type_text, click, type_text and key are NEVER held.
+        crate::presence::report(&state_dir, "kitty", false, false, now).unwrap();
+        let model = Script::new(&[
+            r#"{"action":"ui_click","params":{"app":"gedit","name":"Save"}}"#,
+            r#"{"action":"ui_type_text","params":{"app":"gedit","name":"Body","text":"hi"}}"#,
+            r#"{"action":"click","params":{"x":10,"y":20}}"#,
+            r#"{"action":"type_text","params":{"text":"hi"}}"#,
+            r#"{"action":"key","params":{"key":"Return"}}"#,
+            r#"{"done":"Clicked and typed for person-asked run."}"#,
+        ]);
+        let ui = StubUi::new(&[("Save", "0/1")]);
+        let mut t = DesktopControlTool::new(
+            model.clone(),
+            DesktopAdapter::with_exec(Arc::new(Stub::default())),
+            Arc::default(),
+            Arc::default(),
+            Some(state_dir.clone()),
+            Some(ui.clone()),
+        );
+        t.features_dir = Some(cfg_dir.clone());
+        let r = run(&t, "press save").await;
+        assert!(r.success, "{:?}", r.error);
+        let ran = ui.ran();
+        assert_eq!(ran.len(), 2, "{ran:?}");
+        assert_eq!(ran[0].0, "click");
+        assert_eq!(ran[1].0, "type_text");
+        assert!(
+            !model
+                .prompts
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|p| p.contains("action held until you step away")),
+            "person-asked run must never be held"
+        );
+
+        // Background run while active: ui_click, ui_type_text, click, type_text and key are all refused.
+        for action in [
+            r#"{"action":"ui_click","params":{"app":"gedit","name":"Save"}}"#,
+            r#"{"action":"ui_type_text","params":{"app":"gedit","name":"Body","text":"hi"}}"#,
+            r#"{"action":"click","params":{"x":10,"y":20}}"#,
+            r#"{"action":"type_text","params":{"text":"hi"}}"#,
+            r#"{"action":"key","params":{"key":"Return"}}"#,
+        ] {
+            let model = Script::new(&[action, r#"{"done":"Held until you step away."}"#]);
+            let ui = StubUi::new(&[("Save", "0/1")]);
+            let stub = Arc::new(Stub::default());
+            let mut t = DesktopControlTool::new(
+                model.clone(),
+                DesktopAdapter::with_exec(stub.clone()),
+                scheduled_gate(),
+                Arc::default(),
+                Some(state_dir.clone()),
+                Some(ui.clone()),
+            );
+            t.features_dir = Some(cfg_dir.clone());
+            let r = run(&t, "press save").await;
+            assert!(r.success, "{action}: {:?}", r.error);
+            assert!(ui.ran().is_empty(), "{action} should not run while active");
+            assert!(
+                stub.calls().is_empty(),
+                "{action} should not invoke adapter while active: {:?}",
+                stub.calls()
+            );
+            let prompts = model.prompts.lock().unwrap();
+            assert!(
+                prompts[1].contains("action held until you step away"),
+                "{action}: {}",
+                prompts[1]
+            );
+        }
+
+        // Background run while away: ui_click and ui_type_text proceed normally; click/type_text/key are not held.
+        crate::presence::report(&state_dir, "kitty", true, false, now).unwrap();
+        let model = Script::new(&[
+            r#"{"action":"ui_click","params":{"app":"gedit","name":"Save"}}"#,
+            r#"{"action":"ui_type_text","params":{"app":"gedit","name":"Body","text":"hi"}}"#,
+            r#"{"action":"click","params":{"x":10,"y":20}}"#,
+            r#"{"done":"Clicked and typed while away."}"#,
+        ]);
+        let ui = StubUi::new(&[("Save", "0/1")]);
+        let mut t = DesktopControlTool::new(
+            model.clone(),
+            DesktopAdapter::with_exec(Arc::new(Stub::default())),
+            scheduled_gate(),
+            Arc::default(),
+            Some(state_dir.clone()),
+            Some(ui.clone()),
+        );
+        t.features_dir = Some(cfg_dir.clone());
+        let r = run(&t, "save while away").await;
+        assert!(r.success, "{:?}", r.error);
+        let ran = ui.ran();
+        assert_eq!(ran.len(), 2, "{ran:?}");
+        assert_eq!(ran[0].0, "click");
+        assert_eq!(ran[1].0, "type_text");
+        let prompts = model.prompts.lock().unwrap().clone();
+        assert!(
+            !prompts[3].contains("action held until you step away"),
+            "{}",
+            prompts[3]
+        );
+
+        // Background run while active again, but switch off: proceeds normally.
+        crate::presence::report(&state_dir, "kitty", false, false, now).unwrap();
+        crate::features::disable_in(&cfg_dir, "input-while-away").unwrap();
+        let model = Script::new(&[
+            r#"{"action":"ui_click","params":{"app":"gedit","name":"Save"}}"#,
+            r#"{"done":"Clicked with switch off."}"#,
+        ]);
+        let ui = StubUi::new(&[("Save", "0/1")]);
+        let mut t = DesktopControlTool::new(
+            model,
+            DesktopAdapter::with_exec(Arc::new(Stub::default())),
+            scheduled_gate(),
+            Arc::default(),
+            Some(state_dir.clone()),
+            Some(ui.clone()),
+        );
+        t.features_dir = Some(cfg_dir.clone());
+        let r = run(&t, "save with switch off").await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(ui.ran().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&state_dir);
+        let _ = std::fs::remove_dir_all(&cfg_dir);
     }
 
     #[tokio::test]

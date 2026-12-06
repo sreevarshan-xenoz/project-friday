@@ -44,6 +44,7 @@ friday-check not on Windows yet
 getting-to-know not on Windows yet
 health-page not on Windows yet
 hold-to-talk in the tray list only (no Linux switch row yet)
+input-while-away not on Windows yet
 instant-answers not on Windows yet
 interrupt-budget not on Windows yet
 job-workspace not on Windows yet

@@ -7067,6 +7067,7 @@ missions|friday mission <goal> --until 7d: a goal FRIDAY keeps working on for da
 wait-parking|a mission step that needs a file, a service or your answer is parked on its own while the other steps carry on, shown in friday mission list, and given up on at the mission end with a note (friday mission wait <id> <step> file, unit or person)
 mission-card|friday mission card <id> shows the limits of a mission on one screen (done when, folders, end, steps and tokens a look, trust level) and a look stops at its step limit or outside its folders; friday mission consent <id> web-search lets that mission search the web without asking each look until it ends, and friday panic or private mode ends it at once
 presence|FRIDAY knows coarsely what you are doing (the app in front, on a call, away) from window and microphone events, never a title or content, and keeps it on this computer
+input-while-away|Pointer clicks and key presses wait until you step away so FRIDAY never types or clicks while you are active
 etiquette|The desktop pet steps aside while an app reads a video stream (a screen share, a camera) and during do-not-disturb, and comes back without a word
 pet-eggs|The pet may gift you another egg after weeks of good care (off: you keep the pets you have)
 pet-reactions|The desktop pet notices the machine: a happy hop when the charger is plugged in, a small stir when it is unplugged or the network drops (never your content)
