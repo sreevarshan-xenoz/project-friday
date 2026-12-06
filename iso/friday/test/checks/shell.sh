@@ -15,6 +15,10 @@ export XDG_RUNTIME_DIR="$W/run" LANG=C.UTF-8
 export FRIDAY_VIDEO_DEVS="$W/video0" FRIDAY_FACE_PAM="$W/no-face-pam"
 # tourup: wait (up to 5 s) for the tour to show, once its checks are done.
 tourup() { local i; for i in $(seq 25); do [[ "$(timeout 10 qs -p "$FS" ipc call tour step 2>/dev/null)" == 0 ]] && return 0; sleep 0.2; done; return 1; }
+# ipcwait WANT ARGS...: poll an IPC call (every 0.5 s, up to 20 s) until it
+# answers WANT (a file the shell reads can land before its reader has loaded);
+# true when it did. The last answer is left in $IPCGOT for the failure message.
+ipcwait() { local want="$1" i; shift; IPCGOT=""; for i in $(seq 40); do IPCGOT=$(timeout 10 qs -p "$FS" ipc call "$@" 2>/dev/null); [[ "$IPCGOT" == "$want" ]] && return 0; sleep 0.5; done; return 1; }
 # A stand-in friday for the shell: the app-bundles switch is on while
 # $W/bundles-on exists (the tour then offers app bundles).
 mkdir -p "$W/bin"
@@ -332,11 +336,10 @@ printf '%s\n' \
   '{"ts":"2026-11-18T10:00:00Z","verb":"focus_window","params":{"target":"firefox"},"risk":"reversible","ok":true,"goal":"x"}' \
   '{"ts":"2026-11-18T10:01:00Z","verb":"close_window","params":{"target":"gedit"},"risk":"destructive","ok":false,"goal":"(confirmed)"}' \
   '{"ts":"2026-11-18T10:02:0' >"$XDG_STATE_HOME/friday/actions.jsonl"
-sleep 1
-[[ "$(timeout 10 qs -p "$FS" ipc call actions count 2>/dev/null)" == 2 ]] \
-  && pass "the action log is read (a torn last line is skipped)" || fail "action log count wrong: $(timeout 10 qs -p "$FS" ipc call actions count 2>/dev/null)"
-[[ "$(timeout 10 qs -p "$FS" ipc call actions first 2>/dev/null)" == "close window · gedit | failed" ]] \
-  && pass "the newest action shows what it did and that it failed" || fail "action text wrong: $(timeout 10 qs -p "$FS" ipc call actions first 2>/dev/null)"
+ipcwait 2 actions count \
+  && pass "the action log is read (a torn last line is skipped)" || fail "action log count wrong: $IPCGOT"
+ipcwait "close window · gedit | failed" actions first \
+  && pass "the newest action shows what it did and that it failed" || fail "action text wrong: $IPCGOT"
 rm -f "$XDG_STATE_HOME/friday/actions.jsonl"
 sleep 1
 [[ "$(timeout 10 qs -p "$FS" ipc call actions count 2>/dev/null)" == 0 ]] \
