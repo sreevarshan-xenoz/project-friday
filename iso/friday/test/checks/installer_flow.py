@@ -232,7 +232,9 @@ if MULTI:
         }
     )
 else:
-    checks["accessibility is skipped by default"] = "Access      unchanged" in text and "a11y=[1|false|false|false|false]" in text
+    checks["accessibility is skipped by default"] = (
+        "Access      unchanged" in text and "a11y=[1|false|false|false|false]" in text
+    )
     checks["AI defaults to OpenCode Zen free models"] = "OpenCode Zen free models (no key)" in text
     checks["review shows default browser"] = "Chromium (default)" in text
 if ALONGSIDE:
