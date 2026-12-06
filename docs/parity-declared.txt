@@ -8,7 +8,6 @@ always-allow not on Windows yet
 app-bundles not on Windows yet
 area-text not on Windows yet
 arrive-card not on Windows yet
-auto-disable-features not on Windows yet
 bar-resources not on Windows yet
 bar-tools not on Windows yet
 battery-aware not on Windows yet
@@ -44,6 +43,7 @@ friday-check not on Windows yet
 getting-to-know not on Windows yet
 health-page not on Windows yet
 hold-to-talk in the tray list only (no Linux switch row yet)
+input-while-away not on Windows yet
 instant-answers not on Windows yet
 interrupt-budget not on Windows yet
 job-workspace not on Windows yet
@@ -70,7 +70,6 @@ obscura-reader not on Windows yet
 offline-translate not on Windows yet
 owning-mistakes not on Windows yet
 page-watch not on Windows yet
-panic-drill not on Windows yet
 panic-key not on Windows yet
 pet-agents Linux desktop only (Hyprland, systemd, FRIDAY Shell or Arch)
 pet-eggs not on Windows yet
@@ -105,7 +104,6 @@ stall-notice not on Windows yet
 tell-as-it-happens not on Windows yet
 thinking-filler not on Windows yet
 timer-card not on Windows yet
-trace not on Windows yet
 trust-page not on Windows yet
 typed-confirm not on Windows yet
 uninstall-report Linux CLI only (Windows MSI has its own uninstaller)

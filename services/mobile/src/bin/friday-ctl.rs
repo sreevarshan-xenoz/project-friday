@@ -2064,12 +2064,13 @@ async fn main() -> std::process::ExitCode {
         }
         return std::process::ExitCode::SUCCESS;
     }
-    // What FRIDAY believes about your situation: `context [wrong <key>|pin <folder>|off]`.
+    // What FRIDAY believes about your situation:
+    // `context [wrong <key>|not-now <key>|pin <folder|off>|pin-task <text|off>]`.
     // The other forms (`context screen ...`, `context text ...`) are the ask's own.
     if raw.first().map(String::as_str) == Some("context")
         && matches!(
             raw.get(1).map(String::as_str),
-            None | Some("wrong") | Some("pin")
+            None | Some("wrong") | Some("not-now") | Some("pin") | Some("pin-task")
         )
     {
         return context_cmd(&raw[1..]);
@@ -2781,20 +2782,12 @@ async fn main() -> std::process::ExitCode {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|_| ShellState::default_path());
         let dir = state_path.parent().unwrap_or(std::path::Path::new("."));
-        let env_file = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
-            })
-            .map(|d| d.join("friday/friday.env"));
+        let env_file = friday_mobile::features::config_dir().join("friday.env");
         let env_private = std::env::var("FRIDAY_PRIVATE")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            || env_file.is_some_and(|p| {
-                std::fs::read_to_string(p).is_ok_and(|t| {
-                    t.lines()
-                        .any(|l| matches!(l.trim(), "FRIDAY_PRIVATE=1" | "FRIDAY_PRIVATE=true"))
-                })
+            || std::fs::read_to_string(env_file).is_ok_and(|t| {
+                t.lines()
+                    .any(|l| matches!(l.trim(), "FRIDAY_PRIVATE=1" | "FRIDAY_PRIVATE=true"))
             });
         return match friday_mobile::trace::from_state_dir(
             dir,
@@ -3148,6 +3141,15 @@ async fn main() -> std::process::ExitCode {
     }
     if raw.first().map(String::as_str) == Some("check") {
         return run_check(&raw[1..]).await;
+    }
+    if raw.first().map(String::as_str) == Some("panic") {
+        return match raw.get(1).map(String::as_str) {
+            Some("drill") => run_panic_drill(&raw[2..]).await,
+            _ => {
+                eprintln!("usage: friday-ctl panic drill [--json]");
+                std::process::ExitCode::from(2)
+            }
+        };
     }
 
     // Resolve the daemon address + token, in precedence order: explicit CLI
@@ -4319,48 +4321,100 @@ fn presence_cmd(args: &[String]) -> std::process::ExitCode {
 }
 
 fn context_cmd(args: &[String]) -> std::process::ExitCode {
-    use std::process::ExitCode;
-    if !friday_mobile::features::on("context-card") {
-        println!("The context card is turned off (friday feature context-card on).");
-        return ExitCode::SUCCESS;
-    }
     let state = friday_mobile::shell_state::ShellState::default_path();
     let dir = state.parent().unwrap_or(std::path::Path::new("."));
     let now = chrono::Local::now().timestamp();
+    let (code, is_err, msg) = context_cmd_in(
+        dir,
+        &friday_mobile::workspace::dir(),
+        args,
+        now,
+        friday_mobile::features::on("context-card"),
+    );
+    if is_err {
+        eprintln!("{msg}");
+    } else {
+        println!("{msg}");
+    }
+    code
+}
+
+fn context_cmd_in(
+    dir: &std::path::Path,
+    workspaces: &std::path::Path,
+    args: &[String],
+    now: i64,
+    enabled: bool,
+) -> (std::process::ExitCode, bool, String) {
+    use std::process::ExitCode;
+    if !enabled {
+        return (
+            ExitCode::SUCCESS,
+            false,
+            "The context card is turned off (friday feature context-card on).".into(),
+        );
+    }
     let done = |r: std::io::Result<()>, said: String| match r {
-        Ok(()) => {
-            println!("{said}");
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("Could not save that: {e}");
-            ExitCode::FAILURE
-        }
+        Ok(()) => (ExitCode::SUCCESS, false, said),
+        Err(e) => (ExitCode::FAILURE, true, format!("Could not save that: {e}")),
+    };
+    let mask = |s: &str| friday_goal_execution::mask_secrets(s.trim()).0;
+    let usage = || {
+        (
+            ExitCode::from(2),
+            true,
+            "Usage: friday context [wrong <app:name|project:name|task> | not-now <key> | pin <folder|off> | pin-task <text|off>]".into(),
+        )
     };
     match (args.first().map(String::as_str), args.get(1)) {
-        (Some("wrong"), Some(key)) => done(
-            friday_mobile::context_card::mark_wrong(dir, key, now),
-            format!("Noted: I will not use {key} for 30 days."),
-        ),
-        (Some("pin"), Some(f)) if f == "off" => done(
+        (Some("wrong"), Some(key)) if args.len() == 2 && !key.trim().is_empty() => {
+            let shown = mask(key);
+            done(
+                friday_mobile::context_card::mark_wrong(dir, key, now),
+                format!("Noted: I will not use {shown} for 30 days."),
+            )
+        }
+        (Some("not-now"), Some(key)) if args.len() == 2 && !key.trim().is_empty() => {
+            let shown = mask(key);
+            done(
+                friday_mobile::context_card::snooze(dir, key, now),
+                format!("Noted: I will hide {shown} for 2 hours."),
+            )
+        }
+        (Some("pin"), Some(f)) if args.len() == 2 && f == "off" => done(
             friday_mobile::context_card::pin(dir, None),
             "Project pin removed.".into(),
         ),
-        (Some("pin"), Some(f)) => done(
-            friday_mobile::context_card::pin(dir, Some(f)),
-            format!("Project pinned to {f} (friday context pin off)."),
+        (Some("pin"), Some(f)) if args.len() == 2 && !f.trim().is_empty() => {
+            let shown = mask(f);
+            done(
+                friday_mobile::context_card::pin(dir, Some(f)),
+                format!("Project pinned to {shown} (friday context pin off)."),
+            )
+        }
+        (Some("pin-task"), Some(t)) if args.len() == 2 && t == "off" => done(
+            friday_mobile::context_card::pin_task(dir, None),
+            "Task pin removed.".into(),
         ),
-        (None, _) => {
-            println!(
-                "{}",
-                friday_mobile::context_card::render(dir, &friday_mobile::workspace::dir(), now)
-            );
-            ExitCode::SUCCESS
+        (Some("pin-task"), _) if args.len() >= 2 => {
+            let raw_task = args[1..].join(" ");
+            if raw_task.trim().is_empty() {
+                return usage();
+            }
+            let r = friday_mobile::context_card::pin_task(dir, Some(&raw_task));
+            let shown =
+                friday_mobile::context_card::pinned_task(dir).unwrap_or_else(|| mask(&raw_task));
+            done(
+                r,
+                format!("Task pinned to {shown} (friday context pin-task off)."),
+            )
         }
-        _ => {
-            eprintln!("Usage: friday context [wrong <app:name|project:name> | pin <folder>|off]");
-            ExitCode::from(2)
-        }
+        (None, _) => (
+            ExitCode::SUCCESS,
+            false,
+            friday_mobile::context_card::render(dir, workspaces, now),
+        ),
+        _ => usage(),
     }
 }
 
@@ -5141,45 +5195,11 @@ async fn run_check(args: &[String]) -> std::process::ExitCode {
     }
 
     let env = merged_check_env();
-    let state_path = std::env::var("FRIDAY_STATE_FILE")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(ShellState::default_path);
+    let state_path = resolved_state_path();
     let state_dir = state_path.parent().unwrap_or(std::path::Path::new("."));
     let state_writable = is_dir_writable(state_dir);
 
-    let addr = addr_override
-        .or_else(|| {
-            std::env::var("FRIDAY_CTL_ADDR")
-                .ok()
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| read_listen(&state_path))
-        .unwrap_or_else(|| "127.0.0.1:18432".to_string());
-    let token = token_override
-        .or_else(|| {
-            std::env::var("FRIDAY_CTL_TOKEN")
-                .ok()
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| read_token(&state_path));
-
-    let daemon_reachable = match token {
-        Some(tok) => tokio::time::timeout(
-            Duration::from_secs(5),
-            exchange(
-                &addr,
-                friday_mobile::method::SYSTEM_INFO,
-                serde_json::json!({ "token": tok }),
-                Duration::from_secs(5),
-                false,
-            ),
-        )
-        .await
-        .is_ok_and(|res| matches!(res, Ok((true, _)))),
-        None => false,
-    };
+    let (daemon_reachable, _) = probe_daemon(&state_path, addr_override, token_override).await;
 
     let key_providers = friday_mobile::provider_status::configured_key_providers(&env);
     let private_mode = env
@@ -5291,6 +5311,155 @@ async fn probe_desktop(
     env: &std::collections::HashMap<String, String>,
 ) -> friday_mobile::check::DesktopProbe {
     friday_mobile::check::linux_desktop_probe(env)
+}
+
+fn resolved_state_path() -> std::path::PathBuf {
+    std::env::var("FRIDAY_STATE_FILE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(ShellState::default_path)
+}
+
+async fn probe_daemon(
+    state_path: &std::path::Path,
+    addr_override: Option<String>,
+    token_override: Option<String>,
+) -> (bool, Option<String>) {
+    let addr = addr_override
+        .or_else(|| {
+            std::env::var("FRIDAY_CTL_ADDR")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| read_listen(state_path))
+        .unwrap_or_else(|| "127.0.0.1:18432".to_string());
+    let token = token_override
+        .or_else(|| {
+            std::env::var("FRIDAY_CTL_TOKEN")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| read_token(state_path));
+
+    let Some(tok) = token else {
+        return (
+            false,
+            Some("daemon is not running (no state.json token)".to_string()),
+        );
+    };
+
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        exchange(
+            &addr,
+            friday_mobile::method::SYSTEM_INFO,
+            serde_json::json!({ "token": tok }),
+            Duration::from_secs(5),
+            false,
+        ),
+    )
+    .await
+    {
+        Ok(Ok((true, _))) => (true, None),
+        Ok(Ok((false, _))) => (false, Some("daemon refused system.info".to_string())),
+        Ok(Err(_)) => (false, Some("daemon did not answer".to_string())),
+        Err(_) => (false, Some("daemon timed out".to_string())),
+    }
+}
+
+async fn run_panic_drill(args: &[String]) -> std::process::ExitCode {
+    use friday_mobile::panic_drill::{
+        count_active_agent_runs, count_active_goals, count_standing, evaluate, format_json,
+        format_text, turned_off, DesktopHostProbe, PanicDrillInput,
+    };
+
+    let mut json = false;
+    let mut addr_override: Option<String> = None;
+    let mut token_override: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            "--help" | "-h" => {
+                println!("usage: friday-ctl panic drill [--json]");
+                return std::process::ExitCode::SUCCESS;
+            }
+            "--addr" if i + 1 < args.len() => {
+                addr_override = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--token" if i + 1 < args.len() => {
+                token_override = Some(args[i + 1].clone());
+                i += 2;
+            }
+            _ => {
+                eprintln!("usage: friday-ctl panic drill [--json]");
+                return std::process::ExitCode::from(2);
+            }
+        }
+    }
+
+    if !friday_mobile::features::on("panic-drill") {
+        let report = turned_off();
+        if json {
+            println!("{}", format_json(&report));
+        } else {
+            println!("{}", format_text(&report));
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+
+    let state_path = resolved_state_path();
+    let state_dir = state_path.parent().unwrap_or(std::path::Path::new("."));
+    let (daemon_reachable, daemon_why) =
+        probe_daemon(&state_path, addr_override, token_override).await;
+
+    let active_goals = count_active_goals(&state_path);
+    let active_agent_runs = count_active_agent_runs(&state_dir.join("agents"));
+    let (active_missions, active_standing_tasks) = count_standing(&state_dir.join("standing.json"));
+    let voice_listening = friday_mobile::features::config_dir().join("wake").is_file();
+    let voice_speaking = friday_mobile::speech::speaking();
+
+    #[cfg(windows)]
+    let desktop_host = Some(
+        match probe_desktop(&std::collections::HashMap::new()).await {
+            friday_mobile::check::DesktopProbe::Reachable => DesktopHostProbe::Reachable,
+            friday_mobile::check::DesktopProbe::Unreachable(why) => {
+                DesktopHostProbe::Unreachable(why)
+            }
+            friday_mobile::check::DesktopProbe::NotChecked => DesktopHostProbe::Reachable,
+        },
+    );
+    #[cfg(not(windows))]
+    let desktop_host: Option<DesktopHostProbe> = None;
+
+    let report = evaluate(&PanicDrillInput {
+        daemon_reachable,
+        daemon_why,
+        daemon_running: daemon_reachable,
+        active_goals,
+        active_agent_runs,
+        active_missions,
+        active_standing_tasks,
+        voice_listening,
+        voice_speaking,
+        desktop_host,
+    });
+
+    if json {
+        println!("{}", format_json(&report));
+    } else {
+        println!("{}", format_text(&report));
+    }
+    if report.ok {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::from(1)
+    }
 }
 
 #[cfg(test)]
@@ -5440,5 +5609,96 @@ mod tests {
         assert_eq!(parse_region("100,200 0x480"), None);
         assert_eq!(parse_region("100 200 640x480"), None);
         assert_eq!(parse_region(""), None);
+    }
+
+    #[tokio::test]
+    async fn probe_daemon_checks_token_and_system_info() {
+        let missing =
+            std::env::temp_dir().join(format!("friday-probe-missing-{}", std::process::id()));
+        let (ok, why) = probe_daemon(&missing, None, None).await;
+        assert!(!ok);
+        assert!(why.unwrap_or_default().contains("no state.json token"));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
+            let welcome = friday_mobile::protocol::encode(&ServerMessage::Welcome {
+                session_id: "s1".to_string(),
+                requires_auth: false,
+                protocol: "1.0".to_string(),
+            })
+            .unwrap();
+            let _ = ws.send(Message::Text(welcome)).await;
+            while let Some(Ok(Message::Text(txt))) = ws.next().await {
+                if let Ok(ClientMessage::Command { id, method, .. }) =
+                    friday_mobile::protocol::decode(&txt)
+                {
+                    if method == friday_mobile::method::SYSTEM_INFO {
+                        let reply =
+                            friday_mobile::protocol::encode(&ServerMessage::CommandResult {
+                                id,
+                                ok: true,
+                                result: json!({"memory_total_mb": 8192}),
+                            })
+                            .unwrap();
+                        let _ = ws.send(Message::Text(reply)).await;
+                        break;
+                    }
+                }
+            }
+        });
+
+        let (ok, why) = probe_daemon(&missing, Some(addr), Some("tok".to_string())).await;
+        assert!(ok, "expected reachable, got {why:?}");
+        assert!(why.is_none());
+    }
+
+    #[test]
+    fn context_cmd_wires_not_now_and_pin_task_and_honours_switch() {
+        let dir = std::env::temp_dir().join(format!("friday-ctl-ctx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = dir.join("ws");
+        friday_mobile::presence::report(&dir, "kitty", false, false, 5000).unwrap();
+
+        let (code, is_err, msg) = context_cmd_in(
+            &dir,
+            &ws,
+            &["not-now".into(), "app:kitty".into()],
+            5001,
+            true,
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(msg.contains("hide app:kitty for 2 hours"));
+
+        let (_, _, card) = context_cmd_in(&dir, &ws, &[], 5002, true);
+        assert!(!card.contains("kitty"));
+
+        let (code, is_err, msg) = context_cmd_in(
+            &dir,
+            &ws,
+            &["pin-task".into(), "review".into(), "PR".into()],
+            5003,
+            true,
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(msg.contains("Task pinned to review PR"));
+
+        let (_, _, card) = context_cmd_in(&dir, &ws, &[], 5004, true);
+        assert!(card.contains("Task: review PR (source: you pinned it"));
+
+        let (code, _, msg) =
+            context_cmd_in(&dir, &ws, &["pin-task".into(), "off".into()], 5005, true);
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert_eq!(msg, "Task pin removed.");
+        assert_eq!(friday_mobile::context_card::pinned_task(&dir), None);
+
+        let (code, _, msg) = context_cmd_in(&dir, &ws, &[], 5006, false);
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(msg.contains("context-card"));
     }
 }

@@ -282,20 +282,26 @@ pub(crate) fn count_since_with(state_dir: &Path, since_unix: i64, enabled: bool)
         .count()
 }
 
-/// How many entries since `since` (unix seconds) can still be undone.
-pub fn undoable_since(state_dir: &Path, since: i64) -> usize {
+/// `(ts, tool, action)` for each `did_without_asking` entry since `since`
+/// (unix seconds) that can still be undone, newest first.
+pub(crate) fn undoable_entries_since(state_dir: &Path, since: i64) -> Vec<(i64, String, String)> {
     let records = file_undo_records(state_dir);
     let mut used = HashSet::new();
-    let mut n = 0;
+    let mut out = Vec::new();
     for a in recent_actions(state_dir, usize::MAX) {
         if let Some(rec) = find_matching_undo(state_dir, &records, &used, &a) {
             used.insert(rec.line_idx);
             if a.ts >= since {
-                n += 1;
+                out.push((a.ts, a.tool, a.action));
             }
         }
     }
-    n
+    out
+}
+
+/// How many entries since `since` (unix seconds) can still be undone.
+pub fn undoable_since(state_dir: &Path, since: i64) -> usize {
+    undoable_entries_since(state_dir, since).len()
 }
 
 /// Reads the last [`MAX_ENTRIES`] things FRIDAY did on its own from `state_dir`.

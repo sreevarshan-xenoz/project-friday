@@ -119,14 +119,95 @@ pub fn report(entries: &[Entry], days: i64) -> String {
     )
 }
 
+fn local_dt(at: i64) -> Option<chrono::DateTime<chrono::Local>> {
+    chrono::DateTime::from_timestamp(at, 0).map(|t| t.with_timezone(&chrono::Local))
+}
+
+fn day_groups(entries: &[Entry], failed: &[bool]) -> Vec<(Option<chrono::NaiveDate>, Vec<usize>)> {
+    let mut groups = Vec::new();
+    let mut i = 0;
+    while i < entries.len() {
+        let day = local_dt(entries[i].at).map(|t| t.date_naive());
+        let mut j = i;
+        while j < entries.len() && local_dt(entries[j].at).map(|t| t.date_naive()) == day {
+            j += 1;
+        }
+        let mut rows: Vec<usize> = (i..j).collect();
+        rows.sort_by_key(|&k| !failed[k]); // stable: failed first, then in order
+        groups.push((day, rows));
+        i = j;
+    }
+    groups
+}
+
+/// Marks each undoable receipt line in a `report_in(state_dir, days, now)`
+/// output with `(undo: friday undo)` so the daily report gives a concrete undo
+/// command per undoable entry without altering `report_in`.
+pub(crate) fn attach_undo_hints(state_dir: &Path, days: i64, now: i64, report: &str) -> String {
+    let entries = unasked(state_dir, now - days * 86_400);
+    if entries.is_empty() {
+        return report.to_string();
+    }
+    let failed = failed_flags(state_dir, &entries);
+    let since = entries.first().map_or(now, |e| e.at);
+    let mut undoable: std::collections::HashMap<(i64, String, String), usize> = Default::default();
+    for key in crate::undo_feed::undoable_entries_since(state_dir, since) {
+        *undoable.entry(key).or_insert(0) += 1;
+    }
+    if undoable.is_empty() {
+        return report.to_string();
+    }
+    let mut is_undoable = vec![false; entries.len()];
+    for (k, e) in entries.iter().enumerate().rev() {
+        if failed[k] {
+            continue;
+        }
+        if let Some(n) = undoable.get_mut(&(e.at, e.tool.clone(), e.action.clone())) {
+            if *n > 0 {
+                *n -= 1;
+                is_undoable[k] = true;
+            }
+        }
+    }
+    let mut lines = report.lines();
+    let Some(header) = lines.next() else {
+        return report.to_string();
+    };
+    let mut out = vec![header.to_string()];
+    for (_day, rows) in day_groups(&entries, &failed) {
+        let Some(day_header) = lines.next() else {
+            return report.to_string();
+        };
+        out.push(day_header.to_string());
+        for k in rows {
+            for _ in 0..entries[k].action.matches('\n').count() {
+                let Some(extra) = lines.next() else {
+                    return report.to_string();
+                };
+                out.push(extra.to_string());
+            }
+            let Some(row) = lines.next() else {
+                return report.to_string();
+            };
+            if is_undoable[k] {
+                out.push(format!("{row}  (undo: friday undo)"));
+            } else {
+                out.push(row.to_string());
+            }
+        }
+    }
+    for rest in lines {
+        out.push(rest.to_string());
+    }
+    out.join("\n")
+}
+
 fn render(entries: &[Entry], failed: &[bool], undoable: usize, days: i64, now: i64) -> String {
     if entries.is_empty() {
         return format!(
             "Nothing was done without asking in the last {days} day(s). (It happens at friday autonomy act.)"
         );
     }
-    let local =
-        |at: i64| chrono::DateTime::from_timestamp(at, 0).map(|t| t.with_timezone(&chrono::Local));
     let n = entries.len();
     let mut out = format!(
         "{n} thing{} done without asking in the last {}",
@@ -145,16 +226,8 @@ fn render(entries: &[Entry], failed: &[bool], undoable: usize, days: i64, now: i
         out.push_str(&format!(", {undoable} can be undone"));
     }
     out.push_str(":\n");
-    let today = local(now).map(|t| t.date_naive());
-    let mut i = 0;
-    while i < n {
-        let day = local(entries[i].at).map(|t| t.date_naive());
-        let mut j = i;
-        while j < n && local(entries[j].at).map(|t| t.date_naive()) == day {
-            j += 1;
-        }
-        let mut rows: Vec<usize> = (i..j).collect();
-        rows.sort_by_key(|&k| !failed[k]); // stable: failed first, then in order
+    let today = local_dt(now).map(|t| t.date_naive());
+    for (day, rows) in day_groups(entries, failed) {
         let nf = rows.iter().filter(|&&k| failed[k]).count();
         let name = match (day, today) {
             (Some(d), Some(t)) if d == t => "Today".to_string(),
@@ -169,7 +242,7 @@ fn render(entries: &[Entry], failed: &[bool], undoable: usize, days: i64, now: i
         }
         for k in rows {
             let e = &entries[k];
-            let when = local(e.at)
+            let when = local_dt(e.at)
                 .map(|t| {
                     t.format(if days > 1 { "%a %d %b %H:%M" } else { "%H:%M" })
                         .to_string()
@@ -181,7 +254,6 @@ fn render(entries: &[Entry], failed: &[bool], undoable: usize, days: i64, now: i
                     .unwrap_or_default();
             out.push_str(&format!("  {when}  {}: {}{by}\n", e.tool, e.action));
         }
-        i = j;
     }
     out.push_str("Files it wrote can be put back: friday undo.");
     out

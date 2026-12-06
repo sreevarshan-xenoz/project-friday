@@ -256,11 +256,58 @@ internal sealed partial class SettingsWindow : FluentWindow
         yield return Note("When you sign in, FRIDAY asks GitHub whether a newer version is out. Updating downloads the new installer, checks it against the release's checksum and opens it; your settings and data are kept.");
         yield return Row(Pill("Check for updates", SymbolRegular.ArrowDownload24, primary: true), CheckForUpdates);
         yield return Row(Pill("Check my computer's health", SymbolRegular.HeartPulse24), () => _do.AskText("How is my computer doing?"));
-        if (AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "setup-check"))
+        var env = EnvFile.Load(_install.Paths.EnvFile);
+        if (AppSettings.FeatureOn(env, "setup-check"))
             yield return Row(Pill("Check my setup", SymbolRegular.CheckmarkCircle24), CheckSetup);
+        if (PanicDrill.Enabled(env))
+            yield return Row(Pill("Test the kill switch", SymbolRegular.Shield24), TestKillSwitch);
         yield return Row(Pill("Restart FRIDAY", SymbolRegular.ArrowSync24), () => { _do.RestartDaemon(); Said("FRIDAY restarted."); });
         yield return Note("Something wrong? Save a short report to your desktop to send to whoever is helping. It has versions and which switches are on; no questions, answers, logs or keys.");
         yield return Row(Pill("Save a support report", SymbolRegular.DocumentSave24), SaveReport);
+        if (AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), AskTrace.SwitchName))
+            yield return Row(Pill("Copy last ask trace", SymbolRegular.Copy24), CopyLastAskTrace);
+    }
+
+    private async void CopyLastAskTrace()
+    {
+        try
+        {
+            Said("Reading last ask trace…");
+            var (ok, output, _) = await Ctl.RunAsync(_install, AskTrace.CtlArgs, TimeSpan.FromSeconds(15));
+            var result = AskTrace.Interpret(ok, output);
+            if (!result.CanCopy)
+            {
+                if (ok)
+                    Said(result.Message);
+                else
+                    MessageBox.Show(this, result.Message, "Copy last ask trace", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (Selection.TrySetText(result.TraceText))
+                Said(result.Message);
+            else
+                MessageBox.Show(this, "The clipboard is busy, so the trace couldn't be copied.", "Copy last ask trace", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(this, e.Message, "Copy last ask trace", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void TestKillSwitch()
+    {
+        try
+        {
+            Said("Testing the kill switch…");
+            var (ok, output, exitCode) = await Ctl.RunAsync(_install, PanicDrill.CtlArgs, TimeSpan.FromSeconds(15));
+            var (success, text) = PanicDrill.FormatOutcome(ok, output, exitCode);
+            var icon = success ? MessageBoxImage.Information : MessageBoxImage.Warning;
+            MessageBox.Show(this, text, "Test the kill switch", MessageBoxButton.OK, icon);
+        }
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(this, e.Message, "Test the kill switch", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private async void CheckSetup()

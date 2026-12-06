@@ -3074,6 +3074,14 @@ impl GoalRunner {
             g.quoted = carries_quoted_text(&goal);
             g.scheduled = opts.scheduled;
         }
+        let egress_path = self
+            .fabric
+            .as_ref()
+            .map(|f| f.egress_log_path.clone())
+            .unwrap_or_else(friday_intelligence::default_egress_path);
+        let _look_goal = opts
+            .scheduled
+            .then(|| crate::standing::LookGoalGuard::attach(&id, &egress_path));
 
         // Read the session's prior turn (short lock) and reserve the next turn
         // number. `prior` is snapshotted BEFORE this turn is written back, so
@@ -3257,7 +3265,14 @@ impl GoalRunner {
             ))
             .await;
 
-        let mut report = {
+        let mut token_limit_error = if opts.scheduled {
+            crate::standing::look_tokens().err()
+        } else {
+            None
+        };
+        let mut report = if token_limit_error.is_some() {
+            ExecutiveReport::default()
+        } else {
             let mut exec = self.executive.lock().await;
             // Keep focus deterministic: drop stale attention items so the fed
             // goal is always the next focus target.
@@ -3265,6 +3280,9 @@ impl GoalRunner {
             exec.add_goal(composed.clone(), 0.9);
             exec.cycle(&self.workspace).await
         };
+        if opts.scheduled && token_limit_error.is_none() {
+            token_limit_error = crate::standing::look_tokens().err();
+        }
         if !report.cancelled && !report.paused {
             let rpath = self.refusals_path();
             let now = chrono::Utc::now().timestamp();
@@ -3334,7 +3352,8 @@ impl GoalRunner {
         // result is what the answer is written from. Never in private mode.
         let mut mcp_response: Option<SearchResponse> = None;
         let mut mcp_note: Option<String> = None;
-        if crate::features::on("mcp-tools")
+        if token_limit_error.is_none()
+            && crate::features::on("mcp-tools")
             && !self.private_mode
             && crate::mcp_servers::has_servers_on()
         {
@@ -3402,6 +3421,9 @@ impl GoalRunner {
 
         // A confirmation is for this goal only: nothing that runs a tool later
         // (another goal, a background cycle) may reuse it.
+        if opts.scheduled && token_limit_error.is_none() {
+            token_limit_error = crate::standing::look_tokens().err();
+        }
         let (pending_confirmation, stale_note) = {
             let mut gate = self.confirmation_gate.lock().unwrap();
             gate.confirm = None;
@@ -3417,7 +3439,9 @@ impl GoalRunner {
         } else {
             "Web search failed, so this is from the model alone."
         };
-        let (mut web_response, web_search_failed) = if let Some(resp) = mcp_response {
+        let (mut web_response, web_search_failed) = if token_limit_error.is_some() {
+            (None, false)
+        } else if let Some(resp) = mcp_response {
             (Some(resp), false)
         } else if web_blocked {
             (None, true)
@@ -3444,7 +3468,7 @@ impl GoalRunner {
         // the person's browser instead (the browser tool). Private mode
         // reads nothing.
         let mut page_note: Option<String> = None;
-        let page_url = (!web && !opens_a_page(&goal))
+        let page_url = (token_limit_error.is_none() && !web && !opens_a_page(&goal))
             .then(|| url_from_instruction(friday_goal_execution::planning::goal_segment(&goal)))
             .flatten();
         let page_asked = page_url.is_some();
@@ -3491,9 +3515,10 @@ impl GoalRunner {
         // completion. If the model fails, the cycle's own result stands when
         // it is a real result (a command ran, files were listed); when it is
         // nothing to show (an empty memory lookup), the goal fails with why.
-        let mut answer_failure: Option<String> = None;
+        let mut answer_failure: Option<String> = token_limit_error.clone();
         let mut answered_by_model = false;
         if pending_confirmation.is_none()
+            && token_limit_error.is_none()
             && report.plan_executed
             && !report.cancelled
             && !report.paused
@@ -9565,5 +9590,123 @@ mod tests {
                 "Command: sudo pacman -S jq".to_string()
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn scheduled_mission_halts_at_max_tokens_and_ignores_unset_or_switch_off() {
+        let env = crate::standing::TestStateEnv::new("friday-goal-tokens");
+        let egress_path = env.dir().join("egress.jsonl");
+
+        let write_mission = |max_tokens: Option<u32>| {
+            let mut store = crate::standing::Store::default();
+            store
+                .add_mission("check build status", 60, None, 100)
+                .unwrap();
+            store.tasks[0].mission.as_mut().unwrap().max_tokens = max_tokens;
+            store.save(&crate::standing::store_path()).unwrap();
+        };
+
+        let append_usage = |tokens: u64| {
+            let entry = friday_intelligence::EgressEntry {
+                ts: "2026-12-06T12:00:00Z".into(),
+                provider: "kilo".into(),
+                model: "k".into(),
+                kinds: vec!["text".into()],
+                text_chars: 100,
+                outcome: "ok".into(),
+                tokens: Some(tokens),
+                ..Default::default()
+            };
+            friday_intelligence::append_entry(&egress_path, &entry);
+        };
+
+        let run_scheduled = |answerer: Arc<ScriptedAnswerer>| async move {
+            let bus = EventBus::new();
+            let mut rx = bus.subscribe();
+            let runner = GoalRunner::new(bus.clone()).with_answerer(answerer);
+            runner.start();
+            bus.publish(Event::new(
+                "plan.goal",
+                "mobile",
+                json!({ "goal": "What does the Rust error E0308 mean?", "scheduled": true }),
+            ))
+            .await
+            .unwrap();
+            for _ in 0..40 {
+                let ev = tokio::time::timeout(SLOW_RUNNER_WAIT, rx.recv())
+                    .await
+                    .expect("terminal event in time")
+                    .expect("bus alive");
+                if ev.kind == "goal.completed" || ev.kind == "goal.failed" {
+                    return ev;
+                }
+            }
+            panic!("no terminal event");
+        };
+
+        // Below budget: continues and calls the answerer.
+        write_mission(Some(200));
+        crate::standing::set_look(Some("t1"));
+        append_usage(150);
+        let below_ans = Arc::new(ScriptedAnswerer {
+            reply: Ok("all good".into()),
+            prompts: Mutex::new(Vec::new()),
+        });
+        let ev = run_scheduled(below_ans.clone()).await;
+        assert_eq!(ev.kind, "goal.completed", "{:?}", ev.payload);
+        assert_eq!(below_ans.prompts.lock().unwrap().len(), 1);
+
+        // Hard stops still ask even while below the mission's token budget.
+        let mut gate = ConfirmationGate {
+            scheduled: true,
+            level: Some(crate::autonomy::Level::Act),
+            ..Default::default()
+        };
+        let err = gate
+            .check_or_record("terminal", "sudo pacman -S jq")
+            .unwrap_err();
+        assert!(
+            err.error.unwrap_or_default().contains("standing task") || gate.pending.is_some(),
+            "hard stop must never run unasked"
+        );
+
+        // At budget (150 + 50 = 200): halts cleanly with plain short note and skips model call.
+        append_usage(50);
+        let over_ans = Arc::new(ScriptedAnswerer {
+            reply: Ok("should not run".into()),
+            prompts: Mutex::new(Vec::new()),
+        });
+        let ev = run_scheduled(over_ans.clone()).await;
+        assert_eq!(ev.kind, "goal.failed", "{:?}", ev.payload);
+        assert!(
+            ev.payload["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("200 tokens"),
+            "{:?}",
+            ev.payload
+        );
+        assert!(over_ans.prompts.lock().unwrap().is_empty());
+
+        // Switch off: ignores max_tokens even above budget.
+        std::env::set_var("FRIDAY_FEATURES_OFF", "mission-card");
+        let off_ans = Arc::new(ScriptedAnswerer {
+            reply: Ok("switch off ok".into()),
+            prompts: Mutex::new(Vec::new()),
+        });
+        let ev = run_scheduled(off_ans.clone()).await;
+        assert_eq!(ev.kind, "goal.completed", "{:?}", ev.payload);
+        assert_eq!(off_ans.prompts.lock().unwrap().len(), 1);
+        std::env::remove_var("FRIDAY_FEATURES_OFF");
+
+        // Unset max_tokens: ignores usage.
+        write_mission(None);
+        let unset_ans = Arc::new(ScriptedAnswerer {
+            reply: Ok("unset ok".into()),
+            prompts: Mutex::new(Vec::new()),
+        });
+        let ev = run_scheduled(unset_ans.clone()).await;
+        assert_eq!(ev.kind, "goal.completed", "{:?}", ev.payload);
+        assert_eq!(unset_ans.prompts.lock().unwrap().len(), 1);
     }
 }
