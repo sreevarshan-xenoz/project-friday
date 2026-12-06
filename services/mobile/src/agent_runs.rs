@@ -1865,6 +1865,23 @@ fn forget_copy(dir: &Path, tree: &Path) {
     }
 }
 
+/// True when `run` has an existing separate worktree copy and no active run
+/// is still using it, so `friday agents discard <id>` can drop it.
+pub(crate) fn can_discard(runs: &[Run], run: &Run) -> bool {
+    !run.id.is_empty()
+        && run.id.len() <= 64
+        && run
+            .id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && run.worktree.as_ref().is_some_and(|wt| {
+            wt.is_dir()
+                && !runs
+                    .iter()
+                    .any(|other| other.worktree.as_ref() == Some(wt) && still_going(other))
+        })
+}
+
 /// Where a run got to, in plain words (`<id>.capsule`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Capsule {
