@@ -71,7 +71,6 @@ obscura-reader not on Windows yet
 offline-translate not on Windows yet
 owning-mistakes not on Windows yet
 page-watch not on Windows yet
-panic-drill not on Windows yet
 panic-key not on Windows yet
 pet-agents Linux desktop only (Hyprland, systemd, FRIDAY Shell or Arch)
 pet-eggs not on Windows yet
