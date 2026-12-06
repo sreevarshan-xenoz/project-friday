@@ -129,11 +129,58 @@ fn public_tier_shut(turned_off: bool, switch_on: bool, guard_on: bool, gate_open
     turned_off || !switch_on || (guard_on && !gate_open)
 }
 
-/// Tests that need the guard on switch `free-tiers-everywhere` off through
-/// the variable (no test needs it on, so they don't race).
+/// The one lock every test that sets or reads provider environment
+/// variables takes. A failed test must not poison it for the rest.
 #[cfg(test)]
-fn guard_on_for_test() {
-    std::env::set_var("FRIDAY_FEATURES_OFF", "free-tiers-everywhere");
+fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `default_from_env` for tests: the health file lives in a fresh temp dir,
+/// so a failure recorded by another test in `./.fabric` can't reorder this one.
+#[cfg(test)]
+fn default_from_env_isolated() -> InferenceFabric {
+    InferenceFabric::default_from_env_in(
+        &std::env::temp_dir().join(format!("friday-test-fabric-{}", uuid::Uuid::new_v4())),
+    )
+}
+
+/// Holds the test env lock and puts `FRIDAY_FEATURES_OFF` back as it was
+/// when dropped (also on panic), so no test leaves the switches changed.
+#[cfg(test)]
+struct FeaturesOffGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    prior: Option<std::ffi::OsString>,
+}
+
+#[cfg(test)]
+impl Drop for FeaturesOffGuard {
+    fn drop(&mut self) {
+        match &self.prior {
+            Some(v) => std::env::set_var("FRIDAY_FEATURES_OFF", v),
+            None => std::env::remove_var("FRIDAY_FEATURES_OFF"),
+        }
+    }
+}
+
+/// Runs a test with `FRIDAY_FEATURES_OFF` set to `value`, or unset.
+#[cfg(test)]
+fn features_off_for_test(value: Option<&str>) -> FeaturesOffGuard {
+    let lock = test_env_lock();
+    let prior = std::env::var_os("FRIDAY_FEATURES_OFF");
+    match value {
+        Some(v) => std::env::set_var("FRIDAY_FEATURES_OFF", v),
+        None => std::env::remove_var("FRIDAY_FEATURES_OFF"),
+    }
+    FeaturesOffGuard { _lock: lock, prior }
+}
+
+/// Tests that need the guard on switch `free-tiers-everywhere` off through
+/// the variable.
+#[cfg(test)]
+fn guard_on_for_test() -> FeaturesOffGuard {
+    features_off_for_test(Some("free-tiers-everywhere"))
 }
 
 fn public_tier_gate_open() -> bool {
@@ -5839,8 +5886,6 @@ impl Default for InferenceFabric {
 
 #[cfg(test)]
 mod tests {
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn a_rate_limited_provider_rests_and_a_pool_takes_turns() {
         assert_eq!(key_pool("k1, k2,,k3"), ["k1", "k2", "k3"]);
@@ -5931,10 +5976,10 @@ mod tests {
 
     #[test]
     fn opencode_is_registered_without_a_key() {
-        let _lock = ENV_LOCK.lock().unwrap();
+        let _lock = super::test_env_lock();
         let _zen_guard = EnvVarGuard("OPENCODE_API_KEY");
         std::env::remove_var("OPENCODE_API_KEY");
-        let fabric = InferenceFabric::default_from_env();
+        let fabric = super::default_from_env_isolated();
         assert!(
             fabric.providers.contains_key("opencode"),
             "keyless default provider"
@@ -6032,7 +6077,7 @@ mod tests {
 
     #[test]
     fn keyless_kilo_is_registered_after_opencode_with_higher_latency() {
-        let _lock = ENV_LOCK.lock().unwrap();
+        let _lock = super::test_env_lock();
         let _kilo_guard = EnvVarGuard("KILO_API_KEY");
         let _zen_guard = EnvVarGuard("OPENCODE_API_KEY");
         let _off_guard = EnvVarGuard("FRIDAY_KILO");
@@ -6040,7 +6085,7 @@ mod tests {
         std::env::remove_var("OPENCODE_API_KEY");
         std::env::remove_var("FRIDAY_KILO");
 
-        let fabric = InferenceFabric::default_from_env();
+        let fabric = super::default_from_env_isolated();
         assert!(
             fabric.providers.contains_key("kilo"),
             "keyless fallback provider"
@@ -6091,11 +6136,11 @@ mod tests {
 
     #[test]
     fn friday_kilo_off_removes_it() {
-        let _lock = ENV_LOCK.lock().unwrap();
+        let _lock = super::test_env_lock();
         let _off_guard = EnvVarGuard("FRIDAY_KILO");
         std::env::set_var("FRIDAY_KILO", "off");
 
-        let fabric = InferenceFabric::default_from_env();
+        let fabric = super::default_from_env_isolated();
         assert!(
             !fabric.providers.contains_key("kilo"),
             "FRIDAY_KILO=off must remove kilo provider"
@@ -6112,11 +6157,11 @@ mod tests {
 
     #[test]
     fn a_runcrate_key_adds_its_free_models_ahead_of_the_keyless_ones() {
-        let _lock = ENV_LOCK.lock().unwrap();
+        let _lock = super::test_env_lock();
         let _guard = EnvVarGuard("RUNCRATE_API_KEY");
         std::env::set_var("RUNCRATE_API_KEY", "rc_live_example");
 
-        let fabric = InferenceFabric::default_from_env();
+        let fabric = super::default_from_env_isolated();
         assert!(fabric.providers.contains_key("runcrate"));
         assert!(is_free_provider("runcrate"));
         let vision = fabric
@@ -6135,10 +6180,10 @@ mod tests {
 
     #[test]
     fn an_axforge_key_adds_its_free_models_and_vision() {
-        let _lock = ENV_LOCK.lock().unwrap();
+        let _lock = super::test_env_lock();
         let _guard = EnvVarGuard("AXFORGE_API_KEY");
         std::env::set_var("AXFORGE_API_KEY", "axf_example");
-        let fabric = InferenceFabric::default_from_env();
+        let fabric = super::default_from_env_isolated();
         assert!(fabric.providers.contains_key("axforge"));
         assert!(is_free_provider("axforge"));
         assert_eq!(
@@ -6151,12 +6196,12 @@ mod tests {
 
     #[test]
     fn ovhcloud_is_the_last_keyless_fallback_and_can_be_turned_off() {
-        let _lock = ENV_LOCK.lock().unwrap();
+        let _lock = super::test_env_lock();
         let _ovh = EnvVarGuard("FRIDAY_OVH");
         let _kilo = EnvVarGuard("FRIDAY_KILO");
         std::env::remove_var("FRIDAY_OVH");
         std::env::remove_var("FRIDAY_KILO");
-        let fabric = InferenceFabric::default_from_env();
+        let fabric = super::default_from_env_isolated();
         assert!(fabric.providers.contains_key("ovh"));
         assert!(
             fabric.automatic.contains("ovh"),
@@ -6170,7 +6215,7 @@ mod tests {
         let pos = |p: &str| cands.iter().position(|(m, _)| m.provider == p);
         assert!(pos("kilo").unwrap() < pos("ovh").unwrap(), "after Kilo");
         std::env::set_var("FRIDAY_OVH", "off");
-        assert!(!InferenceFabric::default_from_env()
+        assert!(!super::default_from_env_isolated()
             .providers
             .contains_key("ovh"));
     }
@@ -6179,7 +6224,7 @@ mod tests {
     #[test]
     fn the_opencode_cli_comes_after_the_zen_api_and_before_kilo_when_installed() {
         use std::os::unix::fs::PermissionsExt;
-        let _lock = ENV_LOCK.lock().unwrap();
+        let _lock = super::test_env_lock();
         let _off = EnvVarGuard("FRIDAY_OPENCODE_CLI");
         let _kilo = EnvVarGuard("FRIDAY_KILO");
         let _kilo_key = EnvVarGuard("KILO_API_KEY");
@@ -6206,7 +6251,7 @@ mod tests {
         let _path = RestorePath(std::env::var_os("PATH").unwrap_or_default());
         std::env::set_var("PATH", &dir);
 
-        let fabric = InferenceFabric::default_from_env();
+        let fabric = super::default_from_env_isolated();
         assert!(fabric.providers.contains_key("opencode-cli"));
         assert!(fabric.automatic.contains("opencode-cli"));
         assert!(is_free_provider("opencode-cli"));
@@ -6216,13 +6261,13 @@ mod tests {
         assert!(pos("opencode-cli").unwrap() < pos("kilo").unwrap());
 
         std::env::set_var("FRIDAY_OPENCODE_CLI", "off");
-        assert!(!InferenceFabric::default_from_env()
+        assert!(!super::default_from_env_isolated()
             .providers
             .contains_key("opencode-cli"));
         std::env::remove_var("FRIDAY_OPENCODE_CLI");
         std::env::set_var("PATH", std::env::temp_dir().join("friday-no-such-dir"));
         assert!(
-            !InferenceFabric::default_from_env()
+            !super::default_from_env_isolated()
                 .providers
                 .contains_key("opencode-cli"),
             "not installed, not added"
@@ -6232,7 +6277,7 @@ mod tests {
 
     #[test]
     fn user_key_on_another_provider_still_outranks_both() {
-        let _lock = ENV_LOCK.lock().unwrap();
+        let _lock = super::test_env_lock();
         let _kilo_guard = EnvVarGuard("KILO_API_KEY");
         let _zen_guard = EnvVarGuard("OPENCODE_API_KEY");
         let _off_guard = EnvVarGuard("FRIDAY_KILO");
@@ -6242,7 +6287,7 @@ mod tests {
         std::env::remove_var("FRIDAY_KILO");
         std::env::set_var("GROQ_API_KEY", "test-groq-key");
 
-        let fabric = InferenceFabric::default_from_env();
+        let fabric = super::default_from_env_isolated();
         assert!(fabric.providers.contains_key("groq"));
         assert!(fabric.providers.contains_key("opencode"));
         assert!(fabric.providers.contains_key("kilo"));
@@ -7002,7 +7047,7 @@ mod tests {
     /// spawned from one) it stays out. Unlisted providers are unchanged.
     #[tokio::test]
     async fn a_public_tier_is_used_only_inside_an_opened_gate() {
-        guard_on_for_test();
+        let _features = guard_on_for_test();
         let mut fabric = budget_fabric();
         fabric.public.insert("groq".to_string());
         let req = RequestRequirements::default();
@@ -7087,6 +7132,7 @@ mod tests {
     /// gate, even with `free-tiers-everywhere` on (the default).
     #[test]
     fn a_custom_endpoint_always_has_the_guard() {
+        let _features = super::features_off_for_test(None);
         let mut f = InferenceFabric::new();
         f.public.insert("custom".to_string());
         f.public.insert("groq".to_string());
@@ -7101,7 +7147,7 @@ mod tests {
     /// sane, and is never the person's own model.
     #[test]
     fn a_custom_endpoint_is_registered_only_when_listed_and_complete() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = super::test_env_lock();
         let _g = [
             EnvVarGuard("CUSTOM_API_BASE_URL"),
             EnvVarGuard("CUSTOM_API_KEY"),
@@ -7153,7 +7199,7 @@ mod tests {
     /// never counts as the person's own model.
     #[test]
     fn freeinference_is_registered_only_when_listed_with_a_key() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = super::test_env_lock();
         let _guard = EnvVarGuard("FREEINFERENCE_API_KEY");
         std::env::remove_var("FREEINFERENCE_API_KEY");
         let mut fabric = InferenceFabric::new();
@@ -7246,15 +7292,15 @@ mod tests {
 
     #[test]
     fn ollama_cloud_key_registers_paid_provider_and_is_not_public_tier() {
-        let _lock = ENV_LOCK.lock().unwrap();
+        let _lock = super::test_env_lock();
         let _guard = EnvVarGuard("OLLAMA_API_KEY");
         std::env::remove_var("OLLAMA_API_KEY");
-        assert!(!InferenceFabric::default_from_env()
+        assert!(!super::default_from_env_isolated()
             .providers
             .contains_key("ollama-cloud"));
 
         std::env::set_var("OLLAMA_API_KEY", "ollama-test-key");
-        let fabric = InferenceFabric::default_from_env();
+        let fabric = super::default_from_env_isolated();
         assert!(fabric.providers.contains_key("ollama-cloud"));
         assert!(fabric
             .models
@@ -7284,17 +7330,17 @@ mod tests {
 
     #[test]
     fn sambanova_key_registers_provider_with_gpt_oss_default() {
-        let _lock = ENV_LOCK.lock().unwrap();
+        let _lock = super::test_env_lock();
         let _guard = EnvVarGuard("SAMBANOVA_API_KEY");
         let _legacy = EnvVarGuard("SAMBA_API_KEY");
         std::env::remove_var("SAMBANOVA_API_KEY");
         std::env::remove_var("SAMBA_API_KEY");
-        assert!(!InferenceFabric::default_from_env()
+        assert!(!super::default_from_env_isolated()
             .providers
             .contains_key("sambanova"));
 
         std::env::set_var("SAMBANOVA_API_KEY", "sn-test-key");
-        let fabric = InferenceFabric::default_from_env();
+        let fabric = super::default_from_env_isolated();
         assert!(fabric.providers.contains_key("sambanova"));
         assert_eq!(
             fabric
@@ -7309,11 +7355,11 @@ mod tests {
 
     #[test]
     fn cloudflare_needs_token_and_account_id() {
-        let _lock = ENV_LOCK.lock().unwrap();
+        let _lock = super::test_env_lock();
         let _t = EnvVarGuard("CLOUDFLARE_API_TOKEN");
         let _a = EnvVarGuard("CLOUDFLARE_ACCOUNT_ID");
         let has = || {
-            InferenceFabric::default_from_env()
+            super::default_from_env_isolated()
                 .providers
                 .contains_key("cloudflare-workers-ai")
         };
@@ -7339,7 +7385,7 @@ mod tests {
 
     #[tokio::test]
     async fn cloudflare_is_fenced_like_other_public_tiers() {
-        guard_on_for_test();
+        let _features = guard_on_for_test();
         let mut fabric = provider_fabric(
             "cloudflare-workers-ai",
             "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef/ai/v1",
@@ -7367,7 +7413,7 @@ mod tests {
 
     #[tokio::test]
     async fn sambanova_is_fenced_like_other_public_tiers() {
-        guard_on_for_test();
+        let _features = guard_on_for_test();
         let mut fabric = provider_fabric(
             "sambanova",
             "https://api.sambanova.ai/v1",
@@ -7702,7 +7748,7 @@ mod tests {
 
     #[test]
     fn local_first_off_puts_the_local_model_after_cloud_and_before_ovh() {
-        let _lock = ENV_LOCK.lock().unwrap();
+        let _lock = super::test_env_lock();
         let vars = [
             "LLAMACPP_ENABLED",
             "LLAMACPP_MODEL",
@@ -7719,7 +7765,7 @@ mod tests {
         std::env::set_var("LLAMACPP_ENABLED", "1");
         std::env::set_var("LLAMACPP_MODEL", "qwen3:1.7b");
         let order = || {
-            let fabric = InferenceFabric::default_from_env();
+            let fabric = super::default_from_env_isolated();
             let cands = fabric.select_for(&RequestRequirements::default());
             cands
                 .iter()
@@ -9663,7 +9709,6 @@ impl ProviderV2 for OmniRouteProviderV2 {
 mod v2_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::OnceLock;
 
     fn v2_metadata(id: &str) -> ProviderMetadata {
         ProviderMetadata {
@@ -9945,11 +9990,11 @@ mod v2_tests {
 
     #[tokio::test]
     async fn default_from_env_attaches_security_context_and_blocks_secret_payloads() {
-        let env_lock = static_env_lock().lock().expect("env lock poisoned");
+        let env_lock = super::test_env_lock();
         let secret = format!("sk-test-{}", uuid::Uuid::new_v4().simple());
         std::env::set_var("OPENROUTER_API_KEY", &secret);
 
-        let mut fabric = InferenceFabric::default_from_env();
+        let mut fabric = super::default_from_env_isolated();
         std::env::remove_var("OPENROUTER_API_KEY");
         drop(env_lock);
 
@@ -10018,11 +10063,6 @@ mod v2_tests {
                 .any(|f| f.error.contains("egress policy blocked") && !f.error.contains(&secret)),
             "decision must record the block without leaking the secret: {decision:?}"
         );
-    }
-
-    fn static_env_lock() -> &'static std::sync::Mutex<()> {
-        static LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| std::sync::Mutex::new(()))
     }
 
     // ── R2-2 F1: reasoning provider death — qualification injections ─────
@@ -10680,7 +10720,7 @@ mod v2_tests {
     /// public tier is refused outside an opened gate, never sent the image.
     #[tokio::test]
     async fn a_pinned_public_tier_is_refused_for_a_screen_ask() {
-        super::guard_on_for_test();
+        let _features = super::guard_on_for_test();
         let mut fabric = InferenceFabric::new();
         fabric.register_provider(Box::new(TestReplyProvider {
             name: "gemini",
