@@ -416,6 +416,11 @@ pub struct Task {
     /// stall is told once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stall_noted_at: Option<i64>,
+    /// Guards only: when the check was last seen working (unix seconds),
+    /// written about once an interval. A guard's `last_run` moves only when
+    /// its check fails, so this is what tells it has stopped being checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_checked: Option<i64>,
 }
 
 fn yes() -> bool {
@@ -544,6 +549,7 @@ impl Store {
             mark: None,
             mission: None,
             stall_noted_at: None,
+            last_checked: None,
         });
         Ok(self.tasks.last().expect("just pushed"))
     }
@@ -841,10 +847,14 @@ fn resolve_once(when: serde_json::Value, now: NaiveDateTime, now_ts: i64) -> ser
 
 /// Whether a repeating task has stopped running: armed, not paused, not
 /// parked, and nothing run for more than three times its interval (at least
-/// 30 minutes). Returns the interval in minutes. Tasks with no interval, and
-/// guards (their last run only moves when the check fails), are never stalled.
+/// 30 minutes). Returns the interval in minutes. A guard counts from its last
+/// check, not its last run. Tasks with no interval (daily missions included:
+/// no clear "should have run by now") are never stalled.
 pub fn stalled(task: &Task, now_ts: i64) -> Option<u32> {
-    let (Trigger::Every { minutes } | Trigger::PageChanges { minutes, .. }) = task.trigger else {
+    let (Trigger::Every { minutes }
+    | Trigger::PageChanges { minutes, .. }
+    | Trigger::CheckFails { minutes, .. }) = task.trigger
+    else {
         return None;
     };
     let parked = task.mission.as_ref().is_some_and(|m| !m.waits.is_empty());
@@ -852,8 +862,16 @@ pub fn stalled(task: &Task, now_ts: i64) -> Option<u32> {
         return None;
     }
     let limit = (i64::from(minutes) * 3).max(30) * 60;
-    let last = task.last_run.unwrap_or(task.created);
-    (now_ts - last > limit).then_some(minutes)
+    (now_ts - last_seen(task) > limit).then_some(minutes)
+}
+
+/// When a task last ran, or for a guard last checked.
+fn last_seen(task: &Task) -> i64 {
+    match task.trigger {
+        Trigger::CheckFails { .. } => task.last_checked,
+        _ => task.last_run,
+    }
+    .unwrap_or(task.created)
 }
 
 /// Marks the tasks that have newly stalled and returns `(goal, what to say)`
@@ -864,6 +882,12 @@ pub fn stall_sweep(store: &mut Store, now_ts: i64) -> Vec<(String, String)> {
         if t.mission.is_some() && !crate::features::on("missions") {
             continue;
         }
+        // A guard switched off isn't checking on purpose.
+        if matches!(t.trigger, Trigger::CheckFails { .. })
+            && !(crate::features::on("guard") && crate::features::on("event-tasks"))
+        {
+            continue;
+        }
         let Some(minutes) = stalled(t, now_ts) else {
             continue;
         };
@@ -871,7 +895,12 @@ pub fn stall_sweep(store: &mut Store, now_ts: i64) -> Vec<(String, String)> {
             continue;
         }
         t.stall_noted_at = Some(now_ts);
-        let mins = (now_ts - t.last_run.unwrap_or(t.created)) / 60;
+        let mins = (now_ts - last_seen(t)) / 60;
+        let (done, should) = if matches!(t.trigger, Trigger::CheckFails { .. }) {
+            ("been checked", "be checked")
+        } else {
+            ("run", "run")
+        };
         let ago = if mins >= 120 {
             format!("{} hours", mins / 60)
         } else {
@@ -879,7 +908,7 @@ pub fn stall_sweep(store: &mut Store, now_ts: i64) -> Vec<(String, String)> {
         };
         out.push((
             t.goal.clone(),
-            format!("has not run for {ago} (it should run every {minutes} minutes)"),
+            format!("has not {done} for {ago} (it should {should} every {minutes} minutes)"),
         ));
     }
     out
@@ -954,6 +983,16 @@ pub fn tick(
         }
         if now_seen.is_some() {
             t.mark = now_seen;
+            // A guard's check answered: note it about once an interval, so
+            // the store isn't rewritten every tick.
+            if let Trigger::CheckFails { minutes, .. } = t.trigger {
+                if t.last_checked
+                    .is_none_or(|c| now_ts - c >= i64::from(minutes) * 60)
+                {
+                    t.last_checked = Some(now_ts);
+                    t.stall_noted_at = None;
+                }
+            }
         }
         if happened || due(t, now, now_ts, battery) {
             ran_today += 1;
@@ -1203,6 +1242,7 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
                     l.armed = t.armed;
                     l.mark = t.mark;
                     l.stall_noted_at = t.stall_noted_at;
+                    l.last_checked = t.last_checked;
                 }
             }
             latest.ran_on = store.ran_on.clone();
@@ -2142,6 +2182,7 @@ mod tests {
             mark: None,
             mission: None,
             stall_noted_at: None,
+            last_checked: None,
         }
     }
 
@@ -2418,10 +2459,6 @@ mod tests {
             },
             Trigger::Once { at: ts(c) },
             Trigger::DownloadDone,
-            Trigger::CheckFails {
-                command: "make test".into(),
-                minutes: 10,
-            },
         ] {
             assert_eq!(stalled(&task(trigger, c), late), None);
         }
@@ -2444,6 +2481,57 @@ mod tests {
         store.tasks[0].stall_noted_at = None;
         assert!(stall_sweep(&mut store, late + 60).is_empty());
         assert_eq!(stall_sweep(&mut store, late + 3 * 3600).len(), 1);
+    }
+
+    fn guard(c: NaiveDateTime) -> Task {
+        task(
+            Trigger::CheckFails {
+                command: "make test".into(),
+                minutes: 10,
+            },
+            c,
+        )
+    }
+
+    #[test]
+    fn a_guard_that_stopped_being_checked_is_said_once_until_checked_again() {
+        let c = at(2026, 11, 16, 8, 0);
+        let mut g = guard(c);
+        // A guard that never fails has no last run: only its check counts.
+        g.last_checked = Some(ts(c) + 3600);
+        let mut store = Store {
+            tasks: vec![g],
+            ..Store::default()
+        };
+        // Fresh: not flagged.
+        assert!(stall_sweep(&mut store, ts(c) + 3600 + 30 * 60).is_empty());
+        let late = ts(c) + 3 * 3600;
+        let said = stall_sweep(&mut store, late);
+        assert_eq!(said.len(), 1);
+        assert!(said[0].1.contains("been checked") && said[0].1.contains("every 10 minutes"));
+        assert!(stall_sweep(&mut store, late + 600).is_empty());
+        // A tick that sees the check working clears it, and a later stall is said again.
+        let seen = |_: &Trigger| Some(0);
+        store.tasks[0].mark = Some(0);
+        tick(&mut store, at(2026, 11, 16, 11, 0), late + 60, None, &seen);
+        assert_eq!(store.tasks[0].last_checked, Some(late + 60));
+        assert_eq!(store.tasks[0].stall_noted_at, None);
+        assert!(stall_sweep(&mut store, late + 120).is_empty());
+        assert_eq!(stall_sweep(&mut store, late + 60 + 3 * 3600).len(), 1);
+    }
+
+    #[test]
+    fn a_guard_checked_again_within_an_interval_is_not_rewritten() {
+        let c = at(2026, 11, 16, 8, 0);
+        let mut g = guard(c);
+        g.mark = Some(0);
+        g.last_checked = Some(ts(c));
+        let mut store = Store {
+            tasks: vec![g],
+            ..Store::default()
+        };
+        tick(&mut store, c, ts(c) + 60, None, &|_| Some(0));
+        assert_eq!(store.tasks[0].last_checked, Some(ts(c)));
     }
 
     #[test]
