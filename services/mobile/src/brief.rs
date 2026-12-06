@@ -162,6 +162,24 @@ pub(crate) fn text_with(
     now: i64,
     evidence: bool,
 ) -> String {
+    text_with_quiet(
+        state_dir,
+        standing,
+        since,
+        now,
+        evidence,
+        crate::features::on("quiet-delivery"),
+    )
+}
+
+pub(crate) fn text_with_quiet(
+    state_dir: &Path,
+    standing: &Path,
+    since: i64,
+    now: i64,
+    evidence: bool,
+    quiet_delivery: bool,
+) -> String {
     let mut lines = Vec::new();
 
     if let Some(line) = crate::identity::note(state_dir, &crate::speech::voice_dir()) {
@@ -190,6 +208,12 @@ pub(crate) fn text_with(
             }
             _ => {}
         }
+    }
+
+    if let Some(line) =
+        crate::agent_runs::held_doubts_brief_line_with(state_dir, since, now, quiet_delivery)
+    {
+        lines.push(line);
     }
 
     if crate::features::on("ledger") {
@@ -419,6 +443,22 @@ pub(crate) fn daily_with(
     force: bool,
     evidence: bool,
 ) -> Option<String> {
+    daily_with_quiet(
+        state_dir,
+        now,
+        force,
+        evidence,
+        crate::features::on("quiet-delivery"),
+    )
+}
+
+pub(crate) fn daily_with_quiet(
+    state_dir: &Path,
+    now: i64,
+    force: bool,
+    evidence: bool,
+    quiet_delivery: bool,
+) -> Option<String> {
     let since = now - 86_400;
     let mut sections = Vec::new();
 
@@ -454,6 +494,12 @@ pub(crate) fn daily_with(
     }
     if !finished_or_failed.is_empty() {
         sections.push(finished_or_failed.join("\n"));
+    }
+
+    if let Some(line) =
+        crate::agent_runs::held_doubts_brief_line_with(state_dir, since, now, quiet_delivery)
+    {
+        sections.push(line);
     }
 
     let answers = std::fs::read_to_string(state_dir.join("answers.md")).unwrap_or_default();
@@ -828,6 +874,66 @@ mod tests {
         // Same day again: not asked a second time.
         let b2b = text(&d, &d.join("none.json"), day2 - 60, day2 + 60);
         assert!(!b2b.contains("A question, only if you want:"), "{b2b}");
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn brief_and_daily_surface_held_doubts_and_respect_switch() {
+        let d = dir("held-doubts");
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 6, 9, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp();
+        let standing = d.join("none.json");
+        let secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789ABCD";
+
+        // Old doubt (> 24h back) must not surface in today's brief or daily summary.
+        crate::agent_runs::record_held_doubt_with(
+            &d,
+            "opencode",
+            "old check",
+            "fetches from the web",
+            "quiet is on",
+            now - 2 * 86_400,
+            true,
+        );
+        crate::agent_runs::record_held_doubt_with(
+            &d,
+            "opencode",
+            &format!("curl https://example.com?token={secret}"),
+            "fetches from the web",
+            "on a call",
+            now - 600,
+            true,
+        );
+        crate::agent_runs::record_held_doubt_with(
+            &d,
+            "claude",
+            "Which license do you want?",
+            "has a question for you",
+            "it is your quiet hours",
+            now - 300,
+            true,
+        );
+
+        let b = text_with(&d, &standing, now - MAX_BACK, now, true);
+        assert!(b.contains("2 doubts held while quiet:"), "{b}");
+        assert!(b.contains("Which license do you want?"), "{b}");
+        assert!(b.contains("[secret masked]"), "{b}");
+        assert!(!b.contains(secret), "{b}");
+        assert!(!b.contains("old check"), "{b}");
+
+        let day = daily_with(&d, now, false, true).expect("daily summary with held doubts");
+        assert!(day.contains("2 doubts held while quiet:"), "{day}");
+        assert!(!day.contains(secret), "{day}");
+        assert!(!day.contains("old check"), "{day}");
+
+        // Switch off keeps old behaviour: held doubts are hidden in both brief and daily.
+        let b_off = text_with_quiet(&d, &standing, now - MAX_BACK, now, true, false);
+        assert!(!b_off.contains("held while quiet"), "{b_off}");
+        assert_eq!(daily_with_quiet(&d, now, false, true, false), None);
 
         let _ = std::fs::remove_dir_all(&d);
     }
