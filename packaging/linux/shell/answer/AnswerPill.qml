@@ -26,7 +26,7 @@ PanelWindow {
     top: Theme.barAtBottom ? 0 : Theme.barReach + Theme.gap
     bottom: Theme.barAtBottom ? Theme.barReach + Theme.gap : 0
   }
-  implicitWidth: 720
+  implicitWidth: Math.min(Theme.px(720), modelData.width)
   implicitHeight: Math.round(modelData.height * 0.7)
   exclusionMode: ExclusionMode.Ignore
   color: "transparent"
@@ -38,13 +38,13 @@ PanelWindow {
 
   readonly property bool answering: Answer.state === "answer"
   readonly property bool streaming: Answer.state === "working" && Answer.body !== ""
-  readonly property real maxBody: implicitHeight - 150
+  readonly property real maxBody: implicitHeight - Theme.px(150)
 
   // The size it is heading for; `morph` animates there. Only the first
   // opening springs; while text streams in it follows quickly and plainly,
   // so the card doesn't bounce on every new line.
-  readonly property real targetW: !Answer.visible ? 300 : answering ? 640 : streaming ? 560 : 380
-  readonly property real targetH: !Answer.visible ? 0 : content.implicitHeight + 2 * 14
+  readonly property real targetW: Math.min(implicitWidth, Theme.px(!Answer.visible ? 300 : answering ? 640 : streaming ? 560 : 380))
+  readonly property real targetH: !Answer.visible ? 0 : content.implicitHeight + 2 * Theme.px(14)
   onTargetWChanged: morph(widthAnim, card.width, targetW)
   onTargetHChanged: morph(heightAnim, card.height, targetH)
 
@@ -64,13 +64,13 @@ PanelWindow {
 
   Rectangle {
     id: card
-    width: 300
+    width: Theme.px(300)
     height: 0
     anchors.horizontalCenter: parent.horizontalCenter
     y: Theme.barAtBottom ? parent.height - height : 0
     radius: Theme.sharp ? 3 : Math.min(Theme.radius + 6, height / 2)
     color: Theme.glass
-    border.width: 1
+    border.width: Theme.borderWidth
     border.color: Answer.ok ? Theme.glassEdge : Theme.error
     clip: true
     focus: true
@@ -108,9 +108,9 @@ PanelWindow {
 
     ColumnLayout {
       id: content
-      x: 18
-      y: 14
-      width: card.width - 36
+      x: Theme.px(18)
+      y: Theme.px(14)
+      width: card.width - 2 * Theme.px(18)
       spacing: 10
       opacity: card.height > 30 ? 1 : 0
       Behavior on opacity { NumberAnimation { duration: Theme.fast } }
@@ -121,13 +121,13 @@ PanelWindow {
 
         Orb {
           visible: Config.featureOn("status-orb") && win.answering && !Friday.speaking
-          size: 20
+          size: Theme.px(20)
           mode: Answer.ok ? "ready" : "stopped"
         }
         // Listening, thinking and speaking: ribbons of light that flow like a voice.
         Aura {
           visible: Config.featureOn("status-orb") && (!win.answering || Friday.speaking)
-          size: 30
+          size: Theme.px(30)
           mode: win.answering ? "speaking" : Answer.state === "listening" ? "listening" : "working"
           primary: Theme.accent
           secondary: Theme.signal
@@ -146,14 +146,14 @@ PanelWindow {
         IconButton {
           visible: win.answering
           icon: Icons.close
-          size: 26
+          size: Theme.px(26)
           tooltip: "Close (Esc)"
           onClicked: Answer.close()
         }
         IconButton {
           visible: Answer.state === "working"
           icon: Icons.stop
-          size: 26
+          size: Theme.px(26)
           tooltip: "Stop"
           Accessible.description: "Stop the answer in progress"
           onClicked: Friday.cancel()
@@ -167,7 +167,7 @@ PanelWindow {
         id: micBar
         readonly property bool on: Answer.state === "listening" && Config.featureOn("mic-level")
         Layout.fillWidth: true
-        Layout.preferredHeight: 4
+        Layout.preferredHeight: Theme.px(4)
         visible: on
         PwNodePeakMonitor {
           id: peakMon
@@ -205,7 +205,7 @@ PanelWindow {
       Flickable {
         id: flick
         Layout.fillWidth: true
-        Layout.preferredHeight: Math.min(answerText.implicitHeight, win.answering ? win.maxBody : 140)
+        Layout.preferredHeight: Math.min(answerText.implicitHeight, win.answering ? win.maxBody : Theme.px(140))
         visible: Answer.body !== ""
         contentHeight: answerText.implicitHeight
         clip: true
@@ -343,7 +343,7 @@ PanelWindow {
             Chip {
               text: "Forget"
               Accessible.name: "Forget memory: " + modelData
-              implicitHeight: 24
+              implicitHeight: Theme.px(24)
               onClicked: Answer.forgetMemory(index)
             }
           }
@@ -352,18 +352,18 @@ PanelWindow {
 
       Rectangle {
         Layout.fillWidth: true
-        Layout.preferredHeight: 40
+        Layout.preferredHeight: Theme.px(40)
         visible: card.followUpOpen
         radius: Theme.round(height)
         color: Theme.glassWell
-        border.width: 1
+        border.width: followUp.activeFocus ? Theme.focusWidth : Theme.borderWidth
         border.color: followUp.activeFocus ? Theme.accent : Theme.outline
 
         TextInput {
           id: followUp
           anchors.fill: parent
-          anchors.leftMargin: 16
-          anchors.rightMargin: 16
+          anchors.leftMargin: Theme.px(16)
+          anchors.rightMargin: Theme.px(16)
           verticalAlignment: TextInput.AlignVCenter
           color: Theme.text
           font.family: Theme.sans
