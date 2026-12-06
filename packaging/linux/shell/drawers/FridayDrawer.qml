@@ -1,5 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
+import Quickshell
+import Quickshell.Io
 import qs.common
 import qs.components
 import qs.services
@@ -12,6 +14,39 @@ FocusScope {
   id: root
 
   signal done()
+
+  readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/friday"
+  // Default firstHourDone to true until FileView confirms the marker is absent,
+  // so the card never flashes before state files load.
+  property bool firstHourDone: true
+  property int firstHourAsks: 0
+  property bool firstHourLogLoaded: false
+  readonly property bool showFirstHour: Config.featureOn("first-hour-card")
+    && firstHourLogLoaded && !firstHourDone && firstHourAsks < 3
+
+  FileView {
+    path: root.stateDir + "/first-hour-done"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.firstHourDone = true
+    onLoadFailed: root.firstHourDone = false
+  }
+
+  FileView {
+    path: root.stateDir + "/command-use.log"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      root.firstHourAsks = root.countAsks(text());
+      root.firstHourLogLoaded = true;
+    }
+    onLoadFailed: {
+      root.firstHourAsks = 0;
+      root.firstHourLogLoaded = true;
+    }
+  }
 
   implicitWidth: 460
   implicitHeight: column.implicitHeight
@@ -265,6 +300,84 @@ FocusScope {
       }
     }
 
+    // One-time onboarding card (switch: first-hour-card): three things to try
+    // with ticks counted from command-use.log, hidden after 3 asks or Skip
+    // (first-hour-done), matching services/mobile/src/first_hour.rs.
+    Rectangle {
+      id: firstHourCard
+      Layout.fillWidth: true
+      visible: root.showFirstHour
+      implicitHeight: firstHourCol.implicitHeight + 24
+      radius: Theme.sharp ? 3 : 12
+      color: Theme.glassWell
+      border.width: 1
+      border.color: Theme.outline
+
+      ColumnLayout {
+        id: firstHourCol
+        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
+        spacing: 8
+
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: 8
+          Label {
+            Layout.fillWidth: true
+            text: "Your first three asks"
+            font.weight: Font.DemiBold
+          }
+          Chip {
+            text: "Skip"
+            onClicked: root.skipFirstHour()
+          }
+        }
+
+        Repeater {
+          model: [
+            "Select text and press Super+Alt+Y",
+            "Ask about the screen (Super+Ctrl+Y)",
+            "Say \"remind me in 10 minutes\""
+          ]
+          RowLayout {
+            id: firstHourRow
+            required property int index
+            required property string modelData
+            readonly property bool ticked: index < root.firstHourAsks
+            Layout.fillWidth: true
+            spacing: 8
+            Item {
+              implicitWidth: 16
+              implicitHeight: 16
+              Glyph {
+                anchors.centerIn: parent
+                visible: firstHourRow.ticked
+                text: Icons.check
+                size: 14
+                color: Theme.ok
+              }
+              Rectangle {
+                anchors.centerIn: parent
+                visible: !firstHourRow.ticked
+                width: 10
+                height: 10
+                radius: 5
+                color: "transparent"
+                border.width: 1
+                border.color: Theme.faint
+              }
+            }
+            Label {
+              Layout.fillWidth: true
+              text: firstHourRow.modelData
+              color: firstHourRow.ticked ? Theme.subtext : Theme.text
+              font.pixelSize: Theme.fontS + 1
+              wrapMode: Text.Wrap
+            }
+          }
+        }
+      }
+    }
+
     // Past answers matching what's typed, newest first.
     ColumnLayout {
       Layout.fillWidth: true
@@ -500,6 +613,21 @@ FocusScope {
         }
       }
     }
+  }
+
+  // Count ask entries ("date name") in command-use.log, matching first_hour.rs.
+  function countAsks(text) {
+    let n = 0;
+    for (const line of String(text || "").split("\n")) {
+      const parts = line.trim().split(/\s+/);
+      if (parts.length >= 2 && parts[1] === "ask") n++;
+    }
+    return n;
+  }
+
+  function skipFirstHour() {
+    root.firstHourDone = true;
+    Quickshell.execDetached(["friday", "first-hour", "done"]);
   }
 
   // @file for a path, in quotes when it has spaces.
