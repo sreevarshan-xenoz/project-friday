@@ -8,6 +8,8 @@ for f in "$AIROOTFS/root/configurator" "$AIROOTFS/root/installer" "$AIROOTFS/roo
          "$PROFILE_DIR/test/run-qemu.sh"; do
   expect "bash -n ${f#"$REPO_ROOT"/}" bash -n "$f"
 done
+QEMU_SH="$PROFILE_DIR/test/run-qemu.sh"
+if grep -qF -- '--secure-boot)' "$QEMU_SH" && grep -qF 'OVMF_CODE.secboot.4m.fd' "$QEMU_SH"; then pass "run-qemu.sh has --secure-boot with the secboot firmware"; else fail "run-qemu.sh lacks --secure-boot or the secboot firmware"; fi
 if need zsh; then
   expect "zsh -n _friday completion" zsh -n "$REPO_ROOT/packaging/linux/_friday"
 else skip "zsh completion syntax (no zsh)"; fi
