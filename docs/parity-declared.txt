@@ -88,7 +88,6 @@ plain-language not on Windows yet
 power-profile not on Windows yet
 pressure-watch not on Windows yet
 promises not on Windows yet
-quiet-preset not on Windows yet
 readable-export not on Windows yet
 rehearsal not on Windows yet
 rehearse-preview not on Windows yet
