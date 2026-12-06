@@ -3149,6 +3149,15 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("check") {
         return run_check(&raw[1..]).await;
     }
+    if raw.first().map(String::as_str) == Some("panic") {
+        return match raw.get(1).map(String::as_str) {
+            Some("drill") => run_panic_drill(&raw[2..]).await,
+            _ => {
+                eprintln!("usage: friday-ctl panic drill [--json]");
+                std::process::ExitCode::from(2)
+            }
+        };
+    }
 
     // Resolve the daemon address + token, in precedence order: explicit CLI
     // flags, then env overrides, then the file-backed state.
@@ -5141,45 +5150,11 @@ async fn run_check(args: &[String]) -> std::process::ExitCode {
     }
 
     let env = merged_check_env();
-    let state_path = std::env::var("FRIDAY_STATE_FILE")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(ShellState::default_path);
+    let state_path = resolved_state_path();
     let state_dir = state_path.parent().unwrap_or(std::path::Path::new("."));
     let state_writable = is_dir_writable(state_dir);
 
-    let addr = addr_override
-        .or_else(|| {
-            std::env::var("FRIDAY_CTL_ADDR")
-                .ok()
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| read_listen(&state_path))
-        .unwrap_or_else(|| "127.0.0.1:18432".to_string());
-    let token = token_override
-        .or_else(|| {
-            std::env::var("FRIDAY_CTL_TOKEN")
-                .ok()
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| read_token(&state_path));
-
-    let daemon_reachable = match token {
-        Some(tok) => tokio::time::timeout(
-            Duration::from_secs(5),
-            exchange(
-                &addr,
-                friday_mobile::method::SYSTEM_INFO,
-                serde_json::json!({ "token": tok }),
-                Duration::from_secs(5),
-                false,
-            ),
-        )
-        .await
-        .is_ok_and(|res| matches!(res, Ok((true, _)))),
-        None => false,
-    };
+    let (daemon_reachable, _) = probe_daemon(&state_path, addr_override, token_override).await;
 
     let key_providers = friday_mobile::provider_status::configured_key_providers(&env);
     let private_mode = env
@@ -5291,6 +5266,155 @@ async fn probe_desktop(
     env: &std::collections::HashMap<String, String>,
 ) -> friday_mobile::check::DesktopProbe {
     friday_mobile::check::linux_desktop_probe(env)
+}
+
+fn resolved_state_path() -> std::path::PathBuf {
+    std::env::var("FRIDAY_STATE_FILE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(ShellState::default_path)
+}
+
+async fn probe_daemon(
+    state_path: &std::path::Path,
+    addr_override: Option<String>,
+    token_override: Option<String>,
+) -> (bool, Option<String>) {
+    let addr = addr_override
+        .or_else(|| {
+            std::env::var("FRIDAY_CTL_ADDR")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| read_listen(state_path))
+        .unwrap_or_else(|| "127.0.0.1:18432".to_string());
+    let token = token_override
+        .or_else(|| {
+            std::env::var("FRIDAY_CTL_TOKEN")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| read_token(state_path));
+
+    let Some(tok) = token else {
+        return (
+            false,
+            Some("daemon is not running (no state.json token)".to_string()),
+        );
+    };
+
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        exchange(
+            &addr,
+            friday_mobile::method::SYSTEM_INFO,
+            serde_json::json!({ "token": tok }),
+            Duration::from_secs(5),
+            false,
+        ),
+    )
+    .await
+    {
+        Ok(Ok((true, _))) => (true, None),
+        Ok(Ok((false, _))) => (false, Some("daemon refused system.info".to_string())),
+        Ok(Err(_)) => (false, Some("daemon did not answer".to_string())),
+        Err(_) => (false, Some("daemon timed out".to_string())),
+    }
+}
+
+async fn run_panic_drill(args: &[String]) -> std::process::ExitCode {
+    use friday_mobile::panic_drill::{
+        count_active_agent_runs, count_active_goals, count_standing, evaluate, format_json,
+        format_text, turned_off, DesktopHostProbe, PanicDrillInput,
+    };
+
+    let mut json = false;
+    let mut addr_override: Option<String> = None;
+    let mut token_override: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            "--help" | "-h" => {
+                println!("usage: friday-ctl panic drill [--json]");
+                return std::process::ExitCode::SUCCESS;
+            }
+            "--addr" if i + 1 < args.len() => {
+                addr_override = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--token" if i + 1 < args.len() => {
+                token_override = Some(args[i + 1].clone());
+                i += 2;
+            }
+            _ => {
+                eprintln!("usage: friday-ctl panic drill [--json]");
+                return std::process::ExitCode::from(2);
+            }
+        }
+    }
+
+    if !friday_mobile::features::on("panic-drill") {
+        let report = turned_off();
+        if json {
+            println!("{}", format_json(&report));
+        } else {
+            println!("{}", format_text(&report));
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+
+    let state_path = resolved_state_path();
+    let state_dir = state_path.parent().unwrap_or(std::path::Path::new("."));
+    let (daemon_reachable, daemon_why) =
+        probe_daemon(&state_path, addr_override, token_override).await;
+
+    let active_goals = count_active_goals(&state_path);
+    let active_agent_runs = count_active_agent_runs(&state_dir.join("agents"));
+    let (active_missions, active_standing_tasks) = count_standing(&state_dir.join("standing.json"));
+    let voice_listening = friday_mobile::features::config_dir().join("wake").is_file();
+    let voice_speaking = friday_mobile::speech::speaking();
+
+    #[cfg(windows)]
+    let desktop_host = Some(
+        match probe_desktop(&std::collections::HashMap::new()).await {
+            friday_mobile::check::DesktopProbe::Reachable => DesktopHostProbe::Reachable,
+            friday_mobile::check::DesktopProbe::Unreachable(why) => {
+                DesktopHostProbe::Unreachable(why)
+            }
+            friday_mobile::check::DesktopProbe::NotChecked => DesktopHostProbe::Reachable,
+        },
+    );
+    #[cfg(not(windows))]
+    let desktop_host: Option<DesktopHostProbe> = None;
+
+    let report = evaluate(&PanicDrillInput {
+        daemon_reachable,
+        daemon_why,
+        daemon_running: daemon_reachable,
+        active_goals,
+        active_agent_runs,
+        active_missions,
+        active_standing_tasks,
+        voice_listening,
+        voice_speaking,
+        desktop_host,
+    });
+
+    if json {
+        println!("{}", format_json(&report));
+    } else {
+        println!("{}", format_text(&report));
+    }
+    if report.ok {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::from(1)
+    }
 }
 
 #[cfg(test)]
@@ -5440,5 +5564,49 @@ mod tests {
         assert_eq!(parse_region("100,200 0x480"), None);
         assert_eq!(parse_region("100 200 640x480"), None);
         assert_eq!(parse_region(""), None);
+    }
+
+    #[tokio::test]
+    async fn probe_daemon_checks_token_and_system_info() {
+        let missing =
+            std::env::temp_dir().join(format!("friday-probe-missing-{}", std::process::id()));
+        let (ok, why) = probe_daemon(&missing, None, None).await;
+        assert!(!ok);
+        assert!(why.unwrap_or_default().contains("no state.json token"));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
+            let welcome = friday_mobile::protocol::encode(&ServerMessage::Welcome {
+                session_id: "s1".to_string(),
+                requires_auth: false,
+                protocol: "1.0".to_string(),
+            })
+            .unwrap();
+            let _ = ws.send(Message::Text(welcome)).await;
+            while let Some(Ok(Message::Text(txt))) = ws.next().await {
+                if let Ok(ClientMessage::Command { id, method, .. }) =
+                    friday_mobile::protocol::decode(&txt)
+                {
+                    if method == friday_mobile::method::SYSTEM_INFO {
+                        let reply =
+                            friday_mobile::protocol::encode(&ServerMessage::CommandResult {
+                                id,
+                                ok: true,
+                                result: json!({"memory_total_mb": 8192}),
+                            })
+                            .unwrap();
+                        let _ = ws.send(Message::Text(reply)).await;
+                        break;
+                    }
+                }
+            }
+        });
+
+        let (ok, why) = probe_daemon(&missing, Some(addr), Some("tok".to_string())).await;
+        assert!(ok, "expected reachable, got {why:?}");
+        assert!(why.is_none());
     }
 }
