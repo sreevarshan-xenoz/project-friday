@@ -272,7 +272,7 @@ PanelWindow {
           onClicked: { Answer.toggleEarlier(); quiet.restart(); }
         }
         Chip { visible: card.moreOpen; icon: Icons.history; text: "Full answer"; onClicked: Answer.openFull() }
-        Chip { visible: card.moreOpen; icon: Icons.restart; text: "Ask again"; onClicked: { Answer.askAgain(); Answer.dismiss(); } }
+        Chip { visible: card.moreOpen || !Answer.ok; icon: Icons.restart; primary: !Answer.ok; text: "Ask again"; onClicked: { Answer.askAgain(); Answer.dismiss(); } }
         Chip {
           visible: card.moreOpen && Config.featureOn("look-again") && Answer.ok && Answer.mode === "--screen" && Answer.usedWindowText
           icon: Icons.screen
@@ -317,6 +317,15 @@ PanelWindow {
           onClicked: { card.memoriesOpen = !card.memoriesOpen; }
         }
         Chip { text: card.moreOpen ? "Less" : "More"; onClicked: card.moreOpen = !card.moreOpen }
+      }
+
+      // The keys the card already handles.
+      Label {
+        Layout.fillWidth: true
+        visible: win.answering
+        text: card.followUpOpen ? "Enter asks · Esc closes" : "Esc closes"
+        color: Theme.faint
+        font.pixelSize: Theme.fontS
       }
 
       ColumnLayout {
