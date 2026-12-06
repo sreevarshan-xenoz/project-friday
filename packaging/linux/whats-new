@@ -2,6 +2,20 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.26.0
+- The installer has an Accessibility step (large text, high contrast, less motion, less transparency, screen reader), and FRIDAY Shell keeps your choices on the first boot; Settings has an Accessibility page to change them later.
+- FRIDAY Shell lowers its own effects on a slow machine, and Settings can turn transparency off.
+- friday secure-boot status, enable and disable: an opt-in step that signs the boot files so Secure Boot can stay on (enable shows a dry run first and asks you to type yes; switch: secure-boot).
+- A question that needs your OK always reaches you at once, even in a call or quiet hours; a question that can wait is kept and shown in the next brief instead of being lost (switch: quiet-delivery).
+- A question card hides what it asks while your screen is locked (switch: question-card).
+- A task FRIDAY runs on its own (a mission or standing task) waits instead of clicking or typing while you are using the computer (switch: input-while-away).
+- A mission stops cleanly when it reaches its token limit, like its step limit (switch: mission-card).
+- The context card has not-now (snoozes one card for a while) and pin-task (you name the task; off clears it) (switch: context-card).
+- A running job in the drawer shows its last output and the names of the files it changed (switch: look-in).
+- The daily report counts what can be undone exactly and gives the command to undo each entry (switch: daily-report).
+- The drawer shows a first-three-asks card once, with ticks and a Skip button (switch: first-hour-card).
+- The Control drawer now fits the screen at the largest text size and scrolls when it is taller; the desktop widgets step aside while an answer card is shown.
+- On Windows, Settings has Test the kill switch (a dry run of friday panic that changes nothing), Copy last ask trace and the auto-disable-features switch, and FRIDAY now answers in your Windows display language.
 ## 0.25.2
 - A slow typed question is now also asked of a second free or local model, and the faster answer wins (hedged first answer, now on by default). That second model also sees the question text; it never applies in private mode or to screen, selection, page or attached-text asks, and never uses a model you pay for. Turn it off with friday feature hedged-first-answer off (Windows: Settings, Features).
 - A yes to a question that is more than 30 minutes old is not run: FRIDAY says so and asks again with a fresh card (switch: stale-approvals).
