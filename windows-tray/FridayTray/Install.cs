@@ -44,6 +44,9 @@ internal sealed class Install
             using var me = System.Security.Principal.WindowsIdentity.GetCurrent();
             env["FRIDAY_SESSION"] = me.User?.Value ?? Environment.UserName;
         }
+        // Let the daemon detect the OS display language when neither LANG nor
+        // LC_ALL is already set.
+        OsLocale.Apply(env);
         return env;
     }
 
