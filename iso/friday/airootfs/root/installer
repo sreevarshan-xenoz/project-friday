@@ -1155,6 +1155,13 @@ linux   /vmlinuz-linux
 initrd  /initramfs-linux.img
 options $ROOT_OPTIONS rw quiet splash ${SERIAL}console=tty1
 EOF_ENTRY
+# The same entry on the fallback initramfs, in case the default one is broken.
+cat << EOF_FALLBACK > /mnt/boot/loader/entries/arch-fallback.conf
+title   FRIDAY OS (fallback initramfs)
+linux   /vmlinuz-linux
+initrd  /initramfs-linux-fallback.img
+options $ROOT_OPTIONS rw quiet splash ${SERIAL}console=tty1
+EOF_FALLBACK
 
 chmod +x /root/configurator /root/installer
 
