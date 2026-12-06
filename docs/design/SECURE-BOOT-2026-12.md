@@ -30,9 +30,17 @@ of 4.6 (not read from its code).
    unless the person asks for the strict mode anticheat needs), sign the
    kernel and bootloader, and add a pacman hook that re-signs on every
    kernel or bootloader update. Without the hook the next update bricks boot.
-3. Bootloader: keep Limine and sign it with sbctl (own keys, no shim) first.
-   That works with enrolled own keys and is much less work than switching to
-   systemd-boot. Switch only if the Microsoft shim route is wanted later.
+3. Bootloader (owner decision 2026-12-06): switch FRIDAY OS to systemd-boot,
+   as Omarchy 4.6 did. One small EFI binary, easy for sbctl to sign and
+   re-sign, and the only bootloader besides GRUB a Microsoft-signed shim
+   accepts, so the later no-BIOS-step route stays open. GRUB was considered
+   and rejected: bigger, more Secure Boot bugs in its history, no gain here.
+   Cost: the Limine snapshot menu (limine-snapper, `omarchy-refresh-limine`,
+   the pinned Omarchy's entry tool) has to be replaced by systemd-boot
+   entries for snapper snapshots; how is not yet worked out. The switch is
+   its own change, done and tested in the VM before any signing, and it is
+   offered for new installs first; existing installs get a trial boot that
+   falls back to Limine.
 4. Safety: refuse unless the firmware is in Setup Mode or the person
    confirms; run only on the installed system, never in the live ISO; keep
    the old boot entry until a trial boot succeeds; `disable` restores it.
@@ -54,8 +62,10 @@ reboot, `bootctl`/`sbctl status` show signed and enforcing; update the kernel
 package and reboot again (hook works); `disable` returns to the old state.
 Real hardware and an actual anticheat game: owed to the owner.
 
-## Open question
+## Open questions
 
-Whether Limine signed with own keys is accepted by Epic's anticheat is not
-known from the public notes (they only say the key must be one Epic
-recognizes). Check before promising games.
+- Whether own-key signing is accepted by Epic's anticheat is not known from
+  the public notes (they only say the key must be one Epic recognizes).
+  Check before promising games.
+- How snapper snapshot boot entries work under systemd-boot in the pinned
+  Omarchy; this decides how big the bootloader switch is.
