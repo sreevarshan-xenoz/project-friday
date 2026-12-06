@@ -1,7 +1,10 @@
 # Confidence gate (AW-20, small items) — design note, 2026-12
 
-Status: **proposal, nothing built.** The owner asked for a note first
-(2026-12-06). It changes when FRIDAY asks, so it needs a yes before any code.
+Status: **design decided (owner, 2026-12-06), not yet built.** The owner
+asked for a note first and answered its three questions: four signals (the
+"started by a mission or standing task" signal is dropped), threshold 0.25,
+and a one-plain-line reason on the approval card. Building it still needs
+the owner's go, because it changes when FRIDAY asks.
 
 ## The gap
 
@@ -40,15 +43,17 @@ and undo).
 
 Uncertainty signals (each a plain yes/no the code already knows): the target
 was matched fuzzily rather than exactly; this step already failed once in
-this run; the run is past most of its step budget; the goal came from a
-standing task or mission rather than a typed ask; the model named no target
-and the tool had to guess. A typed ask on an exact target has none.
+this run; the run is past most of its step budget; the model named no target
+and the tool had to guess. A typed ask on an exact target has none. (A
+mission or standing task is deliberately **not** a signal: unattended work is
+already limited by `standing-reversible` and the mission card, and treating
+it as doubtful would make it ask more than a typed ask for the same step.)
 
 Threshold: **0.25**, fixed. No knob. Worked examples (reversible steps):
 
 - safe read, one signal: 0.1 x 0.5 x 0.1 = 0.005, runs.
 - watched click, one signal: 0.4 x 0.5 x 0.5 = 0.10, runs.
-- watched click, two signals (fuzzy target inside a mission):
+- watched click, two signals (fuzzy target that already failed once):
   0.4 x 1.0 x 0.5 = 0.20, runs.
 - ask-level action, one signal: 0.8 x 0.5 x 0.5 = 0.20, runs.
 - ask-level action, two signals: 0.8 x 1.0 x 0.5 = **0.40, asks**.
@@ -97,10 +102,10 @@ More questions in missions and after failures, none on plain typed asks with
 a clear target. If it is noisy, turn the switch off; the threshold is one
 constant to change.
 
-## Questions for you
+## Decisions (owner, 2026-12-06)
 
-1. Are the five uncertainty signals right, or should one go (the
-   "standing task or mission" signal makes every unattended step a bit more
-   likely to ask)?
-2. Threshold 0.25: stricter (0.15, so watched actions with two signals ask too: 0.20 > 0.15) or looser (0.35)?
-3. Should the ask card show the reason line, or stay as it is today?
+1. Signals: four, without the mission or standing-task signal.
+2. Threshold: 0.25, fixed.
+3. The approval card shows one plain reason line ("I'm not sure this is the
+   right window."), so you can see why it stopped and judge whether the gate
+   is too noisy. The reason is also written to the action log.
