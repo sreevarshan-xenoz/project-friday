@@ -20,7 +20,13 @@ pub fn send(args: &[&str], title: &str, body: &str) -> bool {
     send_with("notify-send", &state_dir(), args, title, body)
 }
 
-fn send_with(cmd: &str, dir: &Path, args: &[&str], title: &str, body: &str) -> bool {
+pub(crate) fn send_with(
+    cmd: impl AsRef<std::ffi::OsStr>,
+    dir: &Path,
+    args: &[&str],
+    title: &str,
+    body: &str,
+) -> bool {
     let shown = std::process::Command::new(cmd)
         .args(args)
         .arg(title)
