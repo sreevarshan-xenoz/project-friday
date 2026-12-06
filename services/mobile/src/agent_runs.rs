@@ -2527,7 +2527,7 @@ fn live_last_output(dir: &Path, run: &Run) -> String {
                             .filter(|t| !t.is_empty())
                             .map(str::to_string)
                     })
-                    .last()
+                    .next_back()
             })
             .unwrap_or_default()
     };
