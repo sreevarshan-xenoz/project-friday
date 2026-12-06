@@ -380,6 +380,11 @@ internal sealed partial class SettingsWindow : FluentWindow
         {
             if (name == SimpleMode.SwitchName)
                 continue;
+            if (name == QuietPreset.SwitchName)
+            {
+                yield return Switch(what, "Switch off if you don't want it.", QuietPreset.IsOn(env, File.Exists(QuietPreset.FlagFile(_install.Paths))), SetQuietPreset);
+                continue;
+            }
             yield return Switch(what, "Switch off if you don't want it.", AppSettings.FeatureOn(env, name),
                 on => ChangeEnv(e => AppSettings.WithFeature(e, name, on), restart: name is "couldnt-check" or "agent-resume" or "memory-file" or "screen-secret-check" or "live-web" or "model-per-job" or "screen-ocr"));
         }
@@ -1862,6 +1867,30 @@ internal sealed partial class SettingsWindow : FluentWindow
             File.Delete(flagFile);
         }
         ChangeEnv(_ => result.EnvText, restart: true);
+        Show("General", animate: false);
+    }
+
+    // The flag file holds what the preset turned off (as simple-mode's does), so off puts back only that.
+    private void SetQuietPreset(bool on)
+    {
+        var paths = _install.Paths;
+        var flagFile = QuietPreset.FlagFile(paths);
+        var saved = File.Exists(flagFile) ? File.ReadAllText(flagFile) : null;
+        var currentEnv = File.Exists(paths.EnvFile) ? File.ReadAllText(paths.EnvFile) : "";
+        string envText;
+        if (on)
+        {
+            (envText, var savedText) = QuietPreset.Apply(currentEnv, saved);
+            Directory.CreateDirectory(paths.ConfigDir);
+            File.WriteAllText(flagFile, savedText);
+        }
+        else
+        {
+            envText = QuietPreset.Restore(currentEnv, saved);
+            if (File.Exists(flagFile))
+                File.Delete(flagFile);
+        }
+        ChangeEnv(_ => envText, restart: true);
         Show("General", animate: false);
     }
 
