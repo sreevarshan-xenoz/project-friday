@@ -320,6 +320,7 @@ public static class AppSettings
         ("panic-drill", "Test the kill switch reports what the panic switch would stop and whether each part is reachable, without stopping anything"),
         ("drop-file", "Drop one text file onto the ask box to ask about it"),
         ("auto-disable-features", "If a feature that was working starts failing right after an update, turn that one feature off and say so once; safety features are never turned off this way"),
+        ("trace", "Ask trace shows what the last ask sent, to whom (host only), byte sizes and stage timings (Copy last ask trace in Health & updates)"),
     ];
 
     public const string Private = "FRIDAY_PRIVATE";
