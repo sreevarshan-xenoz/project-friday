@@ -31,7 +31,7 @@ PanelWindow {
     }
     if (current !== "") shown = current;
   }
-  Timer { id: settle; interval: Theme.medium + 40; onTriggered: host.switching = false }
+  Timer { id: settle; interval: Theme.motion ? Theme.medium + 40 : 0; onTriggered: host.switching = false }
   property real swap: 1
   NumberAnimation { id: swapFade; target: host; property: "swap"; from: 0; to: 1; duration: Theme.medium; easing.type: Theme.easing }
 
@@ -39,7 +39,7 @@ PanelWindow {
   // Quick and plain both ways: no overshoot on something opened this often.
   Behavior on reveal {
     NumberAnimation {
-      duration: host.current !== "" ? Theme.medium : Theme.fast + 40
+      duration: host.current !== "" ? Theme.medium : Theme.motion ? Theme.fast + 40 : 0
       easing.type: Theme.easing
     }
   }
@@ -121,7 +121,7 @@ PanelWindow {
       visible: drawer.card
       radius: Math.min(Theme.radius, height / 2)
       color: Theme.glass
-      border.width: 1
+      border.width: Theme.borderWidth
       border.color: Theme.glassEdge
     }
     // Neon: two small accent brackets, top left and bottom right.
