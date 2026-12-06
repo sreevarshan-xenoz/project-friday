@@ -6976,6 +6976,7 @@ voice-followup|Asked by voice: after a spoken answer and a sound, a follow-up ne
 suggestions|Suggested asks for the app you're in, in the ask box
 explain-error-chip|When the window in front is an error or alert dialog, offer \"Explain this error\" in the ask box
 starter-chips|Three starter chips in an empty ask box when no app suggestion applies
+first-hour-card|The drawer (Windows: Welcome window) shows a one-time Your first three asks card with ticks and a Skip button
 evidence-labels|Mission cards, agent runs, goal results and the evening report name their stage and what checked them (never calling an unchecked claim verified)
 rehearse-preview|Before an action that asks, show an estimate of the change: a short masked diff for an existing file, or the planned steps for a command
 phone-pet|The desktop pet shows on your paired phone (mood, one fixed line, and a Pet button; off in private mode)
