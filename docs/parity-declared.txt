@@ -41,7 +41,6 @@ evidence-labels not on Windows yet
 extension-autoinstall in the tray list only (no Linux switch row yet)
 failure-watch not on Windows yet
 fix-it not on Windows yet
-free-training-ok not on Windows yet
 friday-check not on Windows yet
 getting-to-know not on Windows yet
 health-page not on Windows yet

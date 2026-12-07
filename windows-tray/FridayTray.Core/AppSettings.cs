@@ -291,6 +291,7 @@ public static class AppSettings
         ("monthly-limit", "A monthly cap on tokens used on paid providers (friday limit); once it is reached they are skipped until next month, free and local ones go on"),
         ("free-tiers", "Public free models you turned on (friday free-tiers) can answer (off: none of them is used)"),
         ("free-tiers-everywhere", "Public free models you turned on answer every ask, the screen and selections too (off: only plain typed questions with nothing added)"),
+        ("free-training-ok", "Allow fast keyless free models (Kilo router and stealth models) that may log prompts and train on them; off until you choose Yes at first run or in Settings > AI"),
         ("mcp-tools-on-demand", "With many MCP tools on, the model first picks one by name and only then sees what it takes (fewer tokens per question)"),
         ("voice-dynamic-pace", "Spoken answers vary their pace like a person: quick for a short yes, slower for long or number-heavy sentences, a little slower for a question, drifting toward how fast you talk, with the rests between sentences set by how each ends (about a quarter of a second, not the voice's own padding)"),
         ("voice-vad", "A small speech detector checks a piece has a voice in it before whisper runs"),

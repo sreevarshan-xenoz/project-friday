@@ -28,7 +28,7 @@ internal static class Screenshots
 
         foreach (var section in new[] { "Home", "General", "Privacy", "AI", "Voice", "Desktop control", "Tasks", "Shortcuts", "Health & updates", "About" })
             SaveWpf(new SettingsWindow(install, nothing, section), folder, "settings-" + section.Replace(" & ", "-").Replace(' ', '-').ToLowerInvariant());
-        SaveWpf(new WelcomeWindow(keys, () => { }, () => { }, () => { }), folder, "welcome");
+        SaveWpf(new WelcomeWindow(keys, () => { }, () => { }, () => { }, showFreeTrainingPrompt: true), folder, "welcome");
         SaveWpf(new AskWindow(AskKind.Plain, null, null, ["what's using my disk?"]), folder, "ask");
         SaveWpf(new AskWindow(AskKind.Selection, "error[E0308]: mismatched types", null, QuickActions.All(install.Paths.PromptsFile)), folder, "ask-selection");
         SaveWpf(new AskWindow(AskKind.Screen, null, null, []), folder, "ask-screen");
