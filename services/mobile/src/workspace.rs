@@ -336,16 +336,48 @@ pub fn save(dir: &Path, saved: &Saved) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-pub fn list(dir: &Path) -> Vec<Saved> {
-    let mut out: Vec<Saved> = std::fs::read_dir(dir)
-        .map(|d| {
-            d.flatten()
-                .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-                .filter_map(|e| std::fs::read_to_string(e.path()).ok())
-                .filter_map(|t| serde_json::from_str(&t).ok())
-                .collect()
+/// One entry in `workspaces/*.json`, preserving filename, mtime and parse errors.
+pub struct WorkspaceEntry {
+    pub file_name: String,
+    pub mtime: Option<i64>,
+    pub saved: Result<Saved, ()>,
+}
+
+/// Scans `workspaces/*.json`, returning both parsed workspaces and unreadable entries.
+pub fn list_entries(dir: &Path) -> Vec<WorkspaceEntry> {
+    let mut out: Vec<WorkspaceEntry> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .map(|e| {
+            let file_name = e.file_name().to_string_lossy().into_owned();
+            let mtime = e
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64);
+            let saved = std::fs::read_to_string(e.path())
+                .ok()
+                .and_then(|t| serde_json::from_str::<Saved>(&t).ok())
+                .ok_or(());
+            WorkspaceEntry {
+                file_name,
+                mtime,
+                saved,
+            }
         })
-        .unwrap_or_default();
+        .collect();
+    out.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+    out
+}
+
+pub fn list(dir: &Path) -> Vec<Saved> {
+    let mut out: Vec<Saved> = list_entries(dir)
+        .into_iter()
+        .filter_map(|e| e.saved.ok())
+        .collect();
     out.sort_by(|a: &Saved, b| a.name.cmp(&b.name));
     out
 }

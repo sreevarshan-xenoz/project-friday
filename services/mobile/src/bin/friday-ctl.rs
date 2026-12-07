@@ -2082,6 +2082,11 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("decisions") {
         return decisions_cmd(&raw[1..]);
     }
+    // Read-only project view ("where did we stop?"):
+    // `project view [--project <folder>]`
+    if raw.first().map(String::as_str) == Some("project") {
+        return project_cmd(&raw[1..]);
+    }
     // Quiet hours: `quiet-hours <HH:MM-HH:MM>|off|status`; `quiet-learn on|dismiss`
     // counts one explicit act (counts only, never content).
     if raw.first().map(String::as_str) == Some("quiet-hours") {
@@ -4425,6 +4430,75 @@ fn context_cmd_in(
     }
 }
 
+fn project_cmd(args: &[String]) -> std::process::ExitCode {
+    let state = friday_mobile::shell_state::ShellState::default_path();
+    let dir = state.parent().unwrap_or(std::path::Path::new("."));
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let now = chrono::Local::now().timestamp();
+    let (code, is_err, msg) = project_cmd_in(
+        dir,
+        &friday_mobile::workspace::dir(),
+        &cwd,
+        args,
+        now,
+        friday_mobile::features::on(friday_mobile::decisions::FEATURE),
+    );
+    if is_err {
+        eprintln!("{msg}");
+    } else {
+        println!("{msg}");
+    }
+    code
+}
+
+fn project_cmd_in(
+    dir: &std::path::Path,
+    workspaces: &std::path::Path,
+    cwd: &std::path::Path,
+    args: &[String],
+    now: i64,
+    enabled: bool,
+) -> (std::process::ExitCode, bool, String) {
+    use std::process::ExitCode;
+
+    if !enabled {
+        return (
+            ExitCode::SUCCESS,
+            false,
+            "Project view is turned off (friday feature decisions on).".into(),
+        );
+    }
+    let usage = || {
+        (
+            ExitCode::from(2),
+            true,
+            "Usage: friday project view [--project <folder>]".into(),
+        )
+    };
+    if args.first().map(String::as_str) != Some("view") {
+        return usage();
+    }
+    let mut project_arg: Option<String> = None;
+    let mut i = 1;
+    while i < args.len() {
+        match take_flag_value(args, &mut i, "--project") {
+            Ok(Some(v)) => {
+                project_arg = Some(v.to_string());
+                i += 1;
+            }
+            Ok(None) => return usage(),
+            Err(e) => return (ExitCode::from(2), true, e),
+        }
+    }
+    let folder =
+        match friday_mobile::project::resolve_arg(dir, workspaces, cwd, project_arg.as_deref()) {
+            Ok(f) => f,
+            Err(msg) => return (ExitCode::FAILURE, true, msg),
+        };
+    let pv = friday_mobile::project::view(dir, workspaces, &folder, now);
+    (ExitCode::SUCCESS, false, pv.render())
+}
+
 fn decisions_cmd(args: &[String]) -> std::process::ExitCode {
     let state = friday_mobile::shell_state::ShellState::default_path();
     let dir = state.parent().unwrap_or(std::path::Path::new("."));
@@ -4444,49 +4518,6 @@ fn decisions_cmd(args: &[String]) -> std::process::ExitCode {
         println!("{msg}");
     }
     code
-}
-
-fn resolve_decision_project(
-    state_dir: &std::path::Path,
-    workspaces: &std::path::Path,
-    cwd: &std::path::Path,
-    project_arg: Option<&str>,
-) -> Result<std::path::PathBuf, String> {
-    match project_arg.map(str::trim) {
-        Some("") => Err("Project folder cannot be empty.".into()),
-        Some(arg) => {
-            let p = std::path::Path::new(arg);
-            if arg.contains('/') || arg.contains('\\') || p.exists() {
-                let abs = if p.is_absolute() {
-                    p.to_path_buf()
-                } else {
-                    cwd.join(p)
-                };
-                let norm = std::fs::canonicalize(&abs).unwrap_or(abs);
-                if friday_mobile::decisions::project_id(&norm).is_none() {
-                    return Err(format!(
-                        "Cannot derive a project id from '{}'.",
-                        norm.display()
-                    ));
-                }
-                Ok(norm)
-            } else {
-                friday_mobile::project::resolve(state_dir, workspaces, arg).ok_or_else(|| {
-                    format!(
-                        "Could not resolve project '{arg}' unambiguously; pass a folder path with --project <folder>."
-                    )
-                })
-            }
-        }
-        None => {
-            friday_mobile::project::resolve_folder(state_dir, workspaces, cwd).ok_or_else(|| {
-                format!(
-                    "Could not resolve a project unambiguously for '{}'; pass --project <folder>.",
-                    cwd.display()
-                )
-            })
-        }
-    }
 }
 
 fn take_flag_value<'a>(
@@ -4536,7 +4567,7 @@ fn decisions_cmd_in(
     };
 
     let resolve_pid = |project_arg: Option<&str>| -> Result<(String, String), String> {
-        let folder = resolve_decision_project(dir, workspaces, cwd, project_arg)?;
+        let folder = friday_mobile::project::resolve_arg(dir, workspaces, cwd, project_arg)?;
         let folder_str = folder.to_string_lossy().into_owned();
         let pid = dec::project_id(&folder)
             .ok_or_else(|| format!("Cannot derive a project id from '{}'.", folder.display()))?;
@@ -6229,6 +6260,65 @@ mod tests {
             friday_mobile::decisions::list_if_enabled(&state, &pid, false, 1_700, true).unwrap();
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].id, "d-3");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn project_view_cmd_resolves_project_errors_when_ambiguous_and_honours_switch() {
+        let root = std::env::temp_dir().join(format!("friday-ctl-pv-{}", uuid::Uuid::new_v4()));
+        let state = root.join("state");
+        let ws = root.join("ws");
+        let proj = root.join("project-atlas");
+        let ambig = root.join("friday");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&ambig).unwrap();
+
+        let answer = |p: &str| {
+            format!("<!-- friday answer -->\n# q\n\n_2026-12-01 10:00_\n\n_project: {p}_\n\nA\n\n---\n\n")
+        };
+        std::fs::write(
+            state.join("answers.md"),
+            [
+                answer(&proj.to_string_lossy()),
+                answer("/c/friday-mobile"),
+                answer("/c/friday-desktop"),
+            ]
+            .concat(),
+        )
+        .unwrap();
+
+        let (code, is_err, msg) =
+            project_cmd_in(&state, &ws, &ambig, &["view".into()], 1_000, true);
+        assert_ne!(code, std::process::ExitCode::SUCCESS);
+        assert!(is_err);
+        assert!(msg.contains("Could not resolve"), "{msg}");
+
+        let (code, is_err, msg) = project_cmd_in(
+            &state,
+            &ws,
+            &root,
+            &[
+                "view".into(),
+                "--project".into(),
+                proj.to_string_lossy().into_owned(),
+            ],
+            1_000,
+            true,
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(msg.contains("Project: project-atlas"), "{msg}");
+        assert!(msg.contains("[answers.md,"), "{msg}");
+        assert!(msg.contains("(none recorded in git)"), "{msg}");
+
+        let (code, is_err, off_msg) =
+            project_cmd_in(&state, &ws, &proj, &["view".into()], 1_000, false);
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(off_msg.contains("decisions"), "{off_msg}");
 
         let _ = std::fs::remove_dir_all(&root);
     }
