@@ -5283,12 +5283,21 @@ fn merged_check_env() -> std::collections::HashMap<String, String> {
     map
 }
 
+/// The host's pipe is named after FRIDAY_SESSION, which the tray writes to the
+/// env file (the account's SID), not to a plain shell's environment.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn host_session(env: &std::collections::HashMap<String, String>) -> String {
+    env.get("FRIDAY_SESSION")
+        .cloned()
+        .unwrap_or_else(|| "default".into())
+}
+
 #[cfg(windows)]
 async fn probe_desktop(
-    _env: &std::collections::HashMap<String, String>,
+    env: &std::collections::HashMap<String, String>,
 ) -> friday_mobile::check::DesktopProbe {
     use friday_actions::ActionAdapter;
-    let session = std::env::var("FRIDAY_SESSION").unwrap_or_else(|_| "default".into());
+    let session = host_session(env);
     let adapter = friday_windows::WindowsAdapter::for_session(&session);
     let res = adapter
         .execute(friday_actions::ActionRequest::new(
@@ -5425,15 +5434,11 @@ async fn run_panic_drill(args: &[String]) -> std::process::ExitCode {
     let voice_speaking = friday_mobile::speech::speaking();
 
     #[cfg(windows)]
-    let desktop_host = Some(
-        match probe_desktop(&std::collections::HashMap::new()).await {
-            friday_mobile::check::DesktopProbe::Reachable => DesktopHostProbe::Reachable,
-            friday_mobile::check::DesktopProbe::Unreachable(why) => {
-                DesktopHostProbe::Unreachable(why)
-            }
-            friday_mobile::check::DesktopProbe::NotChecked => DesktopHostProbe::Reachable,
-        },
-    );
+    let desktop_host = Some(match probe_desktop(&merged_check_env()).await {
+        friday_mobile::check::DesktopProbe::Reachable => DesktopHostProbe::Reachable,
+        friday_mobile::check::DesktopProbe::Unreachable(why) => DesktopHostProbe::Unreachable(why),
+        friday_mobile::check::DesktopProbe::NotChecked => DesktopHostProbe::Reachable,
+    });
     #[cfg(not(windows))]
     let desktop_host: Option<DesktopHostProbe> = None;
 
@@ -5464,6 +5469,13 @@ async fn run_panic_drill(args: &[String]) -> std::process::ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn host_session_comes_from_the_merged_env_not_the_process() {
+        let mut env = std::collections::HashMap::new();
+        assert_eq!(super::host_session(&env), "default");
+        env.insert("FRIDAY_SESSION".to_string(), "S-1-5-21-example".to_string());
+        assert_eq!(super::host_session(&env), "S-1-5-21-example");
+    }
 
     #[test]
     fn asks_share_a_conversation_until_it_goes_quiet() {
