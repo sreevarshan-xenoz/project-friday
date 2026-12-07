@@ -2572,9 +2572,11 @@ impl InferenceFabric {
     /// provider. Callers name capabilities (`CapabilityTier`), never vendor IDs;
     /// when the provider renames a model, only the catalog changes.
     pub fn resolve_tier(&self, provider: &str, tier: CapabilityTier) -> Option<&ModelInfo> {
-        self.models
-            .iter()
-            .find(|m| m.provider == provider && m.tier == Some(tier))
+        self.models.iter().find(|m| {
+            m.provider == provider
+                && m.tier == Some(tier)
+                && (!is_training_class_model(&m.id) || free_training_choice().allowed())
+        })
     }
 
     /// The last routing decision (full audit trail: candidates, chosen, served,
@@ -2814,6 +2816,9 @@ impl InferenceFabric {
             return false;
         }
         if self.fenced(&model.provider) {
+            return false;
+        }
+        if is_training_class_model(&model.id) && !free_training_choice().allowed() {
             return false;
         }
         self.required_capabilities
@@ -3103,27 +3108,10 @@ impl InferenceFabric {
         let over_budget = self.budget_reached();
 
         for model in &self.models {
-            if self.private_mode && !model.capabilities.contains(&ModelCapability::Local) {
-                continue;
-            }
-            if self.capped(&model.provider, over_budget) {
-                continue;
-            }
-            if self.fenced(&model.provider) {
+            if !self.model_passes_common_gates(model, over_budget) {
                 continue;
             }
             if !Self::requirements_met(req, model) {
-                continue;
-            }
-            // The fabric-global capability gate applies to every selection
-            // path — select_candidates and select_for must agree on what is
-            // routable, or a caller setting `required_capabilities` would get
-            // different candidate sets depending on the entry point.
-            let has_global_caps = self
-                .required_capabilities
-                .iter()
-                .all(|cap| model.capabilities.contains(cap));
-            if !has_global_caps {
                 continue;
             }
             if let Some(cb) = circuit_guard.get_mut(&model.provider) {
@@ -4517,6 +4505,12 @@ pub fn kilo_free_models(catalog: &serde_json::Value) -> Vec<ModelInfo> {
     kilo_free_models_for(catalog, false)
 }
 
+/// Whether a model is training-class (`kilo-auto/free` or `stealth/*`),
+/// allowed only while `free_training_choice().allowed()` is true.
+pub fn is_training_class_model(id: &str) -> bool {
+    id == "kilo-auto/free" || id.starts_with("stealth/")
+}
+
 /// Like [`kilo_free_models`], but when `allow_training` is true, allows
 /// `kilo-auto/free` (placed first) and `stealth/…` free models as well.
 pub fn kilo_free_models_for(catalog: &serde_json::Value, allow_training: bool) -> Vec<ModelInfo> {
@@ -4642,7 +4636,7 @@ pub fn kilo_free_models_for(catalog: &serde_json::Value, allow_training: bool) -
         if let Some(named) = chat_free.iter().find(|m| {
             m.get("id")
                 .and_then(|v| v.as_str())
-                .is_some_and(|id| id != "kilo-auto/free" && !id.starts_with("stealth/"))
+                .is_some_and(|id| !is_training_class_model(id))
                 && !accepts_images(m)
         }) {
             out.push(to_info(named, false));
@@ -5644,6 +5638,10 @@ impl InferenceFabric {
         &'a self,
         candidates: Vec<(ModelInfo, &'a dyn Provider)>,
     ) -> Vec<(ModelInfo, &'a dyn Provider)> {
+        let candidates: Vec<_> = candidates
+            .into_iter()
+            .filter(|(m, _)| !is_training_class_model(&m.id) || free_training_choice().allowed())
+            .collect();
         if !fast_fail_chain_on() || candidates.is_empty() {
             return candidates;
         }
@@ -7303,6 +7301,73 @@ mod tests {
         let free_mode = f_yes.select_candidates(RoutingMode::Free);
         assert_eq!(free_mode[0].0.provider, "kilo");
         assert_eq!(free_mode[0].0.id, "kilo-auto/free");
+
+        let _ = std::fs::remove_dir_all(&xdg);
+    }
+
+    #[test]
+    fn free_training_switch_takes_effect_without_restart() {
+        let _lock = super::test_env_lock();
+        let xdg = std::env::temp_dir().join(format!("friday-xdg-live-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::remove_dir_all(&xdg);
+        let cfg = xdg.join("friday");
+        std::fs::create_dir_all(&cfg).unwrap();
+        set_free_training_choice_in(&cfg, true).unwrap();
+
+        let _g1 = RestoreEnv::set("XDG_CONFIG_HOME", Some(xdg.as_os_str()));
+        let _g2 = RestoreEnv::set("APPDATA", Some(xdg.as_os_str()));
+        let _g3 = RestoreEnv::set("FRIDAY_FEATURES_OFF", None);
+        let _g4 = RestoreEnv::set("FRIDAY_KILO", None);
+        let _g5 = RestoreEnv::set("FRIDAY_PRIVATE", None);
+        let _g6 = RestoreEnv::set("KILO_API_KEY", None);
+
+        let mut fabric = super::default_from_env_isolated();
+        fabric.register_model(ModelInfo {
+            id: "stealth/glyph-cluster:free".to_string(),
+            family: "stealth".to_string(),
+            provider: "kilo".to_string(),
+            latency_ms: 2_800,
+            reliability: 0.8,
+            capabilities: vec![ModelCapability::Json, ModelCapability::Tools],
+            max_context: 128_000,
+            tier: Some(CapabilityTier::ReasoningFree),
+        });
+
+        let has_training = |cands: &[(ModelInfo, &dyn Provider)]| {
+            cands.iter().any(|(m, _)| is_training_class_model(&m.id))
+        };
+        assert!(has_training(
+            &fabric.select_for(&RequestRequirements::default())
+        ));
+        assert!(has_training(&fabric.select_candidates(RoutingMode::Free)));
+        assert!(fabric
+            .resolve_tier("kilo", CapabilityTier::ReasoningFree)
+            .is_some());
+
+        // Flip to no after registration: router & stealth disappear immediately.
+        set_free_training_choice_in(&cfg, false).unwrap();
+        assert!(!has_training(
+            &fabric.select_for(&RequestRequirements::default())
+        ));
+        assert!(!has_training(&fabric.select_candidates(RoutingMode::Free)));
+        assert!(!has_training(&fabric.select_preferring(
+            &RequestRequirements::default(),
+            Some("kilo/kilo-auto/free"),
+            None,
+        )));
+        assert!(!has_training(
+            &fabric.select_thorough(&RequestRequirements::default(), None)
+        ));
+        assert!(fabric
+            .resolve_tier("kilo", CapabilityTier::ReasoningFree)
+            .is_none());
+
+        // Flip back to yes: router is selected again immediately.
+        set_free_training_choice_in(&cfg, true).unwrap();
+        assert!(has_training(
+            &fabric.select_for(&RequestRequirements::default())
+        ));
+        assert!(has_training(&fabric.select_candidates(RoutingMode::Free)));
 
         let _ = std::fs::remove_dir_all(&xdg);
     }
