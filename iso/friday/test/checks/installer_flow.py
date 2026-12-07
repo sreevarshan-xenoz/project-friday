@@ -122,6 +122,7 @@ STEPS = [
             (3, ENTER),  # Groq: no key, skipped
             (5, ENTER),  # engine: Ollama
             (4, ENTER),  # preset: Light (first; no GPU)
+            (3, UP + ENTER),  # free AI models: Yes (may train)
         ]
         if MULTI
         else [
@@ -136,6 +137,7 @@ STEPS = [
             (3, ENTER),  # more apps: none
             (6, ENTER),  # AI: OpenCode Zen (first, default)
             (3, ENTER),  # no key: free models
+            (3, ENTER),  # free AI models: default highlighted No
         ]
     ),
     (4, DOWN * 2),
@@ -204,6 +206,7 @@ checks = {
     "review shows encryption": "(encrypted)" in text,
     "review lists what FRIDAY may do": "Allowed" in text and "app name" in text,
     "review lists browsers": "Browsers" in text,
+    "free AI models step shows disclaimer": "Free model providers may log your prompts" in text,
     "installer received the spec": bool(env_lines),
     "keyboard is chosen before the password": 0
     <= text.find("Keyboard: uk")
@@ -229,6 +232,7 @@ if MULTI:
             ),
             "the installer got the accessibility choices": "a11y=[2|true|true|false|true]" in text,
             "review shows everyday apps": "Everyday    Thunar · Kitty · Loupe · Zathura" in text,
+            "review shows free AI choice": "Free AI     fast free models on" in text,
         }
     )
 else:
@@ -237,6 +241,7 @@ else:
     )
     checks["AI defaults to OpenCode Zen free models"] = "OpenCode Zen free models (no key)" in text
     checks["review shows default browser"] = "Chromium (default)" in text
+    checks["review shows free AI defaults to No"] = "Free AI     named free models only" in text
 if ALONGSIDE:
     checks.update(
         {
@@ -249,9 +254,14 @@ if ALONGSIDE:
     )
 env = env_lines[-1] if env_lines else ""
 ai_spec = (
-    [("ai", "[gemini]"), ("keys", "[gemini]"), ("local", "[ollama:qwen3:4b:4096]")]
+    [
+        ("ai", "[gemini]"),
+        ("keys", "[gemini]"),
+        ("local", "[ollama:qwen3:4b:4096]"),
+        ("free_train", "yes"),
+    ]
     if MULTI
-    else [("ai", "[]"), ("keys", "[]"), ("local", "[::]")]
+    else [("ai", "[]"), ("keys", "[]"), ("local", "[::]"), ("free_train", "no")]
 )
 browser_spec = (
     [
