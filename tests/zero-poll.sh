@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Zero-poll check: the daemon at rest must not wake on a timer. Lists every
 # sleep or interval with a literal duration under 5 seconds in the Rust sources
-# (code before the file's `#[cfg(test)]` only) and fails when one is not in
+# (code before the file's `#[cfg(test)]` only; test files such as tests.rs and *_tests.rs are skipped) and fails when one is not in
 # tests/zero-poll-allow.txt. Allow-list lines: `path|exact trimmed source line|reason`.
 # `tests/zero-poll.sh --list` prints the current findings in that format.
 set -euo pipefail
@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 ALLOW=tests/zero-poll-allow.txt
 
 findings() {
-  find services core planner -name '*.rs' -not -path '*/tests/*' -not -path '*/target/*' 2>/dev/null | sort |
+  find services core planner -name '*.rs' -not -path '*/tests/*' -not -name tests.rs -not -name '*_tests.rs' -not -path '*/target/*' 2>/dev/null | sort |
     while read -r f; do
       awk -v f="$f" '
         /#\[cfg\(test\)\]/ { exit }
