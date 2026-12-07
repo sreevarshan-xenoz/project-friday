@@ -329,6 +329,7 @@ fn only_a_plain_typed_question_opens_the_public_tier_gate() {
         "\n\n[follow-up]\nprior answer",
         "\n\n[recall]\nscreen text",
         "\n\n[window in front when asked]\nkeepassxc",
+        "\r\n\r\n[window]",
         "\n\n[page]\ntext",
         "\n\nUse this text as context:\n\"\"\"\nselected\n\"\"\"",
     ] {
@@ -347,6 +348,21 @@ fn only_a_plain_typed_question_opens_the_public_tier_gate() {
         ..Default::default()
     };
     assert_ne!(answer_prompt(q, &ran, None), bare);
+    // Ledger recall is injected into both prompt sides, so the gate must
+    // refuse to open whenever recall is present for the request.
+    assert_eq!(
+        should_open_public_tier_gate(&typed, q, q, 0, false, &ExecutiveReport::default(), None),
+        usable
+    );
+    assert!(!should_open_public_tier_gate(
+        &typed,
+        q,
+        q,
+        0,
+        true,
+        &ExecutiveReport::default(),
+        None,
+    ));
 }
 
 #[test]
