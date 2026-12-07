@@ -168,6 +168,8 @@ Autonomous Agent & Cognitive Loop:
                                    Set or change the AI provider key (local: a model on this computer)
   friday free-tiers [list|on <id>|off <id>]
                                    Public free models, opt-in (they may keep what is sent)
+  friday free-models-train [yes|no|status]
+                                   Allow fast keyless free models that may train on prompts (unset by default; prints disclaimer)
   friday connect [--prefer] [claude|codex|agy|cline|hermes]
                                    Use an AI account you already have (signs in);
                                    a fallback after the free models unless --prefer
@@ -6955,6 +6957,7 @@ mcp-import|friday mcp import brings in the MCP servers you set up in Claude Code
 pet-agents|The pet shows when a coding agent run waits for your OK, and says when one ends
 small-kv-cache|On a computer with under 6 GB of memory, local AI (llama.cpp) keeps its context in 8 bits: about 400 MB less, a slower first answer
 free-tiers-everywhere|Public free models you turned on answer every ask, the screen and selections too (off: only plain typed questions with nothing added)
+free-training-ok|Allow fast keyless free models (Kilo router and stealth models) that may log prompts and train on them; off until you run friday free-models-train yes
 ui-recovery|A step that failed isn't tried again; a click that finds nothing names the closest safe control; three failures stop
 panic-key|Super+Ctrl+Shift+Escape stops agents, voice, capture and routines at once (friday panic)
 panic-drill|friday panic drill reports what the panic switch would stop and whether each part is reachable, without stopping anything
@@ -7310,11 +7313,11 @@ FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-
 FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer decision-cards suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
 
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, ai-companion, simple-mode, quiet-preset and secure-boot also need their own flag file.
+# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, ai-companion, simple-mode, quiet-preset, secure-boot and free-training-ok also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|thinking-filler|ai-companion|simple-mode|quiet-preset|secure-boot) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|thinking-filler|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -7322,7 +7325,7 @@ friday_auto_disable_protected() {
   case "$1" in
     action-check|agent-firewall|always-allow|auto-disable-features|blank-secret-fields|\
     capture-receipt|clipboard-clear|clipboard-expiry|config-guard|consent|daemon-watchdog|\
-    egress-receipt|forget-everywhere|free-tiers|free-tiers-everywhere|hard-stop|kill-switch|\
+    egress-receipt|forget-everywhere|free-tiers|free-tiers-everywhere|free-training-ok|hard-stop|kill-switch|\
     ledger|log-chain|mask-history|memory-refusals|monthly-limit|offline-proof|panic|\
     panic-key|private-mode|rehearsal|retention|risk-table|screen-secret-check|\
     sensitive-warn|stale-approvals|standing-reversible|trust|trust-page|typed-confirm|update-rollback|\
@@ -7368,7 +7371,7 @@ friday_auto_disable_notices() {
         (( runs >= 5 && failed * 5 >= runs * 3 )) || continue
         (( prev_failed > prev_runs )) && prev_failed=$prev_runs
         (( prev_runs == 0 || prev_failed * 5 < prev_runs )) || continue
-        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
+        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot|free-training-ok) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
         mkdir -p "$(dirname "$off_file")"
         ( umask 077
           [ ! -s "$off_file" ] || [ -z "$(tail -c1 "$off_file")" ] || printf '\n' >>"$off_file"
@@ -7401,18 +7404,18 @@ friday_feature_set() {
   cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
   case "$state" in
     on)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot|free-training-ok) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
       [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; } ;;
     off)
       case "$name" in
-        self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot)
+        self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot|free-training-ok)
           rm -f "$cfg/$name" ;;
         *)
           mkdir -p "$(dirname "$f")"
           if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
       esac ;;
     disabled)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot) rm -f "$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot|free-training-ok) rm -f "$cfg/$name" ;; esac
       mkdir -p "$(dirname "$f")"
       if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
   esac
@@ -10134,6 +10137,15 @@ $offer"
   free-tiers)
     shift
     friday_free_tiers "$@"
+    ;;
+  free-models-train)
+    shift
+    if [ "${1:-status}" = yes ] || [ "${1:-status}" = no ]; then
+      friday-ctl free-models-train "$@" || exit $?
+      systemctl --user try-restart friday-linux-daemon.service 2>/dev/null || true
+    else
+      exec friday-ctl free-models-train "$@"
+    fi
     ;;
   feature|features)
     shift
