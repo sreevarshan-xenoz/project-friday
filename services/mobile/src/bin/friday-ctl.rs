@@ -5660,13 +5660,50 @@ fn merged_check_env() -> std::collections::HashMap<String, String> {
     map
 }
 
-/// The host's pipe is named after FRIDAY_SESSION, which the tray writes to the
-/// env file (the account's SID), not to a plain shell's environment.
+/// The host's pipe is named after FRIDAY_SESSION. The tray passes it (the
+/// account's SID) only to the programs it starts, so a friday-ctl run from a
+/// plain shell asks Windows for the same SID the tray uses.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn host_session(env: &std::collections::HashMap<String, String>) -> String {
+    session_from(env, account_sid)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn session_from(
+    env: &std::collections::HashMap<String, String>,
+    sid: impl FnOnce() -> Option<String>,
+) -> String {
     env.get("FRIDAY_SESSION")
         .cloned()
+        .or_else(sid)
         .unwrap_or_else(|| "default".into())
+}
+
+#[cfg(windows)]
+fn account_sid() -> Option<String> {
+    let out = std::process::Command::new("whoami")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .ok()?;
+    parse_whoami_sid(&String::from_utf8_lossy(&out.stdout))
+}
+
+#[cfg(not(windows))]
+fn account_sid() -> Option<String> {
+    None
+}
+
+/// `"HOST\\user","S-1-5-21-..."` (whoami /user /fo csv /nh) -> the SID.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_whoami_sid(out: &str) -> Option<String> {
+    let sid = out
+        .lines()
+        .next()?
+        .rsplit(',')
+        .next()?
+        .trim()
+        .trim_matches('"');
+    sid.starts_with("S-1-").then(|| sid.to_string())
 }
 
 #[cfg(windows)]
@@ -5847,11 +5884,28 @@ async fn run_panic_drill(args: &[String]) -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn host_session_comes_from_the_merged_env_not_the_process() {
+    fn host_session_is_the_env_value_else_the_account_sid_else_default() {
         let mut env = std::collections::HashMap::new();
-        assert_eq!(super::host_session(&env), "default");
+        assert_eq!(super::session_from(&env, || None), "default");
+        assert_eq!(
+            super::session_from(&env, || Some("S-1-5-21-sid".into())),
+            "S-1-5-21-sid"
+        );
         env.insert("FRIDAY_SESSION".to_string(), "S-1-5-21-example".to_string());
-        assert_eq!(super::host_session(&env), "S-1-5-21-example");
+        assert_eq!(
+            super::session_from(&env, || Some("S-1-5-21-sid".into())),
+            "S-1-5-21-example"
+        );
+    }
+
+    #[test]
+    fn whoami_output_gives_the_sid() {
+        assert_eq!(
+            super::parse_whoami_sid("\"PC\\tester\",\"S-1-5-21-1-2-3-1001\"\r\n").as_deref(),
+            Some("S-1-5-21-1-2-3-1001")
+        );
+        assert_eq!(super::parse_whoami_sid("ERROR: nope"), None);
+        assert_eq!(super::parse_whoami_sid(""), None);
     }
 
     #[test]
