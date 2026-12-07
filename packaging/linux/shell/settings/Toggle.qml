@@ -16,6 +16,7 @@ ColumnLayout {
   property var offArgs: []
   property string onText: ""
   property bool checked: false
+  property string statusOutput: ""
 
   spacing: 4
   Layout.fillWidth: true
@@ -30,7 +31,10 @@ ColumnLayout {
   Cmd {
     id: status
     args: root.statusArgs
-    onFinished: output => root.checked = output.indexOf(root.onText) !== -1
+    onFinished: output => {
+      root.statusOutput = output;
+      root.checked = output.indexOf(root.onText) !== -1;
+    }
   }
   Cmd {
     id: change

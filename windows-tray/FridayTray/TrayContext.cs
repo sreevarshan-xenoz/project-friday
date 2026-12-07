@@ -292,6 +292,7 @@ internal sealed class TrayContext : ApplicationContext
     }
 
     private WelcomeWindow? _welcome;
+    private bool _freeTrainingDismissed;
 
     private void ShowWelcome()
     {
@@ -301,11 +302,51 @@ internal sealed class TrayContext : ApplicationContext
             return;
         }
         Welcome.MarkShown(_install.Paths);
-        var rows = FirstHour.Rows(AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "first-hour-card"), FirstHour.Skipped(_install.Paths), _log.History());
-        _welcome = new WelcomeWindow(_hotkeys.Labels, ChooseProvider, () => OpenSettings(), () => _ = AskAsync(AskKind.Plain), () => OpenSettings("Browser"),
-            rows, q => _ = AskAsync(AskKind.Plain, prefill: q), () => FirstHour.Skip(_install.Paths));
+        var env = EnvFile.Load(_install.Paths.EnvFile);
+        var rows = FirstHour.Rows(AppSettings.FeatureOn(env, "first-hour-card"), FirstHour.Skipped(_install.Paths), _log.History());
+        var showFreeTraining = FreeTraining.ShouldShowPrompt(FreeTraining.ReadLocal(_install.Paths, env), _freeTrainingDismissed);
+        var win = new WelcomeWindow(
+            _hotkeys.Labels,
+            ChooseProvider,
+            () => OpenSettings(),
+            () => _ = AskAsync(AskKind.Plain),
+            () => OpenSettings("Browser"),
+            rows,
+            q => _ = AskAsync(AskKind.Plain, prefill: q),
+            () => FirstHour.Skip(_install.Paths),
+            showFreeTraining,
+            ApplyFreeTrainingChoiceAsync,
+            () => _freeTrainingDismissed = true);
+        _welcome = win;
         _welcome.Closed += (_, _) => _welcome = null;
         FluentApp.Show(_welcome);
+
+        if (showFreeTraining)
+            _ = SyncWelcomeFreeTrainingAsync(win);
+    }
+
+    private async Task SyncWelcomeFreeTrainingAsync(WelcomeWindow win)
+    {
+        var (ok, output, _) = await Ctl.RunAsync(_install, FreeTraining.StatusCtlArgs, TimeSpan.FromSeconds(5));
+        if (!ok || win.IsClosed)
+            return;
+        if (FreeTraining.ParseStatus(output) is { } choice && !FreeTraining.ShouldShowPrompt(choice, _freeTrainingDismissed))
+            await win.Dispatcher.InvokeAsync(win.HideFreeTrainingPrompt);
+    }
+
+    private async Task<bool> ApplyFreeTrainingChoiceAsync(FreeTrainingPromptButton button)
+    {
+        if (FreeTraining.CtlArgsFor(button) is not { } args)
+        {
+            _freeTrainingDismissed = true;
+            return true;
+        }
+        var (ok, _, _) = await Ctl.RunAsync(_install, args, TimeSpan.FromSeconds(10));
+        if (!ok)
+            return false;
+        _freeTrainingDismissed = false;
+        _daemon.Restart();
+        return true;
     }
 
     // The request on its way now; a newer question cancels it.

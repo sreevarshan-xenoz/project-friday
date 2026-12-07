@@ -136,18 +136,34 @@ impl AgentCli {
         v.into_iter().map(String::from).collect()
     }
 
-    /// Environment for one run. OpenCode gets an empty config home (none of
-    /// the person's plugins or MCP servers) and every tool denied.
-    pub fn env(self, config_home: &Path) -> Vec<(&'static str, String)> {
+    /// Environment for one run. OpenCode gets fresh XDG homes inside a
+    /// temporary FRIDAY-owned directory (so the person's plugins, MCP servers,
+    /// and session DB are untouched) and denies every tool except `execute`.
+    /// `execute` is OpenCode's sandboxed Code Mode dispatcher: with `"*"`
+    /// denied it exposes zero tools, while keeping the tool schema non-empty
+    /// so OpenCode Zen does not reject the request as `Free usage limit reached`.
+    pub fn env(self, xdg_root: &Path) -> Vec<(&'static str, String)> {
         match self {
             AgentCli::OpenCode => vec![
-                ("XDG_CONFIG_HOME", config_home.display().to_string()),
+                (
+                    "XDG_CONFIG_HOME",
+                    xdg_root.join("config").display().to_string(),
+                ),
+                ("XDG_DATA_HOME", xdg_root.join("data").display().to_string()),
+                (
+                    "XDG_STATE_HOME",
+                    xdg_root.join("state").display().to_string(),
+                ),
+                (
+                    "XDG_CACHE_HOME",
+                    xdg_root.join("cache").display().to_string(),
+                ),
                 ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".into()),
                 ("OPENCODE_DISABLE_CLAUDE_CODE", "1".into()),
                 ("OPENCODE_DISABLE_AUTOUPDATE", "1".into()),
                 (
                     "OPENCODE_CONFIG_CONTENT",
-                    r#"{"permission":{"*":"deny"}}"#.into(),
+                    r#"{"permission":{"*":"deny","execute":"allow"}}"#.into(),
                 ),
             ],
             _ => Vec::new(),
@@ -224,10 +240,11 @@ impl AgentCliProvider {
             RUN.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", self.cli.provider_name()))?;
-        let config_home = dir.with_extension("config");
+        let xdg_root = dir.with_extension("xdg");
         let out = tokio::process::Command::new(&self.binary)
             .args(self.cli.args(prompt))
-            .envs(self.cli.env(&config_home))
+            .envs(self.cli.env(&xdg_root))
+            .env_remove("PWD")
             .current_dir(&dir)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -236,7 +253,7 @@ impl AgentCliProvider {
             .output()
             .await;
         let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(&config_home);
+        let _ = std::fs::remove_dir_all(&xdg_root);
         let name = self.cli.provider_name();
         let out = out.map_err(|e| format!("{name} isn't available: {e}"))?;
         let answer = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -344,12 +361,25 @@ mod tests {
                 "q"
             ]
         );
-        let env = AgentCli::OpenCode.env(Path::new("/x"));
-        assert!(env.contains(&("XDG_CONFIG_HOME", "/x".into())));
-        assert!(env
-            .iter()
-            .any(|(k, v)| *k == "OPENCODE_CONFIG_CONTENT" && v.contains("deny")));
-        assert!(AgentCli::Claude.env(Path::new("/x")).is_empty());
+        let root = Path::new("/x");
+        let env = AgentCli::OpenCode.env(root);
+        assert_eq!(
+            env,
+            vec![
+                ("XDG_CONFIG_HOME", root.join("config").display().to_string()),
+                ("XDG_DATA_HOME", root.join("data").display().to_string()),
+                ("XDG_STATE_HOME", root.join("state").display().to_string()),
+                ("XDG_CACHE_HOME", root.join("cache").display().to_string()),
+                ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".into()),
+                ("OPENCODE_DISABLE_CLAUDE_CODE", "1".into()),
+                ("OPENCODE_DISABLE_AUTOUPDATE", "1".into()),
+                (
+                    "OPENCODE_CONFIG_CONTENT",
+                    r#"{"permission":{"*":"deny","execute":"allow"}}"#.into(),
+                ),
+            ]
+        );
+        assert!(AgentCli::Claude.env(root).is_empty());
         assert_eq!(AgentCli::from_id("opencode"), None, "not an account");
         assert_eq!(
             AgentCli::Codex.args("q"),
@@ -445,6 +475,40 @@ echo "answer to: $2""#,
             .await
             .unwrap_err()
             .contains("isn't available"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn opencode_run_isolates_xdg_dirs_and_cleans_up() {
+        let mark =
+            std::env::temp_dir().join(format!("friday-opencode-mark-{}", std::process::id()));
+        let binary = shim(
+            "opencode-iso",
+            &format!(
+                r#"[ "$PWD" = "$(pwd)" ] || {{ echo "PWD mismatch: $PWD vs $(pwd)" >&2; exit 2; }}
+mkdir -p "$XDG_DATA_HOME/opencode"
+: > "$XDG_DATA_HOME/opencode/opencode.db"
+printf '%s\n%s\n%s\n%s\n%s\n' "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$OPENCODE_CONFIG_CONTENT" > "{}"
+echo "ok""#,
+                mark.display()
+            ),
+        );
+        let p = AgentCliProvider {
+            cli: AgentCli::OpenCode,
+            binary,
+        };
+        assert_eq!(p.complete("m", "hello", false).await.unwrap(), "ok");
+        let recorded = std::fs::read_to_string(&mark).unwrap();
+        let _ = std::fs::remove_file(&mark);
+        let lines: Vec<&str> = recorded.lines().collect();
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        for dir in &lines[..4] {
+            assert!(
+                !Path::new(dir).exists(),
+                "XDG dir {dir} should be cleaned up"
+            );
+        }
+        assert_eq!(lines[4], r#"{"permission":{"*":"deny","execute":"allow"}}"#);
     }
 
     #[test]

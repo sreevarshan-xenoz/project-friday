@@ -2888,6 +2888,19 @@ async fn main() -> std::process::ExitCode {
         println!("{}", friday_mobile::usage::report(&log, since, days));
         return std::process::ExitCode::SUCCESS;
     }
+    if raw.first().map(String::as_str) == Some("free-models-train") {
+        let dir = friday_mobile::features::config_dir();
+        let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
+        let (code, is_err, msg) = free_models_train_cmd_in(&dir, &var, &raw[1..]);
+        if !msg.is_empty() {
+            if is_err {
+                eprintln!("{msg}");
+            } else {
+                println!("{msg}");
+            }
+        }
+        return code;
+    }
     // Another assistant's notes into memory.md: a preview first, --apply adds;
     // `memory refused` lists candidates FRIDAY chose not to keep.
     if raw.first().map(String::as_str) == Some("memory") {
@@ -5749,6 +5762,81 @@ fn letter(args: &[String]) -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
+/// `friday-ctl free-models-train [yes|no|status|disclaimer]`:
+/// explicit, one-time consent for keyless free models that may log/train on
+/// prompts (`free-training-ok` + `free-training-asked`).
+fn free_models_train_cmd_in(
+    config_dir: &std::path::Path,
+    features_off_var: &str,
+    args: &[String],
+) -> (std::process::ExitCode, bool, String) {
+    use friday_intelligence::{
+        free_training_choice_in, set_free_training_choice_in, FreeTrainingChoice,
+        FREE_TRAINING_DISCLAIMER,
+    };
+    match args.first().map(String::as_str) {
+        None | Some("status") if args.len() <= 1 => {
+            let choice = free_training_choice_in(Some(config_dir), features_off_var);
+            let state_line = match choice {
+                FreeTrainingChoice::Unset => {
+                    "Free models may train: unset (not asked yet; using named free models only)."
+                }
+                FreeTrainingChoice::Yes => {
+                    "Free models may train: yes (Kilo router and fast keyless free models are first)."
+                }
+                FreeTrainingChoice::No => {
+                    "Free models may train: no (using named free models only)."
+                }
+            };
+            (
+                std::process::ExitCode::SUCCESS,
+                false,
+                format!("{state_line}\n{FREE_TRAINING_DISCLAIMER}"),
+            )
+        }
+        Some("yes") if args.len() == 1 => {
+            if let Err(e) = set_free_training_choice_in(config_dir, true) {
+                return (
+                    std::process::ExitCode::FAILURE,
+                    true,
+                    format!("friday-ctl: couldn't save setting: {e}"),
+                );
+            }
+            (
+                std::process::ExitCode::SUCCESS,
+                false,
+                format!(
+                    "Free models may train: yes (Kilo router and fast keyless free models are first).\n{FREE_TRAINING_DISCLAIMER}"
+                ),
+            )
+        }
+        Some("no") if args.len() == 1 => {
+            if let Err(e) = set_free_training_choice_in(config_dir, false) {
+                return (
+                    std::process::ExitCode::FAILURE,
+                    true,
+                    format!("friday-ctl: couldn't save setting: {e}"),
+                );
+            }
+            (
+                std::process::ExitCode::SUCCESS,
+                false,
+                "Free models may train: no (using named free models only).".to_string(),
+            )
+        }
+        Some("disclaimer") if args.len() == 1 => (
+            std::process::ExitCode::SUCCESS,
+            false,
+            FREE_TRAINING_DISCLAIMER.to_string(),
+        ),
+        _ => (
+            std::process::ExitCode::from(2),
+            true,
+            "usage: friday-ctl free-models-train [yes|no|status]".to_string(),
+        ),
+    }
+}
+
 /// `friday-ctl check [--json]`: checks daemon, AI, desktop/host, voice, and state folder.
 async fn run_check(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::check::{
@@ -6745,5 +6833,81 @@ mod tests {
         assert!(suppressed.is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn free_models_train_cmd_handles_unset_yes_no_status_and_idempotency() {
+        use friday_intelligence::{
+            free_training_choice_in, FreeTrainingChoice, FREE_TRAINING_ASKED_MARKER,
+            FREE_TRAINING_DISCLAIMER, FREE_TRAINING_SWITCH,
+        };
+        let cfg = std::env::temp_dir().join(format!("friday-ctl-fmt-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::remove_dir_all(&cfg);
+        std::fs::create_dir_all(&cfg).unwrap();
+
+        // Status when unset prints unset + disclaimer.
+        let (code, is_err, msg) =
+            super::free_models_train_cmd_in(&cfg, "", &["status".to_string()]);
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(msg.contains("unset"), "{msg}");
+        assert!(msg.contains(FREE_TRAINING_DISCLAIMER), "{msg}");
+        assert_eq!(
+            free_training_choice_in(Some(&cfg), ""),
+            FreeTrainingChoice::Unset
+        );
+
+        // Set yes (idempotent) prints yes + disclaimer and persists.
+        for _ in 0..2 {
+            let (code, is_err, msg) =
+                super::free_models_train_cmd_in(&cfg, "", &["yes".to_string()]);
+            assert_eq!(code, std::process::ExitCode::SUCCESS);
+            assert!(!is_err);
+            assert!(msg.contains("yes"), "{msg}");
+            assert!(msg.contains(FREE_TRAINING_DISCLAIMER), "{msg}");
+        }
+        assert_eq!(
+            free_training_choice_in(Some(&cfg), ""),
+            FreeTrainingChoice::Yes
+        );
+        assert!(cfg.join(FREE_TRAINING_SWITCH).is_file());
+        assert!(cfg.join(FREE_TRAINING_ASKED_MARKER).is_file());
+
+        // Set no (idempotent) removes flag, keeps asked marker (distinct from unset).
+        for _ in 0..2 {
+            let (code, is_err, msg) =
+                super::free_models_train_cmd_in(&cfg, "", &["no".to_string()]);
+            assert_eq!(code, std::process::ExitCode::SUCCESS);
+            assert!(!is_err);
+            assert!(msg.contains("no"), "{msg}");
+        }
+        assert_eq!(
+            free_training_choice_in(Some(&cfg), ""),
+            FreeTrainingChoice::No
+        );
+        assert!(!cfg.join(FREE_TRAINING_SWITCH).exists());
+        assert!(cfg.join(FREE_TRAINING_ASKED_MARKER).is_file());
+
+        // Status after no still prints disclaimer.
+        let (code, is_err, msg) = super::free_models_train_cmd_in(&cfg, "", &[]);
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(msg.contains("no"), "{msg}");
+        assert!(msg.contains(FREE_TRAINING_DISCLAIMER), "{msg}");
+
+        // Disclaimer subcommand prints only the shared constant.
+        let (code, is_err, msg) =
+            super::free_models_train_cmd_in(&cfg, "", &["disclaimer".to_string()]);
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert_eq!(msg, FREE_TRAINING_DISCLAIMER);
+
+        // Invalid subcommand returns usage error.
+        let (code, is_err, msg) = super::free_models_train_cmd_in(&cfg, "", &["maybe".to_string()]);
+        assert_eq!(code, std::process::ExitCode::from(2));
+        assert!(is_err);
+        assert!(msg.contains("usage:"), "{msg}");
+
+        let _ = std::fs::remove_dir_all(&cfg);
     }
 }
