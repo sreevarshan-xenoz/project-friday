@@ -290,18 +290,11 @@ pub fn for_project(entries: Vec<Entry>, goal: &str, project: Option<&str>) -> Ve
         .collect()
 }
 
-/// Which days an ask is about, or `None` when it isn't about the past.
-/// "continue where we stopped" / "where was I" / "continue building X"
-/// mean the last day with anything on it.
-pub fn wants(
-    goal: &str,
-    entries: &[Entry],
-    now: DateTime<Local>,
-) -> Option<(NaiveDate, NaiveDate)> {
+/// Whether `goal` is an ask about past work or picking up where we stopped.
+pub fn asks_about_past(goal: &str) -> bool {
     let g = goal.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| g.contains(w));
-    let today = now.date_naive();
-    let about_past = has(&[
+    has(&[
         "where we stopped",
         "where we left off",
         "where i left off",
@@ -313,10 +306,23 @@ pub fn wants(
         "what did i do",
         "what did we do",
         "what have i done",
-    ]) || resumed(goal).is_some();
-    if !about_past {
+    ]) || resumed(goal).is_some()
+}
+
+/// Which days an ask is about, or `None` when it isn't about the past.
+/// "continue where we stopped" / "where was I" / "continue building X"
+/// mean the last day with anything on it.
+pub fn wants(
+    goal: &str,
+    entries: &[Entry],
+    now: DateTime<Local>,
+) -> Option<(NaiveDate, NaiveDate)> {
+    if !asks_about_past(goal) {
         return None;
     }
+    let g = goal.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| g.contains(w));
+    let today = now.date_naive();
     if has(&["yesterday"]) {
         let d = today - Duration::days(1);
         return Some((d, d));
