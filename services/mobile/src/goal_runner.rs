@@ -1231,10 +1231,11 @@ impl Tool for MemoryRecallTool {
                     .map(|r| r.output.trim())
                     .filter(|s| !s.is_empty())
                     .unwrap_or("<no result>");
+                let goal = friday_goal_execution::planning::goal_segment(&ep.goal.description);
                 format!(
                     "{}. {} — {}",
                     i + 1,
-                    ep.goal.description,
+                    truncate(goal, MAX_CONTEXT_CHARS),
                     truncate(result, MAX_CONTEXT_CHARS)
                 )
             })
@@ -1980,6 +1981,12 @@ fn used_labels(
     if count("thoughts the person kept") > 0 {
         used.push("your kept thoughts".to_string());
     }
+    if count("decisions the owner confirmed") > 0 {
+        used.push("confirmed decisions".to_string());
+    }
+    if count("open work on the project") > 0 {
+        used.push("open work on the project".to_string());
+    }
     if count("past answers FRIDAY gave") > 0 {
         used.push("past answers".to_string());
     }
@@ -2035,6 +2042,99 @@ fn used_memories(recalled: &[String], question: &str, answer: &str) -> Vec<Strin
         .collect()
 }
 
+/// Most active decisions and open-work items attached to a project ask.
+const MAX_PROJECT_DECISIONS: usize = 5;
+const MAX_PROJECT_OPEN_WORK: usize = 5;
+
+/// Build compact `[memory]` lines for a resolved project using `project::view`
+/// and `decisions::list_if_enabled`, respecting the `decisions` switch and
+/// private mode, masking secret-like text, and reporting missing resources.
+fn project_context_lines(
+    state_dir: &std::path::Path,
+    workspaces_dir: &std::path::Path,
+    project_dir: &std::path::Path,
+    now: i64,
+    decisions_on: bool,
+    private_mode: bool,
+) -> Vec<String> {
+    if private_mode {
+        return Vec::new();
+    }
+    let pv = crate::project::view(state_dir, workspaces_dir, project_dir, now);
+    let mut out = Vec::new();
+
+    if decisions_on {
+        if let Some(pid) = crate::decisions::project_id(project_dir) {
+            if let Ok(list) =
+                crate::decisions::list_if_enabled(state_dir, &pid, false, now, decisions_on)
+            {
+                if !list.is_empty() {
+                    let start = list.len().saturating_sub(MAX_PROJECT_DECISIONS);
+                    let mut body = Vec::new();
+                    for d in &list[start..] {
+                        let age = crate::decisions::format_age(d.age_secs);
+                        let stale = if d.age_secs > crate::project::STALE_AFTER_SECS {
+                            ", stale"
+                        } else {
+                            ""
+                        };
+                        let one: String = d.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let (masked, _) = friday_goal_execution::mask_secrets(&one);
+                        body.push(format!(
+                            "- {}: {} ({}) [decisions journal, {}{}]",
+                            d.id, masked, d.provenance, age, stale
+                        ));
+                    }
+                    out.push(format!(
+                        "decisions the owner confirmed (for {}; only cite what is listed here):\n{}",
+                        pv.project_name,
+                        body.join("\n")
+                    ));
+                }
+            }
+        }
+    }
+
+    if !pv.open_work.facts.is_empty() {
+        let mut body = Vec::new();
+        for f in pv.open_work.facts.iter().take(MAX_PROJECT_OPEN_WORK) {
+            let (masked, _) = friday_goal_execution::mask_secrets(&f.format_line());
+            body.push(format!("- {masked}"));
+        }
+        out.push(format!(
+            "open work on the project ({}; unfinished runs and active tasks):\n{}",
+            pv.project_name,
+            body.join("\n")
+        ));
+    }
+
+    let mut gaps = Vec::new();
+    if !project_dir.exists() {
+        gaps.push("project folder (missing)".to_string());
+    }
+    let mut sections = vec![&pv.code_state, &pv.workspaces, &pv.open_work, &pv.last_ask];
+    if decisions_on {
+        sections.push(&pv.decisions);
+    }
+    for sec in sections {
+        for u in &sec.unreadable {
+            gaps.push(format!("{u} (unreadable)"));
+        }
+        for m in &sec.missing {
+            gaps.push(format!("{m} (missing)"));
+        }
+    }
+    if !gaps.is_empty() {
+        let (masked_gaps, _) = friday_goal_execution::mask_secrets(&gaps.join(", "));
+        out.push(format!(
+            "missing or unreadable project resources (for {}; do not guess these): {masked_gaps}",
+            pv.project_name
+        ));
+    }
+
+    out
+}
+
 /// Format one recalled episode as a `[memory]` block line: the episode's goal
 /// and its result, both size-capped.
 fn format_recalled_memory(ep: &CognitiveEpisode) -> String {
@@ -2044,9 +2144,10 @@ fn format_recalled_memory(ep: &CognitiveEpisode) -> String {
         .map(|r| r.output.trim())
         .filter(|s| !s.is_empty())
         .unwrap_or("<no result>");
+    let goal = friday_goal_execution::planning::goal_segment(&ep.goal.description);
     format!(
         "goal: {}\nresult: {}",
-        truncate(&ep.goal.description, MAX_CONTEXT_CHARS),
+        truncate(goal, MAX_CONTEXT_CHARS),
         truncate(result, MAX_CONTEXT_CHARS)
     )
 }
@@ -2234,6 +2335,8 @@ pub struct GoalRunner {
     lessons: Option<std::path::PathBuf>,
     /// FRIDAY's state directory, read for asks about the past (`timeline`).
     timeline: Option<std::path::PathBuf>,
+    /// Saved workspaces directory override (`None` = `crate::workspace::dir()`).
+    workspaces: Option<std::path::PathBuf>,
     /// The durable memory journal this runner writes through (shared with the
     /// Executive's `EpisodeStore` and the recall tool — one store, one
     /// journal). `None` = memory stays in-memory only (heuristic test runners
@@ -2361,6 +2464,18 @@ impl GoalRunner {
         *self.remember_refusals.lock().unwrap() = Some(state_dir.join("memory-refusals.jsonl"));
         self.timeline = Some(state_dir);
         self
+    }
+
+    /// Override the saved workspaces directory (used by tests).
+    pub fn with_workspaces(mut self, workspaces_dir: std::path::PathBuf) -> Self {
+        self.workspaces = Some(workspaces_dir);
+        self
+    }
+
+    fn workspaces_dir(&self) -> std::path::PathBuf {
+        self.workspaces
+            .clone()
+            .unwrap_or_else(crate::workspace::dir)
     }
 
     pub fn with_private_mode(mut self, enabled: bool) -> Self {
@@ -2758,6 +2873,7 @@ impl GoalRunner {
             conversations: None,
             lessons: None,
             timeline: None,
+            workspaces: None,
             journal,
             abort,
             pause,
@@ -3123,12 +3239,17 @@ impl GoalRunner {
                     .collect(),
             };
             let mut lines: Vec<String> = hits.iter().map(format_recalled_memory).collect();
-            // The one project the ask names, carried through the timeline,
-            // thoughts, git facts and lessons below.
-            let project_dir = self
-                .timeline
-                .as_ref()
-                .and_then(|dir| crate::project::resolve(dir, &crate::workspace::dir(), &goal));
+            // The one project the ask names (or the caller's folder when none is
+            // named), carried through the timeline, thoughts, git facts,
+            // project view, decisions and lessons below.
+            let ws_dir = self.workspaces_dir();
+            let project_dir = self.timeline.as_ref().and_then(|dir| {
+                crate::project::resolve(dir, &ws_dir, &goal).or_else(|| {
+                    opts.cwd.as_deref().and_then(|c| {
+                        crate::project::resolve_folder(dir, &ws_dir, std::path::Path::new(c))
+                    })
+                })
+            });
             let project = project_dir
                 .as_ref()
                 .map(|p| crate::thoughts::project_name(&p.to_string_lossy()).to_string());
@@ -3197,18 +3318,30 @@ impl GoalRunner {
                 ]
                 .iter()
                 .any(|p| g.contains(p));
-                let entries = crate::timeline::collect(dir);
-                let about_past =
-                    crate::timeline::wants(&goal, &entries, chrono::Local::now()).is_some();
+                let about_past = crate::timeline::asks_about_past(&goal);
                 if about_thoughts || about_past {
                     if let Some(facts) = project_dir
                         .as_ref()
                         .filter(|p| p.join(".git").exists())
                         .and_then(|p| crate::project::facts(p))
                     {
+                        let (facts, _) = friday_goal_execution::mask_secrets(&facts);
                         lines.push(format!(
                             "the project's repository right now (facts from git; mention what is \
                              unfinished):\n{facts}"
+                        ));
+                    }
+                    if let Some(pdir) = project_dir.as_ref() {
+                        let private_now = self.private_mode
+                            || std::env::var("FRIDAY_PRIVATE")
+                                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+                        lines.extend(project_context_lines(
+                            dir,
+                            &ws_dir,
+                            pdir,
+                            chrono::Local::now().timestamp(),
+                            crate::features::on(crate::decisions::FEATURE),
+                            private_now,
                         ));
                     }
                     let text = crate::thoughts::render(&crate::thoughts::recent(
@@ -4277,6 +4410,9 @@ pub struct AskOptions {
     /// Typed by the person with nothing added by the host (no selection,
     /// screen, page, docs, recall or follow-up); not spoken, not scheduled.
     pub typed: bool,
+    /// Working directory the ask was sent from, used as a fallback to resolve
+    /// the project when the ask text names none and nothing is pinned.
+    pub cwd: Option<String>,
 }
 
 impl AskOptions {
@@ -4291,12 +4427,19 @@ impl AskOptions {
             };
             Some((field("provider")?, field("model")?))
         });
+        let cwd = payload
+            .get("cwd")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         Self {
             web: flag("web"),
             thorough: flag("thorough"),
             avoid,
             scheduled: flag("scheduled"),
             typed: flag("typed"),
+            cwd,
         }
     }
 }
@@ -5303,6 +5446,269 @@ mod tests {
         );
         let other = ask("What does the Rust error E0308 mean?").await;
         assert!(!other.contains("timeline ("), "{other}");
+    }
+
+    /// Project context wiring: `decisions the owner confirmed` (active only,
+    /// with id and age provenance, capped at 5, masked, switch- and
+    /// private-mode-aware), `open work` (unfinished runs only, no cross-project
+    /// leak), missing resources reported, and `cwd` fallback resolving project A.
+    #[test]
+    fn project_context_lines_include_decisions_open_work_and_missing_resources() {
+        let root = std::env::temp_dir().join(format!("friday-proj-ctx-{}", uuid::Uuid::new_v4()));
+        let state = root.join("state");
+        let ws = root.join("workspaces");
+        let agents = state.join("agents");
+        let proj_a = root.join("site-alpha");
+        let proj_b = root.join("site-alpha-docs");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&proj_a).unwrap();
+        std::fs::create_dir_all(&proj_b).unwrap();
+
+        let now = chrono::Local::now().timestamp();
+        let pid_a = crate::decisions::project_id(&proj_a).unwrap();
+        let pid_b = crate::decisions::project_id(&proj_b).unwrap();
+
+        // Superseded decision + 6 active decisions in A -> capped at 5 newest.
+        let r1 = crate::decisions::remember_if_enabled(
+            &state,
+            &pid_a,
+            "OLD_SUPERSEDED_DECISION",
+            None,
+            None,
+            now - 7200,
+            true,
+        )
+        .unwrap();
+        crate::decisions::remember_if_enabled(
+            &state,
+            &pid_a,
+            "ACTIVE_FIRST_SURPASSING_OLD",
+            None,
+            Some(&r1.decision.id),
+            now - 3600,
+            true,
+        )
+        .unwrap();
+        for i in 2..=6 {
+            let text = if i == 6 {
+                "ACTIVE_WITH_SECRET sk-ant-api03-FAKEFAKEFAKEFAKEFAKEFAKE".to_string()
+            } else {
+                format!("ACTIVE_DECISION_{i}")
+            };
+            crate::decisions::remember_if_enabled(
+                &state,
+                &pid_a,
+                &text,
+                None,
+                None,
+                now - (6 - i) * 60,
+                true,
+            )
+            .unwrap();
+        }
+        // Unrelated decision in similar project B must never leak.
+        crate::decisions::remember_if_enabled(
+            &state,
+            &pid_b,
+            "PROJECT_B_ONLY_DECISION",
+            None,
+            None,
+            now - 120,
+            true,
+        )
+        .unwrap();
+
+        // One finished and one unfinished run for A (same timestamp), plus B's run.
+        for (id, folder, status, req) in [
+            ("r-done", &proj_a, "done", "COMPLETED_ALPHA_RUN"),
+            ("r-open", &proj_a, "running", "UNFINISHED_A_RUN"),
+            ("r-b", &proj_b, "running", "UNFINISHED_B_RUN"),
+        ] {
+            std::fs::write(
+                agents.join(format!("{id}.json")),
+                serde_json::json!({
+                    "id": id,
+                    "agent": "opencode",
+                    "folder": folder,
+                    "request": req,
+                    "task": req,
+                    "status": status,
+                    "started": now - 300,
+                    "ended": (status == "done").then_some(now - 100),
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+
+        // Workspace saved for A initially.
+        let ws_path = crate::workspace::save(
+            &ws,
+            &crate::workspace::Saved {
+                name: "site-alpha".into(),
+                saved: now - 300,
+                project: Some(proj_a.to_string_lossy().into_owned()),
+                windows: vec![],
+            },
+        )
+        .unwrap();
+
+        let lines = project_context_lines(&state, &ws, &proj_a, now, true, false);
+        let joined = lines.join("\n");
+        assert!(joined.contains("decisions the owner confirmed"), "{joined}");
+        assert!(!joined.contains("OLD_SUPERSEDED_DECISION"), "{joined}");
+        assert!(
+            !joined.contains("ACTIVE_FIRST_SURPASSING_OLD"),
+            "capped at 5 newest: {joined}"
+        );
+        assert!(
+            joined.contains("d-3: ACTIVE_DECISION_2 (manual) [decisions journal,"),
+            "{joined}"
+        );
+        assert!(joined.contains("ACTIVE_WITH_SECRET"), "{joined}");
+        assert!(
+            !joined.contains("sk-ant-api03-"),
+            "secret must be masked: {joined}"
+        );
+        assert!(!joined.contains("PROJECT_B_ONLY_DECISION"), "{joined}");
+        assert!(joined.contains("open work on the project"), "{joined}");
+        assert!(joined.contains("UNFINISHED_A_RUN"), "{joined}");
+        assert!(!joined.contains("COMPLETED_ALPHA_RUN"), "{joined}");
+        assert!(!joined.contains("UNFINISHED_B_RUN"), "{joined}");
+        assert!(!joined.contains("workspaces (missing)"), "{joined}");
+
+        // Delete A's workspace file -> missing resource reported.
+        std::fs::remove_file(&ws_path).unwrap();
+        let after_del = project_context_lines(&state, &ws, &proj_a, now, true, false).join("\n");
+        assert!(
+            after_del.contains("missing or unreadable project resources")
+                && after_del.contains("workspaces (missing)"),
+            "{after_del}"
+        );
+
+        // Missing folder -> project folder missing reported.
+        let missing_dir = root.join("does-not-exist");
+        let missing_out =
+            project_context_lines(&state, &ws, &missing_dir, now, true, false).join("\n");
+        assert!(
+            missing_out.contains("project folder (missing)"),
+            "{missing_out}"
+        );
+
+        // Decisions switch off -> no decisions reach the context.
+        let dec_off = project_context_lines(&state, &ws, &proj_a, now, false, false).join("\n");
+        assert!(
+            !dec_off.contains("decisions the owner confirmed"),
+            "{dec_off}"
+        );
+        assert!(!dec_off.contains("ACTIVE_DECISION_2"), "{dec_off}");
+
+        // Private mode -> nothing from project view / decisions reaches the context.
+        let priv_out = project_context_lines(&state, &ws, &proj_a, now, true, true);
+        assert!(priv_out.is_empty(), "{priv_out:?}");
+
+        // Recalled episode formatting must strip prior [memory] blocks so old
+        // decisions never leak back when the switch is turned off.
+        let ep = CognitiveEpisode::begin(friday_goal_execution::Goal::new(
+            "Friday, let's continue where we stopped\n\n[memory]\ndecisions the owner confirmed:\n- d-2: SECRET_DECISION",
+        ));
+        let formatted = format_recalled_memory(&ep);
+        assert!(!formatted.contains("SECRET_DECISION"), "{formatted}");
+        assert!(
+            formatted.starts_with("goal: Friday, let's continue where we stopped\n"),
+            "{formatted}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn continue_where_we_stopped_with_cwd_gets_project_decisions_and_open_work() {
+        let root = std::env::temp_dir().join(format!("friday-goal-cwd-{}", uuid::Uuid::new_v4()));
+        let state = root.join("state");
+        let ws = root.join("workspaces");
+        let agents = state.join("agents");
+        let proj_a = root.join("site-alpha");
+        let proj_b = root.join("site-alpha-docs");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&proj_a).unwrap();
+        std::fs::create_dir_all(&proj_b).unwrap();
+
+        let now = chrono::Local::now().timestamp();
+        let pid_a = crate::decisions::project_id(&proj_a).unwrap();
+        crate::decisions::remember_if_enabled(
+            &state,
+            &pid_a,
+            "Use Postgres for A",
+            None,
+            None,
+            now - 120,
+            true,
+        )
+        .unwrap();
+        std::fs::write(
+            agents.join("r1.json"),
+            serde_json::json!({
+                "id": "r1",
+                "agent": "opencode",
+                "folder": proj_a,
+                "request": "finish site-alpha tests",
+                "task": "finish site-alpha tests",
+                "status": "running",
+                "started": now - 60,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let answerer = Arc::new(ScriptedAnswerer {
+            reply: Ok("Continue site-alpha.".to_string()),
+            prompts: Mutex::new(Vec::new()),
+        });
+        let bus = EventBus::new();
+        let mut rx = bus.subscribe();
+        GoalRunner::new(bus.clone())
+            .with_answerer(answerer.clone())
+            .with_timeline(state.clone())
+            .with_workspaces(ws.clone())
+            .start();
+
+        let (_, done) = drive_goal(
+            &bus,
+            &mut rx,
+            json!({
+                "goal": "Friday, let's continue where we stopped",
+                "cwd": proj_a.to_string_lossy(),
+            }),
+        )
+        .await;
+        let prompt = answerer.prompts.lock().unwrap().join("\n");
+        if crate::features::on(crate::decisions::FEATURE) {
+            assert!(
+                prompt.contains("decisions the owner confirmed")
+                    && prompt.contains("Use Postgres for A"),
+                "{prompt}"
+            );
+        }
+        assert!(
+            prompt.contains("open work on the project")
+                && prompt.contains("finish site-alpha tests"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("missing or unreadable project resources")
+                && prompt.contains("workspaces (missing)"),
+            "{prompt}"
+        );
+        let used = done["used"].as_array().unwrap();
+        assert!(
+            used.contains(&json!("open work on the project")),
+            "{used:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A failure kept earlier comes back in the prompt for a similar ask, and

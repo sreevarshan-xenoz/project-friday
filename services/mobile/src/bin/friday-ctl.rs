@@ -3722,6 +3722,9 @@ async fn run(
                 return std::process::ExitCode::from(if json { 2 } else { 1 });
             }
             let mut p = serde_json::json!({ "goal": goal, "token": token });
+            if let Ok(cwd) = std::env::current_dir() {
+                p["cwd"] = serde_json::json!(cwd.to_string_lossy());
+            }
             if let Some(c) = confirm {
                 p["confirm"] = serde_json::json!(c);
             }

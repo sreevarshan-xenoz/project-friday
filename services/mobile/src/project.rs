@@ -666,6 +666,12 @@ pub fn view(state_dir: &Path, workspaces: &Path, folder: &Path, now: i64) -> Pro
                     Status::Queued => "queued",
                     Status::Running => "running",
                     Status::WaitingForYou => "waiting for you",
+                    Status::Failed
+                        if run.summary.starts_with("FRIDAY restarted")
+                            && !run.summary.contains("goes on in the same session as run ") =>
+                    {
+                        "interrupted by restart"
+                    }
                     Status::Done | Status::Failed => continue,
                 };
                 let pending_note = run
@@ -1122,6 +1128,22 @@ mod tests {
         write_run("r2", "waiting_for_you", "waiting run");
         write_run("r3", "done", "finished run");
         write_run("r4", "failed", "failed run");
+        std::fs::write(
+            agents.join("r5.json"),
+            serde_json::json!({
+                "id": "r5",
+                "agent": "opencode",
+                "folder": proj,
+                "request": "interrupted run",
+                "task": "interrupted run",
+                "status": "failed",
+                "started": now - 120,
+                "ended": now - 60,
+                "summary": "FRIDAY restarted while this ran, and it couldn't go on (no session to continue); ask again."
+            })
+            .to_string(),
+        )
+        .unwrap();
 
         std::fs::write(
             state.join("standing.json"),
@@ -1161,6 +1183,10 @@ mod tests {
         let text = pv.render();
         assert!(text.contains("\"active run\" [agents/r1.json,"), "{text}");
         assert!(text.contains("\"waiting run\" [agents/r2.json,"), "{text}");
+        assert!(
+            text.contains("(interrupted by restart) \"interrupted run\" [agents/r5.json,"),
+            "{text}"
+        );
         assert!(!text.contains("finished run"), "{text}");
         assert!(!text.contains("failed run"), "{text}");
         assert!(text.contains("open mission"), "{text}");

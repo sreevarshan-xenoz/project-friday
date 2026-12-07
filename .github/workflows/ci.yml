@@ -65,6 +65,7 @@ jobs:
           bash tests/e2e/ask.sh
           bash tests/e2e/conversation.sh
           bash tests/e2e/injection.sh
+          bash tests/e2e/day-two.sh
       - name: "Chaos (informational - kill the model, unwritable state, huge answer)"
         # Not a gate: it failed on the runner in 3 of 4 runs after it was gated
         # (case (d): the 1 MB answer came back as 11,332 characters with no cut
