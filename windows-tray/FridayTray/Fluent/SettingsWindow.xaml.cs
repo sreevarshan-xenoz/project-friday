@@ -359,7 +359,7 @@ internal sealed partial class SettingsWindow : FluentWindow
             return;
         Said($"Downloading FRIDAY {r.Version}… (this can take a minute)");
         var keep = AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "update-rollback") ? _install.Paths : null;
-        var problem = await Updater.InstallAsync(r, keep, Said, Elevation.StartCommand(_install));
+        var problem = await Updater.InstallAsync(r, keep, Said, Elevation.StartCommand(_install), _install.Paths);
         if (problem is not null)
         {
             Said("FRIDAY wasn't updated.");
