@@ -70,6 +70,8 @@ GITHUB_BACKUP="${GITHUB_BACKUP:-false}"
 FRIDAY_LOCAL_ENGINE="${FRIDAY_LOCAL_ENGINE:-}"
 FRIDAY_LOCAL_BUDGET_MB="${FRIDAY_LOCAL_BUDGET_MB:-}"
 FRIDAY_LOCAL_MODEL="${FRIDAY_LOCAL_MODEL:-}"
+# Free AI models that may log/train on prompts: yes | no | later (stays unset).
+FRIDAY_FREE_TRAIN="${FRIDAY_FREE_TRAIN:-later}"
 # Root SSH + serial autologin on the installed system, for VM debugging only.
 # Opt in with FRIDAY_DEBUG_ACCESS=true or `friday.debug` on the live kernel cmdline.
 FRIDAY_DEBUG_ACCESS="${FRIDAY_DEBUG_ACCESS:-false}"
@@ -906,6 +908,7 @@ if [[ "$FRIDAY_LOCAL_ENGINE" == ollama || "$FRIDAY_LOCAL_ENGINE" == llamacpp ]] 
     "/mnt$USER_HOME/.config/systemd/user/default.target.wants/friday-local-ai.service"
   echo "Local AI: $FRIDAY_LOCAL_MODEL on $FRIDAY_LOCAL_ENGINE, downloaded after the first login."
 fi
+friday_apply_free_train /mnt "$USERNAME" "$USER_HOME"
 
 # Default web browser: the one picked opens links (mimeapps.list, what
 # xdg-open and every desktop app read).

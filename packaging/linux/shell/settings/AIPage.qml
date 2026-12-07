@@ -139,6 +139,18 @@ ColumnLayout {
     font.pixelSize: Theme.fontS + 1
   }
 
+  Toggle {
+    id: freeTrain
+    title: "Fast free AI models (may train on prompts)"
+    detail: freeTrain.statusOutput !== ""
+      ? freeTrain.statusOutput
+      : "Allow Kilo's router and fast keyless free models. Free model providers may log your prompts and use them to improve their services."
+    statusArgs: ["free-models-train", "status"]
+    onArgs: ["free-models-train", "yes"]
+    offArgs: ["free-models-train", "no"]
+    onText: "Free models may train: yes"
+  }
+
   // Local AI: who answers first. Auto: above 4B the local model, at 4B and
   // below cloud first while online (friday local-ai order).
   Label { text: "Local AI"; font.weight: Font.DemiBold; Layout.topMargin: 8 }

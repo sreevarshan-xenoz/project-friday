@@ -321,6 +321,40 @@ friday_write_features() {
   [[ "$FEAT_PHONE" == true ]] || : >"$dir/no-phone-offer"
 }
 
+# Free AI models that may log/train on prompts: yes | no | later (stays unset).
+FRIDAY_FREE_TRAIN="${FRIDAY_FREE_TRAIN:-later}"
+
+friday_free_train_label() {
+  case "${FRIDAY_FREE_TRAIN:-later}" in
+    yes) echo "fast free models on (may train on prompts)" ;;
+    no)  echo "named free models only" ;;
+    *)   echo "decide later (unset)" ;;
+  esac
+}
+
+# friday_apply_free_train <mnt-root> <username> <user-home>:
+# Runs `friday free-models-train yes|no` inside the installed root as the new
+# user, never on the live ISO's own profile. "later" leaves the choice unset.
+friday_apply_free_train() {
+  local mnt="$1" user="$2" home="$3" choice="${FRIDAY_FREE_TRAIN:-later}"
+  case "$choice" in
+    yes|no) ;;
+    later|"") return 0 ;;
+    *) echo "warning: ignoring unknown FRIDAY_FREE_TRAIN='$choice' (expected yes, no or later)" >&2; return 0 ;;
+  esac
+  mkdir -p "$mnt$home/.config/friday"
+  if [[ "$user" != root ]]; then
+    arch-chroot "$mnt" chown -R "$user:$user" "$home/.config/friday"
+    arch-chroot "$mnt" runuser -u "$user" -- env HOME="$home" XDG_CONFIG_HOME="$home/.config" \
+      friday free-models-train "$choice" >/dev/null \
+      || echo "warning: could not save free-models-train=$choice (run friday free-models-train $choice after login)" >&2
+  else
+    arch-chroot "$mnt" env HOME="$home" XDG_CONFIG_HOME="$home/.config" \
+      friday free-models-train "$choice" >/dev/null \
+      || echo "warning: could not save free-models-train=$choice (run friday free-models-train $choice after login)" >&2
+  fi
+}
+
 # --- validators (pure; unit-testable) -------------------------------------
 
 # The disk the live system booted from (/dev/sdX), or nothing: the parent of
