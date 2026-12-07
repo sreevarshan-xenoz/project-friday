@@ -92,86 +92,20 @@ lines=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 print(sum(1 for l in lines if "Investigation Engine" not in (l.get("prompt") or "")))' "$W/model.log"
 }
 
+# shellcheck source=tests/e2e/day-two-seed.sh
+source tests/e2e/day-two-seed.sh
+
 echo "day one setup"
-PROJ_A="$W/repos/site-alpha"
-PROJ_B="$W/repos/site-alpha-docs"
-mkdir -p "$PROJ_A" "$PROJ_B"
-
-git -C "$PROJ_A" init -q -b alpha-main
-git -C "$PROJ_A" config user.name "Test"
-git -C "$PROJ_A" config user.email "t@example.com"
-printf 'fn main() {}\n' >"$PROJ_A/app.rs"
-git -C "$PROJ_A" add app.rs
-git -C "$PROJ_A" commit -q -m "initial alpha commit"
-printf '// wip\n' >"$PROJ_A/wip-alpha.rs"
-
-git -C "$PROJ_B" init -q -b docs-main
-git -C "$PROJ_B" config user.name "Test"
-git -C "$PROJ_B" config user.email "t@example.com"
-printf '# Guide\n' >"$PROJ_B/guide.md"
-git -C "$PROJ_B" add guide.md
-git -C "$PROJ_B" commit -q -m "initial docs commit"
-printf '# Draft\n' >"$PROJ_B/draft-docs-only.md"
-
-"$PY" - "$W" "$PROJ_A" "$PROJ_B" <<'PY'
-import json, os, sys, time
-W, proj_a, proj_b = sys.argv[1], sys.argv[2], sys.argv[3]
-now = int(time.time())
-
-# Saved workspace for A (used first, then deleted to test missing-resource reporting).
-with open(os.path.join(W, "data/friday/workspaces/site-alpha.json"), "w") as f:
-    json.dump({
-        "name": "site-alpha",
-        "saved": now - 3600,
-        "project": proj_a,
-        "windows": [],
-    }, f)
-
-# One finished run (earlier day) and one unfinished run for A, plus a run for B.
-runs = [
-    ("r-done", "opencode", proj_a, "FINISHED_ALPHA_RUN_OLD", "done", now - 2 * 86400, now - 2 * 86400 + 60),
-    ("r-open", "opencode", proj_a, "UNFINISHED_ALPHA_MIGRATION", "running", now - 1800, None),
-    ("r-b", "opencode", proj_b, "UNFINISHED_DOCS_ONLY_RUN", "running", now - 1800, None),
-]
-for rid, agent, folder, req, status, started, ended in runs:
-    rec = {
-        "id": rid,
-        "agent": agent,
-        "folder": folder,
-        "request": req,
-        "task": req,
-        "status": status,
-        "started": started,
-    }
-    if ended is not None:
-        rec["ended"] = ended
-    with open(os.path.join(W, "agents", f"{rid}.json"), "w") as f:
-        json.dump(rec, f)
-
-# One past failure lesson for A.
-with open(os.path.join(W, "lessons.jsonl"), "w") as f:
-    f.write(json.dumps({
-        "ts": now - 1800,
-        "goal": "deploy site-alpha staging",
-        "failed": "ALPHA_LESSON_MISSING_ENV",
-        "fixed": None,
-        "project": "site-alpha",
-    }) + "\n")
-PY
+day_two_seed_files "$W" "$PY"
 
 # Day one daemon + decisions via friday-ctl decisions remember.
 start_daemon
 pass "day one daemon running"
 
-out1=$(cd "$PROJ_A" && "${offline[@]}" "$CTL_BIN" decisions remember "ALPHA_SUPERSEDED_SQLITE_CHOICE" 2>&1)
-out2=$(cd "$PROJ_A" && "${offline[@]}" "$CTL_BIN" decisions remember --supersedes d-1 "ALPHA_ACTIVE_POSTGRES_CHOICE" 2>&1)
-out3=$(cd "$PROJ_B" && "${offline[@]}" "$CTL_BIN" decisions remember "DOCS_B_ONLY_MARKDOWN_CHOICE" 2>&1)
-if grep -q "Remembered d-1 for site-alpha" <<<"$out1" \
-    && grep -q "Remembered d-2 for site-alpha (supersedes d-1)" <<<"$out2" \
-    && grep -q "Remembered d-1 for site-alpha-docs" <<<"$out3"; then
+if dec_err=$(day_two_seed_decisions "$PROJ_A" "$PROJ_B" "${offline[@]}" "$CTL_BIN"); then
   pass "day one decisions recorded (A active + superseded, B isolated)"
 else
-  fail "day one decisions setup failed: $out1 | $out2 | $out3"
+  fail "day one decisions setup failed: $dec_err"
 fi
 
 echo "restart (day two reboot)"
