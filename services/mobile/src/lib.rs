@@ -35,6 +35,7 @@ pub mod commands;
 pub mod context_card;
 pub mod context_read;
 pub mod crash_watch;
+pub mod decision_cards;
 pub mod decisions;
 pub mod desktop_tool;
 pub mod desktop_windows;

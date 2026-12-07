@@ -4507,20 +4507,36 @@ fn decisions_cmd(args: &[String]) -> std::process::ExitCode {
     let dir = state.parent().unwrap_or(std::path::Path::new("."));
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let now = chrono::Local::now().timestamp();
-    let (code, is_err, msg) = decisions_cmd_in(
+    let session_id = active_conversation_readonly(&state.with_file_name("conversation"), now_ms());
+    let (code, is_err, msg) = decisions_cmd_with(
         dir,
         &friday_mobile::workspace::dir(),
         &cwd,
         args,
         now,
         friday_mobile::features::on(friday_mobile::decisions::FEATURE),
+        friday_mobile::features::on(friday_mobile::decision_cards::FEATURE),
+        friday_mobile::decision_cards::is_private_mode(dir),
+        &session_id,
     );
     if is_err {
         eprintln!("{msg}");
-    } else {
+    } else if !msg.is_empty() {
         println!("{msg}");
     }
     code
+}
+
+fn active_conversation_readonly(path: &std::path::Path, now: u64) -> String {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| {
+            let (id, at) = text.trim().split_once(' ')?;
+            let at: u64 = at.parse().ok()?;
+            (now.saturating_sub(at) < CONVERSATION_IDLE_MS && !id.is_empty())
+                .then(|| id.to_string())
+        })
+        .unwrap_or_default()
 }
 
 fn take_flag_value<'a>(
@@ -4542,6 +4558,7 @@ fn take_flag_value<'a>(
     }
 }
 
+#[cfg(test)]
 fn decisions_cmd_in(
     dir: &std::path::Path,
     workspaces: &std::path::Path,
@@ -4550,10 +4567,29 @@ fn decisions_cmd_in(
     now: i64,
     enabled: bool,
 ) -> (std::process::ExitCode, bool, String) {
+    decisions_cmd_with(dir, workspaces, cwd, args, now, enabled, true, false, "")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decisions_cmd_with(
+    dir: &std::path::Path,
+    workspaces: &std::path::Path,
+    cwd: &std::path::Path,
+    args: &[String],
+    now: i64,
+    enabled: bool,
+    cards_on: bool,
+    private_mode: bool,
+    session_id: &str,
+) -> (std::process::ExitCode, bool, String) {
+    use friday_mobile::decision_cards as dc;
     use friday_mobile::decisions as dec;
     use std::process::ExitCode;
 
     if !enabled {
+        if args.first().map(String::as_str) == Some("suggest") {
+            return (ExitCode::SUCCESS, false, String::new());
+        }
         return (
             ExitCode::SUCCESS,
             false,
@@ -4565,7 +4601,7 @@ fn decisions_cmd_in(
         (
             ExitCode::from(2),
             true,
-            "Usage: friday decisions remember \"<text>\" [--project <folder>] [--supersedes d-N] | list [--project <folder>] [--all] | revoke d-N [--project <folder>]".into(),
+            "Usage: friday decisions remember \"<text>\" [--project <folder>] [--supersedes d-N] | list [--project <folder>] [--all] | revoke d-N [--project <folder>] | suggest \"<text>\" [--project <folder>] | accept <candidate-id> | dismiss <candidate-id>".into(),
         )
     };
 
@@ -4816,6 +4852,158 @@ fn decisions_cmd_in(
                     ExitCode::SUCCESS,
                     false,
                     format!("Revoked {} in {pname}.", res.id),
+                ),
+                Err(dec::DecisionError::Disabled) => (
+                    ExitCode::SUCCESS,
+                    false,
+                    "The decisions journal is turned off (friday feature decisions on).".into(),
+                ),
+                Err(e) => (ExitCode::FAILURE, true, format!("{e}")),
+            }
+        }
+        Some("suggest") => {
+            let mut project_arg: Option<String> = None;
+            let mut session_arg: Option<String> = None;
+            let mut words: Vec<String> = Vec::new();
+            let mut literal = false;
+            let mut i = 1;
+            while i < args.len() {
+                let a = &args[i];
+                if !literal && a == "--" {
+                    literal = true;
+                    i += 1;
+                    continue;
+                }
+                if !literal {
+                    match take_flag_value(args, &mut i, "--project") {
+                        Ok(Some(v)) => {
+                            project_arg = Some(v.to_string());
+                            i += 1;
+                            continue;
+                        }
+                        Ok(None) => {}
+                        Err(e) => return (ExitCode::from(2), true, e),
+                    }
+                    match take_flag_value(args, &mut i, "--session") {
+                        Ok(Some(v)) => {
+                            session_arg = Some(v.to_string());
+                            i += 1;
+                            continue;
+                        }
+                        Ok(None) => {}
+                        Err(e) => return (ExitCode::from(2), true, e),
+                    }
+                    if a.starts_with('-') {
+                        return (ExitCode::from(2), true, format!("Unknown option: {a}"));
+                    }
+                }
+                words.push(a.clone());
+                i += 1;
+            }
+
+            let text = words.join(" ");
+            if text.trim().is_empty() {
+                return usage();
+            }
+            if !cards_on {
+                return (ExitCode::SUCCESS, false, String::new());
+            }
+
+            let explicit = match project_arg.as_deref() {
+                Some(p) => match friday_mobile::project::resolve_arg(dir, workspaces, cwd, Some(p))
+                {
+                    Ok(folder) => Some(folder),
+                    Err(_) => return (ExitCode::SUCCESS, false, String::new()),
+                },
+                None => None,
+            };
+            let sess = session_arg.as_deref().unwrap_or(session_id);
+            let cand = dc::suggest_dry_run_in(
+                dir,
+                workspaces,
+                &text,
+                explicit.as_deref(),
+                Some(cwd),
+                sess,
+                private_mode,
+                now,
+                enabled,
+                cards_on,
+            );
+            (ExitCode::SUCCESS, false, cand.unwrap_or_default())
+        }
+        Some("accept") => {
+            if !cards_on {
+                return (
+                    ExitCode::SUCCESS,
+                    false,
+                    "Decision cards are turned off (friday feature decision-cards on).".into(),
+                );
+            }
+            if args.len() != 2 || args[1].starts_with('-') {
+                return usage();
+            }
+            match dc::accept_if_enabled(dir, &args[1], now, enabled, cards_on) {
+                Ok(res) => {
+                    let mut lines = Vec::new();
+                    let head = if res.remember.created {
+                        format!(
+                            "Remembered {} for {}: {}",
+                            res.remember.decision.id, res.project_name, res.remember.decision.text
+                        )
+                    } else {
+                        format!(
+                            "Already remembered {} for {}: {}",
+                            res.remember.decision.id, res.project_name, res.remember.decision.text
+                        )
+                    };
+                    lines.push(head);
+                    if !res.remember.related.is_empty() {
+                        lines.push(format!(
+                            "Related active decisions in {} (not superseded; pass --supersedes <id> to supersede):",
+                            res.project_name
+                        ));
+                        for d in &res.remember.related {
+                            lines.push(format!(
+                                "  {}  {}  ({}, {})",
+                                d.id,
+                                d.text,
+                                dec::format_age(d.age_secs),
+                                d.provenance
+                            ));
+                        }
+                    }
+                    (ExitCode::SUCCESS, false, lines.join("\n"))
+                }
+                Err(dec::DecisionError::Disabled) => (
+                    ExitCode::SUCCESS,
+                    false,
+                    "The decisions journal is turned off (friday feature decisions on).".into(),
+                ),
+                Err(e) => (ExitCode::FAILURE, true, format!("{e}")),
+            }
+        }
+        Some("dismiss") => {
+            if !cards_on {
+                return (
+                    ExitCode::SUCCESS,
+                    false,
+                    "Decision cards are turned off (friday feature decision-cards on).".into(),
+                );
+            }
+            if args.len() != 2 || args[1].starts_with('-') {
+                return usage();
+            }
+            match dc::dismiss_if_enabled(dir, &args[1], enabled, cards_on) {
+                Ok(res) if res.already_dismissed => (
+                    ExitCode::SUCCESS,
+                    false,
+                    format!("Already dismissed {}.", res.candidate_id),
+                ),
+                Ok(res) => (
+                    ExitCode::SUCCESS,
+                    false,
+                    format!("Dismissed {}.", res.candidate_id),
                 ),
                 Err(dec::DecisionError::Disabled) => (
                     ExitCode::SUCCESS,
@@ -6376,6 +6564,185 @@ mod tests {
         assert_eq!(code, std::process::ExitCode::SUCCESS);
         assert!(!is_err);
         assert!(off_msg.contains("decisions"), "{off_msg}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn decisions_suggest_is_dry_run_and_accept_dismiss_wire_through_journal() {
+        let root = std::env::temp_dir().join(format!("friday-ctl-dc-{}", uuid::Uuid::new_v4()));
+        let state = root.join("state");
+        let ws = root.join("ws");
+        let proj = root.join("project-atlas");
+        let ambig = root.join("unknown");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&ambig).unwrap();
+
+        let answer = format!(
+            "<!-- friday answer -->\n# q\n\n_2026-12-01 10:00_\n\n_project: {}_\n\nA\n\n---\n\n",
+            proj.display()
+        );
+        std::fs::write(state.join("answers.md"), answer).unwrap();
+
+        // Dry-run suggest prints candidate without writing any state file.
+        let (code, is_err, msg) = decisions_cmd_with(
+            &state,
+            &ws,
+            &proj,
+            &[
+                "suggest".into(),
+                "We'll go with SQLite for local state.".into(),
+            ],
+            1_000,
+            true,
+            true,
+            false,
+            "sess-1",
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert_eq!(msg, "We'll go with SQLite for local state.");
+        assert!(!friday_mobile::decision_cards::file(&state).exists());
+        assert!(!friday_mobile::interrupt_budget::file(&state).exists());
+        assert!(!friday_mobile::decisions::dir(&state).exists());
+
+        // Unresolved project, switch off, private mode -> prints nothing.
+        let (_, _, none_ambig) = decisions_cmd_with(
+            &state,
+            &ws,
+            &ambig,
+            &["suggest".into(), "We'll go with SQLite.".into()],
+            1_000,
+            true,
+            true,
+            false,
+            "sess-1",
+        );
+        assert!(none_ambig.is_empty());
+
+        let (_, _, none_off) = decisions_cmd_with(
+            &state,
+            &ws,
+            &proj,
+            &["suggest".into(), "We'll go with SQLite.".into()],
+            1_000,
+            true,
+            false,
+            false,
+            "sess-1",
+        );
+        assert!(none_off.is_empty());
+
+        let (_, _, none_priv) = decisions_cmd_with(
+            &state,
+            &ws,
+            &proj,
+            &["suggest".into(), "We'll go with SQLite.".into()],
+            1_000,
+            true,
+            true,
+            true,
+            "sess-1",
+        );
+        assert!(none_priv.is_empty());
+
+        // Stage candidate via offer_if_enabled, then accept via CLI with provenance.
+        let cand = friday_mobile::decision_cards::offer_if_enabled(
+            &state,
+            &ws,
+            Some(&proj),
+            None,
+            "We'll go with SQLite for local state.",
+            Some("goal-77"),
+            "sess-1",
+            false,
+            1_000,
+            true,
+            true,
+        )
+        .unwrap();
+
+        let (code, is_err, msg) = decisions_cmd_with(
+            &state,
+            &ws,
+            &proj,
+            &["accept".into(), cand.id.clone()],
+            1_010,
+            true,
+            true,
+            false,
+            "sess-1",
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(msg.contains("Remembered d-1 for project-atlas:"), "{msg}");
+
+        // Idempotent repeat accept.
+        let (code, is_err, msg2) = decisions_cmd_with(
+            &state,
+            &ws,
+            &proj,
+            &["accept".into(), cand.id.clone()],
+            1_020,
+            true,
+            true,
+            false,
+            "sess-1",
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(msg2.contains("Already remembered d-1"), "{msg2}");
+
+        let pid = friday_mobile::decisions::project_id(&proj).unwrap();
+        let active =
+            friday_mobile::decisions::list_if_enabled(&state, &pid, false, 1_030, true).unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].provenance, "ask:goal-77");
+
+        // Stage second candidate after cooldown, dismiss via CLI, and verify suppression.
+        let cand2 = friday_mobile::decision_cards::offer_if_enabled(
+            &state,
+            &ws,
+            Some(&proj),
+            None,
+            "Let's go with Quickshell.",
+            Some("goal-88"),
+            "sess-2",
+            false,
+            1_000 + friday_mobile::decision_cards::COOLDOWN_SECS,
+            true,
+            true,
+        )
+        .unwrap();
+        let (code, is_err, dmsg) = decisions_cmd_with(
+            &state,
+            &ws,
+            &proj,
+            &["dismiss".into(), cand2.id.clone()],
+            5_000,
+            true,
+            true,
+            false,
+            "sess-2",
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(dmsg.contains("Dismissed"), "{dmsg}");
+
+        let (_, _, suppressed) = decisions_cmd_with(
+            &state,
+            &ws,
+            &proj,
+            &["suggest".into(), "Let's go with Quickshell.".into()],
+            10_000,
+            true,
+            true,
+            false,
+            "sess-3",
+        );
+        assert!(suppressed.is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -214,7 +214,7 @@ Autonomous Agent & Cognitive Loop:
   friday mission "<goal>" [--until 7d] [--every 3h] [--plan] [--done-when <text>] [--folders a,b] [--max-steps N] [--max-tokens N]  A goal FRIDAY keeps working on for days, with notes (friday mission list, notes <id>, say <id> <change>, done <id>, card <id>, consent <id> web-search|screen-text|off)
   friday presence                  What FRIDAY thinks you are doing now: working in an app, on a call, away
   friday context [wrong <key>|not-now <key>|pin <folder|off>|pin-task <text|off>]  What I believe about your situation and where each belief comes from; mark one wrong, snooze or pin
-  friday decisions [remember "<text>"|list [--all]|revoke d-N]  Per-project decisions journal (local only; creates no tasks)
+  friday decisions [remember "<text>"|list [--all]|revoke d-N|suggest "<text>"|accept <id>|dismiss <id>]  Per-project decisions journal (local only; creates no tasks)
   friday project view [--project <folder>]  Where did we stop? Code, workspaces, decisions, open work and last ask for a project (local only)
   friday quiet hours <HH:MM-HH:MM>|off|status  Hold questions back every day between two times (never set by itself)
   friday quiet [on|off|toggle]     Quiet contract: the pet hides, no bubbles, no spoken answers (Super+Alt+Z)
@@ -7149,6 +7149,7 @@ walk-away-card|While linked, reports how many coding agents are running so your 
 trace|friday trace shows what one past ask sent, to whom (host only), byte sizes and stage timings (read-only, kept on this computer)
 auto-disable-features|If a feature that was working starts failing right after an update, turn that one feature off and say so once
 decisions|friday decisions remember, list and revoke keep a per-project append-only journal of decisions on this computer; saving one creates no task and authorizes nothing
+decision-cards|After an ask with a clear decision phrase (\"we'll go with ...\"), optionally offer to remember it in the project's decisions journal; never saves without your click, at most once per session and 60 minutes apart
 uninstall-report|friday uninstall shows what FRIDAY keeps and the commands to export, remove the program, or delete your data"
 friday_features_file() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/friday/features-off"; }
 # friday_feature_on <name>: on unless switched off.
@@ -7306,7 +7307,7 @@ FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-
 # Never a safety or privacy switch, never trust, autonomy or a hard stop. Never the notices that
 # tell you what FRIDAY did unasked or owes you (tell-as-it-happens, promises, continuity-note):
 # acting without telling is not quiet, it is silent.
-FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
+FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer decision-cards suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
 
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
 # What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, ai-companion, simple-mode, quiet-preset and secure-boot also need their own flag file.
