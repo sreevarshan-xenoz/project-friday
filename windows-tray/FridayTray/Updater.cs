@@ -53,11 +53,12 @@ internal static class Updater
     /// what went wrong, or null.</summary>
     public static async Task<string?> InstallAsync(Release r, Paths? keepIn = null, Action<string>? progress = null, string? startCommand = null, Paths? settingsPaths = null)
     {
+        // A folder of its own each time: nothing else can have put a file there.
+        var dir = Path.Combine(Path.GetTempPath(), "friday-update-" + Guid.NewGuid().ToString("N"));
+        var keepDir = false;
         try
         {
             using var http = Http(TimeSpan.FromMinutes(10));
-            // A folder of its own each time: nothing else can have put a file there.
-            var dir = Path.Combine(Path.GetTempPath(), "friday-update-" + Guid.NewGuid().ToString("N"));
             var (path, problem) = await FetchAsync(http, r, dir);
             if (path is null)
                 return problem;
@@ -69,10 +70,7 @@ internal static class Updater
                 if (decision.LogLine is not null)
                     LogPreflight(activePaths, decision.LogLine);
                 if (decision.Outcome == PreflightOutcome.Block)
-                {
-                    StagedUpdatePreflight.CleanupDirectory(dir);
                     return decision.UserReason ?? $"FRIDAY {r.Version} failed the pre-install check.";
-                }
             }
             if (keepIn is not null)
                 await KeepForRollbackAsync(http, keepIn, r, path);
@@ -83,11 +81,16 @@ internal static class Updater
             var script = Path.Combine(dir, "install.cmd");
             await File.WriteAllTextAsync(script, UpdateInstall.Script(path, startCommand ?? $"start \"\" \"{Environment.ProcessPath}\""));
             Process.Start(new ProcessStartInfo("cmd.exe") { ArgumentList = { "/c", script }, UseShellExecute = false, CreateNoWindow = true });
+            keepDir = true;
             return null;
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
             return e.Message;
+        }
+        finally
+        {
+            UpdateInstall.CleanupIfIncomplete(dir, keepDir);
         }
     }
 

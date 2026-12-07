@@ -24,4 +24,25 @@ public class UpdateInstallTests
         // No branch on the installer's exit code: a failed install still brings the old FRIDAY back.
         Assert.DoesNotContain(lines, l => l.StartsWith("if "));
     }
+
+    [Fact]
+    public void CleanupIfIncomplete_deletes_dir_only_when_install_did_not_start()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "friday-update-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "SHA256SUMS"), "abc");
+
+            Assert.True(UpdateInstall.CleanupIfIncomplete(dir, installStarted: true));
+            Assert.True(Directory.Exists(dir));
+
+            Assert.True(UpdateInstall.CleanupIfIncomplete(dir, installStarted: false));
+            Assert.False(Directory.Exists(dir));
+        }
+        finally
+        {
+            StagedUpdatePreflight.CleanupDirectory(dir);
+        }
+    }
 }

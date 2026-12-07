@@ -254,4 +254,10 @@ public class StagedUpdatePreflightTests
         Assert.False(Directory.Exists(root));
         Assert.True(StagedUpdatePreflight.CleanupDirectory(root));
     }
+
+    [Fact]
+    public void TotalTimeout_exceeds_smoke_loop_budget()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(120), StagedUpdatePreflight.TotalTimeout);
+    }
 }
