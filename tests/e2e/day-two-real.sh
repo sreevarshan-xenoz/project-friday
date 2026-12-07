@@ -102,6 +102,11 @@ if ! dec_err=$(day_two_seed_decisions "$PROJ_A" "$PROJ_B" "${real_env[@]}" "$CTL
   echo "day-two-real: decision setup failed: $dec_err" >&2
   exit 1
 fi
+# The test profile is synthetic, so it may use the fast free models that can keep
+# prompts: this is the explicit, one-time choice the app asks for at install.
+if [[ "${DAY_TWO_FREE_TRAIN:-yes}" == yes ]]; then
+  "${real_env[@]}" "$CTL_BIN" free-models-train yes >/dev/null 2>&1 || true
+fi
 stop_daemon
 
 ASK="Friday, let's continue where we stopped. What did we decide and what is left?"
