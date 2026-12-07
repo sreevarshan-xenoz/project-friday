@@ -80,6 +80,7 @@ On both: 102 of 227.
 | forget-everywhere | yes | yes |  |
 | free-tiers | yes | yes |  |
 | free-tiers-everywhere | yes | yes |  |
+| free-training-ok | yes | yes |  |
 | friday-check | yes | - | not on Windows yet |
 | getting-to-know | yes | - | not on Windows yet |
 | guard | yes | yes |  |

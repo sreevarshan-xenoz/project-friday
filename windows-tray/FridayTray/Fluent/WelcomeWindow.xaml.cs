@@ -28,7 +28,8 @@ public partial class WelcomeWindow : Window
     public bool IsClosed { get; private set; }
 
     public WelcomeWindow(IReadOnlyDictionary<AskKind, string> keys, Action chooseProvider, Action openSettings, Action tryIt, Action? connectBrowser = null,
-        IReadOnlyList<FirstHourRow>? firstHour = null, Action<string>? askWith = null, Action? skipFirstHour = null)
+        IReadOnlyList<FirstHourRow>? firstHour = null, Action<string>? askWith = null, Action? skipFirstHour = null,
+        bool showFreeTrainingPrompt = false, Func<FreeTrainingPromptButton, Task<bool>>? chooseFreeTraining = null, Action? decideLaterFreeTraining = null)
     {
         InitializeComponent();
         string Key(AskKind k, string fallback) => keys.TryGetValue(k, out var l) ? l : fallback;
@@ -38,6 +39,9 @@ public partial class WelcomeWindow : Window
 
         if (firstHour is { Count: > 0 } && askWith is not null)
             BuildFirstHour(firstHour, askWith, skipFirstHour);
+
+        if (showFreeTrainingPrompt)
+            BuildFreeTraining(chooseFreeTraining, decideLaterFreeTraining);
 
         var provider = Pill("Choose my AI…", "Pill");
         provider.Click += (_, _) => chooseProvider();
@@ -92,6 +96,98 @@ public partial class WelcomeWindow : Window
         FirstHourCard.Visibility = Visibility.Visible;
     }
 
+    internal void HideFreeTrainingPrompt() => FreeTrainingCard.Visibility = Visibility.Collapsed;
+
+    /// <summary>One-time choice for keyless free models that may log or train on prompts (NO highlighted as the safe default).</summary>
+    private void BuildFreeTraining(Func<FreeTrainingPromptButton, Task<bool>>? choose, Action? decideLater)
+    {
+        var panel = new StackPanel();
+        panel.Children.Add(new TextBlock
+        {
+            Text = FreeTraining.PromptQuestion,
+            Style = (Style)FindResource("Body"),
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 13.5,
+            Foreground = Resource("Text"),
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = FreeTraining.Disclaimer,
+            Style = (Style)FindResource("Body"),
+            FontSize = 12.5,
+            LineHeight = 18,
+            Foreground = Resource("Subtext"),
+            Margin = new Thickness(0, 4, 0, 10),
+        });
+
+        var errorLine = new TextBlock
+        {
+            Style = (Style)FindResource("Body"),
+            FontSize = 12,
+            Foreground = Resource("Error"),
+            Visibility = Visibility.Collapsed,
+            Margin = new Thickness(0, 0, 0, 8),
+        };
+        panel.Children.Add(errorLine);
+
+        var row = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(-6, 0, 0, 0) };
+        var yesBtn = Pill(FreeTraining.YesButtonLabel, "Pill");
+        var noBtn = Pill(FreeTraining.NoButtonLabel, "PrimaryPill");
+        var laterBtn = Pill(FreeTraining.DecideLaterButtonLabel, "Pill");
+        foreach (var (b, label) in new[]
+        {
+            (yesBtn, FreeTraining.YesButtonLabel),
+            (noBtn, FreeTraining.NoButtonLabel),
+            (laterBtn, FreeTraining.DecideLaterButtonLabel),
+        })
+        {
+            b.Margin = new Thickness(6, 0, 0, 4);
+            AutomationProperties.SetName(b, label);
+            row.Children.Add(b);
+        }
+
+        async Task ApplyAsync(FreeTrainingPromptButton button)
+        {
+            yesBtn.IsEnabled = false;
+            noBtn.IsEnabled = false;
+            laterBtn.IsEnabled = false;
+            errorLine.Visibility = Visibility.Collapsed;
+            var ok = false;
+            try
+            {
+                ok = choose is null || await choose(button);
+            }
+            catch (Exception e)
+            {
+                errorLine.Text = e.Message;
+                ok = false;
+            }
+            if (ok)
+            {
+                FreeTrainingCard.Visibility = Visibility.Collapsed;
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(errorLine.Text))
+                errorLine.Text = "Couldn't save your choice. You can change this any time in Settings.";
+            errorLine.Visibility = Visibility.Visible;
+            yesBtn.IsEnabled = true;
+            noBtn.IsEnabled = true;
+            laterBtn.IsEnabled = true;
+        }
+
+        yesBtn.Click += async (_, _) => await ApplyAsync(FreeTrainingPromptButton.Yes);
+        noBtn.Click += async (_, _) => await ApplyAsync(FreeTrainingPromptButton.No);
+        laterBtn.Click += (_, _) =>
+        {
+            decideLater?.Invoke();
+            FreeTrainingCard.Visibility = Visibility.Collapsed;
+        };
+
+        panel.Children.Add(row);
+        FreeTrainingCard.Child = panel;
+        FreeTrainingCard.Visibility = Visibility.Visible;
+    }
+
     /// <summary>The card rises in; the orb springs up and starts to glow; then the words, then each key.</summary>
     private void Enter()
     {
@@ -119,7 +215,10 @@ public partial class WelcomeWindow : Window
             Motion.RiseIn(e, dy: 10, delayMs: delay, ms: 520);
             delay += 60;
         }
-        foreach (UIElement e in new UIElement[] { Tray, Note, Buttons })
+        var tail = FreeTrainingCard.Visibility == Visibility.Visible
+            ? new UIElement[] { Tray, Note, FreeTrainingCard, Buttons }
+            : new UIElement[] { Tray, Note, Buttons };
+        foreach (UIElement e in tail)
         {
             Motion.RiseIn(e, dy: 8, delayMs: delay, ms: 500);
             delay += 50;
