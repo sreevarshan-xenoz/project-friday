@@ -182,10 +182,7 @@ fn ensure_dir(path: &Path) -> std::io::Result<()> {
     }
 }
 
-fn read_records(path: &Path) -> Vec<Record> {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
+fn parse_records(raw: &str) -> Vec<Record> {
     raw.lines()
         .filter_map(|line| {
             let trimmed = line.trim();
@@ -195,6 +192,13 @@ fn read_records(path: &Path) -> Vec<Record> {
             serde_json::from_str::<Record>(trimmed).ok()
         })
         .collect()
+}
+
+fn read_records(path: &Path) -> Vec<Record> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    parse_records(&raw)
 }
 
 fn derive(records: Vec<Record>, now: i64) -> Vec<Decision> {
@@ -426,6 +430,35 @@ pub fn list_if_enabled(
     if !include_all {
         decisions.retain(Decision::is_active);
     }
+    Ok(decisions)
+}
+
+/// Read active decisions for a read-only view, distinguishing a missing or empty
+/// journal from one that exists on disk and cannot be parsed at all.
+pub fn active_for_view(
+    state_dir: &Path,
+    project_id: &str,
+    now: i64,
+) -> Result<Vec<Decision>, DecisionError> {
+    if !valid_project_id(project_id) {
+        return Err(DecisionError::InvalidInput(format!(
+            "Invalid project id: '{project_id}'."
+        )));
+    }
+    let path = file_for(state_dir, project_id);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = std::fs::read_to_string(&path)?;
+    let has_content = raw.lines().any(|l| !l.trim().is_empty());
+    let records = parse_records(&raw);
+    if has_content && records.is_empty() {
+        return Err(DecisionError::InvalidState(
+            "decisions journal is unreadable".to_string(),
+        ));
+    }
+    let mut decisions = derive(records, now);
+    decisions.retain(Decision::is_active);
     Ok(decisions)
 }
 

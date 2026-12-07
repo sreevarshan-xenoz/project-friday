@@ -2692,14 +2692,36 @@ fn publish_done(dir: &Path, agent: &str, failed: bool) {
     );
 }
 
-pub fn list(dir: &Path) -> Vec<Run> {
-    let mut runs: Vec<Run> = std::fs::read_dir(dir)
+/// One entry in `agents/*.json`, preserving filename and parse errors.
+pub struct RunEntry {
+    pub file_name: String,
+    pub run: Result<Run, ()>,
+}
+
+/// Scans `agents/*.json`, returning both parsed runs and unreadable entries.
+pub fn list_entries(dir: &Path) -> Vec<RunEntry> {
+    let mut entries: Vec<RunEntry> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| std::fs::read(e.path()).ok())
-        .filter_map(|b| serde_json::from_slice(&b).ok())
+        .map(|e| {
+            let file_name = e.file_name().to_string_lossy().into_owned();
+            let run = std::fs::read(e.path())
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Run>(&b).ok())
+                .ok_or(());
+            RunEntry { file_name, run }
+        })
+        .collect();
+    entries.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+    entries
+}
+
+pub fn list(dir: &Path) -> Vec<Run> {
+    let mut runs: Vec<Run> = list_entries(dir)
+        .into_iter()
+        .filter_map(|e| e.run.ok())
         .collect();
     runs.sort_by_key(|r| std::cmp::Reverse(r.started));
     runs
