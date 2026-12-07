@@ -11,8 +11,8 @@ nothing outside the user's profile.
 | `friday-ctl` in terminals (option, on) | the install folder is added to the user `PATH` |
 | Desktop shortcut (option, off) | `FRIDAY` on the desktop |
 | Read a window's text for screen questions (option, on) | on by default in the tray too; the tray menu turns it off (`FRIDAY_SCREEN_TEXT=0` in `friday.env`) |
-| State, answers, logs | `%LOCALAPPDATA%\friday` (kept on uninstall; Settings > Privacy > "My FRIDAY data" lists it and removes it) |
-| AI provider key | `%APPDATA%\friday\friday.env` (kept on uninstall) |
+| State, answers, logs | `%LOCALAPPDATA%\friday` (kept on uninstall unless `REMOVEDATA=1`; Settings > Privacy > "My FRIDAY data" lists it and removes it) |
+| AI provider key | `%APPDATA%\friday\friday.env` (kept on uninstall unless `REMOVEDATA=1`) |
 
 FRIDAY runs in the user's session, not as a Windows service. A service runs
 in session 0, where it can't see the desktop: it can't read UI Automation,
@@ -61,6 +61,7 @@ msiexec /i FRIDAY-<version>-x64.msi            # interactive: starts the tray wh
 msiexec /i FRIDAY-<version>-x64.msi /qn        # silent (CI, winget)
 & "$env:LOCALAPPDATA\Programs\FRIDAY\friday-tray.exe" --smoke   # daemon + host up, friday-ctl reaches it
 msiexec /x FRIDAY-<version>-x64.msi /qn
+msiexec /x FRIDAY-<version>-x64.msi /qn REMOVEDATA=1   # also remove %LOCALAPPDATA%\friday and %APPDATA%\friday
 ```
 
 CI (`windows-installer` job) does exactly this on every push: build, silent

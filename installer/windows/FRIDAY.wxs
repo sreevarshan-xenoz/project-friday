@@ -24,7 +24,8 @@
   "Start FRIDAY now" box on the last page is ticked,
     - closes the tray (and with it the daemon and host) before an upgrade
       or uninstall replaces its files.
-  User data in %LOCALAPPDATA%\friday and %APPDATA%\friday is left alone.
+  User data in %LOCALAPPDATA%\friday and %APPDATA%\friday is kept on
+  uninstall unless REMOVEDATA=1 is passed (never deleted on upgrade).
 
   Build: installer\windows\build.ps1 (wix build ... -bindpath stage=<dir>)
 -->
@@ -52,12 +53,16 @@
     <Property Id="ARPCOMMENTS" Value="Press a key, ask about what's on screen or selected, get an answer." />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/sreevarshan-xenoz/project-friday" />
     <Property Id="ARPNOMODIFY" Value="1" />
+    <!-- Opt-in user data deletion on real uninstall only (`msiexec /x ... REMOVEDATA=1`). -->
+    <Property Id="REMOVEDATA" Value="0" Secure="yes" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="FRIDAY" />
       </Directory>
     </StandardDirectory>
+    <StandardDirectory Id="AppDataFolder" />
+    <StandardDirectory Id="System64Folder" />
     <StandardDirectory Id="ProgramMenuFolder" />
     <StandardDirectory Id="DesktopFolder" />
 
@@ -164,5 +169,22 @@
     </UI>
     <CustomAction Id="LaunchTray" Directory="INSTALLFOLDER" ExeCommand="&quot;[INSTALLFOLDER]friday-tray.exe&quot;"
                   Return="asyncNoWait" Impersonate="yes" />
+
+    <!-- Delete %LOCALAPPDATA%\friday and %APPDATA%\friday only on an explicit
+         real uninstall with REMOVEDATA=1; runs as the user (no elevation). -->
+    <SetProperty Id="RemoveUserData"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /s /c &quot;if exist &quot;[LocalAppDataFolder]friday&quot; rd /s /q &quot;[LocalAppDataFolder]friday&quot; &amp; if exist &quot;[AppDataFolder]friday&quot; rd /s /q &quot;[AppDataFolder]friday&quot;&quot;"
+                 Sequence="execute" Before="RemoveUserData"
+                 Condition="REMOVEDATA = &quot;1&quot; AND REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    <CustomAction Id="RemoveUserData"
+                  BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="RemoveUserData" After="RemoveFiles"
+              Condition="REMOVEDATA = &quot;1&quot; AND REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
   </Package>
 </Wix>
