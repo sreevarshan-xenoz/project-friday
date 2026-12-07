@@ -5984,7 +5984,9 @@ fn session_from(
     sid: impl FnOnce() -> Option<String>,
 ) -> String {
     env.get("FRIDAY_SESSION")
-        .cloned()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
         .or_else(sid)
         .unwrap_or_else(|| "default".into())
 }
@@ -5995,7 +5997,15 @@ fn account_sid() -> Option<String> {
         .args(["/user", "/fo", "csv", "/nh"])
         .output()
         .ok()?;
-    parse_whoami_sid(&String::from_utf8_lossy(&out.stdout))
+    whoami_sid_from_output(&out)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn whoami_sid_from_output(out: &std::process::Output) -> Option<String> {
+    out.status
+        .success()
+        .then(|| parse_whoami_sid(&String::from_utf8_lossy(&out.stdout)))
+        .flatten()
 }
 
 #[cfg(not(windows))]
@@ -6006,14 +6016,12 @@ fn account_sid() -> Option<String> {
 /// `"HOST\\user","S-1-5-21-..."` (whoami /user /fo csv /nh) -> the SID.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn parse_whoami_sid(out: &str) -> Option<String> {
-    let sid = out
-        .lines()
-        .next()?
-        .rsplit(',')
-        .next()?
-        .trim()
-        .trim_matches('"');
-    sid.starts_with("S-1-").then(|| sid.to_string())
+    out.lines().find_map(|line| {
+        line.rsplit(',')
+            .map(|f| f.trim().trim_matches('"'))
+            .find(|f| f.starts_with("S-1-"))
+            .map(str::to_string)
+    })
 }
 
 #[cfg(windows)]
@@ -6201,6 +6209,14 @@ mod tests {
             super::session_from(&env, || Some("S-1-5-21-sid".into())),
             "S-1-5-21-sid"
         );
+        for blank in ["", "   ", "\t\n"] {
+            env.insert("FRIDAY_SESSION".to_string(), blank.to_string());
+            assert_eq!(
+                super::session_from(&env, || Some("S-1-5-21-sid".into())),
+                "S-1-5-21-sid"
+            );
+            assert_eq!(super::session_from(&env, || None), "default");
+        }
         env.insert("FRIDAY_SESSION".to_string(), "S-1-5-21-example".to_string());
         assert_eq!(
             super::session_from(&env, || Some("S-1-5-21-sid".into())),
@@ -6214,8 +6230,46 @@ mod tests {
             super::parse_whoami_sid("\"PC\\tester\",\"S-1-5-21-1-2-3-1001\"\r\n").as_deref(),
             Some("S-1-5-21-1-2-3-1001")
         );
+        assert_eq!(
+            super::parse_whoami_sid(
+                "\r\n\"User Name\",\"SID\"\r\n\"PC\\tester\",\"S-1-5-21-9-8-7-500\"\r\n"
+            )
+            .as_deref(),
+            Some("S-1-5-21-9-8-7-500")
+        );
         assert_eq!(super::parse_whoami_sid("ERROR: nope"), None);
         assert_eq!(super::parse_whoami_sid(""), None);
+    }
+
+    #[test]
+    fn whoami_sid_requires_successful_exit_status() {
+        #[cfg(unix)]
+        let status_from = |code: i32| {
+            use std::os::unix::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(code << 8)
+        };
+        #[cfg(windows)]
+        let status_from = |code: u32| {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(code)
+        };
+
+        let failed = std::process::Output {
+            status: status_from(1),
+            stdout: b"\"PC\\tester\",\"S-1-5-21-1-2-3-1001\"\r\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(super::whoami_sid_from_output(&failed), None);
+
+        let ok = std::process::Output {
+            status: status_from(0),
+            stdout: b"\"PC\\tester\",\"S-1-5-21-1-2-3-1001\"\r\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(
+            super::whoami_sid_from_output(&ok).as_deref(),
+            Some("S-1-5-21-1-2-3-1001")
+        );
     }
 
     #[test]

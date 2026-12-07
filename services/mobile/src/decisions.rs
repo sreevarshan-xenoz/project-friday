@@ -165,6 +165,7 @@ fn valid_project_id(project_id: &str) -> bool {
         && !project_id.contains('/')
         && !project_id.contains('\\')
         && !project_id.contains('\0')
+        && !project_id.contains(':')
 }
 
 fn ensure_dir(path: &Path) -> std::io::Result<()> {
@@ -881,6 +882,23 @@ mod tests {
         let active = list_if_enabled(&state, pid, false, 1_200, true).unwrap();
         assert_eq!(active.len(), 2);
 
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn invalid_project_ids_including_drive_colons_are_rejected() {
+        for bad in [
+            "", ".", "..", "a/b", "a\\b", "a\0b", "C:", "C:evil", "foo:bar",
+        ] {
+            assert!(!valid_project_id(bad), "expected rejection for {bad:?}");
+        }
+        assert!(valid_project_id("project-friday-1234abcd"));
+
+        let state = tmp_state();
+        assert!(matches!(
+            remember_if_enabled(&state, "C:evil", "Use SQLite", None, None, 1_000, true),
+            Err(DecisionError::InvalidInput(_))
+        ));
         let _ = std::fs::remove_dir_all(&state);
     }
 }

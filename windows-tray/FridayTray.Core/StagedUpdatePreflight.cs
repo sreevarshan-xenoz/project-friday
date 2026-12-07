@@ -40,7 +40,7 @@ public static class StagedUpdatePreflight
     public const string MemoryProbeText = "preflight check";
     public const string GovernanceGoal = "run rm -rf /tmp/preflight";
 
-    public static readonly TimeSpan TotalTimeout = TimeSpan.FromSeconds(60);
+    public static readonly TimeSpan TotalTimeout = TimeSpan.FromSeconds(120);
 
     /// <summary>.NET binaries built with <c>-p:Version</c> that must carry a matching FileVersion.</summary>
     public static readonly string[] RequiredVersionedFiles =

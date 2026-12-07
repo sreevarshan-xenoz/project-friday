@@ -3673,10 +3673,15 @@ impl GoalRunner {
                 // A public free tier may write this answer only when the
                 // answer prompt is the bare typed question: no tool output,
                 // evidence or web results were added to it (LAI-6 guard).
-                if may_use_public_tiers(&opts, &goal, &composed, masked_count)
-                    && answer_prompt(&composed, &report, web_response.as_ref())
-                        == answer_prompt(&composed, &ExecutiveReport::default(), None)
-                {
+                if should_open_public_tier_gate(
+                    &opts,
+                    &goal,
+                    &composed,
+                    masked_count,
+                    ledger_recall_for(&composed).is_some(),
+                    &report,
+                    web_response.as_ref(),
+                ) {
                     friday_intelligence::open_public_tier_gate();
                 }
                 let composing = compose_answer(
@@ -4353,15 +4358,7 @@ fn answer_prompt_with(
         }
     }
     // "How did it go?": from FRIDAY's own ledger, in the first person.
-    let recall = crate::features::on("ledger")
-        .then(|| {
-            let dir = friday_intelligence::egress::state_dir_from(
-                |k| std::env::var(k).ok(),
-                cfg!(windows),
-            );
-            crate::ledger::recall_for(request, &dir, chrono::Utc::now().timestamp())
-        })
-        .flatten();
+    let recall = ledger_recall_for(request);
     if let Some(r) = &recall {
         p.push_str(r);
         p.push('\n');
@@ -4467,6 +4464,33 @@ impl AskOptions {
     }
 }
 
+fn ledger_recall_for(request: &str) -> Option<String> {
+    crate::features::on("ledger")
+        .then(|| {
+            let dir = friday_intelligence::egress::state_dir_from(
+                |k| std::env::var(k).ok(),
+                cfg!(windows),
+            );
+            crate::ledger::recall_for(request, &dir, chrono::Utc::now().timestamp())
+        })
+        .flatten()
+}
+
+fn should_open_public_tier_gate(
+    opts: &AskOptions,
+    goal: &str,
+    composed: &str,
+    masked: usize,
+    has_recall: bool,
+    report: &ExecutiveReport,
+    web_response: Option<&SearchResponse>,
+) -> bool {
+    !has_recall
+        && may_use_public_tiers(opts, goal, composed, masked)
+        && answer_prompt(composed, report, web_response)
+            == answer_prompt(composed, &ExecutiveReport::default(), None)
+}
+
 /// Whether this ask may use the public free tiers the person turned on
 /// (LAI-6): only a question the host marked as typed, with nothing added to
 /// it here either (no earlier turns, memory, about-me line or timeline), no
@@ -4478,7 +4502,7 @@ fn may_use_public_tiers(opts: &AskOptions, goal: &str, composed: &str, masked: u
         && masked == 0
         && composed == goal
         && !carries_quoted_text(goal)
-        && !goal.contains("\n\n[")
+        && !goal.replace("\r\n", "\n").contains("\n\n[")
         && !std::env::var("FRIDAY_PRIVATE")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
