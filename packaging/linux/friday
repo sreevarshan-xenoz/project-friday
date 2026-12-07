@@ -214,6 +214,7 @@ Autonomous Agent & Cognitive Loop:
   friday mission "<goal>" [--until 7d] [--every 3h] [--plan] [--done-when <text>] [--folders a,b] [--max-steps N] [--max-tokens N]  A goal FRIDAY keeps working on for days, with notes (friday mission list, notes <id>, say <id> <change>, done <id>, card <id>, consent <id> web-search|screen-text|off)
   friday presence                  What FRIDAY thinks you are doing now: working in an app, on a call, away
   friday context [wrong <key>|not-now <key>|pin <folder|off>|pin-task <text|off>]  What I believe about your situation and where each belief comes from; mark one wrong, snooze or pin
+  friday decisions [remember "<text>"|list [--all]|revoke d-N]  Per-project decisions journal (local only; creates no tasks)
   friday quiet hours <HH:MM-HH:MM>|off|status  Hold questions back every day between two times (never set by itself)
   friday quiet [on|off|toggle]     Quiet contract: the pet hides, no bubbles, no spoken answers (Super+Alt+Z)
   friday budget                    How many proactive notices FRIDAY sent this hour and today, and what is muted
@@ -7146,6 +7147,7 @@ arrive-card|When your paired phone reconnects after being away, the summary coun
 walk-away-card|While linked, reports how many coding agents are running so your paired phone can show one quiet card after you step away (off: nothing is reported)
 trace|friday trace shows what one past ask sent, to whom (host only), byte sizes and stage timings (read-only, kept on this computer)
 auto-disable-features|If a feature that was working starts failing right after an update, turn that one feature off and say so once
+decisions|friday decisions remember, list and revoke keep a per-project append-only journal of decisions on this computer; saving one creates no task and authorizes nothing
 uninstall-report|friday uninstall shows what FRIDAY keeps and the commands to export, remove the program, or delete your data"
 friday_features_file() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/friday/features-off"; }
 # friday_feature_on <name>: on unless switched off.
@@ -10587,6 +10589,10 @@ In three to five short lines say what you would look at, what you might change (
   context)
     shift
     exec friday-ctl context "$@"
+    ;;
+  decisions)
+    shift
+    exec friday-ctl decisions "$@"
     ;;
   wallpaper)
     shift; friday_wallpaper "$@"; exit $?

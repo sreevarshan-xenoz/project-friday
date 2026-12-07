@@ -51,6 +51,47 @@ pub fn resolve(state_dir: &Path, workspaces: &Path, goal: &str) -> Option<PathBu
     resolve_named(state_dir, workspaces, goal).or_else(|| pinned(state_dir))
 }
 
+/// The one known project a folder belongs to (checked at its git top first
+/// so a subdirectory still matches the repository, then by exact path, exact
+/// folder name, or [`resolve`]). Returns `None` when unknown or ambiguous.
+pub fn resolve_folder(state_dir: &Path, workspaces: &Path, folder: &Path) -> Option<PathBuf> {
+    let now = chrono::Local::now().timestamp();
+    let candidate = crate::workspace::git_top(&folder.to_string_lossy())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| folder.to_path_buf());
+    let cand_canon = std::fs::canonicalize(&candidate).ok();
+    let cand_name = crate::thoughts::project_name(&candidate.to_string_lossy()).to_lowercase();
+
+    let known: Vec<String> = known_folders(state_dir, workspaces)
+        .into_iter()
+        .filter(|f| !corrected(state_dir, f, now))
+        .collect();
+
+    if let Some(exact) = known.iter().rev().find(|f| {
+        let p = Path::new(f.as_str());
+        p == candidate
+            || cand_canon
+                .as_ref()
+                .is_some_and(|c| std::fs::canonicalize(p).ok().as_ref() == Some(c))
+    }) {
+        return Some(PathBuf::from(exact));
+    }
+
+    if !cand_name.is_empty() && cand_name != "." && cand_name != ".." {
+        if let Some(newest) = known
+            .iter()
+            .rev()
+            .find(|f| crate::thoughts::project_name(f).to_lowercase() == cand_name)
+        {
+            return Some(PathBuf::from(newest));
+        }
+    }
+
+    let cand_str = candidate.to_string_lossy();
+    let name = crate::thoughts::project_name(&cand_str);
+    resolve(state_dir, workspaces, name)
+}
+
 /// The folder the person pinned by hand (`friday context pin`), used when
 /// an ask names no project (switch: context-card).
 fn pinned(state_dir: &Path) -> Option<PathBuf> {
