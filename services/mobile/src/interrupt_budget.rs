@@ -39,6 +39,7 @@ pub const KINDS: &[&str] = &[
     "unit-watch",
     "crash-watch",
     "routine-offer",
+    "decision-card",
     "pet",
     "stall",
 ];
@@ -114,6 +115,18 @@ impl Budget {
         let before = self.muted.len();
         self.muted.retain(|k| k != kind.trim());
         self.muted.len() != before
+    }
+
+    /// Ask whether a call may notify at `now` without mutating counts.
+    pub fn can_allow_tagged(&self, kind: &str, exempt: bool, now: i64) -> bool {
+        if exempt || is_exempt(kind) {
+            return true;
+        }
+        if self.is_muted(kind) {
+            return false;
+        }
+        let (hour, day) = self.counts(now);
+        hour < HOUR_CAP && day < DAY_CAP
     }
 
     /// Ask whether a call may notify at `now`. Exempt calls always return
@@ -193,6 +206,25 @@ fn load_or_heal(state_dir: &Path) -> Result<Budget, ()> {
             Err(())
         }
     }
+}
+
+/// Dry-run check of the shared interruption budget in `state_dir` for `kind`
+/// at `now` without recording a notice or modifying `interrupt-budget.json`.
+pub fn can_allow(state_dir: &Path, kind: &str, now: i64) -> bool {
+    if is_exempt(kind) || !crate::features::on("interrupt-budget") {
+        return true;
+    }
+    let _guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = file(state_dir);
+    let budget = match std::fs::read(&path) {
+        Ok(bytes) => match serde_json::from_slice::<Budget>(&bytes) {
+            Ok(b) => b,
+            Err(_) => return false,
+        },
+        Err(e) if e.kind() == ErrorKind::NotFound => Budget::default(),
+        Err(_) => return false,
+    };
+    budget.can_allow_tagged(kind, false, now)
 }
 
 /// Check the shared interruption budget in `state_dir` for `kind` at `now`.

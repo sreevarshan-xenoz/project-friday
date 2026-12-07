@@ -23,6 +23,7 @@ crash-watch not on Windows yet
 daemon-watchdog not on Windows yet
 daily-report not on Windows yet
 data-removal in the tray list only (Linux has friday uninstall --purge)
+decision-cards not on Windows yet
 decisions not on Windows yet
 desktop-pet not on Windows yet
 desktop-widgets not on Windows yet

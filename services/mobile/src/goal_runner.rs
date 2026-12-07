@@ -3227,7 +3227,11 @@ impl GoalRunner {
         // The project is picked once here and used again for lessons after
         // the answer (when answers.md has grown, so a second pick could differ).
         let ctx_start = std::time::Instant::now();
-        let (recalled, project): (Vec<String>, Option<String>) = {
+        let (recalled, project, project_dir): (
+            Vec<String>,
+            Option<String>,
+            Option<std::path::PathBuf>,
+        ) = {
             let exec = self.executive.lock().await;
             let hits: Vec<CognitiveEpisode> = match &self.journal {
                 Some(journal) => journal.recall(&goal, MEMORY_RECALL_LIMIT),
@@ -3367,7 +3371,7 @@ impl GoalRunner {
                     project.as_deref(),
                 ));
             }
-            (lines, project)
+            (lines, project, project_dir)
         };
         // What the person asked FRIDAY to remember goes with every ask.
         let mut recalled = recalled;
@@ -4031,6 +4035,25 @@ impl GoalRunner {
                 .bus
                 .publish(Event::new("goal.completed", "planner", payload))
                 .await;
+            if !opts.scheduled {
+                if let Some(state_dir) = self.timeline.as_deref() {
+                    let ask_text = friday_goal_execution::planning::goal_segment(&goal);
+                    let ws_dir = self.workspaces_dir();
+                    let cwd_path = opts.cwd.as_deref().map(std::path::Path::new);
+                    let now = chrono::Local::now().timestamp();
+                    crate::decision_cards::maybe_deliver_for_goal(
+                        state_dir,
+                        &ws_dir,
+                        project_dir.as_deref(),
+                        cwd_path,
+                        ask_text,
+                        &id,
+                        &session_id,
+                        self.private_mode,
+                        now,
+                    );
+                }
+            }
         } else {
             let reason = report
                 .error

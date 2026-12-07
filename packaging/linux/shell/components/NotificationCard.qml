@@ -147,7 +147,11 @@ Rectangle {
           text: modelData.text || modelData.identifier
           primary: index === 0 && root.fromFriday
           implicitHeight: 28
-          onClicked: modelData.invoke()
+          onClicked: {
+            modelData.invoke();
+            if (root.fromFriday && (modelData.identifier === "accept" || modelData.identifier === "dismiss"))
+              Qt.callLater(() => Notifs.dismiss(root.notification));
+          }
         }
       }
     }
