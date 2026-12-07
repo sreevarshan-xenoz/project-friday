@@ -134,6 +134,13 @@ mod tests {
     }
 
     #[test]
+    fn fast_fail_chain_is_on_by_default_and_off_when_listed() {
+        assert!(on_in("", "", "fast-fail-chain"));
+        assert!(!on_in("fast-fail-chain\n", "", "fast-fail-chain"));
+        assert!(!on_in("", "x,fast-fail-chain", "fast-fail-chain"));
+    }
+
+    #[test]
     fn an_opt_in_feature_is_off_until_flagged() {
         let dir = std::env::temp_dir().join(format!("friday-optin-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

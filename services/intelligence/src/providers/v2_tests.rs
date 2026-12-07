@@ -449,6 +449,7 @@ async fn f1_a_failover_records_candidate_failure_and_serves_backup_deterministic
 
 #[tokio::test]
 async fn f1_a_repeated_death_opens_breaker_and_excludes_the_dead_provider() {
+    let env = super::features_off_for_test(None);
     // Single-provider fixture: every request attempts the dead provider,
     // so consecutive-failure counting is unconfounded.
     let mut fabric = InferenceFabric::new();
@@ -484,8 +485,18 @@ async fn f1_a_repeated_death_opens_breaker_and_excludes_the_dead_provider() {
         !cands.iter().any(|(m, _)| m.provider == "openrouter"),
         "an OPEN breaker must exclude the dead provider from candidates"
     );
-    // And a completion fails honestly WITHOUT attempting the provider:
-    // nothing served, no new CandidateFailure for the excluded provider.
+    // With fast-fail-chain on, an all-open fabric probes the soonest-to-cool-down
+    // provider once as HalfOpen instead of stranding the user.
+    assert!(fabric.complete("hi").await.is_err());
+    let d = fabric.last_decision().expect("audit recorded");
+    assert_eq!(d.served, None);
+    assert_eq!(d.failures.len(), 1);
+    assert_eq!(d.failures[0].provider, "openrouter");
+    drop(env);
+
+    // With fast-fail-chain off, a completion fails honestly WITHOUT attempting
+    // the provider when every provider is excluded.
+    let _off = super::features_off_for_test(Some("fast-fail-chain"));
     assert!(fabric.complete("hi").await.is_err());
     let d = fabric.last_decision().expect("audit recorded");
     assert_eq!(
