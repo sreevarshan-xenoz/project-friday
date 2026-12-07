@@ -425,7 +425,7 @@ internal sealed partial class SettingsWindow : FluentWindow
         yield return Caption("Features");
         foreach (var (name, what) in AppSettings.Features)
         {
-            if (name == SimpleMode.SwitchName)
+            if (name is SimpleMode.SwitchName or FreeTraining.SwitchName)
                 continue;
             if (name == QuietPreset.SwitchName)
             {
@@ -675,10 +675,110 @@ internal sealed partial class SettingsWindow : FluentWindow
         yield return Note("FRIDAY thinks with a language model. Free models work with no account; for anything private use your own key or account. Your key is stored only on this PC, in your profile.");
         yield return Row(Pill("Choose a provider and key…", SymbolRegular.Key24, primary: true), _do.ChooseProvider);
         yield return Row(Pill("Connect an account…", SymbolRegular.PersonAccounts24), _do.ConnectAccounts);
-        yield return Note("Model per job: name a model as provider/model (groq/llama-3.3-70b-versatile) and that job tries it first; the usual order covers it when it fails. Empty is automatic. The card under an answer names the model that gave it.");
         var env = EnvFile.Load(_install.Paths.EnvFile);
+        yield return FreeTrainingRow(env);
+        yield return Note("Model per job: name a model as provider/model (groq/llama-3.3-70b-versatile) and that job tries it first; the usual order covers it when it fails. Empty is automatic. The card under an answer names the model that gave it.");
         foreach (var (job, variable, what) in AppSettings.ModelJobs)
             yield return ModelPickRow(job, variable, what, env.GetValueOrDefault(variable, ""));
+    }
+
+    private UIElement FreeTrainingRow(IReadOnlyDictionary<string, string> env)
+    {
+        var current = FreeTraining.ReadLocal(_install.Paths, env);
+        var updating = false;
+        var toggle = new ToggleSwitch
+        {
+            IsChecked = FreeTraining.IsAllowed(current),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(16, 0, 0, 0),
+        };
+        AutomationProperties.SetName(toggle, "Allow free models that may train on prompts");
+
+        var stateText = StyledText(new TextBlock
+        {
+            Text = FreeTraining.DescribeState(current),
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 0),
+        }, "FontSizeSmall", "Text", "LineHeightSmall");
+
+        var disclaimerText = StyledText(new TextBlock
+        {
+            Text = FreeTraining.Disclaimer,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 0),
+        }, "FontSizeSmall", "Subtext", "LineHeightSmall");
+
+        var text = new StackPanel();
+        text.Children.Add(StyledText(new TextBlock
+        {
+            Text = "Allow free models that may train on prompts",
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+        }, "FontSizeBody", "Text"));
+        text.Children.Add(stateText);
+        text.Children.Add(disclaimerText);
+
+        async Task ApplyToggleAsync(bool allow)
+        {
+            if (updating)
+                return;
+            toggle.IsEnabled = false;
+            try
+            {
+                var (ok, output, _) = await Ctl.RunAsync(_install, FreeTraining.CtlArgsFor(allow), TimeSpan.FromSeconds(10));
+                if (!ok)
+                {
+                    updating = true;
+                    toggle.IsChecked = !allow;
+                    updating = false;
+                    var msg = string.IsNullOrWhiteSpace(output) ? "Could not update free model training setting." : output.Trim();
+                    MessageBox.Show(this, msg, "FRIDAY", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                var updated = FreeTraining.ParseStatus(output) ?? (allow ? FreeTrainingChoice.Yes : FreeTrainingChoice.No);
+                stateText.Text = FreeTraining.DescribeState(updated);
+                _do.RestartDaemon();
+                Said("Saved. FRIDAY restarted.");
+            }
+            catch (Exception e)
+            {
+                updating = true;
+                toggle.IsChecked = !allow;
+                updating = false;
+                MessageBox.Show(this, e.Message, "FRIDAY", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            finally
+            {
+                toggle.IsEnabled = true;
+            }
+        }
+
+        toggle.Checked += (_, _) => _ = ApplyToggleAsync(true);
+        toggle.Unchecked += (_, _) => _ = ApplyToggleAsync(false);
+
+        async Task RefreshStatusAsync()
+        {
+            var (ok, output, _) = await Ctl.RunAsync(_install, FreeTraining.StatusCtlArgs, TimeSpan.FromSeconds(5));
+            if (!ok || IsClosed || _current != "AI")
+                return;
+            if (FreeTraining.ParseStatus(output) is { } parsed)
+            {
+                updating = true;
+                toggle.IsChecked = FreeTraining.IsAllowed(parsed);
+                updating = false;
+                stateText.Text = FreeTraining.DescribeState(parsed);
+            }
+        }
+        _ = RefreshStatusAsync();
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(toggle, 1);
+        grid.Children.Add(text);
+        grid.Children.Add(toggle);
+        return Surface(grid);
     }
 
     private UIElement ProxyRow(IReadOnlyDictionary<string, string> env)
