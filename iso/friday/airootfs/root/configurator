@@ -44,6 +44,7 @@ GITHUB_USER=""
 GITHUB_BACKUP="false"
 FRIDAY_AI_PROVIDERS="" FRIDAY_AI_KEYS=""
 FRIDAY_LOCAL_ENGINE="" FRIDAY_LOCAL_BUDGET_MB="" FRIDAY_LOCAL_MODEL="" FRIDAY_LOCAL_LABEL=""
+FRIDAY_FREE_TRAIN="${FRIDAY_FREE_TRAIN:-later}"
 AUTOLOGIN="false"
 ENCRYPT="true"
 FRIDAY_AI_LABEL="OpenCode Zen free models (no key)"
@@ -853,6 +854,31 @@ step_ai() {
   friday_ok "$FRIDAY_AI_LABEL"
 }
 
+step_free_train() {
+  screen 9 "FREE AI MODELS"
+  friday_head "Free AI models"
+  local disclaimer
+  disclaimer=$(friday free-models-train disclaimer 2>/dev/null) \
+    || disclaimer="Free model providers may log your prompts and use them to improve their services. FRIDAY sends them only what you type, never when private mode is on. You can change this any time with \`friday free-models-train no\`."
+  friday_say "Allow fast keyless free models (like Kilo's router) that may log and train on your prompts?"
+  friday_note "  $disclaimer"
+  echo
+  local opt_yes="Yes (fast, recommended for most; free providers may use your prompts)"
+  local opt_no="No (slower named free models only)"
+  local opt_later="Decide later (stays unset)"
+  local default_opt="$opt_no"
+  [[ "$FRIDAY_FREE_TRAIN" == yes ]] && default_opt="$opt_yes"
+  local pick
+  pick=$(printf '%s\n' "$opt_yes" "$opt_no" "$opt_later" \
+    | gum choose --cursor="$FRIDAY_CURSOR" --height=4 --selected="$default_opt") || return 0
+  case "$pick" in
+    "$opt_yes") FRIDAY_FREE_TRAIN=yes ;;
+    "$opt_no")  FRIDAY_FREE_TRAIN=no ;;
+    *)          FRIDAY_FREE_TRAIN=later ;;
+  esac
+  friday_ok "Free AI models: $(friday_free_train_label)"
+}
+
 # Local AI: the engine, then how much of this computer it may use. The
 # numbers come from `friday local-ai` (friday-git is on the live ISO).
 step_local_ai() {
@@ -965,7 +991,8 @@ review() {
       "Git         $([[ -n "$GIT_NAME$GIT_EMAIL" ]] && echo "${GIT_NAME:-no name} <${GIT_EMAIL:-no email}>" || echo "not set")$([[ -n "$GITHUB_USER" ]] && echo " · GitHub $GITHUB_USER")$([[ $GITHUB_BACKUP == true ]] && echo " · backups to GitHub")" \
       "Allowed     $(friday_features_label)" \
       "Access      $(friday_access_label)" \
-      "AI          $FRIDAY_AI_LABEL"
+      "AI          $FRIDAY_AI_LABEL" \
+      "Free AI     $(friday_free_train_label)"
     echo
     if [[ "$INSTALL_MODE" == alongside ]]; then
       gum style --margin "0 0 0 $FRIDAY_INDENT" --foreground "$FRIDAY_SUCCESS" --bold \
@@ -976,7 +1003,7 @@ review() {
     echo
     case "$(gum choose --cursor="$FRIDAY_CURSOR" \
         "Install FRIDAY OS" "Change disk" "Change names" "Change password" \
-        "Change region" "Change desktop" "Change what FRIDAY may do" "Change accessibility" "Change apps" "Change git and backup" "Change AI" "Quit setup")" in
+        "Change region" "Change desktop" "Change what FRIDAY may do" "Change accessibility" "Change apps" "Change git and backup" "Change AI" "Change free AI models" "Quit setup")" in
       "Install FRIDAY OS")
         if [[ "$INSTALL_MODE" == alongside ]]; then
           gum confirm --default=false --affirmative="Install alongside" --negative="Back" \
@@ -1001,6 +1028,7 @@ review() {
       "Change apps") step_apps ;;
       "Change git and backup") screen 4; step_git ;;
       "Change AI") step_ai ;;
+      "Change free AI models") step_free_train ;;
       *) leave_menu "Nothing was written to disk." ;;
     esac
   done
@@ -1020,13 +1048,14 @@ step_features
 step_access
 step_apps
 step_ai
+step_free_train
 review
 
 friday_banner
 friday_say "Thanks, $USERNAME. I'll take it from here."
 sleep 1
 FRIDAY_HOSTNAME="$HOSTNAME"
-export INSTALL_MODE FRIDAY_SIZE_MB BOOT_DEFAULT BITLOCKER_ACK TARGET_DISK KEYBOARD HOSTNAME FRIDAY_HOSTNAME USERNAME PASSWORD TIMEZONE THEME SHELL_STYLE SHELL_PET SESSION SDDM_THEME FRIDAY_AI_PROVIDERS FRIDAY_AI_KEYS FRIDAY_LOCAL_ENGINE FRIDAY_LOCAL_BUDGET_MB FRIDAY_LOCAL_MODEL AUTOLOGIN ENCRYPT FEAT_DESKTOP FEAT_TASKS FEAT_APPNAME FEAT_SCREENTEXT FEAT_PHONE BROWSERS DEFAULT_BROWSER EDITORS AGENTS FILE_MANAGER TERMINAL_APP VIDEO_PLAYER IMAGE_VIEWER PDF_VIEWER MORE_APPS GIT_NAME GIT_EMAIL GITHUB_USER GITHUB_BACKUP A11Y_TEXT_SIZE A11Y_CONTRAST A11Y_MOTION A11Y_TRANSPARENCY A11Y_READER
+export INSTALL_MODE FRIDAY_SIZE_MB BOOT_DEFAULT BITLOCKER_ACK TARGET_DISK KEYBOARD HOSTNAME FRIDAY_HOSTNAME USERNAME PASSWORD TIMEZONE THEME SHELL_STYLE SHELL_PET SESSION SDDM_THEME FRIDAY_AI_PROVIDERS FRIDAY_AI_KEYS FRIDAY_LOCAL_ENGINE FRIDAY_LOCAL_BUDGET_MB FRIDAY_LOCAL_MODEL FRIDAY_FREE_TRAIN AUTOLOGIN ENCRYPT FEAT_DESKTOP FEAT_TASKS FEAT_APPNAME FEAT_SCREENTEXT FEAT_PHONE BROWSERS DEFAULT_BROWSER EDITORS AGENTS FILE_MANAGER TERMINAL_APP VIDEO_PLAYER IMAGE_VIEWER PDF_VIEWER MORE_APPS GIT_NAME GIT_EMAIL GITHUB_USER GITHUB_BACKUP A11Y_TEXT_SIZE A11Y_CONTRAST A11Y_MOTION A11Y_TRANSPARENCY A11Y_READER
 # The person confirmed erasing this disk (or adding FRIDAY next to what's on
 # it) on the review screen.
 if [[ "$INSTALL_MODE" == alongside ]]; then
