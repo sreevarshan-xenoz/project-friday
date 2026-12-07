@@ -106,20 +106,145 @@ pub fn open_public_tier_gate() {
     let _ = PUBLIC_GATE.try_with(|g| g.store(true, std::sync::atomic::Ordering::SeqCst));
 }
 
+/// Feature switch name for allowing free model providers that may log and
+/// train on prompts (opt-in, default OFF).
+pub const FREE_TRAINING_SWITCH: &str = "free-training-ok";
+
+/// Marker file created once the user makes an explicit choice (`yes` or `no`)
+/// so UIs can distinguish `unset` from `no`.
+pub const FREE_TRAINING_ASKED_MARKER: &str = "free-training-asked";
+
+/// Plain-words disclaimer shown when setting `free-models-train yes` or
+/// querying `free-models-train status`.
+pub const FREE_TRAINING_DISCLAIMER: &str = "Free model providers may log your prompts and use them to improve their services. FRIDAY sends them only what you type, never when private mode is on. You can change this any time with `friday free-models-train no`.";
+
+/// Three-state user choice for `free-models-may-train`:
+/// `Unset` (default; named `:free` models only), `Yes`, or `No`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FreeTrainingChoice {
+    Unset,
+    Yes,
+    No,
+}
+
+impl FreeTrainingChoice {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unset => "unset",
+            Self::Yes => "yes",
+            Self::No => "no",
+        }
+    }
+
+    pub fn allowed(self) -> bool {
+        matches!(self, Self::Yes)
+    }
+}
+
+pub(crate) fn config_dir() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")));
+    base.map(|d| d.join("friday"))
+}
+
 /// Whether one of FRIDAY's switches is on (`friday feature`): not listed in
 /// `features-off` in FRIDAY's config folder nor in `FRIDAY_FEATURES_OFF`
 /// (Windows); the same check as friday-mobile's. Read each time, so a switch
 /// counts from the next request.
 pub(crate) fn feature_on(name: &str) -> bool {
-    let dir = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")));
-    let file = dir
-        .and_then(|d| std::fs::read_to_string(d.join("friday").join("features-off")).ok())
+    let file = config_dir()
+        .and_then(|d| std::fs::read_to_string(d.join("features-off")).ok())
         .unwrap_or_default();
     let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
     !file.lines().any(|l| l.trim() == name) && !var.split(',').any(|v| v.trim() == name)
+}
+
+/// Read the tri-state `free-models-may-train` choice from `config_dir` and
+/// `FRIDAY_FEATURES_OFF`.
+pub fn free_training_choice_in(
+    config_dir: Option<&std::path::Path>,
+    features_off_var: &str,
+) -> FreeTrainingChoice {
+    let Some(dir) = config_dir else {
+        return FreeTrainingChoice::Unset;
+    };
+    let off_file = std::fs::read_to_string(dir.join("features-off")).unwrap_or_default();
+    let switch_enabled = !off_file.lines().any(|l| l.trim() == FREE_TRAINING_SWITCH)
+        && !features_off_var
+            .split(',')
+            .any(|v| v.trim() == FREE_TRAINING_SWITCH);
+    if switch_enabled && dir.join(FREE_TRAINING_SWITCH).is_file() {
+        FreeTrainingChoice::Yes
+    } else if dir.join(FREE_TRAINING_ASKED_MARKER).is_file() {
+        FreeTrainingChoice::No
+    } else {
+        FreeTrainingChoice::Unset
+    }
+}
+
+/// Read the tri-state `free-models-may-train` choice from FRIDAY's config dir.
+pub fn free_training_choice() -> FreeTrainingChoice {
+    let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
+    free_training_choice_in(config_dir().as_deref(), &var)
+}
+
+fn write_owner_only_marker(path: &std::path::Path) -> std::io::Result<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    opts.open(path)?;
+    Ok(())
+}
+
+/// Persist an explicit `free-models-may-train` choice (`true` = yes, `false` = no)
+/// in `config_dir`. Always creates the asked marker so UIs can tell `unset` from `no`.
+pub fn set_free_training_choice_in(
+    config_dir: &std::path::Path,
+    allow: bool,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(config_dir)?;
+    let flag = config_dir.join(FREE_TRAINING_SWITCH);
+    let asked = config_dir.join(FREE_TRAINING_ASKED_MARKER);
+    if allow {
+        let off = config_dir.join("features-off");
+        if let Ok(existing) = std::fs::read_to_string(&off) {
+            if existing.lines().any(|l| l.trim() == FREE_TRAINING_SWITCH) {
+                let kept: Vec<&str> = existing
+                    .lines()
+                    .filter(|l| l.trim() != FREE_TRAINING_SWITCH)
+                    .collect();
+                let updated = if kept.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}\n", kept.join("\n"))
+                };
+                let tmp = temp_sibling(&off);
+                let mut opts = std::fs::OpenOptions::new();
+                opts.write(true).create(true).truncate(true);
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+                {
+                    use std::io::Write;
+                    let mut f = opts.open(&tmp)?;
+                    f.write_all(updated.as_bytes())?;
+                }
+                std::fs::rename(&tmp, &off)?;
+            }
+        }
+        write_owner_only_marker(&flag)?;
+    } else if flag.exists() {
+        std::fs::remove_file(&flag)?;
+    }
+    write_owner_only_marker(&asked)?;
+    Ok(())
 }
 
 /// A listed public tier is kept out when it is turned off, when the
@@ -357,15 +482,11 @@ pub fn public_tiers_from_config() -> (
     std::collections::BTreeSet<String>,
     std::collections::BTreeSet<String>,
 ) {
-    let dir = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")));
-    let Some(dir) = dir else {
+    let Some(dir) = config_dir() else {
         return Default::default();
     };
     public_tiers_from_str(
-        &std::fs::read_to_string(dir.join("friday").join("public-providers")).unwrap_or_default(),
+        &std::fs::read_to_string(dir.join("public-providers")).unwrap_or_default(),
     )
 }
 
@@ -1820,6 +1941,9 @@ pub struct InferenceFabric {
     pub public: std::collections::BTreeSet<String>,
     /// Listed public tiers the person turned off: kept out even of typed asks.
     pub public_off: std::collections::BTreeSet<String>,
+    /// Whether the person explicitly opted in to free models that may keep/train
+    /// on prompts (`free-training-ok`). Default false (today's behaviour).
+    pub free_training_ok: bool,
 }
 
 impl InferenceFabric {
@@ -1857,6 +1981,7 @@ impl InferenceFabric {
             private_mode: false,
             public: std::collections::BTreeSet::new(),
             public_off: std::collections::BTreeSet::new(),
+            free_training_ok: false,
         }
     }
 
@@ -2171,7 +2296,7 @@ impl InferenceFabric {
             },
             _ => return false,
         };
-        let fresh = kilo_free_models(&json);
+        let fresh = kilo_free_models_for(&json, self.free_training_ok);
         if fresh.is_empty() {
             return false;
         }
@@ -2884,6 +3009,7 @@ impl InferenceFabric {
             fabric.set_private_mode(true);
         }
         (fabric.public, fabric.public_off) = public_tiers_from_config();
+        fabric.free_training_ok = free_training_choice().allowed();
         // apisfreellm.com is the last-resort fallback (owner, 2026-12-03): listed
         // unless the person turned it off (`!apisfreellm`), and always fenced to
         // a plain typed ask (see `fenced`), so it never sees a screen, selection,
@@ -3040,12 +3166,14 @@ impl InferenceFabric {
             }
         }
 
-        // Kilo AI gateway (OpenAI-compatible) — keyless fallback provider
-        // right after OpenCode Zen. Its free models need no auth, so FRIDAY can
-        // fall back to it without a key. KILO_API_KEY is optional (paid models /
-        // higher limits). Keyless latency is 3500 ms so Zen (3000 ms) is tried
-        // first, while user-keyed providers win over both. Allow disabling with
-        // FRIDAY_KILO=off.
+        // Kilo AI gateway (OpenAI-compatible) — keyless fallback provider.
+        // Its free models need no auth, so FRIDAY can fall back to it without a
+        // key. KILO_API_KEY is optional (paid models / higher limits). When
+        // `free-training-ok` is on, `kilo-auto/free` is allowed and keyless Kilo
+        // ranks first among automatic keyless providers (2800 ms, before Zen at
+        // 3000 ms, while user-keyed providers still win). Otherwise keyless
+        // latency is 3500 ms so Zen (3000 ms) is tried first. Allow disabling
+        // with FRIDAY_KILO=off.
         if !std::env::var("FRIDAY_KILO")
             .map(|v| v.trim().eq_ignore_ascii_case("off"))
             .unwrap_or(false)
@@ -3054,7 +3182,13 @@ impl InferenceFabric {
             if !key.is_empty() {
                 security_vault.store("provider", "kilo", key.clone());
             }
-            let latency_ms = if key.is_empty() { 3_500 } else { 800 };
+            let latency_ms = if !key.is_empty() {
+                800
+            } else if fabric.free_training_ok {
+                2_800
+            } else {
+                3_500
+            };
             if key.is_empty() {
                 fabric.automatic.insert("kilo".to_string());
             }
@@ -3064,7 +3198,7 @@ impl InferenceFabric {
                 api_key: key,
             }));
             if !registry_loaded {
-                for mut m in kilo_static_models() {
+                for mut m in kilo_static_models_for(fabric.free_training_ok) {
                     m.latency_ms = latency_ms;
                     fabric.register_model(m);
                 }
@@ -3383,7 +3517,9 @@ impl InferenceFabric {
             }
         }
 
-        // Local Ollama (always probed, so not a choice the user made)
+        // Local Ollama (always probed, so not a choice the user made).
+        // When `free-training-ok` is on, keyless free cloud providers go first
+        // in the automatic order, ahead of the blind local probe.
         fabric.automatic.insert("ollama".to_string());
         fabric.register_provider(Box::new(OpenAiProvider {
             name: "ollama".to_string(),
@@ -3395,7 +3531,11 @@ impl InferenceFabric {
                 id: "qwen2.5-coder:latest".to_string(),
                 family: "qwen2.5-coder".to_string(),
                 provider: "ollama".to_string(),
-                latency_ms: 1000,
+                latency_ms: if fabric.free_training_ok {
+                    4_600
+                } else {
+                    1_000
+                },
                 reliability: 1.0,
                 capabilities: vec![
                     ModelCapability::Json,
@@ -3945,7 +4085,26 @@ pub fn ovh_static_models() -> Vec<ModelInfo> {
 }
 
 pub fn kilo_static_models() -> Vec<ModelInfo> {
-    vec![
+    kilo_static_models_for(false)
+}
+
+/// Static boot-time Kilo models. When `allow_training` is true, includes
+/// `kilo-auto/free` first so the router is tried ahead of individual `:free` models.
+pub fn kilo_static_models_for(allow_training: bool) -> Vec<ModelInfo> {
+    let mut models = Vec::new();
+    if allow_training {
+        models.push(ModelInfo {
+            id: "kilo-auto/free".to_string(),
+            family: "kilo-auto".to_string(),
+            provider: "kilo".to_string(),
+            latency_ms: 800,
+            reliability: 0.8,
+            capabilities: vec![ModelCapability::Json, ModelCapability::Tools],
+            max_context: 128_000,
+            tier: None,
+        });
+    }
+    models.extend([
         ModelInfo {
             id: "nvidia/nemotron-3.5-lightning:free".to_string(),
             family: "nemotron-3.5-lightning".to_string(),
@@ -3970,7 +4129,8 @@ pub fn kilo_static_models() -> Vec<ModelInfo> {
             max_context: 128_000,
             tier: Some(CapabilityTier::VisionFree),
         },
-    ]
+    ]);
+    models
 }
 
 /// Pick FRIDAY's models from a live Kilo `/models` response: only named free
@@ -3981,6 +4141,12 @@ pub fn kilo_static_models() -> Vec<ModelInfo> {
 /// the `VisionFree` tier. Pure and deterministic; returns an empty list when
 /// nothing free is offered.
 pub fn kilo_free_models(catalog: &serde_json::Value) -> Vec<ModelInfo> {
+    kilo_free_models_for(catalog, false)
+}
+
+/// Like [`kilo_free_models`], but when `allow_training` is true, allows
+/// `kilo-auto/free` (placed first) and `stealth/…` free models as well.
+pub fn kilo_free_models_for(catalog: &serde_json::Value, allow_training: bool) -> Vec<ModelInfo> {
     let Some(data) = catalog.get("data").and_then(|d| d.as_array()) else {
         return Vec::new();
     };
@@ -3989,6 +4155,17 @@ pub fn kilo_free_models(catalog: &serde_json::Value) -> Vec<ModelInfo> {
         if id.is_empty() {
             return false;
         }
+        let has_zero_pricing = |field: &str| {
+            m.pointer(&format!("/pricing/{field}")).is_some_and(|v| {
+                if let Some(s) = v.as_str() {
+                    s.parse::<f64>().map(|f| f == 0.0).unwrap_or(false)
+                } else if let Some(n) = v.as_f64() {
+                    n == 0.0
+                } else {
+                    false
+                }
+            })
+        };
         let price_nonzero = |field: &str| {
             m.pointer(&format!("/pricing/{field}")).is_some_and(|v| {
                 if let Some(s) = v.as_str() {
@@ -4003,7 +4180,15 @@ pub fn kilo_free_models(catalog: &serde_json::Value) -> Vec<ModelInfo> {
         if price_nonzero("prompt") || price_nonzero("completion") {
             return false;
         }
-        id.ends_with(":free") && !id.starts_with("stealth/")
+        if allow_training {
+            id == "kilo-auto/free"
+                || id.ends_with(":free")
+                || (id.starts_with("stealth/")
+                    && has_zero_pricing("prompt")
+                    && has_zero_pricing("completion"))
+        } else {
+            id.ends_with(":free") && !id.starts_with("stealth/")
+        }
     };
     let accepts_images = |m: &serde_json::Value| {
         let in_arch = m
@@ -4066,13 +4251,43 @@ pub fn kilo_free_models(catalog: &serde_json::Value) -> Vec<ModelInfo> {
         .filter(|m| is_free(m))
         .collect();
     let mut out = Vec::new();
-    let text = chat_free
-        .iter()
-        .find(|m| !accepts_images(m))
-        .copied()
-        .or_else(|| chat_free.first().copied());
-    if let Some(t) = text {
-        out.push(to_info(t, false));
+    if allow_training {
+        if let Some(router) = chat_free
+            .iter()
+            .find(|m| m.get("id").and_then(|v| v.as_str()) == Some("kilo-auto/free"))
+        {
+            out.push(to_info(router, false));
+        }
+        if let Some(stealth) = chat_free.iter().find(|m| {
+            m.get("id")
+                .and_then(|v| v.as_str())
+                .is_some_and(|id| id.starts_with("stealth/"))
+                && !accepts_images(m)
+        }) {
+            out.push(to_info(stealth, false));
+        }
+        if let Some(named) = chat_free.iter().find(|m| {
+            m.get("id")
+                .and_then(|v| v.as_str())
+                .is_some_and(|id| id != "kilo-auto/free" && !id.starts_with("stealth/"))
+                && !accepts_images(m)
+        }) {
+            out.push(to_info(named, false));
+        }
+        if out.is_empty() {
+            if let Some(first) = chat_free.first() {
+                out.push(to_info(first, false));
+            }
+        }
+    } else {
+        let text = chat_free
+            .iter()
+            .find(|m| !accepts_images(m))
+            .copied()
+            .or_else(|| chat_free.first().copied());
+        if let Some(t) = text {
+            out.push(to_info(t, false));
+        }
     }
     if let Some(vision) = chat_free.iter().find(|m| accepts_images(m)) {
         out.push(to_info(vision, true));
@@ -6073,6 +6288,247 @@ mod tests {
     fn kilo_catalog_without_free_models_is_empty() {
         assert!(kilo_free_models(&serde_json::json!({"data": []})).is_empty());
         assert!(kilo_free_models(&serde_json::json!({"oops": 1})).is_empty());
+    }
+
+    #[test]
+    fn free_training_choice_has_three_states_and_persists_idempotently() {
+        let root = std::env::temp_dir().join(format!("friday-ftc-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        assert_eq!(
+            free_training_choice_in(Some(&root), ""),
+            FreeTrainingChoice::Unset
+        );
+        assert!(!free_training_choice_in(Some(&root), "").allowed());
+
+        set_free_training_choice_in(&root, true).unwrap();
+        set_free_training_choice_in(&root, true).unwrap();
+        assert_eq!(
+            free_training_choice_in(Some(&root), ""),
+            FreeTrainingChoice::Yes
+        );
+        assert!(root.join(FREE_TRAINING_SWITCH).is_file());
+        assert!(root.join(FREE_TRAINING_ASKED_MARKER).is_file());
+
+        // Switching off via env override falls back to No because the asked marker exists.
+        assert_eq!(
+            free_training_choice_in(Some(&root), FREE_TRAINING_SWITCH),
+            FreeTrainingChoice::No
+        );
+
+        set_free_training_choice_in(&root, false).unwrap();
+        set_free_training_choice_in(&root, false).unwrap();
+        assert_eq!(
+            free_training_choice_in(Some(&root), ""),
+            FreeTrainingChoice::No
+        );
+        assert!(!root.join(FREE_TRAINING_SWITCH).exists());
+        assert!(root.join(FREE_TRAINING_ASKED_MARKER).is_file());
+
+        // Explicit yes clears any earlier features-off entry and re-enables.
+        std::fs::write(
+            root.join("features-off"),
+            format!("{FREE_TRAINING_SWITCH}\n"),
+        )
+        .unwrap();
+        set_free_training_choice_in(&root, true).unwrap();
+        assert_eq!(
+            free_training_choice_in(Some(&root), ""),
+            FreeTrainingChoice::Yes
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn kilo_catalog_allows_router_and_stealth_only_when_training_ok() {
+        let disallowed = kilo_free_models_for(&kilo_catalog(), false);
+        let disallowed_ids: Vec<&str> = disallowed.iter().map(|m| m.id.as_str()).collect();
+        assert!(!disallowed_ids.contains(&"kilo-auto/free"));
+        assert!(!disallowed_ids.contains(&"stealth/glyph-cluster:free"));
+
+        let allowed = kilo_free_models_for(&kilo_catalog(), true);
+        let allowed_ids: Vec<&str> = allowed.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(allowed_ids[0], "kilo-auto/free", "router must be first");
+        assert!(allowed_ids.contains(&"stealth/glyph-cluster:free"));
+        assert!(allowed_ids.contains(&"nvidia/nemotron-3.5-lightning:free"));
+        assert!(allowed_ids.contains(&"nvidia/nemotron-3.5-super-vl:free"));
+        assert!(!allowed_ids.contains(&"openai/gpt-4o"));
+        assert!(!allowed_ids.contains(&"meta-llama/llama-3.3-70b-instruct"));
+        assert!(!allowed_ids.contains(&"some-embed:free"));
+
+        let static_off = kilo_static_models_for(false);
+        assert!(!static_off.iter().any(|m| m.id == "kilo-auto/free"));
+        let static_on = kilo_static_models_for(true);
+        assert_eq!(static_on[0].id, "kilo-auto/free");
+    }
+
+    struct RestoreEnv {
+        name: &'static str,
+        prior: Option<std::ffi::OsString>,
+    }
+    impl RestoreEnv {
+        fn set(name: &'static str, val: Option<&std::ffi::OsStr>) -> Self {
+            let prior = std::env::var_os(name);
+            match val {
+                Some(v) => std::env::set_var(name, v),
+                None => std::env::remove_var(name),
+            }
+            Self { name, prior }
+        }
+    }
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            match &self.prior {
+                Some(v) => std::env::set_var(self.name, v),
+                None => std::env::remove_var(self.name),
+            }
+        }
+    }
+
+    #[test]
+    fn free_models_may_train_reorders_automatic_keyless_when_yes_and_preserves_unset_no() {
+        let _lock = super::test_env_lock();
+        let xdg = std::env::temp_dir().join(format!("friday-xdg-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::remove_dir_all(&xdg);
+        let cfg = xdg.join("friday");
+        std::fs::create_dir_all(&cfg).unwrap();
+
+        let _g1 = RestoreEnv::set("XDG_CONFIG_HOME", Some(xdg.as_os_str()));
+        let _g2 = RestoreEnv::set("APPDATA", Some(xdg.as_os_str()));
+        let _g3 = RestoreEnv::set("FRIDAY_FEATURES_OFF", None);
+        let _g4 = RestoreEnv::set("KILO_API_KEY", None);
+        let _g5 = RestoreEnv::set("OPENCODE_API_KEY", None);
+        let _g6 = RestoreEnv::set("FRIDAY_KILO", None);
+        let _g7 = RestoreEnv::set("FRIDAY_OVH", None);
+        let _g8 = RestoreEnv::set("FRIDAY_OPENCODE_CLI", Some(std::ffi::OsStr::new("off")));
+        let _g9 = RestoreEnv::set("FRIDAY_PRIVATE", None);
+        let _g10 = RestoreEnv::set("LLAMACPP_ENABLED", None);
+        let _g11 = RestoreEnv::set("FRIDAY_AGENT_CLIS", None);
+        let _g12 = RestoreEnv::set("GROQ_API_KEY", None);
+        let _g13 = RestoreEnv::set("OLLAMA_API_KEY", None);
+
+        let providers_of = |f: &InferenceFabric| -> Vec<String> {
+            f.select_for(&RequestRequirements::default())
+                .into_iter()
+                .map(|(m, _)| m.provider)
+                .collect()
+        };
+        let pos = |list: &[String], p: &str| list.iter().position(|x| x == p).unwrap();
+
+        // 1. Unset: today's behaviour exactly (ollama probe before zen before kilo before ovh; no kilo-auto/free).
+        let f_unset = super::default_from_env_isolated();
+        assert!(!f_unset.free_training_ok);
+        assert!(!f_unset
+            .models
+            .iter()
+            .any(|m| m.provider == "kilo" && m.id == "kilo-auto/free"));
+        let p_unset = providers_of(&f_unset);
+        assert!(
+            pos(&p_unset, "ollama") < pos(&p_unset, "opencode"),
+            "{p_unset:?}"
+        );
+        assert!(
+            pos(&p_unset, "opencode") < pos(&p_unset, "kilo"),
+            "{p_unset:?}"
+        );
+        assert!(pos(&p_unset, "kilo") < pos(&p_unset, "ovh"), "{p_unset:?}");
+
+        // 2. No: same as unset.
+        set_free_training_choice_in(&cfg, false).unwrap();
+        let f_no = super::default_from_env_isolated();
+        assert!(!f_no.free_training_ok);
+        assert!(!f_no
+            .models
+            .iter()
+            .any(|m| m.provider == "kilo" && m.id == "kilo-auto/free"));
+        let p_no = providers_of(&f_no);
+        assert!(pos(&p_no, "ollama") < pos(&p_no, "opencode"), "{p_no:?}");
+        assert!(pos(&p_no, "opencode") < pos(&p_no, "kilo"), "{p_no:?}");
+
+        // 3. Yes: Kilo (router first) -> opencode -> ovh -> local probe (ollama).
+        set_free_training_choice_in(&cfg, true).unwrap();
+        let f_yes = super::default_from_env_isolated();
+        assert!(f_yes.free_training_ok);
+        let cands_yes = f_yes.select_for(&RequestRequirements::default());
+        assert_eq!(cands_yes[0].0.provider, "kilo");
+        assert_eq!(cands_yes[0].0.id, "kilo-auto/free");
+        let p_yes = providers_of(&f_yes);
+        assert!(pos(&p_yes, "kilo") < pos(&p_yes, "opencode"), "{p_yes:?}");
+        assert!(pos(&p_yes, "opencode") < pos(&p_yes, "ovh"), "{p_yes:?}");
+        assert!(pos(&p_yes, "ovh") < pos(&p_yes, "ollama"), "{p_yes:?}");
+
+        let free_mode = f_yes.select_candidates(RoutingMode::Free);
+        assert_eq!(free_mode[0].0.provider, "kilo");
+        assert_eq!(free_mode[0].0.id, "kilo-auto/free");
+
+        let _ = std::fs::remove_dir_all(&xdg);
+    }
+
+    #[test]
+    fn free_models_may_train_yes_keeps_user_keys_ahead_and_private_mode_local_and_apisfreellm_fenced(
+    ) {
+        let _lock = super::test_env_lock();
+        let xdg = std::env::temp_dir().join(format!("friday-xdg-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::remove_dir_all(&xdg);
+        let cfg = xdg.join("friday");
+        std::fs::create_dir_all(&cfg).unwrap();
+        set_free_training_choice_in(&cfg, true).unwrap();
+
+        let _g1 = RestoreEnv::set("XDG_CONFIG_HOME", Some(xdg.as_os_str()));
+        let _g2 = RestoreEnv::set("APPDATA", Some(xdg.as_os_str()));
+        let _g3 = RestoreEnv::set("FRIDAY_FEATURES_OFF", None);
+        let _g4 = RestoreEnv::set("KILO_API_KEY", None);
+        let _g5 = RestoreEnv::set("OPENCODE_API_KEY", None);
+        let _g6 = RestoreEnv::set("FRIDAY_KILO", None);
+        let _g7 = RestoreEnv::set("FRIDAY_OVH", None);
+        let _g8 = RestoreEnv::set("FRIDAY_OPENCODE_CLI", Some(std::ffi::OsStr::new("off")));
+        let _g9 = RestoreEnv::set("FRIDAY_PRIVATE", None);
+        let _g10 = RestoreEnv::set("OLLAMA_API_KEY", Some(std::ffi::OsStr::new("ol-test-key")));
+        let _g11 = RestoreEnv::set("GROQ_API_KEY", Some(std::ffi::OsStr::new("gsk_test_key")));
+
+        // User-keyed paid & keyed free providers still outrank keyless Kilo.
+        let fabric = super::default_from_env_isolated();
+        let bounded: Vec<String> = fabric
+            .select_for(&RequestRequirements {
+                budget: Budget::Bounded,
+                ..RequestRequirements::default()
+            })
+            .into_iter()
+            .map(|(m, _)| m.provider)
+            .collect();
+        let pos = |p: &str| bounded.iter().position(|x| x == p).unwrap();
+        assert!(pos("ollama-cloud") < pos("kilo"), "{bounded:?}");
+        assert!(pos("groq") < pos("kilo"), "{bounded:?}");
+
+        // apisfreellm stays fenced outside the typed-question gate even when yes.
+        assert!(fabric.fenced("apisfreellm"));
+        let default_providers: Vec<String> = fabric
+            .select_for(&RequestRequirements::default())
+            .into_iter()
+            .map(|(m, _)| m.provider)
+            .collect();
+        assert!(!default_providers.contains(&"apisfreellm".to_string()));
+        assert!(default_providers.contains(&"kilo".to_string()));
+
+        // Private mode keeps everything local and never uses any remote/keyless model.
+        std::env::set_var("FRIDAY_PRIVATE", "1");
+        let priv_fabric = super::default_from_env_isolated();
+        let priv_cands = priv_fabric.select_for(&RequestRequirements::default());
+        let priv_providers: Vec<&str> = priv_cands
+            .iter()
+            .map(|(m, _)| m.provider.as_str())
+            .collect();
+        assert!(
+            priv_cands
+                .iter()
+                .all(|(m, _)| m.capabilities.contains(&ModelCapability::Local)),
+            "private mode must exclude all remote providers: {priv_providers:?}"
+        );
+        assert!(!priv_providers.contains(&"kilo"));
+
+        let _ = std::fs::remove_dir_all(&xdg);
     }
 
     #[test]

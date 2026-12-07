@@ -183,6 +183,17 @@ earlier turns), switch on the guard: `friday feature free-tiers-everywhere off`
 (Settings → Features). Private mode still keeps every ask on this computer.
 `friday feature free-tiers off` stops using all of them.
 
+By default, FRIDAY only uses named `:free` models on Kilo and never sends asks
+to Kilo's `kilo-auto/free` router or unnamed stealth models. If you do not mind
+free providers using prompts to improve their services, run
+`friday free-models-train yes` to allow `kilo-auto/free` and stealth free
+models and try Kilo and the other keyless free models first (ahead of local
+probes; your own API keys still win). Check or change this any time with
+`friday free-models-train status` or `friday free-models-train no`. Free model
+providers may log your prompts and use them to improve their services. FRIDAY
+sends them only what you type, never when private mode is on. You can change
+this any time with `friday free-models-train no`.
+
 ## Control the desktop (FRIDAY OS)
 
 On FRIDAY OS, tell FRIDAY what to do with your windows and apps and it does it:
