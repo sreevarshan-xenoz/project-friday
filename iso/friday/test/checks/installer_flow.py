@@ -254,7 +254,12 @@ if ALONGSIDE:
     )
 env = env_lines[-1] if env_lines else ""
 ai_spec = (
-    [("ai", "[gemini]"), ("keys", "[gemini]"), ("local", "[ollama:qwen3:4b:4096]"), ("free_train", "yes")]
+    [
+        ("ai", "[gemini]"),
+        ("keys", "[gemini]"),
+        ("local", "[ollama:qwen3:4b:4096]"),
+        ("free_train", "yes"),
+    ]
     if MULTI
     else [("ai", "[]"), ("keys", "[]"), ("local", "[::]"), ("free_train", "no")]
 )
