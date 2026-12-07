@@ -635,6 +635,135 @@ pub fn rate_limit_rest(err: &str) -> Option<std::time::Duration> {
     }))
 }
 
+/// Total time budget per ask for the candidate chain (20 s by default).
+pub const DEFAULT_CHAIN_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Maximum circuit cool-down (10 minutes).
+pub const MAX_COOLDOWN_SECS: u64 = 600;
+
+/// Initial exponential cool-down floor for quota / account errors (429, 403, FreeUsageLimit).
+pub const QUOTA_COOLDOWN_FLOOR_SECS: u64 = 20;
+
+/// Initial exponential cool-down floor for network / transient errors (after 3 failures).
+pub const NETWORK_COOLDOWN_FLOOR_SECS: u64 = 5;
+
+/// Plain-language failure returned when the candidate chain's time budget is spent.
+pub const PLAIN_UNAVAILABLE_FAILURE: &str =
+    "None of your AI providers can answer right now: free ones may be busy \
+     (wait a minute and try again), or this computer can't reach them (check \
+     your internet connection or your local model server). You can also choose \
+     another provider with `friday setup-ai` (on Windows: AI provider in the \
+     tray menu).";
+
+/// Whether the `fast-fail-chain` switch is on.
+pub(crate) fn fast_fail_chain_on() -> bool {
+    feature_on("fast-fail-chain")
+}
+
+/// Clock source for circuit breaker cool-down calculations (injectable in tests).
+pub type ClockFn = Arc<dyn Fn() -> Instant + Send + Sync>;
+
+fn has_http_status(err_lower: &str, code: &str) -> bool {
+    err_lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| w == code)
+}
+
+/// Extract a `Retry-After` delay in seconds from HTTP response headers, capped at 10 minutes.
+fn extract_retry_after_header(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let raw = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    if let Ok(secs) = raw.parse::<u64>() {
+        return Some(secs.min(MAX_COOLDOWN_SECS));
+    }
+    if let Ok(secs) = raw.parse::<f64>() {
+        if secs.is_finite() && secs >= 0.0 {
+            return Some((secs.ceil() as u64).min(MAX_COOLDOWN_SECS));
+        }
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(raw) {
+        let delta = (dt.timestamp() - chrono::Utc::now().timestamp()).max(0) as u64;
+        return Some(delta.min(MAX_COOLDOWN_SECS));
+    }
+    None
+}
+
+/// Parse a `Retry-After` seconds value preserved inside a provider error string, capped at 10 minutes.
+pub fn parse_retry_after_secs(err: &str) -> Option<u64> {
+    let lower = err.to_lowercase();
+    for marker in [
+        "retry-after:",
+        "retry-after=",
+        "retry_after:",
+        "retry_after=",
+    ] {
+        if let Some(pos) = lower.find(marker) {
+            let after = lower[pos + marker.len()..].trim_start();
+            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(secs) = digits.parse::<u64>() {
+                return Some(secs.min(MAX_COOLDOWN_SECS));
+            }
+        }
+    }
+    None
+}
+
+async fn http_status_error(provider: &str, res: reqwest::Response) -> String {
+    let status = res.status();
+    let retry_after = extract_retry_after_header(res.headers());
+    let err_body = res.text().await.unwrap_or_default();
+    match retry_after {
+        Some(secs) => format!(
+            "Provider {provider} returned error status {status} (Retry-After: {secs}s): {err_body}"
+        ),
+        None => format!("Provider {provider} returned error status {status}: {err_body}"),
+    }
+}
+
+fn is_quota_or_account_error(err: &str) -> bool {
+    let e = err.to_lowercase();
+    has_http_status(&e, "429")
+        || has_http_status(&e, "403")
+        || e.contains("freeusagelimit")
+        || e.contains("free_allowance_used")
+        || e.contains("rate limit")
+        || e.contains("rate_limit")
+        || e.contains("too many requests")
+        || e.contains("quota")
+        || e.contains("free limit")
+        || e.contains("free_limit")
+        || e.contains("per-day")
+        || e.contains("per day")
+        || e.contains("daily limit")
+}
+
+fn is_local_model_not_found(err: &str, is_local: bool) -> bool {
+    let e = err.to_lowercase();
+    let local = is_local || e.contains("provider ollama ") || e.contains("provider llamacpp ");
+    local && (has_http_status(&e, "404") || (e.contains("model") && e.contains("not found")))
+}
+
+fn exponential_cooldown_secs(floor_secs: u64, exp: u32, jitter: bool) -> u64 {
+    let base = floor_secs
+        .saturating_mul(1u64 << exp.min(10))
+        .min(MAX_COOLDOWN_SECS);
+    if !jitter || base == 0 {
+        return base;
+    }
+    // ±10% jitter mixed from monotonic sequence + subsecond nanos, always capped at MAX_COOLDOWN_SECS.
+    static JITTER_MIX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = JITTER_MIX.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(0);
+    let pct = 90 + ((nanos ^ seq.wrapping_mul(2_654_435_761)) % 21);
+    (base.saturating_mul(pct) / 100).min(MAX_COOLDOWN_SECS)
+}
+
 /// State machine for a provider's circuit breaker.
 pub struct CircuitBreaker {
     pub state: CircuitState,
@@ -643,6 +772,9 @@ pub struct CircuitBreaker {
     pub cooldown_seconds: u64,
     /// Rate-limited: left alone until then, whatever the cooldown.
     pub resting_until: Option<Instant>,
+    backoff_exp: u32,
+    clock: Option<ClockFn>,
+    jitter: bool,
 }
 
 impl CircuitBreaker {
@@ -653,35 +785,146 @@ impl CircuitBreaker {
             last_failure: None,
             cooldown_seconds,
             resting_until: None,
+            backoff_exp: 0,
+            clock: None,
+            jitter: true,
         }
     }
 
-    /// A failure that names a rate limit opens the circuit at once, for as
-    /// long as [`rate_limit_rest`] says; any other counts as before.
-    pub fn record_error(&mut self, err: &str) {
-        match rate_limit_rest(err).filter(|_| key_pools_on()) {
-            Some(rest) => {
-                self.failures += 1;
-                self.last_failure = Some(Instant::now());
-                self.resting_until = Some(Instant::now() + rest);
-                self.state = CircuitState::Open;
-            }
-            None => self.record_failure(),
+    /// Inject a custom clock (for deterministic unit tests).
+    pub fn set_clock(&mut self, clock: ClockFn) {
+        self.clock = Some(clock);
+    }
+
+    /// Enable or disable cool-down jitter (for deterministic unit tests).
+    pub fn set_jitter(&mut self, jitter: bool) {
+        self.jitter = jitter;
+    }
+
+    fn now(&self) -> Instant {
+        self.clock.as_ref().map_or_else(Instant::now, |f| f())
+    }
+
+    /// When an Open circuit's current cool-down ends, if known.
+    pub fn cooldown_ends_at(&self) -> Option<Instant> {
+        if self.state != CircuitState::Open {
+            return None;
         }
+        self.resting_until.or_else(|| {
+            self.last_failure
+                .map(|last| last + std::time::Duration::from_secs(self.cooldown_seconds))
+        })
+    }
+
+    /// Record a provider error, taking into account whether the provider is local
+    /// (for 404 model-not-found detection), rate limits/quota, or network failures.
+    pub fn record_error_with_locality(&mut self, err: &str, is_local: bool) {
+        if !fast_fail_chain_on() {
+            match rate_limit_rest(err).filter(|_| key_pools_on()) {
+                Some(rest) => {
+                    let now = self.now();
+                    self.failures += 1;
+                    self.last_failure = Some(now);
+                    self.resting_until = Some(now + rest);
+                    self.state = CircuitState::Open;
+                }
+                None => self.record_failure(),
+            }
+            return;
+        }
+
+        let now = self.now();
+        let was_half_open = self.state == CircuitState::HalfOpen;
+
+        if is_local_model_not_found(err, is_local) {
+            self.failures += 1;
+            self.last_failure = Some(now);
+            self.resting_until = Some(now + std::time::Duration::from_secs(MAX_COOLDOWN_SECS));
+            self.state = CircuitState::Open;
+            tracing::warn!(
+                "Local provider returned 404 model not found; circuit OPEN for {}s",
+                MAX_COOLDOWN_SECS
+            );
+            return;
+        }
+
+        if is_quota_or_account_error(err) {
+            self.failures += 1;
+            self.last_failure = Some(now);
+            let secs = if has_http_status(&err.to_lowercase(), "429") {
+                if let Some(ra) = parse_retry_after_secs(err) {
+                    ra.min(MAX_COOLDOWN_SECS)
+                } else {
+                    let s = exponential_cooldown_secs(
+                        QUOTA_COOLDOWN_FLOOR_SECS,
+                        self.backoff_exp,
+                        self.jitter,
+                    );
+                    self.backoff_exp = self.backoff_exp.saturating_add(1);
+                    s
+                }
+            } else {
+                let s = exponential_cooldown_secs(
+                    QUOTA_COOLDOWN_FLOOR_SECS,
+                    self.backoff_exp,
+                    self.jitter,
+                );
+                self.backoff_exp = self.backoff_exp.saturating_add(1);
+                s
+            };
+            self.resting_until = Some(now + std::time::Duration::from_secs(secs));
+            self.state = CircuitState::Open;
+            tracing::warn!(
+                "Quota/account failure; circuit OPEN for {}s (exp={})",
+                secs,
+                self.backoff_exp
+            );
+            return;
+        }
+
+        self.record_network_failure(now, was_half_open);
+    }
+
+    /// A failure that names a rate limit opens the circuit at once; any other counts as before.
+    pub fn record_error(&mut self, err: &str) {
+        self.record_error_with_locality(err, false);
     }
 
     pub fn record_success(&mut self) {
         self.failures = 0;
+        self.backoff_exp = 0;
         self.resting_until = None;
         self.state = CircuitState::Closed;
     }
 
     pub fn record_failure(&mut self) {
+        let now = self.now();
+        let was_half_open = self.state == CircuitState::HalfOpen;
+        if !fast_fail_chain_on() {
+            self.failures += 1;
+            self.last_failure = Some(now);
+            if self.failures >= 3 {
+                self.state = CircuitState::Open;
+                tracing::warn!("Circuit breaker tripped to OPEN state!");
+            }
+            return;
+        }
+        self.record_network_failure(now, was_half_open);
+    }
+
+    fn record_network_failure(&mut self, now: Instant, was_half_open: bool) {
         self.failures += 1;
-        self.last_failure = Some(Instant::now());
-        if self.failures >= 3 {
+        self.last_failure = Some(now);
+        if self.failures >= 3 || was_half_open {
+            let secs = exponential_cooldown_secs(
+                NETWORK_COOLDOWN_FLOOR_SECS,
+                self.backoff_exp,
+                self.jitter,
+            );
+            self.backoff_exp = self.backoff_exp.saturating_add(1);
+            self.resting_until = Some(now + std::time::Duration::from_secs(secs));
             self.state = CircuitState::Open;
-            tracing::warn!("Circuit breaker tripped to OPEN state!");
+            tracing::warn!("Circuit breaker tripped to OPEN state for {secs}s!");
         }
     }
 
@@ -692,21 +935,28 @@ impl CircuitBreaker {
     pub fn score_earned_back(&self) -> f64 {
         match self.last_failure {
             Some(last) if self.cooldown_seconds > 0 => {
-                0.1 * (last.elapsed().as_secs() / self.cooldown_seconds) as f64
+                let elapsed = self.now().saturating_duration_since(last).as_secs();
+                0.1 * (elapsed / self.cooldown_seconds) as f64
             }
             _ => 0.0,
         }
     }
 
     pub fn allow_request(&mut self) -> bool {
+        let now = self.now();
         match self.state {
             CircuitState::Closed => true,
             CircuitState::Open => {
-                if self.resting_until.is_some_and(|u| Instant::now() < u) {
-                    return false;
+                if let Some(until) = self.resting_until {
+                    if now < until {
+                        return false;
+                    }
+                    self.state = CircuitState::HalfOpen;
+                    tracing::info!("Circuit breaker cooling down. Transitioned to HALF-OPEN.");
+                    return true;
                 }
                 if let Some(last) = self.last_failure {
-                    if last.elapsed().as_secs() >= self.cooldown_seconds {
+                    if now.saturating_duration_since(last).as_secs() >= self.cooldown_seconds {
                         self.state = CircuitState::HalfOpen;
                         tracing::info!("Circuit breaker cooling down. Transitioned to HALF-OPEN.");
                         true
@@ -980,12 +1230,7 @@ impl OpenAiProvider {
             .map_err(|e| format!("HTTP request failed: {}", e))?;
 
         if !res.status().is_success() {
-            let status = res.status();
-            let err_body = res.text().await.unwrap_or_default();
-            return Err(format!(
-                "Provider {} returned error status {}: {}",
-                self.name, status, err_body
-            ));
+            return Err(http_status_error(&self.name, res).await);
         }
         Ok(res)
     }
@@ -1182,12 +1427,7 @@ impl Provider for OpenAiProvider {
             .map_err(|e| format!("HTTP request failed: {}", e))?;
 
         if !res.status().is_success() {
-            let status = res.status();
-            let err_body = res.text().await.unwrap_or_default();
-            return Err(format!(
-                "Provider {} returned error status {}: {}",
-                self.name, status, err_body
-            ));
+            return Err(http_status_error(&self.name, res).await);
         }
 
         let json: serde_json::Value = res
@@ -1279,12 +1519,7 @@ impl Provider for OmniRouteProvider {
             .map_err(|e| format!("HTTP request failed: {}", e))?;
 
         if !res.status().is_success() {
-            let status = res.status();
-            let err_body = res.text().await.unwrap_or_default();
-            return Err(format!(
-                "Provider {} returned error status {}: {}",
-                self.name, status, err_body
-            ));
+            return Err(http_status_error(&self.name, res).await);
         }
 
         let json: serde_json::Value = res
@@ -1352,12 +1587,7 @@ impl Provider for OmniRouteProvider {
             .map_err(|e| format!("HTTP request failed: {}", e))?;
 
         if !res.status().is_success() {
-            let status = res.status();
-            let err_body = res.text().await.unwrap_or_default();
-            return Err(format!(
-                "Provider {} returned error status {}: {}",
-                self.name, status, err_body
-            ));
+            return Err(http_status_error(&self.name, res).await);
         }
 
         let json: serde_json::Value = res
@@ -1820,6 +2050,10 @@ pub struct InferenceFabric {
     pub public: std::collections::BTreeSet<String>,
     /// Listed public tiers the person turned off: kept out even of typed asks.
     pub public_off: std::collections::BTreeSet<String>,
+    /// Total time budget per ask for the candidate chain (`Some(20s)` by default
+    /// when `fast-fail-chain` is on).
+    pub chain_budget: Option<std::time::Duration>,
+    clock: Option<ClockFn>,
 }
 
 impl InferenceFabric {
@@ -1857,6 +2091,21 @@ impl InferenceFabric {
             private_mode: false,
             public: std::collections::BTreeSet::new(),
             public_off: std::collections::BTreeSet::new(),
+            chain_budget: Some(DEFAULT_CHAIN_BUDGET),
+            clock: None,
+        }
+    }
+
+    fn now(&self) -> Instant {
+        self.clock.as_ref().map_or_else(Instant::now, |f| f())
+    }
+
+    /// Inject a custom clock for circuit breaker cool-down checks (tests).
+    pub fn set_clock(&mut self, clock: ClockFn) {
+        self.clock = Some(clock.clone());
+        let mut circuits = self.circuits.lock().unwrap();
+        for cb in circuits.values_mut() {
+            cb.set_clock(clock.clone());
         }
     }
 
@@ -2060,10 +2309,14 @@ impl InferenceFabric {
             .lock()
             .unwrap()
             .insert(provider.name().to_string(), 1.0);
+        let mut cb = CircuitBreaker::new(30); // 30s cooldown
+        if let Some(clock) = &self.clock {
+            cb.set_clock(clock.clone());
+        }
         self.circuits
             .lock()
             .unwrap()
-            .insert(provider.name().to_string(), CircuitBreaker::new(30)); // 30s cooldown
+            .insert(provider.name().to_string(), cb);
         self.providers.insert(provider.name().to_string(), provider);
     }
 
@@ -2428,6 +2681,184 @@ impl InferenceFabric {
         }
     }
 
+    fn model_passes_common_gates(&self, model: &ModelInfo, over_budget: bool) -> bool {
+        if self.private_mode && !model.capabilities.contains(&ModelCapability::Local) {
+            return false;
+        }
+        if self.capped(&model.provider, over_budget) {
+            return false;
+        }
+        if self.fenced(&model.provider) {
+            return false;
+        }
+        self.required_capabilities
+            .iter()
+            .all(|cap| model.capabilities.contains(cap))
+            && self.providers.contains_key(&model.provider)
+    }
+
+    fn model_matches_mode(&self, model: &ModelInfo, mode: RoutingMode) -> bool {
+        if self.private_mode {
+            return model.capabilities.contains(&ModelCapability::Local);
+        }
+        is_account_provider(&model.provider) && mode != RoutingMode::Local
+            || match mode {
+                RoutingMode::Fast => {
+                    model.provider == "groq"
+                        || model.provider == "cerebras"
+                        || model.provider == "nvidia-nim"
+                }
+                RoutingMode::Quality => {
+                    model.provider == "gemini"
+                        || model.provider == "groq"
+                        || model.provider == "cerebras"
+                        || model.provider == "ollama-cloud"
+                        || model.provider == "nvidia-nim"
+                        || model.provider == "copilot"
+                }
+                RoutingMode::Free => is_free_provider(&model.provider),
+                RoutingMode::Local => model.capabilities.contains(&ModelCapability::Local),
+                RoutingMode::Hybrid => {
+                    model.capabilities.contains(&ModelCapability::Local)
+                        || model.provider == "openrouter"
+                        || model.provider == "omniroute"
+                        || model.provider == "nvidia-nim"
+                        || model.provider == "opengateway"
+                        || model.provider == "sambanova"
+                        || model.provider == "github-models"
+                        || model.provider == "copilot"
+                        || model.provider == "ollama-cloud"
+                }
+            }
+    }
+
+    fn log_probing(&self, provider: &str, reason: &str) {
+        let health = self
+            .health_scores
+            .lock()
+            .unwrap()
+            .get(provider)
+            .copied()
+            .unwrap_or(1.0);
+        self.log_health_change(provider, health, health, reason, "probing");
+    }
+
+    fn allow_provider_request(&self, provider: &str) -> bool {
+        let mut probe_entered = false;
+        let allowed = {
+            let mut circuit_guard = self.circuits.lock().unwrap();
+            if let Some(cb) = circuit_guard.get_mut(provider) {
+                let state_before = cb.state;
+                let ok = cb.allow_request();
+                if ok && state_before != cb.state && cb.state == CircuitState::HalfOpen {
+                    probe_entered = true;
+                }
+                ok
+            } else {
+                true
+            }
+        };
+        if probe_entered {
+            self.log_probing(provider, "cooldown_elapsed");
+        }
+        allowed
+    }
+
+    /// When every eligible candidate was skipped because its circuit is Open,
+    /// pick the single one whose cool-down ends soonest and promote it to
+    /// HalfOpen as a probe so the user is never stranded with no attempt.
+    fn probe_soonest_open_from<'m, 'a>(
+        &self,
+        eligible: impl Iterator<Item = (&'m ModelInfo, &'a dyn Provider)>,
+    ) -> Option<(ModelInfo, &'a dyn Provider)> {
+        let now = self.now();
+        let mut best: Option<(Instant, u64, ModelInfo, &'a dyn Provider)> = None;
+        {
+            let circuit_guard = self.circuits.lock().unwrap();
+            for (model, prov) in eligible {
+                let Some(cb) = circuit_guard.get(&model.provider) else {
+                    continue;
+                };
+                if cb.state != CircuitState::Open {
+                    continue;
+                }
+                let ends_at = cb.cooldown_ends_at().unwrap_or(now);
+                let replace = match &best {
+                    None => true,
+                    Some((best_end, best_lat, _, _)) => {
+                        (ends_at, model.latency_ms) < (*best_end, *best_lat)
+                    }
+                };
+                if replace {
+                    best = Some((ends_at, model.latency_ms, model.clone(), prov));
+                }
+            }
+        }
+        let (_, _, model, prov) = best?;
+        let transitioned = {
+            let mut circuit_guard = self.circuits.lock().unwrap();
+            if let Some(cb) = circuit_guard.get_mut(&model.provider) {
+                if cb.state == CircuitState::Open {
+                    cb.state = CircuitState::HalfOpen;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if transitioned {
+            self.log_probing(&model.provider, "all_open_probe");
+        }
+        Some((model, prov))
+    }
+
+    fn select_candidates_with_probe(&self, mode: RoutingMode) -> Vec<(ModelInfo, &dyn Provider)> {
+        let candidates = self.select_candidates(mode);
+        if !candidates.is_empty() || !fast_fail_chain_on() {
+            return candidates;
+        }
+        let over_budget = self.budget_reached();
+        self.probe_soonest_open_from(self.models.iter().filter_map(|m| {
+            if self.model_passes_common_gates(m, over_budget) && self.model_matches_mode(m, mode) {
+                self.providers.get(&m.provider).map(|p| (m, p.as_ref()))
+            } else {
+                None
+            }
+        }))
+        .into_iter()
+        .collect()
+    }
+
+    fn select_for_with_probe(
+        &self,
+        req: &RequestRequirements,
+        among: Option<&[String]>,
+    ) -> Vec<(ModelInfo, &dyn Provider)> {
+        let candidates: Vec<_> = self
+            .select_for(req)
+            .into_iter()
+            .filter(|(m, _)| among.is_none_or(|a| a.contains(&m.provider)))
+            .collect();
+        if !candidates.is_empty() || !fast_fail_chain_on() {
+            return candidates;
+        }
+        let over_budget = self.budget_reached();
+        self.probe_soonest_open_from(self.models.iter().filter_map(|m| {
+            if self.model_passes_common_gates(m, over_budget)
+                && Self::requirements_met(req, m)
+                && among.is_none_or(|a| a.contains(&m.provider))
+            {
+                self.providers.get(&m.provider).map(|p| (m, p.as_ref()))
+            } else {
+                None
+            }
+        }))
+        .into_iter()
+        .collect()
+    }
+
     /// Selects and ranks provider-model candidates based on routing policy and capabilities.
     pub fn select_candidates(&self, mode: RoutingMode) -> Vec<(ModelInfo, &dyn Provider)> {
         let mut candidates = Vec::new();
@@ -2439,22 +2870,10 @@ impl InferenceFabric {
         let over_budget = self.budget_reached();
 
         for model in &self.models {
-            if self.private_mode && !model.capabilities.contains(&ModelCapability::Local) {
+            if !self.model_passes_common_gates(model, over_budget) {
                 continue;
             }
-            if self.capped(&model.provider, over_budget) {
-                continue;
-            }
-            if self.fenced(&model.provider) {
-                continue;
-            }
-
-            // Check capability match
-            let has_caps = self
-                .required_capabilities
-                .iter()
-                .all(|cap| model.capabilities.contains(cap));
-            if !has_caps {
+            if !self.model_matches_mode(model, mode) {
                 continue;
             }
 
@@ -2470,61 +2889,15 @@ impl InferenceFabric {
                 earned_back.insert(model.provider.clone(), cb.score_earned_back());
             }
 
-            // An account the person connected (`friday connect`) is theirs to
-            // use in every mode but local-only. In private mode, the fabric is
-            // local-only across every routing mode.
-            let matches = if self.private_mode {
-                model.capabilities.contains(&ModelCapability::Local)
-            } else {
-                is_account_provider(&model.provider) && mode != RoutingMode::Local
-                    || match mode {
-                        RoutingMode::Fast => {
-                            model.provider == "groq"
-                                || model.provider == "cerebras"
-                                || model.provider == "nvidia-nim"
-                        }
-                        RoutingMode::Quality => {
-                            model.provider == "gemini"
-                                || model.provider == "groq"
-                                || model.provider == "cerebras"
-                                || model.provider == "ollama-cloud"
-                                || model.provider == "nvidia-nim"
-                                || model.provider == "copilot"
-                        }
-                        RoutingMode::Free => is_free_provider(&model.provider),
-                        RoutingMode::Local => model.capabilities.contains(&ModelCapability::Local),
-                        RoutingMode::Hybrid => {
-                            model.capabilities.contains(&ModelCapability::Local)
-                                || model.provider == "openrouter"
-                                || model.provider == "omniroute"
-                                || model.provider == "nvidia-nim"
-                                || model.provider == "opengateway"
-                                || model.provider == "sambanova"
-                                || model.provider == "github-models"
-                                || model.provider == "copilot"
-                                || model.provider == "ollama-cloud"
-                        }
-                    }
-            };
-
-            if matches {
-                if let Some(prov) = self.providers.get(&model.provider) {
-                    candidates.push((model.clone(), prov.as_ref()));
-                }
+            if let Some(prov) = self.providers.get(&model.provider) {
+                candidates.push((model.clone(), prov.as_ref()));
             }
         }
 
         drop(circuit_guard);
 
         if let Some(provider) = probe_entered {
-            let health = self
-                .health_scores
-                .lock()
-                .unwrap()
-                .get(&provider)
-                .copied()
-                .unwrap_or(1.0);
-            self.log_health_change(&provider, health, health, "cooldown_elapsed", "probing");
+            self.log_probing(&provider, "cooldown_elapsed");
         }
 
         let scores = self.health_scores.clone();
@@ -2845,7 +3218,7 @@ impl InferenceFabric {
                     _ => CircuitState::Closed,
                 };
                 if cb.state == CircuitState::Open {
-                    cb.last_failure = Some(Instant::now());
+                    cb.last_failure = Some(self.now());
                 }
             }
         }
@@ -4333,6 +4706,16 @@ pub fn zhipu_models() -> Vec<ModelInfo> {
     }]
 }
 
+enum ChainError {
+    Provider(String),
+    Budget,
+}
+
+enum HedgeError {
+    Egress(String),
+    Budget,
+}
+
 /// Run one provider attempt under an optional deadline. Bounds a single
 /// candidate call so a hung or pathologically slow provider fails over (chaos
 /// laboratory Phase 1: hangs forever, extremely slow) instead of stalling the
@@ -4341,6 +4724,7 @@ pub fn zhipu_models() -> Vec<ModelInfo> {
 /// may go without new text (before the first words, or stalled midway), not
 /// how long the whole answer may take, so a long answer that keeps arriving
 /// is never cut off.
+#[cfg(test)]
 async fn run_streaming_attempt(
     deadline: Option<std::time::Duration>,
     first_words: Option<std::time::Duration>,
@@ -4349,36 +4733,88 @@ async fn run_streaming_attempt(
     prompt: &str,
     progress: &(dyn for<'s> Fn(&'s str) + Send + Sync),
 ) -> Result<String, String> {
-    // (when the last words came, whether any have)
+    run_streaming_attempt_until(
+        deadline,
+        first_words,
+        None,
+        provider,
+        model_id,
+        prompt,
+        progress,
+    )
+    .await
+    .map_err(|e| match e {
+        ChainError::Provider(s) => s,
+        ChainError::Budget => "chain budget exhausted".to_string(),
+    })
+}
+
+async fn run_streaming_attempt_until(
+    deadline: Option<std::time::Duration>,
+    first_words: Option<std::time::Duration>,
+    chain_deadline: Option<tokio::time::Instant>,
+    provider: &dyn Provider,
+    model_id: &str,
+    prompt: &str,
+    progress: &(dyn for<'s> Fn(&'s str) + Send + Sync),
+) -> Result<String, ChainError> {
+    // (when the last words came, whether any non-empty token arrived)
     let last = std::sync::Mutex::new((tokio::time::Instant::now(), false));
     let report = |text: &str| {
-        *last.lock().unwrap() = (tokio::time::Instant::now(), true);
+        if !text.is_empty() {
+            *last.lock().unwrap() = (tokio::time::Instant::now(), true);
+        }
         progress(text);
     };
     let attempt = provider.complete_streaming(model_id, prompt, false, &report);
-    if deadline.is_none() && first_words.is_none() {
-        return attempt.await;
+    if deadline.is_none() && first_words.is_none() && chain_deadline.is_none() {
+        return attempt.await.map_err(ChainError::Provider);
     }
     tokio::pin!(attempt);
     loop {
         let (at, started) = *last.lock().unwrap();
         let quiet = at.elapsed();
-        let d = match (started, first_words, deadline) {
-            (false, Some(f), Some(d)) => f.min(d),
-            (false, Some(f), None) => f,
-            (_, _, Some(d)) => d,
-            (true, _, None) | (false, None, None) => return attempt.await,
+        let attempt_d = match (started, first_words, deadline) {
+            (false, Some(f), Some(d)) => Some(f.min(d)),
+            (false, Some(f), None) => Some(f),
+            (_, _, Some(d)) => Some(d),
+            (true, _, None) | (false, None, None) => None,
         };
-        if quiet >= d {
-            return Err(if started {
-                format!("request timed out: no answer for {:?}", d)
-            } else {
-                format!("request timed out: no first words for {:?}", d)
-            });
+        if let Some(d) = attempt_d {
+            if quiet >= d {
+                return Err(ChainError::Provider(if started {
+                    format!("request timed out: no answer for {:?}", d)
+                } else {
+                    format!("request timed out: no first words for {:?}", d)
+                }));
+            }
         }
+        let attempt_rem = attempt_d.map(|d| d.saturating_sub(quiet));
+        let budget_rem = if !started {
+            chain_deadline.map(|dl| dl.saturating_duration_since(tokio::time::Instant::now()))
+        } else {
+            None
+        };
+        if budget_rem.is_some_and(|b| b.is_zero()) {
+            return Err(ChainError::Budget);
+        }
+        let wait = match (attempt_rem, budget_rem) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => return attempt.await.map_err(ChainError::Provider),
+        };
+        let wakeup = tokio::time::Instant::now() + wait;
         tokio::select! {
-            res = &mut attempt => return res,
-            _ = tokio::time::sleep(d - quiet) => {}
+            res = &mut attempt => return res.map_err(ChainError::Provider),
+            _ = tokio::time::sleep_until(wakeup) => {
+                let (_, started_now) = *last.lock().unwrap();
+                if !started_now
+                    && chain_deadline.is_some_and(|dl| tokio::time::Instant::now() >= dl)
+                {
+                    return Err(ChainError::Budget);
+                }
+            }
         }
     }
 }
@@ -4398,12 +4834,41 @@ async fn run_attempt(
     deadline: Option<std::time::Duration>,
     fut: impl std::future::Future<Output = Result<String, String>>,
 ) -> Result<String, String> {
-    match deadline {
-        Some(d) => match tokio::time::timeout(d, fut).await {
-            Ok(res) => res,
-            Err(_) => Err(format!("request timed out after {:?}", d)),
+    run_attempt_with_budget(deadline, None, fut)
+        .await
+        .map_err(|e| match e {
+            ChainError::Provider(s) => s,
+            ChainError::Budget => "chain budget exhausted".to_string(),
+        })
+}
+
+async fn run_attempt_with_budget(
+    deadline: Option<std::time::Duration>,
+    chain_deadline: Option<tokio::time::Instant>,
+    fut: impl std::future::Future<Output = Result<String, String>>,
+) -> Result<String, ChainError> {
+    let budget_rem =
+        chain_deadline.map(|dl| dl.saturating_duration_since(tokio::time::Instant::now()));
+    if budget_rem.is_some_and(|b| b.is_zero()) {
+        return Err(ChainError::Budget);
+    }
+    match (deadline, budget_rem) {
+        (Some(d), Some(b)) if b <= d => match tokio::time::timeout(b, fut).await {
+            Ok(res) => res.map_err(ChainError::Provider),
+            Err(_) => Err(ChainError::Budget),
         },
-        None => fut.await,
+        (None, Some(b)) => match tokio::time::timeout(b, fut).await {
+            Ok(res) => res.map_err(ChainError::Provider),
+            Err(_) => Err(ChainError::Budget),
+        },
+        (Some(d), _) => match tokio::time::timeout(d, fut).await {
+            Ok(res) => res.map_err(ChainError::Provider),
+            Err(_) => Err(ChainError::Provider(format!(
+                "request timed out after {:?}",
+                d
+            ))),
+        },
+        (None, None) => fut.await.map_err(ChainError::Provider),
     }
 }
 
@@ -4545,7 +5010,7 @@ impl InferenceFabric {
             req.budget,
             req.latency_ms
         );
-        let candidates = self.select_for(req);
+        let candidates = self.select_for_with_probe(req, None);
         self.complete_candidates_as(
             &request_id,
             candidates,
@@ -4576,7 +5041,8 @@ impl InferenceFabric {
         prompt: &str,
     ) -> Result<String, String> {
         let request_id = uuid::Uuid::new_v4().to_string();
-        let candidates = self.select_preferring(req, prefer, None);
+        let mut candidates = self.select_for_with_probe(req, None);
+        Self::sort_preferring(&mut candidates, prefer);
         self.complete_candidates_as(&request_id, candidates, prompt, None, true, false)
             .await
     }
@@ -4590,7 +5056,7 @@ impl InferenceFabric {
         progress: &(dyn for<'s> Fn(&'s str) + Send + Sync),
     ) -> Result<String, String> {
         let request_id = uuid::Uuid::new_v4().to_string();
-        let candidates = self.select_for(req);
+        let candidates = self.select_for_with_probe(req, None);
         self.complete_candidates_as(
             &request_id,
             candidates,
@@ -4621,6 +5087,12 @@ impl InferenceFabric {
     /// person picked for this job) moved to the front: tried first, the rest
     /// in their usual order when it fails or isn't routable now. `among`
     /// keeps every try inside those providers.
+    fn sort_preferring(candidates: &mut [(ModelInfo, &dyn Provider)], prefer: Option<&str>) {
+        if let Some(p) = prefer {
+            candidates.sort_by_key(|(m, _)| format!("{}/{}", m.provider, m.id) != p);
+        }
+    }
+
     pub fn select_preferring(
         &self,
         req: &RequestRequirements,
@@ -4632,9 +5104,7 @@ impl InferenceFabric {
             .into_iter()
             .filter(|(m, _)| among.is_none_or(|a| a.contains(&m.provider)))
             .collect();
-        if let Some(p) = prefer {
-            candidates.sort_by_key(|(m, _)| format!("{}/{}", m.provider, m.id) != p);
-        }
+        Self::sort_preferring(&mut candidates, prefer);
         candidates
     }
 
@@ -4649,7 +5119,8 @@ impl InferenceFabric {
         progress: Option<&(dyn for<'s> Fn(&'s str) + Send + Sync)>,
     ) -> Result<String, String> {
         let request_id = uuid::Uuid::new_v4().to_string();
-        let candidates = self.select_preferring(req, prefer, among);
+        let mut candidates = self.select_for_with_probe(req, among);
+        Self::sort_preferring(&mut candidates, prefer);
         self.complete_candidates_as(
             &request_id,
             candidates,
@@ -4661,18 +5132,11 @@ impl InferenceFabric {
         .await
     }
 
-    /// Candidates for a thorough answer (the person asked for a better
-    /// model): the requirement-driven ranking, reordered for answer quality
-    /// rather than speed — an account they connected first, then a provider
-    /// they gave a key, then the free reasoning tier, then the rest (the
-    /// usual order breaks ties). `avoid`, the `(provider, model)` that gave
-    /// the last answer, goes to the back: tried only when nothing else is up.
-    pub fn select_thorough(
+    fn sort_thorough(
         &self,
-        req: &RequestRequirements,
+        candidates: &mut [(ModelInfo, &dyn Provider)],
         avoid: Option<(&str, &str)>,
-    ) -> Vec<(ModelInfo, &dyn Provider)> {
-        let mut candidates = self.select_for(req);
+    ) {
         let rank = |m: &ModelInfo| -> u8 {
             if avoid == Some((m.provider.as_str(), m.id.as_str())) {
                 4
@@ -4687,6 +5151,21 @@ impl InferenceFabric {
             }
         };
         candidates.sort_by_key(|(m, _)| rank(m));
+    }
+
+    /// Candidates for a thorough answer (the person asked for a better
+    /// model): the requirement-driven ranking, reordered for answer quality
+    /// rather than speed — an account they connected first, then a provider
+    /// they gave a key, then the free reasoning tier, then the rest (the
+    /// usual order breaks ties). `avoid`, the `(provider, model)` that gave
+    /// the last answer, goes to the back: tried only when nothing else is up.
+    pub fn select_thorough(
+        &self,
+        req: &RequestRequirements,
+        avoid: Option<(&str, &str)>,
+    ) -> Vec<(ModelInfo, &dyn Provider)> {
+        let mut candidates = self.select_for(req);
+        self.sort_thorough(&mut candidates, avoid);
         candidates
     }
 
@@ -4700,7 +5179,8 @@ impl InferenceFabric {
         progress: Option<&(dyn for<'s> Fn(&'s str) + Send + Sync)>,
     ) -> Result<String, String> {
         let request_id = uuid::Uuid::new_v4().to_string();
-        let candidates = self.select_thorough(req, avoid);
+        let mut candidates = self.select_for_with_probe(req, None);
+        self.sort_thorough(&mut candidates, avoid);
         self.complete_candidates_as(&request_id, candidates, prompt, progress, false, false)
             .await
     }
@@ -4712,7 +5192,7 @@ impl InferenceFabric {
             "[Inference Request {}] Starting completion routing (with usage)...",
             request_id
         );
-        let candidates = self.select_candidates(self.default_mode);
+        let candidates = self.select_candidates_with_probe(self.default_mode);
         self.complete_candidates_with_usage(&request_id, candidates, prompt)
             .await
     }
@@ -4880,7 +5360,7 @@ impl InferenceFabric {
             let mut cb_guard = self.circuits.lock().unwrap();
             if let Some(cb) = cb_guard.get_mut(provider_name) {
                 let state_before = cb.state;
-                cb.record_error(err);
+                cb.record_error_with_locality(err, is_local);
                 state_before != cb.state && cb.state == CircuitState::Open
             } else {
                 false
@@ -4916,6 +5396,124 @@ impl InferenceFabric {
         }
     }
 
+    fn effective_chain_budget(
+        &self,
+        prompt: &str,
+        candidates: &[(ModelInfo, &dyn Provider)],
+    ) -> Option<std::time::Duration> {
+        if !fast_fail_chain_on() {
+            return None;
+        }
+        let base = self.chain_budget?;
+        let prompt_floor = self.timeout_for_prompt(prompt);
+        let primary_min = candidates.first().and_then(|(m, p)| {
+            let is_primary_explicit =
+                !self.automatic.contains(p.name()) || Self::is_candidate_local(m, p.name());
+            if is_primary_explicit
+                || candidates
+                    .iter()
+                    .all(|(_, cand)| cand.min_request_timeout().is_some())
+            {
+                p.min_request_timeout()
+            } else {
+                None
+            }
+        });
+        Some(
+            base.max(prompt_floor.unwrap_or_default())
+                .max(primary_min.unwrap_or_default()),
+        )
+    }
+
+    fn filter_or_probe_candidates<'a>(
+        &'a self,
+        candidates: Vec<(ModelInfo, &'a dyn Provider)>,
+    ) -> Vec<(ModelInfo, &'a dyn Provider)> {
+        if !fast_fail_chain_on() || candidates.is_empty() {
+            return candidates;
+        }
+        let mut open = Vec::new();
+        let mut allowed = Vec::new();
+        for (m, p) in candidates {
+            if self.allow_provider_request(p.name()) {
+                allowed.push((m, p));
+            } else {
+                open.push((m, p));
+            }
+        }
+        if !allowed.is_empty() {
+            return allowed;
+        }
+        self.probe_soonest_open_from(open.iter().map(|(m, p)| (m, *p)))
+            .into_iter()
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_budget_cancellation(
+        &self,
+        request_id: &str,
+        model: &ModelInfo,
+        provider_name: &str,
+        prompt: &str,
+        began: Instant,
+        first_ms: Option<u64>,
+        decision: &mut RoutingDecision,
+    ) {
+        let is_local = Self::is_candidate_local(model, provider_name);
+        let msg = "chain time budget exhausted";
+        self.log_egress_call(
+            provider_name,
+            &model.id,
+            prompt,
+            is_local,
+            "error",
+            CallFacts {
+                ms: ms_since(began),
+                first_ms,
+                error: Some(msg.to_string()),
+                ..Default::default()
+            },
+        );
+        tracing::warn!(
+            "[Inference Request {}] Candidate {}/{} cancelled: {}",
+            request_id,
+            provider_name,
+            model.id,
+            msg
+        );
+        decision.failures.push(CandidateFailure {
+            provider: provider_name.to_string(),
+            model: model.id.clone(),
+            error: msg.to_string(),
+        });
+    }
+
+    fn finish_budget_exhausted(
+        &self,
+        request_id: &str,
+        start: Instant,
+        attempts: usize,
+        mut decision: RoutingDecision,
+    ) -> String {
+        let latency_ms = start.elapsed().as_millis() as u64;
+        let final_err = PLAIN_UNAVAILABLE_FAILURE.to_string();
+        decision.served = None;
+        self.record_decision(decision);
+        let metrics = InferenceMetrics {
+            request_id: request_id.to_string(),
+            timestamp: chrono::Utc::now(),
+            provider: "all".to_string(),
+            model: "none".to_string(),
+            latency_ms,
+            success: false,
+            retry_count: attempts,
+            error: Some(final_err.clone()),
+        };
+        self.log_metrics(&metrics);
+        final_err
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn build_hedged_attempt<'a>(
         &'a self,
@@ -4928,7 +5526,8 @@ impl InferenceFabric {
         began: Instant,
         first: &'a std::sync::Mutex<(Option<u64>, u32)>,
         winner: &'a tokio::sync::watch::Sender<Option<usize>>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+        chain_deadline: Option<tokio::time::Instant>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, ChainError>> + Send + 'a>>
     {
         let timeout = at_least(
             self.timeout_for_prompt(prompt),
@@ -4966,10 +5565,25 @@ impl InferenceFabric {
                             }
                         }
                     };
-                    run_streaming_attempt(timeout, first_words, provider, &model.id, prompt, &noted)
-                        .await
+                    run_streaming_attempt_until(
+                        timeout,
+                        first_words,
+                        chain_deadline,
+                        provider,
+                        &model.id,
+                        prompt,
+                        &noted,
+                    )
+                    .await
                 }
-                None => run_attempt(timeout, provider.complete(&model.id, prompt, false)).await,
+                None => {
+                    run_attempt_with_budget(
+                        timeout,
+                        chain_deadline,
+                        provider.complete(&model.id, prompt, false),
+                    )
+                    .await
+                }
             }
         })
     }
@@ -4986,9 +5600,9 @@ impl InferenceFabric {
         start: Instant,
         attempts: usize,
         decision: &mut RoutingDecision,
-        res: Result<String, String>,
+        res: Result<String, ChainError>,
         record_hedge: Option<bool>,
-    ) -> Option<String> {
+    ) -> Result<Option<String>, HedgeError> {
         match res {
             Ok(resp) => {
                 if let Some(second_won) = record_hedge {
@@ -5006,9 +5620,9 @@ impl InferenceFabric {
                     attempts,
                     decision.clone(),
                 );
-                Some(resp)
+                Ok(Some(resp))
             }
-            Err(err) => {
+            Err(ChainError::Provider(err)) => {
                 self.record_candidate_failure(
                     request_id,
                     model,
@@ -5019,7 +5633,19 @@ impl InferenceFabric {
                     &err,
                     decision,
                 );
-                None
+                Ok(None)
+            }
+            Err(ChainError::Budget) => {
+                self.record_budget_cancellation(
+                    request_id,
+                    model,
+                    provider_name,
+                    prompt,
+                    began,
+                    first_ms,
+                    decision,
+                );
+                Err(HedgeError::Budget)
             }
         }
     }
@@ -5035,16 +5661,16 @@ impl InferenceFabric {
         progress: Option<&(dyn for<'s> Fn(&'s str) + Send + Sync)>,
         winner: &tokio::sync::watch::Sender<Option<usize>>,
         done: HedgedSide<'_>,
-        res_done: Result<String, String>,
+        res_done: Result<String, ChainError>,
         other: HedgedSide<'_>,
         fut_other: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<String, String>> + Send + '_>,
+            Box<dyn std::future::Future<Output = Result<String, ChainError>> + Send + '_>,
         >,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<String>, HedgeError> {
         let claimed = *winner.borrow();
         if claimed == Some(other.idx) {
             match res_done {
-                Err(err) => {
+                Err(ChainError::Provider(err)) => {
                     let _ = self.finish_hedged_result(
                         request_id,
                         done.model,
@@ -5055,7 +5681,7 @@ impl InferenceFabric {
                         start,
                         attempts,
                         decision,
-                        Err(err),
+                        Err(ChainError::Provider(err)),
                         None,
                     );
                     tried[done.idx] = true;
@@ -5072,13 +5698,41 @@ impl InferenceFabric {
                         decision,
                         res_other,
                         Some(other.second_won),
+                    )?;
+                    tried[other.idx] = ok.is_none();
+                    return Ok(ok);
+                }
+                Err(ChainError::Budget) => {
+                    self.record_budget_cancellation(
+                        request_id,
+                        done.model,
+                        done.provider_name,
+                        done.prompt,
+                        done.began,
+                        Self::first_words_ms(done.first),
+                        decision,
                     );
+                    tried[done.idx] = true;
+                    let res_other = fut_other.await;
+                    let ok = self.finish_hedged_result(
+                        request_id,
+                        other.model,
+                        other.provider_name,
+                        other.prompt,
+                        other.began,
+                        Self::first_words_ms(other.first),
+                        start,
+                        attempts,
+                        decision,
+                        res_other,
+                        Some(other.second_won),
+                    )?;
                     tried[other.idx] = ok.is_none();
                     return Ok(ok);
                 }
                 Ok(resp_done) => {
                     let res_other = fut_other.await;
-                    if let Some(resp_other) = self.finish_hedged_result(
+                    if let Ok(Some(resp_other)) = self.finish_hedged_result(
                         request_id,
                         other.model,
                         other.provider_name,
@@ -5099,7 +5753,7 @@ impl InferenceFabric {
                             p(&resp_done);
                         }
                     }
-                    let ok = self.finish_hedged_result(
+                    return self.finish_hedged_result(
                         request_id,
                         done.model,
                         done.provider_name,
@@ -5112,12 +5766,11 @@ impl InferenceFabric {
                         Ok(resp_done),
                         Some(done.second_won),
                     );
-                    return Ok(ok);
                 }
             }
         }
 
-        if let Some(resp_done) = self.finish_hedged_result(
+        match self.finish_hedged_result(
             request_id,
             done.model,
             done.provider_name,
@@ -5130,8 +5783,15 @@ impl InferenceFabric {
             res_done,
             Some(done.second_won),
         ) {
-            drop(fut_other);
-            return Ok(Some(resp_done));
+            Ok(Some(resp_done)) => {
+                drop(fut_other);
+                return Ok(Some(resp_done));
+            }
+            Err(e) => {
+                drop(fut_other);
+                return Err(e);
+            }
+            Ok(None) => {}
         }
 
         // First-token claimant failed before the loop observed it: release the
@@ -5153,7 +5813,7 @@ impl InferenceFabric {
             decision,
             res_other,
             Some(other.second_won),
-        );
+        )?;
         if let (Some(resp_other), Some(p)) = (&ok, progress) {
             if *winner.borrow() != Some(other.idx) && !resp_other.is_empty() {
                 p(resp_other);
@@ -5178,12 +5838,17 @@ impl InferenceFabric {
         attempts: &mut usize,
         decision: &mut RoutingDecision,
         tried: &mut [bool],
-    ) -> Result<Option<String>, String> {
+        chain_deadline: Option<tokio::time::Instant>,
+    ) -> Result<Option<String>, HedgeError> {
         let count = candidates.len();
         let (m0, p0) = &candidates[0];
         let (m1, p1) = &candidates[hedge_idx];
         let p0 = *p0;
         let p1 = *p1;
+
+        if chain_deadline.is_some_and(|dl| tokio::time::Instant::now() >= dl) {
+            return Err(HedgeError::Budget);
+        }
 
         *attempts += 1;
         let prompt0 = match self.egress_process(p0.name(), prompt) {
@@ -5195,17 +5860,35 @@ impl InferenceFabric {
                     error: sanitize_candidate_error(&e),
                 });
                 self.record_decision(decision.clone());
-                return Err(e);
+                return Err(HedgeError::Egress(e));
             }
         };
         let (winner, mut win_rx) = tokio::sync::watch::channel(None::<usize>);
         let began0 = Instant::now();
         let first0 = std::sync::Mutex::new((None::<u64>, 0u32));
         let mut fut0 = Some(self.build_hedged_attempt(
-            0, m0, p0, &prompt0, count, progress, began0, &first0, &winner,
+            0,
+            m0,
+            p0,
+            &prompt0,
+            count,
+            progress,
+            began0,
+            &first0,
+            &winner,
+            chain_deadline,
         ));
 
+        let budget_sleep = async {
+            match chain_deadline {
+                Some(dl) => tokio::time::sleep_until(dl).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::pin!(budget_sleep);
+
         let mut hedge_fired = false;
+        let mut budget_hit = false;
         let early0 = {
             let sleep = tokio::time::sleep(HEDGE_DELAY);
             tokio::pin!(sleep);
@@ -5224,9 +5907,27 @@ impl InferenceFabric {
                         hedge_fired = true;
                         break None;
                     }
+                    _ = &mut budget_sleep, if winner.borrow().is_none() => {
+                        budget_hit = true;
+                        break None;
+                    }
                 }
             }
         };
+
+        if budget_hit && winner.borrow().is_none() {
+            drop(fut0.take());
+            self.record_budget_cancellation(
+                request_id,
+                m0,
+                p0.name(),
+                &prompt0,
+                began0,
+                Self::first_words_ms(&first0),
+                decision,
+            );
+            return Err(HedgeError::Budget);
+        }
 
         if let Some(res0) = early0 {
             drop(fut0.take());
@@ -5242,14 +5943,15 @@ impl InferenceFabric {
                 decision,
                 res0,
                 None,
-            );
+            )?;
             tried[0] = ok.is_none();
             return Ok(ok);
         }
 
-        if !hedge_fired || winner.borrow().is_some() {
+        let second_open = fast_fail_chain_on() && !self.allow_provider_request(p1.name());
+        if !hedge_fired || winner.borrow().is_some() || second_open {
             // Candidate 0 produced its first token before HEDGE_DELAY (or in the
-            // same poll): no second call, no egress check, no extra attempt.
+            // same poll), or hedge target is cooling down: no second call.
             let res0 = fut0.take().unwrap().await;
             let ok = self.finish_hedged_result(
                 request_id,
@@ -5263,9 +5965,25 @@ impl InferenceFabric {
                 decision,
                 res0,
                 None,
-            );
+            )?;
             tried[0] = ok.is_none();
             return Ok(ok);
+        }
+
+        if chain_deadline.is_some_and(|dl| tokio::time::Instant::now() >= dl)
+            && winner.borrow().is_none()
+        {
+            drop(fut0.take());
+            self.record_budget_cancellation(
+                request_id,
+                m0,
+                p0.name(),
+                &prompt0,
+                began0,
+                Self::first_words_ms(&first0),
+                decision,
+            );
+            return Err(HedgeError::Budget);
         }
 
         // Hedge fires: run the same egress gate before sending to the second candidate.
@@ -5290,11 +6008,11 @@ impl InferenceFabric {
                     decision,
                     res0,
                     None,
-                ) {
+                )? {
                     return Ok(Some(resp));
                 }
                 self.record_decision(decision.clone());
-                return Err(e);
+                return Err(HedgeError::Egress(e));
             }
         };
 
@@ -5309,7 +6027,16 @@ impl InferenceFabric {
         let began1 = Instant::now();
         let first1 = std::sync::Mutex::new((None::<u64>, 0u32));
         let mut fut1 = Some(self.build_hedged_attempt(
-            hedge_idx, m1, p1, &prompt1, count, progress, began1, &first1, &winner,
+            hedge_idx,
+            m1,
+            p1,
+            &prompt1,
+            count,
+            progress,
+            began1,
+            &first1,
+            &winner,
+            chain_deadline,
         ));
 
         loop {
@@ -5330,7 +6057,7 @@ impl InferenceFabric {
                         decision,
                         res0,
                         Some(false),
-                    );
+                    )?;
                     tried[0] = ok.is_none();
                     return Ok(ok);
                 }
@@ -5348,7 +6075,7 @@ impl InferenceFabric {
                     decision,
                     res1,
                     Some(true),
-                );
+                )?;
                 tried[hedge_idx] = ok.is_none();
                 return Ok(ok);
             }
@@ -5423,6 +6150,29 @@ impl InferenceFabric {
                         return Ok(None);
                     }
                 }
+                _ = &mut budget_sleep, if winner.borrow().is_none() => {
+                    drop(fut0.take());
+                    drop(fut1.take());
+                    self.record_budget_cancellation(
+                        request_id,
+                        m0,
+                        p0.name(),
+                        &prompt0,
+                        began0,
+                        Self::first_words_ms(&first0),
+                        decision,
+                    );
+                    self.record_budget_cancellation(
+                        request_id,
+                        m1,
+                        p1.name(),
+                        &prompt1,
+                        began1,
+                        Self::first_words_ms(&first1),
+                        decision,
+                    );
+                    return Err(HedgeError::Budget);
+                }
             }
         }
     }
@@ -5438,6 +6188,7 @@ impl InferenceFabric {
         json: bool,
         allow_hedge: bool,
     ) -> Result<String, String> {
+        let candidates = self.filter_or_probe_candidates(candidates);
         if candidates.is_empty() {
             let err_msg = if self.private_mode {
                 "Private mode is on and no local model is running (start it: friday private on)"
@@ -5486,6 +6237,9 @@ impl InferenceFabric {
 
         let mut attempts = 0;
         let start = Instant::now();
+        let chain_deadline = self
+            .effective_chain_budget(prompt, &candidates)
+            .map(|d| tokio::time::Instant::now() + d);
 
         let count = candidates.len();
         let mut tried = vec![false; count];
@@ -5505,7 +6259,7 @@ impl InferenceFabric {
             None
         };
         if let Some(hedge_idx) = hedge_idx {
-            if let Some(resp) = self
+            match self
                 .complete_hedged_pair(
                     request_id,
                     &candidates,
@@ -5516,16 +6270,28 @@ impl InferenceFabric {
                     &mut attempts,
                     &mut decision,
                     &mut tried,
+                    chain_deadline,
                 )
-                .await?
+                .await
             {
-                return Ok(resp);
+                Ok(Some(resp)) => return Ok(resp),
+                Ok(None) => {}
+                Err(HedgeError::Egress(e)) => return Err(e),
+                Err(HedgeError::Budget) => {
+                    return Err(self.finish_budget_exhausted(request_id, start, attempts, decision));
+                }
             }
         }
 
         for (index, (model, provider)) in candidates.into_iter().enumerate() {
             if tried[index] {
                 continue;
+            }
+            if fast_fail_chain_on() && !self.allow_provider_request(provider.name()) {
+                continue;
+            }
+            if chain_deadline.is_some_and(|dl| tokio::time::Instant::now() >= dl) {
+                return Err(self.finish_budget_exhausted(request_id, start, attempts, decision));
             }
             tracing::info!(
                 "[Inference Request {}] Attempting candidate: {}/{}...",
@@ -5576,9 +6342,10 @@ impl InferenceFabric {
                         }
                         p(text);
                     };
-                    run_streaming_attempt(
+                    run_streaming_attempt_until(
                         timeout,
                         first_words,
+                        chain_deadline,
                         provider,
                         &model.id,
                         &prompt,
@@ -5586,7 +6353,14 @@ impl InferenceFabric {
                     )
                     .await
                 }
-                None => run_attempt(timeout, provider.complete(&model.id, &prompt, json)).await,
+                None => {
+                    run_attempt_with_budget(
+                        timeout,
+                        chain_deadline,
+                        provider.complete(&model.id, &prompt, json),
+                    )
+                    .await
+                }
             };
             let first_ms = Self::first_words_ms(&first);
             match attempt {
@@ -5605,7 +6379,7 @@ impl InferenceFabric {
                     );
                     return Ok(response);
                 }
-                Err(err) => {
+                Err(ChainError::Provider(err)) => {
                     self.record_candidate_failure(
                         request_id,
                         &model,
@@ -5616,6 +6390,18 @@ impl InferenceFabric {
                         &err,
                         &mut decision,
                     );
+                }
+                Err(ChainError::Budget) => {
+                    self.record_budget_cancellation(
+                        request_id,
+                        &model,
+                        provider.name(),
+                        &prompt,
+                        began,
+                        first_ms,
+                        &mut decision,
+                    );
+                    return Err(self.finish_budget_exhausted(request_id, start, attempts, decision));
                 }
             }
         }
@@ -5660,6 +6446,7 @@ impl InferenceFabric {
         candidates: Vec<(ModelInfo, &dyn Provider)>,
         prompt: &str,
     ) -> Result<ProviderResponse, String> {
+        let candidates = self.filter_or_probe_candidates(candidates);
         if candidates.is_empty() {
             let err_msg = if self.private_mode {
                 "Private mode is on and no local model is running (start it: friday private on)"
@@ -5673,10 +6460,32 @@ impl InferenceFabric {
             return Err(err_msg);
         }
 
+        let chain_deadline = self
+            .effective_chain_budget(prompt, &candidates)
+            .map(|d| tokio::time::Instant::now() + d);
         let mut attempts = 0;
         let mut failures: Vec<(String, String, String)> = Vec::new();
 
         for (model, provider) in &candidates {
+            if fast_fail_chain_on() && !self.allow_provider_request(provider.name()) {
+                continue;
+            }
+            if let Some(dl) = chain_deadline {
+                if tokio::time::Instant::now() >= dl {
+                    let final_err = PLAIN_UNAVAILABLE_FAILURE.to_string();
+                    self.log_metrics(&InferenceMetrics {
+                        request_id: request_id.to_string(),
+                        timestamp: chrono::Utc::now(),
+                        provider: "all".to_string(),
+                        model: "none".to_string(),
+                        latency_ms: 0,
+                        success: false,
+                        retry_count: attempts,
+                        error: Some(final_err.clone()),
+                    });
+                    return Err(final_err);
+                }
+            }
             attempts += 1;
             // The same egress gate as every other dispatch: a secret never goes to a
             // provider the policy doesn't allow. A block is not a provider failure.
@@ -5688,11 +6497,17 @@ impl InferenceFabric {
                 }
             };
             // The configured deadline (screen asks get theirs), 3 s only when none is set.
-            let deadline = at_least(
+            let attempt_deadline = at_least(
                 self.timeout_for_prompt(prompt),
                 provider.min_request_timeout(),
             )
             .unwrap_or(std::time::Duration::from_millis(3000));
+            let budget_rem =
+                chain_deadline.map(|dl| dl.saturating_duration_since(tokio::time::Instant::now()));
+            let (deadline, bounded_by_budget) = match budget_rem {
+                Some(b) if b <= attempt_deadline => (b, true),
+                _ => (attempt_deadline, false),
+            };
             tracing::info!(
                 "[Inference Request {}] Attempting {}/{}: provider={}, model={}",
                 request_id,
@@ -5710,9 +6525,7 @@ impl InferenceFabric {
             .await;
             let latency = start.elapsed().as_millis() as u64;
 
-            let is_local = model.capabilities.contains(&ModelCapability::Local)
-                || provider.name() == "ollama"
-                || provider.name() == "llamacpp";
+            let is_local = Self::is_candidate_local(model, provider.name());
 
             match result {
                 Ok(Ok(response)) => {
@@ -5801,9 +6614,36 @@ impl InferenceFabric {
                     {
                         let mut cb_guard = self.circuits.lock().unwrap();
                         if let Some(cb) = cb_guard.get_mut(provider.name()) {
-                            cb.record_error(&e);
+                            cb.record_error_with_locality(&e, is_local);
                         }
                     }
+                    self.persist_health();
+                }
+                Err(_) if bounded_by_budget => {
+                    let final_err = PLAIN_UNAVAILABLE_FAILURE.to_string();
+                    self.log_egress_call(
+                        provider.name(),
+                        &model.id,
+                        prompt,
+                        is_local,
+                        "error",
+                        CallFacts {
+                            ms: Some(latency),
+                            error: Some("chain time budget exhausted".into()),
+                            ..Default::default()
+                        },
+                    );
+                    self.log_metrics(&InferenceMetrics {
+                        request_id: request_id.to_string(),
+                        timestamp: chrono::Utc::now(),
+                        provider: "all".to_string(),
+                        model: "none".to_string(),
+                        latency_ms: latency,
+                        success: false,
+                        retry_count: attempts,
+                        error: Some(final_err.clone()),
+                    });
+                    return Err(final_err);
                 }
                 Err(_) => {
                     self.log_egress_call(
@@ -5834,9 +6674,10 @@ impl InferenceFabric {
                     {
                         let mut cb_guard = self.circuits.lock().unwrap();
                         if let Some(cb) = cb_guard.get_mut(provider.name()) {
-                            cb.record_failure();
+                            cb.record_error_with_locality("timed out", is_local);
                         }
                     }
+                    self.persist_health();
                 }
             }
         }
@@ -5872,7 +6713,7 @@ impl ModelClient for InferenceFabric {
             "[Inference Request {}] Starting completion routing...",
             request_id
         );
-        let candidates = self.select_candidates(self.default_mode);
+        let candidates = self.select_candidates_with_probe(self.default_mode);
         self.complete_candidates(&request_id, candidates, prompt)
             .await
     }
@@ -9224,6 +10065,533 @@ mod tests {
             "rate_limit"
         );
     }
+
+    fn mock_clock() -> (Arc<Mutex<Instant>>, ClockFn) {
+        let now = Arc::new(Mutex::new(Instant::now()));
+        let now_c = now.clone();
+        let clock: ClockFn = Arc::new(move || *now_c.lock().unwrap());
+        (now, clock)
+    }
+
+    fn advance_clock(clock_now: &Arc<Mutex<Instant>>, secs: u64) {
+        *clock_now.lock().unwrap() += std::time::Duration::from_secs(secs);
+    }
+
+    struct DelayedFailProvider {
+        name: &'static str,
+        delay: std::time::Duration,
+        err: &'static str,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        min_timeout: Option<std::time::Duration>,
+    }
+
+    #[async_trait]
+    impl Provider for DelayedFailProvider {
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn min_request_timeout(&self) -> Option<std::time::Duration> {
+            self.min_timeout
+        }
+        async fn complete(&self, _m: &str, _p: &str, _j: bool) -> Result<String, String> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::time::sleep(self.delay).await;
+            Err(self.err.to_string())
+        }
+        async fn check_health(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn fast_fail_chain_budget_stops_chain_and_returns_plain_failure() {
+        let _env = super::features_off_for_test(None);
+        let c1 = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c2 = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c3 = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut fabric = InferenceFabric::new();
+        fabric.chain_budget = Some(std::time::Duration::from_millis(120));
+        fabric.egress_log_path =
+            std::env::temp_dir().join(format!("friday-budget-stop-{}.jsonl", uuid::Uuid::new_v4()));
+        fabric.register_provider(Box::new(DelayedFailProvider {
+            name: "opencode",
+            delay: std::time::Duration::from_millis(80),
+            err: "500 oops",
+            calls: c1.clone(),
+            min_timeout: None,
+        }));
+        fabric.register_provider(Box::new(DelayedFailProvider {
+            name: "kilo",
+            delay: std::time::Duration::from_millis(80),
+            err: "500 oops",
+            calls: c2.clone(),
+            min_timeout: None,
+        }));
+        fabric.register_provider(Box::new(DelayedFailProvider {
+            name: "ovh",
+            delay: std::time::Duration::from_millis(80),
+            err: "500 oops",
+            calls: c3.clone(),
+            min_timeout: None,
+        }));
+        fabric.register_model(mi("m1", "opencode", 50, &[]));
+        fabric.register_model(mi("m2", "kilo", 100, &[]));
+        fabric.register_model(mi("m3", "ovh", 150, &[]));
+
+        let err = fabric
+            .complete_with(&RequestRequirements::default(), "hello")
+            .await
+            .expect_err("budget must cut the chain short");
+        assert!(
+            err.to_ascii_lowercase()
+                .contains("none of your ai providers can answer right now"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(c1.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            c3.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "third candidate must not be attempted once budget is spent"
+        );
+        let _ = std::fs::remove_file(&fabric.egress_log_path);
+    }
+
+    #[tokio::test]
+    async fn fast_fail_chain_budget_cancels_before_first_token_but_lets_started_stream_finish() {
+        let _env = super::features_off_for_test(None);
+
+        // 1) In-flight attempt with NO first token by budget deadline -> cancelled.
+        let p_slow = HedgeProbeProvider::new("opencode", 400, "late", 2);
+        let dropped = p_slow.dropped_early.clone();
+        let finished = p_slow.finished.clone();
+        let mut fabric = InferenceFabric::new();
+        fabric.chain_budget = Some(std::time::Duration::from_millis(100));
+        fabric.egress_log_path = std::env::temp_dir().join(format!(
+            "friday-budget-cancel-{}.jsonl",
+            uuid::Uuid::new_v4()
+        ));
+        fabric.register_provider(Box::new(p_slow));
+        fabric.register_model(mi("m1", "opencode", 50, &[]));
+
+        let err = fabric
+            .complete_with_progress(&RequestRequirements::default(), "hello", &|_: &str| {})
+            .await
+            .expect_err("budget must cancel an attempt with no first token");
+        assert!(err
+            .to_ascii_lowercase()
+            .contains("none of your ai providers can answer right now"));
+        assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!finished.load(std::sync::atomic::Ordering::SeqCst));
+        let _ = std::fs::remove_file(&fabric.egress_log_path);
+
+        // 2) In-flight attempt that HAS produced its first token before budget ends -> allowed to finish.
+        let p_started = HedgeProbeProvider::new("opencode", 30, "tok", 2).with_chunk_gap(180);
+        let mut fabric2 = InferenceFabric::new();
+        fabric2.chain_budget = Some(std::time::Duration::from_millis(100));
+        fabric2.egress_log_path = std::env::temp_dir().join(format!(
+            "friday-budget-finish-{}.jsonl",
+            uuid::Uuid::new_v4()
+        ));
+        fabric2.register_provider(Box::new(p_started));
+        fabric2.register_model(mi("m1", "opencode", 50, &[]));
+
+        let res = fabric2
+            .complete_with_progress(&RequestRequirements::default(), "hello", &|_: &str| {})
+            .await
+            .expect("started stream must be allowed to finish");
+        assert_eq!(res, "toktok");
+        let _ = std::fs::remove_file(&fabric2.egress_log_path);
+    }
+
+    #[tokio::test]
+    async fn fast_fail_chain_open_circuit_skipped_in_chain_and_hedging() {
+        let _env = super::features_off_for_test(None);
+        let (_now, clock) = mock_clock();
+
+        // Part 1: main chain skips Open circuit with 0 calls.
+        let c_open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut fabric = InferenceFabric::new();
+        fabric.set_clock(clock.clone());
+        fabric.egress_log_path =
+            std::env::temp_dir().join(format!("friday-skip-chain-{}.jsonl", uuid::Uuid::new_v4()));
+        fabric.register_provider(Box::new(DelayedFailProvider {
+            name: "opencode",
+            delay: std::time::Duration::from_millis(1),
+            err: "500 oops",
+            calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            min_timeout: None,
+        }));
+        fabric.register_provider(Box::new(DelayedFailProvider {
+            name: "kilo",
+            delay: std::time::Duration::from_millis(1),
+            err: "429 limit",
+            calls: c_open.clone(),
+            min_timeout: None,
+        }));
+        fabric.register_provider(Box::new(ScriptedProvider {
+            name: "ovh",
+            fail: false,
+        }));
+        fabric.register_model(mi("m1", "opencode", 50, &[]));
+        fabric.register_model(mi("m2", "kilo", 100, &[]));
+        fabric.register_model(mi("m3", "ovh", 150, &[]));
+        fabric
+            .circuits
+            .lock()
+            .unwrap()
+            .get_mut("kilo")
+            .unwrap()
+            .record_error("Provider kilo returned error status 429: limit");
+
+        let ans = fabric
+            .complete_with(&RequestRequirements::default(), "hi")
+            .await
+            .expect("ovh must answer");
+        assert_eq!(ans, "ok");
+        assert_eq!(
+            c_open.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "Open circuit must cost 0 calls in the chain"
+        );
+        let _ = std::fs::remove_file(&fabric.egress_log_path);
+
+        // Part 2: hedging skips Open candidate and hedges to next eligible candidate,
+        // and cancels the losing hedged request.
+        let p0 = HedgeProbeProvider::new("opencode", 5000, "slow", 0);
+        let p0_dropped = p0.dropped_early.clone();
+        let p1 = HedgeProbeProvider::new("kilo", 10, "should-skip", 0);
+        let p1_calls = p1.calls.clone();
+        let p2 = HedgeProbeProvider::new("ovh", 20, "from-ovh", 0);
+        let p2_calls = p2.calls.clone();
+
+        let mut hedge_fabric = InferenceFabric::new();
+        hedge_fabric.set_clock(clock);
+        hedge_fabric.request_timeout = Some(std::time::Duration::from_millis(6000));
+        hedge_fabric.egress_log_path =
+            std::env::temp_dir().join(format!("friday-skip-hedge-{}.jsonl", uuid::Uuid::new_v4()));
+        hedge_fabric.register_provider(Box::new(p0));
+        hedge_fabric.register_provider(Box::new(p1));
+        hedge_fabric.register_provider(Box::new(p2));
+        hedge_fabric.register_model(mi("m0", "opencode", 50, &[]));
+        hedge_fabric.register_model(mi("m1", "kilo", 100, &[]));
+        hedge_fabric.register_model(mi("m2", "ovh", 150, &[]));
+        hedge_fabric
+            .circuits
+            .lock()
+            .unwrap()
+            .get_mut("kilo")
+            .unwrap()
+            .record_error("Provider kilo returned error status 429: limit");
+
+        let (res, hedge) =
+            with_hedged_answer(hedge_fabric.complete_with(&RequestRequirements::default(), "hi"))
+                .await;
+        assert_eq!(res.unwrap(), "from-ovh");
+        assert_eq!(p1_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(p2_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(p0_dropped.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(
+            hedge,
+            Some(HedgeOutcome {
+                second_won: true,
+                provider: "ovh".to_string(),
+                model: "m2".to_string(),
+            })
+        );
+        let _ = std::fs::remove_file(&hedge_fabric.egress_log_path);
+    }
+
+    #[tokio::test]
+    async fn fast_fail_chain_all_open_probes_soonest_cooldown_as_half_open() {
+        let _env = super::features_off_for_test(None);
+        let (_now, clock) = mock_clock();
+
+        let c_slow_open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let p_soonest = HedgeProbeProvider::new("kilo", 1, "probed-ok", 0);
+        let c_soonest = p_soonest.calls.clone();
+
+        let mut fabric = InferenceFabric::new();
+        fabric.set_clock(clock);
+        fabric.egress_log_path = std::env::temp_dir().join(format!(
+            "friday-all-open-probe-{}.jsonl",
+            uuid::Uuid::new_v4()
+        ));
+        fabric.register_provider(Box::new(DelayedFailProvider {
+            name: "opencode",
+            delay: std::time::Duration::from_millis(1),
+            err: "500 oops",
+            calls: c_slow_open.clone(),
+            min_timeout: None,
+        }));
+        fabric.register_provider(Box::new(p_soonest));
+        fabric.register_model(mi("m1", "opencode", 50, &[]));
+        fabric.register_model(mi("m2", "kilo", 100, &[]));
+
+        {
+            let mut circuits = fabric.circuits.lock().unwrap();
+            circuits.get_mut("opencode").unwrap().record_error(
+                "Provider opencode returned error status 429 (Retry-After: 300s): limit",
+            );
+            circuits
+                .get_mut("kilo")
+                .unwrap()
+                .record_error("Provider kilo returned error status 429 (Retry-After: 15s): limit");
+        }
+
+        // select_candidates still excludes both Open providers.
+        assert!(fabric.select_candidates(RoutingMode::Free).is_empty());
+
+        // complete_with probes the one whose cool-down ends soonest (kilo: 15s < 300s).
+        let ans = fabric
+            .complete_with(&RequestRequirements::default(), "hi")
+            .await
+            .expect("soonest-to-cool-down provider must be probed");
+        assert_eq!(ans, "probed-ok");
+        assert_eq!(c_slow_open.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(c_soonest.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Success closes kilo's circuit and resets it.
+        let circuits = fabric.circuits.lock().unwrap();
+        let cb = circuits.get("kilo").unwrap();
+        assert_eq!(cb.state, CircuitState::Closed);
+        assert_eq!(cb.failures, 0);
+        let _ = std::fs::remove_file(&fabric.egress_log_path);
+    }
+
+    #[tokio::test]
+    async fn fast_fail_chain_honours_and_caps_retry_after_header() {
+        let _env = super::features_off_for_test(None);
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn serve_429(retry_after: &'static str) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let body = "rate limited";
+                let resp = format!(
+                    "HTTP/1.1 429 Too Many Requests\r\nRetry-After: {retry_after}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+            format!("http://{addr}/v1")
+        }
+
+        let url_45 = serve_429("45").await;
+        let err_45 = local_provider(url_45)
+            .complete("m", "hi", false)
+            .await
+            .expect_err("429 must fail");
+        assert_eq!(parse_retry_after_secs(&err_45), Some(45), "{err_45}");
+
+        let (now, clock) = mock_clock();
+        let mut cb = CircuitBreaker::new(30);
+        cb.set_clock(clock.clone());
+        cb.record_error(&err_45);
+        assert_eq!(cb.state, CircuitState::Open);
+        advance_clock(&now, 44);
+        assert!(!cb.allow_request(), "must stay Open until 45s");
+        advance_clock(&now, 1);
+        assert!(cb.allow_request(), "must probe at 45s");
+        assert_eq!(cb.state, CircuitState::HalfOpen);
+
+        // Huge Retry-After (1 hour) is capped at 10 minutes (600s).
+        let url_3600 = serve_429("3600").await;
+        let err_3600 = local_provider(url_3600)
+            .complete("m", "hi", false)
+            .await
+            .expect_err("429 must fail");
+        assert_eq!(parse_retry_after_secs(&err_3600), Some(600), "{err_3600}");
+
+        let mut cb_cap = CircuitBreaker::new(30);
+        cb_cap.set_clock(clock);
+        cb_cap.record_error(&err_3600);
+        advance_clock(&now, 599);
+        assert!(!cb_cap.allow_request(), "must stay Open until 600s cap");
+        advance_clock(&now, 1);
+        assert!(cb_cap.allow_request(), "must probe at 600s cap");
+    }
+
+    #[test]
+    fn fast_fail_chain_exponential_cooldown_with_cap_and_success_reset() {
+        let _env = super::features_off_for_test(None);
+        let (now, clock) = mock_clock();
+
+        // Quota failures (429, 403, FreeUsageLimit): 20s, 40s, 80s, 160s, 320s, 600s, 600s.
+        let mut cb = CircuitBreaker::new(30);
+        cb.set_clock(clock.clone());
+        cb.set_jitter(false);
+        for expected_secs in [20u64, 40, 80, 160, 320, 600, 600] {
+            cb.record_error("Provider x returned error status 429: FreeUsageLimitError");
+            assert_eq!(cb.state, CircuitState::Open);
+            advance_clock(&now, expected_secs - 1);
+            assert!(!cb.allow_request(), "expected Open before {expected_secs}s");
+            advance_clock(&now, 1);
+            assert!(cb.allow_request(), "expected HalfOpen at {expected_secs}s");
+            assert_eq!(cb.state, CircuitState::HalfOpen);
+        }
+
+        // Success closes the circuit and resets exponential backoff back to 20s.
+        cb.record_success();
+        assert_eq!(cb.state, CircuitState::Closed);
+        assert_eq!(cb.failures, 0);
+        cb.record_error("Provider x returned error status 403 Forbidden: quota exceeded");
+        assert_eq!(cb.state, CircuitState::Open);
+        advance_clock(&now, 19);
+        assert!(!cb.allow_request());
+        advance_clock(&now, 1);
+        assert!(cb.allow_request());
+
+        // With jitter enabled, cool-down stays in [0.9*base, 1.1*base] and <= 600s.
+        let mut cb_j = CircuitBreaker::new(30);
+        cb_j.set_clock(clock.clone());
+        cb_j.record_error("429 too many requests");
+        let end = cb_j.cooldown_ends_at().expect("Open must have end");
+        let secs = end
+            .saturating_duration_since(*now.lock().unwrap())
+            .as_secs();
+        assert!(
+            (18..=22).contains(&secs),
+            "jittered 20s floor out of range: {secs}s"
+        );
+
+        // Network failures take 3 consecutive failures, then use shorter floor (5s, 10s, ...).
+        let mut cb_net = CircuitBreaker::new(30);
+        cb_net.set_clock(clock);
+        cb_net.set_jitter(false);
+        cb_net.record_error("timed out");
+        cb_net.record_error("connection refused");
+        assert_eq!(cb_net.state, CircuitState::Closed);
+        cb_net.record_error("timed out");
+        assert_eq!(cb_net.state, CircuitState::Open);
+        advance_clock(&now, 4);
+        assert!(!cb_net.allow_request());
+        advance_clock(&now, 1);
+        assert!(cb_net.allow_request());
+        cb_net.record_error("timed out");
+        assert_eq!(cb_net.state, CircuitState::Open);
+        advance_clock(&now, 9);
+        assert!(!cb_net.allow_request());
+        advance_clock(&now, 1);
+        assert!(cb_net.allow_request());
+    }
+
+    #[tokio::test]
+    async fn fast_fail_chain_local_404_model_not_found_cools_down_long() {
+        let _env = super::features_off_for_test(None);
+        let (now, clock) = mock_clock();
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut fabric = InferenceFabric::new();
+        fabric.set_clock(clock);
+        fabric.egress_log_path =
+            std::env::temp_dir().join(format!("friday-local-404-{}.jsonl", uuid::Uuid::new_v4()));
+        fabric.register_provider(Box::new(DelayedFailProvider {
+            name: "ollama",
+            delay: std::time::Duration::from_millis(1),
+            err: "Provider ollama returned error status 404 Not Found: {\"error\":{\"message\":\"model 'qwen2.5-coder:latest' not found\"}}",
+            calls: calls.clone(),
+            min_timeout: None,
+        }));
+        fabric.register_provider(Box::new(ScriptedProvider {
+            name: "opencode",
+            fail: false,
+        }));
+        fabric.register_model(mi(
+            "qwen2.5-coder:latest",
+            "ollama",
+            50,
+            &[ModelCapability::Local],
+        ));
+        fabric.register_model(mi("big-pickle", "opencode", 3000, &[]));
+
+        // First ask hits Ollama 404, opens Ollama's circuit for 10 min, fails over to opencode.
+        let ans = fabric
+            .complete_with(&RequestRequirements::default(), "hi")
+            .await
+            .expect("opencode answers");
+        assert_eq!(ans, "ok");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        {
+            let mut circuits = fabric.circuits.lock().unwrap();
+            let cb = circuits.get_mut("ollama").unwrap();
+            assert_eq!(cb.state, CircuitState::Open);
+            advance_clock(&now, 599);
+            assert!(
+                !cb.allow_request(),
+                "local 404 must stay Open for full 10 min (600s)"
+            );
+        }
+
+        // Second ask before 10 min elapses must skip Ollama without calling it.
+        let ans2 = fabric
+            .complete_with(&RequestRequirements::default(), "hi")
+            .await
+            .expect("opencode answers");
+        assert_eq!(ans2, "ok");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // At 600s it transitions to HalfOpen.
+        advance_clock(&now, 1);
+        assert!(fabric
+            .circuits
+            .lock()
+            .unwrap()
+            .get_mut("ollama")
+            .unwrap()
+            .allow_request());
+        let _ = std::fs::remove_file(&fabric.egress_log_path);
+    }
+
+    #[tokio::test]
+    async fn fast_fail_chain_switch_off_restores_old_behavior() {
+        let _off = super::features_off_for_test(Some("fast-fail-chain"));
+
+        // 1) Budget does not cut off slow candidate when switch is off.
+        let p = HedgeProbeProvider::new("opencode", 120, "slow-ok", 0);
+        let mut fabric = InferenceFabric::new();
+        fabric.chain_budget = Some(std::time::Duration::from_millis(30));
+        fabric.egress_log_path = std::env::temp_dir().join(format!(
+            "friday-switch-off-budget-{}.jsonl",
+            uuid::Uuid::new_v4()
+        ));
+        fabric.register_provider(Box::new(p));
+        fabric.register_model(mi("m1", "opencode", 50, &[]));
+        let res = fabric
+            .complete_with(&RequestRequirements::default(), "hi")
+            .await
+            .expect("with fast-fail-chain off, chain budget is inactive");
+        assert_eq!(res, "slow-ok");
+
+        // 2) All-open fabric returns "No eligible providers" without probing.
+        {
+            let mut circuits = fabric.circuits.lock().unwrap();
+            let cb = circuits.get_mut("opencode").unwrap();
+            cb.state = CircuitState::Open;
+            cb.failures = 3;
+            cb.last_failure = Some(Instant::now());
+        }
+        let err = fabric
+            .complete_with(&RequestRequirements::default(), "hi")
+            .await
+            .expect_err("all-open with switch off returns No eligible providers");
+        assert!(err.contains("No eligible providers"), "{err}");
+
+        // 3) 403 / local 404 do not trip on a single failure when switch is off.
+        let mut cb = CircuitBreaker::new(30);
+        cb.record_error_with_locality(
+            "Provider ollama returned error status 404: model not found",
+            true,
+        );
+        assert!(cb.allow_request(), "old behavior needs 3 failures for 404");
+        cb.record_error("Provider x returned error status 403 Forbidden");
+        assert!(cb.allow_request(), "old behavior needs 3 failures for 403");
+        let _ = std::fs::remove_file(&fabric.egress_log_path);
+    }
 }
 
 // =============================================================================
@@ -9551,10 +10919,7 @@ impl ProviderV2 for OmniRouteProviderV2 {
             .map_err(|e| format!("stream request failed: {}", e))?;
 
         if !resp.status().is_success() {
-            return Err(format!(
-                "Provider omniroute returned error status {}",
-                resp.status()
-            ));
+            return Err(http_status_error("omniroute", resp).await);
         }
 
         let byte_stream = resp.bytes_stream();

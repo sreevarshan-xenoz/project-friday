@@ -6937,6 +6937,7 @@ friday_local_ai_bench() {
 FRIDAY_FEATURES="whats-new|After an update, one card says what changed and which switches are new
 character|A fixed temperament (friday character dry, warm or terse) changes how answers are worded, never what is true or what FRIDAY may do
 hedged-first-answer|When a typed question gets no first words within 1.5 s, ask the next model too and keep whichever answers first; on by default, and the second provider also sees your question (friday feature hedged-first-answer off turns it off)
+fast-fail-chain|Bound each ask to a time budget, skip providers in cool-down, and back off on repeated or rate-limit errors (on by default; friday feature fast-fail-chain off restores unbounded sequential retries)
 thinking-filler|When you ask by voice and the first words take longer than about 3 seconds, FRIDAY says mm, checking once so you know it heard you; spoken answers must be on; off until you turn it on
 plain-language|Answers use short sentences, everyday words and no jargon, with a one-line explanation for any technical term they must use; off until you turn it on
 simple-mode|Plain-language answers without coding-agent, MCP, mission or trace surfaces (friday simple on); off until you turn it on

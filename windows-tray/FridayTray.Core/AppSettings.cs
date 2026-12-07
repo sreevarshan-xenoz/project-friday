@@ -218,6 +218,7 @@ public static class AppSettings
         ("screen-secret-check", "No screenshot leaves when the window shows a key or password (its text is checked here first)"),
         ("update-check", "Tell me when a newer FRIDAY is out (asks GitHub once a minute after sign-in)"),
         ("hedged-first-answer", "A slow typed question (no first words in 1.5 s) is also asked of the next free or local model, and the faster answer wins; that second model also sees the question; never for private mode, the screen, a selection, a page or a question with attached text; on by default"),
+        ("fast-fail-chain", "Bound each ask to a time budget, skip providers in cool-down, and back off on repeated or rate-limit errors; on by default"),
         ("update-rollback", "Go back to the version I had when an update doesn't start properly"),
         ("staged-update-check", "Unpack and check a new FRIDAY update in a temp folder before installing it"),
         ("wrong-button", "\"That was wrong\" on answers (keeps how it was asked and answered, no text)"),

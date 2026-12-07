@@ -255,6 +255,7 @@ pub fn fix_it(raw: &str) -> (&'static str, &'static str) {
         "tcp connect",
         "offline",
         "no eligible providers",
+        "none of your ai providers can answer",
     ]) {
         return (
             "FRIDAY could not reach the AI provider: the computer looks offline.",
