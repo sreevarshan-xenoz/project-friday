@@ -6224,9 +6224,9 @@ mod tests {
         assert_eq!(code, std::process::ExitCode::SUCCESS);
         assert!(off_list.contains("decisions"), "{off_list}");
 
+        let pid = friday_mobile::decisions::project_id(&proj).unwrap();
         let active =
-            friday_mobile::decisions::list_if_enabled(&state, "project-atlas", false, 1_700, true)
-                .unwrap();
+            friday_mobile::decisions::list_if_enabled(&state, &pid, false, 1_700, true).unwrap();
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].id, "d-3");
 
