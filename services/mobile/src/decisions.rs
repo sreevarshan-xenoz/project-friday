@@ -538,10 +538,10 @@ mod tests {
         assert!(r2.created);
         assert_eq!(r2.decision.id, "d-2");
 
-        let path = file_for(&state, &pid);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let path = file_for(&state, &pid);
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
             let dir_mode = std::fs::metadata(dir(&state)).unwrap().permissions().mode() & 0o777;
