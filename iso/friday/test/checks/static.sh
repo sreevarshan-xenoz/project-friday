@@ -297,13 +297,6 @@ else fail "installer takes its hostname default from bash's \$HOSTNAME"; fi
 if grep -rqsE "^[[:space:]]*alias[[:space:]]+friday=" "$AIROOTFS/etc/skel"; then
   fail "etc/skel aliases friday, which shadows the friday CLI"
 else pass "etc/skel leaves the friday command alone"; fi
-# Hyprland 0.57 deprecates the on_created_empty workspace rule and shows a
-# banner on every login; omarchy-patches/ backports upstream's replacement.
-if [[ -d "$AIROOTFS/usr/share/omarchy/default/hypr" ]]; then
-  if grep -rqsE "on_created_empty[[:space:]]*=" "$AIROOTFS/usr/share/omarchy/default/hypr"; then
-    fail "staged Omarchy still uses the deprecated on_created_empty workspace rule"
-  else pass "staged Omarchy has no deprecated on_created_empty rule"; fi
-fi
 
 echo "scripts are stored executable in git"
 for f in packaging/linux/friday iso/friday/airootfs/root/configurator iso/friday/airootfs/root/installer; do
@@ -360,7 +353,7 @@ grep -q 'Dots-Hyprland' "$AIROOTFS/root/configurator" \
   && pass "end-4 Dots-Hyprland is still offered" || fail "end-4 Dots-Hyprland option is gone"
 grep -q 'o.exec_on_start("friday shell")' "$AIROOTFS/etc/skel/.config/hypr/autostart.lua" \
   && pass "Hyprland autostarts FRIDAY Shell" || fail "Hyprland does not start FRIDAY Shell"
-# FRIDAY OS loads its own Hyprland base config; Omarchy's config/shell aren't used.
+# FRIDAY OS owns its Hyprland config; nothing is loaded from Omarchy.
 if grep -q '/usr/share/friday/hyprland' "$AIROOTFS/etc/skel/.config/hypr/hyprland.lua" \
    && grep -q 'require("friday.hyprland.defaults")' "$AIROOTFS/etc/skel/.config/hypr/hyprland.lua" \
    && ! grep -qE '/usr/share/omarchy|default\.hypr\.omarchy' "$AIROOTFS/etc/skel/.config/hypr/hyprland.lua"; then
@@ -408,21 +401,7 @@ else pass "the live ISO's sshd takes keys only"; fi
 grep -q 'ssh.authorized_keys.root=' "$PROFILE_DIR/test/install-test.sh" \
   && pass "install-test hands the live system its key" || fail "install-test has no way into the live system"
 
-echo "Omarchy commands stay executable in the ISO"
-if [[ -x "$AIROOTFS/usr/share/omarchy/bin/omarchy-theme-set" ]]; then
-  # mkarchiso drops file modes; profiledef.sh must list every executable.
-  perms=$(cd "$PROFILE_DIR" && bash -c 'declare -A file_permissions; . ./profiledef.sh; printf "%s\n" "${!file_permissions[@]}"')
-  missing=0
-  while IFS= read -r f; do
-    grep -qxF "/${f#"$PROFILE_DIR/airootfs/"}" <<<"$perms" || missing=$((missing + 1))
-  done < <(find "$AIROOTFS/usr/share/omarchy" -type f -perm -u+x)
-  if (( missing == 0 )); then pass "profiledef.sh keeps every Omarchy executable executable"
-  else fail "$missing Omarchy executables would lose their executable bit in the ISO"; fi
-else
-  skip "Omarchy executables (no staged Omarchy checkout)"
-fi
-
-echo "Omarchy pin is a full SHA"
+echo "Omarchy pin is a full SHA (the fetch machinery is deleted in the next PR)"
 pin=$(sed -n 's/^OMARCHY_PIN="\([0-9a-f]*\)"/\1/p' "$PROFILE_DIR/fetch-omarchy.sh")
 if [[ "$pin" =~ ^[0-9a-f]{40}$ ]]; then pass "pinned at ${pin:0:8}"; else fail "OMARCHY_PIN is not a 40-char SHA"; fi
 
@@ -496,5 +475,25 @@ rs_ids=$(sed -n '/pub const RECIPES/,/^];/p' "$REPO_ROOT/services/mobile/src/sta
 cs_ids=$(sed -n '/Recipes =/,/\];/p' "$REPO_ROOT/windows-tray/FridayTray.Core/StandingTasks.cs" | sed -nE 's/.*\("([a-z-]+)",.*/\1/p' | sort)
 if [[ -n "$rs_ids" && "$rs_ids" == "$cs_ids" ]]; then pass "both list: $(tr '\n' ' ' <<<"$rs_ids")"
 else fail "recipes differ: daemon [$(tr '\n' ' ' <<<"$rs_ids")] tray [$(tr '\n' ' ' <<<"$cs_ids")]"; fi
+
+echo "the shipped runtime needs nothing from Omarchy"
+# Nothing the installed system runs may name Omarchy: no omarchy-* command, no
+# /usr/share/omarchy, no OMARCHY_PATH. The only places the word may stay:
+#   iso/friday/fetch-omarchy.sh, iso/friday/omarchy-patches/, iso/friday/build-iso.sh
+#       and .gitignore (the build still stages the checkout: the next PR deletes
+#       them, and these exceptions with them; they are not scanned here);
+omar_scan=("$AIROOTFS/etc" "$AIROOTFS/root" "$AIROOTFS/usr/lib" "$AIROOTFS/usr/bin" "$REPO_ROOT/packaging/linux" "$REPO_ROOT/services" "$REPO_ROOT/packaging/arch")
+omar_hits=$(grep -rniI omarchy "${omar_scan[@]}" 2>/dev/null | sed "s|$REPO_ROOT/||" || true)
+if [[ -z "$omar_hits" ]]; then pass "airootfs/etc, root, packaging/linux, packaging/arch and services never name Omarchy"
+else fail "the shipped runtime still names Omarchy:"; echo "$omar_hits" | sed 's/^/        /'; fi
+omar_names=$(find "${omar_scan[@]}" -iname '*omarchy*' 2>/dev/null | sed "s|$REPO_ROOT/||" || true)
+if [[ -z "$omar_names" ]]; then pass "no shipped runtime file is named after Omarchy"
+else fail "shipped runtime files named after Omarchy: $omar_names"; fi
+# The boot hooks keep their exact order (plymouth for the splash, encrypt for the disk prompt).
+hooks_conf="$AIROOTFS/etc/mkinitcpio.conf.d/friday_hooks.conf"
+if [[ -f "$hooks_conf" ]] && grep -qxF 'HOOKS=(base udev plymouth keyboard autodetect microcode modconf kms keymap consolefont block encrypt filesystems fsck btrfs-overlayfs)' "$hooks_conf"; then
+  pass "friday_hooks.conf keeps the boot hooks and their order (plymouth, encrypt)"
+else fail "friday_hooks.conf is missing or its HOOKS line changed"; fi
+bash -n "$hooks_conf" 2>/dev/null && pass "friday_hooks.conf parses" || fail "friday_hooks.conf does not parse"
 
 finish

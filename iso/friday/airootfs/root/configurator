@@ -5,8 +5,6 @@
 # jump back to any step; leaving never strands tty1 on a blank screen.
 set -uo pipefail
 
-OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
-export PATH="$OMARCHY_PATH/bin:$PATH"
 # shellcheck source=friday-tui.sh
 source "$(dirname "$(readlink -f "$0")")/friday-tui.sh"
 friday_console_theme
@@ -295,7 +293,7 @@ step_identity() {
   friday_ok "Username: $USERNAME"
 }
 
-# Like Omarchy: who your git commits are from, and an offer to keep FRIDAY's
+# Who your git commits are from, and an offer to keep FRIDAY's
 # backups in a private GitHub repo. All of it optional.
 step_git() {
   echo

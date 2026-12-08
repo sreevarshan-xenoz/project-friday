@@ -1,15 +1,8 @@
 #!/bin/bash
 # FRIDAY Unified CLI & System Control
-# Bridges FRIDAY Cognitive Loop & Skill Forge with Omarchy Desktop Substrate
+# FRIDAY's command line: the cognitive loop, skills and the desktop jobs
 
 set -eo pipefail
-
-export OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
-case ":$PATH:" in
-  *":${OMARCHY_PATH%/}/bin:"*) ;;
-  *) PATH="${OMARCHY_PATH%/}/bin${PATH:+:$PATH}" ;;
-esac
-export PATH
 
 _friday_self="${BASH_SOURCE[0]:-$0}"
 if command -v readlink >/dev/null 2>&1; then
@@ -273,11 +266,6 @@ Desktop & System Substrate:
   friday theme [list|set <name>|apply]  Terminal, btop and picker colours from FRIDAY's palette (set = friday shell palette + apply)
   friday app-instructions [list|set <app> <text>|rm <app>]  How FRIDAY answers in an app
   friday upgrade [status|now|auto on|off]  Upgrade safely: settings saved, reverted if FRIDAY breaks
-  friday audio [mute|vol-up]        Audio volume and device control
-  friday menu                      Launch system control menu
-  friday commands [--all|--json]   List all desktop substrate commands
-
-Run 'friday <group> --help' or 'omarchy --help' for full substrate routing.
 HELP_EOF
 }
 
@@ -404,7 +392,7 @@ friday_run() {
   echo "$d"
 }
 
-# FRIDAY OS's own desktop pieces, the jobs Omarchy's shell used to do:
+# FRIDAY OS's own desktop pieces:
 # the wallpaper (shell.json "wallpaper", drawn by swaybg: 15 MB, where
 # drawing it in FRIDAY Shell cost ~90 MB), the lock screen (hyprlock in
 # FRIDAY's colours) and going idle (hypridle).
@@ -5493,7 +5481,7 @@ friday_rewrite_clean() {
 
 # friday_replace_selection <text> <window address> [terminals]: put the
 # rewrite where the selection was. Pastes (Ctrl+V, sent by Hyprland as
-# Omarchy's universal paste does) only into the same window, still focused;
+# a universal paste does) only into the same window, still focused;
 # into a terminal only with "terminals" (Shift+Insert there; a terminal's
 # selection isn't editable, but its prompt is). Otherwise the text is left on
 # the clipboard. The clipboard is put back afterwards when it held text.
@@ -11194,13 +11182,13 @@ In three to five short lines say what you would look at, what you might change (
         conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json"
         cur=$(jq -r --arg k "$key" '.[$k] // empty' "$conf" 2>/dev/null || true)
         [ "$cur" = friday ] && cur=ember
-        case "$cur" in classic|omarchy) cur=core ;; esac
+        [ "$cur" = classic ] && cur=core
         if [ -z "${1:-}" ] || [ "$1" = list ]; then
           for o in $opts; do if [ "$o" = "${cur:-$([ "$key" = style ] && echo aperture || echo ember)}" ]; then echo "* $o"; else echo "  $o"; fi; done
           exit 0
         fi
-        # The old "classic" (and "omarchy") palette followed another theme engine: now Core.
-        [ "$key" = palette ] && case "$1" in classic|omarchy) set -- core ;; esac
+        # The old "classic" palette followed another theme engine: now Core.
+        [ "$key" = palette ] && [ "$1" = classic ] && set -- core
         case " $opts " in
           *" $1 "*) ;;
           *) echo "friday: no $key '$1' (choose one of: $opts)" >&2; exit 1 ;;
@@ -11253,16 +11241,7 @@ In three to five short lines say what you would look at, what you might change (
     fi
     ;;
   *)
-    # Route to Omarchy substrate commands
-    if command -v omarchy >/dev/null 2>&1; then
-      exec omarchy "$@"
-    elif [ -x /usr/share/omarchy/bin/omarchy ]; then
-      exec /usr/share/omarchy/bin/omarchy "$@"
-    elif [ -x "$(dirname "$0")/../share/omarchy/bin/omarchy" ]; then
-      exec "$(dirname "$0")/../share/omarchy/bin/omarchy" "$@"
-    else
-      echo "friday: unrecognized command '$1' and omarchy substrate not found" >&2
-      exit 1
-    fi
+    echo "friday: unknown command '$1' (try: friday --help)" >&2
+    exit 1
     ;;
 esac

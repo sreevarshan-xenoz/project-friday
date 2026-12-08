@@ -22,7 +22,7 @@ your own keys or files.
 
 ## Out of scope
 
-- bugs in upstream projects FRIDAY uses (Hyprland, Quickshell, Omarchy, Ollama,
+- bugs in upstream projects FRIDAY uses (Hyprland, Quickshell, Ollama,
   the AI providers): report those upstream
 - what a free model does with the text you send it (documented in the
   README); a model's wrong answer on its own

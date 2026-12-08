@@ -5,7 +5,7 @@
 //! `$XDG_STATE_HOME/friday/state.json`) on every meaningful change and on a
 //! fixed heartbeat. The Quickshell plugin watches it via
 //! [`FileView`](https://quickshell.outfoxxed.me/docs/libquickshell/utility/) /
-//! inotify and re-renders, mirroring Omarchy's `agents` plugin precedent:
+//! inotify and re-renders, mirroring the shell's `agents` plugin precedent:
 //! an external CLI writes JSON to state, a bar widget renders it.
 //!
 //! This is deliberately the *smallest* surface: `status`, `current` (goal +
@@ -149,7 +149,7 @@ pub struct ShellState {
     pub listen: String,
     /// A stable session token the plugin must present when it issues commands
     /// over the WebSocket ingress (loopback is the coarse trust boundary; this
-    /// token is the fine-grained one, mirroring Omarchy shell validation).
+    /// token is the fine-grained one, mirroring the shell validation).
     pub token: String,
     /// Whether FRIDAY is running in private mode (local models only).
     #[serde(default, rename = "private")]
@@ -205,8 +205,8 @@ impl ShellState {
     /// Precedence: `FRIDAY_STATE_FILE` (explicit override), then
     /// `$XDG_STATE_HOME/friday/state.json`, then on Windows
     /// `%LOCALAPPDATA%\friday\state.json`, then
-    /// `$HOME/.local/state/friday/state.json`. On Omarchy, `$XDG_STATE_HOME`
-    /// is `~/.local/state`, so this lands alongside the Omarchy state dirs the
+    /// `$HOME/.local/state/friday/state.json`. On FRIDAY OS, `$XDG_STATE_HOME`
+    /// is `~/.local/state`, so this lands alongside the other state dirs the
     /// shell already watches.
     pub fn default_path() -> std::path::PathBuf {
         Self::path_from(|k| std::env::var(k).ok(), cfg!(windows))

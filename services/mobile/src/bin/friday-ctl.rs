@@ -3312,7 +3312,7 @@ async fn main() -> std::process::ExitCode {
         // state-file access, so a decline never touches the daemon at all. The
         // provider sees nothing unless the user explicitly answers `y`.
         //
-        // R5-2-5-3-1: `--yes` means the caller (the Omarchy panel) already
+        // R5-2-5-3-1: `--yes` means the caller (the shell panel) already
         // collected explicit consent via its Share button, so the terminal
         // prompt is skipped. `consent: true` is still sent and still enforced
         // by the frozen ContextGate — this only skips the TTY prompt, it never

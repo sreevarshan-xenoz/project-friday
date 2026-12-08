@@ -1,5 +1,5 @@
 # FRIDAY OS — Cognitive Operating System Environment
-# Substrate: Omarchy / Arch Linux
+# Built on Arch Linux
 
 # History setup
 HISTFILE=~/.zsh_history

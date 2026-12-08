@@ -11,7 +11,7 @@
 # Boots the ISO (UEFI, KVM when available), runs the installer unattended
 # over SSH, boots the installed disk with autologin, then checks what a person
 # would hit first: the hostname, the FRIDAY daemon, Hyprland's config
-# (deprecations, errors), apps that fail to start, the commands Omarchy's
+# (deprecations, errors), apps that fail to start, the commands FRIDAY's
 # bindings run, the `friday` CLI and `friday doctor`. The ISO downloads the
 # desktop from the Arch mirrors at install time, so this is what catches an
 # Arch update breaking an install (CI runs it weekly).
@@ -186,17 +186,16 @@ check "Hyprland session is running" 'hyprctl version >/dev/null'
 check "Hyprland reports no deprecated options" 'out=$(hyprctl deprecated-config); echo "$out"; echo "$out" | grep -qi "all good"'
 check "Hyprland reports no config errors" 'out=$(hyprctl configerrors); echo "$out"; [ -z "$(echo "$out" | tr -d "[:space:]")" ]'
 # Lua binds show an internal id as `arg`, so match on the bind descriptions.
-check "FRIDAY OS keymap is live, Omarchy's defaults off" 'hyprctl binds -j | jq -e "any(.[]; .modmask == 64 and .key == \"Y\" and .description == \"FRIDAY: Ask\") and any(.[]; .key == \"Super_L\" and .release) and (any(.[]; .description == \"Pop window out (float & pin)\") | not)"'
+check "FRIDAY OS keymap is live (its own binds, no pop-out)" 'hyprctl binds -j | jq -e "any(.[]; .modmask == 64 and .key == \"Y\" and .description == \"FRIDAY: Ask\") and any(.[]; .key == \"Super_L\" and .release) and (any(.[]; .description == \"Pop window out (float & pin)\") | not)"'
 check "the boot manager is kept current (systemd-boot-update enabled)" 'systemctl is-enabled systemd-boot-update'
 check "FRIDAY daemon is active" 'systemctl --user is-active friday-linux-daemon'
 check "FRIDAY Shell is running" 'ps -eo args | grep -q "^quickshell .*/usr/share/friday/shell"'
-check "Omarchy's shell is not running (FRIDAY does its jobs)" '! ps -eo args | grep -q "^quickshell .*/usr/share/omarchy/shell"'
+check "nothing from Omarchy is installed (no checkout, no omarchy-* command)" '[ ! -e /usr/share/omarchy ] && [ -z "$(bash -lc "compgen -c omarchy")" ]'
 check "the wallpaper is drawn (friday wallpaper: swaybg)" 'ps -eo args | grep -q "^swaybg .*/usr/share/friday/wallpapers/"'
 check "idle dims, locks and blanks the screen (friday idle: hypridle)" 'pgrep -x hypridle >/dev/null'
 check "FRIDAY Shell is the password prompt (polkit agent)" 'jq -e ".polkit == true" ~/.config/friday/shell.json >/dev/null'
 check "no app failed to start in the session" '! journalctl --user -b --no-pager | grep -E "Command not found|App failure|binary could not be found"'
 check "commands the desktop runs are installed" 'm=""; for c in xdg-terminal-exec udiskie inotifywait nautilus hyprpicker wpctl brightnessctl grim slurp hyprlock hypridle swaybg fuzzel wl-paste notify-send playerctl jq btop xdg-user-dir powerprofilesctl; do command -v $c >/dev/null || m="$m $c"; done; [ -z "$m" ] || { echo "missing:$m"; false; }'
-check "omarchy-* commands are on a login shell's PATH" 'bash -lc "command -v omarchy-launch-terminal omarchy-version-channel" >/dev/null'
 check "friday in zsh is the FRIDAY CLI, not an alias" 'w=$(zsh -c "source ~/.zshrc >/dev/null 2>&1; whence -w friday"); echo "$w"; [ "$w" = "friday: command" ]'
 check "friday doctor finds no problems" 'friday doctor --quick'
 check "do and tell is the default level" 'friday autonomy | grep -q "act, do and tell"'

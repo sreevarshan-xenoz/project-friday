@@ -10,7 +10,7 @@ local qsIpcCall = "qs -c $qsConfig ipc call"
 local qsIsAlive = qsIpcCall .. " TEST_ALIVE"
 
 -- Shell / Launchers
-hl.bind("SUPER + Space", hl.dsp.exec_cmd(qsIsAlive .. " && qs -c $qsConfig ipc call searchToggle || omarchy-menu toggle || fuzzel"), { description = "Shell: Toggle search" })
+hl.bind("SUPER + Space", hl.dsp.exec_cmd(qsIsAlive .. " && qs -c $qsConfig ipc call searchToggle || fuzzel"), { description = "Shell: Toggle search" })
 hl.bind("SUPER + SUPER_L", hl.dsp.global("quickshell:searchToggleRelease"), { description = "Shell: Toggle search" })
 hl.bind("SUPER + SUPER_R", hl.dsp.global("quickshell:searchToggleRelease"))
 hl.bind("SUPER_L", hl.dsp.global("quickshell:workspaceNumber"), { ignore_mods = true, transparent = true })
@@ -29,13 +29,11 @@ hl.bind("SUPER + A", hl.dsp.global("quickshell:sidebarLeftToggle"), { descriptio
 hl.bind("SUPER + ALT + A", hl.dsp.global("quickshell:sidebarLeftToggleDetach"))
 hl.bind("SUPER + N", hl.dsp.global("quickshell:sidebarRightToggle"), { description = "Shell: Toggle right sidebar" })
 hl.bind("SUPER + Slash", hl.dsp.global("quickshell:cheatsheetToggle"), { description = "Shell: Toggle cheatsheet" })
-hl.bind("SUPER + K", hl.dsp.exec_cmd("omarchy-menu-keybindings"), { description = "Shell: Keybindings" })
-hl.bind("SUPER + ALT + K", hl.dsp.exec_cmd("omarchy-menu-tmux-keybindings"), { description = "Shell: Tmux keybindings" })
 
 hl.bind("SUPER + M", hl.dsp.global("quickshell:mediaControlsToggle"), { description = "Shell: Toggle media controls" })
 hl.bind("SUPER + G", hl.dsp.global("quickshell:overlayToggle"), { description = "Shell: Toggle widget overlay" })
-hl.bind("SUPER + L", hl.dsp.exec_cmd("quickshell:lock || omarchy-system-lock || hyprlock"), { description = "System: Lock screen" })
-hl.bind("SUPER + CTRL + L", hl.dsp.exec_cmd("omarchy-system-lock"), { description = "System: Lock screen" })
+hl.bind("SUPER + L", hl.dsp.exec_cmd("quickshell:lock || friday lock"), { description = "System: Lock screen" })
+hl.bind("SUPER + CTRL + L", hl.dsp.exec_cmd("friday lock"), { description = "System: Lock screen" })
 hl.bind("CTRL + ALT + Delete", hl.dsp.exec_cmd(qsIsAlive .. " && qs -c $qsConfig ipc call sessionToggle || wlogout -p layer-shell"), { description = "Shell: Toggle session menu" })
 
 -- Media keys
@@ -52,10 +50,9 @@ hl.bind("CTRL + SUPER + SHIFT + D", hl.dsp.global("quickshell:toggleLightDark"),
 hl.bind("CTRL + SUPER + R", hl.dsp.exec_cmd("killall ydotool qs quickshell; qs -c $qsConfig &"), { description = "Shell: Restart widgets" })
 
 -- Screen Capture
-hl.bind("PRINT", hl.dsp.exec_cmd("omarchy-capture-screenshot"), { description = "Capture: Fullscreen screenshot" })
+hl.bind("PRINT", hl.dsp.exec_cmd("friday shot screen"), { description = "Capture: Fullscreen screenshot" })
 hl.bind("SUPER + SHIFT + S", hl.dsp.global("quickshell:regionScreenshot"), { description = "Capture: Screen snip" })
-hl.bind("SUPER + SHIFT + S", hl.dsp.exec_cmd(qsIsAlive .. " || pidof slurp || omarchy-capture-region || hyprshot --freeze --clipboard-only --mode region --silent"))
-hl.bind("ALT + PRINT", hl.dsp.exec_cmd("omarchy-capture-screenrecording --stop-recording || omarchy-menu toggle trigger.capture.screenrecord"), { description = "Capture: Screen recording" })
+hl.bind("SUPER + SHIFT + S", hl.dsp.exec_cmd(qsIsAlive .. " || pidof slurp || friday shot region"))
 hl.bind("SUPER + PRINT", hl.dsp.exec_cmd("pkill hyprpicker || hyprpicker -a"), { description = "Capture: Color picker" })
 
 -- Window Closing (Universal & Non-conflicting: Super+Q, Alt+F4, Super+Shift+Q)
@@ -113,20 +110,13 @@ hl.bind("CTRL + ALT + T", hl.dsp.exec_cmd(terminal), { description = "App: Termi
 
 hl.bind("SUPER + C", hl.dsp.exec_cmd(codeEditor), { description = "App: Code editor" })
 hl.bind("SUPER + SHIFT + C", hl.dsp.exec_cmd(codeEditor), { description = "App: Code editor" })
-hl.bind("SUPER + SHIFT + N", hl.dsp.exec_cmd("omarchy-launch-editor || " .. codeEditor), { description = "App: Editor" })
+hl.bind("SUPER + SHIFT + N", hl.dsp.exec_cmd(codeEditor), { description = "App: Editor" })
 hl.bind("SUPER + X", hl.dsp.exec_cmd(textEditor), { description = "App: Text editor" })
 hl.bind("SUPER + I", hl.dsp.exec_cmd(settingsApp), { description = "App: Settings app" })
 hl.bind("CTRL + SUPER + V", hl.dsp.exec_cmd(volumeMixer), { description = "App: Volume mixer" })
 hl.bind("CTRL + SHIFT + Escape", hl.dsp.exec_cmd(taskManager), { description = "App: Task manager" })
-hl.bind("SUPER + CTRL + T", hl.dsp.exec_cmd("omarchy-launch-tui btop || " .. taskManager), { description = "App: Activity monitor (btop)" })
+hl.bind("SUPER + CTRL + T", hl.dsp.exec_cmd(taskManager), { description = "App: Activity monitor (btop)" })
 
--- Omarchy Menus & Tools
-hl.bind("SUPER + ALT + Space", hl.dsp.exec_cmd("omarchy-menu toggle"), { description = "Omarchy: Root Menu" })
-hl.bind("SUPER + Escape", hl.dsp.exec_cmd("omarchy-menu toggle system"), { description = "Omarchy: System Menu" })
-hl.bind("SUPER + CTRL + Space", hl.dsp.exec_cmd("omarchy-menu toggle background"), { description = "Omarchy: Backgrounds" })
-hl.bind("SUPER + SHIFT + CTRL + Space", hl.dsp.exec_cmd("omarchy-menu toggle theme"), { description = "Omarchy: Themes" })
-hl.bind("SUPER + CTRL + C", hl.dsp.exec_cmd("omarchy-menu toggle capture"), { description = "Omarchy: Capture menu" })
-hl.bind("SUPER + CTRL + H", hl.dsp.exec_cmd("omarchy-menu toggle hardware"), { description = "Omarchy: Hardware menu" })
 
 -- FRIDAY Cognitive Subsystem
 -- The shell toggles search when Super is released (SUPER + SUPER_L above)
@@ -145,4 +135,4 @@ hl.bind("SUPER + Y", friday("friday hold start"), { description = "FRIDAY: Ask" 
 hl.bind("SUPER + Y", friday("friday hold end"), { description = "FRIDAY: Ask (let go)", release = true })
 hl.bind("SUPER + ALT + Y", friday("friday ask --selection"), { description = "FRIDAY: Ask about selected text" })
 hl.bind("SUPER + CTRL + Y", friday("friday ask --screen"), { description = "FRIDAY: Ask about the screen" })
-hl.bind("SUPER + CTRL + F", hl.dsp.exec_cmd("friday status || omarchy-state"), { description = "FRIDAY: System State" })
+hl.bind("SUPER + CTRL + F", hl.dsp.exec_cmd("friday status"), { description = "FRIDAY: System State" })

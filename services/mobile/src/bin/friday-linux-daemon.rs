@@ -1,5 +1,5 @@
 //! FRIDAY Linux Daemon (R5-1-1) — the goal-owning Linux-graphical service that
-//! bridges the Omarchy Quickshell desktop to the FRIDAY runtime.
+//! bridges the Quickshell desktop to the FRIDAY runtime.
 //!
 //! ```text
 //! FRIDAY runtime (EventBus)
