@@ -75,11 +75,10 @@ brainstorm, is `docs/roadmap/after-0.8.2.md`.
   files never go in `airootfs/`. ISO-only changes go under `airootfs/`; new
   packages go in `packages.x86_64` and/or the installer's pacstrap list and
   must exist in the Arch repos.
-- **Nothing installed needs Omarchy:** the ISO build still stages a pinned
-  checkout (`fetch-omarchy.sh`, `iso/friday/omarchy-patches/`) until it is
-  deleted in its own PR, but no installed file, command or test may read it
-  (`static.sh` greps the shipped runtime for the word). Other upstreams stay
-  pinned: bump a pin on purpose, in its own commit.
+- **FRIDAY is standalone:** nothing is fetched, staged or patched from Omarchy
+  any more, and no shipped file may name it (`static.sh` greps the shipped
+  runtime for the word). Other upstreams stay pinned: bump a pin on purpose,
+  in its own commit.
 - **A subsystem earns its place:** a new crate or module needs one clear job,
   a call from the running daemon or a host, behaviour a person would notice,
   tests that prove it, and a reason it belongs in FRIDAY rather than an

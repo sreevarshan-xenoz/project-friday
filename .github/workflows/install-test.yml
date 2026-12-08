@@ -18,8 +18,6 @@ on:
       - iso/friday/packages.x86_64
       - iso/friday/profiledef.sh
       - iso/friday/build-iso.sh
-      - iso/friday/fetch-omarchy.sh
-      - iso/friday/omarchy-patches/**
       - iso/friday/test/install-test.sh
 
 permissions:
