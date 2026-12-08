@@ -115,6 +115,8 @@ Item {
     living: Living.state
     privateMode: Living.privateMode
     animate: Living.animate && Living.on
+    canMove: BladeMove.on && root.hyprland && !!Hyprland.activeToplevel
+    onMoved: (i, follow) => BladeMove.run(i + 1, follow, root.hyprland, !!Hyprland.activeToplevel)
     onPicked: i => {
       if (root.hyprland)
         root.go(String(i + 1));

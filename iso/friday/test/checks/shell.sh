@@ -443,6 +443,67 @@ if need python3; then
   uf_gone "switch off, closed" unfold-switch-off-closed.png
   rm -f "$HOME/.config/friday/features-off"; sleep 6
 fi
+# The reply line: an answer's first sentence is typed into the top capsule once
+# and fades (switch reply-line). Text-coloured pixels in the capsule's box
+# ($W/reply-<name>.png) say whether a line is there: the idle clock sets the
+# baseline. An answer is sent over IPC the way `friday ask` hands it over.
+RL_BOX="300,4,1300,56"
+RL_IDLE='{"status":"running","current":null,"last_goal":{"goal":"earlier","outcome":"completed","result":"ok"}}'
+rl_shot() { # name, state.json, features-off line ("" for none), answer meta
+  local name=$1 json=$2
+  echo "$json" >"$XDG_STATE_HOME/friday/state.json"
+  if [[ -n "$3" ]]; then printf '%s\n' "$3" >"$HOME/.config/friday/features-off"; else rm -f "$HOME/.config/friday/features-off"; fi
+  sleep 6
+  timeout 10 qs -p "$FS" ipc call answer present true "why is the sky blue" \
+    "The sky is blue because air scatters short wavelengths of sunlight more than long ones, which is called Rayleigh scattering. More follows." "$4" "" "" >/dev/null 2>&1 || true
+  sleep 2.2; grim "$W/reply-$name.png" 2>/dev/null || true
+  timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true
+  sleep 8
+}
+rl_px() { python3 "$(dirname "$0")/png_colour.py" "$W/reply-$1.png" "#dde0e6" "$RL_BOX" 40 2>/dev/null || echo 0; }
+if need python3; then
+  echo "$RL_IDLE" >"$XDG_STATE_HOME/friday/state.json"; rm -f "$HOME/.config/friday/features-off"; sleep 6
+  # The goal that just ended gets its own reply line and pill: let both go first.
+  timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true; sleep 10
+  grim "$W/reply-idle.png" 2>/dev/null || true
+  rl_shot on "$RL_IDLE" "" ""
+  rl_shot private '{"status":"running","private":true,"current":null,"last_goal":{"goal":"earlier","outcome":"completed","result":"ok"}}' "" ""
+  rl_shot local "$RL_IDLE" "" "Private · nothing was sent"
+  rl_shot off "$RL_IDLE" "reply-line" ""
+  rm -f "$HOME/.config/friday/features-off"
+  base=$(rl_px idle); on=$(rl_px on); prv=$(rl_px private); loc=$(rl_px local); off=$(rl_px off)
+  (( on > base + 150 )) && pass "reply line: the answer's first sentence shows in the capsule (${on} text px vs ${base} idle)" || fail "reply line: nothing shows (${on} px vs ${base} idle)"
+  (( prv < base + 60 )) && pass "reply line: private mode shows no line (${prv} px vs ${base} idle)" || fail "reply line: a line shows in private mode (${prv} px vs ${base} idle)"
+  (( loc < base + 60 )) && pass "reply line: a private answer shows no line (${loc} px vs ${base} idle)" || fail "reply line: a line shows for a private answer (${loc} px vs ${base} idle)"
+  (( off < base + 60 )) && pass "reply line: switch off shows no line (${off} px vs ${base} idle)" || fail "reply line: a line shows with the switch off (${off} px vs ${base} idle)"
+fi
+# Blade move (switch blade-move): Shift+click a ring blade moves the focused
+# window, Ctrl+Shift+click moves it and follows. Headless sway has no Hyprland,
+# so this drives the same call the ring makes (BladeMove.run) over IPC with the
+# compositor and window answers given, and a stand-in hyprctl on PATH records
+# its arguments. Real Hyprland behaviour is not exercised here.
+printf '#!/bin/sh\nprintf "%%s|" "$@" >>"%s/hyprctl.log"; echo >>"%s/hyprctl.log"\n' "$W" "$W" >"$W/bin/hyprctl"; chmod +x "$W/bin/hyprctl"
+bm() { timeout 10 qs -p "$FS" ipc call blademove "$@" 2>/dev/null; }
+bmlog() { sleep 1; cat "$W/hyprctl.log" 2>/dev/null; }
+: >"$W/hyprctl.log"
+if ipcwait 'hyprctl dispatch hl.dsp.window.move({ workspace = "3", follow = false })' blademove command 3 false true true; then
+  pass "blade move: Shift+click is a silent move (stay here)"
+else fail "blade move: Shift+click command is '$IPCGOT'"; fi
+got=$(bm command 4 true true true)
+[[ "$got" == 'hyprctl dispatch hl.dsp.window.move({ workspace = "4" })' ]] && pass "blade move: Ctrl+Shift+click moves and follows" || fail "blade move: follow command is '$got'"
+[[ -z "$(bm command 3 false false true)" && -z "$(bm command 3 false true false)" ]] \
+  && pass "blade move: nothing off Hyprland or without a focused window" || fail "blade move: a command was built off Hyprland or with no window"
+bm run 5 false true true >/dev/null; bm run 2 true true true >/dev/null; bm run 6 false true false >/dev/null; bm run 6 false false true >/dev/null
+got=$(bmlog)
+[[ "$got" == $'dispatch|hl.dsp.window.move({ workspace = "5", follow = false })|\ndispatch|hl.dsp.window.move({ workspace = "2" })|' ]] \
+  && pass "blade move: hyprctl got the two moves and none for the blocked calls" || fail "blade move: hyprctl log was: $got"
+printf 'blade-move\n' >"$HOME/.config/friday/features-off"
+sleep 6
+: >"$W/hyprctl.log"
+[[ -z "$(bm command 3 false true true)" ]] && bm run 3 false true true >/dev/null; sleep 1
+[[ -z "$(bm command 3 false true true)" && ! -s "$W/hyprctl.log" ]] && pass "blade move: the switch off does nothing" || fail "blade move: switch off still moved ($(cat "$W/hyprctl.log"))"
+rm -f "$HOME/.config/friday/features-off"
+sleep 6
 # Back to the mid-goal state the other checks expect.
 cp "$W/state-start.json" "$XDG_STATE_HOME/friday/state.json"
 # Restoring the mid-goal state brings the answer panel back over the top of the screen: dismiss it so the look loop screenshots are not covered.
@@ -469,6 +530,34 @@ if need python3; then
     if (( k >= 82000 )); then pass "the CPU and memory rings are off the desktop unless turned on (${k} of 83600 px bare)"
     else fail "something is drawn where the CPU and memory rings were (${k} of 83600 px bare)"; fi
   fi
+fi
+# Blade gauges: with the desktop CPU and memory rings turned on, the aperture
+# style draws them as iris blades (the switch blade-gauges), tinted with the
+# accent (CPU) and the signal colour (memory); off, they are the plain rings,
+# a track in the overlay colour. A third shot in the lean style keeps the plain
+# rings. Boxes cover the widget's place at the right of the 1600x900 screen.
+if need python3; then
+  printf '{ "style": "aperture", "palette": "core", "systemWidget": true }\n' >"$HOME/.config/friday/shell.json"
+  sleep 8
+  timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true; sleep 1
+  grim "$W/blades-on.png" 2>/dev/null || true
+  printf 'blade-gauges\n' >"$HOME/.config/friday/features-off"
+  sleep 6
+  timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true; sleep 1
+  grim "$W/blades-off.png" 2>/dev/null || true
+  rm -f "$HOME/.config/friday/features-off"
+  printf '{ "style": "lean", "palette": "core", "systemWidget": true }\n' >"$HOME/.config/friday/shell.json"
+  sleep 6
+  timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true; sleep 1
+  grim "$W/blades-lean.png" 2>/dev/null || true
+  if [[ -s "$W/blades-on.png" && -s "$W/blades-off.png" && -s "$W/blades-lean.png" ]]; then
+    box="1330,490,1565,620"
+    a_on=$(pc "$W/blades-on.png" "#d42d51" "$box" 95); a_off=$(pc "$W/blades-off.png" "#d42d51" "$box" 95)
+    a_lean=$(pc "$W/blades-lean.png" "#d42d51" "$box" 95)
+    (( a_on > 600 )) && pass "blade gauges: the CPU iris is drawn in the accent (${a_on} px)" || fail "blade gauges: no accent blades (${a_on} px)"
+    (( a_off < a_on / 2 )) && pass "blade gauges: switched off, the plain rings replace them (${a_off} px of accent)" || fail "blade gauges: switch off still shows blades (${a_off} px vs ${a_on})"
+    (( a_lean < a_on / 3 )) && pass "blade gauges: other styles keep the plain rings (${a_lean} px of accent)" || fail "blade gauges: the lean style shows blades (${a_lean} px vs ${a_on})"
+  else fail "blade gauges: no screenshots (see $W/friday.log)"; fi
 fi
 # Every style with a palette, switched live through shell.json as the Look
 # picker does: the bar, the FRIDAY drawer and the control drawer each time.
