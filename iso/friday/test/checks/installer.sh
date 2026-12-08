@@ -363,6 +363,10 @@ EOF
   printf '#!/bin/bash\nprintf "Avail\\n  80\\n"\n' >"$W/stub/df"
   printf '#!/bin/bash\nexit 1\n' >"$W/stub/findmnt"
   printf '#!/bin/bash\nexit 0\n' >"$W/stub/curl"   # pretend we're online
+  # The scripted configurator can reach its "Reboot" / "Power off" menu: those must never touch the real machine.
+  for c in systemctl reboot poweroff shutdown halt; do
+    printf '#!/bin/bash\necho "power command blocked in the test: %s $*" >>"${FRIDAY_TEST_POWER_LOG:-/dev/null}"\nexit 0\n' "$c" >"$W/stub/$c"
+  done
   cat >"$W/stub/installer" <<'EOF'
 #!/bin/bash
 echo "INSTALLER-ENV disk=$TARGET_DISK erase=$ERASE_DISK mode=$INSTALL_MODE alongside=$ALONGSIDE_DISK size=$FRIDAY_SIZE_MB bootdefault=$BOOT_DEFAULT bitlocker_ack=$BITLOCKER_ACK host=$FRIDAY_HOSTNAME user=$USERNAME pw=$PASSWORD tz=$TIMEZONE kb=$KEYBOARD ai=[$FRIDAY_AI_PROVIDERS] keys=[$(cut -d= -f1 <<<"$FRIDAY_AI_KEYS" | xargs)] local=[$FRIDAY_LOCAL_ENGINE:$FRIDAY_LOCAL_MODEL:$FRIDAY_LOCAL_BUDGET_MB] free_train=$FRIDAY_FREE_TRAIN wallpaper=$FRIDAY_WALLPAPER_ENGINE autologin=$AUTOLOGIN encrypt=$ENCRYPT interactive=$FRIDAY_INTERACTIVE session=$SESSION style=$SHELL_STYLE pet=$SHELL_PET desktop=$FEAT_DESKTOP tasks=$FEAT_TASKS appname=$FEAT_APPNAME screentext=$FEAT_SCREENTEXT browsers=[$BROWSERS] default_browser=$DEFAULT_BROWSER editors=[$EDITORS] agents=[$AGENTS] files=$FILE_MANAGER term=$TERMINAL_APP video=$VIDEO_PLAYER pdf=$PDF_VIEWER more=[$MORE_APPS] git=[$GIT_NAME|$GIT_EMAIL|$GITHUB_USER] ghbackup=$GITHUB_BACKUP a11y=[$A11Y_TEXT_SIZE|$A11Y_CONTRAST|$A11Y_MOTION|$A11Y_TRANSPARENCY|$A11Y_READER]"
@@ -373,6 +377,12 @@ EOF
   printf 'processor\t: 0\nflags\t\t: avx2\n' >"$W/hw/proc/cpuinfo"
   printf '#!/bin/bash\nFRIDAY_HW_ROOT=%q exec bash %q "$@"\n' "$W/hw" "$REPO_ROOT/packaging/linux/friday" >"$W/stub/friday"
   chmod +x "$W"/stub/* "$W/configurator"
+  for c in systemctl reboot poweroff shutdown halt; do
+    [[ -x "$W/stub/$c" ]] && pass "the configurator test cannot run a real $c (stubbed)" || fail "the configurator test could run a real $c"
+  done
+  : >"$W/power.log"
+  FRIDAY_TEST_POWER_LOG="$W/power.log" PATH="$W/stub:$PATH" systemctl reboot
+  grep -q "blocked in the test: systemctl reboot" "$W/power.log" && pass "with the test PATH, systemctl reboot only writes a log line" || fail "systemctl reboot was not stubbed on the test PATH"
   if python3 "$CHECKS/installer_flow.py" "$W/configurator" "$W/stub"; then :; else FAILS=$((FAILS + 1)); fi
   echo "configurator flow: several providers and local AI (pty)"
   if python3 "$CHECKS/installer_flow.py" "$W/configurator" "$W/stub" multi; then :; else FAILS=$((FAILS + 1)); fi
