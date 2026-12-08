@@ -32,9 +32,6 @@ for t in "$LUA" jq python3; do
   [[ -n "$t" ]] && command -v "$t" >/dev/null || { echo "needs lua, jq and python3" >&2; exit 2; }
 done
 A="$REPO/iso/friday/airootfs"
-# FRIDAY OS's keymap is Omarchy's config plus ours; Omarchy (pinned) is
-# fetched, not committed.
-[[ -f "$A/usr/share/omarchy/default/hypr/bootstrap.lua" ]] || bash iso/friday/fetch-omarchy.sh
 
 W=$(mktemp -d)
 FAKE="" DAEMON=""
@@ -69,7 +66,7 @@ keymap() {
     done
     return
   fi
-  if ! HOME="$home" OMARCHY_PATH="$A/usr/share/omarchy" "$LUA" tests/e2e/hypr_binds.lua "$entry" >"$map" 2>"$map.err"; then
+  if ! HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_STATE_HOME="$home/.local/state" FRIDAY_HYPR_DIR="$REPO/packaging/linux/hyprland" "$LUA" tests/e2e/hypr_binds.lua "$entry" >"$map" 2>"$map.err"; then
     fail "$label: config did not load"; sed 's/^/       /' "$map.err" | head -5; return
   fi
   local k got expect
@@ -85,9 +82,9 @@ keymap() {
 }
 
 echo "keymaps"
-H="$W/home-omarchy"; mkdir -p "$H/.config"; cp -a "$A/etc/skel/.config/hypr" "$H/.config/hypr"
-keymap "FRIDAY OS (Omarchy)" "$H/.config/hypr/hyprland.lua" "$H"
-OMARCHY_MAP="$W/keymap-FRIDAYOSOmarchy"
+H="$W/home-friday"; mkdir -p "$H/.config"; cp -a "$A/etc/skel/.config/hypr" "$H/.config/hypr"
+keymap "FRIDAY OS" "$H/.config/hypr/hyprland.lua" "$H"
+FRIDAY_MAP="$W/keymap-FRIDAYOS"
 H="$W/home-dots"; mkdir -p "$H/.config"
 cp -a "$A/usr/share/friday/dots-hyprland/.config/hypr" "$H/.config/hypr"
 keymap "Dots-Hyprland" "$H/.config/hypr/hyprland.lua" "$H"
@@ -152,10 +149,10 @@ press() {
     cmd="${fields[1]#spawn }"
     runner=("${fields[@]:2}")
   else
-    cmd=$(awk -F'\t' -v k="$key" '$1 == k && $2 ~ /^exec / { sub(/^exec /, "", $2); print $2; exit }' "$OMARCHY_MAP")
+    cmd=$(awk -F'\t' -v k="$key" '$1 == k && $2 ~ /^exec / { sub(/^exec /, "", $2); print $2; exit }' "$FRIDAY_MAP")
     [[ -n "$cmd" ]] || { fail "$key: no command bound"; return; }
     # A quick tap: the press, then the release bind if there is one.
-    local up; up=$(awk -F'\t' -v k="$key" '$1 == k && $2 ~ /^release exec / { sub(/^release exec /, "", $2); print $2; exit }' "$OMARCHY_MAP")
+    local up; up=$(awk -F'\t' -v k="$key" '$1 == k && $2 ~ /^release exec / { sub(/^release exec /, "", $2); print $2; exit }' "$FRIDAY_MAP")
     [[ -z "$up" ]] || cmd="$cmd; $up"
     runner=(sh -c "$cmd")
   fi

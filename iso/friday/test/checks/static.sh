@@ -40,29 +40,33 @@ if grep -nE 'font\.pixelSize: *[0-9]' "$REPO_ROOT/packaging/linux/shell/answer/A
 
 echo "Hyprland Lua configs parse"
 LUAC=$(command -v luac5.4 || command -v luac || true)
-if [[ -n "$LUAC" ]]; then
-  while IFS= read -r f; do
-    expect "luac -p ${f#"$AIROOTFS"/}" "$LUAC" -p "$f"
-  done < <(find "$AIROOTFS/etc/skel/.config/hypr" "$AIROOTFS/usr/share/friday/dots-hyprland/.config/hypr" -name '*.lua')
-else skip "Lua syntax (no luac)"; fi
+LUA=$(command -v lua5.4 || command -v lua || true)
+if [[ -n "$LUAC" || -n "$LUA" ]]; then
+  while IFS= read -r f <&3; do
+    label=${f#"$REPO_ROOT"/}
+    [[ -n "$LUAC" ]] && expect "luac -p $label" "$LUAC" -p "$f"
+    [[ -n "$LUA" ]] && expect "lua loadfile $label" "$LUA" -e 'assert(loadfile(assert(arg[0]))); os.exit(0)' "$f" </dev/null
+  done 3< <(find "$REPO_ROOT/packaging/linux/hyprland" "$AIROOTFS/etc/skel/.config/hypr" "$AIROOTFS/usr/share/friday/dots-hyprland/.config/hypr" -name '*.lua' | sort)
+else skip "Lua syntax (no lua/luac)"; fi
+if grep -ri 'omarchy' "$REPO_ROOT/packaging/linux/hyprland"; then
+  fail "packaging/linux/hyprland still mentions omarchy"
+else
+  pass "packaging/linux/hyprland has no omarchy references"
+fi
 
 echo "Hyprland accepts the shipped configs (Hyprland --verify-config)"
 # Hyprland refuses to run as root: as root (CI) the checks run as `nobody`,
 # otherwise as the user running them.
 unpriv=()
 if [ "$(id -u)" = 0 ]; then command -v runuser >/dev/null 2>&1 && unpriv=(runuser -u nobody --) || unpriv=(false); fi
-# Omarchy's own files come from fetch-omarchy.sh (not in git): without them
-# the configs that load Omarchy can't be checked here.
-omarchy_ok=false; [ -f "$AIROOTFS/usr/share/omarchy/default/hypr/bootstrap.lua" ] && omarchy_ok=true
 if need Hyprland && [ "${unpriv[0]:-}" != false ]; then
-  for cfg in "usr/share/friday/dots-hyprland/.config/hypr:Dots-Hyprland" "etc/skel/.config/hypr:Omarchy themes"; do
+  for cfg in "usr/share/friday/dots-hyprland/.config/hypr:Dots-Hyprland" "etc/skel/.config/hypr:FRIDAY OS"; do
     src="$AIROOTFS/${cfg%%:*}"; label="${cfg##*:}"
-    if [[ "$label" == Omarchy* ]] && ! $omarchy_ok; then skip "$label config (Omarchy not fetched: bash iso/friday/fetch-omarchy.sh)"; continue; fi
     # Outside $WORK: mktemp's 0700 directory is not reachable by `nobody`.
     H=$(mktemp -d /tmp/friday-hypr-verify.XXXXXX); chmod 755 "$H"
     mkdir -p "$H/.config"; cp -a "$src" "$H/.config/hypr"; chmod -R a+rwX "$H"
-    out=$(cd "$H" && "${unpriv[@]}" env HOME="$H" XDG_RUNTIME_DIR="$H" \
-      OMARCHY_PATH="$AIROOTFS/usr/share/omarchy" timeout 60 \
+    out=$(cd "$H" && "${unpriv[@]}" env HOME="$H" XDG_CONFIG_HOME="$H/.config" XDG_STATE_HOME="$H/.local/state" XDG_RUNTIME_DIR="$H" \
+      FRIDAY_HYPR_DIR="$REPO_ROOT/packaging/linux/hyprland" timeout 60 \
       Hyprland --verify-config -c "$H/.config/hypr/hyprland.lua" 2>&1)
     if grep -q "config ok" <<<"$out"; then pass "$label config"
     else
@@ -136,8 +140,7 @@ done
 grep -q 'dofile(friday_look)' "$AIROOTFS/etc/skel/.config/hypr/hyprland.lua" \
   && pass "FRIDAY OS's hyprland.lua loads FRIDAY Shell's window look" \
   || fail "FRIDAY OS's hyprland.lua does not load ~/.config/friday/hypr-look.lua"
-if ! $omarchy_ok; then skip "the window looks in Hyprland (Omarchy not fetched)"
-elif need Hyprland jq && [ "${unpriv[0]:-}" != false ]; then
+if need Hyprland jq && [ "${unpriv[0]:-}" != false ]; then
   for look in lean:core island:polar dock:omarchy; do
     H=$(mktemp -d /tmp/friday-hypr-look.XXXXXX); chmod 755 "$H"
     mkdir -p "$H/.config/friday"; cp -a "$AIROOTFS/etc/skel/.config/hypr" "$H/.config/hypr"
@@ -145,8 +148,8 @@ elif need Hyprland jq && [ "${unpriv[0]:-}" != false ]; then
     HOME="$H" XDG_CONFIG_HOME="" HYPRLAND_INSTANCE_SIGNATURE="" \
       bash -c 'source <(sed -n "/^shell_window_look() {/,/^}/p" "$1"); shell_window_look' _ "$F_CLI"
     chmod -R a+rwX "$H"
-    out=$(cd "$H" && "${unpriv[@]}" env HOME="$H" XDG_RUNTIME_DIR="$H" \
-      OMARCHY_PATH="$AIROOTFS/usr/share/omarchy" timeout 60 \
+    out=$(cd "$H" && "${unpriv[@]}" env HOME="$H" XDG_CONFIG_HOME="$H/.config" XDG_STATE_HOME="$H/.local/state" XDG_RUNTIME_DIR="$H" \
+      FRIDAY_HYPR_DIR="$REPO_ROOT/packaging/linux/hyprland" timeout 60 \
       Hyprland --verify-config -c "$H/.config/hypr/hyprland.lua" 2>&1)
     if [[ -s "$H/.config/friday/hypr-look.lua" ]] && grep -q "config ok" <<<"$out"; then
       pass "Hyprland accepts the ${look%%:*}/${look##*:} window look"
@@ -361,10 +364,12 @@ grep -q 'Dots-Hyprland' "$AIROOTFS/root/configurator" \
   && pass "end-4 Dots-Hyprland is still offered" || fail "end-4 Dots-Hyprland option is gone"
 grep -q 'o.exec_on_start("friday shell")' "$AIROOTFS/etc/skel/.config/hypr/autostart.lua" \
   && pass "Hyprland autostarts FRIDAY Shell" || fail "Hyprland does not start FRIDAY Shell"
-# FRIDAY does what Omarchy's shell did; Omarchy's shell doesn't start.
-grep -q '^omarchy_shell = false' "$AIROOTFS/etc/skel/.config/hypr/hyprland.lua" \
-  && grep -q 'if _G.omarchy_shell ~= false then' "$PROFILE_DIR/omarchy-patches/0005-friday-own-shell.patch" \
-  && pass "Omarchy's shell is switched off (hyprland.lua + patch 0005)" || fail "Omarchy's shell still starts"
+# FRIDAY OS loads its own Hyprland base config; Omarchy's config/shell aren't used.
+if grep -q '/usr/share/friday/hyprland' "$AIROOTFS/etc/skel/.config/hypr/hyprland.lua" \
+   && grep -q 'require("friday.hyprland.defaults")' "$AIROOTFS/etc/skel/.config/hypr/hyprland.lua" \
+   && ! grep -qE '/usr/share/omarchy|default\.hypr\.omarchy' "$AIROOTFS/etc/skel/.config/hypr/hyprland.lua"; then
+  pass "hyprland.lua loads FRIDAY's base config without Omarchy"
+else fail "hyprland.lua still loads Omarchy or misses FRIDAY's base config"; fi
 for c in "friday wallpaper show" "friday idle"; do
   grep -q "o.exec_on_start(\"$c\")" "$AIROOTFS/etc/skel/.config/hypr/autostart.lua" \
     && pass "Hyprland autostarts $c" || fail "Hyprland does not start $c"

@@ -19,7 +19,7 @@ for f in usr/bin/friday usr/bin/friday-linux-daemon usr/bin/friday-ctl \
   usr/lib/systemd/user/friday-session-save.timer \
   usr/share/zsh/site-functions/_friday usr/share/applications/friday.desktop \
   usr/share/applications/friday-settings.desktop usr/share/icons/hicolor/scalable/apps/friday.svg usr/share/fonts/friday/Michroma-Regular.ttf usr/share/friday/shell/settings/SettingsWindow.qml \
-  usr/share/friday/hyprland/friday.lua usr/share/friday/niri/friday.kdl \
+  usr/share/friday/hyprland/bootstrap.lua usr/share/friday/hyprland/defaults.lua usr/share/friday/hyprland/friday.lua usr/share/friday/niri/friday.kdl \
   usr/share/licenses/friday-git/LICENSE usr/share/licenses/friday-git/NOTICE usr/share/licenses/friday-git/agent-desktop-LICENSE \
   usr/lib/friday/agent-desktop usr/lib/friday/agent-desktop-linux-clipboard-owner \
   usr/share/friday/shell/shell.qml usr/share/friday/shell/services/Friday.qml \
@@ -47,6 +47,10 @@ pkgd=$(grep -c '^usr/share/friday/shell/.*\.qml$' <<<"$files")
 src=$(cd "$(dirname "$0")/../linux/shell" && find . -name '*.png' | wc -l)
 pkgd=$(grep -c '^usr/share/friday/shell/.*\.png$' <<<"$files")
 [[ "$src" -eq "$pkgd" ]] && ok "FRIDAY Shell: $pkgd pet sheets" || bad "FRIDAY Shell: $pkgd of $src pet sheets packaged"
+# Every Hyprland Lua file in the tree is in the package.
+src=$(cd "$(dirname "$0")/../linux/hyprland" && find . -maxdepth 1 -name '*.lua' | wc -l)
+pkgd=$(grep -c '^usr/share/friday/hyprland/.*\.lua$' <<<"$files")
+[[ "$src" -eq "$pkgd" ]] && ok "Hyprland Lua: $pkgd files" || bad "Hyprland Lua: $pkgd of $src files packaged"
 
 if command -v namcap >/dev/null; then
   echo "namcap"
