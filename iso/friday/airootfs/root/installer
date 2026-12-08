@@ -542,11 +542,9 @@ rsync -a /usr/share/sddm/themes/ /mnt/usr/share/sddm/themes/ 2>/dev/null || true
 mkdir -p /mnt/usr/share/fonts
 rsync -a /usr/share/fonts/ /mnt/usr/share/fonts/ 2>/dev/null || true
 
-# The theme ships in Omarchy's tree (default/plymouth), not under plymouth's own.
-mkdir -p /mnt/usr/share/plymouth/themes/omarchy
-cp -r "$OMARCHY_PATH/default/plymouth/." /mnt/usr/share/plymouth/themes/omarchy/ 2>/dev/null || true
-# Omarchy's splash (progress bar and disk-password prompt) with FRIDAY's mark.
-cp -f /usr/share/friday-installer/plymouth-logo.png /mnt/usr/share/plymouth/themes/omarchy/logo.png 2>/dev/null || true
+# FRIDAY's boot splash theme (progress bar and disk-password prompt).
+mkdir -p /mnt/usr/share/plymouth/themes/friday
+rsync -a /usr/share/plymouth/themes/friday/ /mnt/usr/share/plymouth/themes/friday/ 2>/dev/null || true
 
 phase_msg 5 "Creating $USERNAME and applying your theme"
 # Hostname & Locales
@@ -1026,9 +1024,6 @@ case "$SDDM_THEME" in
   *"Nord"*)
     SDDM_THEME_ID="silent"
     sed -i 's|^ConfigFile=.*|ConfigFile=configs/nord.conf|' /mnt/usr/share/sddm/themes/silent/metadata.desktop 2>/dev/null || true
-    ;;
-  *"Classic SDDM"*)
-    SDDM_THEME_ID="omarchy"
     ;;
   *)
     SDDM_THEME_ID="silent-friday"
