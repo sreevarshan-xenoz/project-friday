@@ -403,8 +403,10 @@ if need python3 && [[ -s "$W/living-idle.png" ]]; then
 fi
 # Back to the mid-goal state the other checks expect.
 cp "$W/state-start.json" "$XDG_STATE_HOME/friday/state.json"
-# The live captions announce that state change and fade after 8 s: let them clear so the look loop screenshots are not covered.
-sleep 9
+# Restoring the mid-goal state brings the answer panel back over the top of the screen: dismiss it so the look loop screenshots are not covered.
+sleep 2
+timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true
+sleep 2
 # Aperture Glass: in the default (aperture) style the cards under the bar share
 # its chamfered shape. Each shows a run of the accent on its cut top-right
 # corner (ChamferShape's accentCorner) and its glass body (Theme.glass over the
