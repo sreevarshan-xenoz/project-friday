@@ -75,7 +75,9 @@ def count(path: str, colour: str, area: str, tol: int = 3) -> int:
         y0, y1 = height // 2, height
     elif area == "ring":
         row = 31 * width * bpp
-        left = next((x for x in range(500, 800) if any(px[row + x * bpp + k] > 8 for k in range(3))), 0)
+        left = next(
+            (x for x in range(500, 800) if any(px[row + x * bpp + k] > 8 for k in range(3))), 0
+        )
         x0, y0, x1, y1 = left + 12, 4, left + 58, 56
     else:
         x0, y0, x1, y1 = (int(v) for v in area.split(","))
@@ -91,4 +93,6 @@ def count(path: str, colour: str, area: str, tol: int = 3) -> int:
 
 
 if __name__ == "__main__":
-    print(count(sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 3))
+    print(
+        count(sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 3)
+    )
