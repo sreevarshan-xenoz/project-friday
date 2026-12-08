@@ -466,6 +466,7 @@ checks that everything is running; `friday report` writes a redacted bug report.
 `friday feature motion off` makes FRIDAY Shell change at once, with no sliding,
 springing or pulsing; `friday.nomotion` on the installer's boot line keeps its
 waiting screen still too.
+In the aperture bar's workspace ring (Hyprland), Shift+click a blade sends the window in front to that workspace and stays where you are; Ctrl+Shift+click sends it and goes with it. Hover the ring for the reminder. `friday feature blade-move off` keeps a click to plain switching.
 
 ## Wallpaper engines
 

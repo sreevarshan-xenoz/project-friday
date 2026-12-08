@@ -401,6 +401,33 @@ if need python3 && [[ -s "$W/living-idle.png" ]]; then
   (( n < acc + 30 && n > 40 )) && pass "aperture ring, switch off: working shows no arc, the ring stays readable (${n} px vs ${acc} idle)" || fail "aperture ring, switch off: ${n} px vs ${acc} idle"
   rm -f "$HOME/.config/friday/features-off"
 fi
+# Blade move (switch blade-move): Shift+click a ring blade moves the focused
+# window, Ctrl+Shift+click moves it and follows. Headless sway has no Hyprland,
+# so this drives the same call the ring makes (BladeMove.run) over IPC with the
+# compositor and window answers given, and a stand-in hyprctl on PATH records
+# its arguments. Real Hyprland behaviour is not exercised here.
+printf '#!/bin/sh\nprintf "%%s|" "$@" >>"%s/hyprctl.log"; echo >>"%s/hyprctl.log"\n' "$W" "$W" >"$W/bin/hyprctl"; chmod +x "$W/bin/hyprctl"
+bm() { timeout 10 qs -p "$FS" ipc call blademove "$@" 2>/dev/null; }
+bmlog() { sleep 1; cat "$W/hyprctl.log" 2>/dev/null; }
+: >"$W/hyprctl.log"
+if ipcwait 'hyprctl dispatch hl.dsp.window.move({ workspace = "3", follow = false })' blademove command 3 false true true; then
+  pass "blade move: Shift+click is a silent move (stay here)"
+else fail "blade move: Shift+click command is '$IPCGOT'"; fi
+got=$(bm command 4 true true true)
+[[ "$got" == 'hyprctl dispatch hl.dsp.window.move({ workspace = "4" })' ]] && pass "blade move: Ctrl+Shift+click moves and follows" || fail "blade move: follow command is '$got'"
+[[ -z "$(bm command 3 false false true)" && -z "$(bm command 3 false true false)" ]] \
+  && pass "blade move: nothing off Hyprland or without a focused window" || fail "blade move: a command was built off Hyprland or with no window"
+bm run 5 false true true >/dev/null; bm run 2 true true true >/dev/null; bm run 6 false true false >/dev/null; bm run 6 false false true >/dev/null
+got=$(bmlog)
+[[ "$got" == $'dispatch|hl.dsp.window.move({ workspace = "5", follow = false })|\ndispatch|hl.dsp.window.move({ workspace = "2" })|' ]] \
+  && pass "blade move: hyprctl got the two moves and none for the blocked calls" || fail "blade move: hyprctl log was: $got"
+printf 'blade-move\n' >"$HOME/.config/friday/features-off"
+sleep 6
+: >"$W/hyprctl.log"
+[[ -z "$(bm command 3 false true true)" ]] && bm run 3 false true true >/dev/null; sleep 1
+[[ -z "$(bm command 3 false true true)" && ! -s "$W/hyprctl.log" ]] && pass "blade move: the switch off does nothing" || fail "blade move: switch off still moved ($(cat "$W/hyprctl.log"))"
+rm -f "$HOME/.config/friday/features-off"
+sleep 6
 # Back to the mid-goal state the other checks expect.
 cp "$W/state-start.json" "$XDG_STATE_HOME/friday/state.json"
 # Restoring the mid-goal state brings the answer panel back over the top of the screen: dismiss it so the look loop screenshots are not covered.

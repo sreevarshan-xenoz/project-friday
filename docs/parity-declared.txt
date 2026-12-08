@@ -54,6 +54,7 @@ key-check not on Windows yet
 learned-quiet not on Windows yet
 letter-reader not on Windows yet
 living-aperture not on Windows yet
+blade-move not on Windows yet
 look-again not on Windows yet
 look-in not on Windows yet
 machine-facts not on Windows yet

@@ -6,7 +6,9 @@ import qs.components
 // The aperture style's workspaces: the blades of FRIDAY's logo, one per
 // workspace, in a small ring. The active blade is the accent and its number
 // stands in the middle, workspaces in use are silver, empty ones dim. Click a
-// blade to go there (the Workspaces item handles the scroll). Past eight
+// blade to go there (the Workspaces item handles the scroll); Shift+click
+// sends the focused window there, Ctrl+Shift+click sends it and goes too
+// (services/BladeMove.qml, the switch blade-move). Past eight
 // workspaces the blades get too thin to tell apart, so small numerals take
 // over. Colours change with a short fade, only when a workspace changes.
 //
@@ -26,7 +28,11 @@ Item {
   property string living: "idle"
   property bool privateMode: false
   property bool animate: false
+  // Whether Shift+click may move the focused window (the switch is on, on
+  // Hyprland, a window has focus); when it may, the hover note says so.
+  property bool canMove: false
   signal picked(int index)
+  signal moved(int index, bool follow)
 
   readonly property int count: slots.length
   readonly property bool numerals: count > 8
@@ -43,6 +49,14 @@ Item {
     const k = s && s.windows !== undefined ? s.windows : -1;
     return "Workspace " + root.activeNumber + " of " + root.count
       + (k >= 0 ? ", " + k + (k === 1 ? " window" : " windows") : "");
+  }
+  // A click on slot i: with Shift, move the window (and follow with Ctrl) when
+  // that is allowed; otherwise switch to it as always.
+  function clicked(i, mods) {
+    if (root.canMove && (mods & Qt.ShiftModifier))
+      root.moved(i, (mods & Qt.ControlModifier) !== 0);
+    else
+      root.picked(i);
   }
   Accessible.role: Accessible.List
   Accessible.name: root.summary
@@ -180,7 +194,7 @@ Item {
     Text {
       id: tipText
       anchors.centerIn: parent
-      text: root.summary
+      text: root.summary + (root.canMove ? "\nShift+click: move the window here\nCtrl+Shift+click: move it and follow" : "")
       font.family: Theme.sans
       font.pixelSize: Theme.fontS
       color: Theme.text
@@ -199,7 +213,7 @@ Item {
       // From the top, clockwise; a blade's body is centred a third of a step past its start.
       const deg = (Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360;
       const step = 360 / root.count;
-      root.picked(Math.round((deg - step * 0.33 + 360) % 360 / step) % root.count);
+      root.clicked(Math.round((deg - step * 0.33 + 360) % 360 / step) % root.count, m.modifiers);
     }
   }
 
@@ -230,7 +244,7 @@ Item {
           anchors.fill: parent
           anchors.margins: -3
           cursorShape: Qt.PointingHandCursor
-          onClicked: root.picked(num.index)
+          onClicked: m => root.clicked(num.index, m.modifiers)
         }
       }
     }
