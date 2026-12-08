@@ -43,7 +43,6 @@ o.bind("SUPER + CTRL + SHIFT + T", "Next wallpaper", "friday wallpaper next")
 o.bind("SUPER + ALT + W", "Pick a wallpaper (engine)", "friday wallpaper pick")
 o.bind("SUPER + SHIFT + C", "Colour picker", "pkill hyprpicker || hyprpicker -a")
 o.bind("SUPER + SHIFT + S", "Screenshot (drag an area)", "friday shot")
-o.bind("SUPER + SHIFT + R", "Screen recording", "omarchy-capture-screenrecording --stop-recording || omarchy-capture-screenrecording")
 local grab = "grim -o \"$(hyprctl activeworkspace -j | jq -r '.monitor')\""
 o.bind("Print", "Copy this screen", grab .. " - | wl-copy", { locked = true })
 o.bind("CTRL + Print", "Save this screen to Pictures/Screenshots",
@@ -85,7 +84,18 @@ local function resize(delta)
 end
 o.bind("SUPER + semicolon", "Narrower", function() resize("-0.1") end, { repeating = true })
 o.bind("SUPER + apostrophe", "Wider", function() resize("+0.1") end, { repeating = true })
-o.bind("SUPER + CTRL + Space", "Classic or scrolling tiling", "omarchy-hyprland-workspace-layout-toggle")
+-- Classic or scrolling tiling, for this workspace only.
+local layouts = {}
+local function toggle_layout()
+  local ws = hl.get_active_workspace()
+  if not ws or not ws.id then
+    return
+  end
+  local now = layouts[ws.id] or hl.get_config("general.layout")
+  layouts[ws.id] = now == "scrolling" and "dwindle" or "scrolling"
+  hl.workspace_rule({ workspace = tostring(ws.id), layout = layouts[ws.id] })
+end
+o.bind("SUPER + CTRL + Space", "Classic or scrolling tiling", toggle_layout)
 o.bind("SUPER + CTRL + F", "Column full width (scrolling)", hl.dsp.layout("colresize +conf"))
 o.bind("SUPER + ALT + Space", "Float or tile", hl.dsp.window.float({ action = "toggle" }))
 o.bind("SUPER + D", "Maximise", hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" }))
@@ -149,11 +159,11 @@ o.bind("SUPER + ALT + L", "Suspend", "systemctl suspend", { locked = true })
 o.bind("CTRL + SHIFT + ALT + SUPER + Delete", "Power off", "systemctl poweroff")
 
 -- Apps
-o.bind("SUPER + Return", "Terminal", "omarchy-launch-terminal")
-o.bind("SUPER + T", "Terminal", "omarchy-launch-terminal")
-o.bind("CTRL + ALT + T", "Terminal", "omarchy-launch-terminal")
-o.bind("SUPER + E", "Files", "omarchy-launch-nautilus")
-o.bind("SUPER + W", "Browser", "omarchy-launch-browser")
+o.bind("SUPER + Return", "Terminal", "xdg-terminal-exec")
+o.bind("SUPER + T", "Terminal", "xdg-terminal-exec")
+o.bind("CTRL + ALT + T", "Terminal", "xdg-terminal-exec")
+o.bind("SUPER + E", "Files", "nautilus --new-window")
+o.bind("SUPER + W", "Browser", "gtk-launch \"$(xdg-settings get default-web-browser)\"")
 o.bind("CTRL + SHIFT + Escape", "Task manager", { tui = "btop" })
 
 -- Add your own below. Change a key by unbinding it first:

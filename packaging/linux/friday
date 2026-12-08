@@ -592,10 +592,9 @@ friday_wallpaper_accent() {
 # Pictures/Screenshots and copied to the clipboard, with a notice that opens
 # the folder. Region is a drag (Esc cancels, nothing is kept); window picks one
 # of the windows on screen; screen is the monitor in front. With the
-# `screenshot` switch off, Omarchy's own tool takes the shot instead.
+# `screenshot` switch off, it says so and takes nothing.
 friday_shot() {
   if ! friday_feature_on screenshot; then
-    if command -v omarchy-capture-screenshot >/dev/null 2>&1; then exec omarchy-capture-screenshot; fi
     echo "friday: the screenshot tool is off (friday feature screenshot on)" >&2; return 1
   fi
   local mode="${1:-region}" geom="" mon dir file
@@ -7256,7 +7255,7 @@ wallpaper-accent|A new wallpaper brings its own accent colour to FRIDAY Shell an
 skwd-wall|Allow the optional skwd-wall wallpaper engine (friday wallpaper engine skwd|swaybg, friday wallpaper pick; swaybg stays the default)
 screen-corners|The screen's corners are rounded, so the desktop and full-screen windows meet the edge in a curve
 agent-firewall|A coding agent running on its own still stops for you before sudo, a script from the internet, your keys or login files
-screenshot|Super+Shift+S drags an area (friday shot window or screen for the others), saved to Pictures/Screenshots and copied (off: Omarchy's tool)
+screenshot|Super+Shift+S drags an area (friday shot window or screen for the others), saved to Pictures/Screenshots and copied (off: Super+Shift+S does nothing)
 config-guard|Keeps a last-good copy of your Hyprland config (~/.config/hypr) when error-free and lets friday config-guard revert go back after backing up the broken files
 keep-earlier-answer|When you retry an answer in FRIDAY Shell (Ask again or Try another model), keep the earlier answer in memory so you can switch back and compare (never for private answers)
 phone-undo-feed|The paired phone shows the latest things FRIDAY did on its own and lets you undo file writes that can be put back (off: nothing is read or undone from the phone)
