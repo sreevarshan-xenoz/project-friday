@@ -44,6 +44,7 @@ pub fn capture(mode: Mode, provider_name: &str, base_url: &str, model_id: &str) 
         ("GITHUB_MODELS_KEY", "github-models"),
         ("SILICONFLOW_API_KEY", "siliconflow"),
         ("ZHIPU_API_KEY", "zhipu"),
+        ("EMPERO_API_KEY", "empero"),
     ] {
         if std::env::var(key).is_ok() && !configured.contains(&name.to_string()) {
             configured.push(name.to_string());

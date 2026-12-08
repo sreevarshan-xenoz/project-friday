@@ -143,6 +143,13 @@ fn build_target(provider: &str, mock: bool) -> (Target, String, String) {
             "glm-5.3-flash",
             RoutingMode::Quality,
         ),
+        "empero" => (
+            "empero",
+            friday_intelligence::providers::EMPERO_BASE_URL.to_string(),
+            std::env::var("EMPERO_API_KEY").unwrap_or_default(),
+            "empero/kojo",
+            RoutingMode::Quality,
+        ),
         "gemini" => (
             "gemini",
             "https://generativelanguage.googleapis.com/v1beta/openai/".to_string(),
@@ -203,7 +210,7 @@ fn build_target(provider: &str, mock: bool) -> (Target, String, String) {
             RoutingMode::Free,
         ),
         other => panic!(
-            "unknown provider: {other} (supported: omniroute, ollama, llamacpp, openrouter, groq, cerebras, ollama-cloud, gemini, opengateway, sambanova, cloudflare-workers-ai, github-models, siliconflow, zhipu)"
+            "unknown provider: {other} (supported: omniroute, ollama, llamacpp, openrouter, groq, cerebras, ollama-cloud, empero, gemini, opengateway, sambanova, cloudflare-workers-ai, github-models, siliconflow, zhipu)"
         ),
     };
 

@@ -122,7 +122,10 @@ STEPS = [
             (1, ENTER),
             (6, DOWN + "x"),  # AI: Gemini
             (1, DOWN + "x"),  # Groq
-            (1, DOWN * 6 + "x"),  # Local AI (last)
+            (
+                1,
+                DOWN * 7 + "x",
+            ),  # Local AI (last, after NVIDIA NIM, Runcrate, AxForge, Empero, OpenRouter, Cerebras)
             (1, ENTER),
             (3, "gem-key-123456" + ENTER),  # Gemini key
             (3, ENTER),  # Groq: no key, skipped

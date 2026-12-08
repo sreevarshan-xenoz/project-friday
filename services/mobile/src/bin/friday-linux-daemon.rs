@@ -230,6 +230,13 @@ async fn main() {
             _ => tracing::warn!("[providers] Kilo catalog unavailable; using built-in free models"),
         }
     }
+    // Empero (bring your own key): its chat models come from its public list.
+    if fabric.providers.contains_key("empero") {
+        match tokio::time::timeout(Duration::from_secs(8), fabric.refresh_empero_catalog()).await {
+            Ok(true) => tracing::info!("[providers] Empero: live model list loaded"),
+            _ => tracing::warn!("[providers] Empero list unavailable; using built-in models"),
+        }
+    }
     let fabric = Arc::new(fabric);
     {
         let mut st = state.lock().await;

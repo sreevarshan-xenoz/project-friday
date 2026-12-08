@@ -1289,6 +1289,7 @@ friday_doctor() {
     NVIDIA_NIM_API_KEY) api_host=integrate.api.nvidia.com ;;
     RUNCRATE_API_KEY)   api_host=api.runcrate.ai ;;
     AXFORGE_API_KEY)    api_host=api.axforge.ai ;;
+    EMPERO_API_KEY)     api_host=api.empero.org ;;
     FREEINFERENCE_API_KEY) api_host=freeinference.org ;;
     *)                  api_host=opencode.ai ;;
   esac
@@ -1629,7 +1630,7 @@ friday_setup_ai() {
   local provider="${1:-}" cf_account=""
   if [ "$provider" = local ]; then shift; friday_setup_local "$@"; return; fi
   if [ -z "$provider" ]; then
-    command -v gum >/dev/null || { echo "usage: echo KEY | friday setup-ai <opencode|gemini|groq|nvidia-nim|openrouter|cerebras|ollama-cloud|sambanova|cloudflare-workers-ai|runcrate|axforge|local>" >&2; return 1; }
+    command -v gum >/dev/null || { echo "usage: echo KEY | friday setup-ai <opencode|gemini|groq|nvidia-nim|openrouter|cerebras|ollama-cloud|sambanova|cloudflare-workers-ai|empero|runcrate|axforge|local>" >&2; return 1; }
     echo "FRIDAY thinks with a cloud language model. Pick a provider:"
     choice=$(gum choose --cursor="❯ " \
       "Free models: OpenCode Zen, then Kilo or OVHcloud (no key, no sign-in)" \
@@ -1639,14 +1640,14 @@ friday_setup_ai() {
       "Runcrate (six free models weekly, sign in with GitHub)" \
       "AxForge (3M free tokens a month, keeps nothing)" \
       "OpenRouter (many models, no screen context)" "Cerebras (fast, no screen context)" \
-      "Ollama cloud (paid per token, keeps nothing)" "SambaNova (free tier, 20 requests/day)" \
+      "Ollama cloud (paid per token, keeps nothing)" "Empero (paid per token, your own key)" "SambaNova (free tier, 20 requests/day)" \
       "Cloudflare Workers AI (free tier, 10,000 Neurons/day)") || return 1
     case "$choice" in
       "Free models"*) provider=opencode; echo; echo "Note: $FRIDAY_FREE_NOTICE"; echo ;;
       "Connect an account"*) friday_connect; return ;;
       "Local AI"*) friday_setup_local; return ;;
       "Google Gemini"*) provider=gemini ;; "Groq"*) provider=groq ;; "NVIDIA NIM"*) provider=nvidia-nim ;;
-      "OpenRouter"*) provider=openrouter ;; "Cerebras"*) provider=cerebras ;; "Ollama cloud"*) provider=ollama-cloud ;; "SambaNova"*) provider=sambanova ;; "Cloudflare"*) provider=cloudflare-workers-ai ;; "Runcrate"*) provider=runcrate ;; "AxForge"*) provider=axforge ;;
+      "OpenRouter"*) provider=openrouter ;; "Cerebras"*) provider=cerebras ;; "Ollama cloud"*) provider=ollama-cloud ;; "Empero"*) provider=empero ;; "SambaNova"*) provider=sambanova ;; "Cloudflare"*) provider=cloudflare-workers-ai ;; "Runcrate"*) provider=runcrate ;; "AxForge"*) provider=axforge ;;
     esac
   fi
   case "$provider" in
@@ -1657,6 +1658,10 @@ friday_setup_ai() {
     openrouter) var=OPENROUTER_API_KEY ;;
     cerebras)   var=CEREBRAS_API_KEY ;;
     ollama-cloud) var=OLLAMA_API_KEY ;;
+    empero)     var=EMPERO_API_KEY
+                echo "Empero: paid per token on your own key (create one at https://empero.org). FRIDAY lists its"
+                echo "chat models from api.empero.org. Its free models may train on what you send, so they stay off"
+                echo "unless you chose: friday free-models-train yes" ;;
     sambanova)  var=SAMBANOVA_API_KEY ;;
     cloudflare-workers-ai) var=CLOUDFLARE_API_TOKEN
                 echo "Cloudflare Workers AI: 10,000 Neurons a day free, no card. Create an API token with the"
@@ -1693,7 +1698,7 @@ friday_setup_ai() {
                   || { echo "The address must be https://… (or http://127.0.0.1…), with no spaces or login in it." >&2; return 1; }
                 [[ "$custom_models" =~ ^[A-Za-z0-9._:/,\ -]+$ ]] \
                   || { echo "Model ids: letters, digits and . _ : / - only, separated by commas." >&2; return 1; } ;;
-    *) echo "unknown provider '$provider' (opencode, gemini, groq, nvidia-nim, openrouter, cerebras, ollama-cloud, sambanova, cloudflare-workers-ai, runcrate, axforge, freeinference, custom)" >&2; return 1 ;;
+    *) echo "unknown provider '$provider' (opencode, gemini, groq, nvidia-nim, openrouter, cerebras, ollama-cloud, sambanova, cloudflare-workers-ai, empero, runcrate, axforge, freeinference, custom)" >&2; return 1 ;;
   esac
   if [ -t 0 ]; then
     local hint="paste your key"
