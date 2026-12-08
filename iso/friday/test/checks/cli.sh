@@ -4549,6 +4549,11 @@ contains "missions turned off" "$(fsimple feature missions status)" "missions: o
 contains "trace turned off" "$(fsimple feature trace status)" "trace: off"
 contains "ai-companion stays off when already off" "$(fsimple feature ai-companion status)" "ai-companion: off"
 contains "agent-firewall safety switch stays on" "$(fsimple feature agent-firewall status)" "agent-firewall: on"
+contains "agent-firewall-strict is off by default" "$(fsimple feature agent-firewall-strict status)" "agent-firewall-strict: off"
+contains "agent-firewall-strict turns on" "$(fsimple feature agent-firewall-strict on)" "agent-firewall-strict: on"
+if [[ -e "$SM/cfg/friday/agent-firewall-strict" ]]; then pass "agent-firewall-strict writes its flag file"; else fail "agent-firewall-strict writes its flag file"; fi
+contains "agent-firewall-strict turns off" "$(fsimple feature agent-firewall-strict off)" "agent-firewall-strict: off"
+if [[ ! -e "$SM/cfg/friday/agent-firewall-strict" ]]; then pass "agent-firewall-strict off removes its flag file"; else fail "agent-firewall-strict off removes its flag file"; fi
 contains "standing-reversible safety switch stays on" "$(fsimple feature standing-reversible status)" "standing-reversible: on"
 contains "instant-answers non-simple switch stays off" "$(fsimple feature instant-answers status)" "instant-answers: off"
 contains "private mode untouched" "$(cat "$SM/cfg/friday/friday.env")" "FRIDAY_PRIVATE=1"

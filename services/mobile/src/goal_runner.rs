@@ -1075,7 +1075,7 @@ async fn first_youtube_video(query: String) -> Option<String> {
     let id = body.as_deref().and_then(first_video_id);
     let ctx = friday_intelligence::current_egress_context();
     friday_intelligence::append_entry(
-        &friday_intelligence::default_egress_path(),
+        &crate::egress_path(),
         &friday_intelligence::EgressEntry {
             ts: chrono::Utc::now().to_rfc3339(),
             goal_id: ctx.goal_id,
@@ -3194,7 +3194,7 @@ impl GoalRunner {
             .fabric
             .as_ref()
             .map(|f| f.egress_log_path.clone())
-            .unwrap_or_else(friday_intelligence::default_egress_path);
+            .unwrap_or_else(crate::egress_path);
         let _look_goal = opts
             .scheduled
             .then(|| crate::standing::LookGoalGuard::attach(&id, &egress_path));

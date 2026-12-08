@@ -32,7 +32,7 @@ for _ in $(seq 300); do [[ -s "$W/port" ]] && break; sleep 0.1; done
 [[ -s "$W/port" ]] || { echo "the fake model never started" >&2; exit 1; }
 offline=(env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY -u all_proxy
   FRIDAY_STATE_FILE="$W/state.json" FRIDAY_MEMORY_DIR="$W/memory" FRIDAY_LISTEN=127.0.0.1:0
-  XDG_CONFIG_HOME="$W/config" APPDATA="$W/appdata"
+  HOME="$W/home" XDG_CONFIG_HOME="$W/config" APPDATA="$W/appdata"
   LLAMACPP_ENABLED=1 LLAMACPP_BASE_URL="http://127.0.0.1:$(cat "$W/port")/v1")
 
 start_daemon() {

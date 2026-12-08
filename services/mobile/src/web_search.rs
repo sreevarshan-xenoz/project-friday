@@ -616,12 +616,7 @@ impl ChainedWebSearcher {
         ];
         Self {
             backends,
-            egress_log_path: if cfg!(test) {
-                std::env::temp_dir()
-                    .join(format!("friday-test-egress-{}.jsonl", std::process::id()))
-            } else {
-                friday_intelligence::default_egress_path()
-            },
+            egress_log_path: crate::egress_path(),
         }
     }
 
@@ -629,12 +624,7 @@ impl ChainedWebSearcher {
     pub fn with_backends(backends: Vec<Arc<dyn SearchBackend>>) -> Self {
         Self {
             backends,
-            egress_log_path: if cfg!(test) {
-                std::env::temp_dir()
-                    .join(format!("friday-test-egress-{}.jsonl", std::process::id()))
-            } else {
-                friday_intelligence::default_egress_path()
-            },
+            egress_log_path: crate::egress_path(),
         }
     }
 

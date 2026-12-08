@@ -174,6 +174,11 @@ for name in POWER_COMMANDS:
     if found != os.path.join(power_guard, name):
         sys.exit(f"installer_flow: {name} would resolve to {found}, not the guard: refusing to run")
 
+# The configurator calls the friday wrapper (local-ai, free-models-train...): it
+# must write into a temporary home, never the real one.
+test_home = tempfile.mkdtemp(prefix="friday-flow-home-")
+atexit.register(shutil.rmtree, test_home, True)
+
 pid, fd = pty.fork()
 if pid == 0:
     os.environ.update(
@@ -181,6 +186,11 @@ if pid == 0:
         FRIDAY_FAST="1",
         FRIDAY_ASSUME_UEFI="1",
         PATH=guarded_path,
+        HOME=test_home,
+        XDG_CONFIG_HOME=test_home + "/.config",
+        XDG_STATE_HOME=test_home + "/.local/state",
+        XDG_CACHE_HOME=test_home + "/.cache",
+        XDG_DATA_HOME=test_home + "/.local/share",
     )
     os.execv(configurator, [configurator])
 

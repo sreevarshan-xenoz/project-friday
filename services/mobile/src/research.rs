@@ -132,7 +132,7 @@ async fn get(
     };
     let ctx = friday_intelligence::current_egress_context();
     friday_intelligence::append_entry(
-        &friday_intelligence::default_egress_path(),
+        &crate::egress_path(),
         &friday_intelligence::EgressEntry {
             ts: chrono::Utc::now().to_rfc3339(),
             goal_id: ctx.goal_id,
