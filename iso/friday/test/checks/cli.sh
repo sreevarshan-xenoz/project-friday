@@ -4941,11 +4941,12 @@ if grep -q '^swaybg ' "$SW_LOG"; then fail "friday wallpaper show started swaybg
 contains "shell.json static wallpaper still updates for hyprlock" "$(jq -r '.wallpaper' "$SW/cfg/friday/shell.json")" "$SW/wall2.jpg"
 
 : >"$SW_LOG"
-t0=$SECONDS
+t0=$(date +%s%N)
 SKWD_PICK_SLEEP=1 swe wallpaper pick >/dev/null
-pick_elapsed=$((SECONDS - t0))
+pick_ms=$((($(date +%s%N) - t0) / 1000000))
 sleep 0.2
-(( pick_elapsed < 1 )) && pass "wallpaper pick returned immediately (detached)" || fail "wallpaper pick blocked for ${pick_elapsed}s"
+# The stub sleeps 1 s; a detached pick returns long before that (whole-second timing flaked on a slow runner).
+(( pick_ms < 800 )) && pass "wallpaper pick returned immediately (detached)" || fail "wallpaper pick blocked for ${pick_ms} ms"
 contains "wallpaper pick launched skwd-wall-v2" "$(cat "$SW_LOG")" "skwd-wall-v2"
 sleep 1.0
 
