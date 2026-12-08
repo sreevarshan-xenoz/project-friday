@@ -141,7 +141,7 @@ grep -q 'dofile(friday_look)' "$AIROOTFS/etc/skel/.config/hypr/hyprland.lua" \
   && pass "FRIDAY OS's hyprland.lua loads FRIDAY Shell's window look" \
   || fail "FRIDAY OS's hyprland.lua does not load ~/.config/friday/hypr-look.lua"
 if need Hyprland jq && [ "${unpriv[0]:-}" != false ]; then
-  for look in lean:core island:polar dock:omarchy; do
+  for look in lean:core island:polar dock:walnut; do
     H=$(mktemp -d /tmp/friday-hypr-look.XXXXXX); chmod 755 "$H"
     mkdir -p "$H/.config/friday"; cp -a "$AIROOTFS/etc/skel/.config/hypr" "$H/.config/hypr"
     printf '{ "style": "%s", "palette": "%s" }\n' "${look%%:*}" "${look##*:}" >"$H/.config/friday/shell.json"
@@ -188,7 +188,7 @@ grep -q 'SESSION_FILE=niri.desktop' "$AIROOTFS/root/installer" \
 NIRI_CONF="$AIROOTFS/etc/skel/.config/niri/config.kdl"
 expect "the new user gets a default niri look" test -s "$AIROOTFS/etc/skel/.config/friday/niri-look.kdl"
 if need niri jq; then
-  for look in default lean:core island:polar dock:omarchy; do
+  for look in default lean:core island:polar dock:walnut; do
     H=$(mktemp -d /tmp/friday-niri.XXXXXX)
     mkdir -p "$H/.config/niri" "$H/.config/friday"
     # The packaged FRIDAY snippet from this tree instead of /usr/share.
@@ -236,31 +236,27 @@ grep -q "friday-wallpapers-\*.pkg.tar.zst" "$AIROOTFS/root/installer" \
   && pass "installer installs the wallpapers package" || fail "installer does not install friday-wallpapers"
 grep -q "packaging/arch/wallpapers/PKGBUILD" "$PROFILE_DIR/build-iso.sh" \
   && pass "build-iso.sh builds the wallpapers package" || fail "build-iso.sh does not build friday-wallpapers"
-# The wallpapers are linked before omarchy-theme-set (which picks the first),
-# with the chosen palette's set first: run the installer's lines on a fake root.
-wp_line=$(grep -n '^  wp=/mnt/usr/share/friday/wallpapers' "$AIROOTFS/root/installer" | cut -d: -f1)
-set_line=$(grep -n "omarchy-theme-set '\$THEME_SLUG'" "$AIROOTFS/root/installer" | head -1 | cut -d: -f1)
-if [[ -n "$wp_line" && -n "$set_line" ]] && (( wp_line < set_line )); then
-  pass "wallpapers are linked before the theme picks one"
-else fail "wallpapers aren't linked before omarchy-theme-set"; fi
+# The installer maps its theme choice to a FRIDAY palette and picks that
+# palette's first wallpaper (core's when it has none): run its lines on a
+# fake root.
 R=$(mktemp -d /tmp/friday-wp.XXXXXX)
 mkdir -p "$R/usr/share/friday/wallpapers/core" "$R/usr/share/friday/wallpapers/polar" "$R/usr/share/friday/wallpapers/empty"
 touch "$R/usr/share/friday/wallpapers/core/0-horizon.jpg" "$R/usr/share/friday/wallpapers/core/arcs.jpg" \
   "$R/usr/share/friday/wallpapers/polar/fjord.jpg"
-snippet=$(sed -n '/^  wp=\/mnt\/usr\/share\/friday\/wallpapers/,/^  fi$/p' "$AIROOTFS/root/installer" | sed "s|/mnt|$R|g")
-for pal in core polar; do
-  ( arch-chroot() { :; }; USER_HOME=/home/u USERNAME=u THEME_SLUG=matte-black SHELL_PALETTE=$pal; eval "$snippet" )
-  first=$(ls "$R/home/u/.config/omarchy/backgrounds/matte-black" | sort | head -1)
-  want=$([[ $pal == core ]] && echo 0-core-0-horizon.jpg || echo 0-polar-fjord.jpg)
-  n=$(ls "$R/home/u/.config/omarchy/backgrounds/matte-black" | wc -l)
-  # Links point into the installed system (/usr/share/...), never the
-  # installer's /mnt; an empty set links nothing.
-  target=$(readlink "$R/home/u/.config/omarchy/backgrounds/matte-black/$first")
-  want_target=/usr/share/friday/wallpapers/${want#0-}; want_target=${want_target/core-0-/core\/0-}; want_target=${want_target/polar-/polar\/}
-  if [[ $first == "$want" && $n == 3 && $target == "$want_target" ]]; then pass "$pal: its own wallpaper comes first ($target), all $n linked"
-  else fail "$pal: first wallpaper is $first -> $target (want $want -> $want_target), $n linked"; fi
-  rm -rf "$R/home"
-done
+snippet=$(sed -n '/^  SHELL_PALETTE="core"$/,/^  mkdir -p "\/mnt\$USER_HOME\/.config\/friday"$/p' "$AIROOTFS/root/installer" | sed "s|/mnt|$R|g")
+while IFS='|' read -r theme want_pal want_wp; do
+  got=$( USER_HOME=/home/u USERNAME=u THEME=$theme; eval "$snippet"; echo "$SHELL_PALETTE $WALLPAPER" )
+  if [[ $got == "$want_pal $want_wp" ]]; then pass "installer theme \"$theme\": the $want_pal palette, wallpaper ${want_wp##*/}"
+  else fail "installer theme \"$theme\": got \"$got\", want \"$want_pal $want_wp\""; fi
+done <<'EOF_CASES'
+FRIDAY Shell Core (obsidian)|core|/usr/share/friday/wallpapers/core/0-horizon.jpg
+FRIDAY Shell Polar (arctic)|polar|/usr/share/friday/wallpapers/polar/fjord.jpg
+FRIDAY Shell Moss|moss|/usr/share/friday/wallpapers/core/0-horizon.jpg
+FRIDAY Shell Ember|ember|/usr/share/friday/wallpapers/core/0-horizon.jpg
+FRIDAY Tokyo Night (Default Cybernetic Dark)|nocturne|/usr/share/friday/wallpapers/core/0-horizon.jpg
+FRIDAY Catppuccin Mocha|mauve|/usr/share/friday/wallpapers/core/0-horizon.jpg
+FRIDAY Nord Arctic|polar|/usr/share/friday/wallpapers/polar/fjord.jpg
+EOF_CASES
 rm -rf "$R"
 grep -q 'git clone -q "https://aur.archlinux.org/\$2.git"' "$AIROOTFS/root/installer" \
   && pass "installer builds Brave and Zen from the AUR (never Flathub)" || fail "installer does not build the AUR browsers"
@@ -389,15 +385,15 @@ if need jq; then
   [[ "$out" == '{"style":"lean","palette":"core","polkit":true,"pet":"cookie","wallpaper":"/usr/share/friday/wallpapers/core/a.jpg"}' ]] \
     && pass "installer turns on FRIDAY's password prompt, wallpaper and pet" || fail "installer's shell.json: $out"
 fi
-grep -q 'OMARCHY_PATH=/usr/share/omarchy PATH=/usr/share/omarchy/bin:\\$PATH omarchy-theme-set' "$AIROOTFS/root/installer" \
-  && pass "installer runs omarchy-theme-set with Omarchy's environment" \
-  || fail "installer runs omarchy-theme-set without OMARCHY_PATH/PATH (theme silently not applied)"
+if ! grep -q 'omarchy' <(sed -n '/^  SHELL_PALETTE="core"$/,/^fi$/p' "$AIROOTFS/root/installer" | grep -v '^ *#'); then
+  pass "the installer's theme step calls no omarchy command and writes no Omarchy state"
+else fail "the installer's theme step still mentions omarchy"; fi
 chown_line=$(grep -n 'chown -R "$USERNAME:$USERNAME" "$USER_HOME"' "$AIROOTFS/root/installer" | head -1 | cut -d: -f1)
-theme_line=$(grep -n 'omarchy-theme-set .\$THEME_SLUG' "$AIROOTFS/root/installer" | head -1 | cut -d: -f1)
+theme_line=$(grep -n -- '-c "friday theme apply"' "$AIROOTFS/root/installer" | head -1 | cut -d: -f1)
 if [[ -n "$chown_line" && -n "$theme_line" ]] && (( chown_line < theme_line )); then
-  pass "installer hands the home to the user before the theme step"
+  pass "installer hands the home to the user before friday theme apply"
 else
-  fail "installer runs omarchy-theme-set before the user owns their home (theme silently not applied)"
+  fail "installer runs friday theme apply before the user owns their home (colours silently not written)"
 fi
 
 grep -q '^pacstrap_with_retry /mnt base linux linux-firmware intel-ucode amd-ucode ' "$AIROOTFS/root/installer" \
@@ -462,14 +458,17 @@ else skip "console glyph check (needs psfgettable, python3, terminus-font)"; fi
 
 # FRIDAY's browser extension: Chromium on FRIDAY OS loads it, and the package
 # lets every browser find its host with no setup step.
-# FRIDAY's own binds, entries and small configs call no omarchy-* command and
-# read nothing from /usr/share/omarchy. Left for the themes PR: the terminal,
-# niri and share-picker theme includes (~/.local/state/omarchy/...), the
-# kitty socket name, and comments in .zshrc, niri and herdr.
-own_left='\.local/state/omarchy/current|omarchy-kitty-|^[^:]*:[0-9]+:\s*(#|//|--)'
-own_hits=$(grep -rnE 'omarchy' "$REPO_ROOT/iso/friday/airootfs/etc/skel" "$REPO_ROOT/iso/friday/airootfs/etc/fastfetch" 2>/dev/null | sed "s|$REPO_ROOT/||" | grep -vE "$own_left" || true)
-if [[ -z "$own_hits" ]]; then pass "skel and fastfetch call no omarchy command and read no /usr/share/omarchy"
-else fail "skel or fastfetch still mention omarchy: $own_hits"; fi
+# FRIDAY's own binds, entries, terminal and tool configs call no omarchy-*
+# command and read nothing from /usr/share/omarchy or Omarchy's state; Theme.qml
+# follows no Omarchy theme. The one exception: comment lines (.zshrc, niri, herdr).
+own_left='^[^:]*:[0-9]+:\s*(#|//|--)'
+own_hits=$(grep -rnE 'omarchy' "$REPO_ROOT/iso/friday/airootfs/etc/skel" "$REPO_ROOT/iso/friday/airootfs/etc/fastfetch" "$REPO_ROOT/packaging/linux/shell/common/Theme.qml" "$REPO_ROOT/packaging/linux/shell/common/Config.qml" 2>/dev/null | sed "s|$REPO_ROOT/||" | grep -vE "$own_left" || true)
+if [[ -z "$own_hits" ]]; then pass "skel, fastfetch, Theme.qml and Config.qml mention no omarchy"
+else fail "skel, fastfetch or the shell's Theme/Config still mention omarchy: $own_hits"; fi
+for f in kitty/kitty.conf alacritty/alacritty.toml ghostty/config hyprland-preview-share-picker/config.yaml; do
+  grep -q '\.local/state/friday/current/theme/' "$AIROOTFS/etc/skel/.config/$f" \
+    && pass "skel $f takes its colours from FRIDAY's theme files" || fail "skel $f doesn't include ~/.local/state/friday/current/theme/"
+done
 if [[ ! -e "$REPO_ROOT/iso/friday/airootfs/etc/skel/.local/share/applications/Docker.desktop" ]]; then pass "no Omarchy webapp or Docker entries in skel"
 else fail "an Omarchy desktop entry is back in skel"; fi
 contains "FRIDAY OS's Chromium loads FRIDAY's extension" "$(cat "$REPO_ROOT/iso/friday/airootfs/etc/skel/.config/chromium-flags.conf")" "/usr/share/friday/browser-extension"

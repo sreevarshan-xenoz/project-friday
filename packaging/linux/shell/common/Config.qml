@@ -22,9 +22,8 @@ import Quickshell.Io
 //     "palette": "core",        // FRIDAY's own: "core" (the logo's obsidian
 //                               // and red), "ember", "polar", "frost", "moss",
 //                               // "dawn" (light), "neon" (graphite, muted
-//                               // cyan); or "classic" (follow the
-//                               // desktop theme). "friday" = "ember"; the old
-//                               // name "omarchy" = "classic".
+//                               // cyan). "friday" = "ember"; an unknown name
+//                               // (the retired "classic") shows as "core".
 //     "clock24h": true,
 //     "workspaces": 5,          // workspace slots always shown in the bar
 //     "notificationTimeout": 6, // seconds; FRIDAY's own answers stay longer
@@ -63,9 +62,9 @@ Singleton {
     { name: "mauve", style: "ember", palette: "mauve" },
     { name: "neon", style: "neon", palette: "neon" }
   ]
-  readonly property var palettes: ["core", "ember", "polar", "frost", "moss", "dawn", "walnut", "rose", "nocturne", "mauve", "neon", "contrast", "classic"]
+  readonly property var palettes: ["core", "ember", "polar", "frost", "moss", "dawn", "walnut", "rose", "nocturne", "mauve", "neon", "contrast"]
   readonly property string style: styles.includes(pick("style", "aperture")) ? pick("style", "aperture") : "aperture"
-  readonly property string palette: pick("palette", "core") === "friday" ? "ember" : pick("palette", "core") === "omarchy" ? "classic" : pick("palette", "core")
+  readonly property string palette: pick("palette", "core") === "friday" ? "ember" : palettes.includes(pick("palette", "core")) ? pick("palette", "core") : "core"
   readonly property bool clock24h: pick("clock24h", true) === true
   readonly property int workspaces: Math.max(1, Math.min(10, Number(pick("workspaces", 5)) || 5))
   readonly property int notificationTimeout: Math.max(2, Number(pick("notificationTimeout", 6)) || 6)
