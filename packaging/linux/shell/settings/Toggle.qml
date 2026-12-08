@@ -15,6 +15,7 @@ ColumnLayout {
   property var onArgs: []
   property var offArgs: []
   property string onText: ""
+  property var isOn: null
   property bool checked: false
   property string statusOutput: ""
 
@@ -23,6 +24,7 @@ ColumnLayout {
 
   function refresh() { status.run(); }
   function flip() {
+    if (!root.enabled) return;
     change.args = root.checked ? root.offArgs : root.onArgs;
     change.run();
   }
@@ -33,7 +35,9 @@ ColumnLayout {
     args: root.statusArgs
     onFinished: output => {
       root.statusOutput = output;
-      root.checked = output.indexOf(root.onText) !== -1;
+      root.checked = typeof root.isOn === "function"
+        ? root.isOn(output)
+        : output.indexOf(root.onText) !== -1;
     }
   }
   Cmd {
@@ -44,6 +48,7 @@ ColumnLayout {
   RowLayout {
     Layout.fillWidth: true
     spacing: 12
+    opacity: root.enabled ? 1 : 0.6
     Rectangle {
       id: track
       implicitWidth: 40
@@ -52,7 +57,7 @@ ColumnLayout {
       color: root.checked ? Theme.accent : Theme.overlay
       border.width: activeFocus ? Theme.focusWidth : 0
       border.color: Theme.text
-      activeFocusOnTab: true
+      activeFocusOnTab: root.enabled
       Accessible.role: Accessible.CheckBox
       Accessible.checkable: true
       Accessible.checked: root.checked
@@ -75,7 +80,7 @@ ColumnLayout {
       }
       MouseArea {
         anchors.fill: parent
-        cursorShape: Qt.PointingHandCursor
+        cursorShape: root.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
         onClicked: root.flip()
       }
     }

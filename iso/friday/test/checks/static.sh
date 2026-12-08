@@ -17,7 +17,8 @@ else skip "zsh completion syntax (no zsh)"; fi
 echo "FRIDAY Settings covers the commands (docs/SETTINGS-PAGES.md)"
 SETTINGS_QML=$(cat "$REPO_ROOT"/packaging/linux/shell/settings/*.qml)
 for need in '"voice", "speak"' '"say"' '"screen-text"' '"app-context"' '"sent"' '"forget"' '"setup-ai"' '"free-models-train", "status"' \
-            '"desktop", "status"' '"tasks", "status"' '"phone", "status"' '"face", "status"' '"helper", "status"' '"doctor"' '"report"' '"daemon", "restart"' 'friday connect' 'friday private' '"feature", "list"' '"autonomy", "status"'; do
+            '"desktop", "status"' '"tasks", "status"' '"phone", "status"' '"face", "status"' '"helper", "status"' '"doctor"' '"report"' '"daemon", "restart"' 'friday connect' 'friday private' '"feature", "list"' '"autonomy", "status"' \
+            '"wallpaper", "engine", "status"' '"wallpaper", "engine", "skwd"' '"wallpaper", "engine", "swaybg"' '"wallpaper", "pick"'; do
   if grep -qF -- "$need" <<<"$SETTINGS_QML"; then pass "Settings uses $need"; else fail "no FRIDAY Settings page uses $need"; fi
 done
 # Pairing a phone starts a server that lets it control this computer: the page
@@ -26,7 +27,7 @@ PERM="$REPO_ROOT/packaging/linux/shell/settings/PermissionsPage.qml"
 if [[ "$(grep -c 'phoneOn.run()' "$PERM")" == 1 ]] && grep 'phoneOn.run()' "$PERM" | grep -q 'confirmingPhone = false'; then
   pass "Settings runs 'phone on' only from its confirmation card"
 else fail "Settings may run 'phone on' without the confirmation card"; fi
-for page in Home AI Voice Permissions Privacy Features Health Accessibility; do
+for page in Home AI Voice Permissions Privacy Features Health Accessibility Appearance; do
   [[ -f "$REPO_ROOT/packaging/linux/shell/settings/${page}Page.qml" ]] && pass "page file $page" || fail "missing ${page}Page.qml"
 done
 grep -qF -- "Health & updates" "$REPO_ROOT/windows-tray/FridayTray/Fluent/SettingsWindow.xaml.cs" && pass "Windows has the Health & updates page" || fail "Windows lacks the Health & updates page"
@@ -163,9 +164,16 @@ if [[ -n "$own_line" && -n "$style_line" ]] && (( own_line < style_line )) \
 else
   fail "installer doesn't save the style, or runs friday shell style before the user owns ~/.config/friday"
 fi
-for opt in "Lean (thin borders, small gaps, no blur" "FRIDAY Shell Core" "FRIDAY Shell Polar" "Island (floating pills along the top)" "Dock (floating bar along the bottom)" "Rail (a slim column down the left edge)" "Keystone (one notch in the middle of the top edge)" "Orbit (two floating pills, the middle left clear)" "Statusline (one slim line along the bottom, like a terminal's)" "Glaze (one floating glass bar along the top, a lit rim)" "Blade (flush, a hairline that follows the workspace; sliders on hover)" "Taskbar (along the bottom, the way Windows lays it out)" "Neon (slim and square-cut, a hairline of accent under it)" "Monolith (one solid square slab along the top, like a HUD)" "Cookie (a little smoke creature; it thinks while FRIDAY works)" "Ferro (a cyber fox)" "Iris (a little drone with a camera eye)" "Bolt (a robot cat)" "Kiri (an origami bird)" "Nox (a moth spirit)" "No pet" "FRIDAY Shell Dawn" "FRIDAY Shell Neon"; do
+for opt in "Lean (thin borders, small gaps, no blur" "FRIDAY Shell Core" "FRIDAY Shell Polar" "Island (floating pills along the top)" "Dock (floating bar along the bottom)" "Rail (a slim column down the left edge)" "Keystone (one notch in the middle of the top edge)" "Orbit (two floating pills, the middle left clear)" "Statusline (one slim line along the bottom, like a terminal's)" "Glaze (one floating glass bar along the top, a lit rim)" "Blade (flush, a hairline that follows the workspace; sliders on hover)" "Taskbar (along the bottom, the way Windows lays it out)" "Neon (slim and square-cut, a hairline of accent under it)" "Monolith (one solid square slab along the top, like a HUD)" "Cookie (a little smoke creature; it thinks while FRIDAY works)" "Ferro (a cyber fox)" "Iris (a little drone with a camera eye)" "Bolt (a robot cat)" "Kiri (an origami bird)" "Nox (a moth spirit)" "No pet" "FRIDAY Shell Dawn" "FRIDAY Shell Neon" "FRIDAY default (swaybg)" "Skwd-wall (beta, animated wallpapers, from the AUR)"; do
   grep -qF "$opt" "$AIROOTFS/root/configurator" && pass "installer offers: $opt" || fail "installer no longer offers: $opt"
 done
+grep -q 'FRIDAY_WALLPAPER_ENGINE="${FRIDAY_WALLPAPER_ENGINE:-swaybg}"' "$AIROOTFS/root/installer" \
+  && grep -q 'aur:skwd-wall-v2-bin' "$AIROOTFS/root/installer" \
+  && grep -q 'aur:skwd-lens-bin' "$AIROOTFS/root/installer" \
+  && grep -q 'skwd-walld.service' "$AIROOTFS/root/friday-tui.sh" \
+  && grep -q 'friday wallpaper engine skwd' "$AIROOTFS/root/friday-tui.sh" \
+  && pass "installer wires FRIDAY_WALLPAPER_ENGINE=skwd AUR packages and offline user unit enable" \
+  || fail "installer missing skwd-wall AUR/service wiring"
 
 echo "FRIDAY OS on niri"
 grep -qF '"niri (scrollable tiling' "$AIROOTFS/root/configurator" \

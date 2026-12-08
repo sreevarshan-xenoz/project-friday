@@ -81,6 +81,9 @@ STEPS = [
     (1, ENTER),  # style: Island (after Lean, the default, and Ember)
     (2, DOWN * 5 + ENTER),  # desktop pet: Nox (after Cookie, the default, and four more)
     (2, ENTER),  # login theme
+    (
+        (3, DOWN + ENTER) if MULTI else (3, ENTER)
+    ),  # wallpaper engine: Skwd-wall in multi, default (swaybg) otherwise
     (4, "x"),  # features: desktop control off
     (1, DOWN * 3),
     (1, "x"),  # window text off (on by default)
@@ -206,6 +209,9 @@ checks = {
     "review shows encryption": "(encrypted)" in text,
     "review lists what FRIDAY may do": "Allowed" in text and "app name" in text,
     "review lists browsers": "Browsers" in text,
+    "wallpaper engine step shows disclaimer": (
+        "separate open-source program (MIT)" in text and "Wallhaven and Steam" in text
+    ),
     "free AI models step shows disclaimer": "Free model providers may log your prompts" in text,
     "installer received the spec": bool(env_lines),
     "keyboard is chosen before the password": 0
@@ -232,6 +238,7 @@ if MULTI:
             ),
             "the installer got the accessibility choices": "a11y=[2|true|true|false|true]" in text,
             "review shows everyday apps": "Everyday    Thunar · Kitty · Loupe · Zathura" in text,
+            "review shows wallpaper engine": "Wallpaper   Skwd-wall (beta, animated wallpapers)" in text,
             "review shows free AI choice": "Free AI     fast free models on" in text,
         }
     )
@@ -241,6 +248,7 @@ else:
     )
     checks["AI defaults to OpenCode Zen free models"] = "OpenCode Zen free models (no key)" in text
     checks["review shows default browser"] = "Chromium (default)" in text
+    checks["review shows default wallpaper engine"] = "Wallpaper   FRIDAY default (swaybg)" in text
     checks["review shows free AI defaults to No"] = "Free AI     named free models only" in text
 if ALONGSIDE:
     checks.update(
@@ -320,6 +328,7 @@ for key, want in (
         ("session", "niri"),
         ("style", "Island"),
         ("pet", "Nox"),
+        ("wallpaper", "skwd" if MULTI else "swaybg"),
         ("desktop", "false"),
         ("tasks", "true"),
         ("appname", "true"),

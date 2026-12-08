@@ -355,6 +355,42 @@ friday_apply_free_train() {
   fi
 }
 
+# Wallpaper engine: swaybg (FRIDAY default) | skwd (skwd-wall from the AUR, beta).
+FRIDAY_WALLPAPER_ENGINE="${FRIDAY_WALLPAPER_ENGINE:-swaybg}"
+
+friday_wallpaper_engine_label() {
+  case "${FRIDAY_WALLPAPER_ENGINE:-swaybg}" in
+    skwd) echo "Skwd-wall (beta, animated wallpapers)" ;;
+    *)    echo "FRIDAY default (swaybg)" ;;
+  esac
+}
+
+# friday_apply_wallpaper_engine <mnt-root> <username> <user-home>:
+# When skwd is chosen, enables skwd-walld.service offline for first login and
+# writes the engine choice in the installed user's profile (never fails the
+# install if the user service cannot start inside the chroot).
+friday_apply_wallpaper_engine() {
+  local mnt="$1" user="$2" home="$3" choice="${FRIDAY_WALLPAPER_ENGINE:-swaybg}"
+  case "$choice" in
+    skwd) ;;
+    swaybg|"") return 0 ;;
+    *) echo "warning: ignoring unknown FRIDAY_WALLPAPER_ENGINE='$choice' (expected swaybg or skwd)" >&2; return 0 ;;
+  esac
+  mkdir -p "$mnt$home/.config/friday" "$mnt$home/.config/systemd/user/default.target.wants"
+  ln -sf /usr/lib/systemd/user/skwd-walld.service \
+    "$mnt$home/.config/systemd/user/default.target.wants/skwd-walld.service"
+  if [[ "$user" != root ]]; then
+    arch-chroot "$mnt" chown -R "$user:$user" "$home/.config/friday" "$home/.config/systemd"
+    arch-chroot "$mnt" runuser -u "$user" -- env HOME="$home" XDG_CONFIG_HOME="$home/.config" \
+      friday wallpaper engine skwd >/dev/null 2>&1 \
+      || echo "warning: could not start skwd-wall in chroot (enabled for first login)" >&2
+  else
+    arch-chroot "$mnt" env HOME="$home" XDG_CONFIG_HOME="$home/.config" \
+      friday wallpaper engine skwd >/dev/null 2>&1 \
+      || echo "warning: could not start skwd-wall in chroot (enabled for first login)" >&2
+  fi
+}
+
 # --- validators (pure; unit-testable) -------------------------------------
 
 # The disk the live system booted from (/dev/sdX), or nothing: the parent of
