@@ -1,0 +1,11 @@
+[Plymouth Theme]
+Name=FRIDAY
+Description=FRIDAY OS boot splash.
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/friday
+ScriptFile=/usr/share/plymouth/themes/friday/friday.script
+ConsoleLogBackgroundColor=0x111318
+MonospaceFont=monospace 11
+Font=Sans 11

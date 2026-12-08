@@ -253,12 +253,16 @@ if grep -qi omarchy "$ISO_DIR/efiboot/loader/entries/01-archiso-linux.conf" "$IS
 else pass "boot menu, login text and installer steps do not say Omarchy"; fi
 
 echo "boot splash"
-[[ -s "$ROOT/../usr/share/friday-installer/plymouth-logo.png" ]] && pass "FRIDAY's splash logo ships in the ISO" || fail "plymouth-logo.png is missing"
-grep -q 'friday-installer/plymouth-logo.png /mnt/usr/share/plymouth/themes/omarchy/logo.png' "$ROOT/installer" && pass "the installer puts it into the installed splash theme" || fail "the installer does not use the splash logo"
+PLYMOUTH_THEME="$ROOT/../usr/share/plymouth/themes/friday"
+[[ -s "$PLYMOUTH_THEME/friday.plymouth" && -s "$PLYMOUTH_THEME/friday.script" && -s "$PLYMOUTH_THEME/logo.png" ]] \
+  && pass "FRIDAY's splash theme ships in the ISO" || fail "FRIDAY's plymouth theme files are missing"
+grep -q '^Theme=friday$' "$ROOT/../etc/plymouth/plymouthd.conf" && pass "plymouthd.conf selects the friday theme" || fail "plymouthd.conf does not select Theme=friday"
 # The splash needs plymouth itself, its theme, its initramfs hook and
 # `quiet splash` (all four were once missing, so every boot showed text).
 awk '/^pacstrap_with_retry \/mnt base linux/,/[^\\]$/' "$ROOT/installer" | grep -qw plymouth && pass "the installer installs plymouth" || fail "plymouth isn't in the installer's pacstrap"
-grep -q 'cp -r "$OMARCHY_PATH/default/plymouth/." /mnt/usr/share/plymouth/themes/omarchy/' "$ROOT/installer" && pass "the splash theme comes from Omarchy's tree" || fail "the splash theme isn't copied from Omarchy's tree"
+grep -q 'rsync -a /usr/share/plymouth/themes/friday/ /mnt/usr/share/plymouth/themes/friday/' "$ROOT/installer" \
+  && ! grep -q 'OMARCHY_PATH/default/plymouth\|themes/omarchy' "$ROOT/installer" \
+  && pass "the splash theme comes from FRIDAY's own tree (no Omarchy)" || fail "the splash theme still references Omarchy"
 grep -q 's/\\b(systemd|udev)\\b/\\1 plymouth/' "$ROOT/installer" && pass "plymouth's hook goes into the initramfs" || fail "no plymouth hook in the initramfs"
 grep -q 'rw quiet splash ' "$ROOT/installer" && pass "the boot entry asks for the splash" || fail "the boot entry has no quiet splash"
 if grep -q '^options .*console=ttyS0' "$ROOT/installer"; then fail "every install boots with the serial console"; else pass "the serial console is only on the debug install"; fi

@@ -453,8 +453,7 @@ step_look() {
     "SilentSDDM Classic (Minimal Dark Smoky)" \
     "SilentSDDM Rei (Animated Cyberpunk)" \
     "SilentSDDM Ken (Animated Synthwave)" \
-    "SilentSDDM Nord (Arctic Frost)" \
-    "Classic SDDM (plain dark)") && SDDM_THEME="$v"
+    "SilentSDDM Nord (Arctic Frost)") && SDDM_THEME="$v"
   friday_ok "$SDDM_THEME"
 }
 
