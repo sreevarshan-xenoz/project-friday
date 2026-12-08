@@ -94,6 +94,7 @@ promises not on Windows yet
 readable-export not on Windows yet
 rehearsal not on Windows yet
 rehearse-preview not on Windows yet
+reply-line not on Windows yet
 research-verify not on Windows yet
 resume-capsule not on Windows yet
 screen-corners not on Windows yet

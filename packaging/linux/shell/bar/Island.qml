@@ -11,7 +11,9 @@ import qs.services
 //   idle       the orb and the clock (orb: FRIDAY; clock: calendar)
 //   listening  a voice wave while FRIDAY hears you
 //   working    the thinking aura, the phase and the question
-//   done       a check for a moment when an answer is ready
+//   done       a check for a moment when an answer is ready; in the aperture
+//              style (switch reply-line) the check carries FRIDAY's reply, its
+//              first sentence typed in on one line, then it fades
 //   media      on hover while something plays: art, title, controls
 // Nothing moves while it rests: animations run on a change, on hover, and
 // while listening or working (when the orb moves anyway).
@@ -47,7 +49,46 @@ Item {
       island.lastMode = Friday.mode;
     }
   }
-  Timer { id: doneTimer; interval: 2500; onTriggered: island.done = false }
+  // The reply line (aperture style, switch reply-line): when an answer lands
+  // the done face shows its first sentence instead of "Answer ready", typed in
+  // once, and stays a little longer. It follows what the answer pill may show
+  // (never a failed answer, private mode or a private/local-only answer) and
+  // masks anything that looks like a secret. It rides on doneTimer: no timer of
+  // its own, and nothing happens except when an answer arrives.
+  property string reply: ""
+  property bool replying: false
+  function replyFrom(body) {
+    let t = String(body || "").replace(/```[\s\S]*?(```|$)/g, " ")
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/[`*_#>|~]/g, "").replace(/^\s*[-+\d.)]+\s+/gm, "").replace(/\s+/g, " ").trim();
+    t = t.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----.*/, "<private key>")
+      .replace(/(bearer|basic)\s+[A-Za-z0-9._~+\/=-]+/ig, "$1 <redacted>")
+      .replace(/([A-Za-z_]*(api[_-]?key|token|secret|password|passwd|authorization)[A-Za-z_]*\s*[:=]\s*)\S+/ig, "$1<redacted>")
+      .replace(/\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}/g, "<redacted>")
+      .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}/g, "<redacted>")
+      .replace(/\bAIza[0-9A-Za-z_-]{30,}/g, "<redacted>")
+      .replace(/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, "<redacted>")
+      .replace(/[A-Za-z0-9+_=-]{40,}/g, "<redacted>");
+    const end = t.search(/[.!?](\s|$)/);
+    if (end > 0) t = t.slice(0, end + 1);
+    return t.length > 60 ? t.slice(0, 59).replace(/\s+$/, "") + "…" : t;
+  }
+  Connections {
+    target: Answer
+    function onSerialChanged() {
+      if (Answer.state === "working") { island.replying = false; return; }
+      if (Answer.state !== "answer" || !Answer.ok || Theme.style !== "aperture"
+          || !Config.featureOn("reply-line") || Friday.privateMode || Answer.isPrivateOrLocal(Answer.meta))
+        return;
+      const r = island.replyFrom(Answer.body);
+      if (r === "") return;
+      island.reply = r;
+      island.replying = true;
+      island.done = true;
+      doneTimer.restart();
+    }
+  }
+  Timer { id: doneTimer; interval: island.replying ? 6500 : 2500; onTriggered: island.done = false }
 
   // Resting on the playing bars opens the player (the clock stays clickable);
   // leaving the island closes it a moment later.
@@ -316,7 +357,47 @@ Item {
           scale: doneFace.on ? 1 : 0.2
           Behavior on scale { NumberAnimation { duration: Theme.slow; easing.type: Theme.spring; easing.overshoot: 2 } }
         }
-        Label { text: Answer.ok === false ? "Answered, with a problem" : "Answer ready"; font.weight: Font.Medium }
+        Label {
+          visible: !island.replying
+          text: Answer.ok === false ? "Answered, with a problem" : "Answer ready"
+          font.weight: Font.Medium
+        }
+        // The reply line: typed in once (a letter at a time, or all at once
+        // with reduced motion), slanted, one line. Click: the full answer.
+        Item {
+          id: replyLine
+          visible: island.replying
+          implicitWidth: replyMetrics.advanceWidth
+          implicitHeight: replyText.implicitHeight
+          property int chars: island.reply.length
+          TextMetrics { id: replyMetrics; text: island.reply; font: replyText.font }
+          Label {
+            id: replyText
+            text: island.reply.slice(0, replyLine.chars)
+            font.italic: true
+            font.pixelSize: Theme.fontS + 1
+            color: Theme.text
+            elide: Text.ElideNone
+          }
+          NumberAnimation {
+            id: typeIn
+            target: replyLine; property: "chars"
+            from: 0; to: island.reply.length
+            duration: island.reply.length * 16
+          }
+          Connections {
+            target: island
+            function onReplyChanged() {
+              if (Theme.motion && island.reply.length > 0) typeIn.restart();
+              else { typeIn.stop(); replyLine.chars = island.reply.length; }
+            }
+          }
+          MouseArea {
+            anchors.fill: parent; anchors.margins: -6
+            cursorShape: Qt.PointingHandCursor
+            onClicked: { island.done = false; Answer.openFull(); }
+          }
+        }
       }
     }
 
