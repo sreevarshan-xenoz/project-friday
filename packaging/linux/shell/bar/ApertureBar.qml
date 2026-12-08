@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Shapes
 import Quickshell
 import Quickshell.Wayland
 import qs.common
@@ -60,24 +59,13 @@ PanelWindow {
 
     implicitWidth: row.implicitWidth + padL + padR
     implicitHeight: 36
-    readonly property var points: {
-      const w = width - 0.5, h = height - 0.5, c = cut, o = 0.5;
-      const p = slant
-        ? [[c + 4, o], [w - c, o], [w, c], [w, h - c], [w - c, h], [o, h]]
-        : [[c, o], [w - c, o], [w, c], [w, h - c], [w - c, h], [c, h], [o, h - c], [o, c]];
-      return p.concat([p[0]]).map(q => Qt.point(q[0], q[1]));
-    }
 
-    Shape {
+    ChamferShape {
       anchors.fill: parent
-      preferredRendererType: Shape.CurveRenderer
-      ShapePath {
-        fillColor: blk.fill
-        strokeColor: Config.barBackground ? blk.edge : "transparent"
-        strokeWidth: 1
-        joinStyle: ShapePath.MiterJoin
-        PathPolyline { path: blk.points }
-      }
+      cut: blk.cut
+      slant: blk.slant
+      fill: blk.fill
+      edge: Config.barBackground ? blk.edge : "transparent"
     }
     RowLayout {
       id: row

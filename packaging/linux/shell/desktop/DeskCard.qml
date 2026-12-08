@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Shapes
 import qs.common
+import qs.components
 
 // A desktop widget's card: frosted, it leans toward the pointer with a soft
 // light following it, and can be dragged anywhere (the spot is kept in
@@ -21,11 +22,25 @@ Rectangle {
   x: Math.round((saved ? saved.x : homeX) * Math.max(1, areaW - width))
   y: Math.round((saved ? saved.y : homeY) * Math.max(1, areaH - height))
 
+  // In the aperture style the card is a chamfered panel (ChamferShape) and
+  // this rectangle only gives it its size; the clock turns that off.
+  property bool chamfered: true
+  readonly property bool cut: chamfered && Theme.chamfer > 0
   radius: Theme.sharp ? 3 : 22
-  color: Theme.glassSolid
-  border.width: 1
+  color: cut ? "transparent" : Theme.glassSolid
+  border.width: cut ? 0 : 1
   border.color: hover.hovered ? Theme.alpha(Theme.accent, 0.45) : Theme.glassEdge
   Behavior on border.color { ColorAnimation { duration: Theme.medium } }
+
+  ChamferShape {
+    anchors.fill: parent
+    visible: card.cut
+    fill: Theme.glassSolid
+    edge: hover.hovered ? Theme.alpha(Theme.accent, 0.45) : Theme.glassEdge
+    Behavior on edge { ColorAnimation { duration: Theme.medium } }
+    highlight: true
+    accentCorner: "tr"
+  }
 
   // Where the pointer is on the card, 0..1 each way.
   readonly property real px: hover.hovered ? hover.point.position.x / Math.max(1, width) : 0.5
@@ -49,7 +64,7 @@ Rectangle {
   // A soft light that follows the pointer.
   Shape {
     anchors.fill: parent
-    opacity: card.lively ? 1 : 0
+    opacity: card.lively && !card.cut ? 1 : 0
     visible: opacity > 0.01
     Behavior on opacity { NumberAnimation { duration: Theme.medium } }
     layer.enabled: false
