@@ -72,6 +72,8 @@ FRIDAY_LOCAL_BUDGET_MB="${FRIDAY_LOCAL_BUDGET_MB:-}"
 FRIDAY_LOCAL_MODEL="${FRIDAY_LOCAL_MODEL:-}"
 # Free AI models that may log/train on prompts: yes | no | later (stays unset).
 FRIDAY_FREE_TRAIN="${FRIDAY_FREE_TRAIN:-later}"
+# Wallpaper engine: swaybg (FRIDAY default) | skwd (skwd-wall from the AUR, beta).
+FRIDAY_WALLPAPER_ENGINE="${FRIDAY_WALLPAPER_ENGINE:-swaybg}"
 # Root SSH + serial autologin on the installed system, for VM debugging only.
 # Opt in with FRIDAY_DEBUG_ACCESS=true or `friday.debug` on the live kernel cmdline.
 FRIDAY_DEBUG_ACCESS="${FRIDAY_DEBUG_ACCESS:-false}"
@@ -114,6 +116,8 @@ friday_app_name() {
     cursor-bin) echo Cursor ;;
     brave-bin) echo Brave ;;
     zen-browser-bin) echo Zen ;;
+    skwd-wall-v2-bin) echo "Skwd-wall" ;;
+    skwd-lens-bin) echo "Skwd-lens" ;;
     claude-code) echo "Claude Code" ;;
     openai-codex-bin) echo Codex ;;
     @kilocode/cli) echo Kilo ;;
@@ -465,12 +469,18 @@ friday_app_source() { # <id> -> repo:<pkg> | aur:<pkg> | npm:<pkg> | agy
     thunderbird) echo repo:thunderbird ;;
     spotify) echo repo:spotify-launcher ;;
     obs) echo repo:obs-studio ;;
+    skwd-wall) echo aur:skwd-wall-v2-bin ;;
+    skwd-lens) echo aur:skwd-lens-bin ;;
   esac
 }
 user_apps=()
+wallpaper_apps=()
+if [[ "${FRIDAY_WALLPAPER_ENGINE:-swaybg}" == skwd ]]; then
+  wallpaper_apps=(skwd-wall skwd-lens)
+fi
 # VS Code and Code - OSS conflict: with both picked, VS Code wins.
 [[ " ${EDITORS:-} " == *" vscode "* ]] && EDITORS=$(sed 's/\(^\| \)code\( \|$\)/ /' <<<" $EDITORS " | xargs)
-for app in ${EDITORS:-} ${AGENTS:-} ${FILE_MANAGER:-} ${TERMINAL_APP:-} ${VIDEO_PLAYER:-} ${IMAGE_VIEWER:-} ${PDF_VIEWER:-} ${MORE_APPS:-}; do
+for app in ${EDITORS:-} ${AGENTS:-} ${FILE_MANAGER:-} ${TERMINAL_APP:-} ${VIDEO_PLAYER:-} ${IMAGE_VIEWER:-} ${PDF_VIEWER:-} ${MORE_APPS:-} "${wallpaper_apps[@]}"; do
   src=$(friday_app_source "$app")
   case "$src" in
     repo:*) read -r -a pkgs <<<"${src#repo:}"; browser_pkgs+=("${pkgs[@]}") ;;
@@ -907,6 +917,7 @@ if [[ "$FRIDAY_LOCAL_ENGINE" == ollama || "$FRIDAY_LOCAL_ENGINE" == llamacpp ]] 
   echo "Local AI: $FRIDAY_LOCAL_MODEL on $FRIDAY_LOCAL_ENGINE, downloaded after the first login."
 fi
 friday_apply_free_train /mnt "$USERNAME" "$USER_HOME"
+friday_apply_wallpaper_engine /mnt "$USERNAME" "$USER_HOME"
 
 # Default web browser: the one picked opens links (mimeapps.list, what
 # xdg-open and every desktop app read).

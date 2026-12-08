@@ -83,6 +83,19 @@ impl CommandOutput {
 /// a fake, and the real commands are qualified on the target later (R5-2-5-4).
 pub trait CommandRunner: Send + Sync {
     fn run(&self, program: &str, args: &[String]) -> Result<CommandOutput, RunnerError>;
+
+    /// Run `program` with `args` and feed `stdin` bytes to its standard input.
+    ///
+    /// Default implementation ignores `stdin` and delegates to
+    /// [`CommandRunner::run`].
+    fn run_with_stdin(
+        &self,
+        program: &str,
+        args: &[String],
+        _stdin: &[u8],
+    ) -> Result<CommandOutput, RunnerError> {
+        self.run(program, args)
+    }
 }
 
 /// Real implementation: spawns `program` as a subprocess (the same pattern the
@@ -111,8 +124,13 @@ impl Default for RealCommandRunner {
     }
 }
 
-impl CommandRunner for RealCommandRunner {
-    fn run(&self, program: &str, args: &[String]) -> Result<CommandOutput, RunnerError> {
+impl RealCommandRunner {
+    fn run_inner(
+        &self,
+        program: &str,
+        args: &[String],
+        stdin_bytes: Option<&[u8]>,
+    ) -> Result<CommandOutput, RunnerError> {
         let timeout = self.timeout.unwrap_or(DEFAULT_RUNNER_TIMEOUT);
         let name = program.to_string();
 
@@ -121,7 +139,11 @@ impl CommandRunner for RealCommandRunner {
             .envs(session_env())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .stdin(std::process::Stdio::null());
+            .stdin(if stdin_bytes.is_some() {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            });
 
         #[cfg(unix)]
         {
@@ -132,6 +154,15 @@ impl CommandRunner for RealCommandRunner {
         let mut child = cmd
             .spawn()
             .map_err(|e| RunnerError::Io(format!("spawn '{program}': {e}")))?;
+
+        let stdin_thread = stdin_bytes.and_then(|bytes| {
+            let mut child_stdin = child.stdin.take()?;
+            let bytes = bytes.to_vec();
+            Some(std::thread::spawn(move || {
+                use std::io::Write;
+                let _ = child_stdin.write_all(&bytes);
+            }))
+        });
 
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -160,6 +191,9 @@ impl CommandRunner for RealCommandRunner {
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => {
+                    if let Some(t) = stdin_thread {
+                        let _ = t.join();
+                    }
                     let stdout = stdout_thread.join().unwrap_or_default();
                     let stderr = stderr_thread.join().unwrap_or_default();
                     return Ok(CommandOutput {
@@ -172,6 +206,9 @@ impl CommandRunner for RealCommandRunner {
                 Err(e) => {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(t) = stdin_thread {
+                        let _ = t.join();
+                    }
                     let _ = stdout_thread.join();
                     let _ = stderr_thread.join();
                     return Err(RunnerError::Io(format!("wait '{program}': {e}")));
@@ -194,6 +231,9 @@ impl CommandRunner for RealCommandRunner {
                 }
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(t) = stdin_thread {
+                    let _ = t.join();
+                }
                 let _ = stdout_thread.join();
                 let _ = stderr_thread.join();
                 return Err(RunnerError::Timeout(format!(
@@ -208,6 +248,21 @@ impl CommandRunner for RealCommandRunner {
             }
             poll_interval = (poll_interval * 2).min(Duration::from_millis(50));
         }
+    }
+}
+
+impl CommandRunner for RealCommandRunner {
+    fn run(&self, program: &str, args: &[String]) -> Result<CommandOutput, RunnerError> {
+        self.run_inner(program, args, None)
+    }
+
+    fn run_with_stdin(
+        &self,
+        program: &str,
+        args: &[String],
+        stdin: &[u8],
+    ) -> Result<CommandOutput, RunnerError> {
+        self.run_inner(program, args, Some(stdin))
     }
 }
 
@@ -318,9 +373,14 @@ pub struct FakeCommandRunner {
     scripted: HashMap<(String, Vec<String>), CommandOutput>,
     /// Outputs given one per call, the last one repeating.
     sequences: HashMap<(String, Vec<String>), Queue>,
+    /// Scripted runner-level failures (missing binary, timeout).
+    runner_errors: HashMap<(String, Vec<String>), RunnerError>,
+    /// Recorded stdin payloads passed via `run_with_stdin`.
+    stdins: StdinLog,
 }
 
 type Queue = std::sync::Arc<std::sync::Mutex<Vec<CommandOutput>>>;
+type StdinLog = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<String>, Vec<u8>)>>>;
 
 impl FakeCommandRunner {
     pub fn new() -> Self {
@@ -359,6 +419,43 @@ impl FakeCommandRunner {
         self
     }
 
+    /// Script a runner-level I/O failure (e.g. missing tool on `PATH`).
+    pub fn script_io_error(
+        mut self,
+        program: &str,
+        args: &[&str],
+        message: impl Into<String>,
+    ) -> Self {
+        self.runner_errors
+            .insert(key(program, args), RunnerError::Io(message.into()));
+        self
+    }
+
+    /// Script a runner-level timeout failure.
+    pub fn script_timeout(
+        mut self,
+        program: &str,
+        args: &[&str],
+        message: impl Into<String>,
+    ) -> Self {
+        self.runner_errors
+            .insert(key(program, args), RunnerError::Timeout(message.into()));
+        self
+    }
+
+    /// Return the most recent stdin payload passed to `(program, args)` via
+    /// [`CommandRunner::run_with_stdin`], if any.
+    pub fn last_stdin(&self, program: &str, args: &[&str]) -> Option<Vec<u8>> {
+        let target = key(program, args);
+        self.stdins
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(p, a, _)| p == &target.0 && a == &target.1)
+            .map(|(_, _, bytes)| bytes.clone())
+    }
+
     #[cfg(test)]
     fn is_scripted(&self, program: &str, args: &[&str]) -> bool {
         self.scripted.contains_key(&key(program, args))
@@ -368,7 +465,11 @@ impl FakeCommandRunner {
 impl CommandRunner for FakeCommandRunner {
     fn run(&self, program: &str, args: &[String]) -> Result<CommandOutput, RunnerError> {
         let arg_slice: Vec<&str> = args.iter().map(String::as_str).collect();
-        if let Some(seq) = self.sequences.get(&key(program, &arg_slice)) {
+        let k = key(program, &arg_slice);
+        if let Some(err) = self.runner_errors.get(&k) {
+            return Err(err.clone());
+        }
+        if let Some(seq) = self.sequences.get(&k) {
             let mut outs = seq.lock().unwrap();
             let out = if outs.len() > 1 {
                 outs.pop()
@@ -379,13 +480,26 @@ impl CommandRunner for FakeCommandRunner {
                 return Ok(out);
             }
         }
-        match self.scripted.get(&key(program, &arg_slice)) {
+        match self.scripted.get(&k) {
             Some(out) => Ok(out.clone()),
             None => Err(RunnerError::Io(format!(
                 "unscripted capture command: '{program}' {} — don't run real OS capture in tests",
                 arg_slice.join(" ")
             ))),
         }
+    }
+
+    fn run_with_stdin(
+        &self,
+        program: &str,
+        args: &[String],
+        stdin: &[u8],
+    ) -> Result<CommandOutput, RunnerError> {
+        self.stdins
+            .lock()
+            .unwrap()
+            .push((program.to_string(), args.to_vec(), stdin.to_vec()));
+        self.run(program, args)
     }
 }
 
@@ -414,7 +528,25 @@ mod tests {
                 matches!(err, RunnerError::Io(_)),
                 "timeout={timeout:?}: {err:?}"
             );
+            let err_stdin = runner
+                .run_with_stdin("friday-test-no-such-program", &[], b"png-bytes")
+                .expect_err("a missing program with stdin must be an Err");
+            assert!(
+                matches!(err_stdin, RunnerError::Io(_)),
+                "timeout={timeout:?}: {err_stdin:?}"
+            );
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn real_command_runner_pipes_stdin_to_child() {
+        let runner = RealCommandRunner::default();
+        let out = runner
+            .run_with_stdin("cat", &[], b"hello-png-bytes")
+            .unwrap();
+        assert_eq!(out.status, Some(0));
+        assert_eq!(out.stdout, b"hello-png-bytes");
     }
 
     #[test]
@@ -573,5 +705,24 @@ mod tests {
             FakeCommandRunner::new().script_stdout("wl-paste", &["--no-newline"], "clipboard text");
         assert!(fake.is_scripted("wl-paste", &["--no-newline"]));
         assert!(!fake.is_scripted("wl-paste", &["--unexpected"]));
+    }
+
+    #[test]
+    fn fake_records_stdin_and_supports_scripted_io_error() {
+        let fake = FakeCommandRunner::new()
+            .script_stdout("tesseract", &["stdin", "stdout"], "ocr text")
+            .script_io_error("grim", &["-"], "spawn 'grim': No such file or directory");
+
+        let out = fake
+            .run_with_stdin("tesseract", &["stdin".into(), "stdout".into()], b"png")
+            .unwrap();
+        assert_eq!(out.stdout, b"ocr text");
+        assert_eq!(
+            fake.last_stdin("tesseract", &["stdin", "stdout"]),
+            Some(b"png".to_vec())
+        );
+
+        let err = fake.run("grim", &["-".into()]).unwrap_err();
+        assert!(matches!(err, RunnerError::Io(ref m) if m.contains("No such file or directory")));
     }
 }

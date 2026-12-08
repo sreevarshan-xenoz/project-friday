@@ -45,6 +45,7 @@ GITHUB_BACKUP="false"
 FRIDAY_AI_PROVIDERS="" FRIDAY_AI_KEYS=""
 FRIDAY_LOCAL_ENGINE="" FRIDAY_LOCAL_BUDGET_MB="" FRIDAY_LOCAL_MODEL="" FRIDAY_LOCAL_LABEL=""
 FRIDAY_FREE_TRAIN="${FRIDAY_FREE_TRAIN:-later}"
+FRIDAY_WALLPAPER_ENGINE="${FRIDAY_WALLPAPER_ENGINE:-swaybg}"
 AUTOLOGIN="false"
 ENCRYPT="true"
 FRIDAY_AI_LABEL="OpenCode Zen free models (no key)"
@@ -454,6 +455,25 @@ step_look() {
     "SilentSDDM Ken (Animated Synthwave)" \
     "SilentSDDM Nord (Arctic Frost)") && SDDM_THEME="$v"
   friday_ok "$SDDM_THEME"
+}
+
+step_wallpaper_engine() {
+  screen 6 "WALLPAPER ENGINE"
+  friday_head "Wallpaper engine"
+  friday_note "  Skwd-wall is a separate open-source program (MIT) in beta; it installs from the AUR and can fetch wallpapers from Wallhaven and Steam only when you open those tabs yourself; FRIDAY's network log does not see those requests; swaybg stays available and you can switch back with \`friday wallpaper engine swaybg\`."
+  echo
+  local opt_swaybg="FRIDAY default (swaybg)"
+  local opt_skwd="Skwd-wall (beta, animated wallpapers, from the AUR)"
+  local default_opt="$opt_swaybg"
+  [[ "$FRIDAY_WALLPAPER_ENGINE" == skwd ]] && default_opt="$opt_skwd"
+  local pick
+  pick=$(printf '%s\n' "$opt_swaybg" "$opt_skwd" \
+    | gum choose --cursor="$FRIDAY_CURSOR" --height=4 --selected="$default_opt") || return 0
+  case "$pick" in
+    "$opt_skwd") FRIDAY_WALLPAPER_ENGINE=skwd ;;
+    *)           FRIDAY_WALLPAPER_ENGINE=swaybg ;;
+  esac
+  friday_ok "Wallpaper engine: $(friday_wallpaper_engine_label)"
 }
 
 step_features() {
@@ -981,6 +1001,7 @@ review() {
       "User        $USERNAME   (password set, $([[ $AUTOLOGIN == true ]] && echo "automatic login" || echo "asked at login"))" \
       "Region      $TIMEZONE · keyboard $KEYBOARD" \
       "Desktop     $THEME$([[ $THEME != *Dots-Hyprland* ]] && echo " · ${SHELL_STYLE%% (*} · ${SESSION%% (*}")" \
+      "Wallpaper   $(friday_wallpaper_engine_label)" \
       "Login       $SDDM_THEME" \
       "Browsers    $(friday_browsers_label)" \
       "Editors     $(friday_apps_label "$EDITORS" "${FRIDAY_EDITORS[@]}")" \
@@ -1002,7 +1023,7 @@ review() {
     echo
     case "$(gum choose --cursor="$FRIDAY_CURSOR" \
         "Install FRIDAY OS" "Change disk" "Change names" "Change password" \
-        "Change region" "Change desktop" "Change what FRIDAY may do" "Change accessibility" "Change apps" "Change git and backup" "Change AI" "Change free AI models" "Quit setup")" in
+        "Change region" "Change desktop" "Change wallpaper engine" "Change what FRIDAY may do" "Change accessibility" "Change apps" "Change git and backup" "Change AI" "Change free AI models" "Quit setup")" in
       "Install FRIDAY OS")
         if [[ "$INSTALL_MODE" == alongside ]]; then
           gum confirm --default=false --affirmative="Install alongside" --negative="Back" \
@@ -1022,6 +1043,7 @@ review() {
           step_security
         fi ;;
       "Change desktop") step_look choose ;;
+      "Change wallpaper engine") step_wallpaper_engine ;;
       "Change what FRIDAY may do") step_features ;;
       "Change accessibility") step_access ;;
       "Change apps") step_apps ;;
@@ -1043,6 +1065,7 @@ step_identity
 step_git
 step_security
 step_look
+step_wallpaper_engine
 step_features
 step_access
 step_apps
@@ -1054,7 +1077,7 @@ friday_banner
 friday_say "Thanks, $USERNAME. I'll take it from here."
 sleep 1
 FRIDAY_HOSTNAME="$HOSTNAME"
-export INSTALL_MODE FRIDAY_SIZE_MB BOOT_DEFAULT BITLOCKER_ACK TARGET_DISK KEYBOARD HOSTNAME FRIDAY_HOSTNAME USERNAME PASSWORD TIMEZONE THEME SHELL_STYLE SHELL_PET SESSION SDDM_THEME FRIDAY_AI_PROVIDERS FRIDAY_AI_KEYS FRIDAY_LOCAL_ENGINE FRIDAY_LOCAL_BUDGET_MB FRIDAY_LOCAL_MODEL FRIDAY_FREE_TRAIN AUTOLOGIN ENCRYPT FEAT_DESKTOP FEAT_TASKS FEAT_APPNAME FEAT_SCREENTEXT FEAT_PHONE BROWSERS DEFAULT_BROWSER EDITORS AGENTS FILE_MANAGER TERMINAL_APP VIDEO_PLAYER IMAGE_VIEWER PDF_VIEWER MORE_APPS GIT_NAME GIT_EMAIL GITHUB_USER GITHUB_BACKUP A11Y_TEXT_SIZE A11Y_CONTRAST A11Y_MOTION A11Y_TRANSPARENCY A11Y_READER
+export INSTALL_MODE FRIDAY_SIZE_MB BOOT_DEFAULT BITLOCKER_ACK TARGET_DISK KEYBOARD HOSTNAME FRIDAY_HOSTNAME USERNAME PASSWORD TIMEZONE THEME SHELL_STYLE SHELL_PET SESSION SDDM_THEME FRIDAY_WALLPAPER_ENGINE FRIDAY_AI_PROVIDERS FRIDAY_AI_KEYS FRIDAY_LOCAL_ENGINE FRIDAY_LOCAL_BUDGET_MB FRIDAY_LOCAL_MODEL FRIDAY_FREE_TRAIN AUTOLOGIN ENCRYPT FEAT_DESKTOP FEAT_TASKS FEAT_APPNAME FEAT_SCREENTEXT FEAT_PHONE BROWSERS DEFAULT_BROWSER EDITORS AGENTS FILE_MANAGER TERMINAL_APP VIDEO_PLAYER IMAGE_VIEWER PDF_VIEWER MORE_APPS GIT_NAME GIT_EMAIL GITHUB_USER GITHUB_BACKUP A11Y_TEXT_SIZE A11Y_CONTRAST A11Y_MOTION A11Y_TRANSPARENCY A11Y_READER
 # The person confirmed erasing this disk (or adding FRIDAY next to what's on
 # it) on the review screen.
 if [[ "$INSTALL_MODE" == alongside ]]; then
