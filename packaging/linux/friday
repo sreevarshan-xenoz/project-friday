@@ -7081,6 +7081,7 @@ hotkey-recovery|friday doctor says which FRIDAY ask key is missing and friday bi
 key-check|friday doctor says when another bind has one of FRIDAY's keys
 instant-answers|Arithmetic and unit conversions worked out here at once
 motion|FRIDAY Shell's animations: the answer card, drawers and the pulsing orb (off: everything changes at once)
+living-aperture|The aperture bar's ring edge shows what FRIDAY is doing (listening, thinking, acting, waiting for your OK, error, private mode); off: the ring only shows workspaces
 app-bundles|The first-login tour offers app bundles (developer, gaming, productivity, creative) to install in one go
 what-works|When FRIDAY is offline, say so and what still works
 app-instructions|Your instructions for each app go with asks from it

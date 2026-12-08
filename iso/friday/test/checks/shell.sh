@@ -358,6 +358,51 @@ if [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && python3 -c 'import dbus, gi' 2>/d
   [[ "$(timeout 10 qs -p "$FS" ipc call media state 2>/dev/null)" == none ]] \
     && pass "the media chip goes away with the player" || fail "the media chip stayed after the player quit"
 else skip "media chip (needs dbus-python, PyGObject and dbus-run-session)"; fi
+cp "$XDG_STATE_HOME/friday/state.json" "$W/state-start.json"
+# The living aperture: the ring's edge shows what FRIDAY is doing (idle shows
+# none), read from the same state.json the shell always reads. Each state is
+# one screenshot of the ring in $W/living-<state>.png, and a count of the
+# state's colour in the ring's box (the capsule's left end).
+ap_state() { # name, state.json, [ipc args...]
+  local name=$1 json=$2; shift 2
+  echo "$json" >"$XDG_STATE_HOME/friday/state.json"
+  [[ $# -gt 0 ]] && { timeout 10 qs -p "$FS" ipc call "$@" >/dev/null 2>&1 || true; }
+  sleep 3.5; grim "$W/living-$name.png" 2>/dev/null || true
+}
+# ap_px <state> <#colour> [tolerance]: pixels of the colour in the ring's box (the edge is thin and anti-aliased, so a tolerance).
+ap_px() { python3 "$(dirname "$0")/png_colour.py" "$W/living-$1.png" "$2" ring "${3:-3}" 2>/dev/null || echo 0; }
+printf '{ "style": "aperture", "palette": "core" }\n' >"$HOME/.config/friday/shell.json"
+sleep 3
+LAST='"last_goal":{"goal":"earlier","outcome":"completed","result":"ok"}'
+ap_state idle "{\"status\":\"running\",\"current\":null,$LAST}"
+ap_state working '{"status":"running","current":{"active":true,"goal":"smoke test","phase":"plan"},"last_goal":{"goal":"earlier","outcome":"completed","result":"ok"}}'
+ap_state acting '{"status":"running","current":{"active":true,"goal":"smoke test","phase":"execute"},"last_goal":{"goal":"earlier","outcome":"completed","result":"ok"}}'
+ap_state waiting '{"status":"running","current":null,"last_goal":{"goal":"delete it","outcome":"failed","error":"needs your OK","needs_confirmation":{"tool":"files","action":"delete"}}}'
+ap_state error '{"status":"error","current":null,"last_goal":{"goal":"earlier","outcome":"completed","result":"ok"}}'
+ap_state private '{"status":"running","private":true,"current":null,"last_goal":{"goal":"earlier","outcome":"completed","result":"ok"}}'
+ap_state listening "{\"status\":\"running\",\"current\":null,$LAST}" answer listening
+timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true
+if need python3 && [[ -s "$W/living-idle.png" ]]; then
+  acc=$(ap_px idle "#d42d51" 40); wrn=$(ap_px idle "#e8b04f" 30); err=$(ap_px idle "#ff5d6c" 25)
+  (( acc > 40 )) && pass "aperture ring, idle: the active blade is core red (${acc} px)" || fail "aperture ring, idle: no active blade (${acc} px)"
+  (( wrn < 5 && err < 5 )) && pass "aperture ring, idle: no state edge (warn ${wrn}, error ${err} px)" || fail "aperture ring, idle: an edge shows at rest (warn ${wrn}, error ${err} px)"
+  n=$(ap_px working "#d42d51" 40); (( n > acc + 25 )) && pass "aperture ring, working: an accent arc on the edge (${n} px vs ${acc} idle)" || fail "aperture ring, working: no arc (${n} px vs ${acc})"
+  n=$(ap_px acting "#d42d51" 40); (( n > acc + 80 )) && pass "aperture ring, acting: a longer accent arc (${n} px)" || fail "aperture ring, acting: no arc (${n} px)"
+  n=$(ap_px listening "#d42d51" 40); (( n > acc + 100 )) && pass "aperture ring, listening: a full accent ring (${n} px)" || fail "aperture ring, listening: no ring (${n} px)"
+  n=$(ap_px waiting "#e8b04f" 30); (( n > 40 )) && pass "aperture ring, waiting for your OK: a warn-coloured edge (${n} px)" || fail "aperture ring, waiting: no warn edge (${n} px)"
+  n=$(ap_px error "#ff5d6c" 25); (( n > 80 )) && pass "aperture ring, error: an error-coloured ring (${n} px)" || fail "aperture ring, error: no error ring (${n} px)"
+  a=$(ap_px idle "#dde0e6" 30); b=$(ap_px private "#dde0e6" 30)
+  (( b >= a + 3 )) && pass "aperture ring, private mode: a steady marker (${b} px vs ${a} idle)" || fail "aperture ring, private mode: no marker (${b} px vs ${a})"
+  # Off: the switch living-aperture off keeps the ring plain whatever FRIDAY does.
+  printf 'living-aperture\n' >"$HOME/.config/friday/features-off"
+  sleep 6
+  ap_state off-working '{"status":"running","current":{"active":true,"goal":"smoke test","phase":"plan"},"last_goal":{"goal":"earlier","outcome":"completed","result":"ok"}}'
+  n=$(ap_px off-working "#d42d51" 40)
+  (( n < acc + 30 && n > 40 )) && pass "aperture ring, switch off: working shows no arc, the ring stays readable (${n} px vs ${acc} idle)" || fail "aperture ring, switch off: ${n} px vs ${acc} idle"
+  rm -f "$HOME/.config/friday/features-off"
+fi
+# Back to the mid-goal state the other checks expect.
+cp "$W/state-start.json" "$XDG_STATE_HOME/friday/state.json"
 # Every style with a palette, switched live through shell.json as the Look
 # picker does: the bar, the FRIDAY drawer and the control drawer each time.
 mkdir -p "$HOME/.config/friday"

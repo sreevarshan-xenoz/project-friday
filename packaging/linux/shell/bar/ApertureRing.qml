@@ -4,22 +4,48 @@ import qs.common
 import qs.components
 
 // The aperture style's workspaces: the blades of FRIDAY's logo, one per
-// workspace, in a small ring. The active blade is the accent with a soft
-// glow, workspaces in use are lighter, empty ones dim. Click a blade to go
-// there (the Workspaces item handles the scroll). Past eight workspaces the
-// blades get too thin to tell apart, so small numerals take over. Colours
-// change with a short fade, only when a workspace changes; nothing else
-// moves.
+// workspace, in a small ring. The active blade is the accent and its number
+// stands in the middle, workspaces in use are silver, empty ones dim. Click a
+// blade to go there (the Workspaces item handles the scroll). Past eight
+// workspaces the blades get too thin to tell apart, so small numerals take
+// over. Colours change with a short fade, only when a workspace changes.
+//
+// The ring's edge also shows what FRIDAY is doing (services/Living.qml, the
+// switch living-aperture): a thin arc outside the blades, one look per state,
+// a steady dot at the bottom in private mode. The arc turns slowly only while
+// FRIDAY works, only when you can see it and motion and performance allow;
+// every other state is still, and nothing runs at rest.
 Item {
   id: root
 
   // One {active, used} per workspace, in order.
   property var slots: []
-  property real size: 34
+  property real size: 40
+  // FRIDAY's state for the edge (Living.state), private mode, and whether the
+  // slow turn may run.
+  property string living: "idle"
+  property bool privateMode: false
+  property bool animate: false
   signal picked(int index)
 
   readonly property int count: slots.length
   readonly property bool numerals: count > 8
+  // The active workspace (1-based; 0 when none), and what a screen reader or
+  // the hover note says: "Workspace 2 of 5, 3 windows".
+  readonly property int activeNumber: {
+    for (let i = 0; i < slots.length; i++)
+      if (slots[i].active)
+        return i + 1;
+    return 0;
+  }
+  readonly property string summary: {
+    const s = root.slots[root.activeNumber - 1];
+    const k = s && s.windows !== undefined ? s.windows : -1;
+    return "Workspace " + root.activeNumber + " of " + root.count
+      + (k >= 0 ? ", " + k + (k === 1 ? " window" : " windows") : "");
+  }
+  Accessible.role: Accessible.List
+  Accessible.name: root.summary
 
   implicitWidth: numerals ? numRow.implicitWidth : size
   implicitHeight: numerals ? numRow.implicitHeight : size
@@ -36,7 +62,7 @@ Item {
       + " Q" + p(27, 0.867) + " " + p(44, 0) + " Z";
   }
   function colourOf(s) {
-    return s.active ? Theme.accent : s.used ? Theme.subtext : Theme.alpha(Theme.faint, Theme.light ? 0.55 : 0.5);
+    return s.active ? Theme.accent : s.used ? Theme.subtext : Theme.alpha(Theme.faint, Theme.light ? 0.5 : 0.4);
   }
 
   // The blades.
@@ -59,14 +85,105 @@ Item {
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
           fillColor: root.colourOf(blade.s)
-          strokeColor: blade.s.active ? Theme.alpha(Theme.accent, 0.4) : "transparent"
-          strokeWidth: blade.s.active ? 9 : 0
-          joinStyle: ShapePath.RoundJoin
-          Behavior on fillColor { ColorAnimation { duration: Theme.medium } }
-          Behavior on strokeColor { ColorAnimation { duration: Theme.medium } }
+          strokeColor: "transparent"
+          Behavior on fillColor { ColorAnimation { duration: Theme.fast } }
           PathSvg { path: root.bladePath(blade.index, root.count) }
         }
       }
+    }
+  }
+
+  // The active workspace's number, in the middle.
+  Text {
+    visible: !root.numerals && root.activeNumber > 0
+    anchors.centerIn: parent
+    text: root.activeNumber
+    font.family: Theme.mono
+    font.pixelSize: Math.round(root.size * 0.3)
+    font.weight: Font.Bold
+    color: Theme.text
+  }
+
+  // FRIDAY's state on the ring's edge. Idle: nothing. Listening: a full
+  // ring. Thinking and acting: an arc that turns slowly (working only).
+  // Waiting for your OK: a dashed ring in the warning colour. Error: a full
+  // ring in the error colour. Private mode: a steady dot at the bottom,
+  // whatever else shows.
+  Item {
+    id: edge
+    visible: !root.numerals
+    anchors.centerIn: parent
+    width: 100; height: 100
+    scale: root.size / 100
+
+    readonly property string st: root.living
+    readonly property bool arc: st === "thinking" || st === "acting"
+    readonly property color tone: st === "error" ? Theme.error : st === "waiting" ? Theme.warn : Theme.accent
+
+    Shape {
+      id: edgeShape
+      anchors.fill: parent
+      visible: edge.st !== "idle"
+      preferredRendererType: Shape.CurveRenderer
+      ShapePath {
+        strokeColor: edge.tone
+        strokeWidth: 4
+        fillColor: "transparent"
+        capStyle: ShapePath.RoundCap
+        strokeStyle: edge.st === "waiting" ? ShapePath.DashLine : ShapePath.SolidLine
+        dashPattern: [5, 5.4]
+        Behavior on strokeColor { ColorAnimation { duration: Theme.fast } }
+        PathAngleArc {
+          centerX: 50; centerY: 50; radiusX: 48.5; radiusY: 48.5
+          startAngle: -90
+          sweepAngle: edge.st === "thinking" ? 100 : edge.st === "acting" ? 250 : 360
+        }
+      }
+      RotationAnimation on rotation {
+        running: edge.arc && root.animate && root.visible
+        onRunningChanged: if (!running) edgeShape.rotation = 0
+        loops: Animation.Infinite
+        from: 0
+        to: 360
+        duration: edge.st === "thinking" ? 3200 : 6400
+      }
+    }
+
+    Rectangle {
+      visible: root.privateMode
+      x: 50 - width / 2
+      y: 95 - height / 2
+      width: 10; height: 10; radius: 5
+      color: Theme.text
+    }
+  }
+
+  // Hover: a short note under the ring ("Workspace 2 of 5, 3 windows").
+  Timer { id: tipDelay; interval: 450; onTriggered: tip.shown = true }
+  HoverHandler {
+    id: hover
+    onHoveredChanged: { tip.shown = false; if (hovered) tipDelay.restart(); else tipDelay.stop(); }
+  }
+  Rectangle {
+    id: tip
+    property bool shown: false
+    visible: shown
+    x: Math.round((root.width - width) / 2)
+    y: root.height + 14
+    width: tipText.implicitWidth + 16
+    height: tipText.implicitHeight + 10
+    radius: Theme.round(20)
+    color: Theme.glassSolid
+    border.width: 1
+    border.color: Theme.glassEdge
+    z: 10
+    Text {
+      id: tipText
+      anchors.centerIn: parent
+      text: root.summary
+      font.family: Theme.sans
+      font.pixelSize: Theme.fontS
+      color: Theme.text
     }
   }
 
