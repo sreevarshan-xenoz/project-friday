@@ -80,8 +80,13 @@ Item {
       return [];
     const out = [];
     const n = hyprland ? slots : wsets.length;
+    const windows = {};
+    if (hyprland)
+      for (const t of Hyprland.toplevels.values)
+        if (t.workspace && t.workspace.id > 0)
+          windows[t.workspace.id] = (windows[t.workspace.id] || 0) + 1;
     for (let i = 0; i < n; i++)
-      out.push(hyprland ? { active: i + 1 === activeId, used: occupied[i + 1] === true }
+      out.push(hyprland ? { active: i + 1 === activeId, used: occupied[i + 1] === true, windows: windows[i + 1] || 0 }
         : { active: !!wsets[i].active, used: true });
     return out;
   }
@@ -107,6 +112,9 @@ Item {
     visible: root.ring
     anchors.centerIn: parent
     slots: root.ringSlots
+    living: Living.state
+    privateMode: Living.privateMode
+    animate: Living.animate && Living.on
     onPicked: i => {
       if (root.hyprland)
         root.go(String(i + 1));
