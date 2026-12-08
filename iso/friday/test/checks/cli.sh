@@ -1333,7 +1333,7 @@ echo "explain the last error (kitty)"
 # A focused kitty window (pid 4242) whose last command failed; kitty's own
 # remote control answers ls and get-text (stubbed), on its real socket path.
 RUN="$W/run"; mkdir -p "$RUN"
-python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$RUN/omarchy-kitty-4242"
+python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$RUN/friday-kitty-4242"
 printf '#!/bin/bash\necho "hyprctl $*" >> %q\n[[ "$*" == "activewindow -j" ]] && printf %%s "$HYPR_WIN"\nexit 0\n' "$LOG" >"$S/hyprctl"
 cat >"$S/kitten" <<STUB
 #!/bin/bash
@@ -1361,7 +1361,7 @@ if grep -q "get-text" "$LOG"; then fail "offered to explain a Ctrl+C"; else pass
 # A command still running there can be watched instead.
 : >"$LOG"; KITTY_LS='[{"is_focused":true,"tabs":[{"is_focused":true,"windows":[{"id":7,"is_focused":true,"at_prompt":false,"last_reported_cmdline":"make build","last_cmd_exit_status":0}]}]}]' \
   XDG_RUNTIME_DIR="$RUN" PICK="Tell me when this finishes: make build" bash "$F" ask; sleep 0.5
-contains "a running command can be watched" "$(cat "$LOG")" "friday-ctl-watch watch kitty $RUN/omarchy-kitty-4242 7 make build"
+contains "a running command can be watched" "$(cat "$LOG")" "friday-ctl-watch watch kitty $RUN/friday-kitty-4242 7 make build"
 contains "and it says so" "$(cat "$LOG")" "I'll tell you when make build finishes"
 if grep -q "^friday-ctl '" "$LOG"; then fail "watching a command asked the AI"; else pass "watching a command asks no AI"; fi
 export HYPR_WIN='{"class":"firefox","pid":4242,"title":"x"}'
@@ -4020,13 +4020,35 @@ contains "the bar gets frosted glass" "$(cat "$look")" 'namespace = "^friday-(ba
 if grep -qE 'friday-\.\*|\|desktop|\|corner|\|shelf|\|dock' "$look"; then fail "an always-up surface (desktop, corners, shelf, dock) is blurred: it keeps redrawing"
 else pass "the always-up surfaces aren't blurred (a blurred one keeps redrawing)"; fi
 contains "niri's windows get the look too (dock gaps)" "$(cat "$HOME/.config/friday/niri-look.kdl")" "gaps 16"
+# The retired "classic" and "omarchy" palettes are saved as core.
 "${sh_env[@]}" bash "$F" shell palette classic >/dev/null
-if grep -q active_border "$look"; then fail "the classic palette still overrides the desktop theme's border colours"
-else pass "the classic palette leaves border colours to the desktop theme"; fi
-# The palette's old name still works and is stored under the new one.
+contains "the retired classic palette is saved as core" "$(cat "$HOME/.config/friday/shell.json")" '"palette": "core"'
 "${sh_env[@]}" bash "$F" shell palette frost >/dev/null
 "${sh_env[@]}" bash "$F" shell palette omarchy >/dev/null
-contains "the old palette name is saved as classic" "$(cat "$HOME/.config/friday/shell.json")" '"palette": "classic"'
+contains "the old omarchy palette name is saved as core" "$(cat "$HOME/.config/friday/shell.json")" '"palette": "core"'
+if "${sh_env[@]}" bash "$F" shell palette list | grep -q classic; then fail "classic is still in the palette list"; else pass "classic is no longer in the palette list"; fi
+# friday theme: terminal and tool colours from the palette, into a temp state dir.
+TH="$W/theme-home"; rm -rf "$TH"; mkdir -p "$TH/config/friday"
+th_env=(env HOME="$TH" XDG_CONFIG_HOME="$TH/config" XDG_STATE_HOME="$TH/state" XDG_RUNTIME_DIR="$TH/run" FRIDAY_SHELL_DIR="$REPO_ROOT/packaging/linux/shell")
+echo '{ "palette": "polar" }' >"$TH/config/friday/shell.json"
+contains "theme apply says where it wrote" "$("${th_env[@]}" bash "$F" theme apply)" "$TH/state/friday/current/theme"
+td="$TH/state/friday/current/theme"
+for f in colors.toml kitty.conf alacritty.toml ghostty.conf btop.theme hyprland-preview-share-picker.css; do
+  [[ -s "$td/$f" ]] && pass "theme apply writes $f" || fail "theme apply left no $f"
+done
+contains "kitty gets the palette's accent (polar frost-cyan)" "$(cat "$td/kitty.conf")" "cursor #88c0d0"
+contains "alacritty gets the palette's accent" "$(cat "$td/alacritty.toml")" 'cursor = "#88c0d0"'
+contains "ghostty gets the palette's accent" "$(cat "$td/ghostty.conf")" "cursor-color = #88c0d0"
+contains "colors.toml names the palette" "$(cat "$td/colors.toml")" 'name = "polar"'
+[[ "$(readlink "$TH/config/btop/themes/friday.theme")" == "$td/btop.theme" ]] && pass "btop finds the theme as friday" || fail "btop's friday.theme isn't linked"
+contains "theme list marks the current palette" "$("${th_env[@]}" bash "$F" theme list)" "* polar"
+contains "theme set changes the palette and rewrites the files" "$("${th_env[@]}" bash "$F" theme set dawn)" "Theme files written"
+contains "the palette is saved" "$(cat "$TH/config/friday/shell.json")" '"palette": "dawn"'
+contains "the files follow it (dawn rust accent)" "$(cat "$td/kitty.conf")" "cursor #d9622b"
+"${th_env[@]}" bash "$F" shell palette moss >/dev/null
+contains "friday shell palette re-applies the files" "$(cat "$td/colors.toml")" 'name = "moss"'
+refuse "theme set refuses an unknown palette" "${th_env[@]}" bash "$F" theme set nosuchpalette
+if find "$TH" -name '*omarchy*' | grep -q .; then fail "friday theme left Omarchy files"; else pass "friday theme touches nothing Omarchy"; fi
 rm -f "$S/hyprctl"
 rm -f "$S/quickshell"
 # FRIDAY OS's own desktop: the wallpaper (swaybg), lock screen (hyprlock) and idle.

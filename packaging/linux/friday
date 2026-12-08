@@ -264,12 +264,12 @@ Desktop & System Substrate:
   friday shell reduce-transparency [on|off]  Solid surfaces instead of glass
   friday shell style [name]        Shell style: ember, lean, island, dock, rail, keystone, orbit, statusline, glaze, blade, taskbar, neon, monolith (lists without a name)
   friday shell preset [name]       A matched style and palette: core, desk, rose, nocturne, mauve, neon (mix them after)
-  friday shell palette [name]      Shell colours: core, ember, polar, frost, moss, dawn, walnut, rose, nocturne, mauve, neon, contrast, classic
+  friday shell palette [name]      Shell colours: core, ember, polar, frost, moss, dawn, walnut, rose, nocturne, mauve, neon, contrast
   friday shot [region|window|screen]  A screenshot, saved to Pictures/Screenshots and copied (Super+Shift+S)
   friday wallpaper [list|next|show|pick|engine|off|<image>]  The desktop wallpaper (FRIDAY OS; swaybg by default, or skwd)
   friday lock                      Lock the screen (hyprlock in FRIDAY's colours)
   friday idle                      Dim, lock and turn the screen off when idle (hypridle)
-  friday theme [list|set <name>]   Switch desktop visual theme (22 available)
+  friday theme [list|set <name>|apply]  Terminal, btop and picker colours from FRIDAY's palette (set = friday shell palette + apply)
   friday app-instructions [list|set <app> <text>|rm <app>]  How FRIDAY answers in an app
   friday upgrade [status|now|auto on|off]  Upgrade safely: settings saved, reverted if FRIDAY breaks
   friday audio [mute|vol-up]        Audio volume and device control
@@ -285,8 +285,7 @@ HELP_EOF
 # or a gone session ends it; five crashes inside a minute stop the retries
 # (with a notification) rather than spin. $1 = shell dir, $2 = pid file.
 # The windows' side of FRIDAY Shell's look: gaps, corner radius and borders
-# for shell.json's style, border colours from its palette (none for
-# "classic": the desktop theme sets them), and on Hyprland the blur behind
+# for shell.json's style, border colours from its palette, and on Hyprland the blur behind
 # the shell's frosted surfaces, for both compositors:
 #   ~/.config/friday/hypr-look.lua  FRIDAY OS's hyprland.lua loads it after
 #     hypr/looknfeel.lua; elsewhere add to yours:
@@ -329,7 +328,6 @@ shell_window_look() {
     mauve)   accent=cba6f7 outline=45475a ;;
     neon)    accent=4fd1dc outline=282d38 ;;
     contrast) accent=ffd60a outline=ffffff ;;
-    classic|omarchy) accent="" outline="" ;;
     *)       palette=core accent=d42d51 outline=343842 ;;
   esac
   local wa; wa=$(jq -r '.wallpaperAccent // empty' "$conf" 2>/dev/null || true)
@@ -543,10 +541,10 @@ friday_wallpaper_pick() {
 # hue at a lightness that reads on FRIDAY's dark surfaces (darker on the
 # light "dawn"), as "#rrggbb"; nothing for a grey picture, for one whose
 # hue is within ~18 degrees of the palette's own accent (Core red stays
-# exactly Core red), for the high-contrast and classic palettes, or without
+# exactly Core red), for the high-contrast palette, or without
 # ImageMagick. $1 = image, $2 = palette.
 friday_wallpaper_accent() {
-  case "$2" in contrast|classic|omarchy) return 0 ;; esac
+  case "$2" in contrast) return 0 ;; esac
   command -v magick >/dev/null 2>&1 || return 0
   local light=0.55 own; [ "$2" = dawn ] && light=0.42
   own=$(friday_palette_colour "$2" accent)
@@ -681,6 +679,206 @@ friday_palette_colour() {
   [ -f "$theme" ] || theme="$FRIDAY_SHARE_DIR/shell/common/Theme.qml"
   sed -n "/readonly property var $1: ({/,/})/p" "$theme" 2>/dev/null \
     | sed -n "s/^ *$2: \"#\([0-9a-fA-F]\{6\}\)\".*/\1/p" | head -1
+}
+
+# Terminal and tool colours from the active FRIDAY Shell palette: kitty,
+# alacritty, ghostty, btop and the screen-share picker read the files written
+# to ~/.local/state/friday/current/theme/ (skel's configs include them).
+# Rewritten by `friday theme apply` and on every `friday shell palette`.
+friday_theme_dir() { printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/friday/current/theme"; }
+
+friday_theme_apply() {
+  local conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json" palette k dir tmp
+  palette=$(jq -r '.palette // "core"' "$conf" 2>/dev/null || echo core)
+  case "$palette" in friday) palette=ember ;; core|ember|polar|frost|moss|dawn|walnut|rose|nocturne|mauve|neon|contrast) ;; *) palette=core ;; esac
+  local bg surface raised overlay outline text subtext faint accent onAccent signal error warn ok
+  for k in bg surface raised overlay outline text subtext faint accent onAccent signal error warn ok; do
+    printf -v "$k" '%s' "$(friday_palette_colour "$palette" "$k")"
+  done
+  [ -n "$bg" ] && [ -n "$accent" ] || { echo "friday: no colours found for the $palette palette" >&2; return 1; }
+  dir=$(friday_theme_dir)
+  mkdir -p "$dir" || return 1
+  tmp=$(mktemp -d "$dir/.new.XXXXXX") || return 1
+  {
+    echo "# FRIDAY's $palette palette. Written by \`friday theme apply\`; edits are replaced."
+    echo "name = \"$palette\""
+    for k in bg surface raised overlay outline text subtext faint accent onAccent signal error warn ok; do
+      printf '%s = "#%s"\n' "$k" "${!k}"
+    done
+  } >"$tmp/colors.toml"
+  cat >"$tmp/kitty.conf" <<EOT
+# FRIDAY's $palette palette (written by \`friday theme apply\`).
+foreground #$text
+background #$bg
+selection_foreground #$onAccent
+selection_background #$accent
+cursor #$accent
+cursor_text_color #$bg
+url_color #$signal
+active_border_color #$accent
+inactive_border_color #$outline
+active_tab_foreground #$onAccent
+active_tab_background #$accent
+inactive_tab_foreground #$subtext
+inactive_tab_background #$surface
+tab_bar_background #$bg
+color0 #$surface
+color8 #$outline
+color1 #$error
+color9 #$error
+color2 #$ok
+color10 #$ok
+color3 #$warn
+color11 #$warn
+color4 #$signal
+color12 #$signal
+color5 #$accent
+color13 #$accent
+color6 #$signal
+color14 #$signal
+color7 #$subtext
+color15 #$text
+EOT
+  cat >"$tmp/alacritty.toml" <<EOT
+# FRIDAY's $palette palette (written by \`friday theme apply\`).
+[colors.primary]
+background = "#$bg"
+foreground = "#$text"
+
+[colors.cursor]
+text = "#$bg"
+cursor = "#$accent"
+
+[colors.selection]
+text = "#$onAccent"
+background = "#$accent"
+
+[colors.normal]
+black = "#$surface"
+red = "#$error"
+green = "#$ok"
+yellow = "#$warn"
+blue = "#$signal"
+magenta = "#$accent"
+cyan = "#$signal"
+white = "#$subtext"
+
+[colors.bright]
+black = "#$outline"
+red = "#$error"
+green = "#$ok"
+yellow = "#$warn"
+blue = "#$signal"
+magenta = "#$accent"
+cyan = "#$signal"
+white = "#$text"
+EOT
+  cat >"$tmp/ghostty.conf" <<EOT
+# FRIDAY's $palette palette (written by \`friday theme apply\`).
+background = #$bg
+foreground = #$text
+cursor-color = #$accent
+cursor-text = #$bg
+selection-background = #$accent
+selection-foreground = #$onAccent
+palette = 0=#$surface
+palette = 1=#$error
+palette = 2=#$ok
+palette = 3=#$warn
+palette = 4=#$signal
+palette = 5=#$accent
+palette = 6=#$signal
+palette = 7=#$subtext
+palette = 8=#$outline
+palette = 9=#$error
+palette = 10=#$ok
+palette = 11=#$warn
+palette = 12=#$signal
+palette = 13=#$accent
+palette = 14=#$signal
+palette = 15=#$text
+EOT
+  cat >"$tmp/btop.theme" <<EOT
+# FRIDAY's $palette palette (written by \`friday theme apply\`).
+theme[main_bg]="#$bg"
+theme[main_fg]="#$text"
+theme[title]="#$text"
+theme[hi_fg]="#$accent"
+theme[selected_bg]="#$raised"
+theme[selected_fg]="#$text"
+theme[inactive_fg]="#$faint"
+theme[graph_text]="#$subtext"
+theme[meter_bg]="#$overlay"
+theme[proc_misc]="#$signal"
+theme[cpu_box]="#$outline"
+theme[mem_box]="#$outline"
+theme[net_box]="#$outline"
+theme[proc_box]="#$outline"
+theme[div_line]="#$outline"
+theme[temp_start]="#$ok"
+theme[temp_mid]="#$warn"
+theme[temp_end]="#$error"
+theme[cpu_start]="#$signal"
+theme[cpu_mid]="#$accent"
+theme[cpu_end]="#$error"
+theme[free_start]="#$ok"
+theme[free_mid]="#$signal"
+theme[free_end]="#$accent"
+theme[cached_start]="#$signal"
+theme[cached_mid]="#$accent"
+theme[cached_end]="#$error"
+theme[available_start]="#$ok"
+theme[available_mid]="#$signal"
+theme[available_end]="#$accent"
+theme[used_start]="#$warn"
+theme[used_mid]="#$accent"
+theme[used_end]="#$error"
+theme[download_start]="#$signal"
+theme[download_mid]="#$accent"
+theme[download_end]="#$error"
+theme[upload_start]="#$ok"
+theme[upload_mid]="#$warn"
+theme[upload_end]="#$error"
+EOT
+  cat >"$tmp/hyprland-preview-share-picker.css" <<EOT
+/* FRIDAY's $palette palette (written by \`friday theme apply\`). */
+window { background-color: #$bg; color: #$text; }
+.notebook { background-color: #$bg; }
+.tab-label { color: #$subtext; padding: 6px 12px; }
+.card { background-color: #$surface; border: 1px solid #$outline; border-radius: 10px; padding: 8px; }
+.card:hover, .card:selected { background-color: #$raised; border-color: #$accent; }
+.image-label { color: #$text; }
+.region-button, .restore-button { background-color: #$surface; color: #$text; border: 1px solid #$outline; border-radius: 8px; }
+.region-button:hover, .restore-button:hover { border-color: #$accent; }
+EOT
+  for k in colors.toml kitty.conf alacritty.toml ghostty.conf btop.theme hyprland-preview-share-picker.css; do
+    mv -f "$tmp/$k" "$dir/$k" || { rm -rf "$tmp"; return 1; }
+  done
+  rmdir "$tmp"
+  # btop looks for named themes in ~/.config/btop/themes.
+  local bt="${XDG_CONFIG_HOME:-$HOME/.config}/btop/themes"
+  mkdir -p "$bt" && ln -sf "$dir/btop.theme" "$bt/friday.theme"
+  # Running kitty windows pick up the new colours.
+  if command -v kitten >/dev/null 2>&1 && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    local sock
+    for sock in "$XDG_RUNTIME_DIR"/friday-kitty-*; do
+      if [ -S "$sock" ]; then timeout 2 kitten @ --to "unix:$sock" set-colors -a -c "$dir/kitty.conf" >/dev/null 2>&1 || true; fi
+    done
+  fi
+  return 0
+}
+
+# friday theme [list|set <name>|apply]
+friday_theme() {
+  case "${1:-list}" in
+    list) "$0" shell palette list ;;
+    apply) friday_theme_apply && echo "Theme files written to $(friday_theme_dir)" ;;
+    set)
+      [ -n "${2:-}" ] || { echo "Usage: friday theme set <name> (see: friday theme list)" >&2; return 2; }
+      "$0" shell palette "$2" || return $?
+      friday_theme_apply && echo "Theme files written to $(friday_theme_dir)" ;;
+    *) echo "Usage: friday theme [list|set <name>|apply]" >&2; return 2 ;;
+  esac
 }
 
 # hyprlock's config in FRIDAY's colours, on the blurred wallpaper: a big
@@ -5145,7 +5343,7 @@ friday_kitty_sock() {
   win=$(timeout 2 hyprctl activewindow -j 2>/dev/null) || return 0
   [ "$(jq -r '.class // empty' <<<"$win" 2>/dev/null)" = kitty ] || return 0
   pid=$(jq -r '.pid // empty' <<<"$win" 2>/dev/null)
-  for sock in "${XDG_RUNTIME_DIR:-/tmp}/omarchy-kitty-$pid" "${XDG_RUNTIME_DIR:-/tmp}/kitty-$pid"; do
+  for sock in "${XDG_RUNTIME_DIR:-/tmp}/friday-kitty-$pid" "${XDG_RUNTIME_DIR:-/tmp}/kitty-$pid"; do
     [ -S "$sock" ] && break
   done
   [ -n "$pid" ] && [ -S "$sock" ] && printf '%s' "$sock"
@@ -10727,6 +10925,9 @@ In three to five short lines say what you would look at, what you might change (
   wallpaper)
     shift; friday_wallpaper "$@"; exit $?
     ;;
+  theme)
+    shift; friday_theme "$@"; exit $?
+    ;;
   lock)
     command -v hyprlock >/dev/null 2>&1 || { echo "friday: hyprlock is not installed" >&2; exit 1; }
     # Never two lock screens (this user's: another user's hyprlock doesn't lock this session).
@@ -10964,16 +11165,17 @@ In three to five short lines say what you would look at, what you might change (
         # The look, as the control drawer's Look picker sets it: merged into
         # shell.json, which the shell applies live.
         key=$1; shift
-        if [ "$key" = style ]; then opts="ember lean island dock rail keystone orbit statusline glaze blade taskbar neon monolith"; else opts="core ember polar frost moss dawn walnut rose nocturne mauve neon contrast classic"; fi
+        if [ "$key" = style ]; then opts="ember lean island dock rail keystone orbit statusline glaze blade taskbar neon monolith"; else opts="core ember polar frost moss dawn walnut rose nocturne mauve neon contrast"; fi
         conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json"
         cur=$(jq -r --arg k "$key" '.[$k] // empty' "$conf" 2>/dev/null || true)
         [ "$cur" = friday ] && cur=ember
-        [ "$cur" = omarchy ] && cur=classic
+        case "$cur" in classic|omarchy) cur=core ;; esac
         if [ -z "${1:-}" ] || [ "$1" = list ]; then
           for o in $opts; do if [ "$o" = "${cur:-ember}" ]; then echo "* $o"; else echo "  $o"; fi; done
           exit 0
         fi
-        [ "$key" = palette ] && [ "$1" = omarchy ] && set -- classic
+        # The old "classic" (and "omarchy") palette followed another theme engine: now Core.
+        [ "$key" = palette ] && case "$1" in classic|omarchy) set -- core ;; esac
         case " $opts " in
           *" $1 "*) ;;
           *) echo "friday: no $key '$1' (choose one of: $opts)" >&2; exit 1 ;;
@@ -10986,6 +11188,7 @@ In three to five short lines say what you would look at, what you might change (
         fi
         mv -f "$tmp" "$conf"
         shell_window_look
+        [ "$key" != palette ] || friday_theme_apply >/dev/null 2>&1 || true
         echo "FRIDAY Shell $key: $1" ;;
       close)   exec quickshell -p "$dir" ipc call shell close ;;
       # "--" first: a value like --screen (the answer card's mode) is an
