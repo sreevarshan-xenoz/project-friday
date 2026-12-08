@@ -23,8 +23,8 @@ import Quickshell.Io
 //          cyberpunk, not a light show
 //   contrast  high contrast: black, white text and edges, yellow accent,
 //          no see-through glass
-// or "classic": follow the active desktop theme ($XDG_STATE_HOME/omarchy/
-// current/theme/colors.toml, where omarchy-theme-set links it), live.
+// The terminal and tool colours (kitty, alacritty, ghostty, btop) follow the
+// active palette too: `friday theme apply` writes them.
 //
 // Styles (shell.json "style") change where the bar sits and its shape:
 //   ember   flush with the top edge, flowing into the screen through
@@ -281,30 +281,8 @@ Singleton {
   }
   readonly property var palette: own[Config.palette] || core
 
-  property var omarchy: ({})
-  readonly property bool followOmarchy: Config.palette === "classic" && omarchy.background !== undefined
-
   function c(key) {
-    if (!root.followOmarchy)
-      return root.palette[key];
-    const o = root.omarchy;
-    const map = {
-      bg: o.background,
-      surface: o.lighter_background || o.background,
-      raised: o.selection || o.lighter_background,
-      overlay: o.muted || o.selection,
-      outline: o.muted || o.selection,
-      text: o.bright_foreground || o.foreground,
-      subtext: o.foreground,
-      faint: o.dark_foreground || o.foreground,
-      accent: o.accent || o.blue,
-      onAccent: o.background,
-      signal: o.cyan || o.green,
-      error: o.red,
-      warn: o.yellow,
-      ok: o.green
-    };
-    return map[key] || root.palette[key];
+    return root.palette[key];
   }
 
   readonly property color bg: c("bg")
@@ -320,7 +298,7 @@ Singleton {
   // its brightness.
   readonly property string wallpaperAccent: {
     const v = Config.pick("wallpaperAccent", "");
-    return Config.featureOn("wallpaper-accent") && Config.palette !== "classic" && !highContrast && /^#[0-9a-fA-F]{6}$/.test(v) ? v : "";
+    return Config.featureOn("wallpaper-accent") && !highContrast && /^#[0-9a-fA-F]{6}$/.test(v) ? v : "";
   }
   readonly property color accent: wallpaperAccent || c("accent")
   readonly property color onAccent: wallpaperAccent
@@ -409,23 +387,4 @@ Singleton {
   readonly property bool reduceMotion: !motion
   // Things that appear spring in: past their mark a little, then settle.
   readonly property int spring: motion ? Easing.OutBack : Easing.OutCubic
-
-  // Omarchy's colors.toml: flat `key = "value"` lines.
-  FileView {
-    path: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state")
-      + "/omarchy/current/theme/colors.toml"
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: {
-      const out = {};
-      for (const line of text().split("\n")) {
-        const m = line.match(/^\s*([A-Za-z_]+)\s*=\s*"(#[0-9A-Fa-f]{6,8})"/);
-        if (m)
-          out[m[1]] = m[2];
-      }
-      root.omarchy = out;
-    }
-    onLoadFailed: root.omarchy = ({})
-  }
 }

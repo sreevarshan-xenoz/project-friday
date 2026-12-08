@@ -785,56 +785,37 @@ EOF_FRIDAY_SESSION
 
   cp -p /mnt/usr/share/wayland-sessions/friday.desktop /mnt/usr/share/wayland-sessions/hyprland.desktop 2>/dev/null || true
 else
-  # Every other option is FRIDAY Shell on Omarchy's Hyprland config. The
-  # FRIDAY Shell option uses FRIDAY's own colours; the named themes colour
-  # FRIDAY Shell from the Omarchy theme.
-  THEME_SLUG="matte-black"; SHELL_PALETTE="classic"
+  # Every other option is FRIDAY Shell on FRIDAY's own Hyprland config. The
+  # named themes pick the nearest FRIDAY palette; the terminal, btop and
+  # picker colours follow it (friday theme apply, below).
+  SHELL_PALETTE="core"
   case "$THEME" in
-    *"FRIDAY Shell Core"*)  THEME_SLUG="matte-black"; SHELL_PALETTE="core" ;;
-    *"FRIDAY Shell Polar"*) THEME_SLUG="nord"; SHELL_PALETTE="polar" ;;
-    *"FRIDAY Shell Frost"*) THEME_SLUG="matte-black"; SHELL_PALETTE="frost" ;;
-    *"FRIDAY Shell Moss"*)  THEME_SLUG="matte-black"; SHELL_PALETTE="moss" ;;
-    *"FRIDAY Shell Dawn"*)  THEME_SLUG="matte-black"; SHELL_PALETTE="dawn" ;;
-    *"FRIDAY Shell Neon"*)  THEME_SLUG="matte-black"; SHELL_PALETTE="neon" ;;
-    *"FRIDAY Shell"*) THEME_SLUG="matte-black"; SHELL_PALETTE="ember" ;;
-    *"Tokyo Night"*)  THEME_SLUG="tokyo-night" ;;
-    *"Catppuccin"*)   THEME_SLUG="catppuccin" ;;
-    *"Nord"*)         THEME_SLUG="nord" ;;
+    *"FRIDAY Shell Polar"*) SHELL_PALETTE="polar" ;;
+    *"FRIDAY Shell Frost"*) SHELL_PALETTE="frost" ;;
+    *"FRIDAY Shell Moss"*)  SHELL_PALETTE="moss" ;;
+    *"FRIDAY Shell Dawn"*)  SHELL_PALETTE="dawn" ;;
+    *"FRIDAY Shell Neon"*)  SHELL_PALETTE="neon" ;;
+    *"FRIDAY Shell Core"*)  SHELL_PALETTE="core" ;;
+    *"FRIDAY Shell"*)       SHELL_PALETTE="ember" ;;
+    *"Tokyo Night"*)  SHELL_PALETTE="nocturne" ;;
+    *"Catppuccin"*)   SHELL_PALETTE="mauve" ;;
+    *"Nord"*)         SHELL_PALETTE="polar" ;;
   esac
-  # FRIDAY's wallpapers on the themes FRIDAY Shell's palettes sit on: the
-  # palette's own set first (Horizon leads core), then every other set, all
-  # linked from the package. The theme starts on the first, which becomes
-  # FRIDAY's wallpaper below. Linked before omarchy-theme-set, which picks one.
-  wp=/mnt/usr/share/friday/wallpapers
-  if [[ -d $wp && ( $THEME_SLUG == "matte-black" || $THEME_SLUG == "nord" ) ]]; then
-    bg="/mnt$USER_HOME/.config/omarchy/backgrounds/$THEME_SLUG"
-    mkdir -p "$bg"
-    first=$SHELL_PALETTE; [[ -d $wp/$first ]] || first=core
-    for d in "$wp"/*/; do
-      d=${d%/}; g=${d##*/}
-      if [[ $g == "$first" ]]; then p=0; else p=1; fi
-      for f in "$d"/*.jpg; do [[ -f $f ]] && ln -sf "${f#/mnt}" "$bg/$p-$g-${f##*/}"; done
+  # FRIDAY's wallpaper: the first picture of the palette's own set (Horizon
+  # leads core), else core's, from the package.
+  wp=/usr/share/friday/wallpapers
+  WALLPAPER=""
+  for g in "$SHELL_PALETTE" core; do
+    for f in "/mnt$wp/$g"/*.jpg; do
+      [[ -f $f ]] && { WALLPAPER="${f#/mnt}"; break 2; }
     done
-    if [ "$USERNAME" != "root" ]; then
-      arch-chroot /mnt chown -R "$USERNAME:$USERNAME" "$USER_HOME/.config/omarchy" 2>/dev/null || true
-    fi
-  fi
-  # A login shell outside the desktop session has neither OMARCHY_PATH nor
-  # Omarchy's bin/ on PATH (uwsm sets both at login), so pass them here.
-  # omarchy-theme-set exits 0 even when it fails, so check what it left.
-  arch-chroot /mnt su - "$USERNAME" -c \
-    "OMARCHY_PATH=/usr/share/omarchy PATH=/usr/share/omarchy/bin:\$PATH omarchy-theme-set '$THEME_SLUG'" || true
-  if [[ ! -s "/mnt$USER_HOME/.local/state/omarchy/current/theme.name" ]]; then
-    echo "warning: could not apply the $THEME_SLUG theme (run omarchy-theme-set $THEME_SLUG after login)" >&2
-  fi
+  done
 
   # Omarchy's shell doesn't run on FRIDAY OS (hyprland.lua): FRIDAY Shell
   # asks for administrator passwords ("polkit"), swaybg draws the wallpaper
-  # the theme just picked ("wallpaper", via friday wallpaper show), hyprlock
-  # locks and hypridle goes idle (friday lock, friday idle).
+  # ("wallpaper", via friday wallpaper show), hyprlock locks and hypridle
+  # goes idle (friday lock, friday idle).
   mkdir -p "/mnt$USER_HOME/.config/friday"
-  WALLPAPER=$(arch-chroot /mnt readlink -f "$USER_HOME/.local/state/omarchy/current/background" 2>/dev/null || true)
-  [[ -n $WALLPAPER && -f /mnt$WALLPAPER ]] || WALLPAPER=""
   case "$SHELL_STYLE" in
     Island*) SHELL_STYLE_ID=island ;;
     Dock*)   SHELL_STYLE_ID=dock ;;
@@ -867,6 +848,9 @@ else
   arch-chroot /mnt chown -R "$USERNAME:$USERNAME" "$USER_HOME/.config/friday"
   arch-chroot /mnt su - "$USERNAME" -c "friday shell style '$SHELL_STYLE_ID'" >/dev/null \
     || echo "warning: could not write the window look (run friday shell style $SHELL_STYLE_ID after login)" >&2
+  # Terminal, btop and picker colours from the palette just chosen.
+  arch-chroot /mnt su - "$USERNAME" -c "friday theme apply" >/dev/null \
+    || echo "warning: could not write the terminal colours (run friday theme apply after login)" >&2
 fi
 
 # FRIDAY AI provider credentials, loaded by friday-linux-daemon.service via
