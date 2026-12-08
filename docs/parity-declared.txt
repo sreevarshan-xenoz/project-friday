@@ -11,6 +11,7 @@ arrive-card not on Windows yet
 bar-resources not on Windows yet
 bar-tools not on Windows yet
 battery-aware not on Windows yet
+blade-gauges not on Windows yet
 boot-regression not on Windows yet
 calendar not on Windows yet
 character not on Windows yet
@@ -54,6 +55,7 @@ key-check not on Windows yet
 learned-quiet not on Windows yet
 letter-reader not on Windows yet
 living-aperture not on Windows yet
+blade-move not on Windows yet
 look-again not on Windows yet
 look-in not on Windows yet
 machine-facts not on Windows yet

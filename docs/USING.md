@@ -464,9 +464,11 @@ The last row, "Ask FRIDAY", is the only one that asks the AI: typing alone sends
 FRIDAY OS has its own keymap (Super+K lists it), Super+L locks (with face unlock
 after `friday face setup`, below), and Super+Alt+G switches game mode. `friday doctor`
 checks that everything is running; `friday report` writes a redacted bug report.
+In the default aperture look, the desktop CPU and memory rings (`friday shell system-widget on`) are drawn as iris blades that open with load, shut at idle and wide open when busy (`friday feature blade-gauges off` for plain rings).
 `friday feature motion off` makes FRIDAY Shell change at once, with no sliding,
 springing or pulsing; `friday.nomotion` on the installer's boot line keeps its
 waiting screen still too.
+In the aperture bar's workspace ring (Hyprland), Shift+click a blade sends the window in front to that workspace and stays where you are; Ctrl+Shift+click sends it and goes with it. Hover the ring for the reminder. `friday feature blade-move off` keeps a click to plain switching.
 
 ## Wallpaper engines
 
