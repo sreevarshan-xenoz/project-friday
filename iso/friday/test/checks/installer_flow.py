@@ -238,7 +238,9 @@ if MULTI:
             ),
             "the installer got the accessibility choices": "a11y=[2|true|true|false|true]" in text,
             "review shows everyday apps": "Everyday    Thunar · Kitty · Loupe · Zathura" in text,
-            "review shows wallpaper engine": "Wallpaper   Skwd-wall (beta, animated wallpapers)" in text,
+            "review shows wallpaper engine": (
+                "Wallpaper   Skwd-wall (beta, animated wallpapers)" in text
+            ),
             "review shows free AI choice": "Free AI     fast free models on" in text,
         }
     )
