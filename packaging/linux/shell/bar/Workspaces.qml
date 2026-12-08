@@ -24,6 +24,9 @@ Item {
   required property ShellScreen screen
   // Stacked top to bottom (the rail style).
   property bool vertical: false
+  // The aperture style: the workspaces as the logo's blades in a ring
+  // (ApertureRing.qml) instead of dots.
+  property bool ring: false
   readonly property bool hyprland: !!Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE")
 
   // Not Hyprland: the compositor's workspaces for this screen, as it orders them.
@@ -71,9 +74,21 @@ Item {
   readonly property real activeX: activeSlot ? row.x + activeSlot.x : 0
   readonly property real activeW: activeSlot ? activeSlot.width : 0
 
+  // For the ring: each workspace's state, in order.
+  readonly property var ringSlots: {
+    if (!ring)
+      return [];
+    const out = [];
+    const n = hyprland ? slots : wsets.length;
+    for (let i = 0; i < n; i++)
+      out.push(hyprland ? { active: i + 1 === activeId, used: occupied[i + 1] === true }
+        : { active: !!wsets[i].active, used: true });
+    return out;
+  }
+
   visible: hyprland || wsets.length > 0
-  implicitWidth: vertical ? 24 : row.implicitWidth + 16
-  implicitHeight: vertical ? row.implicitHeight + 16 : 24
+  implicitWidth: ring ? ringItem.implicitWidth : vertical ? 24 : row.implicitWidth + 16
+  implicitHeight: ring ? ringItem.implicitHeight : vertical ? row.implicitHeight + 16 : 24
 
   function go(target) {
     Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.focus({ workspace = \"" + target + "\" })"]);
@@ -87,7 +102,21 @@ Item {
       next.activate();
   }
 
+  ApertureRing {
+    id: ringItem
+    visible: root.ring
+    anchors.centerIn: parent
+    slots: root.ringSlots
+    onPicked: i => {
+      if (root.hyprland)
+        root.go(String(i + 1));
+      else if (root.wsets[i] && root.wsets[i].canActivate)
+        root.wsets[i].activate();
+    }
+  }
+
   Rectangle {
+    visible: !root.ring
     anchors.fill: parent
     radius: Theme.round(height)
     color: Theme.surface
@@ -95,6 +124,7 @@ Item {
 
   GridLayout {
     id: row
+    visible: !root.ring
     anchors.centerIn: parent
     flow: root.vertical ? GridLayout.TopToBottom : GridLayout.LeftToRight
     rows: root.vertical ? -1 : 1
@@ -103,7 +133,7 @@ Item {
     columnSpacing: 5
 
     Repeater {
-      model: root.hyprland ? root.slots : root.wsets.length
+      model: root.ring ? 0 : root.hyprland ? root.slots : root.wsets.length
       Item {
         id: slot
         required property int index

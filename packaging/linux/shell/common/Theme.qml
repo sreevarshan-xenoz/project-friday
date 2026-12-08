@@ -27,6 +27,9 @@ import Quickshell.Io
 // active palette too: `friday theme apply` writes them.
 //
 // Styles (shell.json "style") change where the bar sits and its shape:
+//   aperture  the default: a floating glass capsule at the top's middle with
+//           the workspaces as the logo's blades and the clock, angled corners,
+//           a small cluster at each corner and an accent power block
 //   ember   flush with the top edge, flowing into the screen through
 //           concave corners; drawers grow out of it
 //   lean    the ember bar with windows kept plain: thin borders, small gaps,
@@ -339,12 +342,14 @@ Singleton {
 
   // Style. `floating` styles keep the bar off the screen edge by `barInset`.
   readonly property string style: Config.style
-  readonly property bool floating: style === "island" || style === "dock" || style === "orbit" || style === "glaze"
+  readonly property bool floating: style === "aperture" || style === "island" || style === "dock" || style === "orbit" || style === "glaze"
   // Square-cut: no rounded corners anywhere, no concave shoulders.
   readonly property bool sharp: style === "neon" || monolith
   // The monolith: one solid square slab along the top, a HUD with "//"
   // between its parts; no glass, no blur.
   readonly property bool monolith: style === "monolith"
+  // The aperture: a floating capsule at the top's middle (bar/ApertureBar.qml).
+  readonly property bool aperture: style === "aperture"
   // The rail: a column down the left edge instead of a bar along the top.
   readonly property bool rail: style === "rail"
   readonly property int railWidth: 46
@@ -364,7 +369,7 @@ Singleton {
   // Geometry. In the ember style the bar is flush with the top edge and
   // flows into the screen through two concave corners; drawers grow out of
   // it the same way.
-  readonly property int barHeight: statusline ? 24 : taskbar ? 48 : sharp ? 32 : 36
+  readonly property int barHeight: statusline ? 24 : taskbar ? 48 : aperture ? 44 : sharp ? 32 : 36
   readonly property int fillet: sharp ? 0 : 16
   readonly property int radius: sharp ? 3 : 20
   readonly property int radiusS: sharp ? 2 : 10
