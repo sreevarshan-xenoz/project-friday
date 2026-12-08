@@ -11,7 +11,7 @@
 //!                        │
 //!              ┌─────────┴─────────┐
 //!        FakeCommandRunner   RealCommandRunner
-//!        (Windows CI/tests)   (Omarchy/Linux qual)
+//!        (Windows CI/tests)   (Linux qual)
 //! ```
 
 pub mod collector;

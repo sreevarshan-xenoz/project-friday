@@ -2,9 +2,6 @@
 # FRIDAY OS Automated Core Assembler (M7 Identity Baseline + Dots-Hyprland Theming)
 set -euo pipefail
 
-OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
-export PATH="$OMARCHY_PATH/bin:$PATH"
-
 # Configuration. The disk and password have no defaults: the configurator
 # (or an unattended run) must name them, and ERASE_DISK must repeat the disk
 # as the go-ahead to erase it.
@@ -515,16 +512,7 @@ SigLevel = Required DatabaseRequired
 Server = https://github.com/sreevarshan-xenoz/project-friday/releases/download/pacman
 PACMAN
 mkdir -p /mnt/usr/bin
-# Omarchy's scripts expect /usr/bin/omarchy-* (its package's layout): its
-# env-bootstrap only adds /usr/share/omarchy/bin to PATH in dev-link mode, so
-# without these login shells (a console, SSH) can't find omarchy-* commands.
-for f in /usr/share/omarchy/bin/omarchy*; do
-  ln -sf "/usr/share/omarchy/bin/${f##*/}" "/mnt/usr/bin/${f##*/}"
-done
 ln -sf friday /mnt/usr/bin/friday-os
-
-mkdir -p /mnt/usr/share/omarchy
-rsync -a /usr/share/omarchy/ /mnt/usr/share/omarchy/
 
 # The FRIDAY OS desktop (the package owns the rest of /usr/share/friday).
 if [ -d /usr/share/friday/dots-hyprland ]; then
@@ -538,7 +526,6 @@ rsync -a /etc/sysctl.d/ /mnt/etc/sysctl.d/ 2>/dev/null || true
 rsync -a /etc/skel/ /mnt/etc/skel/ 2>/dev/null || true
 rsync -a /etc/fastfetch/ /mnt/etc/fastfetch/ 2>/dev/null || true
 rsync -a /etc/plymouth/ /mnt/etc/plymouth/ 2>/dev/null || true
-rsync -a /etc/profile.d/ /mnt/etc/profile.d/ 2>/dev/null || true
 cp -p /etc/os-release /mnt/etc/os-release 2>/dev/null || true
 cp -p /etc/motd /mnt/etc/motd 2>/dev/null || true
 
@@ -565,7 +552,7 @@ arch-chroot /mnt locale-gen 2>/dev/null || true
 
 # Keyboard: the chosen console keymap and its desktop layout, as localectl
 # would set them. vconsole.conf serves the console, the disk-unlock prompt
-# (it is in place before mkinitcpio runs) and Hyprland (Omarchy's input.lua
+# (it is in place before mkinitcpio runs) and Hyprland (FRIDAY's input.lua
 # reads XKBLAYOUT/XKBVARIANT); 00-keyboard.conf serves localed, so niri and
 # the login screen type the same.
 read -r XKB_LAYOUT XKB_MODEL XKB_VARIANT XKB_OPTIONS < <(friday_xkb_for_keymap "$KEYBOARD")
@@ -811,7 +798,7 @@ else
     done
   done
 
-  # Omarchy's shell doesn't run on FRIDAY OS (hyprland.lua): FRIDAY Shell
+  # FRIDAY OS has no other desktop shell (hyprland.lua): FRIDAY Shell
   # asks for administrator passwords ("polkit"), swaybg draws the wallpaper
   # ("wallpaper", via friday wallpaper show), hyprlock locks and hypridle
   # goes idle (friday lock, friday idle).
@@ -1061,18 +1048,6 @@ Session=/usr/share/wayland-sessions/$SESSION_FILE
 User=$USERNAME
 EOF_SDDM_STATE
 arch-chroot /mnt chown -R sddm:sddm /var/lib/sddm 2>/dev/null || true
-
-mkdir -p /mnt/var/lib/omarchy/provisioning
-cat << EOF_INFO > /mnt/var/lib/omarchy/provisioning/install-info.json
-{
-  "hostname": "$HOSTNAME",
-  "username": "$USERNAME",
-  "timezone": "$TIMEZONE",
-  "keyboard": "$KEYBOARD",
-  "theme": "$THEME",
-  "sddm_theme": "$SDDM_THEME"
-}
-EOF_INFO
 
 phase_msg 6 "Installing the bootloader"
 if [[ -n "$ESP_PART" ]]; then

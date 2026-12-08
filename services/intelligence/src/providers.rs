@@ -10613,7 +10613,7 @@ mod tests {
     // and routing are tested deterministically with `ScriptedProvider`/model
     // registration; the Copilot CLI seam has a real headless invocation test
     // that runs only when the official `copilot` binary is present (the real
-    // Linux/Omarchy target) and skips elsewhere.
+    // Linux target) and skips elsewhere.
 
     /// Criterion 7: NO API key is fabricated or required — the provider
     /// constructs with only an optional model id and a binary path. There is no
@@ -10814,7 +10814,7 @@ mod tests {
 
     /// Criterion 2 + "Linux/headless must be tested": real headless invocation
     /// of the official `copilot` CLI. Runs ONLY when the binary is present (the
-    /// real Omarchy target); skips on boxes (incl. CI) without it.
+    /// real Linux target); skips on boxes (incl. CI) without it.
     #[tokio::test]
     async fn copilot_headless_invocation_runs_when_cli_present() {
         use std::process::Command;
@@ -10824,7 +10824,7 @@ mod tests {
             .map(|o| o.status.success())
             .unwrap_or(false);
         if !present {
-            eprintln!("SKIP: official `copilot` CLI not on PATH; seam tested on Omarchy target");
+            eprintln!("SKIP: official `copilot` CLI not on PATH; seam tested on the Linux target");
             return;
         }
         let p = CopilotCliProvider::new(None).with_binary("copilot");

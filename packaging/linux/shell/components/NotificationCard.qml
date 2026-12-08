@@ -74,9 +74,7 @@ Rectangle {
       }
       Label {
         Layout.fillWidth: true
-        // Omarchy's own notices ("omarchy-action") are FRIDAY OS's to the person.
         text: !root.notification ? ""
-          : /^omarchy/i.test(root.notification.appName || "") ? "FRIDAY OS"
           : (root.notification.appName || "Notification")
         font.pixelSize: Theme.fontS
         font.weight: Font.DemiBold

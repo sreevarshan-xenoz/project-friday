@@ -39,6 +39,7 @@ _friday() {
     'forget:Show what FRIDAY keeps, or wipe it'
     'uninstall:Show what FRIDAY keeps and how to remove the program or your data'
     'actions:Show what FRIDAY did on your desktop'
+    'agents:Coding agents: runs, answers, hooks, allow what the firewall held'
     'tasks:Standing tasks (every morning ...): list, pause, delete, turn off'
     'desktop:Let FRIDAY control your windows, apps, volume and music'
     'keys:Add FRIDAY keys from a newer version to your key file'
@@ -51,10 +52,6 @@ _friday() {
     'shell:Run FRIDAY Shell or toggle one of its drawers'
     'wallpaper:The desktop wallpaper (current|list|next|show|pick|engine|off|<image>)'
     'theme:Switch the desktop theme'
-    'bar:Configure the Quickshell bar'
-    'update:Update the system'
-    'menu:Launch the system control menu'
-    'commands:List desktop substrate commands'
   )
 
   if (( CURRENT == 2 )); then
@@ -77,6 +74,12 @@ _friday() {
     forget)   _values 'what' answers sent memory actions all ;;
     uninstall) _arguments '--purge[delete FRIDAY state, config, and data folders]' '--yes[skip the typed confirmation]' ;;
     actions)  _arguments '1:count:' ;;
+    agents)
+      if [[ "$words[3]" == allow ]]; then
+        _arguments '--always[for good, not just once]' '--prefix[with --always: the command'"'"'s first words]' '--list[show the allow rules]' '--remove[remove rule n]:rule number:'
+      else
+        _values 'action' list show open allow deny reply hooks test status on off
+      fi ;;
     tasks)    _values 'action' list --json pause resume delete status on off ;;
     desktop)  _values 'action' status on off ;;
     keys)     _values 'action' update ;;

@@ -28,6 +28,21 @@ use tokio_tungstenite::tungstenite::Message;
 const PORT: u16 = 18441;
 const TOKEN: &str = "test-token-001";
 
+/// This test runs the gateway in its own process: its state and settings go to
+/// a temporary folder, never the person's own (`~/.local/state/friday`).
+fn hermetic() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let home =
+            std::env::temp_dir().join(format!("friday-shell-contract-{}", std::process::id()));
+        std::env::set_var("XDG_STATE_HOME", home.join("state"));
+        std::env::set_var("XDG_CONFIG_HOME", home.join("config"));
+        std::env::set_var("XDG_RUNTIME_DIR", home.join("run"));
+        let _ = std::fs::create_dir_all(home.join("run"));
+        std::env::remove_var("FRIDAY_STATE_FILE");
+    });
+}
+
 async fn recv_server_msg<S>(ws: &mut S) -> ServerMessage
 where
     S: futures::StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
@@ -44,6 +59,7 @@ where
 
 #[tokio::test]
 async fn one_controlled_command_end_to_end() {
+    hermetic();
     let addr: std::net::SocketAddr = format!("127.0.0.1:{PORT}").parse().unwrap();
     let server = WsServer::new(addr).with_require_auth(false);
     let outbound = server.broadcast_tx();
@@ -206,6 +222,7 @@ fn fake_collector(
 
 #[tokio::test]
 async fn screen_ask_concurrent_and_cancellation_end_to_end() {
+    hermetic();
     use friday_mobile::context_read::{ScreenAskManager, ScreenReader};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

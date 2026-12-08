@@ -48,6 +48,7 @@ grep -q "listening" "$W/host.log" 2>/dev/null && pass "the Windows host is liste
 
 offline=(env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY -u all_proxy
   FRIDAY_STATE_FILE="$W/state.json" FRIDAY_MEMORY_DIR="$W/memory" FRIDAY_LISTEN=127.0.0.1:0
+  HOME="$W/home" XDG_CONFIG_HOME="$W/config"
   LLAMACPP_ENABLED=1 LLAMACPP_BASE_URL="http://127.0.0.1:$PORT/v1")
 "${offline[@]}" "$DAEMON_BIN" >"$W/daemon.log" 2>&1 &
 DAEMON=$!

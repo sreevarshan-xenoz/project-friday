@@ -69,12 +69,7 @@ impl Default for DefaultPageReader {
                 }))
                 .build()
                 .unwrap_or_default(),
-            egress_log_path: if cfg!(test) {
-                std::env::temp_dir()
-                    .join(format!("friday-test-egress-{}.jsonl", std::process::id()))
-            } else {
-                friday_intelligence::default_egress_path()
-            },
+            egress_log_path: crate::egress_path(),
             obscura: None,
         }
     }

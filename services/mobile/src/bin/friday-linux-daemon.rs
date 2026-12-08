@@ -1,5 +1,5 @@
 //! FRIDAY Linux Daemon (R5-1-1) — the goal-owning Linux-graphical service that
-//! bridges the Omarchy Quickshell desktop to the FRIDAY runtime.
+//! bridges the Quickshell desktop to the FRIDAY runtime.
 //!
 //! ```text
 //! FRIDAY runtime (EventBus)
@@ -340,19 +340,8 @@ async fn main() {
         "[context.read] Screen reader armed (collector=Real, provider={context_label}); no ambient capture"
     );
 
-    // FRIDAY answers routine Claude Code approvals in the person's own
-    // sessions: on by default, added once; `friday agents hooks off` stands.
-    if let Ok(exe) = std::env::current_exe() {
-        let ctl = exe.with_file_name(if cfg!(windows) {
-            "friday-ctl.exe"
-        } else {
-            "friday-ctl"
-        });
-        let state_dir = friday_mobile::agent_runs::runs_dir();
-        if let Some(dir) = state_dir.parent() {
-            friday_mobile::agent_hooks::install_once(dir, &ctl);
-        }
-    }
+    // The daemon never writes another tool's settings: the hooks in Claude
+    // Code and agy are added only by the person's `friday agents hooks on`.
 
     // opencode sessions the person started: FRIDAY follows opencode's
     // service and answers the routine permissions it announces.

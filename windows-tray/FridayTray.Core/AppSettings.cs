@@ -314,7 +314,8 @@ public static class AppSettings
         ("agent-compare", "Two agents on the same task, each in its own copy, compared before you keep one"),
         ("backup-new-home", "A backup restored on another computer points saved folders at the new home"),
         ("hotkey-recovery", "When another program owns a FRIDAY key, a notice says so and Settings lets you pick another one"),
-        ("agent-firewall", "A coding agent running on its own still stops for you before an admin command, a script from the internet, your keys or startup files"),
+        ("agent-firewall", "A coding agent running on its own still stops for you before something FRIDAY never runs, or your keys and passwords"),
+        ("agent-firewall-strict", "Stricter agent firewall: also holds an admin command, a script run from the internet, startup files and agents' own settings (off until you turn it on)"),
         ("reply-in-os-language", "Answers come back in the language you asked in, or your OS locale's language when that is unclear and not English"),
         ("wrong-retry-button", "After \"That was wrong\" on an answer, offer a \"Try a better model\" button to ask a stronger model the same way"),
         ("simple-mode", "Simple mode: plain-language answers without coding-agent, MCP, mission or trace surfaces (off until you turn it on)"),
@@ -334,6 +335,11 @@ public static class AppSettings
 
     public static bool ExtensionAutoinstallOn(IReadOnlyDictionary<string, string> env) =>
         FeatureOn(env, "extension-autoinstall");
+
+    /// <summary>The strict agent firewall switch: off until its flag file exists in the config folder (the daemon reads that file).</summary>
+    public const string AgentFirewallStrict = "agent-firewall-strict";
+
+    public static string AgentFirewallStrictFlag(Paths p) => Path.Combine(p.ConfigDir, AgentFirewallStrict);
 
     public static bool FeatureOn(IReadOnlyDictionary<string, string> env, string name) =>
         !env.TryGetValue(FeaturesOff, out var v)

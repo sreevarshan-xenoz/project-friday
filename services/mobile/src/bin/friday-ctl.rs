@@ -2017,6 +2017,9 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("agent-hooks") {
         return agent_hooks(&raw[1..]);
     }
+    if raw.first().map(String::as_str) == Some("agent-allow") {
+        return agent_allow(&raw[1..]);
+    }
     // A selection that is a JWT, a timestamp, a colour, base64, JSON, a cron
     // line or percent-encoded text, read here with no model:
     // `friday-ctl transform [--check]` (the text on stdin; --check prints just
@@ -3309,7 +3312,7 @@ async fn main() -> std::process::ExitCode {
         // state-file access, so a decline never touches the daemon at all. The
         // provider sees nothing unless the user explicitly answers `y`.
         //
-        // R5-2-5-3-1: `--yes` means the caller (the Omarchy panel) already
+        // R5-2-5-3-1: `--yes` means the caller (the shell panel) already
         // collected explicit consent via its Share button, so the terminal
         // prompt is skipped. `consent: true` is still sent and still enforced
         // by the frozen ContextGate — this only skips the TTY prompt, it never
@@ -3587,8 +3590,44 @@ fn agent_check(args: &[String]) -> std::process::ExitCode {
         println!("The agent firewall is off (friday feature agent-firewall on): an agent running on its own isn't stopped.");
     } else if let Some(Decision::Ask(_)) = firewall(&step) {
         println!("The agent firewall holds it even when the agent runs on its own (friday feature agent-firewall).");
+    } else if let Some(Decision::Ask(_)) = friday_mobile::agent_policy::firewall_with(&step, true) {
+        println!("The strict agent firewall would hold it (it is off: friday feature agent-firewall-strict on).");
     }
     std::process::ExitCode::SUCCESS
+}
+
+/// `friday-ctl agent-allow [--always [--prefix]] [--list] [--remove <n>]`: lets
+/// the step the agent firewall held last go through, once or for good.
+fn agent_allow(args: &[String]) -> std::process::ExitCode {
+    use friday_mobile::agent_allow as allow;
+    let dir = friday_mobile::agent_runs::runs_dir();
+    let config = friday_mobile::features::config_dir();
+    let has = |f: &str| args.iter().any(|a| a == f);
+    let result = if has("--list") {
+        let folder = std::env::current_dir().unwrap_or_default();
+        Ok(allow::list(&config, &folder))
+    } else if let Some(i) = args.iter().position(|a| a == "--remove") {
+        match args.get(i + 1).and_then(|n| n.parse::<usize>().ok()) {
+            Some(n) => allow::remove(&config, n),
+            None => Err("usage: friday agents allow --remove <n>   (n is from --list)".into()),
+        }
+    } else if has("--always") {
+        allow::allow_always(&dir, &config, has("--prefix"))
+    } else if args.is_empty() {
+        allow::allow_once(&dir, chrono::Utc::now().timestamp())
+    } else {
+        Err("usage: friday agents allow [--always [--prefix]] | --list | --remove <n>".into())
+    };
+    match result {
+        Ok(text) => {
+            println!("{text}");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
 /// `friday-ctl agent-hooks on|off|status`: FRIDAY in the person's own agent
@@ -3613,10 +3652,16 @@ fn agent_hooks(args: &[String]) -> std::process::ExitCode {
             line("Claude Code", installed_claude(&claude));
             line("agy", installed_agy(&agy));
             line("opencode", !off_marker.exists());
-            println!("Turn all on or off: friday agents hooks on|off");
+            println!("Off until you turn them on: friday agents hooks on (and off to remove them)");
             Ok(())
         }
         "on" => std::env::current_exe().map_err(|e| e.to_string()).and_then(|ctl| {
+            if dev_build(&ctl) && !args.iter().any(|a| a == "--allow-dev-build") {
+                return Err(format!(
+                    "{} is a development build (inside a cargo target folder), and the hook would point at it. Install FRIDAY first (the friday-git package or the MSI) and run this again, or add --allow-dev-build.",
+                    ctl.display()
+                ));
+            }
             install_claude(&claude, &ctl)?;
             install_agy(&agy, &ctl)?;
             let _ = std::fs::remove_file(&off_marker);
@@ -3631,7 +3676,7 @@ fn agent_hooks(args: &[String]) -> std::process::ExitCode {
             println!("FRIDAY no longer answers approvals in your own agent sessions.");
             Ok(())
         }),
-        _ => Err("usage: friday-ctl agent-hooks on|off|status".into()),
+        _ => Err("usage: friday-ctl agent-hooks on [--allow-dev-build]|off|status".into()),
     };
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,

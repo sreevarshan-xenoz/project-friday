@@ -33,7 +33,10 @@ pub const RULES: &[(&str, &str)] = &[
     ),
     ("Conversations", "1 day"),
     ("Lessons from answers", "30 days, 200 at most"),
-    ("Finished agent runs and the agent hooks log", "30 days"),
+    (
+        "Finished agent runs, the agent hooks log and held steps",
+        "30 days",
+    ),
     ("Wrong-answer reports (friday wrong)", "30 days"),
     ("Answer history", "the newest 2 MB, and the one before"),
     ("Ask history", "the last 50 questions"),
@@ -78,29 +81,31 @@ pub fn sweep(state: &Path, now: i64) -> usize {
             }
         }
     }
-    // The hooks log: its lines past the keep.
-    let hooks = agents.join("hooks.jsonl");
-    if let Ok(text) = std::fs::read_to_string(&hooks) {
-        let lines: Vec<&str> = text.lines().collect();
-        let keep: Vec<&str> = lines
-            .iter()
-            .copied()
-            .filter(|l| {
-                serde_json::from_str::<serde_json::Value>(l)
-                    .ok()
-                    .and_then(|v| v["ts"].as_i64())
-                    .is_none_or(|t| !old(t))
-            })
-            .collect();
-        if keep.len() < lines.len() {
-            let tmp = hooks.with_extension("jsonl.tmp");
-            let body = if keep.is_empty() {
-                String::new()
-            } else {
-                keep.join("\n") + "\n"
-            };
-            if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, &hooks).is_ok() {
-                gone += lines.len() - keep.len();
+    // The hooks log and the steps the firewall held: their lines past the keep.
+    for name in ["hooks.jsonl", "held.jsonl"] {
+        let hooks = agents.join(name);
+        if let Ok(text) = std::fs::read_to_string(&hooks) {
+            let lines: Vec<&str> = text.lines().collect();
+            let keep: Vec<&str> = lines
+                .iter()
+                .copied()
+                .filter(|l| {
+                    serde_json::from_str::<serde_json::Value>(l)
+                        .ok()
+                        .and_then(|v| v["ts"].as_i64())
+                        .is_none_or(|t| !old(t))
+                })
+                .collect();
+            if keep.len() < lines.len() {
+                let tmp = hooks.with_extension("jsonl.tmp");
+                let body = if keep.is_empty() {
+                    String::new()
+                } else {
+                    keep.join("\n") + "\n"
+                };
+                if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, &hooks).is_ok() {
+                    gone += lines.len() - keep.len();
+                }
             }
         }
     }

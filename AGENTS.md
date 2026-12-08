@@ -24,7 +24,7 @@ No kernel drivers or modules unless nothing else can do it.
 |---|---|
 | Core + daemon | Rust workspace (`core`, `planner`, `services/*`). `friday-linux-daemon` (`services/mobile`; shipped as `friday-daemon.exe` on Windows) runs goals and publishes `state.json` (`~/.local/state/friday`, `%LOCALAPPDATA%\friday`). Default AI: OpenCode Zen's free models; a user key takes precedence. |
 | Linux | `friday` CLI (`packaging/linux/friday`), FRIDAY Shell (`packaging/linux/shell`, Quickshell), Hyprland binds Super+Y / Super+Alt+Y / Super+Ctrl+Y, all in the `friday-git` Arch package (`packaging/arch`). |
-| FRIDAY OS | `iso/friday/`. Default desktop: FRIDAY Shell on Omarchy's pinned Hyprland config; Omarchy's shell doesn't run: FRIDAY does its jobs (`friday wallpaper` via swaybg, `friday lock` via hyprlock, `friday idle` via hypridle, FRIDAY Shell's polkit card). end-4's Dots-Hyprland is a vendored, non-default option. FRIDAY Shell may port its looks and code (and other GPL/AGPL/MIT rices'), each port switchable in FRIDAY, with the upstream's copyright header kept and a line in CREDITS.md. |
+| FRIDAY OS | `iso/friday/`. Default desktop: FRIDAY Shell on FRIDAY's own Hyprland config; FRIDAY owns its system files and CLI, and nothing is vendored from Omarchy: FRIDAY does every job itself (`friday wallpaper` via swaybg, `friday lock` via hyprlock, `friday idle` via hypridle, FRIDAY Shell's polkit card). end-4's Dots-Hyprland is a vendored, non-default option. FRIDAY Shell may port its looks and code (and other GPL/AGPL/MIT rices'), each port switchable in FRIDAY, with the upstream's copyright header kept and a line in CREDITS.md. |
 | Windows | `friday-tray.exe` (`windows-tray/`, .NET 8): per-user tray app, hotkeys Win+Y / Win+Alt+Y / Win+Ctrl+Y, ask box, supervises the daemon and `windows-host/` (C#: UIA, COM, Win32). Per-user MSI in `installer/windows/` (no service: session 0 can't see the desktop). |
 
 ## Plan
@@ -75,9 +75,11 @@ brainstorm, is `docs/roadmap/after-0.8.2.md`.
   files never go in `airootfs/`. ISO-only changes go under `airootfs/`; new
   packages go in `packages.x86_64` and/or the installer's pacstrap list and
   must exist in the Arch repos.
-- **Upstreams are pinned:** Omarchy at the commit in `fetch-omarchy.sh`; bump
-  a pin on purpose, in its own commit. A fix the pin needs before then is a
-  patch in `iso/friday/omarchy-patches/` (applied on top, in order).
+- **Nothing installed needs Omarchy:** the ISO build still stages a pinned
+  checkout (`fetch-omarchy.sh`, `iso/friday/omarchy-patches/`) until it is
+  deleted in its own PR, but no installed file, command or test may read it
+  (`static.sh` greps the shipped runtime for the word). Other upstreams stay
+  pinned: bump a pin on purpose, in its own commit.
 - **A subsystem earns its place:** a new crate or module needs one clear job,
   a call from the running daemon or a host, behaviour a person would notice,
   tests that prove it, and a reason it belongs in FRIDAY rather than an

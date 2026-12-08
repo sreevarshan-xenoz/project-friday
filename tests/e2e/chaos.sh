@@ -43,6 +43,7 @@ stop_fake() { kill $FAKE 2>/dev/null || true; wait $FAKE 2>/dev/null || true; FA
 env_for() { # state dir -> the daemon's and ctl's environment, one word a line
   printf '%s\n' env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY -u all_proxy \
     FRIDAY_STATE_FILE="$1/state.json" FRIDAY_MEMORY_DIR="$1/memory" FRIDAY_LISTEN=127.0.0.1:0 \
+    HOME="$1/home" XDG_CONFIG_HOME="$1/config" \
     LLAMACPP_ENABLED=1 LLAMACPP_BASE_URL="http://127.0.0.1:$PORT/v1"
 }
 mkdir -p "$W/s1"

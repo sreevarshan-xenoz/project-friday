@@ -9,7 +9,7 @@
 //!
 //! Two implementations exist:
 //! - [`RealCommandRunner`] — spawns the OS capture commands (`grim`, `hyprctl`,
-//!   `wl-paste`, `omarchy-*`). Used on the Omarchy/Linux target (R5-2-5-4
+//!   `wl-paste`). Used on the Linux target (R5-2-5-4
 //!   real qualification). It is fully written here but **qualified on the
 //!   target**, exactly as frozen in R5-2-5-0.
 //! - [`FakeCommandRunner`] — deterministic scripted output for unit tests on a
