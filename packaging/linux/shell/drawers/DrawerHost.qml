@@ -120,13 +120,13 @@ PanelWindow {
     MouseArea { anchors.fill: parent }
 
     DrawerShape { anchors.fill: parent; visible: !drawer.card }
-    Rectangle {
+    ChamferShape {
       anchors.fill: parent
       visible: drawer.card
       radius: Math.min(Theme.radius, height / 2)
-      color: Theme.glass
-      border.width: Theme.borderWidth
-      border.color: Theme.glassEdge
+      borderWidth: Theme.borderWidth
+      highlight: true
+      accentCorner: "tr"
     }
     // Neon: two small accent brackets, top left and bottom right.
     Repeater {

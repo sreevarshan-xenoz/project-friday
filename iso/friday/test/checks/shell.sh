@@ -403,6 +403,27 @@ if need python3 && [[ -s "$W/living-idle.png" ]]; then
 fi
 # Back to the mid-goal state the other checks expect.
 cp "$W/state-start.json" "$XDG_STATE_HOME/friday/state.json"
+# Aperture Glass: in the default (aperture) style the cards under the bar share
+# its chamfered shape. Each shows a run of the accent on its cut top-right
+# corner (ChamferShape's accentCorner) and its glass body (Theme.glass over the
+# headless output's black), measured in the screenshots taken above (1600x900).
+# The rings widget (CPU and memory) is off unless turned on, so its spot is bare.
+if need python3; then
+  pc() { python3 "$(dirname "$0")/png_colour.py" "$@" 2>/dev/null || echo 0; }
+  card_check() {  # label png accent-box glass-box
+    [[ -s "$W/$2" ]] || { fail "$1: no screenshot $2"; return; }
+    local a g; a=$(pc "$W/$2" "#d42d51" "$3"); g=$(pc "$W/$2" "#0c0e11" "$4")
+    if (( a > 15 && g > 8000 )); then pass "aperture: the $1 is a chamfered glass card (${a} accent px at its cut corner, ${g} px of glass)"
+    else fail "aperture: the $1 does not render as a chamfered glass card (${a} accent px at its cut corner, ${g} px of glass)"; fi
+  }
+  card_check "answer card" friday-answer.png "1085,60,1125,92" "500,200,1100,340"
+  card_check "tour card" friday-tour.png "1030,686,1062,716" "545,740,1055,860"
+  if [[ -s "$W/friday-tour.png" ]]; then
+    k=$(pc "$W/friday-tour.png" "#000000" "1200,480,1580,700")
+    if (( k >= 82000 )); then pass "the CPU and memory rings are off the desktop unless turned on (${k} of 83600 px bare)"
+    else fail "something is drawn where the CPU and memory rings were (${k} of 83600 px bare)"; fi
+  fi
+fi
 # Every style with a palette, switched live through shell.json as the Look
 # picker does: the bar, the FRIDAY drawer and the control drawer each time.
 mkdir -p "$HOME/.config/friday"
@@ -430,6 +451,18 @@ for look in aperture:core aperture:dawn lean:core island:polar dock:frost lean:m
       && grim "$W/look-${look/:/-}-$d.png" 2>/dev/null || true
   done
   timeout 10 qs -p "$FS" ipc call shell close >/dev/null 2>&1 || true
+  # Aperture Glass: this style's drawer and a notification card share the bar's
+  # chamfered shape (the answer and tour cards are checked above).
+  if [[ $look == aperture:core ]] && need python3; then
+    card_check "FRIDAY drawer" look-aperture-core-friday.png "1015,60,1052,92" "560,400,1040,590"
+    if [[ -n "$owner" && "$owner" == "$QS" ]] && notify; then
+      sleep 2; grim "$W/look-aperture-core-notify.png" 2>/dev/null || true
+      g=$(pc "$W/look-aperture-core-notify.png" "#0c0e11" "1215,70,1580,145"); k=$(pc "$W/look-aperture-core-notify.png" "#000000" "1208,62,1214,68")
+      if (( g > 8000 && k >= 25 )); then pass "aperture: the notification card renders with its corner cut (${g} px of glass, ${k} bare corner px)"
+      else fail "aperture: the notification card does not render (${g} px of glass, ${k} bare corner px)"; fi
+      timeout 10 qs -p "$FS" ipc call notifications dismissAll >/dev/null 2>&1 || true
+    else skip "aperture notification card (FRIDAY Shell is not the notification server here)"; fi
+  fi
   kill -0 "$QS" 2>/dev/null || { fail "FRIDAY Shell exited switching to ${look} (see $W/friday.log)"; break; }
 done
 # Auto-hide: with FRIDAY idle and no pointer at the edge the bar slides away,

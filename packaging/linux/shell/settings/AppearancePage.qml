@@ -56,6 +56,21 @@ ColumnLayout {
     onClicked: Config.set("highContrast", !Config.highContrast)
   }
 
+  Label { text: "Desktop widgets"; color: Theme.text }
+  Label {
+    Layout.fillWidth: true
+    text: "CPU and memory rings on the desktop. The bar already shows both, so they are off to start with."
+    wrapMode: Text.Wrap
+    elide: Text.ElideNone
+    color: Theme.subtext
+  }
+  Chip {
+    text: Config.systemWidget ? "CPU and memory rings: on" : "CPU and memory rings: off"
+    primary: Config.systemWidget
+    Accessible.name: "CPU and memory rings on the desktop, " + (Config.systemWidget ? "on" : "off")
+    onClicked: Config.set("systemWidget", !Config.systemWidget)
+  }
+
   Label { text: "Wallpaper engine"; color: Theme.text }
   Toggle {
     id: wallpaperToggle

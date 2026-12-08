@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Services.Notifications
 import Quickshell.Widgets
 import qs.common
+import qs.components
 import qs.services
 
 // One notification. A strip on the left carries its weight: ember for
@@ -25,9 +26,19 @@ Rectangle {
 
   implicitHeight: body.implicitHeight + 24
   radius: Theme.sharp ? 3 : 14
-  color: compact ? Theme.glassWell : Theme.glass
-  border.width: compact ? 0 : 1
+  // Aperture: a ChamferShape (below) paints the card; this gives it its size.
+  readonly property bool cut: Theme.chamfer > 0
+  color: cut ? "transparent" : compact ? Theme.glassWell : Theme.glass
+  border.width: cut || compact ? 0 : 1
   border.color: fromFriday ? Theme.alpha(Theme.accent, 0.45) : Theme.glassEdge
+
+  ChamferShape {
+    anchors.fill: parent
+    visible: root.cut
+    cut: Math.round(Theme.chamfer * 0.7)
+    fill: root.compact ? Theme.glassWell : Theme.glass
+    edge: root.compact ? "transparent" : root.fromFriday ? Theme.alpha(Theme.accent, 0.45) : Theme.glassEdge
+  }
 
   Rectangle {
     anchors { left: parent.left; top: parent.top; bottom: parent.bottom; margins: 10 }
