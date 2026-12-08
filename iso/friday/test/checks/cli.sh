@@ -3966,6 +3966,10 @@ contains "the shelf is off unless turned on" "$("${sh_env[@]}" bash "$F" shell s
 "${sh_env[@]}" bash "$F" shell shelf on >/dev/null
 [[ "$(jq -r '.shelf' "$conf")" == true ]] && pass "shelf on is saved" || fail "shell.json after shelf on: $(cat "$conf")"
 "${sh_env[@]}" bash "$F" shell shelf off >/dev/null
+contains "the desktop CPU and memory rings are off unless turned on" "$("${sh_env[@]}" bash "$F" shell system-widget)" "System widget: off"
+"${sh_env[@]}" bash "$F" shell system-widget on >/dev/null
+[[ "$(jq -r '.systemWidget' "$conf")" == true ]] && pass "system-widget on is saved" || fail "shell.json after system-widget on: $(cat "$conf")"
+"${sh_env[@]}" bash "$F" shell system-widget off >/dev/null
 contains "the bar's auto-hide is off unless turned on" "$("${sh_env[@]}" bash "$F" shell autohide)" "Auto-hide bar: off"
 "${sh_env[@]}" bash "$F" shell autohide on >/dev/null
 contains "autohide on" "$("${sh_env[@]}" bash "$F" shell autohide)" "Auto-hide bar: on"

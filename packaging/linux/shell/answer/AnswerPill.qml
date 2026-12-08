@@ -69,8 +69,9 @@ PanelWindow {
     anchors.horizontalCenter: parent.horizontalCenter
     y: Theme.barAtBottom ? parent.height - height : 0
     radius: Theme.sharp ? 3 : Math.min(Theme.radius + 6, height / 2)
-    color: Theme.glass
-    border.width: Theme.borderWidth
+    // Aperture: the panel is a ChamferShape; this only gives it its size.
+    color: Theme.chamfer > 0 ? "transparent" : Theme.glass
+    border.width: Theme.chamfer > 0 ? 0 : Theme.borderWidth
     border.color: Answer.ok ? Theme.glassEdge : Theme.error
     clip: true
     focus: true
@@ -91,6 +92,15 @@ PanelWindow {
       && Config.featureOn("wrong-retry-button")
       && Answer.ok
       && Answer.canTryAnother
+
+    ChamferShape {
+      anchors.fill: parent
+      visible: Theme.chamfer > 0
+      edge: Answer.ok ? Theme.glassEdge : Theme.error
+      borderWidth: Theme.borderWidth
+      highlight: true
+      accentCorner: Answer.ok ? "tr" : ""
+    }
 
     HoverHandler { id: hover }
 

@@ -395,6 +395,10 @@ Singleton {
   readonly property int fillet: sharp ? 0 : 16
   readonly property int radius: sharp ? 3 : 20
   readonly property int radiusS: sharp ? 2 : 10
+  // How far the aperture style cuts the corners of its cards (ChamferShape),
+  // scaled with the text size; 0 in every other style, where those cards stay
+  // plain rounded rectangles.
+  readonly property int chamfer: aperture ? px(14) : 0
   // A pill's rounding: fully round, or square-cut in the neon style.
   function round(h) { return sharp ? 2 : h / 2; }
   readonly property int gap: 8

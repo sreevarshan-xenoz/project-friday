@@ -31,9 +31,17 @@ PanelWindow {
     width: parent.width
     implicitHeight: content.implicitHeight + 2 * Theme.pad
     radius: Theme.radius
-    color: Theme.glass
-    border.width: 1
+    color: Theme.chamfer > 0 ? "transparent" : Theme.glass
+    border.width: Theme.chamfer > 0 ? 0 : 1
     border.color: Theme.alpha(Theme.accent, 0.5)
+
+    ChamferShape {
+      anchors.fill: parent
+      visible: Theme.chamfer > 0
+      edge: Theme.alpha(Theme.accent, 0.5)
+      highlight: true
+      accentCorner: "tr"
+    }
 
     ColumnLayout {
       id: content

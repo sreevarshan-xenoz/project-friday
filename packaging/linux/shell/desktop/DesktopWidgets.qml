@@ -10,8 +10,9 @@ import qs.components
 import qs.services
 
 // Widgets on the desktop, under every window: the time, FRIDAY (ask from
-// here; the last answer; standing tasks), the computer (CPU and memory) and
-// what's playing. Each leans toward the pointer and can be dragged anywhere.
+// here; the last answer; standing tasks), the computer (CPU and memory; off
+// unless turned on, the bar shows both) and what's playing. Each leans toward
+// the pointer and can be dragged anywhere.
 // friday feature desktop-widgets off hides them.
 PanelWindow {
   id: desk
@@ -38,7 +39,7 @@ PanelWindow {
   mask: Region {
     Region { item: clockCard }
     Region { item: fridayCard }
-    Region { item: systemCard }
+    Region { item: systemCard.visible ? systemCard : null }
     Region { item: mediaCard.visible ? mediaCard : null }
     Region { item: timerCard.visible ? timerCard : null }
   }
@@ -53,6 +54,7 @@ PanelWindow {
       id: clockCard
       key: "clock"
       homeX: 0.0; homeY: 0.92
+      chamfered: false
       color: "transparent"
       border.width: 0
       implicitWidth: clockCol.implicitWidth + 40
@@ -192,6 +194,7 @@ PanelWindow {
     // ---- The computer: CPU and memory, read every 5 s from /proc.
     DeskCard {
       id: systemCard
+      visible: Config.systemWidget
       key: "system"
       homeX: 1.0; homeY: 0.62
       width: sysRow.implicitWidth + 40
@@ -203,7 +206,7 @@ PanelWindow {
       FileView { id: stat; path: "/proc/stat" }
       FileView { id: meminfo; path: "/proc/meminfo" }
       Timer {
-        interval: 5000; running: desk.visible; repeat: true; triggeredOnStart: true
+        interval: 5000; running: desk.visible && Config.systemWidget; repeat: true; triggeredOnStart: true
         onTriggered: {
           stat.reload(); meminfo.reload();
           const f = (stat.text().split("\n")[0] || "").trim().split(/\s+/).slice(1).map(Number);

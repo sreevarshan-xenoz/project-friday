@@ -59,9 +59,15 @@ PanelWindow {
     id: pill
     anchors.fill: parent
     radius: Theme.round(height)
-    color: Theme.glass
-    border.width: 1
+    color: Theme.chamfer > 0 ? "transparent" : Theme.glass
+    border.width: Theme.chamfer > 0 ? 0 : 1
     border.color: Theme.glassEdge
+
+    ChamferShape {
+      anchors.fill: parent
+      visible: Theme.chamfer > 0
+      cut: Math.round(Theme.chamfer * 0.7)
+    }
     opacity: osd.shown ? 1 : 0
     scale: osd.shown ? 1 : 0.92
     Behavior on opacity { NumberAnimation { duration: Theme.fast } }
