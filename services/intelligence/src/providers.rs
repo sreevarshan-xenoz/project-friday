@@ -20,7 +20,7 @@ use crate::secrets::SecretsVault;
 /// [`crate::secrets::SecretsVault::seed_from_env`] to register production
 /// keys into the vault (so the egress gate can scan for them and nothing
 /// auto-prints them). Mirrors the provider-qual environment matrix.
-pub const PROVIDER_ENV_VARS: [(&str, &str); 20] = [
+pub const PROVIDER_ENV_VARS: [(&str, &str); 21] = [
     ("OMNIROUTE_API_KEY", "omniroute"),
     ("OPENROUTER_API_KEY", "openrouter"),
     ("GROQ_API_KEY", "groq"),
@@ -39,6 +39,7 @@ pub const PROVIDER_ENV_VARS: [(&str, &str); 20] = [
     ("ZHIPU_API_KEY", "zhipu"),
     ("RUNCRATE_API_KEY", "runcrate"),
     ("AXFORGE_API_KEY", "axforge"),
+    ("EMPERO_API_KEY", "empero"),
     ("FREEINFERENCE_API_KEY", "freeinference"),
     ("CUSTOM_API_KEY", "custom"),
 ];
@@ -2529,6 +2530,34 @@ impl InferenceFabric {
         true
     }
 
+    /// Pull Empero's public model list (no key needed for it) and register its
+    /// chat models. Returns `false` and keeps the existing models on any failure.
+    pub async fn refresh_empero_catalog(&mut self) -> bool {
+        self.refresh_empero_catalog_from(EMPERO_BASE_URL).await
+    }
+
+    async fn refresh_empero_catalog_from(&mut self, base_url: &str) -> bool {
+        if !self.providers.contains_key("empero") {
+            return false;
+        }
+        let json = match http_client().get(format!("{base_url}/models")).send().await {
+            Ok(res) if res.status().is_success() => match res.json::<serde_json::Value>().await {
+                Ok(j) => j,
+                Err(_) => return false,
+            },
+            _ => return false,
+        };
+        let fresh = empero_models(&json);
+        if fresh.is_empty() {
+            return false;
+        }
+        self.models.retain(|m| m.provider != "empero");
+        for m in fresh {
+            self.register_model(m);
+        }
+        true
+    }
+
     /// Pull Kilo's live catalog and register its current free models
     /// (Kilo rotates free models, so static ids go stale). Works without a key.
     /// Returns `false` and keeps the existing models on any failure.
@@ -3878,6 +3907,26 @@ impl InferenceFabric {
             }
         }
 
+        // Empero (paid per token, bring your own key). Its catalog is pulled
+        // from the public /v1/models list at start-up (`refresh_empero_catalog`);
+        // this is the offline fallback.
+        if let Some(key) = std::env::var("EMPERO_API_KEY")
+            .ok()
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty())
+        {
+            fabric.register_provider(Box::new(OpenAiProvider {
+                name: "empero".to_string(),
+                base_url: EMPERO_BASE_URL.to_string(),
+                api_key: key,
+            }));
+            if !registry_loaded {
+                for m in empero_static_models() {
+                    fabric.register_model(m);
+                }
+            }
+        }
+
         // Local Ollama (always probed, so not a choice the user made).
         // When `free-training-ok` is on, keyless free cloud providers go first
         // in the automatic order, ahead of the blind local probe.
@@ -4505,10 +4554,124 @@ pub fn kilo_free_models(catalog: &serde_json::Value) -> Vec<ModelInfo> {
     kilo_free_models_for(catalog, false)
 }
 
-/// Whether a model is training-class (`kilo-auto/free` or `stealth/*`),
-/// allowed only while `free_training_choice().allowed()` is true.
+/// Whether a model is training-class (`kilo-auto/free`, `stealth/*` or one of
+/// Empero's free models), allowed only while `free_training_choice().allowed()`
+/// is true.
 pub fn is_training_class_model(id: &str) -> bool {
-    id == "kilo-auto/free" || id.starts_with("stealth/")
+    id == "kilo-auto/free"
+        || id.starts_with("stealth/")
+        || id == EMPERO_STEALTH_MODEL
+        || EMPERO_FREE_IDS.lock().unwrap().iter().any(|f| f == id)
+}
+
+/// Empero's OpenAI-compatible base URL (its public model list is `/models`).
+pub const EMPERO_BASE_URL: &str = "https://api.empero.org/v1";
+
+/// Empero's free "stealth model", training-class even before the catalog loads.
+const EMPERO_STEALTH_MODEL: &str = "empero/otter-alpha";
+
+/// Ids of Empero models the live catalog prices at 0 and 0: training-class.
+static EMPERO_FREE_IDS: std::sync::LazyLock<Mutex<Vec<String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// One chat model from Empero's `/v1/models` list.
+#[derive(Debug, Clone)]
+pub struct EmperoModel {
+    pub info: ModelInfo,
+    /// Both prices are "0": offered only when free models may train.
+    pub free: bool,
+    /// USD per million tokens, parsed from the strings the list carries.
+    pub prompt_price: f64,
+    pub completion_price: f64,
+    /// Empero says it keeps nothing after the response.
+    pub zero_data_retention: bool,
+}
+
+/// Parse Empero's `/v1/models` list: chat models only (not speech).
+pub fn empero_catalog(catalog: &serde_json::Value) -> Vec<EmperoModel> {
+    let Some(data) = catalog.get("data").and_then(|d| d.as_array()) else {
+        return Vec::new();
+    };
+    let price = |m: &serde_json::Value, field: &str| -> Option<f64> {
+        let v = m.pointer(&format!("/pricing_per_million/{field}"))?;
+        v.as_str()
+            .and_then(|s| s.trim().parse().ok())
+            .or(v.as_f64())
+    };
+    data.iter()
+        .filter(|m| m.get("kind").and_then(|v| v.as_str()) == Some("chat"))
+        .filter_map(|m| {
+            let id = m
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|i| !i.is_empty())?;
+            let tools = m.get("supports_tools").and_then(|v| v.as_bool()) == Some(true);
+            let vision = m
+                .get("input_modalities")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| a.iter().any(|i| i.as_str() == Some("image")));
+            let mut caps = vec![ModelCapability::Json];
+            if tools {
+                caps.push(ModelCapability::Tools);
+            }
+            if vision {
+                caps.push(ModelCapability::Vision);
+            }
+            // An unparsable price is never taken for free.
+            let prompt_price = price(m, "prompt");
+            let completion_price = price(m, "completion");
+            Some(EmperoModel {
+                free: prompt_price == Some(0.0) && completion_price == Some(0.0),
+                prompt_price: prompt_price.unwrap_or(f64::NAN),
+                completion_price: completion_price.unwrap_or(f64::NAN),
+                zero_data_retention: m.get("zero_data_retention").and_then(|v| v.as_bool())
+                    == Some(true),
+                info: ModelInfo {
+                    id: id.to_string(),
+                    family: id.to_string(),
+                    provider: "empero".to_string(),
+                    latency_ms: 1200,
+                    reliability: 1.0,
+                    capabilities: caps,
+                    max_context: m
+                        .get("context_length")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(128_000) as usize,
+                    tier: None,
+                },
+            })
+        })
+        .collect()
+}
+
+/// The models to register from Empero's list. Free ones are marked
+/// training-class so the free-models-train gate covers them.
+pub fn empero_models(catalog: &serde_json::Value) -> Vec<ModelInfo> {
+    let all = empero_catalog(catalog);
+    let mut free = EMPERO_FREE_IDS.lock().unwrap();
+    for m in &all {
+        if m.free && !free.contains(&m.info.id) {
+            free.push(m.info.id.clone());
+        }
+    }
+    all.into_iter().map(|m| m.info).collect()
+}
+
+/// Offline fallback for Empero (checked against its public list 2026-12-08).
+pub fn empero_static_models() -> Vec<ModelInfo> {
+    ["empero/kojo", "deepseek/deepseek-v4-flash-0731"]
+        .iter()
+        .map(|id| ModelInfo {
+            id: id.to_string(),
+            family: id.to_string(),
+            provider: "empero".to_string(),
+            latency_ms: 1200,
+            reliability: 1.0,
+            capabilities: vec![ModelCapability::Json, ModelCapability::Tools],
+            max_context: 128_000,
+            tier: None,
+        })
+        .collect()
 }
 
 /// Like [`kilo_free_models`], but when `allow_training` is true, allows
@@ -8688,6 +8851,139 @@ mod tests {
             .select_candidates(RoutingMode::Quality)
             .iter()
             .any(|(m, _)| m.provider == "ollama-cloud"));
+    }
+
+    fn empero_list() -> serde_json::Value {
+        serde_json::json!({"object": "list", "data": [
+            {"id": "deepseek/deepseek-v4-flash-0731", "kind": "chat", "context_length": 1000000,
+             "max_output_tokens": 65536, "input_modalities": ["text", "image"],
+             "supports_tools": true, "supports_reasoning": true, "zero_data_retention": true,
+             "pricing_per_million": {"prompt": "0.14", "completion": "0.28"}},
+            {"id": "empero/otter-alpha", "kind": "chat", "context_length": 65536,
+             "input_modalities": ["text"], "supports_tools": true, "zero_data_retention": false,
+             "pricing_per_million": {"prompt": "0", "completion": "0"}},
+            {"id": "empero/free-looking-garbage", "kind": "chat", "context_length": 8192,
+             "input_modalities": ["text"], "supports_tools": false, "zero_data_retention": false,
+             "pricing_per_million": {"prompt": "0", "completion": "soon"}},
+            {"id": "empero/voice-1", "kind": "speech",
+             "pricing_per_million": {"prompt": "0", "completion": "0"}}
+        ]})
+    }
+
+    #[test]
+    fn empero_list_parsing_filters_prices_and_retention() {
+        let all = empero_catalog(&empero_list());
+        let ids: Vec<&str> = all.iter().map(|m| m.info.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "deepseek/deepseek-v4-flash-0731",
+                "empero/otter-alpha",
+                "empero/free-looking-garbage"
+            ],
+            "speech models are left out"
+        );
+        let paid = &all[0];
+        assert!(!paid.free && paid.zero_data_retention);
+        assert_eq!((paid.prompt_price, paid.completion_price), (0.14, 0.28));
+        assert_eq!(paid.info.max_context, 1_000_000);
+        assert!(paid.info.capabilities.contains(&ModelCapability::Tools));
+        assert!(paid.info.capabilities.contains(&ModelCapability::Vision));
+        let free = &all[1];
+        assert!(free.free && !free.zero_data_retention);
+        assert!(!free.info.capabilities.contains(&ModelCapability::Vision));
+        // A price that is not a number is never taken for free.
+        assert!(!all[2].free);
+        assert!(!all[2].info.capabilities.contains(&ModelCapability::Tools));
+        assert!(empero_catalog(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn empero_free_models_are_training_class_and_paid_ones_are_not() {
+        let infos = empero_models(&empero_list());
+        assert_eq!(infos.len(), 3);
+        assert!(is_training_class_model("empero/otter-alpha"));
+        assert!(!is_training_class_model("deepseek/deepseek-v4-flash-0731"));
+        assert!(!is_training_class_model("empero/free-looking-garbage"));
+        // A free model the catalog adds later is covered too.
+        empero_models(&serde_json::json!({"data": [{
+            "id": "empero/test-free-new", "kind": "chat",
+            "pricing_per_million": {"prompt": "0", "completion": "0"}}]}));
+        assert!(is_training_class_model("empero/test-free-new"));
+    }
+
+    #[test]
+    fn empero_key_registers_a_paid_provider() {
+        let _lock = super::test_env_lock();
+        let _guard = EnvVarGuard("EMPERO_API_KEY");
+        std::env::remove_var("EMPERO_API_KEY");
+        assert!(!super::default_from_env_isolated()
+            .providers
+            .contains_key("empero"));
+        std::env::set_var("EMPERO_API_KEY", "   ");
+        assert!(!super::default_from_env_isolated()
+            .providers
+            .contains_key("empero"));
+
+        std::env::set_var("EMPERO_API_KEY", "empero-test-key");
+        let fabric = super::default_from_env_isolated();
+        assert!(fabric.providers.contains_key("empero"));
+        assert!(fabric
+            .models
+            .iter()
+            .any(|m| m.provider == "empero" && m.id == "empero/kojo"));
+        assert!(!PUBLIC_TIER_PROVIDERS.contains(&"empero"));
+        assert!(!is_free_provider("empero"));
+        assert!(fabric.user_providers().contains(&"empero".to_string()));
+        // Paid: not in the free budget, in the bounded one.
+        assert!(!fabric
+            .select_for(&RequestRequirements::default())
+            .iter()
+            .any(|(m, _)| m.provider == "empero"));
+        assert!(fabric
+            .select_for(&RequestRequirements {
+                budget: Budget::Bounded,
+                ..RequestRequirements::default()
+            })
+            .iter()
+            .any(|(m, _)| m.provider == "empero"));
+        // Private mode never uses it.
+        let private = super::default_from_env_isolated().with_private_mode(true);
+        assert!(!private
+            .select_for(&RequestRequirements {
+                budget: Budget::Bounded,
+                privacy: Preference::Required,
+                ..RequestRequirements::default()
+            })
+            .iter()
+            .any(|(m, _)| m.provider == "empero"));
+    }
+
+    #[tokio::test]
+    async fn empero_catalog_refresh_replaces_the_fallback_models() {
+        let _lock = super::test_env_lock();
+        let _guard = EnvVarGuard("EMPERO_API_KEY");
+        std::env::set_var("EMPERO_API_KEY", "empero-test-key");
+        let mut fabric = super::default_from_env_isolated();
+        drop(_lock);
+        let base = serve_once("application/json", empero_list().to_string()).await;
+        assert!(fabric.refresh_empero_catalog_from(&base).await);
+        let ids: Vec<&str> = fabric
+            .models
+            .iter()
+            .filter(|m| m.provider == "empero")
+            .map(|m| m.id.as_str())
+            .collect();
+        assert!(ids.contains(&"empero/otter-alpha"));
+        assert!(!ids.contains(&"empero/kojo"));
+        assert!(!ids.contains(&"empero/voice-1"));
+        // An unreachable list keeps what is registered.
+        assert!(
+            !fabric
+                .refresh_empero_catalog_from("http://127.0.0.1:1/v1")
+                .await
+        );
+        assert!(fabric.models.iter().any(|m| m.id == "empero/otter-alpha"));
     }
 
     #[test]

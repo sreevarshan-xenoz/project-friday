@@ -3085,6 +3085,10 @@ expect "--keep-others accepts ollama-cloud key" bash -c "echo ollama_key_123 | b
 contains "saves OLLAMA_API_KEY" "$(cat "$envf")" "OLLAMA_API_KEY=ollama_key_123"
 expect "--keep-others accepts sambanova key" bash -c "echo sn_key_12345 | bash '$F' setup-ai --keep-others sambanova"
 contains "saves SAMBANOVA_API_KEY" "$(cat "$envf")" "SAMBANOVA_API_KEY=sn_key_12345"
+expect "--keep-others accepts empero key" bash -c "echo emp_key_12345 | bash '$F' setup-ai --keep-others empero"
+contains "saves EMPERO_API_KEY" "$(cat "$envf")" "EMPERO_API_KEY=emp_key_12345"
+contains "setup-ai empero says its free models may train" "$(echo emp_key_12345 | bash "$F" setup-ai --keep-others empero 2>&1)" "free-models-train"
+refuse "empero is not a public free tier" bash "$F" free-tiers on empero --yes
 expect "--keep-others accepts cloudflare-workers-ai with an account id" bash -c "echo cf_$(printf 'y%.0s' $(seq 24)) | CLOUDFLARE_ACCOUNT_ID=0123456789abcdef bash '$F' setup-ai --keep-others cloudflare-workers-ai"
 contains "saves CLOUDFLARE_API_TOKEN" "$(cat "$envf")" "CLOUDFLARE_API_TOKEN=cf_yyyy"
 contains "saves CLOUDFLARE_ACCOUNT_ID" "$(cat "$envf")" "CLOUDFLARE_ACCOUNT_ID=0123456789abcdef"

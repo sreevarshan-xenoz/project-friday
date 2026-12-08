@@ -826,6 +826,7 @@ step_ai() {
     "NVIDIA NIM (vision)" \
     "Runcrate (six free models weekly, GitHub sign-in)" \
     "AxForge (3M free tokens a month, keeps nothing)" \
+    "Empero (paid per token, no screen context)" \
     "OpenRouter (many models, no screen context)" \
     "Cerebras (fast, no screen context)" \
     "Local AI (on this computer: private, works offline)") || choices=""
@@ -842,6 +843,7 @@ step_ai() {
       "NVIDIA NIM"*)    id=nvidia-nim ;;
       "Runcrate"*)      id=runcrate ;;
       "AxForge"*)       id=axforge ;;
+      "Empero"*)        id=empero ;;
       "OpenRouter"*)    id=openrouter ;;
       "Cerebras"*)      id=cerebras ;;
       "Local AI"*)      want_local=true; continue ;;

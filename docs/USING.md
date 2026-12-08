@@ -131,6 +131,16 @@ has no free tier: it costs money per token on the person's own key, and Ollama
 says it keeps no prompt content (zero data retention). It is off unless the key
 is set.
 
+## Empero
+
+Empero (`friday setup-ai empero`, using your own `EMPERO_API_KEY`) is paid per
+token on the person's own key, so it counts toward `friday limit`. FRIDAY reads
+its chat models from Empero's public list (api.empero.org/v1/models). Its
+free models (priced at 0) are treated like Kilo's stealth models: they may
+train on what is sent, so they are used only when you chose
+`friday free-models-train yes`. It never answers in private mode, and it is
+not offered screen context (no vision tier).
+
 ## Public free models
 
 Groq, Cerebras, SambaNova, Cloudflare Workers AI, Gemini, NVIDIA NIM and OpenRouter's free models give out free
