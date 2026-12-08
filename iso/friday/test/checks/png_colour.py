@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Count a colour's pixels in part of a PNG (grim output).
 
-Usage: png_colour.py <file.png> <#rrggbb> <top|bottom|x0,y0,x1,y1>
-  prints how many pixels of that colour are in the top or bottom half, or in
-  the box from (x0, y0) up to (x1, y1)
+Usage: png_colour.py <file.png> <#rrggbb> <top|bottom|ring|x0,y0,x1,y1> [tolerance]
+  prints how many pixels of that colour are in the top or bottom half, in
+  the box from (x0, y0) up to (x1, y1), or in the aperture bar's workspace
+  ring (the box at the left end of the middle capsule, found from the first
+  non-black pixel on the capsule's middle row; the capsule grows both ways
+  with the island, so the ring's place moves)
 
 Standard library only (the checks run on a bare Arch image): 8-bit RGB or
 RGBA, non-interlaced, the PNG filters 0-4. A pixel counts when each channel
-is within 3 of the colour.
+is within the tolerance (default 3) of the colour.
 """
 
 import struct
@@ -62,7 +65,7 @@ def pixels(path: str) -> tuple[int, int, int, bytes]:
     return width, height, bpp, bytes(out)
 
 
-def count(path: str, colour: str, area: str) -> int:
+def count(path: str, colour: str, area: str, tol: int = 3) -> int:
     width, height, bpp, px = pixels(path)
     want = bytes.fromhex(colour.lstrip("#"))
     x0, x1 = 0, width
@@ -70,6 +73,12 @@ def count(path: str, colour: str, area: str) -> int:
         y0, y1 = 0, height // 2
     elif area == "bottom":
         y0, y1 = height // 2, height
+    elif area == "ring":
+        row = 31 * width * bpp
+        left = next(
+            (x for x in range(500, 800) if any(px[row + x * bpp + k] > 8 for k in range(3))), 0
+        )
+        x0, y0, x1, y1 = left + 12, 4, left + 58, 56
     else:
         x0, y0, x1, y1 = (int(v) for v in area.split(","))
         x1, y1 = min(x1, width), min(y1, height)
@@ -78,10 +87,12 @@ def count(path: str, colour: str, area: str) -> int:
         base = y * width * bpp
         for x in range(x0, x1):
             o = base + x * bpp
-            if all(abs(px[o + k] - want[k]) <= 3 for k in range(3)):
+            if all(abs(px[o + k] - want[k]) <= tol for k in range(3)):
                 n += 1
     return n
 
 
 if __name__ == "__main__":
-    print(count(sys.argv[1], sys.argv[2], sys.argv[3]))
+    print(
+        count(sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 3)
+    )
