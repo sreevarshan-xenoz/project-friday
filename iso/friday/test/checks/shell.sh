@@ -428,6 +428,34 @@ if need python3; then
     else fail "something is drawn where the CPU and memory rings were (${k} of 83600 px bare)"; fi
   fi
 fi
+# Blade gauges: with the desktop CPU and memory rings turned on, the aperture
+# style draws them as iris blades (the switch blade-gauges), tinted with the
+# accent (CPU) and the signal colour (memory); off, they are the plain rings,
+# a track in the overlay colour. A third shot in the lean style keeps the plain
+# rings. Boxes cover the widget's place at the right of the 1600x900 screen.
+if need python3; then
+  printf '{ "style": "aperture", "palette": "core", "systemWidget": true }\n' >"$HOME/.config/friday/shell.json"
+  sleep 8
+  timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true; sleep 1
+  grim "$W/blades-on.png" 2>/dev/null || true
+  printf 'blade-gauges\n' >"$HOME/.config/friday/features-off"
+  sleep 6
+  timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true; sleep 1
+  grim "$W/blades-off.png" 2>/dev/null || true
+  rm -f "$HOME/.config/friday/features-off"
+  printf '{ "style": "lean", "palette": "core", "systemWidget": true }\n' >"$HOME/.config/friday/shell.json"
+  sleep 6
+  timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true; sleep 1
+  grim "$W/blades-lean.png" 2>/dev/null || true
+  if [[ -s "$W/blades-on.png" && -s "$W/blades-off.png" && -s "$W/blades-lean.png" ]]; then
+    box="1330,490,1565,620"
+    a_on=$(pc "$W/blades-on.png" "#d42d51" "$box" 95); a_off=$(pc "$W/blades-off.png" "#d42d51" "$box" 95)
+    a_lean=$(pc "$W/blades-lean.png" "#d42d51" "$box" 95)
+    (( a_on > 600 )) && pass "blade gauges: the CPU iris is drawn in the accent (${a_on} px)" || fail "blade gauges: no accent blades (${a_on} px)"
+    (( a_off < a_on / 2 )) && pass "blade gauges: switched off, the plain rings replace them (${a_off} px of accent)" || fail "blade gauges: switch off still shows blades (${a_off} px vs ${a_on})"
+    (( a_lean < a_on / 3 )) && pass "blade gauges: other styles keep the plain rings (${a_lean} px of accent)" || fail "blade gauges: the lean style shows blades (${a_lean} px vs ${a_on})"
+  else fail "blade gauges: no screenshots (see $W/friday.log)"; fi
+fi
 # Every style with a palette, switched live through shell.json as the Look
 # picker does: the bar, the FRIDAY drawer and the control drawer each time.
 mkdir -p "$HOME/.config/friday"

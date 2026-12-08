@@ -251,8 +251,13 @@ PanelWindow {
         id: sysRow
         x: 20; y: 18
         spacing: 18
-        Ring { value: systemCard.cpu; label: "CPU"; tint: Theme.accent }
-        Ring { value: systemCard.mem; label: "Memory"; tint: Theme.signal }
+        // Aperture style: iris blades that open with load (switch blade-gauges);
+        // every other style, or the switch off, keeps the plain rings.
+        readonly property bool blades: Theme.aperture && Config.featureOn("blade-gauges")
+        Ring { visible: !sysRow.blades; value: systemCard.cpu; label: "CPU"; tint: Theme.accent }
+        Ring { visible: !sysRow.blades; value: systemCard.mem; label: "Memory"; tint: Theme.signal }
+        BladeGauge { visible: sysRow.blades; value: systemCard.cpu; label: "CPU"; tint: Theme.accent }
+        BladeGauge { visible: sysRow.blades; value: systemCard.mem; label: "Memory"; tint: Theme.signal }
       }
     }
 
