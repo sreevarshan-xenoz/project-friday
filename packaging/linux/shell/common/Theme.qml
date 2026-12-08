@@ -393,6 +393,12 @@ Singleton {
   // For one-off durations that no fast/medium/slow fits: scaled, so motion
   // off makes them instant. (Loops don't use it; they don't run with motion off.)
   readonly property real speedScale: motion ? 1.0 : 0
+  // The aperture style's answer card and drawers unfold from the top centre
+  // (one scale and fade, unfoldMs long, both ways). Off with the switch
+  // card-unfold, with motion off, or on the low performance tier: then the
+  // card keeps its plain motion (instant with motion off).
+  readonly property bool unfold: aperture && motion && Perf.tier !== "low" && Config.featureOn("card-unfold")
+  readonly property int unfoldMs: fast + 40
   readonly property bool reduceMotion: !motion
   // Things that appear spring in: past their mark a little, then settle.
   readonly property int spring: motion ? Easing.OutBack : Easing.OutCubic

@@ -53,9 +53,10 @@ PanelWindow {
     anim.from = from;
     anim.to = to;
     const opening = from < 2 && to > from;
-    anim.easing.type = opening ? Theme.spring : to > from ? Theme.easing : Easing.OutQuart;
+    anim.easing.type = opening && !Theme.unfold ? Theme.spring : to > from ? Theme.easing : Easing.OutQuart;
     anim.easing.overshoot = 1.1;
-    anim.duration = opening ? Theme.slow : win.streaming ? Theme.fast : Theme.medium;
+    anim.duration = Theme.unfold && (opening || to < 2) ? Theme.unfoldMs
+      : opening ? Theme.slow : win.streaming ? Theme.fast : Theme.medium;
     anim.start();
   }
 
@@ -82,7 +83,13 @@ PanelWindow {
     Accessible.name: Answer.goal !== "" ? "FRIDAY: " + Answer.goal : "FRIDAY"
     Accessible.description: win.answering ? (Answer.ok ? "Answer ready" : "Something went wrong")
       : Answer.state === "listening" ? "Listening" : "Working"
-    opacity: Answer.visible ? 1 : Math.min(1, height / 40)
+    opacity: Theme.unfold ? unfolded : Answer.visible ? 1 : Math.min(1, height / 40)
+    // Aperture: 0 to 1 on open and back on close, driving a scale and fade
+    // from the top centre; it only moves when the card opens or closes.
+    property real unfolded: Answer.visible ? 1 : 0
+    Behavior on unfolded { NumberAnimation { duration: Theme.unfoldMs; easing.type: Theme.easing } }
+    transformOrigin: Item.Top
+    scale: Theme.unfold ? 0.92 + 0.08 * unfolded : 1
     property bool followUpOpen: false
     property bool memoriesOpen: false
     // The everyday chips show; the rest wait behind "More".

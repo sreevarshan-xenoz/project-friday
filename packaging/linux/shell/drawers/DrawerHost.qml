@@ -39,7 +39,7 @@ PanelWindow {
   // Quick and plain both ways: no overshoot on something opened this often.
   Behavior on reveal {
     NumberAnimation {
-      duration: host.current !== "" ? Theme.medium : Theme.motion ? Theme.fast + 40 : 0
+      duration: Theme.unfold ? Theme.unfoldMs : host.current !== "" ? Theme.medium : Theme.motion ? Theme.fast + 40 : 0
       easing.type: Theme.easing
     }
   }
@@ -104,7 +104,12 @@ PanelWindow {
     readonly property real side: Theme.floating ? Theme.barInset : Theme.statusline || Theme.taskbar ? Theme.gap : Theme.sharp ? 8 : -Theme.fillet
 
     width: bodyW + 2 * shoulder
-    height: bodyH * host.reveal
+    // Aperture: the card is full size and unfolds from the top centre (the
+    // ring) by scale and fade, so a toggle mid-way just reverses it.
+    height: Theme.unfold ? bodyH : bodyH * host.reveal
+    transformOrigin: Item.Top
+    scale: Theme.unfold ? 0.92 + 0.08 * host.reveal : 1
+    opacity: Theme.unfold ? host.reveal : 1
     // Rising from the dock, it grows upward from the host's bottom edge.
     y: Theme.barAtBottom ? host.height - height : 0
     // Ember: at a screen edge the outer shoulder is pushed off-screen, so the
@@ -148,7 +153,7 @@ PanelWindow {
     Item {
       id: content
       x: drawer.shoulder + Theme.pad
-      y: Theme.pad - (1 - host.reveal) * (Theme.barAtBottom ? -12 : 12)
+      y: Theme.pad - (Theme.unfold ? 0 : (1 - host.reveal) * (Theme.barAtBottom ? -12 : 12))
       width: Math.max(0, drawer.bodyW - 2 * Theme.pad)
       height: Math.max(0, drawer.bodyH - 2 * Theme.pad)
       opacity: Math.max(0, (host.reveal - 0.35) / 0.65) * host.swap

@@ -401,6 +401,48 @@ if need python3 && [[ -s "$W/living-idle.png" ]]; then
   (( n < acc + 30 && n > 40 )) && pass "aperture ring, switch off: working shows no arc, the ring stays readable (${n} px vs ${acc} idle)" || fail "aperture ring, switch off: ${n} px vs ${acc} idle"
   rm -f "$HOME/.config/friday/features-off"
 fi
+# The answer card unfolds from the ring (switch card-unfold). Only end states
+# are checked, never the middle of the motion: fully drawn after the open,
+# drawn at once with motion off, fully drawn with the switch off, and nothing
+# left over after a quick open-close-open or close.
+if need python3; then
+  uf_glass() { python3 "$(dirname "$0")/png_colour.py" "$1" "#0c0e11" "$2" 2>/dev/null || echo 0; }
+  uf_card() { # label png: the card's glass and its accent corner are drawn
+    local g a; g=$(uf_glass "$W/$2" "500,200,1100,340"); a=$(python3 "$(dirname "$0")/png_colour.py" "$W/$2" "#d42d51" "1085,60,1125,92" 2>/dev/null || echo 0)
+    (( g > 8000 && a > 15 )) && pass "card unfold, $1: the card is fully drawn (${g} px of glass, ${a} accent px)" || fail "card unfold, $1: the card is not fully drawn (${g} px of glass, ${a} accent px)"
+  }
+  uf_gone() { # label png: nothing of the card is left
+    local g; g=$(uf_glass "$W/$2" "500,60,1100,340")
+    (( g < 200 )) && pass "card unfold, $1: nothing is left drawn (${g} px of glass)" || fail "card unfold, $1: a half-open card is left (${g} px of glass)"
+  }
+  uf_present() { timeout 10 qs -p "$FS" ipc call answer present true "What's using my disk?" "$answer" "via OpenCode Zen · 1.4 s" "" "opencode/big-pickle" >/dev/null 2>&1 || true; }
+  timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true
+  uf_present; sleep 1.5; grim "$W/unfold-open.png" 2>/dev/null || true
+  uf_card "after opening" unfold-open.png
+  timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true; sleep 1.5; grim "$W/unfold-closed.png" 2>/dev/null || true
+  uf_gone "after closing" unfold-closed.png
+  uf_present; timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true; uf_present; sleep 1.5; grim "$W/unfold-reopen.png" 2>/dev/null || true
+  uf_card "closed then opened again at once" unfold-reopen.png
+  timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true
+  uf_present; timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true; sleep 1.5; grim "$W/unfold-quick-close.png" 2>/dev/null || true
+  uf_gone "opened and closed at once" unfold-quick-close.png
+  for _ in 1 2 3; do timeout 10 qs -p "$FS" ipc call shell open friday >/dev/null 2>&1 || true; timeout 10 qs -p "$FS" ipc call shell close >/dev/null 2>&1 || true; done
+  sleep 1.5; grim "$W/unfold-drawer-quick.png" 2>/dev/null || true
+  uf_gone "drawer opened and closed three times at once" unfold-drawer-quick.png
+  # Motion off: the card is there at once, not after a transition.
+  printf 'motion\n' >"$HOME/.config/friday/features-off"; sleep 6
+  uf_present; sleep 0.4; grim "$W/unfold-nomotion.png" 2>/dev/null || true
+  uf_card "motion off" unfold-nomotion.png
+  timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true; sleep 0.4; grim "$W/unfold-nomotion-closed.png" 2>/dev/null || true
+  uf_gone "motion off, closed" unfold-nomotion-closed.png
+  # Switch off: the card keeps its plain motion and still ends fully drawn.
+  printf 'card-unfold\n' >"$HOME/.config/friday/features-off"; sleep 6
+  uf_present; sleep 1.5; grim "$W/unfold-switch-off.png" 2>/dev/null || true
+  uf_card "switch off" unfold-switch-off.png
+  timeout 10 qs -p "$FS" ipc call answer dismiss >/dev/null 2>&1 || true; sleep 1.5; grim "$W/unfold-switch-off-closed.png" 2>/dev/null || true
+  uf_gone "switch off, closed" unfold-switch-off-closed.png
+  rm -f "$HOME/.config/friday/features-off"; sleep 6
+fi
 # Back to the mid-goal state the other checks expect.
 cp "$W/state-start.json" "$XDG_STATE_HOME/friday/state.json"
 # Restoring the mid-goal state brings the answer panel back over the top of the screen: dismiss it so the look loop screenshots are not covered.

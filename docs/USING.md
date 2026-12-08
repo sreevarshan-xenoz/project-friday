@@ -466,6 +466,7 @@ checks that everything is running; `friday report` writes a redacted bug report.
 `friday feature motion off` makes FRIDAY Shell change at once, with no sliding,
 springing or pulsing; `friday.nomotion` on the installer's boot line keeps its
 waiting screen still too.
+In the aperture look the answer card and the drawers unfold from the ring at the top centre in a short scale and fade; `friday feature card-unfold off` keeps their plain motion.
 
 ## Wallpaper engines
 
