@@ -77,8 +77,8 @@ STEPS = [
     (3, ENTER),  # desktop colours: FRIDAY Shell Core (default)
     (2, DOWN),
     (1, ENTER),  # window manager: niri
-    (2, DOWN * 2),
-    (1, ENTER),  # style: Island (after Lean, the default, and Ember)
+    (2, DOWN * 3),
+    (1, ENTER),  # style: Island (after Aperture, the default, Lean and Ember)
     (2, DOWN * 5 + ENTER),  # desktop pet: Nox (after Cookie, the default, and four more)
     (2, ENTER),  # login theme
     (

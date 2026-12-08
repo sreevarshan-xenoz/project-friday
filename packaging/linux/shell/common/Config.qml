@@ -9,7 +9,9 @@ import Quickshell.Io
 // default instead of erroring. Edits apply live.
 //
 //   {
-//     "style": "ember",         // "ember" (bar flush with the top edge),
+//     "style": "aperture",      // "aperture" (the default: a floating capsule at the
+//                               // top, the workspaces as the logo's blades, angled
+//                               // corners), "ember" (bar flush with the top edge),
 //                               // "lean" (the same bar; thin borders, small
 //                               // gaps, no blur), "island" (three floating
 //                               // pills), "dock" (a floating bar at the bottom)
@@ -50,11 +52,11 @@ Singleton {
   property var featuresOff: []
   function featureOn(name) { return !root.featuresOff.includes(name); }
 
-  readonly property var styles: ["ember", "lean", "island", "dock", "rail", "keystone", "orbit", "statusline", "glaze", "blade", "taskbar", "neon", "monolith"]
+  readonly property var styles: ["aperture", "ember", "lean", "island", "dock", "rail", "keystone", "orbit", "statusline", "glaze", "blade", "taskbar", "neon", "monolith"]
   // A style and palette that go together (Look > Presets, friday shell
   // preset); keep in step with the CLI's list.
   readonly property var presets: [
-    { name: "core", style: "ember", palette: "core" },
+    { name: "core", style: "aperture", palette: "core" },
     { name: "desk", style: "lean", palette: "walnut" },
     { name: "rose", style: "rail", palette: "rose" },
     { name: "nocturne", style: "island", palette: "nocturne" },
@@ -62,7 +64,7 @@ Singleton {
     { name: "neon", style: "neon", palette: "neon" }
   ]
   readonly property var palettes: ["core", "ember", "polar", "frost", "moss", "dawn", "walnut", "rose", "nocturne", "mauve", "neon", "contrast", "classic"]
-  readonly property string style: styles.includes(pick("style", "ember")) ? pick("style", "ember") : "ember"
+  readonly property string style: styles.includes(pick("style", "aperture")) ? pick("style", "aperture") : "aperture"
   readonly property string palette: pick("palette", "core") === "friday" ? "ember" : pick("palette", "core") === "omarchy" ? "classic" : pick("palette", "core")
   readonly property bool clock24h: pick("clock24h", true) === true
   readonly property int workspaces: Math.max(1, Math.min(10, Number(pick("workspaces", 5)) || 5))

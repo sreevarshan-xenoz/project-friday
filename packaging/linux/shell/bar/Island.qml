@@ -21,6 +21,9 @@ Item {
   required property string screenName
   // The bar flips the island to grow upward when it sits at the bottom.
   property bool growUp: false
+  // The aperture bar: the workspace ring stands where the orb is, so the idle
+  // face is the clock in bold and the short date.
+  property bool compact: false
 
   readonly property bool listening: Answer.state === "listening"
   readonly property bool working: Friday.mode === "working"
@@ -147,6 +150,7 @@ Item {
         id: idleRow
         spacing: 10
         Item {
+          visible: !island.compact
           implicitWidth: 18; implicitHeight: 18
           Orb { anchors.centerIn: parent; size: 18 }
           MouseArea {
@@ -156,10 +160,11 @@ Item {
           }
         }
         RollingText {
-          text: Qt.formatDateTime(time.date, Config.clock24h ? "ddd d MMM   HH:mm" : "ddd d MMM   h:mm AP")
+          text: Qt.formatDateTime(time.date, island.compact ? (Config.clock24h ? "HH:mm" : "h:mm AP")
+            : Config.clock24h ? "ddd d MMM   HH:mm" : "ddd d MMM   h:mm AP")
           family: Theme.mono
-          pixelSize: Theme.fontM
-          weight: Font.Medium
+          pixelSize: island.compact ? Theme.fontL : Theme.fontM
+          weight: island.compact ? Font.Bold : Font.Medium
           color: clockMouse.containsMouse || Shell.isOpen("calendar", island.screenName) ? Theme.accent : Theme.text
           SystemClock { id: time; precision: SystemClock.Minutes }
           MouseArea {
@@ -169,6 +174,12 @@ Item {
             cursorShape: Qt.PointingHandCursor
             onClicked: m => { ripple.burst(mapToItem(cap, m.x, m.y).x, mapToItem(cap, m.x, m.y).y); Shell.toggle("calendar", island.screenName); }
           }
+        }
+        Label {
+          visible: island.compact
+          text: Qt.formatDateTime(time.date, "ddd d MMM")
+          color: Theme.subtext
+          font.pixelSize: Theme.fontS
         }
         Label {
           visible: Friday.mode === "offline" || Friday.mode === "stopped"

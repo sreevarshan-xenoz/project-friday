@@ -262,7 +262,7 @@ Desktop & System Substrate:
   friday shell high-contrast [on|off]  The strongest text and edges, thick focus ring, no glass
   friday shell performance [auto|full|low]  How much the shell may spend: auto follows battery and weak hardware
   friday shell reduce-transparency [on|off]  Solid surfaces instead of glass
-  friday shell style [name]        Shell style: ember, lean, island, dock, rail, keystone, orbit, statusline, glaze, blade, taskbar, neon, monolith (lists without a name)
+  friday shell style [name]        Shell style: aperture, ember, lean, island, dock, rail, keystone, orbit, statusline, glaze, blade, taskbar, neon, monolith (lists without a name)
   friday shell preset [name]       A matched style and palette: core, desk, rose, nocturne, mauve, neon (mix them after)
   friday shell palette [name]      Shell colours: core, ember, polar, frost, moss, dawn, walnut, rose, nocturne, mauve, neon, contrast, classic
   friday shot [region|window|screen]  A screenshot, saved to Pictures/Screenshots and copied (Super+Shift+S)
@@ -299,9 +299,11 @@ HELP_EOF
 shell_window_look() {
   local conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json" style palette
   local gi go bs r accent outline
-  style=$(jq -r '.style // "ember"' "$conf" 2>/dev/null || echo ember)
+  style=$(jq -r '.style // "aperture"' "$conf" 2>/dev/null || echo aperture)
   palette=$(jq -r '.palette // "core"' "$conf" 2>/dev/null || echo core)
   case "$style" in
+    aperture) gi=5 go=10 bs=1 r=14 ;;
+    ember)  gi=5 go=10 bs=2 r=10 ;;
     lean)   gi=3 go=6 bs=1 r=6 ;;
     island) gi=6 go=14 bs=2 r=16 ;;
     dock)   gi=8 go=16 bs=1 r=20 ;;
@@ -314,7 +316,7 @@ shell_window_look() {
     taskbar) gi=5 go=10 bs=1 r=8 ;;
     neon)   gi=4 go=8 bs=1 r=2 ;;
     monolith) gi=4 go=8 bs=1 r=0 ;;
-    *)      style=ember gi=5 go=10 bs=2 r=10 ;;
+    *)      style=aperture gi=5 go=10 bs=1 r=14 ;;
   esac
   case "$palette" in
     ember)   accent=ff8f4c outline=323844 ;;
@@ -10944,10 +10946,10 @@ In three to five short lines say what you would look at, what you might change (
       preset)
         # A style and palette that go together (Look > Presets); either can be
         # changed on its own afterwards. Keep in step with Config.qml presets.
-        presets="core:ember:core desk:lean:walnut rose:rail:rose nocturne:island:nocturne mauve:ember:mauve neon:neon:neon"
+        presets="core:aperture:core desk:lean:walnut rose:rail:rose nocturne:island:nocturne mauve:ember:mauve neon:neon:neon"
         conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json"
         if [ -z "${2:-}" ]; then
-          cur="$(jq -r '"\(.style // "ember"):\(.palette // "core")"' "$conf" 2>/dev/null || echo ember:core)"
+          cur="$(jq -r '"\(.style // "aperture"):\(.palette // "core")"' "$conf" 2>/dev/null || echo aperture:core)"
           for p in $presets; do
             if [ "${p#*:}" = "$cur" ]; then echo "* ${p%%:*}"; else echo "  ${p%%:*}"; fi
           done
@@ -10965,13 +10967,13 @@ In three to five short lines say what you would look at, what you might change (
         # The look, as the control drawer's Look picker sets it: merged into
         # shell.json, which the shell applies live.
         key=$1; shift
-        if [ "$key" = style ]; then opts="ember lean island dock rail keystone orbit statusline glaze blade taskbar neon monolith"; else opts="core ember polar frost moss dawn walnut rose nocturne mauve neon contrast classic"; fi
+        if [ "$key" = style ]; then opts="aperture ember lean island dock rail keystone orbit statusline glaze blade taskbar neon monolith"; else opts="core ember polar frost moss dawn walnut rose nocturne mauve neon contrast classic"; fi
         conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json"
         cur=$(jq -r --arg k "$key" '.[$k] // empty' "$conf" 2>/dev/null || true)
         [ "$cur" = friday ] && cur=ember
         [ "$cur" = omarchy ] && cur=classic
         if [ -z "${1:-}" ] || [ "$1" = list ]; then
-          for o in $opts; do if [ "$o" = "${cur:-ember}" ]; then echo "* $o"; else echo "  $o"; fi; done
+          for o in $opts; do if [ "$o" = "${cur:-$([ "$key" = style ] && echo aperture || echo ember)}" ]; then echo "* $o"; else echo "  $o"; fi; done
           exit 0
         fi
         [ "$key" = palette ] && [ "$1" = omarchy ] && set -- classic

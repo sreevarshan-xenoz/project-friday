@@ -27,7 +27,7 @@ USERNAME="${USERNAME:-friday}"
 PASSWORD="${PASSWORD:-}"
 TIMEZONE="${TIMEZONE:-UTC}"
 THEME="${THEME:-FRIDAY Shell Core (obsidian and core red; the FRIDAY OS look)}"
-SHELL_STYLE="${SHELL_STYLE:-Lean (thin borders, small gaps, no blur; the FRIDAY OS look)}"
+SHELL_STYLE="${SHELL_STYLE:-Aperture (a floating capsule at the top; workspaces as the logo blades)}"
 SHELL_PET="${SHELL_PET:-Cookie}"
 SESSION="${SESSION:-Hyprland (tiling, the FRIDAY OS default)}"
 SDDM_THEME="${SDDM_THEME:-SilentSDDM FRIDAY Edition (Deep Ice & Purple / Material You)}"
@@ -836,6 +836,8 @@ else
   WALLPAPER=$(arch-chroot /mnt readlink -f "$USER_HOME/.local/state/omarchy/current/background" 2>/dev/null || true)
   [[ -n $WALLPAPER && -f /mnt$WALLPAPER ]] || WALLPAPER=""
   case "$SHELL_STYLE" in
+    Aperture*) SHELL_STYLE_ID=aperture ;;
+    Ember*)  SHELL_STYLE_ID=ember ;;
     Island*) SHELL_STYLE_ID=island ;;
     Dock*)   SHELL_STYLE_ID=dock ;;
     Lean*)   SHELL_STYLE_ID=lean ;;
@@ -848,7 +850,7 @@ else
     Taskbar*) SHELL_STYLE_ID=taskbar ;;
     Neon*) SHELL_STYLE_ID=neon ;;
     Monolith*) SHELL_STYLE_ID=monolith ;;
-    *)       SHELL_STYLE_ID=ember ;;
+    *)       SHELL_STYLE_ID=aperture ;;
   esac
   case "$SHELL_PET" in
     "No pet"*) SHELL_PET_ID=off ;;

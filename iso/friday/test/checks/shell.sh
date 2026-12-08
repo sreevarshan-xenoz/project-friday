@@ -86,11 +86,11 @@ if notify; then pass "notification accepted by FRIDAY Shell"; sleep 2
 else skip "notification popup (no D-Bus session; run under dbus-run-session)"; fi
 grim "$W/friday-bar.png" 2>/dev/null || true
 # Workspaces off Hyprland come from the ext-workspace protocol (as on niri):
-# sway has it, so its active workspace shows as a core-red pill (the default palette) by the launcher.
+# sway has it, so its active workspace shows as a core-red blade (the default palette) in the aperture ring.
 if [[ -s "$W/friday-bar.png" ]] && need python3; then
-  n=$(python3 "$(dirname "$0")/png_colour.py" "$W/friday-bar.png" "#d42d51" "36,6,120,30" 2>/dev/null || echo 0)
+  n=$(python3 "$(dirname "$0")/png_colour.py" "$W/friday-bar.png" "#d42d51" "668,8,734,44" 2>/dev/null || echo 0)
   if (( n > 40 )); then pass "workspaces show off Hyprland (ext-workspace, as on niri)"
-  else fail "no workspace pill off Hyprland ($n core-red px by the launcher)"; fi
+  else fail "no workspace pill off Hyprland ($n core-red px in the aperture ring)"; fi
 fi
 for d in friday control calendar launcher session; do
   if timeout 10 qs -p "$FS" ipc call shell open "$d" >/dev/null 2>&1; then
@@ -367,7 +367,7 @@ mkdir -p "$HOME/.config/friday"
 # dawn) over the headless output's black, with no blur here.
 declare -A look_bg=([core]=0c0e11 [ember]=090b0e [polar]=21252e [frost]=0a0e13 [moss]=0b0d0a [dawn]=c6c3be [walnut]=c2bdb1 [nocturne]=0f1021 [neon]=08090c)
 declare -A line_bg=([core]=181b21)
-for look in lean:core island:polar dock:frost lean:moss ember:dawn island:dawn dock:ember rail:core rail:dawn keystone:core keystone:dawn orbit:polar statusline:core glaze:frost blade:moss lean:walnut island:nocturne taskbar:core neon:neon neon:core monolith:core; do
+for look in aperture:core aperture:dawn lean:core island:polar dock:frost lean:moss ember:dawn island:dawn dock:ember rail:core rail:dawn keystone:core keystone:dawn orbit:polar statusline:core glaze:frost blade:moss lean:walnut island:nocturne taskbar:core neon:neon neon:core monolith:core; do
   style=${look%%:*} palette=${look##*:}
   # The dock and the shelf are on for these, so they load under every style.
   printf '{ "style": "%s", "palette": "%s", "dock": true, "dockApps": ["foot"], "shelf": true }\n' "$style" "$palette" >"$HOME/.config/friday/shell.json"
