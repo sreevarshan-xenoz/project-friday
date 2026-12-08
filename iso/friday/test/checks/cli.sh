@@ -4024,12 +4024,9 @@ contains "the bar gets frosted glass" "$(cat "$look")" 'namespace = "^friday-(ba
 if grep -qE 'friday-\.\*|\|desktop|\|corner|\|shelf|\|dock' "$look"; then fail "an always-up surface (desktop, corners, shelf, dock) is blurred: it keeps redrawing"
 else pass "the always-up surfaces aren't blurred (a blurred one keeps redrawing)"; fi
 contains "niri's windows get the look too (dock gaps)" "$(cat "$HOME/.config/friday/niri-look.kdl")" "gaps 16"
-# The retired "classic" and "omarchy" palettes are saved as core.
+# The retired "classic" palette is saved as core.
 "${sh_env[@]}" bash "$F" shell palette classic >/dev/null
 contains "the retired classic palette is saved as core" "$(cat "$HOME/.config/friday/shell.json")" '"palette": "core"'
-"${sh_env[@]}" bash "$F" shell palette frost >/dev/null
-"${sh_env[@]}" bash "$F" shell palette omarchy >/dev/null
-contains "the old omarchy palette name is saved as core" "$(cat "$HOME/.config/friday/shell.json")" '"palette": "core"'
 if "${sh_env[@]}" bash "$F" shell palette list | grep -q classic; then fail "classic is still in the palette list"; else pass "classic is no longer in the palette list"; fi
 # friday theme: terminal and tool colours from the palette, into a temp state dir.
 TH="$W/theme-home"; rm -rf "$TH"; mkdir -p "$TH/config/friday"
@@ -4052,7 +4049,13 @@ contains "the files follow it (dawn rust accent)" "$(cat "$td/kitty.conf")" "cur
 "${th_env[@]}" bash "$F" shell palette moss >/dev/null
 contains "friday shell palette re-applies the files" "$(cat "$td/colors.toml")" 'name = "moss"'
 refuse "theme set refuses an unknown palette" "${th_env[@]}" bash "$F" theme set nosuchpalette
-if find "$TH" -name '*omarchy*' | grep -q .; then fail "friday theme left Omarchy files"; else pass "friday theme touches nothing Omarchy"; fi
+if find "$TH" -name '*omarchy*' | grep -q .; then fail "friday theme left stray old-engine files"; else pass "friday theme writes only FRIDAY's own files"; fi
+# An unknown command (audio, menu and commands used to fall through to another tool) is a plain usage error.
+for c in audio menu commands; do
+  refuse "friday $c is an unknown command" bash "$F" "$c"
+done
+contains "an unknown command says so and points to --help" "$(bash "$F" menu 2>&1 || true)" "unknown command 'menu'"
+if bash "$F" --help | grep -qE 'omarchy|friday (audio|menu|commands)'; then fail "friday --help still lists substrate commands"; else pass "friday --help lists no substrate commands"; fi
 rm -f "$S/hyprctl"
 rm -f "$S/quickshell"
 # FRIDAY OS's own desktop: the wallpaper (swaybg), lock screen (hyprlock) and idle.

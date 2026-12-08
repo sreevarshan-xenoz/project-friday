@@ -51,10 +51,6 @@ _friday() {
     'shell:Run FRIDAY Shell or toggle one of its drawers'
     'wallpaper:The desktop wallpaper (current|list|next|show|pick|engine|off|<image>)'
     'theme:Switch the desktop theme'
-    'bar:Configure the Quickshell bar'
-    'update:Update the system'
-    'menu:Launch the system control menu'
-    'commands:List desktop substrate commands'
   )
 
   if (( CURRENT == 2 )); then

@@ -21,7 +21,7 @@
 //! On a Windows dev host the collector runs against a
 //! [`FakeCommandRunner`](crate::command::FakeCommandRunner); the real
 //! [`RealCommandRunner`](crate::command::RealCommandRunner) is qualified on the
-//! Omarchy target in R5-2-5-4.
+//! Linux target in R5-2-5-4.
 
 use friday_intelligence::ContextChannel;
 

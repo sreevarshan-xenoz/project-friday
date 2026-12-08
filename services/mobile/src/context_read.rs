@@ -470,7 +470,7 @@ impl std::fmt::Display for ContextReadError {
 /// Screen yields raw PNG bytes; base64-encoding them lets the real (text/vision)
 /// provider seam receive the actual capture rather than an empty stub, while
 /// still passing through the string-based [`compose`] chain. Full image/vision
-/// delivery is qualified on the Omarchy target in R5-2-5-4.
+/// delivery is qualified on the Linux target in R5-2-5-4.
 fn screen_payload(captured: &CapturedContext) -> Result<String, ContextReadError> {
     match captured {
         CapturedContext::Image {
@@ -496,7 +496,7 @@ fn screen_payload(captured: &CapturedContext) -> Result<String, ContextReadError
 
 /// The explicit Screen context read: collector → ContextGate → EgressGate →
 /// provider. `C` is any [`CommandRunner`] (fake on Windows CI / `Real` on the
-/// Omarchy target); `P` is the provider seam.
+/// Linux target); `P` is the provider seam.
 #[derive(Clone)]
 pub struct ScreenReader<C, P>
 where
