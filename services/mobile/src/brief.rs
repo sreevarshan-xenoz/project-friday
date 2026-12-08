@@ -162,6 +162,24 @@ pub(crate) fn text_with(
     now: i64,
     evidence: bool,
 ) -> String {
+    text_with_quiet(
+        state_dir,
+        standing,
+        since,
+        now,
+        evidence,
+        crate::features::on("quiet-delivery"),
+    )
+}
+
+pub(crate) fn text_with_quiet(
+    state_dir: &Path,
+    standing: &Path,
+    since: i64,
+    now: i64,
+    evidence: bool,
+    quiet_delivery: bool,
+) -> String {
     let mut lines = Vec::new();
 
     if let Some(line) = crate::identity::note(state_dir, &crate::speech::voice_dir()) {
@@ -190,6 +208,12 @@ pub(crate) fn text_with(
             }
             _ => {}
         }
+    }
+
+    if let Some(line) =
+        crate::agent_runs::held_doubts_brief_line_with(state_dir, since, now, quiet_delivery)
+    {
+        lines.push(line);
     }
 
     if crate::features::on("ledger") {
@@ -419,16 +443,28 @@ pub(crate) fn daily_with(
     force: bool,
     evidence: bool,
 ) -> Option<String> {
+    daily_with_quiet(
+        state_dir,
+        now,
+        force,
+        evidence,
+        crate::features::on("quiet-delivery"),
+    )
+}
+
+pub(crate) fn daily_with_quiet(
+    state_dir: &Path,
+    now: i64,
+    force: bool,
+    evidence: bool,
+    quiet_delivery: bool,
+) -> Option<String> {
     let since = now - 86_400;
     let mut sections = Vec::new();
 
-    let ledger_entries = if crate::features::on("ledger") {
-        crate::ledger::unasked(state_dir, since)
-    } else {
-        Vec::new()
-    };
-    if !ledger_entries.is_empty() {
-        sections.push(crate::ledger::report(&ledger_entries, 1));
+    if crate::features::on("ledger") && !crate::ledger::unasked(state_dir, since).is_empty() {
+        let report = crate::ledger::report_in(state_dir, 1, now);
+        sections.push(crate::ledger::attach_undo_hints(state_dir, 1, now, &report));
     }
 
     let mut runs: Vec<Run> = crate::agent_runs::list(&state_dir.join("agents"));
@@ -439,7 +475,10 @@ pub(crate) fn daily_with(
         let who = r.agent.name();
         match r.status {
             Status::Done | Status::Failed if r.ended.is_some_and(|e| e >= since && e <= now) => {
-                if let Some(line) = format_agent_run_line(r, false, evidence) {
+                if let Some(mut line) = format_agent_run_line(r, false, evidence) {
+                    if crate::agent_runs::can_discard(&runs, r) {
+                        line.push_str(&format!(" (undo: friday agents discard {})", r.id));
+                    }
                     finished_or_failed.push(line);
                 }
             }
@@ -454,6 +493,12 @@ pub(crate) fn daily_with(
     }
     if !finished_or_failed.is_empty() {
         sections.push(finished_or_failed.join("\n"));
+    }
+
+    if let Some(line) =
+        crate::agent_runs::held_doubts_brief_line_with(state_dir, since, now, quiet_delivery)
+    {
+        sections.push(line);
     }
 
     let answers = std::fs::read_to_string(state_dir.join("answers.md")).unwrap_or_default();
@@ -828,6 +873,258 @@ mod tests {
         // Same day again: not asked a second time.
         let b2b = text(&d, &d.join("none.json"), day2 - 60, day2 + 60);
         assert!(!b2b.contains("A question, only if you want:"), "{b2b}");
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn brief_and_daily_surface_held_doubts_and_respect_switch() {
+        let d = dir("held-doubts");
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 6, 9, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp();
+        let standing = d.join("none.json");
+        let secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789ABCD";
+
+        // Old doubt (> 24h back) must not surface in today's brief or daily summary.
+        crate::agent_runs::record_held_doubt_with(
+            &d,
+            "opencode",
+            "old check",
+            "fetches from the web",
+            "quiet is on",
+            now - 2 * 86_400,
+            true,
+        );
+        crate::agent_runs::record_held_doubt_with(
+            &d,
+            "opencode",
+            &format!("curl https://example.com?token={secret}"),
+            "fetches from the web",
+            "on a call",
+            now - 600,
+            true,
+        );
+        crate::agent_runs::record_held_doubt_with(
+            &d,
+            "claude",
+            "Which license do you want?",
+            "has a question for you",
+            "it is your quiet hours",
+            now - 300,
+            true,
+        );
+
+        let b = text_with(&d, &standing, now - MAX_BACK, now, true);
+        assert!(b.contains("2 doubts held while quiet:"), "{b}");
+        assert!(b.contains("Which license do you want?"), "{b}");
+        assert!(b.contains("[secret masked]"), "{b}");
+        assert!(!b.contains(secret), "{b}");
+        assert!(!b.contains("old check"), "{b}");
+
+        let day = daily_with(&d, now, false, true).expect("daily summary with held doubts");
+        assert!(day.contains("2 doubts held while quiet:"), "{day}");
+        assert!(!day.contains(secret), "{day}");
+        assert!(!day.contains("old check"), "{day}");
+
+        // Switch off keeps old behaviour: held doubts are hidden in both brief and daily.
+        let b_off = text_with_quiet(&d, &standing, now - MAX_BACK, now, true, false);
+        assert!(!b_off.contains("held while quiet"), "{b_off}");
+        assert_eq!(daily_with_quiet(&d, now, false, true, false), None);
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn daily_report_matches_ledger_counts_and_attaches_undo_hints() {
+        let d = dir("daily-undo");
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 6, 18, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp();
+
+        // Empty day is skipped unless forced.
+        assert_eq!(daily_with_quiet(&d, now, false, true, true), None);
+
+        // Old ledger/undo activity (> 24h ago) still counts as an empty day.
+        let old_ts = chrono::DateTime::from_timestamp(now - 2 * 86_400, 0)
+            .unwrap()
+            .to_rfc3339();
+        crate::action_log::append(
+            &d,
+            &serde_json::json!({
+                "ts": old_ts,
+                "verb": "did_without_asking",
+                "tool": "terminal",
+                "action": "old mkdir"
+            }),
+        );
+        assert_eq!(daily_with_quiet(&d, now, false, true, true), None);
+        let _ = std::fs::remove_dir_all(&d);
+
+        // Clean state dir for today's activity with fake clock `now`.
+        let d = dir("daily-undo-active");
+        let undoable_file = d.join("kept.txt");
+        std::fs::write(&undoable_file, "before").unwrap();
+        let before1 = crate::file_undo::before_write(&d, &undoable_file).unwrap();
+        std::fs::write(&undoable_file, "after").unwrap();
+        let u1 = crate::file_undo::entry(&undoable_file, &before1).unwrap();
+        crate::desktop_tool::append_undo(&d, &u1);
+
+        // A second write whose file changed afterwards: no longer undoable.
+        let edited_file = d.join("edited.txt");
+        std::fs::write(&edited_file, "v1").unwrap();
+        let before2 = crate::file_undo::before_write(&d, &edited_file).unwrap();
+        std::fs::write(&edited_file, "v2").unwrap();
+        let u2 = crate::file_undo::entry(&edited_file, &before2).unwrap();
+        crate::desktop_tool::append_undo(&d, &u2);
+        std::fs::write(&edited_file, "user edit").unwrap();
+
+        let ts_at = |offset: i64| {
+            chrono::DateTime::from_timestamp(now - offset, 0)
+                .unwrap()
+                .to_rfc3339()
+        };
+        crate::action_log::append(
+            &d,
+            &serde_json::json!({
+                "ts": ts_at(3600),
+                "verb": "did_without_asking",
+                "tool": "filesystem.write",
+                "action": format!("write {}", undoable_file.display()),
+                "by": "secret goal text should not leak"
+            }),
+        );
+        crate::action_log::append(
+            &d,
+            &serde_json::json!({
+                "ts": ts_at(2400),
+                "verb": "did_without_asking",
+                "tool": "filesystem.write",
+                "action": format!("write {}", edited_file.display()),
+                "by": "your ask"
+            }),
+        );
+        crate::action_log::append(
+            &d,
+            &serde_json::json!({
+                "ts": ts_at(1800),
+                "verb": "did_without_asking",
+                "tool": "terminal",
+                "action": "rm-ish failed"
+            }),
+        );
+        crate::action_log::append(
+            &d,
+            &serde_json::json!({
+                "ts": ts_at(1800),
+                "verb": "did_not_complete",
+                "tool": "terminal",
+                "action": "rm-ish failed"
+            }),
+        );
+
+        // Agent runs: one with an active worktree, one failed with worktree,
+        // one without worktree, one whose worktree dir is already gone, and one
+        // whose worktree is still busy with a running follow-up.
+        let wt1 = d.join("worktrees/r1");
+        let wt2 = d.join("worktrees/r2");
+        let wt_busy = d.join("worktrees/r5");
+        let wt_gone = d.join("worktrees/r4");
+        std::fs::create_dir_all(&wt1).unwrap();
+        std::fs::create_dir_all(&wt2).unwrap();
+        std::fs::create_dir_all(&wt_busy).unwrap();
+
+        let write_run =
+            |id: &str, status: &str, ended: Option<i64>, wt: Option<&Path>, task: &str| {
+                let mut v = serde_json::json!({
+                    "id": id,
+                    "agent": "opencode",
+                    "folder": "/private/repo/secret-project",
+                    "request": format!("job {id}"),
+                    "task": task,
+                    "status": status,
+                    "started": now - 900,
+                    "summary": "Done."
+                });
+                if let Some(e) = ended {
+                    v["ended"] = serde_json::json!(e);
+                }
+                if let Some(w) = wt {
+                    v["worktree"] = serde_json::json!(w.display().to_string());
+                }
+                std::fs::write(d.join(format!("agents/{id}.json")), v.to_string()).unwrap();
+            };
+        write_run(
+            "r1",
+            "done",
+            Some(now - 600),
+            Some(&wt1),
+            "internal goal sk-secret1234567890abcd",
+        );
+        write_run("r2", "failed", Some(now - 500), Some(&wt2), "t");
+        write_run("r3", "done", Some(now - 400), None, "t");
+        write_run("r4", "done", Some(now - 300), Some(&wt_gone), "t");
+        write_run("r5", "done", Some(now - 200), Some(&wt_busy), "t");
+        write_run("r6", "running", None, Some(&wt_busy), "t");
+
+        let ledger = crate::ledger::report_in(&d, 1, now);
+        let ledger_header = ledger.lines().next().unwrap();
+        assert_eq!(
+            ledger_header,
+            "3 things done without asking in the last day, 1 failed, 1 can be undone:"
+        );
+
+        let report = daily_with_quiet(&d, now, false, true, true).expect("daily report");
+        assert!(report.contains(ledger_header), "{report}");
+        assert!(
+            !report.contains("secret goal text should not leak"),
+            "non-BY trigger text must not leak: {report}"
+        );
+        assert!(
+            !report.contains("/private/repo/secret-project"),
+            "agent folder path must not leak: {report}"
+        );
+        assert!(
+            !report.contains("sk-secret1234567890abcd"),
+            "agent task goal text must not leak: {report}"
+        );
+        assert!(
+            !report.contains(&wt1.display().to_string()),
+            "worktree path must not leak: {report}"
+        );
+
+        let kept_line = report
+            .lines()
+            .find(|l| l.contains("kept.txt"))
+            .expect("kept.txt line");
+        assert!(kept_line.contains("friday undo"), "{kept_line}");
+
+        let edited_line = report
+            .lines()
+            .find(|l| l.contains("edited.txt"))
+            .expect("edited.txt line");
+        assert!(!edited_line.contains("friday undo"), "{edited_line}");
+
+        let failed_line = report
+            .lines()
+            .find(|l| l.contains("rm-ish failed"))
+            .expect("failed line");
+        assert!(!failed_line.contains("friday undo"), "{failed_line}");
+
+        let r1_line = report.lines().find(|l| l.contains("\"job r1\"")).unwrap();
+        assert!(r1_line.contains("friday agents discard r1"), "{r1_line}");
+        let r2_line = report.lines().find(|l| l.contains("\"job r2\"")).unwrap();
+        assert!(r2_line.contains("friday agents discard r2"), "{r2_line}");
+        let r3_line = report.lines().find(|l| l.contains("\"job r3\"")).unwrap();
+        assert!(!r3_line.contains("friday agents discard"), "{r3_line}");
+        let r4_line = report.lines().find(|l| l.contains("\"job r4\"")).unwrap();
+        assert!(!r4_line.contains("friday agents discard"), "{r4_line}");
+        let r5_line = report.lines().find(|l| l.contains("\"job r5\"")).unwrap();
+        assert!(!r5_line.contains("friday agents discard"), "{r5_line}");
 
         let _ = std::fs::remove_dir_all(&d);
     }

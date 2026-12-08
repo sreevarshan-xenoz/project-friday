@@ -18,7 +18,10 @@ PanelWindow {
 
   required property ShellScreen modelData
   screen: modelData
+  // Step aside while the answer card is shown on this screen so it never
+  // overlaps the widgets (like Popups stepping aside for right-hand drawers).
   visible: Config.featureOn("desktop-widgets")
+    && !(Answer.visible && Shell.focusedScreen() === modelData.name)
 
   anchors { top: true; bottom: true; left: true; right: true }
   margins.top: Theme.barAtBottom ? 0 : Theme.barReach

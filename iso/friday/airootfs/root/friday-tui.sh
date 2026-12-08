@@ -253,6 +253,56 @@ FEAT_APPNAME="${FEAT_APPNAME:-true}"       # name the app a selection came from
 FEAT_SCREENTEXT="${FEAT_SCREENTEXT:-true}"  # send a window's text, not a screenshot
 FEAT_PHONE="${FEAT_PHONE:-true}"            # offer to pair a phone (FRIDAY Mobile) at first login
 
+# Accessibility (setup's ACCESSIBILITY step); the defaults change nothing.
+A11Y_TEXT_SIZE="${A11Y_TEXT_SIZE:-1}"            # shell.json textSize, 1 to 4
+A11Y_CONTRAST="${A11Y_CONTRAST:-false}"          # shell.json highContrast
+A11Y_TRANSPARENCY="${A11Y_TRANSPARENCY:-false}"  # shell.json reduceTransparency
+A11Y_MOTION="${A11Y_MOTION:-false}"              # true: the motion feature goes off
+A11Y_READER="${A11Y_READER:-false}"              # true: orca is installed
+
+# friday_write_access <config-dir>: the choices, where `friday shell text-size`,
+# `friday shell high-contrast`, `friday shell reduce-transparency` and
+# `friday feature motion off` put them. Only what differs from the defaults is
+# written, so a default install changes nothing.
+friday_write_access() {
+  local dir="$1" conf="$1/shell.json" tmp
+  local ts=1 hc=false rt=false
+  [[ "$A11Y_TEXT_SIZE" =~ ^[2-4]$ ]] && ts="$A11Y_TEXT_SIZE"
+  [[ "$A11Y_CONTRAST" == true ]] && hc=true
+  [[ "$A11Y_TRANSPARENCY" == true ]] && rt=true
+  if [[ "$ts" != 1 || "$hc" == true || "$rt" == true ]]; then
+    mkdir -p "$dir"
+    [[ -s "$conf" ]] || echo '{}' >"$conf"
+    tmp=$(mktemp "$conf.XXXXXX")
+    if jq --argjson ts "$ts" --argjson hc "$hc" --argjson rt "$rt" \
+        '(if $ts > 1 then .textSize = $ts else . end)
+         | (if $hc then .highContrast = true else . end)
+         | (if $rt then .reduceTransparency = true else . end)' "$conf" >"$tmp"; then
+      mv "$tmp" "$conf"
+    else
+      rm -f "$tmp"
+    fi
+  fi
+  if [[ "$A11Y_MOTION" == true ]]; then
+    mkdir -p "$dir"
+    grep -qx motion "$dir/features-off" 2>/dev/null || echo motion >>"$dir/features-off"
+  fi
+}
+
+# One line for the review screen.
+friday_access_label() {
+  local on=() sizes=("" "" "large text" "larger text" "largest text")
+  [[ "$A11Y_TEXT_SIZE" =~ ^[2-4]$ ]] && on+=("${sizes[$A11Y_TEXT_SIZE]}")
+  [[ $A11Y_CONTRAST == true ]] && on+=("high contrast")
+  [[ $A11Y_MOTION == true ]] && on+=("less motion")
+  [[ $A11Y_TRANSPARENCY == true ]] && on+=("less transparency")
+  [[ $A11Y_READER == true ]] && on+=("screen reader (Orca)")
+  if ((${#on[@]} == 0)); then echo "unchanged"; return; fi
+  local out="${on[0]}" item
+  for item in "${on[@]:1}"; do out+=", $item"; done
+  echo "$out"
+}
+
 # friday_write_features <config-dir>: the chosen settings, in the files the
 # `friday` CLI and the daemon already read. Only what differs from the
 # defaults is written, so a default install changes nothing.
@@ -269,6 +319,40 @@ friday_write_features() {
   )
   [[ "$FEAT_APPNAME" == true ]] || : >"$dir/no-app-context"
   [[ "$FEAT_PHONE" == true ]] || : >"$dir/no-phone-offer"
+}
+
+# Free AI models that may log/train on prompts: yes | no | later (stays unset).
+FRIDAY_FREE_TRAIN="${FRIDAY_FREE_TRAIN:-later}"
+
+friday_free_train_label() {
+  case "${FRIDAY_FREE_TRAIN:-later}" in
+    yes) echo "fast free models on (may train on prompts)" ;;
+    no)  echo "named free models only" ;;
+    *)   echo "decide later (unset)" ;;
+  esac
+}
+
+# friday_apply_free_train <mnt-root> <username> <user-home>:
+# Runs `friday free-models-train yes|no` inside the installed root as the new
+# user, never on the live ISO's own profile. "later" leaves the choice unset.
+friday_apply_free_train() {
+  local mnt="$1" user="$2" home="$3" choice="${FRIDAY_FREE_TRAIN:-later}"
+  case "$choice" in
+    yes|no) ;;
+    later|"") return 0 ;;
+    *) echo "warning: ignoring unknown FRIDAY_FREE_TRAIN='$choice' (expected yes, no or later)" >&2; return 0 ;;
+  esac
+  mkdir -p "$mnt$home/.config/friday"
+  if [[ "$user" != root ]]; then
+    arch-chroot "$mnt" chown -R "$user:$user" "$home/.config/friday"
+    arch-chroot "$mnt" runuser -u "$user" -- env HOME="$home" XDG_CONFIG_HOME="$home/.config" \
+      friday free-models-train "$choice" >/dev/null \
+      || echo "warning: could not save free-models-train=$choice (run friday free-models-train $choice after login)" >&2
+  else
+    arch-chroot "$mnt" env HOME="$home" XDG_CONFIG_HOME="$home/.config" \
+      friday free-models-train "$choice" >/dev/null \
+      || echo "warning: could not save free-models-train=$choice (run friday free-models-train $choice after login)" >&2
+  fi
 }
 
 # --- validators (pure; unit-testable) -------------------------------------

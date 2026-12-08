@@ -100,6 +100,15 @@ impl CommandGateway {
                 if let Some(avoid) = cmd.params.get("avoid").filter(|v| v.is_object()) {
                     payload["avoid"] = avoid.clone();
                 }
+                if let Some(cwd) = cmd
+                    .params
+                    .get("cwd")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    payload["cwd"] = json!(cwd);
+                }
                 let _ = self
                     .bus
                     .publish(Event::new("plan.goal", "mobile", payload))

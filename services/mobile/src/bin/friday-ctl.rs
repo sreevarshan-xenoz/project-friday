@@ -2064,15 +2064,28 @@ async fn main() -> std::process::ExitCode {
         }
         return std::process::ExitCode::SUCCESS;
     }
-    // What FRIDAY believes about your situation: `context [wrong <key>|pin <folder>|off]`.
+    // What FRIDAY believes about your situation:
+    // `context [wrong <key>|not-now <key>|pin <folder|off>|pin-task <text|off>]`.
     // The other forms (`context screen ...`, `context text ...`) are the ask's own.
     if raw.first().map(String::as_str) == Some("context")
         && matches!(
             raw.get(1).map(String::as_str),
-            None | Some("wrong") | Some("pin")
+            None | Some("wrong") | Some("not-now") | Some("pin") | Some("pin-task")
         )
     {
         return context_cmd(&raw[1..]);
+    }
+    // Per-project decisions journal:
+    // `decisions remember "<text>" [--project <folder>] [--supersedes d-N]`
+    // `decisions list [--project <folder>] [--all]`
+    // `decisions revoke d-N [--project <folder>]`
+    if raw.first().map(String::as_str) == Some("decisions") {
+        return decisions_cmd(&raw[1..]);
+    }
+    // Read-only project view ("where did we stop?"):
+    // `project view [--project <folder>]`
+    if raw.first().map(String::as_str) == Some("project") {
+        return project_cmd(&raw[1..]);
     }
     // Quiet hours: `quiet-hours <HH:MM-HH:MM>|off|status`; `quiet-learn on|dismiss`
     // counts one explicit act (counts only, never content).
@@ -2781,20 +2794,12 @@ async fn main() -> std::process::ExitCode {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|_| ShellState::default_path());
         let dir = state_path.parent().unwrap_or(std::path::Path::new("."));
-        let env_file = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
-            })
-            .map(|d| d.join("friday/friday.env"));
+        let env_file = friday_mobile::features::config_dir().join("friday.env");
         let env_private = std::env::var("FRIDAY_PRIVATE")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            || env_file.is_some_and(|p| {
-                std::fs::read_to_string(p).is_ok_and(|t| {
-                    t.lines()
-                        .any(|l| matches!(l.trim(), "FRIDAY_PRIVATE=1" | "FRIDAY_PRIVATE=true"))
-                })
+            || std::fs::read_to_string(env_file).is_ok_and(|t| {
+                t.lines()
+                    .any(|l| matches!(l.trim(), "FRIDAY_PRIVATE=1" | "FRIDAY_PRIVATE=true"))
             });
         return match friday_mobile::trace::from_state_dir(
             dir,
@@ -2882,6 +2887,19 @@ async fn main() -> std::process::ExitCode {
         let since = chrono::Utc::now().timestamp() - i64::from(days) * 86400;
         println!("{}", friday_mobile::usage::report(&log, since, days));
         return std::process::ExitCode::SUCCESS;
+    }
+    if raw.first().map(String::as_str) == Some("free-models-train") {
+        let dir = friday_mobile::features::config_dir();
+        let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
+        let (code, is_err, msg) = free_models_train_cmd_in(&dir, &var, &raw[1..]);
+        if !msg.is_empty() {
+            if is_err {
+                eprintln!("{msg}");
+            } else {
+                println!("{msg}");
+            }
+        }
+        return code;
     }
     // Another assistant's notes into memory.md: a preview first, --apply adds;
     // `memory refused` lists candidates FRIDAY chose not to keep.
@@ -3148,6 +3166,15 @@ async fn main() -> std::process::ExitCode {
     }
     if raw.first().map(String::as_str) == Some("check") {
         return run_check(&raw[1..]).await;
+    }
+    if raw.first().map(String::as_str) == Some("panic") {
+        return match raw.get(1).map(String::as_str) {
+            Some("drill") => run_panic_drill(&raw[2..]).await,
+            _ => {
+                eprintln!("usage: friday-ctl panic drill [--json]");
+                std::process::ExitCode::from(2)
+            }
+        };
     }
 
     // Resolve the daemon address + token, in precedence order: explicit CLI
@@ -3708,6 +3735,9 @@ async fn run(
                 return std::process::ExitCode::from(if json { 2 } else { 1 });
             }
             let mut p = serde_json::json!({ "goal": goal, "token": token });
+            if let Ok(cwd) = std::env::current_dir() {
+                p["cwd"] = serde_json::json!(cwd.to_string_lossy());
+            }
             if let Some(c) = confirm {
                 p["confirm"] = serde_json::json!(c);
             }
@@ -4319,48 +4349,684 @@ fn presence_cmd(args: &[String]) -> std::process::ExitCode {
 }
 
 fn context_cmd(args: &[String]) -> std::process::ExitCode {
-    use std::process::ExitCode;
-    if !friday_mobile::features::on("context-card") {
-        println!("The context card is turned off (friday feature context-card on).");
-        return ExitCode::SUCCESS;
-    }
     let state = friday_mobile::shell_state::ShellState::default_path();
     let dir = state.parent().unwrap_or(std::path::Path::new("."));
     let now = chrono::Local::now().timestamp();
+    let (code, is_err, msg) = context_cmd_in(
+        dir,
+        &friday_mobile::workspace::dir(),
+        args,
+        now,
+        friday_mobile::features::on("context-card"),
+    );
+    if is_err {
+        eprintln!("{msg}");
+    } else {
+        println!("{msg}");
+    }
+    code
+}
+
+fn context_cmd_in(
+    dir: &std::path::Path,
+    workspaces: &std::path::Path,
+    args: &[String],
+    now: i64,
+    enabled: bool,
+) -> (std::process::ExitCode, bool, String) {
+    use std::process::ExitCode;
+    if !enabled {
+        return (
+            ExitCode::SUCCESS,
+            false,
+            "The context card is turned off (friday feature context-card on).".into(),
+        );
+    }
     let done = |r: std::io::Result<()>, said: String| match r {
-        Ok(()) => {
-            println!("{said}");
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("Could not save that: {e}");
-            ExitCode::FAILURE
-        }
+        Ok(()) => (ExitCode::SUCCESS, false, said),
+        Err(e) => (ExitCode::FAILURE, true, format!("Could not save that: {e}")),
+    };
+    let mask = |s: &str| friday_goal_execution::mask_secrets(s.trim()).0;
+    let usage = || {
+        (
+            ExitCode::from(2),
+            true,
+            "Usage: friday context [wrong <app:name|project:name|task> | not-now <key> | pin <folder|off> | pin-task <text|off>]".into(),
+        )
     };
     match (args.first().map(String::as_str), args.get(1)) {
-        (Some("wrong"), Some(key)) => done(
-            friday_mobile::context_card::mark_wrong(dir, key, now),
-            format!("Noted: I will not use {key} for 30 days."),
-        ),
-        (Some("pin"), Some(f)) if f == "off" => done(
+        (Some("wrong"), Some(key)) if args.len() == 2 && !key.trim().is_empty() => {
+            let shown = mask(key);
+            done(
+                friday_mobile::context_card::mark_wrong(dir, key, now),
+                format!("Noted: I will not use {shown} for 30 days."),
+            )
+        }
+        (Some("not-now"), Some(key)) if args.len() == 2 && !key.trim().is_empty() => {
+            let shown = mask(key);
+            done(
+                friday_mobile::context_card::snooze(dir, key, now),
+                format!("Noted: I will hide {shown} for 2 hours."),
+            )
+        }
+        (Some("pin"), Some(f)) if args.len() == 2 && f == "off" => done(
             friday_mobile::context_card::pin(dir, None),
             "Project pin removed.".into(),
         ),
-        (Some("pin"), Some(f)) => done(
-            friday_mobile::context_card::pin(dir, Some(f)),
-            format!("Project pinned to {f} (friday context pin off)."),
+        (Some("pin"), Some(f)) if args.len() == 2 && !f.trim().is_empty() => {
+            let shown = mask(f);
+            done(
+                friday_mobile::context_card::pin(dir, Some(f)),
+                format!("Project pinned to {shown} (friday context pin off)."),
+            )
+        }
+        (Some("pin-task"), Some(t)) if args.len() == 2 && t == "off" => done(
+            friday_mobile::context_card::pin_task(dir, None),
+            "Task pin removed.".into(),
         ),
-        (None, _) => {
-            println!(
-                "{}",
-                friday_mobile::context_card::render(dir, &friday_mobile::workspace::dir(), now)
+        (Some("pin-task"), _) if args.len() >= 2 => {
+            let raw_task = args[1..].join(" ");
+            if raw_task.trim().is_empty() {
+                return usage();
+            }
+            let r = friday_mobile::context_card::pin_task(dir, Some(&raw_task));
+            let shown =
+                friday_mobile::context_card::pinned_task(dir).unwrap_or_else(|| mask(&raw_task));
+            done(
+                r,
+                format!("Task pinned to {shown} (friday context pin-task off)."),
+            )
+        }
+        (None, _) => (
+            ExitCode::SUCCESS,
+            false,
+            friday_mobile::context_card::render(dir, workspaces, now),
+        ),
+        _ => usage(),
+    }
+}
+
+fn project_cmd(args: &[String]) -> std::process::ExitCode {
+    let state = friday_mobile::shell_state::ShellState::default_path();
+    let dir = state.parent().unwrap_or(std::path::Path::new("."));
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let now = chrono::Local::now().timestamp();
+    let (code, is_err, msg) = project_cmd_in(
+        dir,
+        &friday_mobile::workspace::dir(),
+        &cwd,
+        args,
+        now,
+        friday_mobile::features::on(friday_mobile::decisions::FEATURE),
+    );
+    if is_err {
+        eprintln!("{msg}");
+    } else {
+        println!("{msg}");
+    }
+    code
+}
+
+fn project_cmd_in(
+    dir: &std::path::Path,
+    workspaces: &std::path::Path,
+    cwd: &std::path::Path,
+    args: &[String],
+    now: i64,
+    enabled: bool,
+) -> (std::process::ExitCode, bool, String) {
+    use std::process::ExitCode;
+
+    if !enabled {
+        return (
+            ExitCode::SUCCESS,
+            false,
+            "Project view is turned off (friday feature decisions on).".into(),
+        );
+    }
+    let usage = || {
+        (
+            ExitCode::from(2),
+            true,
+            "Usage: friday project view [--project <folder>]".into(),
+        )
+    };
+    if args.first().map(String::as_str) != Some("view") {
+        return usage();
+    }
+    let mut project_arg: Option<String> = None;
+    let mut i = 1;
+    while i < args.len() {
+        match take_flag_value(args, &mut i, "--project") {
+            Ok(Some(v)) => {
+                project_arg = Some(v.to_string());
+                i += 1;
+            }
+            Ok(None) => return usage(),
+            Err(e) => return (ExitCode::from(2), true, e),
+        }
+    }
+    let folder =
+        match friday_mobile::project::resolve_arg(dir, workspaces, cwd, project_arg.as_deref()) {
+            Ok(f) => f,
+            Err(msg) => return (ExitCode::FAILURE, true, msg),
+        };
+    let pv = friday_mobile::project::view(dir, workspaces, &folder, now);
+    (ExitCode::SUCCESS, false, pv.render())
+}
+
+fn decisions_cmd(args: &[String]) -> std::process::ExitCode {
+    let state = friday_mobile::shell_state::ShellState::default_path();
+    let dir = state.parent().unwrap_or(std::path::Path::new("."));
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let now = chrono::Local::now().timestamp();
+    let session_id = active_conversation_readonly(&state.with_file_name("conversation"), now_ms());
+    let (code, is_err, msg) = decisions_cmd_with(
+        dir,
+        &friday_mobile::workspace::dir(),
+        &cwd,
+        args,
+        now,
+        friday_mobile::features::on(friday_mobile::decisions::FEATURE),
+        friday_mobile::features::on(friday_mobile::decision_cards::FEATURE),
+        friday_mobile::decision_cards::is_private_mode(dir),
+        &session_id,
+    );
+    if is_err {
+        eprintln!("{msg}");
+    } else if !msg.is_empty() {
+        println!("{msg}");
+    }
+    code
+}
+
+fn active_conversation_readonly(path: &std::path::Path, now: u64) -> String {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| {
+            let (id, at) = text.trim().split_once(' ')?;
+            let at: u64 = at.parse().ok()?;
+            (now.saturating_sub(at) < CONVERSATION_IDLE_MS && !id.is_empty())
+                .then(|| id.to_string())
+        })
+        .unwrap_or_default()
+}
+
+fn take_flag_value<'a>(
+    args: &'a [String],
+    i: &mut usize,
+    flag: &str,
+) -> Result<Option<&'a str>, String> {
+    let cur = &args[*i];
+    if cur == flag {
+        let Some(val) = args.get(*i + 1) else {
+            return Err(format!("Missing value for {flag}."));
+        };
+        *i += 1;
+        Ok(Some(val.as_str()))
+    } else if let Some(val) = cur.strip_prefix(&format!("{flag}=")) {
+        Ok(Some(val))
+    } else {
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+fn decisions_cmd_in(
+    dir: &std::path::Path,
+    workspaces: &std::path::Path,
+    cwd: &std::path::Path,
+    args: &[String],
+    now: i64,
+    enabled: bool,
+) -> (std::process::ExitCode, bool, String) {
+    decisions_cmd_with(dir, workspaces, cwd, args, now, enabled, true, false, "")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decisions_cmd_with(
+    dir: &std::path::Path,
+    workspaces: &std::path::Path,
+    cwd: &std::path::Path,
+    args: &[String],
+    now: i64,
+    enabled: bool,
+    cards_on: bool,
+    private_mode: bool,
+    session_id: &str,
+) -> (std::process::ExitCode, bool, String) {
+    use friday_mobile::decision_cards as dc;
+    use friday_mobile::decisions as dec;
+    use std::process::ExitCode;
+
+    if !enabled {
+        if args.first().map(String::as_str) == Some("suggest") {
+            return (ExitCode::SUCCESS, false, String::new());
+        }
+        return (
+            ExitCode::SUCCESS,
+            false,
+            "The decisions journal is turned off (friday feature decisions on).".into(),
+        );
+    }
+
+    let usage = || {
+        (
+            ExitCode::from(2),
+            true,
+            "Usage: friday decisions remember \"<text>\" [--project <folder>] [--supersedes d-N] | list [--project <folder>] [--all] | revoke d-N [--project <folder>] | suggest \"<text>\" [--project <folder>] | accept <candidate-id> | dismiss <candidate-id>".into(),
+        )
+    };
+
+    let resolve_pid = |project_arg: Option<&str>| -> Result<(String, String), String> {
+        let folder = friday_mobile::project::resolve_arg(dir, workspaces, cwd, project_arg)?;
+        let folder_str = folder.to_string_lossy().into_owned();
+        let pid = dec::project_id(&folder)
+            .ok_or_else(|| format!("Cannot derive a project id from '{}'.", folder.display()))?;
+        let pname = friday_mobile::thoughts::project_name(&folder_str).to_string();
+        Ok((pid, pname))
+    };
+
+    match args.first().map(String::as_str) {
+        Some("remember") => {
+            let mut project_arg: Option<String> = None;
+            let mut supersedes: Option<String> = None;
+            let mut ask_id: Option<String> = None;
+            let mut words: Vec<String> = Vec::new();
+            let mut literal = false;
+            let mut i = 1;
+            while i < args.len() {
+                let a = &args[i];
+                if !literal && a == "--" {
+                    literal = true;
+                    i += 1;
+                    continue;
+                }
+                if !literal {
+                    match take_flag_value(args, &mut i, "--project") {
+                        Ok(Some(v)) => {
+                            project_arg = Some(v.to_string());
+                            i += 1;
+                            continue;
+                        }
+                        Ok(None) => {}
+                        Err(e) => return (ExitCode::from(2), true, e),
+                    }
+                    match take_flag_value(args, &mut i, "--supersedes") {
+                        Ok(Some(v)) => {
+                            supersedes = Some(v.to_string());
+                            i += 1;
+                            continue;
+                        }
+                        Ok(None) => {}
+                        Err(e) => return (ExitCode::from(2), true, e),
+                    }
+                    match take_flag_value(args, &mut i, "--ask-id") {
+                        Ok(Some(v)) => {
+                            ask_id = Some(v.to_string());
+                            i += 1;
+                            continue;
+                        }
+                        Ok(None) => {}
+                        Err(e) => return (ExitCode::from(2), true, e),
+                    }
+                    match take_flag_value(args, &mut i, "--source-ask") {
+                        Ok(Some(v)) => {
+                            ask_id = Some(v.to_string());
+                            i += 1;
+                            continue;
+                        }
+                        Ok(None) => {}
+                        Err(e) => return (ExitCode::from(2), true, e),
+                    }
+                    if a.starts_with('-') {
+                        return (ExitCode::from(2), true, format!("Unknown option: {a}"));
+                    }
+                }
+                words.push(a.clone());
+                i += 1;
+            }
+
+            let text = words.join(" ");
+            if text.trim().is_empty() {
+                return usage();
+            }
+
+            let (pid, pname) = match resolve_pid(project_arg.as_deref()) {
+                Ok(pair) => pair,
+                Err(msg) => return (ExitCode::FAILURE, true, msg),
+            };
+
+            match dec::remember_if_enabled(
+                dir,
+                &pid,
+                &text,
+                ask_id.as_deref(),
+                supersedes.as_deref(),
+                now,
+                enabled,
+            ) {
+                Ok(res) => {
+                    let mut lines = Vec::new();
+                    let head = if res.created {
+                        match res.decision.supersedes.as_deref() {
+                            Some(old) => format!(
+                                "Remembered {} for {} (supersedes {}): {}",
+                                res.decision.id, pname, old, res.decision.text
+                            ),
+                            None => format!(
+                                "Remembered {} for {}: {}",
+                                res.decision.id, pname, res.decision.text
+                            ),
+                        }
+                    } else {
+                        format!(
+                            "Already remembered {} for {}: {}",
+                            res.decision.id, pname, res.decision.text
+                        )
+                    };
+                    lines.push(head);
+                    if !res.related.is_empty() {
+                        lines.push(format!(
+                            "Related active decisions in {pname} (not superseded; pass --supersedes <id> to supersede):"
+                        ));
+                        for d in &res.related {
+                            lines.push(format!(
+                                "  {}  {}  ({}, {})",
+                                d.id,
+                                d.text,
+                                dec::format_age(d.age_secs),
+                                d.provenance
+                            ));
+                        }
+                    }
+                    (ExitCode::SUCCESS, false, lines.join("\n"))
+                }
+                Err(dec::DecisionError::Disabled) => (
+                    ExitCode::SUCCESS,
+                    false,
+                    "The decisions journal is turned off (friday feature decisions on).".into(),
+                ),
+                Err(e) => (ExitCode::FAILURE, true, format!("{e}")),
+            }
+        }
+        Some("list") => {
+            let mut project_arg: Option<String> = None;
+            let mut include_all = false;
+            let mut i = 1;
+            while i < args.len() {
+                let a = &args[i];
+                if a == "--all" {
+                    include_all = true;
+                    i += 1;
+                    continue;
+                }
+                match take_flag_value(args, &mut i, "--project") {
+                    Ok(Some(v)) => {
+                        project_arg = Some(v.to_string());
+                        i += 1;
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(e) => return (ExitCode::from(2), true, e),
+                }
+                return usage();
+            }
+
+            let (pid, pname) = match resolve_pid(project_arg.as_deref()) {
+                Ok(pair) => pair,
+                Err(msg) => return (ExitCode::FAILURE, true, msg),
+            };
+
+            match dec::list_if_enabled(dir, &pid, include_all, now, enabled) {
+                Ok(items) if items.is_empty() => {
+                    let msg = if include_all {
+                        format!("No decisions recorded for {pname}.")
+                    } else {
+                        format!("No active decisions for {pname}.")
+                    };
+                    (ExitCode::SUCCESS, false, msg)
+                }
+                Ok(items) => {
+                    let mut lines = vec![if include_all {
+                        format!("Decisions for {pname}:")
+                    } else {
+                        format!("Active decisions for {pname}:")
+                    }];
+                    for d in &items {
+                        let age = dec::format_age(d.age_secs);
+                        let mut status = Vec::new();
+                        if d.revoked {
+                            status.push("revoked".to_string());
+                        }
+                        if let Some(by) = &d.superseded_by {
+                            status.push(format!("superseded by {by}"));
+                        }
+                        if let Some(old) = &d.supersedes {
+                            status.push(format!("supersedes {old}"));
+                        }
+                        let suffix = if status.is_empty() {
+                            String::new()
+                        } else {
+                            format!("  [{}]", status.join(", "))
+                        };
+                        lines.push(format!(
+                            "  {}  {}  ({}, {}){}",
+                            d.id, d.text, age, d.provenance, suffix
+                        ));
+                    }
+                    (ExitCode::SUCCESS, false, lines.join("\n"))
+                }
+                Err(dec::DecisionError::Disabled) => (
+                    ExitCode::SUCCESS,
+                    false,
+                    "The decisions journal is turned off (friday feature decisions on).".into(),
+                ),
+                Err(e) => (ExitCode::FAILURE, true, format!("{e}")),
+            }
+        }
+        Some("revoke") => {
+            let mut project_arg: Option<String> = None;
+            let mut id_arg: Option<String> = None;
+            let mut i = 1;
+            while i < args.len() {
+                let a = &args[i];
+                match take_flag_value(args, &mut i, "--project") {
+                    Ok(Some(v)) => {
+                        project_arg = Some(v.to_string());
+                        i += 1;
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(e) => return (ExitCode::from(2), true, e),
+                }
+                if a.starts_with('-') || id_arg.is_some() {
+                    return usage();
+                }
+                id_arg = Some(a.clone());
+                i += 1;
+            }
+            let Some(id) = id_arg else {
+                return usage();
+            };
+
+            let (pid, pname) = match resolve_pid(project_arg.as_deref()) {
+                Ok(pair) => pair,
+                Err(msg) => return (ExitCode::FAILURE, true, msg),
+            };
+
+            match dec::revoke_if_enabled(dir, &pid, &id, now, enabled) {
+                Ok(res) if res.already_revoked => (
+                    ExitCode::SUCCESS,
+                    false,
+                    format!("Decision {} in {pname} is already revoked.", res.id),
+                ),
+                Ok(res) => (
+                    ExitCode::SUCCESS,
+                    false,
+                    format!("Revoked {} in {pname}.", res.id),
+                ),
+                Err(dec::DecisionError::Disabled) => (
+                    ExitCode::SUCCESS,
+                    false,
+                    "The decisions journal is turned off (friday feature decisions on).".into(),
+                ),
+                Err(e) => (ExitCode::FAILURE, true, format!("{e}")),
+            }
+        }
+        Some("suggest") => {
+            let mut project_arg: Option<String> = None;
+            let mut session_arg: Option<String> = None;
+            let mut words: Vec<String> = Vec::new();
+            let mut literal = false;
+            let mut i = 1;
+            while i < args.len() {
+                let a = &args[i];
+                if !literal && a == "--" {
+                    literal = true;
+                    i += 1;
+                    continue;
+                }
+                if !literal {
+                    match take_flag_value(args, &mut i, "--project") {
+                        Ok(Some(v)) => {
+                            project_arg = Some(v.to_string());
+                            i += 1;
+                            continue;
+                        }
+                        Ok(None) => {}
+                        Err(e) => return (ExitCode::from(2), true, e),
+                    }
+                    match take_flag_value(args, &mut i, "--session") {
+                        Ok(Some(v)) => {
+                            session_arg = Some(v.to_string());
+                            i += 1;
+                            continue;
+                        }
+                        Ok(None) => {}
+                        Err(e) => return (ExitCode::from(2), true, e),
+                    }
+                    if a.starts_with('-') {
+                        return (ExitCode::from(2), true, format!("Unknown option: {a}"));
+                    }
+                }
+                words.push(a.clone());
+                i += 1;
+            }
+
+            let text = words.join(" ");
+            if text.trim().is_empty() {
+                return usage();
+            }
+            if !cards_on {
+                return (ExitCode::SUCCESS, false, String::new());
+            }
+
+            let explicit = match project_arg.as_deref() {
+                Some(p) => match friday_mobile::project::resolve_arg(dir, workspaces, cwd, Some(p))
+                {
+                    Ok(folder) => Some(folder),
+                    Err(_) => return (ExitCode::SUCCESS, false, String::new()),
+                },
+                None => None,
+            };
+            let sess = session_arg.as_deref().unwrap_or(session_id);
+            let cand = dc::suggest_dry_run_in(
+                dir,
+                workspaces,
+                &text,
+                explicit.as_deref(),
+                Some(cwd),
+                sess,
+                private_mode,
+                now,
+                enabled,
+                cards_on,
             );
-            ExitCode::SUCCESS
+            (ExitCode::SUCCESS, false, cand.unwrap_or_default())
         }
-        _ => {
-            eprintln!("Usage: friday context [wrong <app:name|project:name> | pin <folder>|off]");
-            ExitCode::from(2)
+        Some("accept") => {
+            if !cards_on {
+                return (
+                    ExitCode::SUCCESS,
+                    false,
+                    "Decision cards are turned off (friday feature decision-cards on).".into(),
+                );
+            }
+            if args.len() != 2 || args[1].starts_with('-') {
+                return usage();
+            }
+            match dc::accept_if_enabled(dir, &args[1], now, enabled, cards_on) {
+                Ok(res) => {
+                    let mut lines = Vec::new();
+                    let head = if res.remember.created {
+                        format!(
+                            "Remembered {} for {}: {}",
+                            res.remember.decision.id, res.project_name, res.remember.decision.text
+                        )
+                    } else {
+                        format!(
+                            "Already remembered {} for {}: {}",
+                            res.remember.decision.id, res.project_name, res.remember.decision.text
+                        )
+                    };
+                    lines.push(head);
+                    if !res.remember.related.is_empty() {
+                        lines.push(format!(
+                            "Related active decisions in {} (not superseded; pass --supersedes <id> to supersede):",
+                            res.project_name
+                        ));
+                        for d in &res.remember.related {
+                            lines.push(format!(
+                                "  {}  {}  ({}, {})",
+                                d.id,
+                                d.text,
+                                dec::format_age(d.age_secs),
+                                d.provenance
+                            ));
+                        }
+                    }
+                    (ExitCode::SUCCESS, false, lines.join("\n"))
+                }
+                Err(dec::DecisionError::Disabled) => (
+                    ExitCode::SUCCESS,
+                    false,
+                    "The decisions journal is turned off (friday feature decisions on).".into(),
+                ),
+                Err(e) => (ExitCode::FAILURE, true, format!("{e}")),
+            }
         }
+        Some("dismiss") => {
+            if !cards_on {
+                return (
+                    ExitCode::SUCCESS,
+                    false,
+                    "Decision cards are turned off (friday feature decision-cards on).".into(),
+                );
+            }
+            if args.len() != 2 || args[1].starts_with('-') {
+                return usage();
+            }
+            match dc::dismiss_if_enabled(dir, &args[1], enabled, cards_on) {
+                Ok(res) if res.already_dismissed => (
+                    ExitCode::SUCCESS,
+                    false,
+                    format!("Already dismissed {}.", res.candidate_id),
+                ),
+                Ok(res) => (
+                    ExitCode::SUCCESS,
+                    false,
+                    format!("Dismissed {}.", res.candidate_id),
+                ),
+                Err(dec::DecisionError::Disabled) => (
+                    ExitCode::SUCCESS,
+                    false,
+                    "The decisions journal is turned off (friday feature decisions on).".into(),
+                ),
+                Err(e) => (ExitCode::FAILURE, true, format!("{e}")),
+            }
+        }
+        _ => usage(),
     }
 }
 
@@ -5096,6 +5762,81 @@ fn letter(args: &[String]) -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
+/// `friday-ctl free-models-train [yes|no|status|disclaimer]`:
+/// explicit, one-time consent for keyless free models that may log/train on
+/// prompts (`free-training-ok` + `free-training-asked`).
+fn free_models_train_cmd_in(
+    config_dir: &std::path::Path,
+    features_off_var: &str,
+    args: &[String],
+) -> (std::process::ExitCode, bool, String) {
+    use friday_intelligence::{
+        free_training_choice_in, set_free_training_choice_in, FreeTrainingChoice,
+        FREE_TRAINING_DISCLAIMER,
+    };
+    match args.first().map(String::as_str) {
+        None | Some("status") if args.len() <= 1 => {
+            let choice = free_training_choice_in(Some(config_dir), features_off_var);
+            let state_line = match choice {
+                FreeTrainingChoice::Unset => {
+                    "Free models may train: unset (not asked yet; using named free models only)."
+                }
+                FreeTrainingChoice::Yes => {
+                    "Free models may train: yes (Kilo router and fast keyless free models are first)."
+                }
+                FreeTrainingChoice::No => {
+                    "Free models may train: no (using named free models only)."
+                }
+            };
+            (
+                std::process::ExitCode::SUCCESS,
+                false,
+                format!("{state_line}\n{FREE_TRAINING_DISCLAIMER}"),
+            )
+        }
+        Some("yes") if args.len() == 1 => {
+            if let Err(e) = set_free_training_choice_in(config_dir, true) {
+                return (
+                    std::process::ExitCode::FAILURE,
+                    true,
+                    format!("friday-ctl: couldn't save setting: {e}"),
+                );
+            }
+            (
+                std::process::ExitCode::SUCCESS,
+                false,
+                format!(
+                    "Free models may train: yes (Kilo router and fast keyless free models are first).\n{FREE_TRAINING_DISCLAIMER}"
+                ),
+            )
+        }
+        Some("no") if args.len() == 1 => {
+            if let Err(e) = set_free_training_choice_in(config_dir, false) {
+                return (
+                    std::process::ExitCode::FAILURE,
+                    true,
+                    format!("friday-ctl: couldn't save setting: {e}"),
+                );
+            }
+            (
+                std::process::ExitCode::SUCCESS,
+                false,
+                "Free models may train: no (using named free models only).".to_string(),
+            )
+        }
+        Some("disclaimer") if args.len() == 1 => (
+            std::process::ExitCode::SUCCESS,
+            false,
+            FREE_TRAINING_DISCLAIMER.to_string(),
+        ),
+        _ => (
+            std::process::ExitCode::from(2),
+            true,
+            "usage: friday-ctl free-models-train [yes|no|status]".to_string(),
+        ),
+    }
+}
+
 /// `friday-ctl check [--json]`: checks daemon, AI, desktop/host, voice, and state folder.
 async fn run_check(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::check::{
@@ -5141,45 +5882,11 @@ async fn run_check(args: &[String]) -> std::process::ExitCode {
     }
 
     let env = merged_check_env();
-    let state_path = std::env::var("FRIDAY_STATE_FILE")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(ShellState::default_path);
+    let state_path = resolved_state_path();
     let state_dir = state_path.parent().unwrap_or(std::path::Path::new("."));
     let state_writable = is_dir_writable(state_dir);
 
-    let addr = addr_override
-        .or_else(|| {
-            std::env::var("FRIDAY_CTL_ADDR")
-                .ok()
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| read_listen(&state_path))
-        .unwrap_or_else(|| "127.0.0.1:18432".to_string());
-    let token = token_override
-        .or_else(|| {
-            std::env::var("FRIDAY_CTL_TOKEN")
-                .ok()
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| read_token(&state_path));
-
-    let daemon_reachable = match token {
-        Some(tok) => tokio::time::timeout(
-            Duration::from_secs(5),
-            exchange(
-                &addr,
-                friday_mobile::method::SYSTEM_INFO,
-                serde_json::json!({ "token": tok }),
-                Duration::from_secs(5),
-                false,
-            ),
-        )
-        .await
-        .is_ok_and(|res| matches!(res, Ok((true, _)))),
-        None => false,
-    };
+    let (daemon_reachable, _) = probe_daemon(&state_path, addr_override, token_override).await;
 
     let key_providers = friday_mobile::provider_status::configured_key_providers(&env);
     let private_mode = env
@@ -5263,12 +5970,66 @@ fn merged_check_env() -> std::collections::HashMap<String, String> {
     map
 }
 
+/// The host's pipe is named after FRIDAY_SESSION. The tray passes it (the
+/// account's SID) only to the programs it starts, so a friday-ctl run from a
+/// plain shell asks Windows for the same SID the tray uses.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn host_session(env: &std::collections::HashMap<String, String>) -> String {
+    session_from(env, account_sid)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn session_from(
+    env: &std::collections::HashMap<String, String>,
+    sid: impl FnOnce() -> Option<String>,
+) -> String {
+    env.get("FRIDAY_SESSION")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(sid)
+        .unwrap_or_else(|| "default".into())
+}
+
+#[cfg(windows)]
+fn account_sid() -> Option<String> {
+    let out = std::process::Command::new("whoami")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .ok()?;
+    whoami_sid_from_output(&out)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn whoami_sid_from_output(out: &std::process::Output) -> Option<String> {
+    out.status
+        .success()
+        .then(|| parse_whoami_sid(&String::from_utf8_lossy(&out.stdout)))
+        .flatten()
+}
+
+#[cfg(not(windows))]
+fn account_sid() -> Option<String> {
+    None
+}
+
+/// `"HOST\\user","S-1-5-21-..."` (whoami /user /fo csv /nh) -> the SID.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_whoami_sid(out: &str) -> Option<String> {
+    out.lines().find_map(|line| {
+        line.rsplit(',')
+            .map(|f| f.trim().trim_matches('"'))
+            .find(|f| f.starts_with("S-1-"))
+            .map(str::to_string)
+    })
+}
+
 #[cfg(windows)]
 async fn probe_desktop(
-    _env: &std::collections::HashMap<String, String>,
+    env: &std::collections::HashMap<String, String>,
 ) -> friday_mobile::check::DesktopProbe {
     use friday_actions::ActionAdapter;
-    let session = std::env::var("FRIDAY_SESSION").unwrap_or_else(|_| "default".into());
+    let session = host_session(env);
     let adapter = friday_windows::WindowsAdapter::for_session(&session);
     let res = adapter
         .execute(friday_actions::ActionRequest::new(
@@ -5293,8 +6054,223 @@ async fn probe_desktop(
     friday_mobile::check::linux_desktop_probe(env)
 }
 
+fn resolved_state_path() -> std::path::PathBuf {
+    std::env::var("FRIDAY_STATE_FILE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(ShellState::default_path)
+}
+
+async fn probe_daemon(
+    state_path: &std::path::Path,
+    addr_override: Option<String>,
+    token_override: Option<String>,
+) -> (bool, Option<String>) {
+    let addr = addr_override
+        .or_else(|| {
+            std::env::var("FRIDAY_CTL_ADDR")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| read_listen(state_path))
+        .unwrap_or_else(|| "127.0.0.1:18432".to_string());
+    let token = token_override
+        .or_else(|| {
+            std::env::var("FRIDAY_CTL_TOKEN")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| read_token(state_path));
+
+    let Some(tok) = token else {
+        return (
+            false,
+            Some("daemon is not running (no state.json token)".to_string()),
+        );
+    };
+
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        exchange(
+            &addr,
+            friday_mobile::method::SYSTEM_INFO,
+            serde_json::json!({ "token": tok }),
+            Duration::from_secs(5),
+            false,
+        ),
+    )
+    .await
+    {
+        Ok(Ok((true, _))) => (true, None),
+        Ok(Ok((false, _))) => (false, Some("daemon refused system.info".to_string())),
+        Ok(Err(_)) => (false, Some("daemon did not answer".to_string())),
+        Err(_) => (false, Some("daemon timed out".to_string())),
+    }
+}
+
+async fn run_panic_drill(args: &[String]) -> std::process::ExitCode {
+    use friday_mobile::panic_drill::{
+        count_active_agent_runs, count_active_goals, count_standing, evaluate, format_json,
+        format_text, turned_off, DesktopHostProbe, PanicDrillInput,
+    };
+
+    let mut json = false;
+    let mut addr_override: Option<String> = None;
+    let mut token_override: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            "--help" | "-h" => {
+                println!("usage: friday-ctl panic drill [--json]");
+                return std::process::ExitCode::SUCCESS;
+            }
+            "--addr" if i + 1 < args.len() => {
+                addr_override = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--token" if i + 1 < args.len() => {
+                token_override = Some(args[i + 1].clone());
+                i += 2;
+            }
+            _ => {
+                eprintln!("usage: friday-ctl panic drill [--json]");
+                return std::process::ExitCode::from(2);
+            }
+        }
+    }
+
+    if !friday_mobile::features::on("panic-drill") {
+        let report = turned_off();
+        if json {
+            println!("{}", format_json(&report));
+        } else {
+            println!("{}", format_text(&report));
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+
+    let state_path = resolved_state_path();
+    let state_dir = state_path.parent().unwrap_or(std::path::Path::new("."));
+    let (daemon_reachable, daemon_why) =
+        probe_daemon(&state_path, addr_override, token_override).await;
+
+    let active_goals = count_active_goals(&state_path);
+    let active_agent_runs = count_active_agent_runs(&state_dir.join("agents"));
+    let (active_missions, active_standing_tasks) = count_standing(&state_dir.join("standing.json"));
+    let voice_listening = friday_mobile::features::config_dir().join("wake").is_file();
+    let voice_speaking = friday_mobile::speech::speaking();
+
+    #[cfg(windows)]
+    let desktop_host = Some(match probe_desktop(&merged_check_env()).await {
+        friday_mobile::check::DesktopProbe::Reachable => DesktopHostProbe::Reachable,
+        friday_mobile::check::DesktopProbe::Unreachable(why) => DesktopHostProbe::Unreachable(why),
+        friday_mobile::check::DesktopProbe::NotChecked => DesktopHostProbe::Reachable,
+    });
+    #[cfg(not(windows))]
+    let desktop_host: Option<DesktopHostProbe> = None;
+
+    let report = evaluate(&PanicDrillInput {
+        daemon_reachable,
+        daemon_why,
+        daemon_running: daemon_reachable,
+        active_goals,
+        active_agent_runs,
+        active_missions,
+        active_standing_tasks,
+        voice_listening,
+        voice_speaking,
+        desktop_host,
+    });
+
+    if json {
+        println!("{}", format_json(&report));
+    } else {
+        println!("{}", format_text(&report));
+    }
+    if report.ok {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::from(1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn host_session_is_the_env_value_else_the_account_sid_else_default() {
+        let mut env = std::collections::HashMap::new();
+        assert_eq!(super::session_from(&env, || None), "default");
+        assert_eq!(
+            super::session_from(&env, || Some("S-1-5-21-sid".into())),
+            "S-1-5-21-sid"
+        );
+        for blank in ["", "   ", "\t\n"] {
+            env.insert("FRIDAY_SESSION".to_string(), blank.to_string());
+            assert_eq!(
+                super::session_from(&env, || Some("S-1-5-21-sid".into())),
+                "S-1-5-21-sid"
+            );
+            assert_eq!(super::session_from(&env, || None), "default");
+        }
+        env.insert("FRIDAY_SESSION".to_string(), "S-1-5-21-example".to_string());
+        assert_eq!(
+            super::session_from(&env, || Some("S-1-5-21-sid".into())),
+            "S-1-5-21-example"
+        );
+    }
+
+    #[test]
+    fn whoami_output_gives_the_sid() {
+        assert_eq!(
+            super::parse_whoami_sid("\"PC\\tester\",\"S-1-5-21-1-2-3-1001\"\r\n").as_deref(),
+            Some("S-1-5-21-1-2-3-1001")
+        );
+        assert_eq!(
+            super::parse_whoami_sid(
+                "\r\n\"User Name\",\"SID\"\r\n\"PC\\tester\",\"S-1-5-21-9-8-7-500\"\r\n"
+            )
+            .as_deref(),
+            Some("S-1-5-21-9-8-7-500")
+        );
+        assert_eq!(super::parse_whoami_sid("ERROR: nope"), None);
+        assert_eq!(super::parse_whoami_sid(""), None);
+    }
+
+    #[test]
+    fn whoami_sid_requires_successful_exit_status() {
+        #[cfg(unix)]
+        let status_from = |code: i32| {
+            use std::os::unix::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(code << 8)
+        };
+        #[cfg(windows)]
+        let status_from = |code: u32| {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(code)
+        };
+
+        let failed = std::process::Output {
+            status: status_from(1),
+            stdout: b"\"PC\\tester\",\"S-1-5-21-1-2-3-1001\"\r\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(super::whoami_sid_from_output(&failed), None);
+
+        let ok = std::process::Output {
+            status: status_from(0),
+            stdout: b"\"PC\\tester\",\"S-1-5-21-1-2-3-1001\"\r\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(
+            super::whoami_sid_from_output(&ok).as_deref(),
+            Some("S-1-5-21-1-2-3-1001")
+        );
+    }
 
     #[test]
     fn asks_share_a_conversation_until_it_goes_quiet() {
@@ -5440,5 +6416,552 @@ mod tests {
         assert_eq!(parse_region("100,200 0x480"), None);
         assert_eq!(parse_region("100 200 640x480"), None);
         assert_eq!(parse_region(""), None);
+    }
+
+    #[tokio::test]
+    async fn probe_daemon_checks_token_and_system_info() {
+        let missing =
+            std::env::temp_dir().join(format!("friday-probe-missing-{}", std::process::id()));
+        let (ok, why) = probe_daemon(&missing, None, None).await;
+        assert!(!ok);
+        assert!(why.unwrap_or_default().contains("no state.json token"));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
+            let welcome = friday_mobile::protocol::encode(&ServerMessage::Welcome {
+                session_id: "s1".to_string(),
+                requires_auth: false,
+                protocol: "1.0".to_string(),
+            })
+            .unwrap();
+            let _ = ws.send(Message::Text(welcome)).await;
+            while let Some(Ok(Message::Text(txt))) = ws.next().await {
+                if let Ok(ClientMessage::Command { id, method, .. }) =
+                    friday_mobile::protocol::decode(&txt)
+                {
+                    if method == friday_mobile::method::SYSTEM_INFO {
+                        let reply =
+                            friday_mobile::protocol::encode(&ServerMessage::CommandResult {
+                                id,
+                                ok: true,
+                                result: json!({"memory_total_mb": 8192}),
+                            })
+                            .unwrap();
+                        let _ = ws.send(Message::Text(reply)).await;
+                        break;
+                    }
+                }
+            }
+        });
+
+        let (ok, why) = probe_daemon(&missing, Some(addr), Some("tok".to_string())).await;
+        assert!(ok, "expected reachable, got {why:?}");
+        assert!(why.is_none());
+    }
+
+    #[test]
+    fn context_cmd_wires_not_now_and_pin_task_and_honours_switch() {
+        let dir = std::env::temp_dir().join(format!("friday-ctl-ctx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = dir.join("ws");
+        friday_mobile::presence::report(&dir, "kitty", false, false, 5000).unwrap();
+
+        let (code, is_err, msg) = context_cmd_in(
+            &dir,
+            &ws,
+            &["not-now".into(), "app:kitty".into()],
+            5001,
+            true,
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(msg.contains("hide app:kitty for 2 hours"));
+
+        let (_, _, card) = context_cmd_in(&dir, &ws, &[], 5002, true);
+        assert!(!card.contains("kitty"));
+
+        let (code, is_err, msg) = context_cmd_in(
+            &dir,
+            &ws,
+            &["pin-task".into(), "review".into(), "PR".into()],
+            5003,
+            true,
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(msg.contains("Task pinned to review PR"));
+
+        let (_, _, card) = context_cmd_in(&dir, &ws, &[], 5004, true);
+        assert!(card.contains("Task: review PR (source: you pinned it"));
+
+        let (code, _, msg) =
+            context_cmd_in(&dir, &ws, &["pin-task".into(), "off".into()], 5005, true);
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert_eq!(msg, "Task pin removed.");
+        assert_eq!(friday_mobile::context_card::pinned_task(&dir), None);
+
+        let (code, _, msg) = context_cmd_in(&dir, &ws, &[], 5006, false);
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(msg.contains("context-card"));
+    }
+
+    #[test]
+    fn decisions_cmd_resolves_project_prints_related_and_honours_switch() {
+        let root = std::env::temp_dir().join(format!("friday-ctl-dec-{}", uuid::Uuid::new_v4()));
+        let state = root.join("state");
+        let ws = root.join("ws");
+        let proj = root.join("project-atlas");
+        let ambig = root.join("friday");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&ambig).unwrap();
+
+        // Register known folders in answers.md: project-atlas, friday-mobile, friday-desktop.
+        let answer = |p: &str| {
+            format!("<!-- friday answer -->\n# q\n\n_2026-12-01 10:00_\n\n_project: {p}_\n\nA\n\n---\n\n")
+        };
+        std::fs::write(
+            state.join("answers.md"),
+            [
+                answer(&proj.to_string_lossy()),
+                answer("/c/friday-mobile"),
+                answer("/c/friday-desktop"),
+            ]
+            .concat(),
+        )
+        .unwrap();
+
+        // Ambiguous folder fails cleanly and writes nothing.
+        let (code, is_err, msg) = decisions_cmd_in(
+            &state,
+            &ws,
+            &ambig,
+            &["remember".into(), "Use SQLite".into()],
+            1_000,
+            true,
+        );
+        assert_ne!(code, std::process::ExitCode::SUCCESS);
+        assert!(is_err);
+        assert!(msg.contains("Could not resolve"), "{msg}");
+        assert!(!friday_mobile::decisions::dir(&state).exists());
+
+        // Current folder resolved unambiguously via project.rs.
+        let (code, is_err, msg) = decisions_cmd_in(
+            &state,
+            &ws,
+            &proj,
+            &["remember".into(), "Use SQLite for caching".into()],
+            1_000,
+            true,
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(msg.contains("project-atlas"), "{msg}");
+        assert!(msg.contains("Use SQLite for caching"), "{msg}");
+
+        // Second decision sharing a significant word prints the related active decision
+        // and does not auto-supersede.
+        let (code, is_err, msg) = decisions_cmd_in(
+            &state,
+            &ws,
+            &proj,
+            &["remember".into(), "Enable SQLite WAL mode".into()],
+            1_100,
+            true,
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(
+            msg.contains("Related active decisions in project-atlas"),
+            "{msg}"
+        );
+        assert!(msg.contains("d-1"), "{msg}");
+
+        let (code, _, listed) = decisions_cmd_in(&state, &ws, &proj, &["list".into()], 1_200, true);
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(listed.contains("d-1") && listed.contains("d-2"), "{listed}");
+
+        // Explicit --supersedes supersedes d-1; revoke hides d-2.
+        let (code, _, msg) = decisions_cmd_in(
+            &state,
+            &ws,
+            &proj,
+            &[
+                "remember".into(),
+                "Switch caching to Postgres".into(),
+                "--supersedes".into(),
+                "d-1".into(),
+            ],
+            1_300,
+            true,
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(msg.contains("supersedes d-1"), "{msg}");
+
+        let (code, _, listed_all) = decisions_cmd_in(
+            &state,
+            &ws,
+            &proj,
+            &["list".into(), "--all".into()],
+            1_400,
+            true,
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(listed_all.contains("superseded by d-3"), "{listed_all}");
+
+        let (code, _, rev_msg) = decisions_cmd_in(
+            &state,
+            &ws,
+            &proj,
+            &["revoke".into(), "d-2".into()],
+            1_500,
+            true,
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(rev_msg.contains("Revoked d-2"), "{rev_msg}");
+
+        // Switch off says so and writes nothing.
+        let (code, is_err, off_msg) = decisions_cmd_in(
+            &state,
+            &ws,
+            &proj,
+            &["remember".into(), "Never saved".into()],
+            1_600,
+            false,
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(off_msg.contains("decisions"), "{off_msg}");
+        let (code, _, off_list) =
+            decisions_cmd_in(&state, &ws, &proj, &["list".into()], 1_600, false);
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(off_list.contains("decisions"), "{off_list}");
+
+        let pid = friday_mobile::decisions::project_id(&proj).unwrap();
+        let active =
+            friday_mobile::decisions::list_if_enabled(&state, &pid, false, 1_700, true).unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, "d-3");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn project_view_cmd_resolves_project_errors_when_ambiguous_and_honours_switch() {
+        let root = std::env::temp_dir().join(format!("friday-ctl-pv-{}", uuid::Uuid::new_v4()));
+        let state = root.join("state");
+        let ws = root.join("ws");
+        let proj = root.join("project-atlas");
+        let ambig = root.join("friday");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&ambig).unwrap();
+
+        let answer = |p: &str| {
+            format!("<!-- friday answer -->\n# q\n\n_2026-12-01 10:00_\n\n_project: {p}_\n\nA\n\n---\n\n")
+        };
+        std::fs::write(
+            state.join("answers.md"),
+            [
+                answer(&proj.to_string_lossy()),
+                answer("/c/friday-mobile"),
+                answer("/c/friday-desktop"),
+            ]
+            .concat(),
+        )
+        .unwrap();
+
+        let (code, is_err, msg) =
+            project_cmd_in(&state, &ws, &ambig, &["view".into()], 1_000, true);
+        assert_ne!(code, std::process::ExitCode::SUCCESS);
+        assert!(is_err);
+        assert!(msg.contains("Could not resolve"), "{msg}");
+
+        let (code, is_err, msg) = project_cmd_in(
+            &state,
+            &ws,
+            &root,
+            &[
+                "view".into(),
+                "--project".into(),
+                proj.to_string_lossy().into_owned(),
+            ],
+            1_000,
+            true,
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(msg.contains("Project: project-atlas"), "{msg}");
+        assert!(msg.contains("[answers.md,"), "{msg}");
+        assert!(msg.contains("(none recorded in git)"), "{msg}");
+
+        let (code, is_err, off_msg) =
+            project_cmd_in(&state, &ws, &proj, &["view".into()], 1_000, false);
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(off_msg.contains("decisions"), "{off_msg}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn decisions_suggest_is_dry_run_and_accept_dismiss_wire_through_journal() {
+        let root = std::env::temp_dir().join(format!("friday-ctl-dc-{}", uuid::Uuid::new_v4()));
+        let state = root.join("state");
+        let ws = root.join("ws");
+        let proj = root.join("project-atlas");
+        let ambig = root.join("unknown");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&ambig).unwrap();
+
+        let answer = format!(
+            "<!-- friday answer -->\n# q\n\n_2026-12-01 10:00_\n\n_project: {}_\n\nA\n\n---\n\n",
+            proj.display()
+        );
+        std::fs::write(state.join("answers.md"), answer).unwrap();
+
+        // Dry-run suggest prints candidate without writing any state file.
+        let (code, is_err, msg) = decisions_cmd_with(
+            &state,
+            &ws,
+            &proj,
+            &[
+                "suggest".into(),
+                "We'll go with SQLite for local state.".into(),
+            ],
+            1_000,
+            true,
+            true,
+            false,
+            "sess-1",
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert_eq!(msg, "We'll go with SQLite for local state.");
+        assert!(!friday_mobile::decision_cards::file(&state).exists());
+        assert!(!friday_mobile::interrupt_budget::file(&state).exists());
+        assert!(!friday_mobile::decisions::dir(&state).exists());
+
+        // Unresolved project, switch off, private mode -> prints nothing.
+        let (_, _, none_ambig) = decisions_cmd_with(
+            &state,
+            &ws,
+            &ambig,
+            &["suggest".into(), "We'll go with SQLite.".into()],
+            1_000,
+            true,
+            true,
+            false,
+            "sess-1",
+        );
+        assert!(none_ambig.is_empty());
+
+        let (_, _, none_off) = decisions_cmd_with(
+            &state,
+            &ws,
+            &proj,
+            &["suggest".into(), "We'll go with SQLite.".into()],
+            1_000,
+            true,
+            false,
+            false,
+            "sess-1",
+        );
+        assert!(none_off.is_empty());
+
+        let (_, _, none_priv) = decisions_cmd_with(
+            &state,
+            &ws,
+            &proj,
+            &["suggest".into(), "We'll go with SQLite.".into()],
+            1_000,
+            true,
+            true,
+            true,
+            "sess-1",
+        );
+        assert!(none_priv.is_empty());
+
+        // Stage candidate via offer_if_enabled, then accept via CLI with provenance.
+        let cand = friday_mobile::decision_cards::offer_if_enabled(
+            &state,
+            &ws,
+            Some(&proj),
+            None,
+            "We'll go with SQLite for local state.",
+            Some("goal-77"),
+            "sess-1",
+            false,
+            1_000,
+            true,
+            true,
+        )
+        .unwrap();
+
+        let (code, is_err, msg) = decisions_cmd_with(
+            &state,
+            &ws,
+            &proj,
+            &["accept".into(), cand.id.clone()],
+            1_010,
+            true,
+            true,
+            false,
+            "sess-1",
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(msg.contains("Remembered d-1 for project-atlas:"), "{msg}");
+
+        // Idempotent repeat accept.
+        let (code, is_err, msg2) = decisions_cmd_with(
+            &state,
+            &ws,
+            &proj,
+            &["accept".into(), cand.id.clone()],
+            1_020,
+            true,
+            true,
+            false,
+            "sess-1",
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(msg2.contains("Already remembered d-1"), "{msg2}");
+
+        let pid = friday_mobile::decisions::project_id(&proj).unwrap();
+        let active =
+            friday_mobile::decisions::list_if_enabled(&state, &pid, false, 1_030, true).unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].provenance, "ask:goal-77");
+
+        // Stage second candidate after cooldown, dismiss via CLI, and verify suppression.
+        let cand2 = friday_mobile::decision_cards::offer_if_enabled(
+            &state,
+            &ws,
+            Some(&proj),
+            None,
+            "Let's go with Quickshell.",
+            Some("goal-88"),
+            "sess-2",
+            false,
+            1_000 + friday_mobile::decision_cards::COOLDOWN_SECS,
+            true,
+            true,
+        )
+        .unwrap();
+        let (code, is_err, dmsg) = decisions_cmd_with(
+            &state,
+            &ws,
+            &proj,
+            &["dismiss".into(), cand2.id.clone()],
+            5_000,
+            true,
+            true,
+            false,
+            "sess-2",
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(dmsg.contains("Dismissed"), "{dmsg}");
+
+        let (_, _, suppressed) = decisions_cmd_with(
+            &state,
+            &ws,
+            &proj,
+            &["suggest".into(), "Let's go with Quickshell.".into()],
+            10_000,
+            true,
+            true,
+            false,
+            "sess-3",
+        );
+        assert!(suppressed.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn free_models_train_cmd_handles_unset_yes_no_status_and_idempotency() {
+        use friday_intelligence::{
+            free_training_choice_in, FreeTrainingChoice, FREE_TRAINING_ASKED_MARKER,
+            FREE_TRAINING_DISCLAIMER, FREE_TRAINING_SWITCH,
+        };
+        let cfg = std::env::temp_dir().join(format!("friday-ctl-fmt-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::remove_dir_all(&cfg);
+        std::fs::create_dir_all(&cfg).unwrap();
+
+        // Status when unset prints unset + disclaimer.
+        let (code, is_err, msg) =
+            super::free_models_train_cmd_in(&cfg, "", &["status".to_string()]);
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(msg.contains("unset"), "{msg}");
+        assert!(msg.contains(FREE_TRAINING_DISCLAIMER), "{msg}");
+        assert_eq!(
+            free_training_choice_in(Some(&cfg), ""),
+            FreeTrainingChoice::Unset
+        );
+
+        // Set yes (idempotent) prints yes + disclaimer and persists.
+        for _ in 0..2 {
+            let (code, is_err, msg) =
+                super::free_models_train_cmd_in(&cfg, "", &["yes".to_string()]);
+            assert_eq!(code, std::process::ExitCode::SUCCESS);
+            assert!(!is_err);
+            assert!(msg.contains("yes"), "{msg}");
+            assert!(msg.contains(FREE_TRAINING_DISCLAIMER), "{msg}");
+        }
+        assert_eq!(
+            free_training_choice_in(Some(&cfg), ""),
+            FreeTrainingChoice::Yes
+        );
+        assert!(cfg.join(FREE_TRAINING_SWITCH).is_file());
+        assert!(cfg.join(FREE_TRAINING_ASKED_MARKER).is_file());
+
+        // Set no (idempotent) removes flag, keeps asked marker (distinct from unset).
+        for _ in 0..2 {
+            let (code, is_err, msg) =
+                super::free_models_train_cmd_in(&cfg, "", &["no".to_string()]);
+            assert_eq!(code, std::process::ExitCode::SUCCESS);
+            assert!(!is_err);
+            assert!(msg.contains("no"), "{msg}");
+        }
+        assert_eq!(
+            free_training_choice_in(Some(&cfg), ""),
+            FreeTrainingChoice::No
+        );
+        assert!(!cfg.join(FREE_TRAINING_SWITCH).exists());
+        assert!(cfg.join(FREE_TRAINING_ASKED_MARKER).is_file());
+
+        // Status after no still prints disclaimer.
+        let (code, is_err, msg) = super::free_models_train_cmd_in(&cfg, "", &[]);
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert!(msg.contains("no"), "{msg}");
+        assert!(msg.contains(FREE_TRAINING_DISCLAIMER), "{msg}");
+
+        // Disclaimer subcommand prints only the shared constant.
+        let (code, is_err, msg) =
+            super::free_models_train_cmd_in(&cfg, "", &["disclaimer".to_string()]);
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(!is_err);
+        assert_eq!(msg, FREE_TRAINING_DISCLAIMER);
+
+        // Invalid subcommand returns usage error.
+        let (code, is_err, msg) = super::free_models_train_cmd_in(&cfg, "", &["maybe".to_string()]);
+        assert_eq!(code, std::process::ExitCode::from(2));
+        assert!(is_err);
+        assert!(msg.contains("usage:"), "{msg}");
+
+        let _ = std::fs::remove_dir_all(&cfg);
     }
 }

@@ -183,6 +183,17 @@ earlier turns), switch on the guard: `friday feature free-tiers-everywhere off`
 (Settings → Features). Private mode still keeps every ask on this computer.
 `friday feature free-tiers off` stops using all of them.
 
+By default, FRIDAY only uses named `:free` models on Kilo and never sends asks
+to Kilo's `kilo-auto/free` router or unnamed stealth models. If you do not mind
+free providers using prompts to improve their services, run
+`friday free-models-train yes` to allow `kilo-auto/free` and stealth free
+models and try Kilo and the other keyless free models first (ahead of local
+probes; your own API keys still win). Check or change this any time with
+`friday free-models-train status` or `friday free-models-train no`. Free model
+providers may log your prompts and use them to improve their services. FRIDAY
+sends them only what you type, never when private mode is on. You can change
+this any time with `friday free-models-train no`.
+
 ## Control the desktop (FRIDAY OS)
 
 On FRIDAY OS, tell FRIDAY what to do with your windows and apps and it does it:
@@ -355,7 +366,7 @@ Web search happens only when you ask for it, and never in private mode.
   `friday forget answers|sent|memory|all`.
 - `friday uninstall` reports what FRIDAY keeps on this computer (your state, config, and data folders with sizes, file counts, and what each holds) along with the exact commands to export your data first (`friday export`), remove the FRIDAY program (`sudo pacman -R friday` or `friday-git`, or your installer), or delete your FRIDAY data (`friday uninstall --purge`) without removing anything itself (`friday feature uninstall-report off` turns the report off). Passing `--purge` stops the user daemon and deletes only those three folders inside your home directory after you type `delete my FRIDAY data` (or pass `--yes` explicitly, which is refused when run by an agent via `FRIDAY_AGENT` or `FRIDAY_STANDING=1`); it never removes system files, packages, documents, backups, or browser profiles and never uses `sudo`.
 
-On Windows, uninstalling keeps your data; **Settings → Privacy → Remove my FRIDAY data…** lists the two folders (file counts and sizes only) and deletes them after you type `yes` (`FRIDAY_FEATURES_OFF=data-removal` hides it).
+On Windows, uninstalling keeps your data by default (pass `REMOVEDATA=1` to `msiexec /x` to also remove `%LOCALAPPDATA%\friday` and `%APPDATA%\friday`); **Settings → Privacy → Remove my FRIDAY data…** lists the two folders (file counts and sizes only) and deletes them after you type `yes` (`FRIDAY_FEATURES_OFF=data-removal` hides it).
 
 On Windows, **Settings…** in the tray menu opens a normal window for all of this: start at
 sign-in, starting with administrator rights (so FRIDAY can control apps that run as
@@ -498,6 +509,20 @@ The FRIDAY drawer lists them (up to four) with pause/resume and delete buttons. 
 
 On Windows, ask the same way with Win+Y. When a task is due, its answer opens like any other answer, while FRIDAY is running. Settings → Tasks lists them with Pause/Resume and Delete.
 
+## Decisions, and where you stopped
+
+FRIDAY keeps a small, append-only journal of the decisions you make for a project, on this computer only (Linux; Windows does not have the commands yet).
+
+- `friday decisions remember "Use SQLite for the index"` saves one for the project you are in. Pass `--project <folder>` from anywhere else, and `--supersedes d-2` to replace an earlier decision (nothing is replaced unless you say so). It shows any active decision that looks related, but never changes one by itself.
+- `friday decisions list` shows the active ones with their age; `--all` includes the replaced and revoked. `friday decisions revoke d-3` retires one.
+- Saving a decision creates no task and lets FRIDAY do nothing: it is a note for you and for later questions. If the folder is not a project FRIDAY knows, or is ambiguous, the command says so and saves nothing. The switch is `decisions`.
+
+`friday project view` answers "where did we stop?" for a project: the git branch and uncommitted files, saved workspaces, your active decisions, unfinished coding-agent runs and tasks, and the last ask, each with where it came from and how old it is. Anything older than 14 days is marked stale, and a source with nothing recorded says so instead of being left out.
+
+When you ask "continue where we stopped" from a project, FRIDAY's answer starts from the same facts: the project's confirmed decisions (up to five) and its open work, with their age. Nothing of this is added in private mode, or with `decisions` off, and another project's decisions never mix in.
+
+**The decision card.** When you type something that clearly states a decision ("we'll go with Postgres") in a project FRIDAY knows, it may offer "Remember this decision?" with Accept and Dismiss. It never saves without you accepting. It offers at most one card a session, waits an hour between cards, never offers one you dismissed again, stays quiet in private mode and in quiet mode, and ignores questions, maybes, quoted text and plain requests such as "add Fedora to the milestone". `friday decisions suggest "<text>"` shows what it would offer without recording anything. The switch is `decision-cards`.
+
 ## Coding agents
 
 FRIDAY can hand work to a coding agent and follow it for you. Ask with the agent's name and a folder, for example `friday ask "have opencode add a README to ~/code/site"` or `"ask agy to fix the failing tests in ~/code/app"`. FRIDAY writes the task for the agent, starts it in that folder, and returns straight away; you get a notification when it's done. Without a folder, it uses the last one that agent worked in, and the ask box says which before you press Enter: on Windows a chip under the field ("opencode works in ~\code\site"; click it to pick another folder an agent has worked in), on Linux the box's hint names the newest run's folder. To add to what it just did, say so: "tell opencode to also add tests" or "tell the agent to use tabs". A follow-up goes on in the same agent session, so the agent remembers what it did, when the run before ended in the last 15 minutes (otherwise it starts a new session in the same folder, and says so). Sent while the agent is still working, it waits for that run to finish. If the agent no longer has the session, the run starts fresh and its summary says "Started fresh". `friday feature agent-resume off` makes every follow-up a new session. To have FRIDAY check an agent's work, turn on `friday agents check on` (Windows: Settings → Agents, "Check an agent's work"): when an agent says it's done, FRIDAY runs the project's own tests (`cargo test`, `npm test`, `go test`, `pytest` or `make test`, whichever the folder has) at low priority for up to ten minutes, without your keys in its environment, and the summary and notification say what they showed; failing tests make the run a failure, whatever the agent said. It's off by default because the tests run code the agent just wrote. To keep an agent's changes apart until you've seen them, turn on `friday agents worktree on` (Windows: Settings → Agents, "Keep an agent's changes apart"): in a git folder each run then works on its own branch, in a copy in FRIDAY's state folder (a follow-up goes on in the same copy), and your folder stays as it was. `friday agents accept <id>` brings the changes in, staged for you to look over and commit; `friday agents discard <id>` drops them (Windows: the buttons under the run in Settings → Agents). It works with opencode, agy (Antigravity), Claude Code and Codex, whichever is installed and signed in (Codex through its ACP adapter: `npm i -g @agentclientprotocol/codex-acp`; FRIDAY puts each Codex session in its Read-only mode, so every edit and every command beyond plain reads asks, and stops it if it leaves that mode; since plain reads don't ask, Codex runs only in FRIDAY's sandbox, which hides your keys and the other agents' sign-ins: `friday agents sandbox on`, Linux for now); for Claude Code say "Claude Code", or name a folder ("ask claude to fix the build in ~/code/app"), since "claude" alone may just mean the model. A Claude Code run counts against your Claude plan, and permissions you've already allowed in your own Claude Code settings still apply without asking FRIDAY. Copies of runs that ended more than 14 days ago can be cleared at once: `friday agents tidy` lists them, `friday agents tidy --yes` drops them (their changes go), and `--days N` picks another age; a run still going, or one ended recently, keeps its copy.
@@ -538,6 +563,12 @@ On Windows, a step or question that waits for you opens a small FRIDAY window wi
 ## Questions about FRIDAY
 
 Ask FRIDAY about itself, for example "how do I ask FRIDAY about my screen?" or "which hotkey asks about selected text?". A question that names FRIDAY, a hotkey or a shortcut gets the matching part of this guide, the copy installed with your version, and the answer says so ("FRIDAY guide: The three keys"). Nothing extra is sent beyond that excerpt. `friday feature self-docs off` (Windows: Settings → General → Features) turns it off.
+
+## Updates
+
+On Windows, FRIDAY checks a new version before it replaces anything. It downloads the update, checks its signature and checksum, unpacks it into a temporary folder without installing it, and runs a short test of the unpacked programs there (the versions agree, FRIDAY starts, a saved note comes back, a risky step still asks). If a test fails, the update is not installed, your current FRIDAY is left untouched, and Settings says which test failed in one sentence. If the test itself cannot run, the update goes ahead and the usual health check and rollback still apply. The switch is `staged-update-check`.
+
+When no model answers, FRIDAY stops trying further providers after about 20 seconds for each model step (a question can take two) instead of trying every provider in turn, skips providers that just failed until their cool-down ends (it honours a provider's "try again in N seconds"), and says plainly that none could answer. `friday feature fast-fail-chain off` restores the old behaviour.
 
 ## Troubleshooting
 

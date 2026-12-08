@@ -448,6 +448,14 @@ fn notify(title: &str, body: &str) {
     }
 }
 
+/// Like [`notify`], using an explicit `notify-send` binary and runs directory.
+fn notify_with(bin: &Path, runs_dir: &Path, title: &str, body: &str) {
+    if cfg!(target_os = "linux") {
+        let state_dir = runs_dir.parent().unwrap_or(runs_dir);
+        crate::notify::send_with(bin, state_dir, &["--app-name=FRIDAY", "--"], title, body);
+    }
+}
+
 /// A task that stops when this goes out of scope (a spawned task is
 /// otherwise left running when the handle is dropped).
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
@@ -478,23 +486,203 @@ const QUIET_POLL: Duration = Duration::from_secs(15);
 /// Why a question should wait (the person is on a call, or the quiet contract
 /// is on), if it should (switch: quiet-delivery). The question is already
 /// waiting for them; only telling them is put off, never longer than half
-/// the time the step waits.
-fn quiet_wait(runs_dir: &Path) -> Option<&'static str> {
-    if !crate::features::on("quiet-delivery") {
+/// the time the step waits. Hard stops (`hard_stop = true`) never wait.
+#[allow(dead_code)]
+fn quiet_wait(runs_dir: &Path, hard_stop: bool) -> Option<&'static str> {
+    quiet_wait_with(
+        runs_dir,
+        hard_stop,
+        crate::features::on("quiet-delivery"),
+        chrono::Local::now().timestamp(),
+    )
+}
+
+/// Testable [`quiet_wait`] with explicit switch and clock.
+pub(crate) fn quiet_wait_with(
+    runs_dir: &Path,
+    hard_stop: bool,
+    enabled: bool,
+    now: i64,
+) -> Option<&'static str> {
+    if !enabled || hard_stop {
         return None;
     }
-    crate::presence::hold_reason(runs_dir.parent()?, chrono::Local::now().timestamp())
+    crate::presence::hold_reason(runs_dir.parent()?, now)
 }
 
 async fn wait_for_quiet_end(runs_dir: &Path, poll: Duration) {
+    wait_for_quiet_end_with(runs_dir, poll, || chrono::Local::now().timestamp()).await;
+}
+
+async fn wait_for_quiet_end_with(runs_dir: &Path, poll: Duration, now_fn: impl Fn() -> i64) {
     let Some(state_dir) = runs_dir.parent() else {
         return;
     };
     let start = tokio::time::Instant::now();
     while start.elapsed() < PERSON_TIMEOUT / 2
-        && crate::presence::hold_reason(state_dir, chrono::Local::now().timestamp()).is_some()
+        && crate::presence::hold_reason(state_dir, now_fn()).is_some()
     {
         tokio::time::sleep(poll).await;
+    }
+}
+
+const HELD_DOUBTS_FILE: &str = "held-doubts.json";
+const HELD_DOUBTS_KEEP: usize = 50;
+const HELD_DOUBTS_TEXT_CAP: usize = 120;
+const HELD_DOUBTS_MAX_AGE: i64 = 7 * 86_400;
+static HELD_DOUBTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn default_doubt_count() -> usize {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct HeldDoubt {
+    pub ts: i64,
+    pub agent: String,
+    pub what: String,
+    pub why: String,
+    pub reason: String,
+    #[serde(default = "default_doubt_count")]
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct HeldDoubtsState {
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub items: Vec<HeldDoubt>,
+}
+
+fn mask_and_cap(text: &str, max_chars: usize) -> String {
+    let one_line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let masked = crate::stop_detail::mask_stop_text(&one_line);
+    if masked.chars().count() <= max_chars {
+        return masked;
+    }
+    let mut out: String = masked.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// Records a non-urgent held doubt in `state_dir/held-doubts.json` (secrets
+/// masked, short text capped) so quiet holds are surfaced in the brief and
+/// daily summary rather than silently lost.
+pub(crate) fn record_held_doubt_with(
+    state_dir: &Path,
+    agent: &str,
+    what: &str,
+    why: &str,
+    reason: &str,
+    now: i64,
+    enabled: bool,
+) {
+    use std::io::Write;
+    if !enabled {
+        return;
+    }
+    let entry = HeldDoubt {
+        ts: now,
+        agent: mask_and_cap(agent, 40),
+        what: mask_and_cap(what, HELD_DOUBTS_TEXT_CAP),
+        why: mask_and_cap(why, HELD_DOUBTS_TEXT_CAP),
+        reason: mask_and_cap(reason, 60),
+        count: 1,
+    };
+    let path = state_dir.join(HELD_DOUBTS_FILE);
+    let _guard = HELD_DOUBTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state: HeldDoubtsState = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let cutoff = now.saturating_sub(HELD_DOUBTS_MAX_AGE);
+    state.items.retain(|d| d.ts >= cutoff);
+    state.total = state.total.saturating_add(1);
+    state.items.push(entry);
+    if state.items.len() > HELD_DOUBTS_KEEP {
+        let drop = state.items.len() - HELD_DOUBTS_KEEP;
+        state.items.drain(..drop);
+    }
+    if std::fs::create_dir_all(state_dir).is_err() {
+        return;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let data = serde_json::to_vec(&state).unwrap_or_else(|_| b"{}".to_vec());
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    if opts.open(&tmp).and_then(|mut f| f.write_all(&data)).is_ok() {
+        if std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// One brief/daily line summarizing held doubts in `[since, now]`, or `None`
+/// when none were recorded or the `quiet-delivery` switch is off.
+pub(crate) fn held_doubts_brief_line_with(
+    state_dir: &Path,
+    since: i64,
+    now: i64,
+    enabled: bool,
+) -> Option<String> {
+    if !enabled {
+        return None;
+    }
+    let path = state_dir.join(HELD_DOUBTS_FILE);
+    let _guard = HELD_DOUBTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let state: HeldDoubtsState = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())?;
+    let matching: Vec<&HeldDoubt> = state
+        .items
+        .iter()
+        .filter(|d| d.ts >= since && d.ts <= now)
+        .collect();
+    if matching.is_empty() {
+        return None;
+    }
+    let count: usize = matching.iter().map(|d| d.count.max(1)).sum();
+    let format_item = |d: &HeldDoubt, max_what: usize| {
+        let what = mask_and_cap(&d.what, max_what);
+        let agent = mask_and_cap(&d.agent, 40);
+        if d.why.is_empty() || count > 1 {
+            format!("{agent}: {what}")
+        } else {
+            let why = mask_and_cap(&d.why, 60);
+            format!("{agent}: {what} ({why})")
+        }
+    };
+    if count == 1 {
+        let d = matching[0];
+        let reason = mask_and_cap(&d.reason, 60);
+        let snippet = format_item(d, 80);
+        if reason.is_empty() {
+            Some(format!("1 doubt held while quiet: {snippet}"))
+        } else {
+            Some(format!("1 doubt held while quiet ({reason}): {snippet}"))
+        }
+    } else {
+        let mut snippets = Vec::new();
+        let mut shown = 0usize;
+        for d in matching.iter().rev().take(2) {
+            snippets.push(format_item(d, 60));
+            shown += d.count.max(1);
+        }
+        let extra = count.saturating_sub(shown);
+        let tail = if extra > 0 {
+            format!(" (+{extra} more)")
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "{count} doubts held while quiet: {}{tail}",
+            snippets.join("; ")
+        ))
     }
 }
 
@@ -519,6 +707,62 @@ pub(crate) fn question_choices(
         ("Allow", stop.is_none()),
         ("Something else", false),
     ]
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const LOCK_CHECK_TIMEOUT: Duration = Duration::from_millis(500);
+
+pub(crate) type LockProbe = Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Returns true when the desktop session reports itself locked (`loginctl
+/// show-session self -p LockedHint --value` on Linux). Any error, timeout, or
+/// non-Linux host counts as not locked.
+pub(crate) async fn session_locked() -> bool {
+    session_locked_with(probe_session_locked).await
+}
+
+/// Evaluates an injectable lock detector; any error counts as not locked.
+pub(crate) async fn session_locked_with<F, Fut, E>(probe: F) -> bool
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<bool, E>>,
+{
+    probe().await.unwrap_or(false)
+}
+
+async fn probe_session_locked() -> Result<bool, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut cmd = tokio::process::Command::new("loginctl");
+        cmd.args(["show-session", "self", "-p", "LockedHint", "--value"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let out = tokio::time::timeout(LOCK_CHECK_TIMEOUT, cmd.output())
+            .await
+            .map_err(|_| "loginctl timed out".to_string())?
+            .map_err(|e| format!("loginctl failed: {e}"))?;
+        parse_locked_hint(&out)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(false)
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_locked_hint(out: &std::process::Output) -> Result<bool, String> {
+    if !out.status.success() {
+        return Err(format!("loginctl exited with {}", out.status));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .eq_ignore_ascii_case("yes"))
 }
 
 /// `card_body` plus the choices, the reason for the recommendation and what
@@ -814,9 +1058,11 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
             }
             "tool_call_update" if update["status"] == "completed" => {
                 self.rec.log(json!({"event": "step_done", "step": step}));
+                publish_waiting(&self.rec.dir);
             }
             "tool_call_update" if update["status"] == "failed" => {
                 self.rec.log(json!({"event": "step_failed", "step": step}));
+                publish_waiting(&self.rec.dir);
             }
             _ => {}
         }
@@ -960,6 +1206,35 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
         why: &str,
         stop: Option<crate::stop_detail::StopDetail>,
     ) -> bool {
+        self.ask_person_with(
+            what,
+            why,
+            stop,
+            Arc::new(|| chrono::Local::now().timestamp()),
+            crate::features::on("quiet-delivery"),
+            QUIET_POLL,
+            PathBuf::from("notify-send"),
+            crate::features::on("agent-holds-phone"),
+            crate::features::on("question-card"),
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn ask_person_with(
+        &mut self,
+        what: &str,
+        why: &str,
+        stop: Option<crate::stop_detail::StopDetail>,
+        now_fn: Arc<dyn Fn() -> i64 + Send + Sync>,
+        quiet_enabled: bool,
+        quiet_poll: Duration,
+        notify_bin: PathBuf,
+        use_phone: bool,
+        question_card_enabled: bool,
+        lock_probe: Option<LockProbe>,
+    ) -> bool {
         let id = self.rec.run.id.clone();
         // A phone's answer that came just after an earlier step was decided
         // at the desk must not decide this one.
@@ -975,39 +1250,44 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
             .log(json!({"event": "asked_you", "step": what, "why": why}));
         let title = format!("{} wants your OK", self.rec.run.agent.name());
         let dir = self.rec.dir.clone();
-        let body = if crate::features::on("question-card") {
-            // No lock signal exists yet: unlocked until one is passed in.
-            question_card_body(why, what, &id, stop.as_ref().map(|d| d.kind), false)
-        } else {
-            card_body(why, what, &id)
-        };
         let phone_text = phone_question(self.rec.run.agent.name(), why, what);
-        let wait = quiet_wait(&dir);
-        let held = wait.is_some();
+        let now = now_fn();
+        let wait = quiet_wait_with(&dir, stop.is_some(), quiet_enabled, now);
+        let (what_s, why_s) = (what.to_string(), why.to_string());
         let _delivery = AbortOnDrop({
             let (id, dir) = (id.clone(), dir.clone());
+            let now_fn = Arc::clone(&now_fn);
             tokio::spawn(async move {
                 if let Some(reason) = wait {
-                    wait_for_quiet_end(&dir, QUIET_POLL).await;
+                    wait_for_quiet_end_with(&dir, quiet_poll, move || now_fn()).await;
                     tracing::debug!("held a question back while {reason}");
                 }
+                let body = if question_card_enabled {
+                    let locked = match lock_probe {
+                        Some(probe) => session_locked_with(|| probe()).await,
+                        None => session_locked().await,
+                    };
+                    question_card_body(&why_s, &what_s, &id, stop.as_ref().map(|d| d.kind), locked)
+                } else {
+                    card_body(&why_s, &what_s, &id)
+                };
                 // The card, and the owner's phone too (FRIDAY Mobile; switch
                 // agent-holds-phone): its Yes (fingerprint or screen lock) or
                 // No is written as the answer. Both are dropped with this
                 // task once the step is answered.
-                let card = if cfg!(target_os = "linux") && crate::features::on("question-card") {
+                let card = if cfg!(target_os = "linux") && question_card_enabled {
                     Some(AbortOnDrop(ask_desktop(
-                        PathBuf::from("notify-send"),
+                        notify_bin,
                         dir.clone(),
                         id.clone(),
                         title.clone(),
                         body.clone(),
                     )))
                 } else {
-                    notify(&title, &body);
+                    notify_with(&notify_bin, &dir, &title, &body);
                     None
                 };
-                let phone = if crate::features::on("agent-holds-phone") {
+                let phone = if use_phone {
                     // The ladder: at the desk the card goes first and the
                     // phone follows if it is left; away (or not known), the
                     // phone is the way to reach them, now.
@@ -1023,9 +1303,20 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
                 std::future::pending::<()>().await;
             })
         });
-        if held {
+        if let Some(reason) = wait {
             self.rec.log(json!({"event": "held_back", "step": what,
                 "why": "you were on a call or in quiet; asked when it ended"}));
+            if let Some(state_dir) = self.rec.dir.parent() {
+                record_held_doubt_with(
+                    state_dir,
+                    self.rec.run.agent.name(),
+                    what,
+                    why,
+                    reason,
+                    now,
+                    quiet_enabled,
+                );
+            }
         }
         let answer = self.wait_for_person(what).await;
         matches!(answer, Some(Answer::Allow))
@@ -1065,10 +1356,35 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
         publish_waiting(&self.rec.dir);
         self.rec
             .log(json!({"event": "asked_you", "step": short, "why": "a question"}));
-        notify(
-            &format!("{} has a question for you", self.rec.run.agent.name()),
-            &format!("{short}\nfriday agents reply {id} \"your answer\""),
-        );
+        let title = format!("{} has a question for you", self.rec.run.agent.name());
+        let body = format!("{short}\nfriday agents reply {id} \"your answer\"");
+        let now = chrono::Local::now().timestamp();
+        let quiet_on = crate::features::on("quiet-delivery");
+        let wait = quiet_wait_with(&self.rec.dir, false, quiet_on, now);
+        let _delivery = if let Some(reason) = wait {
+            self.rec.log(json!({"event": "held_back", "step": short,
+                "why": "you were on a call or in quiet; asked when it ended"}));
+            if let Some(state_dir) = self.rec.dir.parent() {
+                record_held_doubt_with(
+                    state_dir,
+                    self.rec.run.agent.name(),
+                    &short,
+                    "has a question for you",
+                    reason,
+                    now,
+                    quiet_on,
+                );
+            }
+            let dir = self.rec.dir.clone();
+            Some(AbortOnDrop(tokio::spawn(async move {
+                wait_for_quiet_end(&dir, QUIET_POLL).await;
+                tracing::debug!("held a question back while {reason}");
+                notify(&title, &body);
+            })))
+        } else {
+            notify(&title, &body);
+            None
+        };
         match self.wait_for_person(&short).await {
             Some(Answer::Reply(text)) if !text.is_empty() => {
                 self.rec
@@ -1201,6 +1517,7 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
             }
             if !said.trim_end().ends_with('?') {
                 if let Some(next) = self.next_prompt().await {
+                    publish_waiting(&self.rec.dir);
                     text = next;
                     continue;
                 }
@@ -1427,6 +1744,7 @@ pub async fn run_agent(
                 rec.run.summary = format!("{}\n(FRIDAY is running the tests to check)", o.summary);
                 let _ = rec.save();
                 rec.log(json!({"event": "checking"}));
+                publish_waiting(&rec.dir);
                 Ok(checked(o, rec.run.workdir()).await)
             }
             other => other,
@@ -1623,6 +1941,23 @@ fn forget_copy(dir: &Path, tree: &Path) {
     }
 }
 
+/// True when `run` has an existing separate worktree copy and no active run
+/// is still using it, so `friday agents discard <id>` can drop it.
+pub(crate) fn can_discard(runs: &[Run], run: &Run) -> bool {
+    !run.id.is_empty()
+        && run.id.len() <= 64
+        && run
+            .id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && run.worktree.as_ref().is_some_and(|wt| {
+            wt.is_dir()
+                && !runs
+                    .iter()
+                    .any(|other| other.worktree.as_ref() == Some(wt) && still_going(other))
+        })
+}
+
 /// Where a run got to, in plain words (`<id>.capsule`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Capsule {
@@ -1728,11 +2063,12 @@ fn changed_names(dir: &Path) -> Vec<String> {
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim_end().to_string())
         .map(|s| {
             s.lines()
                 .filter_map(|l| l.get(3..))
                 .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty())
                 .collect()
         })
         .unwrap_or_default()
@@ -2257,15 +2593,60 @@ pub(crate) fn publish_waiting(dir: &Path) {
     publish_live(dir, &runs);
 }
 
+/// Most characters kept in `last_output` of `agents-live.json`.
+const LIVE_OUTPUT_MAX_CHARS: usize = 200;
+/// Most file names kept in `files_changed` of `agents-live.json`.
+const LIVE_FILES_LIMIT: usize = 10;
+
+/// Short, secret-masked tail of the run's own output or summary.
+fn live_last_output(dir: &Path, run: &Run) -> String {
+    let raw = if !run.summary.trim().is_empty() {
+        run.summary.clone()
+    } else {
+        std::fs::read_to_string(dir.join(format!("{}.jsonl", run.id)))
+            .ok()
+            .and_then(|log| {
+                log.lines()
+                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                    .filter(|e| e["event"] == "agent_said")
+                    .filter_map(|e| {
+                        e["text"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty())
+                            .map(str::to_string)
+                    })
+                    .next_back()
+            })
+            .unwrap_or_default()
+    };
+    if raw.trim().is_empty() {
+        return String::new();
+    }
+    let masked = crate::stop_detail::mask_stop_text(&raw);
+    let compact: String = masked.split_whitespace().collect::<Vec<_>>().join(" ");
+    let count = compact.chars().count();
+    if count <= LIVE_OUTPUT_MAX_CHARS {
+        return compact;
+    }
+    let skip = count.saturating_sub(LIVE_OUTPUT_MAX_CHARS.saturating_sub(1));
+    let tail: String = compact.chars().skip(skip).collect();
+    format!("…{tail}")
+}
+
 /// The runs going or waiting now, for the shell's look-in card
 /// (`agents-live.json`, beside the runs folder): who, what they were asked,
-/// their state and the step waiting for the person. Nothing about what the
-/// agent is reading or writing; the files stay in the run's own folder.
+/// their state, the step waiting for the person, a short masked tail of the
+/// run's output, and the changed file names (never file contents).
 pub(crate) fn publish_live(dir: &Path, runs: &[Run]) {
     let live: Vec<Value> = runs
         .iter()
         .filter(|r| matches!(r.status, Status::Running | Status::Queued | Status::WaitingForYou))
         .map(|r| {
+            let files_changed: Vec<String> = changed_names(r.workdir())
+                .into_iter()
+                .take(LIVE_FILES_LIMIT)
+                .collect();
             json!({
                 "id": r.id,
                 "agent": r.agent.name(),
@@ -2277,6 +2658,8 @@ pub(crate) fn publish_live(dir: &Path, runs: &[Run]) {
                 },
                 "since": r.started,
                 "step": r.pending.as_ref().map(|p| p.step.chars().take(200).collect::<String>()).unwrap_or_default(),
+                "last_output": live_last_output(dir, r),
+                "files_changed": files_changed,
                 "approved_by_you": r.approved_by_you,
                 "approved_by_friday": r.approved_by_friday,
                 "rejected": r.rejected,
@@ -2309,14 +2692,36 @@ fn publish_done(dir: &Path, agent: &str, failed: bool) {
     );
 }
 
-pub fn list(dir: &Path) -> Vec<Run> {
-    let mut runs: Vec<Run> = std::fs::read_dir(dir)
+/// One entry in `agents/*.json`, preserving filename and parse errors.
+pub struct RunEntry {
+    pub file_name: String,
+    pub run: Result<Run, ()>,
+}
+
+/// Scans `agents/*.json`, returning both parsed runs and unreadable entries.
+pub fn list_entries(dir: &Path) -> Vec<RunEntry> {
+    let mut entries: Vec<RunEntry> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| std::fs::read(e.path()).ok())
-        .filter_map(|b| serde_json::from_slice(&b).ok())
+        .map(|e| {
+            let file_name = e.file_name().to_string_lossy().into_owned();
+            let run = std::fs::read(e.path())
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Run>(&b).ok())
+                .ok_or(());
+            RunEntry { file_name, run }
+        })
+        .collect();
+    entries.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+    entries
+}
+
+pub fn list(dir: &Path) -> Vec<Run> {
+    let mut runs: Vec<Run> = list_entries(dir)
+        .into_iter()
+        .filter_map(|e| e.run.ok())
         .collect();
     runs.sort_by_key(|r| std::cmp::Reverse(r.started));
     runs
@@ -4271,7 +4676,7 @@ mod tests {
         std::fs::create_dir_all(&runs).unwrap();
         let now = chrono::Local::now().timestamp();
         crate::presence::report(&state, "zoom", false, true, now).unwrap();
-        assert_eq!(quiet_wait(&runs), Some("on a call"));
+        assert_eq!(quiet_wait(&runs, false), Some("on a call"));
         let (s2, r2) = (state.clone(), runs.clone());
         let ender = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(60)).await;
@@ -4281,7 +4686,7 @@ mod tests {
         let started = std::time::Instant::now();
         wait_for_quiet_end(&runs, Duration::from_millis(10)).await;
         assert!(started.elapsed() >= Duration::from_millis(50));
-        assert_eq!(quiet_wait(&runs), None);
+        assert_eq!(quiet_wait(&runs, false), None);
         ender.await.unwrap();
         let _ = std::fs::remove_dir_all(&state);
     }
@@ -4453,6 +4858,148 @@ mod tests {
     }
 
     #[test]
+    fn look_in_publishes_masked_tail_output_and_bounded_file_names() {
+        let root = std::env::temp_dir().join(format!("friday-look-in-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("agents");
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let git_run = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=test", "-c", "user.email=t@example.com"])
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git_run(&["init", "-q"]);
+        std::fs::write(repo.join("tracked.txt"), "initial\n").unwrap();
+        git_run(&["add", "tracked.txt"]);
+        git_run(&["commit", "-qm", "init"]);
+
+        // Modify the tracked file (produces leading space ` M tracked.txt`) and
+        // create more untracked files than LIVE_FILES_LIMIT, with secret-like
+        // contents that must never appear in agents-live.json.
+        std::fs::write(repo.join("tracked.txt"), "SECRET_FILE_BODY_DO_NOT_LEAK\n").unwrap();
+        for i in 1..=14 {
+            std::fs::write(
+                repo.join(format!("file_{i:02}.txt")),
+                "SECRET_FILE_BODY_DO_NOT_LEAK\n",
+            )
+            .unwrap();
+        }
+
+        let secret_a = "sk-abcdefghijklmnopqrstuvwxyz0123456789ABCD";
+        let secret_b = "tok_secret_value_0123456789abcdef";
+        let long_tail = format!(
+            "{} middle output with API_KEY={secret_a} and final TAIL_MARKER_OK",
+            "x ".repeat(150)
+        );
+        let rec_a = Recorder::new(
+            &dir,
+            Run {
+                id: "r1".into(),
+                agent: Agent::Opencode,
+                folder: repo.clone(),
+                request: "fix tests".into(),
+                task: "fix tests".into(),
+                status: Status::Running,
+                started: 10,
+                ended: None,
+                pending: None,
+                summary: String::new(),
+                approved_by_friday: 0,
+                approved_by_you: 0,
+                rejected: 0,
+                session: None,
+                follows: None,
+                worktree: None,
+                compared: None,
+                verified_check: None,
+            },
+        )
+        .unwrap();
+        rec_a.log(json!({"event": "agent_said", "text": "earlier output"}));
+        rec_a.log(json!({"event": "agent_said", "text": long_tail}));
+
+        Recorder::new(
+            &dir,
+            Run {
+                id: "r2".into(),
+                agent: Agent::Claude,
+                folder: root.join("empty"),
+                request: "check status".into(),
+                task: "check status".into(),
+                status: Status::WaitingForYou,
+                started: 20,
+                ended: None,
+                pending: Some(Pending {
+                    step: "git push".into(),
+                    why: "pushes code".into(),
+                }),
+                summary: format!("waiting after check\nAuthorization: Bearer {secret_b}"),
+                approved_by_friday: 1,
+                approved_by_you: 0,
+                rejected: 0,
+                session: None,
+                follows: None,
+                worktree: None,
+                compared: None,
+                verified_check: None,
+            },
+        )
+        .unwrap();
+
+        publish_waiting(&dir);
+
+        let raw_live = std::fs::read_to_string(root.join("agents-live.json")).unwrap();
+        assert!(!raw_live.contains(secret_a), "{raw_live}");
+        assert!(!raw_live.contains(secret_b), "{raw_live}");
+        assert!(
+            !raw_live.contains("SECRET_FILE_BODY_DO_NOT_LEAK"),
+            "{raw_live}"
+        );
+
+        let live: Vec<Value> = serde_json::from_str(&raw_live).unwrap();
+        let entry = |id: &str| live.iter().find(|r| r["id"] == id).unwrap();
+
+        let a_out = entry("r1")["last_output"].as_str().unwrap();
+        assert!(a_out.starts_with('…'), "expected tail ellipsis: {a_out}");
+        assert!(a_out.ends_with("TAIL_MARKER_OK"), "expected tail: {a_out}");
+        assert!(
+            a_out.chars().count() <= LIVE_OUTPUT_MAX_CHARS,
+            "output too long: {}",
+            a_out.chars().count()
+        );
+        assert!(a_out.contains("[secret masked]"), "{a_out}");
+
+        let a_files = entry("r1")["files_changed"].as_array().unwrap();
+        assert_eq!(a_files.len(), LIVE_FILES_LIMIT, "{a_files:?}");
+        assert!(
+            a_files.iter().all(|v| {
+                let s = v.as_str().unwrap();
+                !s.is_empty() && !s.starts_with("M ") && !s.starts_with("?? ")
+            }),
+            "{a_files:?}"
+        );
+        assert!(
+            a_files.iter().any(|v| v.as_str() == Some("tracked.txt")),
+            "expected full tracked filename: {a_files:?}"
+        );
+
+        let b_out = entry("r2")["last_output"].as_str().unwrap();
+        assert!(b_out.contains("waiting after check"), "{b_out}");
+        assert!(b_out.contains("[secret masked]"), "{b_out}");
+        assert!(entry("r2")["files_changed"].as_array().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn tidy_lists_old_copies_and_leaves_recent_ones() {
         let root = std::env::temp_dir().join(format!("friday-tidy-{}", uuid::Uuid::new_v4()));
         let dir = root.join("agents");
@@ -4535,5 +5082,501 @@ mod tests {
         assert_eq!(walk_away_report_with(&dir, true), Some(3));
         assert_eq!(walk_away_report_with(&dir, false), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hard_stops_never_wait_during_quiet_and_switch_off_keeps_old_behaviour() {
+        use chrono::TimeZone;
+        let state = std::env::temp_dir().join(format!("friday-aw4-wait-{}", uuid::Uuid::new_v4()));
+        let runs = state.join("agents");
+        std::fs::create_dir_all(&runs).unwrap();
+        let now = chrono::Local
+            .with_ymd_and_hms(2026, 12, 6, 23, 30, 0)
+            .single()
+            .unwrap()
+            .timestamp();
+
+        // Quiet hours 22:00-07:00.
+        crate::quiet_hours::set(&state, crate::quiet_hours::parse("22:00-07:00")).unwrap();
+        assert_eq!(
+            quiet_wait_with(&runs, false, true, now),
+            Some("it is your quiet hours")
+        );
+        assert_eq!(quiet_wait_with(&runs, true, true, now), None);
+        assert_eq!(quiet_wait_with(&runs, false, false, now), None);
+
+        // On a call.
+        crate::quiet_hours::set(&state, None).unwrap();
+        crate::presence::report(&state, "zoom", false, true, now).unwrap();
+        assert_eq!(quiet_wait_with(&runs, false, true, now), Some("on a call"));
+        assert_eq!(quiet_wait_with(&runs, true, true, now), None);
+        assert_eq!(quiet_wait_with(&runs, false, false, now), None);
+
+        // Explicit quiet flag.
+        crate::presence::report(&state, "zoom", false, false, now).unwrap();
+        std::fs::write(crate::shell_state::quiet_flag_in(&state), "").unwrap();
+        assert_eq!(
+            quiet_wait_with(&runs, false, true, now),
+            Some("quiet is on")
+        );
+        assert_eq!(quiet_wait_with(&runs, true, true, now), None);
+        assert_eq!(quiet_wait_with(&runs, false, false, now), None);
+
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn held_doubts_records_counts_masks_secrets_and_caps_size() {
+        let state =
+            std::env::temp_dir().join(format!("friday-aw4-record-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&state).unwrap();
+        let now = 1_800_000_000i64;
+
+        // Switch off writes nothing.
+        record_held_doubt_with(
+            &state,
+            "opencode",
+            "curl https://x.com",
+            "fetches from the web",
+            "on a call",
+            now,
+            false,
+        );
+        assert!(!state.join(HELD_DOUBTS_FILE).exists());
+
+        // Secrets are masked before storing; long lines are capped.
+        let secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789ABCD";
+        let bare = "bareTok_0123_4567_abcd_efgh_8901_ijkl";
+        let long_tail = "x".repeat(200);
+        record_held_doubt_with(
+            &state,
+            "opencode",
+            &format!("curl https://api.example.com?key={secret} {bare} {long_tail}"),
+            "fetches from the web",
+            "on a call",
+            now,
+            true,
+        );
+
+        let raw = std::fs::read_to_string(state.join(HELD_DOUBTS_FILE)).unwrap();
+        assert!(!raw.contains(secret), "secret leaked: {raw}");
+        assert!(!raw.contains(bare), "bare token leaked: {raw}");
+        assert!(raw.contains("[secret masked]"), "{raw}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(state.join(HELD_DOUBTS_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        // Old items (> 7 days) are pruned and kept items are capped at HELD_DOUBTS_KEEP.
+        record_held_doubt_with(
+            &state,
+            "claude",
+            "old step",
+            "why",
+            "quiet is on",
+            now - HELD_DOUBTS_MAX_AGE - 10,
+            true,
+        );
+        for i in 0..60 {
+            record_held_doubt_with(
+                &state,
+                "opencode",
+                &format!("step {i}"),
+                "fetches from the web",
+                "quiet is on",
+                now + i,
+                true,
+            );
+        }
+        let parsed: HeldDoubtsState =
+            serde_json::from_slice(&std::fs::read(state.join(HELD_DOUBTS_FILE)).unwrap()).unwrap();
+        assert_eq!(parsed.total, 62);
+        assert_eq!(parsed.items.len(), HELD_DOUBTS_KEEP);
+        assert!(!parsed.items.iter().any(|d| d.what == "old step"));
+
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn hard_stop_delivers_during_quiet_while_non_urgent_defers_and_feeds_brief() {
+        use chrono::TimeZone;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicI64, Ordering};
+
+        let state = std::env::temp_dir().join(format!("friday-aw4-e2e-{}", uuid::Uuid::new_v4()));
+        let runs = state.join("agents");
+        std::fs::create_dir_all(&runs).unwrap();
+        // Prevent first-hour card noise in brief output.
+        std::fs::write(state.join("first-hour-done"), "").unwrap();
+
+        let fake_now = chrono::Local
+            .with_ymd_and_hms(2026, 12, 6, 23, 30, 0)
+            .single()
+            .unwrap()
+            .timestamp();
+        let clock = Arc::new(AtomicI64::new(fake_now));
+        let now_fn: Arc<dyn Fn() -> i64 + Send + Sync> = {
+            let clock = Arc::clone(&clock);
+            Arc::new(move || clock.load(Ordering::SeqCst))
+        };
+
+        // Both quiet hours (22:00-07:00) and an active call.
+        crate::quiet_hours::set(&state, crate::quiet_hours::parse("22:00-07:00")).unwrap();
+        crate::presence::report(&state, "zoom", false, true, fake_now).unwrap();
+
+        let marker = state.join("notified");
+        let fake_notify = state.join("fake-notify-send");
+        std::fs::write(
+            &fake_notify,
+            format!("#!/bin/sh\n: > {}\necho allow\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_notify, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut rec = Recorder::new(
+            &runs,
+            Run {
+                id: "r1".into(),
+                agent: Agent::Opencode,
+                folder: state.clone(),
+                request: "ship it".into(),
+                task: "ship it".into(),
+                status: Status::Running,
+                started: fake_now,
+                ended: None,
+                pending: None,
+                summary: String::new(),
+                approved_by_friday: 0,
+                approved_by_you: 0,
+                rejected: 0,
+                session: None,
+                follows: None,
+                worktree: None,
+                compared: None,
+                verified_check: None,
+            },
+        )
+        .unwrap();
+        let (sink, _) = tokio::io::duplex(64);
+        let mut driver = Driver::new(&mut rec, sink, None);
+        driver.poll = Duration::from_millis(10);
+
+        // 1. Hard stop delivers immediately even during quiet hours and a call.
+        let stop = crate::stop_detail::StopDetail::new(
+            crate::stop_detail::StopKind::Delete,
+            ["Path: /w/build"],
+        );
+        let unlocked_probe: LockProbe = Arc::new(|| Box::pin(async { Ok(false) }));
+        let allowed = driver
+            .ask_person_with(
+                "rm -rf build",
+                "deletes files",
+                Some(stop),
+                Arc::clone(&now_fn),
+                true,
+                Duration::from_millis(15),
+                fake_notify.clone(),
+                false,
+                true,
+                Some(Arc::clone(&unlocked_probe)),
+            )
+            .await;
+        assert!(allowed);
+        assert!(
+            marker.exists(),
+            "hard stop should deliver immediately during quiet"
+        );
+        assert!(
+            !state.join(HELD_DOUBTS_FILE).exists(),
+            "hard stop must not be recorded as a held doubt"
+        );
+
+        // 2. Non-urgent doubt defers while quiet, records masked doubt, then delivers when quiet ends.
+        let _ = std::fs::remove_file(&marker);
+        let secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789ABCD";
+        let state_bg = state.clone();
+        let clock_bg = Arc::clone(&clock);
+        let marker_bg = marker.clone();
+        let ender = tokio::spawn(async move {
+            for _ in 0..100 {
+                if state_bg.join(HELD_DOUBTS_FILE).exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(45)).await;
+            assert!(
+                !marker_bg.exists(),
+                "non-urgent doubt must not notify while quiet is active"
+            );
+            // End both the call and advance the fake clock past quiet hours (08:00 next day).
+            let morning = fake_now + 9 * 3600;
+            clock_bg.store(morning, Ordering::SeqCst);
+            crate::presence::report(&state_bg, "zoom", false, false, morning).unwrap();
+        });
+        let allowed_non_urgent = driver
+            .ask_person_with(
+                &format!("curl https://api.example.com?token={secret}"),
+                "fetches from the web",
+                None,
+                Arc::clone(&now_fn),
+                true,
+                Duration::from_millis(10),
+                fake_notify.clone(),
+                false,
+                true,
+                Some(Arc::clone(&unlocked_probe)),
+            )
+            .await;
+        ender.await.unwrap();
+        assert!(allowed_non_urgent);
+        assert!(
+            marker.exists(),
+            "non-urgent doubt should deliver once quiet ends"
+        );
+
+        let doubts_raw = std::fs::read_to_string(state.join(HELD_DOUBTS_FILE)).unwrap();
+        assert!(!doubts_raw.contains(secret), "{doubts_raw}");
+        assert!(doubts_raw.contains("[secret masked]"), "{doubts_raw}");
+
+        let check_now = clock.load(Ordering::SeqCst) + 60;
+        let standing = state.join("standing.json");
+        let brief = crate::brief::text_with(&state, &standing, fake_now - 3600, check_now, true);
+        assert!(brief.contains("1 doubt held while quiet"), "{brief}");
+        assert!(!brief.contains(secret), "{brief}");
+        let daily = crate::brief::daily_with(&state, check_now, false, true).unwrap();
+        assert!(daily.contains("1 doubt held while quiet"), "{daily}");
+
+        // 3. Switch off keeps old behaviour: non-urgent delivers immediately during quiet and records nothing.
+        let _ = std::fs::remove_file(&marker);
+        let _ = std::fs::remove_file(state.join(HELD_DOUBTS_FILE));
+        clock.store(fake_now, Ordering::SeqCst);
+        crate::presence::report(&state, "zoom", false, true, fake_now).unwrap();
+        let allowed_off = driver
+            .ask_person_with(
+                "curl https://example.com",
+                "fetches from the web",
+                None,
+                Arc::clone(&now_fn),
+                false,
+                Duration::from_millis(15),
+                fake_notify,
+                false,
+                true,
+                Some(unlocked_probe),
+            )
+            .await;
+        assert!(allowed_off);
+        assert!(marker.exists());
+        assert!(!state.join(HELD_DOUBTS_FILE).exists());
+
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[tokio::test]
+    async fn session_locked_with_treats_errors_as_unlocked() {
+        assert!(session_locked_with(|| async { Ok::<bool, &str>(true) }).await);
+        assert!(!session_locked_with(|| async { Ok::<bool, &str>(false) }).await);
+        assert!(!session_locked_with(|| async { Err::<bool, &str>("loginctl missing") }).await);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parse_locked_hint_handles_yes_no_and_errors() {
+        use std::os::unix::process::ExitStatusExt;
+        let out = |code: i32, stdout: &[u8]| std::process::Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: stdout.to_vec(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(parse_locked_hint(&out(0, b"yes\n")), Ok(true));
+        assert_eq!(parse_locked_hint(&out(0, b"no\n")), Ok(false));
+        assert_eq!(parse_locked_hint(&out(0, b"")), Ok(false));
+        assert!(parse_locked_hint(&out(1, b"yes\n")).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn ask_person_redacts_when_locked_and_respects_question_card_switch() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let state = std::env::temp_dir().join(format!("friday-aw3-lock-{}", uuid::Uuid::new_v4()));
+        let runs = state.join("agents");
+        std::fs::create_dir_all(&runs).unwrap();
+
+        let captured = state.join("captured_body.txt");
+        let answer_file = runs.join("r1.answer");
+        let fake_notify = state.join("fake-notify-send");
+        // Record the last argument (body). For --wait (question-card on), echo allow;
+        // otherwise write the answer file so notify_with completes the wait cleanly.
+        std::fs::write(
+            &fake_notify,
+            format!(
+                "#!/bin/sh\nwait_mode=0\nlast=''\nfor a in \"$@\"; do\n  [ \"$a\" = \"--wait\" ] && wait_mode=1\n  last=\"$a\"\ndone\nprintf '%s' \"$last\" > {}\nif [ \"$wait_mode\" = \"1\" ]; then\n  echo allow\nelse\n  echo allow > {}\nfi\n",
+                captured.display(),
+                answer_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_notify, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut rec = Recorder::new(
+            &runs,
+            Run {
+                id: "r1".into(),
+                agent: Agent::Opencode,
+                folder: state.clone(),
+                request: "ship it".into(),
+                task: "ship it".into(),
+                status: Status::Running,
+                started: 1000,
+                ended: None,
+                pending: None,
+                summary: String::new(),
+                approved_by_friday: 0,
+                approved_by_you: 0,
+                rejected: 0,
+                session: None,
+                follows: None,
+                worktree: None,
+                compared: None,
+                verified_check: None,
+            },
+        )
+        .unwrap();
+        let (sink, _) = tokio::io::duplex(64);
+        let mut driver = Driver::new(&mut rec, sink, None);
+        driver.poll = Duration::from_millis(10);
+
+        let now_fn: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 1000);
+        let what = "rm -rf /home/alice/secret-project";
+        let why = "deletes local directory /home/alice/secret-project";
+        let stop = Some(crate::stop_detail::StopDetail::new(
+            crate::stop_detail::StopKind::Delete,
+            ["Path: /home/alice/secret-project"],
+        ));
+
+        #[allow(clippy::too_many_arguments)]
+        async fn run_case(
+            driver: &mut Driver<'_, tokio::io::DuplexStream>,
+            what: &str,
+            why: &str,
+            stop: Option<crate::stop_detail::StopDetail>,
+            now_fn: &Arc<dyn Fn() -> i64 + Send + Sync>,
+            fake_notify: &Path,
+            captured: &Path,
+            switch_on: bool,
+            probe: LockProbe,
+        ) -> String {
+            let _ = std::fs::remove_file(captured);
+            let allowed = driver
+                .ask_person_with(
+                    what,
+                    why,
+                    stop,
+                    Arc::clone(now_fn),
+                    false,
+                    Duration::from_millis(15),
+                    fake_notify.to_path_buf(),
+                    false,
+                    switch_on,
+                    Some(probe),
+                )
+                .await;
+            assert!(allowed);
+            std::fs::read_to_string(captured).unwrap()
+        }
+
+        // 1. Locked: redacts what and why, keeps kind and timeout.
+        let locked_probe: LockProbe = Arc::new(|| Box::pin(async { Ok(true) }));
+        let body_locked = run_case(
+            &mut driver,
+            what,
+            why,
+            stop.clone(),
+            &now_fn,
+            &fake_notify,
+            &captured,
+            true,
+            Arc::clone(&locked_probe),
+        )
+        .await;
+        assert!(
+            body_locked.starts_with("FRIDAY needs your OK (delete)."),
+            "{body_locked}"
+        );
+        assert!(
+            body_locked.contains("denied after 30 minutes"),
+            "{body_locked}"
+        );
+        assert!(!body_locked.contains(what), "{body_locked}");
+        assert!(!body_locked.contains(why), "{body_locked}");
+        assert!(!body_locked.contains("/home/alice"), "{body_locked}");
+
+        // 2. Unlocked: unchanged full card with what, why, choices, commands.
+        let unlocked_probe: LockProbe = Arc::new(|| Box::pin(async { Ok(false) }));
+        let body_unlocked = run_case(
+            &mut driver,
+            what,
+            why,
+            stop.clone(),
+            &now_fn,
+            &fake_notify,
+            &captured,
+            true,
+            unlocked_probe,
+        )
+        .await;
+        assert_eq!(
+            body_unlocked,
+            question_card_body(
+                why,
+                what,
+                "r1",
+                Some(crate::stop_detail::StopKind::Delete),
+                false
+            )
+        );
+
+        // 3. Detector error: counts as not locked.
+        let err_probe: LockProbe =
+            Arc::new(|| Box::pin(async { Err("loginctl failed".to_string()) }));
+        let body_err = run_case(
+            &mut driver,
+            what,
+            why,
+            stop.clone(),
+            &now_fn,
+            &fake_notify,
+            &captured,
+            true,
+            err_probe,
+        )
+        .await;
+        assert_eq!(body_err, body_unlocked);
+
+        // 4. Switch off: keeps the old card_body behaviour even when locked.
+        let body_off = run_case(
+            &mut driver,
+            what,
+            why,
+            stop,
+            &now_fn,
+            &fake_notify,
+            &captured,
+            false,
+            locked_probe,
+        )
+        .await;
+        assert_eq!(body_off, card_body(why, what, "r1"));
+
+        let _ = std::fs::remove_dir_all(&state);
     }
 }

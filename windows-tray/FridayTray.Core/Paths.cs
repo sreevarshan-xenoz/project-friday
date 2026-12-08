@@ -7,15 +7,38 @@ namespace FridayTray.Core;
 /// </summary>
 public sealed class Paths
 {
+    public const string StateDirVar = "FRIDAY_STATE_DIR";
+    public const string ConfigDirVar = "FRIDAY_CONFIG_DIR";
+
     public Paths(string localAppData, string appData)
+        : this(Path.Combine(localAppData, "friday"), Path.Combine(appData, "friday"), direct: true)
     {
-        StateDir = Path.Combine(localAppData, "friday");
-        ConfigDir = Path.Combine(appData, "friday");
     }
 
-    public static Paths ForCurrentUser() => new(
+    private Paths(string stateDir, string configDir, bool direct)
+    {
+        StateDir = stateDir;
+        ConfigDir = configDir;
+    }
+
+    /// <summary>
+    /// Resolves <see cref="StateDir"/> and <see cref="ConfigDir"/> from the
+    /// Windows known-folder roots, honoring <c>FRIDAY_STATE_DIR</c> and
+    /// <c>FRIDAY_CONFIG_DIR</c> overrides when set (used by isolated smoke/preflight runs).
+    /// </summary>
+    public static Paths FromEnvironment(string localAppData, string appData, Func<string, string?> getEnv)
+    {
+        var stateOverride = getEnv(StateDirVar);
+        var configOverride = getEnv(ConfigDirVar);
+        var stateDir = !string.IsNullOrWhiteSpace(stateOverride) ? stateOverride.Trim() : Path.Combine(localAppData, "friday");
+        var configDir = !string.IsNullOrWhiteSpace(configOverride) ? configOverride.Trim() : Path.Combine(appData, "friday");
+        return new Paths(stateDir, configDir, direct: true);
+    }
+
+    public static Paths ForCurrentUser() => FromEnvironment(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        Environment.GetEnvironmentVariable);
 
     public string StateDir { get; }
     public string ConfigDir { get; }

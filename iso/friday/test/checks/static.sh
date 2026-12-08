@@ -16,7 +16,7 @@ else skip "zsh completion syntax (no zsh)"; fi
 
 echo "FRIDAY Settings covers the commands (docs/SETTINGS-PAGES.md)"
 SETTINGS_QML=$(cat "$REPO_ROOT"/packaging/linux/shell/settings/*.qml)
-for need in '"voice", "speak"' '"say"' '"screen-text"' '"app-context"' '"sent"' '"forget"' '"setup-ai"' \
+for need in '"voice", "speak"' '"say"' '"screen-text"' '"app-context"' '"sent"' '"forget"' '"setup-ai"' '"free-models-train", "status"' \
             '"desktop", "status"' '"tasks", "status"' '"phone", "status"' '"face", "status"' '"helper", "status"' '"doctor"' '"report"' '"daemon", "restart"' 'friday connect' 'friday private' '"feature", "list"' '"autonomy", "status"'; do
   if grep -qF -- "$need" <<<"$SETTINGS_QML"; then pass "Settings uses $need"; else fail "no FRIDAY Settings page uses $need"; fi
 done
@@ -338,6 +338,13 @@ grep -qF 'Config.featureOn("starter-chips")' "$DRAWER" \
   && grep -qF "Explain this" "$DRAWER" \
   && pass "FRIDAY drawer has the three starter chips when empty (switch: starter-chips)" \
   || fail "FRIDAY drawer lacks the starter chips"
+grep -qF 'Config.featureOn("first-hour-card")' "$DRAWER" \
+  && grep -qF 'Your first three asks' "$DRAWER" \
+  && grep -qF 'command-use.log' "$DRAWER" \
+  && grep -qF 'first-hour-done' "$DRAWER" \
+  && grep -qF 'Skip' "$DRAWER" \
+  && pass "FRIDAY drawer has the one-time first-hour card with ticks and Skip (switch: first-hour-card)" \
+  || fail "FRIDAY drawer lacks the first-hour card"
 grep -q 'THEME="${THEME:-FRIDAY Shell' "$AIROOTFS/root/installer" \
   && pass "installer defaults to FRIDAY Shell" || fail "installer does not default to FRIDAY Shell"
 grep -q '^THEME="FRIDAY Shell' "$AIROOTFS/root/configurator" \

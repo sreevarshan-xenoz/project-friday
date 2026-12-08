@@ -45,6 +45,7 @@ pub const PROTECTED_FEATURES: &[&str] = &[
     "forget-everywhere",
     "free-tiers",
     "free-tiers-everywhere",
+    "free-training-ok",
     "hard-stop",
     "kill-switch",
     "ledger",

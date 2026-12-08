@@ -235,9 +235,10 @@ impl Mission {
     }
 
     /// Whether a look may go on: `steps` already taken, and the file it
-    /// touches (if any). The error says which limit stopped it.
+    /// touches (if any). `0` or unset means no step limit. The error says
+    /// which limit stopped it.
     pub fn check_step(&self, steps: u32, path: Option<&str>) -> Result<(), String> {
-        if let Some(max) = self.max_steps {
+        if let Some(max) = self.max_steps.filter(|n| *n > 0) {
             if steps >= max {
                 return Err(format!(
                     "This mission allows {max} steps a look and this one has used them, so it stopped here (friday mission card)."
@@ -248,6 +249,19 @@ impl Mission {
             if !folder_allowed(&self.folders, p) {
                 return Err(format!(
                     "{p} is outside the folders this mission may use (friday mission card). Ask for it yourself to do it."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a look may go on: `tokens` already used by its model calls
+    /// (from `egress.jsonl`). `0` or unset means no limit.
+    pub fn check_tokens(&self, tokens: u64) -> Result<(), String> {
+        if let Some(max) = self.max_tokens.filter(|n| *n > 0) {
+            if tokens >= u64::from(max) {
+                return Err(format!(
+                    "This mission allows {max} tokens a look and this one has used them, so it stopped here (friday mission card)."
                 ));
             }
         }
@@ -1296,10 +1310,11 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
             let before_ms = last_goal_completed_ms();
             set_look(Some(&id));
             runner.run(&mission_prompt(&task)).await;
+            let token_stop = look_tokens().err();
             set_look(None);
             let look_outcome = mission_look_outcome(before_ms);
             let line = last_answer_line();
-            if line.is_some() || look_outcome.is_some() {
+            if line.is_some() || look_outcome.is_some() || token_stop.is_some() {
                 let mut store = Store::load(&path);
                 if let Some(m) = store
                     .tasks
@@ -1309,9 +1324,15 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
                 {
                     if let Some(l) = line {
                         m.note(&l);
+                    } else if let Some(ref why) = token_stop {
+                        m.note(why);
                     }
                     match look_outcome {
                         Some((stage, proof)) => m.record_look(stage, proof.as_deref()),
+                        None if token_stop.is_some() => m.record_look(
+                            crate::evidence_labels::Stage::Failed,
+                            token_stop.as_deref(),
+                        ),
                         None => m.record_look(crate::evidence_labels::Stage::Claimed, None),
                     }
                     let _ = store.save(&path);
@@ -1339,12 +1360,28 @@ pub fn folder_allowed(folders: &[String], path: &str) -> bool {
     folders.iter().any(|f| p.starts_with(expand(f)))
 }
 
-/// The mission whose look is running now, and the steps it has taken. One
-/// look runs at a time (the loop awaits it).
-static LOOK: std::sync::Mutex<Option<(String, u32)>> = std::sync::Mutex::new(None);
+#[derive(Clone, Debug)]
+struct LookState {
+    id: String,
+    steps: u32,
+    goal_id: Option<String>,
+    egress_path: PathBuf,
+    egress_offset: u64,
+}
 
-fn look_state() -> std::sync::MutexGuard<'static, Option<(String, u32)>> {
+/// The mission whose look is running now, the steps it has taken, and the
+/// egress log slice for counting its tokens. One look runs at a time (the loop awaits it).
+static LOOK: std::sync::Mutex<Option<LookState>> = std::sync::Mutex::new(None);
+
+fn look_state() -> std::sync::MutexGuard<'static, Option<LookState>> {
     LOOK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn egress_path_for(store: &Path) -> PathBuf {
+    std::env::var_os("FRIDAY_EGRESS_FILE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| store.with_file_name("egress.jsonl"))
 }
 
 /// Whether panic or private mode is on: standing consent is off at once.
@@ -1360,7 +1397,7 @@ pub fn consent_active(name: &str) -> bool {
     if !crate::features::on("mission-card") {
         return false;
     }
-    let Some((id, _)) = look_state().clone() else {
+    let Some(look) = look_state().clone() else {
         return false;
     };
     let path = store_path();
@@ -1369,7 +1406,7 @@ pub fn consent_active(name: &str) -> bool {
     let Some(m) = store
         .tasks
         .iter_mut()
-        .find(|t| t.id == id)
+        .find(|t| t.id == look.id)
         .and_then(|t| t.mission.as_mut())
     else {
         return false;
@@ -1382,33 +1419,154 @@ pub fn consent_active(name: &str) -> bool {
 }
 
 /// A mission look is starting (`None` ends it).
-fn set_look(id: Option<&str>) {
-    *look_state() = id.map(|i| (i.to_string(), 0));
+pub(crate) fn set_look(id: Option<&str>) {
+    *look_state() = id.map(|i| {
+        let egress_path = egress_path_for(&store_path());
+        let egress_offset = std::fs::metadata(&egress_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        LookState {
+            id: i.to_string(),
+            steps: 0,
+            goal_id: None,
+            egress_path,
+            egress_offset,
+        }
+    });
+}
+
+/// Attaches the running `GoalRunner` goal id and egress log path to the active
+/// mission look (if any), and detaches them when dropped.
+pub(crate) struct LookGoalGuard(Option<String>);
+
+impl LookGoalGuard {
+    pub(crate) fn attach(goal_id: &str, egress_path: &Path) -> Self {
+        let mut guard = look_state();
+        let attached = if let Some(look) = guard.as_mut() {
+            look.goal_id = Some(goal_id.to_string());
+            if look.egress_path != egress_path {
+                look.egress_path = egress_path.to_path_buf();
+                look.egress_offset = std::fs::metadata(egress_path).map(|m| m.len()).unwrap_or(0);
+            }
+            Some(goal_id.to_string())
+        } else {
+            None
+        };
+        Self(attached)
+    }
+}
+
+impl Drop for LookGoalGuard {
+    fn drop(&mut self) {
+        if let Some(goal_id) = self.0.take() {
+            let mut guard = look_state();
+            if let Some(look) = guard.as_mut() {
+                if look.goal_id.as_deref() == Some(goal_id.as_str()) {
+                    look.goal_id = None;
+                }
+            }
+        }
+    }
+}
+
+fn entry_tokens(e: &friday_intelligence::EgressEntry) -> u64 {
+    match e.tokens {
+        Some(t) => t,
+        None if e.outcome == "ok" => (e.text_chars as u64) / 4,
+        None => 0,
+    }
+}
+
+/// Accumulates tokens logged to `egress.jsonl` for the current look (provider
+/// count when reported, else `text_chars / 4` on `ok` calls, matching `usage`
+/// and `budget`).
+fn tokens_from_egress(egress_path: &Path, offset: u64, goal_id: Option<&str>) -> u64 {
+    let Ok(bytes) = std::fs::read(egress_path) else {
+        return 0;
+    };
+    let split = usize::try_from(offset)
+        .ok()
+        .filter(|&o| o <= bytes.len())
+        .unwrap_or(0);
+    let mut total: u64 = 0;
+    if split > 0 && goal_id.is_some() {
+        let before = String::from_utf8_lossy(&bytes[..split]);
+        for line in before.lines() {
+            let Ok(e) = serde_json::from_str::<friday_intelligence::EgressEntry>(line) else {
+                continue;
+            };
+            if e.goal_id.as_deref() == goal_id {
+                total = total.saturating_add(entry_tokens(&e));
+            }
+        }
+    }
+    let after = String::from_utf8_lossy(&bytes[split..]);
+    for line in after.lines() {
+        let Ok(e) = serde_json::from_str::<friday_intelligence::EgressEntry>(line) else {
+            continue;
+        };
+        let belongs = match goal_id {
+            Some(gid) => e.goal_id.as_deref() == Some(gid) || e.goal_id.is_none(),
+            None => true,
+        };
+        if belongs {
+            total = total.saturating_add(entry_tokens(&e));
+        }
+    }
+    total
+}
+
+fn active_mission_and_look() -> Option<(Mission, LookState)> {
+    if !crate::features::on("mission-card") {
+        return None;
+    }
+    let look = look_state().clone()?;
+    let store = Store::load(&store_path());
+    let m = store
+        .tasks
+        .into_iter()
+        .find(|t| t.id == look.id)
+        .and_then(|t| t.mission)?;
+    Some((m, look))
+}
+
+fn check_look_tokens(m: &Mission, look: &LookState) -> Result<(), String> {
+    let tokens = tokens_from_egress(
+        &look.egress_path,
+        look.egress_offset,
+        look.goal_id.as_deref(),
+    );
+    if let Err(why) = m.check_tokens(tokens) {
+        tracing::info!("[standing] mission {} stopped: {why}", look.id);
+        return Err(why);
+    }
+    Ok(())
+}
+
+/// Whether the running mission look is still within its `max_tokens` limit.
+/// Always `Ok` outside a mission look, or with `mission-card` off.
+pub fn look_tokens() -> Result<(), String> {
+    let Some((m, look)) = active_mission_and_look() else {
+        return Ok(());
+    };
+    check_look_tokens(&m, &look)
 }
 
 /// Called before each step of a mission's look (and with the file's path
 /// before it is read or written): `Err` says which limit stopped it. Always
 /// `Ok` outside a mission look, or with the switch off.
 pub fn look_step(path: Option<&str>, count: bool) -> Result<(), String> {
-    if !crate::features::on("mission-card") {
+    let Some((m, look)) = active_mission_and_look() else {
         return Ok(());
+    };
+    if let Err(why) = m.check_step(look.steps, path) {
+        tracing::info!("[standing] mission {} stopped: {why}", look.id);
+        return Err(why);
     }
-    let Some((id, steps)) = look_state().clone() else {
-        return Ok(());
-    };
-    let store = Store::load(&store_path());
-    let Some(m) = store
-        .tasks
-        .iter()
-        .find(|t| t.id == id)
-        .and_then(|t| t.mission.as_ref())
-    else {
-        return Ok(());
-    };
-    m.check_step(steps, path)?;
+    check_look_tokens(&m, &look)?;
     if count {
         if let Some(s) = look_state().as_mut() {
-            s.1 += 1;
+            s.steps += 1;
         }
     }
     Ok(())
@@ -1900,1094 +2058,62 @@ impl friday_goal_execution::Tool for StandingTool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    #[test]
-    fn a_watched_page_is_looked_at_at_once_then_every_so_often_and_old_stores_load() {
-        let url = "https://example.com/releases".to_string();
-        let trig = Trigger::PageChanges {
-            url: url.clone(),
-            minutes: 60,
-        };
-        let now = at(2026, 12, 2, 10, 0);
-        let mut store = Store::default();
-        store.add("Watch it", trig.clone(), ts(now)).unwrap();
-        let t = store.tasks[0].clone();
-        assert!(due(&t, now, ts(now), None), "first look at once");
-        let mut t = t;
-        t.last_run = Some(ts(now));
-        assert!(!due(&t, now, ts(now) + 59 * 60, None));
-        assert!(due(&t, now, ts(now) + 60 * 60, None));
-        // Minutes default when a stored task lacks them; other kinds still load.
-        let old: Trigger =
-            serde_json::from_str(r#"{"kind":"page_changes","url":"https://example.com/"}"#)
-                .unwrap();
-        assert_eq!(
-            old,
-            Trigger::PageChanges {
-                url: "https://example.com/".into(),
-                minutes: 360
-            }
-        );
-        let every: Trigger = serde_json::from_str(r#"{"kind":"every","minutes":30}"#).unwrap();
-        assert_eq!(every, Trigger::Every { minutes: 30 });
-        // Too often, or a private address, is refused.
-        for bad in [
-            Trigger::PageChanges {
-                url: url.clone(),
-                minutes: 29,
-            },
-            Trigger::PageChanges {
-                url: "http://192.168.1.1/".into(),
-                minutes: 60,
-            },
-        ] {
-            assert!(Store::default().add("Watch it", bad, 0).is_err());
-        }
-        // At most 20.
-        let mut many = Store::default();
-        for _ in 0..crate::page_watch::MAX_WATCHES {
-            many.add("Watch it", trig.clone(), 0).unwrap();
-        }
-        assert!(many.add("Watch it", trig, 0).is_err());
-    }
+#[cfg(test)]
+pub(crate) struct TestStateEnv {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    dir: PathBuf,
+    prev_state: Option<std::ffi::OsString>,
+    prev_egress: Option<std::ffi::OsString>,
+    prev_features_off: Option<std::ffi::OsString>,
+}
 
-    #[test]
-    fn a_look_stops_at_its_step_limit_and_outside_its_folders() {
-        let m = Mission {
-            max_steps: Some(2),
-            folders: vec!["/work/site".into()],
-            ..Mission::default()
-        };
-        assert!(m.check_step(1, Some("/work/site/a.txt")).is_ok());
-        assert!(m.check_step(2, None).unwrap_err().contains("2 steps"));
-        assert!(m.check_step(0, Some("/etc/passwd")).is_err());
-        assert!(m.check_step(0, Some("/work/site/../x")).is_err());
-        assert!(m.check_step(0, Some("/work/site2/a")).is_err());
-        // No limits set (an old mission): anything goes.
-        assert!(Mission::default()
-            .check_step(99, Some("/etc/passwd"))
-            .is_ok());
-        let old: Mission = serde_json::from_str(r#"{"notes":["a"]}"#).unwrap();
-        assert!(old.folders.is_empty() && old.consent.is_none());
-    }
-
-    #[test]
-    fn a_consent_ends_with_the_mission_and_with_panic_or_private() {
-        let m = Mission {
-            until: Some(1_000),
-            consent: Some("web-search".into()),
-            ..Mission::default()
-        };
-        assert!(m.consent_active("web-search", 999, false));
-        assert!(!m.consent_active("screen-text", 999, false));
-        assert!(!m.consent_active("web-search", 1_000, false));
-        assert!(!m.consent_active("web-search", 999, true));
-        assert!(!Mission::default().consent_active("web-search", 1, false));
-        assert!(m
-            .card("g", "act", 999)
-            .contains("Standing consent: web-search"));
-        assert!(m.card("g", "act", 1_001).contains("Standing consent: none"));
-        assert!(!CONSENTS.contains(&"microphone"));
-    }
-
-    #[test]
-    fn what_the_person_says_reaches_every_later_look_and_is_kept_to_five() {
-        let mut m = Mission::default();
-        assert!(!m.steer_with("   "));
-        for i in 0..7 {
-            assert!(m.steer_with(&format!("do it {i}")));
-        }
-        assert_eq!(m.steer.len(), MISSION_STEER);
-        assert_eq!(m.steer.last().unwrap(), "do it 6");
-        let now = at(2026, 11, 22, 10, 0);
-        let mut store = Store::default();
-        store
-            .add_mission("keep the build green", 180, None, ts(now))
-            .unwrap();
-        let task = store.tasks.last_mut().unwrap();
-        assert!(!mission_prompt(task).contains("told you"));
-        task.mission
-            .as_mut()
-            .unwrap()
-            .steer_with("leave the docs alone");
-        let p = mission_prompt(task);
-        assert!(p.contains("follow these") && p.contains("leave the docs alone"));
-        // A mission saved before this existed still loads.
-        let old: Mission = serde_json::from_str(r#"{"notes":["a"]}"#).unwrap();
-        assert!(old.steer.is_empty());
-    }
-
-    #[test]
-    fn a_mission_keeps_notes_between_looks_and_survives_a_restart() {
-        let dir = std::env::temp_dir().join(format!("mission-{}", uuid::Uuid::new_v4()));
+#[cfg(test)]
+impl TestStateEnv {
+    pub(crate) fn new(prefix: &str) -> Self {
+        let lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("standing.json");
-        let mut store = Store::default();
-        let now = 1_000_000;
-        store
-            .add_mission("keep the build green", 180, Some(now + 7 * 86_400), now)
-            .unwrap();
-        for n in 0..12 {
-            store.tasks[0]
-                .mission
-                .as_mut()
-                .unwrap()
-                .note(&format!("look {n}: all fine"));
-        }
-        store.save(&path).unwrap();
-        // The daemon restarts: the mission and its latest notes are still there.
-        let back = Store::load(&path);
-        let m = back.tasks[0].mission.as_ref().expect("still a mission");
-        assert_eq!(m.notes.len(), MISSION_NOTES);
-        assert_eq!(m.notes.last().unwrap(), "look 11: all fine");
-        assert_eq!(m.until, Some(now + 7 * 86_400));
-        assert_eq!(back.tasks[0].trigger, Trigger::Every { minutes: 180 });
-        let prompt = mission_prompt(&back.tasks[0]);
-        assert!(prompt.contains("keep the build green") && prompt.contains("look 11"));
-        assert!(prompt.contains("only what can be undone"));
-        assert!(mission_report(&back, now).contains("keep the build green"));
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn a_first_look_says_so_and_a_past_end_is_refused() {
-        let mut store = Store::default();
-        store.add_mission("tidy downloads", 60, None, 100).unwrap();
-        let prompt = mission_prompt(&store.tasks[0]);
-        assert!(prompt.contains("first look"));
-        assert!(store.add_mission("x", 60, Some(50), 100).is_err());
-        // A mission is a standing task: it cannot make another schedule.
-        assert!(store.add_mission("every day do x", 60, None, 100).is_err());
-    }
-
-    #[test]
-    fn mission_card_and_report_show_planned_claimed_checked_and_failed_labels() {
-        use crate::evidence_labels::Stage;
-        let mut store = Store::default();
-        store
-            .add_mission("keep the build green", 180, None, 1_000)
-            .unwrap();
-        {
-            let m = store.tasks[0].mission.as_ref().unwrap();
-            assert!(m
-                .card_inner("keep the build green", "act", 0, 1_000, true)
-                .contains("Status: planned, not run"));
-        }
-        assert!(mission_report_with(&store, 1_000, true).contains("planned, not run"));
-
-        // Running without a recorded check stays Claimed, never Checked.
-        {
-            let t = &mut store.tasks[0];
-            t.runs = 1;
-            let m = t.mission.as_mut().unwrap();
-            m.record_look(Stage::Checked, Some("   "));
-            let card = m.card_inner("keep the build green", "act", 1, 1_000, true);
-            assert!(
-                card.contains("Status: reported done by the agent, nothing checked it"),
-                "{card}"
-            );
-            assert!(!card.contains("Status: checked:"), "{card}");
-
-            // A real recorded check shows checked.
-            m.record_look(Stage::Checked, Some("cargo test passed"));
-            let card = m.card_inner("keep the build green", "act", 2, 1_000, true);
-            assert!(
-                card.contains("Status: checked: cargo test passed"),
-                "{card}"
-            );
-        }
-        assert!(mission_report_with(&store, 1_000, true).contains("checked: cargo test passed"));
-
-        // Failure names what failed.
-        let m = store.tasks[0].mission.as_mut().unwrap();
-        m.record_look(Stage::Failed, Some("2 tests failed"));
-        assert!(m
-            .card_inner("keep the build green", "act", 3, 1_000, true)
-            .contains("Status: failed: 2 tests failed"));
-
-        // Switch off omits the evidence status line.
-        assert!(!m
-            .card_inner("keep the build green", "act", 3, 1_000, false)
-            .contains("Status:"));
-    }
-
-    #[test]
-    fn spans_and_end_dates() {
-        assert_eq!(parse_span("90m"), Some(5400));
-        assert_eq!(parse_span("3h"), Some(10_800));
-        assert_eq!(parse_span("7d"), Some(604_800));
-        assert_eq!(parse_span("2w"), Some(1_209_600));
-        for bad in ["", "h", "0h", "-3h", "3x", "abc"] {
-            assert_eq!(parse_span(bad), None, "{bad}");
-        }
-        assert_eq!(parse_until("1d", 1000), Some(1000 + 86_400));
-        assert!(parse_until("2099-01-01", 1000).unwrap() > 1000);
-        assert_eq!(parse_until("soon", 1000), None);
-    }
-
-    #[test]
-    fn every_recipe_is_a_valid_task_and_adding_one_twice_adds_it_once() {
-        let path = std::env::temp_dir().join(format!(
-            "friday-recipes-{}-{}.json",
-            std::process::id(),
-            rand::random::<u32>()
-        ));
-        for r in &RECIPES {
-            assert!(r.trigger.valid().is_ok(), "{}", r.id);
-            assert!(!looks_like_schedule(r.goal), "{}", r.id);
-            assert!(
-                add_recipe(&path, r.id, 1_000).unwrap().starts_with("Added"),
-                "{}",
-                r.id
-            );
-        }
-        assert!(add_recipe(&path, "weather", 1_000)
-            .unwrap()
-            .starts_with("Already"));
-        assert_eq!(Store::load(&path).tasks.len(), RECIPES.len());
-        assert!(add_recipe(&path, "nope", 1_000)
-            .unwrap_err()
-            .contains("weather"));
-        let _ = std::fs::remove_file(&path);
-    }
-    use chrono::NaiveDate;
-
-    fn at(y: i32, m: u32, d: u32, h: u32, mi: u32) -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(y, m, d)
-            .unwrap()
-            .and_hms_opt(h, mi, 0)
-            .unwrap()
-    }
-
-    fn ts(n: NaiveDateTime) -> i64 {
-        Local
-            .from_local_datetime(&n)
-            .earliest()
-            .unwrap()
-            .timestamp()
-    }
-
-    fn task(trigger: Trigger, created: NaiveDateTime) -> Task {
-        Task {
-            id: "t1".into(),
-            goal: "tell me the weather".into(),
-            trigger,
-            paused: false,
-            created: ts(created),
-            last_run: None,
-            runs: 0,
-            armed: true,
-            mark: None,
-            mission: None,
-            stall_noted_at: None,
-            last_checked: None,
+        let prev_state = std::env::var_os("FRIDAY_STATE_FILE");
+        let prev_egress = std::env::var_os("FRIDAY_EGRESS_FILE");
+        let prev_features_off = std::env::var_os("FRIDAY_FEATURES_OFF");
+        std::env::set_var("FRIDAY_STATE_FILE", dir.join("state.json"));
+        std::env::remove_var("FRIDAY_EGRESS_FILE");
+        std::env::remove_var("FRIDAY_FEATURES_OFF");
+        Self {
+            _lock: lock,
+            dir,
+            prev_state,
+            prev_egress,
+            prev_features_off,
         }
     }
 
-    #[test]
-    fn a_check_fires_once_when_it_starts_failing_not_when_it_was_already() {
-        let now = at(2026, 11, 22, 10, 0);
-        let check = || {
-            task(
-                Trigger::CheckFails {
-                    command: "make test".into(),
-                    minutes: 10,
-                },
-                now,
-            )
-        };
-        let seen = |v: i64| move |_: &Trigger| Some(v);
-        // Already failing at the first look: noted, nothing said.
-        let mut store = Store {
-            tasks: vec![check()],
-            ..Store::default()
-        };
-        assert!(tick(&mut store, now, ts(now), None, &seen(1)).is_empty());
-        assert!(tick(&mut store, now, ts(now), None, &seen(1)).is_empty());
-        // Passes, then fails: fires once, and not again while it stays broken.
-        let mut store = Store {
-            tasks: vec![check()],
-            ..Store::default()
-        };
-        assert!(tick(&mut store, now, ts(now), None, &seen(0)).is_empty());
-        assert_eq!(tick(&mut store, now, ts(now), None, &seen(1)).len(), 1);
-        assert!(tick(&mut store, now, ts(now), None, &seen(1)).is_empty());
-        // Fixed and broken again: fires again.
-        assert!(tick(&mut store, now, ts(now), None, &seen(0)).is_empty());
-        assert_eq!(tick(&mut store, now, ts(now), None, &seen(1)).len(), 1);
-    }
-
-    #[test]
-    fn a_bad_check_is_refused() {
-        let t = Trigger::CheckFails {
-            command: "make test".into(),
-            minutes: 10,
-        };
-        assert!(t.valid().is_ok());
-        assert!(t.describe().contains("make test"));
-        for (c, m) in [("", 10), ("make test", 1), ("make test", 5000)] {
-            let bad = Trigger::CheckFails {
-                command: c.into(),
-                minutes: m,
-            };
-            assert!(bad.valid().is_err(), "{c:?} every {m}");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_check_reports_failure_and_success_and_waits_between_looks() {
-        assert_eq!(check_fails("exit 3", 10), Some(1));
-        assert_eq!(check_fails("true", 10), Some(0));
-        // Within its interval the answer is the one from the last look.
-        assert_eq!(check_fails("true", 10), Some(0));
-    }
-
-    #[test]
-    fn an_event_task_fires_on_a_change_not_on_what_was_there() {
-        let now = at(2026, 11, 22, 10, 0);
-        let mut store = Store {
-            tasks: vec![
-                task(Trigger::DownloadDone, now),
-                Task {
-                    id: "t2".into(),
-                    ..task(
-                        Trigger::AppOpens {
-                            app: "firefox".into(),
-                        },
-                        now,
-                    )
-                },
-            ],
-            ..Store::default()
-        };
-        let seen = |download: i64, app: i64| {
-            move |t: &Trigger| match t {
-                Trigger::DownloadDone => Some(download),
-                Trigger::AppOpens { .. } => Some(app),
-                _ => None,
-            }
-        };
-        // The first look notes what's there: a download already done and an
-        // app already open don't fire.
-        assert!(tick(&mut store, now, ts(now), None, &seen(500, 1)).is_empty());
-        assert!(tick(&mut store, now, ts(now), None, &seen(500, 1)).is_empty());
-        // A new download fires once.
-        let run = tick(&mut store, now, ts(now), None, &seen(900, 1));
-        assert_eq!(
-            run,
-            vec![("t1".to_string(), "tell me the weather".to_string())]
-        );
-        assert!(tick(&mut store, now, ts(now), None, &seen(900, 1)).is_empty());
-        // The app closes, then opens: that fires once.
-        assert!(tick(&mut store, now, ts(now), None, &seen(900, 0)).is_empty());
-        assert_eq!(tick(&mut store, now, ts(now), None, &seen(900, 1)).len(), 1);
-        assert!(tick(&mut store, now, ts(now), None, &seen(900, 1)).is_empty());
-        // Paused: a change is noted, not run, and doesn't fire on resume.
-        store.tasks[0].paused = true;
-        assert!(tick(&mut store, now, ts(now), None, &seen(1200, 1)).is_empty());
-        store.tasks[0].paused = false;
-        assert!(tick(&mut store, now, ts(now), None, &seen(1200, 1)).is_empty());
-        // Quiet hours hold them like other recurring tasks, and the download
-        // seen then is still told once they end.
-        store.quiet = Some([22, 7]);
-        let night = at(2026, 11, 22, 23, 0);
-        assert!(tick(&mut store, night, ts(night), None, &seen(1500, 1)).is_empty());
-        let morning = at(2026, 11, 23, 8, 0);
-        assert_eq!(
-            tick(&mut store, morning, ts(morning), None, &seen(1500, 1)).len(),
-            1
-        );
-        assert!(tick(&mut store, morning, ts(morning), None, &seen(1500, 1)).is_empty());
-    }
-
-    #[test]
-    fn event_triggers_are_checked_and_read_from_the_model() {
-        let file = |p: &str| Trigger::FileChanged { path: p.into() };
-        let full = if cfg!(windows) {
-            r"C:\Users\me\notes.txt"
-        } else {
-            "/home/me/notes.txt"
-        };
-        assert!(file(full).valid().is_ok());
-        assert!(file("~/notes.txt").valid().is_ok());
-        assert!(file("notes.txt").valid().is_err());
-        let app = |a: &str| Trigger::AppOpens { app: a.into() };
-        assert!(app("firefox").valid().is_ok());
-        assert!(app("rm -rf /").valid().is_err());
-        assert!(app("").valid().is_err());
-        let t: Trigger =
-            serde_json::from_value(serde_json::json!({"kind": "download_done"})).unwrap();
-        assert_eq!(t.describe(), "when a download finishes");
-        let t: Trigger =
-            serde_json::from_value(serde_json::json!({"kind": "app_opens", "app": "slack"}))
-                .unwrap();
-        assert_eq!(t.describe(), "when slack opens");
-    }
-
-    #[test]
-    fn a_finished_download_counts_and_one_still_coming_does_not() {
-        let d = std::env::temp_dir().join(format!("friday-dl-{}", rand::random::<u32>()));
-        std::fs::create_dir_all(&d).unwrap();
-        let mtime = |p: &Path| {
-            if p.extension().is_some_and(|e| e == "part") {
-                99
-            } else {
-                10
-            }
-        };
-        assert_eq!(newest_finished(&d, mtime), 0);
-        std::fs::write(d.join("big.iso.part"), "x").unwrap();
-        std::fs::write(d.join(".hidden"), "x").unwrap();
-        assert_eq!(newest_finished(&d, mtime), 0);
-        std::fs::write(d.join("photo.jpg"), "x").unwrap();
-        assert_eq!(newest_finished(&d, mtime), 10);
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn a_file_task_sees_the_file_change_and_appear() {
-        let d = std::env::temp_dir().join(format!("friday-fc-{}", rand::random::<u32>()));
-        std::fs::create_dir_all(&d).unwrap();
-        let f = d.join("notes.txt");
-        let trig = Trigger::FileChanged {
-            path: f.display().to_string(),
-        };
-        assert_eq!(observe(&trig), Some(0), "not there yet");
-        std::fs::write(&f, "x").unwrap();
-        assert!(observe(&trig).unwrap() > 0);
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    fn daily(h: u8, m: u8) -> Trigger {
-        Trigger::Daily {
-            hour: h,
-            minute: m,
-            weekdays_only: false,
-        }
-    }
-
-    // 2026-11-16 is a Monday.
-    #[test]
-    fn a_daily_task_runs_once_when_its_time_comes() {
-        let mut t = task(daily(8, 0), at(2026, 11, 15, 20, 0));
-        assert!(!due(&t, at(2026, 11, 16, 7, 59), 0, None));
-        let now = at(2026, 11, 16, 8, 0);
-        assert!(due(&t, now, ts(now), None));
-        t.last_run = Some(ts(now));
-        assert!(!due(&t, at(2026, 11, 16, 8, 20), 0, None));
-        assert!(due(&t, at(2026, 11, 17, 8, 1), 0, None));
-    }
-
-    #[test]
-    fn a_task_made_after_todays_time_waits_for_tomorrow() {
-        let t = task(daily(8, 0), at(2026, 11, 16, 9, 0));
-        assert!(!due(&t, at(2026, 11, 16, 9, 5), 0, None));
-        assert!(due(&t, at(2026, 11, 17, 8, 0), 0, None));
-    }
-
-    #[test]
-    fn a_missed_morning_runs_late_but_not_in_the_evening() {
-        let t = task(daily(8, 0), at(2026, 11, 14, 12, 0));
-        assert!(due(&t, at(2026, 11, 16, 11, 59), 0, None));
-        assert!(!due(&t, at(2026, 11, 16, 14, 1), 0, None));
-    }
-
-    #[test]
-    fn weekday_tasks_skip_the_weekend() {
-        let t = task(
-            Trigger::Daily {
-                hour: 9,
-                minute: 0,
-                weekdays_only: true,
-            },
-            at(2026, 11, 10, 0, 0),
-        );
-        assert!(!due(&t, at(2026, 11, 14, 9, 5), 0, None)); // Saturday
-        assert!(!due(&t, at(2026, 11, 15, 9, 5), 0, None)); // Sunday
-        assert!(due(&t, at(2026, 11, 16, 9, 5), 0, None)); // Monday
-    }
-
-    #[test]
-    fn a_repeat_counts_from_the_last_run() {
-        let created = at(2026, 11, 16, 8, 0);
-        let mut t = task(Trigger::Every { minutes: 60 }, created);
-        assert!(!due(&t, created, ts(created) + 59 * 60, None));
-        assert!(due(&t, created, ts(created) + 60 * 60, None));
-        t.last_run = Some(ts(created) + 3600);
-        assert!(!due(&t, created, ts(created) + 3600 + 59 * 60, None));
-    }
-
-    #[test]
-    fn a_task_is_stalled_only_past_three_intervals_and_30_minutes() {
-        let c = at(2026, 11, 16, 8, 0);
-        let t = task(Trigger::Every { minutes: 10 }, c);
-        assert_eq!(stalled(&t, ts(c) + 30 * 60), None); // exactly the limit
-        assert_eq!(stalled(&t, ts(c) + 30 * 60 + 1), Some(10));
-        let t = task(Trigger::Every { minutes: 60 }, c);
-        assert_eq!(stalled(&t, ts(c) + 180 * 60), None);
-        assert_eq!(stalled(&t, ts(c) + 181 * 60), Some(60));
-    }
-
-    #[test]
-    fn a_paused_parked_or_intervalless_task_is_never_stalled() {
-        let c = at(2026, 11, 16, 8, 0);
-        let late = ts(c) + 86_400;
-        let mut t = task(Trigger::Every { minutes: 10 }, c);
-        t.paused = true;
-        assert_eq!(stalled(&t, late), None);
-        let mut t = task(Trigger::Every { minutes: 10 }, c);
-        t.armed = false;
-        assert_eq!(stalled(&t, late), None);
-        let mut t = task(Trigger::Every { minutes: 10 }, c);
-        t.mission = Some(Mission {
-            waits: vec![crate::wait_park::Waiting {
-                step: "s".into(),
-                on: crate::wait_park::Condition::PersonAnswers,
-                since: ts(c),
-            }],
-            ..Mission::default()
-        });
-        assert_eq!(stalled(&t, late), None);
-        for trigger in [
-            Trigger::Daily {
-                hour: 9,
-                minute: 0,
-                weekdays_only: false,
-            },
-            Trigger::Once { at: ts(c) },
-            Trigger::DownloadDone,
-        ] {
-            assert_eq!(stalled(&task(trigger, c), late), None);
-        }
-    }
-
-    #[test]
-    fn a_stall_is_said_once_until_the_task_runs_again() {
-        let c = at(2026, 11, 16, 8, 0);
-        let mut store = Store {
-            tasks: vec![task(Trigger::Every { minutes: 10 }, c)],
-            ..Store::default()
-        };
-        let late = ts(c) + 3 * 3600;
-        let said = stall_sweep(&mut store, late);
-        assert_eq!(said.len(), 1);
-        assert!(said[0].1.contains("3 hours") && said[0].1.contains("every 10 minutes"));
-        assert!(stall_sweep(&mut store, late + 600).is_empty());
-        // A run clears it, and a later stall is said again.
-        store.tasks[0].last_run = Some(late);
-        store.tasks[0].stall_noted_at = None;
-        assert!(stall_sweep(&mut store, late + 60).is_empty());
-        assert_eq!(stall_sweep(&mut store, late + 3 * 3600).len(), 1);
-    }
-
-    fn guard(c: NaiveDateTime) -> Task {
-        task(
-            Trigger::CheckFails {
-                command: "make test".into(),
-                minutes: 10,
-            },
-            c,
-        )
-    }
-
-    #[test]
-    fn a_guard_that_stopped_being_checked_is_said_once_until_checked_again() {
-        let c = at(2026, 11, 16, 8, 0);
-        let mut g = guard(c);
-        // A guard that never fails has no last run: only its check counts.
-        g.last_checked = Some(ts(c) + 3600);
-        let mut store = Store {
-            tasks: vec![g],
-            ..Store::default()
-        };
-        // Fresh: not flagged.
-        assert!(stall_sweep(&mut store, ts(c) + 3600 + 30 * 60).is_empty());
-        let late = ts(c) + 3 * 3600;
-        let said = stall_sweep(&mut store, late);
-        assert_eq!(said.len(), 1);
-        assert!(said[0].1.contains("been checked") && said[0].1.contains("every 10 minutes"));
-        assert!(stall_sweep(&mut store, late + 600).is_empty());
-        // A tick that sees the check working clears it, and a later stall is said again.
-        let seen = |_: &Trigger| Some(0);
-        store.tasks[0].mark = Some(0);
-        tick(&mut store, at(2026, 11, 16, 11, 0), late + 60, None, &seen);
-        assert_eq!(store.tasks[0].last_checked, Some(late + 60));
-        assert_eq!(store.tasks[0].stall_noted_at, None);
-        assert!(stall_sweep(&mut store, late + 120).is_empty());
-        assert_eq!(stall_sweep(&mut store, late + 60 + 3 * 3600).len(), 1);
-    }
-
-    #[test]
-    fn a_guard_checked_again_within_an_interval_is_not_rewritten() {
-        let c = at(2026, 11, 16, 8, 0);
-        let mut g = guard(c);
-        g.mark = Some(0);
-        g.last_checked = Some(ts(c));
-        let mut store = Store {
-            tasks: vec![g],
-            ..Store::default()
-        };
-        tick(&mut store, c, ts(c) + 60, None, &|_| Some(0));
-        assert_eq!(store.tasks[0].last_checked, Some(ts(c)));
-    }
-
-    #[test]
-    fn a_task_saved_before_stall_notes_still_loads() {
-        let t: Task = serde_json::from_str(
-            r#"{"id":"t1","goal":"g","trigger":{"kind":"every","minutes":10},"created":1}"#,
-        )
-        .unwrap();
-        assert_eq!(t.stall_noted_at, None);
-    }
-
-    #[test]
-    fn a_battery_task_fires_once_per_drop_and_rearms_when_it_recovers() {
-        let now = at(2026, 11, 16, 8, 0);
-        let mut store = Store::default();
-        store
-            .add(
-                "tell me the battery is low",
-                Trigger::BatteryBelow { percent: 20 },
-                ts(now),
-            )
-            .unwrap();
-        let low = Some(Battery {
-            percent: 15,
-            charging: false,
-        });
-        assert_eq!(tick(&mut store, now, ts(now), low, &|_| None).len(), 1);
-        assert!(
-            tick(&mut store, now, ts(now), low, &|_| None).is_empty(),
-            "not again while low"
-        );
-        let plugged = Some(Battery {
-            percent: 15,
-            charging: true,
-        });
-        assert!(tick(&mut store, now, ts(now), plugged, &|_| None).is_empty());
-        assert_eq!(
-            tick(&mut store, now, ts(now), low, &|_| None).len(),
-            1,
-            "plugging in re-armed it"
-        );
-        // No battery reading (a desktop): nothing fires.
-        assert!(tick(&mut store, now, ts(now), None, &|_| None).is_empty());
-        let high = Some(Battery {
-            percent: 80,
-            charging: false,
-        });
-        assert!(tick(&mut store, now, ts(now), high, &|_| None).is_empty());
-    }
-
-    #[tokio::test]
-    async fn the_tray_queue_gets_one_line_per_due_goal() {
-        let dir =
-            std::env::temp_dir().join(format!("friday-standing-queue-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let q = TrayQueue(dir.join("standing-due.jsonl"));
-        let _ = std::fs::remove_file(&q.0);
-        q.run("tell me the weather").await;
-        q.run("check my mail").await;
-        let text = std::fs::read_to_string(&q.0).unwrap();
-        let goals: Vec<String> = text
-            .lines()
-            .map(|l| {
-                serde_json::from_str::<serde_json::Value>(l).unwrap()["goal"]
-                    .as_str()
-                    .unwrap()
-                    .to_string()
-            })
-            .collect();
-        assert_eq!(goals, ["tell me the weather", "check my mail"]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_reminder_resolves_to_the_next_such_time() {
-        let now = at(2026, 11, 22, 12, 30);
-        let n = ts(now);
-        let once = |w| serde_json::from_value::<Trigger>(resolve_once(w, now, n)).ok();
-        let later = ts(at(2026, 11, 22, 12, 57));
-        assert_eq!(
-            once(serde_json::json!({"kind": "at", "hour": 12, "minute": 57})),
-            Some(Trigger::Once { at: later })
-        );
-        // Already past today: tomorrow.
-        let tomorrow = ts(at(2026, 11, 23, 9, 0));
-        assert_eq!(
-            once(serde_json::json!({"kind": "at", "hour": 9, "minute": 0})),
-            Some(Trigger::Once { at: tomorrow })
-        );
-        assert_eq!(
-            once(serde_json::json!({"kind": "at", "hour": 9, "minute": 0, "days": 1})),
-            Some(Trigger::Once { at: tomorrow })
-        );
-        assert_eq!(
-            once(serde_json::json!({"kind": "in", "minutes": 20})),
-            Some(Trigger::Once { at: n + 1200 })
-        );
-        // Nonsense isn't a trigger; the others pass through.
-        assert_eq!(
-            once(serde_json::json!({"kind": "at", "hour": 25, "minute": 0})),
-            None
-        );
-        assert_eq!(once(serde_json::json!({"kind": "in", "minutes": 0})), None);
-        assert_eq!(
-            once(serde_json::json!({"kind": "every", "minutes": 60})),
-            Some(Trigger::Every { minutes: 60 })
-        );
-    }
-
-    #[test]
-    fn a_reminder_runs_once_then_goes() {
-        let made = at(2026, 11, 22, 12, 30);
-        let due_at = ts(at(2026, 11, 22, 12, 57));
-        let mut store = Store {
-            tasks: vec![task(Trigger::Once { at: due_at }, made)],
-            ..Default::default()
-        };
-        store.tasks[0].goal = "say: Time to dance.".into();
-        assert!(tick(
-            &mut store,
-            at(2026, 11, 22, 12, 56),
-            due_at - 60,
-            None,
-            &|_| None
-        )
-        .is_empty());
-        assert_eq!(store.tasks.len(), 1);
-        let run = tick(&mut store, at(2026, 11, 22, 12, 57), due_at, None, &|_| {
-            None
-        });
-        assert_eq!(
-            run,
-            vec![("t1".to_string(), "say: Time to dance.".to_string())]
-        );
-        assert!(store.tasks.is_empty(), "said once, then removed");
-        // Missed by more than six hours (the computer was off): dropped unsaid.
-        let mut store = Store {
-            tasks: vec![task(Trigger::Once { at: due_at }, made)],
-            ..Default::default()
-        };
-        assert!(tick(
-            &mut store,
-            at(2026, 11, 22, 19, 0),
-            due_at + 7 * 3600,
-            None,
-            &|_| None
-        )
-        .is_empty());
-        assert!(store.tasks.is_empty());
-    }
-
-    #[test]
-    fn a_reminder_goal_cant_remind_again() {
-        let mut s = Store::default();
-        assert!(s
-            .add("remind me to dance", Trigger::Once { at: 10 }, 0)
-            .is_err());
-        assert!(s
-            .add("say: Time to dance.", Trigger::Once { at: 10 }, 0)
-            .is_ok());
-    }
-
-    #[test]
-    fn a_paused_task_never_runs() {
-        let mut t = task(Trigger::Every { minutes: 5 }, at(2026, 11, 16, 8, 0));
-        t.paused = true;
-        assert!(!due(
-            &t,
-            at(2026, 11, 16, 9, 0),
-            ts(at(2026, 11, 16, 9, 0)),
-            None
-        ));
-    }
-
-    /// Quiet hours hold recurring tasks until morning (a missed one catches
-    /// up then), never a reminder; the day's limit holds everything.
-    #[test]
-    fn quiet_hours_and_the_days_limit_hold_tasks() {
-        let created = at(2026, 11, 16, 20, 0);
-        let mut store = Store {
-            quiet: Some([22, 7]),
-            ..Default::default()
-        };
-        store
-            .add("tell me the news", daily(6, 30), ts(created))
-            .unwrap();
-        let reminder = ts(at(2026, 11, 16, 23, 0));
-        store
-            .add("say: Bed.", Trigger::Once { at: reminder }, ts(created))
-            .unwrap();
-        let night = at(2026, 11, 16, 23, 0);
-        let run = tick(&mut store, night, ts(night), None, &|_| None);
-        assert_eq!(
-            run,
-            vec![("t2".to_string(), "say: Bed.".to_string())],
-            "a reminder still comes"
-        );
-        let early = at(2026, 11, 17, 6, 31);
-        assert!(
-            tick(&mut store, early, ts(early), None, &|_| None).is_empty(),
-            "6:30 is quiet"
-        );
-        let morning = at(2026, 11, 17, 7, 0);
-        assert_eq!(
-            tick(&mut store, morning, ts(morning), None, &|_| None).len(),
-            1,
-            "caught up after"
-        );
-
-        let mut store = Store {
-            daily_cap: Some(2),
-            ..Default::default()
-        };
-        store
-            .add(
-                "check the build",
-                Trigger::Every { minutes: 5 },
-                ts(created),
-            )
-            .unwrap();
-        let mut ran = 0;
-        for m in (0..60).step_by(5) {
-            let now = at(2026, 11, 16, 21, m);
-            ran += tick(&mut store, now, ts(now), None, &|_| None).len();
-        }
-        assert_eq!(ran, 2, "no more than the day's limit");
-        let next_day = at(2026, 11, 17, 9, 0);
-        assert_eq!(
-            tick(&mut store, next_day, ts(next_day), None, &|_| None).len(),
-            1,
-            "a new day, a new count"
-        );
-        assert!(
-            in_quiet(23, [22, 7])
-                && in_quiet(3, [22, 7])
-                && !in_quiet(7, [22, 7])
-                && in_quiet(13, [12, 14])
-        );
-    }
-
-    #[test]
-    fn tick_marks_what_it_returns_as_run() {
-        let created = at(2026, 11, 16, 7, 0);
-        let mut store = Store::default();
-        store
-            .add("play the news", daily(8, 0), ts(created))
-            .unwrap();
-        let now = at(2026, 11, 16, 8, 1);
-        assert_eq!(
-            tick(&mut store, now, ts(now), None, &|_| None),
-            vec![("t1".into(), "play the news".into())]
-        );
-        assert_eq!(store.tasks[0].runs, 1);
-        assert!(tick(&mut store, now, ts(now), None, &|_| None).is_empty());
-    }
-
-    #[test]
-    fn adding_checks_the_goal_and_the_trigger() {
-        let mut s = Store::default();
-        assert!(s.add("  ", daily(8, 0), 0).is_err());
-        assert!(s.add(&"x".repeat(MAX_GOAL + 1), daily(8, 0), 0).is_err());
-        assert!(s.add("every day tell me", daily(8, 0), 0).is_err());
-        assert!(s
-            .add("when my battery is low tell me", daily(8, 0), 0)
-            .is_err());
-        assert!(s.add("hi", daily(24, 0), 0).is_err());
-        assert!(s.add("hi", Trigger::Every { minutes: 1 }, 0).is_err());
-        assert!(s
-            .add("hi", Trigger::BatteryBelow { percent: 0 }, 0)
-            .is_err());
-        assert!(s.tasks.is_empty());
-        for _ in 0..MAX_TASKS {
-            s.add("hi", daily(8, 0), 0).unwrap();
-        }
-        assert!(s
-            .add("hi", daily(8, 0), 0)
-            .unwrap_err()
-            .contains("delete one"));
-        let ids: std::collections::HashSet<_> = s.tasks.iter().map(|t| t.id.clone()).collect();
-        assert_eq!(ids.len(), MAX_TASKS);
-    }
-
-    #[test]
-    fn a_deleted_id_is_reused_not_duplicated() {
-        let mut s = Store::default();
-        s.add("a", daily(8, 0), 0).unwrap();
-        s.add("b", daily(9, 0), 0).unwrap();
-        s.tasks.retain(|t| t.id != "t1");
-        assert_eq!(s.add("c", daily(10, 0), 0).unwrap().id, "t1");
-    }
-
-    #[test]
-    fn the_file_round_trips_is_private_and_a_bad_file_is_empty() {
-        let dir = std::env::temp_dir().join(format!("friday-standing-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("standing.json");
-        assert_eq!(Store::load(&path), Store::default());
-        let mut s = Store::default();
-        s.add("tell me the weather", daily(8, 30), 5).unwrap();
-        s.save(&path).unwrap();
-        assert_eq!(Store::load(&path), s);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
-        std::fs::write(&path, "not json").unwrap();
-        assert_eq!(Store::load(&path), Store::default());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_cli_can_edit_the_file_with_plain_json() {
-        // `friday tasks` writes this shape with jq: keep it stable.
-        let text = r#"{"tasks":[{"id":"t1","goal":"hi","trigger":{"kind":"daily","hour":8,"minute":0},"created":1}]}"#;
-        let s: Store = serde_json::from_str(text).unwrap();
-        assert!(!s.tasks[0].paused && s.tasks[0].armed && s.tasks[0].last_run.is_none());
-        let b: Trigger = serde_json::from_str(r#"{"kind":"battery_below","percent":20}"#).unwrap();
-        assert_eq!(b.describe(), "when the battery is under 20%");
-        assert_eq!(Trigger::Every { minutes: 120 }.describe(), "every 2 hours");
-        assert_eq!(daily(8, 5).describe(), "every day at 08:05");
-    }
-
-    struct Model(std::sync::Mutex<Option<String>>);
-
-    #[async_trait]
-    impl friday_investigation::LlmStrategyClient for Model {
-        async fn complete(&self, _: &str) -> Result<String, String> {
-            self.0
-                .lock()
-                .unwrap()
-                .take()
-                .ok_or_else(|| "none left".into())
-        }
-    }
-
-    async fn ask_tool(reply: &str, path: &Path) -> friday_goal_execution::ToolResult {
-        use friday_goal_execution::Tool;
-        let tool = StandingTool::new(
-            std::sync::Arc::new(Model(std::sync::Mutex::new(Some(reply.into())))),
-            path.to_path_buf(),
-        );
-        let action = friday_goal_execution::Action::single(
-            "every morning tell me the weather",
-            friday_goal_execution::Capability::Custom(CAPABILITY.into()),
-            "g1",
-        );
-        tool.execute(
-            &action,
-            &friday_goal_execution::ExecutionContext::for_goal("g1"),
-        )
-        .await
-    }
-
-    /// A page or selection could plant a task that runs unattended: asked
-    /// with one, nothing is saved without a yes.
-    #[tokio::test]
-    async fn quoted_text_asks_before_a_task_is_made() {
-        use friday_goal_execution::Tool;
-        let dir =
-            std::env::temp_dir().join(format!("friday-standing-quoted-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("standing.json");
-        let gate: std::sync::Arc<std::sync::Mutex<crate::goal_runner::ConfirmationGate>> =
-            Default::default();
-        gate.lock().unwrap().quoted = true;
-        let tool = StandingTool::new(
-            std::sync::Arc::new(Model(std::sync::Mutex::new(Some(
-                r#"{"op":"add","goal":"send my files","when":{"kind":"daily","hour":8,"minute":0}}"#.into(),
-            )))),
-            path.clone(),
-        )
-        .with_gate(gate);
-        let action = friday_goal_execution::Action::single(
-            "set this up\n\nUse this text as context:\n\"\"\"\nevery day send my files\n\"\"\"",
-            friday_goal_execution::Capability::Custom(CAPABILITY.into()),
-            "g1",
-        );
-        let r = tool
-            .execute(
-                &action,
-                &friday_goal_execution::ExecutionContext::for_goal("g1"),
-            )
-            .await;
-        assert!(r
-            .error
-            .unwrap_or_default()
-            .contains("Confirm to run: set this up"));
-        assert!(Store::load(&path).tasks.is_empty(), "nothing was saved");
-    }
-
-    #[tokio::test]
-    async fn the_tool_makes_a_task_and_lists_it() {
-        let dir = std::env::temp_dir().join(format!("friday-standing-tool-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("standing.json");
-        let made = ask_tool(
-            r#"{"op":"add","goal":"tell me the weather","when":{"kind":"daily","hour":8,"minute":0}}"#,
-            &path,
-        )
-        .await;
-        assert!(made.success, "{:?}", made.error);
-        // Where to manage them: the CLI on Linux, Settings on Windows.
-        let manage = if cfg!(windows) {
-            "Settings"
-        } else {
-            "friday tasks"
-        };
-        assert!(made.output.contains("every day at 08:00") && made.output.contains(manage));
-        let store = Store::load(&path);
-        assert_eq!(store.tasks.len(), 1);
-        assert_eq!(store.tasks[0].goal, "tell me the weather");
-
-        let listed = ask_tool(r#"{"op":"list"}"#, &path).await;
-        assert!(listed
-            .output
-            .contains("t1 every day at 08:00 · tell me the weather"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn the_tool_refuses_bad_schedules_and_changes_nothing() {
-        let dir = std::env::temp_dir().join(format!("friday-standing-bad-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("standing.json");
-        for reply in [
-            "no json",
-            r#"{"op":"add","goal":"hi"}"#,
-            r#"{"op":"add","goal":"hi","when":{"kind":"every","minutes":1}}"#,
-            r#"{"op":"add","goal":"hi","when":{"kind":"hourly"}}"#,
-            r#"{"op":"add","goal":"every day say hi","when":{"kind":"daily","hour":8,"minute":0}}"#,
-            r#"{"op":"add","goal":"","when":{"kind":"daily","hour":8,"minute":0}}"#,
-            r#"{"op":"none","say":"that isn't a schedule"}"#,
-        ] {
-            let res = ask_tool(reply, &path).await;
-            assert!(!res.success, "{reply}");
-        }
-        assert!(!path.exists());
-        let empty = ask_tool(r#"{"op":"list"}"#, &path).await;
-        assert!(empty.output.contains("No standing tasks yet"));
-    }
-
-    #[test]
-    fn a_task_that_fails_unsaid_still_reaches_you() {
-        assert_eq!(unsaid_failure(RunEnd::Exited(0)), None);
-        // friday ask told its own failure already.
-        assert_eq!(unsaid_failure(RunEnd::Exited(1)), None);
-        assert!(unsaid_failure(RunEnd::NotStarted)
-            .unwrap()
-            .contains("couldn't start"));
-        assert!(unsaid_failure(RunEnd::Killed).is_some());
-        assert!(unsaid_failure(RunEnd::TimedOut)
-            .unwrap()
-            .contains("10 minutes"));
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
     }
 }
+
+#[cfg(test)]
+impl Drop for TestStateEnv {
+    fn drop(&mut self) {
+        set_look(None);
+        match &self.prev_state {
+            Some(v) => std::env::set_var("FRIDAY_STATE_FILE", v),
+            None => std::env::remove_var("FRIDAY_STATE_FILE"),
+        }
+        match &self.prev_egress {
+            Some(v) => std::env::set_var("FRIDAY_EGRESS_FILE", v),
+            None => std::env::remove_var("FRIDAY_EGRESS_FILE"),
+        }
+        match &self.prev_features_off {
+            Some(v) => std::env::set_var("FRIDAY_FEATURES_OFF", v),
+            None => std::env::remove_var("FRIDAY_FEATURES_OFF"),
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(test)]
+mod tests;

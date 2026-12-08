@@ -16,7 +16,7 @@
 //! skipped.
 
 use async_trait::async_trait;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -136,18 +136,34 @@ impl AgentCli {
         v.into_iter().map(String::from).collect()
     }
 
-    /// Environment for one run. OpenCode gets an empty config home (none of
-    /// the person's plugins or MCP servers) and every tool denied.
-    pub fn env(self, config_home: &Path) -> Vec<(&'static str, String)> {
+    /// Environment for one run. OpenCode gets fresh XDG homes inside a
+    /// temporary FRIDAY-owned directory (so the person's plugins, MCP servers,
+    /// and session DB are untouched) and denies every tool except `execute`.
+    /// `execute` is OpenCode's sandboxed Code Mode dispatcher: with `"*"`
+    /// denied it exposes zero tools, while keeping the tool schema non-empty
+    /// so OpenCode Zen does not reject the request as `Free usage limit reached`.
+    pub fn env(self, xdg_root: &Path) -> Vec<(&'static str, String)> {
         match self {
             AgentCli::OpenCode => vec![
-                ("XDG_CONFIG_HOME", config_home.display().to_string()),
+                (
+                    "XDG_CONFIG_HOME",
+                    xdg_root.join("config").display().to_string(),
+                ),
+                ("XDG_DATA_HOME", xdg_root.join("data").display().to_string()),
+                (
+                    "XDG_STATE_HOME",
+                    xdg_root.join("state").display().to_string(),
+                ),
+                (
+                    "XDG_CACHE_HOME",
+                    xdg_root.join("cache").display().to_string(),
+                ),
                 ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".into()),
                 ("OPENCODE_DISABLE_CLAUDE_CODE", "1".into()),
                 ("OPENCODE_DISABLE_AUTOUPDATE", "1".into()),
                 (
                     "OPENCODE_CONFIG_CONTENT",
-                    r#"{"permission":{"*":"deny"}}"#.into(),
+                    r#"{"permission":{"*":"deny","execute":"allow"}}"#.into(),
                 ),
             ],
             _ => Vec::new(),
@@ -200,6 +216,49 @@ fn is_executable(p: &Path) -> bool {
     p.is_file()
 }
 
+struct RunTempDirs {
+    dir: PathBuf,
+    xdg_root: PathBuf,
+}
+
+impl Drop for RunTempDirs {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_dir_all(&self.xdg_root);
+    }
+}
+
+/// Allowlisted environment for an isolated `opencode` run so the daemon's API
+/// keys and `FRIDAY_*` secrets are never inherited.
+fn opencode_env_with(
+    xdg_root: &Path,
+    get_env: impl Fn(&str) -> Option<String>,
+) -> Vec<(String, String)> {
+    const PASSTHROUGH: &[&str] = &[
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "TMPDIR",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    ];
+    let mut vars: Vec<(String, String)> = PASSTHROUGH
+        .iter()
+        .filter_map(|&k| get_env(k).map(|v| (k.to_string(), v)))
+        .collect();
+    vars.push(("HOME".to_string(), xdg_root.display().to_string()));
+    for (k, v) in AgentCli::OpenCode.env(xdg_root) {
+        vars.push((k.to_string(), v));
+    }
+    vars
+}
+
 /// A connected account tool as a fabric provider.
 pub struct AgentCliProvider {
     pub cli: AgentCli,
@@ -224,10 +283,20 @@ impl AgentCliProvider {
             RUN.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", self.cli.provider_name()))?;
-        let config_home = dir.with_extension("config");
-        let out = tokio::process::Command::new(&self.binary)
-            .args(self.cli.args(prompt))
-            .envs(self.cli.env(&config_home))
+        let xdg_root = dir.with_extension("xdg");
+        let _guard = RunTempDirs {
+            dir: dir.clone(),
+            xdg_root: xdg_root.clone(),
+        };
+        let mut cmd = tokio::process::Command::new(&self.binary);
+        cmd.args(self.cli.args(prompt));
+        if self.cli == AgentCli::OpenCode {
+            cmd.env_clear()
+                .envs(opencode_env_with(&xdg_root, |k| std::env::var(k).ok()));
+        } else {
+            cmd.envs(self.cli.env(&xdg_root)).env_remove("PWD");
+        }
+        let out = cmd
             .current_dir(&dir)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -235,8 +304,7 @@ impl AgentCliProvider {
             .kill_on_drop(true)
             .output()
             .await;
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(&config_home);
+        drop(_guard);
         let name = self.cli.provider_name();
         let out = out.map_err(|e| format!("{name} isn't available: {e}"))?;
         let answer = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -344,12 +412,25 @@ mod tests {
                 "q"
             ]
         );
-        let env = AgentCli::OpenCode.env(Path::new("/x"));
-        assert!(env.contains(&("XDG_CONFIG_HOME", "/x".into())));
-        assert!(env
-            .iter()
-            .any(|(k, v)| *k == "OPENCODE_CONFIG_CONTENT" && v.contains("deny")));
-        assert!(AgentCli::Claude.env(Path::new("/x")).is_empty());
+        let root = Path::new("/x");
+        let env = AgentCli::OpenCode.env(root);
+        assert_eq!(
+            env,
+            vec![
+                ("XDG_CONFIG_HOME", root.join("config").display().to_string()),
+                ("XDG_DATA_HOME", root.join("data").display().to_string()),
+                ("XDG_STATE_HOME", root.join("state").display().to_string()),
+                ("XDG_CACHE_HOME", root.join("cache").display().to_string()),
+                ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".into()),
+                ("OPENCODE_DISABLE_CLAUDE_CODE", "1".into()),
+                ("OPENCODE_DISABLE_AUTOUPDATE", "1".into()),
+                (
+                    "OPENCODE_CONFIG_CONTENT",
+                    r#"{"permission":{"*":"deny","execute":"allow"}}"#.into(),
+                ),
+            ]
+        );
+        assert!(AgentCli::Claude.env(root).is_empty());
         assert_eq!(AgentCli::from_id("opencode"), None, "not an account");
         assert_eq!(
             AgentCli::Codex.args("q"),
@@ -447,11 +528,151 @@ echo "answer to: $2""#,
             .contains("isn't available"));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn opencode_run_isolates_xdg_dirs_and_cleans_up() {
+        let mark =
+            std::env::temp_dir().join(format!("friday-opencode-mark-{}", std::process::id()));
+        let binary = shim(
+            "opencode-iso",
+            &format!(
+                r#"[ "$PWD" = "$(pwd)" ] || {{ echo "PWD mismatch: $PWD vs $(pwd)" >&2; exit 2; }}
+mkdir -p "$XDG_DATA_HOME/opencode"
+: > "$XDG_DATA_HOME/opencode/opencode.db"
+printf '%s\n%s\n%s\n%s\n%s\n' "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$OPENCODE_CONFIG_CONTENT" > "{}"
+echo "ok""#,
+                mark.display()
+            ),
+        );
+        let p = AgentCliProvider {
+            cli: AgentCli::OpenCode,
+            binary,
+        };
+        assert_eq!(p.complete("m", "hello", false).await.unwrap(), "ok");
+        let recorded = std::fs::read_to_string(&mark).unwrap();
+        let _ = std::fs::remove_file(&mark);
+        let lines: Vec<&str> = recorded.lines().collect();
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        for dir in &lines[..4] {
+            assert!(
+                !Path::new(dir).exists(),
+                "XDG dir {dir} should be cleaned up"
+            );
+        }
+        assert_eq!(lines[4], r#"{"permission":{"*":"deny","execute":"allow"}}"#);
+    }
+
     #[test]
     fn agent_tools_get_more_time_than_an_http_call() {
         assert_eq!(
             AgentCliProvider::new(AgentCli::Claude).min_request_timeout(),
             Some(AGENT_CLI_TIMEOUT)
         );
+    }
+
+    #[test]
+    fn run_temp_dirs_guard_cleans_up_on_drop() {
+        let base = std::env::temp_dir().join(format!("friday-guard-test-{}", std::process::id()));
+        let dir = base.join("run");
+        let xdg_root = dir.with_extension("xdg");
+        let db_dir = xdg_root.join("data").join("opencode");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&db_dir).unwrap();
+        std::fs::write(dir.join("tmp"), b"x").unwrap();
+        std::fs::write(db_dir.join("opencode.db"), b"db").unwrap();
+
+        let guard = RunTempDirs {
+            dir: dir.clone(),
+            xdg_root: xdg_root.clone(),
+        };
+        drop(guard);
+
+        assert!(!dir.exists());
+        assert!(!xdg_root.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn opencode_env_allowlist_drops_api_keys_and_friday_secrets() {
+        let xdg = Path::new("/tmp/friday-test-xdg");
+        let fake_env = |k: &str| -> Option<String> {
+            match k {
+                "PATH" => Some("/usr/bin".into()),
+                "HOME" => Some("/home/realuser".into()),
+                "LANG" => Some("C.UTF-8".into()),
+                "LC_ALL" => Some("C.UTF-8".into()),
+                "TMPDIR" => Some("/tmp".into()),
+                "HTTP_PROXY" => Some("http://proxy:8080".into()),
+                "https_proxy" => Some("http://proxy:8443".into()),
+                "NO_PROXY" => Some("localhost".into()),
+                "SSL_CERT_FILE" => Some("/etc/ssl/cert.pem".into()),
+                "SSL_CERT_DIR" => Some("/etc/ssl/certs".into()),
+                "OPENAI_API_KEY" => Some("sk-secret".into()),
+                "KILO_API_KEY" => Some("kilo-secret".into()),
+                "FRIDAY_TOKEN" => Some("tok-secret".into()),
+                _ => None,
+            }
+        };
+        let env = opencode_env_with(xdg, fake_env);
+        assert!(!env.iter().any(|(k, _)| k.ends_with("_API_KEY")));
+        assert!(!env.iter().any(|(k, _)| k.starts_with("FRIDAY_")));
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == "HOME" && v == &xdg.display().to_string()));
+        assert!(env.iter().any(|(k, v)| k == "PATH" && v == "/usr/bin"));
+        assert!(env.iter().any(|(k, v)| k == "LANG" && v == "C.UTF-8"));
+        assert!(env.iter().any(|(k, v)| k == "LC_ALL" && v == "C.UTF-8"));
+        assert!(env.iter().any(|(k, v)| k == "TMPDIR" && v == "/tmp"));
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == "HTTP_PROXY" && v == "http://proxy:8080"));
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == "https_proxy" && v == "http://proxy:8443"));
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == "SSL_CERT_FILE" && v == "/etc/ssl/cert.pem"));
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == "XDG_DATA_HOME" && v.contains("data")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropped_opencode_run_cleans_up_temp_dirs_and_strips_env() {
+        let mark =
+            std::env::temp_dir().join(format!("friday-opencode-drop-{}", std::process::id()));
+        let binary = shim(
+            "opencode-drop",
+            &format!(
+                r#"mkdir -p "$XDG_DATA_HOME/opencode"
+: > "$XDG_DATA_HOME/opencode/opencode.db"
+printf '%s\n%s\n%s\n%s\n' "$PWD" "$XDG_DATA_HOME" "${{OPENAI_API_KEY:-}}" "${{FRIDAY_CTL_TOKEN:-}}" > "{}"
+sleep 10"#,
+                mark.display()
+            ),
+        );
+        std::env::set_var("OPENAI_API_KEY", "sk-should-not-leak");
+        std::env::set_var("FRIDAY_CTL_TOKEN", "secret-token");
+        let p = AgentCliProvider {
+            cli: AgentCli::OpenCode,
+            binary,
+        };
+        let fut = p.complete("m", "hello", false);
+        let deadline = tokio::time::sleep(Duration::from_millis(250));
+        tokio::select! {
+            _ = fut => panic!("shim should have been cancelled before exiting"),
+            _ = deadline => {}
+        }
+        let recorded = std::fs::read_to_string(&mark).unwrap();
+        let _ = std::fs::remove_file(&mark);
+        let lines: Vec<&str> = recorded.split('\n').collect();
+        assert!(!Path::new(lines[0]).exists(), "run dir must be cleaned up");
+        assert!(
+            !Path::new(lines[1]).exists(),
+            "xdg dir must be cleaned up on drop"
+        );
+        assert_eq!(lines[2], "");
+        assert_eq!(lines[3], "");
     }
 }

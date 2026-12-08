@@ -41,9 +41,20 @@ internal sealed class Install
         // second signed-in person's FRIDAY never meets this one's.
         if (!env.ContainsKey("FRIDAY_SESSION"))
         {
-            using var me = System.Security.Principal.WindowsIdentity.GetCurrent();
-            env["FRIDAY_SESSION"] = me.User?.Value ?? Environment.UserName;
+            var inherited = Environment.GetEnvironmentVariable("FRIDAY_SESSION");
+            if (!string.IsNullOrWhiteSpace(inherited))
+            {
+                env["FRIDAY_SESSION"] = inherited;
+            }
+            else
+            {
+                using var me = System.Security.Principal.WindowsIdentity.GetCurrent();
+                env["FRIDAY_SESSION"] = me.User?.Value ?? Environment.UserName;
+            }
         }
+        // Let the daemon detect the OS display language when neither LANG nor
+        // LC_ALL is already set.
+        OsLocale.Apply(env);
         return env;
     }
 

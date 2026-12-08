@@ -218,7 +218,9 @@ public static class AppSettings
         ("screen-secret-check", "No screenshot leaves when the window shows a key or password (its text is checked here first)"),
         ("update-check", "Tell me when a newer FRIDAY is out (asks GitHub once a minute after sign-in)"),
         ("hedged-first-answer", "A slow typed question (no first words in 1.5 s) is also asked of the next free or local model, and the faster answer wins; that second model also sees the question; never for private mode, the screen, a selection, a page or a question with attached text; on by default"),
+        ("fast-fail-chain", "Bound each ask to a time budget, skip providers in cool-down, and back off on repeated or rate-limit errors; on by default"),
         ("update-rollback", "Go back to the version I had when an update doesn't start properly"),
+        ("staged-update-check", "Unpack and check a new FRIDAY update in a temp folder before installing it"),
         ("wrong-button", "\"That was wrong\" on answers (keeps how it was asked and answered, no text)"),
         ("couldnt-check", "Say when an answer comes from general knowledge, with nothing on this computer checked"),
         ("agent-resume", "A follow-up to a coding agent goes on in its session (\"tell opencode to also add tests\")"),
@@ -290,6 +292,7 @@ public static class AppSettings
         ("monthly-limit", "A monthly cap on tokens used on paid providers (friday limit); once it is reached they are skipped until next month, free and local ones go on"),
         ("free-tiers", "Public free models you turned on (friday free-tiers) can answer (off: none of them is used)"),
         ("free-tiers-everywhere", "Public free models you turned on answer every ask, the screen and selections too (off: only plain typed questions with nothing added)"),
+        ("free-training-ok", "Allow fast keyless free models (Kilo router and stealth models) that may log prompts and train on them; off until you choose Yes at first run or in Settings > AI"),
         ("mcp-tools-on-demand", "With many MCP tools on, the model first picks one by name and only then sees what it takes (fewer tokens per question)"),
         ("voice-dynamic-pace", "Spoken answers vary their pace like a person: quick for a short yes, slower for long or number-heavy sentences, a little slower for a question, drifting toward how fast you talk, with the rests between sentences set by how each ends (about a quarter of a second, not the voice's own padding)"),
         ("voice-vad", "A small speech detector checks a piece has a voice in it before whisper runs"),
@@ -317,7 +320,10 @@ public static class AppSettings
         ("simple-mode", "Simple mode: plain-language answers without coding-agent, MCP, mission or trace surfaces (off until you turn it on)"),
         ("quiet-preset", "FRIDAY stops volunteering: suggestion chips, routine offers, the wish list, memory offers and quiet sounds are turned off, asks still work; turning it off puts back only what it turned off (off until you turn it on)"),
         ("setup-check", "Check whether FRIDAY is set up to work (friday-ctl check, and Check my setup in Settings)"),
+        ("panic-drill", "Test the kill switch reports what the panic switch would stop and whether each part is reachable, without stopping anything"),
         ("drop-file", "Drop one text file onto the ask box to ask about it"),
+        ("auto-disable-features", "If a feature that was working starts failing right after an update, turn that one feature off and say so once; safety features are never turned off this way"),
+        ("trace", "Ask trace shows what the last ask sent, to whom (host only), byte sizes and stage timings (Copy last ask trace in Health & updates)"),
     ];
 
     public const string Private = "FRIDAY_PRIVATE";

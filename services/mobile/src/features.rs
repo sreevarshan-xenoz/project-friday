@@ -59,7 +59,12 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
     use std::io::Write;
     if matches!(
         name,
-        "self-fix" | "power-profile" | "plain-language" | "thinking-filler" | "ai-companion"
+        "self-fix"
+            | "power-profile"
+            | "plain-language"
+            | "thinking-filler"
+            | "ai-companion"
+            | "free-training-ok"
     ) {
         let _ = std::fs::remove_file(config_dir.join(name));
     }
@@ -88,7 +93,10 @@ mod tests {
     fn a_feature_is_on_unless_listed() {
         assert!(on_in("", "", "area-text"));
         assert!(on_in("", "", "auto-disable-features"));
+        assert!(on_in("", "", "input-while-away"));
         assert!(on_in("", "", "rehearse-preview"));
+        assert!(!on_in("input-while-away\n", "", "input-while-away"));
+        assert!(!on_in("", "input-while-away", "input-while-away"));
         assert!(!on_in("mentions\narea-text\n", "", "area-text"));
         assert!(!on_in("", "update-check, couldnt-check", "couldnt-check"));
         // Whole names only.
@@ -126,6 +134,13 @@ mod tests {
     }
 
     #[test]
+    fn fast_fail_chain_is_on_by_default_and_off_when_listed() {
+        assert!(on_in("", "", "fast-fail-chain"));
+        assert!(!on_in("fast-fail-chain\n", "", "fast-fail-chain"));
+        assert!(!on_in("", "x,fast-fail-chain", "fast-fail-chain"));
+    }
+
+    #[test]
     fn an_opt_in_feature_is_off_until_flagged() {
         let dir = std::env::temp_dir().join(format!("friday-optin-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -145,6 +160,12 @@ mod tests {
         assert!(opt_in_on_in(&dir, "", "", "simple-mode"));
         assert!(!opt_in_on_in(&dir, "simple-mode\n", "", "simple-mode"));
         assert!(!opt_in_on_in(&dir, "", "simple-mode", "simple-mode"));
+        assert!(!opt_in_on_in(&dir, "", "", "free-training-ok"));
+        std::fs::write(dir.join("free-training-ok"), "").unwrap();
+        assert!(opt_in_on_in(&dir, "", "", "free-training-ok"));
+        disable_in(&dir, "free-training-ok").unwrap();
+        assert!(!opt_in_on_in(&dir, "", "", "free-training-ok"));
+        assert!(!dir.join("free-training-ok").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

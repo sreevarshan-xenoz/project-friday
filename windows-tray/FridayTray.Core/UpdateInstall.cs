@@ -18,4 +18,8 @@ public static class UpdateInstall
         };
         return string.Join("\r\n", lines) + "\r\n";
     }
+
+    /// <summary>Removes a staged update directory unless the install script was started to use it.</summary>
+    public static bool CleanupIfIncomplete(string? dir, bool installStarted) =>
+        installStarted || StagedUpdatePreflight.CleanupDirectory(dir);
 }

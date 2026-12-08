@@ -82,8 +82,12 @@ PanelWindow {
   Item {
     id: drawer
 
+    // Cap at the screen height minus the bar (`host.height`) and an opposite-edge
+    // margin so tall drawers (e.g. Control at large text sizes) scroll instead of
+    // growing past the screen.
+    readonly property real maxH: Math.max(0, (host.height > 0 ? host.height : modelData.height - host.margins.top - host.margins.bottom) - Theme.pad)
     readonly property real fullW: loader.item ? loader.item.implicitWidth + 2 * Theme.pad : 0
-    readonly property real fullH: loader.item ? loader.item.implicitHeight + 2 * Theme.pad : 0
+    readonly property real fullH: loader.item ? Math.min(loader.item.implicitHeight + 2 * Theme.pad, maxH) : 0
     // Follow the drawer's size; eased only while switching drawers.
     property real bodyW: fullW
     property real bodyH: fullH
@@ -145,13 +149,14 @@ PanelWindow {
       id: content
       x: drawer.shoulder + Theme.pad
       y: Theme.pad - (1 - host.reveal) * (Theme.barAtBottom ? -12 : 12)
-      width: drawer.bodyW - 2 * Theme.pad
-      height: drawer.bodyH - 2 * Theme.pad
+      width: Math.max(0, drawer.bodyW - 2 * Theme.pad)
+      height: Math.max(0, drawer.bodyH - 2 * Theme.pad)
       opacity: Math.max(0, (host.reveal - 0.35) / 0.65) * host.swap
       clip: true
 
       Loader {
         id: loader
+        height: content.height
         source: host.shown !== "" ? host.spec.source : ""
         focus: true
         onLoaded: item.forceActiveFocus()

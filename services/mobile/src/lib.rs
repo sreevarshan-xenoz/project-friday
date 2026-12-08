@@ -35,6 +35,8 @@ pub mod commands;
 pub mod context_card;
 pub mod context_read;
 pub mod crash_watch;
+pub mod decision_cards;
+pub mod decisions;
 pub mod desktop_tool;
 pub mod desktop_windows;
 pub mod diagnose;
@@ -77,6 +79,7 @@ pub mod notify;
 pub mod offline_proof;
 pub mod page_read;
 pub mod page_watch;
+pub mod panic_drill;
 pub mod pet_life;
 #[cfg(target_os = "linux")]
 pub mod power_profile;

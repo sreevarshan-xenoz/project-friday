@@ -377,6 +377,10 @@ specs/, docs/    specifications and documentation
 
 More in the Commands table of [AGENTS.md](../AGENTS.md), including the test VM.
 
+### Day-two continuity eval (manual)
+
+`bash tests/e2e/day-two-real.sh` measures behavioral continuity with a real model, separately from the hermetic fake-model check (`tests/e2e/day-two.sh`). It seeds two synthetic projects with active and superseded decisions, finished and unfinished runs, and a lesson, clears any user provider keys so the daemon uses its keyless free default (OpenCode Zen), restarts the daemon, and runs five independent `"Friday, let's continue where we stopped. What did we decide and what is left?"` trials from project A, scoring each answer for recalling the active decision and unfinished run without surfacing the superseded decision, leaking project B, or inventing unrecorded technologies. It is manual and not run in CI because it requires network access and depends on public free-tier availability (exits `2` if no model is reachable).
+
 ## Documentation
 
 - [AGENTS.md](../AGENTS.md): guide for contributors and agents: rules, plan, commands

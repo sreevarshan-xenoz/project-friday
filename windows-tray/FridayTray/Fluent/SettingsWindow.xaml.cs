@@ -256,11 +256,58 @@ internal sealed partial class SettingsWindow : FluentWindow
         yield return Note("When you sign in, FRIDAY asks GitHub whether a newer version is out. Updating downloads the new installer, checks it against the release's checksum and opens it; your settings and data are kept.");
         yield return Row(Pill("Check for updates", SymbolRegular.ArrowDownload24, primary: true), CheckForUpdates);
         yield return Row(Pill("Check my computer's health", SymbolRegular.HeartPulse24), () => _do.AskText("How is my computer doing?"));
-        if (AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "setup-check"))
+        var env = EnvFile.Load(_install.Paths.EnvFile);
+        if (AppSettings.FeatureOn(env, "setup-check"))
             yield return Row(Pill("Check my setup", SymbolRegular.CheckmarkCircle24), CheckSetup);
+        if (PanicDrill.Enabled(env))
+            yield return Row(Pill("Test the kill switch", SymbolRegular.Shield24), TestKillSwitch);
         yield return Row(Pill("Restart FRIDAY", SymbolRegular.ArrowSync24), () => { _do.RestartDaemon(); Said("FRIDAY restarted."); });
         yield return Note("Something wrong? Save a short report to your desktop to send to whoever is helping. It has versions and which switches are on; no questions, answers, logs or keys.");
         yield return Row(Pill("Save a support report", SymbolRegular.DocumentSave24), SaveReport);
+        if (AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), AskTrace.SwitchName))
+            yield return Row(Pill("Copy last ask trace", SymbolRegular.Copy24), CopyLastAskTrace);
+    }
+
+    private async void CopyLastAskTrace()
+    {
+        try
+        {
+            Said("Reading last ask trace…");
+            var (ok, output, _) = await Ctl.RunAsync(_install, AskTrace.CtlArgs, TimeSpan.FromSeconds(15));
+            var result = AskTrace.Interpret(ok, output);
+            if (!result.CanCopy)
+            {
+                if (ok)
+                    Said(result.Message);
+                else
+                    MessageBox.Show(this, result.Message, "Copy last ask trace", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (Selection.TrySetText(result.TraceText))
+                Said(result.Message);
+            else
+                MessageBox.Show(this, "The clipboard is busy, so the trace couldn't be copied.", "Copy last ask trace", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(this, e.Message, "Copy last ask trace", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void TestKillSwitch()
+    {
+        try
+        {
+            Said("Testing the kill switch…");
+            var (ok, output, exitCode) = await Ctl.RunAsync(_install, PanicDrill.CtlArgs, TimeSpan.FromSeconds(15));
+            var (success, text) = PanicDrill.FormatOutcome(ok, output, exitCode);
+            var icon = success ? MessageBoxImage.Information : MessageBoxImage.Warning;
+            MessageBox.Show(this, text, "Test the kill switch", MessageBoxButton.OK, icon);
+        }
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(this, e.Message, "Test the kill switch", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private async void CheckSetup()
@@ -312,7 +359,7 @@ internal sealed partial class SettingsWindow : FluentWindow
             return;
         Said($"Downloading FRIDAY {r.Version}… (this can take a minute)");
         var keep = AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "update-rollback") ? _install.Paths : null;
-        var problem = await Updater.InstallAsync(r, keep, Said, Elevation.StartCommand(_install));
+        var problem = await Updater.InstallAsync(r, keep, Said, Elevation.StartCommand(_install), _install.Paths);
         if (problem is not null)
         {
             Said("FRIDAY wasn't updated.");
@@ -378,7 +425,7 @@ internal sealed partial class SettingsWindow : FluentWindow
         yield return Caption("Features");
         foreach (var (name, what) in AppSettings.Features)
         {
-            if (name == SimpleMode.SwitchName)
+            if (name is SimpleMode.SwitchName or FreeTraining.SwitchName)
                 continue;
             if (name == QuietPreset.SwitchName)
             {
@@ -628,10 +675,110 @@ internal sealed partial class SettingsWindow : FluentWindow
         yield return Note("FRIDAY thinks with a language model. Free models work with no account; for anything private use your own key or account. Your key is stored only on this PC, in your profile.");
         yield return Row(Pill("Choose a provider and key…", SymbolRegular.Key24, primary: true), _do.ChooseProvider);
         yield return Row(Pill("Connect an account…", SymbolRegular.PersonAccounts24), _do.ConnectAccounts);
-        yield return Note("Model per job: name a model as provider/model (groq/llama-3.3-70b-versatile) and that job tries it first; the usual order covers it when it fails. Empty is automatic. The card under an answer names the model that gave it.");
         var env = EnvFile.Load(_install.Paths.EnvFile);
+        yield return FreeTrainingRow(env);
+        yield return Note("Model per job: name a model as provider/model (groq/llama-3.3-70b-versatile) and that job tries it first; the usual order covers it when it fails. Empty is automatic. The card under an answer names the model that gave it.");
         foreach (var (job, variable, what) in AppSettings.ModelJobs)
             yield return ModelPickRow(job, variable, what, env.GetValueOrDefault(variable, ""));
+    }
+
+    private UIElement FreeTrainingRow(IReadOnlyDictionary<string, string> env)
+    {
+        var current = FreeTraining.ReadLocal(_install.Paths, env);
+        var updating = false;
+        var toggle = new ToggleSwitch
+        {
+            IsChecked = FreeTraining.IsAllowed(current),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(16, 0, 0, 0),
+        };
+        AutomationProperties.SetName(toggle, "Allow free models that may train on prompts");
+
+        var stateText = StyledText(new TextBlock
+        {
+            Text = FreeTraining.DescribeState(current),
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 0),
+        }, "FontSizeSmall", "Text", "LineHeightSmall");
+
+        var disclaimerText = StyledText(new TextBlock
+        {
+            Text = FreeTraining.Disclaimer,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 0),
+        }, "FontSizeSmall", "Subtext", "LineHeightSmall");
+
+        var text = new StackPanel();
+        text.Children.Add(StyledText(new TextBlock
+        {
+            Text = "Allow free models that may train on prompts",
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+        }, "FontSizeBody", "Text"));
+        text.Children.Add(stateText);
+        text.Children.Add(disclaimerText);
+
+        async Task ApplyToggleAsync(bool allow)
+        {
+            if (updating)
+                return;
+            toggle.IsEnabled = false;
+            try
+            {
+                var (ok, output, _) = await Ctl.RunAsync(_install, FreeTraining.CtlArgsFor(allow), TimeSpan.FromSeconds(10));
+                if (!ok)
+                {
+                    updating = true;
+                    toggle.IsChecked = !allow;
+                    updating = false;
+                    var msg = string.IsNullOrWhiteSpace(output) ? "Could not update free model training setting." : output.Trim();
+                    MessageBox.Show(this, msg, "FRIDAY", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                var updated = FreeTraining.ParseStatus(output) ?? (allow ? FreeTrainingChoice.Yes : FreeTrainingChoice.No);
+                stateText.Text = FreeTraining.DescribeState(updated);
+                _do.RestartDaemon();
+                Said("Saved. FRIDAY restarted.");
+            }
+            catch (Exception e)
+            {
+                updating = true;
+                toggle.IsChecked = !allow;
+                updating = false;
+                MessageBox.Show(this, e.Message, "FRIDAY", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            finally
+            {
+                toggle.IsEnabled = true;
+            }
+        }
+
+        toggle.Checked += (_, _) => _ = ApplyToggleAsync(true);
+        toggle.Unchecked += (_, _) => _ = ApplyToggleAsync(false);
+
+        async Task RefreshStatusAsync()
+        {
+            var (ok, output, _) = await Ctl.RunAsync(_install, FreeTraining.StatusCtlArgs, TimeSpan.FromSeconds(5));
+            if (!ok || IsClosed || _current != "AI")
+                return;
+            if (FreeTraining.ParseStatus(output) is { } parsed)
+            {
+                updating = true;
+                toggle.IsChecked = FreeTraining.IsAllowed(parsed);
+                updating = false;
+                stateText.Text = FreeTraining.DescribeState(parsed);
+            }
+        }
+        _ = RefreshStatusAsync();
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(toggle, 1);
+        grid.Children.Add(text);
+        grid.Children.Add(toggle);
+        return Surface(grid);
     }
 
     private UIElement ProxyRow(IReadOnlyDictionary<string, string> env)
