@@ -14,6 +14,7 @@ battery-aware not on Windows yet
 blade-gauges not on Windows yet
 boot-regression not on Windows yet
 calendar not on Windows yet
+card-unfold not on Windows yet
 character not on Windows yet
 clipboard-clear not on Windows yet
 command-ledger not on Windows yet
