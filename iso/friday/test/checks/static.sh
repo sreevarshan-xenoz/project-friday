@@ -462,6 +462,16 @@ else skip "console glyph check (needs psfgettable, python3, terminus-font)"; fi
 
 # FRIDAY's browser extension: Chromium on FRIDAY OS loads it, and the package
 # lets every browser find its host with no setup step.
+# FRIDAY's own binds, entries and small configs call no omarchy-* command and
+# read nothing from /usr/share/omarchy. Left for the themes PR: the terminal,
+# niri and share-picker theme includes (~/.local/state/omarchy/...), the
+# kitty socket name, and comments in .zshrc, niri and herdr.
+own_left='\.local/state/omarchy/current|omarchy-kitty-|^[^:]*:[0-9]+:\s*(#|//|--)'
+own_hits=$(grep -rnE 'omarchy' "$REPO_ROOT/iso/friday/airootfs/etc/skel" "$REPO_ROOT/iso/friday/airootfs/etc/fastfetch" 2>/dev/null | sed "s|$REPO_ROOT/||" | grep -vE "$own_left" || true)
+if [[ -z "$own_hits" ]]; then pass "skel and fastfetch call no omarchy command and read no /usr/share/omarchy"
+else fail "skel or fastfetch still mention omarchy: $own_hits"; fi
+if [[ ! -e "$REPO_ROOT/iso/friday/airootfs/etc/skel/.local/share/applications/Docker.desktop" ]]; then pass "no Omarchy webapp or Docker entries in skel"
+else fail "an Omarchy desktop entry is back in skel"; fi
 contains "FRIDAY OS's Chromium loads FRIDAY's extension" "$(cat "$REPO_ROOT/iso/friday/airootfs/etc/skel/.config/chromium-flags.conf")" "/usr/share/friday/browser-extension"
 contains "the package installs the host for Chromium" "$(cat "$REPO_ROOT/packaging/arch/PKGBUILD")" "etc/chromium/native-messaging-hosts"
 contains "and for Firefox" "$(cat "$REPO_ROOT/packaging/arch/PKGBUILD")" "usr/lib/mozilla/native-messaging-hosts"

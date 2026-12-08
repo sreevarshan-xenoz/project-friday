@@ -2600,7 +2600,6 @@ echo "screenshots"
 st="$HOME/shotstub"; mkdir -p "$st"
 printf '#!/bin/bash\necho "grim $*" >> %q\nfor a; do last=$a; done; : >"$last"\n' "$LOG" >"$st/grim"
 printf '#!/bin/bash\necho "slurp $*" >> %q\n[ -z "${SLURP_CANCEL:-}" ] || exit 1\necho "10,20 300x200"\n' "$LOG" >"$st/slurp"
-printf '#!/bin/bash\necho "omarchy-capture-screenshot" >> %q\n' "$LOG" >"$st/omarchy-capture-screenshot"
 printf '#!/bin/bash\necho "$HOME/Pictures"\n' >"$st/xdg-user-dir"
 chmod +x "$st"/*
 : >"$LOG"; out=$(PATH="$st:$PATH" bash "$F" shot); sleep 0.3
@@ -2614,8 +2613,9 @@ if grep -q "^grim" "$LOG"; then fail "Esc still took a screenshot"; else pass "E
 : >"$LOG"; PATH="$st:$PATH" bash "$F" shot screen >/dev/null
 if grep -q "^slurp" "$LOG"; then fail "the whole screen asked for an area"; else pass "friday shot screen asks for no area"; fi
 bash "$F" feature screenshot off >/dev/null
-: >"$LOG"; PATH="$st:$PATH" bash "$F" shot >/dev/null
-contains "with screenshot off Omarchy's tool takes it" "$(cat "$LOG")" "omarchy-capture-screenshot"
+: >"$LOG"; out=$(PATH="$st:$PATH" bash "$F" shot 2>&1 || true)
+contains "with screenshot off it says so" "$out" "the screenshot tool is off"
+if grep -q "^grim\|^slurp" "$LOG"; then fail "screenshot off still took a shot"; else pass "and takes nothing"; fi
 bash "$F" feature screenshot on >/dev/null
 rm -rf "$st" "$HOME/Pictures/Screenshots"
 
