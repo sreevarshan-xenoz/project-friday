@@ -94,7 +94,7 @@ pub enum CapturedContext {
 /// Where captured text came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextSource {
-    /// OCR of a screen region (`omarchy-capture-text`, grim + tesseract).
+    /// OCR of a screen region (`grim` + `tesseract`).
     OcrRegion,
     /// The OS clipboard (`wl-paste`).
     Clipboard,
@@ -223,8 +223,11 @@ impl<R: CommandRunner> ContextCollector<R> {
             message: "selection capture requires a region".to_string(),
         })?;
 
-        let args = vec!["--stdout".to_string(), region.slurp()];
-        let out = self.run_capture(channel, "omarchy-capture-text", &args)?;
+        let (grab_program, grab_args) = screen_command(Some(region));
+        let grabbed = self.run_capture(channel, &grab_program, &grab_args)?;
+
+        let ocr_args = vec!["stdin".to_string(), "stdout".to_string()];
+        let out = self.run_capture_with_stdin(channel, "tesseract", &ocr_args, &grabbed.stdout)?;
         let text = String::from_utf8(out.stdout)
             .map_err(|e| CaptureError::Command {
                 channel,
@@ -316,7 +319,30 @@ impl<R: CommandRunner> ContextCollector<R> {
         program: &str,
         args: &[String],
     ) -> Result<CommandOutput, CaptureError> {
-        let out = self.runner.run(program, args).map_err(|e| match e {
+        self.check_capture_result(channel, program, self.runner.run(program, args))
+    }
+
+    fn run_capture_with_stdin(
+        &self,
+        channel: ContextChannel,
+        program: &str,
+        args: &[String],
+        stdin: &[u8],
+    ) -> Result<CommandOutput, CaptureError> {
+        self.check_capture_result(
+            channel,
+            program,
+            self.runner.run_with_stdin(program, args, stdin),
+        )
+    }
+
+    fn check_capture_result(
+        &self,
+        channel: ContextChannel,
+        program: &str,
+        result: Result<CommandOutput, RunnerError>,
+    ) -> Result<CommandOutput, CaptureError> {
+        let out = result.map_err(|e| match e {
             RunnerError::Io(message) => CaptureError::Command { channel, message },
             RunnerError::Timeout(message) => CaptureError::Timeout { channel, message },
         })?;
@@ -500,8 +526,8 @@ mod tests {
             .script_stdout(&region_prog, &strs(&region_args), PNG)
             .script_stdout(&full_prog, &strs(&full_args), PNG)
             .script_stdout(
-                "omarchy-capture-text",
-                &["--stdout", "10,20 640x480"],
+                "tesseract",
+                &["stdin", "stdout"],
                 "Quarterly revenue up 12%\n",
             )
             .script_stdout(
@@ -754,6 +780,114 @@ mod tests {
                 source: TextSource::OcrRegion,
             }
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn selection_pipes_grim_png_to_tesseract_stdin() {
+        let runner = FakeCommandRunner::new()
+            .script_stdout("grim", &["-g", "10,20 640x480", "-"], PNG)
+            .script_stdout("tesseract", &["stdin", "stdout"], "OCR text\n");
+        let collector = ContextCollector::new(runner.clone());
+        let ctx = collector
+            .capture(ContextChannel::Selection, &screen_region())
+            .unwrap();
+        assert_eq!(
+            ctx,
+            CapturedContext::Text {
+                text: "OCR text".to_string(),
+                source: TextSource::OcrRegion,
+            }
+        );
+        assert_eq!(
+            runner.last_stdin("tesseract", &["stdin", "stdout"]),
+            Some(PNG.to_vec())
+        );
+    }
+
+    #[test]
+    fn selection_missing_tool_fails_clearly() {
+        let (grab_prog, grab_args) = screen_command(Some(ScreenRegion::new(10, 20, 640, 480)));
+        // Missing region grabber (grim on Linux).
+        let missing_grab = FakeCommandRunner::new().script_io_error(
+            &grab_prog,
+            &strs(&grab_args),
+            format!("spawn '{grab_prog}': No such file or directory"),
+        );
+        let err = ContextCollector::new(missing_grab)
+            .capture(ContextChannel::Selection, &screen_region())
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            CaptureError::Command {
+                channel: ContextChannel::Selection,
+                ..
+            }
+        ));
+        let msg = err.to_string();
+        assert!(msg.contains(&grab_prog), "{msg}");
+        assert!(msg.contains("No such file or directory"), "{msg}");
+
+        // Missing OCR tool (tesseract) after region grab succeeds.
+        let missing_ocr = FakeCommandRunner::new()
+            .script_stdout(&grab_prog, &strs(&grab_args), PNG)
+            .script_io_error(
+                "tesseract",
+                &["stdin", "stdout"],
+                "spawn 'tesseract': No such file or directory",
+            );
+        let err = ContextCollector::new(missing_ocr)
+            .capture(ContextChannel::Selection, &screen_region())
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            CaptureError::Command {
+                channel: ContextChannel::Selection,
+                ..
+            }
+        ));
+        let msg = err.to_string();
+        assert!(msg.contains("tesseract"), "{msg}");
+        assert!(msg.contains("No such file or directory"), "{msg}");
+    }
+
+    #[test]
+    fn selection_command_error_and_timeout_are_reported() {
+        let (grab_prog, grab_args) = screen_command(Some(ScreenRegion::new(10, 20, 640, 480)));
+
+        let ocr_failed = FakeCommandRunner::new()
+            .script_stdout(&grab_prog, &strs(&grab_args), PNG)
+            .script_error("tesseract", &["stdin", "stdout"], "read error", 1);
+        let err = ContextCollector::new(ocr_failed)
+            .capture(ContextChannel::Selection, &screen_region())
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            CaptureError::Command {
+                channel: ContextChannel::Selection,
+                ..
+            }
+        ));
+        assert!(err.to_string().contains("tesseract exited 1"), "{err}");
+
+        let ocr_timeout = FakeCommandRunner::new()
+            .script_stdout(&grab_prog, &strs(&grab_args), PNG)
+            .script_timeout(
+                "tesseract",
+                &["stdin", "stdout"],
+                "'tesseract' exceeded 10s",
+            );
+        let err = ContextCollector::new(ocr_timeout)
+            .capture(ContextChannel::Selection, &screen_region())
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            CaptureError::Timeout {
+                channel: ContextChannel::Selection,
+                ..
+            }
+        ));
+        assert!(err.to_string().contains("tesseract"), "{err}");
     }
 
     #[test]
