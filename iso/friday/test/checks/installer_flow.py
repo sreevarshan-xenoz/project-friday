@@ -13,13 +13,16 @@ the default free models.
 alongside: the disk has Windows (STUB_WINDOWS=1): install next to it.
 """
 
+import atexit
 import fcntl
 import os
 import pty
 import re
 import select
+import shutil
 import struct
 import sys
+import tempfile
 import termios
 import time
 
@@ -152,13 +155,32 @@ STEPS = [
     (6, ""),
 ]
 
+# The configurator ends in a menu with "Reboot" and "Power off". A scripted run
+# that lands there must never reach the real machine (a stray keypress once
+# rebooted a developer's laptop): the power commands are replaced here, first
+# on PATH, whatever the stub directory holds.
+POWER_COMMANDS = ("systemctl", "reboot", "poweroff", "shutdown", "halt")
+power_guard = tempfile.mkdtemp(prefix="friday-power-guard-")
+for name in POWER_COMMANDS:
+    stub = os.path.join(power_guard, name)
+    log = f"{power_guard}/blocked.log"
+    with open(stub, "w") as f:
+        f.write(f'#!/bin/bash\necho "blocked in the test: {name} $*" >> "{log}"\nexit 0\n')
+    os.chmod(stub, 0o755)
+atexit.register(shutil.rmtree, power_guard, True)
+guarded_path = power_guard + ":" + stub_dir + ":" + os.environ["PATH"]
+for name in POWER_COMMANDS:
+    found = shutil.which(name, path=guarded_path)
+    if found != os.path.join(power_guard, name):
+        sys.exit(f"installer_flow: {name} would resolve to {found}, not the guard: refusing to run")
+
 pid, fd = pty.fork()
 if pid == 0:
     os.environ.update(
         TERM="xterm-256color",
         FRIDAY_FAST="1",
         FRIDAY_ASSUME_UEFI="1",
-        PATH=stub_dir + ":" + os.environ["PATH"],
+        PATH=guarded_path,
     )
     os.execv(configurator, [configurator])
 
