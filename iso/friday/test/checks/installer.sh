@@ -189,6 +189,45 @@ contains "FRIDAY_FREE_TRAIN=no runs friday free-models-train no as the user in /
 run_ft "maybe"
 [[ ! -s "$FT/calls.log" ]] && grep -q "ignoring unknown FRIDAY_FREE_TRAIN='maybe'" "$FT/err" \
   && pass "invalid FRIDAY_FREE_TRAIN warns and stays unset" || fail "invalid FRIDAY_FREE_TRAIN: $(cat "$FT/err")"
+# Wallpaper engine (FRIDAY_WALLPAPER_ENGINE): defaults to swaybg (writes
+# nothing extra); skwd enables skwd-walld.service offline for first login and
+# runs `friday wallpaper engine skwd` inside /mnt as the new user without
+# failing the install if the service cannot start in chroot.
+WE="$WORK/wallpaper-engine"; rm -rf "$WE"; mkdir -p "$WE/mnt/home/alice" "$WE/live"
+expect "installer defaults FRIDAY_WALLPAPER_ENGINE to swaybg" grep -q 'FRIDAY_WALLPAPER_ENGINE="${FRIDAY_WALLPAPER_ENGINE:-swaybg}"' "$ROOT/installer"
+[[ "$(env -u FRIDAY_WALLPAPER_ENGINE bash -c "source '$ROOT/friday-tui.sh'; printf '%s:%s' \"\$FRIDAY_WALLPAPER_ENGINE\" \"\$(friday_wallpaper_engine_label)\"")" == "swaybg:FRIDAY default (swaybg)" ]] \
+  && pass "FRIDAY_WALLPAPER_ENGINE defaults to swaybg" || fail "FRIDAY_WALLPAPER_ENGINE default wrong"
+run_we() {
+  local val="${1:-}" fail_cmd="${2:-0}"
+  : >"$WE/calls.log"
+  rm -rf "$WE/mnt/home/alice/.config"
+  env ${val:+FRIDAY_WALLPAPER_ENGINE="$val"} HOME="$WE/live" WE_LOG="$WE/calls.log" WE_FAIL="$fail_cmd" bash -c '
+    source "$1"
+    arch-chroot() {
+      echo "chroot $*" >>"$WE_LOG"
+      if [[ "$WE_FAIL" == 1 && "$*" == *"friday wallpaper engine skwd"* ]]; then return 1; fi
+    }
+    friday_apply_wallpaper_engine "$2/mnt" alice /home/alice
+  ' _ "$ROOT/friday-tui.sh" "$WE" 2>"$WE/err"
+}
+run_we ""
+[[ ! -s "$WE/calls.log" && ! -d "$WE/mnt/home/alice/.config/friday" && ! -e "$WE/mnt/home/alice/.config/systemd" ]] \
+  && pass "default FRIDAY_WALLPAPER_ENGINE writes nothing extra" || fail "default FRIDAY_WALLPAPER_ENGINE ran: $(cat "$WE/calls.log")"
+run_we "swaybg"
+[[ ! -s "$WE/calls.log" && ! -e "$WE/mnt/home/alice/.config/systemd" ]] \
+  && pass "FRIDAY_WALLPAPER_ENGINE=swaybg writes nothing extra" || fail "FRIDAY_WALLPAPER_ENGINE=swaybg ran: $(cat "$WE/calls.log")"
+run_we "skwd"
+[[ "$(readlink "$WE/mnt/home/alice/.config/systemd/user/default.target.wants/skwd-walld.service" 2>/dev/null)" == "/usr/lib/systemd/user/skwd-walld.service" ]] \
+  && pass "FRIDAY_WALLPAPER_ENGINE=skwd enables skwd-walld.service for first login" || fail "skwd-walld.service symlink missing"
+contains "FRIDAY_WALLPAPER_ENGINE=skwd chowns the user's config dirs in /mnt" "$(cat "$WE/calls.log")" "chroot $WE/mnt chown -R alice:alice /home/alice/.config/friday /home/alice/.config/systemd"
+contains "FRIDAY_WALLPAPER_ENGINE=skwd runs friday wallpaper engine skwd as the user in /mnt" "$(cat "$WE/calls.log")" "chroot $WE/mnt runuser -u alice -- env HOME=/home/alice XDG_CONFIG_HOME=/home/alice/.config friday wallpaper engine skwd"
+[[ ! -e "$WE/live/.config/friday" ]] && pass "wallpaper engine step never touches the live user's profile" || fail "touched live profile"
+run_we "skwd" 1 && grep -q "could not start skwd-wall in chroot" "$WE/err" \
+  && [[ -L "$WE/mnt/home/alice/.config/systemd/user/default.target.wants/skwd-walld.service" ]] \
+  && pass "skwd-wall service failure in chroot warns without failing the install" || fail "chroot failure aborted wallpaper engine setup"
+run_we "maybe"
+[[ ! -s "$WE/calls.log" ]] && grep -q "ignoring unknown FRIDAY_WALLPAPER_ENGINE='maybe'" "$WE/err" \
+  && pass "invalid FRIDAY_WALLPAPER_ENGINE warns and stays swaybg" || fail "invalid FRIDAY_WALLPAPER_ENGINE: $(cat "$WE/err")"
 # The rail keeps to one line on a narrow screen, naming only the current step.
 narrow=$(COLUMNS=60 TERM=linux bash -c "source '$ROOT/friday-tui.sh'; tput() { echo 60; }; friday_rail 7 NETWORK DISK REGION IDENTITY SECURITY LOOK FEATURES AI REVIEW" | sed 's/\x1b\[[0-9;]*m//g' | grep -v '^$')
 if [[ $(wc -l <<<"$narrow") == 1 && "$narrow" == *FEATURES* && "$narrow" != *NETWORK* ]]; then pass "the rail shortens on a narrow screen"; else fail "the rail on 60 columns: $narrow"; fi
@@ -322,7 +361,7 @@ EOF
   printf '#!/bin/bash\nexit 0\n' >"$W/stub/curl"   # pretend we're online
   cat >"$W/stub/installer" <<'EOF'
 #!/bin/bash
-echo "INSTALLER-ENV disk=$TARGET_DISK erase=$ERASE_DISK mode=$INSTALL_MODE alongside=$ALONGSIDE_DISK size=$FRIDAY_SIZE_MB bootdefault=$BOOT_DEFAULT bitlocker_ack=$BITLOCKER_ACK host=$FRIDAY_HOSTNAME user=$USERNAME pw=$PASSWORD tz=$TIMEZONE kb=$KEYBOARD ai=[$FRIDAY_AI_PROVIDERS] keys=[$(cut -d= -f1 <<<"$FRIDAY_AI_KEYS" | xargs)] local=[$FRIDAY_LOCAL_ENGINE:$FRIDAY_LOCAL_MODEL:$FRIDAY_LOCAL_BUDGET_MB] free_train=$FRIDAY_FREE_TRAIN autologin=$AUTOLOGIN encrypt=$ENCRYPT interactive=$FRIDAY_INTERACTIVE session=$SESSION style=$SHELL_STYLE pet=$SHELL_PET desktop=$FEAT_DESKTOP tasks=$FEAT_TASKS appname=$FEAT_APPNAME screentext=$FEAT_SCREENTEXT browsers=[$BROWSERS] default_browser=$DEFAULT_BROWSER editors=[$EDITORS] agents=[$AGENTS] files=$FILE_MANAGER term=$TERMINAL_APP video=$VIDEO_PLAYER pdf=$PDF_VIEWER more=[$MORE_APPS] git=[$GIT_NAME|$GIT_EMAIL|$GITHUB_USER] ghbackup=$GITHUB_BACKUP a11y=[$A11Y_TEXT_SIZE|$A11Y_CONTRAST|$A11Y_MOTION|$A11Y_TRANSPARENCY|$A11Y_READER]"
+echo "INSTALLER-ENV disk=$TARGET_DISK erase=$ERASE_DISK mode=$INSTALL_MODE alongside=$ALONGSIDE_DISK size=$FRIDAY_SIZE_MB bootdefault=$BOOT_DEFAULT bitlocker_ack=$BITLOCKER_ACK host=$FRIDAY_HOSTNAME user=$USERNAME pw=$PASSWORD tz=$TIMEZONE kb=$KEYBOARD ai=[$FRIDAY_AI_PROVIDERS] keys=[$(cut -d= -f1 <<<"$FRIDAY_AI_KEYS" | xargs)] local=[$FRIDAY_LOCAL_ENGINE:$FRIDAY_LOCAL_MODEL:$FRIDAY_LOCAL_BUDGET_MB] free_train=$FRIDAY_FREE_TRAIN wallpaper=$FRIDAY_WALLPAPER_ENGINE autologin=$AUTOLOGIN encrypt=$ENCRYPT interactive=$FRIDAY_INTERACTIVE session=$SESSION style=$SHELL_STYLE pet=$SHELL_PET desktop=$FEAT_DESKTOP tasks=$FEAT_TASKS appname=$FEAT_APPNAME screentext=$FEAT_SCREENTEXT browsers=[$BROWSERS] default_browser=$DEFAULT_BROWSER editors=[$EDITORS] agents=[$AGENTS] files=$FILE_MANAGER term=$TERMINAL_APP video=$VIDEO_PLAYER pdf=$PDF_VIEWER more=[$MORE_APPS] git=[$GIT_NAME|$GIT_EMAIL|$GITHUB_USER] ghbackup=$GITHUB_BACKUP a11y=[$A11Y_TEXT_SIZE|$A11Y_CONTRAST|$A11Y_MOTION|$A11Y_TRANSPARENCY|$A11Y_READER]"
 EOF
   # friday-git is on the live ISO: the real CLI, on a fake 16 GB machine with no GPU.
   mkdir -p "$W/hw/proc"
@@ -450,6 +489,19 @@ out=$(FAIL_AUR=zen-browser-bin browsers "brave zen" brave 3>&1 2>&1) && pass "a 
 contains "it says on screen (fd 3) how to get it later" "$out" "yay -S zen-browser-bin"
 contains "the other one is still installed" "$out" "Installed brave-bin from the AUR."
 contains "mimeapps.list without a final newline still gets the header" "$(cat "$W/mnt/home/alice/.config/mimeapps.list")" $'x=1\n[Default Applications]'
+
+# Wallpaper engine packages: swaybg adds nothing; skwd adds exactly
+# skwd-wall-v2-bin and skwd-lens-bin from the AUR via friday_app_source.
+rm -f "$W/pacstrap.log"
+FRIDAY_WALLPAPER_ENGINE=swaybg browsers "" chromium 2>"$W/err"
+[[ ! -f "$W/pacstrap.log" ]] && pass "FRIDAY_WALLPAPER_ENGINE=swaybg adds no extra packages" || fail "swaybg added packages: $(cat "$W/pacstrap.log")"
+rm -f "$W/pacstrap.log"
+FRIDAY_WALLPAPER_ENGINE=skwd browsers "" chromium 2>"$W/err"
+log=$(cat "$W/pacstrap.log" 2>/dev/null)
+contains "FRIDAY_WALLPAPER_ENGINE=skwd pulls AUR build tools" "$log" "pacstrap: base-devel git"
+contains "FRIDAY_WALLPAPER_ENGINE=skwd builds skwd-wall-v2-bin from the AUR" "$log" "skwd-wall-v2-bin skwd-wall-v2-bin"
+contains "FRIDAY_WALLPAPER_ENGINE=skwd builds skwd-lens-bin from the AUR" "$log" "skwd-lens-bin skwd-lens-bin"
+[[ "$(grep -c '^build: ' <<<"$log")" == 2 ]] && pass "FRIDAY_WALLPAPER_ENGINE=skwd builds exactly two AUR packages" || fail "unexpected AUR build count: $log"
 
 echo "FRIDAY's orb while the installer waits"
 orb_frames=$(bash -c 'source "$1"; for k in 0 1 2 3; do friday_orb $k; echo "--"; done' _ "$REPO_ROOT/iso/friday/airootfs/root/friday-tui.sh" 2>/dev/null)
