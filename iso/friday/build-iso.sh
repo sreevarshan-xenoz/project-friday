@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# FRIDAY OS / Omarchy ISO Production Builder
+# FRIDAY OS ISO production builder
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -10,7 +10,7 @@ OUT_DIR="${OUT_DIR:-/tmp/friday-iso-out}"
 PROFILE_DIR="$SCRIPT_DIR"
 
 echo "============================================================"
-echo "          FRIDAY OS / OMARCHY ISO BUILD PIPELINE            "
+echo "              FRIDAY OS ISO BUILD PIPELINE                  "
 echo "============================================================"
 echo "Project Root: $PROJECT_ROOT"
 echo "Profile:      $PROFILE_DIR"
@@ -98,12 +98,6 @@ trap 'rm -f "$BUILD_PACMAN_CONF"' EXIT
   printf '\n[friday]\nSigLevel = Optional TrustAll\nServer = file://%s\n' "$FRIDAY_REPO_DIR"
 } >"$BUILD_PACMAN_CONF"
 
-# Stage the pinned Omarchy checkout (gitignored; fetched at a fixed commit,
-# never "latest"). Keeps an existing hand-staged copy; see fetch-omarchy.sh.
-bash "$SCRIPT_DIR/fetch-omarchy.sh"
-
-# Ensure executable permissions on all omarchy binaries
-chmod -R +x "$PROFILE_DIR/airootfs/usr/share/omarchy/bin" 2>/dev/null || true
 chmod +x "$PROFILE_DIR/airootfs/root/configurator" "$PROFILE_DIR/airootfs/root/installer"
 
 # Prepare clean output directory

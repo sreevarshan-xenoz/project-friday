@@ -4,7 +4,7 @@ source "$(dirname "$0")/lib.sh"
 
 echo "shell scripts parse"
 for f in "$AIROOTFS/root/configurator" "$AIROOTFS/root/installer" "$AIROOTFS/root/friday-tui.sh" \
-         "$REPO_ROOT/packaging/linux/friday" "$PROFILE_DIR/build-iso.sh" "$PROFILE_DIR/fetch-omarchy.sh" \
+         "$REPO_ROOT/packaging/linux/friday" "$PROFILE_DIR/build-iso.sh" \
          "$PROFILE_DIR/test/run-qemu.sh"; do
   expect "bash -n ${f#"$REPO_ROOT"/}" bash -n "$f"
 done
@@ -401,9 +401,6 @@ else pass "the live ISO's sshd takes keys only"; fi
 grep -q 'ssh.authorized_keys.root=' "$PROFILE_DIR/test/install-test.sh" \
   && pass "install-test hands the live system its key" || fail "install-test has no way into the live system"
 
-echo "Omarchy pin is a full SHA (the fetch machinery is deleted in the next PR)"
-pin=$(sed -n 's/^OMARCHY_PIN="\([0-9a-f]*\)"/\1/p' "$PROFILE_DIR/fetch-omarchy.sh")
-if [[ "$pin" =~ ^[0-9a-f]{40}$ ]]; then pass "pinned at ${pin:0:8}"; else fail "OMARCHY_PIN is not a 40-char SHA"; fi
 
 finish
 
@@ -478,14 +475,14 @@ else fail "recipes differ: daemon [$(tr '\n' ' ' <<<"$rs_ids")] tray [$(tr '\n' 
 
 echo "the shipped runtime needs nothing from Omarchy"
 # Nothing the installed system runs may name Omarchy: no omarchy-* command, no
-# /usr/share/omarchy, no OMARCHY_PATH. The only places the word may stay:
-#   iso/friday/fetch-omarchy.sh, iso/friday/omarchy-patches/, iso/friday/build-iso.sh
-#       and .gitignore (the build still stages the checkout: the next PR deletes
-#       them, and these exceptions with them; they are not scanned here);
-omar_scan=("$AIROOTFS/etc" "$AIROOTFS/root" "$AIROOTFS/usr/lib" "$AIROOTFS/usr/bin" "$REPO_ROOT/packaging/linux" "$REPO_ROOT/services" "$REPO_ROOT/packaging/arch")
+# /usr/share/omarchy, no OMARCHY_PATH. There are no exceptions: the build
+# files are scanned too, and the fetch script and patches are gone.
+omar_scan=("$AIROOTFS/etc" "$AIROOTFS/root" "$AIROOTFS/usr/lib" "$AIROOTFS/usr/bin" "$REPO_ROOT/packaging/linux" "$REPO_ROOT/services" "$REPO_ROOT/packaging/arch" "$PROFILE_DIR/build-iso.sh" "$PROFILE_DIR/profiledef.sh")
 omar_hits=$(grep -rniI omarchy "${omar_scan[@]}" 2>/dev/null | sed "s|$REPO_ROOT/||" || true)
 if [[ -z "$omar_hits" ]]; then pass "airootfs/etc, root, packaging/linux, packaging/arch and services never name Omarchy"
 else fail "the shipped runtime still names Omarchy:"; echo "$omar_hits" | sed 's/^/        /'; fi
+if [[ ! -e "$PROFILE_DIR/fetch-omarchy.sh" && ! -e "$PROFILE_DIR/omarchy-patches" ]]; then pass "no Omarchy fetch script or patches in the ISO profile"
+else fail "the Omarchy fetch script or patches are back in the ISO profile"; fi
 omar_names=$(find "${omar_scan[@]}" -iname '*omarchy*' 2>/dev/null | sed "s|$REPO_ROOT/||" || true)
 if [[ -z "$omar_names" ]]; then pass "no shipped runtime file is named after Omarchy"
 else fail "shipped runtime files named after Omarchy: $omar_names"; fi

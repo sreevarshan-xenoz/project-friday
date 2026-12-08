@@ -1,4 +1,4 @@
-# Vendored third-party code (end-4 dots, SilentSDDM, Omarchy) is excluded from
+# Vendored third-party code (end-4 dots, SilentSDDM) is excluded from
 # FRIDAY's Python checks: it is copied as-is and owned upstream.
 [tool.black]
 line-length = 100

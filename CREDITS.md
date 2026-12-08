@@ -34,7 +34,7 @@ Ideas (look and behaviour, written fresh for FRIDAY Shell):
 | Project | License | Where |
 |---|---|---|
 | [end-4/dots-hyprland](https://github.com/end-4/dots-hyprland) | GPL-3.0 | FRIDAY OS installer option, `iso/friday/airootfs/usr/share/friday/dots-hyprland` |
-| [Omarchy](https://github.com/basecamp/omarchy) | MIT | FRIDAY OS's Hyprland base, pinned in `iso/friday/fetch-omarchy.sh` |
+| [Omarchy](https://github.com/basecamp/omarchy) | MIT | FRIDAY OS first ran on its Hyprland setup; FRIDAY now ships its own config, system files and CLI and fetches nothing from it. Some desktop defaults (window rules, environment variables) follow its conventions |
 | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | Apache-2.0 | `friday-git` and the MSI (`agent-desktop-LICENSE` beside it) |
 | [obscura](https://github.com/h4ckf0r0day/obscura) | Apache-2.0 | downloaded on request (`friday obscura install`), a pinned release in `packaging/tools/tools.json` |
 | [anydoc](https://github.com/firecrawl/anydoc) | MIT | linked into friday-ctl and the daemon: documents read as text (`@file`, chosen folders) |

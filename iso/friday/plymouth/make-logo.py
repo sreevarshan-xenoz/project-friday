@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Draws the FRIDAY mark shown by the boot splash (Omarchy's Plymouth theme with its logo
-swapped) into airootfs/usr/share/friday-installer/plymouth-logo.png.
+"""Draws the installer's copy of the FRIDAY mark into
+airootfs/usr/share/friday-installer/plymouth-logo.png. (The boot splash theme itself
+is airootfs/usr/share/plymouth/themes/friday.)
 Run from anywhere: python3 make-logo.py"""
 
 from pathlib import Path
