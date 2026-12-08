@@ -59,6 +59,7 @@ pub fn display_name(id: &str) -> String {
         "cloudflare-workers-ai" => "Cloudflare Workers AI",
         "runcrate" => "Runcrate",
         "axforge" => "AxForge",
+        "empero" => "Empero",
         "claude-code" => "Claude Code",
         "codex" => "Codex",
         "antigravity" => "Antigravity",

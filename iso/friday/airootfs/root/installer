@@ -855,6 +855,7 @@ while IFS='=' read -r ai_id ai_key; do
     nvidia-nim) ai_var="NVIDIA_NIM_API_KEY"; ai_vision=true ;;
     runcrate)   ai_var="RUNCRATE_API_KEY";   ai_vision=true ;;
     axforge)    ai_var="AXFORGE_API_KEY";    ai_vision=true ;;
+    empero)     ai_var="EMPERO_API_KEY" ;;
     openrouter) ai_var="OPENROUTER_API_KEY" ;;
     cerebras)   ai_var="CEREBRAS_API_KEY" ;;
     *) continue ;;

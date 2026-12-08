@@ -41,6 +41,16 @@ public class EnvFileTests
     }
 
     [Fact]
+    public void Empero_is_offered_with_its_key_and_no_screen_context()
+    {
+        var p = Providers.Find("empero")!;
+        Assert.Equal("EMPERO_API_KEY", p.KeyVar);
+        Assert.False(p.Vision);
+        var after = EnvFile.Parse(EnvFile.WithProvider("", p, "emp_key_12345"));
+        Assert.Equal("emp_key_12345", after["EMPERO_API_KEY"]);
+    }
+
+    [Fact]
     public void Other_keys_lists_the_providers_besides_this_one()
     {
         var env = "GEMINI_API_KEY=a12345678\nGROQ_API_KEY=b12345678\nFRIDAY_LISTEN=x\n";
