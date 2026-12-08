@@ -72,7 +72,7 @@ Everything else goes to the person:
 - **Claude Code.** A `PermissionRequest` command hook sends the request to `friday-ctl agent-hook claude`, which applies the same rules. Allow returns an allow decision. Ask returns nothing, so Claude's normal prompt shows in the terminal, and FRIDAY sends a notification.
 - **opencode and agy.** The same, through their plugin or hook systems (details at build time).
 - **Logging.** Every decision goes to `agents/hooks.jsonl`, so `friday agents` shows what FRIDAY approved in the person's own sessions.
-- **Turning it on and off.** `friday agents hooks on|off` adds or removes only FRIDAY's own entry in each agent's settings. It is on by default: FRIDAY OS first login and the MSI turn it on, and Settings has the switch.
+- **Turning it on and off.** `friday agents hooks on|off` adds or removes only FRIDAY's own entry in each agent's settings. It is off until the person runs `on` (2026-12-08 decision: FRIDAY never writes another tool's settings by itself; the daemon, the first login and the MSI don't), and Settings has the switch.
 
 ### C: troubleshooting (`system.diagnose`)
 

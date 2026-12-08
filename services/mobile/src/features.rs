@@ -5,6 +5,10 @@
 use std::path::PathBuf;
 
 pub fn config_dir() -> PathBuf {
+    // A test never reads or writes the person's own settings.
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("friday-test-config-{}", std::process::id()));
+    }
     #[cfg(windows)]
     let base = std::env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(not(windows))]
@@ -65,6 +69,7 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "thinking-filler"
             | "ai-companion"
             | "free-training-ok"
+            | "agent-firewall-strict"
     ) {
         let _ = std::fs::remove_file(config_dir.join(name));
     }

@@ -32,6 +32,7 @@ static FILE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(Default::default);
 pub const PROTECTED_FEATURES: &[&str] = &[
     "action-check",
     "agent-firewall",
+    "agent-firewall-strict",
     "always-allow",
     "auto-disable-features",
     "blank-secret-fields",

@@ -46,6 +46,7 @@ PORT=$(cat "$W/port")
 # No proxies, so no real provider is reachable: the fake model is the only one.
 offline=(env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY -u all_proxy
   FRIDAY_STATE_FILE="$W/state.json" FRIDAY_MEMORY_DIR="$W/memory" FRIDAY_LISTEN=127.0.0.1:0
+  HOME="$W/home" XDG_CONFIG_HOME="$W/config"   # never the person's own settings or state
   LLAMACPP_ENABLED=1 LLAMACPP_BASE_URL="http://127.0.0.1:$PORT/v1")
 "${offline[@]}" "$DAEMON_BIN" >"$W/daemon.log" 2>&1 &
 DAEMON=$!

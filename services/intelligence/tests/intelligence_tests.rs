@@ -3,6 +3,14 @@ use friday_intelligence::{
     CognitiveMode, IntelligenceRouter, ModelProvider, PromptCompiler, ResponseInterpreter,
 };
 
+/// A fabric that logs to a temporary file, never the person's `egress.jsonl`.
+fn fabric() -> friday_intelligence::InferenceFabric {
+    let mut f = friday_intelligence::InferenceFabric::new();
+    f.egress_log_path =
+        std::env::temp_dir().join(format!("friday-test-egress-{}.jsonl", std::process::id()));
+    f
+}
+
 #[test]
 fn test_intelligence_router() {
     // System 1 chitchat/greeting matches
@@ -190,11 +198,9 @@ impl friday_intelligence::Provider for TestProvider {
 
 #[tokio::test]
 async fn test_inference_fabric_failover() {
-    use friday_intelligence::{
-        InferenceFabric, ModelCapability, ModelClient, ModelInfo, RoutingMode,
-    };
+    use friday_intelligence::{ModelCapability, ModelClient, ModelInfo, RoutingMode};
 
-    let mut fabric = InferenceFabric::new();
+    let mut fabric = fabric();
     fabric.default_mode = RoutingMode::Hybrid;
 
     let calls_p1 = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -254,11 +260,9 @@ async fn test_inference_fabric_failover() {
 
 #[tokio::test]
 async fn test_inference_fabric_advanced_features() {
-    use friday_intelligence::{
-        CircuitState, InferenceFabric, ModelCapability, ModelClient, ModelInfo, RoutingMode,
-    };
+    use friday_intelligence::{CircuitState, ModelCapability, ModelClient, ModelInfo, RoutingMode};
 
-    let mut fabric = InferenceFabric::new();
+    let mut fabric = fabric();
     fabric.default_mode = RoutingMode::Hybrid;
 
     let calls_p1 = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -341,14 +345,14 @@ async fn test_inference_fabric_advanced_features() {
 
 #[tokio::test]
 async fn test_inference_fabric_persistence_and_telemetry() {
-    use friday_intelligence::{InferenceFabric, ModelClient, ModelInfo, RoutingMode};
+    use friday_intelligence::{ModelClient, ModelInfo, RoutingMode};
 
     // Its own directory: other tests in this binary run in parallel and use
     // the default `.fabric/` in the working directory.
     let dir = std::env::temp_dir().join(format!("friday-fabric-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
 
-    let mut fabric = InferenceFabric::new();
+    let mut fabric = fabric();
     fabric.default_mode = RoutingMode::Free;
     fabric.fabric_dir = dir.clone();
     fabric.health_state_path = dir.join("provider_health.json");
@@ -400,9 +404,9 @@ async fn test_inference_fabric_persistence_and_telemetry() {
 /// subscription-class member gated to Quality/Hybrid, not a free/local seam.
 #[tokio::test]
 async fn fallback_routes_copilot_only_under_quality_or_hybrid() {
-    use friday_intelligence::{InferenceFabric, ModelInfo, RoutingMode};
+    use friday_intelligence::{ModelInfo, RoutingMode};
 
-    let mut fabric = InferenceFabric::new();
+    let mut fabric = fabric();
     fabric.register_provider(Box::new(TestProvider::new("copilot", true, "ok")));
     fabric.register_model(ModelInfo {
         id: "auto".to_string(),
@@ -479,9 +483,9 @@ async fn fallback_skips_copilot_when_optout() {
 /// `RoutingMode::Free` (its `is_free_provider` reclassification must hold).
 #[tokio::test]
 async fn fallback_groq_is_free_provider() {
-    use friday_intelligence::{InferenceFabric, ModelInfo, RoutingMode};
+    use friday_intelligence::{ModelInfo, RoutingMode};
 
-    let mut fabric = InferenceFabric::new();
+    let mut fabric = fabric();
     fabric.register_provider(Box::new(TestProvider::new("groq", true, "ok")));
     fabric.register_model(ModelInfo {
         id: "llama-3.3-70b-versatile".to_string(),
@@ -520,9 +524,9 @@ fn fallback_classify_failure_reason_does_not_contain_key() {
 /// trail: the `ghp_...` fragment must never appear in `failures[i].error`.
 #[tokio::test]
 async fn fallback_does_not_leak_credential_in_decision_audit() {
-    use friday_intelligence::{InferenceFabric, ModelClient, ModelInfo, RoutingMode};
+    use friday_intelligence::{ModelClient, ModelInfo, RoutingMode};
 
-    let mut fabric = InferenceFabric::new();
+    let mut fabric = fabric();
     fabric.default_mode = RoutingMode::Free;
     fabric.register_provider(Box::new(TestProvider::failing_with(
         "openrouter",

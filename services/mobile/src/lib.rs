@@ -10,6 +10,7 @@
 pub mod about;
 pub mod action_log;
 pub mod activity;
+pub mod agent_allow;
 pub mod agent_claude;
 pub mod agent_desktop;
 pub mod agent_hooks;
@@ -164,6 +165,19 @@ pub fn runtime_dir() -> std::path::PathBuf {
     }
     #[cfg(not(unix))]
     std::env::temp_dir()
+}
+
+/// Where `egress.jsonl` is kept. A test never writes the person's own log:
+/// unless it points the state folder somewhere itself, it gets a temporary file.
+pub fn egress_path() -> std::path::PathBuf {
+    if cfg!(test)
+        && std::env::var_os("FRIDAY_STATE_FILE").is_none()
+        && std::env::var_os("FRIDAY_EGRESS_FILE").is_none()
+    {
+        return std::env::temp_dir()
+            .join(format!("friday-test-egress-{}.jsonl", std::process::id()));
+    }
+    friday_intelligence::default_egress_path()
 }
 
 /// The next message from a broadcast receiver, or `None` once it is closed. A receiver
