@@ -266,7 +266,7 @@ Desktop & System Substrate:
   friday shell preset [name]       A matched style and palette: core, desk, rose, nocturne, mauve, neon (mix them after)
   friday shell palette [name]      Shell colours: core, ember, polar, frost, moss, dawn, walnut, rose, nocturne, mauve, neon, contrast, classic
   friday shot [region|window|screen]  A screenshot, saved to Pictures/Screenshots and copied (Super+Shift+S)
-  friday wallpaper [list|next|show|off|<image>]  The desktop wallpaper (FRIDAY OS; swaybg draws it)
+  friday wallpaper [list|next|show|pick|engine|off|<image>]  The desktop wallpaper (FRIDAY OS; swaybg by default, or skwd)
   friday lock                      Lock the screen (hyprlock in FRIDAY's colours)
   friday idle                      Dim, lock and turn the screen off when idle (hypridle)
   friday theme [list|set <name>]   Switch desktop visual theme (22 available)
@@ -409,9 +409,52 @@ friday_run() {
 # FRIDAY's colours) and going idle (hypridle).
 friday_wallpapers_dir=/usr/share/friday/wallpapers
 
+friday_wallpaper_engine_file() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/friday/wallpaper-engine"; }
+
+friday_wallpaper_engine_get() {
+  friday_feature_on skwd-wall || { echo swaybg; return 0; }
+  local f v=""
+  f=$(friday_wallpaper_engine_file)
+  [ -r "$f" ] && v=$(tr -d '[:space:]' <"$f" 2>/dev/null || true)
+  case "$v" in
+    skwd) echo skwd ;;
+    *) echo swaybg ;;
+  esac
+}
+
+friday_wallpaper_engine_write() {
+  local f
+  f=$(friday_wallpaper_engine_file)
+  mkdir -p "$(dirname "$f")"
+  (umask 077; printf '%s\n' "$1" >"$f.tmp" && mv -f "$f.tmp" "$f")
+}
+
+friday_kill_swaybg_pid() {
+  local pid="$1"
+  [ -n "$pid" ] && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = swaybg ] && kill "$pid" 2>/dev/null || true
+}
+
+friday_wallpaper_stop_swaybg() {
+  local pidfile old
+  pidfile="$(friday_run)/friday-wallpaper-$(id -u).pid"
+  exec 9>"$pidfile.lock"; flock 9
+  old=$(cat "$pidfile" 2>/dev/null || true)
+  rm -f "$pidfile"
+  friday_kill_swaybg_pid "$old"
+  exec 9>&-
+}
+
+friday_wallpaper_skwd_unit_present() {
+  command -v systemctl >/dev/null 2>&1 && systemctl --user cat skwd-walld.service >/dev/null 2>&1
+}
+
 # Draw shell.json's wallpaper with swaybg, or none if it has none. The new
 # swaybg starts before the old one stops, so the desktop never flashes bare.
+# While the engine is skwd, skwd-walld.service draws the desktop wallpaper, so
+# this leaves swaybg alone while shell.json keeps the static image for hyprlock
+# (the lock screen always uses FRIDAY's static wallpaper).
 friday_wallpaper_show() {
+  [ "$(friday_wallpaper_engine_get)" = skwd ] && return 0
   local conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json" f old pidfile
   pidfile="$(friday_run)/friday-wallpaper-$(id -u).pid"
   # One change at a time (Super+Ctrl+Shift+T pressed quickly), so no swaybg is lost.
@@ -427,8 +470,73 @@ friday_wallpaper_show() {
   else
     rm -f "$pidfile"
   fi
-  if [ -n "$old" ] && [ "$(cat "/proc/$old/comm" 2>/dev/null)" = swaybg ]; then kill "$old" 2>/dev/null || true; fi
+  friday_kill_swaybg_pid "$old"
   exec 9>&-
+}
+
+friday_wallpaper_engine() {
+  local action="${1:-status}" eng has_v2=no has_lens=no has_unit=no active=0 i=0
+  case "$action" in
+    status)
+      eng=$(friday_wallpaper_engine_get)
+      command -v skwd-wall-v2 >/dev/null 2>&1 && has_v2=yes
+      command -v skwd-lens >/dev/null 2>&1 && has_lens=yes
+      friday_wallpaper_skwd_unit_present && has_unit=yes
+      echo "Wallpaper engine: $eng"
+      echo "  skwd-wall-v2: $has_v2"
+      echo "  skwd-lens: $has_lens"
+      echo "  skwd-walld.service: $has_unit"
+      friday_feature_on skwd-wall || echo "  switch skwd-wall: off (friday feature skwd-wall on)"
+      return 0 ;;
+    skwd)
+      friday_feature_on skwd-wall || { echo "friday: skwd-wall is turned off (friday feature skwd-wall on)" >&2; return 1; }
+      if ! command -v skwd-wall-v2 >/dev/null 2>&1 || ! friday_wallpaper_skwd_unit_present; then
+        echo "friday: skwd-wall is not installed (missing skwd-wall-v2 or skwd-walld.service); install with: yay -S skwd-wall-v2-bin skwd-lens-bin (or choose it in the installer)." >&2
+        return 1
+      fi
+      friday_wallpaper_stop_swaybg
+      systemctl --user enable --now skwd-walld.service >/dev/null 2>&1 || true
+      while (( i < 25 )); do
+        if systemctl --user is-active --quiet skwd-walld.service 2>/dev/null; then
+          active=1
+          break
+        fi
+        sleep 0.2
+        i=$((i + 1))
+      done
+      if [ "$active" != 1 ]; then
+        systemctl --user disable --now skwd-walld.service >/dev/null 2>&1 || true
+        friday_wallpaper_engine_write swaybg
+        friday_wallpaper_show
+        echo "friday: skwd-walld.service did not become active; kept swaybg." >&2
+        return 1
+      fi
+      friday_wallpaper_engine_write skwd
+      echo "Wallpaper engine: skwd (lock screen still uses FRIDAY's static wallpaper)"
+      return 0 ;;
+    swaybg)
+      friday_wallpaper_engine_write swaybg
+      if friday_wallpaper_skwd_unit_present; then
+        systemctl --user disable --now skwd-walld.service >/dev/null 2>&1 || true
+      fi
+      friday_wallpaper_show
+      echo "Wallpaper engine: swaybg"
+      return 0 ;;
+    *)
+      echo "Usage: friday wallpaper engine [swaybg|skwd|status]" >&2
+      return 1 ;;
+  esac
+}
+
+friday_wallpaper_pick() {
+  friday_feature_on skwd-wall || { echo "friday: skwd-wall is turned off (friday feature skwd-wall on)" >&2; return 1; }
+  if [ "$(friday_wallpaper_engine_get)" = skwd ]; then
+    command -v skwd-wall-v2 >/dev/null 2>&1 || { echo "friday: skwd-wall-v2 is not installed (yay -S skwd-wall-v2-bin skwd-lens-bin)" >&2; return 1; }
+    setsid skwd-wall-v2 </dev/null >/dev/null 2>&1 &
+    disown 2>/dev/null || true
+    return 0
+  fi
+  echo "Wallpaper engine is swaybg: use friday wallpaper list and friday wallpaper <image> (or friday shell wallpaper; switch engine: friday wallpaper engine skwd)."
 }
 
 # The accent a wallpaper suggests (feature wallpaper-accent): its strongest
@@ -525,7 +633,7 @@ friday_shot() {
   echo "$file"
 }
 
-# `friday wallpaper [current|list|next|show|off|<image>]`.
+# `friday wallpaper [current|list|next|show|pick|engine [swaybg|skwd|status]|off|<image>]`.
 friday_wallpaper() {
   local conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json" cur f next="" take=0
   cur=$(jq -r '.wallpaper // empty' "$conf" 2>/dev/null || true)
@@ -533,6 +641,8 @@ friday_wallpaper() {
     current) if [ -n "$cur" ]; then echo "$cur"; else echo "No FRIDAY wallpaper set (friday wallpaper <image> sets one)."; fi; return 0 ;;
     list) find "$friday_wallpapers_dir" -type f \( -name '*.jpg' -o -name '*.png' -o -name '*.webp' \) 2>/dev/null | sort; return 0 ;;
     show) friday_wallpaper_show; return 0 ;;
+    engine) shift; friday_wallpaper_engine "$@"; return $? ;;
+    pick) shift; friday_wallpaper_pick "$@"; return $? ;;
     off) f="" ;;
     next)
       # The one after the current, in list order, round to the first.
@@ -576,7 +686,8 @@ friday_palette_colour() {
 
 # hyprlock's config in FRIDAY's colours, on the blurred wallpaper: a big
 # clock, the date, your picture (~/.face) if you have one, the password
-# field. Written fresh on each lock, so it follows the palette and wallpaper.
+# field. Written fresh on each lock, so it follows the palette and wallpaper
+# (the lock screen always uses FRIDAY's static wallpaper in shell.json).
 friday_lock_conf() {
   local conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json" out palette wp k
   local bg text subtext accent signal error warn facepam="${FRIDAY_FACE_PAM:-/etc/pam.d/friday-lock-face}"
@@ -7142,6 +7253,7 @@ mic-level|While FRIDAY listens, a thin bar in the answer card moves with your vo
 battery-model|On battery, a local model you picked for asks or chores gives way to a smaller one of its family you already have
 workspace-overview|Super+Tab shows every workspace with its windows; drag a window onto another to move it
 wallpaper-accent|A new wallpaper brings its own accent colour to FRIDAY Shell and the window borders (the background stays dark)
+skwd-wall|Allow the optional skwd-wall wallpaper engine (friday wallpaper engine skwd|swaybg, friday wallpaper pick; swaybg stays the default)
 screen-corners|The screen's corners are rounded, so the desktop and full-screen windows meet the edge in a curve
 agent-firewall|A coding agent running on its own still stops for you before sudo, a script from the internet, your keys or login files
 screenshot|Super+Shift+S drags an area (friday shot window or screen for the others), saved to Pictures/Screenshots and copied (off: Omarchy's tool)

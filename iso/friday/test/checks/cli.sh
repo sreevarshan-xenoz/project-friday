@@ -4852,4 +4852,109 @@ if grep -q '^sbctl enroll-keys' "$SB/calls" && ! grep '^sbctl enroll-keys' "$SB/
 out=$(sbe disable 2>&1 </dev/null); [ ! -e "$SB/hook" ] && pass "secure-boot disable removes the hook" || fail "secure-boot hook still there"
 if grep -q 'pacman -S' "$SB/calls"; then fail "secure-boot installed a package"; else pass "secure-boot never installs packages"; fi
 
+echo "wallpaper engines (swaybg default, opt-in skwd-wall)"
+SW="$W/skwd"; rm -rf "$SW"; mkdir -p "$SW/bin" "$SW/bin-missing" "$SW/home" "$SW/cfg/friday" "$SW/run"
+SW_LOG="$SW/calls.log"; : >"$SW_LOG"
+printf '#!/bin/bash\necho "swaybg $*" >> %q\ntrap '"'"'kill $! 2>/dev/null; exit'"'"' TERM\nsleep 30 & wait\n' "$SW_LOG" >"$SW/bin/swaybg"
+cat >"$SW/bin/systemctl" <<EOF
+#!/bin/bash
+echo "systemctl \$*" >> "$SW_LOG"
+if [[ "\$1" == --user && "\$2" == cat && "\$3" == skwd-walld.service ]]; then
+  [[ -n "\${SKWD_NO_UNIT:-}" ]] && exit 1
+  exit 0
+fi
+if [[ "\$1" == --user && "\$2" == is-active ]]; then
+  [[ -n "\${STUB_INACTIVE:-}" ]] && exit 3
+  exit 0
+fi
+exit 0
+EOF
+printf '#!/bin/bash\necho "skwd-wall-v2 $*" >> %q\nsleep "${SKWD_PICK_SLEEP:-0}"\n' "$SW_LOG" >"$SW/bin/skwd-wall-v2"
+chmod +x "$SW/bin"/*
+cp -p "$SW/bin/swaybg" "$SW/bin-missing/swaybg"
+cp -p "$SW/bin/systemctl" "$SW/bin-missing/systemctl"
+printf '{"palette":"core"}\n' >"$SW/cfg/friday/shell.json"
+: >"$SW/wall1.jpg"; : >"$SW/wall2.jpg"
+swe() {
+  local p="$SW/bin:$PATH"
+  if [[ -n "${SW_MISSING:-}" ]]; then p="$SW/bin-missing:$PATH"; fi
+  env -u FRIDAY_FEATURES_OFF HOME="$SW/home" XDG_CONFIG_HOME="$SW/cfg" XDG_RUNTIME_DIR="$SW/run" \
+    FRIDAY_SHELL_DIR="$REPO_ROOT/packaging/linux/shell" PATH="$p" bash "$F" "$@"
+}
+sw_alive() { local st; st=$(awk '{print $3}' "/proc/$1/stat" 2>/dev/null) && [[ -n $st && $st != Z ]]; }
+sw_gone() { local i; for i in 1 2 3 4 5 6 7 8 9 10; do sw_alive "$1" || return 0; sleep 0.2; done; return 1; }
+
+contains "default wallpaper engine is swaybg" "$(swe wallpaper engine status)" "Wallpaper engine: swaybg"
+contains "pick with swaybg prints the list hint" "$(swe wallpaper pick)" "friday wallpaper list"
+contains "skwd-wall switch is on by default" "$(swe feature list)" "on   skwd-wall"
+
+swe wallpaper "$SW/wall1.jpg" >/dev/null
+sw_pid1=$(cat "$SW/run/friday-wallpaper-$(id -u).pid" 2>/dev/null || true)
+sw_alive "$sw_pid1" && pass "swaybg started for initial wallpaper" || fail "swaybg did not start"
+
+if out=$(SW_MISSING=1 swe wallpaper engine skwd 2>&1); then
+  fail "engine skwd succeeded when skwd-wall-v2 was missing"
+else
+  contains "engine skwd refuses when skwd-wall-v2 is missing and names AUR install" "$out" "yay -S skwd-wall-v2-bin skwd-lens-bin"
+fi
+if out=$(SKWD_NO_UNIT=1 swe wallpaper engine skwd 2>&1); then
+  fail "engine skwd succeeded when skwd-walld.service was missing"
+else
+  contains "engine skwd refuses when skwd-walld.service is missing" "$out" "skwd-walld.service"
+fi
+sw_alive "$sw_pid1" && pass "refused skwd switch kept swaybg running" || fail "refused skwd switch killed swaybg"
+
+: >"$SW_LOG"
+contains "engine skwd switches cleanly with stubs present" "$(swe wallpaper engine skwd)" "Wallpaper engine: skwd"
+if sw_gone "$sw_pid1"; then pass "switching to skwd stopped swaybg"; else fail "switching to skwd left swaybg ($sw_pid1) running"; fi
+contains "switching to skwd enabled skwd-walld.service" "$(cat "$SW_LOG")" "systemctl --user enable --now skwd-walld.service"
+contains "engine state file records skwd" "$(cat "$SW/cfg/friday/wallpaper-engine")" "skwd"
+[ "$(stat -c %a "$SW/cfg/friday/wallpaper-engine")" = 600 ] && pass "engine state file is owner-only (600)" || fail "engine state file mode $(stat -c %a "$SW/cfg/friday/wallpaper-engine")"
+contains "engine status reports skwd and present stubs" "$(swe wallpaper engine status)" "skwd-wall-v2: yes"
+
+: >"$SW_LOG"
+swe wallpaper show >/dev/null
+swe wallpaper "$SW/wall2.jpg" >/dev/null
+if grep -q '^swaybg ' "$SW_LOG"; then fail "friday wallpaper show started swaybg while engine is skwd"; else pass "friday wallpaper show leaves swaybg alone while engine is skwd"; fi
+contains "shell.json static wallpaper still updates for hyprlock" "$(jq -r '.wallpaper' "$SW/cfg/friday/shell.json")" "$SW/wall2.jpg"
+
+: >"$SW_LOG"
+t0=$SECONDS
+SKWD_PICK_SLEEP=1 swe wallpaper pick >/dev/null
+pick_elapsed=$((SECONDS - t0))
+sleep 0.2
+(( pick_elapsed < 1 )) && pass "wallpaper pick returned immediately (detached)" || fail "wallpaper pick blocked for ${pick_elapsed}s"
+contains "wallpaper pick launched skwd-wall-v2" "$(cat "$SW_LOG")" "skwd-wall-v2"
+sleep 1.0
+
+: >"$SW_LOG"
+contains "engine swaybg switches back" "$(swe wallpaper engine swaybg)" "Wallpaper engine: swaybg"
+contains "engine swaybg disabled skwd-walld.service" "$(cat "$SW_LOG")" "systemctl --user disable --now skwd-walld.service"
+sw_pid2=$(cat "$SW/run/friday-wallpaper-$(id -u).pid" 2>/dev/null || true)
+sw_alive "$sw_pid2" && contains "engine swaybg redrew shell.json wallpaper" "$(cat "$SW_LOG")" "swaybg -m fill -i $SW/wall2.jpg" || fail "engine swaybg did not restore swaybg"
+
+: >"$SW_LOG"
+if out=$(STUB_INACTIVE=1 swe wallpaper engine skwd 2>&1); then
+  fail "engine skwd succeeded when service stayed inactive"
+else
+  contains "inactive service reports fallback to swaybg" "$out" "kept swaybg"
+fi
+contains "inactive service leaves engine on swaybg" "$(swe wallpaper engine status)" "Wallpaper engine: swaybg"
+sw_pid3=$(cat "$SW/run/friday-wallpaper-$(id -u).pid" 2>/dev/null || true)
+sw_alive "$sw_pid3" && contains "inactive service restored swaybg" "$(cat "$SW_LOG")" "swaybg -m fill -i $SW/wall2.jpg" || fail "inactive service did not restore swaybg"
+
+swe wallpaper engine skwd >/dev/null
+swe feature skwd-wall off >/dev/null
+contains "skwd-wall off forces swaybg engine in status" "$(swe wallpaper engine status)" "Wallpaper engine: swaybg"
+if out=$(swe wallpaper engine skwd 2>&1); then fail "engine skwd succeeded with skwd-wall off"; else contains "engine skwd refuses with skwd-wall off" "$out" "turned off"; fi
+if out=$(swe wallpaper pick 2>&1); then fail "wallpaper pick succeeded with skwd-wall off"; else contains "wallpaper pick refuses with skwd-wall off" "$out" "turned off"; fi
+: >"$SW_LOG"
+swe wallpaper show >/dev/null
+sw_pid4=$(cat "$SW/run/friday-wallpaper-$(id -u).pid" 2>/dev/null || true)
+sw_alive "$sw_pid4" && contains "skwd-wall off lets wallpaper show draw swaybg" "$(cat "$SW_LOG")" "swaybg -m fill -i $SW/wall2.jpg" || fail "skwd-wall off did not draw swaybg"
+swe feature skwd-wall on >/dev/null
+swe wallpaper engine swaybg >/dev/null
+swe wallpaper off >/dev/null
+sw_gone "${sw_pid4:-0}" || true
+
 finish

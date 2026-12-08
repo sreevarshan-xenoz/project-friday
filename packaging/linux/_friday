@@ -49,6 +49,7 @@ _friday() {
     'validate:Validate a skill manifest'
     'publish:Publish a validated skill'
     'shell:Run FRIDAY Shell or toggle one of its drawers'
+    'wallpaper:The desktop wallpaper (current|list|next|show|pick|engine|off|<image>)'
     'theme:Switch the desktop theme'
     'bar:Configure the Quickshell bar'
     'update:Update the system'
@@ -91,6 +92,7 @@ _friday() {
     welcome)  _arguments '--force[show it even if already shown]' ;;
     daemon)   _values 'action' status start stop restart logs ;;
     shell)    _values 'action' start restart stop close ipc friday control calendar launcher session ;;
+    wallpaper) _values 'action' current list next show pick engine off ;;
     context)  _values 'source' screen ;;
     validate|publish) _files ;;
   esac
