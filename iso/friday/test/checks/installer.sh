@@ -61,13 +61,13 @@ if [[ -s "$K/apply.sh" ]] && KEYBOARD=uk bash -c "source '$ROOT/friday-tui.sh'; 
   contains "00-keyboard.conf has it for localed (niri, login screen)" \
     "$(cat "$K/root/etc/X11/xorg.conf.d/00-keyboard.conf" 2>/dev/null)" 'Option "XkbLayout" "gb"'
   if need lua; then
-    # Omarchy's input.lua (FRIDAY OS's Hyprland input) reading that vconsole.conf.
+    # FRIDAY's input.lua reading that vconsole.conf.
     got=$(lua -e "
       local real = io.open
       io.open = function(p, m) if p == '/etc/vconsole.conf' then p = '$K/root/etc/vconsole.conf' end return real(p, m) end
-      hl = { config = function(t) print(t.input.kb_layout .. '/' .. t.input.kb_variant) end }
-      dofile('$AIROOTFS/usr/share/omarchy/default/hypr/input.lua')" 2>&1 | head -1)
-    [[ "$got" == "gb/" ]] && pass "Hyprland (Omarchy's input.lua) types gb" || fail "Hyprland's layout: $got"
+      hl = { config = function(t) print(t.input.kb_layout .. '/' .. t.input.kb_variant) end, window_rule = function() end }
+      dofile('$REPO_ROOT/packaging/linux/hyprland/input.lua')" 2>&1 | head -1)
+    [[ "$got" == "gb/" ]] && pass "Hyprland (FRIDAY's input.lua) types gb" || fail "Hyprland's layout: $got"
   else skip "Hyprland's layout (needs lua)"; fi
 else fail "the installer's keyboard block runs"; fi
 if need lua; then

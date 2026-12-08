@@ -1,9 +1,7 @@
--- FRIDAY OS keys. Omarchy's default bindings are off (hyprland.lua sets
--- omarchy_default_bindings = false); this file is the whole keymap, laid out
--- the end-4 way. See every binding with: omarchy menu keybindings --print
+-- FRIDAY OS keys. See every binding with Super+K or: friday keys list
 
--- Hardware keys (volume, brightness, media, keyboard backlight) stay Omarchy's.
-require("default.hypr.bindings.media")
+-- Hardware keys (volume, brightness, media, keyboard backlight).
+require("friday.hyprland.media")
 
 -- FRIDAY
 -- Tap Super+Y to type a question; hold it and speak (friday voice setup).
@@ -151,11 +149,11 @@ o.bind("SUPER + ALT + L", "Suspend", "systemctl suspend", { locked = true })
 o.bind("CTRL + SHIFT + ALT + SUPER + Delete", "Power off", "systemctl poweroff")
 
 -- Apps
-o.bind("SUPER + Return", "Terminal", { omarchy = "terminal" })
-o.bind("SUPER + T", "Terminal", { omarchy = "terminal" })
-o.bind("CTRL + ALT + T", "Terminal", { omarchy = "terminal" })
-o.bind("SUPER + E", "Files", { omarchy = "nautilus" })
-o.bind("SUPER + W", "Browser", { omarchy = "browser" })
+o.bind("SUPER + Return", "Terminal", "omarchy-launch-terminal")
+o.bind("SUPER + T", "Terminal", "omarchy-launch-terminal")
+o.bind("CTRL + ALT + T", "Terminal", "omarchy-launch-terminal")
+o.bind("SUPER + E", "Files", "omarchy-launch-nautilus")
+o.bind("SUPER + W", "Browser", "omarchy-launch-browser")
 o.bind("CTRL + SHIFT + Escape", "Task manager", { tui = "btop" })
 
 -- Add your own below. Change a key by unbinding it first:

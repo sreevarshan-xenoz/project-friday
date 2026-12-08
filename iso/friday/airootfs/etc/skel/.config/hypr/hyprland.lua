@@ -1,24 +1,12 @@
 -- Learn how to configure Hyprland: https://wiki.hypr.land/Configuring/Start/
 
--- Omarchy's bootstrap keeps path setup out of this user config.
-dofile((os.getenv("OMARCHY_PATH") or "/usr/share/omarchy") .. "/default/hypr/bootstrap.lua")
+-- FRIDAY's bootstrap keeps module path setup out of this user config.
+dofile((os.getenv("FRIDAY_HYPR_DIR") or "/usr/share/friday/hyprland") .. "/bootstrap.lua")
 
--- FRIDAY OS has its own keymap (hypr/bindings.lua), so Omarchy's default
--- bindings are off. Delete this line to get them back.
-omarchy_default_bindings = false
---
--- Or disable only bindings for Omarchy's preinstalled apps/web apps while
--- keeping core window-manager bindings:
--- omarchy_preinstalled_bindings = false
+-- Load FRIDAY's Hyprland defaults.
+require("friday.hyprland.defaults")
 
--- FRIDAY does what Omarchy's shell did: FRIDAY Shell (bar, notifications,
--- password prompts), the wallpaper, lock screen and idle (autostart.lua).
-omarchy_shell = false
-
--- Load Omarchy defaults.
-require("default.hypr.omarchy")
-
--- Put your personal overrides in these files. They're loaded after Omarchy's
+-- Put your personal overrides in these files. They're loaded after FRIDAY's
 -- defaults so package updates can improve the defaults without rewriting your
 -- ~/.config/hypr files.
 require("hypr.monitors")
@@ -42,9 +30,6 @@ require("hypr.autostart")
 -- already).
 hl.env("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1")
 hl.env("ACCESSIBILITY_ENABLED", "1")
-
--- Toggle config flags dynamically.
-require("default.hypr.toggles")
 
 -- Add any other personal Hyprland configuration below.
 -- o.window("qemu", { workspace = "5" })

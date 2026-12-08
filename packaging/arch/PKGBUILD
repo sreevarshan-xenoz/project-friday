@@ -133,7 +133,7 @@ package() {
   install -Dm644 "$lin/brand/friday.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/friday.svg"
   install -Dm644 "$lin/fonts/"*.ttf -t "$pkgdir/usr/share/fonts/friday"
   install -Dm644 "$lin/fonts/"OFL-*.txt -t "$pkgdir/usr/share/licenses/$pkgname"
-  install -Dm644 "$lin/hyprland/friday.lua" -t "$pkgdir/usr/share/friday/hyprland"
+  install -Dm644 "$lin"/hyprland/*.lua -t "$pkgdir/usr/share/friday/hyprland"
   install -Dm644 "$lin/hypr/hypridle.conf" -t "$pkgdir/usr/share/friday/hypr"
   install -Dm755 "$lin/hypr/lock-info" -t "$pkgdir/usr/share/friday/hypr"
   install -Dm644 "$lin/hypr/hyprlock.conf" -t "$pkgdir/usr/share/friday/hypr"

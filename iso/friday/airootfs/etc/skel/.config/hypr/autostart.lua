@@ -2,7 +2,6 @@
 -- o.launch_on_start("my-service")
 
 -- FRIDAY Shell: the bar, drawers, notifications, OSD and password prompts.
--- Omarchy's shell doesn't run (omarchy_shell = false in hyprland.lua).
 o.exec_on_start("friday shell")
 
 -- The wallpaper (friday wallpaper), and dim, lock (friday lock) and screen
