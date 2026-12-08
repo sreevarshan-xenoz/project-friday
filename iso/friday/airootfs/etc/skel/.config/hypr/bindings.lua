@@ -42,6 +42,7 @@ o.bind("SUPER + CTRL + comma", "Toggle do not disturb", "friday shell ipc notifi
 o.bind("SUPER + V", "Clipboard history", "friday clips pick")
 o.bind("SUPER + CTRL + T", "Pick a wallpaper", "friday shell wallpaper")
 o.bind("SUPER + CTRL + SHIFT + T", "Next wallpaper", "friday wallpaper next")
+o.bind("SUPER + ALT + W", "Pick a wallpaper (engine)", "friday wallpaper pick")
 o.bind("SUPER + SHIFT + C", "Colour picker", "pkill hyprpicker || hyprpicker -a")
 o.bind("SUPER + SHIFT + S", "Screenshot (drag an area)", "friday shot")
 o.bind("SUPER + SHIFT + R", "Screen recording", "omarchy-capture-screenrecording --stop-recording || omarchy-capture-screenrecording")

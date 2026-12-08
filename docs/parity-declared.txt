@@ -99,6 +99,7 @@ secure-boot not on Windows (Linux boot chain)
 self-fix not on Windows yet
 setup-check in the tray list only (no Linux switch row yet)
 shell-sounds not on Windows yet
+skwd-wall Linux desktop only (Wayland wallpaper engine: swaybg or skwd-wall)
 slow-why not on Windows yet
 small-kv-cache not on Windows yet
 stale-approvals not on Windows yet
