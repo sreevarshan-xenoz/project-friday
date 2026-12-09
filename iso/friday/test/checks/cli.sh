@@ -4554,6 +4554,23 @@ cat >"$AD/state/friday/feature-health.json" <<EOF
 EOF
 ad_cli doctor --quick >/dev/null 2>&1 || true
 if grep -qxF "page-watch" "$AD/cfg/friday/features-off"; then fail "auto-disabled while switch was off"; else pass "auto-disable-features switch respected"; fi
+echo "friday voice task and its three switches"
+VT="$W/voice-task"; rm -rf "$VT"; mkdir -p "$VT/home" "$VT/cfg/friday" "$VT/state/friday"
+fvt() { HOME="$VT/home" XDG_CONFIG_HOME="$VT/cfg" XDG_STATE_HOME="$VT/state" bash "$F" "$@"; }
+: >"$LOG.argv"; fvt voice task cancel that >/dev/null 2>&1
+contains "friday voice task reaches friday-ctl" "$(cat "$LOG.argv")" "voice-task cancel that"
+contains "voice task is in the help" "$(fvt help 2>&1)" "friday voice task"
+contains "voice-steer starts on" "$(fvt feature voice-steer status)" "voice-steer: on"
+contains "voice-done-summary starts on" "$(fvt feature voice-done-summary status)" "voice-done-summary: on"
+contains "voice-progress-notes starts off" "$(fvt feature voice-progress-notes status)" "voice-progress-notes: off"
+contains "voice-progress-notes is listed off" "$(fvt feature list)" "off  voice-progress-notes"
+contains "voice-progress-notes turns on" "$(fvt feature voice-progress-notes on)" "voice-progress-notes: on"
+if [[ -e "$VT/cfg/friday/voice-progress-notes" ]]; then pass "voice-progress-notes writes its flag file"; else fail "voice-progress-notes writes its flag file"; fi
+contains "voice-progress-notes turns off" "$(fvt feature voice-progress-notes off)" "voice-progress-notes: off"
+if [[ ! -e "$VT/cfg/friday/voice-progress-notes" ]]; then pass "voice-progress-notes off removes its flag file"; else fail "voice-progress-notes off removes its flag file"; fi
+fvt feature voice-steer off >/dev/null 2>&1
+contains "voice-steer turns off" "$(fvt feature voice-steer status)" "voice-steer: off"
+contains "voice-done-summary stays on when voice-steer is off" "$(fvt feature voice-done-summary status)" "voice-done-summary: on"
 echo "friday simple mode"
 SM="$W/simple-mode"; rm -rf "$SM"; mkdir -p "$SM/home" "$SM/cfg/friday" "$SM/state/friday"
 fsimple() { HOME="$SM/home" XDG_CONFIG_HOME="$SM/cfg" XDG_STATE_HOME="$SM/state" bash "$F" "$@"; }

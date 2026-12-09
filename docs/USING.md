@@ -254,6 +254,16 @@ When something you asked by voice needs your OK, FRIDAY stops talking, plays a s
 
 With spoken answers on, an answer to something you asked by voice is followed by the same sound once it has been read to the end: ask a follow-up right away, no key needed ("thanks" or "stop" ends it; stopping the reading or closing the answer skips it). `friday feature voice-followup off` turns that off.
 
+### Steering a running task by voice
+
+With "Hey Friday" on (or in a conversation), while something is running:
+
+- "Cancel that" (also "stop that", "cancel it", "cancel the task"; "stop" or "cancel" alone after "Hey Friday") stops the goal in flight, only that one (`friday panic` stops everything). FRIDAY answers "Cancelled <task>." A goal has no saved step to go back to, so "resume" says it cannot pick it up again and to ask again; it never claims otherwise. A coding agent run can't be stopped by voice yet (it says so); `friday panic` stops them.
+- "No, I meant X" or "change that to X" leaves X as a note for the running coding agent or mission, the same as `friday agents say <id> "X"` and `friday mission say <id> "X"`: it reaches the agent when its current step ends and a mission at its next look (`friday agents notes <id>` shows queued or applied). A plain answer in flight takes no note; FRIDAY says so.
+- Only whole phrases count, so "stop the car" or "I meant to call her" are never commands, and nothing happens when nothing is running (it is asked as usual). While FRIDAY is speaking only "cancel the task"-style phrases count; "Hey Friday, stop" just ends the speech. `friday voice task "cancel that"` does the same from the keyboard. `friday feature voice-steer off` turns it off.
+
+When a coding agent run FRIDAY supervised ends, it says one plain sentence of at most 25 words ("opencode finished: Added a README to the site."; no paths or code) if you are at the computer, not on a call and not in private mode; otherwise the notification card carries it, as before (`friday feature voice-done-summary off`). `friday feature voice-progress-notes on` (off until you turn it on) adds one short line, at most every 2 minutes, during a run longer than 90 seconds ("Still working on add a README, 3 files changed."), also never on a call or in private mode. All of this needs spoken answers on (`friday voice speak on`), nothing speaks in private mode, and the summary and the notes share the interruption budget (`friday mute voice-done`, `friday mute voice-progress`). Windows: not yet.
+
 With "Hey Friday" on, saying it while FRIDAY is reading an answer stops the reading and listens. While a call
 or meeting app (Zoom, Teams, Slack, Discord, a browser and the like) is using the microphone, "Hey Friday"
 rests, with a notification when it pauses and when it listens again. `friday feature call-pause off`
@@ -421,7 +431,7 @@ alerts, and routine offers) share one interruption budget: at most 6 an hour and
 20 a day across all of them (`friday budget` shows `N of 6 this hour, M of 20
 today, muted: ...`, counts and kind names only). To stop one kind without
 turning everything off, run `friday mute <kind>` (`tell`, `unit-watch`,
-`crash-watch`, `routine-offer`, `pet`: the pet's own unprompted lines, not its
+`crash-watch`, `routine-offer`, `voice-done`, `voice-progress`, `pet`: the pet's own unprompted lines, not its
 reply when you pet or ask it); `friday unmute <kind>` turns it back on and
 `friday mute list` shows the budget and muted kinds. Hard stops — approvals,
 hard-stop questions, `friday panic` and private-mode notices, agent holds, and

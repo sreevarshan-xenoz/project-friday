@@ -121,6 +121,9 @@ update-check in the tray list only (no Linux switch row yet)
 update-rollback in the tray list only (no Linux switch row yet)
 voice-conversation not on Windows yet
 voice-try not on Windows yet
+voice-done-summary not on Windows yet
+voice-progress-notes not on Windows yet
+voice-steer not on Windows yet
 wait-parking not on Windows yet
 walk-away-card not on Windows yet
 wallpaper-accent not on Windows yet

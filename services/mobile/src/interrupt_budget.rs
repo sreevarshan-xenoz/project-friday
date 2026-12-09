@@ -43,6 +43,8 @@ pub const KINDS: &[&str] = &[
     "earned-trust",
     "pet",
     "stall",
+    "voice-done",
+    "voice-progress",
 ];
 
 static FILE_LOCK: Mutex<()> = Mutex::new(());

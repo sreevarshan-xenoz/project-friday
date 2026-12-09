@@ -128,6 +128,7 @@ pub mod unit_watch;
 pub mod upgrade;
 pub mod usage;
 pub mod voice;
+pub mod voice_task;
 pub mod wait_park;
 pub mod watch;
 pub mod web_search;
