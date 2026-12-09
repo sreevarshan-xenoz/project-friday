@@ -180,6 +180,8 @@ Autonomous Agent & Cognitive Loop:
   friday voice [status|setup|remove] Hold Super+Y and speak (speech to text on this computer)
   friday voice speak [setup [linnet|phonon|pocket|tinyvoca|kokoro|kitten|supertonic]|on|off|voices|try [N]|voice N|status]
   friday voice wake [status|setup sherpa|on|off]  An optional small spotter in front of "hey Friday": less CPU in a talky room (opt-in, 37 MB)
+  friday voice speakers [status|setup|on|off]  "Speaker 1, Speaker 2" in a call's notes; keeps a temporary recording until the notes are written (opt-in, 113 MB)
+  friday meeting speakers rename <n> <name> [notes]  Rename "Speaker n" in one meeting's notes only
   friday voice conversation [on|off|status]  After a spoken answer, listen 12 seconds with no chime and keep talking until you say thanks
   friday voice task <words>        What "hey Friday" does with "cancel that", "no, I meant X" and "resume", typed (exit 3: not for a running task)
   friday voice talk-over [on|off|status]  Talk over a spoken answer to stop it and ask (echo cancellation)
@@ -3691,15 +3693,34 @@ friday_meeting() {
   case "${1:-}" in
     start)
       # What the computer plays (the call), transcribed here like captions.
-      friday_captions on || return 1
+      # Speaker labels (opt-in): a temporary recording, only with the switch on,
+      # set up, and not in private mode.
+      local rec=()
+      if [ "${2:-}" != --no-speakers ] && friday_feature_shown meeting-speakers && command -v friday-ctl >/dev/null 2>&1 \
+          && friday-ctl meeting-speakers ready >/dev/null 2>&1; then
+        rec=(--record)
+        echo "Speaker labels: on. This keeps a temporary recording of the call on this computer until the notes are written, then deletes it. Nothing leaves the computer."
+      fi
+      friday_captions on ${rec[@]+"${rec[@]}"} || return 1
       echo "Taking notes of this call. When it ends: friday meeting stop"
       return 0 ;;
     stop)
       shift
-      friday_captions off
+      friday_captions off --keep-audio
       notes=$(ls -t "$dir"/*.txt 2>/dev/null | head -n1 || true)
+      # The speakers are worked out now, the recording deleted either way, and
+      # the notes are written with or without labels (one line says which).
+      if command -v friday-ctl >/dev/null 2>&1; then friday-ctl meeting-speakers finish ${notes:+"$notes"} || true; fi
       [ -n "$notes" ] || { echo "Nothing was transcribed." >&2; return 1; }
       friday_meeting "$notes" "$@"
+      return ;;
+    speakers)
+      # friday meeting speakers rename <n> <name> [notes]: only that meeting's notes.
+      shift
+      [ "${1:-}" = rename ] && [ -n "${2:-}" ] && [ -n "${3:-}" ] || { echo "Usage: friday meeting speakers rename <n> <name> [notes file]" >&2; return 2; }
+      notes="${4:-$(ls -t "$dir"/*.txt 2>/dev/null | head -n1 || true)}"
+      [ -s "$notes" ] || { echo "No meeting notes yet." >&2; return 1; }
+      friday-ctl meeting-speakers rename "$2" "$3" "$notes"
       return ;;
     notes) shift ;;
   esac
@@ -4331,8 +4352,16 @@ friday_captions() {
     off)
       if [ -n "$pid" ]; then
         # Its whole group (it ran under setsid), so a transcription in
-        # progress stops too.
-        kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
+        # progress stops too. --keep-audio (friday meeting stop) ends it so its
+        # temporary recording stays for the speaker labels; any other stop
+        # deletes that recording.
+        if [ "${2:-}" = --keep-audio ]; then
+          kill -USR1 -- "-$pid" 2>/dev/null || kill -USR1 "$pid" 2>/dev/null || true
+          local waited
+          for waited in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+        else
+          kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
+        fi
         echo "Captions: off. Notes: $(head -n1 "$out" 2>/dev/null)"
       else echo "Captions are off."; fi
       rm -f "$pidfile" ;;
@@ -4729,6 +4758,29 @@ friday_voice_wake() {
       friday_feature_set wake-prefilter off
       echo "Wake pre-filter: off" ;;
     *) echo "Usage: friday voice wake [status|setup sherpa|on|off]" >&2; return 1 ;;
+  esac
+}
+
+# `friday voice speakers [status|setup|on|off]`: "Speaker 1", "Speaker 2" in the
+# notes of a call (friday meeting). Opt-in: setup downloads pinned files
+# (checked, about 113 MB); the switch is meeting-speakers. While a meeting runs
+# a temporary recording of the call is kept on this computer until the notes
+# are written, then deleted. Linux only for now.
+friday_voice_speakers() {
+  local consent="This keeps a temporary recording of the call on this computer until the notes are written, then deletes it. Nothing leaves the computer."
+  case "${1:-status}" in
+    status) friday-ctl meeting-speakers status ;;
+    setup) friday-ctl meeting-speakers setup ;;
+    on)
+      echo "$consent"
+      friday_feature_set meeting-speakers on
+      if friday-ctl meeting-speakers ready >/dev/null 2>&1; then echo "Speaker labels: on (the next friday meeting start)"
+      else echo "Speaker labels: on, but not ready yet (set up first: friday voice speakers setup; never in private mode)"; fi ;;
+    off)
+      friday_feature_set meeting-speakers off
+      friday-ctl meeting-speakers purge >/dev/null 2>&1 || true
+      echo "Speaker labels: off" ;;
+    *) echo "Usage: friday voice speakers [status|setup|on|off]" >&2; return 1 ;;
   esac
 }
 
@@ -5216,6 +5268,7 @@ friday_panic_targets() {
     "screen recall" "unit" "friday-recall" "$s_recall" "$sys_ok" "$sys_why" \
     "clips" "unit" "friday-clips" "$s_clips" "$sys_ok" "$sys_why" \
     "watches" "ctl" "watch stop" "$s_watch" "$ctl_ok" "$ctl_why" \
+    "meeting audio" "ctl" "meeting-speakers purge" "" "$ctl_ok" "$ctl_why" \
     "phone link" "check" "" "$s_phone" "$phone_ok" "$phone_why"
 }
 friday_panic_drill() {
@@ -7337,6 +7390,7 @@ voice-steer|Say \"hey Friday, cancel that\" to stop the goal that is running, \"
 voice-done-summary|When a coding agent run FRIDAY supervised ends, say one plain sentence (25 words at most, no paths or code) if you are at the computer, not on a call and not in private mode; spoken answers must be on; otherwise it waits in the card
 voice-progress-notes|During a coding agent run longer than 90 seconds, say one short line (\"Still working on the downloads folder, 40 files changed\") at most every 2 minutes, never on a call or in private mode; spoken answers must be on; off until you turn it on
 wake-prefilter|A small keyword spotter (friday voice wake setup sherpa, about 37 MB, 1 to 4% of a core while on) hears \"Hey Friday\" first, so whisper only listens to the pieces it fired on: much less CPU in a talky room, more in a quiet one; whisper still confirms every wake, so it can never wake FRIDAY by itself; if it is missing or stops, the wake word works as before; off until you turn it on
+meeting-speakers|\"Speaker 1, Speaker 2\" labels in the notes of a call (friday voice speakers setup, about 113 MB, downloaded only when you set it up): while a meeting runs FRIDAY keeps a temporary recording of the call on this computer, works out who spoke when it ends, writes the notes and deletes the recording; nothing leaves the computer; it tells voices apart, so similar voices can merge; off until you turn it on, never in private mode
 suggestions|Suggested asks for the app you're in, in the ask box
 explain-error-chip|When the window in front is an error or alert dialog, offer \"Explain this error\" in the ask box
 starter-chips|Three starter chips in an empty ask box when no app suggestion applies
@@ -7679,11 +7733,11 @@ FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-
 FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer decision-cards suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
 
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, mail-integration, wake-prefilter and forge-integration and notes-integration also need their own flag file.
+# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, mail-integration, wake-prefilter, meeting-speakers and forge-integration also need their own flag file., wake-prefilter and forge-integration and notes-integration also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|forge-integration|notes-integration) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|notes-integration) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -7737,7 +7791,7 @@ friday_auto_disable_notices() {
         (( runs >= 5 && failed * 5 >= runs * 3 )) || continue
         (( prev_failed > prev_runs )) && prev_failed=$prev_runs
         (( prev_runs == 0 || prev_failed * 5 < prev_runs )) || continue
-        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|forge-integration|notes-integration) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
+        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|notes-integration) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
         mkdir -p "$(dirname "$off_file")"
         ( umask 077
           [ ! -s "$off_file" ] || [ -z "$(tail -c1 "$off_file")" ] || printf '\n' >>"$off_file"
@@ -7770,18 +7824,18 @@ friday_feature_set() {
   cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
   case "$state" in
     on)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|forge-integration|notes-integration) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|notes-integration) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
       [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; } ;;
     off)
       case "$name" in
-        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|forge-integration|notes-integration)
+        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|notes-integration)
           rm -f "$cfg/$name" ;;
         *)
           mkdir -p "$(dirname "$f")"
           if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
       esac ;;
     disabled)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|forge-integration|notes-integration) rm -f "$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|notes-integration) rm -f "$cfg/$name" ;; esac
       mkdir -p "$(dirname "$f")"
       if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
   esac
@@ -10643,6 +10697,7 @@ $offer"
     elif [ "${1:-}" = task ]; then shift; exec friday-ctl voice-task "$@"
     elif [ "${1:-}" = hear ]; then shift; exec friday-ctl listen hear "$@"
     elif [ "${1:-}" = wake ]; then shift; friday_voice_wake "$@"
+    elif [ "${1:-}" = speakers ]; then shift; friday_voice_speakers "$@"
     else friday_voice "$@"; fi
     ;;
   say)

@@ -87,6 +87,7 @@ pub mod mail_triage;
 pub mod mail_triage_run;
 pub mod mcp_serve;
 pub mod mcp_servers;
+pub mod meeting_speakers;
 pub mod memory_refusals;
 pub mod model_jobs;
 pub mod net_ladder;

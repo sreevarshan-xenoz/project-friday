@@ -1741,6 +1741,9 @@ async fn main() -> std::process::ExitCode {
             None => std::process::ExitCode::from(1),
         };
     }
+    if raw.first().map(String::as_str) == Some("meeting-speakers") {
+        return std::process::ExitCode::from(friday_mobile::meeting_speakers::cli(&raw[1..]));
+    }
     if raw.first().map(String::as_str) == Some("recall") {
         return recall(&raw[1..]).await;
     }
@@ -1754,6 +1757,7 @@ async fn main() -> std::process::ExitCode {
         return match raw.get(1).map(String::as_str) {
             Some("captions") => std::process::ExitCode::from(friday_mobile::listen::run_captions(
                 raw.iter().any(|a| a == "--mic"),
+                raw.iter().any(|a| a == "--record"),
             )),
             Some("wake") => std::process::ExitCode::from(friday_mobile::listen::run_wake()),
             Some("hold") => std::process::ExitCode::from(friday_mobile::listen::run_hold()),
@@ -1825,7 +1829,7 @@ async fn main() -> std::process::ExitCode {
             }
             _ => {
                 eprintln!(
-                    "usage: friday-ctl listen captions [--mic] | wake | hold | answer | barge | hear | prefilter | setup"
+                    "usage: friday-ctl listen captions [--mic] [--record] | wake | hold | answer | barge | hear | prefilter | setup"
                 );
                 std::process::ExitCode::from(2)
             }

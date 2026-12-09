@@ -66,6 +66,7 @@ mail-integration not on Windows yet (read-only IMAP, local triage, reply drafts 
 mcp-import not on Windows yet
 meeting-heads-up not on Windows yet
 meeting-notes not on Windows yet
+meeting-speakers not on Windows yet
 memories-used not on Windows yet
 memory-provenance not on Windows yet
 memory-refusals not on Windows yet
