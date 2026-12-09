@@ -135,6 +135,7 @@ On both: 105 of 244.
 | natural-turns | yes | - | not on Windows yet |
 | net-ladder | yes | - | not on Windows yet |
 | no-inverse-asks | yes | - | not on Windows yet |
+| notes-integration | yes | - | not on Windows yet (Obsidian vaults: the path rules, search and the new-note writer are portable Rust, but the `friday notes` wrapper and the hard-stop switch are Linux only) |
 | obscura-reader | yes | - | not on Windows yet |
 | offline-proof | yes | yes |  |
 | offline-translate | yes | - | not on Windows yet |
