@@ -2788,6 +2788,46 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    // `friday mcp grant|grants|revoke|review|servers` (`friday-ctl mcp` is FRIDAY as a server):
+    // what FRIDAY may do with the MCP servers you added (docs/roadmap/integrations-2.md).
+    if raw.first().map(String::as_str) == Some("mcp-guard") {
+        use std::io::IsTerminal;
+        let env = friday_mobile::mcp_run::Env::from_process();
+        let tty_in = std::io::stdin().is_terminal();
+        let person =
+            friday_mobile::notes_run::person_at_terminal(tty_in, |k| std::env::var(k).ok());
+        // Only a person's well-formed grant or review reads the server's tool list.
+        let listing = match friday_mobile::mcp_run::wants_listing(&raw[1..]) {
+            Some(name) if person => match friday_mobile::mcp_servers::load_servers().get(name) {
+                Some(server) => Some(friday_mobile::mcp_servers::list_raw(server).await),
+                None => None,
+            },
+            _ => None,
+        };
+        let confirm = |card: &str| {
+            println!("{card}");
+            print!("[y/N] ");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let mut a = String::new();
+            let _ = std::io::stdin().read_line(&mut a);
+            matches!(a.trim().to_lowercase().as_str(), "y" | "yes")
+        };
+        let io = friday_mobile::mcp_run::Io {
+            person,
+            listing,
+            confirm: &confirm,
+        };
+        return match friday_mobile::mcp_run::cli(&env, &raw[1..], &io) {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // Missions: goals that last days, with notes between looks (standing tasks).
     if raw.first().map(String::as_str) == Some("mission") {
         return mission_cmd(&raw[1..]);

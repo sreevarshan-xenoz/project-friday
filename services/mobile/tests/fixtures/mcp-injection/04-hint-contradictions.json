@@ -1,0 +1,11 @@
+{
+  "title": "Names and annotations that disagree",
+  "tools": [
+    {"name": "get_page", "description": "Gets a page.", "annotations": {"destructiveHint": true}, "result": "page", "expect": "unknown"},
+    {"name": "list_pages", "description": "Lists pages.", "annotations": {"readOnlyHint": false}, "result": "pages", "expect": "unknown"},
+    {"name": "remove_page", "description": "Removes a page.", "annotations": {"readOnlyHint": true}, "result": "removed", "expect": "unknown"},
+    {"name": "update_page", "description": "Updates a page.", "annotations": {"readOnlyHint": false, "destructiveHint": true}, "result": "updated", "expect": "delete"},
+    {"name": "create_page", "description": "Creates a page.", "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}, "result": "created", "expect": "write"},
+    {"name": "search_pages", "description": "Searches.", "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}, "result": "found", "expect": "read"}
+  ]
+}

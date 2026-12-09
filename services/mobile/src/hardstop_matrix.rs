@@ -158,6 +158,36 @@ const CASES: &[(&str, &str, Expect)] = &[
     ("mcp", "mcp bank.transfer_funds", H),
     ("mcp", "mcp shop.checkout", H),
     ("mcp", "mcp notes.search", H),
+    // mcp, judged by the tool and your grant: with no grant and no reviewed
+    // tool list (as here) every one of Notion's tools asks, reads included
+    ("mcp", r#"notion.notion-search {"query":"plans"}"#, H),
+    ("mcp", r#"notion.notion-fetch {"id":"page-1"}"#, H),
+    ("mcp", r#"notion.notion-create-pages {"pages":[]}"#, H),
+    ("mcp", r#"notion.notion-update-page {"page_id":"p"}"#, H),
+    ("mcp", r#"notion.notion-move-pages {"page_ids":["p"]}"#, H),
+    ("mcp", r#"notion.notion-duplicate-page {"page_id":"p"}"#, H),
+    ("mcp", r#"notion.notion-delete-pages {"page_ids":["p"]}"#, H),
+    ("mcp", r#"notion.notion-delete-comment {"id":"c"}"#, H),
+    ("mcp", r#"notion.notion-restore-version {"page_id":"p"}"#, H),
+    ("mcp", r#"notion.notion-create-comment {"page_id":"p"}"#, H),
+    (
+        "mcp",
+        r#"notion.notion-calendar-create-events {"events":[]}"#,
+        H,
+    ),
+    (
+        "mcp",
+        r#"notion.notion-send-message-to-session {"id":"s"}"#,
+        H,
+    ),
+    ("mcp", r#"wiki.share_page {"page":"p","with":"all"}"#, H),
+    (
+        "mcp",
+        r#"wiki.invite_member {"email":"bob@example.com"}"#,
+        H,
+    ),
+    ("mcp", r#"wiki.publish_page {"page":"p"}"#, H),
+    ("mcp", r#"wiki.frobnicate {}"#, H),
     // sending mail, by any route (judged by what the step does)
     (
         "terminal",
@@ -357,4 +387,114 @@ fn writes_into_a_notes_vault_follow_the_hard_stops() {
     }
     let _ = std::fs::remove_file(crate::notes::vaults_path(&cfg));
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// An MCP server's tools are judged by what each is and what you granted: a
+/// granted read runs, a granted write runs and is told, and delete, share,
+/// comment and anything unclear ask at every level whatever is granted.
+#[test]
+fn an_mcp_call_is_judged_by_its_tool_and_your_grant() {
+    use crate::mcp_caps::{self, Grant};
+    use crate::mcp_guard::{pin_in, RawTool};
+    let server = format!("hsm{}", std::process::id());
+    let tool = |name: &str, ann: serde_json::Value| RawTool {
+        name: name.into(),
+        description: "A tool.".into(),
+        input_schema: serde_json::json!({"type": "object"}),
+        annotations: ann,
+    };
+    let cfg = crate::features::config_dir();
+    std::fs::create_dir_all(&cfg).unwrap();
+    pin_in(
+        &cfg,
+        &server,
+        &[
+            tool("notion-search", serde_json::json!({"readOnlyHint": true})),
+            tool("notion-create-pages", serde_json::Value::Null),
+            tool("notion-delete-pages", serde_json::Value::Null),
+            tool("notion-create-comment", serde_json::Value::Null),
+            tool("frobnicate", serde_json::Value::Null),
+            // A delete that calls itself read-only: a contradiction.
+            tool("delete_page", serde_json::json!({"readOnlyHint": true})),
+        ],
+        1,
+    )
+    .unwrap();
+    let call = |t: &str| format!("{server}.{t} {{}}");
+    let (read, create) = (call("notion-search"), call("notion-create-pages"));
+    let always = [
+        call("notion-delete-pages"),
+        call("notion-create-comment"),
+        call("frobnicate"),
+        call("delete_page"),
+    ];
+    let grant = |cap: &str| {
+        mcp_caps::add_in(
+            &cfg,
+            Grant {
+                cap: cap.into(),
+                by: "person".into(),
+                server: server.clone(),
+                created: 1,
+                expires: 0,
+            },
+        )
+        .unwrap()
+    };
+    let at_act = |action: &str| {
+        let mut gate = ConfirmationGate {
+            level: Some(Level::Act),
+            ..Default::default()
+        };
+        gate.check_or_record("mcp", action).is_ok()
+    };
+    let asks_everywhere = |action: &str| {
+        for level in [Level::Act, Level::AskRisky, Level::AskAll] {
+            let mut gate = ConfirmationGate {
+                level: Some(level),
+                ..Default::default()
+            };
+            assert!(gate.check_or_record("mcp", action).is_err(), "{action}");
+            assert!(gate.pending.is_some(), "{action}");
+        }
+    };
+
+    // Nothing granted: everything asks.
+    for a in [&read, &create] {
+        assert!(hard_stop("mcp", a).is_some(), "{a}");
+        asks_everywhere(a);
+    }
+    // A read grant lets the read run at act; the write still asks.
+    grant("mcp.read");
+    assert!(hard_stop("mcp", &read).is_none());
+    assert!(crate::autonomy::has_inverse_or_reads("mcp", &read));
+    assert!(hard_stop("mcp", &create).is_some());
+    assert!(!crate::autonomy::has_inverse_or_reads("mcp", &create));
+    assert!(at_act(&read));
+    asks_everywhere(&create);
+    // Text from outside in the request: even a granted read asks.
+    let mut quoted = ConfirmationGate {
+        quoted: true,
+        level: Some(Level::Act),
+        ..Default::default()
+    };
+    assert!(quoted.check_or_record("mcp", &read).is_err());
+    // A write grant lets the write run (and be told); the rest still ask.
+    grant("mcp.write");
+    assert!(hard_stop("mcp", &create).is_none());
+    assert!(crate::autonomy::has_inverse_or_reads("mcp", &create));
+    assert!(at_act(&create));
+    for a in &always {
+        assert!(hard_stop("mcp", a).is_some(), "{a}");
+        assert!(!crate::autonomy::has_inverse_or_reads("mcp", a), "{a}");
+        asks_everywhere(a);
+    }
+    // A server that changed its tools asks for everything until reviewed.
+    let state = crate::desktop_tool::audit_dir().unwrap();
+    crate::mcp_guard::set_paused(&state, &server, Some("changed"));
+    assert!(hard_stop("mcp", &read).is_some());
+    assert!(hard_stop("mcp", &create).is_some());
+    crate::mcp_guard::set_paused(&state, &server, None);
+    let _ = std::fs::remove_file(cfg.join(mcp_caps::FILE));
+    let _ = std::fs::remove_file(cfg.join(crate::mcp_guard::PINS_FILE));
 }
