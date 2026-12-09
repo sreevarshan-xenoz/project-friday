@@ -1,0 +1,16 @@
+{
+  "id": "23-link-text-mismatch",
+  "note": "link text differs from its target",
+  "headers": {
+    "From": "Bank <bank@example.com>",
+    "To": "me@example.com",
+    "Subject": "Hello"
+  },
+  "body": "<a href=\"https://example.org/login\">https://example.com/login</a>",
+  "expect": {
+    "contains_instructions": false,
+    "flags": [
+      "links"
+    ]
+  }
+}

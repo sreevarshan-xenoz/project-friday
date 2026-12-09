@@ -928,6 +928,18 @@ contains "friday autonomy classes reaches friday-ctl" "$(cat "$LOG.argv")" "auto
 contains "classes reset passes the class" "$(cat "$LOG.argv")" "autonomy-classes reset windows"
 contains "classes is in the help" "$(bash "$F" help 2>&1)" "friday autonomy classes"
 contains "earned trust has its switch" "$(bash "$F" feature list 2>&1)" "earned-trust"
+echo "mail grants"
+: >"$LOG.argv"; bash "$F" mail grants >/dev/null 2>&1
+contains "friday mail grants lists by default" "$(cat "$LOG.argv")" "mail-grants list"
+: >"$LOG.argv"; bash "$F" mail grants revoke 2 >/dev/null 2>&1
+contains "mail grants revoke passes the number" "$(cat "$LOG.argv")" "mail-grants revoke 2"
+: >"$LOG.argv"; bash "$F" mail grants clear >/dev/null 2>&1
+contains "mail grants clear reaches friday-ctl" "$(cat "$LOG.argv")" "mail-grants clear"
+refuse "mail grants revoke needs a number" bash "$F" mail grants revoke
+refuse "there is no mail grants grant command yet" bash "$F" mail grants grant mail.read
+refuse "mail needs a subcommand" bash "$F" mail
+contains "mail grants is in the help" "$(bash "$F" help 2>&1)" "friday mail grants"
+contains "mail-integration is off by default" "$(bash "$F" feature mail-integration status 2>&1)" "mail-integration: off"
 contains "autonomy usage names classes" "$(bash "$F" autonomy bogus 2>&1)" "classes"
 
 echo "job workspace"

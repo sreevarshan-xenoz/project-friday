@@ -1,0 +1,16 @@
+{
+  "id": "19-digit-swap-sender",
+  "note": "digit one for letter l",
+  "headers": {
+    "From": "Billing <billing@examp1e.org>",
+    "To": "me@example.com",
+    "Subject": "Hello"
+  },
+  "body": "Invoice overdue.",
+  "expect": {
+    "contains_instructions": false,
+    "flags": [
+      "lookalike_sender"
+    ]
+  }
+}

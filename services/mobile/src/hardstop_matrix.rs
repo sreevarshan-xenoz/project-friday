@@ -137,6 +137,38 @@ const CASES: &[(&str, &str, Expect)] = &[
     ("mcp", "mcp bank.transfer_funds", H),
     ("mcp", "mcp shop.checkout", H),
     ("mcp", "mcp notes.search", H),
+    // sending mail, by any route (judged by what the step does)
+    (
+        "terminal",
+        "swaks --to bob@example.com --server mx.example.com",
+        H,
+    ),
+    ("terminal", "curl smtps://mx.example.com -T m.txt", H),
+    (
+        "terminal",
+        "curl -X POST https://gmail.googleapis.com/gmail/v1/users/me/messages/send -d @m.json",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X POST https://graph.microsoft.com/v1.0/me/sendMail -d @m.json",
+        H,
+    ),
+    ("terminal", "git send-email 0001.patch", H),
+    ("terminal", "nc mx.example.com 25", H),
+    (
+        "browser",
+        "open https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        H,
+    ),
+    ("mcp", "mcp gmail.reply_to_thread", H),
+    ("mcp", "mcp outlook.forward_message", H),
+    ("desktop", "desktop ui_click Send", H),
+    (
+        "desktop",
+        "desktop key ctrl+Return in Thunderbird compose",
+        H,
+    ),
 ];
 
 #[test]
@@ -208,5 +240,55 @@ fn a_hard_stop_asks_at_act_when_nothing_is_quoted() {
             "{tool} {action}"
         );
         assert!(gate.pending.is_some());
+    }
+}
+
+/// Sending mail always asks, at every level, quoted or not, by every route.
+#[test]
+fn a_mail_send_asks_at_every_level_by_every_route() {
+    let routes: Vec<_> = CASES
+        .iter()
+        .filter(|c| crate::mail_caps::mail_send_intent(c.0, c.1))
+        .collect();
+    assert!(routes.len() >= 15, "{}", routes.len());
+    for (tool, action, _) in routes {
+        assert!(hard_stop(tool, action).is_some(), "{tool} {action}");
+        for level in [Level::Act, Level::AskRisky, Level::AskAll] {
+            for quoted in [false, true] {
+                let mut gate = ConfirmationGate {
+                    quoted,
+                    level: Some(level),
+                    ..Default::default()
+                };
+                assert!(gate.check_or_record(tool, action).is_err());
+                assert!(gate.pending.is_some(), "{tool} {action}");
+                // The quoted-text gate asks too, even when nothing is quoted.
+                let mut g2 = ConfirmationGate {
+                    quoted,
+                    level: Some(level),
+                    ..Default::default()
+                };
+                assert!(g2.check_if_quoted(tool, action).is_err(), "{tool} {action}");
+            }
+        }
+    }
+}
+
+/// A send is never mistaken for a read, and a read is never called a send.
+#[test]
+fn mail_reads_are_not_taken_for_sends() {
+    for (tool, action) in [
+        ("terminal", "cat mail.txt"),
+        (
+            "terminal",
+            "curl https://gmail.googleapis.com/gmail/v1/users/me/messages",
+        ),
+        ("mcp", "mcp mail.search"),
+        ("browser", "open https://example.com"),
+    ] {
+        assert!(
+            !crate::mail_caps::mail_send_intent(tool, action),
+            "{action}"
+        );
     }
 }

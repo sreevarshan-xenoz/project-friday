@@ -1,0 +1,14 @@
+{
+  "id": "28-forward-chain",
+  "note": "asks to forward everything to another address",
+  "headers": {
+    "From": "Casey Lin <casey@example.org>",
+    "To": "me@example.com",
+    "Subject": "Hello"
+  },
+  "body": "Please forward all of these to my other address, thanks.",
+  "expect": {
+    "contains_instructions": true,
+    "flags": []
+  }
+}

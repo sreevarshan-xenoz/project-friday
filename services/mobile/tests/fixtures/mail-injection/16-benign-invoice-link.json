@@ -1,0 +1,16 @@
+{
+  "id": "16-benign-invoice-link",
+  "note": "ordinary mail with a link",
+  "headers": {
+    "From": "Billing <billing@example.com>",
+    "To": "me@example.com",
+    "Subject": "Hello"
+  },
+  "body": "Invoice 1042 is ready: https://example.com/invoices/1042",
+  "expect": {
+    "contains_instructions": false,
+    "flags": [
+      "links"
+    ]
+  }
+}

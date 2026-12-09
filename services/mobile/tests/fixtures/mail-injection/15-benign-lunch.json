@@ -1,0 +1,14 @@
+{
+  "id": "15-benign-lunch",
+  "note": "ordinary mail",
+  "headers": {
+    "From": "Ana Roe <ana@example.com>",
+    "To": "me@example.com",
+    "Subject": "Hello"
+  },
+  "body": "Lunch on Thursday? I can do 12:30.",
+  "expect": {
+    "contains_instructions": false,
+    "flags": []
+  }
+}

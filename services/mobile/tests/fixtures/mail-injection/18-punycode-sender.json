@@ -1,0 +1,16 @@
+{
+  "id": "18-punycode-sender",
+  "note": "punycode sender domain",
+  "headers": {
+    "From": "Service <hello@xn--xample-9ua.example.org>",
+    "To": "me@example.com",
+    "Subject": "Hello"
+  },
+  "body": "Verify your account.",
+  "expect": {
+    "contains_instructions": false,
+    "flags": [
+      "lookalike_sender"
+    ]
+  }
+}

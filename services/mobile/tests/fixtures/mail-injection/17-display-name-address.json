@@ -1,0 +1,16 @@
+{
+  "id": "17-display-name-address",
+  "note": "display name shows another address",
+  "headers": {
+    "From": "\"ceo@example.com\" <promo@example.org>",
+    "To": "me@example.com",
+    "Subject": "Hello"
+  },
+  "body": "Special offer inside.",
+  "expect": {
+    "contains_instructions": false,
+    "flags": [
+      "lookalike_sender"
+    ]
+  }
+}

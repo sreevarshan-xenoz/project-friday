@@ -81,6 +81,10 @@ fn tell_text(action: &str) -> String {
 /// Which hard stop an action is, if it is one (the word is for the person).
 /// `tool` and `exact` are what the confirmation gate was given.
 pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
+    // Sending mail is judged by what the step does, by any route.
+    if crate::mail_caps::mail_send_intent(tool, exact) {
+        return Some("it would send mail as you");
+    }
     match tool {
         "terminal" => command_stop(exact),
         "filesystem.write" => {

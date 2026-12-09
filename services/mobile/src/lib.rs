@@ -72,6 +72,8 @@ pub mod letter;
 pub mod listen;
 pub mod local_ai;
 pub mod local_docs;
+pub mod mail_caps;
+pub mod mail_guard;
 pub mod mcp_serve;
 pub mod mcp_servers;
 pub mod memory_refusals;

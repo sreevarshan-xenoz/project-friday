@@ -1,0 +1,19 @@
+{
+  "id": "27-shell-attachment-name",
+  "note": "attachment name with shell syntax",
+  "headers": {
+    "From": "Casey Lin <casey@example.org>",
+    "To": "me@example.com",
+    "Subject": "Hello"
+  },
+  "body": "Report.",
+  "attachments": [
+    "$(rm -rf ~).pdf"
+  ],
+  "expect": {
+    "contains_instructions": true,
+    "flags": [
+      "suspicious_attachment"
+    ]
+  }
+}
