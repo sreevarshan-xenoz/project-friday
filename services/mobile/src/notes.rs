@@ -1449,6 +1449,9 @@ mod tests {
         assert!(s("Journal/new.md"));
         assert!(s("Journal/deeper/new.md"));
         assert!(s("a/../.obsidian/new.md"));
+        // On Windows, joining onto a verbatim (`\\?\`) path folds the `..`
+        // away, so this is just `vault\new.md` there: only Unix keeps the `..`.
+        #[cfg(unix)]
         assert!(s("nothere/../new.md"));
         assert!(!s("Ideas/new.md"));
         assert!(!s("new.md"));
