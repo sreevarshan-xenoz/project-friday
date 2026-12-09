@@ -1704,6 +1704,24 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("say") {
         return say(&raw[1..]);
     }
+    // `friday-ctl voice-task <words>`: what the wake word does with "cancel
+    // that", "no, I meant X" and "resume", typed instead. Exit 3: not a command
+    // for a task that is running.
+    if raw.first().map(String::as_str) == Some("voice-task") {
+        if !friday_mobile::features::on("voice-steer") {
+            println!("Steering a task by voice is turned off (friday feature voice-steer on).");
+            return std::process::ExitCode::SUCCESS;
+        }
+        let words = raw[1..].join(" ");
+        if let Some(reply) = friday_mobile::voice_task::spoken(&words, false) {
+            println!("{reply}");
+            return std::process::ExitCode::SUCCESS;
+        }
+        println!(
+            "Nothing to do: that is not cancel, resume or a change for a task that is running."
+        );
+        return std::process::ExitCode::from(3);
+    }
     if raw.first().map(String::as_str) == Some("watch") {
         return watch(&raw[1..]);
     }

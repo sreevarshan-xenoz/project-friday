@@ -38,6 +38,14 @@ Chatterbox, Orpheus, NeuTTS and Qwen3-TTS need a GPU or several GB.
 - Conversation mode (`friday voice conversation on`): twelve seconds to
   answer after a spoken answer, no chime.
 
+- Voice for a running task (2026-12-09, `voice_task.rs`): "cancel that",
+  "no, I meant X" (a note for the running agent run or mission) and "resume"
+  by voice; a one-sentence spoken summary when an agent run ends; optional
+  progress notes during long runs. Linux only, each behind its own switch
+  (`voice-steer`, `voice-done-summary`, `voice-progress-notes`). Not done: a
+  goal cannot be resumed after a cancel, a coding agent run cannot be
+  cancelled by voice, goals and missions do not get spoken progress notes.
+
 ## Next, in order
 
 1. **The default voice.** Waiting for the owner's pick (samples sent).

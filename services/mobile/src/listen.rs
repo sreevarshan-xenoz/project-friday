@@ -1398,6 +1398,17 @@ pub fn run_wake() -> u8 {
                 }
             }
         }
+        // "Cancel that", "no, I meant X", "resume": for a task that is running
+        // (voice-steer); anything else, or nothing running, is asked as usual.
+        #[cfg(not(windows))]
+        if !question.trim().is_empty()
+            && crate::voice_task::parse(&question).is_some()
+            && crate::voice_task::spoken(&question, echo).is_some()
+        {
+            quiet_until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            seg = Segmenter::new(8, 50);
+            continue;
+        }
         if !question.trim().is_empty() {
             // On its own thread: the answer streams for a while, and the
             // microphone's pipe mustn't back up meanwhile. In a conversation
