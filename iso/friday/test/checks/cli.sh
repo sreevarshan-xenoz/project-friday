@@ -3416,6 +3416,20 @@ contains "toggle turns it on (microphone: --mic goes through)" "$(cat "$LOG")" "
 contains "and names the microphone" "$out" "the microphone"
 XDG_RUNTIME_DIR="$RUNQ" bash "$F" captions toggle >/dev/null
 contains "toggle again turns it off" "$(XDG_RUNTIME_DIR="$RUNQ" bash "$F" captions status)" "Captions: off"
+# Speaker labels for a call (opt-in): a temporary recording only with the switch on.
+contains "meeting-speakers starts off" "$(bash "$F" feature meeting-speakers status)" "meeting-speakers: off"
+: >"$LOG"; out=$(XDG_RUNTIME_DIR="$RUNQ" bash "$F" meeting start); sleep 0.5
+contains "meeting start with the switch off listens as before" "$(cat "$LOG")" "listen captions"
+if grep -q -- "--record" "$LOG"; then fail "meeting start recorded with the switch off"; else pass "meeting start keeps no recording with the switch off"; fi
+if [[ "$out" == *"temporary recording"* ]]; then fail "meeting start spoke of a recording with the switch off"; else pass "meeting start says nothing of a recording with the switch off"; fi
+XDG_RUNTIME_DIR="$RUNQ" bash "$F" captions off >/dev/null
+bash "$F" feature meeting-speakers on >/dev/null
+: >"$LOG"; out=$(XDG_RUNTIME_DIR="$RUNQ" bash "$F" meeting start); sleep 0.5
+contains "meeting start with the switch on records for labels" "$(cat "$LOG")" "listen captions --record"
+contains "and says so in plain words" "$out" "This keeps a temporary recording of the call on this computer until the notes are written, then deletes it. Nothing leaves the computer."
+: >"$LOG.argv"; XDG_RUNTIME_DIR="$RUNQ" bash "$F" meeting stop --yes >/dev/null 2>&1 </dev/null
+contains "meeting stop works out the speakers" "$(cat "$LOG.argv")" "meeting-speakers finish"
+bash "$F" feature meeting-speakers off >/dev/null
 : >"$LOG"; out=$(bash "$F" wake on </dev/null)
 contains "the wake word asks first and says what it hears" "$out" "listens to your microphone all the time"
 contains "and no answer changes nothing" "$out" "Nothing changed."
@@ -4746,6 +4760,25 @@ contains "voice-progress-notes turns on" "$(fvt feature voice-progress-notes on)
 if [[ -e "$VT/cfg/friday/voice-progress-notes" ]]; then pass "voice-progress-notes writes its flag file"; else fail "voice-progress-notes writes its flag file"; fi
 contains "voice-progress-notes turns off" "$(fvt feature voice-progress-notes off)" "voice-progress-notes: off"
 if [[ ! -e "$VT/cfg/friday/voice-progress-notes" ]]; then pass "voice-progress-notes off removes its flag file"; else fail "voice-progress-notes off removes its flag file"; fi
+echo "friday voice speakers (speaker labels for a call)"
+contains "meeting-speakers is listed off" "$(fvt feature list)" "off  meeting-speakers"
+out=$(fvt voice speakers on)
+contains "voice speakers on says what is kept" "$out" "This keeps a temporary recording of the call on this computer until the notes are written, then deletes it. Nothing leaves the computer."
+if [[ -e "$VT/cfg/friday/meeting-speakers" ]]; then pass "voice speakers on writes the flag file"; else fail "voice speakers on writes the flag file"; fi
+contains "the switch reads on" "$(fvt feature meeting-speakers status)" "meeting-speakers: on"
+: >"$LOG.argv"; contains "voice speakers off says so" "$(fvt voice speakers off)" "Speaker labels: off"
+contains "voice speakers off deletes any temporary recording" "$(cat "$LOG.argv")" "meeting-speakers purge"
+if [[ ! -e "$VT/cfg/friday/meeting-speakers" ]]; then pass "voice speakers off removes the flag file"; else fail "voice speakers off removes the flag file"; fi
+: >"$LOG.argv"; fvt voice speakers status >/dev/null 2>&1
+contains "voice speakers status asks friday-ctl" "$(cat "$LOG.argv")" "meeting-speakers status"
+: >"$LOG.argv"; fvt voice speakers setup >/dev/null 2>&1
+contains "voice speakers setup runs the pinned setup" "$(cat "$LOG.argv")" "meeting-speakers setup"
+: >"$LOG.argv"; fvt voice speakers bogus >/dev/null 2>&1 && fail "voice speakers refuses an unknown word" || pass "voice speakers refuses an unknown word"
+if [[ -s "$LOG.argv" ]]; then fail "nothing is downloaded for an unknown word"; else pass "nothing is downloaded for an unknown word"; fi
+mkdir -p "$VT/home/.local/share/friday/captions"; printf '10:00:01 Speaker 1: hi\n' >"$VT/home/.local/share/friday/captions/2026-12-09-1000.txt"
+: >"$LOG.argv"; fvt meeting speakers rename 1 Priya >/dev/null 2>&1
+contains "meeting speakers rename renames in that meeting's notes only" "$(cat "$LOG.argv")" "meeting-speakers rename 1 Priya $VT/home/.local/share/friday/captions/2026-12-09-1000.txt"
+fvt meeting speakers rename 1 >/dev/null 2>&1 && fail "rename without a name is refused" || pass "rename without a name is refused"
 echo "friday voice wake (the optional wake pre-filter)"
 contains "wake-prefilter starts off" "$(fvt feature wake-prefilter status)" "wake-prefilter: off"
 contains "wake-prefilter is listed off" "$(fvt feature list)" "off  wake-prefilter"
@@ -5230,5 +5263,60 @@ swe feature skwd-wall on >/dev/null
 swe wallpaper engine swaybg >/dev/null
 swe wallpaper off >/dev/null
 sw_gone "${sw_pid4:-0}" || true
+
+
+echo "notes (Obsidian vault: the wrapper with the stub friday-ctl, then the real friday-ctl on a temp HOME and a temp vault)"
+contains "notes-integration is off by default" "$(bash "$F" feature notes-integration status 2>&1)" "notes-integration: off"
+: >"$LOG.argv"; refuse "notes is refused while the switch is off" bash "$F" notes search apricot
+[ ! -s "$LOG.argv" ] && pass "nothing reached friday-ctl with the notes switch off" || fail "friday-ctl was called: $(cat "$LOG.argv")"
+: >"$LOG.argv"; bash "$F" notes grants >/dev/null 2>&1
+contains "notes grants works with the switch off (to revoke)" "$(cat "$LOG.argv")" "notes grants"
+bash "$F" feature notes-integration on >/dev/null
+: >"$LOG.argv"; bash "$F" notes search apricot jam --vault main --json >/dev/null 2>&1
+contains "notes search passes its words and options" "$(cat "$LOG.argv")" "notes search apricot jam --vault main --json"
+: >"$LOG.argv"; bash "$F" notes grant read main --days 30 >/dev/null 2>&1
+contains "notes grant reaches friday-ctl" "$(cat "$LOG.argv")" "notes grant read main --days 30"
+: >"$LOG.argv"; bash "$F" notes new "A title" --folder Ideas --text hi --tags a,b >/dev/null 2>&1
+contains "notes new passes the title and options" "$(cat "$LOG.argv")" "notes new A title --folder Ideas --text hi --tags a,b"
+: >"$LOG.argv"; bash "$F" notes vault add /tmp/some-notes --name main >/dev/null 2>&1
+contains "notes vault add passes the folder and name" "$(cat "$LOG.argv")" "notes vault add /tmp/some-notes --name main"
+refuse "notes needs a subcommand" bash "$F" notes
+refuse "there is no notes append" bash "$F" notes append x y
+refuse "there is no notes edit" bash "$F" notes edit x
+refuse "notes show needs a note" bash "$F" notes show
+refuse "notes grants revoke needs a number" bash "$F" notes grants revoke
+refuse "notes grant needs a vault" bash "$F" notes grant read
+refuse "notes vault add needs a folder" bash "$F" notes vault add
+contains "notes is in the help" "$(bash "$F" help 2>&1)" "friday notes vault"
+contains "notes-integration is a listed switch" "$(bash "$F" feature list 2>&1)" "notes-integration"
+bash "$F" feature notes-integration off >/dev/null
+if [ -x "$REPO_ROOT/target/debug/friday-ctl" ]; then
+  NH="$W/notes-home"; NV="$W/notes-vault"; RC="$W/notes-bin"
+  rm -rf "$NH" "$NV" "$RC"; mkdir -p "$NH/.config/friday" "$NV/Journal" "$NV/.obsidian" "$RC"
+  ln -s "$REPO_ROOT/target/debug/friday-ctl" "$RC/friday-ctl"
+  printf '# Jam\nbuy apricot jam #food\n' >"$NV/Jam.md"
+  printf 'NOTES-CANARY private apricot\n' >"$NV/Journal/day.md"
+  printf 'NOTES-CANARY dot apricot\n' >"$NV/.obsidian/x.md"
+  printf '{"version":1,"vaults":[{"name":"demo","path":"%s","private":["Journal"]}]}\n' "$NV" >"$NH/.config/friday/notes-vaults.json"
+  nrun() { env HOME="$NH" XDG_CONFIG_HOME="" XDG_STATE_HOME="" PATH="$RC:$PATH" bash "$F" "$@"; }
+  nrun feature notes-integration on >/dev/null
+  refuse "real: search is refused without a grant" nrun notes search apricot
+  printf '{"version":1,"grants":[{"cap":"notes.read","by":"person","vault":"demo","created":1,"expires":0}]}\n' >"$NH/.config/friday/notes-grants.json"
+  out=$(nrun notes search apricot 2>&1 || true)
+  contains "real: search finds the note" "$out" "demo:Jam.md"
+  if [[ "$out" == *NOTES-CANARY* ]]; then fail "real: search leaked a private or dot-folder note"; else pass "real: search skips the private and dot folders"; fi
+  contains "real: show quotes the note" "$(nrun notes show Jam 2>&1 || true)" "> buy apricot jam"
+  refuse "real: show refuses a private note" nrun notes show Journal/day.md
+  refuse "real: show refuses a path outside the vault" nrun notes show ../notes-vault/Jam.md
+  contains "real: tags lists the tag" "$(nrun notes tags 2>&1 || true)" "#food"
+  refuse "real: a grant from a pipe is refused" nrun notes grant create demo </dev/null
+  refuse "real: a new note from a pipe is refused" nrun notes new Piped --text hi </dev/null
+  [ ! -e "$NV/Piped.md" ] && pass "real: nothing was written" || fail "real: a note was written from a pipe"
+  refuse "real: a new note without a create grant is refused" env FRIDAY_AGENT=1 HOME="$NH" PATH="$RC:$PATH" bash "$F" notes new X --text hi
+  grep -q "notes.create" "$NH/.config/friday/notes-grants.json" && fail "real: a create grant appeared" || pass "real: no create grant appeared"
+  refuse "real: vault add from a pipe is refused" nrun notes vault add "$NV" --name two </dev/null
+else
+  skip "notes with the real friday-ctl (cargo build -p friday-mobile --bin friday-ctl first)"
+fi
 
 finish
