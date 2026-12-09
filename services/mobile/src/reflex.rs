@@ -44,6 +44,8 @@ pub const GOALS_FLAG: &str = "reflex-goals";
 pub const BUDGET_KIND: &str = "reflex";
 pub const RULES_FILE: &str = "reflexes.json";
 pub const VERSION: u32 = 1;
+/// The `origin` of a rule made from a habit proposal.
+pub const ORIGIN_HABIT: &str = "habit proposal";
 
 /// One reaction a rule makes counts here, all rules together, in a rolling day.
 pub const GLOBAL_DAILY_CAP: usize = 20;
@@ -113,6 +115,8 @@ const UNIT_FIELDS: &[(&str, Shape)] = &[("unit", Shape::Name), ("scope", Shape::
 const CRASH_FIELDS: &[(&str, Shape)] = &[("process", Shape::Name), ("signal", Shape::Token)];
 const PRESSURE_FIELDS: &[(&str, Shape)] = &[("pressure", Shape::Token), ("level", Shape::Number)];
 const DISK_FIELDS: &[(&str, Shape)] = &[("free", Shape::Token), ("used", Shape::Number)];
+/// `part` is `morning`, `afternoon` or `evening`.
+const CLOCK_FIELDS: &[(&str, Shape)] = &[("part", Shape::Token)];
 
 /// The sources and kinds that exist, with the typed fields each may carry.
 type FieldSet = &'static [(&'static str, Shape)];
@@ -128,6 +132,7 @@ const KINDS: &[(&str, &str, FieldSet)] = &[
     ("system", "crashed", CRASH_FIELDS),
     ("system", "pressure", PRESSURE_FIELDS),
     ("system", "disk-low", DISK_FIELDS),
+    ("clock", "day-part", CLOCK_FIELDS),
 ];
 
 fn fields_of(source: &str, kind: &str) -> Option<&'static [(&'static str, Shape)]> {
@@ -135,6 +140,11 @@ fn fields_of(source: &str, kind: &str) -> Option<&'static [(&'static str, Shape)
         .iter()
         .find(|(s, k, _)| *s == source && *k == kind)
         .map(|(_, _, f)| *f)
+}
+
+/// Whether an event of this source and kind exists.
+pub fn known_kind(source: &str, kind: &str) -> bool {
+    fields_of(source, kind).is_some()
 }
 
 /// A typed field value: a number or a short checked text.
@@ -509,6 +519,10 @@ pub struct Rule {
     /// FRIDAY (the landfill review starts its clock the first time it sees one).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub created_at: i64,
+    /// Empty for a rule typed by hand; `habit proposal` for one made by your
+    /// yes to an offer from your own repeated asks (`reflex_propose.rs`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin: String,
 }
 
 fn is_zero(n: &i64) -> bool {
@@ -560,6 +574,7 @@ impl Rule {
             shadow_until: 0,
             max_age_secs: 0,
             created_at: 0,
+            origin: String::new(),
         }
     }
 
@@ -575,6 +590,9 @@ impl Rule {
                 "rule id {:?}: use 1 to 32 of a-z, 0-9 and -",
                 self.id
             ));
+        }
+        if !self.origin.is_empty() && self.origin != ORIGIN_HABIT {
+            return Err(format!("rule {}: unknown origin", self.id));
         }
         if self.created_by != "person" {
             return Err(format!(

@@ -1219,6 +1219,62 @@ if [ ! -x "$REAL_CTL" ]; then skip "the digest with the real friday-ctl (build i
   out=$(fdg brief 2>&1); case "$out" in *"What needs you today"*) fail "the brief had the digest with it off" ;; *) pass "with it off the brief is as before" ;; esac
   [ ! -e "$HOME/.local/state/friday/digest-day" ] && pass "the real friday-ctl wrote only into the temp folders" || fail "the real state folder was touched"
 fi
+echo "reflex proposals (an offer from your own repeated asks; the stub friday-ctl records the words)"
+contains "proposals are off by default" "$(bash "$F" feature reflex-proposals status 2>&1)" "reflex-proposals: off"
+contains "proposals have their row in the features list" "$(bash "$F" feature list 2>&1)" "reflex-proposals"
+: >"$LOG.argv"; bash "$F" reflex proposals >/dev/null 2>&1
+contains "proposals alone lists" "$(cat "$LOG.argv")" "reflex proposals list"
+for w in "list" "on" "off" "forget pr-queue@morning" "yes pr-queue@morning" "later pr-queue@morning" "never triage-mail@after:mail.needs-you"; do
+  : >"$LOG.argv"; bash "$F" reflex proposals $w >/dev/null 2>&1
+  contains "reflex proposals $w reaches friday-ctl" "$(cat "$LOG.argv")" "reflex proposals $w"
+done
+for bad in "bogus" "forget" "yes" "later" "never" "on now" "off now" "list now" "yes a b" "forget a b"; do
+  refuse "reflex proposals $bad is refused by the wrapper" bash "$F" reflex proposals $bad
+done
+contains "proposals are in the help" "$(bash "$F" help 2>&1)" "proposals [list|on|off|forget <pattern>|yes|later|never <pattern>]"
+# `friday goal` hands the goal to the counting only with the switch on, and the words go on stdin, not on a command line.
+PX="$W/proposals"; rm -rf "$PX"; mkdir -p "$PX/cfg/friday" "$PX/home"
+: >"$LOG.argv"; env HOME="$PX/home" XDG_CONFIG_HOME="$PX/cfg" bash "$F" goal "show my PR queue" >/dev/null 2>&1
+case "$(cat "$LOG.argv")" in *reflex-note*) fail "friday goal counted a goal with the switch off" ;; *) pass "friday goal counts nothing with the switch off" ;; esac
+: >"$PX/cfg/friday/reflex-proposals"
+: >"$LOG.argv"; env HOME="$PX/home" XDG_CONFIG_HOME="$PX/cfg" bash "$F" goal --wait "show my PR queue" >/dev/null 2>&1
+contains "with it on friday goal counts the goal" "$(cat "$LOG.argv")" "reflex-note goal -"
+contains "and still runs it" "$(cat "$LOG.argv")" "goal --wait show my PR queue"
+case "$(cat "$LOG.argv")" in *"reflex-note goal show"*) fail "the goal's words were put on a command line" ;; *) pass "the words are not on the command line" ;; esac
+if [ ! -x "$REAL_CTL" ]; then skip "reflex proposals with the real friday-ctl (build it: cargo build -p friday-mobile --bin friday-ctl)"; else
+  PX="$W/proposals-real"; rm -rf "$PX"; mkdir -p "$PX/bin" "$PX/home" "$PX/cfg/friday" "$PX/state/friday"
+  ln -s "$REAL_CTL" "$PX/bin/friday-ctl"
+  fpx() { env -u FRIDAY_STATE_FILE -u FRIDAY_REFLEX -u FRIDAY_AGENT -u FRIDAY_MISSION FRIDAY_PRIVATE="${PX_PRIVATE:-0}" HOME="$PX/home" XDG_CONFIG_HOME="$PX/cfg" XDG_STATE_HOME="$PX/state" FRIDAY_FEATURES_OFF=calendar PATH="$PX/bin:$PATH" bash "$F" "$@"; }
+  contains "proposals say they are off by default" "$(fpx reflex proposals list 2>&1)" "Reflex proposals are off"
+  out=$(fpx reflex proposals on 2>&1 </dev/null) && fail "proposals on worked without a terminal" || contains "proposals on needs a person at a terminal" "$out" "needs you at a terminal"
+  [ ! -e "$PX/cfg/friday/reflex-proposals" ] && pass "and changed nothing" || fail "the switch file was made without a terminal"
+  : >"$PX/cfg/friday/reflex-proposals"; : >"$PX/cfg/friday/reflexes"; : >"$PX/cfg/friday/morning-digest"
+  # Two earlier days of the same ask in the same part of the day, then the third by hand with a real friday-ctl.
+  px_now=$(date +%s); px_hour=$(date +%H)
+  if [ "$px_hour" -ge 5 ] && [ "$px_hour" -le 11 ]; then px_part=morning; elif [ "$px_hour" -ge 12 ] && [ "$px_hour" -le 17 ]; then px_part=afternoon; else px_part=evening; fi
+  for back in 2 4; do
+    jq -nc --argjson t "$((px_now - back * 86400))" --arg p "$px_part" '{ts:$t,src:"ask",intent:"pr-queue",part:$p}'
+  done >"$PX/state/friday/reflex-asks.jsonl"
+  out=$(PX_PRIVATE=1 fpx goal "show my PR queue" 2>&1); [ "$(wc -l <"$PX/state/friday/reflex-asks.jsonl")" = 2 ] && pass "an ask in private mode is not recorded" || fail "private mode wrote to the record: $(cat "$PX/state/friday/reflex-asks.jsonl")"
+  fpx goal "send the report to Alice" >/dev/null 2>&1 || true
+  fpx goal "delete my downloads" >/dev/null 2>&1 || true
+  [ "$(wc -l <"$PX/state/friday/reflex-asks.jsonl")" = 2 ] && pass "a send and a delete are not recorded" || fail "a hard-stop ask was recorded"
+  env HOME="$PX/home" XDG_CONFIG_HOME="$PX/cfg" XDG_STATE_HOME="$PX/state" FRIDAY_AGENT=1 PATH="$PX/bin:$PATH" timeout 30 bash "$F" goal "show my PR queue" >/dev/null 2>&1 || true
+  [ "$(wc -l <"$PX/state/friday/reflex-asks.jsonl")" = 2 ] && pass "an ask from an agent is not recorded" || fail "an agent's ask was recorded"
+  fpx goal "show my PR queue" >/dev/null 2>&1 || true
+  [ "$(wc -l <"$PX/state/friday/reflex-asks.jsonl")" = 3 ] && pass "a plain ask is recorded as one line" || fail "the record is: $(cat "$PX/state/friday/reflex-asks.jsonl")"
+  case "$(tail -n1 "$PX/state/friday/reflex-asks.jsonl")" in *"PR queue"*|*"show"*) fail "the ask's words are in the record" ;; *) pass "only the intent is in the record, not the ask" ;; esac
+  out=$(fpx reflex proposals list 2>&1)
+  contains "the list shows the pattern and its count" "$out" "pr-queue@$px_part  3 of 3"
+  contains "with the digest on the offer waits as a line, with the exact rule" "$out" "The rule, exactly: because habit-pr-queue-"
+  contains "and the rule's goal" "$out" "Show my open pull requests and review requests."
+  contains "and how to answer" "$out" "friday reflex proposals yes pr-queue@$px_part"
+  out=$(fpx reflex proposals yes "pr-queue@$px_part" 2>&1 </dev/null) && fail "yes worked without a terminal" || contains "yes needs a person at a terminal" "$out" "needs you at a terminal"
+  [ ! -e "$PX/cfg/friday/reflexes.json" ] && pass "no rule exists without the person's yes" || fail "a rule was written without a yes"
+  out=$(fpx digest show 2>&1); contains "the digest has the offer line" "$out" "FRIDAY could do this for you (1)"
+  fpx reflex proposals off >/dev/null 2>&1; [ ! -e "$PX/cfg/friday/reflex-proposals" ] && pass "proposals off removes the switch" || fail "the switch is still there"
+  [ ! -e "$HOME/.local/state/friday/reflex-asks.jsonl" ] && pass "the real friday-ctl wrote only into the temp folders" || fail "the real state folder was touched"
+fi
 contains "autonomy usage names classes" "$(bash "$F" autonomy bogus 2>&1)" "classes"
 
 echo "job workspace"

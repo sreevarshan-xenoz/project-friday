@@ -175,6 +175,8 @@ pub struct Env<'a> {
     pub calendar: bool,
     pub forge: bool,
     pub reflexes: bool,
+    /// The `reflex-proposals` switch: a waiting offer is a line.
+    pub proposals: bool,
     /// Today's calendar events between two local times.
     pub load_calendar: &'a dyn Fn(NaiveDateTime, NaiveDateTime) -> Vec<calendar::Event>,
 }
@@ -193,6 +195,7 @@ impl<'a> Env<'a> {
             calendar: on("calendar"),
             forge: opt_in_on("forge-integration"),
             reflexes: opt_in_on(reflex::FEATURE),
+            proposals: opt_in_on(crate::reflex_propose::FEATURE),
             load_calendar: &calendar::load,
         }
     }
@@ -253,6 +256,7 @@ impl Digest {
                     "reviews or failing checks",
                 ),
                 "drafts" => plural(s.count, "draft waiting", "drafts waiting"),
+                "offer" => "1 reflex FRIDAY could make for you".to_string(),
                 _ => plural(s.count, "reflex item", "reflex items"),
             })
             .collect();
@@ -600,6 +604,23 @@ fn reflex_section(env: &Env) -> Option<Section> {
     section("reflex", "Reflexes", "your reflex rules".into(), lines)
 }
 
+/// An offer from your own repeated asks that waits for your answer, with the
+/// exact rule, as one line (`reflex_propose.rs`).
+fn offer_section(env: &Env) -> Option<Section> {
+    if !env.proposals || !env.reflexes {
+        return None;
+    }
+    let o = crate::reflex_propose::pending_offer(env.state_dir, env.now)?;
+    let goals_on = env.config_dir.join(reflex::GOALS_FLAG).is_file();
+    Some(Section {
+        key: "offer",
+        title: "FRIDAY could do this for you",
+        source: "your own repeated asks".into(),
+        count: 1,
+        lines: vec![crate::reflex_propose::offer_text(&o, goals_on, false)],
+    })
+}
+
 /// The digest, or `None` when the switch is off, private mode is on (then nothing
 /// is read) or there is nothing to say.
 pub fn build(env: &Env) -> Option<Digest> {
@@ -615,6 +636,7 @@ pub fn build(env: &Env) -> Option<Digest> {
         forge_section(env),
         drafts,
         reflex_section(env),
+        offer_section(env),
     ]
     .into_iter()
     .flatten()
@@ -700,6 +722,13 @@ pub fn tick(env: &Env, fx: &dyn Effects) -> Option<i64> {
     if crate::interrupt_budget::is_muted_in(env.state_dir, BUDGET_KIND) {
         mark_day(env.state_dir, now);
         return Some(tomorrow);
+    }
+    // An offer from the person's own repeated asks, if one is due, becomes a line.
+    if env.proposals {
+        crate::reflex_propose::tick(
+            &crate::reflex_propose::Env::for_digest(env),
+            &crate::reflex_propose::NoCard,
+        );
     }
     let Some(d) = build(env) else {
         // An empty day sends no card.

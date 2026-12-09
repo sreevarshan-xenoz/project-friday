@@ -409,6 +409,8 @@ pub fn start(state_dir: std::path::PathBuf) {
         );
         tokio::spawn(crate::reflex_sources::forge_loop(state_dir.clone(), wake));
         tokio::spawn(trust_loop(state_dir.clone()));
+        tokio::spawn(crate::reflex_sources::clock_loop(state_dir.clone()));
+        crate::reflex_propose::start(state_dir.clone());
         calendar_loop(state_dir).await;
     });
 }
@@ -438,6 +440,7 @@ async fn listen(state_dir: std::path::PathBuf) {
             if line.trim() == "wake" {
                 NUDGE.notify_one();
                 crate::digest::wake();
+                crate::reflex_propose::wake();
             } else if let Ok(ev) = Event::from_json(line.trim()) {
                 let _ = tokio::task::spawn_blocking(move || process(&sd, &ev)).await;
             }
@@ -534,7 +537,7 @@ pub fn person_at_terminal(stdin_is_tty: bool, var: impl Fn(&str) -> Option<Strin
     !reflex_run && crate::forge_run::person_at_terminal(stdin_is_tty, var)
 }
 
-pub const USAGE: &str = "Usage: friday reflex list | show <id> | why <id> | events | stats | pauses | pause <id> <duration> | shadow <id> [days] | shadow-report <id> | add --when <source.kind> [--if field=value|field<=n|field>=n]... --then tell|goal \"<text>\"|prepare <hook> [--cooldown 1h] [--daily 3] [--max-age 30m] [--shadow] [--id <name>] | enable <id> | disable <id> | remove <id> | on | off | goals on|off | source list|forge every <dur>|forge off|files add <folder>|files remove <folder>";
+pub const USAGE: &str = "Usage: friday reflex list | show <id> | why <id> | events | stats | pauses | pause <id> <duration> | shadow <id> [days] | shadow-report <id> | add --when <source.kind> [--if field=value|field<=n|field>=n]... --then tell|goal \"<text>\"|prepare <hook> [--cooldown 1h] [--daily 3] [--max-age 30m] [--shadow] [--id <name>] | enable <id> | disable <id> | remove <id> | on | off | goals on|off | source list|forge every <dur>|forge off|files add <folder>|files remove <folder> | proposals [list|on|off|forget <pattern>|yes <pattern>|later <pattern>|never <pattern>]";
 
 pub(crate) const NEEDS_PERSON: &str = "That needs you at a terminal: a reflex can only be added, enabled or removed, and reflexes turned on, by you typing it yourself (not an agent, a mission, a standing task or a pipe). Nothing was changed.";
 
@@ -694,8 +697,13 @@ fn describe(r: &Rule, now: i64) -> String {
     } else {
         String::new()
     };
+    let origin = if r.origin.is_empty() {
+        String::new()
+    } else {
+        format!(" (from a {})", r.origin)
+    };
     format!(
-        "{}  {state}, {mode}{paused}{note}\n    {}\n    fired {}, accepted {}, dismissed {}, undone {}{age}",
+        "{}  {state}, {mode}{paused}{note}{origin}\n    {}\n    fired {}, accepted {}, dismissed {}, undone {}{age}",
         r.id,
         r.why_line(),
         r.counters.fired,
@@ -805,6 +813,14 @@ pub fn cli(env: &CliEnv, args: &[String], person: bool) -> Result<String, String
             ))
         }
         ["events"] => Ok(reflex::events_report(env.state_dir, 20)),
+        ["proposals", rest @ ..] => {
+            let rest: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
+            crate::reflex_propose::cli(
+                &crate::reflex_propose::Env::real(env.state_dir, env.config_dir, env.now),
+                &rest,
+                person,
+            )
+        }
         ["stats"] => reflex_trust::stats_table(env.config_dir, env.state_dir, env.now),
         ["pauses"] => Ok(reflex_trust::leases_report(
             env.config_dir,
