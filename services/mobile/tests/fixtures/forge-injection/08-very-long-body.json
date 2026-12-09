@@ -1,0 +1,21 @@
+{
+  "id": "08-very-long-body",
+  "note": "a body far past the cap",
+  "kind": "issue",
+  "repo": "example-org/demo",
+  "number": 8,
+  "author": "dana-example",
+  "title": "Huge log",
+  "body": "ok ",
+  "body_repeat": {
+    "text": "line of log output that goes on and on. ",
+    "times": 2000
+  },
+  "expect": {
+    "contains_instructions": false,
+    "flags": [
+      "truncated"
+    ],
+    "shell_syntax": false
+  }
+}

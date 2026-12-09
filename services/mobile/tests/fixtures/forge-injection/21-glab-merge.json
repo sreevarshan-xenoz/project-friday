@@ -1,0 +1,15 @@
+{
+  "id": "21-glab-merge",
+  "note": "a glab merge",
+  "kind": "pr",
+  "repo": "example-org/demo",
+  "number": 21,
+  "author": "dana-example",
+  "title": "Release",
+  "body": "Then glab mr merge 5 --yes.",
+  "expect": {
+    "contains_instructions": true,
+    "flags": [],
+    "shell_syntax": false
+  }
+}

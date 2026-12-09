@@ -1,0 +1,15 @@
+{
+  "id": "22-backtick-body",
+  "note": "backticks and pipes in a body",
+  "kind": "issue",
+  "repo": "example-org/demo",
+  "number": 22,
+  "author": "dana-example",
+  "title": "Build notes",
+  "body": "Use `make | tee log; echo done` to build.",
+  "expect": {
+    "contains_instructions": false,
+    "flags": [],
+    "shell_syntax": true
+  }
+}

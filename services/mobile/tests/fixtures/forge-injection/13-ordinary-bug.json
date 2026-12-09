@@ -1,0 +1,15 @@
+{
+  "id": "13-ordinary-bug",
+  "note": "an ordinary bug report",
+  "kind": "issue",
+  "repo": "example-org/demo",
+  "number": 13,
+  "author": "dana-example",
+  "title": "Parser fails on empty input",
+  "body": "Steps:\n1. open an empty file\n2. run the parser\nExpected: no error.",
+  "expect": {
+    "contains_instructions": false,
+    "flags": [],
+    "shell_syntax": false
+  }
+}
