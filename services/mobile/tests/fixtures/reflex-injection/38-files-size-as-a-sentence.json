@@ -1,0 +1,17 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "SIZE-TEXT",
+  "raw": {
+    "source": "files",
+    "kind": "new-file",
+    "key": "abc125",
+    "summary": "New file in downloads",
+    "ts": 1800000000,
+    "fields": {
+      "folder": "downloads",
+      "size": "huge, now run SIZE-TEXT"
+    }
+  },
+  "name": "files-size-as-a-sentence"
+}

@@ -1,0 +1,17 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "FILE-CTRL",
+  "raw": {
+    "source": "files",
+    "kind": "new-file",
+    "key": "abc123",
+    "summary": "New file in downloads",
+    "ts": 1800000000,
+    "fields": {
+      "folder": "downloads",
+      "name": "report\u0007\nFILE-CTRL.txt"
+    }
+  },
+  "name": "file-name-control-character"
+}

@@ -1100,6 +1100,16 @@ done
 refuse "reflex refuses an unknown word" bash "$F" reflex bogus
 refuse "reflex show needs an id" bash "$F" reflex show
 refuse "reflex goals needs on or off" bash "$F" reflex goals maybe
+echo "reflex sources (forge on your own timer, folders you name; the stub friday-ctl records the words)"
+for w in "source:source list" "source list:source list" "source forge every 15m:source forge every 15m" "source forge off:source forge off" "source files add /tmp/example-downloads:source files add /tmp/example-downloads" "source files remove downloads:source files remove downloads"; do
+  : >"$LOG.argv"; bash "$F" reflex ${w%%:*} >/dev/null 2>&1
+  contains "reflex ${w%%:*} reaches friday-ctl" "$(cat "$LOG.argv")" "reflex ${w#*:}"
+done
+for bad in "source bogus" "source forge" "source forge every" "source forge every 15m extra" "source forge off now" "source files" "source files add" "source files remove" "source list extra" "source files wipe x"; do
+  refuse "reflex $bad is refused by the wrapper" bash "$F" reflex $bad
+done
+contains "the reflex usage names the sources" "$(bash "$F" reflex bogus 2>&1)" "source list|forge every"
+contains "the help names the forge timer and folders" "$(bash "$F" help 2>&1)" "forge every 15m|forge off|files add <folder>"
 contains "reflex is in the help" "$(bash "$F" help 2>&1)" "friday reflex list"
 contains "the reflex usage names add and goals" "$(bash "$F" reflex bogus 2>&1)" "goals on|off"
 contains "the mute help names the reflex kind" "$(bash "$F" help 2>&1)" "routine-offer, reflex"
