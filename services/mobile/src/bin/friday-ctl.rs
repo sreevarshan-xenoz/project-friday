@@ -2458,6 +2458,67 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    // `friday mail connect|accounts|disconnect|check`: read-only IMAP (step 2 of the
+    // mail plan). The app password comes on stdin, never on the command line.
+    if matches!(
+        raw.first().map(String::as_str),
+        Some("mail-connect" | "mail-accounts" | "mail-disconnect" | "mail-check")
+    ) {
+        let dir = friday_mobile::features::config_dir();
+        let keychain = friday_mobile::secrets::SecretService;
+        let env = friday_mobile::mail_accounts::Env {
+            dir: &dir,
+            keychain: &keychain,
+            on: friday_mobile::features::opt_in_on(friday_mobile::mail_caps::SWITCH),
+            now: chrono::Local::now().timestamp(),
+            extra_root: None,
+        };
+        let out = match (raw[0].as_str(), raw.len()) {
+            ("mail-connect", 6) => {
+                let mut password = String::new();
+                let _ = std::io::stdin().read_line(&mut password);
+                let password = password.trim_end_matches(['\r', '\n']);
+                match raw[3].parse::<u16>() {
+                    Ok(port) => {
+                        friday_mobile::mail_accounts::connect(
+                            &env,
+                            friday_mobile::mail_accounts::NewAccount {
+                                label: &raw[1],
+                                server: &raw[2],
+                                port,
+                                username: &raw[4],
+                                password,
+                                folders: raw[5]
+                                    .split(',')
+                                    .map(|f| f.trim().to_string())
+                                    .filter(|f| !f.is_empty())
+                                    .collect(),
+                            },
+                        )
+                        .await
+                    }
+                    Err(_) => Err("the port must be a number (993 is the usual one)".to_string()),
+                }
+            }
+            ("mail-accounts", 1) => friday_mobile::mail_accounts::list(&env),
+            ("mail-disconnect", 2) => friday_mobile::mail_accounts::disconnect(&env, &raw[1]),
+            ("mail-check", 1) => friday_mobile::mail_accounts::check(&env).await,
+            ("mail-check", 3) if raw[1] == "--body" => {
+                friday_mobile::mail_accounts::show(&env, &raw[2]).await
+            }
+            _ => Err("Usage: friday mail connect | accounts | disconnect <account> | check [--body <id>]".to_string()),
+        };
+        return match out {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // Earned trust per action class, read-only: `trust`.
     if raw.first().map(String::as_str) == Some("trust") {
         if !friday_mobile::features::on("trust-page") {

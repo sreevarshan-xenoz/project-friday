@@ -18,7 +18,7 @@ _friday() {
     'snippet:Text you paste often, by name (add|rm|list)'
     'routine:Save what FRIDAY just did on the desktop and run it by name'
     'undo:Put back the last thing FRIDAY changed'
-    'mail:Mail permissions: friday mail grants (list|revoke <n>|clear)'
+    'mail:Read-only mail (connect|accounts|disconnect|check|grants)'
     'watch:Say when an area of the screen changes (region|stop)'
     'status:Inspect daemon state and telemetry'
     'doctor:Check daemon, AI provider and desktop health'
@@ -72,7 +72,7 @@ _friday() {
     answers)  _arguments '--last[show only the last answer]' ;;
     sent)     _arguments '1:count:' ;;
     phone)    _values 'action' status on off ;;
-    mail)     if (( CURRENT == 3 )); then _values 'action' grants; elif [[ "$words[3]" == grants ]]; then _values 'what' list revoke clear; fi ;;
+    mail)     if (( CURRENT == 3 )); then _values 'action' connect accounts disconnect check grants; elif [[ "$words[3]" == grants ]]; then _values 'what' list revoke clear; elif [[ "$words[3]" == check ]]; then _arguments '--body[show one mail by its id]'; fi ;;
     screen-text) _values 'action' status on off ;;
     forget)   _values 'what' answers sent memory actions all ;;
     uninstall) _arguments '--purge[delete FRIDAY state, config, and data folders]' '--yes[skip the typed confirmation]' ;;

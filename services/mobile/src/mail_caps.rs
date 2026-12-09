@@ -327,6 +327,28 @@ fn scope(g: &Grant) -> String {
     parts.join("; ")
 }
 
+/// Adds a grant, replacing an earlier one with the same capability and account.
+pub fn add_in(dir: &Path, g: Grant) -> Result<(), String> {
+    let mut all = load_in(dir)?;
+    all.grants
+        .retain(|x| !(x.cap == g.cap && x.account.eq_ignore_ascii_case(&g.account)));
+    all.grants.push(g);
+    save_in(dir, &all)
+}
+
+/// Removes every grant for one account (`friday mail disconnect`); returns how many.
+pub fn remove_account_in(dir: &Path, account: &str) -> Result<usize, String> {
+    let mut all = load_in(dir)?;
+    let before = all.grants.len();
+    all.grants
+        .retain(|x| !x.account.eq_ignore_ascii_case(account));
+    let n = before - all.grants.len();
+    if n > 0 {
+        save_in(dir, &all)?;
+    }
+    Ok(n)
+}
+
 /// `friday mail grants list`.
 pub fn list_in(dir: &Path, now: i64) -> String {
     let g = match load_in(dir) {
@@ -334,7 +356,7 @@ pub fn list_in(dir: &Path, now: i64) -> String {
         Err(e) => return format!("{e}\nNothing is granted."),
     };
     if g.grants.is_empty() {
-        return "No mail grants: every mail capability is denied.\n(There is no grant command yet: this step adds the permission boundary only.)".into();
+        return "No mail grants: every mail capability is denied.\n(friday mail connect adds the read grant for an account.)".into();
     }
     let mut out = String::new();
     for (i, x) in g.grants.iter().enumerate() {
