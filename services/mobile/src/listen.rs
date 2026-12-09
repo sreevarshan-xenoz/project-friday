@@ -2,7 +2,9 @@
 //! "hey Friday" wake word. Audio comes from PipeWire (`pw-record`), is cut
 //! into spoken pieces by loudness, and each piece is turned into text by
 //! whisper.cpp (the same model as `friday voice`). Audio is never stored or
-//! sent anywhere; only the text of a piece leaves this module, and wake-word
+//! sent anywhere (the one exception: with the opt-in `meeting-speakers`
+//! switch, `friday meeting` keeps a temporary WAV until the notes are written,
+//! see `meeting_speakers`); only the text of a piece leaves this module, and wake-word
 //! listening hands on nothing unless a piece starts with "hey Friday".
 //! On Windows, `hold` records the microphone while the talk key is held and
 //! prints what was said (the tray asks it), with whisper.cpp that `setup`
@@ -1215,7 +1217,7 @@ fn friday(args: &[&str]) {
 /// Live captions: every spoken piece of what the computer plays (or, with
 /// `mic`, the microphone) is shown on screen and kept in a notes file.
 /// Runs until stopped.
-pub fn run_captions(mic: bool) -> u8 {
+pub fn run_captions(mic: bool, record: bool) -> u8 {
     use std::io::Write;
     let Some((whisper, model)) = find_whisper() else {
         eprintln!("friday-ctl: captions need voice first: friday voice setup");
@@ -1233,10 +1235,27 @@ pub fn run_captions(mic: bool) -> u8 {
         let _ = std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
     }
     println!("{}", notes.display());
+    // Speaker labels (opt-in, `friday meeting`): a temporary recording of the
+    // call, deleted when the notes are written or at the first sign of trouble.
+    let mut rec = if record {
+        crate::meeting_speakers::start_for_captions(&notes)
+    } else {
+        None
+    };
+    let mut heard = 0u32;
     let mut seg = Segmenter::new(6, 80);
     let mut last = String::new();
     let mut shown: Vec<String> = Vec::new();
     for frame in frames {
+        if let Some(r) = rec.as_mut() {
+            heard += 1;
+            // Private mode or the switch turning on/off ends the recording now.
+            if r.frame(&frame).is_err()
+                || (heard % 50 == 0 && !crate::meeting_speakers::still_allowed())
+            {
+                rec = None;
+            }
+        }
         let Some(piece) = seg.feed(&frame) else {
             continue;
         };
@@ -1252,14 +1271,27 @@ pub fn run_captions(mic: bool) -> u8 {
         opts.create(true).append(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let line = format!("{} {text}", chrono::Local::now().format("%H:%M:%S"));
         if let Ok(mut f) = opts.open(&notes) {
-            let _ = writeln!(f, "{} {text}", chrono::Local::now().format("%H:%M:%S"));
+            let _ = writeln!(f, "{line}");
+        }
+        if let Some(r) = rec.as_mut() {
+            let end = r.millis();
+            r.piece(
+                &line,
+                end.saturating_sub(piece.len() as u64 * 1000 / RATE as u64),
+                end,
+            );
         }
         shown.push(text);
         if shown.len() > 2 {
             shown.remove(0);
         }
         friday(&["shell", "ipc", "captions", "put", &shown.join("\n")]);
+    }
+    // The audio ended on its own: what was recorded waits for `friday meeting stop`.
+    if let Some(r) = rec {
+        r.keep();
     }
     0
 }
