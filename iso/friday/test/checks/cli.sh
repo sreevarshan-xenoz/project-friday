@@ -5207,4 +5207,59 @@ swe wallpaper engine swaybg >/dev/null
 swe wallpaper off >/dev/null
 sw_gone "${sw_pid4:-0}" || true
 
+
+echo "notes (Obsidian vault: the wrapper with the stub friday-ctl, then the real friday-ctl on a temp HOME and a temp vault)"
+contains "notes-integration is off by default" "$(bash "$F" feature notes-integration status 2>&1)" "notes-integration: off"
+: >"$LOG.argv"; refuse "notes is refused while the switch is off" bash "$F" notes search apricot
+[ ! -s "$LOG.argv" ] && pass "nothing reached friday-ctl with the notes switch off" || fail "friday-ctl was called: $(cat "$LOG.argv")"
+: >"$LOG.argv"; bash "$F" notes grants >/dev/null 2>&1
+contains "notes grants works with the switch off (to revoke)" "$(cat "$LOG.argv")" "notes grants"
+bash "$F" feature notes-integration on >/dev/null
+: >"$LOG.argv"; bash "$F" notes search apricot jam --vault main --json >/dev/null 2>&1
+contains "notes search passes its words and options" "$(cat "$LOG.argv")" "notes search apricot jam --vault main --json"
+: >"$LOG.argv"; bash "$F" notes grant read main --days 30 >/dev/null 2>&1
+contains "notes grant reaches friday-ctl" "$(cat "$LOG.argv")" "notes grant read main --days 30"
+: >"$LOG.argv"; bash "$F" notes new "A title" --folder Ideas --text hi --tags a,b >/dev/null 2>&1
+contains "notes new passes the title and options" "$(cat "$LOG.argv")" "notes new A title --folder Ideas --text hi --tags a,b"
+: >"$LOG.argv"; bash "$F" notes vault add /tmp/some-notes --name main >/dev/null 2>&1
+contains "notes vault add passes the folder and name" "$(cat "$LOG.argv")" "notes vault add /tmp/some-notes --name main"
+refuse "notes needs a subcommand" bash "$F" notes
+refuse "there is no notes append" bash "$F" notes append x y
+refuse "there is no notes edit" bash "$F" notes edit x
+refuse "notes show needs a note" bash "$F" notes show
+refuse "notes grants revoke needs a number" bash "$F" notes grants revoke
+refuse "notes grant needs a vault" bash "$F" notes grant read
+refuse "notes vault add needs a folder" bash "$F" notes vault add
+contains "notes is in the help" "$(bash "$F" help 2>&1)" "friday notes vault"
+contains "notes-integration is a listed switch" "$(bash "$F" feature list 2>&1)" "notes-integration"
+bash "$F" feature notes-integration off >/dev/null
+if [ -x "$REPO_ROOT/target/debug/friday-ctl" ]; then
+  NH="$W/notes-home"; NV="$W/notes-vault"; RC="$W/notes-bin"
+  rm -rf "$NH" "$NV" "$RC"; mkdir -p "$NH/.config/friday" "$NV/Journal" "$NV/.obsidian" "$RC"
+  ln -s "$REPO_ROOT/target/debug/friday-ctl" "$RC/friday-ctl"
+  printf '# Jam\nbuy apricot jam #food\n' >"$NV/Jam.md"
+  printf 'NOTES-CANARY private apricot\n' >"$NV/Journal/day.md"
+  printf 'NOTES-CANARY dot apricot\n' >"$NV/.obsidian/x.md"
+  printf '{"version":1,"vaults":[{"name":"demo","path":"%s","private":["Journal"]}]}\n' "$NV" >"$NH/.config/friday/notes-vaults.json"
+  nrun() { env HOME="$NH" XDG_CONFIG_HOME="" XDG_STATE_HOME="" PATH="$RC:$PATH" bash "$F" "$@"; }
+  nrun feature notes-integration on >/dev/null
+  refuse "real: search is refused without a grant" nrun notes search apricot
+  printf '{"version":1,"grants":[{"cap":"notes.read","by":"person","vault":"demo","created":1,"expires":0}]}\n' >"$NH/.config/friday/notes-grants.json"
+  out=$(nrun notes search apricot 2>&1 || true)
+  contains "real: search finds the note" "$out" "demo:Jam.md"
+  if [[ "$out" == *NOTES-CANARY* ]]; then fail "real: search leaked a private or dot-folder note"; else pass "real: search skips the private and dot folders"; fi
+  contains "real: show quotes the note" "$(nrun notes show Jam 2>&1 || true)" "> buy apricot jam"
+  refuse "real: show refuses a private note" nrun notes show Journal/day.md
+  refuse "real: show refuses a path outside the vault" nrun notes show ../notes-vault/Jam.md
+  contains "real: tags lists the tag" "$(nrun notes tags 2>&1 || true)" "#food"
+  refuse "real: a grant from a pipe is refused" nrun notes grant create demo </dev/null
+  refuse "real: a new note from a pipe is refused" nrun notes new Piped --text hi </dev/null
+  [ ! -e "$NV/Piped.md" ] && pass "real: nothing was written" || fail "real: a note was written from a pipe"
+  refuse "real: a new note without a create grant is refused" env FRIDAY_AGENT=1 HOME="$NH" PATH="$RC:$PATH" bash "$F" notes new X --text hi
+  grep -q "notes.create" "$NH/.config/friday/notes-grants.json" && fail "real: a create grant appeared" || pass "real: no create grant appeared"
+  refuse "real: vault add from a pipe is refused" nrun notes vault add "$NV" --name two </dev/null
+else
+  skip "notes with the real friday-ctl (cargo build -p friday-mobile --bin friday-ctl first)"
+fi
+
 finish
