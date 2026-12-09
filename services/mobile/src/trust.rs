@@ -59,7 +59,7 @@ pub fn verb_of(tool: &str, action: &str) -> String {
 /// file. Treat `filesystem.write` `"write ..."` entries as non-hard-stop here
 /// (they only reach `did_without_asking` when the file did not exist), while
 /// still catching explicit `"overwrite ..."` or any other tool's hard stops.
-fn touches_hard_stop(tool: &str, action: &str) -> bool {
+pub(crate) fn touches_hard_stop(tool: &str, action: &str) -> bool {
     if tool == "filesystem.write" {
         return verb_of(tool, action) != "write";
     }
@@ -76,7 +76,7 @@ fn is_always_allow_eligible(tool: &str, verb: &str) -> bool {
 }
 
 /// Maps an undo record's `kind` and `said` description back to `(tool, verb)`.
-fn undo_class(u: &Undo) -> Option<(String, String)> {
+pub(crate) fn undo_class(u: &Undo) -> Option<(String, String)> {
     let said_lower = u.said.to_ascii_lowercase();
     match u.kind.as_str() {
         "file" => Some(("filesystem.write".to_string(), "write".to_string())),

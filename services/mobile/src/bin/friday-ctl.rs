@@ -2375,6 +2375,35 @@ async fn main() -> std::process::ExitCode {
         );
         return std::process::ExitCode::SUCCESS;
     }
+    // `friday autonomy classes [reset <class>|all]`: earned trust per class.
+    if raw.first().map(String::as_str) == Some("autonomy-classes") {
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        let cfg = friday_mobile::features::config_dir();
+        let now = chrono::Local::now().timestamp();
+        return match raw.get(1).map(String::as_str) {
+            None => {
+                println!("{}", friday_mobile::earned_trust::report(dir, &cfg, now));
+                std::process::ExitCode::SUCCESS
+            }
+            Some("reset") if raw.len() == 3 => {
+                match friday_mobile::earned_trust::reset(dir, &cfg, &raw[2], now) {
+                    Ok(m) => {
+                        println!("{m}");
+                        std::process::ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::ExitCode::FAILURE
+                    }
+                }
+            }
+            _ => {
+                eprintln!("Usage: friday autonomy classes [reset <class>|all]");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // Earned trust per action class, read-only: `trust`.
     if raw.first().map(String::as_str) == Some("trust") {
         if !friday_mobile::features::on("trust-page") {
