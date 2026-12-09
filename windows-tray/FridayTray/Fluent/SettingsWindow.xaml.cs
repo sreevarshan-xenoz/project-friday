@@ -432,9 +432,9 @@ internal sealed partial class SettingsWindow : FluentWindow
                 yield return Switch(what, "Switch off if you don't want it.", QuietPreset.IsOn(env, File.Exists(QuietPreset.FlagFile(_install.Paths))), SetQuietPreset);
                 continue;
             }
-            if (name == AppSettings.AgentFirewallStrict)
+            if (name is AppSettings.AgentFirewallStrict or AppSettings.SpendingAllowance)
             {
-                var flag = AppSettings.AgentFirewallStrictFlag(_install.Paths);
+                var flag = Path.Combine(_install.Paths.ConfigDir, name);
                 yield return Switch(what, "Off unless you turn it on.", File.Exists(flag) && AppSettings.FeatureOn(env, name), on =>
                 {
                     if (on)

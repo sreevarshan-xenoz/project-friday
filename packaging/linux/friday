@@ -202,6 +202,7 @@ Autonomous Agent & Cognitive Loop:
   friday incidents [--days N]      Services that failed (FRIDAY sees it the moment it happens and says so once)
   friday character [none|dry|warm|terse|status]  A fixed temperament for how answers are worded (default none); facts, asking and limits never change
   friday ledger [--days N]         What FRIDAY did without asking (at friday autonomy act); files it wrote: friday undo
+  friday spending [status|on|off|limit task|month <amount>|currency <code>]  An opt-in allowance (off): FRIDAY may pay a known one-off purchase inside your limits without asking; nothing else
   friday trust                     What FRIDAY did on its own over 30 days and what you undid (read-only)
   friday guard "<command>" [--every 10m] [--then "<goal>"]  When your check starts failing (a build, a test), FRIDAY says so once and starts on it
   friday watch <url> [--every 6h]  Tell me when a web page changes (a price, a release page, a notice); friday watch list, stop <id>; it only looks
@@ -5221,6 +5222,8 @@ friday_panic() {
       for u in "${units[@]}"; do
         systemctl --user is-active --quiet "$u" 2>/dev/null && was+=("$u")
       done
+      # The spending allowance is revoked: it stays off after panic off until you turn it on again.
+      rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/spending-allowance"
       mkdir -p "$(dirname "$f")"
       # Kept if already panicked: what to start again is what ran before.
       [ -e "$f" ] || printf '%s\n' "${was[@]}" >"$f"
@@ -7462,6 +7465,7 @@ skwd-wall|Allow the optional skwd-wall wallpaper engine (friday wallpaper engine
 screen-corners|The screen's corners are rounded, so the desktop and full-screen windows meet the edge in a curve
 agent-firewall|A coding agent running on its own still stops for you before something FRIDAY never runs, or your keys and passwords (friday agents allow lets a held step through)
 agent-firewall-strict|Stricter agent firewall: also holds sudo, a script run from the internet, login files and agents' own settings (off until you turn it on)
+spending-allowance|A spending allowance: FRIDAY may pay a known one-off purchase inside the limits you set without asking, and every payment is in friday ledger (off until you turn it on; signing up, subscriptions and anything over the limit always ask; no payment provider is connected yet)
 screenshot|Super+Shift+S drags an area (friday shot window or screen for the others), saved to Pictures/Screenshots and copied (off: Super+Shift+S does nothing)
 config-guard|Keeps a last-good copy of your Hyprland config (~/.config/hypr) when error-free and lets friday config-guard revert go back after backing up the broken files
 keep-earlier-answer|When you retry an answer in FRIDAY Shell (Ask again or Try another model), keep the earlier answer in memory so you can switch back and compare (never for private answers)
@@ -7636,7 +7640,7 @@ friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null;
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|thinking-filler|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|thinking-filler|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -7690,7 +7694,7 @@ friday_auto_disable_notices() {
         (( runs >= 5 && failed * 5 >= runs * 3 )) || continue
         (( prev_failed > prev_runs )) && prev_failed=$prev_runs
         (( prev_runs == 0 || prev_failed * 5 < prev_runs )) || continue
-        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot|free-training-ok|agent-firewall-strict) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
+        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
         mkdir -p "$(dirname "$off_file")"
         ( umask 077
           [ ! -s "$off_file" ] || [ -z "$(tail -c1 "$off_file")" ] || printf '\n' >>"$off_file"
@@ -7723,18 +7727,18 @@ friday_feature_set() {
   cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
   case "$state" in
     on)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot|free-training-ok|agent-firewall-strict) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
       [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; } ;;
     off)
       case "$name" in
-        self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot|free-training-ok|agent-firewall-strict)
+        self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance)
           rm -f "$cfg/$name" ;;
         *)
           mkdir -p "$(dirname "$f")"
           if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
       esac ;;
     disabled)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot|free-training-ok|agent-firewall-strict) rm -f "$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance) rm -f "$cfg/$name" ;; esac
       mkdir -p "$(dirname "$f")"
       if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
   esac
@@ -10769,6 +10773,16 @@ $offer"
     # Services that failed, seen by the daemon as they happened.
     shift
     exec friday-ctl incidents "$@"
+    ;;
+  spending)
+    # The opt-in spending allowance: on/off is the switch, the rest is friday-ctl.
+    shift
+    case "${1:-status}" in
+      on) friday_feature_set spending-allowance on
+          echo "Spending allowance: on. Set limits with friday spending limit task <amount> and limit month <amount>; it asks for everything else. Turn it off: friday spending off" ;;
+      off) friday_feature_set spending-allowance off; echo "Spending allowance: off. Every purchase asks." ;;
+      *) exec friday-ctl spending "$@" ;;
+    esac
     ;;
   ledger)
     # What FRIDAY did without asking (friday autonomy act), from the action log.

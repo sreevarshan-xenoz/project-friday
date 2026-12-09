@@ -50,6 +50,7 @@ _friday() {
     'validate:Validate a skill manifest'
     'publish:Publish a validated skill'
     'shell:Run FRIDAY Shell or toggle one of its drawers'
+    'spending:An opt-in spending allowance (status|on|off|limit|currency)'
     'wallpaper:The desktop wallpaper (current|list|next|show|pick|engine|off|<image>)'
     'theme:Switch the desktop theme'
   )
@@ -95,6 +96,7 @@ _friday() {
     welcome)  _arguments '--force[show it even if already shown]' ;;
     daemon)   _values 'action' status start stop restart logs ;;
     shell)    _values 'action' start restart stop close ipc friday control calendar launcher session ;;
+    spending) if [[ "$words[3]" == limit ]]; then _values 'which' task month; else _values 'action' status on off limit currency; fi ;;
     wallpaper) _values 'action' current list next show pick engine off ;;
     context)  _values 'source' screen ;;
     validate|publish) _files ;;

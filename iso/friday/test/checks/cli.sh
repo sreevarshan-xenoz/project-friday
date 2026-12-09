@@ -2958,6 +2958,10 @@ PB="$W/panic-bin"; mkdir -p "$PB"
 printf '#!/bin/bash\necho "pkill $*" >>%q\n' "$LOG" >"$PB/pkill"; chmod +x "$PB/pkill"
 pn() { PATH="$PB:$PATH" bash "$F" panic "$@"; }
 PF="$HOME/.local/state/friday/panic"; rm -f "$PF"
+SPF="$HOME/.config/friday/spending-allowance"; rm -f "$SPF"
+contains "spending allowance is off by default" "$(bash "$F" feature spending-allowance status)" "spending-allowance: off"
+contains "friday spending on says on" "$(bash "$F" spending on)" "Spending allowance: on"
+[ -e "$SPF" ] && pass "spending on writes its flag file" || fail "spending on wrote no flag file"
 contains "panic status: not stopped" "$(pn status)" "Not stopped"
 : >"$LOG"; STUB_INACTIVE= pn on >/dev/null
 contains "panic stops the daemon and what listens or keeps" "$(cat "$LOG")" "systemctl --user stop friday-linux-daemon friday-wake friday-recall friday-clips"
@@ -2966,6 +2970,7 @@ contains "and speech" "$(cat "$LOG")" "say --stop"
 contains "and listening (captions, a held Super+Y)" "$(cat "$LOG")" "pkill -u $(id -u) -f friday-ctl listen"
 contains "and says how to turn it back on" "$(cat "$LOG")" "friday panic off"
 [ -s "$PF" ] && pass "it notes what was running" || fail "no panic marker"
+[ ! -e "$SPF" ] && pass "panic revokes the spending allowance (it stays off until turned on again)" || fail "panic left the spending allowance on"
 grep -q 'ConditionPathExists=!%S/friday/panic' "$REPO_ROOT/packaging/linux/friday-linux-daemon.service" && pass "the daemon won't start while it is on" || fail "the daemon unit ignores the panic marker"
 U="$REPO_ROOT/packaging/linux/friday-linux-daemon.service"
 for want in 'WatchdogSec=120'; do
@@ -4561,6 +4566,11 @@ contains "agent-firewall-strict turns on" "$(fsimple feature agent-firewall-stri
 if [[ -e "$SM/cfg/friday/agent-firewall-strict" ]]; then pass "agent-firewall-strict writes its flag file"; else fail "agent-firewall-strict writes its flag file"; fi
 contains "agent-firewall-strict turns off" "$(fsimple feature agent-firewall-strict off)" "agent-firewall-strict: off"
 if [[ ! -e "$SM/cfg/friday/agent-firewall-strict" ]]; then pass "agent-firewall-strict off removes its flag file"; else fail "agent-firewall-strict off removes its flag file"; fi
+contains "spending-allowance is off by default" "$(fsimple feature spending-allowance status)" "spending-allowance: off"
+contains "spending on turns it on" "$(fsimple spending on)" "Spending allowance: on"
+if [[ -e "$SM/cfg/friday/spending-allowance" ]]; then pass "spending on writes its flag file"; else fail "spending on writes its flag file"; fi
+contains "spending off turns it off" "$(fsimple spending off)" "Spending allowance: off"
+if [[ ! -e "$SM/cfg/friday/spending-allowance" ]]; then pass "spending off removes its flag file"; else fail "spending off removes its flag file"; fi
 contains "standing-reversible safety switch stays on" "$(fsimple feature standing-reversible status)" "standing-reversible: on"
 contains "instant-answers non-simple switch stays off" "$(fsimple feature instant-answers status)" "instant-answers: off"
 contains "private mode untouched" "$(cat "$SM/cfg/friday/friday.env")" "FRIDAY_PRIVATE=1"

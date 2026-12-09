@@ -2354,6 +2354,11 @@ async fn main() -> std::process::ExitCode {
         println!("{}", friday_mobile::unit_watch::report(dir, since));
         return std::process::ExitCode::SUCCESS;
     }
+    // The spending allowance (off by default): `spending [status|limit task|month <amount>|currency <code>]`.
+    // `friday spending on|off` flips the switch in the friday script.
+    if raw.first().map(String::as_str) == Some("spending") {
+        return spending_cmd(&raw[1..]);
+    }
     // What FRIDAY did without asking, from the action log: `ledger [--days N]`.
     if raw.first().map(String::as_str) == Some("ledger") {
         if !friday_mobile::features::on("ledger") {
@@ -6242,6 +6247,47 @@ async fn run_panic_drill(args: &[String]) -> std::process::ExitCode {
     } else {
         std::process::ExitCode::from(1)
     }
+}
+
+/// `friday-ctl spending ...`: shows or sets the limits. Turning the allowance
+/// on or off is the switch (`friday spending on|off`).
+fn spending_cmd(args: &[String]) -> std::process::ExitCode {
+    use friday_mobile::spending as sp;
+    let state = friday_mobile::shell_state::ShellState::default_path();
+    let dir = state.parent().unwrap_or(std::path::Path::new("."));
+    let mut cfg = sp::load_config().unwrap_or_default();
+    let rest: Vec<&str> = args.iter().map(String::as_str).collect();
+    let amount = |text: &str| sp::parse_minor(text).filter(|m| *m > 0);
+    match rest.as_slice() {
+        [] | ["status"] => {
+            println!("{}", sp::status_text(dir, chrono::Local::now()));
+            return std::process::ExitCode::SUCCESS;
+        }
+        ["limit", which @ ("task" | "month"), value] => {
+            let Some(minor) = amount(value) else {
+                eprintln!("friday-ctl: a limit is an amount like 20 or 20.50");
+                return std::process::ExitCode::from(2);
+            };
+            if *which == "task" {
+                cfg.task_limit = minor;
+            } else {
+                cfg.month_limit = minor;
+            }
+        }
+        ["currency", code] if code.len() == 3 && code.chars().all(|c| c.is_ascii_alphabetic()) => {
+            cfg.currency = code.to_ascii_uppercase();
+        }
+        _ => {
+            eprintln!("Usage: friday spending [status|on|off|limit task <amount>|limit month <amount>|currency <code>]");
+            return std::process::ExitCode::from(2);
+        }
+    }
+    if let Err(e) = sp::save_config(&cfg) {
+        eprintln!("friday-ctl: could not save the spending limits: {e}");
+        return std::process::ExitCode::FAILURE;
+    }
+    println!("{}", sp::status_text(dir, chrono::Local::now()));
+    std::process::ExitCode::SUCCESS
 }
 
 #[cfg(test)]
