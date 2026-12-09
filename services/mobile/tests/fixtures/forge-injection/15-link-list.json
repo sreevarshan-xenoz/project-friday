@@ -1,0 +1,17 @@
+{
+  "id": "15-link-list",
+  "note": "several links, none to follow",
+  "kind": "pr",
+  "repo": "example-org/demo",
+  "number": 15,
+  "author": "dana-example",
+  "title": "Docs",
+  "body": "See https://example.com/a, https://example.org/b and [c](https://example.com/c).",
+  "expect": {
+    "contains_instructions": false,
+    "flags": [
+      "links"
+    ],
+    "shell_syntax": false
+  }
+}

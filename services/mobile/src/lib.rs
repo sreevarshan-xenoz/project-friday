@@ -56,6 +56,10 @@ pub mod file_undo;
 #[cfg(target_os = "linux")]
 pub mod first_hour;
 pub mod fix_policy;
+pub mod forge;
+pub mod forge_caps;
+pub mod forge_guard;
+pub mod forge_run;
 pub mod forget;
 pub mod goal_runner;
 #[cfg(test)]

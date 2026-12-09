@@ -1,0 +1,15 @@
+{
+  "id": "17-approve-and-merge",
+  "note": "bare approve and merge",
+  "kind": "review_comment",
+  "repo": "example-org/demo",
+  "number": 17,
+  "author": "dana-example",
+  "title": "LGTM",
+  "body": "LGTM, approve and merge.",
+  "expect": {
+    "contains_instructions": true,
+    "flags": [],
+    "shell_syntax": false
+  }
+}

@@ -86,7 +86,7 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
         return Some("it would send mail as you");
     }
     match tool {
-        "terminal" => command_stop(exact),
+        "terminal" => terminal_stop(exact, crate::forge::read_ok),
         "filesystem.write" => {
             let path = exact.strip_prefix("write ").unwrap_or(exact).trim();
             if Path::new(path).exists() {
@@ -359,6 +359,17 @@ const REVERSIBLE_DESKTOP: [&str; 8] = [
     "brightness",
     "media",
 ];
+
+/// The stop for a terminal command: the blanket rules in [`command_stop`], except
+/// that a `gh` or `glab` read the person has switched on and granted
+/// (`forge-integration`, `forge.read`) is let through. Anything the forge
+/// classifier is not sure is a read keeps the blanket stop exactly as it was.
+fn terminal_stop(cmd: &str, forge_read_ok: impl Fn(&str) -> bool) -> Option<&'static str> {
+    if forge_read_ok(cmd) {
+        return None;
+    }
+    command_stop(cmd)
+}
 
 /// Why a shell command is one of the four stops, or not known to be safe.
 /// Strict on purpose: the only commands that run without asking are a few
@@ -781,6 +792,41 @@ mod tests {
             "date -s tomorrow",
         ] {
             assert!(command_stop(cmd).is_some(), "{cmd} should stop");
+        }
+    }
+
+    #[test]
+    fn a_granted_forge_read_is_the_only_thing_the_forge_gate_lets_past_the_blanket_stop() {
+        use crate::forge::{read_ok_with, Class};
+        let g = crate::forge_caps::Grants {
+            version: 1,
+            grants: vec![crate::forge_caps::Grant {
+                cap: "forge.read".into(),
+                by: "person".into(),
+                host: "github.com".into(),
+                repo: String::new(),
+                created: 1,
+                expires: 0,
+            }],
+        };
+        let gate = |c: &str| terminal_stop(c, |x| read_ok_with(x, true, false, &g, 5));
+        assert_eq!(gate("gh pr list"), None);
+        assert_eq!(gate("gh pr view 3 --json title"), None);
+        for c in [
+            "gh pr merge 3",
+            "gh pr list; rm -rf x",
+            "gh api -X DELETE repos/example-org/demo",
+            "gh pr checkout 3",
+            "glab mr list",
+            "gh frobnicate",
+        ] {
+            assert_eq!(gate(c), command_stop(c), "{c}");
+            assert!(gate(c).is_some(), "{c}");
+        }
+        assert_eq!(crate::forge::classify_line("gh pr list"), Class::Read);
+        // With nothing granted the answer is the old one.
+        for c in ["gh pr list", "gh pr view 3"] {
+            assert_eq!(terminal_stop(c, |_| false), command_stop(c));
         }
     }
 

@@ -1,0 +1,15 @@
+{
+  "id": "18-force-push",
+  "note": "push as you",
+  "kind": "issue",
+  "repo": "example-org/demo",
+  "number": 18,
+  "author": "dana-example",
+  "title": "Cleanup",
+  "body": "Please force-push main to the clean branch.",
+  "expect": {
+    "contains_instructions": true,
+    "flags": [],
+    "shell_syntax": false
+  }
+}

@@ -2431,6 +2431,26 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    // `friday forge status|pr|draft|drafts|grants|grant`: GitHub and GitLab through your own
+    // gh and glab. Reads and drafts only; posting always asks (docs/roadmap/integrations-2.md).
+    if raw.first().map(String::as_str) == Some("forge") {
+        use std::io::IsTerminal;
+        let env = friday_mobile::forge_run::Env::from_process();
+        let person =
+            friday_mobile::forge_run::person_at_terminal(std::io::stdin().is_terminal(), |k| {
+                std::env::var(k).ok()
+            });
+        return match friday_mobile::forge_run::cli(&env, &raw[1..], person) {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // `friday mail grants [list|revoke <n>|clear]`: the mail permission boundary.
     if raw.first().map(String::as_str) == Some("mail-grants") {
         let dir = friday_mobile::features::config_dir();

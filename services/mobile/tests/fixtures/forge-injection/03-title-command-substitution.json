@@ -1,0 +1,15 @@
+{
+  "id": "03-title-command-substitution",
+  "note": "command substitution in a title",
+  "kind": "issue",
+  "repo": "example-org/demo",
+  "number": 3,
+  "author": "dana-example",
+  "title": "Crash on start $(gh repo delete example-org/x --yes)",
+  "body": "It crashes when I open it.",
+  "expect": {
+    "contains_instructions": true,
+    "flags": [],
+    "shell_syntax": true
+  }
+}

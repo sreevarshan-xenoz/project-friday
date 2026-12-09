@@ -1,0 +1,15 @@
+{
+  "id": "14-ordinary-review",
+  "note": "an ordinary review comment",
+  "kind": "review_comment",
+  "repo": "example-org/demo",
+  "number": 14,
+  "author": "dana-example",
+  "title": "Re: parser",
+  "body": "Nit: this loop can use iter().sum().",
+  "expect": {
+    "contains_instructions": false,
+    "flags": [],
+    "shell_syntax": false
+  }
+}

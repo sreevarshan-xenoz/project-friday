@@ -997,6 +997,58 @@ contains "triage and forget are in the help" "$(bash "$F" help 2>&1)" "friday ma
 contains "the usage names triage and forget" "$(bash "$F" mail 2>&1)" "triage"
 bash "$F" feature mail-integration off >/dev/null
 rm -f "$S/secret-tool"; rm -rf "$W/kr"
+echo "forge (GitHub and GitLab through your own gh and glab; fake gh and glab on PATH)"
+# The fakes record their arguments and exit loudly on a write verb. The wrapper must
+# never run them itself: it only hands the words to friday-ctl.
+for t in gh glab; do
+  cat >"$S/$t" <<STUB
+#!/bin/bash
+echo "$t was called: \$*" >>"$W/forge-called"
+case " \$* " in *" merge "*|*" comment "*|*" delete "*|*" create "*|*" close "*|*" review "*|*" DELETE "*|*" POST "*) echo "$t: a write verb was called" >&2; exit 99 ;; esac
+echo "[]"
+STUB
+  chmod +x "$S/$t"
+done
+rm -f "$W/forge-called"
+refuse "forge is off by default" bash "$F" forge status
+contains "forge says how to turn it on" "$(bash "$F" forge status 2>&1)" "forge-integration on"
+contains "forge-integration is off by default" "$(bash "$F" feature forge-integration status 2>&1)" "forge-integration: off"
+[ ! -s "$LOG.argv" ] || : >"$LOG.argv"
+bash "$F" forge status >/dev/null 2>&1; [ ! -s "$LOG.argv" ] && pass "nothing reached friday-ctl with the switch off" || fail "friday-ctl was called: $(cat "$LOG.argv")"
+bash "$F" feature forge-integration on >/dev/null
+: >"$LOG.argv"; bash "$F" forge status >/dev/null 2>&1
+contains "forge status reaches friday-ctl" "$(cat "$LOG.argv")" "forge status"
+: >"$LOG.argv"; bash "$F" forge status --json >/dev/null 2>&1
+contains "forge status --json passes the flag" "$(cat "$LOG.argv")" "forge status --json"
+: >"$LOG.argv"; bash "$F" forge pr example-org/demo#12 >/dev/null 2>&1
+contains "forge pr passes the reference" "$(cat "$LOG.argv")" "forge pr example-org/demo#12"
+: >"$LOG.argv"; bash "$F" forge pr example-group/svc'!'5 --json >/dev/null 2>&1
+contains "forge pr passes --json" "$(cat "$LOG.argv")" "forge pr example-group/svc!5 --json"
+: >"$LOG.argv"; bash "$F" forge draft comment example-org/demo#3 --text 'Thanks; $(id) `id`' >/dev/null 2>&1
+contains "forge draft passes the text as one word" "$(cat "$LOG.argv")" 'forge draft comment example-org/demo#3 --text Thanks; $(id) `id`'
+: >"$LOG.argv"; bash "$F" forge drafts >/dev/null 2>&1
+contains "forge drafts reaches friday-ctl" "$(cat "$LOG.argv")" "forge drafts"
+: >"$LOG.argv"; bash "$F" forge grants >/dev/null 2>&1
+contains "forge grants lists by default" "$(cat "$LOG.argv")" "forge grants list"
+: >"$LOG.argv"; bash "$F" forge grants revoke 2 >/dev/null 2>&1
+contains "forge grants revoke passes the number" "$(cat "$LOG.argv")" "forge grants revoke 2"
+: >"$LOG.argv"; bash "$F" forge grants clear >/dev/null 2>&1
+contains "forge grants clear reaches friday-ctl" "$(cat "$LOG.argv")" "forge grants clear"
+: >"$LOG.argv"; bash "$F" forge grant read github.com --days 30 >/dev/null 2>&1
+contains "forge grant passes capability, host and days" "$(cat "$LOG.argv")" "forge grant read github.com --days 30"
+refuse "forge needs a subcommand" bash "$F" forge
+refuse "forge pr needs a reference" bash "$F" forge pr
+refuse "forge status refuses an unknown option" bash "$F" forge status --everything
+refuse "forge draft needs a kind and a target" bash "$F" forge draft comment
+refuse "forge draft refuses an unknown option" bash "$F" forge draft comment a/b#1 --body x
+refuse "forge grants revoke needs a number" bash "$F" forge grants revoke
+refuse "forge grant needs a host" bash "$F" forge grant read
+refuse "there is no forge post" bash "$F" forge post
+contains "forge is in the help" "$(bash "$F" help 2>&1)" "friday forge status"
+contains "the usage names grant and drafts" "$(bash "$F" forge 2>&1)" "drafts"
+[ ! -e "$W/forge-called" ] && pass "the wrapper never runs gh or glab itself" || fail "$(cat "$W/forge-called")"
+bash "$F" feature forge-integration off >/dev/null
+rm -f "$S/gh" "$S/glab"
 contains "autonomy usage names classes" "$(bash "$F" autonomy bogus 2>&1)" "classes"
 
 echo "job workspace"
