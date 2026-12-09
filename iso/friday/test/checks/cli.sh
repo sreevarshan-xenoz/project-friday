@@ -921,6 +921,15 @@ contains "friday trust reaches friday-ctl" "$(cat "$LOG.argv")" "trust"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday trust"
 contains "the trust page has its switch" "$(bash "$F" feature list 2>&1)" "trust-page"
 
+echo "earned trust classes"
+: >"$LOG.argv"; bash "$F" autonomy classes >/dev/null 2>&1
+contains "friday autonomy classes reaches friday-ctl" "$(cat "$LOG.argv")" "autonomy-classes"
+: >"$LOG.argv"; bash "$F" autonomy classes reset windows >/dev/null 2>&1
+contains "classes reset passes the class" "$(cat "$LOG.argv")" "autonomy-classes reset windows"
+contains "classes is in the help" "$(bash "$F" help 2>&1)" "friday autonomy classes"
+contains "earned trust has its switch" "$(bash "$F" feature list 2>&1)" "earned-trust"
+contains "autonomy usage names classes" "$(bash "$F" autonomy bogus 2>&1)" "classes"
+
 echo "job workspace"
 contains "friday job is in the help" "$(bash "$F" help 2>&1)" "friday job"
 contains "the job workspace has its switch" "$(bash "$F" feature list 2>&1)" "job-workspace"
@@ -1800,6 +1809,9 @@ contains "agents show reports who approved what" "$(bash "$F" agents show r1a2b3
 bash "$F" agents deny r1a2b3 >/dev/null
 [[ "$(cat "$FD/agents/r1a2b3.answer")" == deny ]] && pass "agents deny answers the run" || fail "agents deny didn't write the answer"
 bash "$F" agents allow 'x; rm' >/dev/null 2>&1 && fail "agents allow accepted a bad id" || pass "agents allow refuses a bad id"
+# The held steps, for Settings: the CLI hands over to friday-ctl.
+: >"$LOG.argv"; bash "$F" agents held --json >/dev/null 2>&1
+contains "agents held reaches friday-ctl" "$(cat "$LOG.argv")" "agent-held --json"
 bash "$F" agents reply r1a2b3 use the MIT license >/dev/null
 [[ "$(cat "$FD/agents/r1a2b3.answer")" == "reply:use the MIT license" ]] && pass "agents reply passes the answer on" || fail "agents reply didn't write the answer"
 # Steering and taking over a run: the CLI checks the id and the switch, the daemon's code does the rest.
@@ -4638,7 +4650,7 @@ qlist=$(sed -n 's/^FRIDAY_QUIET_OFF="\(.*\)"$/\1/p' "$F")
 qprot=$(sed -n '/^friday_auto_disable_protected()/,/return 0 ;;/p' "$F" | grep -oE '[a-z][a-z0-9-]+' | grep -vxE 'friday_auto_disable_protected|case|return|in')
 qbad=""
 for n in $qlist; do
-  for x in tell-as-it-happens promises continuity-note panic-key panic-drill agent-firewall always-allow action-check evidence-labels capture-receipt egress-receipt typed-confirm voice-confirm screen-secret-check blank-secret-fields key-check config-guard undo-file-writes interrupt-budget stall-notice daemon-watchdog auto-disable-features log-chain ledger trust-page notices $qprot; do
+  for x in tell-as-it-happens promises continuity-note panic-key panic-drill agent-firewall always-allow action-check evidence-labels capture-receipt egress-receipt typed-confirm voice-confirm screen-secret-check blank-secret-fields key-check config-guard undo-file-writes interrupt-budget stall-notice daemon-watchdog auto-disable-features log-chain ledger trust-page earned-trust notices $qprot; do
     [ "$n" != "$x" ] || qbad="$qbad $n"
   done
   case "$n" in *confirm*|*consent*|mask-*|secret-*|sensitive-*) qbad="$qbad $n" ;; esac

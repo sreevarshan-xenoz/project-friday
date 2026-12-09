@@ -42,6 +42,7 @@ pub const PROTECTED_FEATURES: &[&str] = &[
     "config-guard",
     "consent",
     "daemon-watchdog",
+    "earned-trust",
     "egress-receipt",
     "forget-everywhere",
     "free-tiers",

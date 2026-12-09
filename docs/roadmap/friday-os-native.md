@@ -108,8 +108,8 @@ limit per task, and an audit log (`friday actions`) of every action taken.
    in `standing.json`; the daemon checks every 20 s and runs a due task through `friday ask`,
    so it has the same masking, egress log, notification and answer history, and a destructive
    step still asks. `friday tasks [list|pause|resume|delete <id>]` manages them. Checked in
-   the VM with a real model (creation, and a due task firing and answering). Not built: a list
-   in the FRIDAY drawer, and Windows.
+   the VM with a real model (creation, and a due task firing and answering). A list
+   in the FRIDAY drawer and Windows are built too.
 6. **Pocketdesk on FRIDAY OS.** [Pocketdesk](https://github.com/sreevarshan-xenoz/Pocketdesk)
    (the phone as a screen, keyboard and remote for this computer, KDE Connect
    features, no account) ships with FRIDAY OS: packaged into the ISO and the

@@ -26,6 +26,7 @@
 //!   friday-ctl cancel                  (cancel the goal in flight)
 //!   friday-ctl agent-hook claude|agy   (Claude Code's / agy's permission hook)
 //!   friday-ctl agent-hooks on|off|status (FRIDAY in your own agent sessions)
+//!   friday-ctl agent-held [--json] (the last 20 steps the agent firewall held)
 //!   friday-ctl context screen          (interactive consent)
 //!   friday-ctl context screen --yes    (consent already collected by the shell panel)
 //!   friday-ctl context screen --yes --ask "what does this error mean?"
@@ -2020,6 +2021,9 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("agent-allow") {
         return agent_allow(&raw[1..]);
     }
+    if raw.first().map(String::as_str) == Some("agent-held") {
+        return agent_held(&raw[1..]);
+    }
     // A selection that is a JWT, a timestamp, a colour, base64, JSON, a cron
     // line or percent-encoded text, read here with no model:
     // `friday-ctl transform [--check]` (the text on stdin; --check prints just
@@ -2379,6 +2383,35 @@ async fn main() -> std::process::ExitCode {
             friday_mobile::ledger::report_in(dir, days, chrono::Local::now().timestamp())
         );
         return std::process::ExitCode::SUCCESS;
+    }
+    // `friday autonomy classes [reset <class>|all]`: earned trust per class.
+    if raw.first().map(String::as_str) == Some("autonomy-classes") {
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        let cfg = friday_mobile::features::config_dir();
+        let now = chrono::Local::now().timestamp();
+        return match raw.get(1).map(String::as_str) {
+            None => {
+                println!("{}", friday_mobile::earned_trust::report(dir, &cfg, now));
+                std::process::ExitCode::SUCCESS
+            }
+            Some("reset") if raw.len() == 3 => {
+                match friday_mobile::earned_trust::reset(dir, &cfg, &raw[2], now) {
+                    Ok(m) => {
+                        println!("{m}");
+                        std::process::ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::ExitCode::FAILURE
+                    }
+                }
+            }
+            _ => {
+                eprintln!("Usage: friday autonomy classes [reset <class>|all]");
+                std::process::ExitCode::FAILURE
+            }
+        };
     }
     // Earned trust per action class, read-only: `trust`.
     if raw.first().map(String::as_str) == Some("trust") {
@@ -3633,6 +3666,31 @@ fn agent_allow(args: &[String]) -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// `friday-ctl agent-held [--json]`: the last 20 steps the agent firewall held
+/// (secrets masked), newest first. Only the newest can be let through.
+fn agent_held(args: &[String]) -> std::process::ExitCode {
+    let held = friday_mobile::agent_allow::held_json(&friday_mobile::agent_runs::runs_dir(), 20);
+    if args.iter().any(|a| a == "--json") {
+        println!("{held}");
+        return std::process::ExitCode::SUCCESS;
+    }
+    let steps = held.as_array().cloned().unwrap_or_default();
+    if steps.is_empty() {
+        println!("Nothing has been held lately.");
+    }
+    for s in &steps {
+        let text = |k: &str| s[k].as_str().unwrap_or("").to_string();
+        println!(
+            "{}  {}: {} ({})",
+            s["ts"],
+            text("agent"),
+            text("command"),
+            text("why")
+        );
+    }
+    std::process::ExitCode::SUCCESS
 }
 
 /// `friday-ctl agent-hooks on|off|status`: FRIDAY in the person's own agent

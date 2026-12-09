@@ -1448,6 +1448,24 @@ internal sealed partial class SettingsWindow : FluentWindow
             yield return Pair(EgressLog.FormatLocalTime(a.Ts), ActionLog.Describe(a));
     }
 
+    private UIElement AgentFirewallStrictSwitch(string title, IReadOnlyDictionary<string, string> env)
+    {
+        var flag = AppSettings.AgentFirewallStrictFlag(_install.Paths);
+        return Switch(title, "Off unless you turn it on.", File.Exists(flag) && AppSettings.FeatureOn(env, AppSettings.AgentFirewallStrict), on =>
+        {
+            if (on)
+            {
+                Directory.CreateDirectory(_install.Paths.ConfigDir);
+                File.WriteAllText(flag, "");
+            }
+            else if (File.Exists(flag))
+            {
+                File.Delete(flag);
+            }
+            ChangeEnv(e => AppSettings.WithFeature(e, AppSettings.AgentFirewallStrict, true), restart: false);
+        });
+    }
+
     private IEnumerable<UIElement> Agents()
     {
         var env = EnvFile.Load(_install.Paths.EnvFile);
@@ -1470,6 +1488,24 @@ internal sealed partial class SettingsWindow : FluentWindow
             on => ChangeEnv(e => EnvFile.WithSetting(e, AppSettings.AgentWorktree, on ? "1" : null)));
 
         yield return AgentHooksSwitch();
+
+        yield return Caption("Agent firewall");
+        yield return Switch(
+            "Agent firewall",
+            "A coding agent running on its own still stops for you before something FRIDAY never runs, or anything that reads or sends your keys and passwords.",
+            AppSettings.FeatureOn(env, "agent-firewall"),
+            on => ChangeEnv(e => AppSettings.WithFeature(e, "agent-firewall", on), restart: false));
+        yield return AgentFirewallStrictSwitch(
+            "Strict mode: also holds a command run as another user, a script piped in from the internet, and changes to your login files and to what an agent may do",
+            env);
+        yield return Caption("Held lately");
+        yield return Note("Secrets are hidden. Only the newest step can be let through; the agent then tries it again.");
+        var heldList = new StackPanel();
+        yield return heldList;
+        yield return Caption("Always allowed");
+        var rulesList = new StackPanel();
+        yield return rulesList;
+        LoadHeldAndRules(heldList, rulesList);
 
         if (AppSettings.FeatureOn(env, "activity"))
             yield return Row(Pill("Everything running…", SymbolRegular.TaskListLtr24), ShowActivity);
@@ -1510,6 +1546,69 @@ internal sealed partial class SettingsWindow : FluentWindow
         }
     }
 
+    /// <summary>Fills the held-steps and allow-rules lists from friday-ctl (once per page load, and again after each button).</summary>
+    private void LoadHeldAndRules(StackPanel held, StackPanel rules)
+    {
+        _ = Task.Run(async () =>
+        {
+            var (_, heldJson) = await Ctl.RunAsync(_install, ["agent-held", "--json"], TimeSpan.FromSeconds(10));
+            var (_, ruleText) = await Ctl.RunAsync(_install, ["agent-allow", "--list"], TimeSpan.FromSeconds(10));
+            var steps = AgentHeld.ParseHeld(heldJson);
+            var list = AgentHeld.ParseRules(ruleText);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                held.Children.Clear();
+                if (steps.Count == 0)
+                    held.Children.Add(Pair("Held lately", "Nothing"));
+                for (var i = 0; i < steps.Count; i++)
+                {
+                    var step = steps[i];
+                    var buttons = new List<Button>();
+                    if (step.CanAllow(i))
+                    {
+                        var once = Pill("Allow once", SymbolRegular.Checkmark24);
+                        once.Click += (_, _) => AgentAllowCtl(["agent-allow"]);
+                        var always = Pill("Always allow", SymbolRegular.CheckmarkCircle24);
+                        always.Click += (_, _) => AgentAllowCtl(["agent-allow", "--always"]);
+                        buttons.Add(once);
+                        buttons.Add(always);
+                    }
+                    var when = DateTimeOffset.FromUnixTimeSeconds(step.Ts).ToLocalTime().ToString("g");
+                    var detail = $"{step.Agent} · {when} · it {step.Why}" + (step.Never ? " · FRIDAY never runs this, so it can't be allowed" : "");
+                    held.Children.Add(Card(step.Command.Length > 0 ? step.Command : "(not a command)", detail, false, [.. buttons]));
+                }
+                rules.Children.Clear();
+                if (list.Count == 0)
+                    rules.Children.Add(Pair("Rules", "None yet"));
+                foreach (var r in list)
+                {
+                    var remove = Pill("Remove", SymbolRegular.Delete24);
+                    var number = r.Number;
+                    remove.Click += (_, _) => AgentAllowCtl(["agent-allow", "--remove", number.ToString()]);
+                    rules.Children.Add(Card(r.Rule, "", false, remove));
+                }
+            });
+        });
+    }
+
+    /// <summary>Runs one friday-ctl allow command, says what it printed, and reloads the page.</summary>
+    private async void AgentAllowCtl(string[] args)
+    {
+        try
+        {
+            var (ok, output) = await Ctl.RunAsync(_install, args, TimeSpan.FromSeconds(10));
+            if (ok)
+                Said(output.Trim());
+            else
+                MessageBox.Show(this, output.Trim(), "FRIDAY", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(this, e.Message, "FRIDAY", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        Show("Agents", animate: false);
+    }
+
     /// <summary>Brings a run's separate changes in ("accept") or drops them ("discard"), then says what happened.</summary>
     private async void AgentWorktreeCtl(string id, string verb)
     {
@@ -1545,6 +1644,16 @@ internal sealed partial class SettingsWindow : FluentWindow
         toggle.Checked += (_, _) =>
         {
             if (_updatingHooks) return;
+            var sure = MessageBox.Show(this,
+                "Turning this on adds FRIDAY's entry to Claude Code's settings file and agy's hooks file. Everything else in them stays as it is, and turning it off takes the entry out.\n\nTurn it on?",
+                "FRIDAY", MessageBoxButton.OKCancel, MessageBoxImage.Question);
+            if (sure != MessageBoxResult.OK)
+            {
+                _updatingHooks = true;
+                toggle.IsChecked = false;
+                _updatingHooks = false;
+                return;
+            }
             SetAgentHooks(toggle, true);
         };
         toggle.Unchecked += (_, _) =>

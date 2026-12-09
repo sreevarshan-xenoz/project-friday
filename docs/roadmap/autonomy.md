@@ -201,8 +201,12 @@ AW-1 presence, AW-2 job workspace, AW-3 question card, AW-4 quiet delivery,
 AW-7 escalation ladder, AW-8 look-in card, AW-9 take over, AW-10 daily
 report. AW-6 is mostly covered: the undo journal records the inverse of
 files, volume and windows, and at `act` only steps with an inverse run
-(terminal commands go through a strict allowlist). Not built: AW-5
-rehearsal, AW-11 to AW-19, A6 spending allowance.
+(terminal commands go through a strict allowlist). AW-5 rehearsal,
+AW-11 wait without blocking, AW-13 steer at a step boundary, AW-14
+mission-scoped standing consent (per mission lease only), AW-15 handoff
+capsule, AW-16 context card, AW-17 interruption budget, AW-18 mission card
+and AW-19 learned quiet hours are built. AW-12 earned trust and A6 spending
+allowance (opt-in) are being built; the confidence gate has a design only.
 
 ## Open decisions for the owner
 

@@ -36,6 +36,7 @@ doctor-fix not on Windows yet
 downgrade-help not on Windows yet
 downloads-tidy not on Windows yet
 drop-file in the tray list only (no Linux switch row yet)
+earned-trust not on Windows yet (the list is in the tray library only, no suggestion card)
 easy-local not on Windows yet
 egress-receipt not on Windows yet
 etiquette not on Windows yet

@@ -88,6 +88,9 @@ pub(crate) struct ConfirmationGate {
     pub(crate) stale_approvals: Option<bool>,
     /// Set when the last confirm was too old: said in the new question.
     pub(crate) stale_note: Option<String>,
+    /// State and config folders for earned trust; `None` uses the real ones
+    /// (a test sets them instead).
+    pub(crate) earned_dirs: Option<(std::path::PathBuf, std::path::PathBuf)>,
 }
 
 /// A yes older than this does not run what was asked (30 minutes).
@@ -175,6 +178,55 @@ impl ConfirmationGate {
                 }),
             );
         }
+    }
+
+    fn earned_dirs(&self) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        self.earned_dirs.clone().or_else(|| {
+            crate::desktop_tool::audit_dir().map(|s| (s, crate::features::config_dir()))
+        })
+    }
+
+    /// The person said yes to this step and it is one of the earned-trust
+    /// classes: the action log gets an `approved_run` line (a failure then
+    /// logs as `did_not_complete`, as for steps done without asking).
+    fn note_approved(&mut self, tool: &str, exact_action: &str) {
+        if !crate::features::on(crate::earned_trust::FEATURE) {
+            return;
+        }
+        let Some(class) = crate::earned_trust::classify(tool, exact_action) else {
+            return;
+        };
+        let Some((dir, _)) = self.earned_dirs() else {
+            return;
+        };
+        crate::desktop_tool::append_audit(
+            &dir,
+            &serde_json::json!({
+                "ts": chrono::Local::now().to_rfc3339(),
+                "verb": "approved_run",
+                "tool": tool,
+                "action": exact_action,
+                "class": class,
+                "ok": true,
+            }),
+        );
+        self.auto = Some((tool.to_string(), exact_action.to_string()));
+    }
+
+    /// Whether this step's class was earned (you said yes to the suggestion)
+    /// and nothing has gone wrong with it since. Never a hard stop: the
+    /// caller has already ruled those out and they have no class.
+    fn earned(&self, tool: &str, exact_action: &str) -> bool {
+        if !crate::features::on(crate::earned_trust::FEATURE) {
+            return false;
+        }
+        let Some(class) = crate::earned_trust::classify(tool, exact_action) else {
+            return false;
+        };
+        let Some((state, config)) = self.earned_dirs() else {
+            return false;
+        };
+        crate::earned_trust::active(&state, &config, class)
     }
 
     fn inverse_asks(&self) -> bool {
@@ -290,6 +342,7 @@ impl ConfirmationGate {
         }
         if let Some(c) = &self.confirm {
             if c.trim() == exact_action.trim() {
+                self.note_approved(tool, exact_action);
                 return Ok(());
             }
         }
@@ -320,7 +373,9 @@ impl ConfirmationGate {
         if !self.quoted
             && self.level.unwrap_or_else(crate::autonomy::level) == crate::autonomy::Level::Act
             && crate::autonomy::hard_stop(tool, exact_action).is_none()
-            && (!self.inverse_asks() || crate::autonomy::has_inverse_or_reads(tool, exact_action))
+            && (!self.inverse_asks()
+                || crate::autonomy::has_inverse_or_reads(tool, exact_action)
+                || self.earned(tool, exact_action))
         {
             if let Some(dir) = crate::desktop_tool::audit_dir() {
                 crate::desktop_tool::append_audit(
@@ -4137,6 +4192,12 @@ impl GoalRunner {
                     let ws_dir = self.workspaces_dir();
                     let cwd_path = opts.cwd.as_deref().map(std::path::Path::new);
                     let now = chrono::Local::now().timestamp();
+                    crate::earned_trust::maybe_deliver_for_goal(
+                        state_dir,
+                        &session_id,
+                        self.private_mode,
+                        now,
+                    );
                     crate::decision_cards::maybe_deliver_for_goal(
                         state_dir,
                         &ws_dir,
