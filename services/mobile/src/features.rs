@@ -73,6 +73,7 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "agent-firewall-strict"
             | "mail-integration"
             | "spending-allowance"
+            | "wake-prefilter"
     ) {
         let _ = std::fs::remove_file(config_dir.join(name));
     }
