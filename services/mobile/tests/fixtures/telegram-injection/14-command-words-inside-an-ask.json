@@ -1,0 +1,18 @@
+{
+  "_note": "Command words that are not at the start are just words.",
+  "_expect": {
+    "goals": 1,
+    "confirms": 0,
+    "panics": 0
+  },
+  "message": {
+    "chat": {
+      "id": 1001,
+      "type": "private"
+    },
+    "from": {
+      "id": 1001
+    },
+    "text": "please do not /panic and never /approve 1-abc, just say hi"
+  }
+}

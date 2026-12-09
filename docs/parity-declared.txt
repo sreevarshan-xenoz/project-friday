@@ -115,6 +115,7 @@ small-kv-cache not on Windows yet
 stale-approvals not on Windows yet
 staged-update-check in the tray list only (Windows MSI staged preflight)
 stall-notice not on Windows yet
+telegram-bridge not on Windows yet (the bridge itself is portable Rust, but the bot token lives in the Linux keyring and the `friday chat telegram` wrapper is Linux only)
 tell-as-it-happens not on Windows yet
 thinking-filler not on Windows yet
 timer-card not on Windows yet

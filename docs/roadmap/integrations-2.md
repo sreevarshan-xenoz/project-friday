@@ -99,6 +99,8 @@ ours and no token of ours.
 
 ## 4. Chat bridge: Telegram first, then Slack and Discord (M)
 
+Telegram is built (see the build order below); Slack and Discord are not.
+
 - **Telegram**: an owner-only bot you create yourself (the token goes in the keyring
   and the bot answers one chat id only, the one you paired by a code shown on the
   desktop). From it you can ask FRIDAY, approve or deny a pending hard stop, get the
@@ -135,7 +137,7 @@ ours and no token of ours.
    GitLab reads and drafts), with an injection corpus.
 2. Obsidian vault reader and new-note creation, with the private-folder rules.
 3. Calendar write over CalDAV with undo, then contacts.
-4. Telegram owner bridge (pairing, ask, approve, panic, daily report).
+4. Telegram owner bridge (pairing, ask, approve, panic, daily report). **Built**: `chat_bridge.rs` (the core), `chat_telegram.rs` (the provider), `chat_run.rs` (setup commands, supervisor), the `telegram-bridge` switch, an injection corpus; tested against a fake Bot API, not yet a real bot.
 5. Notion MCP safety wrapper.
 6. Slack and Discord reads through bot tokens; Google and Microsoft calendars with
    the person's own client.
