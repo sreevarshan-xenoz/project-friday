@@ -120,9 +120,9 @@ timeline (#262). Checked live in the FRIDAY OS VM: save and restore
 (windows back on their workspaces, the floating one in place, the editor on
 its file, 0.08 s, no duplicates), and the autosave save from systemd without
 Hyprland's environment. Owed on real hardware: the whole N1 test after a
-reboot, and the project in front (the VM gives no window focus). Not yet:
-browser tabs (the browser's own session restore for now), GUI editors' open
-files, niri.
+reboot, and the project in front (the VM gives no window focus). Browser tabs
+come back with the workspace (`workspace.rs`, tested); GUI editors' open
+files and niri are still not there.
 
 Two outside audits of v0.7.1 (2026-11-21) led to #277 and its follow-up:
 resume asks get the timeline and thoughts, a named project never gets

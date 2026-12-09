@@ -316,6 +316,7 @@ public static class AppSettings
         ("hotkey-recovery", "When another program owns a FRIDAY key, a notice says so and Settings lets you pick another one"),
         ("agent-firewall", "A coding agent running on its own still stops for you before something FRIDAY never runs, or your keys and passwords"),
         ("agent-firewall-strict", "Stricter agent firewall: also holds an admin command, a script run from the internet, startup files and agents' own settings (off until you turn it on)"),
+        ("spending-allowance", "A spending allowance: FRIDAY may pay a known one-off purchase inside the limits you set without asking (off until you turn it on; signing up, subscriptions and anything over the limit always ask; no payment provider is connected yet)"),
         ("reply-in-os-language", "Answers come back in the language you asked in, or your OS locale's language when that is unclear and not English"),
         ("wrong-retry-button", "After \"That was wrong\" on an answer, offer a \"Try a better model\" button to ask a stronger model the same way"),
         ("simple-mode", "Simple mode: plain-language answers without coding-agent, MCP, mission or trace surfaces (off until you turn it on)"),
@@ -338,6 +339,11 @@ public static class AppSettings
 
     /// <summary>The strict agent firewall switch: off until its flag file exists in the config folder (the daemon reads that file).</summary>
     public const string AgentFirewallStrict = "agent-firewall-strict";
+
+    /// <summary>The spending allowance switch: off until its flag file exists (the daemon reads it; limits are set with friday spending).</summary>
+    public const string SpendingAllowance = "spending-allowance";
+
+    public static string SpendingAllowanceFlag(Paths p) => Path.Combine(p.ConfigDir, SpendingAllowance);
 
     public static string AgentFirewallStrictFlag(Paths p) => Path.Combine(p.ConfigDir, AgentFirewallStrict);
 

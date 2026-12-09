@@ -22,7 +22,7 @@ ipcwait() { local want="$1" i; shift; IPCGOT=""; for i in $(seq 40); do IPCGOT=$
 # A stand-in friday for the shell: the app-bundles switch is on while
 # $W/bundles-on exists (the tour then offers app bundles).
 mkdir -p "$W/bin"
-printf '#!/bin/sh\n[ "$*" = "feature app-bundles status" ] && { [ -e "%s/bundles-on" ] && echo "app-bundles: on" || echo "app-bundles: off"; }\nexit 0\n' "$W" >"$W/bin/friday"
+printf '#!/bin/sh\n[ "$*" = "feature app-bundles status" ] && { [ -e "%s/bundles-on" ] && echo "app-bundles: on" || echo "app-bundles: off"; }\n[ "$*" = "agents held --json" ] && cat "%s/held.json"\n[ "$*" = "agents allow --list" ] && echo "1  git push origin *"\nexit 0\n' "$W" "$W" >"$W/bin/friday"
 chmod +x "$W/bin/friday"; export PATH="$W/bin:$PATH"
 chmod 700 "$XDG_RUNTIME_DIR"
 
@@ -231,7 +231,11 @@ timeout 10 qs -p "$FS" ipc call settings open Privacy >/dev/null 2>&1 || true
 sleep 1; grim "$W/friday-settings-privacy.png" 2>/dev/null || true
 timeout 10 qs -p "$FS" ipc call settings open Permissions >/dev/null 2>&1 || true
 sleep 2; grim "$W/friday-settings-permissions.png" 2>/dev/null || true
-for p in Home AI Permissions Privacy Appearance Memory Activity Health; do
+# The Agents page, with one held step and one rule (the stand-in friday answers both).
+printf '%s\n' '[{"ts":1700000000,"agent":"Claude Code","folder":"/w/site","command":"sudo apt install jq","why":"runs a command as another user","keys":false,"never":false}]' >"$W/held.json"
+timeout 10 qs -p "$FS" ipc call settings open Agents >/dev/null 2>&1 || true
+sleep 3; grim "$W/friday-settings-agents.png" 2>/dev/null || true
+for p in Home AI Permissions Privacy Agents Appearance Memory Activity Health; do
   timeout 10 qs -p "$FS" ipc call settings open "$p" >/dev/null 2>&1 || true
   sleep 0.5
   [[ "$(timeout 10 qs -p "$FS" ipc call settings page 2>/dev/null)" == "$p" ]] || fail "FRIDAY Settings page $p did not open"

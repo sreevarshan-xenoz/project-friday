@@ -43,6 +43,20 @@ ColumnLayout {
     font.pixelSize: Theme.fontS + 1
   }
 
+  // Kinds of step that went well; FRIDAY offers (never decides) to stop asking about them.
+  Cmd { id: classesStatus; args: ["autonomy", "classes"] }
+  Cmd { id: classesReset; args: ["autonomy", "classes", "reset", "all"]; onFinished: classesStatus.run() }
+  Label { text: "Kinds of step it may do without asking"; font.weight: Font.DemiBold }
+  Label {
+    Layout.fillWidth: true
+    text: classesStatus.output
+    wrapMode: Text.Wrap
+    elide: Text.ElideNone
+    color: Theme.subtext
+    font.pixelSize: Theme.fontS + 1
+  }
+  Chip { text: classesReset.running ? "Resetting…" : "Ask first for all of them again"; onClicked: classesReset.run() }
+
   Toggle {
     title: "Stop everything (panic)"
     detail: "Stops agents, standing tasks, voice, screen recall, clips and captions at once, and keeps them off until you turn this off. Also on Super+Ctrl+Shift+Escape."
@@ -80,7 +94,7 @@ ColumnLayout {
   Cmd { id: phoneStatus; args: ["phone", "status"] }
   Cmd { id: phoneOn; args: ["phone", "on", "--yes"]; onFinished: phoneStatus.run() }
   Cmd { id: phoneOff; args: ["phone", "off"]; onFinished: phoneStatus.run() }
-  Component.onCompleted: { phoneStatus.run(); faceStatus.run(); helperStatus.run(); autonomyStatus.run(); }
+  Component.onCompleted: { phoneStatus.run(); faceStatus.run(); helperStatus.run(); autonomyStatus.run(); classesStatus.run(); }
   Label {
     Layout.fillWidth: true
     text: phoneStatus.output !== "" ? phoneStatus.output : "Checking…"

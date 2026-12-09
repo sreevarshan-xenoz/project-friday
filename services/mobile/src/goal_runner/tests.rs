@@ -5343,3 +5343,171 @@ async fn scheduled_mission_halts_at_max_tokens_and_ignores_unset_or_switch_off()
     assert_eq!(ev.kind, "goal.completed", "{:?}", ev.payload);
     assert_eq!(unset_ans.prompts.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn spending_allowance_gate_off_asks_on_pays_within_limit_and_asks_otherwise() {
+    use crate::spending::{purchase_from_command, Config, FakeProvider};
+    let dir = std::env::temp_dir().join(format!("friday-spend-gate-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = Config {
+        currency: "USD".into(),
+        task_limit: 2000,
+        month_limit: 10000,
+    };
+    let fake = FakeProvider {
+        paid: Default::default(),
+        reference: "ref-1".into(),
+    };
+    let run = |gate: &mut ConfirmationGate, cmd: &str, cfg: Option<&Config>| {
+        let p = purchase_from_command(cmd).expect("a purchase");
+        gate.check_purchase_with(cmd, &p, Some(&dir), cfg, "goal-1", &fake)
+    };
+    let pay = "stripe pay --amount 5.00 --currency usd --merchant Acme";
+    // The allowance off: asks, exactly as a hard stop did before.
+    let mut gate = ConfirmationGate::default();
+    assert!(run(&mut gate, pay, None).is_err());
+    assert!(gate.pending.is_some());
+    assert!(fake.paid.borrow().is_empty());
+    // On and within the limit: paid by the provider, in the ledger, no ask.
+    let mut gate = ConfirmationGate::default();
+    assert!(matches!(run(&mut gate, pay, Some(&cfg)), Ok(Some(_))));
+    assert!(gate.pending.is_none());
+    assert_eq!(*fake.paid.borrow(), vec![500]);
+    let log = std::fs::read_to_string(dir.join(crate::action_log::FILE)).unwrap();
+    assert!(log.contains("\"amount_minor\":500") && log.contains("goal-1"));
+    // Over the limit asks.
+    let mut gate = ConfirmationGate::default();
+    let big = "stripe pay --amount 99.00 --currency usd";
+    assert!(run(&mut gate, big, Some(&cfg)).is_err());
+    assert!(gate.pending.is_some());
+    // A subscription asks even inside the limit.
+    let mut gate = ConfirmationGate::default();
+    let sub = "stripe charge --amount 1.00 --currency usd --plan pro";
+    assert!(run(&mut gate, sub, Some(&cfg)).is_err());
+    assert!(gate.pending.is_some());
+    // Private mode, quoted text, ask-all and a standing task always ask.
+    for mut gate in [
+        ConfirmationGate {
+            private_mode: true,
+            ..Default::default()
+        },
+        ConfirmationGate {
+            quoted: true,
+            ..Default::default()
+        },
+        ConfirmationGate {
+            level: Some(crate::autonomy::Level::AskAll),
+            ..Default::default()
+        },
+    ] {
+        assert!(run(&mut gate, pay, Some(&cfg)).is_err());
+        assert!(gate.pending.is_some());
+    }
+    assert_eq!(fake.paid.borrow().len(), 1, "only the first one paid");
+    // The person's own yes runs the step as usual (nothing paid by FRIDAY).
+    let mut gate = ConfirmationGate {
+        confirm: Some(pay.into()),
+        ..Default::default()
+    };
+    assert!(matches!(run(&mut gate, pay, Some(&cfg)), Ok(None)));
+    assert_eq!(fake.paid.borrow().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_other_hard_stops_are_unchanged_by_the_spending_allowance() {
+    // Sending, deleting and installing never reach the spend path.
+    for cmd in [
+        "mail -s hi a@example.com",
+        "rm -rf build",
+        "sudo pacman -S x",
+        "pip install x",
+    ] {
+        assert!(
+            crate::spending::purchase_from_command(cmd).is_none(),
+            "{cmd}"
+        );
+        assert!(
+            crate::autonomy::hard_stop("terminal", cmd).is_some(),
+            "{cmd}"
+        );
+        let mut gate = ConfirmationGate::default();
+        assert!(gate.check_or_record("terminal", cmd).is_err(), "{cmd}");
+    }
+    assert!(
+        crate::autonomy::hard_stop("terminal", "stripe pay --amount 5 --currency usd").is_some()
+    );
+}
+
+#[test]
+fn an_earned_class_runs_without_asking_and_the_rest_still_ask() {
+    use crate::autonomy::Level;
+    let base = std::env::temp_dir().join(format!("friday-earned-gate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (state, config) = (base.join("state"), base.join("config"));
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    // Earned: sound and display. A hard stop written by hand does nothing.
+    std::fs::write(
+        crate::earned_trust::conf_file(&config),
+        "sound-display 1\nterminal 1\ndesktop 1\nsudo 1\n",
+    )
+    .unwrap();
+    let gate = |quoted: bool| ConfirmationGate {
+        level: Some(Level::Act),
+        inverse_asks: Some(true),
+        quoted,
+        earned_dirs: Some((state.clone(), config.clone())),
+        ..Default::default()
+    };
+    // The earned class goes ahead, and the log says it was done unasked.
+    assert!(gate(false)
+        .check_or_record("desktop", "desktop volume {\"level\":30}")
+        .is_ok());
+    // A class that is not earned asks.
+    assert!(gate(false)
+        .check_or_record("desktop", "desktop focus_window {\"target\":\"kitty\"}")
+        .is_err());
+    // Quoted text from outside still asks.
+    assert!(gate(true)
+        .check_or_record("desktop", "desktop volume {\"level\":30}")
+        .is_err());
+    // Every hard stop asks.
+    for (tool, action) in [
+        ("terminal", "rm -rf build"),
+        ("terminal", "sudo pacman -S foo"),
+        ("terminal", "git push origin main"),
+        ("desktop", "desktop close_window {\"target\":\"kitty\"}"),
+        ("desktop", "desktop ui_type_text {\"text\":\"hi\"}"),
+        ("filesystem.write", "overwrite /etc/hosts"),
+        ("pay", "buy"),
+    ] {
+        assert!(
+            gate(false).check_or_record(tool, action).is_err(),
+            "{tool} {action}"
+        );
+    }
+    // A failure after it was earned drops the class: it asks again.
+    let line = serde_json::json!({
+        "ts": chrono::Local::now().to_rfc3339(),
+        "verb": "did_not_complete",
+        "tool": "desktop",
+        "action": "desktop volume {\"level\":30}",
+        "ok": false,
+    });
+    crate::action_log::append(&state, &line);
+    assert!(gate(false)
+        .check_or_record("desktop", "desktop volume {\"level\":30}")
+        .is_err());
+    // A yes to a question of an eligible class is a clean run in the log.
+    let mut g = gate(false);
+    g.confirm = Some("desktop brightness {\"level\":50}".into());
+    assert!(g
+        .check_or_record("desktop", "desktop brightness {\"level\":50}")
+        .is_ok());
+    let log = std::fs::read_to_string(state.join(crate::action_log::FILE)).unwrap();
+    assert!(log
+        .lines()
+        .any(|l| l.contains("approved_run") && l.contains("sound-display")));
+    let _ = std::fs::remove_dir_all(&base);
+}

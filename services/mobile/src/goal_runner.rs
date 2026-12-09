@@ -88,6 +88,9 @@ pub(crate) struct ConfirmationGate {
     pub(crate) stale_approvals: Option<bool>,
     /// Set when the last confirm was too old: said in the new question.
     pub(crate) stale_note: Option<String>,
+    /// State and config folders for earned trust; `None` uses the real ones
+    /// (a test sets them instead).
+    pub(crate) earned_dirs: Option<(std::path::PathBuf, std::path::PathBuf)>,
 }
 
 /// A yes older than this does not run what was asked (30 minutes).
@@ -177,6 +180,55 @@ impl ConfirmationGate {
         }
     }
 
+    fn earned_dirs(&self) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        self.earned_dirs.clone().or_else(|| {
+            crate::desktop_tool::audit_dir().map(|s| (s, crate::features::config_dir()))
+        })
+    }
+
+    /// The person said yes to this step and it is one of the earned-trust
+    /// classes: the action log gets an `approved_run` line (a failure then
+    /// logs as `did_not_complete`, as for steps done without asking).
+    fn note_approved(&mut self, tool: &str, exact_action: &str) {
+        if !crate::features::on(crate::earned_trust::FEATURE) {
+            return;
+        }
+        let Some(class) = crate::earned_trust::classify(tool, exact_action) else {
+            return;
+        };
+        let Some((dir, _)) = self.earned_dirs() else {
+            return;
+        };
+        crate::desktop_tool::append_audit(
+            &dir,
+            &serde_json::json!({
+                "ts": chrono::Local::now().to_rfc3339(),
+                "verb": "approved_run",
+                "tool": tool,
+                "action": exact_action,
+                "class": class,
+                "ok": true,
+            }),
+        );
+        self.auto = Some((tool.to_string(), exact_action.to_string()));
+    }
+
+    /// Whether this step's class was earned (you said yes to the suggestion)
+    /// and nothing has gone wrong with it since. Never a hard stop: the
+    /// caller has already ruled those out and they have no class.
+    fn earned(&self, tool: &str, exact_action: &str) -> bool {
+        if !crate::features::on(crate::earned_trust::FEATURE) {
+            return false;
+        }
+        let Some(class) = crate::earned_trust::classify(tool, exact_action) else {
+            return false;
+        };
+        let Some((state, config)) = self.earned_dirs() else {
+            return false;
+        };
+        crate::earned_trust::active(&state, &config, class)
+    }
+
     fn inverse_asks(&self) -> bool {
         self.inverse_asks
             .unwrap_or_else(|| crate::features::on("no-inverse-asks"))
@@ -200,6 +252,81 @@ impl ConfirmationGate {
         self.check_or_record_with_stop(tool, exact_action, preview, stop)
     }
 
+    /// A purchase in a step: with the spending allowance on and the purchase
+    /// inside it, pays through the provider and returns what was paid (the
+    /// step then does not run its own command). Anything else asks as before.
+    /// Never with private mode, text from outside, a standing task, or
+    /// `ask-all`; the person's own yes (`confirm`) runs the step as usual.
+    pub(crate) fn check_purchase(
+        &mut self,
+        exact_action: &str,
+    ) -> Result<Option<String>, ToolResult> {
+        let Some(purchase) = crate::spending::purchase_from_command(exact_action) else {
+            return Ok(None);
+        };
+        let dir = crate::desktop_tool::audit_dir();
+        let cfg = dir.as_deref().and_then(crate::spending::active_config);
+        let goal = friday_intelligence::current_egress_context()
+            .goal_id
+            .unwrap_or_default();
+        self.check_purchase_with(
+            exact_action,
+            &purchase,
+            dir.as_deref(),
+            cfg.as_ref(),
+            &goal,
+            &crate::spending::NoProvider,
+        )
+    }
+
+    pub(crate) fn check_purchase_with(
+        &mut self,
+        exact_action: &str,
+        purchase: &crate::spending::Purchase,
+        dir: Option<&std::path::Path>,
+        cfg: Option<&crate::spending::Config>,
+        goal: &str,
+        provider: &dyn crate::spending::PaymentProvider,
+    ) -> Result<Option<String>, ToolResult> {
+        if self.confirm.as_deref().map(str::trim) == Some(exact_action.trim()) {
+            return Ok(None);
+        }
+        let private = self.private_mode
+            || std::env::var("FRIDAY_PRIVATE")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let level = self.level.unwrap_or_else(crate::autonomy::level);
+        let reason = match dir {
+            _ if private => "private mode always asks".to_string(),
+            _ if self.quoted => "the task carries text from outside".to_string(),
+            _ if self.scheduled => "a standing task never spends".to_string(),
+            _ if level == crate::autonomy::Level::AskAll => {
+                "you asked to be asked first".to_string()
+            }
+            Some(dir) => {
+                match crate::spending::try_pay(
+                    dir,
+                    cfg,
+                    purchase,
+                    goal,
+                    provider,
+                    chrono::Local::now(),
+                ) {
+                    crate::spending::Outcome::Paid(text) => return Ok(Some(text)),
+                    crate::spending::Outcome::Ask(why) => why,
+                }
+            }
+            None => "there is nowhere to record it".to_string(),
+        };
+        let stop = crate::stop_detail::for_tool_action("terminal", exact_action);
+        self.check_or_record_with_stop(
+            "terminal",
+            exact_action,
+            Some(format!("Spending: it asks because {reason}.")),
+            stop,
+        )
+        .map(|_| None)
+    }
+
     pub(crate) fn check_or_record_with_stop(
         &mut self,
         tool: &str,
@@ -215,6 +342,7 @@ impl ConfirmationGate {
         }
         if let Some(c) = &self.confirm {
             if c.trim() == exact_action.trim() {
+                self.note_approved(tool, exact_action);
                 return Ok(());
             }
         }
@@ -245,7 +373,9 @@ impl ConfirmationGate {
         if !self.quoted
             && self.level.unwrap_or_else(crate::autonomy::level) == crate::autonomy::Level::Act
             && crate::autonomy::hard_stop(tool, exact_action).is_none()
-            && (!self.inverse_asks() || crate::autonomy::has_inverse_or_reads(tool, exact_action))
+            && (!self.inverse_asks()
+                || crate::autonomy::has_inverse_or_reads(tool, exact_action)
+                || self.earned(tool, exact_action))
         {
             if let Some(dir) = crate::desktop_tool::audit_dir() {
                 crate::desktop_tool::append_audit(
@@ -416,6 +546,22 @@ impl Tool for TerminalCommandTool {
 
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
         let exact = command_from_instruction(&action.instruction);
+        // A purchase the spending allowance permits is paid by its provider,
+        // not run; one it does not permit asks like any hard stop.
+        let purchase = self.gate.lock().unwrap().check_purchase(&exact);
+        match purchase {
+            Ok(Some(paid)) => {
+                return ToolResult {
+                    success: true,
+                    output: paid,
+                    error: None,
+                    duration_ms: 0,
+                    metadata: json!({}),
+                }
+            }
+            Err(err) => return err,
+            Ok(None) => {}
+        }
         if let Err(err) = self
             .gate
             .lock()
@@ -4046,6 +4192,12 @@ impl GoalRunner {
                     let ws_dir = self.workspaces_dir();
                     let cwd_path = opts.cwd.as_deref().map(std::path::Path::new);
                     let now = chrono::Local::now().timestamp();
+                    crate::earned_trust::maybe_deliver_for_goal(
+                        state_dir,
+                        &session_id,
+                        self.private_mode,
+                        now,
+                    );
                     crate::decision_cards::maybe_deliver_for_goal(
                         state_dir,
                         &ws_dir,

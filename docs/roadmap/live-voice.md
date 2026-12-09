@@ -48,7 +48,7 @@ Chatterbox, Orpheus, NeuTTS and Qwen3-TTS need a GPU or several GB.
 
 ## Next, in order
 
-1. **The default voice.** Waiting for the owner's pick (samples sent).
+1. **The default voice.** Linnet is the default (`speech.rs`, PR #781).
 2. **Warm engine.** `ptts` is started per sentence (about 0.3 s to load 64 MB).
    Tried 2026-12-03 and **parked**: the `ptts` program has no server mode (text
    in, one WAV out), so a resident engine means linking the `ptts` library into
@@ -61,10 +61,10 @@ Chatterbox, Orpheus, NeuTTS and Qwen3-TTS need a GPU or several GB.
    again: measure the cold first-audio time here, ask Gradium for a `ptts
    serve` mode or a small C library (`ptts-ffi`), and keep the library out of
    the daemon (a separate small worker program).
-3. **Hear it think.** A short natural filler ("mm", "let me look") when a
-   model is slow, from a few clips made once at setup, off by default.
-4. **Barge-in.** Talk-over exists (echo cancelled microphone); tune the grace
-   so a cough or "mm-hm" does not cut FRIDAY off.
+3. **Hear it think.** Built as `thinking-filler`: a short "mm, checking" when
+   the first words take about 3 seconds, off until you turn it on.
+4. **Barge-in.** Built: talk-over with echo cancellation stops a spoken answer
+   and listens (`friday voice talk-over on`).
 5. **Turn taking.** A small end-of-turn model (Silero VAD plus a smart-turn
    check) so FRIDAY waits through a pause but not through a finished sentence.
 6. **Windows.** The same engine runs there (`ptts.exe`); the install, the pace

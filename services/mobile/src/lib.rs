@@ -45,6 +45,7 @@ pub mod disk_full;
 #[cfg(target_os = "linux")]
 pub mod disk_health;
 pub mod downgrade;
+pub mod earned_trust;
 pub mod egress_receipt;
 pub mod error;
 pub mod evidence_labels;
@@ -108,6 +109,7 @@ pub mod shell_state;
 pub mod show_me;
 pub mod slow;
 pub mod speech;
+pub mod spending;
 pub mod standing;
 pub mod stop_detail;
 pub mod system_tool;
