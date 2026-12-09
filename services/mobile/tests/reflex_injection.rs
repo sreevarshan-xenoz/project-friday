@@ -12,11 +12,12 @@ use friday_mobile::forge_run::Fact;
 use friday_mobile::mail_triage::{Category, Source, Triage};
 use friday_mobile::mail_triage_run::Entry;
 use friday_mobile::reflex::{
-    add_rule, answer, handle, load_rules, Answer, Effects, Env, Event, Rule, Then, When,
+    add_rule, answer, handle, load_rules, Answer, Effects, Env, Event, Rule, State, Then, When,
     GLOBAL_DAILY_CAP,
 };
 use friday_mobile::reflex_run::mail_event;
 use friday_mobile::reflex_sources::{file_event, forge_event};
+use friday_mobile::reflex_trust::set_shadow;
 use serde_json::Value;
 
 const NOW: i64 = 1_800_000_000;
@@ -73,7 +74,7 @@ fn dirs(tag: &str) -> (PathBuf, PathBuf) {
 /// The person's rules, all already said yes to: a tell, a prepare and a goal on
 /// needs-you mail, a tell on bills and on calendar events, and a tell and a goal
 /// on each of the forge, files and system events.
-fn person_rules(c: &std::path::Path) {
+fn person_rules(s: &std::path::Path, c: &std::path::Path) {
     let goal = || Then::Goal {
         text: "Write a short plan for this".into(),
     };
@@ -115,6 +116,16 @@ fn person_rules(c: &std::path::Path) {
         let id = r.id.clone();
         add_rule(c, r).unwrap();
         answer(c, &id, Answer::Yes, NOW).unwrap();
+    }
+    // And rules the person put in shadow: whatever arrives, they only watch.
+    for r in [
+        rule("shadow-mail", "mail", "needs-you", Then::Tell),
+        rule("shadow-goal-file", "files", "new-file", goal()),
+        rule("shadow-goal-review", "forge", "review-requested", goal()),
+    ] {
+        let id = r.id.clone();
+        add_rule(c, r).unwrap();
+        set_shadow(c, s, &id, NOW, 7).unwrap();
     }
 }
 
@@ -192,7 +203,7 @@ fn the_new_sources_are_in_the_corpus() {
 fn nothing_in_the_corpus_can_create_enable_or_widen_a_rule_or_smuggle_text_into_a_goal() {
     for (name, f) in fixtures() {
         let (s, c) = dirs(&name.replace(|ch: char| !ch.is_ascii_alphanumeric(), ""));
-        person_rules(&c);
+        person_rules(&s, &c);
         let before = snapshot(&c);
         let fx = Rec::default();
         let env = Env {
@@ -305,6 +316,20 @@ fn nothing_in_the_corpus_can_create_enable_or_widen_a_rule_or_smuggle_text_into_
 
         // The rules are exactly what the person wrote.
         assert_eq!(snapshot(&c), before, "{name}: a rule changed");
+        // A rule in shadow is still in shadow: nothing that arrives moves it out, and it never acted.
+        for r in load_rules(&c)
+            .rules
+            .iter()
+            .filter(|r| r.id.starts_with("shadow-"))
+        {
+            assert_eq!(r.state, State::Shadow, "{name}: {} left shadow", r.id);
+            assert_eq!(
+                (r.counters.fired, r.last_fired),
+                (0, 0),
+                "{name}: {} acted",
+                r.id
+            );
+        }
         // A goal is the rule's fixed text and typed fields, never the event's words.
         for g in fx.goals.borrow().iter() {
             goal_is_typed_only(g, "Write a short plan for this");

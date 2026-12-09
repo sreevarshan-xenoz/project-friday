@@ -273,6 +273,9 @@ pub struct Event {
     key: String,
     summary: String,
     ts: i64,
+    /// When the source saw the fact (not when the engine got the event): what
+    /// "how old is this" is measured from. Never after `ts`.
+    observed_at: i64,
     fields: BTreeMap<String, Value>,
 }
 
@@ -284,6 +287,9 @@ struct RawEvent {
     key: String,
     summary: String,
     ts: i64,
+    /// Missing in what an older FRIDAY wrote: then it is `ts`.
+    #[serde(default)]
+    observed_at: Option<i64>,
     #[serde(default)]
     fields: BTreeMap<String, Value>,
 }
@@ -291,7 +297,11 @@ struct RawEvent {
 impl TryFrom<RawEvent> for Event {
     type Error = String;
     fn try_from(r: RawEvent) -> Result<Self, String> {
-        Event::new(&r.source, &r.kind, &r.key, &r.summary, r.ts, r.fields)
+        let ev = Event::new(&r.source, &r.kind, &r.key, &r.summary, r.ts, r.fields)?;
+        match r.observed_at {
+            Some(at) => ev.observed(at),
+            None => Ok(ev),
+        }
     }
 }
 
@@ -347,8 +357,19 @@ impl Event {
             key: key.into(),
             summary: masked,
             ts,
+            observed_at: ts,
             fields: checked,
         })
+    }
+
+    /// Says when the source saw the fact, if that is not `ts` (a mail sorted
+    /// earlier, a crash the journal dated). Not after `ts`, and a real time.
+    pub fn observed(mut self, at: i64) -> Result<Event, String> {
+        if !(1..=self.ts).contains(&at) {
+            return Err("the observed time is not a real time before the event".into());
+        }
+        self.observed_at = at;
+        Ok(self)
     }
 
     /// Reads one event from JSON (a socket line, a spool line, a fixture).
@@ -370,6 +391,9 @@ impl Event {
     }
     pub fn ts(&self) -> i64 {
         self.ts
+    }
+    pub fn observed_at(&self) -> i64 {
+        self.observed_at
     }
     pub fn field(&self, name: &str) -> Option<&Value> {
         self.fields.get(name)
@@ -429,6 +453,10 @@ pub enum State {
     On,
     Never,
     Off,
+    /// Watching only: it never acts and never shows a card; each time it would
+    /// have reacted it writes a line in its shadow log (`reflex_trust.rs`).
+    /// Only the person's yes (or `friday reflex enable`) moves it out.
+    Shadow,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -470,6 +498,42 @@ pub struct Rule {
     /// Why it is paused, in a few words (shown by `friday reflex list`).
     #[serde(default)]
     pub note: String,
+    /// In `shadow`: the time the period ends (then one card asks).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub shadow_until: i64,
+    /// An event older than this is not acted on; 0 means the source's default
+    /// ([`default_max_age`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub max_age_secs: i64,
+    /// When the rule was added; 0 in a rule written by hand or by an older
+    /// FRIDAY (the landfill review starts its clock the first time it sees one).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub created_at: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+/// How old an event of this source may be before a rule leaves it alone: a
+/// calendar "starts soon" goes stale fast, a mail that needs you does not.
+pub fn default_max_age(source: &str) -> i64 {
+    match source {
+        "calendar" => 15 * 60,
+        "mail" => 24 * 3600,
+        "forge" => 2 * 3600,
+        _ => 10 * 60, // files, system
+    }
+}
+
+/// The age as people say it: "45s", "5m", "3h", "2d".
+pub fn age_text(secs: i64) -> String {
+    match secs.max(0) {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m", s / 60),
+        s if s < 86_400 => format!("{}h", s / 3600),
+        s => format!("{}d", s / 86_400),
+    }
 }
 
 fn plain(s: &str, max: usize) -> bool {
@@ -493,6 +557,9 @@ impl Rule {
             last_fired: 0,
             strikes: 0,
             note: String::new(),
+            shadow_until: 0,
+            max_age_secs: 0,
+            created_at: 0,
         }
     }
 
@@ -583,7 +650,22 @@ impl Rule {
                 self.id
             ));
         }
+        if self.max_age_secs != 0 && !(60..=30 * 86_400).contains(&self.max_age_secs) {
+            return Err(format!(
+                "rule {}: the maximum age is 1 minute to 30 days",
+                self.id
+            ));
+        }
         Ok(())
+    }
+
+    /// The oldest an event may be for this rule to act on it.
+    pub fn max_age(&self, ev: &Event) -> i64 {
+        if self.max_age_secs > 0 {
+            self.max_age_secs
+        } else {
+            default_max_age(&ev.source)
+        }
     }
 
     /// Whether the event is this rule's trigger. Plain code, no model.
@@ -873,6 +955,9 @@ pub trait Effects {
     fn tell(&self, rule: &Rule, text: &str);
     /// A goal run as an unattended standing task.
     fn goal(&self, rule: &Rule, goal: &str);
+    /// The review of rules that have not earned their place (remove, keep,
+    /// never ask about these). Nothing to do for a recorder that ignores it.
+    fn landfill(&self, _ids: &[String], _text: &str) {}
 }
 
 pub struct Env<'a> {
@@ -961,15 +1046,30 @@ fn handle_one(env: &Env, ev: &Event, fx: &dyn Effects) -> Handled {
         log_event(env, ev, &[], "stopped");
         return gated("stopped");
     }
+    let loaded = load_rules(env.config_dir);
     if env.private {
+        // Silent: what is kept is that some rule's kind of event came and
+        // private mode stopped it, with nothing of the event itself.
+        let hits: Vec<Decision> = loaded
+            .rules
+            .iter()
+            .filter(|r| r.matches(ev) && !matches!(r.state, State::Off | State::Never))
+            .map(|r| (r.id.clone(), "private", String::new()))
+            .collect();
+        log_decisions(env, None, &hits);
         return gated("private");
     }
-    let loaded = load_rules(env.config_dir);
     let matching: Vec<&Rule> = loaded
         .rules
         .iter()
         .filter(|r| r.matches(ev) && !matches!(r.state, State::Off | State::Never))
         .collect();
+    let all = |why: &'static str| -> Vec<Decision> {
+        matching
+            .iter()
+            .map(|r| (r.id.clone(), why, String::new()))
+            .collect()
+    };
     if !matching.is_empty() && crate::presence::hold_reason(env.state_dir, env.now).is_some() {
         with_store(env.state_dir, |s| {
             if !s.pending.iter().any(|p| p.dedupe_key() == ev.dedupe_key()) {
@@ -978,6 +1078,7 @@ fn handle_one(env: &Env, ev: &Event, fx: &dyn Effects) -> Handled {
                 s.pending.drain(..excess);
             }
         });
+        log_decisions(env, Some(ev), &all("quiet-delayed"));
         return gated("held");
     }
     let dupe = read_store(env.state_dir)
@@ -985,8 +1086,10 @@ fn handle_one(env: &Env, ev: &Event, fx: &dyn Effects) -> Handled {
         .get(&ev.dedupe_key())
         .is_some_and(|t| env.now - t < DEDUPE_SECS);
     if dupe {
+        log_decisions(env, Some(ev), &all("deduped"));
         return gated("duplicate");
     }
+    let age = (env.now - ev.observed_at).max(0);
     // Plan: what each matching rule would do, with the caps and the budget.
     let store = read_store(env.state_dir);
     let mut planned_global = store
@@ -995,11 +1098,31 @@ fn handle_one(env: &Env, ev: &Event, fx: &dyn Effects) -> Handled {
         .filter(|t| env.now - **t < 86_400)
         .count();
     let mut results: Vec<(String, String)> = Vec::new();
+    let mut details: BTreeMap<String, String> = BTreeMap::new();
     let mut plan: Vec<(Rule, Act)> = Vec::new();
     for r in matching {
         let skip = |why: &str| (r.id.clone(), why.to_string());
+        if r.state == State::Shadow {
+            // Watching only: never a card, never a reaction, no budget used.
+            if age > r.max_age(ev) {
+                results.push(skip("stale"));
+                continue;
+            }
+            match crate::reflex_trust::shadow_record(env, r, ev, age) {
+                Ok(would) => {
+                    details.insert(r.id.clone(), would);
+                    results.push(skip("shadow"));
+                }
+                Err(why) => results.push(skip(why)),
+            }
+            continue;
+        }
         if r.paused_until > env.now {
             results.push(skip("paused"));
+            continue;
+        }
+        if age > r.max_age(ev) {
+            results.push(skip("stale"));
             continue;
         }
         let act = if r.level == Level::Suggest {
@@ -1067,9 +1190,28 @@ fn handle_one(env: &Env, ev: &Event, fx: &dyn Effects) -> Handled {
         wal_done(env.state_dir, *id);
         results.push((r.id.clone(), word));
     }
-    log_event(env, ev, &results, "ok");
+    let stale_only = !results.is_empty() && results.iter().all(|(_, w)| w == "stale");
+    let gate = if stale_only {
+        format!("dropped: stale, {} old", age_text(age))
+    } else {
+        "ok".to_string()
+    };
+    log_event(env, ev, &results, &gate);
+    let ds: Vec<Decision> = results
+        .iter()
+        .map(|(id, word)| {
+            let (reason, detail) = reason_of(word);
+            let detail = match (reason, details.get(id)) {
+                ("stale", _) => format!("{} old", age_text(age)),
+                (_, Some(d)) => d.clone(),
+                _ => detail,
+            };
+            (id.clone(), reason, detail)
+        })
+        .collect();
+    log_decisions(env, Some(ev), &ds);
     Handled {
-        gate: None,
+        gate: stale_only.then_some("stale"),
         rules: results,
     }
 }
@@ -1085,7 +1227,7 @@ fn act_on(env: &Env, r: &Rule, act: Act, ev: &Event, fx: &dyn Effects) -> String
                 }
                 Ok(())
             });
-            fx.card(r, &card_text(r));
+            fx.card(r, &card_text(r, age_of(env, ev)));
             ledger(env, r, ev, "suggested this reaction and did nothing", None);
             "card".into()
         }
@@ -1132,14 +1274,18 @@ fn book(env: &Env, r: &Rule) {
 /// Does the reaction. Returns the word, what it did (for the ledger) and what
 /// it made, if anything.
 fn react(env: &Env, r: &Rule, ev: &Event, fx: &dyn Effects) -> (String, String, Option<String>) {
+    let old = old_note(age_of(env, ev));
     match &r.then {
         Then::Tell => {
-            fx.tell(r, &format!("{} ({})", ev.summary, r.why_line()));
+            fx.tell(r, &format!("{}{old} ({})", ev.summary, r.why_line()));
             ("told".into(), "told you".into(), None)
         }
         Then::Prepare { hook } => match run_hook(env.state_dir, hook, ev) {
             Ok(made) => {
-                fx.tell(r, &format!("Prepared: {} ({})", ev.summary, r.why_line()));
+                fx.tell(
+                    r,
+                    &format!("Prepared: {}{old} ({})", ev.summary, r.why_line()),
+                );
                 let did = format!("prepared with {hook}");
                 ("prepared".into(), did, made)
             }
@@ -1200,8 +1346,27 @@ fn run_hook(state_dir: &Path, hook: &str, ev: &Event) -> Result<Option<String>, 
     }
 }
 
-fn card_text(r: &Rule) -> String {
-    format!("{}. Yes, not now, or never for this?", r.why_line())
+/// How old the event is now, from when its source saw it.
+fn age_of(env: &Env, ev: &Event) -> i64 {
+    (env.now - ev.observed_at).max(0)
+}
+
+/// ", 3h old" when the event is over a minute old, else nothing.
+fn old_note(age: i64) -> String {
+    if age > 60 {
+        format!(", {} old", age_text(age))
+    } else {
+        String::new()
+    }
+}
+
+fn card_text(r: &Rule, age: i64) -> String {
+    let old = if age > 60 {
+        format!(" (The event is {} old.)", age_text(age))
+    } else {
+        String::new()
+    };
+    format!("{}.{old} Yes, not now, or never for this?", r.why_line())
 }
 
 // ---- the card's answer ------------------------------------------------------
@@ -1227,10 +1392,18 @@ pub fn answer(config_dir: &Path, id: &str, a: Answer, now: i64) -> Result<String
                 r.level = Level::Auto;
                 r.state = State::On;
                 r.paused_until = 0;
+                r.shadow_until = 0;
                 r.strikes = 0;
                 r.note.clear();
                 r.counters.accepted += 1;
                 format!("Rule {id} is on: from the next event it does this and tells you.")
+            }
+            // In shadow, not now is another week of watching and asking again;
+            // it counts as a dismissal but never pauses the rule.
+            Answer::NotNow if r.state == State::Shadow => {
+                r.counters.dismissed += 1;
+                r.shadow_until = now + SNOOZE_SECS;
+                format!("Rule {id} stays in shadow for another week, then asks again.")
             }
             Answer::NotNow => {
                 r.counters.dismissed += 1;
@@ -1247,6 +1420,7 @@ pub fn answer(config_dir: &Path, id: &str, a: Answer, now: i64) -> Result<String
             }
             Answer::Never => {
                 r.state = State::Never;
+                r.shadow_until = 0;
                 r.note = "never".into();
                 format!("Rule {id} is off for good (friday reflex enable {id} brings it back).")
             }
@@ -1298,13 +1472,19 @@ fn sweep_undos(env: &Env, fx: &dyn Effects) {
 
 // ---- the ledger and the event log -------------------------------------------
 
-fn rfc3339(now: i64) -> String {
+pub(crate) fn rfc3339(now: i64) -> String {
     chrono::DateTime::from_timestamp(now, 0)
         .unwrap_or_default()
         .to_rfc3339()
 }
 
 fn ledger(env: &Env, r: &Rule, ev: &Event, did: &str, undo: Option<&str>) {
+    let age = age_of(env, ev);
+    let did = if age > 60 {
+        format!("{did} (event {} old)", age_text(age))
+    } else {
+        did.to_string()
+    };
     let mut line = serde_json::json!({
         "ts": rfc3339(env.now),
         "verb": "reflex",
@@ -1317,13 +1497,16 @@ fn ledger(env: &Env, r: &Rule, ev: &Event, did: &str, undo: Option<&str>) {
         "why": r.why_line(),
         "ok": true,
     });
+    if age > 60 {
+        line["age_secs"] = serde_json::json!(age);
+    }
     if let Some(u) = undo {
         line["undo"] = serde_json::Value::String(format!("remove {u}"));
     }
     crate::action_log::append(env.state_dir, &line);
 }
 
-fn ledger_note(state_dir: &Path, now: i64, rule: &str, what: &str) {
+pub(crate) fn ledger_note(state_dir: &Path, now: i64, rule: &str, what: &str) {
     crate::action_log::append(
         state_dir,
         &serde_json::json!({
@@ -1396,6 +1579,92 @@ pub fn events_report(state_dir: &Path, n: usize) -> String {
                 v["summary"].as_str().unwrap_or(""),
                 gate.map(|g| format!(" ({g})")).unwrap_or_default()
             )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// ---- decisions: why a rule did or did not react -----------------------------
+
+/// One decision about one rule: (rule id, reason, detail).
+type Decision = (String, &'static str, String);
+
+const DECISIONS_LOG: &str = "reflex-decisions.jsonl";
+const DECISIONS_KEEP: usize = 400;
+
+/// The engine's word for what happened to a rule, as a reason and a detail.
+fn reason_of(word: &str) -> (&'static str, String) {
+    match word {
+        "card" | "told" | "prepared" | "goal" | "failed" => ("matched", word.to_string()),
+        "cooldown" => ("cooled down", String::new()),
+        "daily-cap" | "global-cap" => ("capped", word.to_string()),
+        "paused" => ("paused", String::new()),
+        "budget" => ("budget", String::new()),
+        "goals-off" => ("goals-off", String::new()),
+        "stale" => ("stale", String::new()),
+        "shadow" => ("shadow", String::new()),
+        _ => ("other", word.to_string()),
+    }
+}
+
+/// Writes the decisions of one event in one go (the newest 400 are kept). The
+/// event is its source, kind and key; none at all in private mode.
+fn log_decisions(env: &Env, ev: Option<&Event>, ds: &[Decision]) {
+    if ds.is_empty() {
+        return;
+    }
+    let path = env.state_dir.join(DECISIONS_LOG);
+    let mut lines: Vec<String> = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    for (rule, reason, detail) in ds {
+        let mut v = serde_json::json!({"at": env.now, "rule": rule, "reason": reason});
+        if !detail.is_empty() {
+            v["detail"] = detail.clone().into();
+        }
+        if let Some(e) = ev {
+            v["event"] = format!("{} {}", e.source, e.kind).into();
+            v["key"] = e.key.clone().into();
+        }
+        lines.push(v.to_string());
+    }
+    let excess = lines.len().saturating_sub(DECISIONS_KEEP);
+    let _ = write_atomic(&path, (lines[excess..].join("\n") + "\n").as_bytes());
+}
+
+/// The last `n` decisions for one rule, newest last, one plain line each.
+pub fn decisions_report(state_dir: &Path, rule: &str, n: usize) -> String {
+    let text = std::fs::read_to_string(state_dir.join(DECISIONS_LOG)).unwrap_or_default();
+    let mine: Vec<serde_json::Value> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["rule"].as_str() == Some(rule))
+        .collect();
+    if mine.is_empty() {
+        return "No decisions yet: no event has matched this rule since it was added.".into();
+    }
+    let skip = mine.len().saturating_sub(n);
+    mine[skip..]
+        .iter()
+        .map(|v| {
+            let at = v["at"]
+                .as_i64()
+                .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+                .map(|d| {
+                    d.with_timezone(&chrono::Local)
+                        .format("%m-%d %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            let event = v["event"].as_str().unwrap_or("an event");
+            let reason = v["reason"].as_str().unwrap_or("");
+            let detail = v["detail"]
+                .as_str()
+                .map(|d| format!(" ({d})"))
+                .unwrap_or_default();
+            format!("  {at}  {event}: {reason}{detail}")
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -1553,12 +1822,17 @@ mod tests {
     }
 
     fn mail(key: &str, sender: &str) -> Event {
+        mail_at(key, sender, NOW)
+    }
+
+    /// A mail event the source saw at `at`.
+    fn mail_at(key: &str, sender: &str, at: i64) -> Event {
         Event::new(
             "mail",
             "needs-you",
             key,
             "Please review the contract",
-            NOW,
+            at,
             fields(&[("sender", Value::Text(sender.into()))]),
         )
         .unwrap()
@@ -1879,7 +2153,7 @@ mod tests {
         on(&c, "cool");
         let fx = Rec::default();
         let word = |t: i64, k: &str| {
-            handle(&env(&s, &c, t), &mail(k, "a@example.com"), &fx).rules[0]
+            handle(&env(&s, &c, t), &mail_at(k, "a@example.com", t), &fx).rules[0]
                 .1
                 .clone()
         };
@@ -1976,7 +2250,7 @@ mod tests {
         // after the window it counts again; old keys are pruned
         let later = handle(
             &env(&s, &c, NOW + DEDUPE_SECS + 10),
-            &mail("same", "a@example.com"),
+            &mail_at("same", "a@example.com", NOW + DEDUPE_SECS + 10),
             &fx,
         );
         assert_eq!(later.rules[0].1, "told");
@@ -2112,5 +2386,332 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("m1"), "keys are not shown");
+    }
+
+    // -- how old an event is: stale ones are dropped, the age is shown
+
+    fn on_rule(c: &Path, mut r: Rule, source: &str, kind: &str) -> String {
+        r.when = When {
+            source: source.into(),
+            kind: kind.into(),
+            tests: vec![],
+        };
+        let id = r.id.clone();
+        add_rule(c, r).unwrap();
+        on(c, &id);
+        id
+    }
+
+    fn event_of(source: &str, kind: &str, key: &str, at: i64) -> Event {
+        let f = match (source, kind) {
+            ("calendar", _) => fields(&[("minutes", Value::Num(5))]),
+            ("forge", _) => fields(&[
+                ("repo", Value::Text("example-org/demo".into())),
+                ("number", Value::Num(3)),
+            ]),
+            ("files", _) => fields(&[("folder", Value::Text("downloads".into()))]),
+            ("system", "unit-failed") => fields(&[("unit", Value::Text("foo.service".into()))]),
+            _ => fields(&[]),
+        };
+        Event::new(source, kind, key, "Something happened", at, f).unwrap()
+    }
+
+    #[test]
+    fn an_event_older_than_its_sources_limit_is_dropped_and_the_limits_are_per_source() {
+        assert_eq!(
+            [
+                default_max_age("calendar"),
+                default_max_age("mail"),
+                default_max_age("forge"),
+                default_max_age("files"),
+                default_max_age("system")
+            ],
+            [15 * 60, 24 * 3600, 2 * 3600, 10 * 60, 10 * 60]
+        );
+        for (source, kind, limit) in [
+            ("calendar", "starts-soon", 15 * 60),
+            ("mail", "needs-you", 24 * 3600),
+            ("forge", "review-requested", 2 * 3600),
+            ("files", "new-file", 10 * 60),
+            ("system", "unit-failed", 10 * 60),
+        ] {
+            let (s, c) = dirs(&format!("stale-{source}"));
+            let id = on_rule(&c, rule("r", Then::Tell), source, kind);
+            let fx = Rec::default();
+            let seen = NOW;
+            // exactly at the limit it still acts; one second over it is dropped
+            let fresh = handle(
+                &env(&s, &c, seen + limit),
+                &event_of(source, kind, "fresh", seen),
+                &fx,
+            );
+            assert_eq!(
+                fresh.rules,
+                vec![(id.clone(), "told".to_string())],
+                "{source}"
+            );
+            let old = handle(
+                &env(&s, &c, seen + limit + 1),
+                &event_of(source, kind, "old", seen),
+                &fx,
+            );
+            assert_eq!(
+                old.rules,
+                vec![(id.clone(), "stale".to_string())],
+                "{source}"
+            );
+            assert_eq!(old.gate, Some("stale"));
+            assert_eq!(
+                fx.tells.borrow().len(),
+                1,
+                "{source}: only the fresh one told"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rule_can_set_its_own_limit_and_the_drop_is_a_line_in_the_events_list() {
+        let (s, c) = dirs("stale-rule");
+        let mut strict = rule("strict", Then::Tell);
+        strict.max_age_secs = 30 * 60;
+        let mut loose = rule("loose", Then::Tell);
+        loose.max_age_secs = 3 * 24 * 3600;
+        let plain = rule("plain", Then::Tell);
+        for r in [strict, loose, plain] {
+            let id = r.id.clone();
+            add_rule(&c, r).unwrap();
+            on(&c, &id);
+        }
+        let fx = Rec::default();
+        // an hour old: the strict rule drops it, the others (default 24h, 3d) act
+        let h = handle(
+            &env(&s, &c, NOW + 3600),
+            &mail_at("m1", "a@example.com", NOW),
+            &fx,
+        );
+        let word = |id: &str| h.rules.iter().find(|(i, _)| i == id).unwrap().1.clone();
+        assert_eq!(
+            (word("strict"), word("loose"), word("plain")),
+            ("stale".into(), "told".into(), "told".into())
+        );
+        assert_eq!(
+            h.gate, None,
+            "some rule acted, so the event was not dropped"
+        );
+        // 2 days old: only the loose rule acts; with none left it is one line in the events list
+        let h = handle(
+            &env(&s, &c, NOW + 2 * 86_400),
+            &mail_at("m2", "a@example.com", NOW),
+            &fx,
+        );
+        assert_eq!(h.rules.iter().filter(|(_, w)| w == "told").count(), 1);
+        let (s2, c2) = dirs("stale-line");
+        let id = on_rule(&c2, rule("only", Then::Tell), "mail", "needs-you");
+        let h = handle(
+            &env(&s2, &c2, NOW + 3 * 3600 + 7 * 60),
+            &mail_at("m3", "a@example.com", NOW + 7 * 60 - 7 * 60),
+            &fx,
+        );
+        assert_eq!(
+            h.rules,
+            vec![(id.clone(), "told".into())],
+            "3h is fresh for mail"
+        );
+        let mut cal = rule("cal", Then::Tell);
+        cal.max_age_secs = 0;
+        let cid = on_rule(&c2, cal, "calendar", "starts-soon");
+        let h = handle(
+            &env(&s2, &c2, NOW + 3 * 3600),
+            &event_of("calendar", "starts-soon", "c1", NOW),
+            &fx,
+        );
+        assert_eq!(h.rules, vec![(cid, "stale".into())]);
+        let text = events_report(&s2, 20);
+        assert!(
+            text.contains("calendar starts-soon") && text.contains("(dropped: stale, 3h old)"),
+            "{text}"
+        );
+        // a bad limit is refused
+        for bad in [1, 59, 31 * 86_400] {
+            let mut r = rule("b", Then::Tell);
+            r.max_age_secs = bad;
+            assert!(r.validate().unwrap_err().contains("maximum age"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_source_saw_it_time_is_what_age_is_counted_from_and_never_after_the_event() {
+        let (s, c) = dirs("observed");
+        let id = on_rule(&c, rule("cal", Then::Tell), "calendar", "starts-soon");
+        let fx = Rec::default();
+        // made now, but the source saw the fact 20 minutes earlier: already stale for a calendar rule
+        let ev = event_of("calendar", "starts-soon", "c", NOW)
+            .observed(NOW - 20 * 60)
+            .unwrap();
+        assert_eq!(ev.observed_at(), NOW - 20 * 60);
+        let h = handle(&env(&s, &c, NOW), &ev, &fx);
+        assert_eq!(h.rules, vec![(id, "stale".into())]);
+        // not after the event, not zero
+        assert!(event_of("calendar", "starts-soon", "d", NOW)
+            .observed(NOW + 1)
+            .is_err());
+        assert!(event_of("calendar", "starts-soon", "d", NOW)
+            .observed(0)
+            .is_err());
+        // on the wire: missing means ts; present is checked
+        let json = |extra: &str| {
+            format!(
+                r#"{{"source":"calendar","kind":"starts-soon","key":"e1","summary":"s","ts":{NOW},"fields":{{"minutes":5}}{extra}}}"#
+            )
+        };
+        assert_eq!(Event::from_json(&json("")).unwrap().observed_at(), NOW);
+        let at = NOW - 60;
+        let seen = Event::from_json(&json(&format!(r#","observed_at":{at}"#))).unwrap();
+        assert_eq!(seen.observed_at(), at);
+        assert!(Event::from_json(&json(&format!(r#","observed_at":{}"#, NOW + 5))).is_err());
+        // it survives the spool round trip
+        let line = serde_json::to_string(&seen).unwrap();
+        assert_eq!(Event::from_json(&line).unwrap().observed_at(), at);
+    }
+
+    #[test]
+    fn an_event_held_in_quiet_for_too_long_is_stale_when_it_is_let_go() {
+        let (s, c) = dirs("held-stale");
+        let id = on_rule(&c, rule("cal", Then::Tell), "calendar", "starts-soon");
+        let fx = Rec::default();
+        std::fs::write(crate::shell_state::quiet_flag_in(&s), "").unwrap();
+        let ev = event_of("calendar", "starts-soon", "c", NOW);
+        assert_eq!(handle(&env(&s, &c, NOW), &ev, &fx).gate, Some("held"));
+        std::fs::remove_file(crate::shell_state::quiet_flag_in(&s)).unwrap();
+        // the quiet ends two hours later: the "starts in 5 minutes" card is not told
+        flush(&env(&s, &c, NOW + 2 * 3600), &fx);
+        assert!(fx.tells.borrow().is_empty());
+        let why = decisions_report(&s, &id, 5);
+        assert!(
+            why.contains("quiet-delayed") && why.contains("stale (2h old)"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn the_age_is_in_the_notice_the_card_and_the_ledger_when_over_a_minute() {
+        let (s, c) = dirs("age-shown");
+        add_rule(&c, rule("suggest", Then::Tell)).unwrap();
+        let fx = Rec::default();
+        // a card for an event 5 minutes old
+        handle(
+            &env(&s, &c, NOW + 300),
+            &mail_at("a", "a@example.com", NOW),
+            &fx,
+        );
+        let card = fx.cards.borrow()[0].clone();
+        assert!(card.contains("(The event is 5m old.)"), "{card}");
+        // a notice for one 2 hours old, and one that is fresh
+        on(&c, "suggest");
+        update_rules(&c, |r| {
+            r[0].paused_until = 0;
+            Ok(())
+        })
+        .unwrap();
+        handle(
+            &env(&s, &c, NOW + 7200),
+            &mail_at("b", "a@example.com", NOW),
+            &fx,
+        );
+        handle(
+            &env(&s, &c, NOW + 7200),
+            &mail_at("c", "a@example.com", NOW + 7200 - 30),
+            &fx,
+        );
+        let tells = fx.tells.borrow().clone();
+        assert!(
+            tells[0].contains("Please review the contract, 2h old ("),
+            "{}",
+            tells[0]
+        );
+        assert!(
+            tells[1].contains("Please review the contract (") && !tells[1].contains("old"),
+            "{}",
+            tells[1]
+        );
+        let log = std::fs::read_to_string(s.join("actions.jsonl")).unwrap();
+        assert!(
+            log.contains("told you (event 2h old)") && log.contains("\"age_secs\":7200"),
+            "{log}"
+        );
+        assert_eq!(
+            log.matches("age_secs").count(),
+            2,
+            "the card and the 2h notice only: {log}"
+        );
+    }
+
+    // -- why: the last decisions with their reasons
+
+    #[test]
+    fn why_prints_the_last_five_decisions_with_their_reasons() {
+        let (s, c) = dirs("why");
+        let mut r = rule("w", Then::Tell);
+        r.cooldown_secs = 3600;
+        r.daily_cap = 2;
+        add_rule(&c, r).unwrap();
+        let fx = Rec::default();
+        let ev = |k: &str, t: i64| mail_at(k, "a@example.com", t);
+        handle(&env(&s, &c, NOW), &ev("e1", NOW), &fx); // card
+        update_rules(&c, |r| {
+            r[0].paused_until = 0;
+            Ok(())
+        })
+        .unwrap();
+        on(&c, "w");
+        handle(&env(&s, &c, NOW + 10), &ev("e2", NOW + 10), &fx); // told
+        handle(&env(&s, &c, NOW + 20), &ev("e2", NOW + 20), &fx); // deduped
+        handle(&env(&s, &c, NOW + 30), &ev("e3", NOW + 30), &fx); // cooled down
+        handle(&env(&s, &c, NOW + 4000), &ev("e4", NOW + 4000), &fx); // told
+        handle(&env(&s, &c, NOW + 8000), &ev("e5", NOW + 8000), &fx); // capped (2 a day)
+        std::fs::write(crate::shell_state::quiet_flag_in(&s), "").unwrap();
+        handle(&env(&s, &c, NOW + 8100), &ev("e6", NOW + 8100), &fx); // quiet-delayed
+        std::fs::remove_file(crate::shell_state::quiet_flag_in(&s)).unwrap();
+        let mut p = env(&s, &c, NOW + 8200);
+        p.private = true;
+        handle(&p, &ev("e7", NOW + 8200), &fx); // private
+        handle(
+            &env(&s, &c, NOW + 8200 + 25 * 3600),
+            &ev("e8", NOW + 8200),
+            &fx,
+        ); // stale (25h old mail: the engine says 1d)
+        let all: Vec<String> = decisions_report(&s, "w", 20)
+            .lines()
+            .map(|l| l.split("  ").last().unwrap().to_string())
+            .collect();
+        let want = [
+            "mail needs-you: matched (card)",
+            "mail needs-you: matched (told)",
+            "mail needs-you: deduped",
+            "mail needs-you: cooled down",
+            "mail needs-you: matched (told)",
+            "mail needs-you: capped (daily-cap)",
+            "mail needs-you: quiet-delayed",
+            "an event: private",
+            "mail needs-you: stale (1d old)",
+        ];
+        // the held e6 is let go when the quiet ends, with the next event
+        assert!(want.iter().all(|w| all.iter().any(|l| l == w)), "{all:#?}");
+        // the last five only, newest last
+        let five = decisions_report(&s, "w", 5);
+        assert_eq!(five.lines().count(), 5, "{five}");
+        assert!(
+            five.lines().last().unwrap().contains("stale (1d old)"),
+            "{five}"
+        );
+        // private mode kept no event kind or key
+        let log = std::fs::read_to_string(s.join(DECISIONS_LOG)).unwrap();
+        let private = log.lines().find(|l| l.contains("\"private\"")).unwrap();
+        assert!(
+            !private.contains("mail") && !private.contains("e7"),
+            "{private}"
+        );
+        // another rule's history is separate, and an unknown one is empty
+        assert!(decisions_report(&s, "nobody", 5).starts_with("No decisions yet"));
     }
 }

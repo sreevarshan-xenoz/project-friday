@@ -2144,6 +2144,36 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("quiet-hours") {
         return quiet_hours_cmd(&raw[1..]);
     }
+    // `quiet-for <duration>`: the quiet flag with an end (`friday quiet for 2h`), so it turns
+    // itself off. The daemon is nudged to look at its dates.
+    if raw.first().map(String::as_str) == Some("quiet-for") {
+        let state_dir = friday_intelligence::default_state_dir();
+        let now = chrono::Local::now().timestamp();
+        let usage = "Usage: friday quiet for <duration> (like 30m, 2h or 1d; at most 90d)";
+        let secs = raw
+            .get(1)
+            .filter(|_| raw.len() == 2)
+            .and_then(|d| friday_mobile::standing::parse_span(d))
+            .filter(|s| (60..=friday_mobile::reflex_trust::LEASE_MAX_SECS).contains(s));
+        let Some(secs) = secs else {
+            eprintln!("{usage}");
+            return std::process::ExitCode::from(2);
+        };
+        return match friday_mobile::shell_state::quiet_for(&state_dir, now, secs) {
+            Ok(end) => {
+                friday_mobile::reflex_run::nudge(&state_dir);
+                let until = chrono::DateTime::from_timestamp(end, 0)
+                    .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+                    .unwrap_or_default();
+                println!("Quiet: on until {until} (friday quiet off to end it sooner).");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     if raw.first().map(String::as_str) == Some("budget") {
         return budget_cmd(&raw[1..]);
     }
