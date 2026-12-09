@@ -2982,6 +2982,10 @@ PB="$W/panic-bin"; mkdir -p "$PB"
 printf '#!/bin/bash\necho "pkill $*" >>%q\n' "$LOG" >"$PB/pkill"; chmod +x "$PB/pkill"
 pn() { PATH="$PB:$PATH" bash "$F" panic "$@"; }
 PF="$HOME/.local/state/friday/panic"; rm -f "$PF"
+SPF="$HOME/.config/friday/spending-allowance"; rm -f "$SPF"
+contains "spending allowance is off by default" "$(bash "$F" feature spending-allowance status)" "spending-allowance: off"
+contains "friday spending on says on" "$(bash "$F" spending on)" "Spending allowance: on"
+[ -e "$SPF" ] && pass "spending on writes its flag file" || fail "spending on wrote no flag file"
 contains "panic status: not stopped" "$(pn status)" "Not stopped"
 : >"$LOG"; STUB_INACTIVE= pn on >/dev/null
 contains "panic stops the daemon and what listens or keeps" "$(cat "$LOG")" "systemctl --user stop friday-linux-daemon friday-wake friday-recall friday-clips"
@@ -2990,6 +2994,7 @@ contains "and speech" "$(cat "$LOG")" "say --stop"
 contains "and listening (captions, a held Super+Y)" "$(cat "$LOG")" "pkill -u $(id -u) -f friday-ctl listen"
 contains "and says how to turn it back on" "$(cat "$LOG")" "friday panic off"
 [ -s "$PF" ] && pass "it notes what was running" || fail "no panic marker"
+[ ! -e "$SPF" ] && pass "panic revokes the spending allowance (it stays off until turned on again)" || fail "panic left the spending allowance on"
 grep -q 'ConditionPathExists=!%S/friday/panic' "$REPO_ROOT/packaging/linux/friday-linux-daemon.service" && pass "the daemon won't start while it is on" || fail "the daemon unit ignores the panic marker"
 U="$REPO_ROOT/packaging/linux/friday-linux-daemon.service"
 for want in 'WatchdogSec=120'; do
@@ -4561,6 +4566,23 @@ cat >"$AD/state/friday/feature-health.json" <<EOF
 EOF
 ad_cli doctor --quick >/dev/null 2>&1 || true
 if grep -qxF "page-watch" "$AD/cfg/friday/features-off"; then fail "auto-disabled while switch was off"; else pass "auto-disable-features switch respected"; fi
+echo "friday voice task and its three switches"
+VT="$W/voice-task"; rm -rf "$VT"; mkdir -p "$VT/home" "$VT/cfg/friday" "$VT/state/friday"
+fvt() { HOME="$VT/home" XDG_CONFIG_HOME="$VT/cfg" XDG_STATE_HOME="$VT/state" bash "$F" "$@"; }
+: >"$LOG.argv"; fvt voice task cancel that >/dev/null 2>&1
+contains "friday voice task reaches friday-ctl" "$(cat "$LOG.argv")" "voice-task cancel that"
+contains "voice task is in the help" "$(fvt help 2>&1)" "friday voice task"
+contains "voice-steer starts on" "$(fvt feature voice-steer status)" "voice-steer: on"
+contains "voice-done-summary starts on" "$(fvt feature voice-done-summary status)" "voice-done-summary: on"
+contains "voice-progress-notes starts off" "$(fvt feature voice-progress-notes status)" "voice-progress-notes: off"
+contains "voice-progress-notes is listed off" "$(fvt feature list)" "off  voice-progress-notes"
+contains "voice-progress-notes turns on" "$(fvt feature voice-progress-notes on)" "voice-progress-notes: on"
+if [[ -e "$VT/cfg/friday/voice-progress-notes" ]]; then pass "voice-progress-notes writes its flag file"; else fail "voice-progress-notes writes its flag file"; fi
+contains "voice-progress-notes turns off" "$(fvt feature voice-progress-notes off)" "voice-progress-notes: off"
+if [[ ! -e "$VT/cfg/friday/voice-progress-notes" ]]; then pass "voice-progress-notes off removes its flag file"; else fail "voice-progress-notes off removes its flag file"; fi
+fvt feature voice-steer off >/dev/null 2>&1
+contains "voice-steer turns off" "$(fvt feature voice-steer status)" "voice-steer: off"
+contains "voice-done-summary stays on when voice-steer is off" "$(fvt feature voice-done-summary status)" "voice-done-summary: on"
 echo "friday simple mode"
 SM="$W/simple-mode"; rm -rf "$SM"; mkdir -p "$SM/home" "$SM/cfg/friday" "$SM/state/friday"
 fsimple() { HOME="$SM/home" XDG_CONFIG_HOME="$SM/cfg" XDG_STATE_HOME="$SM/state" bash "$F" "$@"; }
@@ -4585,6 +4607,11 @@ contains "agent-firewall-strict turns on" "$(fsimple feature agent-firewall-stri
 if [[ -e "$SM/cfg/friday/agent-firewall-strict" ]]; then pass "agent-firewall-strict writes its flag file"; else fail "agent-firewall-strict writes its flag file"; fi
 contains "agent-firewall-strict turns off" "$(fsimple feature agent-firewall-strict off)" "agent-firewall-strict: off"
 if [[ ! -e "$SM/cfg/friday/agent-firewall-strict" ]]; then pass "agent-firewall-strict off removes its flag file"; else fail "agent-firewall-strict off removes its flag file"; fi
+contains "spending-allowance is off by default" "$(fsimple feature spending-allowance status)" "spending-allowance: off"
+contains "spending on turns it on" "$(fsimple spending on)" "Spending allowance: on"
+if [[ -e "$SM/cfg/friday/spending-allowance" ]]; then pass "spending on writes its flag file"; else fail "spending on writes its flag file"; fi
+contains "spending off turns it off" "$(fsimple spending off)" "Spending allowance: off"
+if [[ ! -e "$SM/cfg/friday/spending-allowance" ]]; then pass "spending off removes its flag file"; else fail "spending off removes its flag file"; fi
 contains "standing-reversible safety switch stays on" "$(fsimple feature standing-reversible status)" "standing-reversible: on"
 contains "instant-answers non-simple switch stays off" "$(fsimple feature instant-answers status)" "instant-answers: off"
 contains "private mode untouched" "$(cat "$SM/cfg/friday/friday.env")" "FRIDAY_PRIVATE=1"

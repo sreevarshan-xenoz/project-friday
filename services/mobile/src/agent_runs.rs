@@ -1187,6 +1187,12 @@ impl<'a, W: AsyncWrite + Unpin> Driver<'a, W> {
     /// and the notes the person queued, if there are any.
     async fn next_prompt(&mut self) -> Option<String> {
         self.pause_if_taken().await;
+        crate::voice_task::progress_note(
+            self.rec.dir.parent().unwrap_or(&self.rec.dir),
+            self.rec.run.started,
+            &self.rec.run.request,
+            || changed_names(self.rec.run.workdir()).len(),
+        );
         let mut parts: Vec<String> = self.carry.take().into_iter().collect();
         if crate::features::on("agent-steer") {
             let now = chrono::Utc::now().timestamp();
@@ -2553,6 +2559,8 @@ fn finish(rec: &mut Recorder, outcome: Result<Outcome, String>) {
         Ok(o) => (o.summary, o.failed, o.verified_check),
         Err(e) => (e, true, None),
     };
+    let sentence =
+        crate::voice_task::done_sentence(rec.run.agent.name(), &rec.run.request, &summary, failed);
     let summary = match &rec.run.worktree {
         Some(_) => format!(
             "Its changes are in a separate copy: friday agents accept {id} brings them in (staged), friday agents discard {id} drops them.\n{summary}",
@@ -2575,6 +2583,7 @@ fn finish(rec: &mut Recorder, outcome: Result<Outcome, String>) {
     }));
     let (title, body) = finished_notice(&rec.run, crate::evidence_labels::enabled());
     notify(&title, &body);
+    crate::voice_task::announce_done(rec.dir.parent().unwrap_or(&rec.dir), &sentence);
 }
 
 /// Every run, newest first.
