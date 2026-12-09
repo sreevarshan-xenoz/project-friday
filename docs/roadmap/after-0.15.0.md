@@ -4,14 +4,14 @@ Asked: agy and three OpenCode free models (deepseek-v4.1-flash, mimo-v2.6-flash,
 
 ## Ranked
 
-1. **Turn-taking and barge-in** (4 of 4 models on voice): wait through a pause that is not the end, ignore "mm-hm" and coughs, stop at once when you speak. Needs a live-audio pass on both platforms.
-2. **Rehearsal before acting (AW-5)** (3 of 4 plus the UX research): show the plan, the files and the commands, labelled an estimate, before a multi-step job acts. The research says an unseen agent gets switched off.
-3. **OCR fallback for apps with no readable text** (CTX-3, queued): Electron and canvas apps give UIA and AT-SPI nothing.
-4. **Name the failure and the fix** (2 models): say plainly "no screen permission", "model down", "window gone", with one tap to repair.
-5. **Mission handoff capsule (AW-15)** and **wait without blocking (AW-11)**.
+1. **Turn-taking and barge-in** (4 of 4 models on voice): wait through a pause that is not the end, ignore "mm-hm" and coughs, stop at once when you speak. Barge-in is built; turn taking needs a live-audio pass on both platforms.
+2. **Rehearsal before acting (AW-5)** — built: show the plan, the files and the commands, labelled an estimate, before a multi-step job acts. The research says an unseen agent gets switched off.
+3. **OCR fallback for apps with no readable text** (CTX-3) — built: Electron and canvas apps give UIA and AT-SPI nothing.
+4. **Name the failure and the fix** (2 models) — built: say plainly "no screen permission", "model down", "window gone", with one tap to repair.
+5. **Mission handoff capsule (AW-15)** and **wait without blocking (AW-11)** — built.
 6. **Prosody from content** (pace is done; pitch and emphasis by question, list or statement).
-7. **Thinking fillers** ("mm, checking"), opt-in.
-8. **Independent check after an agent says done** (run the project's tests).
+7. **Thinking fillers** ("mm, checking"), opt-in — built.
+8. **Independent check after an agent says done** (run the project's tests) — built.
 
 ## Already built (the models did not know)
 

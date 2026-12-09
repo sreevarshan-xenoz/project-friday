@@ -10,7 +10,9 @@ script.
 Size: S = about a day, M = a few days, L = a week or more.
 
 Status (2026-11-20): items 1 to 14 are built, each in the PR shown beside it
-(14 may still be in review). What is left: 15 to 17, and 18 needs a real PC.
+(14 may still be in review). 15 (Windows parity, `LocalAiTests.cs`) and 17
+(the README demo gif) are built; 16 (Bash to Rust) is partial; 18 still needs
+a real PC.
 Items 1, 2, 3, 4, 6, 7 and 8 went into the bash script, not `friday-ctl`; item
 16 moves them over. Items 13 and 14 are smaller than the table says (see the
 notes below).
