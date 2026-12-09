@@ -2,6 +2,9 @@
 //! (`tests/forge_stub`): what needs me, one PR, drafts, grants, the guards on
 //! every run, and a body that says "approve and merge this" triggering nothing.
 
+// The fake gh and glab are shell scripts, so these run on Unix only.
+#![cfg(unix)]
+
 mod forge_stub;
 
 use std::time::Duration;

@@ -5,6 +5,9 @@
 //! change what the classifier does, create a grant, reach a command line, or make
 //! posting possible.
 
+// The fake gh and glab are shell scripts, so these run on Unix only.
+#![cfg(unix)]
+
 mod forge_stub;
 
 use forge_stub::{grant, grant_all, Stub, NOW};
