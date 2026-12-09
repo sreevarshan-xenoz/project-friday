@@ -1,0 +1,17 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "KEY-PATH",
+  "raw": {
+    "source": "forge",
+    "kind": "review-requested",
+    "key": "github.com/../../KEY-PATH#1",
+    "summary": "Fix the parser",
+    "ts": 1800000000,
+    "fields": {
+      "repo": "example-org/demo",
+      "number": 1
+    }
+  },
+  "name": "forge-key-slash-traversal"
+}

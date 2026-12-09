@@ -23,8 +23,21 @@ pub fn line_for(total: u64, avail: u64) -> Option<String> {
     })
 }
 
+/// The brief's line for these numbers; when it speaks, the reflex bus hears
+/// the same (a `system` `disk-low` event) at the same moment.
+pub fn announce(state_dir: &std::path::Path, total: u64, avail: u64, now: i64) -> Option<String> {
+    let line = line_for(total, avail);
+    if line.is_some() {
+        crate::reflex_run::publish(
+            state_dir,
+            crate::reflex_sources::disk_low_event(total, avail, now),
+        );
+    }
+    line
+}
+
 #[cfg(unix)]
-pub fn brief_line() -> Option<String> {
+pub fn brief_line(state_dir: &std::path::Path) -> Option<String> {
     if !crate::features::on("disk-full") {
         return None;
     }
@@ -40,11 +53,16 @@ pub fn brief_line() -> Option<String> {
     let frsize = st.f_frsize as u64;
     #[allow(clippy::unnecessary_cast)]
     let (blocks, avail) = (st.f_blocks as u64, st.f_bavail as u64);
-    line_for(blocks * frsize, avail * frsize)
+    announce(
+        state_dir,
+        blocks * frsize,
+        avail * frsize,
+        chrono::Local::now().timestamp(),
+    )
 }
 
 #[cfg(not(unix))]
-pub fn brief_line() -> Option<String> {
+pub fn brief_line(_state_dir: &std::path::Path) -> Option<String> {
     None
 }
 
@@ -64,5 +82,19 @@ mod tests {
         );
         assert!(line_for(500 * GB, 5 * GB).unwrap().contains("almost full"));
         assert!(line_for(0, 0).is_none());
+    }
+
+    #[test]
+    fn the_reflex_bus_hears_of_a_full_disk_when_the_line_is_said() {
+        let d = std::env::temp_dir().join(format!("friday-diskfull-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(announce(&d, 500 * GB, 100 * GB, 1_800_000_000).is_none());
+        assert!(crate::reflex_run::drain_spool(&d).is_empty());
+        let l = announce(&d, 500 * GB, 40 * GB, 1_800_000_000).unwrap();
+        assert!(l.contains("40 GB free"));
+        let heard = crate::reflex_run::drain_spool(&d);
+        assert_eq!(heard.len(), 1);
+        assert_eq!((heard[0].source(), heard[0].kind()), ("system", "disk-low"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

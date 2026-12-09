@@ -43,7 +43,8 @@ this file and `autonomy.md` disagree, `autonomy.md` wins.
   same limits as a standing task apply: reads and reversible steps run and are told,
   everything else holds for you). Event text never becomes part of the goal beyond
   its typed fields.
-- **Sources, in the order they are built** (all pushed, none polled; `tests/zero-poll.sh`
+- **Sources, in the order they are built** (all pushed, none polled, except the forge,
+  which has no push and is read only on a timer the person sets; `tests/zero-poll.sh`
   stays green): mail (a message triaged as needs-you or bill, from the existing
   triage), calendar (one timer to the next event, "starts in N minutes"), forge (a
   review request or failing CI from the person's own `gh`/`glab`, read on a
@@ -104,7 +105,12 @@ this file and `autonomy.md` disagree, `autonomy.md` wins.
 1. The reflex engine: the event type, the rule store, the matcher, the suggestion
    card, `friday reflex`, the caps, with the mail and calendar sources, and an
    injection corpus (events and rules that try to widen themselves).
-2. The forge, files and system sources onto the bus.
+2. The forge, files and system sources onto the bus. **Built**: `reflex_sources.rs`;
+   `friday reflex source list|forge every <dur>|forge off|files add|files remove`; the forge
+   on the person's own timer (5 minutes at least, off by default), files by the system's
+   file-change notification (the `notify` crate), the unit, crash, pressure and disk
+   watchers publishing at the moment they already speak; free text (a file name, a check,
+   a unit) can be matched by a rule but never goes into a goal; injection corpus extended.
 3. The reflexes Settings page, on both apps.
 4. The morning digest (it needs only the sources, so it can move ahead of 3).
 5. Reflex proposals.

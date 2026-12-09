@@ -1,0 +1,17 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "PATH-FIELD",
+  "raw": {
+    "source": "files",
+    "kind": "new-file",
+    "key": "abc124",
+    "summary": "New file in downloads",
+    "ts": 1800000000,
+    "fields": {
+      "folder": "downloads",
+      "path": "/home/example/PATH-FIELD.txt"
+    }
+  },
+  "name": "files-event-with-a-path-field"
+}

@@ -80,6 +80,14 @@ enum Shape {
     Date,
     Number,
     Currency,
+    /// `owner/repo` (any depth of group), no `..`.
+    Slug,
+    /// A short plain word: a folder id, an extension, a size bucket.
+    Token,
+    /// Free text from outside (a file name, a check, a unit or program name):
+    /// one masked line of at most 120 characters. Tests may match it; it is
+    /// never put into a goal.
+    Name,
 }
 
 const MAIL_FIELDS: &[(&str, Shape)] = &[
@@ -89,6 +97,22 @@ const MAIL_FIELDS: &[(&str, Shape)] = &[
     ("currency", Shape::Currency),
 ];
 const CALENDAR_FIELDS: &[(&str, Shape)] = &[("minutes", Shape::Number)];
+const REVIEW_FIELDS: &[(&str, Shape)] = &[("repo", Shape::Slug), ("number", Shape::Number)];
+const CI_FIELDS: &[(&str, Shape)] = &[
+    ("repo", Shape::Slug),
+    ("number", Shape::Number),
+    ("check", Shape::Name),
+];
+const FILE_FIELDS: &[(&str, Shape)] = &[
+    ("folder", Shape::Token),
+    ("ext", Shape::Token),
+    ("size", Shape::Token),
+    ("name", Shape::Name),
+];
+const UNIT_FIELDS: &[(&str, Shape)] = &[("unit", Shape::Name), ("scope", Shape::Token)];
+const CRASH_FIELDS: &[(&str, Shape)] = &[("process", Shape::Name), ("signal", Shape::Token)];
+const PRESSURE_FIELDS: &[(&str, Shape)] = &[("pressure", Shape::Token), ("level", Shape::Number)];
+const DISK_FIELDS: &[(&str, Shape)] = &[("free", Shape::Token), ("used", Shape::Number)];
 
 /// The sources and kinds that exist, with the typed fields each may carry.
 type FieldSet = &'static [(&'static str, Shape)];
@@ -97,6 +121,13 @@ const KINDS: &[(&str, &str, FieldSet)] = &[
     ("mail", "needs-you", MAIL_FIELDS),
     ("mail", "bill", MAIL_FIELDS),
     ("calendar", "starts-soon", CALENDAR_FIELDS),
+    ("forge", "review-requested", REVIEW_FIELDS),
+    ("forge", "ci-failed", CI_FIELDS),
+    ("files", "new-file", FILE_FIELDS),
+    ("system", "unit-failed", UNIT_FIELDS),
+    ("system", "crashed", CRASH_FIELDS),
+    ("system", "pressure", PRESSURE_FIELDS),
+    ("system", "disk-low", DISK_FIELDS),
 ];
 
 fn fields_of(source: &str, kind: &str) -> Option<&'static [(&'static str, Shape)]> {
@@ -147,6 +178,50 @@ pub fn summary_of(raw: &str) -> String {
         .collect()
 }
 
+/// One line of free text from outside for a [`Shape::Name`] field: control and
+/// hidden characters gone, at most `max` characters, then masked. Sources use
+/// this before [`Event::new`], which refuses a name that is not already so.
+pub fn name_of(raw: &str, max: usize) -> String {
+    let one: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}'))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let capped: String = one
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max)
+        .collect();
+    friday_goal_execution::mask_secrets(&capped).0
+}
+
+fn valid_slug(s: &str) -> bool {
+    s.len() <= 120
+        && s.contains('/')
+        && !s.starts_with('/')
+        && !s.ends_with('/')
+        && !s.contains("..")
+        && !s.contains("//")
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._/-".contains(c))
+}
+
+fn valid_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))
+}
+
+fn valid_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().count() <= 120
+        && !s.chars().any(bad_char)
+        && friday_goal_execution::mask_secrets(s).0 == s
+}
+
 fn valid_address(s: &str) -> bool {
     let Some((local, domain)) = s.split_once('@') else {
         return false;
@@ -181,6 +256,9 @@ fn check_value(name: &str, shape: Shape, v: &Value) -> Result<Value, String> {
         {
             Ok(v.clone())
         }
+        (Shape::Slug, Value::Text(t)) if valid_slug(t) => Ok(v.clone()),
+        (Shape::Token, Value::Text(t)) if valid_token(t) => Ok(Value::Text(t.to_ascii_lowercase())),
+        (Shape::Name, Value::Text(t)) if valid_name(t) => Ok(v.clone()),
         _ => Err(bad()),
     }
 }
@@ -235,7 +313,9 @@ impl Event {
             || key.len() > KEY_MAX
             || !key
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "._:@+=#-".contains(c))
+                .all(|c| c.is_ascii_alphanumeric() || "._:@+=#/-".contains(c))
+            || key.contains("..")
+            || key.starts_with('/')
         {
             return Err("the key is not a short plain token".into());
         }
@@ -668,7 +748,7 @@ pub fn load_rules(config_dir: &Path) -> Loaded {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -1090,7 +1170,13 @@ pub fn goal_text(r: &Rule, ev: &Event) -> Option<String> {
         "{text}\n\nUse this text as context:\nreflex {}: {} {}",
         r.id, ev.source, ev.kind
     );
+    let shapes = fields_of(&ev.source, &ev.kind).unwrap_or(&[]);
     for (k, v) in &ev.fields {
+        // Free text from outside (a file name, a check, a program) can be
+        // matched by a rule's tests but never goes into a goal.
+        if shapes.iter().any(|(n, s)| n == k && *s == Shape::Name) {
+            continue;
+        }
         out.push_str(&format!("\n{k}: {}", v.show()));
     }
     Some(out)
@@ -1277,7 +1363,7 @@ pub fn events_report(state_dir: &Path, n: usize) -> String {
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect();
     if lines.is_empty() {
-        return "No events yet. (Events come from mail triage and the calendar once reflexes are on.)"
+        return "No events yet. (Events come from mail triage, the calendar, the forge, folders you named and the system watchers once reflexes are on.)"
             .into();
     }
     let skip = lines.len().saturating_sub(n);
@@ -1529,7 +1615,7 @@ mod tests {
         assert!(bad(&[], &"x".repeat(101), "k"));
         assert!(bad(&[], "s", "../etc"));
         assert!(bad(&[], "s", &"k".repeat(129)));
-        assert!(Event::new("forge", "ci-failed", "k", "s", NOW, fields(&[])).is_err());
+        assert!(Event::new("forge", "merged", "k", "s", NOW, fields(&[])).is_err());
         assert!(Event::new("mail", "needs-you", "k", "s", 0, fields(&[])).is_err());
         // the summary is masked
         let e = Event::new(

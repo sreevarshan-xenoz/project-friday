@@ -523,6 +523,157 @@ pub fn status(env: &Env, json_out: bool) -> Result<String, String> {
     Ok(out.trim_end().to_string())
 }
 
+// ---- what a reflex looks for ----
+
+/// One thing the forge source of reflexes saw: a review asked of you (`check`
+/// is `None`) or a failing check on a PR or MR of yours. The title is the
+/// forge's own text, raw: the caller makes it a masked one-line summary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fact {
+    pub host: &'static str,
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub check: Option<String>,
+}
+
+/// Reviews asked of you and failing checks on your open PRs and MRs, from the
+/// installed `gh` and `glab`, through the same guarded reads as `status`
+/// (classifier, switch, grants, private mode). `Err` when no forge could be
+/// read at all, with the reasons.
+pub fn reflex_facts(env: &Env) -> Result<Vec<Fact>, String> {
+    if !env.on {
+        return Err("the forge integration is off (friday feature forge-integration on)".into());
+    }
+    let mut out: Vec<Fact> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut any = false;
+    let item = |x: &Value| {
+        (
+            x["repository"]["nameWithOwner"]
+                .as_str()
+                .unwrap_or("")
+                .to_string(),
+            x["number"].as_u64().unwrap_or(0),
+            x["title"].as_str().unwrap_or("").to_string(),
+        )
+    };
+
+    let gh = |args: &[&str]| run(env, Role::Main, Tool::Gh, args);
+    let search = |who: &str| {
+        gh(&[
+            "search",
+            "prs",
+            who,
+            "--state=open",
+            "--json",
+            SEARCH_FIELDS,
+            "--limit",
+            "30",
+        ])
+    };
+    match search("--review-requested=@me") {
+        Ok(text) => {
+            any = true;
+            let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            for x in v.as_array().into_iter().flatten() {
+                let (repo, number, title) = item(x);
+                out.push(Fact {
+                    host: "github.com",
+                    repo,
+                    number,
+                    title,
+                    check: None,
+                });
+            }
+            match search("--author=@me") {
+                Ok(text) => {
+                    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                    for x in v.as_array().into_iter().flatten().take(10) {
+                        let (repo, number, title) = item(x);
+                        let n = number.to_string();
+                        let Ok(o) =
+                            gh(&["pr", "view", &n, "-R", &repo, "--json", "statusCheckRollup"])
+                        else {
+                            continue;
+                        };
+                        let r: Value = serde_json::from_str(&o).unwrap_or(Value::Null);
+                        if let Some((check, _)) = first_failure(&r["statusCheckRollup"]) {
+                            out.push(Fact {
+                                host: "github.com",
+                                repo,
+                                number,
+                                title,
+                                check: Some(check),
+                            });
+                        }
+                    }
+                }
+                Err(e) => notes.push(format!("github.com: {e}")),
+            }
+        }
+        Err(e) => notes.push(format!("github.com: {e}")),
+    }
+
+    let gl = |path: &str| run(env, Role::Main, Tool::Glab, &["api", path]);
+    let split = |full: &str, iid: u64| {
+        full.rsplit_once(['!', '#'])
+            .map(|(r, n)| (r.to_string(), n.parse().unwrap_or(0)))
+            .unwrap_or((full.to_string(), iid))
+    };
+    match gl("todos?state=pending&action=review_requested&per_page=30") {
+        Ok(text) => {
+            any = true;
+            let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            for x in v.as_array().into_iter().flatten() {
+                let t = &x["target"];
+                let (repo, number) = split(
+                    t["references"]["full"].as_str().unwrap_or(""),
+                    t["iid"].as_u64().unwrap_or(0),
+                );
+                out.push(Fact {
+                    host: "gitlab.com",
+                    repo,
+                    number,
+                    title: t["title"].as_str().unwrap_or("").to_string(),
+                    check: None,
+                });
+            }
+            match gl("merge_requests?scope=created_by_me&state=opened&per_page=30") {
+                Ok(text) => {
+                    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                    for x in v.as_array().into_iter().flatten() {
+                        let status = x["head_pipeline"]["status"]
+                            .as_str()
+                            .or(x["pipeline"]["status"].as_str());
+                        if status != Some("failed") {
+                            continue;
+                        }
+                        let (repo, number) = split(
+                            x["references"]["full"].as_str().unwrap_or(""),
+                            x["iid"].as_u64().unwrap_or(0),
+                        );
+                        out.push(Fact {
+                            host: "gitlab.com",
+                            repo,
+                            number,
+                            title: x["title"].as_str().unwrap_or("").to_string(),
+                            check: Some("pipeline".into()),
+                        });
+                    }
+                }
+                Err(e) => notes.push(format!("gitlab.com: {e}")),
+            }
+        }
+        Err(e) => notes.push(format!("gitlab.com: {e}")),
+    }
+    if any {
+        Ok(out)
+    } else {
+        Err(notes.join("\n"))
+    }
+}
+
 // ---- one PR ----
 
 struct Ref {

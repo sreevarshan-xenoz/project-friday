@@ -249,7 +249,7 @@ pub(crate) fn text_with_quiet(
         lines.push(line);
     }
 
-    if let Some(line) = crate::disk_full::brief_line() {
+    if let Some(line) = crate::disk_full::brief_line(state_dir) {
         lines.push(line);
     }
 
