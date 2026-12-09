@@ -69,6 +69,22 @@ Chatterbox, Orpheus, NeuTTS and Qwen3-TTS need a GPU or several GB.
    check) so FRIDAY waits through a pause but not through a finished sentence.
 6. **Windows.** The same engine runs there (`ptts.exe`); the install, the pace
    and the conversation loop need a pass on the tray app.
+7. **A GPU voice: Orpheus, opt-in only, parked (2026-12-09).** Orpheus TTS
+   (canopyai, Apache-2.0 code; the English 3B model is Apache-2.0 on top of
+   Llama-3.2-3B, behind an accept-terms click on Hugging Face) is a very natural
+   voice with emotion tags (laugh, sigh) and about 200 ms to first audio on a
+   GPU, but a 3B model needs a GPU to keep up (about 2 GB at Q4), so it is never
+   the default and never installed unasked. Rules if it is ever built: a
+   `friday voice speak setup orpheus` that only a person runs, on a machine where
+   a GPU is found, after they accept the model's terms themselves (FRIDAY does not
+   click through for them), with the file sha256-pinned like the other voices; run
+   through the local AI engine FRIDAY already has (a community GGUF in llama.cpp)
+   with the audio decoder in Rust through `ort`, not a Python or vLLM stack; the
+   cloning feature is not exposed (see Not building); its own switch, off. First
+   step before any code: a spike that measures it here (tokens per second, first
+   audio, the decoder through `ort`) and says whether the decoder route works.
+   Idea that can be used sooner with any voice that supports it: emotion and
+   pause tags in the spoken text.
 
 ## Not building
 
