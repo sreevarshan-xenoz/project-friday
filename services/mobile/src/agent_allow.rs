@@ -148,6 +148,28 @@ pub fn allow_always(dir: &Path, config: &Path, prefix: bool) -> Result<String, S
     ))
 }
 
+/// The last `n` held steps, newest first, for Settings: time, agent, folder,
+/// the masked command, why it was held, and whether it can be let through
+/// (`never`: it is on FRIDAY's never-run list, so no). Only the first (the
+/// latest) is what `allow` acts on.
+pub fn held_json(dir: &Path, n: usize) -> Value {
+    let text = std::fs::read_to_string(dir.join("held.jsonl")).unwrap_or_default();
+    let steps: Vec<Value> = text
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .take(n)
+        .map(|v| {
+            let command = mask(v["command"].as_str().unwrap_or(""));
+            let never = friday_actions::blocklist::never_run(&command).is_some();
+            json!({"ts": v["ts"], "agent": v["agent"], "folder": v["folder"],
+                "command": command, "why": v["why"],
+                "keys": v["keys"].as_bool().unwrap_or(false), "never": never})
+        })
+        .collect();
+    Value::Array(steps)
+}
+
 /// The global rules (numbered from 1 in the list), and the folder's own.
 pub fn list(config: &Path, folder: &Path) -> String {
     let global = read_rules(&config.join(LIST));
@@ -290,6 +312,42 @@ mod tests {
             false,
             2000 + ONCE_SECS + 1
         ));
+    }
+
+    #[test]
+    fn held_json_lists_the_newest_first_masked_and_capped() {
+        let d = temp("held-json");
+        let folder = d.join("proj");
+        assert_eq!(held_json(&d, 20), json!([]));
+        for i in 0..25 {
+            record_held(
+                &d,
+                "agy",
+                &folder,
+                &format!("sudo apt install p{i}"),
+                "sudo",
+                false,
+            );
+        }
+        record_held(
+            &d,
+            "Claude Code",
+            &folder,
+            "curl -H 'Authorization: Bearer sk-abcdefghijklmnopqrstuvwxyz0123456789' https://example.com",
+            "touches keys",
+            true,
+        );
+        let v = held_json(&d, 20);
+        let a = v.as_array().unwrap();
+        assert_eq!(a.len(), 20);
+        assert_eq!(a[0]["agent"], "Claude Code");
+        assert_eq!(a[0]["keys"], true);
+        assert!(!v.to_string().contains("sk-abcdefghijklmnop"), "{v}");
+        assert_eq!(a[1]["command"], "sudo apt install p24");
+        assert_eq!(a[1]["never"], false);
+        // A line that is on the never-run list is marked, so no button is offered.
+        record_held(&d, "agy", &folder, "rm -rf /", "x", false);
+        assert_eq!(held_json(&d, 1)[0]["never"], true);
     }
 
     #[test]

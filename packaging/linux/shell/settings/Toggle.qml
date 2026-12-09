@@ -18,6 +18,12 @@ ColumnLayout {
   property var isOn: null
   property bool checked: false
   property string statusOutput: ""
+  // Set: turning it on first shows this text with "Turn on" / "Cancel".
+  property string confirmText: ""
+  property bool asking: false
+  // Set: what the on/off command printed stays under the switch.
+  property bool showResult: false
+  property string changeOutput: ""
 
   spacing: 4
   Layout.fillWidth: true
@@ -25,6 +31,8 @@ ColumnLayout {
   function refresh() { status.run(); }
   function flip() {
     if (!root.enabled) return;
+    if (!root.checked && root.confirmText !== "" && !root.asking) { root.asking = true; return; }
+    root.asking = false;
     change.args = root.checked ? root.offArgs : root.onArgs;
     change.run();
   }
@@ -42,7 +50,7 @@ ColumnLayout {
   }
   Cmd {
     id: change
-    onFinished: root.refresh()
+    onFinished: output => { root.changeOutput = output; root.refresh(); }
   }
 
   RowLayout {
@@ -98,5 +106,31 @@ ColumnLayout {
     elide: Text.ElideNone
     color: Theme.subtext
     font.pixelSize: Theme.fontS + 1
+  }
+  Rectangle {
+    visible: root.asking
+    Layout.fillWidth: true
+    Layout.leftMargin: 52
+    implicitHeight: confirmBody.implicitHeight + 24
+    radius: Theme.radiusS
+    color: Theme.surface
+    border.width: 1
+    border.color: Theme.warn
+    ColumnLayout {
+      id: confirmBody
+      anchors.fill: parent
+      anchors.margins: 12
+      spacing: 10
+      Label { Layout.fillWidth: true; text: root.confirmText; wrapMode: Text.Wrap; elide: Text.ElideNone }
+      Row {
+        spacing: 8
+        Chip { primary: true; text: "Turn on"; onClicked: root.flip() }
+        Chip { text: "Cancel"; onClicked: root.asking = false }
+      }
+    }
+  }
+  Output {
+    Layout.leftMargin: 52
+    text: root.showResult ? root.changeOutput : ""
   }
 }

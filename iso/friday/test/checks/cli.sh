@@ -1800,6 +1800,9 @@ contains "agents show reports who approved what" "$(bash "$F" agents show r1a2b3
 bash "$F" agents deny r1a2b3 >/dev/null
 [[ "$(cat "$FD/agents/r1a2b3.answer")" == deny ]] && pass "agents deny answers the run" || fail "agents deny didn't write the answer"
 bash "$F" agents allow 'x; rm' >/dev/null 2>&1 && fail "agents allow accepted a bad id" || pass "agents allow refuses a bad id"
+# The held steps, for Settings: the CLI hands over to friday-ctl.
+: >"$LOG.argv"; bash "$F" agents held --json >/dev/null 2>&1
+contains "agents held reaches friday-ctl" "$(cat "$LOG.argv")" "agent-held --json"
 bash "$F" agents reply r1a2b3 use the MIT license >/dev/null
 [[ "$(cat "$FD/agents/r1a2b3.answer")" == "reply:use the MIT license" ]] && pass "agents reply passes the answer on" || fail "agents reply didn't write the answer"
 # Steering and taking over a run: the CLI checks the id and the switch, the daemon's code does the rest.

@@ -124,8 +124,8 @@ Autonomous Agent & Cognitive Loop:
   friday panic [on|off|status|drill]  Stop agents, voice, capture and routines at once, until off (Super+Ctrl+Shift+Escape)
   friday tasks [pause|resume|delete <id>|recipes|recipe <name>|status|on|off]
                                    Standing tasks ("every morning ..."): list, pause, delete, turn all off
-  friday agents [show|open|allow [--always [--prefix]|--list|--remove n]|deny|reply|say|notes|take|give-back|accept|discard|compare <id>|tidy [--yes]|hooks|test "<cmd>"|check|worktree|sandbox [on|off]|status|on|off]
-  friday agents [show|open|allow [--always [--prefix]|--list|--remove n]|deny|reply|accept|discard|compare|capsule <id>|tidy [--yes]|hooks|test "<cmd>"|check|worktree|sandbox [on|off]|status|on|off]
+  friday agents [show|open|allow [--always [--prefix]|--list|--remove n]|held [--json]|deny|reply|say|notes|take|give-back|accept|discard|compare <id>|tidy [--yes]|hooks|test "<cmd>"|check|worktree|sandbox [on|off]|status|on|off]
+  friday agents [show|open|allow [--always [--prefix]|--list|--remove n]|held [--json]|deny|reply|accept|discard|compare|capsule <id>|tidy [--yes]|hooks|test "<cmd>"|check|worktree|sandbox [on|off]|status|on|off]
                                    Coding agents FRIDAY runs for you (opencode, agy, Claude Code, Codex): follow, answer, turn off
   friday ask --json [--web] [--new] <question>  The answer as one JSON object, for scripts
   friday letter <file> [--explain|--remind]  Read a letter or bill here: who from, amount, due date, next step; --remind keeps a reminder
@@ -6937,6 +6937,10 @@ friday_agents() {
       # Your own Claude Code sessions: FRIDAY approves the routine steps there
       # too. Off until you run `hooks on` (--allow-dev-build for a dev build).
       friday-ctl agent-hooks "${id:-status}" "${@:3}"
+      ;;
+    held)
+      # The last 20 steps the agent firewall held (secrets masked); --json for Settings.
+      friday-ctl agent-held "${@:2}"
       ;;
     test)
       # What FRIDAY would do with a command an agent wants to run here; nothing runs.
