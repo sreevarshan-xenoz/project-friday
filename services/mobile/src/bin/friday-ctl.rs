@@ -2677,6 +2677,66 @@ async fn main() -> std::process::ExitCode {
         println!("{}", friday_mobile::trust::report(dir, now));
         return std::process::ExitCode::SUCCESS;
     }
+    // `friday notes vault|grants|grant|search|show|links|tags|new`: Obsidian vaults, read on
+    // demand and added to one new note at a time (docs/roadmap/integrations-2.md).
+    if raw.first().map(String::as_str) == Some("notes") {
+        use std::io::IsTerminal;
+        let env = friday_mobile::notes_run::Env::from_process();
+        let uses_stdin = raw.iter().any(|a| a == "--stdin");
+        // With --stdin the text comes on stdin, so the yes is read from the terminal itself.
+        let tty_in = std::io::stdin().is_terminal();
+        #[cfg(unix)]
+        let tty_dev = std::fs::File::open("/dev/tty").ok();
+        #[cfg(not(unix))]
+        let tty_dev: Option<std::fs::File> = None;
+        let can_ask = tty_in || (uses_stdin && tty_dev.is_some());
+        let person =
+            friday_mobile::notes_run::person_at_terminal(can_ask, |k| std::env::var(k).ok());
+        let read_stdin = || {
+            use std::io::Read;
+            let mut s = String::new();
+            std::io::stdin()
+                .take(friday_mobile::notes::MAX_NOTE_BYTES + 1)
+                .read_to_string(&mut s)
+                .map_err(|e| format!("could not read the text from stdin: {e}"))?;
+            Ok(s)
+        };
+        let confirm = |card: &str, default_yes: bool| {
+            println!("{card}");
+            print!(
+                "Create this note? {} ",
+                if default_yes { "[Y/n]" } else { "[y/N]" }
+            );
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let mut a = String::new();
+            if tty_in && !uses_stdin {
+                let _ = std::io::stdin().read_line(&mut a);
+            } else if let Some(t) = &tty_dev {
+                use std::io::BufRead;
+                let _ = std::io::BufReader::new(t).read_line(&mut a);
+            }
+            match a.trim().to_lowercase().as_str() {
+                "y" | "yes" => true,
+                "" => default_yes,
+                _ => false,
+            }
+        };
+        let io = friday_mobile::notes_run::Io {
+            person,
+            read_stdin: &read_stdin,
+            confirm: &confirm,
+        };
+        return match friday_mobile::notes_run::cli(&env, &raw[1..], &io) {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // Missions: goals that last days, with notes between looks (standing tasks).
     if raw.first().map(String::as_str) == Some("mission") {
         return mission_cmd(&raw[1..]);
