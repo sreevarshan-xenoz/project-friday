@@ -475,17 +475,21 @@ fn new_never_overwrites_and_cannot_leave_the_vault_whatever_the_title_says() {
         assert!(!f.contains(".."), "{f}");
     }
     // Folders that escape, hide or are private are refused; nothing is made.
-    for folder in [
+    let mut folders = vec![
         "../x",
         "/tmp/x",
         ".obsidian",
         ".obsidian/plugins",
         "Journal",
         "Work/Private",
-        "dirlink",
         "a/../../b",
         ".git",
-    ] {
+    ];
+    // `dirlink` is a symlink out of the vault only where the test can make one.
+    if cfg!(unix) {
+        folders.push("dirlink");
+    }
+    for folder in folders {
         let r = run_args(
             &w,
             true,
