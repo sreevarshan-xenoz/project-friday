@@ -1180,7 +1180,12 @@ pub fn write_stop(vaults: &Vaults, path: &Path) -> Option<&'static str> {
         let Some(mut comps) = open.rel_of(&real) else {
             continue;
         };
-        if tail.iter().any(|t| t == "..") {
+        // In a Windows verbatim path (`\\?\C:\...`) `/` is not a separator, so
+        // `a/../b` arrives as one part: any separator inside a part also stops.
+        if tail
+            .iter()
+            .any(|t| t == ".." || t.to_string_lossy().contains(['/', '\\']))
+        {
             return Some("it would write into a notes vault in a way that can't be checked");
         }
         comps.extend(tail.iter().map(|t| t.to_string_lossy().into_owned()));
