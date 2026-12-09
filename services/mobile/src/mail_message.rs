@@ -79,6 +79,19 @@ pub struct MailMessage {
     pub body_truncated: bool,
     /// The guard's result; its `text` is the plain-text body, quoted data.
     pub inspection: Inspection,
+    /// What the headers say about how the mail was sent (for local triage).
+    pub hints: Hints,
+}
+
+/// Header facts triage needs, read once here so nothing keeps the raw headers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Hints {
+    pub list_unsubscribe: bool,
+    /// `Precedence: bulk|list|junk`.
+    pub bulk: bool,
+    /// `Auto-Submitted` other than `no`.
+    pub auto_submitted: bool,
+    pub in_reply_to: bool,
 }
 
 impl MailMessage {
@@ -139,6 +152,15 @@ impl MailMessage {
             body_fetched: s.body.is_some(),
             body_truncated: truncated,
             inspection,
+            hints: Hints {
+                list_unsubscribe: get("list-unsubscribe").is_some(),
+                bulk: get("precedence").is_some_and(|v| {
+                    matches!(v.trim().to_lowercase().as_str(), "bulk" | "list" | "junk")
+                }),
+                auto_submitted: get("auto-submitted")
+                    .is_some_and(|v| !v.trim().eq_ignore_ascii_case("no")),
+                in_reply_to: !ids(get("in-reply-to").unwrap_or("")).is_empty(),
+            },
         }
     }
 }

@@ -61,7 +61,7 @@ blade-move not on Windows yet
 look-again not on Windows yet
 look-in not on Windows yet
 machine-facts not on Windows yet
-mail-integration not on Windows yet (read-only IMAP and the `friday mail` commands are Linux CLI only; the Rust code is portable but the keychain and the tray UI are not wired)
+mail-integration not on Windows yet (read-only IMAP, local triage and the `friday mail` commands are Linux CLI only; the Rust code is portable but the keychain and the tray UI are not wired)
 mcp-import not on Windows yet
 meeting-heads-up not on Windows yet
 meeting-notes not on Windows yet

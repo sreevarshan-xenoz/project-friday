@@ -974,6 +974,27 @@ refuse "mail disconnect needs an account" bash "$F" mail disconnect
 refuse "mail check refuses an unknown option" bash "$F" mail check --everything
 refuse "there is no mail send" bash "$F" mail send
 contains "connect and check are in the help" "$(bash "$F" help 2>&1)" "friday mail connect"
+echo "mail triage (local sorting; the grant question; the stub friday-ctl stands in)"
+: >"$LOG.argv"; rm -f "$LOG.stdin"
+printf 'imap.example.com\n\nme@example.com\n%s\nINBOX\nTest\ny\n' "$mailpw" | bash "$F" mail connect >"$W/mail.out" 2>&1
+contains "saying yes to sorting passes triage to friday-ctl" "$(cat "$LOG.argv")" "mail-connect Test imap.example.com 993 me@example.com INBOX triage"
+: >"$LOG.argv"
+printf 'imap.example.com\n\nme@example.com\n%s\nINBOX\nTest\nn\n' "$mailpw" | bash "$F" mail connect >/dev/null 2>&1
+contains "saying no passes no-triage" "$(cat "$LOG.argv")" "INBOX no-triage"
+: >"$LOG.argv"
+printf 'imap.example.com\n\nme@example.com\n%s\nINBOX\nTest\n' "$mailpw" | bash "$F" mail connect >/dev/null 2>&1
+contains "no answer at all counts as no" "$(cat "$LOG.argv")" "INBOX no-triage"
+if grep -qF -- "$mailpw" "$LOG.argv"; then fail "the password reached the arguments"; else pass "sorting does not put the password in the arguments"; fi
+: >"$LOG.argv"; bash "$F" mail triage >/dev/null 2>&1
+contains "friday mail triage reaches friday-ctl" "$(cat "$LOG.argv")" "mail-triage"
+: >"$LOG.argv"; bash "$F" mail triage --refresh --account me@example.com --json >/dev/null 2>&1
+contains "triage passes its options on" "$(cat "$LOG.argv")" "mail-triage --refresh --account me@example.com --json"
+refuse "triage refuses an unknown option" bash "$F" mail triage --everything
+refuse "triage --account needs an address" bash "$F" mail triage --account
+: >"$LOG.argv"; bash "$F" mail forget >/dev/null 2>&1
+contains "friday mail forget reaches friday-ctl" "$(cat "$LOG.argv")" "mail-forget"
+contains "triage and forget are in the help" "$(bash "$F" help 2>&1)" "friday mail triage"
+contains "the usage names triage and forget" "$(bash "$F" mail 2>&1)" "triage"
 bash "$F" feature mail-integration off >/dev/null
 rm -f "$S/secret-tool"; rm -rf "$W/kr"
 contains "autonomy usage names classes" "$(bash "$F" autonomy bogus 2>&1)" "classes"

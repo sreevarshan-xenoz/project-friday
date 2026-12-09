@@ -260,6 +260,15 @@ pub fn list(env: &Env<'_>) -> Result<String, String> {
                 "no (friday mail grants list)"
             }
         ));
+        let sort = crate::mail_triage_run::triage_granted(env.dir, x, env.now);
+        out.push(format!(
+            "    sorting on this computer (mail.triage): {}",
+            if sort {
+                "yes, local only; friday mail triage"
+            } else {
+                "no (friday mail connect asks about it)"
+            }
+        ));
     }
     Ok(out.join("\n"))
 }

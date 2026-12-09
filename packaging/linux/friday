@@ -228,6 +228,8 @@ Autonomous Agent & Cognitive Loop:
   friday autonomy [ask-all|ask-risky|act]  How much FRIDAY may do without asking (default: act, do and tell)
   friday autonomy classes [reset <class>|all]  Kinds of step that went well, with streaks and the ones you let it do without asking
   friday mail connect|accounts|disconnect <account>|check [--body <id>]  Read-only mail over IMAP with an app password in your keyring (friday mail check lists the newest mails; FRIDAY never sends, changes or deletes mail)
+  friday mail triage [--refresh] [--account <address>] [--json]  Sort the newest mail on this computer: needs you, bills and dates, can wait, automated (rules, plus a local model if you have one; needs the mail.triage grant that connect asks about)
+  friday mail forget  Clear what triage kept (results only, never mail text)
   friday mail grants [list|revoke <n>|clear]  The mail permissions you have granted (connect adds mail.read; sending is never allowed)
   friday always-allow [list|clear|forget <n>]  Harmless actions you said to always allow (30 days each)
                                    Ask about the screen with the window's text, not a screenshot
@@ -8187,12 +8189,12 @@ friday_autonomy_mode() {
 }
 # `friday mail connect|accounts|disconnect|check|grants`: read-only mail (IMAP, an app
 # password in the keyring). There is no sending, no SMTP and no change to a mailbox.
-friday_mail_usage() { echo "Usage: friday mail connect | accounts | disconnect <account> | check [--body <id>] | grants [list|revoke <n>|clear]" >&2; }
+friday_mail_usage() { echo "Usage: friday mail connect | accounts | disconnect <account> | check [--body <id>] | triage [--refresh] [--account <address>] [--json] | forget | grants [list|revoke <n>|clear]" >&2; }
 friday_mail_connect() {
   friday_feature_shown mail-integration || { echo "Mail is turned off (friday feature mail-integration on)." >&2; return 1; }
   command -v secret-tool >/dev/null 2>&1 \
     || { echo "friday mail connect: needs secret-tool (libsecret) and a keyring such as GNOME Keyring or KWallet. FRIDAY keeps the app password nowhere else." >&2; return 1; }
-  local server port user pass folders label
+  local server port user pass folders label sort="" sorting=no-triage
   echo "Connect a mail account. FRIDAY only reads it: it never sends, changes, moves or deletes anything, and it does not mark mail as read."
   echo "You need an app password (not your normal one): see \"Mail\" in docs/USING.md."
   read -rp "Mail server (for example imap.example.com): " server || return 1
@@ -8201,8 +8203,10 @@ friday_mail_connect() {
   read -rsp "App password (not shown): " pass || return 1; echo
   read -rp "Folders to read, comma separated [INBOX]: " folders || return 1
   read -rp "A name for it [none]: " label || return 1
+  read -rp "Also let FRIDAY sort this mail on this computer (what needs you, bills and dates, what can wait)? Nothing leaves this computer for it. [y/N]: " sort || sort=""
+  case "$sort" in [yY]*) sorting=triage ;; esac
   [ -n "$server" ] && [ -n "$user" ] && [ -n "$pass" ] || { echo "The server, the username and the app password are all needed." >&2; return 1; }
-  printf '%s\n' "$pass" | friday-ctl mail-connect "${label:-$user}" "$server" "${port:-993}" "$user" "${folders:-INBOX}"
+  printf '%s\n' "$pass" | friday-ctl mail-connect "${label:-$user}" "$server" "${port:-993}" "$user" "${folders:-INBOX}" "$sorting"
 }
 friday_mail() {
   case "${1:-}" in
@@ -8217,6 +8221,19 @@ friday_mail() {
           friday-ctl mail-check --body "$3" ;;
         *) friday_mail_usage; return 1 ;;
       esac ;;
+    triage)
+      shift; local targs=()
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --refresh|--json) targs+=("$1") ;;
+          --account) [ -n "${2:-}" ] || { friday_mail_usage; return 1; }
+            targs+=("$1" "$2"); shift ;;
+          *) friday_mail_usage; return 1 ;;
+        esac
+        shift
+      done
+      friday-ctl mail-triage ${targs[@]+"${targs[@]}"} ;;
+    forget) friday-ctl mail-forget ;;
     grants)
       case "${2:-list}" in
         list) friday-ctl mail-grants list ;;
