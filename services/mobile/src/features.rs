@@ -74,6 +74,7 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "mail-integration"
             | "forge-integration"
             | "spending-allowance"
+            | "wake-prefilter"
     ) {
         let _ = std::fs::remove_file(config_dir.join(name));
     }

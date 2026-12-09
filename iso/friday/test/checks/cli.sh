@@ -995,6 +995,39 @@ refuse "triage --account needs an address" bash "$F" mail triage --account
 contains "friday mail forget reaches friday-ctl" "$(cat "$LOG.argv")" "mail-forget"
 contains "triage and forget are in the help" "$(bash "$F" help 2>&1)" "friday mail triage"
 contains "the usage names triage and forget" "$(bash "$F" mail 2>&1)" "triage"
+echo "mail drafts (saved in Drafts after a card; FRIDAY never sends; the stub friday-ctl stands in)"
+: >"$LOG.argv"; rm -f "$LOG.stdin"
+printf 'imap.example.com\n\nme@example.com\n%s\nINBOX\nTest\nn\ny\n' "$mailpw" | bash "$F" mail connect >"$W/mail.out" 2>&1
+contains "saying yes to drafts passes draft to friday-ctl" "$(cat "$LOG.argv")" "INBOX no-triage draft"
+contains "connect says FRIDAY never sends" "$(cat "$W/mail.out")" "never sends mail"
+: >"$LOG.argv"
+printf 'imap.example.com\n\nme@example.com\n%s\nINBOX\nTest\ny\nn\n' "$mailpw" | bash "$F" mail connect >/dev/null 2>&1
+contains "saying no to drafts passes no-draft" "$(cat "$LOG.argv")" "INBOX triage no-draft"
+: >"$LOG.argv"
+printf 'imap.example.com\n\nme@example.com\n%s\nINBOX\nTest\n' "$mailpw" | bash "$F" mail connect >/dev/null 2>&1
+contains "no answer at all counts as no drafts" "$(cat "$LOG.argv")" "INBOX no-triage no-draft"
+if grep -qF -- "$mailpw" "$LOG.argv"; then fail "the password reached the arguments"; else pass "drafts do not put the password in the arguments"; fi
+: >"$LOG.argv"; bash "$F" mail draft "me@example.com/INBOX/77/42" --text "Thanks, Friday works." --cc pat@example.org </dev/null >/dev/null 2>&1
+contains "friday mail draft passes the id, the text and --cc on" "$(cat "$LOG.argv")" "mail-draft me@example.com/INBOX/77/42 --text Thanks, Friday works. --cc pat@example.org"
+: >"$LOG.argv"; bash "$F" mail draft "me@example.com/INBOX/77/42" --ask "say yes" </dev/null >/dev/null 2>&1
+contains "draft --ask reaches friday-ctl" "$(cat "$LOG.argv")" "mail-draft me@example.com/INBOX/77/42 --ask say yes"
+: >"$LOG.argv"; bash "$F" mail drafts >/dev/null 2>&1
+contains "friday mail drafts reaches friday-ctl" "$(cat "$LOG.argv")" "mail-drafts"
+refuse "mail draft needs a message id" bash "$F" mail draft
+refuse "mail draft refuses an unknown option" bash "$F" mail draft me@example.com/INBOX/77/42 --send
+refuse "mail draft --text needs a value" bash "$F" mail draft me@example.com/INBOX/77/42 --text
+: >"$LOG.argv"
+bash "$F" mail draft me@example.com/INBOX/77/42 --text hi --yes </dev/null >/dev/null 2>&1 && fail "--yes ran without a terminal" || pass "--yes is refused when stdin is not a terminal"
+[ ! -s "$LOG.argv" ] && pass "nothing reached friday-ctl for that --yes" || fail "friday-ctl was called: $(cat "$LOG.argv")"
+for marker in FRIDAY_AGENT=1 FRIDAY_AGENT_RUN=1 FRIDAY_STANDING=1 FRIDAY_MISSION=m1; do
+  env "$marker" bash "$F" mail draft me@example.com/INBOX/77/42 --text hi --yes </dev/null >"$W/yes.out" 2>&1 && fail "--yes ran with $marker" || pass "--yes is refused with $marker"
+  [ ! -s "$LOG.argv" ] && pass "nothing reached friday-ctl with $marker" || fail "friday-ctl was called with $marker"
+done
+contains "the refusal says why" "$(cat "$W/yes.out")" "refusing --yes"
+contains "draft and drafts are in the help" "$(bash "$F" help 2>&1)" "friday mail draft <message-id>"
+contains "the help says FRIDAY never sends" "$(bash "$F" help 2>&1)" "never sends mail"
+contains "the usage names draft" "$(bash "$F" mail 2>&1)" "draft <message-id>"
+refuse "there is still no mail send" bash "$F" mail send
 bash "$F" feature mail-integration off >/dev/null
 rm -f "$S/secret-tool"; rm -rf "$W/kr"
 echo "forge (GitHub and GitLab through your own gh and glab; fake gh and glab on PATH)"
@@ -4689,6 +4722,24 @@ contains "voice-progress-notes turns on" "$(fvt feature voice-progress-notes on)
 if [[ -e "$VT/cfg/friday/voice-progress-notes" ]]; then pass "voice-progress-notes writes its flag file"; else fail "voice-progress-notes writes its flag file"; fi
 contains "voice-progress-notes turns off" "$(fvt feature voice-progress-notes off)" "voice-progress-notes: off"
 if [[ ! -e "$VT/cfg/friday/voice-progress-notes" ]]; then pass "voice-progress-notes off removes its flag file"; else fail "voice-progress-notes off removes its flag file"; fi
+echo "friday voice wake (the optional wake pre-filter)"
+contains "wake-prefilter starts off" "$(fvt feature wake-prefilter status)" "wake-prefilter: off"
+contains "wake-prefilter is listed off" "$(fvt feature list)" "off  wake-prefilter"
+contains "voice wake on says what happens when it isn't installed" "$(fvt voice wake on)" "Wake pre-filter: on"
+if [[ -e "$VT/cfg/friday/wake-prefilter" ]]; then pass "voice wake on writes the flag file"; else fail "voice wake on writes the flag file"; fi
+contains "the switch reads on" "$(fvt feature wake-prefilter status)" "wake-prefilter: on"
+contains "voice wake off says so" "$(fvt voice wake off)" "Wake pre-filter: off"
+if [[ ! -e "$VT/cfg/friday/wake-prefilter" ]]; then pass "voice wake off removes the flag file"; else fail "voice wake off removes the flag file"; fi
+: >"$LOG.argv"; fvt voice wake status >/dev/null 2>&1
+contains "voice wake status asks friday-ctl" "$(cat "$LOG.argv")" "listen prefilter status"
+: >"$LOG.argv"; fvt voice wake >/dev/null 2>&1
+contains "voice wake alone is the status" "$(cat "$LOG.argv")" "listen prefilter status"
+: >"$LOG.argv"; fvt voice wake setup sherpa >/dev/null 2>&1
+contains "voice wake setup sherpa runs the pinned setup" "$(cat "$LOG.argv")" "listen prefilter setup"
+: >"$LOG.argv"; fvt voice wake setup >/dev/null 2>&1 && fail "voice wake setup with no engine is refused" || pass "voice wake setup with no engine is refused"
+if [[ -s "$LOG.argv" ]]; then fail "nothing is downloaded without the word sherpa"; else pass "nothing is downloaded without the word sherpa"; fi
+fvt voice wake nonsense >/dev/null 2>&1 && fail "voice wake rejects an unknown word" || pass "voice wake rejects an unknown word"
+contains "voice wake is in the help" "$(fvt help 2>&1)" "friday voice wake"
 fvt feature voice-steer off >/dev/null 2>&1
 contains "voice-steer turns off" "$(fvt feature voice-steer status)" "voice-steer: off"
 contains "voice-done-summary stays on when voice-steer is off" "$(fvt feature voice-done-summary status)" "voice-done-summary: on"

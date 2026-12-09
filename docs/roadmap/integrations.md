@@ -73,7 +73,7 @@ page) can grant nothing.
    normalised message schema.
 3. Local triage ("needs you / can wait / bills and dates") and the Reply-To
    mismatch flag.
-4. Local reply drafts written into the Drafts folder.
+4. Local reply drafts written into the Drafts folder. **Built** (`mail_draft`, `mail_draft_run`, `friday mail draft`; FRIDAY only appends to Drafts after a card and a yes, never sends, and has no undo-by-delete).
 5. "What needs me today": mail, calendar, bills and ledger follow-ups ("no reply
    in 3 days") in one card and in the daily report.
 6. A switch (`mail-integration`, off by default), Settings page, and the privacy

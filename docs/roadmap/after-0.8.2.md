@@ -77,7 +77,7 @@ Owner-approved on 2026-11-23: every idea from the 12-repo brainstorm except the 
 | 66 | MEM-10 | Search past conversations as a view | partly there | S | 8 | What did you tell me about X last week with cited dates. |
 | 67 | VOI-8 | Double-tap to latch dictation | new | S | 8 | Tap twice to keep recording without holding the key. |
 | 68 | CTX-10 | Structured answer cards (tables, steps, code with Copy/Run) | new | M | 8 | Answers render tables and steps in both UIs; code blocks get Copy. |
-| 69 | VOI-9 | Cheaper offline wake engine (sherpa-onnx / openWakeWord) | new | M | 8 | Idle CPU under a few percent, same engine on both OSes, benchmark in CI. |
+| 69 | VOI-9 | Cheaper offline wake engine (sherpa-onnx / openWakeWord) | built as an opt-in pre-filter (`friday voice wake`, switch `wake-prefilter`, Linux) | M | 8 | sherpa-onnx's keyword spotter runs in a helper process in front of whisper (whisper still confirms); pinned download by `friday voice wake setup sherpa`, nothing linked or fetched otherwise. Measured: about 3% of a core on 60 s of continuous speech, 1 to 4% on the benchmark; 16/20 synthetic wakes (whisper alone 18/20). Windows and a real-microphone pass still owed. |
 | 70 | CTX-11 | Blank password fields and card inputs in screenshots | new | S | 7 | Password and card fields seen in the accessibility tree are painted over before a screenshot leaves. |
 | 71 | MEM-11 | Secrets never reach memory or history | partly there | S | 7 | Keys on screen are masked in answers log, memory, lessons and recall index; a test plants one. |
 | 72 | PKG-5 | Doctor repairs common breakage (`friday doctor --fix`) | partly there | S | 7 | Named failures (missing key bind, stopped service, bad config) repair themselves. |

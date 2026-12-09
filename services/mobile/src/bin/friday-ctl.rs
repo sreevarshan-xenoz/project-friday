@@ -1784,6 +1784,33 @@ async fn main() -> std::process::ExitCode {
                     }
                 }
             }
+            // The wake pre-filter's helper process (started by `listen wake`).
+            Some("spotter") => std::process::ExitCode::from(match raw.get(2) {
+                Some(root) => friday_mobile::wake_spotter::run_helper(std::path::Path::new(root)),
+                None => 2,
+            }),
+            Some("prefilter") => {
+                match raw.get(2).map(String::as_str) {
+                    None | Some("status") => {
+                        print!("{}", friday_mobile::wake_spotter::status());
+                        std::process::ExitCode::SUCCESS
+                    }
+                    Some("setup") => match friday_mobile::wake_spotter::setup() {
+                        Ok(()) => {
+                            println!("The wake pre-filter is installed. Turn it on: friday voice wake on");
+                            std::process::ExitCode::SUCCESS
+                        }
+                        Err(e) => {
+                            eprintln!("friday-ctl: {e}");
+                            std::process::ExitCode::from(1)
+                        }
+                    },
+                    Some(_) => {
+                        eprintln!("usage: friday-ctl listen prefilter [status|setup]");
+                        std::process::ExitCode::from(2)
+                    }
+                }
+            }
             Some("setup") => {
                 match friday_mobile::listen::setup(&friday_mobile::listen::whisper_dir()) {
                     Ok(()) => {
@@ -1798,7 +1825,7 @@ async fn main() -> std::process::ExitCode {
             }
             _ => {
                 eprintln!(
-                    "usage: friday-ctl listen captions [--mic] | wake | hold | answer | barge | hear | setup"
+                    "usage: friday-ctl listen captions [--mic] | wake | hold | answer | barge | hear | prefilter | setup"
                 );
                 std::process::ExitCode::from(2)
             }
@@ -2489,6 +2516,8 @@ async fn main() -> std::process::ExitCode {
                 | "mail-check"
                 | "mail-triage"
                 | "mail-forget"
+                | "mail-draft"
+                | "mail-drafts"
         )
     ) {
         let dir = friday_mobile::features::config_dir();
@@ -2502,7 +2531,7 @@ async fn main() -> std::process::ExitCode {
             extra_root: None,
         };
         let out = match (raw[0].as_str(), raw.len()) {
-            ("mail-connect", 6 | 7) => {
+            ("mail-connect", 6..=8) => {
                 let mut password = String::new();
                 let _ = std::io::stdin().read_line(&mut password);
                 let password = password.trim_end_matches(['\r', '\n']);
@@ -2526,8 +2555,22 @@ async fn main() -> std::process::ExitCode {
                         )
                         .await;
                         match connected {
-                            Ok(m) if sort => friday_mobile::mail_triage_run::grant_triage(&env, &raw[4])
-                                .map(|g| format!("{m}\n{g}")),
+                            Ok(m) => {
+                                let mut m = Ok(m);
+                                if sort {
+                                    m = m.and_then(|m| {
+                                        friday_mobile::mail_triage_run::grant_triage(&env, &raw[4])
+                                            .map(|g| format!("{m}\n{g}"))
+                                    });
+                                }
+                                if raw.get(7).map(String::as_str) == Some("draft") {
+                                    m = m.and_then(|m| {
+                                        friday_mobile::mail_draft_run::grant_draft(&env, &raw[4])
+                                            .map(|g| format!("{m}\n{g}"))
+                                    });
+                                }
+                                m
+                            }
                             other => other,
                         }
                     }
@@ -2568,7 +2611,68 @@ async fn main() -> std::process::ExitCode {
                     friday_mobile::mail_triage_run::run(&run, &o).await
                 }
             }
-            _ => Err("Usage: friday mail connect | accounts | disconnect <account> | check [--body <id>] | triage | forget".to_string()),
+            ("mail-drafts", 1) => Ok(friday_mobile::mail_draft_run::drafts(&state_dir)),
+            ("mail-draft", _) => {
+                use std::io::IsTerminal;
+                let usage = "Usage: friday mail draft <message-id> [--text \"...\" | --ask \"what to say\"] [--cc <address>] [--yes]";
+                let mut o = friday_mobile::mail_draft_run::Options::default();
+                let mut bad = raw.len() < 2;
+                let mut it = raw[1..].iter();
+                while let Some(a) = it.next() {
+                    match a.as_str() {
+                        "--yes" => o.yes = true,
+                        "--text" => match it.next() {
+                            Some(v) => o.text = Some(v.clone()),
+                            None => bad = true,
+                        },
+                        "--ask" => match it.next() {
+                            Some(v) => o.ask = Some(v.clone()),
+                            None => bad = true,
+                        },
+                        "--cc" => match it.next() {
+                            Some(v) => o.cc.push(v.clone()),
+                            None => bad = true,
+                        },
+                        id if !id.starts_with("--") && o.id.is_empty() => o.id = id.to_string(),
+                        _ => bad = true,
+                    }
+                }
+                let tty = std::io::stdin().is_terminal();
+                if bad || o.id.is_empty() {
+                    Err(usage.to_string())
+                } else if let Err(e) = friday_mobile::mail_draft_run::needs_the_person(tty, &|k| std::env::var(k).ok()) {
+                    Err(e)
+                } else {
+                    let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+                    let confirm = |card: &str, default_yes: bool, yes: bool| {
+                        println!("{card}");
+                        if yes {
+                            return true;
+                        }
+                        print!("Save this draft? {} ", if default_yes { "[Y/n]" } else { "[y/N]" });
+                        let _ = std::io::Write::flush(&mut std::io::stdout());
+                        let mut a = String::new();
+                        let _ = std::io::stdin().read_line(&mut a);
+                        match a.trim().to_lowercase().as_str() {
+                            "y" | "yes" => true,
+                            "" => default_yes,
+                            _ => false,
+                        }
+                    };
+                    let run = friday_mobile::mail_draft_run::RunEnv {
+                        mail: env,
+                        state_dir: &state_dir,
+                        private_mode: friday_mobile::pet_life::is_private_in(&state_dir, &dir),
+                        model: None,
+                        mission: None,
+                        nonce: rand::random::<u64>(),
+                        confirm: &confirm,
+                        color,
+                    };
+                    friday_mobile::mail_draft_run::run(&run, &o).await
+                }
+            }
+            _ => Err("Usage: friday mail connect | accounts | disconnect <account> | check [--body <id>] | triage | forget | draft <message-id> | drafts".to_string()),
         };
         return match out {
             Ok(m) => {

@@ -2228,7 +2228,7 @@ fn model_pin(kind: Kind) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-fn sha256_hex(path: &Path) -> Result<String, String> {
+pub(crate) fn sha256_hex(path: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut h = Sha256::new();

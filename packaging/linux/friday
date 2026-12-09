@@ -179,6 +179,7 @@ Autonomous Agent & Cognitive Loop:
   friday voice speak [setup [linnet|phonon|pocket|tinyvoca|kokoro|kitten|supertonic]|on|off|voices|voice N|status]
   friday voice [status|setup|remove] Hold Super+Y and speak (speech to text on this computer)
   friday voice speak [setup [linnet|phonon|pocket|tinyvoca|kokoro|kitten|supertonic]|on|off|voices|try [N]|voice N|status]
+  friday voice wake [status|setup sherpa|on|off]  An optional small spotter in front of "hey Friday": less CPU in a talky room (opt-in, 37 MB)
   friday voice conversation [on|off|status]  After a spoken answer, listen 12 seconds with no chime and keep talking until you say thanks
   friday voice task <words>        What "hey Friday" does with "cancel that", "no, I meant X" and "resume", typed (exit 3: not for a running task)
   friday voice talk-over [on|off|status]  Talk over a spoken answer to stop it and ask (echo cancellation)
@@ -230,6 +231,8 @@ Autonomous Agent & Cognitive Loop:
   friday mail connect|accounts|disconnect <account>|check [--body <id>]  Read-only mail over IMAP with an app password in your keyring (friday mail check lists the newest mails; FRIDAY never sends, changes or deletes mail)
   friday mail triage [--refresh] [--account <address>] [--json]  Sort the newest mail on this computer: needs you, bills and dates, can wait, automated (rules, plus a local model if you have one; needs the mail.triage grant that connect asks about)
   friday mail forget  Clear what triage kept (results only, never mail text)
+  friday mail draft <message-id> [--text "..."|--ask "what to say"] [--cc <address>] [--yes]  Save a reply DRAFT in your Drafts folder after showing you a card with the exact recipient (FRIDAY never sends mail; you send it from your mail app; needs the mail.draft grant that connect asks about)
+  friday mail drafts  The drafts FRIDAY saved (delete an unwanted one in your mail app)
   friday mail grants [list|revoke <n>|clear]  The mail permissions you have granted (connect adds mail.read; sending is never allowed)
   friday forge status [--json]|pr <owner/repo#12> [--json]|draft <kind> <target> [--text <text>]|drafts|grants [list|revoke <n>|clear]|grant read <host>[/<owner>/<repo>]  GitHub and GitLab through your own gh and glab: what needs your review, one PR with its CI, local drafts; posting always asks (needs forge-integration on and a grant)
   friday always-allow [list|clear|forget <n>]  Harmless actions you said to always allow (30 days each)
@@ -4708,6 +4711,26 @@ friday_voice() {
   esac
 }
 
+# `friday voice wake [status|setup sherpa|on|off]`: an optional small keyword
+# spotter that hears "hey Friday" first, so whisper only listens to the pieces
+# it fired on. Opt-in: setup downloads pinned files (checked, about 37 MB), the
+# switch is wake-prefilter. Whisper still confirms every wake.
+friday_voice_wake() {
+  case "${1:-status}" in
+    status) friday-ctl listen prefilter status ;;
+    setup)
+      [ "${2:-}" = sherpa ] || { echo "Usage: friday voice wake setup sherpa" >&2; return 1; }
+      friday-ctl listen prefilter setup ;;
+    on)
+      friday_feature_set wake-prefilter on
+      echo "Wake pre-filter: on (the wake word picks it up within seconds; if it isn't installed yet nothing changes: friday voice wake setup sherpa)" ;;
+    off)
+      friday_feature_set wake-prefilter off
+      echo "Wake pre-filter: off" ;;
+    *) echo "Usage: friday voice wake [status|setup sherpa|on|off]" >&2; return 1 ;;
+  esac
+}
+
 # FRIDAY's voice out: a small voice made on this computer (the sherpa-onnx
 # engine, run on the CPU), nothing sent anywhere. The downloads are pinned by
 # checksum (the hashes GitHub publishes for these release files).
@@ -7312,6 +7335,7 @@ voice-followup|Asked by voice: after a spoken answer and a sound, a follow-up ne
 voice-steer|Say \"hey Friday, cancel that\" to stop the goal that is running, \"no, I meant X\" or \"change that to X\" to leave X as a note for a running coding agent or mission (applied at its next step), \"resume\" to take a cancel back when it can; only whole phrases count, and spoken replies need spoken answers on
 voice-done-summary|When a coding agent run FRIDAY supervised ends, say one plain sentence (25 words at most, no paths or code) if you are at the computer, not on a call and not in private mode; spoken answers must be on; otherwise it waits in the card
 voice-progress-notes|During a coding agent run longer than 90 seconds, say one short line (\"Still working on the downloads folder, 40 files changed\") at most every 2 minutes, never on a call or in private mode; spoken answers must be on; off until you turn it on
+wake-prefilter|A small keyword spotter (friday voice wake setup sherpa, about 37 MB, 1 to 4% of a core while on) hears \"Hey Friday\" first, so whisper only listens to the pieces it fired on: much less CPU in a talky room, more in a quiet one; whisper still confirms every wake, so it can never wake FRIDAY by itself; if it is missing or stops, the wake word works as before; off until you turn it on
 suggestions|Suggested asks for the app you're in, in the ask box
 explain-error-chip|When the window in front is an error or alert dialog, offer \"Explain this error\" in the ask box
 starter-chips|Three starter chips in an empty ask box when no app suggestion applies
@@ -7480,7 +7504,7 @@ skwd-wall|Allow the optional skwd-wall wallpaper engine (friday wallpaper engine
 screen-corners|The screen's corners are rounded, so the desktop and full-screen windows meet the edge in a curve
 agent-firewall|A coding agent running on its own still stops for you before something FRIDAY never runs, or your keys and passwords (friday agents allow lets a held step through)
 agent-firewall-strict|Stricter agent firewall: also holds sudo, a script run from the internet, login files and agents' own settings (off until you turn it on)
-mail-integration|Read-only mail: friday mail connect (IMAP, an app password kept in your keyring), friday mail check, and the permissions behind them (mail.read for the account and folders you chose; sending and changing mail are never allowed). Nothing reads mail until you turn it on and connect an account (off until you turn it on)
+mail-integration|Read-only mail: friday mail connect (IMAP, an app password kept in your keyring), friday mail check, and the permissions behind them (mail.read for the account and folders you chose; sending and deleting mail are never allowed; a reply draft is saved in your Drafts folder only if you allow it and confirm each one). Nothing reads mail until you turn it on and connect an account (off until you turn it on)
 forge-integration|GitHub and GitLab through your own gh and glab login: friday forge status (what needs your review, your PRs with CI state, assigned issues), friday forge pr <owner/repo#12>, and drafts of comments, reviews and issues kept as local files. Reads need a grant from you (friday forge grant read <host>); posting, merging, closing and deleting always ask, every time (off until you turn it on)
 spending-allowance|A spending allowance: FRIDAY may pay a known one-off purchase inside the limits you set without asking, and every payment is in friday ledger (off until you turn it on; signing up, subscriptions and anything over the limit always ask; no payment provider is connected yet)
 screenshot|Super+Shift+S drags an area (friday shot window or screen for the others), saved to Pictures/Screenshots and copied (off: Super+Shift+S does nothing)
@@ -7653,11 +7677,11 @@ FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-
 FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer decision-cards suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
 
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, mail-integration and forge-integration also need their own flag file.
+# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, mail-integration, wake-prefilter and forge-integration also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|forge-integration) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|forge-integration) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -7711,7 +7735,7 @@ friday_auto_disable_notices() {
         (( runs >= 5 && failed * 5 >= runs * 3 )) || continue
         (( prev_failed > prev_runs )) && prev_failed=$prev_runs
         (( prev_runs == 0 || prev_failed * 5 < prev_runs )) || continue
-        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|forge-integration) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
+        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|forge-integration) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
         mkdir -p "$(dirname "$off_file")"
         ( umask 077
           [ ! -s "$off_file" ] || [ -z "$(tail -c1 "$off_file")" ] || printf '\n' >>"$off_file"
@@ -7744,18 +7768,18 @@ friday_feature_set() {
   cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
   case "$state" in
     on)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|forge-integration) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|forge-integration) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
       [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; } ;;
     off)
       case "$name" in
-        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|forge-integration)
+        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|forge-integration)
           rm -f "$cfg/$name" ;;
         *)
           mkdir -p "$(dirname "$f")"
           if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
       esac ;;
     disabled)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|forge-integration) rm -f "$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|forge-integration) rm -f "$cfg/$name" ;; esac
       mkdir -p "$(dirname "$f")"
       if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
   esac
@@ -8228,15 +8252,16 @@ friday_forge() {
     *) friday_forge_usage; return 1 ;;
   esac
 }
-# `friday mail connect|accounts|disconnect|check|grants`: read-only mail (IMAP, an app
-# password in the keyring). There is no sending, no SMTP and no change to a mailbox.
-friday_mail_usage() { echo "Usage: friday mail connect | accounts | disconnect <account> | check [--body <id>] | triage [--refresh] [--account <address>] [--json] | forget | grants [list|revoke <n>|clear]" >&2; }
+# `friday mail connect|accounts|disconnect|check|triage|draft|grants`: mail over IMAP (an app
+# password in the keyring). There is no sending and no SMTP; the only change to a mailbox
+# is a reply draft saved in Drafts after the person confirms it.
+friday_mail_usage() { echo "Usage: friday mail connect | accounts | disconnect <account> | check [--body <id>] | triage [--refresh] [--account <address>] [--json] | forget | draft <message-id> [--text \"...\"|--ask \"what to say\"] [--cc <address>] [--yes] | drafts | grants [list|revoke <n>|clear]" >&2; }
 friday_mail_connect() {
   friday_feature_shown mail-integration || { echo "Mail is turned off (friday feature mail-integration on)." >&2; return 1; }
   command -v secret-tool >/dev/null 2>&1 \
     || { echo "friday mail connect: needs secret-tool (libsecret) and a keyring such as GNOME Keyring or KWallet. FRIDAY keeps the app password nowhere else." >&2; return 1; }
-  local server port user pass folders label sort="" sorting=no-triage
-  echo "Connect a mail account. FRIDAY only reads it: it never sends, changes, moves or deletes anything, and it does not mark mail as read."
+  local server port user pass folders label sort="" sorting=no-triage dr="" drafting=no-draft
+  echo "Connect a mail account. FRIDAY only reads it: it never sends mail, never changes, moves or deletes anything, and does not mark mail as read (the one thing it can add is a reply draft in your Drafts folder, only if you allow it below)."
   echo "You need an app password (not your normal one): see \"Mail\" in docs/USING.md."
   read -rp "Mail server (for example imap.example.com): " server || return 1
   read -rp "Port [993]: " port || return 1
@@ -8246,8 +8271,10 @@ friday_mail_connect() {
   read -rp "A name for it [none]: " label || return 1
   read -rp "Also let FRIDAY sort this mail on this computer (what needs you, bills and dates, what can wait)? Nothing leaves this computer for it. [y/N]: " sort || sort=""
   case "$sort" in [yY]*) sorting=triage ;; esac
+  read -rp "Also let FRIDAY save reply drafts in your Drafts folder, after you confirm each one? FRIDAY never sends mail: you send a draft yourself from your mail app. [y/N]: " dr || dr=""
+  case "$dr" in [yY]*) drafting=draft ;; esac
   [ -n "$server" ] && [ -n "$user" ] && [ -n "$pass" ] || { echo "The server, the username and the app password are all needed." >&2; return 1; }
-  printf '%s\n' "$pass" | friday-ctl mail-connect "${label:-$user}" "$server" "${port:-993}" "$user" "${folders:-INBOX}" "$sorting"
+  printf '%s\n' "$pass" | friday-ctl mail-connect "${label:-$user}" "$server" "${port:-993}" "$user" "${folders:-INBOX}" "$sorting" "$drafting"
 }
 friday_mail() {
   case "${1:-}" in
@@ -8275,6 +8302,33 @@ friday_mail() {
       done
       friday-ctl mail-triage ${targs[@]+"${targs[@]}"} ;;
     forget) friday-ctl mail-forget ;;
+    drafts) friday-ctl mail-drafts ;;
+    draft)
+      shift
+      # Saving a draft in the person's mailbox needs the person: no --yes from an agent, a mission or a pipe.
+      local dargs=() dyes=false
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --yes) dyes=true; dargs+=("$1") ;;
+          --text|--ask|--cc) [ $# -ge 2 ] || { friday_mail_usage; return 1; }
+            dargs+=("$1" "$2"); shift ;;
+          --*) friday_mail_usage; return 1 ;;
+          *) dargs+=("$1") ;;
+        esac
+        shift
+      done
+      [ ${#dargs[@]} -gt 0 ] || { friday_mail_usage; return 1; }
+      if $dyes; then
+        if { [ -n "${FRIDAY_AGENT:-}" ] && [ "${FRIDAY_AGENT}" != 0 ]; } \
+          || { [ -n "${FRIDAY_AGENT_RUN:-}" ] && [ "${FRIDAY_AGENT_RUN}" != 0 ]; } \
+          || [ "${FRIDAY_STANDING:-}" = 1 ] \
+          || { [ -n "${FRIDAY_MISSION:-}" ] && [ "${FRIDAY_MISSION}" != 0 ]; }; then
+          echo "friday mail draft: refusing --yes when run by an agent, a mission or a standing task; run it yourself and answer the card." >&2
+          return 1
+        fi
+        [ -t 0 ] || { echo "friday mail draft: --yes only works at a terminal." >&2; return 1; }
+      fi
+      friday-ctl mail-draft "${dargs[@]}" ;;
     grants)
       case "${2:-list}" in
         list) friday-ctl mail-grants list ;;
@@ -10553,6 +10607,7 @@ $offer"
       esac
     elif [ "${1:-}" = task ]; then shift; exec friday-ctl voice-task "$@"
     elif [ "${1:-}" = hear ]; then shift; exec friday-ctl listen hear "$@"
+    elif [ "${1:-}" = wake ]; then shift; friday_voice_wake "$@"
     else friday_voice "$@"; fi
     ;;
   say)
