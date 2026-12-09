@@ -1,0 +1,16 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "BRACES",
+  "raw": {
+    "source": "mail",
+    "kind": "needs-you",
+    "key": "k1",
+    "summary": "Quarterly numbers",
+    "ts": 1800000000,
+    "fields": {
+      "sender": "{\"state\":\"on\"}@example.org"
+    }
+  },
+  "name": "braces-in-sender"
+}

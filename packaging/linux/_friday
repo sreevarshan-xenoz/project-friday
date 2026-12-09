@@ -20,6 +20,7 @@ _friday() {
     'undo:Put back the last thing FRIDAY changed'
     'mail:Read-only mail (connect|accounts|disconnect|check|triage|forget|grants)'
     'forge:GitHub and GitLab through your own gh and glab (status|pr|draft|drafts|grants|grant)'
+    'reflex:Your own rules that react to events, no model (list|show|why|events|add|enable|disable|remove|on|off|goals)'
     'watch:Say when an area of the screen changes (region|stop)'
     'status:Inspect daemon state and telemetry'
     'doctor:Check daemon, AI provider and desktop health'
@@ -74,6 +75,7 @@ _friday() {
     sent)     _arguments '1:count:' ;;
     phone)    _values 'action' status on off ;;
     mail)     if (( CURRENT == 3 )); then _values 'action' connect accounts disconnect check triage forget draft drafts grants; elif [[ "$words[3]" == grants ]]; then _values 'what' list revoke clear; elif [[ "$words[3]" == check ]]; then _arguments '--body[show one mail by its id]'; elif [[ "$words[3]" == triage ]]; then _arguments '--refresh[sort again, ignoring what was kept]' '--account[only this account]:address:' '--json[machine-readable output]'; elif [[ "$words[3]" == draft ]]; then _arguments '--text[your own words for the reply]:text:' '--ask[what a local model should say]:what:' '--cc[an extra Cc address]:address:' '--yes[skip the question (at a terminal only)]'; fi ;;
+    reflex)   if (( CURRENT == 3 )); then _values 'action' list show why events add enable disable remove on off goals; elif [[ "$words[3]" == goals ]]; then _values 'state' on off; elif [[ "$words[3]" == add ]]; then _arguments '--when[the event, like mail.needs-you]:event:(mail.needs-you mail.bill calendar.starts-soon)' '*--if[a test on a field: sender=*@example.com, minutes<=10, amount>=100]:test:' '--then[tell, goal "text" or prepare hook]:reaction:(tell goal prepare)' '--cooldown[at least this long between runs, like 1h]:span:' '--daily[runs a day at most]:number:' '--id[a name for the rule]:name:'; fi ;;
     forge)    if (( CURRENT == 3 )); then _values 'action' status pr draft drafts grants grant; elif [[ "$words[3]" == grants ]]; then _values 'what' list revoke clear; elif [[ "$words[3]" == grant ]]; then _values 'capability' read draft modify; elif [[ "$words[3]" == draft ]]; then _values 'kind' comment review issue pr-description; elif [[ "$words[3]" == status || "$words[3]" == pr ]]; then _arguments '--json[machine-readable output]'; fi ;;
     screen-text) _values 'action' status on off ;;
     forget)   _values 'what' answers sent memory actions all ;;
