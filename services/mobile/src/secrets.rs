@@ -51,6 +51,90 @@ fn lookup(name: &str) -> Option<String> {
     (out.status.success() && !value.is_empty()).then(|| value.to_string())
 }
 
+/// A place to keep one secret value by name. The real one is the desktop's
+/// keyring; a test passes a stand-in so the real keyring is never touched.
+pub trait Keychain {
+    fn get(&self, name: &str) -> Option<String>;
+    fn set(&self, name: &str, value: &str) -> Result<(), String>;
+    fn delete(&self, name: &str) -> Result<(), String>;
+}
+
+/// The Secret Service (through `secret-tool`), under `service friday name <name>`,
+/// the same place `friday secrets keychain` uses. With no keyring it refuses:
+/// there is no plain-file fallback.
+pub struct SecretService;
+
+const NO_KEYCHAIN: &str = "no keychain is available (needs secret-tool and a keyring such as GNOME Keyring or KWallet); FRIDAY will not keep the password anywhere else";
+
+#[cfg(unix)]
+impl Keychain for SecretService {
+    fn get(&self, name: &str) -> Option<String> {
+        lookup(name)
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        use std::io::Write;
+        // The value goes in on stdin, never on a command line.
+        let mut child = std::process::Command::new("timeout")
+            .args(["30", "secret-tool", "store", "--label"])
+            .arg(format!("FRIDAY {name}"))
+            .args(["service", "friday", "name", name])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|_| NO_KEYCHAIN.to_string())?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(value.as_bytes())
+                .map_err(|_| "the keychain did not take the password".to_string())?;
+        }
+        let ok = child.wait().map(|s| s.success()).unwrap_or(false);
+        if ok && lookup(name).as_deref() == Some(value) {
+            Ok(())
+        } else {
+            Err("the keychain did not keep the password (is it unlocked, and is secret-tool installed?)".into())
+        }
+    }
+
+    fn delete(&self, name: &str) -> Result<(), String> {
+        let ok = std::process::Command::new("timeout")
+            .args([
+                "10",
+                "secret-tool",
+                "clear",
+                "service",
+                "friday",
+                "name",
+                name,
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            Ok(())
+        } else {
+            Err(NO_KEYCHAIN.to_string())
+        }
+    }
+}
+
+#[cfg(not(unix))]
+impl Keychain for SecretService {
+    fn get(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn set(&self, _: &str, _: &str) -> Result<(), String> {
+        Err(NO_KEYCHAIN.to_string())
+    }
+    fn delete(&self, _: &str) -> Result<(), String> {
+        Err(NO_KEYCHAIN.to_string())
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

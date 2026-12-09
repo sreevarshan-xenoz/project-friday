@@ -14,6 +14,8 @@ cat >"$S/friday-ctl" <<EOF
 #!/bin/bash
 # "-": the question comes on stdin (as the real friday-ctl reads it).
 printf '%s\n' "\$*" >> "$LOG.argv"
+# The mail password arrives on stdin, never in the arguments.
+if [[ "\$1" == mail-connect ]]; then cat >"$LOG.stdin"; exit 0; fi
 args=(); for a in "\$@"; do if [[ "\$a" == - ]]; then args+=("\$(cat)"); else args+=("\$a"); fi; done; set -- "\${args[@]}"
 # The quick transforms: nothing matches here (the real one is tested in Rust).
 if [[ "\$1" == transform ]]; then cat >/dev/null; exit 1; fi
@@ -940,6 +942,40 @@ refuse "there is no mail grants grant command yet" bash "$F" mail grants grant m
 refuse "mail needs a subcommand" bash "$F" mail
 contains "mail grants is in the help" "$(bash "$F" help 2>&1)" "friday mail grants"
 contains "mail-integration is off by default" "$(bash "$F" feature mail-integration status 2>&1)" "mail-integration: off"
+echo "mail connect (read-only IMAP; a stand-in keyring, nothing real)"
+mkdir -p "$W/kr"; rm -f "$W/kr"/*
+cat >"$S/secret-tool" <<STUB
+#!/bin/bash
+echo "secret-tool was called: \$*" >>"$W/kr/CALLED"
+exit 1
+STUB
+chmod +x "$S/secret-tool"
+mailpw="pw-$RANDOM-check"
+: >"$LOG.argv"; rm -f "$LOG.stdin"
+printf 'imap.example.com\n\nme@example.com\n%s\nINBOX,Sent\nTest\n' "$mailpw" | bash "$F" mail connect >/dev/null 2>&1 && fail "mail connect ran with the switch off" || pass "mail connect refuses while the switch is off"
+[ ! -s "$LOG.argv" ] && pass "nothing reached friday-ctl with the switch off" || fail "friday-ctl was called: $(cat "$LOG.argv")"
+bash "$F" feature mail-integration on >/dev/null
+printf 'imap.example.com\n\nme@example.com\n%s\nINBOX,Sent\nTest\n' "$mailpw" | bash "$F" mail connect >"$W/mail.out" 2>&1
+contains "connect passes server, default port, user, folders" "$(cat "$LOG.argv")" "mail-connect Test imap.example.com 993 me@example.com INBOX,Sent"
+[ "$(cat "$LOG.stdin" 2>/dev/null)" = "$mailpw" ] && pass "the app password goes on stdin" || fail "the password did not arrive on stdin"
+if grep -qF -- "$mailpw" "$LOG.argv" "$W/mail.out"; then fail "the password is in the arguments or the output"; else pass "the password is not in the arguments or the output"; fi
+contains "connect says it only reads" "$(cat "$W/mail.out")" "only reads it"
+[ ! -e "$W/kr/CALLED" ] && pass "the wrapper never touches the keyring itself" || fail "$(cat "$W/kr/CALLED")"
+printf 'imap.example.com\n\nme@example.com\n\nINBOX\n\n' | bash "$F" mail connect >/dev/null 2>&1 && fail "an empty password was accepted" || pass "mail connect needs a password"
+: >"$LOG.argv"; bash "$F" mail accounts >/dev/null 2>&1
+contains "friday mail accounts reaches friday-ctl" "$(cat "$LOG.argv")" "mail-accounts"
+: >"$LOG.argv"; bash "$F" mail disconnect me@example.com >/dev/null 2>&1
+contains "mail disconnect passes the account" "$(cat "$LOG.argv")" "mail-disconnect me@example.com"
+: >"$LOG.argv"; bash "$F" mail check >/dev/null 2>&1
+contains "friday mail check reaches friday-ctl" "$(cat "$LOG.argv")" "mail-check"
+: >"$LOG.argv"; bash "$F" mail check --body "me@example.com/INBOX/7/42" >/dev/null 2>&1
+contains "check --body passes the id" "$(cat "$LOG.argv")" "mail-check --body me@example.com/INBOX/7/42"
+refuse "mail disconnect needs an account" bash "$F" mail disconnect
+refuse "mail check refuses an unknown option" bash "$F" mail check --everything
+refuse "there is no mail send" bash "$F" mail send
+contains "connect and check are in the help" "$(bash "$F" help 2>&1)" "friday mail connect"
+bash "$F" feature mail-integration off >/dev/null
+rm -f "$S/secret-tool"; rm -rf "$W/kr"
 contains "autonomy usage names classes" "$(bash "$F" autonomy bogus 2>&1)" "classes"
 
 echo "job workspace"
