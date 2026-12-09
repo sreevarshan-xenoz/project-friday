@@ -74,6 +74,8 @@ pub mod local_ai;
 pub mod local_docs;
 pub mod mail_accounts;
 pub mod mail_caps;
+pub mod mail_draft;
+pub mod mail_draft_run;
 pub mod mail_guard;
 pub mod mail_imap;
 pub mod mail_message;

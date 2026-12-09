@@ -37,6 +37,10 @@ pub struct Account {
     pub port: u16,
     pub username: String,
     pub folders: Vec<String>,
+    /// The Drafts folder to use when the server does not mark one with the
+    /// \\Drafts flag (hand-edited; empty means rely on the flag). Never created.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub drafts: String,
 }
 
 fn default_port() -> u16 {
@@ -216,6 +220,7 @@ pub async fn connect(env: &Env<'_>, n: NewAccount<'_>) -> Result<String, String>
         port: n.port,
         username: n.username.to_string(),
         folders: n.folders.clone(),
+        drafts: String::new(),
     };
     let saved = load_in(env.dir).and_then(|mut a| {
         a.accounts.retain(|x| x.account != account);
@@ -269,6 +274,15 @@ pub fn list(env: &Env<'_>) -> Result<String, String> {
                 "no (friday mail connect asks about it)"
             }
         ));
+        let draft = crate::mail_draft_run::draft_granted(env.dir, x, env.now);
+        out.push(format!(
+            "    reply drafts in your Drafts folder (mail.draft): {}",
+            if draft {
+                "yes, only after you confirm each one; friday mail draft (FRIDAY never sends mail)"
+            } else {
+                "no (friday mail connect asks about it)"
+            }
+        ));
     }
     Ok(out.join("\n"))
 }
@@ -299,7 +313,7 @@ pub fn disconnect(env: &Env<'_>, account: &str) -> Result<String, String> {
     Ok(out)
 }
 
-async fn open(env: &Env<'_>, a: &Account) -> Result<TlsClient, String> {
+pub(crate) async fn open(env: &Env<'_>, a: &Account) -> Result<TlsClient, String> {
     let password = env.keychain.get(&keychain_name(&a.account)).ok_or_else(|| {
         format!(
             "the keychain has no password for {} (locked, or removed): run friday mail connect again",
@@ -317,13 +331,13 @@ async fn open(env: &Env<'_>, a: &Account) -> Result<TlsClient, String> {
     .await
 }
 
-fn when(ts: Option<i64>) -> String {
+pub(crate) fn when(ts: Option<i64>) -> String {
     ts.and_then(|t| chrono::DateTime::from_timestamp(t, 0))
         .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_else(|| "no date".into())
 }
 
-fn who(a: &mail_message::Address) -> String {
+pub(crate) fn who(a: &mail_message::Address) -> String {
     if a.name.is_empty() {
         a.addr.clone()
     } else {
