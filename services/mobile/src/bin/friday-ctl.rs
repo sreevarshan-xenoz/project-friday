@@ -1784,6 +1784,33 @@ async fn main() -> std::process::ExitCode {
                     }
                 }
             }
+            // The wake pre-filter's helper process (started by `listen wake`).
+            Some("spotter") => std::process::ExitCode::from(match raw.get(2) {
+                Some(root) => friday_mobile::wake_spotter::run_helper(std::path::Path::new(root)),
+                None => 2,
+            }),
+            Some("prefilter") => {
+                match raw.get(2).map(String::as_str) {
+                    None | Some("status") => {
+                        print!("{}", friday_mobile::wake_spotter::status());
+                        std::process::ExitCode::SUCCESS
+                    }
+                    Some("setup") => match friday_mobile::wake_spotter::setup() {
+                        Ok(()) => {
+                            println!("The wake pre-filter is installed. Turn it on: friday voice wake on");
+                            std::process::ExitCode::SUCCESS
+                        }
+                        Err(e) => {
+                            eprintln!("friday-ctl: {e}");
+                            std::process::ExitCode::from(1)
+                        }
+                    },
+                    Some(_) => {
+                        eprintln!("usage: friday-ctl listen prefilter [status|setup]");
+                        std::process::ExitCode::from(2)
+                    }
+                }
+            }
             Some("setup") => {
                 match friday_mobile::listen::setup(&friday_mobile::listen::whisper_dir()) {
                     Ok(()) => {
@@ -1798,7 +1825,7 @@ async fn main() -> std::process::ExitCode {
             }
             _ => {
                 eprintln!(
-                    "usage: friday-ctl listen captions [--mic] | wake | hold | answer | barge | hear | setup"
+                    "usage: friday-ctl listen captions [--mic] | wake | hold | answer | barge | hear | prefilter | setup"
                 );
                 std::process::ExitCode::from(2)
             }

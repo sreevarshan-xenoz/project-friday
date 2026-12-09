@@ -1291,9 +1291,22 @@ pub fn run_wake() -> u8 {
     let mut call_checked = std::time::Instant::now()
         .checked_sub(std::time::Duration::from_secs(60))
         .unwrap_or_else(std::time::Instant::now);
+    // The optional pre-filter (friday voice wake): a spotter that decides which
+    // pieces whisper hears. Looked at with the call check, never on its own timer.
+    let mut prefilter: Option<crate::wake_spotter::Gate<crate::wake_spotter::Helper>> = None;
+    let mut prefilter_wanted = false;
+    let mut sync_prefilter = |gate: &mut Option<_>| {
+        let want = crate::features::opt_in_on(crate::wake_spotter::SWITCH);
+        if want != prefilter_wanted {
+            prefilter_wanted = want;
+            *gate = want.then(crate::wake_spotter::real_gate);
+        }
+    };
+    sync_prefilter(&mut prefilter);
     while let Some(frame) = frames.next() {
         if call_checked.elapsed() > std::time::Duration::from_secs(5) {
             call_checked = std::time::Instant::now();
+            sync_prefilter(&mut prefilter);
             let now = if crate::features::on("call-pause") {
                 // Couldn't tell: as it was.
                 call_holds_mic().unwrap_or(on_call)
@@ -1326,10 +1339,27 @@ pub fn run_wake() -> u8 {
         if conversing.is_some() && crate::speech::speaking() {
             last_spoke = std::time::Instant::now();
         }
+        if conversing.is_none() {
+            if let Some(g) = prefilter.as_mut() {
+                g.push(&frame);
+                if let Some(n) = g.take_notice() {
+                    note(&n);
+                }
+            }
+        }
         let Some(piece) = seg.feed(&frame) else {
             continue;
         };
         if std::time::Instant::now() < quiet_until {
+            continue;
+        }
+        // With the pre-filter working, only a piece it fired on goes to whisper.
+        let wanted =
+            crate::wake_spotter::send_to_whisper(&mut prefilter, conversing.is_some(), piece.len());
+        if let Some(n) = prefilter.as_mut().and_then(|g| g.take_notice()) {
+            note(&n);
+        }
+        if !wanted {
             continue;
         }
         let Some(text) = transcribe(&whisper, &model, &piece) else {

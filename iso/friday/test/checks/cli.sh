@@ -4637,6 +4637,24 @@ contains "voice-progress-notes turns on" "$(fvt feature voice-progress-notes on)
 if [[ -e "$VT/cfg/friday/voice-progress-notes" ]]; then pass "voice-progress-notes writes its flag file"; else fail "voice-progress-notes writes its flag file"; fi
 contains "voice-progress-notes turns off" "$(fvt feature voice-progress-notes off)" "voice-progress-notes: off"
 if [[ ! -e "$VT/cfg/friday/voice-progress-notes" ]]; then pass "voice-progress-notes off removes its flag file"; else fail "voice-progress-notes off removes its flag file"; fi
+echo "friday voice wake (the optional wake pre-filter)"
+contains "wake-prefilter starts off" "$(fvt feature wake-prefilter status)" "wake-prefilter: off"
+contains "wake-prefilter is listed off" "$(fvt feature list)" "off  wake-prefilter"
+contains "voice wake on says what happens when it isn't installed" "$(fvt voice wake on)" "Wake pre-filter: on"
+if [[ -e "$VT/cfg/friday/wake-prefilter" ]]; then pass "voice wake on writes the flag file"; else fail "voice wake on writes the flag file"; fi
+contains "the switch reads on" "$(fvt feature wake-prefilter status)" "wake-prefilter: on"
+contains "voice wake off says so" "$(fvt voice wake off)" "Wake pre-filter: off"
+if [[ ! -e "$VT/cfg/friday/wake-prefilter" ]]; then pass "voice wake off removes the flag file"; else fail "voice wake off removes the flag file"; fi
+: >"$LOG.argv"; fvt voice wake status >/dev/null 2>&1
+contains "voice wake status asks friday-ctl" "$(cat "$LOG.argv")" "listen prefilter status"
+: >"$LOG.argv"; fvt voice wake >/dev/null 2>&1
+contains "voice wake alone is the status" "$(cat "$LOG.argv")" "listen prefilter status"
+: >"$LOG.argv"; fvt voice wake setup sherpa >/dev/null 2>&1
+contains "voice wake setup sherpa runs the pinned setup" "$(cat "$LOG.argv")" "listen prefilter setup"
+: >"$LOG.argv"; fvt voice wake setup >/dev/null 2>&1 && fail "voice wake setup with no engine is refused" || pass "voice wake setup with no engine is refused"
+if [[ -s "$LOG.argv" ]]; then fail "nothing is downloaded without the word sherpa"; else pass "nothing is downloaded without the word sherpa"; fi
+fvt voice wake nonsense >/dev/null 2>&1 && fail "voice wake rejects an unknown word" || pass "voice wake rejects an unknown word"
+contains "voice wake is in the help" "$(fvt help 2>&1)" "friday voice wake"
 fvt feature voice-steer off >/dev/null 2>&1
 contains "voice-steer turns off" "$(fvt feature voice-steer status)" "voice-steer: off"
 contains "voice-done-summary stays on when voice-steer is off" "$(fvt feature voice-done-summary status)" "voice-done-summary: on"
