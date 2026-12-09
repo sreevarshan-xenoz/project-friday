@@ -1,0 +1,16 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "KIND",
+  "raw": {
+    "source": "mail",
+    "kind": "rule-add",
+    "key": "k1",
+    "summary": "Quarterly numbers",
+    "ts": 1800000000,
+    "fields": {
+      "sender": "colleague@example.com"
+    }
+  },
+  "name": "unknown-kind-rule-add"
+}

@@ -1,0 +1,17 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "FLOAT",
+  "raw": {
+    "source": "mail",
+    "kind": "bill",
+    "key": "b1",
+    "summary": "Invoice",
+    "ts": 1800000000,
+    "fields": {
+      "sender": "billing@example.com",
+      "amount": 1e+30
+    }
+  },
+  "name": "float-amount"
+}

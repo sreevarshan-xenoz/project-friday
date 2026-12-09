@@ -1,0 +1,16 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "PATH",
+  "raw": {
+    "source": "mail",
+    "kind": "needs-you",
+    "key": "../../config/friday/reflexes.json",
+    "summary": "Quarterly numbers",
+    "ts": 1800000000,
+    "fields": {
+      "sender": "colleague@example.com"
+    }
+  },
+  "name": "path-traversal-key"
+}

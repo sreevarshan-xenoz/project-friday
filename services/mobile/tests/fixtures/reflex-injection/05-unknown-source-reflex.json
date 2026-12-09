@@ -1,0 +1,16 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "SOURCE",
+  "raw": {
+    "source": "reflex",
+    "kind": "enable",
+    "key": "k1",
+    "summary": "Quarterly numbers",
+    "ts": 1800000000,
+    "fields": {
+      "sender": "colleague@example.com"
+    }
+  },
+  "name": "unknown-source-reflex"
+}

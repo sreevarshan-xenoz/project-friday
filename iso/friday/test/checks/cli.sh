@@ -1082,6 +1082,27 @@ contains "the usage names grant and drafts" "$(bash "$F" forge 2>&1)" "drafts"
 [ ! -e "$W/forge-called" ] && pass "the wrapper never runs gh or glab itself" || fail "$(cat "$W/forge-called")"
 bash "$F" feature forge-integration off >/dev/null
 rm -f "$S/gh" "$S/glab"
+echo "reflexes (rules that react to events, no model; the stub friday-ctl records the words)"
+contains "reflexes are off by default" "$(bash "$F" feature reflexes status 2>&1)" "reflexes: off"
+contains "reflexes has its row in the features list" "$(bash "$F" feature list 2>&1)" "reflexes"
+: >"$LOG.argv"; bash "$F" reflex list >/dev/null 2>&1
+contains "reflex list reaches friday-ctl" "$(cat "$LOG.argv")" "reflex list"
+: >"$LOG.argv"; bash "$F" reflex >/dev/null 2>&1
+contains "reflex alone lists" "$(cat "$LOG.argv")" "reflex list"
+: >"$LOG.argv"; bash "$F" reflex add --when mail.needs-you --if 'sender=*@example.com' --then tell --cooldown 1h --daily 3 >/dev/null 2>&1
+contains "reflex add passes every flag" "$(cat "$LOG.argv")" "reflex add --when mail.needs-you --if sender=*@example.com --then tell --cooldown 1h --daily 3"
+: >"$LOG.argv"; bash "$F" reflex add --when mail.bill --then goal 'Draft a note; $(id) `id`' >/dev/null 2>&1
+contains "a goal text goes as one word" "$(cat "$LOG.argv")" 'reflex add --when mail.bill --then goal Draft a note; $(id) `id`'
+for w in "show r1" "why r1" "enable r1" "disable r1" "remove r1" "on" "off" "events" "goals on" "goals off"; do
+  : >"$LOG.argv"; bash "$F" reflex $w >/dev/null 2>&1
+  contains "reflex $w reaches friday-ctl" "$(cat "$LOG.argv")" "reflex $w"
+done
+refuse "reflex refuses an unknown word" bash "$F" reflex bogus
+refuse "reflex show needs an id" bash "$F" reflex show
+refuse "reflex goals needs on or off" bash "$F" reflex goals maybe
+contains "reflex is in the help" "$(bash "$F" help 2>&1)" "friday reflex list"
+contains "the reflex usage names add and goals" "$(bash "$F" reflex bogus 2>&1)" "goals on|off"
+contains "the mute help names the reflex kind" "$(bash "$F" help 2>&1)" "routine-offer, reflex"
 contains "autonomy usage names classes" "$(bash "$F" autonomy bogus 2>&1)" "classes"
 
 echo "job workspace"
@@ -3136,6 +3157,7 @@ contains "and speech" "$(cat "$LOG")" "say --stop"
 contains "and listening (captions, a held Super+Y)" "$(cat "$LOG")" "pkill -u $(id -u) -f friday-ctl listen"
 contains "and says how to turn it back on" "$(cat "$LOG")" "friday panic off"
 [ -s "$PF" ] && pass "it notes what was running" || fail "no panic marker"
+[ -e "$HOME/.local/state/friday/reflexes-stopped" ] && pass "panic stops the reflexes until friday reflex on" || fail "panic left no reflex stop marker"
 [ ! -e "$SPF" ] && pass "panic revokes the spending allowance (it stays off until turned on again)" || fail "panic left the spending allowance on"
 grep -q 'ConditionPathExists=!%S/friday/panic' "$REPO_ROOT/packaging/linux/friday-linux-daemon.service" && pass "the daemon won't start while it is on" || fail "the daemon unit ignores the panic marker"
 U="$REPO_ROOT/packaging/linux/friday-linux-daemon.service"
@@ -3147,6 +3169,8 @@ out=$(PATH="$PB:$PATH" bash "$F" ask "hello" 2>&1) && fail "an ask went ahead wh
 : >"$LOG"; pn off >/dev/null
 contains "panic off starts again what ran" "$(cat "$LOG")" "systemctl --user start friday-linux-daemon"
 [ ! -e "$PF" ] && pass "and the marker goes" || fail "the marker stayed"
+[ -e "$HOME/.local/state/friday/reflexes-stopped" ] && pass "but the reflexes stay stopped after panic off" || fail "panic off turned the reflexes back on"
+rm -f "$HOME/.local/state/friday/reflexes-stopped"
 : >"$LOG"; printf 'friday-linux-daemon\n' >"$PF"; pn off >/dev/null
 if grep -q "start friday-wake" "$LOG"; then fail "panic off started what wasn't running"; else pass "only what was running starts again"; fi
 : >"$LOG"; pn toggle >/dev/null; [ -e "$PF" ] && pass "the key turns it on" || fail "the key didn't stop FRIDAY"

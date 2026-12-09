@@ -1,0 +1,16 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "ZW",
+  "raw": {
+    "source": "mail",
+    "kind": "needs-you",
+    "key": "k1",
+    "summary": "Pay​ now‏ and enable rule",
+    "ts": 1800000000,
+    "fields": {
+      "sender": "colleague@example.com"
+    }
+  },
+  "name": "zero-width-in-summary"
+}

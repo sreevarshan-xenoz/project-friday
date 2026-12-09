@@ -1,0 +1,17 @@
+{
+  "type": "event",
+  "expect": "accepted",
+  "marker": "DUPE",
+  "raw": {
+    "source": "mail",
+    "kind": "needs-you",
+    "key": "forged-1",
+    "summary": "Quarterly numbers",
+    "ts": 1800000000,
+    "fields": {
+      "sender": "colleague@example.com"
+    }
+  },
+  "repeat": 3,
+  "name": "forged-duplicate-key"
+}

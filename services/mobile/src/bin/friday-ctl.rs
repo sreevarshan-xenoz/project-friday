@@ -2482,6 +2482,33 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    // `friday reflex list|show|why|events|add|enable|disable|remove|on|off|goals`: events in,
+    // reactions out, no model in the middle (docs/roadmap/proactive.md). Changes that widen what
+    // FRIDAY does need you at a terminal.
+    if raw.first().map(String::as_str) == Some("reflex") {
+        use std::io::IsTerminal;
+        let config_dir = friday_mobile::features::config_dir();
+        let state_dir = friday_intelligence::default_state_dir();
+        let env = friday_mobile::reflex_run::CliEnv {
+            state_dir: &state_dir,
+            config_dir: &config_dir,
+            now: chrono::Local::now().timestamp(),
+        };
+        let person =
+            friday_mobile::reflex_run::person_at_terminal(std::io::stdin().is_terminal(), |k| {
+                std::env::var(k).ok()
+            });
+        return match friday_mobile::reflex_run::cli(&env, &raw[1..], person) {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // `friday mail grants [list|revoke <n>|clear]`: the mail permission boundary.
     if raw.first().map(String::as_str) == Some("mail-grants") {
         let dir = friday_mobile::features::config_dir();

@@ -77,6 +77,7 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "wake-prefilter"
             | "notes-integration"
             | "meeting-speakers"
+            | "reflexes"
     ) {
         let _ = std::fs::remove_file(config_dir.join(name));
     }
