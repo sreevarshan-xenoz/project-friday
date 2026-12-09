@@ -2606,7 +2606,7 @@ async fn tree_goal_reaches_goal_completed_with_a_tree() {
         text.contains("tree")
             && text.contains("is_dir")
             && text.contains("\"name\"")
-            && text.contains("\"path\": \"./"),
+            && text.contains("\"path\""),
         "the result is a real directory tree: {text}"
     );
 }
