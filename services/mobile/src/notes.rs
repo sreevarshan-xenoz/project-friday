@@ -1142,8 +1142,26 @@ pub fn ledger(state: &Path, vault: &str, rel: &str, size: usize, now: i64) {
 pub fn write_stop(vaults: &Vaults, path: &Path) -> Option<&'static str> {
     for v in &vaults.vaults {
         let Ok(open) = v.open() else { continue };
-        // The longest part of the path that exists, resolved; the rest as written.
         let parts: Vec<Component> = path.components().collect();
+        // A `..` is judged before anything is resolved: Windows resolves
+        // `missing\..` even when `missing` does not exist, which would hide it.
+        if let Some(i) = parts.iter().position(|c| matches!(c, Component::ParentDir)) {
+            let mut k = i;
+            let head = loop {
+                let head: PathBuf = parts[..k].iter().collect();
+                if let Ok(r) = head.canonicalize() {
+                    break Some(r);
+                }
+                if k == 0 {
+                    break None;
+                }
+                k -= 1;
+            };
+            if head.is_some_and(|h| open.rel_of(&h).is_some()) {
+                return Some("it would write into a notes vault in a way that can't be checked");
+            }
+        }
+        // The longest part of the path that exists, resolved; the rest as written.
         let mut k = parts.len();
         let real = loop {
             let head: PathBuf = parts[..k].iter().collect();
