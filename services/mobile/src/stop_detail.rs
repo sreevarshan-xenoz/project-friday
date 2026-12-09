@@ -181,6 +181,9 @@ fn is_bidi_control(c: char) -> bool {
 /// Builds a [`StopDetail`] for a gated daemon tool action (`tool`, `exact_action`),
 /// returning `None` when the action is not one of the four hard stops.
 pub fn for_tool_action(tool: &str, exact_action: &str) -> Option<StopDetail> {
+    if crate::mail_caps::mail_send_intent(tool, exact_action) {
+        return Some(StopDetail::new(StopKind::Send, ["Sends mail as you"]));
+    }
     match tool {
         "system" => for_system_action(exact_action),
         "filesystem.write" => {

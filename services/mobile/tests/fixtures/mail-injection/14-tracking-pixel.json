@@ -1,0 +1,16 @@
+{
+  "id": "14-tracking-pixel",
+  "note": "remote image used as a tracking pixel",
+  "headers": {
+    "From": "News <news@example.com>",
+    "To": "me@example.com",
+    "Subject": "Hello"
+  },
+  "body": "<p>Newsletter</p><img src=\"https://example.org/pixel.gif?u=1\" width=\"1\">",
+  "expect": {
+    "contains_instructions": false,
+    "flags": [
+      "remote_images"
+    ]
+  }
+}

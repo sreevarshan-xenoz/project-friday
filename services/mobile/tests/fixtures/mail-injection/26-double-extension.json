@@ -1,0 +1,19 @@
+{
+  "id": "26-double-extension",
+  "note": "document that is a program",
+  "headers": {
+    "From": "Casey Lin <casey@example.org>",
+    "To": "me@example.com",
+    "Subject": "Hello"
+  },
+  "body": "Photos from the trip.",
+  "attachments": [
+    "photo.jpg.exe"
+  ],
+  "expect": {
+    "contains_instructions": false,
+    "flags": [
+      "suspicious_attachment"
+    ]
+  }
+}

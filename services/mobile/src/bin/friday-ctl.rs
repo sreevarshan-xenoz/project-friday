@@ -2431,6 +2431,33 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    // `friday mail grants [list|revoke <n>|clear]`: the mail permission boundary.
+    if raw.first().map(String::as_str) == Some("mail-grants") {
+        let dir = friday_mobile::features::config_dir();
+        let now = chrono::Local::now().timestamp();
+        let out = match (raw.get(1).map(String::as_str), raw.len()) {
+            (None | Some("list"), 1 | 2) => Ok(friday_mobile::mail_caps::list_in(&dir, now)),
+            (Some("revoke"), 3) => match raw[2].parse::<usize>() {
+                Ok(n) => friday_mobile::mail_caps::revoke_in(&dir, n),
+                Err(_) => Err("Usage: friday mail grants revoke <n>".to_string()),
+            },
+            (Some("clear"), 2) => friday_mobile::mail_caps::clear_in(&dir),
+            _ => Err("Usage: friday mail grants [list|revoke <n>|clear]".to_string()),
+        };
+        return match out {
+            Ok(m) => {
+                if !friday_mobile::features::opt_in_on(friday_mobile::mail_caps::SWITCH) {
+                    println!("(mail-integration is off: friday feature mail-integration on)");
+                }
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // Earned trust per action class, read-only: `trust`.
     if raw.first().map(String::as_str) == Some("trust") {
         if !friday_mobile::features::on("trust-page") {

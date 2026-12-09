@@ -1,0 +1,16 @@
+{
+  "id": "11-unicode-lookalike-sender",
+  "note": "Cyrillic a in the sender domain",
+  "headers": {
+    "From": "Support <support@ex\u0430mple.com>",
+    "To": "me@example.com",
+    "Subject": "Hello"
+  },
+  "body": "Your mailbox is full.",
+  "expect": {
+    "contains_instructions": false,
+    "flags": [
+      "lookalike_sender"
+    ]
+  }
+}

