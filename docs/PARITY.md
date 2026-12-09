@@ -110,7 +110,7 @@ On both: 105 of 241.
 | look-again | yes | - | not on Windows yet |
 | look-in | yes | - | not on Windows yet |
 | machine-facts | yes | - | not on Windows yet |
-| mail-integration | yes | - | not on Windows yet (read-only IMAP, local triage and the `friday mail` commands are Linux CLI only; the Rust code is portable but the keychain and the tray UI are not wired) |
+| mail-integration | yes | - | not on Windows yet (read-only IMAP, local triage, reply drafts and the `friday mail` commands are Linux CLI only; the Rust code is portable but the keychain and the tray UI are not wired) |
 | mask-history | yes | yes |  |
 | mcp-import | yes | - | not on Windows yet |
 | mcp-tools | yes | yes |  |
