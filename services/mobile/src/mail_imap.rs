@@ -26,10 +26,10 @@ use crate::mail_message::{self, Attachment, BodyPart, MailMessage, Source};
 pub const DEFAULT_PORT: u16 = 993;
 pub const HEADER_CAP: usize = 64 * 1024;
 pub const BODY_CAP: usize = 256 * 1024;
-const LINE_CAP: usize = 8 * 1024 * 1024;
+pub(crate) const LINE_CAP: usize = 8 * 1024 * 1024;
 /// A literal bigger than the biggest thing we ask for (plus slack) is refused.
-const LITERAL_CAP: usize = BODY_CAP + 64 * 1024;
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const LITERAL_CAP: usize = BODY_CAP + 64 * 1024;
+pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const FETCH_BATCH: usize = 50;
 
@@ -96,7 +96,7 @@ const MONTHS: [&str; 12] = [
 
 /// A string as an IMAP quoted string; anything that is not plain printable
 /// ASCII is refused (non-ASCII folder names need modified UTF-7, not built yet).
-fn quote(s: &str) -> Result<String, String> {
+pub(crate) fn quote(s: &str) -> Result<String, String> {
     if s.bytes().any(|b| !(0x20..0x7f).contains(&b)) {
         return Err("only plain ASCII names are supported here".into());
     }
@@ -162,7 +162,7 @@ pub enum Tok {
 }
 
 impl Tok {
-    fn text(&self) -> Option<String> {
+    pub(crate) fn text(&self) -> Option<String> {
         match self {
             Tok::Atom(a) => Some(a.clone()),
             Tok::Str(s) => Some(String::from_utf8_lossy(s).into_owned()),
@@ -277,7 +277,7 @@ impl Parser<'_> {
 }
 
 /// All the tokens of an untagged response after its `* `.
-fn tokens(resp: &[u8]) -> Result<Vec<Tok>, String> {
+pub(crate) fn tokens(resp: &[u8]) -> Result<Vec<Tok>, String> {
     let body = resp.strip_prefix(b"* ").unwrap_or(resp);
     let mut p = Parser { b: body, i: 0 };
     let mut out = Vec::new();
@@ -287,7 +287,7 @@ fn tokens(resp: &[u8]) -> Result<Vec<Tok>, String> {
     Ok(out)
 }
 
-fn literal_len(line: &[u8]) -> Option<usize> {
+pub(crate) fn literal_len(line: &[u8]) -> Option<usize> {
     let line = line.strip_suffix(b"\r\n").or(line.strip_suffix(b"\n"))?;
     let line = line.strip_suffix(b"}")?;
     let open = line.iter().rposition(|&c| c == b'{')?;
@@ -538,7 +538,7 @@ fn secret_forms(username: &str, password: &str) -> Vec<String> {
     ]
 }
 
-fn scrub_with(secrets: &[String], s: String) -> String {
+pub(crate) fn scrub_with(secrets: &[String], s: String) -> String {
     let mut s = s;
     for x in secrets {
         if !x.is_empty() {
@@ -914,6 +914,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     pub async fn logout(mut self) {
         let _ = self.exec(&Cmd::Logout).await;
     }
+
+    /// Hands the signed-in connection to the draft writer (`mail_draft`), which
+    /// has its own, separate, short list of commands. The reader gives up its
+    /// connection; it is not a way for the reader to write.
+    pub(crate) fn into_raw(self) -> Raw<S> {
+        Raw {
+            io: self.io,
+            tag: self.tag,
+            secrets: self.secrets,
+            account: self.account,
+        }
+    }
+}
+
+/// A signed-in connection with nothing on it but the plumbing.
+pub(crate) struct Raw<S> {
+    pub io: BufReader<S>,
+    pub tag: u32,
+    pub secrets: Vec<String>,
+    pub account: String,
 }
 
 struct Exec {

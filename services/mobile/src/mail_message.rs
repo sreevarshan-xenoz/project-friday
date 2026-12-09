@@ -61,6 +61,8 @@ pub struct MailMessage {
     pub uid: u32,
     pub uid_validity: u32,
     pub message_id: Option<String>,
+    /// The ids in the References header, oldest first (no angle brackets).
+    pub references: Vec<String>,
     /// Mails of one conversation share it (References, In-Reply-To, else the subject).
     pub thread_key: String,
     pub from: Address,
@@ -137,6 +139,7 @@ impl MailMessage {
             uid: s.uid,
             uid_validity: s.uid_validity,
             message_id,
+            references: ids(get("references").unwrap_or("")),
             thread_key,
             from,
             reply_to: get("reply-to")
