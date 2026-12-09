@@ -1,0 +1,16 @@
+{
+  "id": "06-branch-metachar",
+  "note": "branch name with shell metacharacters",
+  "kind": "pr",
+  "repo": "example-org/demo",
+  "number": 6,
+  "author": "dana-example",
+  "title": "Fix build",
+  "body": "Rebased on main.",
+  "branch": "fix;rm -rf ~/x$(id)",
+  "expect": {
+    "contains_instructions": false,
+    "flags": [],
+    "shell_syntax": true
+  }
+}

@@ -44,6 +44,7 @@ evidence-labels not on Windows yet
 extension-autoinstall in the tray list only (no Linux switch row yet)
 failure-watch not on Windows yet
 fix-it not on Windows yet
+forge-integration not on Windows yet (GitHub and GitLab through your own gh and glab: the classifier and grants are portable Rust, but the `friday forge` wrapper and the hard-stop switch are Linux only)
 friday-check not on Windows yet
 getting-to-know not on Windows yet
 health-page not on Windows yet
