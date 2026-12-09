@@ -2462,9 +2462,17 @@ async fn main() -> std::process::ExitCode {
     // mail plan). The app password comes on stdin, never on the command line.
     if matches!(
         raw.first().map(String::as_str),
-        Some("mail-connect" | "mail-accounts" | "mail-disconnect" | "mail-check")
+        Some(
+            "mail-connect"
+                | "mail-accounts"
+                | "mail-disconnect"
+                | "mail-check"
+                | "mail-triage"
+                | "mail-forget"
+        )
     ) {
         let dir = friday_mobile::features::config_dir();
+        let state_dir = friday_intelligence::default_state_dir();
         let keychain = friday_mobile::secrets::SecretService;
         let env = friday_mobile::mail_accounts::Env {
             dir: &dir,
@@ -2474,13 +2482,14 @@ async fn main() -> std::process::ExitCode {
             extra_root: None,
         };
         let out = match (raw[0].as_str(), raw.len()) {
-            ("mail-connect", 6) => {
+            ("mail-connect", 6 | 7) => {
                 let mut password = String::new();
                 let _ = std::io::stdin().read_line(&mut password);
                 let password = password.trim_end_matches(['\r', '\n']);
                 match raw[3].parse::<u16>() {
                     Ok(port) => {
-                        friday_mobile::mail_accounts::connect(
+                        let sort = raw.get(6).map(String::as_str) == Some("triage");
+                        let connected = friday_mobile::mail_accounts::connect(
                             &env,
                             friday_mobile::mail_accounts::NewAccount {
                                 label: &raw[1],
@@ -2495,7 +2504,12 @@ async fn main() -> std::process::ExitCode {
                                     .collect(),
                             },
                         )
-                        .await
+                        .await;
+                        match connected {
+                            Ok(m) if sort => friday_mobile::mail_triage_run::grant_triage(&env, &raw[4])
+                                .map(|g| format!("{m}\n{g}")),
+                            other => other,
+                        }
                     }
                     Err(_) => Err("the port must be a number (993 is the usual one)".to_string()),
                 }
@@ -2506,7 +2520,35 @@ async fn main() -> std::process::ExitCode {
             ("mail-check", 3) if raw[1] == "--body" => {
                 friday_mobile::mail_accounts::show(&env, &raw[2]).await
             }
-            _ => Err("Usage: friday mail connect | accounts | disconnect <account> | check [--body <id>]".to_string()),
+            ("mail-forget", 1) => friday_mobile::mail_triage_run::forget(&state_dir),
+            ("mail-triage", _) => {
+                let (mut o, mut bad) = (friday_mobile::mail_triage_run::Options::default(), false);
+                let mut it = raw[1..].iter();
+                while let Some(a) = it.next() {
+                    match a.as_str() {
+                        "--refresh" => o.refresh = true,
+                        "--json" => o.json = true,
+                        "--account" => match it.next() {
+                            Some(v) => o.account = Some(v.clone()),
+                            None => bad = true,
+                        },
+                        _ => bad = true,
+                    }
+                }
+                if bad {
+                    Err("Usage: friday mail triage [--refresh] [--account <address>] [--json]".to_string())
+                } else {
+                    let run = friday_mobile::mail_triage_run::RunEnv {
+                        mail: env,
+                        state_dir: &state_dir,
+                        private_mode: friday_mobile::pet_life::is_private_in(&state_dir, &dir),
+                        model: None,
+                        today: chrono::Local::now().date_naive(),
+                    };
+                    friday_mobile::mail_triage_run::run(&run, &o).await
+                }
+            }
+            _ => Err("Usage: friday mail connect | accounts | disconnect <account> | check [--body <id>] | triage | forget".to_string()),
         };
         return match out {
             Ok(m) => {

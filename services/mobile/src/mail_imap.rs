@@ -318,6 +318,8 @@ impl PartInfo {
         self.disposition.as_deref() == Some("attachment")
             || self.filename.is_some()
             || !self.mime.starts_with("text/")
+            // An invitation is listed (never opened), not read as the text.
+            || self.mime == "text/calendar"
     }
 }
 

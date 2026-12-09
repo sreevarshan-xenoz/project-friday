@@ -77,6 +77,8 @@ pub mod mail_caps;
 pub mod mail_guard;
 pub mod mail_imap;
 pub mod mail_message;
+pub mod mail_triage;
+pub mod mail_triage_run;
 pub mod mcp_serve;
 pub mod mcp_servers;
 pub mod memory_refusals;
