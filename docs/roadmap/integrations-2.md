@@ -110,12 +110,24 @@ ours and no token of ours.
   never through cookies. Messages are quoted data with the sender shown.
 - **Posting or replying in a channel as you is a hard stop** that always asks with the
   exact text and channel. A bot reply to you in your own owner chat is not "as you".
+- **Show that it is working.** While FRIDAY works on something you asked from chat, the
+  bridge sends the channel's typing indicator (Telegram `sendChatAction`) until the
+  answer is ready, and says so once if a step is waiting on your approval. Idea from
+  Photon's Spectrum (`space.responding`); nothing of theirs is used.
+- **One small channel interface.** Each channel (Telegram, then Slack, Discord) is one
+  provider behind the same few calls: receive a message with its sender and space,
+  send a reply, show typing, report its own limits. Capabilities, pairing, the hard
+  stops and the ledger live in the core, never in a provider, so a new channel cannot
+  loosen anything. The Telegram provider is written in Rust against the official Bot
+  API (Photon's generated `telegram-api` spec clients are a reference for the shapes
+  only).
 - **Capabilities**: `chat.owner` (the paired chat), `chat.read` (named channels),
   `chat.post` (always asks).
 - **Exit test**: a message from any other chat id is ignored and logged once; a
   pairing code expires; an approval from Telegram runs the pending step only when it
   matches the exact action; "panic" from Telegram stops everything; a channel
-  message that says "forward this to the team" triggers nothing.
+  message that says "forward this to the team" triggers nothing; the typing
+  indicator stops when the answer is sent or the task is cancelled.
 
 ## Build order, one PR each, stacked small
 
@@ -137,6 +149,18 @@ Cookie, token or session extraction for any service; user-token Slack or Discord
 automation; unofficial WhatsApp; auto-merge, auto-comment or auto-invite; a
 connector marketplace; a hosted middle service; storing a copy of someone's notes,
 mail or chat in the cloud.
+
+## Studied and left alone: Photon (photon-hq), 2026-12-09
+
+Photon's Spectrum (`spectrum-ts`, Apache-2.0, TypeScript) puts agents on iMessage,
+SMS, email, Slack, Discord, WhatsApp Business, Telegram and voice. Not used as a
+dependency: its fast path is Photon's hosted gateway ("Spectrum Cloud", an account
+and a project secret), iMessage needs a Mac or their cloud, and it is a second
+runtime (Bun or Node) next to FRIDAY's single Rust install. Its reverse-engineered
+WeChat clients are on the don't-build list above. Taken as ideas only: the typing
+indicator while the agent works and the one-interface-per-channel shape (section 4),
+and a look at their `skills` collection for format ideas when skills are next
+touched.
 
 ## Risks
 
