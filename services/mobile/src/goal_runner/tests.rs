@@ -5343,3 +5343,76 @@ async fn scheduled_mission_halts_at_max_tokens_and_ignores_unset_or_switch_off()
     assert_eq!(ev.kind, "goal.completed", "{:?}", ev.payload);
     assert_eq!(unset_ans.prompts.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn an_earned_class_runs_without_asking_and_the_rest_still_ask() {
+    use crate::autonomy::Level;
+    let base = std::env::temp_dir().join(format!("friday-earned-gate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (state, config) = (base.join("state"), base.join("config"));
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    // Earned: sound and display. A hard stop written by hand does nothing.
+    std::fs::write(
+        crate::earned_trust::conf_file(&config),
+        "sound-display 1\nterminal 1\ndesktop 1\nsudo 1\n",
+    )
+    .unwrap();
+    let gate = |quoted: bool| ConfirmationGate {
+        level: Some(Level::Act),
+        inverse_asks: Some(true),
+        quoted,
+        earned_dirs: Some((state.clone(), config.clone())),
+        ..Default::default()
+    };
+    // The earned class goes ahead, and the log says it was done unasked.
+    assert!(gate(false)
+        .check_or_record("desktop", "desktop volume {\"level\":30}")
+        .is_ok());
+    // A class that is not earned asks.
+    assert!(gate(false)
+        .check_or_record("desktop", "desktop focus_window {\"target\":\"kitty\"}")
+        .is_err());
+    // Quoted text from outside still asks.
+    assert!(gate(true)
+        .check_or_record("desktop", "desktop volume {\"level\":30}")
+        .is_err());
+    // Every hard stop asks.
+    for (tool, action) in [
+        ("terminal", "rm -rf build"),
+        ("terminal", "sudo pacman -S foo"),
+        ("terminal", "git push origin main"),
+        ("desktop", "desktop close_window {\"target\":\"kitty\"}"),
+        ("desktop", "desktop ui_type_text {\"text\":\"hi\"}"),
+        ("filesystem.write", "overwrite /etc/hosts"),
+        ("pay", "buy"),
+    ] {
+        assert!(
+            gate(false).check_or_record(tool, action).is_err(),
+            "{tool} {action}"
+        );
+    }
+    // A failure after it was earned drops the class: it asks again.
+    let line = serde_json::json!({
+        "ts": chrono::Local::now().to_rfc3339(),
+        "verb": "did_not_complete",
+        "tool": "desktop",
+        "action": "desktop volume {\"level\":30}",
+        "ok": false,
+    });
+    crate::action_log::append(&state, &line);
+    assert!(gate(false)
+        .check_or_record("desktop", "desktop volume {\"level\":30}")
+        .is_err());
+    // A yes to a question of an eligible class is a clean run in the log.
+    let mut g = gate(false);
+    g.confirm = Some("desktop brightness {\"level\":50}".into());
+    assert!(g
+        .check_or_record("desktop", "desktop brightness {\"level\":50}")
+        .is_ok());
+    let log = std::fs::read_to_string(state.join(crate::action_log::FILE)).unwrap();
+    assert!(log
+        .lines()
+        .any(|l| l.contains("approved_run") && l.contains("sound-display")));
+    let _ = std::fs::remove_dir_all(&base);
+}

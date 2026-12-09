@@ -224,6 +224,7 @@ Autonomous Agent & Cognitive Loop:
   friday screen-text [status|on|off]
   friday feature [list|<name> on|off]  Switch one of FRIDAY's features off or on again
   friday autonomy [ask-all|ask-risky|act]  How much FRIDAY may do without asking (default: act, do and tell)
+  friday autonomy classes [reset <class>|all]  Kinds of step that went well, with streaks and the ones you let it do without asking
   friday always-allow [list|clear|forget <n>]  Harmless actions you said to always allow (30 days each)
                                    Ask about the screen with the window's text, not a screenshot
   friday phone [status|on|off|send [thread]] Pair a phone with FRIDAY Mobile; send it the last answer or this conversation
@@ -7356,6 +7357,7 @@ daily-report|A short report each day at a time you choose (what FRIDAY did witho
 getting-to-know|Up to five optional questions, at most one a day in the morning brief or friday know (what to call you, answer length, quiet hours, private folders or apps, language)
 wrap-up-question|The daily report ends with one question at most, taken from what is really pending (a wish, an open promise, an unread research report, a getting-to-know question), never the same one within a week
 ledger|friday ledger lists what FRIDAY did without asking at autonomy act, and the morning brief says how many
+earned-trust|After 5 clean runs in a row of a kind of step that asks first (windows, apps, volume, new files), FRIDAY suggests once, quietly, to do that kind without asking; nothing changes without your yes, an undo or a failure drops it again, and spending, sending as you, deleting or overwriting and installing are never offered (friday autonomy classes lists them, reset clears them)
 trust-page|friday trust lists how often each kind of action ran without asking and how often you undid it over the last 30 days (read-only)
 hear-engines|Choose another speech-to-text engine than whisper (friday voice hear parakeet: the one FRIDAY recommends, or moonshine for short asks); each is downloaded only when you set it up, and whisper stays the default
 voice-conversation|Conversation mode: after a spoken answer FRIDAY listens twelve seconds with no chime and goes on until you say thanks or stay quiet (friday voice conversation on)
@@ -7648,7 +7650,7 @@ friday_auto_disable_protected() {
   case "$1" in
     action-check|agent-firewall|agent-firewall-strict|always-allow|auto-disable-features|blank-secret-fields|\
     capture-receipt|clipboard-clear|clipboard-expiry|config-guard|consent|daemon-watchdog|\
-    egress-receipt|forget-everywhere|free-tiers|free-tiers-everywhere|free-training-ok|hard-stop|kill-switch|\
+    earned-trust|egress-receipt|forget-everywhere|free-tiers|free-tiers-everywhere|free-training-ok|hard-stop|kill-switch|\
     ledger|log-chain|mask-history|memory-refusals|monthly-limit|offline-proof|panic|\
     panic-key|private-mode|rehearsal|retention|risk-table|screen-secret-check|\
     sensitive-warn|stale-approvals|standing-reversible|trust|trust-page|typed-confirm|update-rollback|\
@@ -8184,7 +8186,10 @@ friday_autonomy() {
       friday_env_set FRIDAY_AUTONOMY "$1"
       systemctl --user restart friday-linux-daemon 2>/dev/null || true
       friday_autonomy status ;;
-    *) echo "Usage: friday autonomy [status|ask-all|ask-risky|act]" >&2; return 1 ;;
+    classes)
+      shift
+      friday-ctl autonomy-classes "$@" ;;
+    *) echo "Usage: friday autonomy [status|ask-all|ask-risky|act|classes [reset <class>|all]]" >&2; return 1 ;;
   esac
 }
 

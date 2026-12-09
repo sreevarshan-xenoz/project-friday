@@ -921,6 +921,15 @@ contains "friday trust reaches friday-ctl" "$(cat "$LOG.argv")" "trust"
 contains "and is in the help" "$(bash "$F" help 2>&1)" "friday trust"
 contains "the trust page has its switch" "$(bash "$F" feature list 2>&1)" "trust-page"
 
+echo "earned trust classes"
+: >"$LOG.argv"; bash "$F" autonomy classes >/dev/null 2>&1
+contains "friday autonomy classes reaches friday-ctl" "$(cat "$LOG.argv")" "autonomy-classes"
+: >"$LOG.argv"; bash "$F" autonomy classes reset windows >/dev/null 2>&1
+contains "classes reset passes the class" "$(cat "$LOG.argv")" "autonomy-classes reset windows"
+contains "classes is in the help" "$(bash "$F" help 2>&1)" "friday autonomy classes"
+contains "earned trust has its switch" "$(bash "$F" feature list 2>&1)" "earned-trust"
+contains "autonomy usage names classes" "$(bash "$F" autonomy bogus 2>&1)" "classes"
+
 echo "job workspace"
 contains "friday job is in the help" "$(bash "$F" help 2>&1)" "friday job"
 contains "the job workspace has its switch" "$(bash "$F" feature list 2>&1)" "job-workspace"
@@ -4631,7 +4640,7 @@ qlist=$(sed -n 's/^FRIDAY_QUIET_OFF="\(.*\)"$/\1/p' "$F")
 qprot=$(sed -n '/^friday_auto_disable_protected()/,/return 0 ;;/p' "$F" | grep -oE '[a-z][a-z0-9-]+' | grep -vxE 'friday_auto_disable_protected|case|return|in')
 qbad=""
 for n in $qlist; do
-  for x in tell-as-it-happens promises continuity-note panic-key panic-drill agent-firewall always-allow action-check evidence-labels capture-receipt egress-receipt typed-confirm voice-confirm screen-secret-check blank-secret-fields key-check config-guard undo-file-writes interrupt-budget stall-notice daemon-watchdog auto-disable-features log-chain ledger trust-page notices $qprot; do
+  for x in tell-as-it-happens promises continuity-note panic-key panic-drill agent-firewall always-allow action-check evidence-labels capture-receipt egress-receipt typed-confirm voice-confirm screen-secret-check blank-secret-fields key-check config-guard undo-file-writes interrupt-budget stall-notice daemon-watchdog auto-disable-features log-chain ledger trust-page earned-trust notices $qprot; do
     [ "$n" != "$x" ] || qbad="$qbad $n"
   done
   case "$n" in *confirm*|*consent*|mask-*|secret-*|sensitive-*) qbad="$qbad $n" ;; esac
