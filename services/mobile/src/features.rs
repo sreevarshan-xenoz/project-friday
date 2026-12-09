@@ -76,6 +76,7 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "spending-allowance"
             | "wake-prefilter"
             | "reflexes"
+            | "morning-digest"
     ) {
         let _ = std::fs::remove_file(config_dir.join(name));
     }

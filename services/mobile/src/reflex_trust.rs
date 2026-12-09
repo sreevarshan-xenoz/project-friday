@@ -613,6 +613,38 @@ pub fn leases_report(config_dir: &Path, state_dir: &Path, now: i64) -> String {
     }
 }
 
+// ---- what is waiting for the person ------------------------------------------
+
+/// What the reflexes have waiting for the person, for the morning digest: rules
+/// still asking for a first yes, shadow periods that are over and whether the
+/// landfill review is due. Nothing is changed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Waiting {
+    pub suggested: Vec<String>,
+    pub shadow_done: Vec<String>,
+    pub landfill: usize,
+}
+
+pub fn waiting(config_dir: &Path, state_dir: &Path, now: i64) -> Waiting {
+    let l = load_rules(config_dir);
+    if l.problem.is_some() {
+        return Waiting::default();
+    }
+    let mut w = Waiting::default();
+    for r in &l.rules {
+        match r.state {
+            State::Suggested => w.suggested.push(r.id.clone()),
+            State::Shadow if r.shadow_until <= now => w.shadow_done.push(r.id.clone()),
+            _ => {}
+        }
+    }
+    let t = load_tstate(state_dir);
+    if t.next_landfill != 0 && t.next_landfill <= now {
+        w.landfill = landfill_candidates(&l.rules, &t, now).len();
+    }
+    w
+}
+
 // ---- the tick ---------------------------------------------------------------
 
 /// Whether a card may be shown now (the same gates as every reflex card).

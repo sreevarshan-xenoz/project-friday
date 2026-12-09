@@ -197,7 +197,7 @@ pub fn name_of(raw: &str, max: usize) -> String {
     friday_goal_execution::mask_secrets(&capped).0
 }
 
-fn valid_slug(s: &str) -> bool {
+pub(crate) fn valid_slug(s: &str) -> bool {
     s.len() <= 120
         && s.contains('/')
         && !s.starts_with('/')
@@ -1516,7 +1516,7 @@ pub(crate) fn ledger_note(state_dir: &Path, now: i64, rule: &str, what: &str) {
     );
 }
 
-const EVENTS_LOG: &str = "reflex-events.jsonl";
+pub(crate) const EVENTS_LOG: &str = "reflex-events.jsonl";
 
 fn log_event(env: &Env, ev: &Event, rules: &[(String, String)], gate: &str) {
     let line = serde_json::json!({

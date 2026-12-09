@@ -120,7 +120,15 @@ this file and `autonomy.md` disagree, `autonomy.md` wins.
    limits by source, `--max-age`, the age on cards and ledger lines, "dropped: stale" in `friday
    reflex events`); and `friday reflex why` with the last five decisions and their reasons.
 3. The reflexes Settings page, on both apps.
-4. The morning digest (it needs only the sources, so it can move ahead of 3).
+4. The morning digest (it needs only the sources, so it can move ahead of 3). **Built**:
+   `digest.rs`; `friday digest [show|at <HH:MM>|at first-activity|on|off|status]`, switch
+   `morning-digest` (off by default); built from the mail triage cache, the calendar files, the forge
+   source's own record (`forge-seen.json`, written at each look so the digest never calls `gh`), the
+   action log (drafts FRIDAY saved), the agent runs and the reflex files, with templates and the
+   secret masker; one card a day through the interruption budget (kind `digest`) at the first
+   activity after 05:00 or a set time, once per day (`digest-day`), private mode computes nothing,
+   quiet and calls delay it, panic stops it; the same text first in `friday brief` and the daily
+   report. Left out: "no reply in three days" (the triage keeps no Sent folder data).
 5. Reflex proposals.
 
 Each step ends with its exit test, a switch, a parity line and an honest paragraph

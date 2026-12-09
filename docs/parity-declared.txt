@@ -71,6 +71,7 @@ memory-provenance not on Windows yet
 memory-refusals not on Windows yet
 mic-level not on Windows yet
 mission-card not on Windows yet
+morning-digest not on Windows yet (the digest text is portable Rust and works through friday-ctl digest show and friday-ctl brief, but the card needs notify-send, the daemon timer and the first-activity report are wired for Linux only, and the tray has no switch or page for it)
 motion not on Windows yet
 natural-turns not on Windows yet
 net-ladder not on Windows yet

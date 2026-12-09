@@ -42,6 +42,7 @@ pub const KINDS: &[&str] = &[
     "decision-card",
     "earned-trust",
     "reflex",
+    "digest",
     "pet",
     "stall",
     "voice-done",

@@ -437,6 +437,7 @@ async fn listen(state_dir: std::path::PathBuf) {
             }
             if line.trim() == "wake" {
                 NUDGE.notify_one();
+                crate::digest::wake();
             } else if let Ok(ev) = Event::from_json(line.trim()) {
                 let _ = tokio::task::spawn_blocking(move || process(&sd, &ev)).await;
             }

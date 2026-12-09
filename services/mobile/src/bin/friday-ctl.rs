@@ -2535,6 +2535,33 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    // `friday digest [show|at <HH:MM>|at first-activity|on|off|status]`: the morning "what needs
+    // me today" digest, built from FRIDAY's own records (docs/roadmap/proactive.md).
+    if raw.first().map(String::as_str) == Some("digest") {
+        use std::io::IsTerminal;
+        let config_dir = friday_mobile::features::config_dir();
+        let state_dir = friday_intelligence::default_state_dir();
+        let person =
+            friday_mobile::reflex_run::person_at_terminal(std::io::stdin().is_terminal(), |k| {
+                std::env::var(k).ok()
+            });
+        return match friday_mobile::digest::cli(
+            &state_dir,
+            &config_dir,
+            chrono::Local::now().timestamp(),
+            &raw[1..],
+            person,
+        ) {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // `friday mail grants [list|revoke <n>|clear]`: the mail permission boundary.
     if raw.first().map(String::as_str) == Some("mail-grants") {
         let dir = friday_mobile::features::config_dir();
@@ -4766,7 +4793,13 @@ fn presence_cmd(args: &[String]) -> std::process::ExitCode {
         let mic = arg("--mic").as_deref() == Some("1");
         let app = arg("--app").unwrap_or_default();
         return match friday_mobile::presence::report(dir, &app, away, mic, now) {
-            Ok(_) => ExitCode::SUCCESS,
+            Ok(_) => {
+                // The morning digest waits for the first activity: tell the daemon.
+                if !away && friday_mobile::digest::wants_nudge(dir, now) {
+                    friday_mobile::reflex_run::nudge(dir);
+                }
+                ExitCode::SUCCESS
+            }
             Err(e) => {
                 eprintln!("Could not save presence: {e}");
                 ExitCode::FAILURE

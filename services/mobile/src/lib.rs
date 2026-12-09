@@ -41,6 +41,7 @@ pub mod decisions;
 pub mod desktop_tool;
 pub mod desktop_windows;
 pub mod diagnose;
+pub mod digest;
 pub mod disk_full;
 #[cfg(target_os = "linux")]
 pub mod disk_health;
