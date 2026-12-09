@@ -3392,6 +3392,20 @@ contains "toggle turns it on (microphone: --mic goes through)" "$(cat "$LOG")" "
 contains "and names the microphone" "$out" "the microphone"
 XDG_RUNTIME_DIR="$RUNQ" bash "$F" captions toggle >/dev/null
 contains "toggle again turns it off" "$(XDG_RUNTIME_DIR="$RUNQ" bash "$F" captions status)" "Captions: off"
+# Speaker labels for a call (opt-in): a temporary recording only with the switch on.
+contains "meeting-speakers starts off" "$(bash "$F" feature meeting-speakers status)" "meeting-speakers: off"
+: >"$LOG"; out=$(XDG_RUNTIME_DIR="$RUNQ" bash "$F" meeting start); sleep 0.5
+contains "meeting start with the switch off listens as before" "$(cat "$LOG")" "listen captions"
+if grep -q -- "--record" "$LOG"; then fail "meeting start recorded with the switch off"; else pass "meeting start keeps no recording with the switch off"; fi
+if [[ "$out" == *"temporary recording"* ]]; then fail "meeting start spoke of a recording with the switch off"; else pass "meeting start says nothing of a recording with the switch off"; fi
+XDG_RUNTIME_DIR="$RUNQ" bash "$F" captions off >/dev/null
+bash "$F" feature meeting-speakers on >/dev/null
+: >"$LOG"; out=$(XDG_RUNTIME_DIR="$RUNQ" bash "$F" meeting start); sleep 0.5
+contains "meeting start with the switch on records for labels" "$(cat "$LOG")" "listen captions --record"
+contains "and says so in plain words" "$out" "This keeps a temporary recording of the call on this computer until the notes are written, then deletes it. Nothing leaves the computer."
+: >"$LOG.argv"; XDG_RUNTIME_DIR="$RUNQ" bash "$F" meeting stop --yes >/dev/null 2>&1 </dev/null
+contains "meeting stop works out the speakers" "$(cat "$LOG.argv")" "meeting-speakers finish"
+bash "$F" feature meeting-speakers off >/dev/null
 : >"$LOG"; out=$(bash "$F" wake on </dev/null)
 contains "the wake word asks first and says what it hears" "$out" "listens to your microphone all the time"
 contains "and no answer changes nothing" "$out" "Nothing changed."
@@ -4722,6 +4736,25 @@ contains "voice-progress-notes turns on" "$(fvt feature voice-progress-notes on)
 if [[ -e "$VT/cfg/friday/voice-progress-notes" ]]; then pass "voice-progress-notes writes its flag file"; else fail "voice-progress-notes writes its flag file"; fi
 contains "voice-progress-notes turns off" "$(fvt feature voice-progress-notes off)" "voice-progress-notes: off"
 if [[ ! -e "$VT/cfg/friday/voice-progress-notes" ]]; then pass "voice-progress-notes off removes its flag file"; else fail "voice-progress-notes off removes its flag file"; fi
+echo "friday voice speakers (speaker labels for a call)"
+contains "meeting-speakers is listed off" "$(fvt feature list)" "off  meeting-speakers"
+out=$(fvt voice speakers on)
+contains "voice speakers on says what is kept" "$out" "This keeps a temporary recording of the call on this computer until the notes are written, then deletes it. Nothing leaves the computer."
+if [[ -e "$VT/cfg/friday/meeting-speakers" ]]; then pass "voice speakers on writes the flag file"; else fail "voice speakers on writes the flag file"; fi
+contains "the switch reads on" "$(fvt feature meeting-speakers status)" "meeting-speakers: on"
+: >"$LOG.argv"; contains "voice speakers off says so" "$(fvt voice speakers off)" "Speaker labels: off"
+contains "voice speakers off deletes any temporary recording" "$(cat "$LOG.argv")" "meeting-speakers purge"
+if [[ ! -e "$VT/cfg/friday/meeting-speakers" ]]; then pass "voice speakers off removes the flag file"; else fail "voice speakers off removes the flag file"; fi
+: >"$LOG.argv"; fvt voice speakers status >/dev/null 2>&1
+contains "voice speakers status asks friday-ctl" "$(cat "$LOG.argv")" "meeting-speakers status"
+: >"$LOG.argv"; fvt voice speakers setup >/dev/null 2>&1
+contains "voice speakers setup runs the pinned setup" "$(cat "$LOG.argv")" "meeting-speakers setup"
+: >"$LOG.argv"; fvt voice speakers bogus >/dev/null 2>&1 && fail "voice speakers refuses an unknown word" || pass "voice speakers refuses an unknown word"
+if [[ -s "$LOG.argv" ]]; then fail "nothing is downloaded for an unknown word"; else pass "nothing is downloaded for an unknown word"; fi
+mkdir -p "$VT/home/.local/share/friday/captions"; printf '10:00:01 Speaker 1: hi\n' >"$VT/home/.local/share/friday/captions/2026-12-09-1000.txt"
+: >"$LOG.argv"; fvt meeting speakers rename 1 Priya >/dev/null 2>&1
+contains "meeting speakers rename renames in that meeting's notes only" "$(cat "$LOG.argv")" "meeting-speakers rename 1 Priya $VT/home/.local/share/friday/captions/2026-12-09-1000.txt"
+fvt meeting speakers rename 1 >/dev/null 2>&1 && fail "rename without a name is refused" || pass "rename without a name is refused"
 echo "friday voice wake (the optional wake pre-filter)"
 contains "wake-prefilter starts off" "$(fvt feature wake-prefilter status)" "wake-prefilter: off"
 contains "wake-prefilter is listed off" "$(fvt feature list)" "off  wake-prefilter"

@@ -94,7 +94,7 @@ _friday() {
     local-ai) _values 'action' summary presets install status order bench off ;;
     app-context) _values 'action' status on off ;;
     face)     _values 'action' status setup remove ;;
-    voice)    _values 'action' status setup remove ;;
+    voice)    _values 'action' status setup remove speakers ;;
     helper)   _values 'action' status enable disable ;;
     setup-ai) _arguments '--keep-others[keep the other providers'"'"' keys]' '--only[use only this provider'"'"'s key]' '1:provider:(opencode gemini groq nvidia-nim openrouter cerebras sambanova cloudflare-workers-ai empero runcrate axforge local)' ;;
     welcome)  _arguments '--force[show it even if already shown]' ;;
