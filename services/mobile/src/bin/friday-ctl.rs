@@ -2478,6 +2478,78 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    // `friday calendar connect|list|add|...` (friday-ctl caldav ...) and `friday contacts ...`: the person's own CalDAV server (read,
+    // and add or move their own events that have no guests, with undo) and contacts (read
+    // only). The app password comes on stdin, never on the command line.
+    if matches!(raw.first().map(String::as_str), Some("caldav" | "contacts")) {
+        use std::io::IsTerminal;
+        let dir = friday_mobile::features::config_dir();
+        let state_dir = friday_mobile::desktop_tool::audit_dir().unwrap_or_default();
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        let keychain = friday_mobile::secrets::SecretService;
+        let stdin_tty = std::io::stdin().is_terminal();
+        // The person: a terminal on stdin, or (when the wrapper pipes the password in)
+        // on both output streams. A pipe, an agent, a mission or a standing task is not.
+        let person_tty =
+            stdin_tty || (std::io::stdout().is_terminal() && std::io::stderr().is_terminal());
+        let env = friday_mobile::caldav_run::Env {
+            dir: &dir,
+            state_dir: &state_dir,
+            home: &home,
+            keychain: &keychain,
+            now: chrono::Local::now().timestamp(),
+            write_on: friday_mobile::features::opt_in_on(friday_mobile::caldav_caps::SWITCH),
+            contacts_on: friday_mobile::features::opt_in_on(
+                friday_mobile::caldav_caps::CONTACTS_SWITCH,
+            ),
+            private_mode: friday_mobile::pet_life::is_private_in(&state_dir, &dir),
+            actor: friday_mobile::caldav_caps::actor(person_tty, &|k| std::env::var(k).ok()),
+            extra_root: None,
+        };
+        let ask = |card: &str, yes: bool| {
+            println!("{card}");
+            // `--yes` and the question both need a real terminal on stdin.
+            if !stdin_tty {
+                println!("Nothing was written: this needs you at a terminal to confirm.");
+                return false;
+            }
+            if yes {
+                return true;
+            }
+            print!("Go ahead? [y/N] ");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let mut a = String::new();
+            let _ = std::io::stdin().read_line(&mut a);
+            matches!(a.trim().to_lowercase().as_str(), "y" | "yes")
+        };
+        let confirm = friday_mobile::caldav_run::Confirm {
+            ask: &ask,
+            yes: false,
+        };
+        let password = || {
+            let mut p = String::new();
+            let _ = std::io::stdin().read_line(&mut p);
+            p
+        };
+        let out = if raw[0] == "caldav" {
+            friday_mobile::caldav_run::cli(&env, &raw[1..], &confirm, &password).await
+        } else {
+            friday_mobile::caldav_run::contacts_cli(&env, &raw[1..]).await
+        };
+        return match out {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // `friday mail grants [list|revoke <n>|clear]`: the mail permission boundary.
     if raw.first().map(String::as_str) == Some("mail-grants") {
         let dir = friday_mobile::features::config_dir();

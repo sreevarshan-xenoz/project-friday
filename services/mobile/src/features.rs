@@ -73,6 +73,8 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "agent-firewall-strict"
             | "mail-integration"
             | "forge-integration"
+            | "calendar-write"
+            | "contacts"
             | "spending-allowance"
             | "wake-prefilter"
     ) {

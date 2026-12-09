@@ -49,6 +49,8 @@ unicode-normalization = "0.1"
 native-tls = "0.2"
 tokio-native-tls = "0.3"
 encoding_rs = "0.8"
+# CalDAV and CardDAV answers are XML (already in the lockfile through anydoc).
+quick-xml = "0.41"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Power", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging"] }
