@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Effects
+import QtQuick.Shapes
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
@@ -149,6 +150,8 @@ PanelWindow {
   readonly property bool flip: lively && facingLeft
   // A baby's frame with the eyes closed (asleep or private).
   readonly property int babyClosed: 44
+  // How big the baby is drawn, against the teen (see body's transform).
+  readonly property real babyK: 0.72
 
   // Etiquette (pet-etiquette): full screen on this monitor hides it; private
   // mode makes it inert. Both stop its timers.
@@ -608,6 +611,19 @@ PanelWindow {
     opacity: pet.priv ? 0.55 : Friday.mode === "offline" ? 0.55 : pet.baby && pet.asleep ? 0.6 : pet.mood === "sleepy" ? 0.8 : 1
     scale: tap.pressed ? 0.94 : drop.containsDrag && !pet.priv ? 1.08 : 1
     Behavior on scale { NumberAnimation { duration: Theme.fast } }
+    // A baby reads smaller than the teen: its sheet is cut at the teen's scale
+    // but the kitten is chunkier, so it is drawn at babyK about its feet (the
+    // idle baseline, row 142) and moved so its middle (x 95.7 of the baby's
+    // frame) stands where the teen's does (x 86.8).
+    transform: [
+      Scale {
+        origin.x: ((pet.flip ? 186 - 95.7 : 95.7) - (pet.flip ? 186 - pet.g.ox - pet.g.w : pet.g.ox)) * pet.k
+        origin.y: (142 - pet.g.oy) * pet.k
+        xScale: pet.baby ? pet.babyK : 1
+        yScale: pet.baby ? pet.babyK : 1
+      },
+      Translate { x: pet.baby ? (pet.flip ? 8.9 : -8.9) * pet.k : 0 }
+    ]
     Image {
       source: pet.sheet === "" ? "" : pet.dir + pet.sheet + ".png"
       width: pet.g.w * pet.k * 8
@@ -624,27 +640,73 @@ PanelWindow {
     }
   }
 
-  // The scarf (a high bond): a small red band and knot at the neck, drawn
-  // over the sitting poses only (idle, think, happy); a still, no texture.
+  // The scarf (a high bond): a soft band that follows the neck, a little
+  // narrower at the sides, in FRIDAY's red with a darker underside line, one
+  // short tail with a round end at the front left and a small knot. Drawn once
+  // (a Shape, in cell units scaled by k) over the sitting poses only (idle,
+  // think, happy); no timer, animation or texture.
   Item {
     id: scarfItem
     visible: pet.wearsScarf && !pet.egg && !pet.hatchHold && !pet.priv && !pet.asleep && (pet.sheet === "idle" || pet.sheet === "think" || pet.sheet === "happy")
-    x: hit.x + (pet.flip ? 186 - 112 : 52) * pet.k
-    y: hit.y + 90 * pet.k
-    width: 60 * pet.k
-    height: 26 * pet.k
+    x: hit.x + (pet.flip ? 186 - 110 : 54) * pet.k
+    y: hit.y + 88 * pet.k
+    width: 56 * pet.k
+    height: 34 * pet.k
     Accessible.role: Accessible.Graphic
     Accessible.name: "A red scarf"
-    Rectangle { width: parent.width; height: 8 * pet.k; radius: height / 2; color: "#c8283f"; border.width: 1; border.color: "#8f1d2e" }
-    Rectangle {
-      x: pet.flip ? 6 * pet.k : parent.width - 20 * pet.k
-      y: 5 * pet.k
-      width: 14 * pet.k
-      height: 19 * pet.k
-      radius: 4 * pet.k
-      color: "#d9344c"
-      border.width: 1
-      border.color: "#8f1d2e"
+    transform: Scale { origin.x: scarfItem.width / 2; xScale: pet.flip ? -1 : 1 }
+    Item {
+      width: 56
+      height: 34
+      scale: pet.k
+      transformOrigin: Item.TopLeft
+      Shape {
+        anchors.fill: parent
+        preferredRendererType: Shape.CurveRenderer
+        // The tail, under the band.
+        ShapePath {
+          fillColor: "#bf2646"
+          strokeColor: "#8e1b34"
+          strokeWidth: 0.8
+          joinStyle: ShapePath.RoundJoin
+          startX: 8; startY: 10
+          PathLine { x: 19; y: 11 }
+          PathLine { x: 16.5; y: 25 }
+          PathQuad { x: 7.5; y: 24; controlX: 11.5; controlY: 31 }
+          PathLine { x: 8; y: 10 }
+        }
+        // The band: a smile curve, 4 thick at the ends and 7 in the middle.
+        ShapePath {
+          fillColor: "#d42d51"
+          strokeColor: "#8e1b34"
+          strokeWidth: 0.8
+          joinStyle: ShapePath.RoundJoin
+          capStyle: ShapePath.RoundCap
+          startX: 1; startY: 3
+          PathQuad { x: 55; y: 3; controlX: 28; controlY: 15 }
+          PathLine { x: 54; y: 7 }
+          PathQuad { x: 2; y: 7; controlX: 28; controlY: 23 }
+          PathLine { x: 1; y: 3 }
+        }
+        // The darker underside line.
+        ShapePath {
+          fillColor: "transparent"
+          strokeColor: "#9d2040"
+          strokeWidth: 1.4
+          capStyle: ShapePath.RoundCap
+          startX: 4; startY: 7.2
+          PathQuad { x: 52; y: 7.2; controlX: 28; controlY: 21.5 }
+        }
+        // The knot.
+        ShapePath {
+          fillColor: "#e23a5c"
+          strokeColor: "#8e1b34"
+          strokeWidth: 0.8
+          startX: 8.5; startY: 8.5
+          PathArc { x: 19.5; y: 8.5; radiusX: 5.5; radiusY: 4; direction: PathArc.Clockwise }
+          PathArc { x: 8.5; y: 8.5; radiusX: 5.5; radiusY: 4; direction: PathArc.Clockwise }
+        }
+      }
     }
   }
 
