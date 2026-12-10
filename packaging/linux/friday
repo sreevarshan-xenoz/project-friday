@@ -66,6 +66,7 @@ Autonomous Agent & Cognitive Loop:
   friday folders [add|rm|list|update] Folders whose notes and PDFs FRIDAY searches, quoting
                                    the file
   friday mcp [servers|on|off <name>|allow|deny <tool>] Use MCP servers; let other apps use FRIDAY
+  friday mcp grants|grant <server> read|write [--days <n>]|revoke <server> [read|write]|review <server>  What FRIDAY may do with an MCP server (denied until you grant it; delete, share and comment always ask)
   friday meeting start|stop        Notes of a call: what the computer plays is transcribed here; stop keeps its decisions and to-dos
   friday meeting [notes] [--yes]   A meeting's captions become decisions, actions and open
                                    questions, kept with the project
@@ -3605,7 +3606,20 @@ friday_mcp() {
       while IFS= read -r name; do
         if grep -qxF -- "$name" "$on_file" 2>/dev/null; then st="on"; else st="off"; fi
         printf '  %-20s %s\n' "$name" "$st"
-      done <<<"$names" ;;
+      done <<<"$names"
+      # What each may be used for (friday mcp grant) and whether its tools are the ones you reviewed.
+      echo "Permissions:"
+      friday-ctl mcp-guard servers 2>/dev/null || true ;;
+    grants|grant|revoke|review)
+      # The person types grants and reviews at a terminal; friday-ctl refuses an agent, a mission or a pipe.
+      local usage="Usage: friday mcp grants | grant <server> read|write [--days <n>] | revoke <server> [read|write] | review <server>"
+      case "$1" in
+        grants) [ $# -eq 1 ] || { echo "$usage" >&2; return 1; } ;;
+        grant) { [ $# -eq 3 ] || { [ $# -eq 5 ] && [ "${4:-}" = --days ]; }; } && { [ "${3:-}" = read ] || [ "${3:-}" = write ]; } || { echo "$usage" >&2; return 1; } ;;
+        revoke) { [ $# -eq 2 ] || { [ $# -eq 3 ] && { [ "${3:-}" = read ] || [ "${3:-}" = write ]; }; }; } || { echo "$usage" >&2; return 1; } ;;
+        review) [ $# -eq 2 ] || { echo "$usage" >&2; return 1; } ;;
+      esac
+      friday-ctl mcp-guard "$@" ;;
     on|off)
       local name="${2:-}"
       [ -n "$name" ] || { echo "Usage: friday mcp $1 <name>" >&2; return 1; }
@@ -3689,7 +3703,7 @@ friday_mcp() {
         fi && mv -f "$servers_file.tmp" "$servers_file"
       ) || { rm -f "$servers_file.tmp"; return 1; }
       echo "Added, switched off. Turn one on: friday mcp on <name>" ;;
-    *) echo "Usage: friday mcp [servers | import [--apply] | on|off <name> | allow|deny <tool>]" >&2; return 1 ;;
+    *) echo "Usage: friday mcp [servers | import [--apply] | on|off <name> | allow|deny <tool> | grants | grant <server> read|write | revoke <server> | review <server>]" >&2; return 1 ;;
   esac
 }
 
@@ -7432,7 +7446,7 @@ memory-refusals|Keep a short log of why FRIDAY chose not to remember something (
 memories-used|An answer shows which remembered facts shaped it, each with Forget
 egress-receipt|Each answer says in one line what left this computer for it (size, provider, screenshot or not), and friday sent --last shows it
 live-web|Questions about the weather, news, scores or prices search the web without \"search\" first
-mcp-tools|Tools from MCP servers you switch on, each asked before it runs
+mcp-tools|Tools from MCP servers you switch on and grant (friday mcp grant): granted reads run, anything that changes, deletes, shares or comments asks
 pet-packs|friday shell pet add <folder> adds your own pet (three 1280x960 sprite sheets), picked like FRIDAY's
 mcp-tools-on-demand|With many MCP tools on, the model first picks one by name and only then sees what it takes (fewer tokens per question)
 monthly-limit|A monthly cap on tokens used on paid providers (friday limit); once it is reached they are skipped until next month, free and local ones go on
