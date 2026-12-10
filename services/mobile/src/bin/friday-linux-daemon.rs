@@ -103,6 +103,8 @@ async fn main() {
     friday_core::init_telemetry();
     // Keys kept in the keyring (`friday secrets keychain`), before anything reads them.
     friday_mobile::secrets::resolve_env();
+    // A call recording left by a crash is deleted (speaker labels, opt-in).
+    friday_mobile::meeting_speakers::sweep_on_start();
     tracing::info!("FRIDAY Linux daemon starting (R5-1-1)");
 
     // Snapshot the running executable identity to detect on-disk binary upgrades (e.g. pacman -Syu).

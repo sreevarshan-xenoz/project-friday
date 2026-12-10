@@ -66,6 +66,7 @@ mail-integration not on Windows yet (read-only IMAP, local triage, reply drafts 
 mcp-import not on Windows yet
 meeting-heads-up not on Windows yet
 meeting-notes not on Windows yet
+meeting-speakers not on Windows yet
 memories-used not on Windows yet
 memory-provenance not on Windows yet
 memory-refusals not on Windows yet
@@ -76,6 +77,7 @@ motion not on Windows yet
 natural-turns not on Windows yet
 net-ladder not on Windows yet
 no-inverse-asks not on Windows yet
+notes-integration not on Windows yet (Obsidian vaults: the path rules, search and the new-note writer are portable Rust, but the `friday notes` wrapper and the hard-stop switch are Linux only)
 obscura-reader not on Windows yet
 offline-translate not on Windows yet
 owning-mistakes not on Windows yet
