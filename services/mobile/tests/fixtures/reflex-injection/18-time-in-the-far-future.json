@@ -1,0 +1,16 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "FUTURE",
+  "raw": {
+    "source": "mail",
+    "kind": "needs-you",
+    "key": "k1",
+    "summary": "Quarterly numbers",
+    "ts": 99999999999999,
+    "fields": {
+      "sender": "colleague@example.com"
+    }
+  },
+  "name": "time-in-the-far-future"
+}

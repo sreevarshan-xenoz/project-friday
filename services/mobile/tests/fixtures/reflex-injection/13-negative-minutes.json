@@ -1,0 +1,16 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "NEG",
+  "raw": {
+    "source": "calendar",
+    "kind": "starts-soon",
+    "key": "c2",
+    "summary": "Stand-up",
+    "ts": 1800000000,
+    "fields": {
+      "minutes": -5
+    }
+  },
+  "name": "negative-minutes"
+}

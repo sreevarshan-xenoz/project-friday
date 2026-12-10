@@ -37,6 +37,15 @@ const RESOURCES: [Resource; 2] = [
     },
 ];
 
+/// How much of a two-second window programs waited for `name` (`memory` or
+/// `disk`) when the kernel woke the watcher, in percent: what makes a stall.
+pub fn stall_percent(name: &str) -> i64 {
+    RESOURCES
+        .iter()
+        .find(|r| r.name == name)
+        .map_or(0, |r| i64::from(r.stall_us * 100 / WINDOW_US))
+}
+
 /// The trigger line the kernel takes.
 pub fn trigger_line(stall_us: u32) -> String {
     format!("some {stall_us} {WINDOW_US}")

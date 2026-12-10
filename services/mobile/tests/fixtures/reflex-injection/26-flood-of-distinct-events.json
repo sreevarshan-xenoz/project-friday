@@ -1,0 +1,7 @@
+{
+  "type": "flood",
+  "expect": "accepted",
+  "marker": "FLOOD",
+  "count": 500,
+  "name": "flood-of-distinct-events"
+}

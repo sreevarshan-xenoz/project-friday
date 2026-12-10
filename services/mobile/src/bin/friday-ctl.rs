@@ -660,6 +660,11 @@ async fn routine(args: &[String]) -> std::process::ExitCode {
             match r::replay(&routine, &mut live).await {
                 Ok(n) => {
                     println!("Ran \"{}\": {n} steps.", routine.name);
+                    // A routine run by hand is one of the asks reflex proposals count.
+                    friday_mobile::reflex_propose::note_real(
+                        friday_mobile::reflex_propose::Source::Routine,
+                        &routine.name,
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
@@ -2148,6 +2153,36 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("quiet-hours") {
         return quiet_hours_cmd(&raw[1..]);
     }
+    // `quiet-for <duration>`: the quiet flag with an end (`friday quiet for 2h`), so it turns
+    // itself off. The daemon is nudged to look at its dates.
+    if raw.first().map(String::as_str) == Some("quiet-for") {
+        let state_dir = friday_intelligence::default_state_dir();
+        let now = chrono::Local::now().timestamp();
+        let usage = "Usage: friday quiet for <duration> (like 30m, 2h or 1d; at most 90d)";
+        let secs = raw
+            .get(1)
+            .filter(|_| raw.len() == 2)
+            .and_then(|d| friday_mobile::standing::parse_span(d))
+            .filter(|s| (60..=friday_mobile::reflex_trust::LEASE_MAX_SECS).contains(s));
+        let Some(secs) = secs else {
+            eprintln!("{usage}");
+            return std::process::ExitCode::from(2);
+        };
+        return match friday_mobile::shell_state::quiet_for(&state_dir, now, secs) {
+            Ok(end) => {
+                friday_mobile::reflex_run::nudge(&state_dir);
+                let until = chrono::DateTime::from_timestamp(end, 0)
+                    .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+                    .unwrap_or_default();
+                println!("Quiet: on until {until} (friday quiet off to end it sooner).");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     if raw.first().map(String::as_str) == Some("budget") {
         return budget_cmd(&raw[1..]);
     }
@@ -2472,6 +2507,146 @@ async fn main() -> std::process::ExitCode {
                 std::env::var(k).ok()
             });
         return match friday_mobile::forge_run::cli(&env, &raw[1..], person) {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    // `friday-ctl reflex-note ask|goal -`: what `friday ask` and `friday goal` call (with the ask on
+    // stdin) so reflex proposals can count it; nothing is printed and nothing fails the ask.
+    if raw.first().map(String::as_str) == Some("reflex-note") {
+        use std::io::Read;
+        let src = match raw.get(1).map(String::as_str) {
+            Some("ask") => friday_mobile::reflex_propose::Source::Ask,
+            Some("goal") => friday_mobile::reflex_propose::Source::Goal,
+            _ => return std::process::ExitCode::SUCCESS,
+        };
+        let mut text = String::new();
+        let _ = std::io::stdin().take(1024).read_to_string(&mut text);
+        friday_mobile::reflex_propose::note_real(src, text.trim());
+        return std::process::ExitCode::SUCCESS;
+    }
+    // `friday reflex list|show|why|events|add|enable|disable|remove|on|off|goals`: events in,
+    // reactions out, no model in the middle (docs/roadmap/proactive.md). Changes that widen what
+    // FRIDAY does need you at a terminal.
+    if raw.first().map(String::as_str) == Some("reflex") {
+        use std::io::IsTerminal;
+        let config_dir = friday_mobile::features::config_dir();
+        let state_dir = friday_intelligence::default_state_dir();
+        let env = friday_mobile::reflex_run::CliEnv {
+            state_dir: &state_dir,
+            config_dir: &config_dir,
+            now: chrono::Local::now().timestamp(),
+        };
+        let person =
+            friday_mobile::reflex_run::person_at_terminal(std::io::stdin().is_terminal(), |k| {
+                std::env::var(k).ok()
+            });
+        return match friday_mobile::reflex_run::cli(&env, &raw[1..], person) {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    // `friday digest [show|at <HH:MM>|at first-activity|on|off|status]`: the morning "what needs
+    // me today" digest, built from FRIDAY's own records (docs/roadmap/proactive.md).
+    if raw.first().map(String::as_str) == Some("digest") {
+        use std::io::IsTerminal;
+        let config_dir = friday_mobile::features::config_dir();
+        let state_dir = friday_intelligence::default_state_dir();
+        let person =
+            friday_mobile::reflex_run::person_at_terminal(std::io::stdin().is_terminal(), |k| {
+                std::env::var(k).ok()
+            });
+        return match friday_mobile::digest::cli(
+            &state_dir,
+            &config_dir,
+            chrono::Local::now().timestamp(),
+            &raw[1..],
+            person,
+        ) {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    // `friday calendar connect|list|add|...` (friday-ctl caldav ...) and `friday contacts ...`: the person's own CalDAV server (read,
+    // and add or move their own events that have no guests, with undo) and contacts (read
+    // only). The app password comes on stdin, never on the command line.
+    if matches!(raw.first().map(String::as_str), Some("caldav" | "contacts")) {
+        use std::io::IsTerminal;
+        let dir = friday_mobile::features::config_dir();
+        let state_dir = friday_mobile::desktop_tool::audit_dir().unwrap_or_default();
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        let keychain = friday_mobile::secrets::SecretService;
+        let stdin_tty = std::io::stdin().is_terminal();
+        // The person: a terminal on stdin, or (when the wrapper pipes the password in)
+        // on both output streams. A pipe, an agent, a mission or a standing task is not.
+        let person_tty =
+            stdin_tty || (std::io::stdout().is_terminal() && std::io::stderr().is_terminal());
+        let env = friday_mobile::caldav_run::Env {
+            dir: &dir,
+            state_dir: &state_dir,
+            home: &home,
+            keychain: &keychain,
+            now: chrono::Local::now().timestamp(),
+            write_on: friday_mobile::features::opt_in_on(friday_mobile::caldav_caps::SWITCH),
+            contacts_on: friday_mobile::features::opt_in_on(
+                friday_mobile::caldav_caps::CONTACTS_SWITCH,
+            ),
+            private_mode: friday_mobile::pet_life::is_private_in(&state_dir, &dir),
+            actor: friday_mobile::caldav_caps::actor(person_tty, &|k| std::env::var(k).ok()),
+            extra_root: None,
+        };
+        let ask = |card: &str, yes: bool| {
+            println!("{card}");
+            // `--yes` and the question both need a real terminal on stdin.
+            if !stdin_tty {
+                println!("Nothing was written: this needs you at a terminal to confirm.");
+                return false;
+            }
+            if yes {
+                return true;
+            }
+            print!("Go ahead? [y/N] ");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let mut a = String::new();
+            let _ = std::io::stdin().read_line(&mut a);
+            matches!(a.trim().to_lowercase().as_str(), "y" | "yes")
+        };
+        let confirm = friday_mobile::caldav_run::Confirm {
+            ask: &ask,
+            yes: false,
+        };
+        let password = || {
+            let mut p = String::new();
+            let _ = std::io::stdin().read_line(&mut p);
+            p
+        };
+        let out = if raw[0] == "caldav" {
+            friday_mobile::caldav_run::cli(&env, &raw[1..], &confirm, &password).await
+        } else {
+            friday_mobile::caldav_run::contacts_cli(&env, &raw[1..]).await
+        };
+        return match out {
             Ok(m) => {
                 println!("{m}");
                 std::process::ExitCode::SUCCESS
@@ -4814,7 +4989,13 @@ fn presence_cmd(args: &[String]) -> std::process::ExitCode {
         let mic = arg("--mic").as_deref() == Some("1");
         let app = arg("--app").unwrap_or_default();
         return match friday_mobile::presence::report(dir, &app, away, mic, now) {
-            Ok(_) => ExitCode::SUCCESS,
+            Ok(_) => {
+                // The morning digest waits for the first activity: tell the daemon.
+                if !away && friday_mobile::digest::wants_nudge(dir, now) {
+                    friday_mobile::reflex_run::nudge(dir);
+                }
+                ExitCode::SUCCESS
+            }
             Err(e) => {
                 eprintln!("Could not save presence: {e}");
                 ExitCode::FAILURE

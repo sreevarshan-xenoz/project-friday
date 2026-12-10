@@ -408,13 +408,37 @@ pub fn due_heads_up(events: &[Event], now: NaiveDateTime, told: &mut Vec<String>
     out
 }
 
+/// How far ahead a calendar event says "starts soon" to the reflexes.
+pub const LEAD_MINUTES: i64 = 10;
+
+/// Timed events starting within [`LEAD_MINUTES`], with the whole minutes left
+/// (rounded up).
+pub fn starting_soon(events: &[Event], now: NaiveDateTime) -> Vec<(i64, Event)> {
+    events
+        .iter()
+        .filter(|e| !e.all_day && e.start > now && e.start <= now + Duration::minutes(LEAD_MINUTES))
+        .map(|e| (((e.start - now).num_seconds() + 59) / 60, e.clone()))
+        .collect()
+}
+
+/// The next moment a timed event comes within [`LEAD_MINUTES`]: what the one
+/// timer sleeps until. `None` when no event is that far ahead.
+pub fn next_lead_time(events: &[Event], now: NaiveDateTime) -> Option<NaiveDateTime> {
+    events
+        .iter()
+        .filter(|e| !e.all_day)
+        .map(|e| e.start - Duration::minutes(LEAD_MINUTES))
+        .filter(|t| *t > now)
+        .min()
+}
+
 /// The daemon's minute tick: one notification per event ten minutes ahead.
 /// Held in quiet hours (`quiet`, the standing store's) and by the quiet flag.
 pub fn heads_up(state_dir: &Path, now: NaiveDateTime, quiet: bool) {
     if quiet
         || !crate::features::on("calendar")
         || !crate::features::on("meeting-heads-up")
-        || crate::shell_state::quiet_flag_in(state_dir).exists()
+        || crate::shell_state::quiet_active_in(state_dir, chrono::Local::now().timestamp())
     {
         return;
     }
@@ -453,6 +477,30 @@ BEGIN:VEVENT\r\nSUMMARY:Stand-up\\, team\r\nDTSTART;TZID=Europe/Paris:20301104T1
 BEGIN:VEVENT\r\nSUMMARY:Long title that is\r\n  folded here\r\nDTSTART:20301104T143000\r\nEND:VEVENT\r\n\
 BEGIN:VEVENT\r\nSUMMARY:Holiday\r\nDTSTART;VALUE=DATE:20301105\r\nDTEND;VALUE=DATE:20301106\r\nEND:VEVENT\r\n\
 END:VCALENDAR\r\n";
+
+    #[test]
+    fn starting_soon_and_the_one_timer_to_the_next_event() {
+        let ev = events_between(ICS, at("2030-11-04 00:00"), at("2030-11-06 00:00"));
+        // 09:55: stand-up (10:00) is 5 minutes away; 14:30 is far; all-day is never "soon"
+        let soon = starting_soon(&ev, at("2030-11-04 09:55"));
+        assert_eq!(soon.len(), 1);
+        assert_eq!((soon[0].0, soon[0].1.title.as_str()), (5, "Stand-up, team"));
+        assert!(starting_soon(&ev, at("2030-11-04 09:40")).is_empty());
+        assert!(
+            starting_soon(&ev, at("2030-11-04 10:00")).is_empty(),
+            "already started"
+        );
+        // the timer sleeps until ten minutes before the next one, and never for the past
+        assert_eq!(
+            next_lead_time(&ev, at("2030-11-04 08:00")),
+            Some(at("2030-11-04 09:50"))
+        );
+        assert_eq!(
+            next_lead_time(&ev, at("2030-11-04 09:55")),
+            Some(at("2030-11-04 14:20"))
+        );
+        assert_eq!(next_lead_time(&ev, at("2030-11-04 15:00")), None);
+    }
 
     #[test]
     fn reads_titles_times_all_day_folds_and_escapes() {

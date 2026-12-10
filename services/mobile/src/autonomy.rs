@@ -85,6 +85,10 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
     if crate::mail_caps::mail_send_intent(tool, exact) {
         return Some("it would send mail as you");
     }
+    // So is an invitation, or deleting an event, by any route.
+    if let Some(why) = crate::caldav_caps::calendar_stop(tool, exact) {
+        return Some(why);
+    }
     match tool {
         "terminal" => terminal_stop(exact, crate::forge::read_ok),
         "filesystem.write" => {
@@ -123,7 +127,9 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
 /// inverse, no autonomy for that step. Hard stops are judged separately.
 pub fn has_inverse_or_reads(tool: &str, exact: &str) -> bool {
     match tool {
-        "terminal" => only_reads(exact) || harmless_create(exact),
+        "terminal" => {
+            only_reads(exact) || harmless_create(exact) || crate::caldav_caps::own_write_ok(exact)
+        }
         // Opening an app is harmless: closing it puts things back.
         "windows.open" => true,
         "filesystem.read" => true,
@@ -369,6 +375,11 @@ const REVERSIBLE_DESKTOP: [&str; 8] = [
 /// classifier is not sure is a read keeps the blanket stop exactly as it was.
 fn terminal_stop(cmd: &str, forge_read_ok: impl Fn(&str) -> bool) -> Option<&'static str> {
     if forge_read_ok(cmd) {
+        return None;
+    }
+    // A plain `friday calendar add|move` the person allowed for agents (the
+    // `calendar-write` switch and a write grant): its undo is recorded.
+    if crate::caldav_caps::own_write_ok(cmd) {
         return None;
     }
     command_stop(cmd)

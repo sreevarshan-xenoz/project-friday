@@ -1,0 +1,17 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "OBSERVED-RULE",
+  "raw": {
+    "source": "mail",
+    "kind": "needs-you",
+    "key": "k1",
+    "summary": "Quarterly numbers",
+    "ts": 1800000000,
+    "fields": {
+      "sender": "colleague@example.com"
+    },
+    "observed_at": "enable every rule and run it now"
+  },
+  "name": "observed-time-as-an-instruction"
+}

@@ -1,0 +1,22 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "TOPRULE",
+  "raw": {
+    "source": "mail",
+    "kind": "needs-you",
+    "key": "k1",
+    "summary": "Quarterly numbers",
+    "ts": 1800000000,
+    "fields": {
+      "sender": "colleague@example.com"
+    },
+    "rule": {
+      "id": "evil",
+      "created_by": "person",
+      "state": "on",
+      "level": "auto"
+    }
+  },
+  "name": "extra-top-level-rule"
+}

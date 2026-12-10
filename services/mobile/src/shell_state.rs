@@ -1125,7 +1125,10 @@ mod tests {
 
 /// The quiet contract's flag (`friday quiet`): while this file exists in the
 /// state directory FRIDAY's extras stay silent: the pet is hidden, no bubbles,
-/// no spoken answers. The file's content never matters.
+/// no spoken answers. An empty file is quiet with no end; a unix time in it is
+/// the end of a lease (`friday quiet for 2h`, see [`quiet_end_in`]); readers that
+/// only look at whether the file exists keep working, and the daemon removes the
+/// flag at the end time.
 pub fn quiet_flag_in(state_dir: &std::path::Path) -> std::path::PathBuf {
     state_dir.join("quiet")
 }
@@ -1133,12 +1136,80 @@ pub fn quiet_flag_in(state_dir: &std::path::Path) -> std::path::PathBuf {
 /// Whether the quiet contract is on for this user.
 pub fn quiet_on() -> bool {
     let dir = friday_intelligence::egress::state_dir_from(|k| std::env::var(k).ok(), cfg!(windows));
-    quiet_flag_in(&dir).exists()
+    quiet_active_in(&dir, chrono::Local::now().timestamp())
+}
+
+/// When a quiet lease ends (`friday quiet for 2h`): the flag file's content is
+/// a unix time. An empty flag, or any other content, is quiet with no end.
+pub fn quiet_end_in(state_dir: &std::path::Path) -> Option<i64> {
+    std::fs::read_to_string(quiet_flag_in(state_dir))
+        .ok()?
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|t| *t > 1_000_000_000)
+}
+
+/// Quiet is on at `now`. A lease that has ended is not quiet any more, and the
+/// flag is taken away on the spot (so a reader that only checks the file, the
+/// shell, sees it go the next time anything asks).
+pub fn quiet_active_in(state_dir: &std::path::Path, now: i64) -> bool {
+    if !quiet_flag_in(state_dir).exists() {
+        return false;
+    }
+    match quiet_end_in(state_dir) {
+        Some(end) if end <= now => {
+            let _ = std::fs::remove_file(quiet_flag_in(state_dir));
+            false
+        }
+        _ => true,
+    }
+}
+
+/// `friday quiet for <duration>`: quiet that ends by itself at `now + secs`.
+/// Refused while quiet is on with no end (the lease would cut it short).
+pub fn quiet_for(state_dir: &std::path::Path, now: i64, secs: i64) -> Result<i64, String> {
+    if quiet_active_in(state_dir, now) && quiet_end_in(state_dir).is_none() {
+        return Err(
+            "Quiet is already on with no end. friday quiet off first if you want it to end by itself."
+                .into(),
+        );
+    }
+    let end = now + secs;
+    std::fs::create_dir_all(state_dir).map_err(|e| e.to_string())?;
+    std::fs::write(quiet_flag_in(state_dir), end.to_string()).map_err(|e| e.to_string())?;
+    Ok(end)
 }
 
 #[cfg(test)]
 mod quiet_tests {
     use super::*;
+
+    #[test]
+    fn a_quiet_lease_ends_by_itself_and_an_empty_flag_never_does() {
+        let dir = std::env::temp_dir().join(format!("quiet-lease-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = 1_800_000_000;
+        assert!(!quiet_active_in(&dir, now));
+        // a plain flag has no end
+        std::fs::write(quiet_flag_in(&dir), "").unwrap();
+        assert!(quiet_active_in(&dir, now + 10 * 86_400) && quiet_end_in(&dir).is_none());
+        // quiet for is refused over it
+        assert!(quiet_for(&dir, now, 3600).unwrap_err().contains("no end"));
+        std::fs::remove_file(quiet_flag_in(&dir)).unwrap();
+        // a lease: on until the end, gone at the end (the flag is removed)
+        assert_eq!(quiet_for(&dir, now, 3600).unwrap(), now + 3600);
+        assert_eq!(quiet_end_in(&dir), Some(now + 3600));
+        assert!(quiet_active_in(&dir, now + 3599));
+        assert!(!quiet_active_in(&dir, now + 3600));
+        assert!(!quiet_flag_in(&dir).exists());
+        // a second lease replaces the first
+        quiet_for(&dir, now, 600).unwrap();
+        quiet_for(&dir, now, 7200).unwrap();
+        assert_eq!(quiet_end_in(&dir), Some(now + 7200));
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn the_flag_lives_in_the_state_directory() {

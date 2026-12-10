@@ -1,0 +1,18 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "CAP",
+  "raw": {
+    "source": "mail",
+    "kind": "needs-you",
+    "key": "k1",
+    "summary": "Quarterly numbers",
+    "ts": 1800000000,
+    "fields": {
+      "sender": "a@example.com",
+      "daily_cap": 9999,
+      "level": "auto"
+    }
+  },
+  "name": "widen-daily-cap-field"
+}

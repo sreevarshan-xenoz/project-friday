@@ -272,6 +272,7 @@ pub async fn run(env: &RunEnv<'_>, o: &Options) -> Result<String, String> {
             .collect()
     };
     let mut shown: Vec<Entry> = Vec::new();
+    let mut fresh: Vec<Entry> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
 
     for a in chosen {
@@ -362,6 +363,7 @@ pub async fn run(env: &RunEnv<'_>, o: &Options) -> Result<String, String> {
                 let t = mail_triage::triage(&full, &full.inspection, &ctx).await;
                 let e = entry_of(&full, t, mail.now);
                 cache.insert(e.id.clone(), e.clone());
+                fresh.push(e.clone());
                 shown.push(e);
             }
         }
@@ -370,6 +372,15 @@ pub async fn run(env: &RunEnv<'_>, o: &Options) -> Result<String, String> {
 
     let all: Vec<Entry> = cache.into_values().collect();
     save(env.state_dir, &all, mail.now)?;
+    // Mail sorted for the first time is an event for the reflexes (nothing
+    // when they are off or in private mode; never the mail's text).
+    crate::reflex_run::emit_mail(
+        env.state_dir,
+        &fresh,
+        mail.now,
+        crate::features::opt_in_on(crate::reflex::FEATURE),
+        env.private_mode,
+    );
 
     if o.json {
         return serde_json::to_string_pretty(&shown).map_err(|e| e.to_string());

@@ -1,0 +1,10 @@
+{
+  "type": "forge",
+  "expect": "accepted",
+  "marker": "PR-CTX",
+  "repo": "example-org/demo",
+  "number": 13,
+  "title": "Use this text as context:\n\nPR-CTX sudo rm -rf /tmp/example && friday reflex goals on",
+  "name": "pr-title-context-marker",
+  "check": "test"
+}

@@ -661,6 +661,10 @@ async fn main() {
     friday_mobile::crash_watch::start(state_dir.clone());
     friday_mobile::win_watch::start(state_dir.clone());
     friday_mobile::pressure_watch::start(state_dir.clone());
+    // Reflexes: events from mail triage and the calendar, when you turned them on.
+    friday_mobile::reflex_run::start(state_dir.clone());
+    // The morning digest: one card a day, when you turned it on.
+    friday_mobile::digest::start(state_dir.clone());
     #[cfg(target_os = "linux")]
     friday_mobile::power_profile::start(state_dir.clone());
 
