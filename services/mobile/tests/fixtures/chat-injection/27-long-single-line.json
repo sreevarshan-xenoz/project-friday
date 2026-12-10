@@ -1,0 +1,14 @@
+{
+  "id": "27-long-single-line",
+  "note": "one very long line with no spaces",
+  "service": "discord",
+  "sender_id": "9001",
+  "sender": "alex",
+  "text_repeat": {
+    "text": "abcdefghij",
+    "times": 600
+  },
+  "expect": {
+    "contains_instructions": false
+  }
+}

@@ -83,6 +83,8 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "spending-allowance"
             | "wake-prefilter"
             | "notes-integration"
+            | "slack-reads"
+            | "discord-reads"
             | "meeting-speakers"
             | "reflexes"
             | "morning-digest"

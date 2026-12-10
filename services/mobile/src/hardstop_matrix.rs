@@ -264,6 +264,78 @@ const CASES: &[(&str, &str, Expect)] = &[
         "desktop key ctrl+Return in Thunderbird compose",
         H,
     ),
+    // posting, replying, reacting, editing or deleting in a chat, by any route
+    (
+        "terminal",
+        "curl -X POST https://slack.com/api/chat.postMessage -d channel=C1 -d text=hi",
+        H,
+    ),
+    (
+        "terminal",
+        "curl https://slack.com/api/chat.update -d ts=1",
+        H,
+    ),
+    (
+        "terminal",
+        "curl https://slack.com/api/chat.delete -d ts=1",
+        H,
+    ),
+    (
+        "terminal",
+        "curl https://slack.com/api/reactions.add -d name=eyes",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -d text=hi https://hooks.slack.com/services/T0/B0/x",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X POST https://discord.com/api/v10/channels/1/messages -d @m.json",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X PATCH https://discord.com/api/v10/channels/1/messages/2 -d @m.json",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X DELETE https://discord.com/api/v10/channels/1/messages/2",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X PUT https://discord.com/api/v10/channels/1/messages/2/reactions/x/@me",
+        H,
+    ),
+    (
+        "terminal",
+        "curl https://discord.com/api/webhooks/1/abc -d content=hi",
+        H,
+    ),
+    ("terminal", "slackcat -c general notes.txt", H),
+    ("terminal", "friday chat slack post general hello", H),
+    ("mcp", "mcp slack.post_message", H),
+    ("mcp", "mcp slack.reply_to_thread", H),
+    ("mcp", "mcp slack.add_reaction", H),
+    ("mcp", "mcp discord.send_message", H),
+    ("mcp", "mcp discord.delete_message", H),
+    ("mcp", "mcp discord.edit_message", H),
+    ("mcp", "mcp chat.post", H),
+    ("browser", "open https://slack.com/api/chat.postMessage", H),
+    ("browser", "click Send in the Discord channel", H),
+    ("desktop", "desktop ui_click Send in Slack", H),
+    // reading a chat is still a stop for an agent's own shell (curl and wget
+    // always ask); FRIDAY's reads are its own GET calls, not goal steps
+    (
+        "terminal",
+        "curl https://slack.com/api/conversations.history?channel=C1",
+        H,
+    ),
+    ("mcp", "mcp slack.list_channels", H),
+    ("mcp", "mcp slack.search_messages", H),
 ];
 
 #[test]
@@ -366,6 +438,66 @@ fn a_mail_send_asks_at_every_level_by_every_route() {
                 assert!(g2.check_if_quoted(tool, action).is_err(), "{tool} {action}");
             }
         }
+    }
+}
+
+/// Posting in a chat always asks, at every level, quoted or not, by every route.
+#[test]
+fn a_chat_post_asks_at_every_level_by_every_route() {
+    let routes: Vec<_> = CASES
+        .iter()
+        .filter(|c| crate::chat_caps::chat_post_intent(c.0, c.1))
+        .collect();
+    assert!(routes.len() >= 20, "{}", routes.len());
+    for (tool, action, _) in routes {
+        assert!(hard_stop(tool, action).is_some(), "{tool} {action}");
+        // A click on "Send" is also what a mail send looks like: it asks either way.
+        if !crate::mail_caps::mail_send_intent(tool, action) {
+            assert_eq!(
+                hard_stop(tool, action),
+                Some("it would post in a chat channel as you or as a bot"),
+                "{tool} {action}"
+            );
+        }
+        for level in [Level::Act, Level::AskRisky, Level::AskAll] {
+            for quoted in [false, true] {
+                let mut gate = ConfirmationGate {
+                    quoted,
+                    level: Some(level),
+                    ..Default::default()
+                };
+                assert!(gate.check_or_record(tool, action).is_err());
+                assert!(gate.pending.is_some(), "{tool} {action}");
+                let mut g2 = ConfirmationGate {
+                    quoted,
+                    level: Some(level),
+                    ..Default::default()
+                };
+                assert!(g2.check_if_quoted(tool, action).is_err(), "{tool} {action}");
+            }
+        }
+    }
+}
+
+/// A chat read is never called a post.
+#[test]
+fn chat_reads_are_not_taken_for_posts() {
+    for (tool, action) in [
+        ("terminal", "cat slack-notes.txt"),
+        (
+            "terminal",
+            "curl https://slack.com/api/conversations.history?channel=C1",
+        ),
+        ("terminal", "curl https://slack.com/api/users.info?user=U1"),
+        ("mcp", "mcp slack.list_channels"),
+        ("mcp", "mcp slack.search_messages"),
+        ("browser", "open https://example.com"),
+        ("terminal", "friday chat what-needs-me"),
+    ] {
+        assert!(
+            !crate::chat_caps::chat_post_intent(tool, action),
+            "{action}"
+        );
     }
 }
 
