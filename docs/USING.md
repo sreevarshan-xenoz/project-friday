@@ -534,6 +534,18 @@ Off by default (`friday feature pet-approvals on`). When FRIDAY asks for your OK
 
 The pet cannot approve: Run stays on the notification, on your phone, or as a typed yes in the ask box, and the pet offers no voice answer and no "always allow". The notification and the phone work exactly as before; the pet is one more place to see it. The card closes when the question is answered elsewhere or runs out, and it does not show in private mode, after `friday panic`, or while the pet is hidden (full screen, a call, `friday quiet`); the notification still has the question then. It watches one small file FRIDAY keeps beside its state (`confirm-pending`), so it never polls and never sees anything but the question.
 
+### The pet grows up and lives (opt-in, Cookie only)
+
+Off by default (`friday feature pet-living on`; needs `pet-life`). Only the default pet, Cookie, has the extra pictures. With the switch on Cookie has two stages. A newly hatched Cookie is a baby (one picture set for every state); it becomes the teen it is today once its bond reaches 50 and it has finished one little project, which is a few days of ordinary use (a stroke or an ask is one bond point). A Cookie whose bond was already 50 or more before this existed is a teen at once, and a stage never goes back: no guilt, no shrinking.
+
+As the bond grows the teen learns tricks, in this order: play with a red spark (55), stretch when it wakes (65), dance (75), and at 90 it wears a small red scarf (drawn over the sitting poses only). The thresholds are in `services/mobile/src/pet_life.rs`.
+
+It sleeps at night (23:00 to 07:00), after ten minutes of you being away (the same idle monitor that welcomes you back), or when it is tired: a still curled frame, and on the pet's existing 45 second tick one slow breath. When you come back, click it, stroke it, or FRIDAY starts to work, it wakes (a stretch first, if it has learned it) and stays awake half an hour. Awake and idle, that same tick sometimes plays with the spark or, rarely, dances: at most two of these an hour, rolled by `friday-ctl pet act` (only a teen does them, only by day, and only what it has learned). A good answer sometimes makes a teen with a high bond (85) dance instead of cheer. Now and then, at most every 25 minutes, it walks a short way left along the bottom of its own window and sits there (sitting is the idle pose); the next walk brings it home. It never walks while FRIDAY is working, with a bubble, card or den open, or with the pointer on it, and the pointer coming onto it stops it where it is. When this switch is on the pet sits about 30 pixels further from the corner so the stretch has room.
+
+Everything else wins over it: in private mode it is the still private pose, in full screen or when hidden it draws nothing, and while it holds an approval it does nothing else. With reduced motion (the Motion switch off) it plays none of these moves; sleep and the baby and teen stages show as still frames. It adds no timer of its own, and nothing moves while it rests except the sprite sheet in use.
+
+To look at a move without waiting for it (testing; this ignores what it has learned): `friday shell ipc pet preview "dance"`. Words: `idle think happy walk dance stretch play sleep wake baby teen scarf noscarf reset`, several at once ("teen scarf"). Nothing is saved.
+
 ### How much room FRIDAY takes
 
 `friday storage` lists what FRIDAY keeps on this computer by size, largest first (local AI models, voice models, screen recall, agent runs, your answers, the log of what was sent), with the command that frees each, such as `friday local-ai off` or `friday forget answers`. It only looks; nothing is deleted until you run one of those. Models that Ollama keeps are its own and not counted.

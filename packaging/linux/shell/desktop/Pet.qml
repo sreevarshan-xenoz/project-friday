@@ -42,6 +42,21 @@ import qs.services
 // notification, the phone and a typed yes still work as before. The card is
 // not shown in private mode or after panic, and closes when the question is
 // answered elsewhere or runs out. It reads the one file, watched, no polling.
+//
+// A living Cookie (switch: pet-living, opt-in; only Cookie has the sheets).
+// It starts as a baby (one sheet for every state) and grows into the teen,
+// today's Cookie, once its bond and a finished project say so; the engine
+// (`friday-ctl pet`) decides, the tricks it has learned come with the answer.
+// It sleeps at night (23:00 to 07:00), when you have been away, or when it is
+// tired: a still curled frame, one breath (the sleep sheet, once) on each of
+// the existing 45 second idle ticks, and on waking a stretch, then idle. While
+// awake the same tick sometimes plays with a spark or dances (the engine rolls
+// and caps them per hour), and now and then it walks a short way along the
+// bottom of its own window and sits there. Sitting is the idle pose. It adds
+// no timer of its own: every move is the frame timer's, started by an event or
+// the idle tick, and a move plays once and stops on a still frame. Reduced
+// motion (no motion) plays none of them: sleep and growth show as still frames.
+// Private mode, full screen, a hidden pet and a held approval always win.
 PanelWindow {
   id: pet
 
@@ -76,12 +91,64 @@ PanelWindow {
   property int persist: 7000
   readonly property var debut: ({ cookie: "…oh. hello.", ferro: "online.", iris: "so bright!", bolt: "ready!", kiri: "mm. hi.", nox: "…too bright." })
   readonly property bool lives: Config.featureOn("pet-life")
+  // pet-living (opt-in), Cookie only: growth, sleep, activities, walks.
+  readonly property bool lively: lives && Config.petLiving && !custom && species === "cookie"
+  // What the engine says: "baby" or "teen", the tricks it has learned (in the
+  // order it learns them), the scarf. Until it answers, it is the teen it was.
+  property string stage: "teen"
+  property var tricks: []
+  property bool scarf: false
+  // A preview (friday shell ipc pet show ...) overrides the engine.
+  property string stageShow: ""
+  property bool scarfShow: false
+  readonly property bool baby: lively && (stageShow !== "" ? stageShow === "baby" : stage === "baby")
+  readonly property bool wearsScarf: lively && !baby && (scarf || scarfShow)
+  property bool asleep: false
+  // Switched off (or the pet changed): it is home, awake and facing right again.
+  onLivelyChanged: if (!lively) { walkAnim.stop(); walkX = 0; facingLeft = false; asleep = false; stageShow = ""; scarfShow = false; }
+  property double awakeUntil: 0
+  property real walkX: 0
+  property bool facingLeft: false
+  readonly property real walkMax: 130
   // A pet you added is shown as picked, its sheets from your data folder
   // (friday shell pet add); FRIDAY's own come with the shell.
   readonly property bool custom: Config.pet !== "off" && !Config.builtInPets.includes(Config.pet)
   readonly property string species: custom ? Config.pet : (lives && lifeSpecies !== "" ? lifeSpecies : Config.pet)
   readonly property string dataDir: (Quickshell.env("XDG_DATA_HOME") || Quickshell.env("HOME") + "/.local/share") + "/friday"
   readonly property string dir: custom ? "file://" + dataDir + "/pets/" + species + "/" : Qt.resolvedUrl("../pets/" + species + "/")
+
+  // Cookie's life sheets are 8x6 of 48 frames like the others, but each has the
+  // cell its clip needs (the stretch reaches well outside the 160 px square):
+  // w and h in sheet pixels, ox and oy where the cell's top left lies in the
+  // idle cell's pixels. Same scale and baseline for all (pets/make-strips-life.sh
+  // prints these); drawn at size/cell of that.
+  readonly property var std: ({ w: 160, h: 160, ox: 0, oy: 0 })
+  readonly property var geoms: ({
+    "walk": { w: 157, h: 151, ox: 24, oy: -1 },
+    "dance": { w: 175, h: 151, ox: -6, oy: -4 },
+    "stretch": { w: 261, h: 205, ox: -31, oy: -38 },
+    "play": { w: 228, h: 172, ox: -40, oy: 7 },
+    "sleep": { w: 168, h: 158, ox: 19, oy: 6 },
+    "baby/idle": { w: 201, h: 156, ox: 6, oy: 3 }
+  })
+  // The sheet in use: only it is loaded. A baby has its idle sheet for every
+  // state; a sleeping teen shows the sleep sheet (still, or a breath).
+  readonly property string sheet: species === "off" ? "" : lively && baby ? "baby/idle"
+    : pet.priv ? "idle"
+    : lively && asleep && (move === "" || move === "sleep") ? "sleep" : (move || "idle")
+  readonly property var g: lively ? (geoms[sheet] || std) : std
+  readonly property real k: size / cell
+  // Room beside and below the pet's square for the stretch and the sleeper
+  // (they reach past it); the pet itself sits where it did.
+  readonly property int padR: lively ? 48 : 0
+  readonly property int baseBottom: (Config.dock ? 24 : 0) + (Theme.barAtBottom ? Theme.barReach + Theme.gap : Theme.gap * 2)
+  readonly property int winBottom: lively ? Math.max(0, baseBottom - 16) : baseBottom
+  readonly property int padB: baseBottom - winBottom
+  // Facing left (after a walk that way): the sheet is mirrored about the cat's
+  // own centre (x 93 of the idle cell).
+  readonly property bool flip: lively && facingLeft
+  // A baby's frame with the eyes closed (asleep or private).
+  readonly property int babyClosed: 44
 
   // Etiquette (pet-etiquette): full screen on this monitor hides it; private
   // mode makes it inert. Both stop its timers.
@@ -102,7 +169,7 @@ PanelWindow {
   // Stop whatever is moving: a hidden or private pet draws nothing.
   function still() {
     pet.move = "";
-    flinch.stop(); eggSway.stop(); ritual.stop(); bubbleHide.stop(); visitEnd.stop();
+    flinch.stop(); eggSway.stop(); ritual.stop(); bubbleHide.stop(); visitEnd.stop(); walkAnim.stop();
   }
 
   // What it plays: "think" while FRIDAY works, "happy" once when an answer
@@ -115,12 +182,12 @@ PanelWindow {
   visible: !Etiquette.hidden && !pet.fullscreen
 
   anchors { bottom: true; right: true }
-  margins.right: Theme.gap * 2
-  margins.bottom: (Config.dock ? 24 : 0) + (Theme.barAtBottom ? Theme.barReach + Theme.gap : Theme.gap * 2)
+  margins.right: lively ? 0 : Theme.gap * 2
+  margins.bottom: winBottom
   // Room above and left of the pet for a bubble and the stones; only the
   // pet's square (and the bubble while shown) takes the pointer.
-  implicitWidth: pet.cardOpen ? Math.max(size + 330, size + pet.cardGap + approvalCard.width + 16) : size + 330
-  implicitHeight: pet.cardOpen ? Math.max(size + 140, approvalCard.height + 16) : size + 140
+  implicitWidth: pet.cardOpen ? Math.max(size + 330 + padR, size + pet.cardGap + approvalCard.width + 16 + padR) : size + 330 + padR
+  implicitHeight: pet.cardOpen ? Math.max(size + 140 + padB, approvalCard.height + 16 + padB) : size + 140 + padB
   mask: pet.away ? noInput : taking
   Region { id: noInput }
   Region {
@@ -143,8 +210,10 @@ PanelWindow {
     target: Friday
     function onWorkingChanged() {
       if (pet.away || pet.priv || pet.holding) return;
-      if (Friday.working) { pet.cheered = false; pet.move = "think"; }
-      else if (!pet.cheered && !Friday.lastFailed) { pet.cheered = true; pet.move = "happy"; pet.life(["touch", "ask"]); }
+      if (Friday.working) { pet.rouse(true); pet.cheered = false; pet.move = "think"; }
+      // A good answer: the cheer, which for a teen with a high bond is
+      // sometimes a dance (the engine's answer replaces the first frames).
+      else if (!pet.cheered && !Friday.lastFailed) { pet.cheered = true; pet.move = "happy"; pet.life(["touch", pet.lively ? "cheer" : "ask"]); }
       else pet.move = "";
     }
   }
@@ -252,7 +321,7 @@ PanelWindow {
     lifeCmd.command = ["friday-ctl", "pet"].concat(args);
     lifeCmd.running = true;
   }
-  function say(text) { if (pet.priv) return; pet.line = text; bubbleHide.restart(); if (!pet.egg && !pet.holding) pet.move = "happy"; }
+  function say(text) { if (pet.priv) return; pet.rouse(true); pet.line = text; bubbleHide.restart(); if (!pet.egg && !pet.holding) pet.move = "happy"; }
   // The ritual: from where the project was to where it is (a finished
   // project wraps to a new one), at most a dozen steps, about three seconds.
   function startRitual(l) {
@@ -282,6 +351,10 @@ PanelWindow {
     // The hatching moment: the egg rocks, then the pet says its first word.
     if (wasEgg && !pet.egg && !pet.hatchHold) { pet.say(pet.debut[pet.species] || "hello."); }
     if (!j.life) return;
+    pet.stage = j.life.stage || "teen";
+    pet.tricks = j.life.tricks || [];
+    pet.scarf = !!j.life.scarf;
+    if (j.life.cheer === "dance" && pet.lively && Theme.motion && pet.move === "happy" && pet.frame < 8 && !pet.baby) pet.move = "dance";
     pet.stones = j.life.stones;
     pet.startRitual(j.life);
     if (j.life.tempo) pet.tempo = j.life.tempo;
@@ -291,6 +364,7 @@ PanelWindow {
     else if (j.life.react === "purr" && pet.move === "") pet.move = "happy";
     if (j.life.react === "flinch") flinch.start();
     if (j.gift) { pet.line = "a gift! a new egg."; bubbleHide.restart(); }
+    pet.napIfDrowsy();
   }
   Process {
     id: lifeCmd
@@ -324,7 +398,11 @@ PanelWindow {
   IdleMonitor {
     timeout: 600
     enabled: pet.lives && !pet.away && !pet.priv
-    onIsIdleChanged: if (!isIdle) pet.life(["wake"])
+    onIsIdleChanged: {
+      // Away ten minutes: it dozes off. Back: it wakes (and stretches).
+      if (isIdle) pet.nap();
+      else { pet.rouse(false); pet.life(["wake"]); }
+    }
   }
   // It notices the machine, not you or your content (switch: pet-reactions):
   // the charger plugged in (a happy hop), unplugged or the network dropped
@@ -380,18 +458,115 @@ PanelWindow {
     NumberAnimation { target: body; property: "x"; to: 0; duration: 50 * Theme.speedScale }
   }
 
-  // Now and then, when nothing else is on, it breathes and blinks.
+  // Now and then, when nothing else is on, it breathes and blinks. This one
+  // tick is all a living pet adds to: asleep it breathes once (the sleep
+  // sheet); awake the engine rolls (a few milliseconds, no model) whether it
+  // plays, dances, walks or just breathes.
   Timer {
     interval: 45000
     repeat: true
     running: pet.move === "" && Theme.motion && !pet.away && !pet.priv && !pet.holding
-    onTriggered: pet.move = "idle"
+    onTriggered: pet.tick()
+  }
+  function tick() {
+    if (!pet.lively) { pet.move = "idle"; return; }
+    if (!pet.asleep) pet.napIfDrowsy();
+    // A baby only breathes; a sleeper breathes in its sleep sheet.
+    if (pet.asleep) { pet.move = pet.baby ? "idle" : "sleep"; return; }
+    if (pet.baby) { pet.move = "idle"; return; }
+    actCmd.command = ["friday-ctl", "pet", "act"].concat(pet.canWalk ? ["walk"] : []);
+    actCmd.running = true;
+  }
+  Process {
+    id: actCmd
+    stdout: StdioCollector {
+      onStreamFinished: { let m = "idle"; try { m = JSON.parse(text).move || "idle"; } catch (e) {} pet.doAct(m); }
+    }
+    onExited: code => { if (code !== 0) pet.doAct("idle"); }
+  }
+  // Something else may have started while the engine answered.
+  function doAct(m) {
+    if (pet.move !== "" || pet.asleep || pet.away || pet.priv || pet.holding || Friday.working || !Theme.motion) return;
+    if (m === "walk" && pet.canWalk) pet.startWalk();
+    else pet.move = (m === "play" || m === "dance") ? m : "idle";
+  }
+
+  // Sleep: night, a tired pet or you away. Waking (you come back, a click, a
+  // FRIDAY event) stays awake half an hour unless you go away again.
+  function napIfDrowsy() {
+    const h = new Date().getHours();
+    if ((h >= 23 || h < 7 || pet.mood === "sleepy") && Date.now() > pet.awakeUntil) pet.nap();
+  }
+  function nap() {
+    if (!pet.lively || pet.asleep || pet.egg || pet.hatchHold || pet.away || pet.priv || pet.holding || Friday.working) return;
+    pet.asleep = true;
+    pet.move = "";
+    walkAnim.stop();
+  }
+  // quiet: no stretch (a say or a working change takes over the move itself).
+  function rouse(quiet) {
+    if (!pet.asleep) return;
+    pet.asleep = false;
+    pet.awakeUntil = Date.now() + 1800000;
+    if (quiet || !Theme.motion || pet.away || pet.priv || pet.holding) { pet.move = ""; return; }
+    pet.move = (!pet.baby && pet.tricks.includes("stretch")) ? "stretch" : "idle";
+  }
+
+  // A walk: along the bottom of its own window, the sheet played once while
+  // the whole pet slides (the sheet mirrored when it goes left, and it sits
+  // facing that way); the next walk brings it back. Never while FRIDAY works,
+  // under the pointer, with a bubble, card or den open, or in the way.
+  readonly property bool canWalk: Theme.motion && !Friday.working && !tap.containsMouse && !pet.egg && !pet.hatchHold
+    && pet.line === "" && !pet.denOpen && !pet.menuOpen && pet.visitor === "" && !pet.asleep
+  function startWalk() {
+    const left = pet.walkX < 1;
+    pet.facingLeft = left;
+    walkAnim.to = left ? pet.walkMax : 0;
+    // The sheet's own length at this pet's tempo, so it ends as the move does.
+    walkAnim.duration = (pet.frames - 1) * Math.round(12500 / pet.tempo);
+    pet.move = "walk";
+    walkAnim.restart();
+  }
+  NumberAnimation {
+    id: walkAnim
+    target: pet
+    property: "walkX"
+    easing.type: Easing.InOutSine
+  }
+  // The pointer arriving under it stops it where it is.
+  Connections {
+    target: tap
+    function onContainsMouseChanged() { if (tap.containsMouse && pet.move === "walk") pet.move = ""; }
+  }
+
+  // A preview for testing: friday shell ipc pet preview <words> (any of: idle
+  // think happy walk dance stretch play sleep wake baby teen scarf noscarf
+  // reset). Only with pet-living on; private, full screen and a held approval
+  // still win. Not what the engine decided, nothing saved.
+  IpcHandler {
+    target: "pet"
+    function preview(words: string): string { return pet.preview(words); }
+  }
+  function preview(words) {
+    if (!pet.lively) return "off";
+    for (const w of words.split(" ")) {
+      if (w === "baby" || w === "teen") pet.stageShow = w;
+      else if (w === "scarf") pet.scarfShow = true;
+      else if (w === "noscarf") pet.scarfShow = false;
+      else if (w === "reset") { pet.stageShow = ""; pet.scarfShow = false; pet.asleep = false; pet.walkX = 0; pet.facingLeft = false; pet.move = ""; }
+      else if (w === "sleep") { pet.asleep = true; pet.move = ""; }
+      else if (w === "wake") pet.rouse(false);
+      else if (pet.away || pet.priv || pet.holding || !Theme.motion) continue;
+      else if (w === "walk") { pet.asleep = false; pet.startWalk(); }
+      else if (["idle", "think", "happy", "dance", "stretch", "play"].includes(w)) { pet.asleep = false; pet.move = w; }
+    }
+    return "ok";
   }
 
   // The frame shown, stepped 8 times a second only while a move plays; a
   // move plays once (think loops while FRIDAY works).
   property int frame: 0
-  onMoveChanged: frame = 0
+  onMoveChanged: { frame = 0; if (move !== "walk") walkAnim.stop(); }
   Timer {
     interval: Math.round(12500 / pet.tempo)
     repeat: true
@@ -409,13 +584,17 @@ PanelWindow {
     id: hit
     width: pet.size
     height: pet.size
-    anchors { right: parent.right; bottom: parent.bottom }
+    anchors { right: parent.right; bottom: parent.bottom; rightMargin: pet.padR + pet.walkX; bottomMargin: pet.padB }
   }
+  // The pet's own sheet cell, drawn where it lies against the 160 px square
+  // (the square itself for the three first sheets; mirrored about the cat's
+  // centre when it faces left).
   Item {
     id: body
-    width: pet.size
-    height: pet.size
-    anchors { right: parent.right; bottom: parent.bottom }
+    x: hit.x + (pet.flip ? 186 - pet.g.ox - pet.g.w : pet.g.ox) * pet.k
+    y: hit.y + pet.g.oy * pet.k
+    width: pet.g.w * pet.k
+    height: pet.g.h * pet.k
     clip: true
     visible: !pet.egg && !pet.hatchHold
     // A touch of the theme's accent over the sprite (switch: pet-tint), so
@@ -426,19 +605,46 @@ PanelWindow {
       colorization: 0.14
       colorizationColor: Theme.accent
     }
-    opacity: pet.priv ? 0.55 : Friday.mode === "offline" ? 0.55 : pet.mood === "sleepy" ? 0.8 : 1
+    opacity: pet.priv ? 0.55 : Friday.mode === "offline" ? 0.55 : pet.baby && pet.asleep ? 0.6 : pet.mood === "sleepy" ? 0.8 : 1
     scale: tap.pressed ? 0.94 : drop.containsDrag && !pet.priv ? 1.08 : 1
     Behavior on scale { NumberAnimation { duration: Theme.fast } }
     Image {
-      source: pet.species === "off" ? "" : pet.dir + (pet.priv ? "idle" : (pet.move || "idle")) + ".png"
-      width: pet.size * 8
-      height: pet.size * pet.frames / 8
-      sourceSize.width: pet.cell * 8
-      readonly property int shown: pet.priv ? (pet.closedFrame[pet.species] || 0) : pet.frame
-      x: -(shown % 8) * pet.size
-      y: -Math.floor(shown / 8) * pet.size
+      source: pet.sheet === "" ? "" : pet.dir + pet.sheet + ".png"
+      width: pet.g.w * pet.k * 8
+      height: pet.g.h * pet.k * pet.frames / 8
+      sourceSize.width: pet.g.w * 8
+      // A baby shown still (asleep or private) has its eyes closed.
+      readonly property int shown: pet.baby && pet.move === "" && (pet.asleep || pet.priv) ? pet.babyClosed
+        : pet.priv ? (pet.closedFrame[pet.species] || 0) : pet.frame
+      mirror: pet.flip
+      x: -(pet.flip ? 7 - shown % 8 : shown % 8) * pet.g.w * pet.k
+      y: -Math.floor(shown / 8) * pet.g.h * pet.k
       smooth: true
       mipmap: true
+    }
+  }
+
+  // The scarf (a high bond): a small red band and knot at the neck, drawn
+  // over the sitting poses only (idle, think, happy); a still, no texture.
+  Item {
+    id: scarfItem
+    visible: pet.wearsScarf && !pet.egg && !pet.hatchHold && !pet.priv && !pet.asleep && (pet.sheet === "idle" || pet.sheet === "think" || pet.sheet === "happy")
+    x: hit.x + (pet.flip ? 186 - 112 : 52) * pet.k
+    y: hit.y + 90 * pet.k
+    width: 60 * pet.k
+    height: 26 * pet.k
+    Accessible.role: Accessible.Graphic
+    Accessible.name: "A red scarf"
+    Rectangle { width: parent.width; height: 8 * pet.k; radius: height / 2; color: "#c8283f"; border.width: 1; border.color: "#8f1d2e" }
+    Rectangle {
+      x: pet.flip ? 6 * pet.k : parent.width - 20 * pet.k
+      y: 5 * pet.k
+      width: 14 * pet.k
+      height: 19 * pet.k
+      radius: 4 * pet.k
+      color: "#d9344c"
+      border.width: 1
+      border.color: "#8f1d2e"
     }
   }
 
@@ -837,6 +1043,7 @@ PanelWindow {
       lastX = m.x;
       if (path > 260 && now - lastPet > 20000) {
         path = 0; lastPet = now;
+        pet.rouse(false);
         pet.life(["touch", "pet"]);
         if (pet.egg) eggSway.start();
       }
@@ -845,6 +1052,7 @@ PanelWindow {
     onClicked: m => {
       if (pet.priv) { pet.menuOpen = !pet.menuOpen; return; }
       if (pet.holding && m.button === Qt.LeftButton) { pet.toggleCard(m.x); return; }
+      pet.rouse(false);
       if (pet.egg) eggSway.start();
       if (m.button === Qt.MiddleButton) { pet.toggleDen(); return; }
       if (m.button === Qt.RightButton) pet.life(["touch", "poke"]);
