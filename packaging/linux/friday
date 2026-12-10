@@ -100,6 +100,7 @@ Autonomous Agent & Cognitive Loop:
   friday uninstall [--purge] [--yes]  Show what FRIDAY keeps and how to remove the program or your data
   friday actions [N]               Show what FRIDAY did on your desktop (windows, apps, media)
   friday sent [N|--last]           Show what left this machine for AI providers (egress log); --last: the last answer's one-line receipt
+  friday privacy providers [list|forget <host>]  The AI provider hosts you allowed a first request to (needs first-send-preview on); forget one to see its next first request again
   friday trace [ask-id|last]       What one past ask sent, to whom (host only), and how long each stage took
   friday usage [days]              Calls, failures, free-limit hits and speed per AI provider
   friday export <folder>                        Write memory, preferences, answers and questions as one readable file
@@ -125,8 +126,7 @@ Autonomous Agent & Cognitive Loop:
   friday panic [on|off|status|drill]  Stop agents, voice, capture and routines at once, until off (Super+Ctrl+Shift+Escape)
   friday tasks [pause|resume|delete <id>|recipes|recipe <name>|status|on|off]
                                    Standing tasks ("every morning ..."): list, pause, delete, turn all off
-  friday agents [show|open|allow [--always [--prefix]|--list|--remove n]|held [--json]|deny|reply|say|notes|take|give-back|accept|discard|compare <id>|tidy [--yes]|hooks|test "<cmd>"|check|worktree|sandbox [on|off]|status|on|off]
-  friday agents [show|open|allow [--always [--prefix]|--list|--remove n]|held [--json]|deny|reply|accept|discard|compare|capsule <id>|tidy [--yes]|hooks|test "<cmd>"|check|worktree|sandbox [on|off]|status|on|off]
+  friday agents [show|open|allow [--always [--prefix]|--list|--remove n]|held [--json]|deny|reply|say|notes|take|give-back|accept|discard|compare <id>|capsule <id>|tidy [--yes]|hooks|test "<cmd>"|check|worktree|sandbox [on|off]|status|on|off]
                                    Coding agents FRIDAY runs for you (opencode, agy, Claude Code, Codex): follow, answer, turn off
   friday ask --json [--web] [--new] <question>  The answer as one JSON object, for scripts
   friday letter <file> [--explain|--remind]  Read a letter or bill here: who from, amount, due date, next step; --remind keeps a reminder
@@ -177,8 +177,6 @@ Autonomous Agent & Cognitive Loop:
                                    cloud covers what it can't (friday setup-ai local)
   friday face [status|setup|remove] Face unlock for the lock screen (Gaze)
   friday voice [status|setup|remove|preview on|off] Hold Super+Y and speak (speech to text on this computer)
-  friday voice speak [setup [linnet|phonon|pocket|tinyvoca|kokoro|kitten|supertonic]|on|off|voices|voice N|status]
-  friday voice [status|setup|remove] Hold Super+Y and speak (speech to text on this computer)
   friday voice speak [setup [linnet|phonon|pocket|tinyvoca|kokoro|kitten|supertonic]|on|off|voices|try [N]|voice N|status]
   friday voice wake [status|setup sherpa|on|off]  An optional small spotter in front of "hey Friday": less CPU in a talky room (opt-in, 37 MB)
   friday voice speakers [status|setup|on|off]  "Speaker 1, Speaker 2" in a call's notes; keeps a temporary recording until the notes are written (opt-in, 113 MB)
@@ -195,7 +193,7 @@ Autonomous Agent & Cognitive Loop:
   friday power-profile [on|off|status]  Switch to power-saver on battery or during a call, and put your profile back after; off until you turn it on
   friday look-into "<topic>"       Look into something in the background; one report waits in friday research inbox (answer, sources, what it could not confirm)
   friday wishes [no <id>]          What I could use to do better, from my own counts (at most one a week, only in the brief; a no is kept 30 days)
-  friday calendar [today|tomorrow|week]  Events from the .ics files listed in ~/.config/friday/calendars (read only; titles and times, never descriptions, and of an attendee only the company domain)
+  friday calendar [today|tomorrow|week]  Events from local .ics files listed in ~/.config/friday/calendars; your CalDAV calendar is friday calendar list (read only; titles and times, never descriptions, and of an attendee only the company domain)
   friday self                      What I can tell you about myself, from my own records: last model, how much I do alone, what went wrong, what I remember, what I cannot see
   friday downgrade <package>       Steps to go back to the previous version of a package (Arch); it only prints them, nothing is run
   friday net                       My internet does not work: five checks (link, router, internet, names, a secure page), the first failure named with what to try
@@ -211,7 +209,6 @@ Autonomous Agent & Cognitive Loop:
   friday trust                     What FRIDAY did on its own over 30 days and what you undid (read-only)
   friday guard "<command>" [--every 10m] [--then "<goal>"]  When your check starts failing (a build, a test), FRIDAY says so once and starts on it
   friday watch <url> [--every 6h]  Tell me when a web page changes (a price, a release page, a notice); friday watch list, stop <id>; it only looks
-  friday mission "<goal>" [--until 7d] [--every 3h] [--plan]  A goal FRIDAY keeps working on for days, with notes (friday mission list, notes <id>, say <id> <change>, done <id>)
   friday mission "<goal>" [--until 7d] [--every 3h] [--plan] [--done-when <text>] [--folders a,b] [--max-steps N] [--max-tokens N]  A goal FRIDAY keeps working on for days, with notes (friday mission list, notes <id>, say <id> <change>, done <id>, card <id>, consent <id> web-search|screen-text|off)
   friday presence                  What FRIDAY thinks you are doing now: working in an app, on a call, away
   friday context [wrong <key>|not-now <key>|pin <folder|off>|pin-task <text|off>]  What I believe about your situation and where each belief comes from; mark one wrong, snooze or pin
@@ -221,7 +218,7 @@ Autonomous Agent & Cognitive Loop:
   friday quiet [on|off|toggle]     Quiet contract: the pet hides, no bubbles, no spoken answers (Super+Alt+Z)
   friday quiet for <duration>      The same, and it turns itself off after 30m, 2h or 1d (friday quiet off ends it sooner)
   friday budget                    How many proactive notices FRIDAY sent this hour and today, and what is muted
-  friday mute <kind|list>          Stop one kind of proactive notice (tell, unit-watch, crash-watch, routine-offer, reflex, digest, pet, voice-done, voice-progress), or list them
+  friday mute <kind|list>          Stop one kind of proactive notice (tell, unit-watch, crash-watch, routine-offer, reflex, digest, pet, decision-card, earned-trust, stall, voice-done, voice-progress), or list them
   friday unmute <kind>             Turn a muted kind of proactive notice back on
   friday hold start|end --type     Voice typing: Super+Shift+Y, hold and speak, the words are typed where you are
   friday settings [page]           Open FRIDAY Settings (Super+I), e.g. friday settings keys
@@ -243,7 +240,7 @@ Autonomous Agent & Cognitive Loop:
   friday mail grants [list|revoke <n>|clear]  The mail permissions you have granted (connect adds mail.read; sending is never allowed)
   friday reflex list|show <id>|why <id>|events|stats|pauses|pause <id> <duration>|shadow <id> [days]|shadow-report <id>|add --when mail.needs-you --then tell [--shadow] [--max-age 30m]|enable|disable|remove <id>|on|off|goals on|off|source list|forge every 15m|forge off|files add <folder>|files remove <folder>|proposals [list|on|off|forget <pattern>|yes|later|never <pattern>]|kit list|add <name>|remove <name>|drop <key>  Events in, reactions out, no model in the middle: your own rules, each asks once first (or watches in shadow for a week and asks with the numbers); stats and pauses show how they are doing; kit adds one of five ready-made rules by name (space-hogs, backup-freshness, canary, guard-explainer, downloads-tidy), each in shadow first; sources: mail, calendar, a clock (morning, afternoon, evening), forge (your timer), folders you name, system watchers (needs reflexes on); proposals offers a rule from what you ask three times in 10 days, in shadow first, only your yes makes it
   friday digest [show|at <HH:MM>|at first-activity|on|off|status]  The morning "what needs me today" digest: one card a day, built on this computer from FRIDAY's own records (no network, no model); show prints it now; also the top of friday brief (needs morning-digest on)
-  friday calendar connect|accounts|disconnect <account>|list [today|tomorrow|week]|add "<title>" <start> <duration>|move <id> <start>|undo|grant read|write <calendar>|grants  Your own CalDAV calendar (an app password in your keyring): read it, and add or move your own events that have no guests after a card and a yes; nobody is ever invited or notified, an invitation always asks, friday undo takes a change back
+  friday calendar connect|accounts|disconnect <account>|list [today|tomorrow|week]|add "<title>" <start> <duration>|move <id> <start>|undo|grant read|write <calendar>|grants  Your own CalDAV calendar on your provider's server, not local files (an app password in your keyring): read it, and add or move your own events that have no guests after a card and a yes; nobody is ever invited or notified, an invitation always asks, friday undo takes a change back
   friday contacts find <name> [--full]|sources [add folder <dir>|add thunderbird|remove <n>]  Read-only contacts for naming (.vcf folder, Thunderbird, CardDAV); addresses hidden but for the domain; a known contact never loosens a stop
   friday forge status [--json]|pr <owner/repo#12> [--json]|draft <kind> <target> [--text <text>]|drafts|grants [list|revoke <n>|clear]|grant read <host>[/<owner>/<repo>]  GitHub and GitLab through your own gh and glab: what needs your review, one PR with its CI, local drafts; posting always asks (needs forge-integration on and a grant)
   friday always-allow [list|clear|forget <n>]  Harmless actions you said to always allow (30 days each)
@@ -465,7 +462,8 @@ friday_wallpaper_skwd_unit_present() {
 # this leaves swaybg alone while shell.json keeps the static image for hyprlock
 # (the lock screen always uses FRIDAY's static wallpaper).
 friday_wallpaper_show() {
-  [ "$(friday_wallpaper_engine_get)" = skwd ] && return 0
+  # (skwd chosen in the installer but not installed: fall back to swaybg.)
+  [ "$(friday_wallpaper_engine_get)" = skwd ] && friday_wallpaper_skwd_unit_present && return 0
   local conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json" f old pidfile
   pidfile="$(friday_run)/friday-wallpaper-$(id -u).pid"
   # One change at a time (Super+Ctrl+Shift+T pressed quickly), so no swaybg is lost.
@@ -7610,6 +7608,7 @@ trace|friday trace shows what one past ask sent, to whom (host only), byte sizes
 auto-disable-features|If a feature that was working starts failing right after an update, turn that one feature off and say so once
 decisions|friday decisions remember, list and revoke keep a per-project append-only journal of decisions on this computer; saving one creates no task and authorizes nothing
 decision-cards|After an ask with a clear decision phrase (\"we'll go with ...\"), optionally offer to remember it in the project's decisions journal; never saves without your click, at most once per session and 60 minutes apart
+first-send-preview|See the exact request the first time FRIDAY sends to a new AI provider host: method, address, headers (keys shown by their last four characters only) and the body, with Run to send it or Cancel; after a yes that host is remembered (friday privacy providers lists them, friday privacy providers forget <host> forgets one) and never shown again; a script, an agent or a standing task is never asked, so such a request is not sent; this computer's own engines never count (off until you turn it on)
 uninstall-report|friday uninstall shows what FRIDAY keeps and the commands to export, remove the program, or delete your data"
 friday_features_file() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/friday/features-off"; }
 # friday_feature_on <name>: on unless switched off.
@@ -7770,11 +7769,11 @@ FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-
 FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer decision-cards suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
 
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, contacts, reflexes, morning-digest, reflex-proposals, notes-integration, slack-reads, discord-reads, telegram-bridge and pet-etiquette also need their own flag file.
+# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, contacts, reflexes, morning-digest, reflex-proposals, notes-integration, slack-reads, discord-reads, telegram-bridge and first-send-preview, pet-etiquette also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|first-send-preview) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -7828,7 +7827,7 @@ friday_auto_disable_notices() {
         (( runs >= 5 && failed * 5 >= runs * 3 )) || continue
         (( prev_failed > prev_runs )) && prev_failed=$prev_runs
         (( prev_runs == 0 || prev_failed * 5 < prev_runs )) || continue
-        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
+        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|first-send-preview) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
         mkdir -p "$(dirname "$off_file")"
         ( umask 077
           [ ! -s "$off_file" ] || [ -z "$(tail -c1 "$off_file")" ] || printf '\n' >>"$off_file"
@@ -7861,18 +7860,18 @@ friday_feature_set() {
   cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
   case "$state" in
     on)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|first-send-preview) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
       [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; } ;;
     off)
       case "$name" in
-        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette)
+        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|first-send-preview)
           rm -f "$cfg/$name" ;;
         *)
           mkdir -p "$(dirname "$f")"
           if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
       esac ;;
     disabled)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette) rm -f "$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|first-send-preview) rm -f "$cfg/$name" ;; esac
       mkdir -p "$(dirname "$f")"
       if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
   esac
@@ -8588,6 +8587,21 @@ friday_mail() {
       esac ;;
     *) friday_mail_usage; return 1 ;;
   esac
+}
+# `friday privacy providers [list|forget <host>]`: the AI provider hosts FRIDAY sent a first
+# request to after you saw it (switch: first-send-preview). friday-ctl lets only a person at a
+# terminal forget one; an agent, a mission or a pipe cannot.
+friday_privacy() {
+  case "${1:-}" in
+    providers) ;;
+    *) echo "Usage: friday privacy providers [list|forget <host>]" >&2; return 1 ;;
+  esac
+  case "${2:-list}" in
+    list) [ $# -le 2 ] || { echo "Usage: friday privacy providers [list|forget <host>]" >&2; return 1; } ;;
+    forget) [ $# -eq 3 ] || { echo "Usage: friday privacy providers [list|forget <host>]" >&2; return 1; } ;;
+    *) echo "Usage: friday privacy providers [list|forget <host>]" >&2; return 1 ;;
+  esac
+  friday-ctl privacy "$@"
 }
 # `friday notes vault|grants|grant|search|show|links|tags|new`: Obsidian vaults (a folder of
 # Markdown files), read on demand and added to one new note at a time. The checks (grants, paths,
@@ -10704,6 +10718,29 @@ $offer"
         friday_say_close
         friday-ctl say --stop >/dev/null 2>&1 || true
       fi
+      # The first request to a new AI provider host (first-send-preview), asked
+      # at a terminal: the request is shown here and a plain y/N answers it,
+      # never for an agent, a mission or a standing task.
+      if [ "$(jq -r '.needs_confirmation.tool // empty' <<<"$summary" 2>/dev/null)" = first-send ] \
+          && [ -t 0 ] && [ -t 2 ] && ! friday_run_by_agent; then
+        {
+          printf 'FRIDAY has not sent anything to this AI provider host before. This is the request it would send:\n\n%s\n\n' "$preview_to_confirm"
+          printf 'Send it (%s)? [y/N] ' "$action_to_confirm"
+        } >&2
+        read -r first_send_answer || first_send_answer=""
+        case "${first_send_answer,,}" in
+          y|yes)
+            conf_ok=true
+            conf_args=(goal --wait --confirm "$action_to_confirm")
+            $use_web && conf_args+=(--web)
+            conf_args+=(-)
+            conf_out=$(friday-ctl "${conf_args[@]}" <<<"$request" 2>&1) || conf_ok=false
+            conf_summary=$(jq -s 'map(select(type == "object" and .outcome? != null)) | last // {}' <<<"$conf_out" 2>/dev/null || echo '{}')
+            show_answer "$conf_ok" "$conf_summary" "$conf_out" ;;
+          *) echo "Not sent: nothing left this computer." >&2 ;;
+        esac
+        exit 0
+      fi
       (
         # At "act" (the default) the daemon already ran what can be taken back
         # and logged it (friday ledger); what reaches here is what it stops on
@@ -11108,6 +11145,10 @@ $offer"
     f="$d/answers.md"; [ "${2:-}" = "--last" ] && f="$d/last-answer.md"
     if [ ! -s "$f" ]; then echo "No answers yet. Try: friday ask \"what's using my disk?\""; exit 0; fi
     if [ -t 1 ]; then exec less -R +G "$f"; else cat "$f"; fi
+    ;;
+  privacy)
+    shift
+    friday_privacy "$@"
     ;;
   sent)
     shift

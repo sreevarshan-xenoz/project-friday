@@ -84,6 +84,7 @@ On both: 105 of 254.
 | failure-watch | yes | - | not on Windows yet |
 | fast-fail-chain | yes | yes |  |
 | first-hour-card | yes | yes |  |
+| first-send-preview | yes | - | not on Windows yet (the daemon holds a first request and the tray's confirmation card shows it with Run and Cancel, but the switch is only set by the Linux `friday feature` command and `friday privacy providers` is Linux only) |
 | fix-it | yes | - | not on Windows yet |
 | forge-integration | yes | - | not on Windows yet (GitHub and GitLab through your own gh and glab: the classifier and grants are portable Rust, but the `friday forge` wrapper and the hard-stop switch are Linux only) |
 | forget-everywhere | yes | yes |  |

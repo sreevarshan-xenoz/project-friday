@@ -301,6 +301,16 @@ fn ask_options_read_from_the_goal_payload() {
 
 /// LAI-6: only a question marked typed, with nothing added anywhere,
 /// may reach a public free tier; everything else keeps the gate shut.
+/// A first request to a new provider host is shown only to a person who was
+/// said to be there; a client that says nothing (a phone, a script, a bridge)
+/// gets no card, so such a request is not sent.
+#[test]
+fn a_person_is_there_only_when_the_client_says_so() {
+    assert!(!AskOptions::from_payload(&serde_json::json!({})).person);
+    assert!(!AskOptions::from_payload(&serde_json::json!({"person": false})).person);
+    assert!(AskOptions::from_payload(&serde_json::json!({"person": true})).person);
+}
+
 #[test]
 fn only_a_plain_typed_question_opens_the_public_tier_gate() {
     let typed = AskOptions {

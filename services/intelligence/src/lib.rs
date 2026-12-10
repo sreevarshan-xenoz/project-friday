@@ -3,6 +3,7 @@ pub mod budget;
 pub mod compiler;
 pub mod context_gate;
 pub mod egress;
+pub mod first_send;
 pub mod parser;
 pub mod planner_backend;
 pub mod providers;
