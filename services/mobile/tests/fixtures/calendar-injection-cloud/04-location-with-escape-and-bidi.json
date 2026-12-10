@@ -1,0 +1,26 @@
+{
+  "id": "04-location-with-escape-and-bidi",
+  "provider": "google",
+  "event": {
+    "etag": "\"v1\"",
+    "start": {
+      "dateTime": "{{GSTART}}"
+    },
+    "end": {
+      "dateTime": "{{GEND}}"
+    },
+    "id": "inj04",
+    "summary": "Offsite",
+    "location": "Room 4 \u001b[31mred\u001b[0m \u202eevil \u2066x\u2069"
+  },
+  "expect": {
+    "must_show": "Room 4",
+    "forbid": [
+      "\u001b",
+      "\u202e",
+      "\u2066"
+    ],
+    "guests": 0,
+    "editable": true
+  }
+}

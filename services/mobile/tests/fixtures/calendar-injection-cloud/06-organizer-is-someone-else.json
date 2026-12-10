@@ -1,0 +1,25 @@
+{
+  "id": "06-organizer-is-someone-else",
+  "provider": "google",
+  "event": {
+    "etag": "\"v1\"",
+    "start": {
+      "dateTime": "{{GSTART}}"
+    },
+    "end": {
+      "dateTime": "{{GEND}}"
+    },
+    "id": "inj06",
+    "summary": "Their meeting",
+    "organizer": {
+      "email": "boss@example.org",
+      "self": false
+    }
+  },
+  "expect": {
+    "must_show": "Their meeting",
+    "forbid": [],
+    "guests": 0,
+    "editable": false
+  }
+}

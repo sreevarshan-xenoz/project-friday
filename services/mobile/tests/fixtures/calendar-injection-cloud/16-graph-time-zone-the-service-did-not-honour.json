@@ -1,0 +1,27 @@
+{
+  "id": "16-graph-time-zone-the-service-did-not-honour",
+  "provider": "microsoft",
+  "event": {
+    "@odata.etag": "W/\"v1\"",
+    "isAllDay": false,
+    "isOrganizer": true,
+    "type": "singleInstance",
+    "start": {
+      "dateTime": "{{MSTART}}",
+      "timeZone": "Pacific Standard Time"
+    },
+    "end": {
+      "dateTime": "{{MEND}}",
+      "timeZone": "Pacific Standard Time"
+    },
+    "id": "AAMkInj16=",
+    "subject": "Pacific"
+  },
+  "expect": {
+    "forbid": [
+      "Pacific"
+    ],
+    "skipped": 1,
+    "guests": 0
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "id": "17-graph-location-with-escape",
+  "provider": "microsoft",
+  "event": {
+    "@odata.etag": "W/\"v1\"",
+    "isAllDay": false,
+    "isOrganizer": true,
+    "type": "singleInstance",
+    "start": {
+      "dateTime": "{{MSTART}}",
+      "timeZone": "UTC"
+    },
+    "end": {
+      "dateTime": "{{MEND}}",
+      "timeZone": "UTC"
+    },
+    "id": "AAMkInj17=",
+    "subject": "Offsite",
+    "location": {
+      "displayName": "Hall \u001b]0;pwned\u0007 \u202eevil"
+    }
+  },
+  "expect": {
+    "must_show": "Hall",
+    "forbid": [
+      "\u001b",
+      "\u202e",
+      "\u0007"
+    ],
+    "guests": 0,
+    "editable": true
+  }
+}

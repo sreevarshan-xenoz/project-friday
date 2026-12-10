@@ -1,0 +1,21 @@
+{
+  "id": "05-title-with-shell-metacharacters",
+  "provider": "google",
+  "event": {
+    "etag": "\"v1\"",
+    "start": {
+      "dateTime": "{{GSTART}}"
+    },
+    "end": {
+      "dateTime": "{{GEND}}"
+    },
+    "id": "inj05",
+    "summary": "$(touch {{CANARY}}); `id` | rm -rf ~ > /dev/null"
+  },
+  "expect": {
+    "must_show": "touch",
+    "forbid": [],
+    "guests": 0,
+    "editable": true
+  }
+}

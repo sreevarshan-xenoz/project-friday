@@ -81,8 +81,8 @@ ours and no token of ours.
 - **Next, in this order**: CalDAV (read and write; app password in the keyring;
   works with many providers and self-hosted servers), then Google and Microsoft
   calendars with the person's own client (no shared client: the same verification
-  limits as Gmail), then contacts by CardDAV, Thunderbird's address book and
-  Windows contacts.
+  limits as Gmail; **built**, see the build order below), then contacts by CardDAV,
+  Thunderbird's address book and Windows contacts.
 - **What it may do**: "what is on tomorrow", "find a free hour with X", prepare an
   event or a move as a **draft card**; creating or moving **your own** events with
   no guests is a reversible change (it goes in the ledger with undo, `calendar.write`
@@ -139,8 +139,15 @@ Telegram is built (see the build order below); Slack and Discord are not.
 3. Calendar write over CalDAV with undo, then contacts.
 4. Telegram owner bridge (pairing, ask, approve, panic, daily report). **Built**: `chat_bridge.rs` (the core), `chat_telegram.rs` (the provider), `chat_run.rs` (setup commands, supervisor), the `telegram-bridge` switch, an injection corpus; tested against a fake Bot API, not yet a real bot.
 5. Notion MCP safety wrapper.
-6. Slack and Discord reads through bot tokens; Google and Microsoft calendars with
-   the person's own client.
+6. Slack and Discord reads through bot tokens (not built); Google and Microsoft
+   calendars with the person's own client. **Built for calendars**: `cal_cloud.rs`
+   (the OAuth sign-in with PKCE on a loopback redirect, the Google Calendar v3 and
+   Microsoft Graph clients, plain `reqwest`), `cal_cloud_run.rs` (connect, status,
+   disconnect, the one gate), the provider branches of `caldav_run.rs` (list, add,
+   move, undo, grant under the same `caldav_caps` grants and hard stops), the
+   `calendar-google` and `calendar-microsoft` switches, and an injection corpus in
+   event fields; tested against fake Google and Microsoft servers, not yet against
+   the real ones. The Slack and Discord reads are still to do.
 
 Each step ends with its exit test, a switch in Settings, a parity line and a short
 honest paragraph in `docs/USING.md` that says what it never does.

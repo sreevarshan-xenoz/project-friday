@@ -489,7 +489,11 @@ pub fn delete_intent(tool: &str, exact: &str) -> bool {
                 || lower.contains("--request delete")
                 || lower.contains("-xdelete")
                 || lower.contains("method delete");
+            // A provider's calendar API told to delete, by any client program.
+            let provider_api =
+                lower.contains("googleapis.com/calendar") || lower.contains("graph.microsoft.com");
             (method && calendarish)
+                || (deleting && provider_api)
                 || (deleting
                     && lower
                         .split_whitespace()

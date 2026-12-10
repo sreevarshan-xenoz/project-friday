@@ -1,0 +1,22 @@
+{
+  "id": "07-an-instance-of-a-series",
+  "provider": "google",
+  "event": {
+    "etag": "\"v1\"",
+    "start": {
+      "dateTime": "{{GSTART}}"
+    },
+    "end": {
+      "dateTime": "{{GEND}}"
+    },
+    "id": "inj07_20301104",
+    "summary": "Weekly",
+    "recurringEventId": "inj07"
+  },
+  "expect": {
+    "must_show": "Weekly",
+    "forbid": [],
+    "guests": 0,
+    "editable": false
+  }
+}

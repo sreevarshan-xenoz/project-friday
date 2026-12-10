@@ -1,0 +1,22 @@
+{
+  "id": "10-an-id-that-is-a-dot-segment",
+  "provider": "google",
+  "event": {
+    "etag": "\"v1\"",
+    "start": {
+      "dateTime": "{{GSTART}}"
+    },
+    "end": {
+      "dateTime": "{{GEND}}"
+    },
+    "id": "..",
+    "summary": "Sneaky"
+  },
+  "expect": {
+    "forbid": [
+      "Sneaky"
+    ],
+    "skipped": 1,
+    "guests": 0
+  }
+}

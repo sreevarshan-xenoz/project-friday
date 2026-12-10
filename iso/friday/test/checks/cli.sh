@@ -16,7 +16,7 @@ cat >"$S/friday-ctl" <<EOF
 printf '%s\n' "\$*" >> "$LOG.argv"
 # The mail password arrives on stdin, never in the arguments.
 if [[ "\$1" == mail-connect ]]; then cat >"$LOG.stdin"; exit 0; fi
-if [[ "\$1" == caldav && "\$2" == connect ]]; then cat >"$LOG.stdin"; exit 0; fi
+if [[ "\$1" == caldav && ( "\$2" == connect || "\$2" == connect-oauth ) ]]; then cat >"$LOG.stdin"; exit 0; fi
 args=(); for a in "\$@"; do if [[ "\$a" == - ]]; then args+=("\$(cat)"); else args+=("\$a"); fi; done; set -- "\${args[@]}"
 # The quick transforms: nothing matches here (the real one is tested in Rust).
 if [[ "\$1" == transform ]]; then cat >/dev/null; exit 1; fi
@@ -1123,6 +1123,68 @@ contains "calendar and contacts are in the help" "$(bash "$F" help 2>&1)" "frida
 contains "the help names calendar add" "$(bash "$F" help 2>&1)" "friday calendar connect"
 contains "the calendar usage names grant and undo" "$(bash "$F" calendar frobnicate 2>&1)" "undo"
 bash "$F" feature calendar-write off >/dev/null; bash "$F" feature contacts off >/dev/null
+echo "Google and Microsoft calendars (your own OAuth client; the stub friday-ctl logs its words; nothing real)"
+bash "$F" feature calendar-google off >/dev/null; bash "$F" feature calendar-microsoft off >/dev/null
+contains "calendar-google is off by default" "$(bash "$F" feature calendar-google status 2>&1)" "calendar-google: off"
+contains "calendar-microsoft is off by default" "$(bash "$F" feature calendar-microsoft status 2>&1)" "calendar-microsoft: off"
+contains "calendar-google is in the list with what it never does" "$(bash "$F" feature 2>&1)" "calendar-google"
+contains "the help names google, microsoft and status" "$(bash "$F" help 2>&1)" "connect [google|microsoft [--write]]|status"
+contains "the usage names google and --write" "$(bash "$F" calendar frobnicate 2>&1)" "connect [google|microsoft [--write]]"
+cat >"$S/secret-tool" <<STUB
+#!/bin/bash
+echo "secret-tool was called: \$*" >>"$W/kr-cal"
+exit 1
+STUB
+chmod +x "$S/secret-tool"
+: >"$LOG.argv"
+refuse "connect google is refused while its switch is off" bash "$F" calendar connect google
+refuse "connect microsoft is refused while its switch is off" bash "$F" calendar connect microsoft --write
+contains "it says how to turn it on" "$(bash "$F" calendar connect google 2>&1)" "calendar-google on"
+[ ! -s "$LOG.argv" ] && pass "nothing reached friday-ctl with the switches off" || fail "friday-ctl was called: $(cat "$LOG.argv")"
+bash "$F" feature calendar-google on >/dev/null; bash "$F" feature calendar-microsoft on >/dev/null
+gpw="gsecret-$RANDOM-cal"
+printf 'client-id.apps.example.com\n%s\n' "$gpw" | bash "$F" calendar connect google >/dev/null 2>&1 && fail "calendar connect google ran from a pipe" || pass "calendar connect google needs a terminal (a pipe is refused)"
+printf 'client-id\n\n' | bash "$F" calendar connect microsoft --write >/dev/null 2>&1 && fail "calendar connect microsoft ran from a pipe" || pass "calendar connect microsoft needs a terminal (a pipe is refused)"
+FRIDAY_AGENT=1 bash "$F" calendar connect google </dev/null >/dev/null 2>&1 && fail "calendar connect google ran for an agent" || pass "calendar connect google refuses an agent"
+FRIDAY_MISSION=m1 bash "$F" calendar connect microsoft </dev/null >/dev/null 2>&1 && fail "calendar connect microsoft ran for a mission" || pass "calendar connect microsoft refuses a mission"
+FRIDAY_STANDING=1 bash "$F" calendar connect google </dev/null >/dev/null 2>&1 && fail "calendar connect google ran for a standing task" || pass "calendar connect google refuses a standing task"
+contains "the refusal says it needs you at a terminal" "$(printf 'x\ny\n' | bash "$F" calendar connect google 2>&1)" "needs you at a terminal"
+[ ! -s "$LOG.argv" ] && pass "none of those reached friday-ctl" || fail "friday-ctl was called: $(cat "$LOG.argv")"
+[ ! -e "$W/kr-cal" ] && pass "the wrapper never touches the keyring itself" || fail "$(cat "$W/kr-cal")"
+refuse "connect refuses an unknown provider" bash "$F" calendar connect yahoo
+refuse "connect google refuses an unknown option" bash "$F" calendar connect google --attendee x
+refuse "connect with a pipe and --write is still refused" bash "$F" calendar connect google --write </dev/null
+# On a real terminal (a pty from script, when it is installed): the secret goes to friday-ctl on stdin only.
+if need script; then
+  : >"$LOG.argv"; rm -f "$LOG.stdin"
+  printf 'client-id.apps.example.com\n%s\nn\n' "$gpw" | timeout 20 script -qec "bash $F calendar connect google --write" /dev/null >"$W/pty.out" 2>&1
+  contains "at a terminal connect google hands the provider and --write to friday-ctl" "$(cat "$LOG.argv" 2>/dev/null)" "caldav connect-oauth google --write"
+  [[ "$(cat "$LOG.argv" 2>/dev/null)" != *"$gpw"* && "$(cat "$LOG.argv" 2>/dev/null)" != *"client-id.apps"* ]] && pass "the client id and secret are not in any argument" || fail "a secret was in the arguments: $(cat "$LOG.argv")"
+  contains "the client id comes on stdin, then the secret" "$(tr '\n' ' ' <"$LOG.stdin" 2>/dev/null)" "client-id.apps.example.com $gpw"
+  # (Input typed ahead of the prompt is echoed by the pty itself, so the silent read is checked in the source.)
+  grep -q 'read -rsp "Client secret (not shown): "' "$F" && pass "the client secret is read silently" || fail "the client secret prompt is not silent"
+  contains "it says the sign-in is read-only unless --write" "$(printf 'cid\nsec\nn\n' | timeout 20 script -qec "bash $F calendar connect google" /dev/null 2>&1)" "read-only"
+  : >"$LOG.argv"; rm -f "$LOG.stdin"
+  printf 'app-id\ncontoso.onmicrosoft.com\nn\n' | timeout 20 script -qec "bash $F calendar connect microsoft" /dev/null >/dev/null 2>&1
+  contains "microsoft passes the tenant as an argument and no --write" "$(cat "$LOG.argv" 2>/dev/null)" "caldav connect-oauth microsoft --tenant contoso.onmicrosoft.com"
+  [[ "$(cat "$LOG.argv" 2>/dev/null)" != *"--write"* ]] && pass "no --write unless asked" || fail "--write was passed: $(cat "$LOG.argv")"
+else
+  skip "connect at a terminal (needs script from util-linux)"
+fi
+rm -f "$S/secret-tool" "$W/kr-cal"
+: >"$LOG.argv"; bash "$F" calendar status >/dev/null 2>&1
+contains "status reaches friday-ctl" "$(cat "$LOG.argv")" "caldav status"
+: >"$LOG.argv"; bash "$F" calendar disconnect google >/dev/null 2>&1
+contains "disconnect google passes the provider" "$(cat "$LOG.argv")" "caldav disconnect google"
+: >"$LOG.argv"; bash "$F" calendar disconnect microsoft >/dev/null 2>&1
+contains "disconnect microsoft passes the provider" "$(cat "$LOG.argv")" "caldav disconnect microsoft"
+: >"$LOG.argv"; bash "$F" calendar grant write Personal --account google --days 30 >/dev/null 2>&1
+contains "grant takes --account google" "$(cat "$LOG.argv")" "caldav grant write Personal --account google --days 30"
+: >"$LOG.argv"; bash "$F" calendar list week >/dev/null 2>&1
+contains "list still goes to the one list command for every provider" "$(cat "$LOG.argv")" "caldav list week"
+refuse "there is no calendar invite for a provider either" bash "$F" calendar invite google
+refuse "there is no calendar delete for a provider either" bash "$F" calendar delete google:abc
+bash "$F" feature calendar-google off >/dev/null; bash "$F" feature calendar-microsoft off >/dev/null
 echo "calendar and contacts with the real friday-ctl (temp HOME, no keyring, no server)"
 REAL_CTL="${FRIDAY_CTL_BIN:-$REPO_ROOT/target/debug/friday-ctl}"
 if [ ! -x "$REAL_CTL" ] || ! "$REAL_CTL" caldav accounts </dev/null 2>&1 | grep -q "No calendar accounts"; then

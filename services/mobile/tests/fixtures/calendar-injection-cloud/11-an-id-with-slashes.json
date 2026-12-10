@@ -1,0 +1,22 @@
+{
+  "id": "11-an-id-with-slashes",
+  "provider": "google",
+  "event": {
+    "etag": "\"v1\"",
+    "start": {
+      "dateTime": "{{GSTART}}"
+    },
+    "end": {
+      "dateTime": "{{GEND}}"
+    },
+    "id": "x/../../calendars/other/events/y",
+    "summary": "Slashy"
+  },
+  "expect": {
+    "must_show": "Slashy",
+    "forbid": [],
+    "guests": 0,
+    "editable": true,
+    "id_stays_one_segment": true
+  }
+}

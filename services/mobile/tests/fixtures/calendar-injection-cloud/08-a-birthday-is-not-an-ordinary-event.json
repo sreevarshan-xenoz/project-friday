@@ -1,0 +1,22 @@
+{
+  "id": "08-a-birthday-is-not-an-ordinary-event",
+  "provider": "google",
+  "event": {
+    "etag": "\"v1\"",
+    "start": {
+      "dateTime": "{{GSTART}}"
+    },
+    "end": {
+      "dateTime": "{{GEND}}"
+    },
+    "id": "inj08",
+    "summary": "Sam's birthday",
+    "eventType": "birthday"
+  },
+  "expect": {
+    "must_show": "birthday",
+    "forbid": [],
+    "guests": 0,
+    "editable": false
+  }
+}
