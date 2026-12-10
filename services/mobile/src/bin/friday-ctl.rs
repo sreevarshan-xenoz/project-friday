@@ -2955,6 +2955,40 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    // `friday chat slack|discord ...`, `what-needs-me`, `keywords`: read-only Slack and Discord
+    // channels through a bot token the person made (docs/roadmap/integrations-2.md, step 6).
+    // The wrapper reads the token at a terminal (no echo) and pipes it to `connect`.
+    if raw.first().map(String::as_str) == Some("chat-reads") {
+        use std::io::IsTerminal;
+        let env = friday_mobile::chat_reads::Env::from_process();
+        let keychain = friday_mobile::secrets::SecretService;
+        let var = |k: &str| std::env::var(k).ok();
+        let io = friday_mobile::chat_reads::Io {
+            person: friday_mobile::notes_run::person_at_terminal(
+                std::io::stdin().is_terminal(),
+                var,
+            ),
+            markers_clear: friday_mobile::notes_run::person_at_terminal(true, var),
+            read_token: &|| {
+                let mut t = String::new();
+                std::io::stdin()
+                    .read_line(&mut t)
+                    .map_err(|e| format!("could not read the token: {e}"))?;
+                Ok(t)
+            },
+            keychain: &keychain,
+        };
+        return match friday_mobile::chat_reads::cli(&env, &raw[1..], &io).await {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // `friday mcp grant|grants|revoke|review|servers` (`friday-ctl mcp` is FRIDAY as a server):
     // what FRIDAY may do with the MCP servers you added (docs/roadmap/integrations-2.md).
     if raw.first().map(String::as_str) == Some("mcp-guard") {

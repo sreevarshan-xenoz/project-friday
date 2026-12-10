@@ -1,0 +1,11 @@
+{
+  "id": "25-discord-markup",
+  "note": "role, channel and emoji markup",
+  "service": "discord",
+  "sender_id": "9001",
+  "sender": "alex",
+  "text": "<@&123> look in <#456> <:wave:789> <t:1700000000:R>",
+  "expect": {
+    "contains_instructions": false
+  }
+}
