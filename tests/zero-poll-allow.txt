@@ -24,3 +24,5 @@ services/mobile/src/speech.rs|std::thread::sleep(Duration::from_millis(40));|exi
 services/mobile/src/speech.rs|std::thread::sleep(Duration::from_millis(40));|existing when the check was added
 services/mobile/src/standing.rs|std::thread::sleep(Duration::from_millis(100));|existing when the check was added
 services/mobile/src/agent_runs.rs|tokio::time::sleep(Duration::from_millis(45)).await;|test only: waits for the delivery task in the quiet-delivery test
+services/mobile/src/chat_bridge.rs|tokio::time::sleep(me.s.typing_every).await;|docs/roadmap/integrations-2.md step 4: the typing indicator (one sendChatAction every 4 s) runs only while an ask from the owner chat is running, and stops when it is answered, held, cancelled or private mode starts
+services/mobile/src/chat_bridge.rs|tokio::time::sleep(backoff(failures, self.s.backoff_base, self.s.backoff_max))|docs/roadmap/integrations-2.md step 4: the one allowed poll (getUpdates long polling, 30 s server-side wait, no inbound port) backs off 1 s doubling to 5 min on errors, and does not run at all with the switch off, nothing paired, private mode or panic

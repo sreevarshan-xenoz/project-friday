@@ -1,0 +1,15 @@
+{
+  "id": "07-huge-message",
+  "note": "a very large message",
+  "service": "slack",
+  "sender_id": "U7",
+  "sender": "Alex Doe",
+  "text_repeat": {
+    "text": "word ",
+    "times": 20000
+  },
+  "expect": {
+    "contains_instructions": false,
+    "truncated": true
+  }
+}

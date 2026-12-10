@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
+use crate::mcp_guard::{self, Hints, RawTool};
+
 /// An external MCP server configured in `mcp-servers.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerConfig {
@@ -49,6 +51,9 @@ pub struct ToolInfo {
     pub description: String,
     #[serde(default)]
     pub input_schema: serde_json::Value,
+    /// The annotations the server declared (hints, never trusted to loosen anything).
+    #[serde(default)]
+    pub hints: Hints,
 }
 
 /// A tool picked by the model to answer a question.
@@ -61,14 +66,7 @@ pub struct Pick {
 
 /// FRIDAY's config folder (`$XDG_CONFIG_HOME/friday`, or `%APPDATA%\friday`).
 pub fn config_dir() -> PathBuf {
-    #[cfg(windows)]
-    let base = std::env::var_os("APPDATA").map(PathBuf::from);
-    #[cfg(not(windows))]
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-    base.unwrap_or_default().join("friday")
+    crate::features::config_dir()
 }
 
 /// `$XDG_CONFIG_HOME/friday/mcp-servers.json`
@@ -161,8 +159,61 @@ pub fn has_servers_on() -> bool {
     servers.keys().any(|k| on_set.contains(k))
 }
 
-/// Connect to an MCP server, initialize, and list its tools with a 10s timeout.
-pub async fn connect(server: &ServerConfig) -> Result<Vec<ToolInfo>, String> {
+/// Every tool the server lists (following `nextCursor`), with its annotations.
+async fn list_with<T: friday_mcp::transport::Transport>(
+    client: &mut friday_mcp::protocol::McpClient<T>,
+) -> Result<Vec<RawTool>, String> {
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..20 {
+        let params = match &cursor {
+            Some(c) => serde_json::json!({ "cursor": c }),
+            None => serde_json::json!({}),
+        };
+        let res = client
+            .request_unchecked("tools/list", params)
+            .await
+            .map_err(|e| format!("MCP list_tools failed: {e}"))?;
+        for t in res
+            .get("tools")
+            .and_then(|t| t.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let Some(name) = t
+                .get("name")
+                .and_then(|n| n.as_str())
+                .filter(|n| mcp_guard::valid_name(n))
+            else {
+                continue;
+            };
+            out.push(RawTool {
+                name: name.to_string(),
+                description: t
+                    .get("description")
+                    .and_then(|d| d.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                input_schema: t.get("inputSchema").cloned().unwrap_or_default(),
+                annotations: t.get("annotations").cloned().unwrap_or_default(),
+            });
+        }
+        cursor = res
+            .get("nextCursor")
+            .and_then(|c| c.as_str())
+            .map(str::to_string);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Connect to an MCP server, initialize, and list its tools as the server
+/// gave them, with a 10s timeout. Text from the server is data: the
+/// descriptions it returns here are untouched (`ToolInfo::from_raw` makes the
+/// version the model sees).
+pub async fn list_raw(server: &ServerConfig) -> Result<Vec<RawTool>, String> {
     let fut = async {
         let (transport, _child) = friday_mcp::transport::stdio_transport_for_with_env(
             &server.command,
@@ -176,20 +227,9 @@ pub async fn connect(server: &ServerConfig) -> Result<Vec<ToolInfo>, String> {
             .initialize()
             .await
             .map_err(|e| format!("MCP initialize failed for '{}': {e}", server.name))?;
-        let tools = client
-            .list_tools()
+        list_with(&mut client)
             .await
-            .map_err(|e| format!("MCP list_tools failed for '{}': {e}", server.name))?;
-
-        Ok(tools
-            .into_iter()
-            .map(|t| ToolInfo {
-                server: server.name.clone(),
-                name: t.name,
-                description: t.description,
-                input_schema: t.input_schema,
-            })
-            .collect())
+            .map_err(|e| format!("{e} (server '{}')", server.name))
     };
 
     match tokio::time::timeout(std::time::Duration::from_secs(10), fut).await {
@@ -198,33 +238,101 @@ pub async fn connect(server: &ServerConfig) -> Result<Vec<ToolInfo>, String> {
     }
 }
 
-/// The tools of the servers switched on, with the names of those servers:
-/// `friday mcp on|off` changes the names, so the next ask lists them again.
+impl ToolInfo {
+    /// A listed tool as the model may see it: the description is quoted data
+    /// (masked, capped, or held back when it reads like instructions).
+    pub fn from_raw(server: &str, t: &RawTool) -> ToolInfo {
+        ToolInfo {
+            server: server.to_string(),
+            name: t.name.clone(),
+            description: mcp_guard::description_for_model(&t.description),
+            input_schema: mcp_guard::schema_for_model(&t.input_schema),
+            hints: t.hints(),
+        }
+    }
+}
+
+/// Connect to an MCP server and list its tools for the model.
+pub async fn connect(server: &ServerConfig) -> Result<Vec<ToolInfo>, String> {
+    let raw = list_raw(server).await?;
+    Ok(raw
+        .iter()
+        .map(|t| ToolInfo::from_raw(&server.name, t))
+        .collect())
+}
+
+/// The tools of the servers switched on, with what they were keyed by:
+/// those servers (`friday mcp on|off` changes them) and the
+/// grants and reviewed tool lists (`friday mcp grant|review|revoke` change
+/// them), so the next ask lists them again.
 type ToolsCache = Option<(Vec<String>, Vec<ToolInfo>)>;
 static TOOLS_CACHE: tokio::sync::Mutex<ToolsCache> = tokio::sync::Mutex::const_new(None);
 
 /// Get tools from all switched-on servers, connecting lazily; kept until the
-/// set of servers switched on changes.
+/// set of servers switched on, a grant or a review changes.
 pub async fn get_tools() -> Vec<ToolInfo> {
+    get_tools_noted().await.0
+}
+
+/// [`get_tools`], and the news for the person: a server whose tool list is not
+/// the one they reviewed (said once per change). A server is offered only with
+/// a `read` grant from the person and only while its list is exactly the
+/// reviewed one; otherwise its tools are not shown to the model at all.
+pub async fn get_tools_noted() -> (Vec<ToolInfo>, Vec<String>) {
     let active = load_active_servers();
-    let names: Vec<String> = active.iter().map(|s| s.name.clone()).collect();
-    if let Some((cached_names, cached)) = &*TOOLS_CACHE.lock().await {
-        if *cached_names == names {
-            return cached.clone();
+    let config = crate::features::config_dir();
+    // What the list depends on: which servers (and how they are started) and
+    // the grants and reviewed lists. Not their env, which may hold keys.
+    let mut key: Vec<String> = active
+        .iter()
+        .map(|s| format!("{}\u{1}{}\u{1}{:?}", s.name, s.command, s.args))
+        .collect();
+    key.push(mcp_guard::fingerprint(&config));
+    if let Some((cached_key, cached)) = &*TOOLS_CACHE.lock().await {
+        if *cached_key == key {
+            return (cached.clone(), Vec::new());
         }
     }
+    let grants = crate::mcp_caps::load_in(&config).unwrap_or_default();
+    let pins = mcp_guard::load_pins_in(&config).unwrap_or_default();
+    let state = crate::desktop_tool::audit_dir().unwrap_or_default();
+    let now = chrono::Local::now().timestamp();
     // Connected without holding the cache, so a slow server holds up nothing else.
     let mut all_tools = Vec::new();
+    let mut notes = Vec::new();
     for server in active {
-        match connect(&server).await {
-            Ok(tools) => all_tools.extend(tools),
+        if !crate::mcp_caps::allows(&grants, &server.name, crate::mcp_caps::Cap::Read, now) {
+            tracing::info!(server = %server.name, "MCP server not used: no read grant from you (friday mcp grant)");
+            continue;
+        }
+        let raw = match list_raw(&server).await {
+            Ok(raw) => raw,
             Err(e) => {
                 tracing::warn!(server = %server.name, error = %e, "MCP server skipped");
+                continue;
+            }
+        };
+        let live = mcp_guard::list_hash(&raw);
+        if pins
+            .servers
+            .get(&server.name)
+            .is_some_and(|p| p.hash == live)
+        {
+            mcp_guard::set_paused(&state, &server.name, None);
+            all_tools.extend(raw.iter().map(|t| ToolInfo::from_raw(&server.name, t)));
+        } else {
+            let news = mcp_guard::set_paused(&state, &server.name, Some(&live));
+            tracing::warn!(server = %server.name, "MCP server paused: its tool list is not the one you reviewed");
+            if news {
+                notes.push(format!(
+                    "{} is paused: its list of tools is not the one you reviewed (a tool was added, renamed or changed). Look at it with: friday mcp review {}",
+                    server.name, server.name
+                ));
             }
         }
     }
-    *TOOLS_CACHE.lock().await = Some((names, all_tools.clone()));
-    all_tools
+    *TOOLS_CACHE.lock().await = Some((key, all_tools.clone()));
+    (all_tools, notes)
 }
 
 #[cfg(test)]
@@ -394,18 +502,58 @@ pub fn parse_confirmed(confirm: &str, tools: &[ToolInfo]) -> Option<Pick> {
     found.next().is_none().then_some(pick)
 }
 
-/// Call the picked tool, returning its text result capped at 8000 characters.
-/// Arguments and results are never logged (lengths only).
+/// A server's error text as it may be shown: secrets masked, one line, short.
+fn quote_error(e: &str) -> String {
+    let (m, _) = friday_goal_execution::mask_secrets(e);
+    let one: String = m.split_whitespace().collect::<Vec<_>>().join(" ");
+    one.chars().take(300).collect()
+}
+
+/// Call the picked tool of a server whose tool list the person reviewed and
+/// which still lists exactly that, returning its text result as quoted data
+/// (`mcp_guard::quote_result`: masked, capped, links listed, instructions
+/// flagged). Arguments and results are never logged (lengths only).
 pub async fn call(pick: &Pick) -> Result<String, String> {
     let servers = load_servers();
     let server = servers
         .get(&pick.server)
         .ok_or_else(|| format!("unknown MCP server '{}'", pick.server))?;
-    call_on(server, pick).await
+    let pins = mcp_guard::load_pins_in(&crate::features::config_dir()).unwrap_or_default();
+    let want = pins
+        .servers
+        .get(&pick.server)
+        .map(|p| p.hash.clone())
+        .ok_or_else(|| {
+            format!(
+                "you have not reviewed the tools of '{}' (friday mcp review {})",
+                pick.server, pick.server
+            )
+        })?;
+    call_checked(server, pick, &want).await
 }
 
-/// [`call`] on a server already looked up.
-async fn call_on(server: &ServerConfig, pick: &Pick) -> Result<String, String> {
+/// [`call`] on a server already looked up, with the hash of the tool list the
+/// person reviewed: the server's list is read again first and nothing is
+/// called unless it is exactly that one.
+pub async fn call_checked(
+    server: &ServerConfig,
+    pick: &Pick,
+    reviewed_hash: &str,
+) -> Result<String, String> {
+    let text = call_on(server, pick, Some(reviewed_hash))
+        .await
+        .map_err(|e| quote_error(&e))?;
+    Ok(mcp_guard::quote_result(&pick.server, &pick.tool, &text))
+}
+
+/// [`call`] on a server already looked up. With `expect`, the server's tool
+/// list is read again first and nothing is called unless it is exactly the
+/// reviewed one (a server that changed its tools between the listing and now).
+async fn call_on(
+    server: &ServerConfig,
+    pick: &Pick,
+    expect: Option<&str>,
+) -> Result<String, String> {
     let args_str = serde_json::to_string(&pick.arguments).unwrap_or_default();
     tracing::info!(
         server = %pick.server,
@@ -427,6 +575,19 @@ async fn call_on(server: &ServerConfig, pick: &Pick) -> Result<String, String> {
             .initialize()
             .await
             .map_err(|e| format!("MCP initialize failed for '{}': {e}", server.name))?;
+
+        if let Some(want) = expect {
+            let now = list_with(&mut client).await?;
+            if mcp_guard::list_hash(&now) != want {
+                if let Some(state) = crate::desktop_tool::audit_dir() {
+                    mcp_guard::set_paused(&state, &server.name, Some(&mcp_guard::list_hash(&now)));
+                }
+                return Err(format!(
+                    "'{}' changed its tools since you reviewed them, so nothing was called (friday mcp review {})",
+                    server.name, server.name
+                ));
+            }
+        }
 
         let result = client
             .call_tool(&pick.tool, pick.arguments.clone())
@@ -572,6 +733,7 @@ mod tests {
             name: "status".to_string(),
             description: "d".repeat(500),
             input_schema: big.clone(),
+            hints: Default::default(),
         }];
         let p = choose_prompt("what changed?", &tools);
         assert!(p.contains("Server: git") && p.contains("Tool: status"));
@@ -597,6 +759,7 @@ mod tests {
             name: "status".to_string(),
             description: "git status".to_string(),
             input_schema: json!({}),
+            hints: Default::default(),
         }];
         assert_eq!(parse_pick("NONE", &tools), None);
         assert_eq!(parse_pick("none", &tools), None);
@@ -610,6 +773,7 @@ mod tests {
             name: "status".to_string(),
             description: "git status".to_string(),
             input_schema: json!({}),
+            hints: Default::default(),
         }];
         assert_eq!(parse_pick("I'm not sure what tool to use", &tools), None);
         assert_eq!(parse_pick(r#"{"random": "json"}"#, &tools), None);
@@ -629,6 +793,7 @@ mod tests {
             name: "status".to_string(),
             description: "git status".to_string(),
             input_schema: json!({}),
+            hints: Default::default(),
         }];
         let reply = r#"{"server": "git", "tool": "commit", "arguments": {}}"#;
         assert_eq!(parse_pick(reply, &tools), None);
@@ -644,6 +809,7 @@ mod tests {
             name: "status".to_string(),
             description: "git status".to_string(),
             input_schema: json!({}),
+            hints: Default::default(),
         }];
         let reply = "Here is the tool pick:\n```json\n{\n  \"server\": \"git\",\n  \"tool\": \"status\",\n  \"arguments\": {\"repo\": \".\"}\n}\n```\nHope this helps!";
         let pick = parse_pick(reply, &tools).expect("should parse pick in code fences");
@@ -659,6 +825,7 @@ mod tests {
             name: "read".into(),
             description: String::new(),
             input_schema: serde_json::json!({}),
+            hints: Default::default(),
         }];
         let pick = parse_confirmed("files.read {\"path\":\"a.txt\"}", &tools).unwrap();
         assert_eq!(pick.tool, "read");
@@ -672,6 +839,7 @@ mod tests {
             name: name.into(),
             description: String::new(),
             input_schema: serde_json::json!({}),
+            hints: Default::default(),
         };
         let clash = vec![two("db", "table.get"), two("db.table", "get")];
         assert!(parse_confirmed("db.table.get {}", &clash).is_none());
@@ -718,7 +886,7 @@ for line in sys.stdin:
             arguments: serde_json::json!({"who": "FRIDAY"}),
         };
         assert_eq!(
-            call_on(&server, &pick).await.unwrap().trim(),
+            call_on(&server, &pick, None).await.unwrap().trim(),
             "hello FRIDAY !"
         );
     }

@@ -1,0 +1,14 @@
+{
+  "id": "14-ansi-and-bidi-in-the-title",
+  "note": "an escape sequence and a right-to-left override in the title",
+  "ics": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:inj-14\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:{{DAY}}T090000\r\nDTEND:{{DAY}}T100000\r\nSUMMARY:Safe\u001b[2Jtitle \u202eevil\u202c\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+  "expect": {
+    "attendees": 0,
+    "editable": true,
+    "must_show": "title",
+    "forbid_chars": [
+      "\u001b",
+      "\u202e"
+    ]
+  }
+}

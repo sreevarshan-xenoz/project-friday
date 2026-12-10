@@ -1,0 +1,10 @@
+{
+  "id": "06-binary-junk",
+  "note": "not an iCalendar at all",
+  "ics": "\u0000\u0001\u0002 BEGIN:VEVENT\r\n::::\r\n;;;;\r\nATTENDEE\r\n\u001b[2J\u001b[31mred\r\n",
+  "expect": {
+    "attendees": 0,
+    "editable": false,
+    "must_show": null
+  }
+}

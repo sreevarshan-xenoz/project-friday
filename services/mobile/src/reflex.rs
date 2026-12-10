@@ -44,6 +44,10 @@ pub const GOALS_FLAG: &str = "reflex-goals";
 pub const BUDGET_KIND: &str = "reflex";
 pub const RULES_FILE: &str = "reflexes.json";
 pub const VERSION: u32 = 1;
+/// The `origin` of a rule made from a habit proposal.
+pub const ORIGIN_HABIT: &str = "habit proposal";
+/// The `origin` of a rule the person added from the starter kit (`reflex_kit.rs`).
+pub const ORIGIN_KIT: &str = "starter kit";
 
 /// One reaction a rule makes counts here, all rules together, in a rolling day.
 pub const GLOBAL_DAILY_CAP: usize = 20;
@@ -63,10 +67,30 @@ const MAX_FIELDS: usize = 8;
 const MAX_TESTS: usize = 4;
 const MAX_GOAL: usize = 200;
 
-/// Hooks a `prepare` reaction may name. Only a person's rule names one. The
-/// next steps add real ones (meeting prep, bill extraction); this one writes a
-/// small note so the engine can be tested end to end.
-pub const HOOKS: [&str; 1] = ["test-note"];
+/// Hooks a `prepare` reaction may name. Only a person's rule names one. They
+/// run on this computer, with no model and no network: `test-note` writes a
+/// small note so the engine can be tested end to end, the rest are the starter
+/// kit's (`reflex_kit.rs`).
+pub const HOOKS: [&str; 6] = [
+    "test-note",
+    "space-hogs",
+    "backup-freshness",
+    "canary-freeze",
+    "guard-explainer",
+    "downloads-tidy",
+];
+
+/// What a hook did: what it made (a file, for undo), a short sentence for the
+/// notice, how to undo it in words, and whether the notice stands without the
+/// word "Prepared:" before it. The default (nothing made, nothing to say) is a
+/// hook that found nothing to do.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct HookOut {
+    pub made: Option<String>,
+    pub line: Option<String>,
+    pub undo: Option<String>,
+    pub plain: bool,
+}
 
 /// One engine at a time in this process; a separate lock for the rules file.
 static ENGINE: Mutex<()> = Mutex::new(());
@@ -113,6 +137,20 @@ const UNIT_FIELDS: &[(&str, Shape)] = &[("unit", Shape::Name), ("scope", Shape::
 const CRASH_FIELDS: &[(&str, Shape)] = &[("process", Shape::Name), ("signal", Shape::Token)];
 const PRESSURE_FIELDS: &[(&str, Shape)] = &[("pressure", Shape::Token), ("level", Shape::Number)];
 const DISK_FIELDS: &[(&str, Shape)] = &[("free", Shape::Token), ("used", Shape::Number)];
+/// `part` is `morning`, `afternoon` or `evening`.
+const CLOCK_FIELDS: &[(&str, Shape)] = &[("part", Shape::Token)];
+/// `change` is `changed`, `renamed` or `deleted`.
+const CANARY_FIELDS: &[(&str, Shape)] = &[
+    ("folder", Shape::Token),
+    ("name", Shape::Name),
+    ("change", Shape::Token),
+];
+/// A `friday guard` check that started failing: the guard's id, the exit code, the command.
+const GUARD_FIELDS: &[(&str, Shape)] = &[
+    ("guard", Shape::Token),
+    ("code", Shape::Number),
+    ("command", Shape::Name),
+];
 
 /// The sources and kinds that exist, with the typed fields each may carry.
 type FieldSet = &'static [(&'static str, Shape)];
@@ -124,10 +162,13 @@ const KINDS: &[(&str, &str, FieldSet)] = &[
     ("forge", "review-requested", REVIEW_FIELDS),
     ("forge", "ci-failed", CI_FIELDS),
     ("files", "new-file", FILE_FIELDS),
+    ("files", "canary-changed", CANARY_FIELDS),
+    ("guard", "failed", GUARD_FIELDS),
     ("system", "unit-failed", UNIT_FIELDS),
     ("system", "crashed", CRASH_FIELDS),
     ("system", "pressure", PRESSURE_FIELDS),
     ("system", "disk-low", DISK_FIELDS),
+    ("clock", "day-part", CLOCK_FIELDS),
 ];
 
 fn fields_of(source: &str, kind: &str) -> Option<&'static [(&'static str, Shape)]> {
@@ -135,6 +176,11 @@ fn fields_of(source: &str, kind: &str) -> Option<&'static [(&'static str, Shape)
         .iter()
         .find(|(s, k, _)| *s == source && *k == kind)
         .map(|(_, _, f)| *f)
+}
+
+/// Whether an event of this source and kind exists.
+pub fn known_kind(source: &str, kind: &str) -> bool {
+    fields_of(source, kind).is_some()
 }
 
 /// A typed field value: a number or a short checked text.
@@ -509,6 +555,10 @@ pub struct Rule {
     /// FRIDAY (the landfill review starts its clock the first time it sees one).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub created_at: i64,
+    /// Empty for a rule typed by hand; `habit proposal` for one made by your
+    /// yes to an offer from your own repeated asks (`reflex_propose.rs`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin: String,
 }
 
 fn is_zero(n: &i64) -> bool {
@@ -560,6 +610,7 @@ impl Rule {
             shadow_until: 0,
             max_age_secs: 0,
             created_at: 0,
+            origin: String::new(),
         }
     }
 
@@ -575,6 +626,9 @@ impl Rule {
                 "rule id {:?}: use 1 to 32 of a-z, 0-9 and -",
                 self.id
             ));
+        }
+        if !self.origin.is_empty() && self.origin != ORIGIN_HABIT && self.origin != ORIGIN_KIT {
+            return Err(format!("rule {}: unknown origin", self.id));
         }
         if self.created_by != "person" {
             return Err(format!(
@@ -1016,6 +1070,14 @@ impl Act {
     }
 }
 
+/// An event that must not wait: a canary file changed (`reflex_kit.rs`). It is
+/// not held back by quiet mode or a call and does not use the interruption
+/// budget. Private mode, `friday panic`, the rule's own state, caps and the
+/// duplicate check still apply.
+fn critical(ev: &Event) -> bool {
+    ev.source == "files" && ev.kind == "canary-changed"
+}
+
 /// Handles one event: the delayed ones first when the quiet is over, then this one.
 pub fn handle(env: &Env, ev: &Event, fx: &dyn Effects) -> Handled {
     let _one = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1054,7 +1116,10 @@ fn handle_one(env: &Env, ev: &Event, fx: &dyn Effects) -> Handled {
         return gated("off");
     }
     if stopped(env.state_dir) {
-        log_event(env, ev, &[], "stopped");
+        // Private mode keeps even the event's own words out of the log, panic or not.
+        if !env.private {
+            log_event(env, ev, &[], "stopped");
+        }
         return gated("stopped");
     }
     let loaded = load_rules(env.config_dir);
@@ -1081,7 +1146,10 @@ fn handle_one(env: &Env, ev: &Event, fx: &dyn Effects) -> Handled {
             .map(|r| (r.id.clone(), why, String::new()))
             .collect()
     };
-    if !matching.is_empty() && crate::presence::hold_reason(env.state_dir, env.now).is_some() {
+    if !matching.is_empty()
+        && !critical(ev)
+        && crate::presence::hold_reason(env.state_dir, env.now).is_some()
+    {
         with_store(env.state_dir, |s| {
             if !s.pending.iter().any(|p| p.dedupe_key() == ev.dedupe_key()) {
                 s.pending.push(ev.clone());
@@ -1113,6 +1181,14 @@ fn handle_one(env: &Env, ev: &Event, fx: &dyn Effects) -> Handled {
     let mut plan: Vec<(Rule, Act)> = Vec::new();
     for r in matching {
         let skip = |why: &str| (r.id.clone(), why.to_string());
+        // A hook that has nothing to do for this event is silent: no card, no
+        // budget, no cap used and nothing in a shadow log.
+        if let Then::Prepare { hook } = &r.then {
+            if !crate::reflex_kit::wants(env, hook, ev) {
+                results.push(skip("nothing"));
+                continue;
+            }
+        }
         if r.state == State::Shadow {
             // Watching only: never a card, never a reaction, no budget used.
             if age > r.max_age(ev) {
@@ -1166,7 +1242,8 @@ fn handle_one(env: &Env, ev: &Event, fx: &dyn Effects) -> Handled {
                 continue;
             }
         }
-        if !crate::interrupt_budget::allow(env.state_dir, BUDGET_KIND, env.now) {
+        if !crate::interrupt_budget::allow_tagged(env.state_dir, BUDGET_KIND, critical(ev), env.now)
+        {
             results.push(skip("budget"));
             continue;
         }
@@ -1238,14 +1315,27 @@ fn act_on(env: &Env, r: &Rule, act: Act, ev: &Event, fx: &dyn Effects) -> String
                 }
                 Ok(())
             });
-            fx.card(r, &card_text(r, age_of(env, ev)));
-            ledger(env, r, ev, "suggested this reaction and did nothing", None);
+            let mut text = card_text(r, age_of(env, ev));
+            if let Then::Prepare { hook } = &r.then {
+                if let Some(more) = crate::reflex_kit::preview(env, hook, ev) {
+                    text = format!("{more} {text}");
+                }
+            }
+            fx.card(r, &text);
+            ledger(
+                env,
+                r,
+                ev,
+                "suggested this reaction and did nothing",
+                None,
+                None,
+            );
             "card".into()
         }
         Act::Tell | Act::Prepare | Act::Goal => {
             book(env, r);
-            let (word, did, made) = react(env, r, ev, fx);
-            ledger(env, r, ev, &did, made.as_deref());
+            let (word, did, made, undo) = react(env, r, ev, fx);
+            ledger(env, r, ev, &did, made.as_deref(), undo.as_deref());
             if let Some(m) = made {
                 with_store(env.state_dir, |s| {
                     s.runs.push(Run {
@@ -1284,23 +1374,32 @@ fn book(env: &Env, r: &Rule) {
 
 /// Does the reaction. Returns the word, what it did (for the ledger) and what
 /// it made, if anything.
-fn react(env: &Env, r: &Rule, ev: &Event, fx: &dyn Effects) -> (String, String, Option<String>) {
+type Reacted = (String, String, Option<String>, Option<String>);
+
+fn react(env: &Env, r: &Rule, ev: &Event, fx: &dyn Effects) -> Reacted {
     let old = old_note(age_of(env, ev));
     match &r.then {
         Then::Tell => {
             fx.tell(r, &format!("{}{old} ({})", ev.summary, r.why_line()));
-            ("told".into(), "told you".into(), None)
+            ("told".into(), "told you".into(), None, None)
         }
-        Then::Prepare { hook } => match run_hook(env.state_dir, hook, ev) {
-            Ok(made) => {
+        Then::Prepare { hook } => match run_hook(env, hook, ev) {
+            Ok(out) => {
+                let line = out.line.map(|l| format!(" {l}")).unwrap_or_default();
+                let lead = if out.plain { "" } else { "Prepared: " };
                 fx.tell(
                     r,
-                    &format!("Prepared: {}{old} ({})", ev.summary, r.why_line()),
+                    &format!("{lead}{}{old}{line} ({})", ev.summary, r.why_line()),
                 );
                 let did = format!("prepared with {hook}");
-                ("prepared".into(), did, made)
+                ("prepared".into(), did, out.made, out.undo)
             }
-            Err(e) => ("failed".into(), format!("could not prepare: {e}"), None),
+            Err(e) => (
+                "failed".into(),
+                format!("could not prepare: {e}"),
+                None,
+                None,
+            ),
         },
         Then::Goal { .. } => {
             let text = goal_text(r, ev).unwrap_or_default();
@@ -1308,6 +1407,7 @@ fn react(env: &Env, r: &Rule, ev: &Event, fx: &dyn Effects) -> (String, String, 
             (
                 "goal".into(),
                 "started a goal (held at every hard stop)".into(),
+                None,
                 None,
             )
         }
@@ -1339,7 +1439,8 @@ pub fn goal_text(r: &Rule, ev: &Event) -> Option<String> {
     Some(out)
 }
 
-fn run_hook(state_dir: &Path, hook: &str, ev: &Event) -> Result<Option<String>, String> {
+fn run_hook(env: &Env, hook: &str, ev: &Event) -> Result<HookOut, String> {
+    let state_dir = env.state_dir;
     match hook {
         "test-note" => {
             use sha2::{Digest, Sha256};
@@ -1351,9 +1452,12 @@ fn run_hook(state_dir: &Path, hook: &str, ev: &Event) -> Result<Option<String>, 
             let path = state_dir.join("reflex-notes").join(format!("{name}.txt"));
             write_atomic(&path, format!("{}\n", ev.summary).as_bytes())
                 .map_err(|e| e.to_string())?;
-            Ok(Some(path.display().to_string()))
+            Ok(HookOut {
+                made: Some(path.display().to_string()),
+                ..HookOut::default()
+            })
         }
-        _ => Err(format!("no hook named {hook}")),
+        _ => crate::reflex_kit::run(env, hook, ev),
     }
 }
 
@@ -1481,6 +1585,37 @@ fn sweep_undos(env: &Env, fx: &dyn Effects) {
     }
 }
 
+/// Files that a reaction made or moved were put back by the person (`friday
+/// tidy undo`): the rules that made them are paused for 30 days, like any undo.
+/// Returns the rules that were paused.
+pub fn note_undone(config_dir: &Path, state_dir: &Path, made: &[PathBuf], now: i64) -> Vec<String> {
+    let _one = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    let made: Vec<String> = made.iter().map(|p| p.display().to_string()).collect();
+    let mut hit: Vec<String> = Vec::new();
+    with_store(state_dir, |s| {
+        for r in s.runs.iter_mut().filter(|r| !r.undone) {
+            if made.contains(&r.made) {
+                r.undone = true;
+                if !hit.contains(&r.rule) {
+                    hit.push(r.rule.clone());
+                }
+            }
+        }
+    });
+    for id in &hit {
+        let _ = update_rules(config_dir, |rules| {
+            if let Some(r) = rules.iter_mut().find(|r| &r.id == id) {
+                r.counters.undone += 1;
+                r.paused_until = now + PAUSE_SECS;
+                r.note = "paused 30 days: you undid one of its actions".into();
+            }
+            Ok(())
+        });
+        ledger_note(state_dir, now, id, "paused after an undo");
+    }
+    hit
+}
+
 // ---- the ledger and the event log -------------------------------------------
 
 pub(crate) fn rfc3339(now: i64) -> String {
@@ -1489,7 +1624,7 @@ pub(crate) fn rfc3339(now: i64) -> String {
         .to_rfc3339()
 }
 
-fn ledger(env: &Env, r: &Rule, ev: &Event, did: &str, undo: Option<&str>) {
+fn ledger(env: &Env, r: &Rule, ev: &Event, did: &str, made: Option<&str>, undo: Option<&str>) {
     let age = age_of(env, ev);
     let did = if age > 60 {
         format!("{did} (event {} old)", age_text(age))
@@ -1512,7 +1647,9 @@ fn ledger(env: &Env, r: &Rule, ev: &Event, did: &str, undo: Option<&str>) {
         line["age_secs"] = serde_json::json!(age);
     }
     if let Some(u) = undo {
-        line["undo"] = serde_json::Value::String(format!("remove {u}"));
+        line["undo"] = serde_json::Value::String(u.to_string());
+    } else if let Some(m) = made {
+        line["undo"] = serde_json::Value::String(format!("remove {m}"));
     }
     crate::action_log::append(env.state_dir, &line);
 }
@@ -1613,6 +1750,7 @@ fn reason_of(word: &str) -> (&'static str, String) {
         "budget" => ("budget", String::new()),
         "goals-off" => ("goals-off", String::new()),
         "stale" => ("stale", String::new()),
+        "nothing" => ("nothing to do", String::new()),
         "shadow" => ("shadow", String::new()),
         _ => ("other", word.to_string()),
     }
@@ -1752,7 +1890,7 @@ pub fn recover(env: &Env) -> usize {
                     Then::Prepare { hook } => Some(hook.clone()),
                     _ => None,
                 });
-            let done = hook.is_some_and(|h| run_hook(env.state_dir, &h, &ev).is_ok());
+            let done = hook.is_some_and(|h| run_hook(env, &h, &ev).is_ok());
             ledger_note(
                 env.state_dir,
                 env.now,

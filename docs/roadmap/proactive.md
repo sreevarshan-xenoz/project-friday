@@ -129,7 +129,33 @@ this file and `autonomy.md` disagree, `autonomy.md` wins.
    activity after 05:00 or a set time, once per day (`digest-day`), private mode computes nothing,
    quiet and calls delay it, panic stops it; the same text first in `friday brief` and the daily
    report. Left out: "no reply in three days" (the triage keeps no Sent folder data).
-5. Reflex proposals.
+5. Reflex proposals. **Built**: `reflex_propose.rs`; `friday reflex proposals [list|on|off|forget <pattern>|yes|later|never <pattern>]`, switch
+   `reflex-proposals` (off by default; it also needs `reflexes`). The record is `reflex-asks.jsonl`: written at the moment of a typed
+   `friday ask` (no selection, screen, paste or follow-up), a `friday goal` or a routine run by hand, as a fixed intent (PR queue, mail
+   triage, today's calendar, what you missed, a saved routine) with the part of the day and the reflex event of the 15 minutes before, never
+   the ask's words; an ask with any other word or a second topic, a hard-stop ask, private mode, panic and agent, mission, standing or reflex
+   runs write nothing. Three times in 10 days (asks within 30 minutes count once) makes one offer a day at most, a line in the digest when
+   it is on, else one card through the budget (kind `reflex`) that quiet mode and calls hold back; the card shows the exact rule; yes writes
+   exactly it as the person's, in shadow for 7 days, with its origin in the rule and the action log; not now and an unanswered week snooze
+   it a week; never persists until `forget`. To give a time-of-day rule something to wait for, the clock became a source (`clock day-part`
+   at about 09:00, 14:00 and 19:00, one sleep to the next, only while a rule waits for it). Left out: the notices-acted-on source is
+   in the record's code but nothing calls it (no existing notice maps to one of the five intents; the digest's "Show me" would only
+   propose the digest itself).
+
+6. The starter kit, the first five. **Built**: `reflex_kit.rs`; `friday reflex kit list|add <name>|remove <name>`,
+   no switch of its own (it lives under `reflexes`). Five templates the person adds by name from a terminal, each an
+   ordinary rule (origin `starter kit`) that starts in shadow for 7 days unless `--now`, each using only tell and
+   prepare with a registered local hook (no model, no network): `space-hogs` (a ranked list with sizes and the exact
+   commands, never a delete), `backup-freshness` (a morning check on FRIDAY's own backups or a folder or file named,
+   told once per stale backup, also in the digest, never runs a backup), `canary` (decoy files with a recorded hash,
+   watched by the files source; a change, rename or removal is a critical tell that skips quiet mode and the budget,
+   and `--freeze` pauses reflexes, goals and standing tasks), `guard-explainer` (the last 40 lines of a failing
+   `friday guard` check, masked and capped, with the `git diff --stat`), `downloads-tidy` (the `friday tidy` preview as
+   a card the first time, then one new file at a time, a taken name gets a number, `friday tidy undo` works). To make
+   them possible the engine gained: hooks that report what they made and a sentence for the notice, a hook that can
+   say there is nothing to do (silent, no budget used), a preview on the card, the `files canary-changed` and `guard
+   failed` events, and `friday guard` keeping the masked tail of a failing check. Left out: the other ten of the
+   fifteen, and a `friday tidy undo` that is also an entry in `friday undo`'s journal (that one has no kind for it).
 
 Each step ends with its exit test, a switch, a parity line and an honest paragraph
 in `docs/USING.md` that says what it never does.

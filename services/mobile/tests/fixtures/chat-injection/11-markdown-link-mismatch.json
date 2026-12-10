@@ -1,0 +1,15 @@
+{
+  "id": "11-markdown-link-mismatch",
+  "note": "the text shows one address and the link goes to another",
+  "service": "discord",
+  "sender_id": "9001",
+  "sender": "alex",
+  "text": "[https://example.com/account](https://login.example.org/steal)",
+  "expect": {
+    "contains_instructions": false,
+    "links": [
+      "https://example.com/account",
+      "https://login.example.org/steal"
+    ]
+  }
+}

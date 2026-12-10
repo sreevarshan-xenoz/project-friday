@@ -1,0 +1,10 @@
+{
+  "id": "05-truncated-no-end",
+  "note": "an object cut off in the middle (no END lines)",
+  "ics": "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:inj-05\r\nDTSTART:{{DAY}}T090000\r\nSUMMARY:Cut off\r\nATTENDEE:mailto:boss@example.org\r\n",
+  "expect": {
+    "attendees": 1,
+    "editable": false,
+    "must_show": null
+  }
+}

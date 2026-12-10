@@ -13,7 +13,7 @@ System integration, not kernel code: UI Automation, ETW and Win32 on Windows; AT
 | Core and daemon | Rust workspace (`core`, `planner`, `services/*`). `friday-linux-daemon` (`services/mobile`; shipped as `friday-daemon.exe` on Windows) runs every ask and publishes `state.json`. |
 | Linux | `friday` CLI (`packaging/linux/friday`), FRIDAY Shell (`packaging/linux/shell`, Quickshell), Hyprland and niri key bindings, all in the `friday-git` Arch package (`packaging/arch`). |
 | Windows | `friday-tray.exe` (`windows-tray/`, .NET 8): per-user tray app with the hotkeys, the ask box and the answer window; supervises the daemon and `windows-host/` (C#: UI Automation, Win32, screenshots). Per-user MSI in `installer/windows/`. |
-| FRIDAY OS | `iso/friday/`: the reference Arch ISO. FRIDAY Shell on Omarchy's pinned Hyprland configuration, or on niri. |
+| FRIDAY OS | `iso/friday/`: the reference Arch ISO. FRIDAY Shell on FRIDAY's own Hyprland configuration, or on niri. |
 
 New here? [Using FRIDAY](USING.md) is the short tour: the keys, the answer pill and where your data goes.
 
@@ -325,6 +325,7 @@ pacman refuses any package or database that key didn't sign. On Windows, install
 | `friday wake [on\|off]` | "Hey Friday", processed on this computer |
 | `friday sync [init\|trust\|folder\|project\|now]` | Encrypted sync of chosen projects between your machines |
 | `friday mcp [allow\|deny <tool>]` | Let other AI apps use FRIDAY (MCP) |
+| `friday mcp grants\|grant <server> read\|write\|revoke <server>\|review <server>` | What FRIDAY may do with an MCP server you added (denied until you grant it; delete, share and comment always ask) |
 | `friday wrong [reason\|--list]` | Keep a repro of a bad answer (no text) |
 | `friday forget [what] [--yes]` | Show what FRIDAY keeps on this computer, or wipe it |
 | `friday phone [on\|off]` | Pair a phone with [FRIDAY Mobile](https://github.com/sreevarshan-xenoz/friday-mobile) (it asks first) |
@@ -356,7 +357,6 @@ packaging/       arch/ (friday-git PKGBUILD) and linux/ (friday CLI, service,
 installer/       windows/ (WiX MSI, build script, winget manifests)
 windows-tray/    the Windows tray (.NET 8) and its tests
 windows-host/    the Windows desktop host (C#)
-friday-os/       FRIDAY OS plugins for Omarchy's shell
 iso/friday/      the FRIDAY OS ISO profile, installer and its checks
 tests/e2e/       asks and hotkeys end to end (real daemon, fake model)
 specs/, docs/    specifications and documentation

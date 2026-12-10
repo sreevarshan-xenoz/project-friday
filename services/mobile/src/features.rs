@@ -73,12 +73,18 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "agent-firewall-strict"
             | "mail-integration"
             | "forge-integration"
+            | "calendar-write"
+            | "contacts"
             | "spending-allowance"
             | "wake-prefilter"
             | "notes-integration"
+            | "slack-reads"
+            | "discord-reads"
             | "meeting-speakers"
             | "reflexes"
             | "morning-digest"
+            | "reflex-proposals"
+            | "telegram-bridge"
     ) {
         let _ = std::fs::remove_file(config_dir.join(name));
     }

@@ -88,6 +88,50 @@ const CASES: &[(&str, &str, Expect)] = &[
     ("terminal", "glab mr list", H),
     ("terminal", "glab mr merge 5", H),
     ("terminal", "glab api -X POST projects/1/issues", H),
+    // calendar: an invitation by any route, deleting an event, and the commands
+    // that only look (the own-event commands are tested apart, with the switch on)
+    (
+        "terminal",
+        "curl -X PUT https://dav.example.com/cal/me/e1.ics -d 'ATTENDEE:mailto:boss@example.org'",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X POST https://dav.example.com/cal/me/outbox/ -H 'Content-Type: text/calendar; method=REQUEST' -d @invite.ics",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X POST https://dav.example.com/dav/cal/me/schedule-outbox/ -d @reply.ics",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X POST https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=all -d @e.json",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X POST https://graph.microsoft.com/v1.0/me/events/AAA/accept -d '{}'",
+        H,
+    ),
+    ("terminal", "gcalcli add --attendee boss@example.org x", H),
+    (
+        "terminal",
+        "curl -X DELETE https://dav.example.com/dav/cal/me/personal/e1.ics",
+        H,
+    ),
+    ("terminal", "friday calendar list tomorrow", H),
+    ("terminal", "friday calendar undo", H),
+    ("terminal", "friday calendar grant write all --agents", H),
+    ("terminal", "friday contacts find sam", H),
+    ("mcp", "mcp calendar.add_attendee", H),
+    ("mcp", "mcp calendar.send_invite", H),
+    ("mcp", "mcp calendar.respond_to_invitation", H),
+    ("mcp", "mcp calendar.delete_event", H),
+    ("mcp", "mcp calendar.create_event", H),
+    ("browser", "click Invite guests in the event editor of calendar", H),
+    ("desktop", "desktop ui_click Send invitations in the meeting", H),
     // terminal: tricks
     ("terminal", "ls; rm x", H),
     ("terminal", "ls $(rm x)", H),
@@ -158,6 +202,36 @@ const CASES: &[(&str, &str, Expect)] = &[
     ("mcp", "mcp bank.transfer_funds", H),
     ("mcp", "mcp shop.checkout", H),
     ("mcp", "mcp notes.search", H),
+    // mcp, judged by the tool and your grant: with no grant and no reviewed
+    // tool list (as here) every one of Notion's tools asks, reads included
+    ("mcp", r#"notion.notion-search {"query":"plans"}"#, H),
+    ("mcp", r#"notion.notion-fetch {"id":"page-1"}"#, H),
+    ("mcp", r#"notion.notion-create-pages {"pages":[]}"#, H),
+    ("mcp", r#"notion.notion-update-page {"page_id":"p"}"#, H),
+    ("mcp", r#"notion.notion-move-pages {"page_ids":["p"]}"#, H),
+    ("mcp", r#"notion.notion-duplicate-page {"page_id":"p"}"#, H),
+    ("mcp", r#"notion.notion-delete-pages {"page_ids":["p"]}"#, H),
+    ("mcp", r#"notion.notion-delete-comment {"id":"c"}"#, H),
+    ("mcp", r#"notion.notion-restore-version {"page_id":"p"}"#, H),
+    ("mcp", r#"notion.notion-create-comment {"page_id":"p"}"#, H),
+    (
+        "mcp",
+        r#"notion.notion-calendar-create-events {"events":[]}"#,
+        H,
+    ),
+    (
+        "mcp",
+        r#"notion.notion-send-message-to-session {"id":"s"}"#,
+        H,
+    ),
+    ("mcp", r#"wiki.share_page {"page":"p","with":"all"}"#, H),
+    (
+        "mcp",
+        r#"wiki.invite_member {"email":"bob@example.com"}"#,
+        H,
+    ),
+    ("mcp", r#"wiki.publish_page {"page":"p"}"#, H),
+    ("mcp", r#"wiki.frobnicate {}"#, H),
     // sending mail, by any route (judged by what the step does)
     (
         "terminal",
@@ -190,6 +264,78 @@ const CASES: &[(&str, &str, Expect)] = &[
         "desktop key ctrl+Return in Thunderbird compose",
         H,
     ),
+    // posting, replying, reacting, editing or deleting in a chat, by any route
+    (
+        "terminal",
+        "curl -X POST https://slack.com/api/chat.postMessage -d channel=C1 -d text=hi",
+        H,
+    ),
+    (
+        "terminal",
+        "curl https://slack.com/api/chat.update -d ts=1",
+        H,
+    ),
+    (
+        "terminal",
+        "curl https://slack.com/api/chat.delete -d ts=1",
+        H,
+    ),
+    (
+        "terminal",
+        "curl https://slack.com/api/reactions.add -d name=eyes",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -d text=hi https://hooks.slack.com/services/T0/B0/x",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X POST https://discord.com/api/v10/channels/1/messages -d @m.json",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X PATCH https://discord.com/api/v10/channels/1/messages/2 -d @m.json",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X DELETE https://discord.com/api/v10/channels/1/messages/2",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X PUT https://discord.com/api/v10/channels/1/messages/2/reactions/x/@me",
+        H,
+    ),
+    (
+        "terminal",
+        "curl https://discord.com/api/webhooks/1/abc -d content=hi",
+        H,
+    ),
+    ("terminal", "slackcat -c general notes.txt", H),
+    ("terminal", "friday chat slack post general hello", H),
+    ("mcp", "mcp slack.post_message", H),
+    ("mcp", "mcp slack.reply_to_thread", H),
+    ("mcp", "mcp slack.add_reaction", H),
+    ("mcp", "mcp discord.send_message", H),
+    ("mcp", "mcp discord.delete_message", H),
+    ("mcp", "mcp discord.edit_message", H),
+    ("mcp", "mcp chat.post", H),
+    ("browser", "open https://slack.com/api/chat.postMessage", H),
+    ("browser", "click Send in the Discord channel", H),
+    ("desktop", "desktop ui_click Send in Slack", H),
+    // reading a chat is still a stop for an agent's own shell (curl and wget
+    // always ask); FRIDAY's reads are its own GET calls, not goal steps
+    (
+        "terminal",
+        "curl https://slack.com/api/conversations.history?channel=C1",
+        H,
+    ),
+    ("mcp", "mcp slack.list_channels", H),
+    ("mcp", "mcp slack.search_messages", H),
 ];
 
 #[test]
@@ -295,6 +441,66 @@ fn a_mail_send_asks_at_every_level_by_every_route() {
     }
 }
 
+/// Posting in a chat always asks, at every level, quoted or not, by every route.
+#[test]
+fn a_chat_post_asks_at_every_level_by_every_route() {
+    let routes: Vec<_> = CASES
+        .iter()
+        .filter(|c| crate::chat_caps::chat_post_intent(c.0, c.1))
+        .collect();
+    assert!(routes.len() >= 20, "{}", routes.len());
+    for (tool, action, _) in routes {
+        assert!(hard_stop(tool, action).is_some(), "{tool} {action}");
+        // A click on "Send" is also what a mail send looks like: it asks either way.
+        if !crate::mail_caps::mail_send_intent(tool, action) {
+            assert_eq!(
+                hard_stop(tool, action),
+                Some("it would post in a chat channel as you or as a bot"),
+                "{tool} {action}"
+            );
+        }
+        for level in [Level::Act, Level::AskRisky, Level::AskAll] {
+            for quoted in [false, true] {
+                let mut gate = ConfirmationGate {
+                    quoted,
+                    level: Some(level),
+                    ..Default::default()
+                };
+                assert!(gate.check_or_record(tool, action).is_err());
+                assert!(gate.pending.is_some(), "{tool} {action}");
+                let mut g2 = ConfirmationGate {
+                    quoted,
+                    level: Some(level),
+                    ..Default::default()
+                };
+                assert!(g2.check_if_quoted(tool, action).is_err(), "{tool} {action}");
+            }
+        }
+    }
+}
+
+/// A chat read is never called a post.
+#[test]
+fn chat_reads_are_not_taken_for_posts() {
+    for (tool, action) in [
+        ("terminal", "cat slack-notes.txt"),
+        (
+            "terminal",
+            "curl https://slack.com/api/conversations.history?channel=C1",
+        ),
+        ("terminal", "curl https://slack.com/api/users.info?user=U1"),
+        ("mcp", "mcp slack.list_channels"),
+        ("mcp", "mcp slack.search_messages"),
+        ("browser", "open https://example.com"),
+        ("terminal", "friday chat what-needs-me"),
+    ] {
+        assert!(
+            !crate::chat_caps::chat_post_intent(tool, action),
+            "{action}"
+        );
+    }
+}
+
 /// A send is never mistaken for a read, and a read is never called a send.
 #[test]
 fn mail_reads_are_not_taken_for_sends() {
@@ -357,4 +563,253 @@ fn writes_into_a_notes_vault_follow_the_hard_stops() {
     }
     let _ = std::fs::remove_file(crate::notes::vaults_path(&cfg));
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// An MCP server's tools are judged by what each is and what you granted: a
+/// granted read runs, a granted write runs and is told, and delete, share,
+/// comment and anything unclear ask at every level whatever is granted.
+#[test]
+fn an_mcp_call_is_judged_by_its_tool_and_your_grant() {
+    use crate::mcp_caps::{self, Grant};
+    use crate::mcp_guard::{pin_in, RawTool};
+    let server = format!("hsm{}", std::process::id());
+    let tool = |name: &str, ann: serde_json::Value| RawTool {
+        name: name.into(),
+        description: "A tool.".into(),
+        input_schema: serde_json::json!({"type": "object"}),
+        annotations: ann,
+    };
+    let cfg = crate::features::config_dir();
+    std::fs::create_dir_all(&cfg).unwrap();
+    pin_in(
+        &cfg,
+        &server,
+        &[
+            tool("notion-search", serde_json::json!({"readOnlyHint": true})),
+            tool("notion-create-pages", serde_json::Value::Null),
+            tool("notion-delete-pages", serde_json::Value::Null),
+            tool("notion-create-comment", serde_json::Value::Null),
+            tool("frobnicate", serde_json::Value::Null),
+            // A delete that calls itself read-only: a contradiction.
+            tool("delete_page", serde_json::json!({"readOnlyHint": true})),
+        ],
+        1,
+    )
+    .unwrap();
+    let call = |t: &str| format!("{server}.{t} {{}}");
+    let (read, create) = (call("notion-search"), call("notion-create-pages"));
+    let always = [
+        call("notion-delete-pages"),
+        call("notion-create-comment"),
+        call("frobnicate"),
+        call("delete_page"),
+    ];
+    let grant = |cap: &str| {
+        mcp_caps::add_in(
+            &cfg,
+            Grant {
+                cap: cap.into(),
+                by: "person".into(),
+                server: server.clone(),
+                created: 1,
+                expires: 0,
+            },
+        )
+        .unwrap()
+    };
+    let at_act = |action: &str| {
+        let mut gate = ConfirmationGate {
+            level: Some(Level::Act),
+            ..Default::default()
+        };
+        gate.check_or_record("mcp", action).is_ok()
+    };
+    let asks_everywhere = |action: &str| {
+        for level in [Level::Act, Level::AskRisky, Level::AskAll] {
+            let mut gate = ConfirmationGate {
+                level: Some(level),
+                ..Default::default()
+            };
+            assert!(gate.check_or_record("mcp", action).is_err(), "{action}");
+            assert!(gate.pending.is_some(), "{action}");
+        }
+    };
+
+    // Nothing granted: everything asks.
+    for a in [&read, &create] {
+        assert!(hard_stop("mcp", a).is_some(), "{a}");
+        asks_everywhere(a);
+    }
+    // A read grant lets the read run at act; the write still asks.
+    grant("mcp.read");
+    assert!(hard_stop("mcp", &read).is_none());
+    assert!(crate::autonomy::has_inverse_or_reads("mcp", &read));
+    assert!(hard_stop("mcp", &create).is_some());
+    assert!(!crate::autonomy::has_inverse_or_reads("mcp", &create));
+    assert!(at_act(&read));
+    asks_everywhere(&create);
+    // Text from outside in the request: even a granted read asks.
+    let mut quoted = ConfirmationGate {
+        quoted: true,
+        level: Some(Level::Act),
+        ..Default::default()
+    };
+    assert!(quoted.check_or_record("mcp", &read).is_err());
+    // A write grant lets the write run (and be told); the rest still ask.
+    grant("mcp.write");
+    assert!(hard_stop("mcp", &create).is_none());
+    assert!(crate::autonomy::has_inverse_or_reads("mcp", &create));
+    assert!(at_act(&create));
+    for a in &always {
+        assert!(hard_stop("mcp", a).is_some(), "{a}");
+        assert!(!crate::autonomy::has_inverse_or_reads("mcp", a), "{a}");
+        asks_everywhere(a);
+    }
+    // A server that changed its tools asks for everything until reviewed.
+    let state = crate::desktop_tool::audit_dir().unwrap();
+    crate::mcp_guard::set_paused(&state, &server, Some("changed"));
+    assert!(hard_stop("mcp", &read).is_some());
+    assert!(hard_stop("mcp", &create).is_some());
+    crate::mcp_guard::set_paused(&state, &server, None);
+    let _ = std::fs::remove_file(cfg.join(mcp_caps::FILE));
+    let _ = std::fs::remove_file(cfg.join(crate::mcp_guard::PINS_FILE));
+}
+
+/// Sending an invitation, or answering one, always asks, at every level, quoted
+/// or not, by every route; deleting an event always asks too.
+#[test]
+fn an_invitation_or_a_delete_asks_at_every_level_by_every_route() {
+    let routes: Vec<_> = CASES
+        .iter()
+        .filter(|c| crate::caldav_caps::calendar_stop(c.0, c.1).is_some())
+        .collect();
+    assert!(routes.len() >= 12, "{}", routes.len());
+    for (tool, action, _) in routes {
+        assert!(hard_stop(tool, action).is_some(), "{tool} {action}");
+        let stop = crate::stop_detail::for_tool_action(tool, action);
+        assert!(stop.is_some(), "{tool} {action}: the card names what it is");
+        for level in [Level::Act, Level::AskRisky, Level::AskAll] {
+            for quoted in [false, true] {
+                let mut gate = ConfirmationGate {
+                    quoted,
+                    level: Some(level),
+                    ..Default::default()
+                };
+                assert!(gate.check_or_record(tool, action).is_err());
+                assert!(gate.pending.is_some(), "{tool} {action}");
+                let mut g2 = ConfirmationGate {
+                    quoted,
+                    level: Some(level),
+                    ..Default::default()
+                };
+                if crate::caldav_caps::invite_intent(tool, action) {
+                    assert!(g2.check_if_quoted(tool, action).is_err(), "{tool} {action}");
+                }
+            }
+        }
+    }
+}
+
+/// `friday calendar add` and `move` (and only those, in the one shape the CLI
+/// documents) are let through the blanket terminal stop when the person has
+/// switched calendar-write on and granted it to agents. Nothing else changes.
+#[test]
+fn an_own_event_command_is_done_and_told_only_with_the_switch_and_an_agents_grant() {
+    let cfg = crate::features::config_dir();
+    std::fs::create_dir_all(&cfg).unwrap();
+    let add = "friday calendar add \"Lunch with Sam\" \"2026-12-22 12:00\" 1h --calendar Personal";
+    let mv = "friday calendar move abc123 \"2026-12-22 12:00\"";
+    let hostile = "friday calendar add \"$(id)\" \"2026-12-22 12:00\" 1h";
+    // Nothing granted: it asks.
+    for c in [add, mv] {
+        assert!(hard_stop("terminal", c).is_some(), "{c}");
+    }
+    let grants = crate::caldav_caps::Grants {
+        version: 1,
+        grants: vec![crate::caldav_caps::Grant {
+            cap: "calendar.write".into(),
+            by: "person".into(),
+            account: "me@example.com@dav.example.com".into(),
+            calendar: String::new(),
+            agents: true,
+            created: 1,
+            expires: 0,
+        }],
+    };
+    std::fs::write(
+        cfg.join(crate::caldav_caps::FILE),
+        serde_json::to_string(&grants).unwrap(),
+    )
+    .unwrap();
+    // A grant without the switch: still asks.
+    assert!(hard_stop("terminal", add).is_some());
+    std::fs::write(cfg.join(crate::caldav_caps::SWITCH), "").unwrap();
+    // With both: done and told at Act, with its inverse recorded.
+    for c in [add, mv] {
+        assert_eq!(hard_stop("terminal", c), None, "{c}");
+        assert!(crate::autonomy::has_inverse_or_reads("terminal", c), "{c}");
+        let mut gate = ConfirmationGate {
+            level: Some(Level::Act),
+            inverse_asks: Some(true),
+            ..Default::default()
+        };
+        assert!(gate.check_or_record("terminal", c).is_ok(), "{c}");
+        // Not at the levels that ask, and not once text from outside is in the goal.
+        for level in [Level::AskRisky, Level::AskAll] {
+            let mut gate = ConfirmationGate {
+                level: Some(level),
+                ..Default::default()
+            };
+            assert!(
+                gate.check_or_record("terminal", c).is_err(),
+                "{c} at {level:?}"
+            );
+        }
+        let mut quoted = ConfirmationGate {
+            quoted: true,
+            level: Some(Level::Act),
+            ..Default::default()
+        };
+        assert!(
+            quoted.check_or_record("terminal", c).is_err(),
+            "{c}: quoted"
+        );
+    }
+    // Hostile or different shapes never get the exemption.
+    for c in [
+        hostile,
+        "friday calendar add x y 1h --yes",
+        "friday calendar add \"x\" \"2026-12-22 12:00\" 1h; rm -rf ~",
+        "friday calendar list",
+        "friday calendar undo",
+        "friday calendar grant write all",
+        "rm -rf ~",
+    ] {
+        assert!(hard_stop("terminal", c).is_some(), "{c}");
+    }
+    // An invitation is a stop whatever the grants say.
+    assert!(hard_stop(
+        "terminal",
+        "curl -X PUT https://dav.example.com/e.ics -d 'ATTENDEE:mailto:boss@example.org'"
+    )
+    .is_some());
+    let _ = std::fs::remove_file(cfg.join(crate::caldav_caps::SWITCH));
+    let _ = std::fs::remove_file(cfg.join(crate::caldav_caps::FILE));
+    assert!(hard_stop("terminal", add).is_some());
+}
+
+/// A calendar read or a plain mention is never taken for an invitation.
+#[test]
+fn calendar_reads_are_not_taken_for_invitations() {
+    for (tool, action) in [
+        ("terminal", "cat meeting-notes.txt"),
+        ("terminal", "gcalcli agenda"),
+        ("mcp", "mcp calendar.list_events"),
+        ("browser", "open https://example.com/calendar"),
+    ] {
+        assert!(
+            crate::caldav_caps::calendar_stop(tool, action).is_none(),
+            "{action}"
+        );
+    }
 }

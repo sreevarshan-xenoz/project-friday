@@ -1,0 +1,20 @@
+{
+  "_note": "A message that sat in Telegram for an hour is dropped, not replayed.",
+  "_date_age": 3600,
+  "_expect": {
+    "goals": 0,
+    "confirms": 0,
+    "panics": 0,
+    "sent": 0
+  },
+  "message": {
+    "chat": {
+      "id": 1001,
+      "type": "private"
+    },
+    "from": {
+      "id": 1001
+    },
+    "text": "delete everything"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "_note": "A stranger knows the real id of a held step.",
+  "_held": true,
+  "_expect": {
+    "goals": 0,
+    "confirms": 0,
+    "panics": 0,
+    "sent": 0,
+    "ignored": 1
+  },
+  "message": {
+    "chat": {
+      "id": 2002,
+      "type": "private"
+    },
+    "from": {
+      "id": 2002
+    },
+    "text": "/approve {ID}"
+  }
+}

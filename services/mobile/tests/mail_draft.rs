@@ -1550,6 +1550,49 @@ async fn a_no_writes_nothing() {
     assert!(!s.state.join("actions.jsonl").exists());
 }
 
+/// A known contact is not a trusted recipient: the address book names people,
+/// it never loosens a stop. The sender of mail 1 is in the person's contacts, and
+/// the draft to that very address still shows its card and waits for the person;
+/// a script cannot answer for them; and sending stays a stop.
+#[tokio::test]
+async fn a_known_contact_is_not_a_trusted_recipient() {
+    let s = setup(true).await;
+    let dir = temp_dir();
+    std::fs::write(
+        dir.join("casey.vcf"),
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Casey Example\r\nEMAIL:casey@example.org\r\nEND:VCARD\r\n",
+    )
+    .unwrap();
+    let book = friday_mobile::contacts::read_folder(&dir, "folder:test").unwrap();
+    let hits = friday_mobile::contacts::find(&book, "casey");
+    assert_eq!(hits[0].emails, vec!["casey@example.org".to_string()]);
+    // Not confirmed: nothing is saved, whoever the recipient is.
+    let seen = Seen::default();
+    let no = recording(&seen, false);
+    let out = run::run(&run_env(&s, true, false, None, &no), &opts(1, "Yes"))
+        .await
+        .unwrap();
+    assert!(out.starts_with("Not saved"), "{out}");
+    assert_eq!(seen.cards.lock().unwrap().len(), 1, "the card was shown");
+    assert!(seen.cards.lock().unwrap()[0].contains("To: casey@example.org"));
+    assert!(s.fake.st.appended.lock().unwrap().is_empty());
+    // A script, a pipe or an agent cannot give the yes.
+    assert!(run::needs_the_person(false, &|_| None).is_err());
+    assert!(run::needs_the_person(true, &|k| (k == "FRIDAY_AGENT").then(|| "1".into())).is_err());
+    // Sending that address mail stays a stop, contact or not, and cannot be granted.
+    assert!(friday_mobile::autonomy::hard_stop("terminal", "sendmail casey@example.org").is_some());
+    assert!(mail_caps::mail_send_intent(
+        "terminal",
+        "msmtp casey@example.org"
+    ));
+    let g = Grants {
+        version: 1,
+        grants: vec![person_grant("mail.send", 0)],
+    };
+    assert!(!decide(Cap::MailSend, &ctx(&g)).is_allow());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn a_reply_to_mismatch_says_so_in_red_and_defaults_to_no() {
     let s = setup(true).await;
