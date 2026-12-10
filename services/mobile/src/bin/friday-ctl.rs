@@ -2575,6 +2575,16 @@ async fn main() -> std::process::ExitCode {
             &raw[1..],
             person,
         ) {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // `friday calendar connect|list|add|...` (friday-ctl caldav ...) and `friday contacts ...`: the person's own CalDAV server (read,
     // and add or move their own events that have no guests, with undo) and contacts (read
     // only). The app password comes on stdin, never on the command line.

@@ -401,6 +401,8 @@ fn writes_into_a_notes_vault_follow_the_hard_stops() {
     }
     let _ = std::fs::remove_file(crate::notes::vaults_path(&cfg));
     let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Sending an invitation, or answering one, always asks, at every level, quoted
 /// or not, by every route; deleting an event always asks too.
 #[test]
