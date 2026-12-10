@@ -5616,4 +5616,63 @@ else
   skip "notes with the real friday-ctl (cargo build -p friday-mobile --bin friday-ctl first)"
 fi
 
+echo "telegram bridge (friday chat telegram: the wrapper with the stub friday-ctl, then the real friday-ctl on a temp HOME)"
+contains "telegram-bridge is off by default" "$(bash "$F" feature telegram-bridge status 2>&1)" "telegram-bridge: off"
+: >"$LOG.argv"; refuse "chat telegram pair is refused while the switch is off" bash "$F" chat telegram pair
+[ ! -s "$LOG.argv" ] && pass "nothing reached friday-ctl with the telegram switch off" || fail "friday-ctl was called: $(cat "$LOG.argv")"
+: >"$LOG.argv"; bash "$F" chat telegram status >/dev/null 2>&1
+contains "chat telegram status works with the switch off" "$(cat "$LOG.argv")" "chat-telegram status"
+: >"$LOG.argv"; bash "$F" chat telegram unpair >/dev/null 2>&1
+contains "unpair works with the switch off" "$(cat "$LOG.argv")" "chat-telegram unpair"
+: >"$LOG.argv"; bash "$F" chat telegram approvals off >/dev/null 2>&1
+contains "approvals off works with the switch off" "$(cat "$LOG.argv")" "chat-telegram approvals off"
+: >"$LOG.argv"; refuse "approvals on is refused while the switch is off" bash "$F" chat telegram approvals on
+[ ! -s "$LOG.argv" ] && pass "nothing reached friday-ctl for approvals on with the switch off" || fail "friday-ctl was called: $(cat "$LOG.argv")"
+bash "$F" feature telegram-bridge on >/dev/null
+: >"$LOG.argv"; bash "$F" chat telegram pair >/dev/null 2>&1
+contains "chat telegram pair reaches friday-ctl" "$(cat "$LOG.argv")" "chat-telegram pair"
+: >"$LOG.argv"; bash "$F" chat telegram approvals on >/dev/null 2>&1
+contains "approvals on reaches friday-ctl" "$(cat "$LOG.argv")" "chat-telegram approvals on"
+: >"$LOG.argv"; refuse "connect from a pipe is refused" bash "$F" chat telegram connect </dev/null
+[ ! -s "$LOG.argv" ] && pass "no token was taken from a pipe" || fail "friday-ctl was called for connect: $(cat "$LOG.argv")"
+refuse "chat needs a channel" bash "$F" chat
+refuse "there is no chat slack here yet" bash "$F" chat slack status
+refuse "chat telegram needs a known subcommand" bash "$F" chat telegram bogus
+refuse "approvals needs on or off" bash "$F" chat telegram approvals maybe
+refuse "pair takes no extra words" bash "$F" chat telegram pair now
+contains "chat telegram is in the help" "$(bash "$F" help 2>&1)" "friday chat telegram"
+contains "telegram-bridge is a listed switch" "$(bash "$F" feature list 2>&1)" "telegram-bridge"
+bash "$F" feature telegram-bridge off >/dev/null
+if [ -x "$REPO_ROOT/target/debug/friday-ctl" ]; then
+  TH="$W/tg-home"; TB="$W/tg-bin"
+  rm -rf "$TH" "$TB"; mkdir -p "$TH/.config/friday" "$TB"
+  ln -s "$REPO_ROOT/target/debug/friday-ctl" "$TB/friday-ctl"
+  # A keyring with nothing in it, so the real one is never read or written.
+  printf '#!/bin/sh\nexit 1\n' >"$TB/secret-tool"; chmod +x "$TB/secret-tool"
+  trun() { env HOME="$TH" XDG_CONFIG_HOME="" XDG_STATE_HOME="" PATH="$TB:$PATH" bash "$F" "$@"; }
+  out=$(trun chat telegram status 2>&1 || true)
+  contains "real: status says the switch is off" "$out" "Telegram bridge: off"
+  contains "real: status says no bot is connected" "$out" "none connected"
+  trun feature telegram-bridge on >/dev/null
+  out=$(trun chat telegram status 2>&1 || true)
+  contains "real: status with the switch on" "$out" "Telegram bridge: on"
+  contains "real: approvals start off" "$out" "Approvals from Telegram: off"
+  contains "real: not paired yet" "$out" "not paired"
+  refuse "real: pair from a pipe is refused" trun chat telegram pair </dev/null
+  refuse "real: approvals on from a pipe is refused" trun chat telegram approvals on </dev/null
+  refuse "real: unpair from a pipe is refused" trun chat telegram unpair </dev/null
+  refuse "real: disconnect from a pipe is refused" trun chat telegram disconnect </dev/null
+  refuse "real: pair from an agent is refused" env FRIDAY_AGENT=1 HOME="$TH" PATH="$TB:$PATH" bash "$F" chat telegram pair
+  [ ! -e "$TH/.config/friday/chat-telegram.json" ] && [ -z "$(ls "$TH/.local/state/friday" 2>/dev/null | grep -i pair || true)" ] \
+    && pass "real: nothing was paired or written by the refusals" || fail "real: a refused command left a file"
+  printf '{"version":1,"bot":"somebot","chat":424242123,"user":424242123,"approvals":false,"paired":1}\n' >"$TH/.config/friday/chat-telegram.json"
+  out=$(trun chat telegram status 2>&1 || true)
+  contains "real: status shows a paired chat by its tail" "$out" "paired (id ends ...123)"
+  if [[ "$out" == *424242123* ]]; then fail "real: status printed the whole chat id"; else pass "real: status never prints the whole chat id"; fi
+  out=$(env FRIDAY_PRIVATE=1 HOME="$TH" PATH="$TB:$PATH" bash "$F" chat telegram status 2>&1 || true)
+  contains "real: private mode is said in status" "$out" "private mode"
+else
+  skip "telegram with the real friday-ctl (cargo build -p friday-mobile --bin friday-ctl first)"
+fi
+
 finish

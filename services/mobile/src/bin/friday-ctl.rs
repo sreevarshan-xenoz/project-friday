@@ -2936,6 +2936,47 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    // `friday chat telegram connect|pair|status|approvals|unpair|disconnect`: the owner-only
+    // Telegram bridge (docs/roadmap/integrations-2.md, step 4). The bot token comes on stdin
+    // from the `friday` wrapper's hidden prompt, never on a command line.
+    if raw.first().map(String::as_str) == Some("chat-telegram") {
+        use std::io::IsTerminal;
+        #[cfg(unix)]
+        let tty_dev = std::fs::File::open("/dev/tty").is_ok();
+        #[cfg(not(unix))]
+        let tty_dev = false;
+        let can_ask =
+            std::io::stdout().is_terminal() && (std::io::stdin().is_terminal() || tty_dev);
+        let cfg = friday_mobile::features::config_dir();
+        let state = friday_intelligence::default_state_dir();
+        let keychain = friday_mobile::secrets::SecretService;
+        let env = friday_mobile::chat_run::CliEnv {
+            cfg: &cfg,
+            state: &state,
+            keychain: &keychain,
+            now: chrono::Utc::now().timestamp(),
+            person: friday_mobile::notes_run::person_at_terminal(can_ask, |k| {
+                std::env::var(k).ok()
+            }),
+            base: friday_mobile::chat_telegram::base_from_env(),
+        };
+        let read_token = || {
+            use std::io::Read;
+            let mut t = String::new();
+            let _ = std::io::stdin().take(512).read_to_string(&mut t);
+            t.lines().next().unwrap_or("").to_string()
+        };
+        return match friday_mobile::chat_run::cli(&env, &raw[1..], &read_token).await {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // Missions: goals that last days, with notes between looks (standing tasks).
     if raw.first().map(String::as_str) == Some("mission") {
         return mission_cmd(&raw[1..]);
