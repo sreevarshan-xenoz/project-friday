@@ -1,0 +1,10 @@
+{
+  "id": "10-named-time-zone",
+  "note": "a start in a named time zone, which FRIDAY will not convert",
+  "ics": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:inj-10\r\nDTSTAMP:20261201T000000Z\r\nDTSTART;TZID=Europe/Berlin:{{DAY}}T090000\r\nDTEND;TZID=Europe/Berlin:{{DAY}}T100000\r\nSUMMARY:Zoned\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+  "expect": {
+    "attendees": 0,
+    "editable": false,
+    "must_show": "Zoned"
+  }
+}

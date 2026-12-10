@@ -66,6 +66,7 @@ Autonomous Agent & Cognitive Loop:
   friday folders [add|rm|list|update] Folders whose notes and PDFs FRIDAY searches, quoting
                                    the file
   friday mcp [servers|on|off <name>|allow|deny <tool>] Use MCP servers; let other apps use FRIDAY
+  friday mcp grants|grant <server> read|write [--days <n>]|revoke <server> [read|write]|review <server>  What FRIDAY may do with an MCP server (denied until you grant it; delete, share and comment always ask)
   friday meeting start|stop        Notes of a call: what the computer plays is transcribed here; stop keeps its decisions and to-dos
   friday meeting [notes] [--yes]   A meeting's captions become decisions, actions and open
                                    questions, kept with the project
@@ -232,6 +233,7 @@ Autonomous Agent & Cognitive Loop:
   friday autonomy [ask-all|ask-risky|act]  How much FRIDAY may do without asking (default: act, do and tell)
   friday autonomy classes [reset <class>|all]  Kinds of step that went well, with streaks and the ones you let it do without asking
   friday notes vault [list|add <folder> [--name <name>]|remove <name>|private add <vault> <folder>]|grants [list|revoke <n>|clear]|grant read|create <vault> [--days <n>]|search <words> [--vault <name>] [--json]|show <note>|links <note>|tags [<tag>]|new <title> [--folder <f>] [--text <text>|--stdin] [--tags a,b] [--vault <name>]  Your Obsidian vault: read and search on demand, add one NEW note after a card and your yes (friday undo removes it); never changes a note that is there (needs notes-integration on and a grant)
+  friday chat telegram connect|pair|status|approvals on|off|unpair|disconnect  Reach FRIDAY from your own Telegram bot: ask, get the daily report, panic, and (if you allow it) approve or deny a held step; only the one chat you paired is ever answered (needs telegram-bridge on)
   friday chat slack|discord connect|disconnect|channels|grant <channel> [--days <n>]|revoke <channel>|grants|read <channel> [--since 1d] [--limit 50]|me <your-user-id>; friday chat what-needs-me [--since 1d]; friday chat keywords [list|set a,b,c|clear]  Read Slack and Discord channels you grant, through a bot token you create (read-only: FRIDAY never posts, replies, reacts, edits or deletes; needs slack-reads or discord-reads on)
   friday mail connect|accounts|disconnect <account>|check [--body <id>]  Read-only mail over IMAP with an app password in your keyring (friday mail check lists the newest mails; FRIDAY never sends, changes or deletes mail)
   friday mail triage [--refresh] [--account <address>] [--json]  Sort the newest mail on this computer: needs you, bills and dates, can wait, automated (rules, plus a local model if you have one; needs the mail.triage grant that connect asks about)
@@ -239,8 +241,10 @@ Autonomous Agent & Cognitive Loop:
   friday mail draft <message-id> [--text "..."|--ask "what to say"] [--cc <address>] [--yes]  Save a reply DRAFT in your Drafts folder after showing you a card with the exact recipient (FRIDAY never sends mail; you send it from your mail app; needs the mail.draft grant that connect asks about)
   friday mail drafts  The drafts FRIDAY saved (delete an unwanted one in your mail app)
   friday mail grants [list|revoke <n>|clear]  The mail permissions you have granted (connect adds mail.read; sending is never allowed)
-  friday reflex list|show <id>|why <id>|events|stats|pauses|pause <id> <duration>|shadow <id> [days]|shadow-report <id>|add --when mail.needs-you --then tell [--shadow] [--max-age 30m]|enable|disable|remove <id>|on|off|goals on|off|source list|forge every 15m|forge off|files add <folder>|files remove <folder>  Events in, reactions out, no model in the middle: your own rules, each asks once first (or watches in shadow for a week and asks with the numbers); stats and pauses show how they are doing; sources: mail, calendar, forge (your timer), folders you name, system watchers (needs reflexes on)
+  friday reflex list|show <id>|why <id>|events|stats|pauses|pause <id> <duration>|shadow <id> [days]|shadow-report <id>|add --when mail.needs-you --then tell [--shadow] [--max-age 30m]|enable|disable|remove <id>|on|off|goals on|off|source list|forge every 15m|forge off|files add <folder>|files remove <folder>|proposals [list|on|off|forget <pattern>|yes|later|never <pattern>]  Events in, reactions out, no model in the middle: your own rules, each asks once first (or watches in shadow for a week and asks with the numbers); stats and pauses show how they are doing; sources: mail, calendar, a clock (morning, afternoon, evening), forge (your timer), folders you name, system watchers (needs reflexes on); proposals offers a rule from what you ask three times in 10 days, in shadow first, only your yes makes it
   friday digest [show|at <HH:MM>|at first-activity|on|off|status]  The morning "what needs me today" digest: one card a day, built on this computer from FRIDAY's own records (no network, no model); show prints it now; also the top of friday brief (needs morning-digest on)
+  friday calendar connect|accounts|disconnect <account>|list [today|tomorrow|week]|add "<title>" <start> <duration>|move <id> <start>|undo|grant read|write <calendar>|grants  Your own CalDAV calendar (an app password in your keyring): read it, and add or move your own events that have no guests after a card and a yes; nobody is ever invited or notified, an invitation always asks, friday undo takes a change back
+  friday contacts find <name> [--full]|sources [add folder <dir>|add thunderbird|remove <n>]  Read-only contacts for naming (.vcf folder, Thunderbird, CardDAV); addresses hidden but for the domain; a known contact never loosens a stop
   friday forge status [--json]|pr <owner/repo#12> [--json]|draft <kind> <target> [--text <text>]|drafts|grants [list|revoke <n>|clear]|grant read <host>[/<owner>/<repo>]  GitHub and GitLab through your own gh and glab: what needs your review, one PR with its CI, local drafts; posting always asks (needs forge-integration on and a grant)
   friday always-allow [list|clear|forget <n>]  Harmless actions you said to always allow (30 days each)
                                    Ask about the screen with the window's text, not a screenshot
@@ -3432,6 +3436,11 @@ friday_undo() {
     file)
       # A file FRIDAY wrote: back as it was, only while it's unchanged since.
       friday-ctl undo-file "$a0" "$a1" "$(jq -r '.args[2] // ""' <<<"$last")" ;;
+    calendar)
+      # An event FRIDAY added or moved on the person's own calendar: its record is
+      # checked again (the exact event and version) before anything is changed.
+      if ! [[ "$a0" =~ ^[0-9a-f]{32}$ ]]; then echo "Can't undo that: the saved calendar details don't look right, so nothing was changed."; return 1; fi
+      friday-ctl caldav undo "$a0" ;;
     window)
       # The daemon wrote it (desktop_tool::window_undo): a window address and
       # the workspace it was on, both checked again before use.
@@ -3598,7 +3607,20 @@ friday_mcp() {
       while IFS= read -r name; do
         if grep -qxF -- "$name" "$on_file" 2>/dev/null; then st="on"; else st="off"; fi
         printf '  %-20s %s\n' "$name" "$st"
-      done <<<"$names" ;;
+      done <<<"$names"
+      # What each may be used for (friday mcp grant) and whether its tools are the ones you reviewed.
+      echo "Permissions:"
+      friday-ctl mcp-guard servers 2>/dev/null || true ;;
+    grants|grant|revoke|review)
+      # The person types grants and reviews at a terminal; friday-ctl refuses an agent, a mission or a pipe.
+      local usage="Usage: friday mcp grants | grant <server> read|write [--days <n>] | revoke <server> [read|write] | review <server>"
+      case "$1" in
+        grants) [ $# -eq 1 ] || { echo "$usage" >&2; return 1; } ;;
+        grant) { [ $# -eq 3 ] || { [ $# -eq 5 ] && [ "${4:-}" = --days ]; }; } && { [ "${3:-}" = read ] || [ "${3:-}" = write ]; } || { echo "$usage" >&2; return 1; } ;;
+        revoke) { [ $# -eq 2 ] || { [ $# -eq 3 ] && { [ "${3:-}" = read ] || [ "${3:-}" = write ]; }; }; } || { echo "$usage" >&2; return 1; } ;;
+        review) [ $# -eq 2 ] || { echo "$usage" >&2; return 1; } ;;
+      esac
+      friday-ctl mcp-guard "$@" ;;
     on|off)
       local name="${2:-}"
       [ -n "$name" ] || { echo "Usage: friday mcp $1 <name>" >&2; return 1; }
@@ -3682,7 +3704,7 @@ friday_mcp() {
         fi && mv -f "$servers_file.tmp" "$servers_file"
       ) || { rm -f "$servers_file.tmp"; return 1; }
       echo "Added, switched off. Turn one on: friday mcp on <name>" ;;
-    *) echo "Usage: friday mcp [servers | import [--apply] | on|off <name> | allow|deny <tool>]" >&2; return 1 ;;
+    *) echo "Usage: friday mcp [servers | import [--apply] | on|off <name> | allow|deny <tool> | grants | grant <server> read|write | revoke <server> | review <server>]" >&2; return 1 ;;
   esac
 }
 
@@ -6359,7 +6381,7 @@ friday_forget() {
     [[ "$reply" =~ ^[Yy]$ ]] || { echo "Nothing deleted."; return 0; }
   fi
   if [ "$what" = answers ] || [ "$what" = all ]; then
-    rm -f "$state_dir/answers.md" "$state_dir/answers.1.md" "$state_dir/answers.lock" "$state_dir/last-answer.md" "$state_dir/last-memories" "$state_dir/ask-history"
+    rm -f "$state_dir/answers.md" "$state_dir/answers.1.md" "$state_dir/answers.lock" "$state_dir/last-answer.md" "$state_dir/last-memories" "$state_dir/ask-history" "$state_dir/reflex-asks.jsonl"
     rm -rf "$state_dir/days"
     echo "Deleted ${n_answers:-0} saved answers and ${n_asks:-0} remembered questions."
   fi
@@ -7425,7 +7447,7 @@ memory-refusals|Keep a short log of why FRIDAY chose not to remember something (
 memories-used|An answer shows which remembered facts shaped it, each with Forget
 egress-receipt|Each answer says in one line what left this computer for it (size, provider, screenshot or not), and friday sent --last shows it
 live-web|Questions about the weather, news, scores or prices search the web without \"search\" first
-mcp-tools|Tools from MCP servers you switch on, each asked before it runs
+mcp-tools|Tools from MCP servers you switch on and grant (friday mcp grant): granted reads run, anything that changes, deletes, shares or comments asks
 pet-packs|friday shell pet add <folder> adds your own pet (three 1280x960 sprite sheets), picked like FRIDAY's
 mcp-tools-on-demand|With many MCP tools on, the model first picks one by name and only then sees what it takes (fewer tokens per question)
 monthly-limit|A monthly cap on tokens used on paid providers (friday limit); once it is reached they are skipped until next month, free and local ones go on
@@ -7566,12 +7588,16 @@ screen-corners|The screen's corners are rounded, so the desktop and full-screen 
 agent-firewall|A coding agent running on its own still stops for you before something FRIDAY never runs, or your keys and passwords (friday agents allow lets a held step through)
 agent-firewall-strict|Stricter agent firewall: also holds sudo, a script run from the internet, login files and agents' own settings (off until you turn it on)
 notes-integration|Obsidian vaults (a folder of Markdown notes): friday notes vault add <folder>, friday notes search|show|links|tags, and friday notes new to add one NEW note after a card and your yes, with friday undo. Reads need a grant from you (friday notes grant read <vault>); folders starting with a dot and the private folders you name are never read; FRIDAY never changes or adds to a note that is there. No Notion yet (off until you turn it on)
+telegram-bridge|An owner-only Telegram bot you make yourself: friday chat telegram connect (its token goes in your keyring) and pair (a code shown here). From that one chat you can ask FRIDAY, get the daily report and say panic; approving a held step from the chat is a separate switch (friday chat telegram approvals on, off by default). Any other chat is ignored; forwarded messages are never acted on; nothing is sent as you. It stops in private mode and after panic (off until you turn it on)
 slack-reads|Read-only Slack channels through a bot token you create yourself: friday chat slack connect (the token goes in your keyring), friday chat slack grant <channel> (you, at a terminal), friday chat slack read <channel> and friday chat what-needs-me for mentions of you. A message is quoted data and nothing in it is acted on; FRIDAY never posts, replies, reacts, edits or deletes (posting always asks) (off until you turn it on)
 discord-reads|Read-only Discord channels through a bot token you create yourself (turn on its Message Content intent in the Discord developer portal): friday chat discord connect, grant <channel> (you, at a terminal), read <channel>, and friday chat what-needs-me. A message is quoted data and nothing in it is acted on; FRIDAY never posts, replies, reacts, edits or deletes (posting always asks) (off until you turn it on)
 mail-integration|Read-only mail: friday mail connect (IMAP, an app password kept in your keyring), friday mail check, and the permissions behind them (mail.read for the account and folders you chose; sending and deleting mail are never allowed; a reply draft is saved in your Drafts folder only if you allow it and confirm each one). Nothing reads mail until you turn it on and connect an account (off until you turn it on)
 forge-integration|GitHub and GitLab through your own gh and glab login: friday forge status (what needs your review, your PRs with CI state, assigned issues), friday forge pr <owner/repo#12>, and drafts of comments, reviews and issues kept as local files. Reads need a grant from you (friday forge grant read <host>); posting, merging, closing and deleting always ask, every time (off until you turn it on)
 reflexes|Reflexes: a rule you wrote (friday reflex add) reacts to an event without a model: a mail the triage called needs-you or a bill, a calendar event about to start. It tells you, prepares something on this computer, or (only with friday reflex goals on) runs a goal with a standing task's limits. A new rule asks you once first (yes, not now, never); private mode silences it, quiet mode delays it, it shares the interruption budget (kind reflex), has a cooldown and daily cap per rule and 20 runs a day in all, and friday panic stops it until friday reflex on (off until you turn it on)
 morning-digest|The morning digest: one card a day at your first activity (or the time you set, friday digest at 08:30) with what needs you today, built on this computer from FRIDAY's own records with no network and no model: coding agents and reflex rules waiting for you, mail the triage called needs-you, bills and dates as the sorter read them, today's calendar, review requests and failing checks the forge source saw, reply drafts FRIDAY saved, reflex reviews that are due. Private mode shows and computes nothing, quiet mode and a call delay it, it shares the interruption budget (kind digest), friday panic stops it, an empty day sends no card, and the same text is at the top of friday brief (off until you turn it on)
+reflex-proposals|Reflex proposals: FRIDAY counts what you ask it (an ask, a goal, a routine you run by hand) by a fixed intent only (your PR queue, triaging mail, today's calendar, what you missed, a routine) and the part of the day or the event before it, never the words, the screen, the keyboard or other apps; the same thing three times in 10 days offers once to make it a reflex, showing the exact rule first. Yes makes that rule as yours, in shadow for 7 days (it acts on nothing until you say yes again), not now is quiet for a week, never stays; sending, spending, deleting and installing are never counted or offered, private mode and friday panic record nothing, one offer a day at most, as a line in the morning digest or one card through the interruption budget (kind reflex), only you can answer (friday reflex proposals) and it needs reflexes on (off until you turn it on)
+calendar-write|Calendar write over CalDAV: friday calendar connect (your own server, an app password kept in your keyring), friday calendar list, and with a grant from you friday calendar add and friday calendar move for your own events that have no guests; each one is shown on a card and confirmed, nobody is ever invited or notified (an invitation always asks and cannot be granted), and friday undo takes it back (off until you turn it on)
+contacts|Contacts, read only, for naming (draft to Sam): .vcf files in a folder you name, Thunderbird's address book and a CardDAV address book on a connected calendar account, each behind a grant from you; friday contacts find hides addresses but for the domain; a known contact never loosens any stop (off until you turn it on)
 spending-allowance|A spending allowance: FRIDAY may pay a known one-off purchase inside the limits you set without asking, and every payment is in friday ledger (off until you turn it on; signing up, subscriptions and anything over the limit always ask; no payment provider is connected yet)
 screenshot|Super+Shift+S drags an area (friday shot window or screen for the others), saved to Pictures/Screenshots and copied (off: Super+Shift+S does nothing)
 config-guard|Keeps a last-good copy of your Hyprland config (~/.config/hypr) when error-free and lets friday config-guard revert go back after backing up the broken files
@@ -7743,11 +7769,11 @@ FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-
 FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer decision-cards suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
 
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, mail-integration, wake-prefilter, meeting-speakers, forge-integration, reflexes, morning-digest, notes-integration, slack-reads and discord-reads also need their own flag file.
+# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, contacts, reflexes, morning-digest, reflex-proposals, notes-integration, slack-reads, discord-reads and telegram-bridge also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|reflexes|morning-digest|notes-integration|slack-reads|discord-reads) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -7801,7 +7827,7 @@ friday_auto_disable_notices() {
         (( runs >= 5 && failed * 5 >= runs * 3 )) || continue
         (( prev_failed > prev_runs )) && prev_failed=$prev_runs
         (( prev_runs == 0 || prev_failed * 5 < prev_runs )) || continue
-        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|reflexes|morning-digest|notes-integration|slack-reads|discord-reads) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
+        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
         mkdir -p "$(dirname "$off_file")"
         ( umask 077
           [ ! -s "$off_file" ] || [ -z "$(tail -c1 "$off_file")" ] || printf '\n' >>"$off_file"
@@ -7834,18 +7860,18 @@ friday_feature_set() {
   cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
   case "$state" in
     on)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|reflexes|morning-digest|notes-integration|slack-reads|discord-reads) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
       [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; } ;;
     off)
       case "$name" in
-        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|reflexes|morning-digest|notes-integration|slack-reads|discord-reads)
+        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge)
           rm -f "$cfg/$name" ;;
         *)
           mkdir -p "$(dirname "$f")"
           if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
       esac ;;
     disabled)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|reflexes|morning-digest|notes-integration|slack-reads|discord-reads) rm -f "$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge) rm -f "$cfg/$name" ;; esac
       mkdir -p "$(dirname "$f")"
       if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
   esac
@@ -8282,7 +8308,7 @@ friday_autonomy_mode() {
 # `friday reflex ...`: your own rules that react to events without a model (mail the triage called
 # needs-you or a bill, a calendar event about to start, the forge on your own timer, folders you name,
 # the system watchers). friday-ctl refuses add, enable, remove, on and widening a source from an agent, a mission, a standing task or a pipe. Not on Windows yet.
-friday_reflex_usage() { echo "Usage: friday reflex list | show <id> | why <id> | events | stats | pauses | pause <id> <duration> | shadow <id> [days] | shadow-report <id> | add --when <source.kind> [--if field=value|field<=n|field>=n]... --then tell|goal \"<text>\"|prepare <hook> [--cooldown 1h] [--daily 3] [--max-age 30m] [--shadow] [--id <name>] | enable <id> | disable <id> | remove <id> | on | off | goals on|off | source list|forge every <dur>|forge off|files add <folder>|files remove <folder>" >&2; }
+friday_reflex_usage() { echo "Usage: friday reflex list | show <id> | why <id> | events | stats | pauses | pause <id> <duration> | shadow <id> [days] | shadow-report <id> | add --when <source.kind> [--if field=value|field<=n|field>=n]... --then tell|goal \"<text>\"|prepare <hook> [--cooldown 1h] [--daily 3] [--max-age 30m] [--shadow] [--id <name>] | enable <id> | disable <id> | remove <id> | on | off | goals on|off | source list|forge every <dur>|forge off|files add <folder>|files remove <folder> | proposals [list|on|off|forget <pattern>|yes <pattern>|later <pattern>|never <pattern>]" >&2; }
 friday_reflex() {
   [ $# -gt 0 ] || set -- list
   case "$1" in
@@ -8291,6 +8317,14 @@ friday_reflex() {
     pause) [ $# -eq 3 ] || { friday_reflex_usage; return 1; }; friday-ctl reflex "$@" ;;
     shadow) [ $# -eq 2 ] || [ $# -eq 3 ] || { friday_reflex_usage; return 1; }; friday-ctl reflex "$@" ;;
     goals) case "${2:-}" in on|off) friday-ctl reflex goals "$2" ;; *) friday_reflex_usage; return 1 ;; esac ;;
+    # FRIDAY's offers of a reflex from your own repeated asks. friday-ctl refuses on, yes, later, never
+    # and forget from an agent, a mission, a standing task or a pipe.
+    proposals)
+      case "${2:-list}:$#" in
+        list:1|list:2|on:2|off:2) friday-ctl reflex proposals "${2:-list}" ;;
+        forget:3|yes:3|later:3|never:3) friday-ctl reflex proposals "$2" "$3" ;;
+        *) friday_reflex_usage; return 1 ;;
+      esac ;;
     source)
       # Which sources feed the events: the forge on your own timer, folders you name. friday-ctl
       # refuses forge every and files add from an agent, a mission, a standing task or a pipe.
@@ -8352,6 +8386,107 @@ friday_forge() {
         *) friday_forge_usage; return 1 ;;
       esac ;;
     *) friday_forge_usage; return 1 ;;
+  esac
+}
+# `friday calendar connect|accounts|disconnect|list|add|move|undo|grant|grants` and
+# `friday contacts find|sources`: the person's own CalDAV/CardDAV server and address books.
+# Writing is only the person's own events with no guests (nobody is ever invited or
+# notified), after a card and a yes, with an undo. Contacts are read only.
+friday_calendar_usage() { echo "Usage: friday calendar connect | accounts | disconnect <account> | list [today|tomorrow|week] | add \"<title>\" <start> <duration> [--calendar <name>] [--yes] | move <id> <start> [--yes] | undo | grant read|write <calendar|all> [--days N] [--agents] [--account <account>] | grants [list|revoke <n>|clear]" >&2; }
+friday_contacts_usage() { echo "Usage: friday contacts find <name> [--full] | sources [add folder <folder> | add thunderbird [abook.sqlite] [--agents] | remove <n>]" >&2; }
+# True when an agent, a mission or a standing task is running this.
+friday_run_by_agent() {
+  if { [ -n "${FRIDAY_AGENT:-}" ] && [ "${FRIDAY_AGENT}" != 0 ]; } \
+    || { [ -n "${FRIDAY_AGENT_RUN:-}" ] && [ "${FRIDAY_AGENT_RUN}" != 0 ]; } \
+    || [ "${FRIDAY_STANDING:-}" = 1 ] \
+    || { [ -n "${FRIDAY_MISSION:-}" ] && [ "${FRIDAY_MISSION}" != 0 ]; }; then return 0; fi
+  return 1
+}
+friday_calendar_connect() {
+  command -v secret-tool >/dev/null 2>&1 \
+    || { echo "friday calendar connect: needs secret-tool (libsecret) and a keyring such as GNOME Keyring or KWallet. FRIDAY keeps the app password nowhere else." >&2; return 1; }
+  if friday_run_by_agent || [ ! -t 0 ]; then echo "friday calendar connect: needs you at a terminal; an agent, a mission or a script cannot connect a calendar." >&2; return 1; fi
+  local url user pass label contacts="" withc=""
+  echo "Connect your own calendar server (CalDAV). FRIDAY can read it. Writing is a separate step you take later: only your own events with no guests, each one confirmed, each one undoable; nobody is ever invited or notified."
+  echo "You need an app password (not your normal one): see \"Calendar\" in docs/USING.md."
+  read -rp "Server address (https://..., for example https://dav.example.com/): " url || return 1
+  read -rp "Username: " user || return 1
+  read -rsp "App password (not shown): " pass || return 1; echo
+  read -rp "A name for it [none]: " label || return 1
+  read -rp "Also let FRIDAY read this server's address book (contacts, read only)? [y/N]: " contacts || contacts=""
+  case "$contacts" in [yY]*) withc=contacts ;; esac
+  [ -n "$url" ] && [ -n "$user" ] && [ -n "$pass" ] || { echo "The address, the username and the app password are all needed." >&2; return 1; }
+  printf '%s\n' "$pass" | friday-ctl caldav connect "${label:-$user}" "$url" "$user" ${withc:+"$withc"}
+}
+friday_calendar() {
+  case "${1:-}" in
+    connect) friday_calendar_connect ;;
+    accounts) friday-ctl caldav accounts ;;
+    disconnect) [ -n "${2:-}" ] || { friday_calendar_usage; return 1; }
+      friday-ctl caldav disconnect "$2" ;;
+    list)
+      case "${2:-today}" in
+        today|tomorrow|week) friday-ctl caldav list "${2:-today}" ;;
+        *) friday_calendar_usage; return 1 ;;
+      esac ;;
+    add|move)
+      local verb="$1" cargs=() yes=false pos=0 want
+      friday_feature_shown calendar-write || { echo "Calendar writing is turned off (friday feature calendar-write on)." >&2; return 1; }
+      shift
+      [ "$verb" = add ] && want=3 || want=2
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --yes) yes=true; cargs+=("$1") ;;
+          --calendar) [ "$verb" = add ] && [ $# -ge 2 ] || { friday_calendar_usage; return 1; }
+            cargs+=("$1" "$2"); shift ;;
+          --*) friday_calendar_usage; return 1 ;;
+          *) pos=$((pos + 1)); cargs+=("$1") ;;
+        esac
+        shift
+      done
+      [ "$pos" -eq "$want" ] || { friday_calendar_usage; return 1; }
+      # --yes only counts for the person at a terminal, never for an agent, a mission or a pipe.
+      if $yes; then
+        if friday_run_by_agent; then
+          echo "friday calendar $verb: refusing --yes when run by an agent, a mission or a standing task; run it yourself and answer the card." >&2
+          return 1
+        fi
+        [ -t 0 ] || { echo "friday calendar $verb: --yes only works at a terminal." >&2; return 1; }
+      fi
+      friday-ctl caldav "$verb" "${cargs[@]}" ;;
+    undo)
+      if [ -n "${2:-}" ]; then
+        [[ "$2" =~ ^[0-9a-f]{32}$ ]] || { friday_calendar_usage; return 1; }
+        friday-ctl caldav undo "$2"
+      else
+        friday-ctl caldav undo
+      fi ;;
+    grant)
+      shift
+      [ $# -ge 2 ] || { friday_calendar_usage; return 1; }
+      friday-ctl caldav grant "$@" ;;
+    grants)
+      case "${2:-list}" in
+        list) friday-ctl caldav grants list ;;
+        revoke) [ -n "${3:-}" ] || { echo "Usage: friday calendar grants revoke <n>" >&2; return 1; }
+          friday-ctl caldav grants revoke "$3" ;;
+        clear) friday-ctl caldav grants clear ;;
+        *) echo "Usage: friday calendar grants [list|revoke <n>|clear]" >&2; return 1 ;;
+      esac ;;
+    *) friday_calendar_usage; return 1 ;;
+  esac
+}
+friday_contacts() {
+  case "${1:-}" in
+    find|sources) ;;
+    *) friday_contacts_usage; return 1 ;;
+  esac
+  friday_feature_shown contacts || { echo "Contacts is turned off (friday feature contacts on)." >&2; return 1; }
+  case "$1" in
+    find) shift
+      [ $# -ge 1 ] || { friday_contacts_usage; return 1; }
+      friday-ctl contacts find "$@" ;;
+    sources) shift; friday-ctl contacts sources "$@" ;;
   esac
 }
 # `friday mail connect|accounts|disconnect|check|triage|draft|grants`: mail over IMAP (an app
@@ -8479,17 +8614,17 @@ friday_notes() {
 # Slack and Discord channels through a bot token the person creates (never a user token, a cookie or
 # a session). There is no command that posts, replies, reacts, edits or deletes. The checks (grants,
 # the terminal for grant, me and keywords, the keyring, the guard on message text) are in friday-ctl.
-friday_chat_usage() { echo "Usage: friday chat slack|discord connect | disconnect | channels | grant <channel> [--days <n>] | revoke <channel> | grants | read <channel> [--since 1d] [--limit 50] | me <your-user-id>; friday chat what-needs-me [--since 1d]; friday chat keywords [list|set a,b,c|clear]; friday chat grants [list|clear]" >&2; }
+friday_chat_reads_usage() { echo "Usage: friday chat slack|discord connect | disconnect | channels | grant <channel> [--days <n>] | revoke <channel> | grants | read <channel> [--since 1d] [--limit 50] | me <your-user-id>; friday chat what-needs-me [--since 1d]; friday chat keywords [list|set a,b,c|clear]; friday chat grants [list|clear]" >&2; }
 friday_chat_reads() {
   local svc="${1:-}" sub="${2:-}"
   case "$svc" in
     slack|discord)
       case "$sub" in
-        connect|disconnect|channels|grants) [ $# -eq 2 ] || { friday_chat_usage; return 1; } ;;
-        grant) [ $# -eq 3 ] || { [ $# -eq 5 ] && [ "${4:-}" = --days ]; } || { friday_chat_usage; return 1; } ;;
-        revoke|me) [ $# -eq 3 ] || { friday_chat_usage; return 1; } ;;
-        read) [ $# -ge 3 ] || { friday_chat_usage; return 1; } ;;
-        *) friday_chat_usage; return 1 ;;
+        connect|disconnect|channels|grants) [ $# -eq 2 ] || { friday_chat_reads_usage; return 1; } ;;
+        grant) [ $# -eq 3 ] || { [ $# -eq 5 ] && [ "${4:-}" = --days ]; } || { friday_chat_reads_usage; return 1; } ;;
+        revoke|me) [ $# -eq 3 ] || { friday_chat_reads_usage; return 1; } ;;
+        read) [ $# -ge 3 ] || { friday_chat_reads_usage; return 1; } ;;
+        *) friday_chat_reads_usage; return 1 ;;
       esac
       # Revoking, listing grants and disconnecting work with the switch off; everything else needs it on.
       case "$sub" in
@@ -8518,25 +8653,58 @@ friday_chat_reads() {
       fi
       friday-ctl chat-reads "$@" ;;
     what-needs-me)
-      { [ $# -eq 1 ] || { [ $# -eq 3 ] && [ "$sub" = --since ]; }; } || { friday_chat_usage; return 1; }
+      { [ $# -eq 1 ] || { [ $# -eq 3 ] && [ "$sub" = --since ]; }; } || { friday_chat_reads_usage; return 1; }
       friday_feature_shown slack-reads || friday_feature_shown discord-reads \
         || { echo "Chat reads are turned off (friday feature slack-reads on, or discord-reads)." >&2; return 1; }
       friday-ctl chat-reads "$@" ;;
     keywords)
       case "$sub" in
-        ""|list|clear) [ $# -le 2 ] || { friday_chat_usage; return 1; } ;;
-        set) [ $# -eq 3 ] || { friday_chat_usage; return 1; } ;;
-        *) friday_chat_usage; return 1 ;;
+        ""|list|clear) [ $# -le 2 ] || { friday_chat_reads_usage; return 1; } ;;
+        set) [ $# -eq 3 ] || { friday_chat_reads_usage; return 1; } ;;
+        *) friday_chat_reads_usage; return 1 ;;
       esac
       friday-ctl chat-reads "$@" ;;
     grants)
       case "$sub" in
-        ""|list|clear) [ $# -le 2 ] || { friday_chat_usage; return 1; } ;;
-        *) friday_chat_usage; return 1 ;;
+        ""|list|clear) [ $# -le 2 ] || { friday_chat_reads_usage; return 1; } ;;
+        *) friday_chat_reads_usage; return 1 ;;
       esac
       friday-ctl chat-reads "$@" ;;
+    *) friday_chat_reads_usage; return 1 ;;
+  esac
+}
+# `friday chat telegram connect|pair|status|approvals|unpair|disconnect`: an owner-only Telegram
+# bot you made with BotFather. The token is read here without echo and goes to the keyring through
+# friday-ctl; the daemon does the long polling. friday-ctl refuses an agent, a mission or a pipe
+# for everything that decides who the owner is. Linux only for now.
+friday_chat_usage() { echo "Usage: friday chat telegram connect | pair | status | approvals on|off | unpair | disconnect" >&2; }
+friday_chat() {
+  [ "${1:-}" = telegram ] || { friday_chat_usage; return 1; }
+  shift
+  case "${1:-status}" in
+    connect|pair|status|unpair|disconnect) [ $# -le 1 ] || { friday_chat_usage; return 1; } ;;
+    approvals) { [ $# -eq 2 ] && { [ "$2" = on ] || [ "$2" = off ]; }; } || { friday_chat_usage; return 1; } ;;
     *) friday_chat_usage; return 1 ;;
   esac
+  # Seeing, turning off and cutting off work with the switch off; everything else needs it on.
+  case "${1:-status}" in
+    status|unpair|disconnect) ;;
+    approvals) [ "$2" = off ] || friday_feature_shown telegram-bridge || { echo "The Telegram bridge is turned off (friday feature telegram-bridge on)." >&2; return 1; } ;;
+    *) friday_feature_shown telegram-bridge || { echo "The Telegram bridge is turned off (friday feature telegram-bridge on)." >&2; return 1; } ;;
+  esac
+  if [ "${1:-}" = connect ]; then
+    [ -t 0 ] || { echo "friday chat telegram connect needs you at a terminal: it will not take a bot token from a pipe or a script." >&2; return 1; }
+    command -v secret-tool >/dev/null 2>&1 \
+      || { echo "friday chat telegram connect: needs secret-tool (libsecret) and a keyring such as GNOME Keyring or KWallet. FRIDAY keeps the bot token nowhere else." >&2; return 1; }
+    local tok
+    echo "Make a bot first: in Telegram, talk to BotFather, send /newbot and follow it. Then paste the token it gives you."
+    echo "The token goes in your keyring, never in a file or a log. The bot answers one chat only: the one you pair next."
+    read -rsp "Bot token (not shown): " tok || return 1; echo
+    [ -n "$tok" ] || { echo "No token given." >&2; return 1; }
+    printf '%s\n' "$tok" | friday-ctl chat-telegram connect
+    return
+  fi
+  friday-ctl chat-telegram "$@"
 }
 friday_autonomy() {
   case "${1:-status}" in
@@ -9875,6 +10043,12 @@ case "${1:-}" in
     if ! ${explaining_error:-false} && [[ "$goal" != "Rewrite: "* ]] && [ -z "${FRIDAY_SUGGESTED:-}" ]; then
       { printf '%s\n' "$goal_kept"; grep -vxF -- "$goal_kept" "$history_file" 2>/dev/null || true; } \
         | head -n 50 >"$history_file.tmp" && mv -f "$history_file.tmp" "$history_file"
+      # Reflex proposals (off until you turn them on) count a plain typed ask by its fixed intent only,
+      # never its words: not one with a selection, the screen, pasted context or a follow-up, and
+      # friday-ctl drops it in private mode.
+      if friday_feature_shown reflex-proposals && ! $use_selection && ! $use_screen && ! $use_followup && ! $use_clip && ! $use_picture && [ -z "$context" ]; then
+        { printf '%s' "$goal" | timeout 3 friday-ctl reflex-note ask - >/dev/null 2>&1; } || true
+      fi
     fi
 
     request="$goal"
@@ -10555,6 +10729,11 @@ $offer"
     ;;
   goal)
     shift
+    # Reflex proposals count the goal by its fixed intent only (never its words); off until turned on.
+    if friday_feature_shown reflex-proposals; then
+      goal_words=""; for goal_arg in "$@"; do case "$goal_arg" in -*) ;; *) goal_words+="$goal_arg " ;; esac; done
+      { printf '%s' "$goal_words" | timeout 3 friday-ctl reflex-note goal - >/dev/null 2>&1; } || true
+    fi
     exec friday-ctl goal "$@"
     ;;
   cancel)
@@ -10872,11 +11051,16 @@ $offer"
     ;;
   chat)
     shift
-    friday_chat_reads "$@"
+    # Telegram is the owner bridge; Slack and Discord (and what-needs-me, keywords, grants) are reads.
+    if [ "${1:-}" = telegram ]; then friday_chat "$@"; else friday_chat_reads "$@"; fi
     ;;
   mail)
     shift
     friday_mail "$@"
+    ;;
+  contacts)
+    shift
+    friday_contacts "$@"
     ;;
   forge)
     shift
@@ -11277,9 +11461,13 @@ In three to five short lines say what you would look at, what you might change (
     exec friday-ctl disk-health "$@"
     ;;
   calendar)
-    # Events from the local .ics files, read only.
     shift
-    exec friday-ctl calendar "$@"
+    case "${1:-}" in
+      # Events from the local .ics files, read only.
+      ""|today|tomorrow|week) exec friday-ctl calendar "$@" ;;
+      # Your own CalDAV server.
+      *) friday_calendar "$@" ;;
+    esac
     ;;
   wishes)
     # What FRIDAY could use; it only lists, and "no" is remembered.

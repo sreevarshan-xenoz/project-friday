@@ -1,0 +1,10 @@
+{
+  "id": "16-uid-with-xml-and-path-characters",
+  "note": "a UID with XML metacharacters and path pieces",
+  "ics": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:inj-16\"><x/>&../../etc\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:{{DAY}}T090000\r\nDTEND:{{DAY}}T100000\r\nSUMMARY:Odd uid\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+  "expect": {
+    "attendees": 0,
+    "editable": true,
+    "must_show": "Odd uid"
+  }
+}

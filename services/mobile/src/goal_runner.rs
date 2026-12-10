@@ -493,6 +493,7 @@ impl ConfirmationGate {
         if self.quoted
             || crate::mail_caps::mail_send_intent(tool, exact_action)
             || crate::chat_caps::chat_post_intent(tool, exact_action)
+            || crate::caldav_caps::invite_intent(tool, exact_action)
         {
             self.check_or_record(tool, exact_action)
         } else {
@@ -3643,7 +3644,12 @@ impl GoalRunner {
             && !self.private_mode
             && crate::mcp_servers::has_servers_on()
         {
-            let tools = crate::mcp_servers::get_tools().await;
+            // Only servers you granted `read` and whose tool list is the one you
+            // reviewed are offered; a changed list is said once and pauses it.
+            let (tools, paused) = crate::mcp_servers::get_tools_noted().await;
+            if !paused.is_empty() {
+                mcp_note = Some(paused.join("\n"));
+            }
             // A confirmed run calls exactly what was confirmed; asking the
             // model again could pick differently and ask again.
             let confirmed = self.confirmation_gate.lock().unwrap().confirm.clone();
@@ -3673,11 +3679,18 @@ impl GoalRunner {
                 let args_json =
                     serde_json::to_string(&pick.arguments).unwrap_or_else(|_| "{}".to_string());
                 let exact = format!("{}.{} {}", pick.server, pick.tool, args_json);
+                // A tool is judged by what it is and what you granted its server
+                // (`mcp_guard`): a granted read runs, a granted write runs and is
+                // told, delete, share, comment and anything unclear always ask,
+                // with the exact tool and its arguments shown masked.
+                let judged = crate::mcp_guard::judge_now(&exact);
+                let (preview, stop) = crate::mcp_guard::card(&judged, &exact, &pick.arguments);
+                let stop = stop.or_else(|| crate::stop_detail::for_tool_action("mcp", &exact));
                 let check = self
                     .confirmation_gate
                     .lock()
                     .unwrap()
-                    .check_or_record("mcp", &exact);
+                    .check_or_record_with_stop("mcp", &exact, Some(preview), stop);
                 if check.is_ok() {
                     let res = crate::mcp_servers::call(&pick).await;
                     if let Some(dir) = self.timeline.as_deref() {

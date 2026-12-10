@@ -474,6 +474,84 @@ pub async fn forge_loop(state_dir: PathBuf, wake: Arc<tokio::sync::Notify>) {
     }
 }
 
+// ---- events: the clock --------------------------------------------------------
+
+/// The three parts of a day, with the local hour each one's event comes at. A
+/// rule that says "every morning" is one that waits for `clock day-part` with
+/// `part` equal to `morning`.
+pub const CLOCK_PARTS: [(&str, u32); 3] = [("morning", 9), ("afternoon", 14), ("evening", 19)];
+
+/// Wakes [`clock_loop`] (a rule was added or changed by another process).
+pub static CLOCK_WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// The next day-part event after `now`: when, and which part.
+pub fn next_part(now: i64) -> Option<(i64, &'static str)> {
+    use chrono::{Datelike, Duration as Days, Local, TimeZone};
+    let today = Local.timestamp_opt(now, 0).single()?.date_naive();
+    (0..3)
+        .flat_map(|d| CLOCK_PARTS.iter().map(move |p| (d, *p)))
+        .filter_map(|(d, (name, hour))| {
+            let day = today + Days::days(d);
+            let t = Local
+                .with_ymd_and_hms(day.year(), day.month(), day.day(), hour, 0, 0)
+                .single()?;
+            (t.timestamp() > now).then_some((t.timestamp(), name))
+        })
+        .min_by_key(|(t, _)| *t)
+}
+
+/// The `day-part` event for `part`, due at `due` and seen at `now`. Its key is
+/// the local date and the part, so each part of each day is one event.
+pub fn clock_event(part: &str, due: i64, now: i64) -> Option<Event> {
+    use chrono::{Local, TimeZone};
+    let day = Local.timestamp_opt(due, 0).single()?.format("%Y-%m-%d");
+    let mut fields = BTreeMap::new();
+    fields.insert("part".to_string(), Value::Text(part.to_string()));
+    Event::new(
+        "clock",
+        "day-part",
+        &format!("{day}-{part}"),
+        &reflex::summary_of(&format!("It is {part}")),
+        now.max(due),
+        fields,
+    )
+    .ok()?
+    .observed(due)
+    .ok()
+}
+
+/// Whether a rule that waits for the clock is there and could act.
+fn has_clock_rule(config_dir: &Path) -> bool {
+    reflex::load_rules(config_dir).rules.iter().any(|r| {
+        r.when.source == "clock" && !matches!(r.state, reflex::State::Off | reflex::State::Never)
+    })
+}
+
+/// The clock source: one sleep until the next part of the day, and only while
+/// reflexes are on and a rule waits for the clock. With none it sleeps until
+/// [`CLOCK_WAKE`]; it never polls.
+pub async fn clock_loop(state_dir: PathBuf) {
+    loop {
+        let config_dir = crate::features::config_dir();
+        let now = chrono::Local::now().timestamp();
+        let next = if crate::features::opt_in_on(reflex::FEATURE) && has_clock_rule(&config_dir) {
+            next_part(now)
+        } else {
+            None
+        };
+        let Some((due, part)) = next else {
+            CLOCK_WAKE.notified().await;
+            continue;
+        };
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs((due - now).max(1) as u64)) => {}
+            _ = CLOCK_WAKE.notified() => continue,
+        }
+        let seen = chrono::Local::now().timestamp();
+        crate::reflex_run::publish(&state_dir, clock_event(part, due, seen));
+    }
+}
+
 // ---- events: files ------------------------------------------------------------
 
 /// A size bucket: tiny under 100 KB, small under 10 MB, medium under 100 MB,
@@ -909,6 +987,72 @@ pub fn cli(env: &CliEnv, args: &[&str], person: bool) -> Result<String, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn local_at(d: u32, h: u32, m: u32) -> i64 {
+        use chrono::TimeZone;
+        chrono::Local
+            .with_ymd_and_hms(2026, 1, d, h, m, 0)
+            .single()
+            .unwrap()
+            .timestamp()
+    }
+
+    #[test]
+    fn the_clock_comes_three_times_a_day_and_each_part_of_each_day_is_one_event() {
+        let order = [
+            (local_at(12, 2, 0), local_at(12, 9, 0), "morning"),
+            (local_at(12, 9, 0), local_at(12, 14, 0), "afternoon"),
+            (local_at(12, 14, 0), local_at(12, 19, 0), "evening"),
+            (local_at(12, 19, 0), local_at(13, 9, 0), "morning"),
+            (local_at(12, 23, 59), local_at(13, 9, 0), "morning"),
+        ];
+        for (now, due, part) in order {
+            assert_eq!(next_part(now), Some((due, part)), "{now}");
+        }
+        let due = local_at(12, 9, 0);
+        let ev = clock_event("morning", due, due + 30).unwrap();
+        assert_eq!((ev.source(), ev.kind()), ("clock", "day-part"));
+        assert_eq!(ev.key(), "2026-01-12-morning");
+        assert_eq!(
+            ev.observed_at(),
+            due,
+            "it is as old as the moment it was due"
+        );
+        assert_ne!(
+            ev.key(),
+            clock_event("morning", local_at(13, 9, 0), local_at(13, 9, 1))
+                .unwrap()
+                .key()
+        );
+        assert!(
+            clock_event("noon", due, due).is_some(),
+            "the part is a free token, rules test it"
+        );
+    }
+
+    #[test]
+    fn the_clock_loop_has_something_to_wait_for_only_while_a_rule_waits_for_the_clock() {
+        let d = tmp("clock-rule");
+        assert!(!has_clock_rule(&d));
+        let mut r = reflex::Rule::new(
+            "c1",
+            reflex::When {
+                source: "clock".into(),
+                kind: "day-part".into(),
+                tests: vec![],
+            },
+            reflex::Then::Tell,
+            0,
+            1,
+        );
+        reflex::add_rule(&d, r.clone()).unwrap();
+        assert!(has_clock_rule(&d));
+        r.id = "c2".into();
+        r.state = reflex::State::Off;
+        let _ = std::fs::remove_file(d.join(reflex::RULES_FILE));
+        reflex::add_rule(&d, r).unwrap();
+        assert!(!has_clock_rule(&d), "an off rule needs no timer");
+    }
 
     const NOW: i64 = 1_800_000_000;
 

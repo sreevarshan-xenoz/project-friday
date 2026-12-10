@@ -195,6 +195,18 @@ pub fn for_tool_action(tool: &str, exact_action: &str) -> Option<StopDetail> {
             ],
         ));
     }
+    if crate::caldav_caps::invite_intent(tool, exact_action) {
+        return Some(StopDetail::new(
+            StopKind::Send,
+            ["Sends a calendar invitation as you"],
+        ));
+    }
+    if crate::caldav_caps::delete_intent(tool, exact_action) {
+        return Some(StopDetail::new(
+            StopKind::Delete,
+            ["Deletes a calendar event"],
+        ));
+    }
     match tool {
         "system" => for_system_action(exact_action),
         "filesystem.write" => {

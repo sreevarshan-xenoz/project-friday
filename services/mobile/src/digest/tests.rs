@@ -62,6 +62,7 @@ fn env<'a>(
         reflexes: true,
         slack: true,
         discord: true,
+        proposals: false,
         load_calendar: cal,
     }
 }
