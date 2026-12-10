@@ -87,6 +87,7 @@ page-watch not on Windows yet
 panic-key not on Windows yet
 pet-agents Linux desktop only (Hyprland, systemd, FRIDAY Shell or Arch)
 pet-eggs not on Windows yet
+pet-approvals not on Windows yet
 pet-etiquette not on Windows yet
 pet-life not on Windows yet
 pet-packs not on Windows yet

@@ -4107,7 +4107,28 @@ sleep 1; said=$(bash "$F" ask "yes" 2>&1; cat "$LOG" | tail -n 3); wait
 (NS_ANSWER= NS_DELAY=8 PD_ANSWER=none conf >"$W/conf.out") &
 sleep 1; bash "$F" ask "no thanks" >/dev/null 2>&1; bash "$F" ask "cancel" >/dev/null 2>&1; wait
 [[ "$(cat "$W/conf.out")" == cancel ]] && pass "confirm: \"cancel\" in the ask box cancels" || fail "confirm: typed cancel"
-[ ! -e "$HOME/.local/state/friday/confirm-pending" ] && pass "confirm: nothing is left waiting" || fail "confirm-pending left behind"
+[ ! -s "$HOME/.local/state/friday/confirm-pending" ] && pass "confirm: nothing is left waiting" || fail "confirm-pending left behind"
+# The desktop pet (pet-approvals) watches that file: it holds the wait folder, the
+# action as given, who waits and the kind of hard stop; it is emptied (never
+# removed, so a watch on it keeps working) when the question ends.
+CP="$HOME/.local/state/friday/confirm-pending"
+(NS_ANSWER= NS_DELAY=6 PD_ANSWER=none PATH="$CS:$PATH" friday_confirm "git push origin main" "" "" true send >"$W/conf.out") &
+sleep 1
+[[ "$(sed -n 2p "$CP")" == "git push origin main" && "$(sed -n 4p "$CP")" == send && "$(sed -n 3p "$CP")" =~ ^[0-9]+$ && -d "$(sed -n 1p "$CP")" ]] \
+  && pass "pet-approvals: a pending confirmation shows its folder, exact action, waiter and hard-stop kind" || fail "pet-approvals: the pending file ($(cat "$CP" 2>&1 | tr '\n' '|'))"
+cp -p "$CP" "$W/pending.keep"; ino=$(stat -c %i "$CP")
+bash "$F" confirm deny >/dev/null 2>&1; wait
+[[ "$(cat "$W/conf.out")" == cancel ]] && pass "pet-approvals: friday confirm deny cancels the waiting confirmation" || fail "pet-approvals: deny ($(cat "$W/conf.out"))"
+[[ -f "$CP" && ! -s "$CP" && "$(stat -c %i "$CP")" == "$ino" ]] && pass "pet-approvals: the pending file is emptied in place when it ends (the watch survives)" || fail "pet-approvals: the pending file was removed or replaced"
+bash "$F" confirm deny >/dev/null 2>&1 && fail "pet-approvals: deny with nothing waiting succeeds" || pass "pet-approvals: deny with nothing waiting fails (the pet drops the card)"
+contains "pet-approvals: deny says nothing is waiting" "$(bash "$F" confirm deny 2>&1)" "Nothing is waiting for your OK"
+bash "$F" confirm approve >/dev/null 2>&1 && fail "pet-approvals: friday confirm approve exists" || pass "pet-approvals: there is no approve command (the pet only denies)"
+(NS_ANSWER= NS_DELAY=4 PD_ANSWER=none PATH="$CS:$PATH" friday_confirm "rm -rf /tmp/x" "" "" true >"$W/conf.out") &
+sleep 1; [[ "$(sed -n 4p "$CP")" == delete ]] && pass "pet-approvals: the kind is worked out from the action when the daemon gave none" || fail "pet-approvals: no kind for rm ($(sed -n 4p "$CP"))"
+wait
+(NS_ANSWER= NS_DELAY=4 PD_ANSWER=none PATH="$CS:$PATH" friday_confirm "git status" "" "" true >"$W/conf.out") &
+sleep 1; [[ -z "$(sed -n 4p "$CP")" && "$(sed -n 2p "$CP")" == "git status" ]] && pass "pet-approvals: an action that is not a hard stop has an empty kind (the card says Asks first)" || fail "pet-approvals: kind for git status"
+wait
 # A pending file left by a killed confirmation doesn't take a later "yes".
 mkdir -p "$W/stale"; printf '%s\nrm -rf x\n%s\n' "$W/stale" 999999 >"$HOME/.local/state/friday/confirm-pending"
 : >"$LOG"; bash "$F" ask "yes"; sleep 0.3
@@ -5146,6 +5167,14 @@ if [[ -e "$VT/cfg/friday/pet-etiquette" ]]; then pass "pet-etiquette on writes t
 contains "pet-etiquette reads on" "$(fvt feature pet-etiquette status)" "pet-etiquette: on"
 fvt feature pet-etiquette off >/dev/null
 if [[ ! -e "$VT/cfg/friday/pet-etiquette" ]]; then pass "pet-etiquette off removes the flag file"; else fail "pet-etiquette off removes the flag file"; fi
+echo "pet-approvals (opt-in: the desktop pet holds a pending confirmation and can only deny it)"
+contains "pet-approvals starts off" "$(fvt feature pet-approvals status)" "pet-approvals: off"
+contains "pet-approvals is listed off" "$(fvt feature list)" "off  pet-approvals"
+fvt feature pet-approvals on >/dev/null
+if [[ -e "$VT/cfg/friday/pet-approvals" ]]; then pass "pet-approvals on writes the flag file the shell reads"; else fail "pet-approvals on writes the flag file the shell reads"; fi
+contains "pet-approvals reads on" "$(fvt feature pet-approvals status)" "pet-approvals: on"
+fvt feature pet-approvals off >/dev/null
+if [[ ! -e "$VT/cfg/friday/pet-approvals" ]]; then pass "pet-approvals off removes the flag file"; else fail "pet-approvals off removes the flag file"; fi
 echo "friday voice wake (the optional wake pre-filter)"
 contains "wake-prefilter starts off" "$(fvt feature wake-prefilter status)" "wake-prefilter: off"
 contains "wake-prefilter is listed off" "$(fvt feature list)" "off  wake-prefilter"
