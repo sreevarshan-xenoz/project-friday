@@ -664,7 +664,11 @@ struct Setup {
 }
 
 async fn setup(sort: bool) -> Setup {
-    let fake = tls_fake(Config::new(mailbox()), cert()).await;
+    setup_with(sort, mailbox()).await
+}
+
+async fn setup_with(sort: bool, mails: Vec<Msg>) -> Setup {
+    let fake = tls_fake(Config::new(mails), cert()).await;
     let (cfg, state, kc, pw) = (temp_dir(), temp_dir(), MemKeychain::default(), password());
     let env = Env {
         dir: &cfg,
@@ -980,4 +984,66 @@ async fn private_mode_a_hosted_engine_and_no_engine_keep_the_model_out() {
         assert!(out.contains("rules only"), "{name}: {out}");
         assert!(!out.contains("(local model)"), "{name}");
     }
+}
+
+// ---- the subscription list rides on the triage and nothing else ----
+
+fn subscription_mails() -> Vec<Msg> {
+    vec![
+        mk(
+            1,
+            "Billing <billing@shop.example.com>",
+            "Your Acme subscription receipt",
+            "You were charged $9.99 on 2026-11-14 for your Acme Plus subscription.",
+            &[],
+        ),
+        mk(
+            2,
+            "Acme <noreply@club.example.org>",
+            "Your club membership",
+            "Your club membership renews on December 14, 2026 for $119.00.",
+            &[],
+        ),
+        mk(
+            3,
+            "deals@promo.example.net",
+            "Premium for less",
+            "Premium is only $9.99/month for your first 3 months. Offer ends December 31, 2026.",
+            &[],
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn the_subscription_list_is_filled_by_the_triage_only_when_it_is_on() {
+    use friday_mobile::subscriptions as subs;
+    // Off by default: nothing is made.
+    let s = setup_with(true, subscription_mails()).await;
+    run::run(&run_env(&s, true, false, None), &Options::default())
+        .await
+        .unwrap();
+    assert!(!s.state.join(subs::FILE).exists(), "off: no file");
+
+    // On, but private mode: nothing is computed.
+    std::fs::write(s.cfg.join(subs::FEATURE), "").unwrap();
+    let o = Options {
+        refresh: true,
+        ..Options::default()
+    };
+    run::run(&run_env(&s, true, true, None), &o).await.unwrap();
+    assert!(!s.state.join(subs::FILE).exists(), "private mode: no file");
+
+    // On: the receipt and the renewal, not the promotion.
+    let out = run::run(&run_env(&s, true, false, None), &o).await.unwrap();
+    let items = subs::load(&s.state, NOW);
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert!(items.iter().any(|i| i.kind == subs::Kind::Charge
+        && i.domain == "shop.example.com"
+        && i.amount == Some((999, "USD".into()))));
+    assert!(items.iter().any(|i| i.kind == subs::Kind::Renewal
+        && i.domain == "club.example.org"
+        && i.on == chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap()));
+    assert!(out.contains("Subscription list: 2 item(s) added"), "{out}");
+    // Only the existing reads happened.
+    assert_only_reads(&s.fake.st.log());
 }

@@ -676,6 +676,7 @@ fn with_the_digest_on_the_offer_is_a_line_there_with_the_exact_rule_and_no_card(
         forge: false,
         reflexes: true,
         proposals: true,
+        subscriptions: false,
         load_calendar: load,
     };
     let d = crate::digest::build(&denv).expect("a digest");
@@ -725,6 +726,7 @@ fn the_digests_own_tick_makes_the_offer_when_it_builds_the_day() {
         forge: false,
         reflexes: true,
         proposals: true,
+        subscriptions: false,
         load_calendar: load,
     };
     // Built on the proposals' own gates: the real switch for `reflexes` here is

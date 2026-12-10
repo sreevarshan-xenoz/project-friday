@@ -8,7 +8,9 @@
 //! 1. waiting for you (a coding agent that stopped for you, a reflex rule that
 //!    still asks for its first yes);
 //! 2. mail the triage called "needs you" (sender domain and the masked subject);
-//! 3. bills and dates (amount and date as the sorter read them from the mail);
+//! 3. bills and dates (amount and date as the sorter read them from the mail),
+//!    and subscription renewals the mail clearly said, inside a week (the
+//!    `subscription-list` switch, `subscriptions.rs`);
 //! 4. today's calendar, with what a reflex prepared;
 //! 5. review requests and failing checks (repo#number and check name, from the
 //!    forge source's own record, `forge-seen.json`; the digest never calls
@@ -177,6 +179,8 @@ pub struct Env<'a> {
     pub reflexes: bool,
     /// The `reflex-proposals` switch: a waiting offer is a line.
     pub proposals: bool,
+    /// The `subscription-list` switch: a renewal inside a week is a line.
+    pub subscriptions: bool,
     /// Today's calendar events between two local times.
     pub load_calendar: &'a dyn Fn(NaiveDateTime, NaiveDateTime) -> Vec<calendar::Event>,
 }
@@ -196,6 +200,7 @@ impl<'a> Env<'a> {
             forge: opt_in_on("forge-integration"),
             reflexes: opt_in_on(reflex::FEATURE),
             proposals: opt_in_on(crate::reflex_propose::FEATURE),
+            subscriptions: opt_in_on(crate::subscriptions::FEATURE),
             load_calendar: &calendar::load,
         }
     }
@@ -249,6 +254,7 @@ impl Digest {
                 "waiting" => format!("{} waiting for your yes", s.count),
                 "mail" => plural(s.count, "mail needs you", "mails need you"),
                 "bills" => plural(s.count, "bill or date", "bills or dates"),
+                "subscriptions" => plural(s.count, "renewal this week", "renewals this week"),
                 "calendar" => plural(s.count, "event today", "events today"),
                 "forge" => plural(
                     s.count,
@@ -471,6 +477,25 @@ fn mail_sections(env: &Env) -> (Option<Section>, Option<Section>, Option<Section
     )
 }
 
+/// Renewals the mail clearly said, inside the next week (`subscriptions.rs`).
+fn subscription_section(env: &Env) -> Option<Section> {
+    if !env.subscriptions || !env.mail {
+        return None;
+    }
+    let items = crate::subscriptions::load(env.state_dir, env.now);
+    let today = local(env.now)?.date_naive();
+    let lines: Vec<String> = crate::subscriptions::soon(&items, today)
+        .iter()
+        .map(|s| s.text())
+        .collect();
+    section(
+        "subscriptions",
+        "Subscriptions renewing",
+        "only what your mail clearly said; nothing is guessed or added up".into(),
+        lines,
+    )
+}
+
 /// Reply drafts FRIDAY saved lately, from the ledger.
 fn drafts_saved(env: &Env) -> usize {
     crate::ledger::tail_of(&env.state_dir.join(crate::action_log::FILE))
@@ -632,6 +657,7 @@ pub fn build(env: &Env) -> Option<Digest> {
         waiting(env),
         mail,
         bills,
+        subscription_section(env),
         calendar_section(env),
         forge_section(env),
         drafts,

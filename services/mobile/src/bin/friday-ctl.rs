@@ -2585,6 +2585,57 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    // `friday breaks [on|off|status|every <minutes>]`: the opt-in break nudge, a timer only.
+    if raw.first().map(String::as_str) == Some("breaks") {
+        use std::io::IsTerminal;
+        let config_dir = friday_mobile::features::config_dir();
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let state_dir = state
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+            .to_path_buf();
+        let person =
+            friday_mobile::reflex_run::person_at_terminal(std::io::stdin().is_terminal(), |k| {
+                std::env::var(k).ok()
+            });
+        return match friday_mobile::breaks::cli(
+            &state_dir,
+            &config_dir,
+            chrono::Local::now().timestamp(),
+            &raw[1..],
+            person,
+        ) {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    // `friday subscriptions [list|forget <domain>|status]`: what your mail clearly says about
+    // subscriptions (switch: subscription-list); never added up, guessed or acted on.
+    if raw.first().map(String::as_str) == Some("subscriptions") {
+        let config_dir = friday_mobile::features::config_dir();
+        let state_dir = friday_intelligence::default_state_dir();
+        return match friday_mobile::subscriptions::cli(
+            &state_dir,
+            &config_dir,
+            chrono::Local::now().timestamp(),
+            &raw[1..],
+        ) {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // `friday calendar connect|list|add|...` (friday-ctl caldav ...) and `friday contacts ...`: the person's own CalDAV server (read,
     // and add or move their own events that have no guests, with undo) and contacts (read
     // only). The app password comes on stdin, never on the command line.
@@ -4947,10 +4998,29 @@ fn presence_cmd(args: &[String]) -> std::process::ExitCode {
         let away = arg("--away").as_deref() == Some("1");
         let mic = arg("--mic").as_deref() == Some("1");
         let app = arg("--app").unwrap_or_default();
-        return match friday_mobile::presence::report(dir, &app, away, mic, now) {
-            Ok(_) => {
-                // The morning digest waits for the first activity: tell the daemon.
-                if !away && friday_mobile::digest::wants_nudge(dir, now) {
+        // What the shell sees that says "do not interrupt", comma-separated; absent: not said.
+        let holds = arg("--holds").map(|h| {
+            h.split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(String::from)
+                .collect::<Vec<_>>()
+        });
+        return match friday_mobile::presence::report_with(dir, &app, away, mic, holds, now) {
+            Ok(p) => {
+                // The break nudge counts the stretch from each report (when it is on).
+                let breaks_on = friday_mobile::features::opt_in_on(friday_mobile::breaks::FEATURE);
+                friday_mobile::breaks::observe(dir, breaks_on, &p, now);
+                // The morning digest waits for the first activity, and a break nudge may be
+                // due: tell the daemon.
+                if (!away && friday_mobile::digest::wants_nudge(dir, now))
+                    || friday_mobile::breaks::wants_nudge(
+                        dir,
+                        &friday_mobile::features::config_dir(),
+                        breaks_on,
+                        now,
+                    )
+                {
                     friday_mobile::reflex_run::nudge(dir);
                 }
                 ExitCode::SUCCESS

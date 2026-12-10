@@ -61,6 +61,7 @@ fn env<'a>(
         forge: true,
         reflexes: true,
         proposals: false,
+        subscriptions: false,
         load_calendar: cal,
     }
 }

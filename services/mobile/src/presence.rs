@@ -24,6 +24,12 @@ pub struct Presence {
     pub since: i64,
     /// When the shell last reported (unix seconds).
     pub updated: i64,
+    /// What the shell sees that says "do not interrupt": `video` (a screen
+    /// share or a camera), `full` (a full screen window), `dnd` (do not
+    /// disturb), `busy` (input in the last seconds). `None`: this report did not
+    /// say (an older shell), which is not the same as nothing.
+    #[serde(default)]
+    pub holds: Option<Vec<String>>,
 }
 
 pub fn file(state_dir: &Path) -> PathBuf {
@@ -86,6 +92,18 @@ pub fn report(
     mic: bool,
     now: i64,
 ) -> std::io::Result<Presence> {
+    report_with(state_dir, app, away, mic, None, now)
+}
+
+/// [`report`] with the shell's list of reasons not to interrupt (`None`: not said).
+pub fn report_with(
+    state_dir: &Path,
+    app: &str,
+    away: bool,
+    mic: bool,
+    holds: Option<Vec<String>>,
+    now: i64,
+) -> std::io::Result<Presence> {
     let state = classify(away, mic).to_string();
     let app = if away {
         String::new()
@@ -102,6 +120,7 @@ pub fn report(
         app,
         since,
         updated: now,
+        holds,
     };
     std::fs::create_dir_all(state_dir)?;
     let tmp = file(state_dir).with_extension("tmp");
@@ -233,6 +252,7 @@ mod tests {
             kind: "terminal".into(),
             since: 0,
             updated: 0,
+            holds: None,
         };
         assert_eq!(
             describe(Some(&p), 600),

@@ -273,6 +273,11 @@ pub async fn run(env: &RunEnv<'_>, o: &Options) -> Result<String, String> {
     };
     let mut shown: Vec<Entry> = Vec::new();
     let mut fresh: Vec<Entry> = Vec::new();
+    // The subscription list reads what the mail clearly says, from the mails
+    // read here and nothing else (never in private mode).
+    let subs_on = !env.private_mode
+        && crate::features::opt_in_on_dir(mail.dir, crate::subscriptions::FEATURE);
+    let mut subs: Vec<crate::subscriptions::Item> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
 
     for a in chosen {
@@ -360,6 +365,9 @@ pub async fn run(env: &RunEnv<'_>, o: &Options) -> Result<String, String> {
                         continue;
                     }
                 };
+                if subs_on {
+                    subs.extend(crate::subscriptions::extract(&full, mail.now));
+                }
                 let t = mail_triage::triage(&full, &full.inspection, &ctx).await;
                 let e = entry_of(&full, t, mail.now);
                 cache.insert(e.id.clone(), e.clone());
@@ -372,6 +380,15 @@ pub async fn run(env: &RunEnv<'_>, o: &Options) -> Result<String, String> {
 
     let all: Vec<Entry> = cache.into_values().collect();
     save(env.state_dir, &all, mail.now)?;
+    if subs_on {
+        match crate::subscriptions::add(env.state_dir, subs, mail.now) {
+            Ok(n) if n > 0 => notes.push(format!(
+                "Subscription list: {n} item(s) added from what the mail clearly says (friday subscriptions)."
+            )),
+            Ok(_) => {}
+            Err(e) => notes.push(format!("Subscription list: not saved, {e}")),
+        }
+    }
     // Mail sorted for the first time is an event for the reflexes (nothing
     // when they are off or in private mode; never the mail's text).
     crate::reflex_run::emit_mail(
