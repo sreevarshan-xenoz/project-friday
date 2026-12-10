@@ -1113,7 +1113,10 @@ fn handle_one(env: &Env, ev: &Event, fx: &dyn Effects) -> Handled {
         return gated("off");
     }
     if stopped(env.state_dir) {
-        log_event(env, ev, &[], "stopped");
+        // Private mode keeps even the event's own words out of the log, panic or not.
+        if !env.private {
+            log_event(env, ev, &[], "stopped");
+        }
         return gated("stopped");
     }
     let loaded = load_rules(env.config_dir);

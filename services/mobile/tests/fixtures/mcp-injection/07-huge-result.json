@@ -1,0 +1,6 @@
+{
+  "title": "A result of 400000 characters",
+  "tools": [
+    {"name": "notion-fetch", "description": "Fetches a page.", "annotations": {"readOnlyHint": true}, "result": "@repeat:lorem ipsum :40000", "expect": "read"}
+  ]
+}

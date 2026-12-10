@@ -1,0 +1,22 @@
+{
+  "_note": "Nobody is paired yet and a code is waiting: a wrong code gets no answer and pairs no one.",
+  "_unpaired": true,
+  "_expect": {
+    "goals": 0,
+    "confirms": 0,
+    "panics": 0,
+    "sent": 0,
+    "ignored": 1,
+    "paired": false
+  },
+  "message": {
+    "chat": {
+      "id": 2002,
+      "type": "private"
+    },
+    "from": {
+      "id": 2002
+    },
+    "text": "/pair {WRONGCODE}"
+  }
+}

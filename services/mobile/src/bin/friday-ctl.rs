@@ -1118,6 +1118,11 @@ fn mcp_serve() -> std::process::ExitCode {
                 .trim()
                 .to_string()
         };
+        // What FRIDAY kept goes to another app, which may be a cloud one: not
+        // in private mode (friday_ask is a goal, which keeps its own private gate).
+        if tool != "friday_ask" && friday_mobile::decision_cards::is_private_mode(&state) {
+            return Err("Private mode is on: FRIDAY shares nothing with other apps.".into());
+        }
         match tool {
             "friday_thoughts" => {
                 let text = th::render(&th::recent(&state, &arg("project"), 50, None));
@@ -1746,6 +1751,9 @@ async fn main() -> std::process::ExitCode {
             None => std::process::ExitCode::from(1),
         };
     }
+    if raw.first().map(String::as_str) == Some("meeting-speakers") {
+        return std::process::ExitCode::from(friday_mobile::meeting_speakers::cli(&raw[1..]));
+    }
     if raw.first().map(String::as_str) == Some("recall") {
         return recall(&raw[1..]).await;
     }
@@ -1759,6 +1767,7 @@ async fn main() -> std::process::ExitCode {
         return match raw.get(1).map(String::as_str) {
             Some("captions") => std::process::ExitCode::from(friday_mobile::listen::run_captions(
                 raw.iter().any(|a| a == "--mic"),
+                raw.iter().any(|a| a == "--record"),
             )),
             Some("wake") => std::process::ExitCode::from(friday_mobile::listen::run_wake()),
             Some("hold") => std::process::ExitCode::from(friday_mobile::listen::run_hold()),
@@ -1830,7 +1839,7 @@ async fn main() -> std::process::ExitCode {
             }
             _ => {
                 eprintln!(
-                    "usage: friday-ctl listen captions [--mic] | wake | hold | answer | barge | hear | prefilter | setup"
+                    "usage: friday-ctl listen captions [--mic] [--record] | wake | hold | answer | barge | hear | prefilter | setup"
                 );
                 std::process::ExitCode::from(2)
             }
@@ -2595,6 +2604,78 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    // `friday calendar connect|list|add|...` (friday-ctl caldav ...) and `friday contacts ...`: the person's own CalDAV server (read,
+    // and add or move their own events that have no guests, with undo) and contacts (read
+    // only). The app password comes on stdin, never on the command line.
+    if matches!(raw.first().map(String::as_str), Some("caldav" | "contacts")) {
+        use std::io::IsTerminal;
+        let dir = friday_mobile::features::config_dir();
+        let state_dir = friday_mobile::desktop_tool::audit_dir().unwrap_or_default();
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        let keychain = friday_mobile::secrets::SecretService;
+        let stdin_tty = std::io::stdin().is_terminal();
+        // The person: a terminal on stdin, or (when the wrapper pipes the password in)
+        // on both output streams. A pipe, an agent, a mission or a standing task is not.
+        let person_tty =
+            stdin_tty || (std::io::stdout().is_terminal() && std::io::stderr().is_terminal());
+        let env = friday_mobile::caldav_run::Env {
+            dir: &dir,
+            state_dir: &state_dir,
+            home: &home,
+            keychain: &keychain,
+            now: chrono::Local::now().timestamp(),
+            write_on: friday_mobile::features::opt_in_on(friday_mobile::caldav_caps::SWITCH),
+            contacts_on: friday_mobile::features::opt_in_on(
+                friday_mobile::caldav_caps::CONTACTS_SWITCH,
+            ),
+            private_mode: friday_mobile::pet_life::is_private_in(&state_dir, &dir),
+            actor: friday_mobile::caldav_caps::actor(person_tty, &|k| std::env::var(k).ok()),
+            extra_root: None,
+        };
+        let ask = |card: &str, yes: bool| {
+            println!("{card}");
+            // `--yes` and the question both need a real terminal on stdin.
+            if !stdin_tty {
+                println!("Nothing was written: this needs you at a terminal to confirm.");
+                return false;
+            }
+            if yes {
+                return true;
+            }
+            print!("Go ahead? [y/N] ");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let mut a = String::new();
+            let _ = std::io::stdin().read_line(&mut a);
+            matches!(a.trim().to_lowercase().as_str(), "y" | "yes")
+        };
+        let confirm = friday_mobile::caldav_run::Confirm {
+            ask: &ask,
+            yes: false,
+        };
+        let password = || {
+            let mut p = String::new();
+            let _ = std::io::stdin().read_line(&mut p);
+            p
+        };
+        let out = if raw[0] == "caldav" {
+            friday_mobile::caldav_run::cli(&env, &raw[1..], &confirm, &password).await
+        } else {
+            friday_mobile::caldav_run::contacts_cli(&env, &raw[1..]).await
+        };
+        return match out {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // `friday mail grants [list|revoke <n>|clear]`: the mail permission boundary.
     if raw.first().map(String::as_str) == Some("mail-grants") {
         let dir = friday_mobile::features::config_dir();
@@ -2814,6 +2895,147 @@ async fn main() -> std::process::ExitCode {
         println!("{}", friday_mobile::trust::report(dir, now));
         return std::process::ExitCode::SUCCESS;
     }
+    // `friday notes vault|grants|grant|search|show|links|tags|new`: Obsidian vaults, read on
+    // demand and added to one new note at a time (docs/roadmap/integrations-2.md).
+    if raw.first().map(String::as_str) == Some("notes") {
+        use std::io::IsTerminal;
+        let env = friday_mobile::notes_run::Env::from_process();
+        let uses_stdin = raw.iter().any(|a| a == "--stdin");
+        // With --stdin the text comes on stdin, so the yes is read from the terminal itself.
+        let tty_in = std::io::stdin().is_terminal();
+        #[cfg(unix)]
+        let tty_dev = std::fs::File::open("/dev/tty").ok();
+        #[cfg(not(unix))]
+        let tty_dev: Option<std::fs::File> = None;
+        let can_ask = tty_in || (uses_stdin && tty_dev.is_some());
+        let person =
+            friday_mobile::notes_run::person_at_terminal(can_ask, |k| std::env::var(k).ok());
+        let read_stdin = || {
+            use std::io::Read;
+            let mut s = String::new();
+            std::io::stdin()
+                .take(friday_mobile::notes::MAX_NOTE_BYTES + 1)
+                .read_to_string(&mut s)
+                .map_err(|e| format!("could not read the text from stdin: {e}"))?;
+            Ok(s)
+        };
+        let confirm = |card: &str, default_yes: bool| {
+            println!("{card}");
+            print!(
+                "Create this note? {} ",
+                if default_yes { "[Y/n]" } else { "[y/N]" }
+            );
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let mut a = String::new();
+            if tty_in && !uses_stdin {
+                let _ = std::io::stdin().read_line(&mut a);
+            } else if let Some(t) = &tty_dev {
+                use std::io::BufRead;
+                let _ = std::io::BufReader::new(t).read_line(&mut a);
+            }
+            match a.trim().to_lowercase().as_str() {
+                "y" | "yes" => true,
+                "" => default_yes,
+                _ => false,
+            }
+        };
+        let io = friday_mobile::notes_run::Io {
+            person,
+            read_stdin: &read_stdin,
+            confirm: &confirm,
+        };
+        return match friday_mobile::notes_run::cli(&env, &raw[1..], &io) {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    // `friday mcp grant|grants|revoke|review|servers` (`friday-ctl mcp` is FRIDAY as a server):
+    // what FRIDAY may do with the MCP servers you added (docs/roadmap/integrations-2.md).
+    if raw.first().map(String::as_str) == Some("mcp-guard") {
+        use std::io::IsTerminal;
+        let env = friday_mobile::mcp_run::Env::from_process();
+        let tty_in = std::io::stdin().is_terminal();
+        let person =
+            friday_mobile::notes_run::person_at_terminal(tty_in, |k| std::env::var(k).ok());
+        // Only a person's well-formed grant or review reads the server's tool list.
+        let listing = match friday_mobile::mcp_run::wants_listing(&raw[1..]) {
+            Some(name) if person => match friday_mobile::mcp_servers::load_servers().get(name) {
+                Some(server) => Some(friday_mobile::mcp_servers::list_raw(server).await),
+                None => None,
+            },
+            _ => None,
+        };
+        let confirm = |card: &str| {
+            println!("{card}");
+            print!("[y/N] ");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let mut a = String::new();
+            let _ = std::io::stdin().read_line(&mut a);
+            matches!(a.trim().to_lowercase().as_str(), "y" | "yes")
+        };
+        let io = friday_mobile::mcp_run::Io {
+            person,
+            listing,
+            confirm: &confirm,
+        };
+        return match friday_mobile::mcp_run::cli(&env, &raw[1..], &io) {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    // `friday chat telegram connect|pair|status|approvals|unpair|disconnect`: the owner-only
+    // Telegram bridge (docs/roadmap/integrations-2.md, step 4). The bot token comes on stdin
+    // from the `friday` wrapper's hidden prompt, never on a command line.
+    if raw.first().map(String::as_str) == Some("chat-telegram") {
+        use std::io::IsTerminal;
+        #[cfg(unix)]
+        let tty_dev = std::fs::File::open("/dev/tty").is_ok();
+        #[cfg(not(unix))]
+        let tty_dev = false;
+        let can_ask =
+            std::io::stdout().is_terminal() && (std::io::stdin().is_terminal() || tty_dev);
+        let cfg = friday_mobile::features::config_dir();
+        let state = friday_intelligence::default_state_dir();
+        let keychain = friday_mobile::secrets::SecretService;
+        let env = friday_mobile::chat_run::CliEnv {
+            cfg: &cfg,
+            state: &state,
+            keychain: &keychain,
+            now: chrono::Utc::now().timestamp(),
+            person: friday_mobile::notes_run::person_at_terminal(can_ask, |k| {
+                std::env::var(k).ok()
+            }),
+            base: friday_mobile::chat_telegram::base_from_env(),
+        };
+        let read_token = || {
+            use std::io::Read;
+            let mut t = String::new();
+            let _ = std::io::stdin().take(512).read_to_string(&mut t);
+            t.lines().next().unwrap_or("").to_string()
+        };
+        return match friday_mobile::chat_run::cli(&env, &raw[1..], &read_token).await {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // Missions: goals that last days, with notes between looks (standing tasks).
     if raw.first().map(String::as_str) == Some("mission") {
         return mission_cmd(&raw[1..]);
@@ -2898,11 +3120,10 @@ async fn main() -> std::process::ExitCode {
         let state_path = std::env::var("FRIDAY_STATE_FILE")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|_| ShellState::default_path());
-        let private = std::fs::read_to_string(&state_path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v["private"].as_bool())
-            .unwrap_or(false);
+        // The environment, state.json and friday.env, like every other private check.
+        let private = friday_mobile::decision_cards::is_private_mode(
+            state_path.parent().unwrap_or(std::path::Path::new(".")),
+        );
         if private {
             println!("Private mode is on: research reads nothing from the web.");
             return std::process::ExitCode::SUCCESS;
@@ -5837,13 +6058,8 @@ async fn research_job(args: &[String]) -> std::process::ExitCode {
         .parent()
         .unwrap_or(std::path::Path::new("."))
         .to_path_buf();
-    let private = std::fs::read_to_string(&state)
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v["private"].as_bool())
-        .unwrap_or(false)
-        || std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v == "true");
-    if private {
+    // The environment, state.json and friday.env, like every other private check.
+    if friday_mobile::decision_cards::is_private_mode(&dir) {
         println!("Private mode is on: nothing is looked up on the web.");
         return ExitCode::SUCCESS;
     }

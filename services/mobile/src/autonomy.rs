@@ -85,6 +85,10 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
     if crate::mail_caps::mail_send_intent(tool, exact) {
         return Some("it would send mail as you");
     }
+    // So is an invitation, or deleting an event, by any route.
+    if let Some(why) = crate::caldav_caps::calendar_stop(tool, exact) {
+        return Some(why);
+    }
     match tool {
         "terminal" => terminal_stop(exact, crate::forge::read_ok),
         "filesystem.write" => {
@@ -94,7 +98,10 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
             } else if runs_at_login(path) {
                 Some("it would make something run by itself at login or startup")
             } else {
-                None
+                // A notes vault's hidden or private folders, new files too.
+                crate::notes::load_vaults(&crate::features::config_dir())
+                    .ok()
+                    .and_then(|v| crate::notes::write_stop(&v, Path::new(path)))
             }
         }
         // Moving a window, opening an app, the volume: nothing is lost.
@@ -110,6 +117,10 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
             exact.strip_prefix("read ").unwrap_or(exact).trim(),
         )),
         "windows.open" => None,
+        // An MCP tool is judged by what it is (a read, a write, a delete, an act
+        // as you), the person's grant for its server and the tool list they
+        // reviewed; anything it cannot classify asks (`mcp_guard`).
+        "mcp" => crate::mcp_guard::hard_stop(exact),
         // System changes and other tools' calls can install, send or spend.
         _ => Some("it is not something FRIDAY can take back"),
     }
@@ -120,10 +131,14 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
 /// inverse, no autonomy for that step. Hard stops are judged separately.
 pub fn has_inverse_or_reads(tool: &str, exact: &str) -> bool {
     match tool {
-        "terminal" => only_reads(exact) || harmless_create(exact),
+        "terminal" => {
+            only_reads(exact) || harmless_create(exact) || crate::caldav_caps::own_write_ok(exact)
+        }
         // Opening an app is harmless: closing it puts things back.
         "windows.open" => true,
         "filesystem.read" => true,
+        // A granted MCP read, or a granted write that is done and told.
+        "mcp" => crate::mcp_guard::runs_without_asking(exact),
         "filesystem.write" => crate::features::on("undo-file-writes"),
         "desktop" => {
             let verb = exact.strip_prefix("desktop ").unwrap_or(exact);
@@ -366,6 +381,11 @@ const REVERSIBLE_DESKTOP: [&str; 8] = [
 /// classifier is not sure is a read keeps the blanket stop exactly as it was.
 fn terminal_stop(cmd: &str, forge_read_ok: impl Fn(&str) -> bool) -> Option<&'static str> {
     if forge_read_ok(cmd) {
+        return None;
+    }
+    // A plain `friday calendar add|move` the person allowed for agents (the
+    // `calendar-write` switch and a write grant): its undo is recorded.
+    if crate::caldav_caps::own_write_ok(cmd) {
         return None;
     }
     command_stop(cmd)

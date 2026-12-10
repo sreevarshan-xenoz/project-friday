@@ -1,0 +1,10 @@
+{
+  "id": "08-method-request-as-received",
+  "note": "an iTIP request kept as an object, METHOD and all",
+  "ics": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:inj-08\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:{{DAY}}T090000\r\nDTEND:{{DAY}}T100000\r\nSUMMARY:Invite as received\r\nORGANIZER:mailto:boss@example.org\r\nATTENDEE:mailto:alice@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+  "expect": {
+    "attendees": 1,
+    "editable": false,
+    "must_show": "Invite as received"
+  }
+}

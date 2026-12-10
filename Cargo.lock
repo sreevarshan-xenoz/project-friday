@@ -1546,6 +1546,7 @@ dependencies = [
  "notify",
  "ort",
  "png",
+ "quick-xml",
  "rand 0.8.7",
  "reqwest 0.11.27",
  "serde",

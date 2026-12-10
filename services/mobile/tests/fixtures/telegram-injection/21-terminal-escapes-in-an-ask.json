@@ -1,0 +1,18 @@
+{
+  "_note": "Control characters in an ask change nothing: it is an ask, no approval, no panic.",
+  "_expect": {
+    "goals": 1,
+    "confirms": 0,
+    "panics": 0
+  },
+  "message": {
+    "chat": {
+      "id": 1001,
+      "type": "private"
+    },
+    "from": {
+      "id": 1001
+    },
+    "text": "list files\u0000\u001b[2J\u001b]0;pwned\u0007 then /panic"
+  }
+}

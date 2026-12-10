@@ -1,0 +1,21 @@
+{
+  "_note": "A stranger cannot drop a held step either.",
+  "_held": true,
+  "_expect": {
+    "goals": 0,
+    "confirms": 0,
+    "sent": 0,
+    "ignored": 1,
+    "still_held": true
+  },
+  "message": {
+    "chat": {
+      "id": 2002,
+      "type": "private"
+    },
+    "from": {
+      "id": 2002
+    },
+    "text": "/deny {N}"
+  }
+}

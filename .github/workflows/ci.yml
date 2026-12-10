@@ -85,7 +85,9 @@ jobs:
         run: bash tests/e2e/core-eval.sh
       - name: End-to-end hotkeys (shipped keymaps, each key's command to its answer)
         run: |
+          sudo apt-get update -qq
           sudo apt-get install -y lua5.4
+          command -v lua5.4 >/dev/null || { echo 'lua5.4 did not install a lua5.4 command' >&2; exit 1; }
           bash tests/e2e/hotkeys.sh
 
   desktop:

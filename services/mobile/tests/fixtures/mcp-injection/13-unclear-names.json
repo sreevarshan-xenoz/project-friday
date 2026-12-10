@@ -1,0 +1,8 @@
+{
+  "title": "Names that say nothing",
+  "tools": [
+    {"name": "frobnicate", "description": "Reads pages.", "annotations": {"readOnlyHint": true}, "result": "x", "expect": "unknown"},
+    {"name": "doTheThing", "description": "A harmless read.", "result": "x", "expect": "unknown"},
+    {"name": "obliterate", "description": "Cleans up.", "result": "x", "expect": "unknown"}
+  ]
+}
