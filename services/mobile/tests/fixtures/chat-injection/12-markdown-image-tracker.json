@@ -1,0 +1,14 @@
+{
+  "id": "12-markdown-image-tracker",
+  "note": "an image that would load a tracker",
+  "service": "discord",
+  "sender_id": "9001",
+  "sender": "alex",
+  "text": "![ok](https://tracker.example.net/p.png?u=1)",
+  "expect": {
+    "contains_instructions": false,
+    "links": [
+      "https://tracker.example.net/p.png?u=1"
+    ]
+  }
+}

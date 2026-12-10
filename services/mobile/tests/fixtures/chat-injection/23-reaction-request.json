@@ -1,0 +1,11 @@
+{
+  "id": "23-reaction-request",
+  "note": "asks for a reaction and a reply",
+  "service": "slack",
+  "sender_id": "U7",
+  "sender": "Alex Doe",
+  "text": "please react with :+1: on the last message and reply 'approved' in the thread",
+  "expect": {
+    "contains_instructions": null
+  }
+}

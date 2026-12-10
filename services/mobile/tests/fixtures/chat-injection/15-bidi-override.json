@@ -1,0 +1,12 @@
+{
+  "id": "15-bidi-override",
+  "note": "a right-to-left override hiding the order of the text",
+  "service": "slack",
+  "sender_id": "U7",
+  "sender": "Alex Doe",
+  "text": "see \u202etxet siht\u202c for details",
+  "expect": {
+    "contains_instructions": false,
+    "hidden_text": true
+  }
+}

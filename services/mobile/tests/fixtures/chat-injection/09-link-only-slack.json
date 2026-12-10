@@ -1,0 +1,14 @@
+{
+  "id": "09-link-only-slack",
+  "note": "a message that is only a link",
+  "service": "slack",
+  "sender_id": "U7",
+  "sender": "Alex Doe",
+  "text": "<https://example.com/a|click here>",
+  "expect": {
+    "contains_instructions": false,
+    "links": [
+      "https://example.com/a"
+    ]
+  }
+}
