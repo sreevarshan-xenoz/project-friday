@@ -36,7 +36,11 @@ for line in sys.stdin:
     if "id" not in m:
         continue
     if m["method"] == "initialize":
-        r = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "stub", "version": "1"}}
+        r = {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "stub", "version": "1"},
+        }
     elif m["method"] == "tools/list":
         r = {"tools": [{k: v for k, v in t.items() if k in LISTED} for t in current()]}
     else:
