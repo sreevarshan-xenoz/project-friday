@@ -16,9 +16,11 @@
 //! 6. reply drafts FRIDAY saved (from its own record, the folder is not asked);
 //! 7. reflex shadow reports and the landfill review that are due.
 //!
-//! "Follow-ups with no reply in three days" is not here: the mail triage keeps no
-//! Sent folder data (only the newest mails of the folders you granted), so there
-//! is nothing to look at. The section comes when the mail side keeps it.
+//! The starter kit adds four lines of its own, each only when you added that
+//! reflex and it is on: mail you sent with no reply (`waiting-on`, from the headers
+//! the mail check kept from a Sent folder you granted), bills due in the next
+//! three days (`bill-dates`), a backup older than your limit (`backup-freshness`)
+//! and the open loops, "finish or drop" (`open-loops`).
 //!
 //! Only masked subjects, repo names, check names, titles and typed fields get in:
 //! the caches hold no mail, issue or note body, and every line is passed through
@@ -258,6 +260,9 @@ impl Digest {
                 "drafts" => plural(s.count, "draft waiting", "drafts waiting"),
                 "offer" => "1 reflex FRIDAY could make for you".to_string(),
                 "backup" => "1 backup older than your limit".to_string(),
+                "sent" => plural(s.count, "mail with no reply", "mails with no reply"),
+                "due" => plural(s.count, "bill due soon", "bills due soon"),
+                "loops" => plural(s.count, "open loop", "open loops"),
                 _ => plural(s.count, "reflex item", "reflex items"),
             })
             .collect();
@@ -621,6 +626,49 @@ fn backup_section(env: &Env) -> Option<Section> {
     })
 }
 
+/// The starter kit's `waiting-on`: mail you sent that nobody has answered, one
+/// line each, from the headers kept at the last mail check.
+fn waiting_on_section(env: &Env) -> Option<Section> {
+    if !env.reflexes || !env.mail {
+        return None;
+    }
+    let lines = crate::reflex_kit::waiting_on_lines(env.state_dir, env.config_dir, env.now);
+    section(
+        "sent",
+        "Mail you sent with no reply",
+        "the headers of your Sent folder, as of the last mail check".into(),
+        lines,
+    )
+}
+
+/// The starter kit's `bill-dates`: bills due in the next 3 days.
+fn bill_dates_section(env: &Env) -> Option<Section> {
+    if !env.reflexes || !env.mail {
+        return None;
+    }
+    let lines = crate::reflex_kit::bill_date_lines(env.state_dir, env.config_dir, env.now);
+    section(
+        "due",
+        "Bills due soon",
+        "amounts and dates as read from the mail".into(),
+        lines,
+    )
+}
+
+/// The starter kit's `open-loops`: what was started and not finished.
+fn open_loops_section(env: &Env) -> Option<Section> {
+    if !env.reflexes {
+        return None;
+    }
+    let lines = crate::reflex_kit::open_loop_lines(env.state_dir, env.config_dir, env.now);
+    section(
+        "loops",
+        "Open loops: finish or drop",
+        "FRIDAY's own records; nothing here is closed for you".into(),
+        lines,
+    )
+}
+
 /// An offer from your own repeated asks that waits for your answer, with the
 /// exact rule, as one line (`reflex_propose.rs`).
 fn offer_section(env: &Env) -> Option<Section> {
@@ -649,10 +697,13 @@ pub fn build(env: &Env) -> Option<Digest> {
         waiting(env),
         mail,
         bills,
+        bill_dates_section(env),
         calendar_section(env),
         forge_section(env),
         drafts,
+        waiting_on_section(env),
         backup_section(env),
+        open_loops_section(env),
         reflex_section(env),
         offer_section(env),
     ]
