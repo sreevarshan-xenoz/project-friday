@@ -38,6 +38,8 @@ impl Rig {
         std::fs::create_dir_all(&state).unwrap();
         std::env::set_var("XDG_CONFIG_HOME", root.join("cfg"));
         std::env::set_var("XDG_STATE_HOME", root.join("state"));
+        // On Windows the config folder comes from APPDATA instead.
+        std::env::set_var("APPDATA", root.join("cfg"));
         std::env::remove_var("FRIDAY_STATE_FILE");
         std::env::remove_var("FRIDAY_FEATURES_OFF");
         if switch_on {
