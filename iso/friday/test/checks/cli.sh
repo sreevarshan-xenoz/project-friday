@@ -4858,7 +4858,23 @@ else pass "nothing from a private window was sent (selection, screen, page, titl
 if grep -q "context screen" "$LOG"; then fail "a private window's screen ask went out"; else pass "no screen ask went out for a private window"; fi
 if grep -rqa "FRIDAY-PRIV-CANARY" "$state" 2>/dev/null; then fail "a private window was kept in: $(grep -rla FRIDAY-PRIV-CANARY "$state" | head -1)"
 else pass "and nothing of it was kept"; fi
-rm -f "$S/hyprctl"
+# `friday report` and the repro it includes carry no canary either: the
+# daemon's state file as it would be after a private ask, and the repro of the
+# last answer (the asks above left last-ask.json). A line in the daemon log
+# that does carry one is the control: the report does include the log, so a
+# leak there would show.
+canary_state=$(cat "$state/state.json" 2>/dev/null || true)
+printf '{"status":"running","current":{"goal":"FRIDAY-PRIV-CANARY question","outcome":"running"},"last_goal":{"goal":"FRIDAY-PRIV-CANARY question","result":"FRIDAY-PRIV-CANARY answer","outcome":"completed","served_by":{"provider":"kilo","model":"m","ms":900}}}' >"$state/state.json"
+bash "$F" wrong "Made something up" >/dev/null 2>&1 || true
+[ ! -e "$S/journalctl" ] || cp -p "$S/journalctl" "$S/journalctl.keep"
+printf '#!/bin/bash\necho "daemon: FRIDAY-REPORT-CONTROL line"\n' >"$S/journalctl"; chmod +x "$S/journalctl"
+bash "$F" report "$W/canary-report.txt" >/dev/null 2>&1 || true
+rep=$(cat "$W/canary-report.txt" 2>/dev/null)
+contains "control: the report includes what the daemon log says" "$rep" "FRIDAY-REPORT-CONTROL"
+if [[ "$rep" == *FRIDAY-PRIV-CANARY* ]]; then fail "friday report carries a private window's canary"; else pass "friday report carries nothing of a private window"; fi
+if [ -n "$canary_state" ]; then printf '%s' "$canary_state" >"$state/state.json"; else rm -f "$state/state.json"; fi
+if [ -e "$S/journalctl.keep" ]; then mv -f "$S/journalctl.keep" "$S/journalctl"; else rm -f "$S/journalctl"; fi
+rm -f "$S/hyprctl" "$W/canary-report.txt"
 
 echo "friday check and first-hour"
 cat >"$S/hyprctl" <<'HYPR'

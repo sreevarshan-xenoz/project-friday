@@ -12,7 +12,7 @@ Owner-approved on 2026-11-23: every idea from the 12-repo brainstorm except the 
 | 1 | CTX-4 | Ask first when "this" is ambiguous | new | S | 13 | If selection, window and screen could all be meant, one short chip asks which; clear asks never prompt. |
 | 2 | CTX-6 | Ephemeral one-use capture handle | partly there | S | 12 | A screen grab lives in memory for one ask chain (with its follow-ups), then is gone; "captured, not saved" shows. |
 | 3 | PRV-1 | Untrusted text can't trigger actions: flag it, force a confirmation | partly there | M | 17 | Page, window and clipboard text with instructions is flagged; an action after reading it always asks. |
-| 4 | PRV-16 | Private-window canary tests across every subsystem | new | S | 5 | A test plants a canary in a private window and proves it never reaches capture, extension, logs, memory, agents or providers. |
+| 4 | PRV-16 | Private-window canary tests across every subsystem | built for the reflex engine, digest, mail, forge, notes, CalDAV, Telegram, MCP, research, meeting speakers and agents (`services/mobile/tests/private_canary.rs`, `friday report` in `cli.sh`); what no test can drive is listed at the bottom of that file | S | 5 | A test plants a canary in a private window and proves it never reaches capture, extension, logs, memory, agents or providers. |
 | 5 | PKG-2 | Published eval of the core ask | partly there | M | 15 | CI runs 30 fixed screen/selection asks and publishes the pass rate (fake model labelled as such). |
 | 6 | CTX-2 | (moved to the end, owner 2026-11-23) | | | | |
 | 7 | MEM-3 | Proposed memories you approve | new | S | 16 | After an answer a chip says "remember: you use Fish?"; nothing is stored until you accept. |
