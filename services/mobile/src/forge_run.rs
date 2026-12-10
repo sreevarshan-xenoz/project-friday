@@ -306,15 +306,22 @@ fn run_id(url: &str) -> Option<String> {
     (!id.is_empty()).then_some(id)
 }
 
-/// The first line of a log that looks like the error.
-fn first_error_line(log: &str) -> Option<String> {
+/// The first lines of a log that look like the error (at most `n`), cleaned.
+fn error_lines(log: &str, n: usize) -> Vec<String> {
     log.lines()
         .map(|l| l.rsplit('\t').next().unwrap_or(l))
-        .find(|l| {
+        .filter(|l| {
             let l = l.to_ascii_lowercase();
             l.contains("error") || l.contains("failed") || l.contains("panicked")
         })
+        .take(n)
         .map(|l| clean(l, 200))
+        .collect()
+}
+
+/// The first line of a log that looks like the error.
+fn first_error_line(log: &str) -> Option<String> {
+    error_lines(log, 1).pop()
 }
 
 // ---- status ----
@@ -535,6 +542,58 @@ pub struct Fact {
     pub number: u64,
     pub title: String,
     pub check: Option<String>,
+    /// For a failing check: the commit the PR or MR is at (a plain hex id).
+    pub head: Option<String>,
+    /// For a failing check: the GitHub run or the GitLab pipeline it is in (digits).
+    pub run: Option<String>,
+}
+
+fn hex_id(s: Option<&str>) -> Option<String> {
+    s.filter(|h| matches!(h.len(), 40 | 64) && h.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+}
+
+/// The first lines of the log of the failing job of `f` (at most `n`, cleaned,
+/// secrets masked), through the same guarded reads as `pr`. Quoted data from the
+/// CI log: never an instruction.
+pub fn ci_lines(env: &Env, f: &Fact, n: usize) -> Result<Vec<String>, String> {
+    let Some(id) = f
+        .run
+        .as_deref()
+        .filter(|i| i.chars().all(|c| c.is_ascii_digit()))
+    else {
+        return Err("the check has no run to read".into());
+    };
+    let log = if f.host == "github.com" {
+        run(
+            env,
+            Role::Main,
+            Tool::Gh,
+            &["run", "view", id, "-R", &f.repo, "--log-failed"],
+        )?
+    } else {
+        let enc = f.repo.replace('/', "%2F");
+        let jobs = run(
+            env,
+            Role::Main,
+            Tool::Glab,
+            &[
+                "api",
+                &format!("projects/{enc}/pipelines/{id}/jobs?scope=failed&per_page=5"),
+            ],
+        )?;
+        let job = serde_json::from_str::<Value>(&jobs)
+            .ok()
+            .and_then(|j| j.as_array()?.first()?["id"].as_u64())
+            .ok_or("the pipeline has no failed job to read")?;
+        run(
+            env,
+            Role::Main,
+            Tool::Glab,
+            &["api", &format!("projects/{enc}/jobs/{job}/trace")],
+        )?
+    };
+    Ok(error_lines(&log, n))
 }
 
 /// Reviews asked of you and failing checks on your open PRs and MRs, from the
@@ -584,6 +643,8 @@ pub fn reflex_facts(env: &Env) -> Result<Vec<Fact>, String> {
                     number,
                     title,
                     check: None,
+                    head: None,
+                    run: None,
                 });
             }
             match search("--author=@me") {
@@ -592,19 +653,27 @@ pub fn reflex_facts(env: &Env) -> Result<Vec<Fact>, String> {
                     for x in v.as_array().into_iter().flatten().take(10) {
                         let (repo, number, title) = item(x);
                         let n = number.to_string();
-                        let Ok(o) =
-                            gh(&["pr", "view", &n, "-R", &repo, "--json", "statusCheckRollup"])
-                        else {
+                        let Ok(o) = gh(&[
+                            "pr",
+                            "view",
+                            &n,
+                            "-R",
+                            &repo,
+                            "--json",
+                            "statusCheckRollup,headRefOid",
+                        ]) else {
                             continue;
                         };
                         let r: Value = serde_json::from_str(&o).unwrap_or(Value::Null);
-                        if let Some((check, _)) = first_failure(&r["statusCheckRollup"]) {
+                        if let Some((check, url)) = first_failure(&r["statusCheckRollup"]) {
                             out.push(Fact {
                                 host: "github.com",
                                 repo,
                                 number,
                                 title,
                                 check: Some(check),
+                                head: hex_id(r["headRefOid"].as_str()),
+                                run: run_id(&url),
                             });
                         }
                     }
@@ -637,6 +706,8 @@ pub fn reflex_facts(env: &Env) -> Result<Vec<Fact>, String> {
                     number,
                     title: t["title"].as_str().unwrap_or("").to_string(),
                     check: None,
+                    head: None,
+                    run: None,
                 });
             }
             match gl("merge_requests?scope=created_by_me&state=opened&per_page=30") {
@@ -659,6 +730,11 @@ pub fn reflex_facts(env: &Env) -> Result<Vec<Fact>, String> {
                             number,
                             title: x["title"].as_str().unwrap_or("").to_string(),
                             check: Some("pipeline".into()),
+                            head: hex_id(x["sha"].as_str()),
+                            run: x["head_pipeline"]["id"]
+                                .as_u64()
+                                .or(x["pipeline"]["id"].as_u64())
+                                .map(|i| i.to_string()),
                         });
                     }
                 }
