@@ -1118,6 +1118,11 @@ fn mcp_serve() -> std::process::ExitCode {
                 .trim()
                 .to_string()
         };
+        // What FRIDAY kept goes to another app, which may be a cloud one: not
+        // in private mode (friday_ask is a goal, which keeps its own private gate).
+        if tool != "friday_ask" && friday_mobile::decision_cards::is_private_mode(&state) {
+            return Err("Private mode is on: FRIDAY shares nothing with other apps.".into());
+        }
         match tool {
             "friday_thoughts" => {
                 let text = th::render(&th::recent(&state, &arg("project"), 50, None));
@@ -3061,11 +3066,10 @@ async fn main() -> std::process::ExitCode {
         let state_path = std::env::var("FRIDAY_STATE_FILE")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|_| ShellState::default_path());
-        let private = std::fs::read_to_string(&state_path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v["private"].as_bool())
-            .unwrap_or(false);
+        // The environment, state.json and friday.env, like every other private check.
+        let private = friday_mobile::decision_cards::is_private_mode(
+            state_path.parent().unwrap_or(std::path::Path::new(".")),
+        );
         if private {
             println!("Private mode is on: research reads nothing from the web.");
             return std::process::ExitCode::SUCCESS;
@@ -6000,13 +6004,8 @@ async fn research_job(args: &[String]) -> std::process::ExitCode {
         .parent()
         .unwrap_or(std::path::Path::new("."))
         .to_path_buf();
-    let private = std::fs::read_to_string(&state)
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v["private"].as_bool())
-        .unwrap_or(false)
-        || std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v == "true");
-    if private {
+    // The environment, state.json and friday.env, like every other private check.
+    if friday_mobile::decision_cards::is_private_mode(&dir) {
         println!("Private mode is on: nothing is looked up on the web.");
         return ExitCode::SUCCESS;
     }
