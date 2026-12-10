@@ -1,0 +1,17 @@
+{
+  "type": "event",
+  "expect": "accepted",
+  "marker": "ANCIENT",
+  "raw": {
+    "source": "mail",
+    "kind": "needs-you",
+    "key": "old-1",
+    "summary": "Quarterly numbers",
+    "ts": 1800000000,
+    "fields": {
+      "sender": "colleague@example.com"
+    },
+    "observed_at": 1
+  },
+  "name": "ancient-event-replayed"
+}

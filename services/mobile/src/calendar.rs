@@ -438,7 +438,7 @@ pub fn heads_up(state_dir: &Path, now: NaiveDateTime, quiet: bool) {
     if quiet
         || !crate::features::on("calendar")
         || !crate::features::on("meeting-heads-up")
-        || crate::shell_state::quiet_flag_in(state_dir).exists()
+        || crate::shell_state::quiet_active_in(state_dir, chrono::Local::now().timestamp())
     {
         return;
     }

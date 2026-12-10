@@ -1113,6 +1113,66 @@ contains "the help names the forge timer and folders" "$(bash "$F" help 2>&1)" "
 contains "reflex is in the help" "$(bash "$F" help 2>&1)" "friday reflex list"
 contains "the reflex usage names add and goals" "$(bash "$F" reflex bogus 2>&1)" "goals on|off"
 contains "the mute help names the reflex kind" "$(bash "$F" help 2>&1)" "routine-offer, reflex"
+echo "reflex trust (shadow, stats, pauses, how old; the stub friday-ctl records the words)"
+for w in "stats" "pauses" "pause r1 2h" "shadow r1" "shadow r1 14" "shadow-report r1" "add --when mail.needs-you --then tell --shadow --max-age 30m"; do
+  : >"$LOG.argv"; bash "$F" reflex $w >/dev/null 2>&1
+  contains "reflex $w reaches friday-ctl" "$(cat "$LOG.argv")" "reflex $w"
+done
+for bad in "pause" "pause r1" "pause r1 2h extra" "shadow" "shadow r1 3 4" "shadow-report" "shadow-report r1 r2"; do
+  : >"$LOG.argv"; refuse "reflex $bad is refused by the wrapper" bash "$F" reflex $bad
+done
+contains "the reflex usage names shadow, stats and pauses" "$(bash "$F" reflex bogus 2>&1)" "stats | pauses | pause <id> <duration> | shadow <id> [days] | shadow-report <id>"
+contains "the help names shadow and the age limit" "$(bash "$F" help 2>&1)" "shadow <id> [days]|shadow-report <id>|add --when mail.needs-you --then tell [--shadow] [--max-age 30m]"
+: >"$LOG.argv"; bash "$F" quiet for 2h >/dev/null 2>&1
+contains "friday quiet for reaches friday-ctl" "$(cat "$LOG.argv")" "quiet-for 2h"
+refuse "friday quiet for needs a duration" bash "$F" quiet for
+refuse "friday quiet for takes one duration" bash "$F" quiet for 2h 3h
+contains "the help names friday quiet for" "$(bash "$F" help 2>&1)" "friday quiet for <duration>"
+rm -f "$HOME/.local/state/friday/quiet"
+REAL_CTL="${FRIDAY_CTL_BIN:-$REPO_ROOT/target/debug/friday-ctl}"
+if [ ! -x "$REAL_CTL" ]; then skip "reflex trust with the real friday-ctl (build it: cargo build -p friday-mobile --bin friday-ctl)"; else
+  RT="$W/reflex-trust"; rm -rf "$RT"; mkdir -p "$RT/bin" "$RT/home" "$RT/cfg/friday" "$RT/state/friday"
+  ln -s "$REAL_CTL" "$RT/bin/friday-ctl"
+  rt_now=$(date +%s)
+  jq -n --argjson end "$((rt_now + 5 * 86400))" '{version:1,rules:[
+    {id:"w",when:{source:"mail",kind:"needs-you",tests:[]},then:{type:"tell"},level:"suggest",cooldown_secs:0,daily_cap:3,created_by:"person",state:"shadow",shadow_until:$end},
+    {id:"p",when:{source:"mail",kind:"bill",tests:[]},then:{type:"tell"},level:"auto",cooldown_secs:0,daily_cap:3,created_by:"person",state:"on"}]}' >"$RT/cfg/friday/reflexes.json"
+  frt() { env -u FRIDAY_STATE_FILE -u FRIDAY_REFLEX HOME="$RT/home" XDG_CONFIG_HOME="$RT/cfg" XDG_STATE_HOME="$RT/state" PATH="$RT/bin:$PATH" bash "$F" "$@"; }
+  out=$(frt reflex stats 2>&1)
+  contains "stats has its table head" "$out" "last fired"
+  contains "stats lists a shadow rule" "$out" "shadow"
+  contains "and an on rule" "$out" "on "
+  contains "stats explains accepted" "$out" "accepted = yes answers"
+  out=$(frt reflex pause p 2h 2>&1); contains "pause says it turns itself back on" "$out" "turns itself back on"
+  out=$(frt reflex pauses 2>&1)
+  contains "pauses lists the paused rule with the time left" "$out" "p  paused, "
+  contains "and says how long is left" "$out" "left (until"
+  contains "and the shadow rule" "$out" "w  in shadow, "
+  contains "the pause is in the rules file" "$(jq -r '.rules[] | select(.id=="p") | .paused_until > 0' "$RT/cfg/friday/reflexes.json")" "true"
+  refuse "pause of an unknown rule is refused" frt reflex pause nope 1h
+  refuse "a pause over 90 days is refused" frt reflex pause p 99d
+  refuse "a pause under a minute is refused" frt reflex pause p 30s
+  contains "the shadow report reads its log" "$(frt reflex shadow-report w 2>&1)" "in shadow until"
+  contains "and says what it can see" "$(frt reflex shadow-report w 2>&1)" "What FRIDAY can see of your own actions"
+  contains "why shows the decision history" "$(frt reflex why w 2>&1)" "Last decisions:"
+  out=$(frt reflex shadow p 3 2>&1); contains "shadow puts a rule in shadow for days" "$out" "in shadow for 3 days"
+  refuse "shadow for 0 days is refused" frt reflex shadow p 0
+  out=$(frt reflex add --when mail.needs-you --then tell --shadow 2>&1 </dev/null) && fail "add --shadow worked without a terminal" || contains "add --shadow needs a person at a terminal" "$out" "needs you at a terminal"
+  out=$(frt quiet for 2h 2>&1); contains "quiet for says when it ends" "$out" "Quiet: on until"
+  [ "$(cat "$RT/state/friday/quiet")" -gt "$rt_now" ] 2>/dev/null && pass "the quiet flag holds its end time" || fail "the quiet flag is not an end time: $(cat "$RT/state/friday/quiet" 2>/dev/null)"
+  contains "pauses lists the quiet lease" "$(frt reflex pauses 2>&1)" "quiet  "
+  contains "status says on" "$(frt quiet status)" "on"
+  frt quiet off >/dev/null; [ ! -e "$RT/state/friday/quiet" ] && pass "quiet off ends a lease" || fail "the lease flag is still there"
+  frt quiet on >/dev/null
+  refuse "quiet for is refused over a quiet with no end" frt quiet for 1h
+  frt quiet off >/dev/null
+  printf '%s' "$((rt_now - 5))" >"$RT/state/friday/quiet"
+  out=$(frt quiet for 30m 2>&1); contains "a lease that already ended is replaced" "$out" "Quiet: on until"
+  refuse "quiet for soon is refused" frt quiet for soon
+  refuse "quiet for 99d is refused" frt quiet for 99d
+  frt quiet off >/dev/null
+  [ ! -e "$HOME/.local/state/friday/reflex-state.json" ] && pass "the real friday-ctl wrote only into the temp folders" || fail "the real state folder was touched"
+fi
 contains "autonomy usage names classes" "$(bash "$F" autonomy bogus 2>&1)" "classes"
 
 echo "job workspace"

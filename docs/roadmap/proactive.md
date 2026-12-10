@@ -111,6 +111,14 @@ this file and `autonomy.md` disagree, `autonomy.md` wins.
    file-change notification (the `notify` crate), the unit, crash, pressure and disk
    watchers publishing at the moment they already speak; free text (a file name, a check,
    a unit) can be matched by a rule but never goes into a goal; injection corpus extended.
+   **Trust foundations built** (the roundtable's foundations 7, 8, 11 and 12, `reflex_trust.rs`):
+   shadow mode (`friday reflex add --shadow`, `friday reflex shadow <id> [days]`, a per-rule
+   "would have" log, one end-of-period card with yes / not now / never, `shadow-report`); per-rule
+   stats and a landfill review every 30 days (one card, only the person's yes removes);
+   expiring leases (`friday reflex pause <id> <duration>`, `friday quiet for <duration>`, `friday
+   reflex pauses`, one timer to the nearest date); a staleness stamp (`observed_at` on every event,
+   limits by source, `--max-age`, the age on cards and ledger lines, "dropped: stale" in `friday
+   reflex events`); and `friday reflex why` with the last five decisions and their reasons.
 3. The reflexes Settings page, on both apps.
 4. The morning digest (it needs only the sources, so it can move ahead of 3).
 5. Reflex proposals.
