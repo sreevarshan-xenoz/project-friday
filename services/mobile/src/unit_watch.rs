@@ -128,6 +128,18 @@ pub fn append(dir: &Path, unit: &str, system: bool, verdict: Verdict, now: i64) 
         dir,
         serde_json::json!({"ts": now, "unit": unit, "scope": scope, "kind": kind}),
     );
+    // The reflex bus hears of it when it is news: the same moments the notice is.
+    if verdict != Verdict::Quiet {
+        crate::reflex_run::publish(
+            dir,
+            crate::reflex_sources::unit_failed_event(
+                unit,
+                scope,
+                matches!(verdict, Verdict::Loop(_)),
+                now,
+            ),
+        );
+    }
 }
 
 /// A stall of the computer's memory or disk: which resource, and the program
@@ -136,6 +148,10 @@ pub fn append_pressure(dir: &Path, resource: &str, culprit: Option<&str>, now: i
     append_line(
         dir,
         serde_json::json!({"ts": now, "kind": "pressure", "resource": resource, "culprit": culprit}),
+    );
+    crate::reflex_run::publish(
+        dir,
+        crate::reflex_sources::pressure_event(resource, culprit, now),
     );
 }
 
@@ -146,6 +162,10 @@ pub fn append_crash(dir: &Path, program: &str, signal: &str, package: Option<&st
         dir,
         serde_json::json!({"ts": ts, "kind": "crash", "program": program, "signal": signal, "package": package}),
     );
+    crate::reflex_run::publish(
+        dir,
+        crate::reflex_sources::crashed_event(program, signal, ts),
+    );
 }
 
 /// An incident from the Windows event log (`crash` or `failed`; scope `app` or `system`).
@@ -153,6 +173,14 @@ pub fn append_event(dir: &Path, name: &str, scope: &str, kind: &str, ts: i64) {
     append_line(
         dir,
         serde_json::json!({"ts": ts, "unit": name, "scope": scope, "kind": kind}),
+    );
+    crate::reflex_run::publish(
+        dir,
+        if kind == "crash" {
+            crate::reflex_sources::crashed_event(name, "", ts)
+        } else {
+            crate::reflex_sources::unit_failed_event(name, scope, false, ts)
+        },
     );
 }
 
@@ -504,6 +532,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         append(&d, "a.service", false, Verdict::First, 1_800_000_000);
         append(&d, "b.service", true, Verdict::Loop(3), 1_800_000_100);
+        // the reflex bus heard of the two that were news (no daemon: queued in the spool)
+        let heard = crate::reflex_run::drain_spool(&d);
+        assert_eq!(heard.len(), 2, "{heard:?}");
+        assert_eq!(heard[0].kind(), "unit-failed");
+        assert!(heard[0].summary().contains("a.service failed"));
+        assert!(heard[1].summary().contains("b.service keeps failing"));
         let said = report(&d, 0);
         assert!(said.contains("a.service (user) failed"));
         assert!(said.contains("b.service (system) keeps failing"));
@@ -525,6 +559,27 @@ mod tests {
             .lines()
             .count();
         assert_eq!(n, KEEP_LINES);
+        // a quiet repeat is not news: nothing more for the bus
+        assert!(crate::reflex_run::drain_spool(&d).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_pressure_stall_a_crash_and_a_windows_event_reach_the_reflex_bus_too() {
+        let d = std::env::temp_dir().join(format!("friday-incidents-bus-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        append_pressure(&d, "memory", Some("firefox"), 1_800_000_000);
+        #[cfg(target_os = "linux")]
+        append_crash(&d, "firefox", "SIGSEGV", Some("firefox"), 1_800_000_001);
+        append_event(&d, "Spooler", "system", "failed", 1_800_000_002);
+        append_event(&d, "app.exe", "app", "crash", 1_800_000_003);
+        let heard = crate::reflex_run::drain_spool(&d);
+        let kinds: Vec<&str> = heard.iter().map(|e| e.kind()).collect();
+        #[cfg(target_os = "linux")]
+        assert_eq!(kinds, ["pressure", "crashed", "unit-failed", "crashed"]);
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(kinds, ["pressure", "unit-failed", "crashed"]);
+        assert!(heard[0].summary().contains("most waiting: firefox"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

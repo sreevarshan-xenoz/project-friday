@@ -49,6 +49,8 @@ unicode-normalization = "0.1"
 native-tls = "0.2"
 tokio-native-tls = "0.3"
 encoding_rs = "0.8"
+# The OS file-change notification (inotify on Linux, ReadDirectoryChangesW on Windows) for the files source of reflexes: CC0, no polling.
+notify = { version = "8", default-features = false }
 # CalDAV and CardDAV answers are XML (already in the lockfile through anydoc).
 quick-xml = "0.41"
 

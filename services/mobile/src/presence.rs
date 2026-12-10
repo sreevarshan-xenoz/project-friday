@@ -122,7 +122,7 @@ pub fn current(state_dir: &Path, now: i64) -> Option<Presence> {
 /// Why the person should not be interrupted with a question right now: on a
 /// call, or the quiet contract is on. The word is for a log line.
 pub fn hold_reason(state_dir: &Path, now: i64) -> Option<&'static str> {
-    if crate::shell_state::quiet_flag_in(state_dir).exists() {
+    if crate::shell_state::quiet_active_in(state_dir, now) {
         return Some("quiet is on");
     }
     if chrono::DateTime::from_timestamp(now, 0).is_some_and(|t| {

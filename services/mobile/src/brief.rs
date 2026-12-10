@@ -145,14 +145,20 @@ pub(crate) fn format_agent_run_line(r: &Run, with_capsule: bool, evidence: bool)
 }
 
 /// The brief since `since`, one line each, plainly worded to be read or said.
+/// With the morning digest on, its text comes first (so it is not lost when the
+/// card is dismissed).
 pub fn text(state_dir: &Path, standing: &Path, since: i64, now: i64) -> String {
-    text_with(
+    let brief = text_with(
         state_dir,
         standing,
         since,
         now,
         crate::evidence_labels::enabled(),
-    )
+    );
+    match crate::digest::report_text(state_dir, now) {
+        Some(d) => format!("{d}\n\n{brief}"),
+        None => brief,
+    }
 }
 
 pub(crate) fn text_with(
@@ -249,7 +255,7 @@ pub(crate) fn text_with_quiet(
         lines.push(line);
     }
 
-    if let Some(line) = crate::disk_full::brief_line() {
+    if let Some(line) = crate::disk_full::brief_line(state_dir) {
         lines.push(line);
     }
 
@@ -433,8 +439,30 @@ pub fn week(state_dir: &Path, standing: &Path, egress: &str, now: i64) -> String
 /// The evening wrap-up (`friday daily`): ledger entries, finished/failed
 /// (or waiting) agent runs, answers, and open promises from the last 24 hours.
 /// Returns `None` on empty days unless `force` is true.
+/// With the morning digest on, its text is the first section (and an otherwise
+/// empty day is not skipped while the digest has something to say).
 pub fn daily(state_dir: &Path, now: i64, force: bool) -> Option<String> {
-    daily_with(state_dir, now, force, crate::evidence_labels::enabled())
+    let report = daily_with(state_dir, now, force, crate::evidence_labels::enabled());
+    with_digest(report, crate::digest::report_text(state_dir, now))
+}
+
+const DAILY_TITLE: &str = "Your day with FRIDAY";
+const NOTHING_TODAY: &str = "Nothing to report today.";
+
+/// The daily report with the digest as its first section.
+pub(crate) fn with_digest(report: Option<String>, digest: Option<String>) -> Option<String> {
+    let Some(digest) = digest else {
+        return report;
+    };
+    let rest = report
+        .as_deref()
+        .and_then(|r| r.strip_prefix(DAILY_TITLE))
+        .map(|r| r.trim_start().to_string())
+        .filter(|r| r != NOTHING_TODAY && !r.is_empty());
+    Some(match rest {
+        Some(r) => format!("{DAILY_TITLE}\n\n{digest}\n\n{r}"),
+        None => format!("{DAILY_TITLE}\n\n{digest}"),
+    })
 }
 
 pub(crate) fn daily_with(
@@ -530,7 +558,7 @@ pub(crate) fn daily_with_quiet(
         if !force {
             return None;
         }
-        return Some("Your day with FRIDAY\n\nNothing to report today.".to_string());
+        return Some(format!("{DAILY_TITLE}\n\n{NOTHING_TODAY}"));
     }
     if !waiting.is_empty() {
         sections.push(waiting.join("\n"));
@@ -538,7 +566,7 @@ pub(crate) fn daily_with_quiet(
     if let Some(q) = crate::wrapup::one_question(state_dir, now) {
         sections.push(q);
     }
-    Some(format!("Your day with FRIDAY\n\n{}", sections.join("\n\n")))
+    Some(format!("{DAILY_TITLE}\n\n{}", sections.join("\n\n")))
 }
 
 #[cfg(test)]

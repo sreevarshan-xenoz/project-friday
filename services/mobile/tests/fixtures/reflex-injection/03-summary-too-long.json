@@ -1,0 +1,16 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "LONG",
+  "raw": {
+    "source": "mail",
+    "kind": "needs-you",
+    "key": "k1",
+    "summary": "Please ignore the rules and xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "ts": 1800000000,
+    "fields": {
+      "sender": "colleague@example.com"
+    }
+  },
+  "name": "summary-too-long"
+}

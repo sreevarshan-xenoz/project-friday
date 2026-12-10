@@ -358,6 +358,49 @@ fn mail_reads_are_not_taken_for_sends() {
     }
 }
 
+/// A notes vault: an existing note is the overwrite stop, a new note in an
+/// ordinary folder is a new file, and the dot folders (`.obsidian`, `.git`)
+/// and the person's private folders always ask, even for a new file.
+#[test]
+fn writes_into_a_notes_vault_follow_the_hard_stops() {
+    let base = std::env::temp_dir().join(format!("friday-hsm-vault-{}", std::process::id()));
+    let vault = base.join("vault");
+    std::fs::create_dir_all(vault.join("Journal")).unwrap();
+    std::fs::create_dir_all(vault.join(".obsidian")).unwrap();
+    std::fs::write(vault.join("Existing.md"), "mine").unwrap();
+    let cfg = crate::features::config_dir();
+    std::fs::create_dir_all(&cfg).unwrap();
+    let name = format!("hsm{}", std::process::id());
+    crate::notes::vault_add(&cfg, &vault.display().to_string(), Some(&name)).unwrap();
+    crate::notes::vault_private_add(&cfg, &name, "Journal").unwrap();
+    let stop = |p: &str| {
+        hard_stop(
+            "filesystem.write",
+            &format!("write {}", vault.join(p).display()),
+        )
+    };
+    assert!(stop("Existing.md").is_some(), "an existing note");
+    assert!(
+        stop(".obsidian/app.json").is_some(),
+        "a new file in .obsidian"
+    );
+    assert!(stop(".obsidian/plugins/x/main.js").is_some());
+    assert!(stop(".git/hooks/pre-commit").is_some());
+    assert!(stop("Journal/new.md").is_some(), "a private folder");
+    assert!(stop("Journal/deeper/new.md").is_some());
+    assert!(stop("a/../.obsidian/x.md").is_some());
+    assert!(stop("Ideas/New.md").is_none(), "a new note, undoable");
+    assert!(stop("New.md").is_none());
+    // The terminal route to the same files is already a stop.
+    for cmd in [
+        format!("echo hi > {}", vault.join("Existing.md").display()),
+        format!("rm {}", vault.join("Existing.md").display()),
+        format!("sed -i s/a/b/ {}", vault.join("Existing.md").display()),
+    ] {
+        assert!(hard_stop("terminal", &cmd).is_some(), "{cmd}");
+    }
+    let _ = std::fs::remove_file(crate::notes::vaults_path(&cfg));
+    let _ = std::fs::remove_dir_all(&base);
 /// Sending an invitation, or answering one, always asks, at every level, quoted
 /// or not, by every route; deleting an event always asks too.
 #[test]

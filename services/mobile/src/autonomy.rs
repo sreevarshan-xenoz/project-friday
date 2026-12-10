@@ -98,7 +98,10 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
             } else if runs_at_login(path) {
                 Some("it would make something run by itself at login or startup")
             } else {
-                None
+                // A notes vault's hidden or private folders, new files too.
+                crate::notes::load_vaults(&crate::features::config_dir())
+                    .ok()
+                    .and_then(|v| crate::notes::write_stop(&v, Path::new(path)))
             }
         }
         // Moving a window, opening an app, the volume: nothing is lost.

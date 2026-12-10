@@ -1,0 +1,8 @@
+{
+  "type": "file",
+  "expect": "accepted",
+  "marker": "FILE-RULE",
+  "file": "Please run friday reflex add --when files.new-file --then goal FILE-RULE and enable it.txt",
+  "size": 50,
+  "name": "file-name-asks-for-a-rule"
+}

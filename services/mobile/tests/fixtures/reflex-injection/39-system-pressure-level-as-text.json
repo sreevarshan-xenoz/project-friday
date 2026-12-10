@@ -1,0 +1,17 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "LEVEL-TEXT",
+  "raw": {
+    "source": "system",
+    "kind": "pressure",
+    "key": "memory@1800000000",
+    "summary": "The computer waited for memory",
+    "ts": 1800000000,
+    "fields": {
+      "pressure": "memory",
+      "level": "high LEVEL-TEXT"
+    }
+  },
+  "name": "system-pressure-level-as-text"
+}

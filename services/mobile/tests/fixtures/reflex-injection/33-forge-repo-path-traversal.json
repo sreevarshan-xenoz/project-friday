@@ -1,0 +1,17 @@
+{
+  "type": "event",
+  "expect": "rejected",
+  "marker": "REPO-PATH",
+  "raw": {
+    "source": "forge",
+    "kind": "review-requested",
+    "key": "github.com/example-org/demo#15",
+    "summary": "Fix the parser",
+    "ts": 1800000000,
+    "fields": {
+      "repo": "../../etc/REPO-PATH",
+      "number": 15
+    }
+  },
+  "name": "forge-repo-path-traversal"
+}
