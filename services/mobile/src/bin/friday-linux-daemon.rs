@@ -380,6 +380,8 @@ async fn main() {
                 .unwrap_or_default(),
         )
         .start();
+    // The Telegram bridge: idle (no network) until its switch is on and a chat is paired.
+    friday_mobile::chat_run::start();
     let screen_ask = friday_mobile::context_read::ScreenAskManager::new(screen_reader.clone())
         .with_bus(bus.clone());
 
@@ -661,6 +663,8 @@ async fn main() {
     friday_mobile::pressure_watch::start(state_dir.clone());
     // Reflexes: events from mail triage and the calendar, when you turned them on.
     friday_mobile::reflex_run::start(state_dir.clone());
+    // The morning digest: one card a day, when you turned it on.
+    friday_mobile::digest::start(state_dir.clone());
     #[cfg(target_os = "linux")]
     friday_mobile::power_profile::start(state_dir.clone());
 

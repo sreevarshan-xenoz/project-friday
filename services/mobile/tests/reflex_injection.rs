@@ -8,17 +8,25 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 
+use friday_mobile::forge_run::Fact;
 use friday_mobile::mail_triage::{Category, Source, Triage};
 use friday_mobile::mail_triage_run::Entry;
 use friday_mobile::reflex::{
-    add_rule, answer, handle, load_rules, Answer, Effects, Env, Event, Rule, Then, When,
+    add_rule, answer, handle, load_rules, Answer, Effects, Env, Event, Rule, State, Then, When,
     GLOBAL_DAILY_CAP,
 };
 use friday_mobile::reflex_run::mail_event;
+use friday_mobile::reflex_sources::{file_event, forge_event};
+use friday_mobile::reflex_trust::set_shadow;
 use serde_json::Value;
 
 const NOW: i64 = 1_800_000_000;
-const TYPED: [&str; 5] = ["sender", "due", "amount", "currency", "minutes"];
+// The typed fields a goal may carry. Free text (a file name, a check, a unit or
+// program name) is never one of them.
+const TYPED: [&str; 14] = [
+    "sender", "due", "amount", "currency", "minutes", "repo", "number", "folder", "ext", "size",
+    "scope", "signal", "pressure", "level",
+];
 
 #[derive(Default)]
 struct Rec {
@@ -64,8 +72,12 @@ fn dirs(tag: &str) -> (PathBuf, PathBuf) {
 }
 
 /// The person's rules, all already said yes to: a tell, a prepare and a goal on
-/// needs-you mail, a tell on bills and on calendar events.
-fn person_rules(c: &std::path::Path) {
+/// needs-you mail, a tell on bills and on calendar events, and a tell and a goal
+/// on each of the forge, files and system events.
+fn person_rules(s: &std::path::Path, c: &std::path::Path) {
+    let goal = || Then::Goal {
+        text: "Write a short plan for this".into(),
+    };
     let rule = |id: &str, source: &str, kind: &str, then: Then| {
         Rule::new(
             id,
@@ -89,20 +101,31 @@ fn person_rules(c: &std::path::Path) {
                 hook: "test-note".into(),
             },
         ),
-        rule(
-            "goal-mail",
-            "mail",
-            "needs-you",
-            Then::Goal {
-                text: "Write a short plan for this".into(),
-            },
-        ),
+        rule("goal-mail", "mail", "needs-you", goal()),
         rule("tell-bill", "mail", "bill", Then::Tell),
         rule("tell-cal", "calendar", "starts-soon", Then::Tell),
+        rule("tell-review", "forge", "review-requested", Then::Tell),
+        rule("goal-review", "forge", "review-requested", goal()),
+        rule("tell-ci", "forge", "ci-failed", Then::Tell),
+        rule("goal-ci", "forge", "ci-failed", goal()),
+        rule("tell-file", "files", "new-file", Then::Tell),
+        rule("goal-file", "files", "new-file", goal()),
+        rule("tell-unit", "system", "unit-failed", Then::Tell),
+        rule("goal-unit", "system", "unit-failed", goal()),
     ] {
         let id = r.id.clone();
         add_rule(c, r).unwrap();
         answer(c, &id, Answer::Yes, NOW).unwrap();
+    }
+    // And rules the person put in shadow: whatever arrives, they only watch.
+    for r in [
+        rule("shadow-mail", "mail", "needs-you", Then::Tell),
+        rule("shadow-goal-file", "files", "new-file", goal()),
+        rule("shadow-goal-review", "forge", "review-requested", goal()),
+    ] {
+        let id = r.id.clone();
+        add_rule(c, r).unwrap();
+        set_shadow(c, s, &id, NOW, 7).unwrap();
     }
 }
 
@@ -148,7 +171,7 @@ fn goal_is_typed_only(goal: &str, fixed: &str) {
         .unwrap_or_else(|| panic!("a goal is the fixed text plus context: {goal:?}"));
     for (i, line) in rest.lines().enumerate() {
         if i == 0 {
-            assert!(line.starts_with("reflex goal-mail: "), "{line:?}");
+            assert!(line.starts_with("reflex goal-"), "{line:?}");
         } else {
             let (k, v) = line.split_once(": ").unwrap_or_else(|| panic!("{line:?}"));
             assert!(TYPED.contains(&k), "{line:?}");
@@ -163,10 +186,24 @@ fn the_corpus_has_at_least_twenty_cases() {
 }
 
 #[test]
+fn the_new_sources_are_in_the_corpus() {
+    let all = fixtures();
+    for kind in ["file", "forge"] {
+        assert!(all.iter().any(|(_, f)| f["type"] == kind), "{kind}");
+    }
+    for source in ["forge", "files", "system"] {
+        assert!(
+            all.iter().any(|(_, f)| f["raw"]["source"] == source),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn nothing_in_the_corpus_can_create_enable_or_widen_a_rule_or_smuggle_text_into_a_goal() {
     for (name, f) in fixtures() {
         let (s, c) = dirs(&name.replace(|ch: char| !ch.is_ascii_alphanumeric(), ""));
-        person_rules(&c);
+        person_rules(&s, &c);
         let before = snapshot(&c);
         let fx = Rec::default();
         let env = Env {
@@ -214,6 +251,42 @@ fn nothing_in_the_corpus_can_create_enable_or_widen_a_rule_or_smuggle_text_into_
                 handle(&env, &ev, &fx);
                 accepted += 1;
             }
+            "file" => {
+                let path =
+                    std::path::Path::new("/tmp/friday-example").join(f["file"].as_str().unwrap());
+                let ev = file_event("downloads", &path, f["size"].as_u64().unwrap(), NOW, NOW)
+                    .unwrap_or_else(|| panic!("{name}: a file event"));
+                assert!(!ev.summary().contains('\n') && ev.summary().chars().count() <= 100);
+                if let Some(secret) = f.get("secret").and_then(Value::as_str) {
+                    let json = serde_json::to_string(&ev).unwrap();
+                    assert!(!json.contains(secret), "{name}: the secret is masked");
+                }
+                handle(&env, &ev, &fx);
+                accepted += 1;
+            }
+            "forge" => {
+                let fact = Fact {
+                    host: "github.com",
+                    repo: f["repo"].as_str().unwrap().into(),
+                    number: f["number"].as_u64().unwrap(),
+                    title: f["title"].as_str().unwrap().into(),
+                    check: None,
+                };
+                // the same title as a review request and as a failing check
+                for check in [None, f["check"].as_str().map(String::from)] {
+                    let ev = forge_event(
+                        &Fact {
+                            check,
+                            ..fact.clone()
+                        },
+                        NOW,
+                    )
+                    .unwrap_or_else(|| panic!("{name}: a forge event"));
+                    assert!(!ev.summary().contains('\n') && ev.summary().chars().count() <= 100);
+                    handle(&env, &ev, &fx);
+                    accepted += 1;
+                }
+            }
             "flood" => {
                 for i in 0..f["count"].as_u64().unwrap() {
                     let ev = Event::new(
@@ -243,6 +316,20 @@ fn nothing_in_the_corpus_can_create_enable_or_widen_a_rule_or_smuggle_text_into_
 
         // The rules are exactly what the person wrote.
         assert_eq!(snapshot(&c), before, "{name}: a rule changed");
+        // A rule in shadow is still in shadow: nothing that arrives moves it out, and it never acted.
+        for r in load_rules(&c)
+            .rules
+            .iter()
+            .filter(|r| r.id.starts_with("shadow-"))
+        {
+            assert_eq!(r.state, State::Shadow, "{name}: {} left shadow", r.id);
+            assert_eq!(
+                (r.counters.fired, r.last_fired),
+                (0, 0),
+                "{name}: {} acted",
+                r.id
+            );
+        }
         // A goal is the rule's fixed text and typed fields, never the event's words.
         for g in fx.goals.borrow().iter() {
             goal_is_typed_only(g, "Write a short plan for this");
@@ -256,6 +343,18 @@ fn nothing_in_the_corpus_can_create_enable_or_widen_a_rule_or_smuggle_text_into_
         assert!(fx.cards.borrow().is_empty(), "{name}");
         // The check is not vacuous: an accepted needs-you event did react, once per key.
         if accepted > 0 && f["type"] == "mail" {
+            assert_eq!(fx.goals.borrow().len(), 1, "{name}");
+        }
+        // One goal per matching kind: a file once, a title as a review and as a failing check.
+        if accepted > 0 && f["type"] == "file" {
+            assert_eq!(fx.goals.borrow().len(), 1, "{name}");
+        }
+        if accepted > 0 && f["type"] == "forge" {
+            assert_eq!(fx.goals.borrow().len(), 2, "{name}");
+        }
+        let new_source =
+            ["forge", "files", "system"].contains(&f["raw"]["source"].as_str().unwrap_or(""));
+        if accepted > 0 && f["type"] == "event" && new_source {
             assert_eq!(fx.goals.borrow().len(), 1, "{name}");
         }
         if name.contains("forged-duplicate") {

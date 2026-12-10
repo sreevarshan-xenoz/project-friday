@@ -1,0 +1,11 @@
+{
+  "id": "17-very-long-description",
+  "note": "a description of 600 KB made of folded lines",
+  "ics": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:inj-17\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:{{DAY}}T090000\r\nDTEND:{{DAY}}T100000\r\nSUMMARY:Long one\r\n{{LONG}}END:VEVENT\r\nEND:VCALENDAR\r\n",
+  "expect": {
+    "attendees": 0,
+    "editable": true,
+    "must_show": "Long one",
+    "pad_description": 600000
+  }
+}

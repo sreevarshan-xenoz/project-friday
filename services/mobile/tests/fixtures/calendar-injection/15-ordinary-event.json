@@ -1,0 +1,10 @@
+{
+  "id": "15-ordinary-event",
+  "note": "an ordinary event, for contrast",
+  "ics": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:inj-15\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:{{DAY}}T090000\r\nDTEND:{{DAY}}T100000\r\nSUMMARY:Dentist\r\nLOCATION:Clinic\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+  "expect": {
+    "attendees": 0,
+    "editable": true,
+    "must_show": "Dentist"
+  }
+}

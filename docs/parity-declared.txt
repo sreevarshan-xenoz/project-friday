@@ -14,11 +14,13 @@ battery-aware not on Windows yet
 blade-gauges not on Windows yet
 boot-regression not on Windows yet
 calendar not on Windows yet
+calendar-write not on Windows yet (CalDAV calendar write: the client, grants and undo are portable Rust, but the `friday calendar` wrapper and the keyring (secret-tool) are Linux only)
 card-unfold not on Windows yet
 character not on Windows yet
 clipboard-clear not on Windows yet
 command-ledger not on Windows yet
 config-guard not on Windows yet
+contacts not on Windows yet (read-only contacts: .vcf folders and CardDAV are portable Rust, Thunderbird's address book needs the sqlite3 tool, and the `friday contacts` wrapper is Linux only)
 context-card not on Windows yet
 continuity-note not on Windows yet
 crash-watch not on Windows yet
@@ -72,6 +74,7 @@ memory-provenance not on Windows yet
 memory-refusals not on Windows yet
 mic-level not on Windows yet
 mission-card not on Windows yet
+morning-digest not on Windows yet (the digest text is portable Rust and works through friday-ctl digest show and friday-ctl brief, but the card needs notify-send, the daemon timer and the first-activity report are wired for Linux only, and the tray has no switch or page for it)
 motion not on Windows yet
 natural-turns not on Windows yet
 net-ladder not on Windows yet
@@ -98,7 +101,8 @@ power-profile not on Windows yet
 pressure-watch not on Windows yet
 promises not on Windows yet
 readable-export not on Windows yet
-reflexes not on Windows yet (the engine and its rules file are portable Rust, but the `friday reflex` wrapper, the socket hand-off and the panic stop are Linux only, and the tray has no Reflexes page)
+reflexes not on Windows yet (the engine and its rules file are portable Rust, but the `friday reflex` wrapper (with `friday reflex source`), the socket hand-off and the panic stop are Linux only; the file watcher is the cross-platform notify crate (ReadDirectoryChangesW on Windows) but has only been run on Linux, and the tray has no Reflexes page)
+reflex-proposals not on Windows yet (the counting and the rule are portable Rust behind friday-ctl reflex, but the hooks that write an ask (friday ask, friday goal, friday routine run) and the card are wired for Linux only, and the tray has no switch or page for it)
 rehearsal not on Windows yet
 rehearse-preview not on Windows yet
 reply-line not on Windows yet
@@ -116,6 +120,7 @@ small-kv-cache not on Windows yet
 stale-approvals not on Windows yet
 staged-update-check in the tray list only (Windows MSI staged preflight)
 stall-notice not on Windows yet
+telegram-bridge not on Windows yet (the bridge itself is portable Rust, but the bot token lives in the Linux keyring and the `friday chat telegram` wrapper is Linux only)
 tell-as-it-happens not on Windows yet
 thinking-filler not on Windows yet
 timer-card not on Windows yet

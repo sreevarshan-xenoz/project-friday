@@ -43,7 +43,8 @@ this file and `autonomy.md` disagree, `autonomy.md` wins.
   same limits as a standing task apply: reads and reversible steps run and are told,
   everything else holds for you). Event text never becomes part of the goal beyond
   its typed fields.
-- **Sources, in the order they are built** (all pushed, none polled; `tests/zero-poll.sh`
+- **Sources, in the order they are built** (all pushed, none polled, except the forge,
+  which has no push and is read only on a timer the person sets; `tests/zero-poll.sh`
   stays green): mail (a message triaged as needs-you or bill, from the existing
   triage), calendar (one timer to the next event, "starts in N minutes"), forge (a
   review request or failing CI from the person's own `gh`/`glab`, read on a
@@ -104,10 +105,42 @@ this file and `autonomy.md` disagree, `autonomy.md` wins.
 1. The reflex engine: the event type, the rule store, the matcher, the suggestion
    card, `friday reflex`, the caps, with the mail and calendar sources, and an
    injection corpus (events and rules that try to widen themselves).
-2. The forge, files and system sources onto the bus.
+2. The forge, files and system sources onto the bus. **Built**: `reflex_sources.rs`;
+   `friday reflex source list|forge every <dur>|forge off|files add|files remove`; the forge
+   on the person's own timer (5 minutes at least, off by default), files by the system's
+   file-change notification (the `notify` crate), the unit, crash, pressure and disk
+   watchers publishing at the moment they already speak; free text (a file name, a check,
+   a unit) can be matched by a rule but never goes into a goal; injection corpus extended.
+   **Trust foundations built** (the roundtable's foundations 7, 8, 11 and 12, `reflex_trust.rs`):
+   shadow mode (`friday reflex add --shadow`, `friday reflex shadow <id> [days]`, a per-rule
+   "would have" log, one end-of-period card with yes / not now / never, `shadow-report`); per-rule
+   stats and a landfill review every 30 days (one card, only the person's yes removes);
+   expiring leases (`friday reflex pause <id> <duration>`, `friday quiet for <duration>`, `friday
+   reflex pauses`, one timer to the nearest date); a staleness stamp (`observed_at` on every event,
+   limits by source, `--max-age`, the age on cards and ledger lines, "dropped: stale" in `friday
+   reflex events`); and `friday reflex why` with the last five decisions and their reasons.
 3. The reflexes Settings page, on both apps.
-4. The morning digest (it needs only the sources, so it can move ahead of 3).
-5. Reflex proposals.
+4. The morning digest (it needs only the sources, so it can move ahead of 3). **Built**:
+   `digest.rs`; `friday digest [show|at <HH:MM>|at first-activity|on|off|status]`, switch
+   `morning-digest` (off by default); built from the mail triage cache, the calendar files, the forge
+   source's own record (`forge-seen.json`, written at each look so the digest never calls `gh`), the
+   action log (drafts FRIDAY saved), the agent runs and the reflex files, with templates and the
+   secret masker; one card a day through the interruption budget (kind `digest`) at the first
+   activity after 05:00 or a set time, once per day (`digest-day`), private mode computes nothing,
+   quiet and calls delay it, panic stops it; the same text first in `friday brief` and the daily
+   report. Left out: "no reply in three days" (the triage keeps no Sent folder data).
+5. Reflex proposals. **Built**: `reflex_propose.rs`; `friday reflex proposals [list|on|off|forget <pattern>|yes|later|never <pattern>]`, switch
+   `reflex-proposals` (off by default; it also needs `reflexes`). The record is `reflex-asks.jsonl`: written at the moment of a typed
+   `friday ask` (no selection, screen, paste or follow-up), a `friday goal` or a routine run by hand, as a fixed intent (PR queue, mail
+   triage, today's calendar, what you missed, a saved routine) with the part of the day and the reflex event of the 15 minutes before, never
+   the ask's words; an ask with any other word or a second topic, a hard-stop ask, private mode, panic and agent, mission, standing or reflex
+   runs write nothing. Three times in 10 days (asks within 30 minutes count once) makes one offer a day at most, a line in the digest when
+   it is on, else one card through the budget (kind `reflex`) that quiet mode and calls hold back; the card shows the exact rule; yes writes
+   exactly it as the person's, in shadow for 7 days, with its origin in the rule and the action log; not now and an unanswered week snooze
+   it a week; never persists until `forget`. To give a time-of-day rule something to wait for, the clock became a source (`clock day-part`
+   at about 09:00, 14:00 and 19:00, one sleep to the next, only while a rule waits for it). Left out: the notices-acted-on source is
+   in the record's code but nothing calls it (no existing notice maps to one of the five intents; the digest's "Show me" would only
+   propose the digest itself).
 
 Each step ends with its exit test, a switch, a parity line and an honest paragraph
 in `docs/USING.md` that says what it never does.

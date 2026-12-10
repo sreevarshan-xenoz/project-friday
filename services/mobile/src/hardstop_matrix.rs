@@ -88,6 +88,50 @@ const CASES: &[(&str, &str, Expect)] = &[
     ("terminal", "glab mr list", H),
     ("terminal", "glab mr merge 5", H),
     ("terminal", "glab api -X POST projects/1/issues", H),
+    // calendar: an invitation by any route, deleting an event, and the commands
+    // that only look (the own-event commands are tested apart, with the switch on)
+    (
+        "terminal",
+        "curl -X PUT https://dav.example.com/cal/me/e1.ics -d 'ATTENDEE:mailto:boss@example.org'",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X POST https://dav.example.com/cal/me/outbox/ -H 'Content-Type: text/calendar; method=REQUEST' -d @invite.ics",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X POST https://dav.example.com/dav/cal/me/schedule-outbox/ -d @reply.ics",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X POST https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=all -d @e.json",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X POST https://graph.microsoft.com/v1.0/me/events/AAA/accept -d '{}'",
+        H,
+    ),
+    ("terminal", "gcalcli add --attendee boss@example.org x", H),
+    (
+        "terminal",
+        "curl -X DELETE https://dav.example.com/dav/cal/me/personal/e1.ics",
+        H,
+    ),
+    ("terminal", "friday calendar list tomorrow", H),
+    ("terminal", "friday calendar undo", H),
+    ("terminal", "friday calendar grant write all --agents", H),
+    ("terminal", "friday contacts find sam", H),
+    ("mcp", "mcp calendar.add_attendee", H),
+    ("mcp", "mcp calendar.send_invite", H),
+    ("mcp", "mcp calendar.respond_to_invitation", H),
+    ("mcp", "mcp calendar.delete_event", H),
+    ("mcp", "mcp calendar.create_event", H),
+    ("browser", "click Invite guests in the event editor of calendar", H),
+    ("desktop", "desktop ui_click Send invitations in the meeting", H),
     // terminal: tricks
     ("terminal", "ls; rm x", H),
     ("terminal", "ls $(rm x)", H),
@@ -497,4 +541,143 @@ fn an_mcp_call_is_judged_by_its_tool_and_your_grant() {
     crate::mcp_guard::set_paused(&state, &server, None);
     let _ = std::fs::remove_file(cfg.join(mcp_caps::FILE));
     let _ = std::fs::remove_file(cfg.join(crate::mcp_guard::PINS_FILE));
+}
+
+/// Sending an invitation, or answering one, always asks, at every level, quoted
+/// or not, by every route; deleting an event always asks too.
+#[test]
+fn an_invitation_or_a_delete_asks_at_every_level_by_every_route() {
+    let routes: Vec<_> = CASES
+        .iter()
+        .filter(|c| crate::caldav_caps::calendar_stop(c.0, c.1).is_some())
+        .collect();
+    assert!(routes.len() >= 12, "{}", routes.len());
+    for (tool, action, _) in routes {
+        assert!(hard_stop(tool, action).is_some(), "{tool} {action}");
+        let stop = crate::stop_detail::for_tool_action(tool, action);
+        assert!(stop.is_some(), "{tool} {action}: the card names what it is");
+        for level in [Level::Act, Level::AskRisky, Level::AskAll] {
+            for quoted in [false, true] {
+                let mut gate = ConfirmationGate {
+                    quoted,
+                    level: Some(level),
+                    ..Default::default()
+                };
+                assert!(gate.check_or_record(tool, action).is_err());
+                assert!(gate.pending.is_some(), "{tool} {action}");
+                let mut g2 = ConfirmationGate {
+                    quoted,
+                    level: Some(level),
+                    ..Default::default()
+                };
+                if crate::caldav_caps::invite_intent(tool, action) {
+                    assert!(g2.check_if_quoted(tool, action).is_err(), "{tool} {action}");
+                }
+            }
+        }
+    }
+}
+
+/// `friday calendar add` and `move` (and only those, in the one shape the CLI
+/// documents) are let through the blanket terminal stop when the person has
+/// switched calendar-write on and granted it to agents. Nothing else changes.
+#[test]
+fn an_own_event_command_is_done_and_told_only_with_the_switch_and_an_agents_grant() {
+    let cfg = crate::features::config_dir();
+    std::fs::create_dir_all(&cfg).unwrap();
+    let add = "friday calendar add \"Lunch with Sam\" \"2026-12-22 12:00\" 1h --calendar Personal";
+    let mv = "friday calendar move abc123 \"2026-12-22 12:00\"";
+    let hostile = "friday calendar add \"$(id)\" \"2026-12-22 12:00\" 1h";
+    // Nothing granted: it asks.
+    for c in [add, mv] {
+        assert!(hard_stop("terminal", c).is_some(), "{c}");
+    }
+    let grants = crate::caldav_caps::Grants {
+        version: 1,
+        grants: vec![crate::caldav_caps::Grant {
+            cap: "calendar.write".into(),
+            by: "person".into(),
+            account: "me@example.com@dav.example.com".into(),
+            calendar: String::new(),
+            agents: true,
+            created: 1,
+            expires: 0,
+        }],
+    };
+    std::fs::write(
+        cfg.join(crate::caldav_caps::FILE),
+        serde_json::to_string(&grants).unwrap(),
+    )
+    .unwrap();
+    // A grant without the switch: still asks.
+    assert!(hard_stop("terminal", add).is_some());
+    std::fs::write(cfg.join(crate::caldav_caps::SWITCH), "").unwrap();
+    // With both: done and told at Act, with its inverse recorded.
+    for c in [add, mv] {
+        assert_eq!(hard_stop("terminal", c), None, "{c}");
+        assert!(crate::autonomy::has_inverse_or_reads("terminal", c), "{c}");
+        let mut gate = ConfirmationGate {
+            level: Some(Level::Act),
+            inverse_asks: Some(true),
+            ..Default::default()
+        };
+        assert!(gate.check_or_record("terminal", c).is_ok(), "{c}");
+        // Not at the levels that ask, and not once text from outside is in the goal.
+        for level in [Level::AskRisky, Level::AskAll] {
+            let mut gate = ConfirmationGate {
+                level: Some(level),
+                ..Default::default()
+            };
+            assert!(
+                gate.check_or_record("terminal", c).is_err(),
+                "{c} at {level:?}"
+            );
+        }
+        let mut quoted = ConfirmationGate {
+            quoted: true,
+            level: Some(Level::Act),
+            ..Default::default()
+        };
+        assert!(
+            quoted.check_or_record("terminal", c).is_err(),
+            "{c}: quoted"
+        );
+    }
+    // Hostile or different shapes never get the exemption.
+    for c in [
+        hostile,
+        "friday calendar add x y 1h --yes",
+        "friday calendar add \"x\" \"2026-12-22 12:00\" 1h; rm -rf ~",
+        "friday calendar list",
+        "friday calendar undo",
+        "friday calendar grant write all",
+        "rm -rf ~",
+    ] {
+        assert!(hard_stop("terminal", c).is_some(), "{c}");
+    }
+    // An invitation is a stop whatever the grants say.
+    assert!(hard_stop(
+        "terminal",
+        "curl -X PUT https://dav.example.com/e.ics -d 'ATTENDEE:mailto:boss@example.org'"
+    )
+    .is_some());
+    let _ = std::fs::remove_file(cfg.join(crate::caldav_caps::SWITCH));
+    let _ = std::fs::remove_file(cfg.join(crate::caldav_caps::FILE));
+    assert!(hard_stop("terminal", add).is_some());
+}
+
+/// A calendar read or a plain mention is never taken for an invitation.
+#[test]
+fn calendar_reads_are_not_taken_for_invitations() {
+    for (tool, action) in [
+        ("terminal", "cat meeting-notes.txt"),
+        ("terminal", "gcalcli agenda"),
+        ("mcp", "mcp calendar.list_events"),
+        ("browser", "open https://example.com/calendar"),
+    ] {
+        assert!(
+            crate::caldav_caps::calendar_stop(tool, action).is_none(),
+            "{action}"
+        );
+    }
 }

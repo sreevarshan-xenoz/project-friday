@@ -75,7 +75,10 @@ page) can grant nothing.
    mismatch flag.
 4. Local reply drafts written into the Drafts folder. **Built** (`mail_draft`, `mail_draft_run`, `friday mail draft`; FRIDAY only appends to Drafts after a card and a yes, never sends, and has no undo-by-delete).
 5. "What needs me today": mail, calendar, bills and ledger follow-ups ("no reply
-   in 3 days") in one card and in the daily report.
+   in 3 days") in one card and in the daily report. **Built** as the morning digest
+   (`digest.rs`, `friday digest`, switch `morning-digest`; `docs/roadmap/proactive.md` step 4),
+   widened to the forge, agents and reflexes; the follow-up section waits for Sent folder
+   data, which the triage does not keep yet.
 6. A switch (`mail-integration`, off by default), Settings page, and the privacy
    and panic checks on Linux and Windows.
 
