@@ -16,7 +16,7 @@ use forge_stub::{grant, grant_all, Stub, NOW};
 use friday_mobile::reflex::{
     add_rule, answer, events_report, handle, Answer, Effects, Env, Event, Rule, Then, When,
 };
-use friday_mobile::reflex_sources::poll_forge;
+use friday_mobile::reflex_sources::{load_seen, poll_forge, poll_forge_in};
 
 fn stub(name: &str) -> Stub {
     let s = Stub::new(name);
@@ -101,6 +101,50 @@ fn canned_gh_and_glab_output_becomes_review_and_ci_events_with_typed_fields() {
     // only reads were run, never a write
     assert!(!s.wrote());
     assert!(!s.calls().is_empty());
+}
+
+#[test]
+fn the_last_look_is_kept_for_the_digest_as_typed_fields_only() {
+    let s = stub("seen");
+    let dir = std::env::temp_dir().join(format!("friday-forge-seen-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let env = granted(&s);
+    let mut got = Vec::new();
+    let r = poll_forge_in(Some(&dir), &env, &mut |e| got.push(e));
+    assert_eq!(r, Ok(4));
+    let seen = load_seen(&dir).expect("the look was kept");
+    assert_eq!(seen.at, env.now);
+    let items: Vec<(String, u64, Option<String>)> = seen
+        .items
+        .iter()
+        .map(|i| (i.repo.clone(), i.number, i.check.clone()))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            ("example-org/demo".to_string(), 12, None),
+            (
+                "example-org/demo".to_string(),
+                12,
+                Some("build".to_string())
+            ),
+            ("example-group/svc".to_string(), 5, None),
+            (
+                "example-group/svc".to_string(),
+                9,
+                Some("pipeline".to_string())
+            ),
+        ]
+    );
+    // No title (the PR title in the canned output carries a fake token) and no URL.
+    let raw = std::fs::read_to_string(dir.join(friday_mobile::reflex_sources::SEEN_FILE)).unwrap();
+    assert!(!raw.contains("Fix the parser") && !raw.contains("sk-live") && !raw.contains("http"));
+    // A look that read nothing at all leaves the earlier record alone.
+    let mut off = granted(&s);
+    off.on = false;
+    assert!(poll_forge_in(Some(&dir), &off, &mut |_| {}).is_err());
+    assert_eq!(load_seen(&dir), Some(seen));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

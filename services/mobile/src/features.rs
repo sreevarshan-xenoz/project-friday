@@ -78,6 +78,7 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "notes-integration"
             | "meeting-speakers"
             | "reflexes"
+            | "morning-digest"
     ) {
         let _ = std::fs::remove_file(config_dir.join(name));
     }

@@ -360,7 +360,64 @@ pub fn poll_forge(
     env: &crate::forge_run::Env,
     deliver: &mut dyn FnMut(Event),
 ) -> Result<usize, String> {
+    poll_forge_in(None, env, deliver)
+}
+
+/// What the last look at the forge saw, kept for the morning digest so it never
+/// has to call `gh` or `glab` itself: typed fields only (the repo, the number,
+/// the check's name), never a title or a body.
+pub const SEEN_FILE: &str = "forge-seen.json";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenItem {
+    pub repo: String,
+    pub number: u64,
+    /// The failing check's name; none for a review asked of you.
+    #[serde(default)]
+    pub check: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    /// When the forge was looked at (unix seconds).
+    pub at: i64,
+    pub items: Vec<SeenItem>,
+}
+
+pub fn load_seen(state_dir: &Path) -> Option<Seen> {
+    serde_json::from_slice(&std::fs::read(state_dir.join(SEEN_FILE)).ok()?).ok()
+}
+
+fn save_seen(state_dir: &Path, now: i64, facts: &[crate::forge_run::Fact]) {
+    let mut items: Vec<SeenItem> = Vec::new();
+    for f in facts.iter().filter(|f| forge_event(f, now).is_some()) {
+        let item = SeenItem {
+            repo: f.repo.clone(),
+            number: f.number,
+            check: f.check.as_deref().map(|c| reflex::name_of(c, 80)),
+        };
+        if !items.contains(&item) {
+            items.push(item);
+        }
+    }
+    let seen = Seen { at: now, items };
+    let _ = reflex::write_atomic(
+        &state_dir.join(SEEN_FILE),
+        &serde_json::to_vec(&seen).unwrap_or_default(),
+    );
+}
+
+/// [`poll_forge`], also keeping what it saw in `state_dir` (when given). A look
+/// that read nothing at all leaves the earlier record alone.
+pub fn poll_forge_in(
+    state_dir: Option<&Path>,
+    env: &crate::forge_run::Env,
+    deliver: &mut dyn FnMut(Event),
+) -> Result<usize, String> {
     let facts = crate::forge_run::reflex_facts(env)?;
+    if let Some(sd) = state_dir {
+        save_seen(sd, env.now, &facts);
+    }
     let mut n = 0;
     for ev in facts.iter().filter_map(|f| forge_event(f, env.now)) {
         deliver(ev);
@@ -406,7 +463,7 @@ pub async fn forge_loop(state_dir: PathBuf, wake: Arc<tokio::sync::Notify>) {
             let mut deliver = |ev: Event| {
                 crate::reflex_run::process(&sd, &ev);
             };
-            if let Err(e) = poll_forge(&env, &mut deliver) {
+            if let Err(e) = poll_forge_in(Some(&sd), &env, &mut deliver) {
                 tracing::info!(
                     "[reflex-forge] nothing read: {}",
                     e.lines().next().unwrap_or("")
