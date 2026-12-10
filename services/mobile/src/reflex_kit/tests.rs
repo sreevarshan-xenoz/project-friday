@@ -1547,6 +1547,8 @@ fn digest_env<'a>(
         calendar: false,
         forge: false,
         reflexes: true,
+        slack: false,
+        discord: false,
         proposals: false,
         load_calendar: cal,
     }
