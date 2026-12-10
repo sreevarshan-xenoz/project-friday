@@ -45,6 +45,7 @@ etiquette not on Windows yet
 evidence-labels not on Windows yet
 extension-autoinstall in the tray list only (no Linux switch row yet)
 failure-watch not on Windows yet
+first-send-preview not on Windows yet (the daemon holds a first request and the tray's confirmation card shows it with Run and Cancel, but the switch is only set by the Linux `friday feature` command and `friday privacy providers` is Linux only)
 fix-it not on Windows yet
 forge-integration not on Windows yet (GitHub and GitLab through your own gh and glab: the classifier and grants are portable Rust, but the `friday forge` wrapper and the hard-stop switch are Linux only)
 friday-check not on Windows yet

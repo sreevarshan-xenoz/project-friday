@@ -2502,6 +2502,26 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    // `friday privacy providers [list|forget <host>]`: the provider hosts FRIDAY has sent a first
+    // request to, after you saw it (`first-send-preview`). Forgetting is for a person at a terminal.
+    if raw.first().map(String::as_str) == Some("privacy") {
+        use std::io::IsTerminal;
+        let person =
+            friday_mobile::notes_run::person_at_terminal(std::io::stdin().is_terminal(), |k| {
+                std::env::var(k).ok()
+            });
+        let state = friday_intelligence::default_state_dir();
+        return match friday_mobile::first_send::cli(&state, &raw[1..], person) {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // `friday forge status|pr|draft|drafts|grants|grant`: GitHub and GitLab through your own
     // gh and glab. Reads and drafts only; posting always asks (docs/roadmap/integrations-2.md).
     if raw.first().map(String::as_str) == Some("forge") {
@@ -3931,6 +3951,13 @@ async fn main() -> std::process::ExitCode {
         stream = false;
     }
     if sub == "goal" {
+        // A first request to a new provider host is shown only when a person is
+        // there to be asked: not for a script (--json), a standing task, or a
+        // run an agent or a mission started (`first-send-preview`).
+        let person = !json
+            && !ask_opts.contains_key("scheduled")
+            && friday_mobile::notes_run::person_at_terminal(true, |k| std::env::var(k).ok());
+        ask_opts.insert("person".into(), serde_json::json!(person));
         ask_opts.insert(
             "conversation".into(),
             serde_json::json!(conversation_id(
