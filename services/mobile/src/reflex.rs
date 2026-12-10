@@ -755,7 +755,18 @@ impl Rule {
         format!(" and {}", parts.join(" and "))
     }
 
-    fn does(&self) -> String {
+    /// What triggers the rule, in words: "mail needs-you and sender matches *@example.com".
+    pub fn when_line(&self) -> String {
+        format!(
+            "{} {}{}",
+            self.when.source,
+            self.when.kind,
+            self.tests_text()
+        )
+    }
+
+    /// What the rule does, in words: "tell you".
+    pub fn does(&self) -> String {
         match &self.then {
             Then::Tell => "tell you".into(),
             Then::Prepare { hook } => format!("prepare it ({hook}, on this computer)"),

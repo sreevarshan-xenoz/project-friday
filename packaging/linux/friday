@@ -8340,6 +8340,7 @@ friday_reflex() {
       # refuses forge every and files add from an agent, a mission, a standing task or a pipe.
       case "${2:-}:${3:-}:$#" in
         :*:1|list::2) friday-ctl reflex source list ;;
+        list:--json:3) friday-ctl reflex source list --json ;;
         forge:every:4|files:add:4|files:remove:4) friday-ctl reflex source "$2" "$3" "$4" ;;
         forge:off:3) friday-ctl reflex source forge off ;;
         *) friday_reflex_usage; return 1 ;;

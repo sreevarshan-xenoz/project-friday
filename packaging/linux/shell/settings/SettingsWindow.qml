@@ -18,7 +18,7 @@ FloatingWindow {
   minimumSize: Qt.size(640, 420)
   color: Theme.bg
 
-  readonly property var pages: ["Home", "AI", "Voice", "Permissions", "Privacy", "Agents", "Appearance", "Accessibility", "Memory", "Activity", "Features", "Keys", "Commands", "Health"]
+  readonly property var pages: ["Home", "AI", "Voice", "Permissions", "Privacy", "Agents", "Reflexes", "Appearance", "Accessibility", "Memory", "Activity", "Features", "Keys", "Commands", "Health"]
 
   RowLayout {
     anchors.fill: parent

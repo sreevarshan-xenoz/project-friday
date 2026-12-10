@@ -24,6 +24,9 @@ ColumnLayout {
   // Set: what the on/off command printed stays under the switch.
   property bool showResult: false
   property string changeOutput: ""
+  // Set: turning it on opens a terminal running `friday <these>` instead, for a
+  // command only a person at a terminal may run. Turning it off still runs offArgs.
+  property var terminalOnArgs: []
 
   spacing: 4
   Layout.fillWidth: true
@@ -31,6 +34,7 @@ ColumnLayout {
   function refresh() { status.run(); }
   function flip() {
     if (!root.enabled) return;
+    if (!root.checked && root.terminalOnArgs.length > 0) { term.run(root.title, root.terminalOnArgs); return; }
     if (!root.checked && root.confirmText !== "" && !root.asking) { root.asking = true; return; }
     root.asking = false;
     change.args = root.checked ? root.offArgs : root.onArgs;
@@ -38,6 +42,7 @@ ColumnLayout {
   }
   Component.onCompleted: refresh()
 
+  Terminal { id: term }
   Cmd {
     id: status
     args: root.statusArgs
