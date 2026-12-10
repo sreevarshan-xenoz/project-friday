@@ -117,6 +117,10 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
             exact.strip_prefix("read ").unwrap_or(exact).trim(),
         )),
         "windows.open" => None,
+        // An MCP tool is judged by what it is (a read, a write, a delete, an act
+        // as you), the person's grant for its server and the tool list they
+        // reviewed; anything it cannot classify asks (`mcp_guard`).
+        "mcp" => crate::mcp_guard::hard_stop(exact),
         // System changes and other tools' calls can install, send or spend.
         _ => Some("it is not something FRIDAY can take back"),
     }
@@ -133,6 +137,8 @@ pub fn has_inverse_or_reads(tool: &str, exact: &str) -> bool {
         // Opening an app is harmless: closing it puts things back.
         "windows.open" => true,
         "filesystem.read" => true,
+        // A granted MCP read, or a granted write that is done and told.
+        "mcp" => crate::mcp_guard::runs_without_asking(exact),
         "filesystem.write" => crate::features::on("undo-file-writes"),
         "desktop" => {
             let verb = exact.strip_prefix("desktop ").unwrap_or(exact);

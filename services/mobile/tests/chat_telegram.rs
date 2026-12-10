@@ -934,12 +934,9 @@ async fn errors_back_off_exponentially_and_a_rejected_token_waits_long() {
         .take(4)
         .map(|p| p[1].duration_since(p[0]).as_millis())
         .collect();
-    // 20, 40, 80, 160 ms: each wait longer than the one before, the last near 160.
-    assert!(
-        gaps[0] < gaps[1] && gaps[1] < gaps[2] && gaps[2] < gaps[3],
-        "{gaps:?}"
-    );
-    assert!(gaps[3] >= 140, "{gaps:?}");
+    // 20, 40, 80, 160 ms. A sleep never ends early but a busy machine can make one
+    // late, so check each wait's lower bound rather than strict growth.
+    assert!(gaps[1] >= 35 && gaps[2] >= 70 && gaps[3] >= 140, "{gaps:?}");
     run.abort();
     // A token Telegram rejects: the next try is a long wait away (here 200 ms, the cap).
     let w = world(false).await;

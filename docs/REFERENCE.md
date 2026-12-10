@@ -325,6 +325,7 @@ pacman refuses any package or database that key didn't sign. On Windows, install
 | `friday wake [on\|off]` | "Hey Friday", processed on this computer |
 | `friday sync [init\|trust\|folder\|project\|now]` | Encrypted sync of chosen projects between your machines |
 | `friday mcp [allow\|deny <tool>]` | Let other AI apps use FRIDAY (MCP) |
+| `friday mcp grants\|grant <server> read\|write\|revoke <server>\|review <server>` | What FRIDAY may do with an MCP server you added (denied until you grant it; delete, share and comment always ask) |
 | `friday wrong [reason\|--list]` | Keep a repro of a bad answer (no text) |
 | `friday forget [what] [--yes]` | Show what FRIDAY keeps on this computer, or wipe it |
 | `friday phone [on\|off]` | Pair a phone with [FRIDAY Mobile](https://github.com/sreevarshan-xenoz/friday-mobile) (it asks first) |
