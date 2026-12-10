@@ -522,6 +522,12 @@ The pet lives its own small life (switch: `friday feature pet-life off`). A new 
 
 When a coding agent FRIDAY runs for you stops to wait for your OK, a small "!" sits on the pet and it says which agent is waiting; when a run ends it says so once ("opencode is done", or "stopped"). It reads two small files FRIDAY keeps beside its state (`agents-waiting`, `agents-done`), so it never looks at the agent or its work. `friday feature pet-agents off` turns this off.
 
+### The pet steps aside (opt-in)
+
+Off by default (`friday feature pet-etiquette on`). With it on, the pet hides and stops all its timers while a window is full screen on its monitor (Hyprland; it listens for the event, it never polls), and comes back when full screen ends. It also hides while a call app (Zoom, Teams, Discord, Slack, Signal, Telegram, Skype, Webex) is listening on your microphone, so a voice-only call is covered as well as a camera or screen share; this reads only the stream's program name, in memory, against that short list. A call in a browser tab is not seen unless the browser also shares video: use `friday quiet` (Super+Alt+Z) for those.
+
+In private mode the pet is inert: a still, dimmed pose (eyes closed where its sheet has that frame) with a small lock. It refuses a dropped file with one line, asks nothing, speaks nothing, and writes nothing to its journal. A click opens a two-item menu, Private off and Panic, which run `friday private off` and `friday panic`. FRIDAY Material and FRIDAY Pop, when they merge, read the same two things (`Config.petEtiquette`, `Friday.privateMode`) and the pet's `away` and `priv` flags; their own pet drawing needs the same stop-the-timers rule.
+
 ### How much room FRIDAY takes
 
 `friday storage` lists what FRIDAY keeps on this computer by size, largest first (local AI models, voice models, screen recall, agent runs, your answers, the log of what was sent), with the command that frees each, such as `friday local-ai off` or `friday forget answers`. It only looks; nothing is deleted until you run one of those. Models that Ollama keeps are its own and not counted.

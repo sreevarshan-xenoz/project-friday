@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Effects
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Services.UPower
 import Quickshell.Wayland
@@ -24,8 +25,13 @@ import qs.services
 // Light by design: the window is just the pet's square; between moves it
 // shows one still frame (no redraws); a move is a six-second sprite sheet
 // at 8 frames a second (a breath about once a minute at rest), and only
-// the sheet in use is loaded. Hyprland draws a
-// fullscreen window over it.
+// the sheet in use is loaded.
+//
+// Etiquette (switch: pet-etiquette, opt-in). While a window is full screen on
+// its monitor it hides, takes no input and stops every timer (it asks
+// Hyprland's workspace once, on the event, never by polling). In private mode
+// it is inert: a still sleeping pose with a small lock, no drops, no asks, no
+// journal writes, and a click opens a menu with only Private off and Panic.
 PanelWindow {
   id: pet
 
@@ -67,14 +73,36 @@ PanelWindow {
   readonly property string dataDir: (Quickshell.env("XDG_DATA_HOME") || Quickshell.env("HOME") + "/.local/share") + "/friday"
   readonly property string dir: custom ? "file://" + dataDir + "/pets/" + species + "/" : Qt.resolvedUrl("../pets/" + species + "/")
 
+  // Etiquette (pet-etiquette): full screen on this monitor hides it; private
+  // mode makes it inert. Both stop its timers.
+  readonly property bool etiquette: Config.petEtiquette
+  readonly property HyprlandMonitor hmon: Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE") ? Hyprland.monitorFor(modelData) : null
+  readonly property bool fullscreen: etiquette && hmon !== null && hmon.activeWorkspace !== null && hmon.activeWorkspace.hasFullscreen
+  readonly property bool away: etiquette && (fullscreen || Etiquette.hidden)
+  readonly property bool priv: etiquette && Friday.privateMode
+  // A frame with the eyes closed, for the pets whose sheet has one.
+  readonly property var closedFrame: ({ cookie: 20, ferro: 13, bolt: 8 })
+  property bool refused: false
+  property bool menuOpen: false
+  onAwayChanged: if (away) pet.still()
+  onPrivChanged: {
+    if (priv) { pet.still(); pet.line = ""; pet.denOpen = false; }
+    else { pet.refused = false; pet.menuOpen = false; }
+  }
+  // Stop whatever is moving: a hidden or private pet draws nothing.
+  function still() {
+    pet.move = "";
+    flinch.stop(); eggSway.stop(); ritual.stop(); bubbleHide.stop(); visitEnd.stop();
+  }
+
   // What it plays: "think" while FRIDAY works, "happy" once when an answer
   // comes, "idle" now and then, else nothing (a still frame).
-  property string move: Friday.working ? "think" : ""
+  property string move: Friday.working && !pet.away && !pet.priv ? "think" : ""
   property bool cheered: true
 
   // Steps aside during a screen share, a camera and do-not-disturb
   // (services/Etiquette.qml); a hidden window draws and ticks nothing.
-  visible: !Etiquette.hidden
+  visible: !Etiquette.hidden && !pet.fullscreen
 
   anchors { bottom: true; right: true }
   margins.right: Theme.gap * 2
@@ -83,7 +111,15 @@ PanelWindow {
   // pet's square (and the bubble while shown) takes the pointer.
   implicitWidth: size + 330
   implicitHeight: size + 140
-  mask: Region { item: hit; Region { item: bubble.visible ? bubble : hit } Region { item: denCard.visible ? denCard : hit } }
+  mask: pet.away ? noInput : taking
+  Region { id: noInput }
+  Region {
+    id: taking
+    item: hit
+    Region { item: bubble.visible ? bubble : hit }
+    Region { item: denCard.visible ? denCard : hit }
+    Region { item: privMenu.visible ? privMenu : hit }
+  }
   exclusionMode: ExclusionMode.Ignore
   color: "transparent"
   WlrLayershell.namespace: "friday-pet"
@@ -92,6 +128,7 @@ PanelWindow {
   Connections {
     target: Friday
     function onWorkingChanged() {
+      if (pet.away || pet.priv) return;
       if (Friday.working) { pet.cheered = false; pet.move = "think"; }
       else if (!pet.cheered && !Friday.lastFailed) { pet.cheered = true; pet.move = "happy"; pet.life(["touch", "ask"]); }
       else pet.move = "";
@@ -106,7 +143,7 @@ PanelWindow {
   property string waitingAgent: ""
   property bool doneSeen: false
   onWaitingAgentChanged: {
-    if (pet.waitingAgent !== "" && !pet.egg) { pet.line = pet.waitingAgent + " is waiting for you"; bubbleHide.restart(); }
+    if (pet.waitingAgent !== "" && !pet.egg && !pet.priv) { pet.line = pet.waitingAgent + " is waiting for you"; bubbleHide.restart(); }
   }
   FileView {
     path: pet.stateDir + "/agents-waiting"
@@ -126,7 +163,7 @@ PanelWindow {
       // started is news.
       if (!pet.doneSeen) { pet.doneSeen = true; return; }
       const l = text().split("\n");
-      if (!pet.watchesAgents || pet.egg || l[0].trim() === "") return;
+      if (!pet.watchesAgents || pet.egg || pet.priv || l[0].trim() === "") return;
       if (l[1] && l[1].trim() === "done") pet.say(l[0].trim() + " is done");
       else { pet.line = l[0].trim() + " stopped"; bubbleHide.restart(); }
     }
@@ -135,11 +172,11 @@ PanelWindow {
 
   // Ask the life engine (a few milliseconds, no model) and show the answer.
   function life(args) {
-    if (!pet.lives) return;
+    if (!pet.lives || pet.priv) return;
     lifeCmd.command = ["friday-ctl", "pet"].concat(args);
     lifeCmd.running = true;
   }
-  function say(text) { pet.line = text; bubbleHide.restart(); if (!pet.egg) pet.move = "happy"; }
+  function say(text) { if (pet.priv) return; pet.line = text; bubbleHide.restart(); if (!pet.egg) pet.move = "happy"; }
   // The ritual: from where the project was to where it is (a finished
   // project wraps to a new one), at most a dozen steps, about three seconds.
   function startRitual(l) {
@@ -190,7 +227,7 @@ PanelWindow {
   Timer {
     interval: 1800000
     repeat: true
-    running: pet.lives
+    running: pet.lives && !pet.away && !pet.priv
     triggeredOnStart: true
     onTriggered: pet.life(["wake"])
   }
@@ -210,7 +247,7 @@ PanelWindow {
   // Event-driven: nothing runs while it is quiet.
   IdleMonitor {
     timeout: 600
-    enabled: pet.lives
+    enabled: pet.lives && !pet.away && !pet.priv
     onIsIdleChanged: if (!isIdle) pet.life(["wake"])
   }
   // It notices the machine, not you or your content (switch: pet-reactions):
@@ -219,7 +256,7 @@ PanelWindow {
   // once in five minutes.
   property double lastReact: 0
   function react(move) {
-    if (!pet.lives || !Config.featureOn("pet-reactions") || pet.egg || pet.hatchHold || pet.move !== "") return;
+    if (!pet.lives || !Config.featureOn("pet-reactions") || pet.egg || pet.hatchHold || pet.move !== "" || pet.away || pet.priv) return;
     const now = Date.now();
     if (now - pet.lastReact < 300000) return;
     pet.lastReact = now;
@@ -271,7 +308,7 @@ PanelWindow {
   Timer {
     interval: 45000
     repeat: true
-    running: pet.move === "" && Theme.motion
+    running: pet.move === "" && Theme.motion && !pet.away && !pet.priv
     onTriggered: pet.move = "idle"
   }
 
@@ -282,7 +319,7 @@ PanelWindow {
   Timer {
     interval: Math.round(12500 / pet.tempo)
     repeat: true
-    running: pet.move !== "" && Theme.motion
+    running: pet.move !== "" && Theme.motion && !pet.away && !pet.priv
     onTriggered: {
       if (pet.frame < pet.frames - 1) pet.frame++;
       else if (pet.move === "think") pet.frame = 0;
@@ -313,16 +350,17 @@ PanelWindow {
       colorization: 0.14
       colorizationColor: Theme.accent
     }
-    opacity: Friday.mode === "offline" ? 0.55 : pet.mood === "sleepy" ? 0.8 : 1
-    scale: tap.pressed ? 0.94 : drop.containsDrag ? 1.08 : 1
+    opacity: pet.priv ? 0.55 : Friday.mode === "offline" ? 0.55 : pet.mood === "sleepy" ? 0.8 : 1
+    scale: tap.pressed ? 0.94 : drop.containsDrag && !pet.priv ? 1.08 : 1
     Behavior on scale { NumberAnimation { duration: Theme.fast } }
     Image {
-      source: pet.species === "off" ? "" : pet.dir + (pet.move || "idle") + ".png"
+      source: pet.species === "off" ? "" : pet.dir + (pet.priv ? "idle" : (pet.move || "idle")) + ".png"
       width: pet.size * 8
       height: pet.size * pet.frames / 8
       sourceSize.width: pet.cell * 8
-      x: -(pet.frame % 8) * pet.size
-      y: -Math.floor(pet.frame / 8) * pet.size
+      readonly property int shown: pet.priv ? (pet.closedFrame[pet.species] || 0) : pet.frame
+      x: -(shown % 8) * pet.size
+      y: -Math.floor(shown / 8) * pet.size
       smooth: true
       mipmap: true
     }
@@ -330,7 +368,7 @@ PanelWindow {
 
   // A run waiting for your OK: a small badge on the pet.
   Rectangle {
-    visible: pet.waitingAgent !== "" && !pet.egg
+    visible: pet.waitingAgent !== "" && !pet.egg && !pet.priv
     width: 18
     height: 18
     radius: 9
@@ -342,6 +380,73 @@ PanelWindow {
       font.bold: true
       font.pixelSize: 12
       color: Theme.bg
+    }
+  }
+
+  // Private mode: a small lock on the still, dimmed pet (drawn here, no sheet).
+  Item {
+    id: lock
+    visible: pet.priv
+    width: 18
+    height: 22
+    anchors { right: hit.right; bottom: hit.bottom; margins: 6 }
+    Accessible.role: Accessible.Graphic
+    Accessible.name: "Private mode is on"
+    Rectangle {
+      width: 10
+      height: 12
+      radius: 5
+      anchors { horizontalCenter: parent.horizontalCenter; top: parent.top }
+      color: "transparent"
+      border.width: 2
+      border.color: Theme.text
+    }
+    Rectangle {
+      width: 18
+      height: 12
+      radius: 3
+      anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom }
+      color: Theme.text
+    }
+  }
+
+  // Private mode: the only two things the pet does, each the CLI's own command.
+  Rectangle {
+    id: privMenu
+    visible: pet.priv && pet.menuOpen
+    anchors { right: hit.right; bottom: hit.top; bottomMargin: bubble.visible ? bubble.height + 8 : 8 }
+    width: privCol.implicitWidth + 24
+    height: privCol.implicitHeight + 16
+    radius: Theme.round(14)
+    color: Theme.surface
+    Column {
+      id: privCol
+      anchors.centerIn: parent
+      spacing: 8
+      Label {
+        text: "Private off"
+        color: Theme.accent
+        font.pixelSize: Theme.fontS
+        Accessible.role: Accessible.Button
+        Accessible.name: text
+        MouseArea {
+          anchors.fill: parent
+          cursorShape: Qt.PointingHandCursor
+          onClicked: { pet.menuOpen = false; Quickshell.execDetached(["friday", "private", "off"]); }
+        }
+      }
+      Label {
+        text: "Panic"
+        color: Theme.warn
+        font.pixelSize: Theme.fontS
+        Accessible.role: Accessible.Button
+        Accessible.name: text
+        MouseArea {
+          anchors.fill: parent
+          cursorShape: Qt.PointingHandCursor
+          onClicked: { pet.menuOpen = false; Quickshell.execDetached(["friday", "panic"]); }
+        }
+      }
     }
   }
 
@@ -528,6 +633,7 @@ PanelWindow {
     property double since: 0
     property double lastPet: 0
     onPositionChanged: m => {
+      if (pet.priv) return;
       const now = Date.now();
       if (now - since > 1500) { path = 0; since = now; }
       if (lastX >= 0) path += Math.abs(m.x - lastX);
@@ -540,6 +646,7 @@ PanelWindow {
     }
     onExited: lastX = -1
     onClicked: m => {
+      if (pet.priv) { pet.menuOpen = !pet.menuOpen; return; }
       if (pet.egg) eggSway.start();
       if (m.button === Qt.MiddleButton) { pet.toggleDen(); return; }
       if (m.button === Qt.RightButton) pet.life(["touch", "poke"]);
@@ -552,7 +659,14 @@ PanelWindow {
     id: drop
     anchors.fill: hit
     keys: ["text/uri-list"]
+    // Private mode takes nothing: it says so once and refuses the drop.
+    onEntered: d => {
+      if (!pet.priv) return;
+      d.accepted = false;
+      if (!pet.refused) { pet.refused = true; pet.line = "Private mode is on: I take nothing. Private off first."; bubbleHide.restart(); }
+    }
     onDropped: d => {
+      if (pet.priv) return;
       const u = d.urls.length ? String(d.urls[0]) : "";
       if (!u.startsWith("file://")) return;
       const path = decodeURIComponent(u.slice(7));

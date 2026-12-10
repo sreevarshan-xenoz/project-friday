@@ -5138,6 +5138,14 @@ mkdir -p "$VT/home/.local/share/friday/captions"; printf '10:00:01 Speaker 1: hi
 : >"$LOG.argv"; fvt meeting speakers rename 1 Priya >/dev/null 2>&1
 contains "meeting speakers rename renames in that meeting's notes only" "$(cat "$LOG.argv")" "meeting-speakers rename 1 Priya $VT/home/.local/share/friday/captions/2026-12-09-1000.txt"
 fvt meeting speakers rename 1 >/dev/null 2>&1 && fail "rename without a name is refused" || pass "rename without a name is refused"
+echo "pet-etiquette (opt-in: the pet steps aside in full screen and shows a private pose)"
+contains "pet-etiquette starts off" "$(fvt feature pet-etiquette status)" "pet-etiquette: off"
+contains "pet-etiquette is listed off" "$(fvt feature list)" "off  pet-etiquette"
+fvt feature pet-etiquette on >/dev/null
+if [[ -e "$VT/cfg/friday/pet-etiquette" ]]; then pass "pet-etiquette on writes the flag file the shell reads"; else fail "pet-etiquette on writes the flag file the shell reads"; fi
+contains "pet-etiquette reads on" "$(fvt feature pet-etiquette status)" "pet-etiquette: on"
+fvt feature pet-etiquette off >/dev/null
+if [[ ! -e "$VT/cfg/friday/pet-etiquette" ]]; then pass "pet-etiquette off removes the flag file"; else fail "pet-etiquette off removes the flag file"; fi
 echo "friday voice wake (the optional wake pre-filter)"
 contains "wake-prefilter starts off" "$(fvt feature wake-prefilter status)" "wake-prefilter: off"
 contains "wake-prefilter is listed off" "$(fvt feature list)" "off  wake-prefilter"
