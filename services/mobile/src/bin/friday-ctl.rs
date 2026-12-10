@@ -660,6 +660,11 @@ async fn routine(args: &[String]) -> std::process::ExitCode {
             match r::replay(&routine, &mut live).await {
                 Ok(n) => {
                     println!("Ran \"{}\": {n} steps.", routine.name);
+                    // A routine run by hand is one of the asks reflex proposals count.
+                    friday_mobile::reflex_propose::note_real(
+                        friday_mobile::reflex_propose::Source::Routine,
+                        &routine.name,
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
@@ -2511,6 +2516,20 @@ async fn main() -> std::process::ExitCode {
                 std::process::ExitCode::FAILURE
             }
         };
+    }
+    // `friday-ctl reflex-note ask|goal -`: what `friday ask` and `friday goal` call (with the ask on
+    // stdin) so reflex proposals can count it; nothing is printed and nothing fails the ask.
+    if raw.first().map(String::as_str) == Some("reflex-note") {
+        use std::io::Read;
+        let src = match raw.get(1).map(String::as_str) {
+            Some("ask") => friday_mobile::reflex_propose::Source::Ask,
+            Some("goal") => friday_mobile::reflex_propose::Source::Goal,
+            _ => return std::process::ExitCode::SUCCESS,
+        };
+        let mut text = String::new();
+        let _ = std::io::stdin().take(1024).read_to_string(&mut text);
+        friday_mobile::reflex_propose::note_real(src, text.trim());
+        return std::process::ExitCode::SUCCESS;
     }
     // `friday reflex list|show|why|events|add|enable|disable|remove|on|off|goals`: events in,
     // reactions out, no model in the middle (docs/roadmap/proactive.md). Changes that widen what

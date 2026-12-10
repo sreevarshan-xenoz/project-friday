@@ -60,6 +60,7 @@ fn env<'a>(
         calendar: true,
         forge: true,
         reflexes: true,
+        proposals: false,
         load_calendar: cal,
     }
 }

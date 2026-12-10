@@ -115,6 +115,7 @@ pub mod proxy;
 pub mod quiet_hours;
 pub mod recall;
 pub mod reflex;
+pub mod reflex_propose;
 pub mod reflex_run;
 pub mod reflex_sources;
 pub mod reflex_trust;
