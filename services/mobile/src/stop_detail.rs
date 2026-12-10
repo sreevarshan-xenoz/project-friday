@@ -184,6 +184,17 @@ pub fn for_tool_action(tool: &str, exact_action: &str) -> Option<StopDetail> {
     if crate::mail_caps::mail_send_intent(tool, exact_action) {
         return Some(StopDetail::new(StopKind::Send, ["Sends mail as you"]));
     }
+    if crate::chat_caps::chat_post_intent(tool, exact_action) {
+        // The channel (when the step names one) and the exact step, so the card shows what would be said and where.
+        return Some(StopDetail::new(
+            StopKind::Send,
+            [
+                "Posts in a chat as you or as a bot".to_string(),
+                format!("Channel: {}", chat_channel(exact_action)),
+                format!("Step: {exact_action}"),
+            ],
+        ));
+    }
     match tool {
         "system" => for_system_action(exact_action),
         "filesystem.write" => {
@@ -199,6 +210,23 @@ pub fn for_tool_action(tool: &str, exact_action: &str) -> Option<StopDetail> {
         "mcp" => for_mcp_action(exact_action),
         _ => None,
     }
+}
+
+/// The channel a chat-posting step names (`channel=C1`, `/channels/123/messages`), or "see the step".
+fn chat_channel(exact: &str) -> String {
+    let after = |key: &str| {
+        exact.find(key).map(|i| {
+            exact[i + key.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || "_-.#".contains(*c))
+                .collect::<String>()
+        })
+    };
+    after("channel=")
+        .or_else(|| after("/channels/"))
+        .or_else(|| after("\"channel\":\""))
+        .filter(|c| !c.is_empty())
+        .unwrap_or_else(|| "see the step".into())
 }
 
 /// Builds a [`StopDetail`] for a `filesystem.write` action when the proposed
@@ -1307,6 +1335,33 @@ mod tests {
             "tok", "Live", "0123", "4567", "abcd", "efgh", "8901", "ijkl",
         ]
         .join("_")
+    }
+
+    #[test]
+    fn a_chat_post_card_shows_the_channel_and_the_exact_step() {
+        let d = for_tool_action(
+            "terminal",
+            "curl -X POST https://slack.com/api/chat.postMessage -d channel=C1 -d text=hi",
+        )
+        .unwrap();
+        assert_eq!(d.kind, StopKind::Send);
+        assert_eq!(d.details[0], "Posts in a chat as you or as a bot");
+        assert_eq!(d.details[1], "Channel: C1");
+        assert!(
+            d.details[2].starts_with("Step: curl -X POST https://slack.com/api/chat.postMessage")
+        );
+        let d = for_tool_action(
+            "terminal",
+            "curl -X POST https://discord.com/api/v10/channels/5001/messages -d content=hi",
+        )
+        .unwrap();
+        assert_eq!(d.details[1], "Channel: 5001");
+        assert_eq!(
+            for_tool_action("mcp", "mcp slack.post_message")
+                .unwrap()
+                .details[1],
+            "Channel: see the step"
+        );
     }
 
     #[test]

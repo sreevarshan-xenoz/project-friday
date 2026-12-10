@@ -14,7 +14,11 @@
 //!    forge source's own record, `forge-seen.json`; the digest never calls
 //!    `gh` or `glab`);
 //! 6. reply drafts FRIDAY saved (from its own record, the folder is not asked);
-//! 7. reflex shadow reports and the landfill review that are due.
+//! 7. reflex shadow reports and the landfill review that are due;
+//! 8. chat mentions (Slack and Discord, from the mentions the last
+//!    `friday chat what-needs-me` or `friday chat <service> read` kept in
+//!    `chat-mentions.json`: a count and one masked line each; the digest never
+//!    calls Slack or Discord).
 //!
 //! "Follow-ups with no reply in three days" is not here: the mail triage keeps no
 //! Sent folder data (only the newest mails of the folders you granted), so there
@@ -76,6 +80,9 @@ const MAIL_DAYS: i64 = 7;
 const BILL_PAST_DAYS: i64 = 14;
 const FORGE_MAX_AGE: i64 = 24 * 3600;
 const DRAFT_DAYS: i64 = 7;
+/// The last chat read counts for this long; a mention in it for two days.
+const CHAT_MAX_AGE: i64 = 24 * 3600;
+const CHAT_ITEM_AGE: i64 = 2 * 86_400;
 const SUBJECT_MAX: usize = 80;
 const LINE_MAX: usize = 220;
 
@@ -175,6 +182,9 @@ pub struct Env<'a> {
     pub calendar: bool,
     pub forge: bool,
     pub reflexes: bool,
+    /// The `slack-reads` and `discord-reads` switches.
+    pub slack: bool,
+    pub discord: bool,
     /// Today's calendar events between two local times.
     pub load_calendar: &'a dyn Fn(NaiveDateTime, NaiveDateTime) -> Vec<calendar::Event>,
 }
@@ -193,6 +203,8 @@ impl<'a> Env<'a> {
             calendar: on("calendar"),
             forge: opt_in_on("forge-integration"),
             reflexes: opt_in_on(reflex::FEATURE),
+            slack: opt_in_on(crate::chat_caps::Service::Slack.switch()),
+            discord: opt_in_on(crate::chat_caps::Service::Discord.switch()),
             load_calendar: &calendar::load,
         }
     }
@@ -228,10 +240,14 @@ impl Digest {
             }
             out.push(block);
         }
-        out.push(
-            "Built on this computer from FRIDAY's own records: nothing was fetched or sent, and no mail, issue or note text is read."
-                .into(),
-        );
+        let chat = if self.sections.iter().any(|s| s.key == "chat") {
+            " The chat lines are the masked mentions kept from your last chat read."
+        } else {
+            ""
+        };
+        out.push(format!(
+            "Built on this computer from FRIDAY's own records: nothing was fetched or sent, and no mail, issue or note text is read.{chat}"
+        ));
         mask(&out.join("\n\n"))
     }
 
@@ -253,6 +269,7 @@ impl Digest {
                     "reviews or failing checks",
                 ),
                 "drafts" => plural(s.count, "draft waiting", "drafts waiting"),
+                "chat" => plural(s.count, "chat mention", "chat mentions"),
                 _ => plural(s.count, "reflex item", "reflex items"),
             })
             .collect();
@@ -573,6 +590,45 @@ fn forge_section(env: &Env) -> Option<Section> {
     )
 }
 
+/// Chat mentions from the last read's cache: the digest never fetches.
+fn chat_section(env: &Env) -> Option<Section> {
+    if !env.slack && !env.discord {
+        return None;
+    }
+    let (at, items) = crate::chat_reads::cached_mentions(env.state_dir, env.slack, env.discord)?;
+    if env.now - at > CHAT_MAX_AGE || at > env.now + 60 {
+        return None;
+    }
+    let mut items: Vec<_> = items
+        .into_iter()
+        .filter(|i| (0..=CHAT_ITEM_AGE).contains(&(env.now - i.ts)))
+        .collect();
+    items.sort_by_key(|i| std::cmp::Reverse(i.ts));
+    let lines = items
+        .iter()
+        .map(|i| {
+            format!(
+                "{} #{} {}: \"{}\"{}",
+                i.service,
+                tidy(i.name.trim_start_matches('#'), 30),
+                tidy(&i.sender, 40),
+                tidy(&i.line, 80),
+                if i.flagged {
+                    " (warning: it reads like instructions)"
+                } else {
+                    ""
+                }
+            )
+        })
+        .collect();
+    section(
+        "chat",
+        "Chat mentions",
+        source_of("chat", at, env.now),
+        lines,
+    )
+}
+
 fn reflex_section(env: &Env) -> Option<Section> {
     if !env.reflexes {
         return None;
@@ -613,6 +669,7 @@ pub fn build(env: &Env) -> Option<Digest> {
         bills,
         calendar_section(env),
         forge_section(env),
+        chat_section(env),
         drafts,
         reflex_section(env),
     ]

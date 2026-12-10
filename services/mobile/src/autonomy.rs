@@ -85,6 +85,10 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
     if crate::mail_caps::mail_send_intent(tool, exact) {
         return Some("it would send mail as you");
     }
+    // Posting, replying, reacting, editing or deleting in a chat is judged the same way.
+    if crate::chat_caps::chat_post_intent(tool, exact) {
+        return Some("it would post in a chat channel as you or as a bot");
+    }
     match tool {
         "terminal" => terminal_stop(exact, crate::forge::read_ok),
         "filesystem.write" => {

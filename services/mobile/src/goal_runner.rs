@@ -490,7 +490,10 @@ impl ConfirmationGate {
         tool: &str,
         exact_action: &str,
     ) -> Result<(), ToolResult> {
-        if self.quoted || crate::mail_caps::mail_send_intent(tool, exact_action) {
+        if self.quoted
+            || crate::mail_caps::mail_send_intent(tool, exact_action)
+            || crate::chat_caps::chat_post_intent(tool, exact_action)
+        {
             self.check_or_record(tool, exact_action)
         } else {
             Ok(())

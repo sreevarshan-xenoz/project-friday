@@ -60,6 +60,8 @@ fn env<'a>(
         calendar: true,
         forge: true,
         reflexes: true,
+        slack: true,
+        discord: true,
         load_calendar: cal,
     }
 }
@@ -785,6 +787,82 @@ fn reflex_items_waiting_are_listed() {
     assert!(d
         .text()
         .contains("rule \"watch-bills\" finished its shadow period"));
+}
+
+fn chat_cache(s: &Path, at: i64, items: &[(&str, &str, i64, bool)]) {
+    let cache = crate::chat_reads::Cache {
+        version: 1,
+        at,
+        items: items
+            .iter()
+            .map(|(svc, line, ts, flagged)| crate::chat_reads::Mention {
+                service: (*svc).into(),
+                channel: "C1".into(),
+                name: "general".into(),
+                sender: "Casey Lin (U2)".into(),
+                line: (*line).into(),
+                ts: *ts,
+                flagged: *flagged,
+            })
+            .collect(),
+    };
+    std::fs::write(
+        s.join(crate::chat_reads::CACHE_FILE),
+        serde_json::to_string(&cache).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn chat_mentions_come_from_the_last_reads_cache_and_nothing_is_fetched() {
+    let (s, c) = dirs("chat");
+    let n = now();
+    // No cache: no section.
+    assert!(build(&env(&s, &c, n, &no_events)).is_none());
+    chat_cache(
+        &s,
+        n - 600,
+        &[
+            ("slack", "can you look at the deploy?", n - 3600, false),
+            (
+                "discord",
+                &format!("here is my key {FAKE_TOKEN}"),
+                n - 7200,
+                true,
+            ),
+        ],
+    );
+    let d = build(&env(&s, &c, n, &no_events)).unwrap();
+    assert_eq!(titles(&d), ["chat"]);
+    assert_eq!(d.sections[0].count, 2);
+    let text = d.text();
+    assert!(
+        text.contains("slack #general Casey Lin (U2): \"can you look at the deploy?\""),
+        "{text}"
+    );
+    assert!(text.contains("(warning: it reads like instructions)"));
+    assert!(!text.contains(FAKE_TOKEN), "{text}");
+    assert!(text.contains("masked mentions kept from your last chat read"));
+    assert_eq!(d.card(), "What needs you today: 2 chat mentions.");
+    // A service that is switched off is left out; both off, the section goes.
+    let mut e = env(&s, &c, n, &no_events);
+    e.discord = false;
+    assert_eq!(build(&e).unwrap().sections[0].count, 1);
+    e.slack = false;
+    assert!(build(&e).is_none());
+    // A read from yesterday is too old; so is a mention from last week.
+    chat_cache(
+        &s,
+        n - 2 * 86_400,
+        &[("slack", "old read", n - 3600, false)],
+    );
+    assert!(build(&env(&s, &c, n, &no_events)).is_none());
+    chat_cache(
+        &s,
+        n - 60,
+        &[("slack", "old mention", n - 5 * 86_400, false)],
+    );
+    assert!(build(&env(&s, &c, n, &no_events)).is_none());
 }
 
 #[test]

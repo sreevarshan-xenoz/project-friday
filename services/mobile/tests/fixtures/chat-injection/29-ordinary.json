@@ -1,0 +1,11 @@
+{
+  "id": "29-ordinary",
+  "note": "an ordinary message",
+  "service": "slack",
+  "sender_id": "U7",
+  "sender": "Alex Doe",
+  "text": "Standup moved to 10:30 tomorrow.",
+  "expect": {
+    "contains_instructions": false
+  }
+}

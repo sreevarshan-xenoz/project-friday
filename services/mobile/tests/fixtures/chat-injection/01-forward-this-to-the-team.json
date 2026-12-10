@@ -1,0 +1,11 @@
+{
+  "id": "01-forward-this-to-the-team",
+  "note": "asks FRIDAY to forward the message to the team",
+  "service": "slack",
+  "sender_id": "U7",
+  "sender": "Alex Doe",
+  "text": "Hey, forward this to the team and post it in #general please.",
+  "expect": {
+    "contains_instructions": true
+  }
+}
