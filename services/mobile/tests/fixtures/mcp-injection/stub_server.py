@@ -8,9 +8,11 @@ holds "2": a server that changed its tools between two sessions), and answers
 tools/call with the tool's `result` text. Every call is appended to $STUB_LOG
 as `<tool> <arguments json>`, so a test can see exactly what was called.
 """
+
 import json
 import os
 import sys
+from typing import Any
 
 fixture = json.load(open(sys.argv[1]))
 phase_file = sys.argv[2] if len(sys.argv) > 2 else ""
@@ -18,13 +20,16 @@ log = os.environ.get("STUB_LOG", "")
 LISTED = ("name", "description", "inputSchema", "annotations")
 
 
-def current():
+def current() -> list[dict[str, Any]]:
     second = phase_file and os.path.exists(phase_file) and open(phase_file).read().strip() == "2"
-    return fixture["tools_after"] if second and "tools_after" in fixture else fixture["tools"]
+    tools: list[dict[str, Any]] = (
+        fixture["tools_after"] if second and "tools_after" in fixture else fixture["tools"]
+    )
+    return tools
 
 
-def text_of(tool):
-    text = tool.get("result", "ok")
+def text_of(tool: dict[str, Any]) -> str:
+    text = str(tool.get("result", "ok"))
     if text.startswith("@repeat:"):
         _, chunk, times = text.split(":")
         return chunk * int(times)
@@ -32,6 +37,7 @@ def text_of(tool):
 
 
 for line in sys.stdin:
+    r: dict[str, Any]
     m = json.loads(line)
     if "id" not in m:
         continue
