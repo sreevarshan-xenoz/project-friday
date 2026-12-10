@@ -257,6 +257,7 @@ impl Digest {
                 ),
                 "drafts" => plural(s.count, "draft waiting", "drafts waiting"),
                 "offer" => "1 reflex FRIDAY could make for you".to_string(),
+                "backup" => "1 backup older than your limit".to_string(),
                 _ => plural(s.count, "reflex item", "reflex items"),
             })
             .collect();
@@ -604,6 +605,22 @@ fn reflex_section(env: &Env) -> Option<Section> {
     section("reflex", "Reflexes", "your reflex rules".into(), lines)
 }
 
+/// A backup older than the limit the person set (the starter kit's
+/// `backup-freshness`), as one line with the last good time.
+fn backup_section(env: &Env) -> Option<Section> {
+    if !env.reflexes {
+        return None;
+    }
+    let line = crate::reflex_kit::digest_line(env.config_dir, env.now)?;
+    Some(Section {
+        key: "backup",
+        title: "Backups",
+        source: "your backup check".into(),
+        count: 1,
+        lines: vec![tidy(&line, LINE_MAX)],
+    })
+}
+
 /// An offer from your own repeated asks that waits for your answer, with the
 /// exact rule, as one line (`reflex_propose.rs`).
 fn offer_section(env: &Env) -> Option<Section> {
@@ -635,6 +652,7 @@ pub fn build(env: &Env) -> Option<Digest> {
         calendar_section(env),
         forge_section(env),
         drafts,
+        backup_section(env),
         reflex_section(env),
         offer_section(env),
     ]

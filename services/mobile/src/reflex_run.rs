@@ -537,7 +537,7 @@ pub fn person_at_terminal(stdin_is_tty: bool, var: impl Fn(&str) -> Option<Strin
     !reflex_run && crate::forge_run::person_at_terminal(stdin_is_tty, var)
 }
 
-pub const USAGE: &str = "Usage: friday reflex list | show <id> | why <id> | events | stats | pauses | pause <id> <duration> | shadow <id> [days] | shadow-report <id> | add --when <source.kind> [--if field=value|field<=n|field>=n]... --then tell|goal \"<text>\"|prepare <hook> [--cooldown 1h] [--daily 3] [--max-age 30m] [--shadow] [--id <name>] | enable <id> | disable <id> | remove <id> | on | off | goals on|off | source list|forge every <dur>|forge off|files add <folder>|files remove <folder> | proposals [list|on|off|forget <pattern>|yes <pattern>|later <pattern>|never <pattern>]";
+pub const USAGE: &str = "Usage: friday reflex list | show <id> | why <id> | events | stats | pauses | pause <id> <duration> | shadow <id> [days] | shadow-report <id> | add --when <source.kind> [--if field=value|field<=n|field>=n]... --then tell|goal \"<text>\"|prepare <hook> [--cooldown 1h] [--daily 3] [--max-age 30m] [--shadow] [--id <name>] | enable <id> | disable <id> | remove <id> | on | off | goals on|off | source list|forge every <dur>|forge off|files add <folder>|files remove <folder> | proposals [list|on|off|forget <pattern>|yes <pattern>|later <pattern>|never <pattern>] | kit list|add <name> [--now] [--in <folder>] [--files <n>] [--freeze] [--path <folder-or-file>] [--max-age <span>] [--folder <folder>]|remove <name>";
 
 pub(crate) const NEEDS_PERSON: &str = "That needs you at a terminal: a reflex can only be added, enabled or removed, and reflexes turned on, by you typing it yourself (not an agent, a mission, a standing task or a pipe). Nothing was changed.";
 
@@ -939,6 +939,7 @@ pub fn cli(env: &CliEnv, args: &[String], person: bool) -> Result<String, String
             Ok("Goal reactions are off.".into())
         }
         ["source", rest @ ..] => crate::reflex_sources::cli(env, rest, person),
+        ["kit", rest @ ..] => crate::reflex_kit::cli(env, rest, person),
         _ => Err(USAGE.to_string()),
     }
 }

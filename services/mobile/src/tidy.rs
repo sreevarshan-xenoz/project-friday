@@ -38,6 +38,12 @@ pub fn kind_of(name: &str) -> Option<&'static str> {
 
 /// What would move, oldest first, at most `MAX`.
 pub fn plan(dir: &Path, now: i64) -> Vec<Move> {
+    plan_skipping(dir, now, &|_| false)
+}
+
+/// [`plan`], leaving alone every file whose name `skip` says to (the decoy
+/// files of the canary reflex must never be moved).
+pub fn plan_skipping(dir: &Path, now: i64, skip: &dyn Fn(&str) -> bool) -> Vec<Move> {
     let mut files: Vec<(i64, PathBuf, &'static str)> = Vec::new();
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -45,7 +51,7 @@ pub fn plan(dir: &Path, now: i64) -> Vec<Move> {
         if !meta.is_file() || name.starts_with('.') {
             continue;
         }
-        if name.ends_with(".part") || name.ends_with(".crdownload") || name.ends_with(".tmp") {
+        if partial(&name) || skip(&name) {
             continue;
         }
         let Some(kind) = kind_of(&name) else { continue };
@@ -69,6 +75,56 @@ pub fn plan(dir: &Path, now: i64) -> Vec<Move> {
         })
         .take(MAX)
         .collect()
+}
+
+/// A name a download keeps until it is finished.
+fn partial(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    [
+        ".part",
+        ".crdownload",
+        ".tmp",
+        ".download",
+        ".partial",
+        ".opdownload",
+    ]
+    .iter()
+    .any(|e| lower.ends_with(e))
+}
+
+/// A free name in `dir` for `name`: the name itself, else `stem (2).ext`,
+/// `stem (3).ext` and so on. `None` when 99 names are taken.
+fn free_name(dir: &Path, name: &str) -> Option<PathBuf> {
+    let first = dir.join(name);
+    if std::fs::symlink_metadata(&first).is_err() {
+        return Some(first);
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    (2..100)
+        .map(|n| dir.join(format!("{stem} ({n}){ext}")))
+        .find(|p| std::fs::symlink_metadata(p).is_err())
+}
+
+/// The move for one file that just arrived: into the folder for its kind
+/// beside it, under a free name. `None` for a folder, a link, a hidden file, a
+/// download still in progress and a kind of file it does not know.
+pub fn plan_one(file: &Path) -> Option<Move> {
+    let name = file.file_name()?.to_string_lossy().into_owned();
+    if name.starts_with('.') || partial(&name) {
+        return None;
+    }
+    if !std::fs::symlink_metadata(file).ok()?.is_file() {
+        return None;
+    }
+    let kind = kind_of(&name)?;
+    let to = free_name(&file.parent()?.join(kind), &name)?;
+    Some(Move {
+        from: file.to_path_buf(),
+        to,
+    })
 }
 
 pub fn preview(moves: &[Move], dir: &Path) -> String {
@@ -117,6 +173,34 @@ fn manifest(state_dir: &Path) -> PathBuf {
     state_dir.join("tidy-last.json")
 }
 
+/// Moves one file to a name that is not taken: a hard link first (it fails if
+/// the name appeared since it was checked, so nothing is ever replaced), then
+/// the old name goes. Where links are not possible, a rename after a check.
+fn move_without_replacing(from: &Path, to: &Path) -> bool {
+    match std::fs::hard_link(from, to) {
+        Ok(()) => {
+            std::fs::remove_file(from).is_ok() || {
+                // Could not take the old name away: leave things as they were.
+                let _ = std::fs::remove_file(to);
+                false
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(_) => std::fs::symlink_metadata(to).is_err() && std::fs::rename(from, to).is_ok(),
+    }
+}
+
+/// The most moves `friday tidy undo` remembers.
+const MANIFEST_MAX: usize = 400;
+
+fn write_manifest(state_dir: &Path, done: &[(PathBuf, PathBuf)]) -> std::io::Result<()> {
+    std::fs::create_dir_all(state_dir)?;
+    let text = serde_json::to_string(&done).unwrap_or_default();
+    let tmp = manifest(state_dir).with_extension("tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, manifest(state_dir))
+}
+
 /// Moves the files and keeps the list; returns how many moved.
 pub fn apply(state_dir: &Path, moves: &[Move]) -> std::io::Result<usize> {
     let mut done = Vec::new();
@@ -128,33 +212,56 @@ pub fn apply(state_dir: &Path, moves: &[Move]) -> std::io::Result<usize> {
         if let Some(parent) = m.to.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        if std::fs::rename(&m.from, &m.to).is_ok() {
+        if move_without_replacing(&m.from, &m.to) {
             done.push((m.from.clone(), m.to.clone()));
         }
     }
     if !done.is_empty() {
-        std::fs::create_dir_all(state_dir)?;
-        let text = serde_json::to_string(&done).unwrap_or_default();
-        let tmp = manifest(state_dir).with_extension("tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, manifest(state_dir))?;
+        write_manifest(state_dir, &done)?;
     }
     Ok(done.len())
+}
+
+/// Moves one file and adds the move to the list `friday tidy undo` reads
+/// (the moves before it stay on the list). `false` when the name was taken
+/// meanwhile or the move failed: then nothing changed.
+pub fn apply_one(state_dir: &Path, m: &Move) -> std::io::Result<bool> {
+    if let Some(parent) = m.to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if !move_without_replacing(&m.from, &m.to) {
+        return Ok(false);
+    }
+    let mut done = read_manifest(state_dir);
+    done.push((m.from.clone(), m.to.clone()));
+    let excess = done.len().saturating_sub(MANIFEST_MAX);
+    write_manifest(state_dir, &done[excess..])?;
+    Ok(true)
+}
+
+fn read_manifest(state_dir: &Path) -> Vec<(PathBuf, PathBuf)> {
+    std::fs::read_to_string(manifest(state_dir))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
 /// Puts the last tidy back where it was; returns (put back, left because
 /// something else is there now or the file is gone).
 pub fn undo(state_dir: &Path) -> (usize, usize) {
-    let Some(done) = std::fs::read_to_string(manifest(state_dir))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Vec<(PathBuf, PathBuf)>>(&t).ok())
-    else {
-        return (0, 0);
-    };
-    let (mut back, mut left) = (0, 0);
-    for (from, to) in done {
+    let (put_back, left) = undo_paths(state_dir);
+    (put_back.len(), left)
+}
+
+/// [`undo`], naming where each file had been moved to (what a reflex that
+/// made the move needs to know it was undone).
+pub fn undo_paths(state_dir: &Path) -> (Vec<PathBuf>, usize) {
+    let done = read_manifest(state_dir);
+    let (mut back, mut left) = (Vec::new(), 0);
+    // The newest move first: a file moved twice goes back through both.
+    for (from, to) in done.into_iter().rev() {
         if to.exists() && !from.exists() && std::fs::rename(&to, &from).is_ok() {
-            back += 1;
+            back.push(to.clone());
             // The folder this created goes when it is empty.
             if let Some(p) = to.parent() {
                 let _ = std::fs::remove_dir(p);
