@@ -379,6 +379,12 @@ for c in "friday wallpaper show" "friday idle"; do
   grep -q "o.exec_on_start(\"$c\")" "$AIROOTFS/etc/skel/.config/hypr/autostart.lua" \
     && pass "Hyprland autostarts $c" || fail "Hyprland does not start $c"
 done
+for p in libsecret gnome-keyring; do
+  grep -qw "$p" "$AIROOTFS/root/installer" && grep -q "$p:" "$REPO_ROOT/packaging/arch/PKGBUILD" \
+    && pass "installer installs $p and the package lists it as optional" || fail "$p is missing from the installer or the PKGBUILD optdepends"
+done
+grep -q 'gnome-keyring-daemon --start --components=secrets' "$REPO_ROOT/packaging/linux/hyprland/autostart.lua" \
+  && pass "Hyprland starts a keyring when no Secret Service is running" || fail "Hyprland does not start a keyring for secret-tool"
 grep -q 'o.bind("SUPER + L", "Lock", "friday lock"' "$AIROOTFS/etc/skel/.config/hypr/bindings.lua" \
   && pass "Super+L locks with friday lock" || fail "Super+L doesn't run friday lock"
 if grep -n 'omarchy-shell \|omarchy-menu \|omarchy-system-lock' "$AIROOTFS/etc/skel/.config/hypr/bindings.lua"; then
