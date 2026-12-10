@@ -260,3 +260,77 @@ fn env_copy<'a>(e: &Env<'a>) -> Env<'a> {
         private: e.private,
     }
 }
+
+#[test]
+fn a_failing_check_on_a_listed_repo_keeps_its_commit_and_first_log_lines_and_nothing_for_others() {
+    let head = "0123456789abcdef0123456789abcdef01234567";
+    let s = stub("ci-detail");
+    s.canned(
+        "pr-view.json",
+        &format!(
+            r#"{{"headRefOid":"{head}","statusCheckRollup":[{{"name":"build","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/example-org/demo/actions/runs/555/job/1"}}]}}"#
+        ),
+    );
+    s.canned(
+        "run-view.txt",
+        "build\tcompile\terror[E0425]: cannot find value `x` sk-live-abcdefghijklmnopqrstuvwx\nbuild\tcompile\tnote: nothing\nbuild\ttest\ttest tests::a FAILED\n",
+    );
+    let env = granted(&s);
+    let dir = std::env::temp_dir().join(format!("friday-forge-ci-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let kept = dir.join("reflex-kit/ci-detail.json");
+
+    // No repo listed: the failing job's log is not read, and nothing is kept.
+    let mut got = Vec::new();
+    let r = poll_forge_in(Some(&dir), &env, &mut |e| got.push(e));
+    assert!(r.is_ok(), "{r:?}");
+    assert!(!kept.exists());
+    assert!(
+        !s.calls().iter().any(|c| c.starts_with("run view")),
+        "{:?}",
+        s.calls()
+    );
+    // A failing check's event names its commit.
+    let ci = got
+        .iter()
+        .find(|e| e.kind() == "ci-failed" && e.key().contains("demo"))
+        .unwrap();
+    assert_eq!(
+        ci.key(),
+        format!("github.com/example-org/demo#12/build@{}", &head[..10])
+    );
+
+    // The repo is listed: its first error lines are read once, through the guarded `gh run view`.
+    std::fs::create_dir_all(&env.config).unwrap();
+    std::fs::write(
+        env.config.join("reflex-kit.json"),
+        r#"{"ci_repos":[{"path":"/tmp/example-repo","slug":"example-org/demo"}]}"#,
+    )
+    .unwrap();
+    assert!(poll_forge_in(Some(&dir), &env, &mut |_| {}).is_ok());
+    let text = std::fs::read_to_string(&kept).unwrap();
+    assert!(
+        text.contains(head) && text.contains("error[E0425]") && text.contains("FAILED"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("sk-live-abcdefghijklmnopqrstuvwx") && !text.contains("nothing"),
+        "{text}"
+    );
+    let reads: Vec<String> = s
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("run view"))
+        .collect();
+    assert_eq!(reads, ["run view 555 -R example-org/demo --log-failed"]);
+    // The same commit is not read again.
+    assert!(poll_forge_in(Some(&dir), &env, &mut |_| {}).is_ok());
+    assert_eq!(
+        s.calls()
+            .iter()
+            .filter(|c| c.starts_with("run view"))
+            .count(),
+        1
+    );
+    assert!(!s.wrote());
+}

@@ -189,14 +189,20 @@ pub fn emit_mail(
     n
 }
 
-/// A calendar event about to start, as an event: the minutes left, and the
-/// title as a masked line.
-pub fn calendar_event(e: &crate::calendar::Event, minutes: i64, now: i64) -> Option<Event> {
-    let key = short_hash(&format!(
+/// The key of a calendar event: its start and title, hashed. The same one names
+/// the event the reflex sees and the pack meeting-prep prepared for it.
+pub(crate) fn calendar_key(e: &crate::calendar::Event) -> String {
+    short_hash(&format!(
         "{}|{}",
         e.start.format("%Y-%m-%dT%H:%M:%S"),
         e.title
-    ));
+    ))
+}
+
+/// A calendar event about to start, as an event: the minutes left, and the
+/// title as a masked line.
+pub fn calendar_event(e: &crate::calendar::Event, minutes: i64, now: i64) -> Option<Event> {
+    let key = calendar_key(e);
     let summary = reflex::summary_of(&format!("{} at {}", e.title, e.start.format("%H:%M")));
     let mut fields = BTreeMap::new();
     fields.insert("minutes".into(), Value::Num(minutes.max(0)));
@@ -502,13 +508,29 @@ async fn calendar_loop(state_dir: std::path::PathBuf) {
                 let now = Local::now().naive_local();
                 let events = crate::calendar::load(now, now + Duration::hours(24));
                 let at = Local::now().timestamp();
+                // meeting-prep: the pack is made half an hour ahead, the card
+                // comes with the event below, ten minutes ahead.
+                crate::reflex_kit::prepare_meetings(
+                    &sd,
+                    &crate::features::config_dir(),
+                    &events,
+                    at,
+                );
                 for (mins, e) in crate::calendar::starting_soon(&events, now) {
                     if let Some(ev) = calendar_event(&e, mins, at) {
                         process(&sd, &ev);
                     }
                 }
                 flush_now(&sd);
-                crate::calendar::next_lead_time(&events, now)
+                let prep = crate::reflex_kit::prep_wanted(&crate::features::config_dir())
+                    .then(|| {
+                        crate::calendar::next_before(&events, now, crate::reflex_kit::PREP_MINUTES)
+                    })
+                    .flatten();
+                match (crate::calendar::next_lead_time(&events, now), prep) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
             })
             .await
             .ok()
@@ -537,7 +559,7 @@ pub fn person_at_terminal(stdin_is_tty: bool, var: impl Fn(&str) -> Option<Strin
     !reflex_run && crate::forge_run::person_at_terminal(stdin_is_tty, var)
 }
 
-pub const USAGE: &str = "Usage: friday reflex list | show <id> | why <id> | events | stats | pauses | pause <id> <duration> | shadow <id> [days] | shadow-report <id> | add --when <source.kind> [--if field=value|field<=n|field>=n]... --then tell|goal \"<text>\"|prepare <hook> [--cooldown 1h] [--daily 3] [--max-age 30m] [--shadow] [--id <name>] | enable <id> | disable <id> | remove <id> | on | off | goals on|off | source list|forge every <dur>|forge off|files add <folder>|files remove <folder> | proposals [list|on|off|forget <pattern>|yes <pattern>|later <pattern>|never <pattern>] | kit list|add <name> [--now] [--in <folder>] [--files <n>] [--freeze] [--path <folder-or-file>] [--max-age <span>] [--folder <folder>]|remove <name>";
+pub const USAGE: &str = "Usage: friday reflex list | show <id> | why <id> | events | stats | pauses | pause <id> <duration> | shadow <id> [days] | shadow-report <id> | add --when <source.kind> [--if field=value|field<=n|field>=n]... --then tell|goal \"<text>\"|prepare <hook> [--cooldown 1h] [--daily 3] [--max-age 30m] [--shadow] [--id <name>] | enable <id> | disable <id> | remove <id> | on | off | goals on|off | source list|forge every <dur>|forge off|files add <folder>|files remove <folder> | proposals [list|on|off|forget <pattern>|yes <pattern>|later <pattern>|never <pattern>] | kit list|add <name> [--now] [--in <folder>] [--files <n>] [--freeze] [--path <folder-or-file>] [--max-age <span>] [--folder <folder>] [--days <n>] [--repo <path>]|remove <name>|drop <key>";
 
 pub(crate) const NEEDS_PERSON: &str = "That needs you at a terminal: a reflex can only be added, enabled or removed, and reflexes turned on, by you typing it yourself (not an agent, a mission, a standing task or a pipe). Nothing was changed.";
 

@@ -1,5 +1,5 @@
 //! The reflex starter kit (`docs/roadmap/proactive.md`, the roundtable's list: the
-//! first five): built-in templates the person adds by name,
+//! first ten): built-in templates the person adds by name,
 //! `friday reflex kit list | add <name> | remove <name>`. Each one makes an ordinary
 //! rule (created by the person, origin `starter kit`) that starts in shadow for 7
 //! days unless `--now` is given, so stats, the landfill review, `friday reflex why`
@@ -22,6 +22,21 @@
 //!    preview as a card; after your yes each new file is moved into its kind's
 //!    folder (a taken name gets a number) and you are told; `friday tidy undo` puts
 //!    them back. Partial downloads are never touched.
+//!
+//! 6. `waiting-on`: mail you sent that got no reply in N days (3 by default), one
+//!    line each in the morning digest and nothing else (`reflex_kit/waiting.rs`).
+//! 7. `meeting-prep`: half an hour before a calendar event a short pack (title,
+//!    attendee domains, the last three mail subjects from them, open forge items
+//!    that mention the title), shown as one card ten minutes before
+//!    (`reflex_kit/meeting.rs`).
+//! 8. `open-loops`: a "finish or drop" list in the morning digest of what was
+//!    started and not finished; nothing is closed (`reflex_kit/loops.rs`).
+//! 9. `bill-dates`: a bill the sorter read a date from, in the digest from 3 days
+//!    before and as one card on the day; never pays (`reflex_kit/bills.rs`).
+//! 10. `ci-red-triage`: a separate git worktree at the commit of a failing PR in a
+//!     repo you listed, with a note on the failing check and the command to start
+//!     an agent there; removed when the check passes or after 7 days, and only if
+//!     nothing in it changed (`reflex_kit/ci.rs`).
 //!
 //! A template's work is a registered local hook of the `prepare` reaction
 //! ([`run`]): no model, no network. `friday guard` publishes the `guard failed`
@@ -48,6 +63,19 @@ const OLD_DAYS: i64 = 30;
 const LINE_MAX: usize = 300;
 const TAIL_LINES: usize = 40;
 const TAIL_LINE_MAX: usize = 200;
+/// `meeting-prep` makes its pack this long before the meeting.
+pub const PREP_MINUTES: i64 = 30;
+/// How many lines of a failing CI log `ci-red-triage` keeps.
+pub const CI_LINES: usize = 5;
+
+mod bills;
+mod ci;
+mod loops;
+mod meeting;
+mod waiting;
+
+pub use ci::{keep_ci_details, sweep_ci};
+pub use meeting::{prep_wanted, prepare_meetings};
 
 // ---- the table ----------------------------------------------------------------
 
@@ -69,7 +97,7 @@ pub struct Template {
     pub max_age_secs: i64,
 }
 
-pub const TEMPLATES: [Template; 5] = [
+pub const TEMPLATES: [Template; 10] = [
     Template {
         name: "space-hogs",
         description: "When the home disk is nearly full, list what takes the room, largest first: package caches, cargo target folders, node_modules untouched for 30 days, old ISOs and VM disks in Downloads, the trash and the journal, each with its size and the exact command you could run.",
@@ -130,6 +158,66 @@ pub const TEMPLATES: [Template; 5] = [
         daily_cap: 50,
         max_age_secs: 0,
     },
+    Template {
+        name: "waiting-on",
+        description: "Each morning, adds one line to the morning digest for each mail you sent that has had no reply for 3 days (--days 3): \"no reply in 4 days from <domain>: <subject>\". It reads only the headers of your Sent folder (the folder has to be one you granted with friday mail connect) and shows only in the digest.",
+        why: "A question you sent that nobody answered is easy to forget.",
+        never: "reads a mail body, shows a card or notice of its own, or writes a nudge for you (you can ask for a draft: friday mail draft)",
+        source: "clock",
+        kind: "day-part",
+        hook: Some("waiting-on"),
+        cooldown_secs: 20 * 3600,
+        daily_cap: 1,
+        max_age_secs: 12 * 3600,
+    },
+    Template {
+        name: "meeting-prep",
+        description: "Half an hour before a meeting from your calendar files, prepares a short pack: its title and time, the company domains of the attendees (never their addresses), the last three mail subjects from those domains, and open GitHub or GitLab items that mention the title's words; ten minutes before, one card shows it.",
+        why: "You walk into the meeting with the last mail and the open review in front of you.",
+        never: "joins, accepts, declines or replies to anything, shows an address, or uses a model",
+        source: "calendar",
+        kind: "starts-soon",
+        hook: Some("meeting-prep"),
+        cooldown_secs: 0,
+        daily_cap: 10,
+        max_age_secs: 0,
+    },
+    Template {
+        name: "open-loops",
+        description: "Each morning, adds a \"finish or drop\" list to the morning digest of what was started and not finished: steps held at a hard stop, missions waiting, steps that did not complete, coding agents waiting for you, and reply drafts saved over 3 days ago, each with the command to finish it and the one to drop it.",
+        why: "Things you started stay in sight until you finish them or say you will not.",
+        never: "closes, answers, sends or deletes any of them: dropping one is a command you run",
+        source: "clock",
+        kind: "day-part",
+        hook: Some("open-loops"),
+        cooldown_secs: 20 * 3600,
+        daily_cap: 1,
+        max_age_secs: 12 * 3600,
+    },
+    Template {
+        name: "bill-dates",
+        description: "From the mail the sorter called a bill with a due date: a line in the morning digest from 3 days before it is due, and one card on the due day, each saying \"as read from the mail from <domain>\".",
+        why: "A due date that was only read from a mail is easy to miss.",
+        never: "pays anything (spending always asks), opens a link or replies",
+        source: "clock",
+        kind: "day-part",
+        hook: Some("bill-dates"),
+        cooldown_secs: 20 * 3600,
+        daily_cap: 1,
+        max_age_secs: 12 * 3600,
+    },
+    Template {
+        name: "ci-red-triage",
+        description: "When a check fails on a PR of yours in a repo you listed (--repo <path>), makes a separate git worktree at that PR's commit in FRIDAY's own folder and leaves a note with the failing check, the first lines of its log (secrets masked) and the command to start an agent there; told once per failing check per commit. The worktree is removed when the check passes or after 7 days, and only if nothing in it changed.",
+        why: "The fix starts from the commit that failed, in a clean place.",
+        never: "touches your working checkout, starts an agent by itself, or removes a worktree that has changes",
+        source: "forge",
+        kind: "ci-failed",
+        hook: Some("ci-red-triage"),
+        cooldown_secs: 0,
+        daily_cap: 10,
+        max_age_secs: 0,
+    },
 ];
 
 fn template(name: &str) -> Option<&'static Template> {
@@ -147,11 +235,26 @@ pub struct BackupSpec {
     pub max_age_secs: i64,
 }
 
+/// A repo the person listed for `ci-red-triage`: the folder, and the
+/// `owner/repo` the forge calls it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CiRepo {
+    pub path: String,
+    pub slug: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Kit {
     #[serde(default)]
     backup: Option<BackupSpec>,
+    /// `waiting-on`: days without a reply before a mail is listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    waiting_days: Option<i64>,
+    /// `ci-red-triage`: the repos it may make a worktree for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ci_repos: Vec<CiRepo>,
 }
 
 fn load_kit(config_dir: &Path) -> Kit {
@@ -241,6 +344,52 @@ fn roots(config_dir: &Path) -> Roots {
 }
 
 // ---- text helpers -------------------------------------------------------------
+
+/// Whether the person added this kit reflex and it is on (not in shadow, off,
+/// never or suggested): what the digest's lines wait for.
+fn kit_rule_on(config_dir: &Path, id: &str) -> bool {
+    reflex::load_rules(config_dir)
+        .rules
+        .iter()
+        .any(|r| r.id == id && r.origin == ORIGIN_KIT && r.state == State::On)
+}
+
+/// A subject or a title as it may be shown: one masked line of at most `max`
+/// characters, and a link in it is only the word "link" (nothing here opens one).
+fn plain_text(raw: &str, max: usize) -> String {
+    let words: Vec<&str> = raw
+        .split_whitespace()
+        .map(|w| {
+            if w.contains("://") || w.to_ascii_lowercase().starts_with("www.") {
+                "[link]"
+            } else {
+                w
+            }
+        })
+        .collect();
+    name_of(&words.join(" "), max)
+}
+
+/// The domain of an address, if it is a plain one; nothing else of it.
+fn domain_only(addr: &str) -> Option<String> {
+    let domain = addr
+        .rsplit_once('@')?
+        .1
+        .trim()
+        .trim_end_matches('>')
+        .to_ascii_lowercase();
+    let ok = domain.len() <= 60
+        && domain.contains('.')
+        && domain
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    ok.then_some(domain)
+}
+
+/// "1 day" or "4 days".
+fn days_text(n: i64) -> String {
+    format!("{n} day{}", if n == 1 { "" } else { "s" })
+}
 
 fn human(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
@@ -341,8 +490,19 @@ pub fn wants(env: &Env, hook: &str, ev: &Event) -> bool {
                 .is_some_and(|(s, _)| read_told(env.state_dir).as_deref() != Some(s.key().as_str()))
         }
         "downloads-tidy" => tidy_plan(env, ev).is_some(),
+        "waiting-on" => waiting::wants(env),
+        "meeting-prep" => meeting::wants(env, ev),
+        "open-loops" => loops::wants(env),
+        "bill-dates" => bills::wants(env),
+        "ci-red-triage" => ci::wants(env, ev),
         _ => true,
     }
+}
+
+/// Hooks whose only result is lines in the morning digest: the reaction is
+/// counted and written down, but no notice is shown and no interruption is used.
+pub fn digest_only(hook: &str) -> bool {
+    matches!(hook, "waiting-on" | "open-loops")
 }
 
 /// What a card for a rule with this hook adds to its words (the `friday tidy`
@@ -390,6 +550,13 @@ pub fn run(env: &Env, hook: &str, ev: &Event) -> Result<HookOut, String> {
         "canary-freeze" => Ok(canary_freeze(env)),
         "guard-explainer" => guard_card(env, ev),
         "downloads-tidy" => tidy_hook(env, ev),
+        "waiting-on" | "open-loops" => Ok(HookOut {
+            quiet: true,
+            ..HookOut::default()
+        }),
+        "meeting-prep" => meeting::hook(env, ev),
+        "bill-dates" => bills::hook(env),
+        "ci-red-triage" => ci::hook(env, ev),
         _ => Err(format!("no hook named {hook}")),
     }
 }
@@ -638,6 +805,7 @@ fn space_hogs(env: &Env) -> Result<HookOut, String> {
         line: Some(clip(&line, LINE_MAX)),
         undo: None,
         plain: true,
+        ..HookOut::default()
     })
 }
 
@@ -787,20 +955,31 @@ fn backup_hook(env: &Env) -> Result<HookOut, String> {
         line: Some(clip(&stale.text(), LINE_MAX)),
         undo: None,
         plain: true,
+        ..HookOut::default()
     })
 }
 
 /// The morning digest's line: only when the person added the rule and turned it
 /// on, and only while the backup is older than its limit. Local files only.
 pub fn digest_line(config_dir: &Path, now: i64) -> Option<String> {
-    let on = reflex::load_rules(config_dir)
-        .rules
-        .iter()
-        .any(|r| r.id == "backup-freshness" && r.origin == ORIGIN_KIT && r.state == State::On);
-    if !on {
+    if !kit_rule_on(config_dir, "backup-freshness") {
         return None;
     }
     stale_now(config_dir, &roots(config_dir), now).map(|(s, _)| s.text())
+}
+
+/// The digest's lines for `waiting-on`, `open-loops` and `bill-dates`: each only
+/// with its rule on, and only from FRIDAY's own records.
+pub fn waiting_on_lines(state_dir: &Path, config_dir: &Path, now: i64) -> Vec<String> {
+    waiting::digest_lines(state_dir, config_dir, now)
+}
+
+pub fn open_loop_lines(state_dir: &Path, config_dir: &Path, now: i64) -> Vec<String> {
+    loops::digest_lines(state_dir, config_dir, now)
+}
+
+pub fn bill_date_lines(state_dir: &Path, config_dir: &Path, now: i64) -> Vec<String> {
+    bills::digest_lines(state_dir, config_dir, now)
 }
 
 // ---- 3. canary ----------------------------------------------------------------
@@ -903,6 +1082,7 @@ fn canary_freeze(env: &Env) -> HookOut {
         line: Some(clip(&line, LINE_MAX)),
         undo: None,
         plain: true,
+        ..HookOut::default()
     }
 }
 
@@ -1156,6 +1336,7 @@ fn guard_card(env: &Env, ev: &Event) -> Result<HookOut, String> {
         line: Some(clip(&format!("The card is in {path}."), LINE_MAX)),
         undo: None,
         plain: true,
+        ..HookOut::default()
     })
 }
 
@@ -1218,12 +1399,13 @@ fn tidy_hook(env: &Env, ev: &Event) -> Result<HookOut, String> {
         )),
         undo: Some("friday tidy undo".into()),
         plain: true,
+        ..HookOut::default()
     })
 }
 
 // ---- the CLI: friday reflex kit ... -------------------------------------------
 
-pub const USAGE: &str = "Usage: friday reflex kit list | add <name> [--now] [options] | remove <name>\nNames and options: space-hogs | backup-freshness [--path <folder-or-file>] [--max-age 7d] | canary --in <folder> [--files 2] [--freeze] | guard-explainer | downloads-tidy [--folder <folder>]\nEvery one starts in shadow for 7 days (it only records what it would have done) unless you pass --now.";
+pub const USAGE: &str = "Usage: friday reflex kit list | add <name> [--now] [options] | remove <name> | drop <key>\nNames and options: space-hogs | backup-freshness [--path <folder-or-file>] [--max-age 7d] | canary --in <folder> [--files 2] [--freeze] | guard-explainer | downloads-tidy [--folder <folder>] | waiting-on [--days 3] | meeting-prep | open-loops | bill-dates | ci-red-triage --repo <path> [--repo <path>]\nEvery one starts in shadow for 7 days (it only records what it would have done) unless you pass --now. drop <key> stops listing one open loop (friday digest show).";
 
 #[derive(Default)]
 struct Opts {
@@ -1233,6 +1415,8 @@ struct Opts {
     path: Option<String>,
     files: Option<usize>,
     max_age: Option<i64>,
+    days: Option<i64>,
+    repos: Vec<String>,
 }
 
 fn parse_opts(name: &str, args: &[&str]) -> Result<Opts, String> {
@@ -1287,6 +1471,20 @@ fn parse_opts(name: &str, args: &[&str]) -> Result<Opts, String> {
                     .ok_or("--max-age is a span from 1h to 365d, like 7d")?;
                 o.max_age = Some(secs);
             }
+            "--days" => {
+                allowed(name == "waiting-on")?;
+                let n: i64 = value("--days")?
+                    .parse()
+                    .map_err(|_| "--days is a number from 1 to 30".to_string())?;
+                if !(1..=30).contains(&n) {
+                    return Err("--days is a number from 1 to 30".into());
+                }
+                o.days = Some(n);
+            }
+            "--repo" => {
+                allowed(name == "ci-red-triage")?;
+                o.repos.push(value("--repo")?);
+            }
             other => return Err(format!("Unexpected {other}.\n{USAGE}")),
         }
     }
@@ -1323,7 +1521,7 @@ fn state_word(r: &Rule, now: i64) -> String {
 
 fn list(env: &CliEnv) -> String {
     let mut out = vec![
-        "Starter kit: reflexes you add by name. Each makes an ordinary rule (friday reflex list shows it) that starts in shadow for 7 days, uses no model and no network, and cannot send, spend, delete or install. friday reflex kit add <name>".to_string(),
+        "Starter kit: reflexes you add by name. Each makes an ordinary rule (friday reflex list shows it) that starts in shadow for 7 days, uses no model, and cannot send, spend or install or delete anything of yours. friday reflex kit add <name>".to_string(),
     ];
     for t in &TEMPLATES {
         let state = existing(env.config_dir, t.name)
@@ -1335,6 +1533,14 @@ fn list(env: &CliEnv) -> String {
         ));
     }
     out.join("\n")
+}
+
+fn morning_test() -> Test {
+    Test {
+        field: "part".into(),
+        op: reflex::Op::Equals,
+        value: "morning".into(),
+    }
 }
 
 fn rule_for(t: &Template, tests: Vec<Test>, then: Then, now: i64) -> Rule {
@@ -1387,6 +1593,10 @@ fn cli_in(
             need(person)?;
             remove(env, name)
         }
+        ["drop", key] => {
+            need(person)?;
+            loops::drop_loop(env, key)
+        }
         _ => Err(USAGE.to_string()),
     }
 }
@@ -1401,7 +1611,9 @@ fn add(env: &CliEnv, name: &str, rest: &[&str], home: Option<&Path>) -> Result<S
     }
     let have = loaded.rules.iter().find(|r| r.id == name).cloned();
     if let Some(r) = &have {
-        if !(name == "canary" && r.origin == ORIGIN_KIT && o.folder.is_some()) {
+        let more = (name == "canary" && o.folder.is_some())
+            || (name == "ci-red-triage" && !o.repos.is_empty());
+        if !(more && r.origin == ORIGIN_KIT) {
             return Err(format!(
                 "{name} is already added{}: friday reflex kit remove {name} first to change it.",
                 if r.origin == ORIGIN_KIT {
@@ -1436,7 +1648,9 @@ fn add(env: &CliEnv, name: &str, rest: &[&str], home: Option<&Path>) -> Result<S
                 path,
                 max_age_secs: o.max_age.unwrap_or(7 * DAY),
             };
-            save_kit(env.config_dir, &Kit { backup: Some(spec) })?;
+            let mut kit = load_kit(env.config_dir);
+            kit.backup = Some(spec);
+            save_kit(env.config_dir, &kit)?;
             tests.push(Test {
                 field: "part".into(),
                 op: reflex::Op::Equals,
@@ -1497,6 +1711,78 @@ fn add(env: &CliEnv, name: &str, rest: &[&str], home: Option<&Path>) -> Result<S
                 "It watches {} (as \"{id}\") and uses friday tidy's kinds. A file that is still downloading is never touched.",
                 real.display()
             );
+        }
+        "waiting-on" => {
+            let days = o.days.unwrap_or(waiting::DEFAULT_DAYS);
+            let mut kit = load_kit(env.config_dir);
+            kit.waiting_days = Some(days);
+            save_kit(env.config_dir, &kit)?;
+            tests.push(morning_test());
+            let sent = crate::mail_accounts::load_in(env.config_dir)
+                .map(|a| {
+                    a.accounts.iter().any(|x| {
+                        x.folders
+                            .iter()
+                            .any(|f| crate::mail_triage_run::is_sent_folder(f))
+                    })
+                })
+                .unwrap_or(false);
+            extra = format!(
+                "It lists a mail you sent that has had no reply for {}, in the morning digest only (friday digest on). It reads only the headers of your Sent folder when you run friday mail triage, and only if that folder is one of the folders you granted.{}",
+                days_text(days),
+                if sent {
+                    ""
+                } else {
+                    "\nNone of your connected mail folders is a Sent folder yet, so there is nothing to look at: friday mail connect again with the Sent folder added (the permission is per folder)."
+                }
+            );
+        }
+        "meeting-prep" => {
+            extra = "It needs your calendar files (friday calendar). Half an hour before a meeting it writes the pack, once the rule is on (not while it is in shadow); ten minutes before, one card shows it.".into();
+        }
+        "open-loops" => {
+            tests.push(morning_test());
+            extra = "It adds the list to the morning digest (friday digest on). Nothing it lists is closed; friday reflex kit drop <key> only stops listing a held step, a failed step or a saved draft.".into();
+        }
+        "bill-dates" => {
+            tests.push(morning_test());
+            extra = "It reads the bills the mail sorter found (friday mail triage): a line in the morning digest (friday digest on) from 3 days before the due date, and one card on the day. It never pays and never opens a link.".into();
+        }
+        "ci-red-triage" => {
+            if o.repos.is_empty() {
+                return Err(
+                    "ci-red-triage needs a repo: friday reflex kit add ci-red-triage --repo <path>"
+                        .into(),
+                );
+            }
+            let mut kit = load_kit(env.config_dir);
+            let mut added = Vec::new();
+            for p in &o.repos {
+                let r = ci::resolve_repo(p)?;
+                if !kit
+                    .ci_repos
+                    .iter()
+                    .any(|x| x.slug.eq_ignore_ascii_case(&r.slug))
+                {
+                    added.push(format!("{} (as {})", r.path, r.slug));
+                    kit.ci_repos.push(r);
+                }
+            }
+            if kit.ci_repos.len() > 5 {
+                return Err("At most 5 repos.".into());
+            }
+            save_kit(env.config_dir, &kit)?;
+            extra = format!(
+                "It watches {} for a failing check on a PR of yours (the forge source has to be on: friday reflex source forge every 15m, forge-integration, and a forge.read grant). Repos listed now: {}. FRIDAY makes its worktrees in its own folder, never in your checkout, and starts no agent.",
+                if added.is_empty() { "the repos already listed".to_string() } else { added.join(", ") },
+                kit.ci_repos.iter().map(|r| r.slug.as_str()).collect::<Vec<_>>().join(", ")
+            );
+            if have.is_some() {
+                crate::reflex_run::nudge(env.state_dir);
+                return Ok(format!(
+                    "More repos for the ci-red-triage rule that is already there.\n{extra}"
+                ));
+            }
         }
         _ => {}
     }
@@ -1563,11 +1849,24 @@ fn remove(env: &CliEnv, name: &str) -> Result<String, String> {
             }
         }
         "backup-freshness" => {
-            save_kit(env.config_dir, &Kit::default())?;
+            let mut kit = load_kit(env.config_dir);
+            kit.backup = None;
+            save_kit(env.config_dir, &kit)?;
             let _ = std::fs::remove_file(told_path(env.state_dir));
         }
         "downloads-tidy" => out
             .push_str(" The folder is still watched (friday reflex source files remove <folder>)."),
+        "waiting-on" => {
+            let mut kit = load_kit(env.config_dir);
+            kit.waiting_days = None;
+            save_kit(env.config_dir, &kit)?;
+        }
+        "ci-red-triage" => {
+            let mut kit = load_kit(env.config_dir);
+            kit.ci_repos.clear();
+            save_kit(env.config_dir, &kit)?;
+            out.push_str(" The worktrees it already made stay until their check passes or 7 days pass (git worktree list shows them).");
+        }
         _ => {}
     }
     crate::reflex_run::nudge(env.state_dir);
