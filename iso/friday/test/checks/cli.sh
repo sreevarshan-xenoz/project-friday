@@ -278,6 +278,11 @@ if [[ "\$*" == *"--confirm"* ]]; then
   printf '{\n "outcome": "completed",\n "result": "Confirmed and done."\n}\n'
   exit 0
 fi
+if [[ "\$*" == *firstsend* ]]; then
+  echo '{"accepted":true}'
+  printf '{\n "outcome": "failed",\n "error": "Confirm to run: first request to api.example.com (opencode)",\n "needs_confirmation": {\n   "tool": "first-send",\n   "action": "first request to api.example.com (opencode)",\n   "preview": "POST https://api.example.com/v1/chat/completions\\\\nauthorization: Bearer ****WXYZ",\n   "quoted": true\n }\n}\n'
+  exit 3
+fi
 if [[ "\$*" == *gated* ]]; then
   echo '{"accepted":true}'
   act="\${GATED_ACTION:-git status}"
@@ -1151,6 +1156,13 @@ else
   contains "the address is hidden but for the domain" "$cc_out" "***@example.com"
   case "$cc_out" in *"sam@example.com"*|*"555 0100"*) fail "the address or phone showed without --full" ;; *) pass "no address or phone without --full" ;; esac
   contains "--full shows the address" "$(run_cc contacts find sam --full 2>&1)" "sam@example.com"
+  contains "no provider host is remembered on a fresh HOME" "$(run_cc privacy providers 2>&1)" "No provider host has been allowed yet."
+  contains "first-send-preview shows as off" "$(run_cc privacy providers 2>&1)" "first-send-preview: off"
+  printf '{"hosts":[{"provider":"opencode","host":"api.example.com","first_seen":"2026-12-10T08:00:00+00:00"}]}\n' >"$CC/state/friday/first-send-hosts.json"
+  contains "a remembered host is listed with its first day" "$(run_cc privacy providers list 2>&1)" "api.example.com  opencode  since 2026-12-10"
+  contains "a pipe cannot forget a host" "$(run_cc privacy providers forget api.example.com 2>&1)" "Only you can do this"
+  grep -q api.example.com "$CC/state/friday/first-send-hosts.json" && pass "and the host is still remembered" || fail "a pipe forgot a host"
+  rm -f "$CC/state/friday/first-send-hosts.json"
   contains "an add with nothing connected says so" "$(run_cc caldav add Lunch "2026-12-22 12:00" 1h 2>&1)" "No calendar account is connected"
   contains "an invitation cannot be granted" "$(run_cc caldav grant invite all 2>&1)" "cannot be granted"
   [ -z "$(ls "$CC/state/friday" 2>/dev/null)" ] && pass "nothing was written to the state folder" || fail "state folder has: $(ls "$CC/state/friday")"
@@ -3481,6 +3493,42 @@ else fail "the question never reached friday-ctl"; fi
 contains "ask-all says it asks before every action" "$(bash "$F" autonomy ask-all)" "asks before every action"
 grep -qx 'FRIDAY_AUTONOMY=ask-all' "$HOME/.config/friday/friday.env" && pass "the daemon gets FRIDAY_AUTONOMY" || fail "FRIDAY_AUTONOMY not in friday.env"
 bash "$F" autonomy ask-risky >/dev/null
+
+echo "first-send preview (the first request to a new AI provider host)"
+contains "first-send-preview is off by default" "$(bash "$F" feature first-send-preview status 2>&1)" "first-send-preview: off"
+contains "friday privacy providers is in the help" "$(bash "$F" help 2>&1)" "friday privacy providers"
+: >"$LOG.argv"; bash "$F" privacy providers >/dev/null 2>&1
+contains "privacy providers reaches friday-ctl" "$(cat "$LOG.argv")" "privacy providers"
+: >"$LOG.argv"; bash "$F" privacy providers forget api.example.com >/dev/null 2>&1
+contains "privacy providers forget passes the host" "$(cat "$LOG.argv")" "privacy providers forget api.example.com"
+refuse "privacy needs a subcommand" bash "$F" privacy
+refuse "privacy providers forget needs a host" bash "$F" privacy providers forget
+refuse "privacy providers takes no other word" bash "$F" privacy providers wipe
+bash "$F" feature first-send-preview on >/dev/null
+[ -e "$HOME/.config/friday/first-send-preview" ] && pass "first-send-preview on makes its flag file" || fail "first-send-preview on: no flag file"
+bash "$F" feature first-send-preview off >/dev/null
+[ ! -e "$HOME/.config/friday/first-send-preview" ] && pass "first-send-preview off removes it" || fail "first-send-preview off: flag file stayed"
+# Asked from the desktop: the card carries the exact request, and Run asks again with the yes.
+: >"$LOG"; bash "$F" ask "firstsend question"; sleep 0.4
+contains "the card names the host" "$(cat "$LOG")" "first request to api.example.com (opencode)"
+contains "the card shows the request" "$(cat "$LOG")" "POST https://api.example.com/v1/chat/completions"
+contains "the card shows the key by its last four only" "$(cat "$LOG")" "Bearer ****WXYZ"
+contains "Run asks again with the yes" "$(cat "$LOG")" "friday-ctl-confirm"
+# At a terminal: the request is printed and a plain y/N answers it.
+if command -v script >/dev/null 2>&1; then
+  ask_tty() { printf '%s\n' "$1" | script -qec "bash '$F' ask firstsend question" /dev/null 2>&1 || true; }
+  : >"$LOG"; ty=$(ask_tty y)
+  contains "at a terminal the request is shown" "$ty" "POST https://api.example.com/v1/chat/completions"
+  contains "at a terminal it asks y/N" "$ty" "[y/N]"
+  contains "y sends it (the ask is made again with the yes)" "$(cat "$LOG")" "friday-ctl-confirm"
+  : >"$LOG"; ty=$(ask_tty n)
+  contains "n says nothing was sent" "$ty" "Not sent: nothing left this computer."
+  if grep -q "friday-ctl-confirm" "$LOG"; then fail "n still sent it"; else pass "n sends nothing"; fi
+  : >"$LOG"; ty=$(printf 'y\n' | FRIDAY_AGENT=1 script -qec "bash '$F' ask firstsend question" /dev/null 2>&1 || true)
+  if grep -qF "[y/N]" <<<"$ty"; then fail "an agent was asked y/N at its terminal"; else pass "an agent is never asked y/N"; fi
+else
+  skip "first-send at a terminal (needs script)"
+fi
 
 echo "panic"
 PB="$W/panic-bin"; mkdir -p "$PB"
