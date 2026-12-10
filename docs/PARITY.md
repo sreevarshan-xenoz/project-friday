@@ -168,7 +168,7 @@ On both: 105 of 247.
 | quiet-delivery | yes | yes |  |
 | quiet-preset | yes | yes |  |
 | readable-export | yes | - | not on Windows yet |
-| reflexes | yes | - | not on Windows yet (the engine and its rules file are portable Rust, but the `friday reflex` wrapper (with `friday reflex source`), the socket hand-off and the panic stop are Linux only; the file watcher is the cross-platform notify crate (ReadDirectoryChangesW on Windows) but has only been run on Linux, and the tray has no Reflexes page) |
+| reflexes | yes | - | not on Windows yet (the engine and its rules file are portable Rust, but the `friday reflex` wrapper (with `friday reflex source`), the socket hand-off and the panic stop are Linux only; the file watcher is the cross-platform notify crate (ReadDirectoryChangesW on Windows) but has only been run on Linux; the tray's Reflexes page lists the rules and narrows them (a widening command opens a console), but shows sources and the digest as not on Windows yet) |
 | rehearsal | yes | - | not on Windows yet |
 | rehearse-preview | yes | - | not on Windows yet |
 | reply-in-os-language | yes | yes |  |

@@ -867,6 +867,17 @@ fn list(env: &CliEnv) -> String {
     out.join("\n")
 }
 
+/// `friday reflex source list --json`: the forge timer and the folders, for the Settings pages.
+fn list_json(env: &CliEnv) -> String {
+    let l = load(env.config_dir);
+    serde_json::json!({
+        "forge_every_minutes": l.sources.forge_every_minutes,
+        "folders": l.sources.folders.iter().map(|f| serde_json::json!({"id": f.id, "path": f.path})).collect::<Vec<_>>(),
+        "problems": l.problems,
+    })
+    .to_string()
+}
+
 /// `friday reflex source ...` (`args` is what follows `source`). Adding a
 /// folder or turning the forge on widens what FRIDAY looks at, so it needs
 /// `person`; removing and turning off do not.
@@ -879,6 +890,7 @@ pub fn cli(env: &CliEnv, args: &[&str], person: bool) -> Result<String, String> 
         }
     };
     match args {
+        ["list", "--json"] => Ok(list_json(env)),
         [] | ["list"] => Ok(list(env)),
         ["forge", "every", span] => {
             need(person)?;

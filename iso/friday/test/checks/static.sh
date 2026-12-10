@@ -18,7 +18,7 @@ echo "FRIDAY Settings covers the commands (docs/SETTINGS-PAGES.md)"
 SETTINGS_QML=$(cat "$REPO_ROOT"/packaging/linux/shell/settings/*.qml)
 for need in '"voice", "speak"' '"say"' '"screen-text"' '"app-context"' '"sent"' '"forget"' '"setup-ai"' '"free-models-train", "status"' \
             '"desktop", "status"' '"tasks", "status"' '"phone", "status"' '"face", "status"' '"helper", "status"' '"doctor"' '"report"' '"daemon", "restart"' 'friday connect' 'friday private' '"feature", "list"' '"autonomy", "status"' \
-            '"wallpaper", "engine", "status"' '"wallpaper", "engine", "skwd"' '"wallpaper", "engine", "swaybg"' '"wallpaper", "pick"'; do
+            '"reflex", "list", "--json"' '"reflex", "source", "list", "--json"' '"digest", "status"' '"wallpaper", "engine", "status"' '"wallpaper", "engine", "skwd"' '"wallpaper", "engine", "swaybg"' '"wallpaper", "pick"'; do
   if grep -qF -- "$need" <<<"$SETTINGS_QML"; then pass "Settings uses $need"; else fail "no FRIDAY Settings page uses $need"; fi
 done
 # Pairing a phone starts a server that lets it control this computer: the page
@@ -27,9 +27,25 @@ PERM="$REPO_ROOT/packaging/linux/shell/settings/PermissionsPage.qml"
 if [[ "$(grep -c 'phoneOn.run()' "$PERM")" == 1 ]] && grep 'phoneOn.run()' "$PERM" | grep -q 'confirmingPhone = false'; then
   pass "Settings runs 'phone on' only from its confirmation card"
 else fail "Settings may run 'phone on' without the confirmation card"; fi
-for page in Home AI Voice Permissions Privacy Features Health Accessibility Appearance; do
+for page in Home AI Voice Permissions Privacy Features Health Accessibility Appearance Reflexes; do
   [[ -f "$REPO_ROOT/packaging/linux/shell/settings/${page}Page.qml" ]] && pass "page file $page" || fail "missing ${page}Page.qml"
 done
+# The Reflexes page: every `friday reflex` and `friday digest` word it runs is in the CLI, and it
+# runs only commands that narrow. Turning a rule or a switch on, removing a rule and adding a
+# source open a terminal (Terminal.qml), where friday-ctl's person-at-a-terminal guard decides.
+RPAGE="$REPO_ROOT/packaging/linux/shell/settings/ReflexesPage.qml"
+CLI_REFLEX=$(sed -n '/^friday_reflex() {/,/^}/p' "$REPO_ROOT/packaging/linux/friday")
+CLI_DIGEST=$(sed -n '/^friday_digest() {/,/^}/p' "$REPO_ROOT/packaging/linux/friday")
+for v in $(grep -oE '"reflex", "[a-z-]+"' "$RPAGE" | sed 's/.*, "//; s/"//' | sort -u); do
+  if grep -qE "(^|[[:space:]|])$v([|)]|\$)" <<<"$CLI_REFLEX"; then pass "the Reflexes page's 'reflex $v' is a CLI word"; else fail "the Reflexes page runs 'reflex $v', which the CLI lacks"; fi
+done
+for v in $(grep -oE '"digest", "[a-z-]+"' "$RPAGE" | sed 's/.*, "//; s/"//' | sort -u); do
+  if grep -qE "(^|[[:space:]|])$v(:[0-9]|[|)])" <<<"$CLI_DIGEST"; then pass "the Reflexes page's 'digest $v' is a CLI word"; else fail "the Reflexes page runs 'digest $v', which the CLI lacks"; fi
+done
+widen=$(grep -nE 'act\.args = \["reflex", ("(enable|remove|add|on)"|"goals", "on"|"source", "forge", "every"|"source", "files", "add")|act\.args = \["digest", "on"|onArgs: \["' "$RPAGE" || true)
+if [[ -z "$widen" ]]; then pass "the Reflexes page runs no command that widens (they open a terminal)"; else fail "the Reflexes page runs a widening command itself: $widen"; fi
+grep -qF 'terminalOnArgs: ["reflex", "on"]' "$RPAGE" && grep -qF 'terminalOnArgs: ["reflex", "goals", "on"]' "$RPAGE" && grep -qF 'terminalOnArgs: ["digest", "on"]' "$RPAGE" \
+  && pass "the Reflexes page turns reflexes, goals and the digest on only in a terminal" || fail "the Reflexes page may turn a switch on without a terminal"
 grep -qF -- "Health & updates" "$REPO_ROOT/windows-tray/FridayTray/Fluent/SettingsWindow.xaml.cs" && pass "Windows has the Health & updates page" || fail "Windows lacks the Health & updates page"
 
 echo "FRIDAY Shell text size goes through Theme"
