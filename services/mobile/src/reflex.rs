@@ -1243,10 +1243,16 @@ fn handle_one(env: &Env, ev: &Event, fx: &dyn Effects) -> Handled {
         // costs no interruption.
         let digest_only = act != Act::Card
             && matches!(&r.then, Then::Prepare { hook } if crate::reflex_kit::digest_only(hook));
+        let attention = match ev.source.as_str() {
+            "mail" => crate::attention::Kind::Mail,
+            "calendar" => crate::attention::Kind::Calendar,
+            _ => crate::attention::Kind::Reflex,
+        };
         if !digest_only
-            && !crate::interrupt_budget::allow_tagged(
+            && !crate::interrupt_budget::allow_for(
                 env.state_dir,
                 BUDGET_KIND,
+                Some(attention),
                 critical(ev),
                 env.now,
             )
