@@ -58,7 +58,9 @@ test; where the two disagree, `autonomy.md` wins. The
 owner-approved queue of twenty improvements from the v0.7.3 brainstorm is
 `docs/roadmap/after-0.7.3.md`, worked top to bottom; the second round,
 `docs/roadmap/after-0.8.0.md`, follows it; the third, from the 12-repo
-brainstorm, is `docs/roadmap/after-0.8.2.md`.
+brainstorm, is `docs/roadmap/after-0.8.2.md`. After the current queue and a real-hardware
+pass comes `docs/roadmap/everywhere.md`: one FRIDAY across your devices
+(continuity, mission control, unified approvals, then mesh and FRIDAY Home).
 
 ## Rules
 
