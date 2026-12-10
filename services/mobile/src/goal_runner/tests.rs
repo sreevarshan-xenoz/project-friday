@@ -2599,12 +2599,14 @@ async fn tree_goal_reaches_goal_completed_with_a_tree() {
     let result = payload["result"].as_object().expect("result object");
     assert_eq!(result["kind"], "text");
     let text = result["text"].as_str().unwrap_or_default();
-    // The tool's output is capped, so a growing src/ can push Cargo.toml
-    // past the cap: a real tree is what counts, not one particular file.
+    // The tool's output is capped and directory order depends on the file
+    // system, so a growing tests/ or src/ can fill the cap before Cargo.toml:
+    // a real tree (entries with names and paths) is what counts.
     assert!(
         text.contains("tree")
             && text.contains("is_dir")
-            && (text.contains("Cargo.toml") || text.contains("src")),
+            && text.contains("\"name\"")
+            && text.contains("\"path\""),
         "the result is a real directory tree: {text}"
     );
 }
