@@ -16,6 +16,7 @@ cat >"$S/friday-ctl" <<EOF
 printf '%s\n' "\$*" >> "$LOG.argv"
 # The mail password arrives on stdin, never in the arguments.
 if [[ "\$1" == mail-connect ]]; then cat >"$LOG.stdin"; exit 0; fi
+if [[ "\$1" == caldav && "\$2" == connect ]]; then cat >"$LOG.stdin"; exit 0; fi
 args=(); for a in "\$@"; do if [[ "\$a" == - ]]; then args+=("\$(cat)"); else args+=("\$a"); fi; done; set -- "\${args[@]}"
 # The quick transforms: nothing matches here (the real one is tested in Rust).
 if [[ "\$1" == transform ]]; then cat >/dev/null; exit 1; fi
@@ -1030,6 +1031,130 @@ contains "the usage names draft" "$(bash "$F" mail 2>&1)" "draft <message-id>"
 refuse "there is still no mail send" bash "$F" mail send
 bash "$F" feature mail-integration off >/dev/null
 rm -f "$S/secret-tool"; rm -rf "$W/kr"
+echo "calendar and contacts (your own CalDAV server; the stub friday-ctl logs its words; nothing real)"
+bash "$F" feature calendar-write off >/dev/null; bash "$F" feature contacts off >/dev/null
+contains "calendar-write is off by default" "$(bash "$F" feature calendar-write status 2>&1)" "calendar-write: off"
+contains "contacts is off by default" "$(bash "$F" feature contacts status 2>&1)" "contacts: off"
+: >"$LOG.argv"
+refuse "caldav add is refused while the switch is off" bash "$F" calendar add "Lunch" "2026-12-22 12:00" 1h
+refuse "caldav move is refused while the switch is off" bash "$F" calendar move abc "2026-12-22 12:00"
+refuse "contacts find is refused while the switch is off" bash "$F" contacts find sam
+contains "calendar says how to turn writing on" "$(bash "$F" calendar add x y 1h 2>&1)" "calendar-write on"
+contains "contacts says how to turn it on" "$(bash "$F" contacts find sam 2>&1)" "contacts on"
+[ ! -s "$LOG.argv" ] && pass "nothing reached friday-ctl with the switches off" || fail "friday-ctl was called: $(cat "$LOG.argv")"
+: >"$LOG.argv"; bash "$F" calendar list >/dev/null 2>&1
+contains "caldav list works without the write switch (reading needs only the read grant)" "$(cat "$LOG.argv")" "caldav list today"
+: >"$LOG.argv"; bash "$F" calendar list week >/dev/null 2>&1
+contains "caldav list passes the range" "$(cat "$LOG.argv")" "caldav list week"
+: >"$LOG.argv"; bash "$F" calendar accounts >/dev/null 2>&1
+contains "caldav accounts reaches friday-ctl" "$(cat "$LOG.argv")" "caldav accounts"
+: >"$LOG.argv"; bash "$F" calendar disconnect me@example.com@dav.example.com >/dev/null 2>&1
+contains "caldav disconnect passes the account" "$(cat "$LOG.argv")" "caldav disconnect me@example.com@dav.example.com"
+: >"$LOG.argv"; bash "$F" calendar grants >/dev/null 2>&1
+contains "caldav grants lists by default" "$(cat "$LOG.argv")" "caldav grants list"
+: >"$LOG.argv"; bash "$F" calendar grants revoke 2 >/dev/null 2>&1
+contains "caldav grants revoke passes the number" "$(cat "$LOG.argv")" "caldav grants revoke 2"
+: >"$LOG.argv"; bash "$F" calendar grant write Personal --days 30 --agents >/dev/null 2>&1
+contains "caldav grant passes the capability, the calendar and the flags" "$(cat "$LOG.argv")" "caldav grant write Personal --days 30 --agents"
+: >"$LOG.argv"; bash "$F" calendar undo >/dev/null 2>&1
+contains "caldav undo reaches friday-ctl" "$(cat "$LOG.argv")" "caldav undo"
+: >"$LOG.argv"; bash "$F" calendar undo 0123456789abcdef0123456789abcdef >/dev/null 2>&1
+contains "caldav undo passes a record id" "$(cat "$LOG.argv")" "caldav undo 0123456789abcdef0123456789abcdef"
+refuse "caldav undo refuses an id that is not a record id" bash "$F" calendar undo '../../etc/passwd'
+refuse "calendar refuses an unknown subcommand" bash "$F" calendar frobnicate
+refuse "caldav list refuses an unknown range" bash "$F" calendar list nextyear
+refuse "caldav grants revoke needs a number" bash "$F" calendar grants revoke
+refuse "caldav grant needs a capability and a calendar" bash "$F" calendar grant write
+refuse "there is no calendar invite" bash "$F" calendar invite
+refuse "there is no calendar delete" bash "$F" calendar delete abc
+bash "$F" feature calendar-write on >/dev/null
+: >"$LOG.argv"; bash "$F" calendar add 'Thanks; $(id) `id`' "2026-12-22 12:00" 90 --calendar Personal >/dev/null 2>&1
+contains "caldav add passes the title as one word, unread by the shell" "$(cat "$LOG.argv")" 'caldav add Thanks; $(id) `id` 2026-12-22 12:00 90 --calendar Personal'
+: >"$LOG.argv"; bash "$F" calendar move abc123 "2026-12-23 09:00" >/dev/null 2>&1
+contains "caldav move passes the id and the start" "$(cat "$LOG.argv")" "caldav move abc123 2026-12-23 09:00"
+refuse "caldav add needs a title, a start and a length" bash "$F" calendar add "Lunch" "2026-12-22 12:00"
+refuse "caldav add refuses an attendee option" bash "$F" calendar add "Lunch" "2026-12-22 12:00" 1h --attendee boss@example.org
+refuse "caldav add refuses a guest option" bash "$F" calendar add "Lunch" "2026-12-22 12:00" 1h --guests x
+refuse "caldav add --calendar needs a name" bash "$F" calendar add "Lunch" "2026-12-22 12:00" 1h --calendar
+refuse "caldav move refuses --calendar" bash "$F" calendar move abc "2026-12-22 12:00" --calendar Personal
+refuse "caldav move needs an id and a start" bash "$F" calendar move abc
+: >"$LOG.argv"
+FRIDAY_AGENT=1 bash "$F" calendar add "Lunch" "2026-12-22 12:00" 1h --yes >/dev/null 2>&1 && fail "an agent's --yes was accepted" || pass "an agent cannot say --yes"
+FRIDAY_MISSION=m1 bash "$F" calendar move abc "2026-12-22 12:00" --yes >/dev/null 2>&1 && fail "a mission's --yes was accepted" || pass "a mission cannot say --yes"
+FRIDAY_STANDING=1 bash "$F" calendar add "Lunch" "2026-12-22 12:00" 1h --yes >/dev/null 2>&1 && fail "a standing task's --yes was accepted" || pass "a standing task cannot say --yes"
+bash "$F" calendar add "Lunch" "2026-12-22 12:00" 1h --yes </dev/null >/dev/null 2>&1 && fail "--yes was accepted from a pipe" || pass "--yes only works at a terminal"
+[ ! -s "$LOG.argv" ] && pass "none of those reached friday-ctl" || fail "friday-ctl was called: $(cat "$LOG.argv")"
+: >"$LOG.argv"; FRIDAY_AGENT=1 bash "$F" calendar add "Lunch" "2026-12-22 12:00" 1h >/dev/null 2>&1
+contains "an agent's add without --yes still goes to friday-ctl (which checks the grant)" "$(cat "$LOG.argv")" "caldav add Lunch"
+# friday undo of a calendar change: only a record id is ever handed on.
+mkdir -p "$HOME/.local/state/friday"
+printf '%s\n' '{"ts":"2026-12-09T10:00:00+00:00","said":"adding a thing","kind":"calendar","args":["0123456789abcdef0123456789abcdef"]}' >"$HOME/.local/state/friday/undo.jsonl"
+: >"$LOG.argv"; bash "$F" undo >/dev/null 2>&1
+contains "friday undo hands a calendar record to friday-ctl" "$(cat "$LOG.argv")" "caldav undo 0123456789abcdef0123456789abcdef"
+printf '%s\n' '{"ts":"2026-12-09T10:00:00+00:00","said":"adding a thing","kind":"calendar","args":["../../x; id"]}' >"$HOME/.local/state/friday/undo.jsonl"
+: >"$LOG.argv"; bash "$F" undo >/dev/null 2>&1 && fail "a bad calendar record was accepted" || pass "friday undo refuses a calendar record that is not an id"
+[ ! -s "$LOG.argv" ] && pass "nothing reached friday-ctl for a bad record" || fail "friday-ctl was called: $(cat "$LOG.argv")"
+rm -f "$HOME/.local/state/friday/undo.jsonl"
+# connect: the password on stdin only, at a terminal only.
+cat >"$S/secret-tool" <<STUB
+#!/bin/bash
+echo "secret-tool was called: \$*" >>"$W/kr-cal"
+exit 1
+STUB
+chmod +x "$S/secret-tool"
+calpw="pw-$RANDOM-cal"
+: >"$LOG.argv"
+printf 'https://dav.example.com/\nme@example.com\n%s\nMine\n\n' "$calpw" | bash "$F" calendar connect >/dev/null 2>&1 && fail "calendar connect ran from a pipe" || pass "calendar connect needs a terminal (a pipe is refused)"
+FRIDAY_AGENT=1 bash "$F" calendar connect </dev/null >/dev/null 2>&1 && fail "calendar connect ran for an agent" || pass "calendar connect refuses an agent"
+[ ! -s "$LOG.argv" ] && pass "nothing reached friday-ctl" || fail "friday-ctl was called: $(cat "$LOG.argv")"
+[ ! -e "$W/kr-cal" ] && pass "the wrapper never touches the keyring itself" || fail "$(cat "$W/kr-cal")"
+rm -f "$S/secret-tool"
+bash "$F" feature contacts on >/dev/null
+: >"$LOG.argv"; bash "$F" contacts find Sam Rivera --full >/dev/null 2>&1
+contains "contacts find passes the words and --full" "$(cat "$LOG.argv")" "contacts find Sam Rivera --full"
+: >"$LOG.argv"; bash "$F" contacts sources >/dev/null 2>&1
+contains "contacts sources reaches friday-ctl" "$(cat "$LOG.argv")" "contacts sources"
+: >"$LOG.argv"; bash "$F" contacts sources add folder /tmp/example-contacts >/dev/null 2>&1
+contains "contacts sources add passes the folder" "$(cat "$LOG.argv")" "contacts sources add folder /tmp/example-contacts"
+refuse "contacts needs a subcommand" bash "$F" contacts
+refuse "contacts find needs a name" bash "$F" contacts find
+refuse "there is no contacts write" bash "$F" contacts add sam
+contains "calendar and contacts are in the help" "$(bash "$F" help 2>&1)" "friday contacts find"
+contains "the help names calendar add" "$(bash "$F" help 2>&1)" "friday calendar connect"
+contains "the calendar usage names grant and undo" "$(bash "$F" calendar frobnicate 2>&1)" "undo"
+bash "$F" feature calendar-write off >/dev/null; bash "$F" feature contacts off >/dev/null
+echo "calendar and contacts with the real friday-ctl (temp HOME, no keyring, no server)"
+REAL_CTL="${FRIDAY_CTL_BIN:-$REPO_ROOT/target/debug/friday-ctl}"
+if [ ! -x "$REAL_CTL" ] || ! "$REAL_CTL" caldav accounts </dev/null 2>&1 | grep -q "No calendar accounts"; then
+  skip "calendar and contacts with the real friday-ctl (build friday-ctl: cargo build -p friday-mobile --bin friday-ctl)"
+else
+  CC="$W/ctl-cal"; rm -rf "$CC"; mkdir -p "$CC/home/vcf" "$CC/cfg/friday" "$CC/state/friday"
+  printf 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Sam Rivera\r\nEMAIL:sam@example.com\r\nTEL:+1 555 0100\r\nEND:VCARD\r\n' >"$CC/home/vcf/sam.vcf"
+  run_cc() {
+    env -u FRIDAY_AGENT -u FRIDAY_MISSION -u FRIDAY_STANDING -u FRIDAY_FEATURES_OFF \
+        HOME="$CC/home" XDG_CONFIG_HOME="$CC/cfg" XDG_STATE_HOME="$CC/state" \
+        FRIDAY_STATE_FILE="$CC/state/friday/state.json" PATH="$S:$PATH" \
+        "$REAL_CTL" "$@" </dev/null
+  }
+  contains "no account is connected on a fresh HOME" "$(run_cc caldav accounts 2>&1)" "No calendar accounts connected"
+  contains "no grants on a fresh HOME" "$(run_cc caldav grants 2>&1)" "every capability is denied"
+  contains "contacts is off until switched on" "$(run_cc contacts find sam 2>&1)" "contacts is off"
+  contains "a pipe cannot connect a calendar" "$(run_cc caldav connect x https://dav.example.com/ me 2>&1)" "needs you at a terminal"
+  contains "a pipe cannot grant" "$(run_cc caldav grant write all 2>&1)" "needs you at a terminal"
+  contains "a pipe cannot add a contacts source" "$(run_cc contacts sources add folder "$CC/home/vcf" 2>&1)" "needs you at a terminal"
+  : >"$CC/cfg/friday/contacts"
+  printf 'folder %s\n' "$CC/home/vcf" >"$CC/cfg/friday/contacts-sources"
+  contains "a source without the person's grant is skipped" "$(run_cc contacts find sam 2>&1)" "skipped"
+  printf '{"version":1,"grants":[{"cap":"contacts.read","by":"person","account":"folder:%s","agents":true,"created":1,"expires":0}]}\n' "$CC/home/vcf" >"$CC/cfg/friday/calendar-grants.json"
+  cc_out=$(run_cc contacts find sam 2>&1)
+  contains "a granted folder is found by name" "$cc_out" "Sam Rivera"
+  contains "the address is hidden but for the domain" "$cc_out" "***@example.com"
+  case "$cc_out" in *"sam@example.com"*|*"555 0100"*) fail "the address or phone showed without --full" ;; *) pass "no address or phone without --full" ;; esac
+  contains "--full shows the address" "$(run_cc contacts find sam --full 2>&1)" "sam@example.com"
+  contains "an add with nothing connected says so" "$(run_cc caldav add Lunch "2026-12-22 12:00" 1h 2>&1)" "No calendar account is connected"
+  contains "an invitation cannot be granted" "$(run_cc caldav grant invite all 2>&1)" "cannot be granted"
+  [ -z "$(ls "$CC/state/friday" 2>/dev/null)" ] && pass "nothing was written to the state folder" || fail "state folder has: $(ls "$CC/state/friday")"
+fi
 echo "forge (GitHub and GitLab through your own gh and glab; fake gh and glab on PATH)"
 # The fakes record their arguments and exit loudly on a write verb. The wrapper must
 # never run them itself: it only hands the words to friday-ctl.

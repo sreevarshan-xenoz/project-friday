@@ -14,11 +14,13 @@ battery-aware not on Windows yet
 blade-gauges not on Windows yet
 boot-regression not on Windows yet
 calendar not on Windows yet
+calendar-write not on Windows yet (CalDAV calendar write: the client, grants and undo are portable Rust, but the `friday calendar` wrapper and the keyring (secret-tool) are Linux only)
 card-unfold not on Windows yet
 character not on Windows yet
 clipboard-clear not on Windows yet
 command-ledger not on Windows yet
 config-guard not on Windows yet
+contacts not on Windows yet (read-only contacts: .vcf folders and CardDAV are portable Rust, Thunderbird's address book needs the sqlite3 tool, and the `friday contacts` wrapper is Linux only)
 context-card not on Windows yet
 continuity-note not on Windows yet
 crash-watch not on Windows yet
