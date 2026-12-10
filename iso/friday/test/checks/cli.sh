@@ -2752,6 +2752,51 @@ bash "$F" recall keep 24h >/dev/null
 contains "recall off stops the service" "$(cat "$LOG")" "systemctl --user disable --now friday-recall.service"
 [ -e "$rf" ] || [ -e "${rf%.jsonl}" ] && fail "recall off left the kept text" || pass "recall off forgets the kept text"
 expect "and the keep goes back to 3 hours" test ! -e "$state/recall-keep"
+# Recall by meaning: its own switch, off until asked, and recall off deletes the vectors.
+contains "recall meaning starts off" "$(bash "$F" recall meaning status)" "Recall by meaning: off"
+contains "recall-meaning is listed off" "$(bash "$F" feature list)" "off  recall-meaning"
+: >"$LOG"; out=$(bash "$F" recall meaning on)
+contains "recall meaning on says it stays on this computer" "$out" "on this computer only"
+contains "and that FRIDAY never downloads a model" "$out" "never downloads one"
+expect "on writes the flag file" test -e "$HOME/.config/friday/recall-meaning"
+contains "and asks the engine side what is missing" "$(cat "$LOG")" "friday-ctl-recall recall meaning status"
+contains "the switch reads on" "$(bash "$F" feature recall-meaning status)" "recall-meaning: on"
+mkdir -p "$state"; echo FRV1 >"$state/recall-vectors"
+: >"$LOG"; bash "$F" recall search --why "cannot find value" >/dev/null
+contains "recall search --why goes to the search" "$(cat "$LOG")" "friday-ctl-recall recall search --why cannot find value"
+refuse "recall search needs words" bash "$F" recall search
+bash "$F" recall meaning off >/dev/null
+expect "meaning off deletes the vectors" test ! -e "$state/recall-vectors"
+expect "and removes the flag file" test ! -e "$HOME/.config/friday/recall-meaning"
+refuse "an unknown meaning word is refused" bash "$F" recall meaning maybe
+bash "$F" recall meaning on >/dev/null; echo FRV1 >"$state/recall-vectors"; bash "$F" recall off >/dev/null
+expect "recall off deletes the vectors too" test ! -e "$state/recall-vectors"
+bash "$F" recall meaning off >/dev/null
+# The real friday-ctl, temp folders, nothing listening: words only, and it says why.
+if [ ! -x "$REAL_CTL" ]; then skip "recall by meaning with the real friday-ctl (build it: cargo build -p friday-mobile --bin friday-ctl)"; else
+  RM="$W/recall-meaning"; rm -rf "$RM"; mkdir -p "$RM/bin" "$RM/home" "$RM/cfg/friday"
+  ln -s "$REAL_CTL" "$RM/bin/friday-ctl"
+  rm_now=$(date +%s); mkdir -p "$RM/state/friday/recall"
+  jq -nc --argjson ts "$rm_now" '{ts:$ts,app:"kitty",title:"zsh",text:"error[E0425]: cannot find value cfg in this scope"}' >"$RM/state/friday/recall/$((rm_now / 3600)).jsonl"
+  rmc() { env -u FRIDAY_STATE_FILE FRIDAY_OPENCODE_CLI=off HOME="$RM/home" XDG_CONFIG_HOME="$RM/cfg" XDG_STATE_HOME="$RM/state" PATH="$RM/bin:$PATH" bash "$F" "$@"; }
+  out=$(rmc recall search --why "what was that cannot find value error?" 2>&1)
+  contains "the real search finds it by words" "$out" "found by words"
+  contains "and says meaning is off" "$out" "meaning: off, words only"
+  out=$(rmc recall search "what was that cannot find value error?" 2>&1)
+  contains "without --why the passage is the same" "$out" "E0425"
+  if [[ "$out" == *"meaning:"* || "$out" == *"found by"* ]]; then fail "plain search printed a why line"; else pass "plain search prints no why line"; fi
+  rmc recall meaning on >/dev/null 2>&1
+  out=$(FRIDAY_OLLAMA_URL=http://127.0.0.1:9 rmc recall meaning status 2>&1)
+  contains "on, with no engine, status says so" "$out" "Recall by meaning: on"
+  contains "and that Ollama did not answer" "$out" "Ollama did not answer"
+  out=$(FRIDAY_OLLAMA_URL=http://192.0.2.7:11434 rmc recall search --why "cannot find value" 2>&1)
+  contains "a far engine address is refused" "$out" "not on this computer, refused"
+  contains "and recall still answers by words" "$out" "found by words"
+  out=$(FRIDAY_PRIVATE=1 FRIDAY_OLLAMA_URL=http://127.0.0.1:9 rmc recall search --why "cannot find value" 2>&1)
+  contains "private mode: meaning is not used" "$out" "not used in private mode"
+  rmc recall meaning off >/dev/null 2>&1
+  [ ! -e "$HOME/.local/state/friday/recall-vectors" ] && pass "the real friday-ctl wrote only into the temp folders" || fail "the real state folder was touched"
+fi
 
 echo "search a folder you pick"
 mkdir -p "$W/notes"

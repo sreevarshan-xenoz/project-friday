@@ -311,7 +311,8 @@ async fn window_text(args: &[String]) -> std::process::ExitCode {
     }
 }
 
-/// `friday-ctl recall watch | search <question>` (see `friday_mobile::recall`).
+/// `friday-ctl recall watch | search [--why] <question> | meaning status` (see
+/// `friday_mobile::recall` and `recall_meaning`).
 async fn recall(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::context_read::ScreenText;
     use friday_mobile::recall::{self, Seen};
@@ -319,9 +320,33 @@ async fn recall(args: &[String]) -> std::process::ExitCode {
     let now = || chrono::Utc::now().timestamp();
     match args.first().map(String::as_str) {
         Some("search") => {
-            let found = recall::search(&path, now(), &args[1..].join(" "));
+            use friday_mobile::recall_meaning as meaning;
+            let why = args.get(1).map(String::as_str) == Some("--why");
+            let question = args[if why { 2 } else { 1 }..].join(" ");
+            let env = meaning::Env::real(path.parent().unwrap_or(std::path::Path::new(".")));
+            let (hits, state) = meaning::search(&path, now(), &question, &env).await;
+            let found: Vec<_> = hits
+                .into_iter()
+                .map(|h| {
+                    let mut e = h.excerpt;
+                    if why {
+                        e.source = format!("{} · found by {}", e.source, h.via.label());
+                    }
+                    e
+                })
+                .collect();
             print!("{}", friday_mobile::local_docs::render(&found));
+            if why {
+                println!("{}", state.sentence());
+            }
             std::process::ExitCode::SUCCESS
+        }
+        Some("meaning") if args.get(1).map(String::as_str) == Some("status") => {
+            use friday_mobile::recall_meaning as meaning;
+            let env = meaning::Env::real(path.parent().unwrap_or(std::path::Path::new(".")));
+            let state = meaning::readiness(&env).await;
+            println!("{}", state.sentence());
+            std::process::ExitCode::from(u8::from(!matches!(state, meaning::Meaning::Used(_))))
         }
         Some("watch") => {
             let Some(reader) = friday_mobile::agent_desktop::detect().await else {
@@ -364,7 +389,7 @@ async fn recall(args: &[String]) -> std::process::ExitCode {
                 });
                 if !app.is_empty() && !any_private && !recall::private(app, title, &own_list) {
                     if let Some(text) = reader.window_text(app, title).await {
-                        let _ = recall::add(
+                        let kept = recall::add(
                             &path,
                             Seen {
                                 ts: now(),
@@ -373,13 +398,26 @@ async fn recall(args: &[String]) -> std::process::ExitCode {
                                 text,
                             },
                         );
+                        // A new look gets its vector here, off any ask's way
+                        // (only with `recall-meaning` on and a local model).
+                        if kept.unwrap_or(false) {
+                            let state = path.parent().unwrap_or(std::path::Path::new("."));
+                            friday_mobile::recall_meaning::refresh(
+                                &path,
+                                now(),
+                                &friday_mobile::recall_meaning::Env::real(state),
+                            )
+                            .await;
+                        }
                     }
                 }
                 tokio::time::sleep(Duration::from_secs(recall::EVERY_SECS)).await;
             }
         }
         _ => {
-            eprintln!("usage: friday-ctl recall watch | search <question>");
+            eprintln!(
+                "usage: friday-ctl recall watch | search [--why] <question> | meaning status"
+            );
             std::process::ExitCode::from(2)
         }
     }

@@ -192,24 +192,31 @@ fn ago(secs: i64) -> String {
     }
 }
 
-/// The passages that best answer the question, newest look of each window
-/// first, as `(app — title, when)` and the text.
-pub fn search(path: &Path, now: i64, question: &str) -> Vec<Excerpt> {
+/// What is kept, newest first, and the same as the text `local_docs` ranks
+/// (one article per look, in that order).
+pub fn index(path: &Path, now: i64) -> (Vec<Seen>, String) {
     let mut all = load(path, now);
     all.reverse();
     let text: String = all
         .iter()
         .map(|s| {
-            format!(
-                "{TITLE_MARK}{} — {} ({})\n{}\n",
-                s.app,
-                s.title,
-                ago(now - s.ts),
-                s.text
-            )
+            // A stray mark in a window's text must not split its article.
+            let body = s.text.replace(TITLE_MARK, " ");
+            format!("{TITLE_MARK}{}\n{body}\n", title_line(s, now))
         })
         .collect();
-    local_docs::passages(question, &text)
+    (all, text)
+}
+
+/// A look's source line: `app — title (when)`.
+pub fn title_line(s: &Seen, now: i64) -> String {
+    format!("{} — {} ({})", s.app, s.title, ago(now - s.ts))
+}
+
+/// The passages that best answer the question, newest look of each window
+/// first, as `(app — title, when)` and the text.
+pub fn search(path: &Path, now: i64, question: &str) -> Vec<Excerpt> {
+    local_docs::passages(question, &index(path, now).1)
 }
 
 /// The windows whose text is never kept (as `friday_private_window` in the
