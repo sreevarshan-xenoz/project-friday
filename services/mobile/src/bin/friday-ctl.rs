@@ -2335,7 +2335,15 @@ async fn main() -> std::process::ExitCode {
             .to_path_buf();
         let word = raw.get(1).map(String::as_str).unwrap_or("preview");
         if word == "undo" {
-            let (back, left) = friday_mobile::tidy::undo(&state_dir);
+            let (put_back, left) = friday_mobile::tidy::undo_paths(&state_dir);
+            let back = put_back.len();
+            // A reflex that moved these files is paused, like after any undo.
+            friday_mobile::reflex::note_undone(
+                &friday_mobile::features::config_dir(),
+                &state_dir,
+                &put_back,
+                chrono::Local::now().timestamp(),
+            );
             println!(
                 "{back} file(s) put back{}.",
                 if left > 0 {
@@ -2362,7 +2370,13 @@ async fn main() -> std::process::ExitCode {
             eprintln!("friday tidy: no Downloads folder here; name one: friday tidy <folder>");
             return std::process::ExitCode::from(2);
         };
-        let moves = friday_mobile::tidy::plan(&folder, chrono::Utc::now().timestamp());
+        // The canary reflex's decoy files are never moved.
+        let canaries =
+            friday_mobile::reflex_sources::canary_names(&friday_mobile::features::config_dir());
+        let moves =
+            friday_mobile::tidy::plan_skipping(&folder, chrono::Utc::now().timestamp(), &|n| {
+                canaries.iter().any(|c| c == n)
+            });
         if word == "apply" {
             match friday_mobile::tidy::apply(&state_dir, &moves) {
                 Ok(n) => println!("{n} file(s) moved. Put them back: friday tidy undo"),

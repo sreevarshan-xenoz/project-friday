@@ -1400,6 +1400,37 @@ if [ ! -x "$REAL_CTL" ]; then skip "reflex proposals with the real friday-ctl (b
   fpx reflex proposals off >/dev/null 2>&1; [ ! -e "$PX/cfg/friday/reflex-proposals" ] && pass "proposals off removes the switch" || fail "the switch is still there"
   [ ! -e "$HOME/.local/state/friday/reflex-asks.jsonl" ] && pass "the real friday-ctl wrote only into the temp folders" || fail "the real state folder was touched"
 fi
+echo "reflex starter kit (five ready-made reflexes added by name; the stub friday-ctl records the words)"
+: >"$LOG.argv"; bash "$F" reflex kit >/dev/null 2>&1
+contains "kit alone lists" "$(cat "$LOG.argv")" "reflex kit list"
+for w in "list" "add space-hogs" "add space-hogs --now" "add backup-freshness --path /tmp/example-backups --max-age 7d" "add canary --in /tmp/example-docs --files 2 --freeze" "add guard-explainer" "add downloads-tidy --folder /tmp/example-downloads" "remove canary"; do
+  : >"$LOG.argv"; bash "$F" reflex kit $w >/dev/null 2>&1
+  contains "reflex kit $w reaches friday-ctl" "$(cat "$LOG.argv")" "reflex kit $w"
+done
+for bad in "bogus" "add" "remove" "remove a b" "list now"; do
+  refuse "reflex kit $bad is refused by the wrapper" bash "$F" reflex kit $bad
+done
+contains "the reflex usage names the kit" "$(bash "$F" reflex bogus 2>&1)" "kit list|add <name> [--now]"
+contains "the kit is in the help" "$(bash "$F" help 2>&1)" "kit list|add <name>|remove <name>"
+if [ ! -x "$REAL_CTL" ]; then skip "the reflex kit with the real friday-ctl (build it: cargo build -p friday-mobile --bin friday-ctl)"; else
+  KT="$W/reflex-kit"; rm -rf "$KT"; mkdir -p "$KT/bin" "$KT/home" "$KT/cfg/friday" "$KT/state/friday"
+  ln -s "$REAL_CTL" "$KT/bin/friday-ctl"
+  fkt() { env -u FRIDAY_STATE_FILE -u FRIDAY_REFLEX -u FRIDAY_AGENT -u FRIDAY_MISSION HOME="$KT/home" XDG_CONFIG_HOME="$KT/cfg" XDG_STATE_HOME="$KT/state" PATH="$KT/bin:$PATH" bash "$F" "$@"; }
+  out=$(fkt reflex kit list 2>&1)
+  for n in space-hogs backup-freshness canary guard-explainer downloads-tidy; do
+    contains "the kit lists $n, not added" "$out" "$n  [not added]"
+  done
+  contains "and says what each never does" "$out" "never: deletes anything"
+  contains "and that it starts in shadow" "$out" "starts in shadow for 7 days"
+  mkdir -p "$KT/home/Documents"
+  for w in "add space-hogs" "add canary --in $KT/home/Documents" "add downloads-tidy --folder $KT/home/Documents" "add backup-freshness" "add guard-explainer"; do
+    out=$(fkt reflex kit $w 2>&1 </dev/null) && fail "reflex kit $w worked without a terminal" || contains "reflex kit $w needs a person at a terminal" "$out" "needs you at a terminal"
+  done
+  out=$(fkt reflex kit remove space-hogs 2>&1 </dev/null) && fail "kit remove worked without a terminal" || contains "kit remove needs a person at a terminal" "$out" "needs you at a terminal"
+  [ ! -e "$KT/cfg/friday/reflexes.json" ] && [ -z "$(ls -A "$KT/home/Documents")" ] && pass "and nothing was changed: no rule, no decoy file" || fail "the kit changed something without a terminal"
+  refuse "an unknown kit name is refused" fkt reflex kit add nope
+  [ ! -e "$HOME/.local/state/friday/reflex-state.json" ] && [ ! -e "$HOME/.config/friday/reflexes.json" ] && pass "the real friday-ctl wrote only into the temp folders" || fail "the real state or config folder was touched"
+fi
 contains "autonomy usage names classes" "$(bash "$F" autonomy bogus 2>&1)" "classes"
 
 echo "job workspace"
