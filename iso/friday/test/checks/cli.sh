@@ -5582,6 +5582,10 @@ swe wallpaper show >/dev/null
 swe wallpaper "$SW/wall2.jpg" >/dev/null
 if grep -q '^swaybg ' "$SW_LOG"; then fail "friday wallpaper show started swaybg while engine is skwd"; else pass "friday wallpaper show leaves swaybg alone while engine is skwd"; fi
 contains "shell.json static wallpaper still updates for hyprlock" "$(jq -r '.wallpaper' "$SW/cfg/friday/shell.json")" "$SW/wall2.jpg"
+# Chosen in the installer but not installed (no unit): the desktop still gets its wallpaper.
+: >"$SW_LOG"
+SKWD_NO_UNIT=1 swe wallpaper show >/dev/null
+grep -q '^swaybg ' "$SW_LOG" && pass "engine skwd without the unit falls back to swaybg on show" || fail "engine skwd without the unit left the desktop bare"
 
 : >"$SW_LOG"
 t0=$(date +%s%N)

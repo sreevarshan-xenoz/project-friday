@@ -465,7 +465,8 @@ friday_wallpaper_skwd_unit_present() {
 # this leaves swaybg alone while shell.json keeps the static image for hyprlock
 # (the lock screen always uses FRIDAY's static wallpaper).
 friday_wallpaper_show() {
-  [ "$(friday_wallpaper_engine_get)" = skwd ] && return 0
+  # (skwd chosen in the installer but not installed: fall back to swaybg.)
+  [ "$(friday_wallpaper_engine_get)" = skwd ] && friday_wallpaper_skwd_unit_present && return 0
   local conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json" f old pidfile
   pidfile="$(friday_run)/friday-wallpaper-$(id -u).pid"
   # One change at a time (Super+Ctrl+Shift+T pressed quickly), so no swaybg is lost.
