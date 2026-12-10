@@ -9,6 +9,15 @@
 //! purchase (signing up, subscriptions, recurring charges, free trials that
 //! need a card, cancelling) asks, with or without the allowance.
 //!
+//! The first payment to a payee FRIDAY has never paid before always asks,
+//! even inside the limits (single use: the card shows the exact payee and
+//! amount). Once the person has approved it, later one-off payments to that
+//! payee are covered by the limits as above. Payees are told apart
+//! deterministically ([`payee_id`]); a look-alike is a new payee. The list
+//! ([`PAYEES_FILE`], in the state folder) is written only by the person's own
+//! yes and `friday spending payees` at a terminal, never by an agent, a
+//! mission or a model.
+//!
 //! Every spend is one line in the action log (the ledger: `friday ledger`,
 //! the daily report); the month and per-task totals are read back from it, so
 //! there is no second record. No real payment provider exists yet: the only
@@ -28,6 +37,9 @@ pub const SWITCH: &str = "spending-allowance";
 const CONFIG_FILE: &str = "spending.json";
 /// The ledger tool name for a spend (a line of the action log).
 pub const LEDGER_TOOL: &str = "spend";
+
+/// Payees FRIDAY has been told to pay, one id per line, in the state folder.
+pub const PAYEES_FILE: &str = "spending-payees";
 
 /// The person's limits, in minor units (cents) of one currency.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -149,6 +161,127 @@ pub fn decide(
         return ask("it is over what is left of this month's budget");
     }
     Decision::Allow
+}
+
+/// Who is being paid, as an id that spelling, case, spacing, a `www.` or a
+/// URL's scheme and path cannot change, and that a look-alike (another
+/// domain, a letter swapped for one that looks the same) never shares:
+/// - an IBAN-like account (`GB82 WEST 1234 ...`): `iban:` and a short hash of
+///   it (bank details are never stored);
+/// - a web address or domain (`https://www.Acme.com/pay`): `domain:acme.com`,
+///   the real host (anything before an `@` is a login, not the host);
+/// - a merchant id (`acct_1AbC`, case kept): `id:` and the id;
+/// - a name (`ACME  coffee`): `name:` and its words in lower case.
+///
+/// `None` when it says nobody, or holds something masked (a card number is
+/// never kept): such a payment always asks and is never remembered.
+pub fn payee_id(merchant: &str) -> Option<String> {
+    let t = merchant.trim();
+    if t.is_empty() {
+        return None;
+    }
+    // An account number is never kept: only a hash of it is.
+    let compact: String = t.chars().filter(|c| !matches!(c, ' ' | '-')).collect();
+    let iban = compact.to_ascii_uppercase();
+    let b = iban.as_bytes();
+    if compact.is_ascii()
+        && (15..=34).contains(&b.len())
+        && b[..2].iter().all(u8::is_ascii_uppercase)
+        && b[2..4].iter().all(u8::is_ascii_digit)
+        && b[4..].iter().all(u8::is_ascii_alphanumeric)
+    {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(iban.as_bytes());
+        let hex: String = digest.iter().take(8).map(|x| format!("{x:02x}")).collect();
+        return Some(format!("iban:{hex}"));
+    }
+    if mask_payment_text(t) != t || t.contains("masked]") || t.contains("***") {
+        return None;
+    }
+    if !t.contains(char::is_whitespace) {
+        let lower = t.to_lowercase();
+        let rest = lower.split_once("://").map_or(lower.as_str(), |(_, r)| r);
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host = authority.rsplit('@').next().unwrap_or("");
+        let host = host.rsplit_once(':').map_or(host, |(h, port)| {
+            if port.chars().all(|c| c.is_ascii_digit()) {
+                h
+            } else {
+                host
+            }
+        });
+        let host = host.trim_end_matches('.');
+        let host = host.strip_prefix("www.").unwrap_or(host);
+        let tld = host.rsplit('.').next().unwrap_or("");
+        let looks_like_domain = host.contains('.')
+            && tld.chars().count() >= 2
+            && tld.chars().all(char::is_alphabetic)
+            && host
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '.' || c == '-');
+        if looks_like_domain {
+            return Some(format!("domain:{host}"));
+        }
+        if t.contains('_') && t.chars().any(|c| c.is_ascii_digit()) {
+            return Some(format!("id:{t}"));
+        }
+    }
+    let words: Vec<String> = t
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    (!words.is_empty()).then(|| format!("name:{}", words.join(" ")))
+}
+
+/// The ids in the payee list.
+pub fn known_payees(state_dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(state_dir.join(PAYEES_FILE))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether FRIDAY has been told to pay this payee before.
+pub fn payee_known(state_dir: &Path, id: &str) -> bool {
+    known_payees(state_dir).iter().any(|p| p == id)
+}
+
+/// Adds a payee the person has just approved a payment to. Only the gate's
+/// handling of the person's own yes calls this, and the CLI at a terminal.
+pub fn remember_payee(state_dir: &Path, id: &str) -> std::io::Result<()> {
+    if payee_known(state_dir, id) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(state_dir)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    std::io::Write::write_all(
+        &mut opts.open(state_dir.join(PAYEES_FILE))?,
+        format!("{id}\n").as_bytes(),
+    )
+}
+
+/// Removes the payees whose id contains `what` (all of them for `None`);
+/// how many went.
+pub fn forget_payees(state_dir: &Path, what: Option<&str>) -> std::io::Result<usize> {
+    let all = known_payees(state_dir);
+    let keep: Vec<&String> = all
+        .iter()
+        .filter(|p| what.is_some_and(|w| !p.contains(&w.trim().to_lowercase())))
+        .collect();
+    let gone = all.len() - keep.len();
+    if gone > 0 {
+        let text: String = keep.iter().map(|p| format!("{p}\n")).collect();
+        std::fs::write(state_dir.join(PAYEES_FILE), text)?;
+    }
+    Ok(gone)
 }
 
 pub fn config_path() -> std::path::PathBuf {
@@ -412,6 +545,16 @@ pub fn try_pay(
         return Outcome::Ask(why);
     }
     let minor = purchase.amount.and_then(to_minor).unwrap_or(0);
+    // The first payment to anyone new always asks, inside the limit too.
+    if !payee_id(&purchase.merchant).is_some_and(|id| payee_known(state_dir, &id)) {
+        let who = mask_payment_text(&purchase.merchant);
+        let amount = format_minor(minor, &purchase.currency.trim().to_ascii_uppercase());
+        return Outcome::Ask(if who.trim().is_empty() {
+            format!("it does not say who is paid ({amount}), and a payee FRIDAY has not paid before always asks")
+        } else {
+            format!("it is the first payment to {who} ({amount}); the first one to anyone new always asks")
+        });
+    }
     match provider.pay(purchase, minor) {
         Ok(receipt) => {
             let cur = purchase.currency.trim().to_ascii_uppercase();
@@ -629,6 +772,7 @@ mod tests {
     #[test]
     fn totals_come_from_the_ledger_and_roll_over_with_the_local_month() {
         let d = tmp();
+        remember_payee(&d, "name:acme").unwrap();
         let p = buy(Some(4.0));
         let fake = FakeProvider {
             paid: Default::default(),
@@ -660,6 +804,7 @@ mod tests {
     #[test]
     fn a_paid_spend_goes_to_the_provider_and_the_ledger_only_inside_limits() {
         let d = tmp();
+        remember_payee(&d, "name:acme").unwrap();
         let fake = FakeProvider {
             paid: Default::default(),
             reference: "ref-9".into(),
@@ -695,6 +840,7 @@ mod tests {
     #[test]
     fn with_no_real_provider_a_permitted_purchase_still_asks_and_writes_nothing() {
         let d = tmp();
+        remember_payee(&d, "name:acme").unwrap();
         let out = try_pay(
             &d,
             Some(&cfg()),
@@ -714,6 +860,7 @@ mod tests {
     #[test]
     fn a_card_number_in_a_payment_reference_is_masked_before_the_ledger() {
         let d = tmp();
+        remember_payee(&d, "name:acme").unwrap();
         // Made-up shapes, assembled here so no real-looking secret is in the source.
         let card_a = ["1111", "2222", "3333", "4444"].join(" ");
         let card_b = ["5555", "6666", "7777", "8888"].join("-");
@@ -752,5 +899,140 @@ mod tests {
         let unknown = purchase_from_command("stripe pay --currency usd").unwrap();
         assert_eq!(unknown.amount, None);
         assert!(purchase_from_command("ls -la").is_none());
+    }
+
+    #[test]
+    fn the_first_payment_to_a_new_payee_asks_even_inside_the_limit() {
+        let d = tmp();
+        let fake = FakeProvider {
+            paid: Default::default(),
+            reference: "ref-1".into(),
+        };
+        let now = at(2031, 3, 10);
+        let c = cfg();
+        let Outcome::Ask(why) = try_pay(&d, Some(&c), &buy(Some(1.0)), "g1", &fake, now) else {
+            panic!("a payee never paid before always asks");
+        };
+        assert!(
+            why.contains("first payment to Acme") && why.contains("1.00 USD"),
+            "{why}"
+        );
+        assert!(fake.paid.borrow().is_empty());
+        assert!(!d.join(crate::action_log::FILE).exists());
+        // Once known, the limits decide as before.
+        remember_payee(&d, &payee_id("Acme").unwrap()).unwrap();
+        assert!(matches!(
+            try_pay(&d, Some(&c), &buy(Some(1.0)), "g1", &fake, now),
+            Outcome::Paid(_)
+        ));
+        assert!(matches!(
+            try_pay(&d, Some(&c), &buy(Some(99.0)), "g1", &fake, now),
+            Outcome::Ask(_)
+        ));
+        // No name at all, or a masked one, is never known.
+        let mut anon = buy(Some(1.0));
+        anon.merchant = String::new();
+        assert!(matches!(
+            try_pay(&d, Some(&c), &anon, "g1", &fake, now),
+            Outcome::Ask(_)
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_slightly_different_spelling_is_the_same_payee() {
+        let id = |s: &str| payee_id(s).unwrap();
+        assert_eq!(id("Acme"), id("  ACME "));
+        assert_eq!(id("Acme Coffee"), id("acme  coffee"));
+        assert_eq!(id("Acme Coffee"), id("ACME-coffee."));
+        assert_eq!(id("acme.com"), id("https://www.Acme.com/pay?x=1"));
+        assert_eq!(id("acme.com"), id("http://acme.com:8443/"));
+        assert_eq!(id("acme.com"), id("ACME.COM."));
+        assert_eq!(
+            id("GB82 WEST 1234 5698 7654 32"),
+            id("gb82west12345698765432")
+        );
+        assert_eq!(
+            id("GB82-WEST-1234-5698-7654-32"),
+            id("gb82 west 1234 5698 7654 32")
+        );
+        assert!(
+            !id("GB82 WEST 1234 5698 7654 32").contains("1234"),
+            "bank details are never stored"
+        );
+        assert_eq!(id("acct_1AbC23"), "id:acct_1AbC23");
+        assert_ne!(
+            id("acct_1AbC23"),
+            id("acct_1abc23"),
+            "ids are case-sensitive"
+        );
+        assert_eq!(id("Acme"), "name:acme");
+    }
+
+    #[test]
+    fn a_look_alike_is_a_new_payee() {
+        let real = payee_id("acme.com").unwrap();
+        for fake in [
+            "acme-pay.com",
+            "acme.com.evil.io",
+            "pay.acme.com",
+            "acrne.com",
+            "acme.co",
+            "https://acme.com@evil.com/",
+            "https://evil.com/acme.com",
+            // Cyrillic a, and a zero-width space.
+            "\u{430}cme.com",
+            "acme\u{200b}.com",
+            "Acme Pay",
+            "acme.com extra",
+        ] {
+            assert_ne!(payee_id(fake), Some(real.clone()), "{fake}");
+        }
+        assert_eq!(payee_id("https://evil.com@acme.com/x").unwrap(), real);
+        assert_ne!(payee_id("Acme"), payee_id("Acrne"));
+        assert_ne!(
+            payee_id("GB82 WEST 1234 5698 7654 32"),
+            payee_id("GB82 WEST 1234 5698 7654 33")
+        );
+    }
+
+    #[test]
+    fn nobody_and_card_numbers_have_no_payee_id() {
+        for none in [
+            "",
+            "   ",
+            "---",
+            "[card masked]",
+            "1111 2222 3333 4444",
+            "Acme 1111-2222-3333-4444",
+        ] {
+            assert_eq!(payee_id(none), None, "{none:?}");
+        }
+    }
+
+    #[test]
+    fn the_payee_list_is_local_deduplicated_and_forgettable() {
+        let d = tmp();
+        assert!(known_payees(&d).is_empty());
+        remember_payee(&d, "name:acme").unwrap();
+        remember_payee(&d, "name:acme").unwrap();
+        remember_payee(&d, "domain:shop.example.com").unwrap();
+        assert_eq!(known_payees(&d), ["name:acme", "domain:shop.example.com"]);
+        assert!(payee_known(&d, "name:acme") && !payee_known(&d, "name:other"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(d.join(PAYEES_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0, "owner only");
+        }
+        assert_eq!(forget_payees(&d, Some("SHOP")).unwrap(), 1);
+        assert_eq!(known_payees(&d), ["name:acme"]);
+        assert_eq!(forget_payees(&d, None).unwrap(), 1);
+        assert!(known_payees(&d).is_empty());
+        assert_eq!(forget_payees(&d, None).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

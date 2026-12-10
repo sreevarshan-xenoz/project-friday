@@ -19,6 +19,7 @@ card-unfold not on Windows yet
 character not on Windows yet
 clipboard-clear not on Windows yet
 command-ledger not on Windows yet
+confidence-gate not on Windows yet (the score and the hold are portable Rust in the daemon; the tray has no switch for it)
 config-guard not on Windows yet
 contacts not on Windows yet (read-only contacts: .vcf folders and CardDAV are portable Rust, Thunderbird's address book needs the sqlite3 tool, and the `friday contacts` wrapper is Linux only)
 context-card not on Windows yet

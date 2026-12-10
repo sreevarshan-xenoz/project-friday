@@ -36,6 +36,7 @@ pub mod calendar;
 pub mod character;
 pub mod check;
 pub mod commands;
+pub mod confidence;
 pub mod contacts;
 pub mod context_card;
 pub mod context_read;

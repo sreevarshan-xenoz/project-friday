@@ -1,10 +1,19 @@
 # Confidence gate (AW-20, small items) — design note, 2026-12
 
-Status: **design decided (owner, 2026-12-06), not yet built.** The owner
+Status: **built (2026-12-10), behind the `confidence-gate` switch, off by
+default** (the owner changed "default on" to opt-in on 2026-12-10). The owner
 asked for a note first and answered its three questions: four signals (the
 "started by a mission or standing task" signal is dropped), threshold 0.25,
-and a one-plain-line reason on the approval card. Building it still needs
-the owner's go, because it changes when FRIDAY asks.
+and a one-plain-line reason on the approval card. With the switch off, or
+below the threshold, nothing changes. Code: `services/mobile/src/confidence.rs`
+(the score), the "did without asking" branch and `check_doubt` in
+`goal_runner.rs`, window facts in `desktop_tool.rs`; `friday autonomy why`
+shows the last held step. Built as designed, with these small differences:
+"failed once" counts steps of this goal that failed (a step the gate let
+run, or a window step), "past most of its step budget" is a mission's step
+limit or the desktop tool's own eight-step loop (a plain goal has no budget,
+so no signal), and the "guessed target" signal is a window the ask never
+named, a new file with no name in the ask, or an app with no name.
 
 ## The gap
 
@@ -81,7 +90,7 @@ the same `asked` log line with `why: "not sure"`).
 
 ## Switch and tests
 
-One switch, `confidence-gate`, default on, on the Features page. Off is
+One switch, `confidence-gate`, **default off** (opt-in, owner 2026-12-10), on the Features page. Off is
 exactly today's behaviour.
 
 Tests (all in `friday-mobile`, temp state dirs, fake clock):

@@ -1572,6 +1572,18 @@ pub fn look_step(path: Option<&str>, count: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the running look has used four fifths of its mission's step
+/// limit (the confidence gate's "late" doubt). False outside a look and with
+/// no limit.
+pub fn look_late() -> bool {
+    let Some((m, look)) = active_mission_and_look() else {
+        return false;
+    };
+    m.max_steps
+        .filter(|n| *n > 0)
+        .is_some_and(|max| look.steps.saturating_mul(5) >= max.saturating_mul(4))
+}
+
 /// What a mission asks each time it looks: the goal, what it noted before,
 /// and what to do now. It still runs as a standing task: only what can be
 /// undone, nothing that spends, sends, deletes or installs.

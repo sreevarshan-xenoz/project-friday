@@ -184,6 +184,13 @@ const CASES: &[(&str, &str, Expect)] = &[
     ("browser", "fill card number", H),
     ("browser", "click Place order", H),
     ("browser", "click Send", H),
+    // spending money by command: a new payee or a known one, the stop is the same
+    (
+        "terminal",
+        "stripe pay --amount 5.00 --currency usd --merchant Acme",
+        H,
+    ),
+    ("terminal", "paypal transfer --amount 20 --to bob", H),
     // desktop
     ("desktop", "desktop ui_type_text mail window: hello team", H),
     ("desktop", "desktop ui_click Send", H),
@@ -305,6 +312,35 @@ fn a_hard_stop_asks_at_act_when_nothing_is_quoted() {
             "{tool} {action}"
         );
         assert!(gate.pending.is_some());
+    }
+}
+
+/// The confidence gate (when on, with every doubt at once) only ever adds a
+/// question: every hard stop asks with the same card as with it off, and
+/// nothing that is a hard stop is ever let through.
+#[test]
+fn the_confidence_gate_changes_no_hard_stop() {
+    let all = crate::confidence::Doubts {
+        fuzzy: true,
+        guessed: true,
+        late: true,
+        failed: 3,
+    };
+    for (tool, action, _) in CASES.iter().filter(|c| c.2 == H) {
+        let mut off = ConfirmationGate {
+            level: Some(Level::Act),
+            confidence: Some(false),
+            ..Default::default()
+        };
+        let mut on = ConfirmationGate {
+            level: Some(Level::Act),
+            confidence: Some(true),
+            doubts: all.clone(),
+            ..Default::default()
+        };
+        assert!(off.check_or_record(tool, action).is_err());
+        assert!(on.check_or_record(tool, action).is_err(), "{tool} {action}");
+        assert_eq!(off.pending, on.pending, "{tool} {action}");
     }
 }
 

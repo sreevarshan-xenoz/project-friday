@@ -285,7 +285,7 @@ pub(crate) fn postcondition(
 }
 
 /// A command whose every part only looks (`ls`, `cat`, `git status`...).
-fn only_reads(cmd: &str) -> bool {
+pub(crate) fn only_reads(cmd: &str) -> bool {
     // A redirect or a substitution can write or run something: not a read.
     if cmd.contains(['>', '<', '`', '$']) {
         return false;
