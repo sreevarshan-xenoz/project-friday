@@ -120,9 +120,9 @@ grep -qF 'petDropFlag && featureOn("pet-drop")' "$CFG" && grep -qF '/friday/pet-
 grep -qF 'keys: Config.petDrop ? ["text/uri-list", "text/plain"] : ["text/uri-list"]' "$PET" && pass "text and links are taken only with the switch on" || fail "text is taken without the switch"
 grep -qF 'if (Config.petDrop) { if (pet.caught(d)) d.acceptProposedAction(); return; }' "$PET" && pass "with the switch on a drop only stages (no ask in onDropped)" || fail "a drop does not stage first"
 grep -qF 'What is this, in short?' <(sed -n '/id: drop/,$p' "$PET") && pass "with the switch off a dropped file is asked about as before" || fail "the switch-off drop changed"
-# Nothing asks until a chip is clicked: the only places that start an ask are the old drop path and stagedAsk.
+# Nothing asks until a chip is clicked: the only places that start an ask are the old drop path, stagedAsk, the pet click and the two one-click ring lines.
 d=$(grep -E '"friday", *"ask"' "$PET" | grep -vcE '^ *//')
-[[ "$d" == 3 ]] && pass "an ask starts in three places only: the pet click, the old file drop and a staged chip ($d)" || fail "an unexpected ask route in Pet.qml ($d)"
+[[ "$d" == 5 ]] && pass "an ask starts in five places only, each one a click: the pet click, the old file drop, a staged chip, and the ring's screen and selection lines ($d)" || fail "an unexpected ask route in Pet.qml ($d)"
 c=$(sed -n '/Drops (switch: pet-drop). A drop only stages/,/end of the drop card/p' "$PET" | grep -v '^ *//')
 for v in 'text: "Summarise"' 'text: "Explain"' 'text: "Ask..."' 'text: "Cancel"' 'text: "What is this?"'; do [[ "$c" == *"$v"* ]] || fail "the drop card lacks the chip $v"; done
 pass "the drop card has Summarise, Explain, Ask..., What is this? and Cancel"
