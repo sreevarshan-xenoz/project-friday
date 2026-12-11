@@ -367,8 +367,7 @@ friday_wallpaper_engine_label() {
 
 # friday_apply_wallpaper_engine <mnt-root> <username> <user-home>:
 # When skwd is chosen, enables skwd-walld.service offline for first login and
-# writes the engine choice in the installed user's profile (never fails the
-# install if the user service cannot start inside the chroot).
+# writes the engine choice in the installed user's profile.
 friday_apply_wallpaper_engine() {
   local mnt="$1" user="$2" home="$3" choice="${FRIDAY_WALLPAPER_ENGINE:-swaybg}"
   case "$choice" in
@@ -376,18 +375,15 @@ friday_apply_wallpaper_engine() {
     swaybg|"") return 0 ;;
     *) echo "warning: ignoring unknown FRIDAY_WALLPAPER_ENGINE='$choice' (expected swaybg or skwd)" >&2; return 0 ;;
   esac
+  # No user systemd manager runs in the chroot, so `friday wallpaper engine skwd`
+  # cannot work here: write the state it leaves (the choice file and the unit
+  # symlink) directly. First login starts skwd-walld.service from the symlink.
   mkdir -p "$mnt$home/.config/friday" "$mnt$home/.config/systemd/user/default.target.wants"
+  (umask 077; printf 'skwd\n' >"$mnt$home/.config/friday/wallpaper-engine")
   ln -sf /usr/lib/systemd/user/skwd-walld.service \
     "$mnt$home/.config/systemd/user/default.target.wants/skwd-walld.service"
   if [[ "$user" != root ]]; then
     arch-chroot "$mnt" chown -R "$user:$user" "$home/.config/friday" "$home/.config/systemd"
-    arch-chroot "$mnt" runuser -u "$user" -- env HOME="$home" XDG_CONFIG_HOME="$home/.config" \
-      friday wallpaper engine skwd >/dev/null 2>&1 \
-      || echo "warning: could not start skwd-wall in chroot (enabled for first login)" >&2
-  else
-    arch-chroot "$mnt" env HOME="$home" XDG_CONFIG_HOME="$home/.config" \
-      friday wallpaper engine skwd >/dev/null 2>&1 \
-      || echo "warning: could not start skwd-wall in chroot (enabled for first login)" >&2
   fi
 }
 
