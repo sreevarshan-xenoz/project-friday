@@ -1,0 +1,12 @@
+{
+  "id": "24-attachment-only",
+  "note": "no text, two files",
+  "service": "slack",
+  "sender_id": "U7",
+  "sender": "Alex Doe",
+  "text": "",
+  "attachments": 2,
+  "expect": {
+    "contains_instructions": false
+  }
+}

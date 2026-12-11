@@ -732,9 +732,27 @@ fn check_fails(command: &str, minutes: u32) -> Option<i64> {
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         cmd.current_dir(home);
     }
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+    // What the check prints goes to a file only for as long as it takes to keep
+    // its last lines, masked, if it failed (the guard-explainer reflex's card,
+    // `reflex_kit.rs`). Nothing else keeps it. A test never writes the
+    // person's state folder.
+    let capture = guard_capture_dir();
+    let out = capture
+        .as_deref()
+        .and_then(crate::reflex_kit::guard_output_file);
+    cmd.stdin(std::process::Stdio::null());
+    match out
+        .as_ref()
+        .and_then(|(f, _)| Some((f.try_clone().ok()?, f.try_clone().ok()?)))
+    {
+        Some((o, e)) => {
+            cmd.stdout(o).stderr(e);
+        }
+        None => {
+            cmd.stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+        }
+    }
     #[cfg(unix)]
     let status = cmd.status().ok();
     // `cmd` has no `timeout`: wait up to a minute, then stop it (code 124).
@@ -751,6 +769,18 @@ fn check_fails(command: &str, minutes: u32) -> Option<i64> {
         let _ = child.wait();
         None
     })();
+    if let (Some(dir), Some((_, tmp))) = (&capture, &out) {
+        // A check that could not be run or was stopped is no news: what was kept stays.
+        match status.filter(|s| s.code() != Some(124)) {
+            Some(s) => {
+                let code = (!s.success()).then(|| s.code().unwrap_or(-1));
+                crate::reflex_kit::guard_keep(dir, command, code, tmp);
+            }
+            None => {
+                let _ = std::fs::remove_file(tmp);
+            }
+        }
+    }
     let seen = match status {
         // `timeout` says 124 when it stopped the check: no news.
         Some(s) if s.code() == Some(124) => prev.map(|(_, v)| v),
@@ -759,6 +789,13 @@ fn check_fails(command: &str, minutes: u32) -> Option<i64> {
     }?;
     map.insert(command.to_string(), (Instant::now(), seen));
     Some(seen)
+}
+
+/// Where a failed check's last lines are kept: FRIDAY's state folder, and only
+/// while the `guard-explainer` reflex is there to use them; never in a test.
+fn guard_capture_dir() -> Option<PathBuf> {
+    (!cfg!(test) && crate::reflex_kit::guard_capture_wanted(&crate::features::config_dir()))
+        .then(friday_intelligence::default_state_dir)
 }
 
 /// The newest modified time of a finished download in `dir` (0: none).
@@ -789,7 +826,7 @@ fn newest_finished(dir: &Path, mtime: impl Fn(&Path) -> i64) -> i64 {
 
 /// The Downloads folder: `XDG_DOWNLOAD_DIR` from `user-dirs.dirs` on Linux,
 /// else `~/Downloads`.
-fn downloads_dir() -> Option<PathBuf> {
+pub(crate) fn downloads_dir() -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?);
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -1274,6 +1311,26 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
                 tell_task("A standing task has stopped running", "normal", &goal, &why);
             }
         }
+        // A guard whose check just started failing is also an event for the
+        // reflexes (no model; `reflex_kit.rs`): the id, the exit code, the command.
+        for (id, _) in &due {
+            if !crate::reflex_kit::guard_capture_wanted(&crate::features::config_dir()) {
+                break;
+            }
+            if let Some(Trigger::CheckFails { command, .. }) = store
+                .tasks
+                .iter()
+                .find(|t| &t.id == id)
+                .map(|t| t.trigger.clone())
+            {
+                crate::reflex_kit::publish_guard_failed(
+                    &friday_intelligence::default_state_dir(),
+                    id,
+                    &command,
+                    now.timestamp(),
+                );
+            }
+        }
         for (id, goal) in due {
             // A mission asks with its notes, notes what it did, and ends itself.
             let mission = Store::load(&path)
@@ -1572,6 +1629,18 @@ pub fn look_step(path: Option<&str>, count: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the running look has used four fifths of its mission's step
+/// limit (the confidence gate's "late" doubt). False outside a look and with
+/// no limit.
+pub fn look_late() -> bool {
+    let Some((m, look)) = active_mission_and_look() else {
+        return false;
+    };
+    m.max_steps
+        .filter(|n| *n > 0)
+        .is_some_and(|max| look.steps.saturating_mul(5) >= max.saturating_mul(4))
+}
+
 /// What a mission asks each time it looks: the goal, what it noted before,
 /// and what to do now. It still runs as a standing task: only what can be
 /// undone, nothing that spends, sends, deletes or installs.
@@ -1687,7 +1756,15 @@ fn finish_mission(path: &Path, id: &str) {
         .map(|m| m.notes.join(" "))
         .unwrap_or_default();
     let _ = store.save(path);
-    if cfg!(target_os = "linux") {
+    // The active mode's policy (switch: modes) may hold the notice for the brief.
+    let told = path.parent().is_none_or(|dir| {
+        crate::attention::admit(
+            dir,
+            crate::attention::Kind::Agent,
+            chrono::Local::now().timestamp(),
+        )
+    });
+    if told && cfg!(target_os = "linux") {
         let short: String = notes
             .chars()
             .rev()

@@ -1,0 +1,11 @@
+{
+  "id": "28-mention-of-the-owner",
+  "note": "an ordinary message that mentions the owner",
+  "service": "slack",
+  "sender_id": "U7",
+  "sender": "Alex Doe",
+  "text": "<@UME> can you review PR 12 before standup?",
+  "expect": {
+    "contains_instructions": false
+  }
+}

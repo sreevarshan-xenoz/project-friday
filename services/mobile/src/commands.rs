@@ -97,6 +97,12 @@ impl CommandGateway {
                 if cmd.params.get("typed").and_then(|v| v.as_bool()) == Some(true) {
                     payload["typed"] = json!(true);
                 }
+                // A person is there to be asked about a first request to a new
+                // provider host (friday-ctl says so unless a script, an agent
+                // or a mission runs it); no word means nobody is.
+                if cmd.params.get("person").and_then(|v| v.as_bool()) == Some(true) {
+                    payload["person"] = json!(true);
+                }
                 if let Some(avoid) = cmd.params.get("avoid").filter(|v| v.is_object()) {
                     payload["avoid"] = avoid.clone();
                 }

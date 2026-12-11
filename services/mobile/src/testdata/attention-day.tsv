@@ -1,0 +1,46 @@
+# One recorded day of 40 notices, in the order they came. Columns: time,
+# where it came from (a budget kind, or how a call site routes it), whether
+# the person was on a call, and what the focus mode must do with it.
+# Sources: mail = a reflex event from the mail source; calendar = the meeting
+# heads-up; mission-finished = a finished mission; canary = a reflex event
+# the engine calls critical; the rest are interruption-budget kinds.
+08:05	reflex	free	brief
+08:10	mail	free	brief
+08:30	pet	free	drop
+08:45	tell	free	brief
+09:00	calendar	free	now
+09:15	hard-stop	free	now
+09:20	unit-watch	free	now
+09:40	stall	free	brief
+10:00	pet	free	drop
+10:05	routine-offer	free	brief
+10:30	voice-done	free	brief
+10:40	approval	call	now
+10:45	reflex	call	brief
+10:50	pet	call	drop
+10:55	unit-watch	call	brief
+11:00	calendar	call	now
+11:10	mail	call	brief
+11:30	agent-hold	free	now
+11:45	crash-watch	free	now
+12:00	decision-card	free	brief
+12:30	tell	free	brief
+13:00	earned-trust	free	brief
+13:15	voice-progress	free	brief
+13:30	mission-finished	free	brief
+14:00	panic	free	now
+14:10	canary	free	now
+14:20	reflex	free	brief
+14:30	mail	free	brief
+14:45	asked	free	now
+15:00	pet	free	drop
+15:10	private-mode	call	now
+15:20	stall	call	brief
+15:30	tell	call	brief
+16:00	calendar	free	now
+16:10	unit-watch	free	now
+16:20	reflex	free	brief
+16:30	canary	call	now
+17:00	hard-stop	call	now
+17:10	mission-finished	call	brief
+17:30	mail	free	brief

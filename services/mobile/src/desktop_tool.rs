@@ -566,6 +566,28 @@ fn desktop_done_status(
     })
 }
 
+/// Whether `target` (lower case) matches an open window only by part of its
+/// app or title: no window is called exactly that, but one contains it.
+/// `list` is the `windows` verb's JSON; unreadable is `false`.
+fn window_match_is_fuzzy(list: &str, target: &str) -> bool {
+    let Ok(Value::Array(windows)) = serde_json::from_str::<Value>(list) else {
+        return false;
+    };
+    let field = |w: &Value, k: &str| {
+        w.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_lowercase()
+    };
+    let exact = windows
+        .iter()
+        .any(|w| field(w, "app") == target || field(w, "title") == target);
+    let part = windows
+        .iter()
+        .any(|w| field(w, "app").contains(target) || field(w, "title").contains(target));
+    part && !exact
+}
+
 fn stopped_message(steps: &[String]) -> String {
     if steps.is_empty() {
         "Stopped. Nothing was changed.".to_string()
@@ -596,6 +618,33 @@ impl DesktopControlTool {
         } else {
             (false, res.error.unwrap_or_else(|| "failed".into()))
         }
+    }
+
+    /// Whether the window a step names was found only by part of its name
+    /// (fuzzy), and whether it is one the person's ask did not name (a
+    /// guess). Reads the open windows once; a list it cannot read is no
+    /// doubt.
+    async fn window_doubts(
+        &self,
+        params: &Value,
+        goal: &str,
+        front: Option<(String, String)>,
+    ) -> (bool, bool) {
+        let target = params
+            .get("target")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        if target.is_empty() {
+            return (false, false);
+        }
+        let named = goal.to_lowercase().contains(&target)
+            || front.is_some_and(|(app, title)| {
+                app.to_lowercase() == target || title.to_lowercase() == target
+            });
+        let (ok, list) = self.run_verb("windows", json!({})).await;
+        (ok && window_match_is_fuzzy(&list, &target), !named)
     }
 
     /// A confirmed action runs by itself, with no model in between.
@@ -864,6 +913,24 @@ impl Tool for DesktopControlTool {
             if verb == "launch_app" && !crate::features::on("job-workspace") {
                 if let Some(o) = params.as_object_mut() {
                     o.remove("background");
+                }
+            }
+            // The confidence gate (opt-in): a window step FRIDAY is unsure
+            // about asks first instead of running.
+            if matches!(verb, "focus_window" | "move_window" | "place_window")
+                && self.gate.lock().unwrap().confidence_on()
+            {
+                let (fuzzy, guessed) = self
+                    .window_doubts(&params, &goal, front_window_note(&action.instruction))
+                    .await;
+                let exact = exact_action(verb, &params);
+                let mut gate = self.gate.lock().unwrap();
+                gate.doubts.fuzzy = fuzzy;
+                gate.doubts.guessed = guessed;
+                gate.doubts.late = n * 5 >= MAX_STEPS * 4;
+                gate.doubts.failed = gate.doubts.failed.max(failed.len() as u32);
+                if let Err(err) = gate.check_doubt("desktop", &exact) {
+                    return err;
                 }
             }
             let (ok, out) = self.run_verb(verb, params.clone()).await;
@@ -1162,6 +1229,88 @@ mod tests {
         assert_eq!(launches, 1, "{:?}", stub.calls());
         let prompts = model.prompts.lock().unwrap();
         assert!(prompts[2].contains("already started"), "{}", prompts[2]);
+    }
+
+    #[test]
+    fn a_window_found_only_by_part_of_its_name_is_a_fuzzy_match() {
+        let list =
+            r#"[{"app":"firefox","title":"Docs - Mozilla Firefox"},{"app":"foot","title":"zsh"}]"#;
+        assert!(window_match_is_fuzzy(list, "fire"));
+        assert!(window_match_is_fuzzy(list, "docs"));
+        assert!(!window_match_is_fuzzy(list, "firefox"), "exact app");
+        assert!(!window_match_is_fuzzy(list, "zsh"), "exact title");
+        assert!(
+            !window_match_is_fuzzy(list, "btop"),
+            "no match is not fuzzy"
+        );
+        assert!(
+            !window_match_is_fuzzy("not json", "fire"),
+            "unreadable is no doubt"
+        );
+    }
+
+    /// The confidence gate (opt-in): a half-matched window the ask never
+    /// named, held to a second look, asks instead of focusing.
+    #[tokio::test]
+    async fn the_confidence_gate_asks_before_focusing_a_window_it_is_unsure_of() {
+        let gate_with = |on| {
+            Arc::new(Mutex::new(ConfirmationGate {
+                level: Some(crate::autonomy::Level::Act),
+                confidence: Some(on),
+                ..Default::default()
+            }))
+        };
+        let step = r#"{"action":"focus_window","params":{"target":"fire"}}"#;
+        let done = r#"{"done":"ok"}"#;
+        // On: "fire" is part of "firefox" and the ask never said it: asks.
+        let stub = Arc::new(Stub::default());
+        let gate = gate_with(true);
+        let t = tool(Script::new(&[step, done]), stub.clone(), gate.clone());
+        let r = run(&t, "bring the browser forward").await;
+        assert!(!r.success);
+        assert!(r
+            .error
+            .unwrap()
+            .starts_with("Confirm to run: desktop focus_window"));
+        let pending = gate.lock().unwrap().pending.clone().expect("a question");
+        assert!(
+            pending
+                .preview
+                .as_deref()
+                .is_some_and(|p| p.starts_with("I'm not sure this is the right window.")),
+            "{:?}",
+            pending.preview
+        );
+        assert!(
+            !stub.calls().iter().any(|c| c.contains("focus")),
+            "{:?}",
+            stub.calls()
+        );
+        // The person's yes runs exactly that step.
+        let stub = Arc::new(Stub::default());
+        let gate = gate_with(true);
+        gate.lock().unwrap().confirm = Some(pending.action.clone());
+        let t = tool(Script::new(&[]), stub.clone(), gate);
+        let r = run(&t, "bring the browser forward").await;
+        assert!(r.success, "{:?}", r.error);
+        assert!(
+            stub.calls().iter().any(|c| c.contains("focus")),
+            "{:?}",
+            stub.calls()
+        );
+        // Off: the same steps run as they always did.
+        let stub = Arc::new(Stub::default());
+        let t = tool(Script::new(&[step, done]), stub.clone(), gate_with(false));
+        let r = run(&t, "bring the browser forward").await;
+        assert!(r.success, "{:?}", r.error);
+        assert!(stub.calls().iter().any(|c| c.contains("focus")));
+        // On, but exactly the window the ask named: nothing to doubt.
+        let stub = Arc::new(Stub::default());
+        let exact = r#"{"action":"focus_window","params":{"target":"firefox"}}"#;
+        let t = tool(Script::new(&[exact, done]), stub.clone(), gate_with(true));
+        let r = run(&t, "focus firefox").await;
+        assert!(r.success, "{:?}", r.error);
+        assert!(stub.calls().iter().any(|c| c.contains("focus")));
     }
 
     #[tokio::test]

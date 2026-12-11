@@ -1,8 +1,10 @@
 //! A local calendar (`calendar`, `meeting-heads-up`): events from .ics files
 //! the person lists in `~/.config/friday/calendars` (a file or a folder of
 //! files per line). No account, no network, read-only. Only the title, the
-//! time and the place are read: descriptions and attendees are never parsed.
-//! Times with a zone name are taken as local time.
+//! time and the place are read, and from each attendee only the domain of the
+//! address (the meeting-prep reflex shows who a meeting is with by company,
+//! never by name or address): descriptions are never parsed, and no address or
+//! name is kept. Times with a zone name are taken as local time.
 
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Weekday};
 use std::collections::HashMap;
@@ -17,7 +19,12 @@ pub struct Event {
     pub start: NaiveDateTime,
     pub all_day: bool,
     pub location: String,
+    /// The domains of the attendees' addresses (lower case, each once, at
+    /// most [`MAX_DOMAINS`]); never an address or a name.
+    pub domains: Vec<String>,
 }
+
+pub const MAX_DOMAINS: usize = 8;
 
 #[derive(Debug, Clone)]
 pub struct Vevent {
@@ -28,6 +35,26 @@ pub struct Vevent {
     all_day: bool,
     rule: Option<Rule>,
     exdates: Vec<NaiveDateTime>,
+    domains: Vec<String>,
+}
+
+/// The domain of an `ATTENDEE` or `ORGANIZER` value (`mailto:a@b.example`),
+/// if it is a plain one. Nothing else of the address is kept.
+fn domain_of(value: &str) -> Option<String> {
+    let v = value.trim();
+    let addr = v
+        .get(..7)
+        .filter(|p| p.eq_ignore_ascii_case("mailto:"))
+        .map(|_| &v[7..])?;
+    let domain = addr.rsplit_once('@')?.1.trim().to_ascii_lowercase();
+    let ok = domain.len() <= 60
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && domain
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    ok.then_some(domain)
 }
 
 #[derive(Debug, Clone)]
@@ -132,7 +159,8 @@ fn parse_rule(v: &str) -> Option<Rule> {
 }
 
 /// The events in an .ics text, before recurrence is expanded. A cheap parse
-/// worth caching; descriptions and attendees are skipped, never read.
+/// worth caching; descriptions are skipped, never read, and an attendee is
+/// reduced to the domain of its address.
 pub fn parse(text: &str) -> Vec<Vevent> {
     let mut out = Vec::new();
     let mut cur: Option<Vevent> = None;
@@ -152,6 +180,7 @@ pub fn parse(text: &str) -> Vec<Vevent> {
                 all_day: false,
                 rule: None,
                 exdates: Vec::new(),
+                domains: Vec::new(),
             });
             continue;
         }
@@ -185,6 +214,13 @@ pub fn parse(text: &str) -> Vec<Vevent> {
                     e.end = t;
                 }
             }
+            "ATTENDEE" | "ORGANIZER" => {
+                if let Some(d) = domain_of(value) {
+                    if e.domains.len() < MAX_DOMAINS && !e.domains.contains(&d) {
+                        e.domains.push(d);
+                    }
+                }
+            }
             "RRULE" => e.rule = parse_rule(value),
             "EXDATE" => e
                 .exdates
@@ -215,6 +251,7 @@ pub fn expand(events: &[Vevent], from: NaiveDateTime, to: NaiveDateTime) -> Vec<
                     start,
                     all_day: e.all_day,
                     location: e.location.clone(),
+                    domains: e.domains.clone(),
                 });
             }
         };
@@ -325,7 +362,13 @@ pub fn load(from: NaiveDateTime, to: NaiveDateTime) -> Vec<Event> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
-    expand(&all_events(&config, &home), from, to)
+    load_in(&config, &home, from, to)
+}
+
+/// [`load`] with the config folder (where `calendars` is) and the home folder
+/// named.
+pub fn load_in(config: &Path, home: &Path, from: NaiveDateTime, to: NaiveDateTime) -> Vec<Event> {
+    expand(&all_events(config, home), from, to)
 }
 
 fn mask(s: &str) -> String {
@@ -424,10 +467,15 @@ pub fn starting_soon(events: &[Event], now: NaiveDateTime) -> Vec<(i64, Event)> 
 /// The next moment a timed event comes within [`LEAD_MINUTES`]: what the one
 /// timer sleeps until. `None` when no event is that far ahead.
 pub fn next_lead_time(events: &[Event], now: NaiveDateTime) -> Option<NaiveDateTime> {
+    next_before(events, now, LEAD_MINUTES)
+}
+
+/// The next moment a timed event comes within `minutes`.
+pub fn next_before(events: &[Event], now: NaiveDateTime, minutes: i64) -> Option<NaiveDateTime> {
     events
         .iter()
         .filter(|e| !e.all_day)
-        .map(|e| e.start - Duration::minutes(LEAD_MINUTES))
+        .map(|e| e.start - Duration::minutes(minutes))
         .filter(|t| *t > now)
         .min()
 }
@@ -456,7 +504,12 @@ pub fn heads_up(state_dir: &Path, now: NaiveDateTime, quiet: bool) {
         return;
     }
     let _ = std::fs::write(&file, serde_json::to_string(&told).unwrap_or_default());
+    let ts = chrono::Local::now().timestamp();
     for e in due {
+        // The active mode's policy (switch: modes) may hold or drop it.
+        if !crate::attention::admit(state_dir, crate::attention::Kind::Calendar, ts) {
+            continue;
+        }
         let body = format!("{} at {}", mask(&e.title), e.start.format("%H:%M"));
         if cfg!(target_os = "linux") {
             crate::notify::send(&["--app-name=FRIDAY", "--"], "Meeting in 10 minutes", &body);
@@ -603,12 +656,26 @@ BEGIN:VEVENT\nSUMMARY:Workshop\nDTSTART:20301104T090000\nDTEND:20301104T170000\n
     }
 
     #[test]
+    fn an_attendee_is_kept_as_a_domain_only() {
+        let ics = "BEGIN:VEVENT\nSUMMARY:Review\nDTSTART:20301104T100000\nDTEND:20301104T110000\n\
+ORGANIZER;CN=Alice Example:mailto:alice@Example.COM\n\
+ATTENDEE;CN=Bob;PARTSTAT=ACCEPTED:mailto:bob@partner.example.org\n\
+ATTENDEE;CN=Carol:mailto:carol@example.com\nATTENDEE:mailto:not-an-address\n\
+ATTENDEE:MAILTO:dan@bad_domain\nEND:VEVENT\n";
+        let ev = events_between(ics, at("2030-11-04 00:00"), at("2030-11-05 00:00"));
+        assert_eq!(ev[0].domains, ["example.com", "partner.example.org"]);
+        let shown = format!("{:?}", ev);
+        assert!(!shown.contains("alice") && !shown.contains("Bob") && !shown.contains("carol"));
+    }
+
+    #[test]
     fn secrets_in_a_title_are_masked() {
         let e = Event {
             title: "call api_key=sk-abcdefghijklmnopqrstuvwxyz123456".into(),
             start: at("2030-11-04 10:00"),
             all_day: false,
             location: String::new(),
+            domains: vec![],
         };
         assert!(!list(&[e], "today", false).contains("abcdefghijklmnopqrstuvwxyz"));
     }

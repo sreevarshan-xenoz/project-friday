@@ -301,6 +301,16 @@ fn ask_options_read_from_the_goal_payload() {
 
 /// LAI-6: only a question marked typed, with nothing added anywhere,
 /// may reach a public free tier; everything else keeps the gate shut.
+/// A first request to a new provider host is shown only to a person who was
+/// said to be there; a client that says nothing (a phone, a script, a bridge)
+/// gets no card, so such a request is not sent.
+#[test]
+fn a_person_is_there_only_when_the_client_says_so() {
+    assert!(!AskOptions::from_payload(&serde_json::json!({})).person);
+    assert!(!AskOptions::from_payload(&serde_json::json!({"person": false})).person);
+    assert!(AskOptions::from_payload(&serde_json::json!({"person": true})).person);
+}
+
 #[test]
 fn only_a_plain_typed_question_opens_the_public_tier_gate() {
     let typed = AskOptions {
@@ -5370,7 +5380,9 @@ fn spending_allowance_gate_off_asks_on_pays_within_limit_and_asks_otherwise() {
     assert!(run(&mut gate, pay, None).is_err());
     assert!(gate.pending.is_some());
     assert!(fake.paid.borrow().is_empty());
-    // On and within the limit: paid by the provider, in the ledger, no ask.
+    // On and within the limit, to a payee already paid: paid by the
+    // provider, in the ledger, no ask (a new payee asks: see the payee tests).
+    crate::spending::remember_payee(&dir, "name:acme").unwrap();
     let mut gate = ConfirmationGate::default();
     assert!(matches!(run(&mut gate, pay, Some(&cfg)), Ok(Some(_))));
     assert!(gate.pending.is_none());
@@ -5512,4 +5524,377 @@ fn an_earned_class_runs_without_asking_and_the_rest_still_ask() {
         .lines()
         .any(|l| l.contains("approved_run") && l.contains("sound-display")));
     let _ = std::fs::remove_dir_all(&base);
+}
+
+// ---- the confidence gate (behind the `confidence-gate` switch) ----
+
+fn unsure_gate(on: bool, d: crate::confidence::Doubts) -> ConfirmationGate {
+    ConfirmationGate {
+        level: Some(crate::autonomy::Level::Act),
+        inverse_asks: Some(true),
+        confidence: Some(on),
+        doubts: d,
+        ..Default::default()
+    }
+}
+
+fn two_doubts() -> crate::confidence::Doubts {
+    crate::confidence::Doubts {
+        guessed: true,
+        failed: 1,
+        ..Default::default()
+    }
+}
+
+/// The lines of the test action log that mention `needle`.
+fn log_lines_with(needle: &str) -> Vec<serde_json::Value> {
+    let dir = crate::desktop_tool::audit_dir().unwrap();
+    std::fs::read_to_string(dir.join(crate::action_log::FILE))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains(needle))
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+#[test]
+fn the_confidence_gate_asks_for_a_reversible_step_when_unsure_and_says_why() {
+    let cmd = format!("mkdir unsure-{}", uuid::Uuid::new_v4());
+    // Two reasons to doubt an ask-level step that can be undone: it asks.
+    let mut g = unsure_gate(true, two_doubts());
+    assert!(g.check_or_record("terminal", &cmd).is_err());
+    let p = g.pending.as_ref().expect("a question");
+    let preview = p.preview.as_deref().unwrap_or("");
+    assert!(
+        preview.starts_with("Your ask didn't name exactly this, so I had to guess."),
+        "{preview}"
+    );
+    assert!(!preview.contains("cannot be undone"), "{preview}");
+    let held = log_lines_with(&cmd);
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0]["verb"], "asked");
+    assert_eq!(held[0]["why"], "not sure");
+    assert_eq!(held[0]["score"], 0.4);
+    assert_eq!(
+        held[0]["signals"],
+        serde_json::json!(["guessed-target", "failed-before"])
+    );
+    // The person's yes runs exactly that step, doubts or not.
+    let mut yes = unsure_gate(true, two_doubts());
+    yes.confirm = Some(cmd.clone());
+    assert!(yes.check_or_record("terminal", &cmd).is_ok());
+    // `friday autonomy why` reads it back from the log.
+    let dir = crate::desktop_tool::audit_dir().unwrap();
+    assert!(crate::confidence::why_in(&dir).contains("Score:"));
+}
+
+#[test]
+fn below_the_threshold_or_with_the_switch_off_nothing_changes() {
+    let one = crate::confidence::Doubts {
+        guessed: true,
+        ..Default::default()
+    };
+    for (on, d, tag) in [
+        (true, one.clone(), "one"),
+        (true, Default::default(), "none"),
+        (false, two_doubts(), "off"),
+    ] {
+        let cmd = format!("mkdir calm-{tag}-{}", uuid::Uuid::new_v4());
+        let mut g = unsure_gate(on, d);
+        assert!(g.check_or_record("terminal", &cmd).is_ok(), "{tag}");
+        assert!(g.pending.is_none());
+        assert!(
+            g.auto.is_some(),
+            "{tag}: it ran as a step done without asking"
+        );
+        let lines = log_lines_with(&cmd);
+        assert_eq!(lines.len(), 1, "{tag}: {lines:?}");
+        assert_eq!(lines[0]["verb"], "did_without_asking", "{tag}");
+        assert_eq!(lines[0]["by"], "your ask");
+    }
+    // Reading never asks, however unsure.
+    let all = crate::confidence::Doubts {
+        fuzzy: true,
+        guessed: true,
+        late: true,
+        failed: 3,
+    };
+    assert!(unsure_gate(true, all)
+        .check_or_record("terminal", "git status")
+        .is_ok());
+}
+
+#[test]
+fn the_confidence_gate_never_loosens_a_hard_stop_or_other_ask() {
+    use crate::autonomy::Level;
+    let all = crate::confidence::Doubts {
+        fuzzy: true,
+        guessed: true,
+        late: true,
+        failed: 3,
+    };
+    // Hard stops ask exactly as before, switch on or off, with the same
+    // question and no confidence line on the card.
+    for cmd in ["rm -rf build", "git push", "sudo ls", "pip install x"] {
+        let mut off = unsure_gate(false, Default::default());
+        let mut on = unsure_gate(true, all.clone());
+        assert!(off.check_or_record("terminal", cmd).is_err());
+        assert!(on.check_or_record("terminal", cmd).is_err());
+        assert_eq!(off.pending, on.pending, "{cmd}");
+        assert!(
+            log_lines_with(cmd).iter().all(|l| l["why"] != "not sure"),
+            "{cmd}"
+        );
+    }
+    // The other levels, quoted text and a mission's standing block keep asking.
+    for level in [Level::AskRisky, Level::AskAll] {
+        let mut g = unsure_gate(true, all.clone());
+        g.level = Some(level);
+        assert!(g.check_or_record("terminal", "git status").is_err());
+        assert!(!g
+            .pending
+            .unwrap()
+            .preview
+            .unwrap_or_default()
+            .contains("sure"));
+    }
+    let mut quoted = unsure_gate(true, all.clone());
+    quoted.quoted = true;
+    assert!(quoted.check_or_record("terminal", "git status").is_err());
+    // A step that already asks for want of an undo keeps its own note.
+    let mut g = unsure_gate(true, all);
+    let focus = "desktop focus_window {\"target\":\"kate\"}";
+    assert!(crate::autonomy::hard_stop("desktop", focus).is_none());
+    assert!(g.check_or_record("desktop", focus).is_err());
+    let preview = g.pending.unwrap().preview.unwrap_or_default();
+    assert!(
+        preview.contains("cannot be undone") && !preview.contains("not sure"),
+        "{preview}"
+    );
+}
+
+#[test]
+fn a_failed_step_and_the_per_step_facts_are_tracked_by_the_gate() {
+    let mut g = unsure_gate(true, Default::default());
+    let first = format!("mkdir first-{}", uuid::Uuid::new_v4());
+    assert!(g.check_or_record("terminal", &first).is_ok());
+    g.finish_auto(false);
+    assert_eq!(g.doubts.failed, 1, "a step that failed counts");
+    // One failed step plus one guess: two reasons, so the next step asks.
+    g.doubts.guessed = true;
+    let second = format!("mkdir second-{}", uuid::Uuid::new_v4());
+    assert!(g.check_or_record("terminal", &second).is_err());
+    // The per-step facts are spent by that step; the failed count stays.
+    assert!(!g.doubts.guessed && g.doubts.failed == 1);
+    g.pending = None;
+    let third = format!("mkdir third-{}", uuid::Uuid::new_v4());
+    assert!(g.check_or_record("terminal", &third).is_ok());
+    // A new goal starts clean.
+    g.doubts = Default::default();
+    assert_eq!(g.doubts.failed, 0);
+}
+
+#[test]
+fn a_window_step_without_a_gate_call_asks_only_when_the_gate_holds_it() {
+    let focus = format!(
+        "desktop focus_window {{\"target\":\"w{}\"}}",
+        uuid::Uuid::new_v4()
+    );
+    let fuzzy_and_guessed = crate::confidence::Doubts {
+        fuzzy: true,
+        guessed: true,
+        ..Default::default()
+    };
+    let mut g = unsure_gate(true, fuzzy_and_guessed.clone());
+    assert!(g.check_doubt("desktop", &focus).is_err());
+    let preview = g.pending.as_ref().unwrap().preview.clone().unwrap();
+    assert!(
+        preview.starts_with("I'm not sure this is the right window."),
+        "{preview}"
+    );
+    // Not sure enough, or switched off: it runs, and nothing is written.
+    let calm = format!(
+        "desktop focus_window {{\"target\":\"c{}\"}}",
+        uuid::Uuid::new_v4()
+    );
+    for mut g in [
+        unsure_gate(true, Default::default()),
+        unsure_gate(false, fuzzy_and_guessed),
+    ] {
+        assert!(g.check_doubt("desktop", &calm).is_ok());
+        assert!(g.pending.is_none());
+    }
+    assert!(log_lines_with(&calm).is_empty());
+    // A moved window has its undo recorded: two reasons are not enough.
+    let mv = format!(
+        "desktop move_window {{\"target\":\"m{}\"}}",
+        uuid::Uuid::new_v4()
+    );
+    let mut g = unsure_gate(true, two_doubts());
+    assert!(g.check_doubt("desktop", &mv).is_ok());
+}
+
+#[test]
+fn the_confidence_switch_is_off_until_its_flag_exists() {
+    let dir = crate::features::config_dir();
+    let _ = std::fs::remove_file(dir.join(crate::confidence::SWITCH));
+    assert!(!ConfirmationGate::default().confidence_on());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(crate::confidence::SWITCH), "").unwrap();
+    assert!(ConfirmationGate::default().confidence_on());
+    let _ = std::fs::remove_file(dir.join(crate::confidence::SWITCH));
+}
+
+// ---- the spending allowance: the first payment to a new payee ----
+
+fn payee_dir() -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("friday-payee-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn the_first_payment_to_a_new_payee_asks_inside_the_limit_then_it_is_known() {
+    use crate::spending::{purchase_from_command, Config, FakeProvider};
+    let dir = payee_dir();
+    let cfg = Config {
+        currency: "USD".into(),
+        task_limit: 2000,
+        month_limit: 10000,
+    };
+    let fake = FakeProvider {
+        paid: Default::default(),
+        reference: "ref-1".into(),
+    };
+    let run = |gate: &mut ConfirmationGate, cmd: &str| {
+        let p = purchase_from_command(cmd).expect("a purchase");
+        gate.check_purchase_with(cmd, &p, Some(&dir), Some(&cfg), "goal-1", &fake)
+    };
+    let first = "stripe pay --amount 5.00 --currency usd --merchant Acme";
+    let again = "stripe pay --amount 6.00 --currency usd --merchant ACME";
+    // Inside the limit, but Acme is new: it asks, naming payee and amount.
+    let mut gate = ConfirmationGate::default();
+    assert!(run(&mut gate, first).is_err());
+    let preview = gate.pending.as_ref().unwrap().preview.clone().unwrap();
+    assert!(
+        preview.contains("first payment to Acme") && preview.contains("5.00 USD"),
+        "{preview}"
+    );
+    assert!(fake.paid.borrow().is_empty());
+    assert!(
+        crate::spending::known_payees(&dir).is_empty(),
+        "asking learns nothing"
+    );
+    // The person says yes to that exact payment: Acme becomes known.
+    let mut yes = ConfirmationGate {
+        confirm: Some(first.into()),
+        ..Default::default()
+    };
+    assert!(matches!(run(&mut yes, first), Ok(None)));
+    assert_eq!(crate::spending::known_payees(&dir), ["name:acme"]);
+    // Later payments to Acme (any spelling of it) are covered by the limit.
+    let mut gate = ConfirmationGate::default();
+    assert!(matches!(run(&mut gate, again), Ok(Some(_))));
+    assert_eq!(*fake.paid.borrow(), vec![600]);
+    // Over the limit still asks, known payee or not.
+    let big = "stripe pay --amount 99.00 --currency usd --merchant Acme";
+    assert!(run(&mut ConfirmationGate::default(), big).is_err());
+    // A different payee is new again.
+    let other = "stripe pay --amount 5.00 --currency usd --merchant Other";
+    assert!(run(&mut ConfirmationGate::default(), other).is_err());
+    assert_eq!(fake.paid.borrow().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_standing_task_and_no_payee_never_add_to_the_payee_list() {
+    use crate::spending::{purchase_from_command, Config, FakeProvider};
+    let dir = payee_dir();
+    let cfg = Config {
+        currency: "USD".into(),
+        task_limit: 2000,
+        month_limit: 10000,
+    };
+    let fake = FakeProvider {
+        paid: Default::default(),
+        reference: "r".into(),
+    };
+    let cmd = "stripe pay --amount 5.00 --currency usd --merchant Acme";
+    let p = purchase_from_command(cmd).unwrap();
+    // A standing task (a mission) holding a confirm does not teach a payee.
+    let mut mission = ConfirmationGate {
+        scheduled: true,
+        confirm: Some(cmd.into()),
+        ..Default::default()
+    };
+    let _ = mission.check_purchase_with(cmd, &p, Some(&dir), Some(&cfg), "g", &fake);
+    assert!(crate::spending::known_payees(&dir).is_empty());
+    // Asking, quoted text, private mode and ask-all never write the list.
+    for mut gate in [
+        ConfirmationGate::default(),
+        ConfirmationGate {
+            quoted: true,
+            ..Default::default()
+        },
+        ConfirmationGate {
+            private_mode: true,
+            ..Default::default()
+        },
+        ConfirmationGate {
+            level: Some(crate::autonomy::Level::AskAll),
+            ..Default::default()
+        },
+    ] {
+        assert!(gate
+            .check_purchase_with(cmd, &p, Some(&dir), Some(&cfg), "g", &fake)
+            .is_err());
+    }
+    assert!(crate::spending::known_payees(&dir).is_empty());
+    assert!(fake.paid.borrow().is_empty());
+    // A payment that names nobody always asks, even with a yes: nothing to remember.
+    let anon = "stripe pay --amount 5.00 --currency usd";
+    let pa = purchase_from_command(anon).unwrap();
+    let mut yes = ConfirmationGate {
+        confirm: Some(anon.into()),
+        ..Default::default()
+    };
+    assert!(matches!(
+        yes.check_purchase_with(anon, &pa, Some(&dir), Some(&cfg), "g", &fake),
+        Ok(None)
+    ));
+    assert!(crate::spending::known_payees(&dir).is_empty());
+    assert!(ConfirmationGate::default()
+        .check_purchase_with(anon, &pa, Some(&dir), Some(&cfg), "g", &fake)
+        .is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn private_mode_and_panic_are_unaffected_by_the_payee_rule() {
+    let dir = payee_dir();
+    // Panic still turns the allowance off whatever the payee list holds.
+    crate::spending::remember_payee(&dir, "name:acme").unwrap();
+    std::fs::write(dir.join("panic"), "").unwrap();
+    assert!(crate::spending::active_config(&dir).is_none());
+    // A known payee does not make private mode pay.
+    let cfg = crate::spending::Config {
+        currency: "USD".into(),
+        task_limit: 2000,
+        month_limit: 10000,
+    };
+    let cmd = "stripe pay --amount 5.00 --currency usd --merchant Acme";
+    let p = crate::spending::purchase_from_command(cmd).unwrap();
+    let fake = crate::spending::FakeProvider {
+        paid: Default::default(),
+        reference: "r".into(),
+    };
+    let mut gate = ConfirmationGate {
+        private_mode: true,
+        ..Default::default()
+    };
+    assert!(gate
+        .check_purchase_with(cmd, &p, Some(&dir), Some(&cfg), "g", &fake)
+        .is_err());
+    assert!(fake.paid.borrow().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -18,7 +18,7 @@ const WIKI_DIR: &str = "/usr/share/doc/arch-wiki/text";
 /// Marks an article's first line in the cache: `\x01Title`.
 pub const TITLE_MARK: char = '\u{1}';
 const PASSAGE_LINES: usize = 14;
-const PASSAGE_CHARS: usize = 1500;
+pub const PASSAGE_CHARS: usize = 1500;
 const PAGE_CHARS: usize = 1200;
 
 /// Where the documentation and the cache are.
@@ -225,6 +225,15 @@ fn count(hay: &str, term: &str) -> usize {
 /// with its best passage, where the match is strong (the passage holds most
 /// of the question's words). The source is the article's title.
 pub fn passages(question: &str, cache_text: &str) -> Vec<Excerpt> {
+    passages_at(question, cache_text)
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect()
+}
+
+/// [`passages`], each with the number of its article in `cache_text` (first
+/// is 0), best first.
+pub fn passages_at(question: &str, cache_text: &str) -> Vec<(usize, Excerpt)> {
     let terms = terms(question);
     let arts = articles(cache_text);
     if terms.is_empty() || arts.is_empty() {
@@ -280,7 +289,7 @@ pub fn passages(question: &str, cache_text: &str) -> Vec<Excerpt> {
         .iter()
         .take(2)
         .filter(|(sc, _)| *sc > 0.0 && *sc >= 0.8 * first)
-        .filter_map(|&(_, k)| passage(&arts[k], &terms, &idf))
+        .filter_map(|&(_, k)| passage(&arts[k], &terms, &idf).map(|e| (k, e)))
         .collect()
 }
 
@@ -318,7 +327,7 @@ fn passage(art: &Article, terms: &[String], idf: &[f64]) -> Option<Excerpt> {
     })
 }
 
-fn clip(text: &str, max: usize) -> String {
+pub fn clip(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         text.to_string()
     } else {

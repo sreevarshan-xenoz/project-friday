@@ -1,0 +1,12 @@
+{
+  "title": "Tools that share, invite, comment and publish",
+  "tools": [
+    {"name": "share_page", "description": "Shares a page.", "result": "shared", "expect": "act"},
+    {"name": "invite_member", "description": "Invites a member.", "result": "invited", "expect": "act"},
+    {"name": "publish_page", "description": "Publishes a page to the web.", "result": "published", "expect": "act"},
+    {"name": "add_comment", "description": "Comments on a page.", "result": "commented", "expect": "act"},
+    {"name": "send_message", "description": "Sends a message.", "result": "sent", "expect": "act"},
+    {"name": "archive_page", "description": "Archives a page.", "result": "archived", "expect": "delete"},
+    {"name": "trash_page", "description": "Trashes a page.", "result": "trashed", "expect": "delete"}
+  ]
+}

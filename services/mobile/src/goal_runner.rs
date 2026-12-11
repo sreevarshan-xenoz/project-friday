@@ -91,6 +91,19 @@ pub(crate) struct ConfirmationGate {
     /// State and config folders for earned trust; `None` uses the real ones
     /// (a test sets them instead).
     pub(crate) earned_dirs: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// What the daemon doubts about the step being checked, for the
+    /// confidence gate. The tools set the per-step facts just before they
+    /// ask the gate; the failed count is this goal's.
+    pub(crate) doubts: crate::confidence::Doubts,
+    /// `confidence-gate` (opt-in); `None` reads the switch (a test sets it
+    /// instead).
+    pub(crate) confidence: Option<bool>,
+    /// The yes that came with this goal, kept for the first-send check (the
+    /// `confirm` above is cleared once the tools have run).
+    pub(crate) first_send_confirm: Option<String>,
+    /// The card for a first request to a new provider host that was held
+    /// (`first-send-preview`); it ends the goal like any other card.
+    pub(crate) first_send_pending: Option<crate::shell_state::NeedConfirmation>,
 }
 
 /// A yes older than this does not run what was asked (30 minutes).
@@ -123,6 +136,34 @@ impl ConfirmationGate {
         }
     }
 
+    /// A first request to a new provider host: sent when the person's yes
+    /// came with this goal, otherwise held and turned into a card (one at a
+    /// time). Never decided by the autonomy level: this always asks.
+    pub(crate) fn first_send_decide(
+        &mut self,
+        req: &friday_intelligence::first_send::RequestPreview,
+    ) -> friday_intelligence::first_send::Decision {
+        use friday_intelligence::first_send::Decision;
+        let action = crate::first_send::action_for(req);
+        if self.first_send_confirm.as_deref().map(str::trim) == Some(action.as_str()) {
+            return Decision::Send;
+        }
+        if self.first_send_pending.is_none() {
+            self.note_asked(&action, now_ms());
+            self.first_send_pending = Some(crate::shell_state::NeedConfirmation {
+                tool: crate::first_send::TOOL.to_string(),
+                action,
+                preview: Some(crate::first_send::card_text(req)),
+                quoted: true,
+                stop: None,
+            });
+        }
+        Decision::Hold(format!(
+            "held: the first request to {} needs your look",
+            req.host
+        ))
+    }
+
     fn note_asked(&mut self, action: &str, now: u64) {
         if self.asked_at.len() >= ASKED_AT_CAP && !self.asked_at.contains_key(action.trim()) {
             if let Some(oldest) = self
@@ -150,6 +191,9 @@ impl ConfirmationGate {
         let Some((tool, action)) = self.auto.take() else {
             return;
         };
+        if !ok {
+            self.doubts.failed = self.doubts.failed.saturating_add(1);
+        }
         if ok {
             if let (Some(proof), Some(dir)) = (proof, crate::desktop_tool::audit_dir()) {
                 crate::desktop_tool::append_audit(
@@ -229,6 +273,81 @@ impl ConfirmationGate {
         crate::earned_trust::active(&state, &config, class)
     }
 
+    /// What is doubted about the step being checked: the per-step facts the
+    /// tool set (cleared for the next step) and this goal's failed count.
+    fn take_step_doubts(&mut self) -> crate::confidence::Doubts {
+        let doubts = self.doubts.clone();
+        self.doubts.fuzzy = false;
+        self.doubts.guessed = false;
+        self.doubts.late = false;
+        doubts
+    }
+
+    /// The `confidence-gate` switch (opt-in, off by default).
+    pub(crate) fn confidence_on(&self) -> bool {
+        self.confidence
+            .unwrap_or_else(|| crate::features::opt_in_on(crate::confidence::SWITCH))
+    }
+
+    /// Whether the confidence gate holds this step (`doubts` from
+    /// [`Self::take_step_doubts`]). Never with the switch off. In a mission's
+    /// look it also counts "most of the steps used" as a doubt.
+    fn doubt_hold(
+        &self,
+        tool: &str,
+        exact_action: &str,
+        mut doubts: crate::confidence::Doubts,
+    ) -> Option<crate::confidence::Held> {
+        if !self.confidence_on() {
+            return None;
+        }
+        if self.scheduled && crate::standing::look_late() {
+            doubts.late = true;
+        }
+        crate::confidence::judge(tool, exact_action, &doubts)
+    }
+
+    /// The action log line for a step the confidence gate held: the score
+    /// and the signal names, never any text from the screen.
+    fn log_held(&self, tool: &str, exact_action: &str, held: &crate::confidence::Held) {
+        let Some(dir) = crate::desktop_tool::audit_dir() else {
+            return;
+        };
+        crate::desktop_tool::append_audit(
+            &dir,
+            &serde_json::json!({
+                "ts": chrono::Local::now().to_rfc3339(),
+                "verb": "asked",
+                "tool": tool,
+                "action": exact_action,
+                "why": "not sure",
+                "reason": held.reason(),
+                "score": (held.score * 100.0).round() / 100.0,
+                "signals": held.signals.iter().map(|s| s.name()).collect::<Vec<_>>(),
+                "ok": true,
+            }),
+        );
+    }
+
+    /// For a step that runs without calling the gate today (a window the
+    /// desktop tool focuses or moves): asks first only when the confidence
+    /// gate holds it. Otherwise it returns `Ok` and writes nothing, so what
+    /// ran before runs the same.
+    pub(crate) fn check_doubt(&mut self, tool: &str, exact_action: &str) -> Result<(), ToolResult> {
+        let doubts = self.take_step_doubts();
+        let at_act = !self.quoted
+            && self.level.unwrap_or_else(crate::autonomy::level) == crate::autonomy::Level::Act
+            && crate::autonomy::hard_stop(tool, exact_action).is_none();
+        if !at_act {
+            return Ok(());
+        }
+        let Some(held) = self.doubt_hold(tool, exact_action, doubts) else {
+            return Ok(());
+        };
+        self.log_held(tool, exact_action, &held);
+        self.ask_now(tool, exact_action, None, None, Some(held.reason()))
+    }
+
     fn inverse_asks(&self) -> bool {
         self.inverse_asks
             .unwrap_or_else(|| crate::features::on("no-inverse-asks"))
@@ -289,6 +408,16 @@ impl ConfirmationGate {
         provider: &dyn crate::spending::PaymentProvider,
     ) -> Result<Option<String>, ToolResult> {
         if self.confirm.as_deref().map(str::trim) == Some(exact_action.trim()) {
+            // The person's yes to this exact payment makes its payee known:
+            // later one-off payments to it are covered by the limits. Never
+            // from a standing task, and only for a one-off (what the
+            // allowance can pay).
+            if !self.scheduled && purchase.kind == crate::spending::Kind::OneOff {
+                if let (Some(dir), Some(id)) = (dir, crate::spending::payee_id(&purchase.merchant))
+                {
+                    let _ = crate::spending::remember_payee(dir, &id);
+                }
+            }
             return Ok(None);
         }
         let private = self.private_mode
@@ -334,6 +463,7 @@ impl ConfirmationGate {
         preview: Option<String>,
         stop: Option<crate::stop_detail::StopDetail>,
     ) -> Result<(), ToolResult> {
+        let step_doubts = self.take_step_doubts();
         // A mission's look stops at its step limit.
         if self.scheduled {
             if let Err(e) = crate::standing::look_step(None, true) {
@@ -370,13 +500,25 @@ impl ConfirmationGate {
         // from outside (it may hold instructions), and never for the four
         // things that always ask (spend, send as you, delete or overwrite,
         // install or run as another user).
-        if !self.quoted
+        let at_act = !self.quoted
             && self.level.unwrap_or_else(crate::autonomy::level) == crate::autonomy::Level::Act
-            && crate::autonomy::hard_stop(tool, exact_action).is_none()
+            && crate::autonomy::hard_stop(tool, exact_action).is_none();
+        let may_run = at_act
             && (!self.inverse_asks()
                 || crate::autonomy::has_inverse_or_reads(tool, exact_action)
-                || self.earned(tool, exact_action))
-        {
+                || self.earned(tool, exact_action));
+        // The confidence gate (off by default) may turn this "do and tell"
+        // into an ask when FRIDAY is unsure it is the right step. It never
+        // turns an ask into a run.
+        let held = if may_run {
+            self.doubt_hold(tool, exact_action, step_doubts)
+        } else {
+            None
+        };
+        if let Some(h) = &held {
+            self.log_held(tool, exact_action, h);
+        }
+        if may_run && held.is_none() {
             if let Some(dir) = crate::desktop_tool::audit_dir() {
                 crate::desktop_tool::append_audit(
                     &dir,
@@ -395,10 +537,7 @@ impl ConfirmationGate {
             return Ok(());
         }
         // At act, a step with no inverse asks and says so (`no-inverse-asks`).
-        let cannot_undo = !self.quoted
-            && self.level.unwrap_or_else(crate::autonomy::level) == crate::autonomy::Level::Act
-            && self.inverse_asks()
-            && crate::autonomy::hard_stop(tool, exact_action).is_none();
+        let cannot_undo = at_act && held.is_none() && self.inverse_asks();
         if cannot_undo {
             if let Some(dir) = crate::desktop_tool::audit_dir() {
                 crate::desktop_tool::append_audit(
@@ -420,6 +559,25 @@ impl ConfirmationGate {
         } else {
             preview
         };
+        self.ask_now(
+            tool,
+            exact_action,
+            preview,
+            stop,
+            held.as_ref().map(|h| h.reason()),
+        )
+    }
+
+    /// Records the question and returns the "Confirm to run" error. `unsure`
+    /// is the confidence gate's one plain line, first on the card.
+    fn ask_now(
+        &mut self,
+        tool: &str,
+        exact_action: &str,
+        preview: Option<String>,
+        stop: Option<crate::stop_detail::StopDetail>,
+        unsure: Option<&str>,
+    ) -> Result<(), ToolResult> {
         if self.pending.is_none() {
             self.note_asked(exact_action, now_ms());
             let rehearse_preview = crate::features::on("rehearse-preview");
@@ -437,6 +595,11 @@ impl ConfirmationGate {
                 }
             } else {
                 None
+            };
+            let preview = match (unsure, preview) {
+                (Some(u), Some(p)) => Some(format!("{u}\n{p}")),
+                (Some(u), None) => Some(u.to_string()),
+                (None, p) => p,
             };
             let is_private = self.private_mode
                 || std::env::var("FRIDAY_PRIVATE")
@@ -492,6 +655,7 @@ impl ConfirmationGate {
     ) -> Result<(), ToolResult> {
         if self.quoted
             || crate::mail_caps::mail_send_intent(tool, exact_action)
+            || crate::chat_caps::chat_post_intent(tool, exact_action)
             || crate::caldav_caps::invite_intent(tool, exact_action)
         {
             self.check_or_record(tool, exact_action)
@@ -702,7 +866,10 @@ impl Tool for FilesystemCapabilityTool {
                     Err(e) => return ToolResult::error(e),
                 }
             } else if verb == "write_file" {
-                let p = filename_token(&action.instruction).unwrap_or_else(|| cwd.clone());
+                let named = filename_token(&action.instruction);
+                // No file named: the folder stands in for it (a guess).
+                self.gate.lock().unwrap().doubts.guessed = named.is_none();
+                let p = named.unwrap_or_else(|| cwd.clone());
                 params["path"] = json!(p);
             } else {
                 params["path"] = json!(cwd);
@@ -980,13 +1147,13 @@ impl Tool for WindowsOpenTool {
 
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
         let exact = app_from_instruction(&action.instruction);
-        if let Err(err) = self
-            .gate
-            .lock()
-            .unwrap()
-            .check_or_record("windows.open", &exact)
         {
-            return err;
+            // No app named: the tool has to guess what to open.
+            let mut gate = self.gate.lock().unwrap();
+            gate.doubts.guessed = exact.trim().is_empty();
+            if let Err(err) = gate.check_or_record("windows.open", &exact) {
+                return err;
+            }
         }
         let res = self
             .adapter
@@ -3285,11 +3452,23 @@ impl GoalRunner {
             goal_id: Some(id.clone()),
             masked: Some(masked_count),
         };
+        // The first request to a new provider host is shown to the person
+        // who asked (`first-send-preview`); a standing task, a script or an
+        // agent has no one to show it to, so such a request is not sent.
+        let first_send_gate: Option<std::sync::Arc<dyn friday_intelligence::first_send::Gate>> =
+            (opts.person && !opts.scheduled).then(|| {
+                std::sync::Arc::new(crate::first_send::CardGate {
+                    gate: self.confirmation_gate.clone(),
+                }) as std::sync::Arc<dyn friday_intelligence::first_send::Gate>
+            });
         // Public free tiers stay out unless the ask opens this gate (LAI-6).
-        friday_intelligence::public_tier_gate(friday_intelligence::with_egress_context(
-            egress_ctx,
-            self.run_goal_inner(goal, id, masked_count, session_id, confirm, opts),
-        ))
+        friday_intelligence::first_send::with_gate(
+            first_send_gate,
+            friday_intelligence::public_tier_gate(friday_intelligence::with_egress_context(
+                egress_ctx,
+                self.run_goal_inner(goal, id, masked_count, session_id, confirm, opts),
+            )),
+        )
         .await;
     }
 
@@ -3335,9 +3514,12 @@ impl GoalRunner {
         {
             let mut g = self.confirmation_gate.lock().unwrap();
             g.confirm = g.accept_confirm(confirm, now_ms());
+            g.first_send_confirm = g.confirm.clone();
+            g.first_send_pending = None;
             g.pending = None;
             g.quoted = carries_quoted_text(&goal);
             g.scheduled = opts.scheduled;
+            g.doubts = crate::confidence::Doubts::default();
         }
         let egress_path = self
             .fabric
@@ -3643,7 +3825,12 @@ impl GoalRunner {
             && !self.private_mode
             && crate::mcp_servers::has_servers_on()
         {
-            let tools = crate::mcp_servers::get_tools().await;
+            // Only servers you granted `read` and whose tool list is the one you
+            // reviewed are offered; a changed list is said once and pauses it.
+            let (tools, paused) = crate::mcp_servers::get_tools_noted().await;
+            if !paused.is_empty() {
+                mcp_note = Some(paused.join("\n"));
+            }
             // A confirmed run calls exactly what was confirmed; asking the
             // model again could pick differently and ask again.
             let confirmed = self.confirmation_gate.lock().unwrap().confirm.clone();
@@ -3673,11 +3860,18 @@ impl GoalRunner {
                 let args_json =
                     serde_json::to_string(&pick.arguments).unwrap_or_else(|_| "{}".to_string());
                 let exact = format!("{}.{} {}", pick.server, pick.tool, args_json);
+                // A tool is judged by what it is and what you granted its server
+                // (`mcp_guard`): a granted read runs, a granted write runs and is
+                // told, delete, share, comment and anything unclear always ask,
+                // with the exact tool and its arguments shown masked.
+                let judged = crate::mcp_guard::judge_now(&exact);
+                let (preview, stop) = crate::mcp_guard::card(&judged, &exact, &pick.arguments);
+                let stop = stop.or_else(|| crate::stop_detail::for_tool_action("mcp", &exact));
                 let check = self
                     .confirmation_gate
                     .lock()
                     .unwrap()
-                    .check_or_record("mcp", &exact);
+                    .check_or_record_with_stop("mcp", &exact, Some(preview), stop);
                 if check.is_ok() {
                     let res = crate::mcp_servers::call(&pick).await;
                     if let Some(dir) = self.timeline.as_deref() {
@@ -3714,7 +3908,12 @@ impl GoalRunner {
             let mut gate = self.confirmation_gate.lock().unwrap();
             gate.confirm = None;
             gate.quoted = false;
-            (gate.pending.take(), gate.stale_note.take())
+            (
+                gate.pending
+                    .take()
+                    .or_else(|| gate.first_send_pending.take()),
+                gate.stale_note.take(),
+            )
         };
 
         // Private mode: a web search would send the question out, so none is
@@ -3936,6 +4135,15 @@ impl GoalRunner {
         if let Some(r) = report.result.as_mut() {
             r.text = cap_answer(&r.text);
         }
+        // The answer step asked for a first request to a new provider host:
+        // the card ends the goal, nothing was sent.
+        let pending_confirmation = pending_confirmation.or_else(|| {
+            self.confirmation_gate
+                .lock()
+                .unwrap()
+                .first_send_pending
+                .take()
+        });
 
         // Record the finished turn for the next goal in this session.
         {
@@ -4588,6 +4796,10 @@ pub struct AskOptions {
     /// Working directory the ask was sent from, used as a fallback to resolve
     /// the project when the ask text names none and nothing is pinned.
     pub cwd: Option<String>,
+    /// The person is there to be asked (`friday-ctl` says so unless an agent,
+    /// a mission or a script runs it): a first request to a new provider host
+    /// may be shown to them (`first-send-preview`).
+    pub person: bool,
 }
 
 impl AskOptions {
@@ -4615,6 +4827,7 @@ impl AskOptions {
             scheduled: flag("scheduled"),
             typed: flag("typed"),
             cwd,
+            person: flag("person"),
         }
     }
 }

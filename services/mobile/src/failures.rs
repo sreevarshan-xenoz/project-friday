@@ -20,6 +20,19 @@ pub fn plain_model_error(raw: &str) -> String {
         }
         return raw.to_string();
     }
+    // A first request to a new provider host that no one was there to look at
+    // (`first-send-preview`): nothing was sent.
+    if let Some(host) = raw
+        .split_once("not sent: the first request to ")
+        .and_then(|(_, rest)| rest.split_once(" needs your look"))
+        .map(|(host, _)| host.trim())
+    {
+        return format!(
+            "Not sent: FRIDAY has not sent anything to {host} before, and its first request is shown \
+             to you first (friday feature first-send-preview). Ask it yourself at the desktop or a \
+             terminal, or turn that switch off."
+        );
+    }
     let r = raw.to_ascii_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|n| r.contains(n));
     if has(&[
@@ -323,6 +336,16 @@ mod tests {
         assert_eq!(plain_model_error(limit), limit);
         let refusal = "None of your AI providers (llamacpp) can see images, so ...";
         assert_eq!(plain_model_error(refusal), refusal);
+    }
+
+    #[test]
+    fn a_first_request_nobody_looked_at_says_nothing_was_sent() {
+        let raw = "All candidates failed (1 tried). opencode/m: not sent: the first request to api.example.com needs your look";
+        let said = plain_model_error(raw);
+        assert!(
+            said.starts_with("Not sent: FRIDAY has not sent anything to api.example.com before")
+        );
+        assert!(said.contains("first-send-preview"));
     }
 
     #[test]

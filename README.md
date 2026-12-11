@@ -124,5 +124,6 @@ The pets are Cookie, Bolt, Ferro, Iris, Kiri and Nox. They live in FRIDAY Shell:
 - [Using FRIDAY](docs/USING.md): the short tour: the keys, the answer card and where your data goes.
 - [Reference](docs/REFERENCE.md): how it fits together, every key and command, installation details, the repository layout.
 - [Settings pages](docs/SETTINGS-PAGES.md), [Security](docs/Security.md), [Roadmap](docs/roadmap).
+- Browse the docs as a wiki: <https://github.com/sreevarshan-xenoz/project-friday/wiki> (generated from `docs/`).
 
 AGPL-3.0 with an attribution term: the source is open, and anything that ships or serves FRIDAY keeps its credit line ([LICENSE](LICENSE), [NOTICE](NOTICE)).
