@@ -229,6 +229,7 @@ fn a_day_under_focus_shows_only_what_the_policy_allows() {
         slack: false,
         discord: false,
         proposals: false,
+        subscriptions: false,
         load_calendar: &no_events,
     };
     let d = crate::digest::build(&env).unwrap();
