@@ -54,6 +54,28 @@ for f in desktop/Pet.qml desktop/WallpaperFade.qml components/Aura.qml; do
 done
 if grep -nE 'font\.pixelSize: *[0-9]' "$REPO_ROOT/packaging/linux/shell/answer/AnswerPill.qml" >/dev/null; then fail "the answer pill has a literal font.pixelSize (use Theme.fontS/M/L/XL or Theme.px)"; else pass "the answer pill has no literal font.pixelSize"; fi
 
+echo "The pet steps aside (pet-etiquette)"
+PET="$REPO_ROOT/packaging/linux/shell/desktop/Pet.qml"
+ETQ="$REPO_ROOT/packaging/linux/shell/services/Etiquette.qml"
+grep -qF 'hmon.activeWorkspace.hasFullscreen' "$PET" && pass "the pet reads Hyprland's fullscreen state from the workspace (an event, not a poll)" || fail "the pet no longer reads Hyprland's fullscreen state"
+grep -qF 'visible: !Etiquette.hidden && !pet.fullscreen' "$PET" && pass "a full screen window on its monitor hides the pet" || fail "the pet is not hidden in full screen"
+grep -qF 'mask: pet.away ? noInput : taking' "$PET" && pass "a hidden pet takes no input" || fail "a hidden pet may take input"
+t=$(grep -cE '^ *(running|enabled): .*(pet\.lives|pet\.move|Theme\.motion)' "$PET")
+g=$(grep -E '^ *(running|enabled): .*(pet\.lives|pet\.move|Theme\.motion)' "$PET" | grep -c 'pet\.away && !pet\.priv\|!pet\.away && !pet\.priv')
+[[ "$t" -ge 4 && "$t" == "$g" ]] && pass "every pet timer and the idle monitor stop while it is hidden or private ($t)" || fail "a pet timer does not stop while hidden or private ($g of $t)"
+grep -qF 'if (!pet.lives || pet.priv) return;' "$PET" && pass "the pet writes no life events in private mode" || fail "the pet may write life events in private mode"
+grep -qF 'function say(text) { if (pet.priv) return;' "$PET" && pass "the pet says nothing of its own in private mode" || fail "the pet may speak in private mode"
+grep -qF 'if (pet.priv) { pet.menuOpen = !pet.menuOpen; return; }' "$PET" && grep -qF '["friday", "private", "off"]' "$PET" && grep -qF '["friday", "panic"]' "$PET" \
+  && pass "in private mode a click opens only Private off and Panic" || fail "a private-mode click does more than the two-item menu"
+grep -qF 'if (pet.priv) return;' "$PET" && grep -qF 'd.accepted = false;' "$PET" && pass "private mode refuses a drop (with a bubble once)" || fail "private mode may accept a drop"
+grep -qF 'pet.priv ? "idle"' "$PET" && grep -qF 'closedFrame' "$PET" && pass "the private pose is the still idle sheet (eyes-closed frame where the sheet has one)" || fail "the private pose is missing"
+grep -qF 'Config.petEtiquette && streams.some' "$ETQ" && pass "voice-only call apps are read only with pet-etiquette on" || fail "call apps are read without the switch"
+if grep -nE 'application\.(process\.binary|name)' "$ETQ" | grep -qv 'who ='; then fail "Etiquette reads an app name outside the call check"; else pass "Etiquette reads an app name only for the call check"; fi
+grep -qF 'FileView {' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && grep -qF '/friday/pet-etiquette' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && pass "the shell reads pet-etiquette's flag file" || fail "the shell does not read pet-etiquette's flag file"
+if command -v qmllint >/dev/null 2>&1; then
+  expect "qmllint is clean on Pet.qml, Etiquette.qml and Config.qml" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$ETQ" "$REPO_ROOT/packaging/linux/shell/common/Config.qml"
+else skip "qmllint (not installed)"; fi
+
 echo "Hyprland Lua configs parse"
 LUAC=$(command -v luac5.4 || command -v luac || true)
 LUA=$(command -v lua5.4 || command -v lua || true)

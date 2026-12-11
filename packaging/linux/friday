@@ -7516,6 +7516,7 @@ presence|FRIDAY knows coarsely what you are doing (the app in front, on a call, 
 input-while-away|Pointer clicks and key presses wait until you step away so FRIDAY never types or clicks while you are active
 etiquette|The desktop pet steps aside while an app reads a video stream (a screen share, a camera) and during do-not-disturb, and comes back without a word
 pet-eggs|The pet may gift you another egg after weeks of good care (off: you keep the pets you have)
+pet-etiquette|Off by default. The desktop pet steps further aside: it hides and stops all its timers while a window is full screen on its monitor (Hyprland) or a call app (Zoom, Teams, Discord, Slack, Signal, Telegram, Skype, Webex) listens on your microphone, and in private mode it shows a still, sleeping pose with a lock, refuses drops and asks nothing, and writes nothing to its journal (its menu offers only Private off and Panic)
 pet-reactions|The desktop pet notices the machine: a happy hop when the charger is plugged in, a small stir when it is unplugged or the network drops (never your content)
 pet-tint|The desktop pet takes a touch of your theme's accent colour, so it matches your setup
 pet-life|The desktop pet lives its own life while you are away: a private little project, a mood that follows how you treat it, one pet at a time (it never reads your content)
@@ -7768,11 +7769,11 @@ FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-
 FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer decision-cards suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
 
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, contacts, reflexes, morning-digest, reflex-proposals, notes-integration, slack-reads, discord-reads, telegram-bridge and first-send-preview also need their own flag file.
+# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, contacts, reflexes, morning-digest, reflex-proposals, notes-integration, slack-reads, discord-reads, telegram-bridge and first-send-preview, pet-etiquette also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|first-send-preview) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|first-send-preview) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -7826,7 +7827,7 @@ friday_auto_disable_notices() {
         (( runs >= 5 && failed * 5 >= runs * 3 )) || continue
         (( prev_failed > prev_runs )) && prev_failed=$prev_runs
         (( prev_runs == 0 || prev_failed * 5 < prev_runs )) || continue
-        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|first-send-preview) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
+        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|first-send-preview) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
         mkdir -p "$(dirname "$off_file")"
         ( umask 077
           [ ! -s "$off_file" ] || [ -z "$(tail -c1 "$off_file")" ] || printf '\n' >>"$off_file"
@@ -7859,18 +7860,18 @@ friday_feature_set() {
   cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
   case "$state" in
     on)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|first-send-preview) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|first-send-preview) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
       [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; } ;;
     off)
       case "$name" in
-        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|first-send-preview)
+        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|first-send-preview)
           rm -f "$cfg/$name" ;;
         *)
           mkdir -p "$(dirname "$f")"
           if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
       esac ;;
     disabled)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|first-send-preview) rm -f "$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|first-send-preview) rm -f "$cfg/$name" ;; esac
       mkdir -p "$(dirname "$f")"
       if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
   esac
