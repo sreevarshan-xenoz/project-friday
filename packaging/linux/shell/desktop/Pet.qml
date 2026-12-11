@@ -1034,7 +1034,7 @@ PanelWindow {
     cancelChip.forceActiveFocus();
     return true;
   }
-  function preview(kind, value) {
+  function previewDrop(kind, value) {
     pet.stageDrop(kind, kind === "files" ? value.split("\n").filter(l => l !== "") : value, 0);
   }
   function caught(d) {
@@ -1161,7 +1161,7 @@ PanelWindow {
   }
   // Preview only (PetDropPreview.qml): shows the card as if this had been
   // dropped (files one per line). It asks nothing; the card needs a click.
-  PetDropPreview { onStaged: (kind, value) => pet.preview(kind, value) }
+  PetDropPreview { onStaged: (kind, value) => pet.previewDrop(kind, value) }
   // end of the drop card
 
   // Private mode: a small lock on the still, dimmed pet (drawn here, no sheet).

@@ -142,6 +142,20 @@ if command -v qmllint >/dev/null 2>&1; then
   expect "qmllint is clean on Pet.qml and Config.qml (pet-drop)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$CFG"
 else skip "qmllint (not installed)"; fi
 
+echo "Pet.qml and Config.qml: no method or property name is declared twice (a bad merge once did)"
+dup=$(python3 -I - "$PET" "$REPO_ROOT/packaging/linux/shell/common/Config.qml" <<'PYEOF'
+import re, sys
+bad = []
+for f in sys.argv[1:]:
+    s = open(f).read()
+    for kind, rx in (("function", r"^  function (\w+)\("), ("property", r"^  (?:readonly )?property \w+ (\w+)")):
+        names = re.findall(rx, s, re.M)
+        bad += [f"{f.rsplit('/', 1)[-1]}: {kind} {n}" for n in sorted({n for n in names if names.count(n) > 1})]
+print("ok" if not bad else "; ".join(bad))
+PYEOF
+)
+[[ "$dup" == ok ]] && pass "no method or property is declared twice in Pet.qml or Config.qml" || fail "duplicate declarations: $dup"
+
 echo "Config.qml: each FileView has one id and one path (a bad merge once fused two)"
 fv=$(python3 -I - "$REPO_ROOT/packaging/linux/shell/common/Config.qml" <<'PYEOF'
 import re, sys
