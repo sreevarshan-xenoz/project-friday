@@ -2,6 +2,23 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.27.0
+- FRIDAY OS is fully standalone: its own Hyprland config, boot splash, binds, themes and system files.
+- A new default look: the aperture bar with a reply line, glass cards that unfold from it, a living ring that shows what FRIDAY is doing, and blade gauges for CPU and memory (Shift+click a workspace blade moves the window there).
+- Optional skwd-wall wallpaper engine, chosen in the installer or Settings (swaybg stays the default).
+- Mail: connect an IMAP account read-only, local triage, and reply drafts saved to Drafts, never sent (friday mail).
+- Calendar over CalDAV: add your own events with undo, never invitations; contacts are read.
+- Telegram: pair one chat to ask FRIDAY, see held steps, panic and get reports (opt-in). Slack and Discord can be read through bot tokens you create; posting always asks.
+- GitHub and GitLab through your own gh and glab, Obsidian notes (read, search, new notes with undo), and MCP servers such as Notion with per-server grants.
+- Reflexes: small rules you make or add from a starter kit (waiting-on, meeting prep, open loops, bill dates, CI red and more). Each starts as a suggestion in shadow mode, and FRIDAY can propose one when you ask the same thing three times. A Reflexes page is in Settings.
+- A morning "what needs me today" card, local only, once a day.
+- Earned trust per kind of action, an opt-in spending allowance (off by default), and an Agents page in Settings for the agent firewall.
+- Voice: steer or cancel a task by voice, a spoken finish summary, optional progress notes, an optional faster wake-word spotter, and optional speaker labels in meeting notes.
+- friday decisions keeps a journal per project, and friday project view shows what FRIDAY knows about a project and where each fact came from.
+- Free AI models: you choose once whether free models may train on your questions; an ask has a total time budget and skips providers that are down.
+- See the exact request the first time FRIDAY sends to a new AI provider (switch: first-send-preview, off by default).
+- Mail, Telegram, Slack, Discord and calendar keep their tokens in your keyring; a fresh FRIDAY OS install now has one (you may be asked for a keyring password the first time).
+- On Windows, an update checks the new installer before it replaces anything, and an uninstall can remove your data (REMOVEDATA=1).
 ## 0.26.0
 - The installer has an Accessibility step (large text, high contrast, less motion, less transparency, screen reader), and FRIDAY Shell keeps your choices on the first boot; Settings has an Accessibility page to change them later.
 - FRIDAY Shell lowers its own effects on a slow machine, and Settings can turn transparency off.
