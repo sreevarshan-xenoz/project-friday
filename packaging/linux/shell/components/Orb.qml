@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Shapes
 import qs.common
 import qs.services
+import qs.link
 
 // FRIDAY's mark, the aperture F, and the one place the shell shows what
 // FRIDAY is doing at a glance. Each mode is one of the logo's states, in the

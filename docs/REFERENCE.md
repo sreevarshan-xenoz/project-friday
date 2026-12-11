@@ -308,6 +308,7 @@ pacman refuses any package or database that key didn't sign. On Windows, install
 | `friday sent [N]` | What left this machine for AI providers (egress log) |
 | `friday undo` | Put back the last thing FRIDAY changed: volume, mute, Do not disturb, a rewrite or paste (Ctrl+Z in that window). "undo" in the ask box does the same |
 | `friday shell style\|palette` | FRIDAY Shell's look, matched on Hyprland or niri |
+| `friday look desktop [friday\|material\|status]` | The desktop look: FRIDAY Shell (default) or FRIDAY Material, ii-p3drovfx's Material 3 Expressive Quickshell desktop (Linux, Hyprland). One command each way; nothing of it runs while FRIDAY Shell is chosen |
 | `friday doctor` | Why isn't FRIDAY working? |
 | `friday report` | A redacted bug report to read, then share |
 | `friday face setup` | Face unlock for the lock screen (Gaze, on this computer; `status`, `remove`) |

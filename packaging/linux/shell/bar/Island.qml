@@ -5,6 +5,7 @@ import Quickshell.Widgets
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // The aperture island: the bar's centre, one capsule that becomes what
 // FRIDAY and the computer are doing, morphing from one face to the next.

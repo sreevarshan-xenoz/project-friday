@@ -269,6 +269,7 @@ Skill Forge:
   friday publish <id-or-path>      Publish validated skill
 
 Desktop & System Substrate:
+  friday look desktop [friday|material|status]  The desktop look: FRIDAY Shell (default) or FRIDAY Material (a Material 3 Expressive desktop, switched live and back)
   friday shell [start|restart|stop] Run FRIDAY Shell (bar, drawers, notifications)
   friday shell <drawer>            Toggle a drawer: friday control calendar launcher session
   friday shell overview            Every workspace with its windows (Super+Tab)
@@ -388,6 +389,18 @@ shell_window_look() {
       echo "-- Frosted glass behind FRIDAY Shell's small and passing surfaces (see-through pixels stay clear)."
       echo "hl.layer_rule({ match = { namespace = \"^friday-(bar|drawer|notifications|answer|osd|polkit|tour|overview|wallpaper|captions|ring)$\" }, blur = true, ignore_alpha = 0.2 })"
     fi
+    # FRIDAY Material (friday look desktop material): its windows' look comes after
+    # FRIDAY Shell's, so it wins; with FRIDAY Shell chosen nothing of it is loaded.
+    if [ "$(friday_look_desktop)" = material ]; then
+      cat <<LUA
+-- FRIDAY Material: ii-p3drovfx's window look, loaded over the above (friday look desktop friday removes it).
+for _, name in ipairs({ "look", "colors", "rules" }) do
+  local path = "$FRIDAY_SHARE_DIR/material/hypr/" .. name .. ".lua"
+  local file = io.open(path, "r")
+  if file then file:close(); dofile(path) end
+end
+LUA
+    fi
   } >"${conf%/*}/hypr-look.lua.tmp" && mv -f "${conf%/*}/hypr-look.lua.tmp" "${conf%/*}/hypr-look.lua"
   {
     echo "// FRIDAY Shell's look for windows (style: $style, palette: $palette)."
@@ -408,6 +421,152 @@ shell_window_look() {
     echo "}"
   } >"${conf%/*}/niri-look.kdl.tmp" && mv -f "${conf%/*}/niri-look.kdl.tmp" "${conf%/*}/niri-look.kdl"
   if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then hyprctl reload >/dev/null 2>&1 || true; fi
+}
+
+# FRIDAY's desktop look: FRIDAY Shell (the default) or FRIDAY Material, ii-p3drovfx's
+# Quickshell desktop (packaging/linux/material). `friday look desktop`; the choice
+# is one word in ~/.config/friday/look-desktop (no file: FRIDAY Shell).
+friday_look_desktop() {
+  [ "$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/friday/look-desktop" 2>/dev/null || true)" = material ] && echo material || echo friday
+}
+# The folder FRIDAY Material runs from: a copy in ~/.config/friday/material/quickshell
+# (or $FRIDAY_MATERIAL_DIR) takes precedence over the packaged one, like FRIDAY Shell's.
+friday_material_dir() {
+  local d="${FRIDAY_MATERIAL_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/friday/material/quickshell}"
+  [ -f "$d/shell.qml" ] || d="$FRIDAY_SHARE_DIR/material/quickshell"
+  echo "$d"
+}
+# What FRIDAY Material needs around it, set only for its own quickshell process:
+# colour files that touch nothing but the shell's own state (matugen/friday.toml),
+# and the name `ii`, which its code uses to call itself (qs -c ii ipc ...), pointed at
+# this copy through a link in the runtime folder (a ~/.config/quickshell/ii of your own wins).
+friday_material_env() {
+  local dir="$1" run xdg
+  run="$(friday_run)"
+  mkdir -p "$run/friday-material" "$run/friday-material-xdg/quickshell"
+  sed "s|/usr/share/friday/material|$FRIDAY_SHARE_DIR/material|g" "$FRIDAY_SHARE_DIR/material/matugen/friday.toml" >"$run/friday-material/matugen.toml"
+  ln -sfn "$dir" "$run/friday-material-xdg/quickshell/ii"
+  xdg="$run/friday-material-xdg"
+  export FRIDAY_MATUGEN_CONFIG="$run/friday-material/matugen.toml" FRIDAY_MATUGEN_DIR="$FRIDAY_SHARE_DIR/material/matugen"
+  export XDG_CONFIG_DIRS="$xdg:${XDG_CONFIG_DIRS:-/etc/xdg}"
+  # Its icons: the icon theme set in its own Settings (Papirus, what it was made for, until
+  # then), else Adwaita. Without one of them Qt has only hicolor and every folder is a
+  # missing-icon checkerboard.
+  if [ -z "${QS_ICON_THEME:-}" ]; then
+    local t
+    for t in "$(jq -r '.appearance.iconTheme // empty' "${XDG_CONFIG_HOME:-$HOME/.config}/illogical-impulse/config.json" 2>/dev/null || true)" Papirus Adwaita; do
+      if [ -n "$t" ] && [ -d "/usr/share/icons/$t" ]; then export QS_ICON_THEME="$t"; break; fi
+    done
+  fi
+}
+# FRIDAY Material's wallpaper and colours follow FRIDAY's wallpaper: $1 = the image (default:
+# shell.json's). Its own switchwall.sh does the work (the wallpaper path in its config, matugen
+# with matugen/friday.toml). The colour that seeds the palette is the accent FRIDAY takes from the
+# picture (friday_wallpaper_accent), or else the palette's own, so FRIDAY's red wallpapers give a
+# red-tinted Material palette, where the picture's dominant colour is near-black. Light or dark
+# stays as Material has it (dark on the first run).
+friday_material_follow() {
+  local f="${1:-}" conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json" pal seed sw mode=dark
+  [ -n "$f" ] || f=$(jq -r '.wallpaper // empty' "$conf" 2>/dev/null || true)
+  [ -f "$f" ] || return 0
+  sw="$(friday_material_dir)/scripts/colors/switchwall.sh"
+  [ -f "$sw" ] || return 0
+  pal=$(jq -r '.palette // "core"' "$conf" 2>/dev/null || echo core)
+  seed=$(friday_wallpaper_accent "$f" "$pal" 2>/dev/null || true)
+  [ -n "$seed" ] || seed="#$(friday_palette_colour "$pal" accent 2>/dev/null || true)"
+  [[ "$seed" =~ ^#[0-9A-Fa-f]{6}$ ]] || seed=""
+  case "$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null || true)" in *prefer-light*) mode=light ;; esac
+  friday_material_env "$(friday_material_dir)"
+  FRIDAY_MATERIAL_SEED="$seed" bash "$sw" --mode "$mode" --image "$f" >/dev/null 2>&1 </dev/null || true
+}
+# The first start of FRIDAY Material: once its config exists (the shell writes it on the first
+# run) and no wallpaper was ever chosen in it, take FRIDAY's. Gives up after a minute.
+friday_material_first_start() {
+  local c="${XDG_CONFIG_HOME:-$HOME/.config}/illogical-impulse/config.json" i
+  for i in $(seq 1 60); do
+    [ -s "$c" ] && break
+    sleep 1
+  done
+  [ -s "$c" ] || return 0
+  [ -z "$(jq -r '.background.wallpaperPath // empty' "$c" 2>/dev/null || true)" ] || return 0
+  # The shell rewrites its config once while it finishes starting, and that can undo the
+  # first write: look again a few times until the wallpaper has stuck.
+  for i in 1 2 3 4 5; do
+    sleep 5
+    [ -z "$(jq -r '.background.wallpaperPath // empty' "$c" 2>/dev/null || true)" ] || return 0
+    friday_material_follow
+  done
+}
+# `friday shell ipc <target> <fn> [args]` under FRIDAY Material: sets ipc_args to
+# the call it understands. FRIDAY's own IPC targets (answer, ring, captions, tour,
+# shell, notifications: friday-link/) are the same in both looks; these three it
+# already has under another name or with another shape, so they are translated
+# here and its own code is not renamed:
+#   settings open [<Page>]  its `settings openPage <id>`: FRIDAY's pages are the
+#                           ids friday-home, friday-ai, ... in its settings window;
+#                           a page it has no copy of (Appearance, Accessibility:
+#                           they set FRIDAY Shell's own look) just opens the window
+#   overview toggle|close   its `search workspacesToggle|close`
+#   wallpaper toggle        its `wallpaperSelector toggle`
+friday_material_ipc() {
+  case "${1:-} ${2:-}" in
+    "settings open")
+      local pg="${3:-Home}"
+      case "${pg,,}" in
+        home|ai|voice|permissions|privacy|agents|memory|activity|features|keys|commands|health)
+          ipc_args=(settings openPage "friday-${pg,,}") ;;
+        *) ipc_args=(settings open) ;;
+      esac ;;
+    "overview toggle") ipc_args=(search workspacesToggle) ;;
+    "overview close") ipc_args=(search close) ;;
+    "wallpaper toggle") ipc_args=(wallpaperSelector toggle) ;;
+    *) ipc_args=("$@") ;;
+  esac
+}
+friday_look_desktop_cmd() {
+  local want="${1:-status}" cur conf pidfile i started=0
+  conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/look-desktop"
+  cur=$(friday_look_desktop)
+  case "$want" in
+    status)
+      if [ "$cur" = material ]; then echo "Desktop look: material (FRIDAY Material; friday look desktop friday goes back)"
+      else echo "Desktop look: friday (FRIDAY Shell; friday look desktop material tries FRIDAY Material)"; fi
+      return 0 ;;
+    friday|material) ;;
+    *) echo "Usage: friday look desktop [friday|material|status]" >&2; return 2 ;;
+  esac
+  if [ "$want" = material ]; then
+    friday_feature_on material-look || { echo "FRIDAY Material is turned off (friday feature material-look on)." >&2; return 1; }
+    [ -f "$(friday_material_dir)/shell.qml" ] || { echo "friday: FRIDAY Material is not installed ($FRIDAY_SHARE_DIR/material/quickshell)." >&2; return 1; }
+    command -v quickshell >/dev/null 2>&1 || { echo "friday: quickshell is not installed." >&2; return 1; }
+    # One lock screen, FRIDAY's (Material's own never engages): without hyprlock nothing would lock.
+    command -v hyprlock >/dev/null 2>&1 || { echo "friday: FRIDAY Material locks the screen with hyprlock (friday lock), which is not installed." >&2; return 1; }
+  fi
+  if [ "$cur" = "$want" ]; then echo "Desktop look: already $want."; return 0; fi
+  # Stop the shell that is running (it knows its own folder from the old choice), wait
+  # for it to let go of the screen and the notification name, then start the other.
+  pidfile="$(friday_run)/friday-shell-$(id -u).pid"
+  if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+    started=1
+    bash "$0" shell stop >/dev/null 2>&1 || true
+    for i in $(seq 1 50); do
+      [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null || break
+      sleep 0.1
+    done
+  fi
+  mkdir -p "${conf%/*}"
+  if [ "$want" = material ]; then printf 'material\n' >"$conf.tmp" && mv -f "$conf.tmp" "$conf"
+  else
+    rm -f "$conf"
+    rm -rf "$(friday_run)/friday-material" "$(friday_run)/friday-material-xdg"
+  fi
+  shell_window_look
+  # One wallpaper layer: Material draws its own (no swaybg); FRIDAY Shell's swaybg comes back.
+  if [ -n "${WAYLAND_DISPLAY:-}" ]; then friday_wallpaper_show >/dev/null 2>&1 || true; fi
+  [ -n "${WAYLAND_DISPLAY:-}" ] && started=1
+  if [ "$started" = 1 ]; then setsid -f "$0" shell start >/dev/null 2>&1 </dev/null || true; fi
+  if [ "$want" = material ]; then echo "Desktop look: material. FRIDAY Material starts in a moment; friday look desktop friday goes back."
+  else echo "Desktop look: friday. FRIDAY Shell starts in a moment."; fi
 }
 
 # Where FRIDAY keeps its small runtime files (pid files, the terminal
@@ -474,6 +633,10 @@ friday_wallpaper_skwd_unit_present() {
 friday_wallpaper_show() {
   # (skwd chosen in the installer but not installed: fall back to swaybg.)
   [ "$(friday_wallpaper_engine_get)" = skwd ] && friday_wallpaper_skwd_unit_present && return 0
+  # FRIDAY Material draws the wallpaper itself (one layer): no swaybg under it, and
+  # one left over from FRIDAY Shell goes. `friday wallpaper <image>` reaches it
+  # through friday_material_follow.
+  if [ "$(friday_look_desktop)" = material ]; then friday_wallpaper_stop_swaybg; return 0; fi
   local conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json" f old pidfile
   pidfile="$(friday_run)/friday-wallpaper-$(id -u).pid"
   # One change at a time (Super+Ctrl+Shift+T pressed quickly), so no swaybg is lost.
@@ -688,6 +851,8 @@ friday_wallpaper() {
   fi
   mv -f "$tmp" "$conf"
   friday_wallpaper_show
+  # FRIDAY Material's palette follows (it takes a few seconds, so not waited for).
+  if [ -n "$f" ] && [ "$(friday_look_desktop)" = material ]; then (friday_material_follow "$f" >/dev/null 2>&1 </dev/null &); fi
   shell_window_look
   [ -z "$f" ] || friday_cue wallpaper
   if [ -n "$f" ]; then echo "Wallpaper: $f${accent:+ (accent $accent)}"; else echo "FRIDAY no longer sets a wallpaper."; fi
@@ -1208,7 +1373,7 @@ friday_check() {
     if [ -z "$miss" ]; then okl "hotkeys: Super+Y, Super+Alt+Y and Super+Ctrl+Y are bound"
     else prob "hotkeys: not bound: ${miss% }" "friday keys update, then sign in again"; fi
   fi
-  if pgrep -f 'quickshell.*friday/shell' >/dev/null 2>&1; then okl "shell is running"
+  if pgrep -f 'quickshell.*friday/(shell|material)' >/dev/null 2>&1; then okl "shell is running"
   else prob "FRIDAY Shell is not running" "friday shell start"; fi
   if command -v notify-send >/dev/null 2>&1; then okl "notifications: notify-send is installed"
   else prob "notifications: notify-send is missing" "sudo pacman -S libnotify"; fi
@@ -1456,7 +1621,7 @@ friday_doctor() {
   # notification tools.
   local pkgs=(fuzzel libnotify jq)
   # FRIDAY Shell: running, or set to start with Hyprland but not up.
-  if pgrep -f 'quickshell.*friday/shell' >/dev/null 2>&1; then
+  if pgrep -f 'quickshell.*friday/(shell|material)' >/dev/null 2>&1; then
     ok "FRIDAY Shell is running"
     pkgs=(quickshell ttf-jetbrains-mono-nerd noto-fonts "${pkgs[@]}")
   elif grep -rqs 'friday shell' "${XDG_CONFIG_HOME:-$HOME/.config}/hypr"; then
@@ -1475,6 +1640,21 @@ friday_doctor() {
       fi
     done
     [ "$missing" -eq 0 ] && ok "required desktop packages installed"
+  fi
+  # While FRIDAY Material is the look (FRIDAY Shell's own line is above), it needs hyprlock (its only lock screen), an icon
+  # theme (else every icon is a missing-icon square) and matugen (the wallpaper's colours).
+  if [ "$(friday_look_desktop)" = material ]; then
+    ok "desktop look: FRIDAY Material (friday look desktop friday goes back)"
+    if command -v hyprlock >/dev/null 2>&1; then ok "FRIDAY Material: hyprlock is installed (friday lock)"
+    else bad "FRIDAY Material: hyprlock is not installed (nothing would lock the screen)" "sudo pacman -S hyprlock"; fi
+    local it="" t
+    for t in "$(jq -r '.appearance.iconTheme // empty' "${XDG_CONFIG_HOME:-$HOME/.config}/illogical-impulse/config.json" 2>/dev/null || true)" Papirus Adwaita; do
+      if [ -n "$t" ] && [ -d "/usr/share/icons/$t" ]; then it="$t"; break; fi
+    done
+    if [ -n "$it" ]; then ok "FRIDAY Material: icon theme $it is installed"
+    else warn "FRIDAY Material: no icon theme (Papirus or Adwaita) is installed, so icons show as missing" "sudo pacman -S papirus-icon-theme"; fi
+    if command -v matugen >/dev/null 2>&1; then ok "FRIDAY Material: matugen is installed (the wallpaper's colours)"
+    else warn "FRIDAY Material: matugen is not installed, so the colours do not follow the wallpaper" "sudo pacman -S matugen"; fi
   fi
   local tool
   for tool in friday-ctl fuzzel notify-send jq; do
@@ -5469,6 +5649,7 @@ friday_welcome() {
   # (slow disks, software rendering), so keep asking until it answers, and only
   # count the welcome as done once something was shown.
   mkdir -p "$(dirname "$stamp")"
+  # (Both looks have the tour card; the notification below is for a desktop with neither.)
   if command -v quickshell >/dev/null 2>&1; then
     local tries=$(( ${FRIDAY_WELCOME_WAIT:-60} * 10 / ${FRIDAY_WELCOME_RETRY_TENTHS:-20} )) i
     for (( i = 0; i <= tries; i++ )); do
@@ -7537,6 +7718,7 @@ obscura-reader|With friday obscura installed, web pages are read by it (about 30
 wallpaper-fade|A new wallpaper fades in over the old one (FRIDAY Shell; none with motion off)
 bar-resources|FRIDAY Shell's bar shows how much CPU and memory are in use (warning colour when either runs hot)
 desktop-pet|FRIDAY Shell's desktop pet in the bottom-right corner (friday shell pet picks which)
+material-look|FRIDAY Material, a second desktop look you can switch to (friday look desktop material; FRIDAY Shell stays the default, and off: the command refuses and FRIDAY Shell runs)
 quick-transforms|A selection that is a JWT, a timestamp, a colour, base64, JSON, a cron line or percent-encoded text is decoded on your computer with no model (a quick action in friday ask --selection)
 offline-translate|Translate a selection or text on your computer with Argos Translate, if you installed it (friday translate); nothing is sent and FRIDAY bundles no models
 job-workspace|When you ask FRIDAY to work in the background, the apps it opens wait in a hidden workspace instead of covering your screen (friday job show to look)
@@ -9833,7 +10015,7 @@ case "${1:-}" in
     state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
     history_file="$state_dir/ask-history"
     notify() { notify-send -a FRIDAY -- "$@" 2>/dev/null || true; }
-    # FRIDAY Shell's answer pill (services/Answer.qml); fails when it isn't running.
+    # The look's answer card (friday-link/Answer.qml: FRIDAY Shell's pill, FRIDAY Material's notification); fails when the shell isn't running.
     pill() { command -v quickshell >/dev/null 2>&1 && timeout "${pill_wait:-3}" bash "$0" shell ipc answer "$@" >/dev/null 2>&1; }
     # Looked up while the ask box is open, not before it (each can take a
     # few seconds): the project in front (a terminal's git repo, kept with
@@ -10747,7 +10929,7 @@ $offer"
     # directly; a screenshot of it never leaves.
     # "never <name>" in private-windows: not even the local model reads it.
     if [[ "$private_win" == never:* ]]; then
-      notify-send -a FRIDAY -- "FRIDAY" "FRIDAY doesn't read this window at all (your rule \"never ${private_win#never:}\" in ~/.config/friday/private-windows)." 2>/dev/null || true
+      notify-send -a FRIDAY -u critical -- "FRIDAY" "FRIDAY doesn't read this window at all (your rule \"never ${private_win#never:}\" in ~/.config/friday/private-windows)." 2>/dev/null || true
       exit 0
     fi
     # A mail or chat app with a local model set up: answered here (its text,
@@ -10785,12 +10967,12 @@ $offer"
             && [ -n "$win_text" ]; then
           request=$(printf '%s\n\n[window]\nThe text of the window in front (private, so it stays on this computer):\n"""\n%s\n"""' "$goal" "$win_text")
         else
-          notify-send -a FRIDAY -- "FRIDAY" "This window looks private (\"$private_win\"), so no screenshot of it leaves this computer. With local AI set up (friday setup-ai local), its text is asked about here instead." 2>/dev/null || true
+          notify-send -a FRIDAY -u critical -- "FRIDAY" "This window looks private (\"$private_win\"), so no screenshot of it leaves this computer. With local AI set up (friday setup-ai local), its text is asked about here instead." 2>/dev/null || true
           exit 0
         fi
       fi
       if ! reply=$(friday_ask_local "$request"); then
-        notify-send -a FRIDAY -- "FRIDAY" "This window looks private (\"$private_win\"), so I won't send its text to a cloud model. Set up local AI to ask about it here: friday setup-ai local" 2>/dev/null || true
+        notify-send -a FRIDAY -u critical -- "FRIDAY" "This window looks private (\"$private_win\"), so I won't send its text to a cloud model. Set up local AI to ask about it here: friday setup-ai local" 2>/dev/null || true
         exit 0
       fi
       if [ -n "${rewrite:-}" ]; then
@@ -10803,7 +10985,7 @@ $offer"
 
     if ${followup_local:-false}; then
       if ! reply=$(friday_ask_local "$request"); then
-        notify-send -a FRIDAY -- "FRIDAY" "That answer was made on this computer, so its follow-up stays here too, and the local model isn't answering. Start it with: friday private on" 2>/dev/null || true
+        notify-send -a FRIDAY -u critical -- "FRIDAY" "That answer was made on this computer, so its follow-up stays here too, and the local model isn't answering. Start it with: friday private on" 2>/dev/null || true
         exit 0
       fi
       show_answer true "$(jq -n --arg r "$reply" '{result: $r, local: true}')" ""
@@ -11850,12 +12032,32 @@ In three to five short lines say what you would look at, what you might change (
       sleep 2
     done
     ;;
+  look)
+    # `friday look desktop [friday|material|status]`: which desktop look runs.
+    shift
+    case "${1:-}" in
+      desktop) friday_look_desktop_cmd "${2:-status}" ;;
+      *) echo "Usage: friday look desktop [friday|material|status]" >&2; exit 2 ;;
+    esac
+    ;;
   shell)
     # FRIDAY Shell. A copy in ~/.config/friday/shell (or $FRIDAY_SHELL_DIR)
     # takes precedence over the packaged one, for people who want to edit it.
     shift
     dir="${FRIDAY_SHELL_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell}"
     [ -f "$dir/shell.qml" ] || dir="$FRIDAY_SHARE_DIR/shell"
+    # With FRIDAY Material chosen (friday look desktop material) every `friday shell`
+    # command talks to it; if it can't run here, FRIDAY Shell comes up instead.
+    mat=""
+    if [ "$(friday_look_desktop)" = material ]; then
+      mdir="$(friday_material_dir)"
+      if [ -f "$mdir/shell.qml" ] && friday_feature_on material-look && command -v quickshell >/dev/null 2>&1 && command -v hyprlock >/dev/null 2>&1; then
+        dir="$mdir"; mat=1
+        case "${1:-start}" in start | restart) friday_material_env "$dir"; (friday_material_first_start >/dev/null 2>&1 </dev/null &) ;; esac
+      else
+        echo "friday: FRIDAY Material is chosen but can't run here; using FRIDAY Shell (friday look desktop friday makes it the choice)" >&2
+      fi
+    fi
     [ -f "$dir/shell.qml" ] || { echo "friday: FRIDAY Shell not found ($dir)" >&2; exit 1; }
     command -v quickshell >/dev/null 2>&1 || { echo "friday: quickshell is not installed" >&2; exit 1; }
     pidfile="$(friday_run)/friday-shell-$(id -u).pid"
@@ -12096,11 +12298,14 @@ In three to five short lines say what you would look at, what you might change (
       close)   exec quickshell -p "$dir" ipc call shell close ;;
       # "--" first: a value like --screen (the answer card's mode) is an
       # argument, not one of quickshell's options.
-      ipc)     shift; exec quickshell -p "$dir" ipc call -- "$@" ;;
+      ipc)     shift; ipc_args=("$@"); [ -z "$mat" ] || friday_material_ipc "$@"
+               exec quickshell -p "$dir" ipc call -- "${ipc_args[@]}" ;;
       friday|control|calendar|launcher|session)
                exec quickshell -p "$dir" ipc call shell toggle "$1" ;;
-      overview) exec quickshell -p "$dir" ipc call overview toggle ;;
-      wallpaper) exec quickshell -p "$dir" ipc call wallpaper toggle ;;
+      overview) ipc_args=(overview toggle); [ -z "$mat" ] || friday_material_ipc "${ipc_args[@]}"
+               exec quickshell -p "$dir" ipc call -- "${ipc_args[@]}" ;;
+      wallpaper) ipc_args=(wallpaper toggle); [ -z "$mat" ] || friday_material_ipc "${ipc_args[@]}"
+               exec quickshell -p "$dir" ipc call -- "${ipc_args[@]}" ;;
       *) echo "Usage: friday shell [start|restart|stop|close|friday|control|calendar|launcher|session|overview|wallpaper|dock [on|off]|shelf [on|off]|system-widget [on|off]|pet [name|off]|autohide|corners|background [on|off]|text-size [1-4]|high-contrast [on|off]|performance [auto|full|low]|reduce-transparency [on|off]|preset [name]|style [name]|palette [name]|ipc <target> <fn> [args]]" >&2; exit 1 ;;
     esac
     ;;

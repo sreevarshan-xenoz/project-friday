@@ -8,6 +8,7 @@ import Quickshell.Widgets
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // Widgets on the desktop, under every window: the time, FRIDAY (ask from
 // here; the last answer; standing tasks), the computer (CPU and memory; off
@@ -220,7 +221,7 @@ PanelWindow {
         }
       }
 
-      component Ring: Item {
+      component GaugeRing: Item {
         property real value: 0
         property string label: ""
         property color tint: Theme.accent
@@ -254,8 +255,8 @@ PanelWindow {
         // Aperture style: iris blades that open with load (switch blade-gauges);
         // every other style, or the switch off, keeps the plain rings.
         readonly property bool blades: Theme.aperture && Config.featureOn("blade-gauges")
-        Ring { visible: !sysRow.blades; value: systemCard.cpu; label: "CPU"; tint: Theme.accent }
-        Ring { visible: !sysRow.blades; value: systemCard.mem; label: "Memory"; tint: Theme.signal }
+        GaugeRing { visible: !sysRow.blades; value: systemCard.cpu; label: "CPU"; tint: Theme.accent }
+        GaugeRing { visible: !sysRow.blades; value: systemCard.mem; label: "Memory"; tint: Theme.signal }
         BladeGauge { visible: sysRow.blades; value: systemCard.cpu; label: "CPU"; tint: Theme.accent }
         BladeGauge { visible: sysRow.blades; value: systemCard.mem; label: "Memory"; tint: Theme.signal }
       }

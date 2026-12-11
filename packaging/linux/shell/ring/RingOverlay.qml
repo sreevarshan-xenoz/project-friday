@@ -4,6 +4,7 @@ import Quickshell.Wayland
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // The "Show me" ring (services/Ring.qml) on this screen, if the spot is on
 // it. The whole layer lets clicks through: the ring only points.

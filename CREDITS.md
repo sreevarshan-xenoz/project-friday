@@ -34,6 +34,9 @@ Ideas (look and behaviour, written fresh for FRIDAY Shell):
 | Project | License | Where |
 |---|---|---|
 | [end-4/dots-hyprland](https://github.com/end-4/dots-hyprland) | GPL-3.0 | FRIDAY OS installer option, `iso/friday/airootfs/usr/share/friday/dots-hyprland` |
+| [ii-p3drovfx](https://github.com/P3DROVFX/ii-p3drovfx) by P3DROVFX | GPL-3.0 | the FRIDAY Material desktop look: its Quickshell desktop (Material 3 Expressive), copied at commit `3cf4bfe78e67bce8415f65cfac3f4bf5ff582e5e` with small FRIDAY changes, `packaging/linux/material` (what changed: `FRIDAY-CHANGES.txt` beside it) |
+| [ii-vynx](https://github.com/vaguesyntax/ii-vynx) by vaguesyntax | GPL-3.0 | the FRIDAY Material desktop look: ii-p3drovfx is a fork of it, so much of that desktop is its work |
+| [illogical-impulse](https://github.com/end-4/dots-hyprland) by end-4 | GPL-3.0 | the FRIDAY Material desktop look: ii-vynx is based on it; the rounded-polygon shapes library inside is [end-4/rounded-polygon-qmljs](https://github.com/end-4/rounded-polygon-qmljs) (Apache-2.0, licence kept beside it) |
 | [Omarchy](https://github.com/basecamp/omarchy) | MIT | FRIDAY OS first ran on its Hyprland setup; FRIDAY now ships its own config, system files and CLI and fetches nothing from it. Some desktop defaults (window rules, environment variables) follow its conventions |
 | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | Apache-2.0 | `friday-git` and the MSI (`agent-desktop-LICENSE` beside it) |
 | [obscura](https://github.com/h4ckf0r0day/obscura) | Apache-2.0 | downloaded on request (`friday obscura install`), a pinned release in `packaging/tools/tools.json` |

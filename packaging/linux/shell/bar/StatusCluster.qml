@@ -6,6 +6,7 @@ import Quickshell.Services.UPower
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // Network, Bluetooth, sound and battery in one pill (and a mark while
 // recall keeps window text, `friday recall`). Click opens the control

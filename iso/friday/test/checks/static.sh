@@ -56,7 +56,7 @@ if grep -nE 'font\.pixelSize: *[0-9]' "$REPO_ROOT/packaging/linux/shell/answer/A
 
 echo "The pet steps aside (pet-etiquette)"
 PET="$REPO_ROOT/packaging/linux/shell/desktop/Pet.qml"
-ETQ="$REPO_ROOT/packaging/linux/shell/services/Etiquette.qml"
+ETQ="$REPO_ROOT/packaging/linux/friday-link/Etiquette.qml"
 grep -qF 'hmon.activeWorkspace.hasFullscreen' "$PET" && pass "the pet reads Hyprland's fullscreen state from the workspace (an event, not a poll)" || fail "the pet no longer reads Hyprland's fullscreen state"
 grep -qF 'visible: !Etiquette.hidden && !pet.fullscreen' "$PET" && pass "a full screen window on its monitor hides the pet" || fail "the pet is not hidden in full screen"
 grep -qF 'mask: pet.away ? noInput : taking' "$PET" && pass "a hidden pet takes no input" || fail "a hidden pet may take input"
@@ -69,9 +69,10 @@ grep -qF 'if (pet.priv) { pet.menuOpen = !pet.menuOpen; return; }' "$PET" && gre
   && pass "in private mode a click opens only Private off and Panic" || fail "a private-mode click does more than the two-item menu"
 grep -qF 'if (pet.priv) return;' "$PET" && grep -qF 'd.accepted = false;' "$PET" && pass "private mode refuses a drop (with a bubble once)" || fail "private mode may accept a drop"
 grep -qF 'pet.priv ? "idle"' "$PET" && grep -qF 'closedFrame' "$PET" && pass "the private pose is the still idle sheet (eyes-closed frame where the sheet has one)" || fail "the private pose is missing"
-grep -qF 'Config.petEtiquette && streams.some' "$ETQ" && pass "voice-only call apps are read only with pet-etiquette on" || fail "call apps are read without the switch"
+grep -qF 'FridayFeatures.petEtiquette && streams.some' "$ETQ" && pass "voice-only call apps are read only with pet-etiquette on" || fail "call apps are read without the switch"
 if grep -nE 'application\.(process\.binary|name)' "$ETQ" | grep -qv 'who ='; then fail "Etiquette reads an app name outside the call check"; else pass "Etiquette reads an app name only for the call check"; fi
-grep -qF 'FileView {' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && grep -qF '/friday/pet-etiquette' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && pass "the shell reads pet-etiquette's flag file" || fail "the shell does not read pet-etiquette's flag file"
+FF="$REPO_ROOT/packaging/linux/friday-link/FridayFeatures.qml"
+grep -qF 'FileView {' "$FF" && grep -qF '/friday/pet-etiquette' "$FF" && grep -qF 'FridayFeatures.petEtiquette' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && pass "both desktops read pet-etiquette's flag file (the link's FridayFeatures; the shell's Config reads it from there)" || fail "the link does not read pet-etiquette's flag file"
 if command -v qmllint >/dev/null 2>&1; then
   expect "qmllint is clean on Pet.qml, Etiquette.qml and Config.qml" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$ETQ" "$REPO_ROOT/packaging/linux/shell/common/Config.qml"
 else skip "qmllint (not installed)"; fi
@@ -152,7 +153,7 @@ pc=$(sed -n '/^  \/\/ Progress (switch: pet-progress)/,/end of the progress bloc
 # The pips are driven by Friday.phase only, and only advance.
 [[ "$pc" == *'Friday.phase'* && "$pc" == *'Math.max(pet.pipStage, n)'* && "$pc" == *'function onPhaseChanged() { pet.pipSync(); }'* ]] && pass "pips are set from the phase on a phase change, and only go up" || fail "pips are not driven by the phase alone"
 [[ "$pc" == *'pet.pipStages[Friday.phase] || 0'* ]] && pass "an unknown or missing phase gives stage 0 (no pips)" || fail "an unknown phase may show pips"
-python3 -I - "$PET" "$REPO_ROOT/packaging/linux/shell/services/Friday.qml" <<'PYEOF' && pass "every mapped phase is a real daemon phase and the three stages are all used" || fail "the phase to stage table does not match the phases"
+python3 -I - "$PET" "$REPO_ROOT/packaging/linux/friday-link/Friday.qml" <<'PYEOF' && pass "every mapped phase is a real daemon phase and the three stages are all used" || fail "the phase to stage table does not match the phases"
 import re, sys
 pet = open(sys.argv[1]).read()
 m = re.search(r'pipStages: \(\{(.*?)\}\)', pet, re.S)
@@ -392,6 +393,19 @@ if need Hyprland && [ "${unpriv[0]:-}" != false ]; then
     rm -rf "$H"
   done
 else skip "Hyprland config verification (needs Hyprland)"; fi
+echo "Hyprland accepts FRIDAY Material's window look, colours and rules (on top of FRIDAY OS's config)"
+if need Hyprland && [ "${unpriv[0]:-}" != false ]; then
+  H=$(mktemp -d /tmp/friday-hypr-verify.XXXXXX); chmod 755 "$H"
+  mkdir -p "$H/.config"; cp -a "$AIROOTFS/etc/skel/.config/hypr" "$H/.config/hypr"
+  printf 'for _, name in ipairs({ "look", "colors", "rules" }) do dofile("%s/packaging/linux/material/hypr/" .. name .. ".lua") end\n' "$REPO_ROOT" >>"$H/.config/hypr/hyprland.lua"
+  chmod -R a+rwX "$H"
+  out=$(cd "$H" && "${unpriv[@]}" env HOME="$H" XDG_CONFIG_HOME="$H/.config" XDG_STATE_HOME="$H/.local/state" XDG_RUNTIME_DIR="$H" \
+    FRIDAY_HYPR_DIR="$REPO_ROOT/packaging/linux/hyprland" timeout 60 \
+    Hyprland --verify-config -c "$H/.config/hypr/hyprland.lua" 2>&1)
+  if grep -q "config ok" <<<"$out"; then pass "FRIDAY OS config with FRIDAY Material's files"
+  else fail "FRIDAY OS config with FRIDAY Material's files:"; sed -n '/Config parsing result/,$p' <<<"$out" | sed 's/^/      /'; fi
+  rm -rf "$H"
+else skip "Hyprland verification of FRIDAY Material's files (needs Hyprland)"; fi
 
 echo "FRIDAY Shell can be used with a screen reader"
 # Whatever takes keyboard focus says what it is; an icon-only button says
@@ -415,7 +429,7 @@ done
 for need in 'That was wrong' 'Try a better model' 'Try another model' 'wrong-retry-button' '!card.showWrongRetry'; do
   grep -qF -- "$need" "$PILL" && pass "answer pill has $need" || fail "answer pill lacks $need"
 done
-ANSWER_SVC="$REPO_ROOT/packaging/linux/shell/services/Answer.qml"
+ANSWER_SVC="$REPO_ROOT/packaging/linux/friday-link/Answer.qml"
 grep -qF -- '!root.isPrivateOrLocal(root.meta)' "$ANSWER_SVC" \
   && pass "Answer.qml blocks Try another/better model in private mode or local answers" \
   || fail "Answer.qml lacks private/local guard on canTryAnother"
@@ -637,6 +651,185 @@ while IFS= read -r mod; do
   [[ -d "$QS/$(tr . / <<<"${mod#qs.}")" ]] || fail "QML module $mod has no directory"
 done < <(grep -rhoE '^import qs(\.[A-Za-z0-9_]+)+' "$QS" --include='*.qml' | awk '{print $2}' | sort -u)
 pass "shell-internal QML modules resolve"
+
+echo "FRIDAY Material (the vendored ii-p3drovfx desktop, packaging/linux/material)"
+MAT="$REPO_ROOT/packaging/linux/material"; MQS="$MAT/quickshell"
+for f in "$MQS/shell.qml" "$MQS/modules/common/widgets/shapes/material-shapes.js" "$MQS/assets/icons/friday.svg" \
+         "$MAT/hypr/rules.lua" "$MAT/hypr/look.lua" "$MAT/hypr/colors.lua" "$MAT/matugen/friday.toml" "$MAT/LICENSE" "$MAT/VENDORED.txt" "$MAT/FRIDAY-CHANGES.txt"; do
+  expect "${f#"$REPO_ROOT"/}" test -s "$f"
+done
+if cmp -s "$REPO_ROOT/packaging/linux/brand/friday.svg" "$MQS/assets/icons/friday.svg"; then pass "its FRIDAY logo is a copy of brand/friday.svg"
+else fail "assets/icons/friday.svg differs from packaging/linux/brand/friday.svg"; fi
+# Every relative QML import directory and every shell-internal module resolves (as for the dots above).
+count=$(grep -rhoE '^import "[^"]+"' "$MQS" --include='*.qml' 2>/dev/null | sort -u | wc -l)
+pass "scanned $count distinct relative QML imports in FRIDAY Material"
+while IFS=: read -r file imp; do
+  dir=$(dirname "$file"); target=$(sed -E 's/^import "([^"]+)".*/\1/' <<<"$imp")
+  [[ -e "$dir/$target" ]] || fail "FRIDAY Material: QML import $target missing (from ${file#"$MQS"/})"
+done < <(grep -rHoE '^import "[^"]+"' "$MQS" --include='*.qml')
+while IFS= read -r mod; do
+  # (The standalone apps, like notes and clock, have their own root: apps/.)
+  [[ -d "$MQS/$(tr . / <<<"${mod#qs.}")" || -d "$MQS/apps/$(tr . / <<<"${mod#qs.}")" ]] || fail "FRIDAY Material: QML module $mod has no directory"
+done < <(grep -rhoE '^import qs(\.[A-Za-z0-9_]+)+' "$MQS" --include='*.qml' | awk '{print $2}' | sort -u)
+pass "FRIDAY Material's internal QML modules resolve"
+# No secrets and no programs: no key, token or .env file; no executable binary of any kind.
+secret_files=$(find "$MAT" \( -name '.env' -o -name '.env.*' -o -name '*.pem' -o -name '*.key' -o -name 'id_rsa*' -o -name 'google_token.json' \) -print)
+if [[ -z "$secret_files" ]]; then pass "FRIDAY Material has no .env, key or token file"
+else fail "secret-looking files in FRIDAY Material: $secret_files"; fi
+secret_hits=$(grep -rIlE '(ghp_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|sk-[A-Za-z0-9]{32}|AIza[0-9A-Za-z_-]{35}|xox[bp]-[0-9A-Za-z-]{10}|-----BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16})' "$MAT" 2>/dev/null || true)
+if [[ -z "$secret_hits" ]]; then pass "no key or token text in FRIDAY Material"
+else fail "key or token text in: ${secret_hits//$REPO_ROOT\//}"; fi
+if need python3; then
+  bins=$(python3 -I - "$MAT" <<'PY'
+import os, sys
+magics = (b"\x7fELF", b"MZ", b"\xfe\xed\xfa", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\x00asm", b"#!")
+for root, dirs, files in os.walk(sys.argv[1]):
+    for f in files:
+        p = os.path.join(root, f)
+        if os.path.islink(p):
+            continue
+        with open(p, "rb") as h:
+            head = h.read(4)
+        if head.startswith(magics[:-1]) or f.endswith((".so", ".exe", ".dll", ".dylib", ".AppImage", ".wasm", ".jar")):
+            print(p)
+PY
+)
+  if [[ -z "$bins" ]]; then pass "FRIDAY Material ships no binary program"
+  else fail "binary programs in FRIDAY Material: ${bins//$REPO_ROOT\//}"; fi
+else skip "binary scan of FRIDAY Material (no python3)"; fi
+# The helpers' installers download nothing: they build from source.
+for f in rust-helpers.sh cpp-helpers.sh; do
+  if grep -q 'FRIDAY Material downloads nothing' "$MQS/scripts/$f" && bash -n "$MQS/scripts/$f"; then pass "scripts/$f downloads nothing (builds from source) and parses"
+  else fail "scripts/$f can still download programs, or does not parse"; fi
+done
+# Everything that talks to a web service starts off (the list is in VENDORED.txt).
+CFGQ="$MQS/modules/common/Config.qml"
+for pair in 'aiPlanUsage:enabled' 'aiPlanUsage:claudeNetworkEnabled' 'sports:apiEnabled' 'holidays:enable' 'updates:enableCheck' 'update:autoCheckInterval' \
+            'lyricsService:enable' 'webSuggestions:enable' 'quicklinks:fetchFavicons' 'musicVideo:enable' 'localsend:autoStart' 'cheatsheet:enableGmail'; do
+  obj=${pair%%:*}; key=${pair##*:}
+  line=$(awk -v o="$obj" -v k="$key" '$0 ~ "property JsonObject " o ":" {f=1} f && $0 ~ "property [a-z]+ " k ":" {print; exit}' "$CFGQ")
+  if [[ "$line" == *"FRIDAY: off by default"* ]] && grep -qE ': (false|"disabled")' <<<"$line"; then pass "$obj.$key is off by default"
+  else fail "$obj.$key is not off by default: $line"; fi
+done
+contains "weather waits for bar.weather.enable" "$(grep -n 'readonly property bool canStart' "$MQS/services/Weather.qml")" "Config.options.bar.weather.enable"
+if need luac5.4 || need luac; then
+  LC=$(command -v luac5.4 || command -v luac)
+  for f in "$MAT"/hypr/*.lua; do expect "luac -p ${f#"$REPO_ROOT"/}" "$LC" -p "$f"; done
+fi
+# friday look desktop is Linux only and its package lines are present.
+contains "the package installs FRIDAY Material" "$(cat "$REPO_ROOT/packaging/arch/PKGBUILD")" 'usr/share/friday/material'
+contains "and declares its licence" "$(cat "$REPO_ROOT/packaging/arch/PKGBUILD")" "'GPL-3.0-only'"
+# The FRIDAY link (packaging/linux/friday-link): one definition of the shell contract, a copy in each
+# desktop (friday-link/sync.sh writes them), nothing from either desktop imported, and FRIDAY's own
+# singletons (the same names in both) not shadowed by a second definition.
+LINK="$REPO_ROOT/packaging/linux/friday-link"
+expect "the FRIDAY link: FRIDAY Shell's and FRIDAY Material's copies equal friday-link/ (bash friday-link/sync.sh)" bash "$LINK/sync.sh" --check
+if grep -qE '^import (qs|"\.\./)' "$LINK"/*.qml; then fail "friday-link imports from a desktop (it must need only Qt, Quickshell and its Io, Wayland and Pipewire modules)"
+else pass "friday-link imports nothing from either desktop"; fi
+for t in answer ring captions tour shell notifications; do
+  n=$(grep -rhE "^\s*target: \"$t\"" "$REPO_ROOT/packaging/linux/shell" "$MQS" --include='*.qml' | wc -l)
+  if (( n == 2 )); then pass "IPC target $t is defined once per desktop (in its copy of the link)"
+  else fail "IPC target $t is defined $n times across the two desktops (want 2: one link copy each)"; fi
+done
+# The safety hooks in FRIDAY Material: one lock screen, cards of FRIDAY's that no DND hides.
+contains "Material: Session.lock() runs friday lock" "$(cat "$MQS/modules/common/functions/Session.qml")" '["friday", "lock"]'
+contains "Material: its own lock surface hands over to friday lock" "$(cat "$MQS/modules/common/panels/lock/LockScreen.qml")" '["friday", "lock"]'
+contains "Material: FRIDAY's critical cards bypass do-not-disturb" "$(cat "$MQS/services/Notifications.qml")" 'isFridayCritical'
+for f in agent_runs decision_cards earned_trust; do
+  if grep -q -- '"--urgency=critical"' "$REPO_ROOT/services/mobile/src/$f.rs" && grep -q -- '"--category=friday\.' "$REPO_ROOT/services/mobile/src/$f.rs"; then pass "$f.rs: its card is critical and tagged (no desktop hides it)"
+  else fail "$f.rs: its notify-send card is not critical and tagged"; fi
+done
+# FRIDAY's Settings pages in FRIDAY Material (modules/friday/pages/): a file and a registry row for
+# each page it carries (Appearance and Accessibility set FRIDAY Shell's own look, so they are not
+# there), and nothing run that the page of FRIDAY Shell's Settings does not run.
+MP="$MQS/modules/friday/pages"; MREG="$MQS/modules/common/SettingsPageRegistry.qml"
+for page in Home AI Voice Permissions Privacy Agents Memory Activity Features Keys Commands Health; do
+  if [[ -f "$MP/Friday${page}Page.qml" ]] && grep -qF "\"id\": \"friday-${page,,}\"" "$MREG" && grep -qF "modules/friday/pages/Friday${page}Page.qml" "$MREG"; then pass "Material: Settings page $page (file and registry row)"
+  else fail "Material: Settings page $page is missing its file or its registry row"; fi
+done
+extra=$(python3 - "$REPO_ROOT/packaging/linux/shell/settings" "$MP" <<'PY'
+import re, sys, glob
+arr = re.compile(r'\[\s*"[^"\n]*"(?:\s*,\s*"[^"\n]*")*\s*\]')
+def arrays(files):
+    out = set()
+    for f in files:
+        for m in arr.findall(open(f).read()):
+            out.add(re.sub(r"\s+", "", m))
+    return out
+for a in sorted(arrays(glob.glob(sys.argv[2] + "/Friday*Page.qml")) - arrays(glob.glob(sys.argv[1] + "/*Page.qml"))):
+    print(a)
+PY
+)
+if [[ -z "$extra" ]]; then pass "Material: its Settings pages run only commands the pages of FRIDAY Shell's Settings run"
+else fail "Material: a Settings page runs a command FRIDAY Shell's page does not: $extra"; fi
+MPERM="$MP/FridayPermissionsPage.qml"
+if [[ "$(grep -c 'phoneOn.run()' "$MPERM")" == 1 ]] && grep 'phoneOn.run()' "$MPERM" | grep -q 'confirmingPhone = false'; then pass "Material: Settings runs 'phone on' only from its confirmation card"
+else fail "Material: Settings may run 'phone on' without the confirmation card"; fi
+if [[ "$(grep -c -- '--only' "$MP/FridayAIPage.qml")" == 1 ]] && grep -q -- '--keep-others' "$MP/FridayAIPage.qml" && grep -q 'confirmingFree' "$MP/FridayAIPage.qml"; then pass "Material: Settings AI page keeps saved keys unless the free-models confirm is accepted"
+else fail "Material: Settings AI page may delete saved keys without asking"; fi
+# The bar's status pills and mark, and Etiquette running beside Presence.
+contains "Material: the bar has FRIDAY's private and panic pills" "$(cat "$MQS/modules/ii/bar/registry/BarWidgetRegistry.qml")" 'friday_status_indicator'
+contains "Material: they are in the default bar layout, and old configs get them (a config version of their own)" "$(grep -E 'friday_status_indicator|currentConfigVersion: 37' "$MQS/modules/common/Config.qml")" '"id": "friday_status_indicator", // FRIDAY'
+contains "Material: the bar's mark is the FridayOrb" "$(cat "$MQS/modules/ii/bar/widgets/policies/ExpressivePoliciesPanelButton.qml")" 'FridayOrb'
+contains "Material: Etiquette is started with Presence" "$(cat "$MQS/modules/friday/FridayHost.qml")" 'Presence.on, Etiquette.hidden'
+# The tree parses: qmllint on the module FRIDAY wrote (modules/friday) and on the vendored files FRIDAY
+# changed gates on syntax errors; the vendored bulk is counted only (a tree this size has warnings of its own).
+QL=""; for c in /usr/lib/qt6/bin/qmllint qmllint6 qmllint; do if command -v "$c" >/dev/null 2>&1; then QL=$(command -v "$c"); break; fi; done
+if [[ -n "$QL" ]]; then
+  mapfile -t own < <(find "$MQS/modules/friday" -name '*.qml' | sort)
+  changed=("$MQS/shell.qml" "$MQS/GlobalStates.qml" "$MQS/modules/common/Config.qml" "$MQS/services/Weather.qml" "$MQS/services/LocalSend.qml" \
+           "$MQS/modules/settings/configs/AboutConfig.qml" "$MQS/modules/welcome/WelcomePageRegistry.qml" "$MQS/modules/ii/overview/Overview.qml" \
+           "$MQS/modules/ii/bar/widgets/policies/PoliciesPanelButton.qml" "$MQS/modules/ii/background/widgets/WidgetsRegistry.qml" \
+           "$MQS/modules/ii/background/widgets/WidgetStateManager.qml" "$MQS/services/CalendarIcsFileImport.qml" "$MQS/apps/services/CalendarIcsFileImport.qml" \
+           "$MQS/modules/ii/cheatsheet/timetable/EventSidebar.qml" "$MQS/apps/calendar/EventSidebar.qml")
+  syn=$("$QL" "${own[@]}" "${changed[@]}" 2>&1 | grep -c '\[syntax\]' || true)
+  if [[ "$syn" == 0 ]]; then pass "qmllint: no syntax error in modules/friday (${#own[@]} files) or the ${#changed[@]} vendored files FRIDAY changed"
+  else fail "qmllint: $syn syntax errors in modules/friday or a changed vendored file"; fi
+  qml_n=$(find "$MQS" -name '*.qml' | wc -l)
+  bulk=$(find "$MQS" -name '*.qml' -not -path "$MQS/modules/friday/*" -print0 | xargs -0 "$QL" 2>&1 | grep -c '\[syntax\]' || true)
+  pass "qmllint (counts only, not gating): $qml_n QML files in FRIDAY Material; $bulk syntax errors among the vendored bulk"
+else skip "qmllint of FRIDAY Material (no qmllint)"; fi
+
+# Overlap defaults (docs/design/MATERIAL-NATIVE-AUDIT.md, section 6): what FRIDAY already does is off in Material's
+# own defaults (Settings can turn each on), new defaults reach old configs through a migration, and the two
+# binds that stay live are routed to FRIDAY's.
+def_of() { awk -v o="$1" -v k="$2" '$0 ~ "property JsonObject " o ":" {f=1} f && $0 ~ "property [a-z]+ " k ":" {print; exit}' "$CFGQ"; }
+for trio in 'policies:ai: 0' 'policies:phone: 0' 'emailApp:enable: false' 'clipboard:enable: false' 'modules:clipboard: false' 'cheatsheet:gmailPanel: false'; do
+  obj=${trio%%:*}; rest=${trio#*:}; key=${rest%%:*}; want=${rest#*: }
+  if [[ "$obj" == modules || "$obj" == clipboard || "$obj" == cheatsheet ]]; then
+    line=$(grep -nE "property (bool|int) $key: $want( |$)" "$CFGQ" | grep -E 'FRIDAY: off by default' | head -1)
+  else line=$(def_of "$obj" "$key"); fi
+  if [[ "$line" == *"FRIDAY: off by default"* && "$line" == *"property "*" $key: $want"* ]]; then pass "Material default: $obj.$key is $want (hidden; Settings can turn it on)"
+  else fail "Material default: $obj.$key is not $want with a FRIDAY comment: $line"; fi
+done
+if grep -q '"id": "password_manager"' "$CFGQ"; then fail "Material default: the password manager is in the default bar"
+else pass "Material default: no password manager in the default bar (add it in Edit Mode)"; fi
+if grep -qE 'property JsonObject dictation|dictation: *\{' "$CFGQ" && grep -A3 'property JsonObject dictation' "$CFGQ" | grep -q 'enabled: true'; then fail "Material default: dictation is on"
+else pass "Material default: dictation is off (FRIDAY's hold-to-dictate is the one voice typing)"; fi
+if grep -q 'from < 37' "$CFGQ" && grep -q 'currentConfigVersion: 37' "$CFGQ" && grep -A22 'from < 37' "$CFGQ" | grep -q 'policies").ai = 0' \
+   && grep -A22 'from < 37' "$CFGQ" | grep -q '"policies").phone = 0' && grep -A22 'from < 37' "$CFGQ" | grep -q 'emailApp").enable = false'; then pass "Material: a config migration (version 37) applies the overlap defaults to old configs"
+else fail "Material: config version 37 and its overlap migration are missing"; fi
+contains "Material: its clipboard bind opens FRIDAY's picker while its own panel is off" "$(grep -A6 'function toggleClipboard' "$MQS/modules/ii/overview/Overview.qml")" '"friday", "clips", "pick"'
+contains "Material: its cheatsheet and keybinds open FRIDAY's Keys page" "$(grep -A3 'function openFridayKeys' "$MQS/GlobalStates.qml")" '"friday", "settings", "Keys"'
+contains "Material: its calendar can import FRIDAY's calendar list" "$(cat "$MQS/services/CalendarIcsFileImport.qml")" 'friday/calendars'
+contains "Material: its own Welcome is reachable from Settings (About)" "$(cat "$MQS/modules/settings/configs/AboutConfig.qml")" 'GlobalStates.toggleWelcome()'
+# The pet, the desktop widget and the tour card (PR 7).
+for f in FridayPet FridayPetWindow FridayPetPick FridayTourCard FridayDeskWidget; do expect "Material: modules/friday/$f.qml" test -s "$MQS/modules/friday/$f.qml"; done
+contains "Material: the pet steps aside for Etiquette (the first extra it holds back) and a fullscreen window" "$(cat "$MQS/modules/friday/FridayPet.qml")" 'present: !Etiquette.hidden && !pet.fullscreen'
+contains "Material: the pet is loaded only while its switch is on (own window only as a fallback)" "$(cat "$MQS/modules/friday/FridayHost.qml")" 'active: FridayPetPick.shown && !FridayPetPick.hosted'
+contains "Material: the pet is drawn inside the one corner window, not in a window of its own" "$(cat "$MQS/modules/ii/screenCorners/ScreenCorners.qml")" 'sourceComponent: FridayPet {'
+if grep -qE '^PanelWindow|WlrLayershell' "$MQS/modules/friday/FridayPet.qml"; then fail "Material: the pet is a window again (it is an Item inside its host's window)"; else pass "Material: the pet itself is an Item (no window of its own)"; fi
+contains "Material: only the pet's square, bubble and den take the pointer in the corner window" "$(cat "$MQS/modules/ii/screenCorners/ScreenCorners.qml")" 'petLoader.item.maskHit'
+contains "Material: the pet's timers stop while it is hidden or the screen is idle" "$(cat "$MQS/modules/friday/FridayPet.qml")" 'FridayTheme.motion && pet.calm'
+contains "Material: the pet loads one still frame at rest (a clip of the sheet), the whole sheet only for a move" "$(cat "$MQS/modules/friday/FridayPet.qml")" 'sourceClipRect: Qt.rect(0, 0, pet.cell, pet.cell)'
+contains "Material: the pet's switch is desktop-pet, as in FRIDAY Shell" "$(cat "$MQS/modules/friday/FridayPetPick.qml")" 'FridayFeatures.on("desktop-pet")'
+contains "Material: the desktop widget is in its widget registry" "$(cat "$MQS/modules/ii/background/widgets/WidgetsRegistry.qml")" '"widgetId": "friday"'
+contains "Material: the desktop widget obeys the switch desktop-widgets" "$(cat "$MQS/modules/friday/FridayDeskWidget.qml")" 'FridayFeatures.on("desktop-widgets")'
+contains "Material: a fresh desktop starts with FRIDAY's widget" "$(cat "$MQS/modules/ii/background/widgets/WidgetStateManager.qml")" '"widgetId": "friday"'
+if grep -q 'function tourBegin' "$MQS/modules/friday/FridayHost.qml"; then fail "Material: the host still turns the tour into notifications"; else pass "Material: the tour is a card (no notification fallback in the host)"; fi
+contains "Material: the tour card is loaded while the tour runs" "$(cat "$MQS/modules/friday/FridayHost.qml")" 'component: FridayTourCard'
+# Pet, widget and tour files import nothing of FRIDAY Shell's.
+if grep -qE '^import qs\.(common|components|link)$' "$MQS"/modules/friday/Friday{Pet,PetWindow,PetPick,TourCard,DeskWidget}.qml; then fail "Material: a FRIDAY file imports FRIDAY Shell's modules"; else pass "Material: pet, widget and tour card import only Material's modules and the link"; fi
 
 echo "FRIDAY Shell is the default desktop"
 FSH="$REPO_ROOT/packaging/linux/shell"

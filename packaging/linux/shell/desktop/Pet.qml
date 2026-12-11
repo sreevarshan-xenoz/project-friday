@@ -9,6 +9,7 @@ import Quickshell.Wayland
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // The desktop pet (shell.json "pet": "cookie" and the others; "off" hides it;
 // switch: desktop-pet). A small creature in the bottom-right corner that

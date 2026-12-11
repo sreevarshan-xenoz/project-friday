@@ -2,7 +2,6 @@ pragma Singleton
 
 import QtQuick
 import Quickshell
-import Quickshell.Io
 import Quickshell.Hyprland
 
 // Which drawer is open, and on which screen. At most one drawer is open at a
@@ -11,6 +10,8 @@ import Quickshell.Hyprland
 // IPC (`qs -p /usr/share/friday/shell ipc call shell <fn>`, or `friday shell <fn>`):
 //   toggle <drawer>   friday | control | calendar | launcher | session
 //   open <drawer>, close
+// The `shell` target itself is ShellBus (the FRIDAY link); LinkAdapter points
+// it here.
 Singleton {
   id: root
 
@@ -43,11 +44,4 @@ Singleton {
       open(name, s);
   }
   function isOpen(name, screenName) { return root.drawer === name && root.screen === screenName; }
-
-  IpcHandler {
-    target: "shell"
-    function toggle(drawer: string): void { root.toggle(drawer); }
-    function open(drawer: string): void { root.open(drawer); }
-    function close(): void { root.close(); }
-  }
 }

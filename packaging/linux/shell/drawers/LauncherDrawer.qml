@@ -6,6 +6,7 @@ import Quickshell.Widgets
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // Find an app, one of FRIDAY's quick commands or a file, or hand the words to
 // FRIDAY. Type to filter, arrows to move, Enter to launch. The last row is

@@ -381,7 +381,7 @@ pacstrap_with_retry /mnt base linux linux-firmware intel-ucode amd-ucode sudo zs
   jq socat fzf bc wtype fastfetch starship playerctl brightnessctl pavucontrol polkit-kde-agent \
   matugen hypridle hyprlock fuzzel cliphist imagemagick libqalculate hyprsunset hyprpaper swaybg bubblewrap fd poppler \
   qt6-5compat qt6-imageformats qt6-multimedia qt6-multimedia-ffmpeg qt6-virtualkeyboard qt6-quicktimeline qt6-svg qt6-wayland \
-  qt6-positioning ttf-material-symbols-variable \
+  qt6-positioning ttf-material-symbols-variable qt6-sensors python-pillow papirus-icon-theme \
   kirigami kdialog syntax-highlighting chromium libnotify niri xwayland-satellite \
   udiskie inotify-tools xdg-terminal-exec nautilus hyprpicker power-profiles-daemon \
   bluez bluez-utils sof-firmware alsa-utils noto-fonts-emoji wireless-regdb less \

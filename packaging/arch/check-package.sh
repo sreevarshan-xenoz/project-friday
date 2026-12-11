@@ -22,7 +22,7 @@ for f in usr/bin/friday usr/bin/friday-linux-daemon usr/bin/friday-ctl \
   usr/share/friday/hyprland/bootstrap.lua usr/share/friday/hyprland/defaults.lua usr/share/friday/hyprland/friday.lua usr/share/friday/niri/friday.kdl \
   usr/share/licenses/friday-git/LICENSE usr/share/licenses/friday-git/NOTICE usr/share/licenses/friday-git/agent-desktop-LICENSE \
   usr/lib/friday/agent-desktop usr/lib/friday/agent-desktop-linux-clipboard-owner \
-  usr/share/friday/shell/shell.qml usr/share/friday/shell/services/Friday.qml \
+  usr/share/friday/shell/shell.qml usr/share/friday/shell/link/Friday.qml usr/share/friday/material/quickshell/modules/friday/link/Friday.qml \
   usr/share/friday/helper/friday-os-helper.service \
   usr/share/friday/helper/org.friday.Helper1.service \
   usr/share/friday/helper/org.friday.Helper1.conf \
@@ -51,6 +51,16 @@ pkgd=$(grep -c '^usr/share/friday/shell/.*\.png$' <<<"$files")
 src=$(cd "$(dirname "$0")/../linux/hyprland" && find . -maxdepth 1 -name '*.lua' | wc -l)
 pkgd=$(grep -c '^usr/share/friday/hyprland/.*\.lua$' <<<"$files")
 [[ "$src" -eq "$pkgd" ]] && ok "Hyprland Lua: $pkgd files" || bad "Hyprland Lua: $pkgd of $src files packaged"
+
+# FRIDAY Material: every QML file of the vendored tree is in the package, with its
+# colour config, window rules and licence.
+src=$(cd "$(dirname "$0")/../linux/material/quickshell" && find . -name '*.qml' | wc -l)
+pkgd=$(grep -c '^usr/share/friday/material/quickshell/.*\.qml$' <<<"$files")
+[[ "$src" -eq "$pkgd" ]] && ok "FRIDAY Material: $pkgd QML files" || bad "FRIDAY Material: $pkgd of $src QML files packaged"
+for f in usr/share/friday/material/quickshell/shell.qml usr/share/friday/material/hypr/rules.lua \
+  usr/share/friday/material/matugen/friday.toml usr/share/licenses/friday-git/material-GPL-3.0; do
+  grep -qx "$f" <<<"$files" && ok "$f" || bad "missing $f"
+done
 
 if command -v namcap >/dev/null; then
   echo "namcap"

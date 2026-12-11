@@ -1,0 +1,34 @@
+# FRIDAY Material: the colour files only. FRIDAY's launcher points the shell's
+# colour scripts here (FRIDAY_MATUGEN_CONFIG) instead of at the person's own
+# ~/.config/matugen, so a wallpaper change writes the shell's palette under
+# ~/.local/state/quickshell and touches nothing else. ii-p3drovfx's full
+# config.toml, next to this file, also rewrites GTK, Hyprland, fuzzel, Vesktop
+# and Kvantum files in the home folder; it is not used.
+[config]
+version_check = false
+
+# Harmonized accent hues (blended toward the wallpaper source), as in config.toml.
+[config.custom_colors]
+code_red = "#E53935"
+code_orange = "#FB8C00"
+code_yellow = "#FDD835"
+code_green = "#43A047"
+code_cyan = "#00ACC1"
+code_blue = "#1E88E5"
+code_magenta = "#AB47BC"
+
+[templates.m3colors]
+input_path = '/usr/share/friday/material/matugen/templates/colors.json'
+output_path = '~/.local/state/quickshell/user/generated/colors.json'
+
+[templates.kde_colors]
+input_path = '/usr/share/friday/material/matugen/templates/kde/color.txt'
+output_path = '~/.local/state/quickshell/user/generated/color.txt'
+
+[templates.wallpaper]
+input_path = '/usr/share/friday/material/matugen/templates/wallpaper.txt'
+output_path = '~/.local/state/quickshell/user/generated/wallpaper/path.txt'
+
+[templates.vscode]
+input_path = '/usr/share/friday/material/matugen/templates/vscode/ii-material-you.json'
+output_path = '~/.local/state/quickshell/user/generated/vscode/theme.json'

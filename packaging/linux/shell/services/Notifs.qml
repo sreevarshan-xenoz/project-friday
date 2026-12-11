@@ -12,7 +12,9 @@ import Quickshell.Services.Notifications
 // `popups` is what is on screen now; `list` is the history kept until
 // dismissed. Do-not-disturb holds back popups except critical ones.
 //
-// IPC target `notifications`: dismissOne, dismissAll, invokeLast, toggleDnd, setDnd <true|false>, isDnd.
+// IPC target `notifications` (dismissOne, dismissAll, invokeLast, toggleDnd,
+// setDnd <true|false>, isDnd) is NotificationsBus (the FRIDAY link); LinkAdapter
+// points it here.
 Singleton {
   id: root
 
@@ -39,21 +41,14 @@ Singleton {
     return all.length > 0 ? all[all.length - 1] : null;
   }
 
-  IpcHandler {
-    target: "notifications"
-    function dismissOne(): void { const n = root.newest(); if (n) root.dismiss(n); }
-    function dismissAll(): void { root.clearAll(); }
-    function invokeLast(): void {
-      const n = root.newest();
-      if (!n)
-        return;
-      const a = n.actions.find(x => x.identifier === "default") || n.actions[0];
-      if (a)
-        a.invoke();
-    }
-    function toggleDnd(): void { root.dnd = !root.dnd; }
-    function setDnd(on: bool): void { root.dnd = on; }
-    function isDnd(): string { return root.dnd ? "true" : "false"; }
+  function dismissNewest() { const n = root.newest(); if (n) root.dismiss(n); }
+  function invokeNewest() {
+    const n = root.newest();
+    if (!n)
+      return;
+    const a = n.actions.find(x => x.identifier === "default") || n.actions[0];
+    if (a)
+      a.invoke();
   }
 
   NotificationServer {
