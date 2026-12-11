@@ -94,6 +94,7 @@ pet-progress not on Windows yet
 pet-etiquette not on Windows yet
 pet-life not on Windows yet
 pet-living not on Windows yet
+pet-ring not on Windows yet
 pet-packs not on Windows yet
 pet-reactions not on Windows yet
 pet-speech not on Windows yet
@@ -154,3 +155,4 @@ wrap-up-question not on Windows yet
 wrong-button in the tray list only (no Linux switch row yet)
 slack-reads not on Windows yet (the Slack reads, grants, guard and rate-limit handling are portable Rust, but the `friday chat` wrapper, the hidden token prompt and the keyring (secret-tool) are Linux only)
 discord-reads not on Windows yet (the Discord reads, grants, guard and rate-limit handling are portable Rust, but the `friday chat` wrapper, the hidden token prompt and the keyring (secret-tool) are Linux only)
+recall-meaning not on Windows yet (screen recall itself is Linux only for now)

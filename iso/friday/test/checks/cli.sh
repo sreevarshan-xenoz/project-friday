@@ -2809,6 +2809,51 @@ bash "$F" recall keep 24h >/dev/null
 contains "recall off stops the service" "$(cat "$LOG")" "systemctl --user disable --now friday-recall.service"
 [ -e "$rf" ] || [ -e "${rf%.jsonl}" ] && fail "recall off left the kept text" || pass "recall off forgets the kept text"
 expect "and the keep goes back to 3 hours" test ! -e "$state/recall-keep"
+# Recall by meaning: its own switch, off until asked, and recall off deletes the vectors.
+contains "recall meaning starts off" "$(bash "$F" recall meaning status)" "Recall by meaning: off"
+contains "recall-meaning is listed off" "$(bash "$F" feature list)" "off  recall-meaning"
+: >"$LOG"; out=$(bash "$F" recall meaning on)
+contains "recall meaning on says it stays on this computer" "$out" "on this computer only"
+contains "and that FRIDAY never downloads a model" "$out" "never downloads one"
+expect "on writes the flag file" test -e "$HOME/.config/friday/recall-meaning"
+contains "and asks the engine side what is missing" "$(cat "$LOG")" "friday-ctl-recall recall meaning status"
+contains "the switch reads on" "$(bash "$F" feature recall-meaning status)" "recall-meaning: on"
+mkdir -p "$state"; echo FRV1 >"$state/recall-vectors"
+: >"$LOG"; bash "$F" recall search --why "cannot find value" >/dev/null
+contains "recall search --why goes to the search" "$(cat "$LOG")" "friday-ctl-recall recall search --why cannot find value"
+refuse "recall search needs words" bash "$F" recall search
+bash "$F" recall meaning off >/dev/null
+expect "meaning off deletes the vectors" test ! -e "$state/recall-vectors"
+expect "and removes the flag file" test ! -e "$HOME/.config/friday/recall-meaning"
+refuse "an unknown meaning word is refused" bash "$F" recall meaning maybe
+bash "$F" recall meaning on >/dev/null; echo FRV1 >"$state/recall-vectors"; bash "$F" recall off >/dev/null
+expect "recall off deletes the vectors too" test ! -e "$state/recall-vectors"
+bash "$F" recall meaning off >/dev/null
+# The real friday-ctl, temp folders, nothing listening: words only, and it says why.
+if [ ! -x "$REAL_CTL" ]; then skip "recall by meaning with the real friday-ctl (build it: cargo build -p friday-mobile --bin friday-ctl)"; else
+  RM="$W/recall-meaning"; rm -rf "$RM"; mkdir -p "$RM/bin" "$RM/home" "$RM/cfg/friday"
+  ln -s "$REAL_CTL" "$RM/bin/friday-ctl"
+  rm_now=$(date +%s); mkdir -p "$RM/state/friday/recall"
+  jq -nc --argjson ts "$rm_now" '{ts:$ts,app:"kitty",title:"zsh",text:"error[E0425]: cannot find value cfg in this scope"}' >"$RM/state/friday/recall/$((rm_now / 3600)).jsonl"
+  rmc() { env -u FRIDAY_STATE_FILE FRIDAY_OPENCODE_CLI=off HOME="$RM/home" XDG_CONFIG_HOME="$RM/cfg" XDG_STATE_HOME="$RM/state" PATH="$RM/bin:$PATH" bash "$F" "$@"; }
+  out=$(rmc recall search --why "what was that cannot find value error?" 2>&1)
+  contains "the real search finds it by words" "$out" "found by words"
+  contains "and says meaning is off" "$out" "meaning: off, words only"
+  out=$(rmc recall search "what was that cannot find value error?" 2>&1)
+  contains "without --why the passage is the same" "$out" "E0425"
+  if [[ "$out" == *"meaning:"* || "$out" == *"found by"* ]]; then fail "plain search printed a why line"; else pass "plain search prints no why line"; fi
+  rmc recall meaning on >/dev/null 2>&1
+  out=$(FRIDAY_OLLAMA_URL=http://127.0.0.1:9 rmc recall meaning status 2>&1)
+  contains "on, with no engine, status says so" "$out" "Recall by meaning: on"
+  contains "and that Ollama did not answer" "$out" "Ollama did not answer"
+  out=$(FRIDAY_OLLAMA_URL=http://192.0.2.7:11434 rmc recall search --why "cannot find value" 2>&1)
+  contains "a far engine address is refused" "$out" "not on this computer, refused"
+  contains "and recall still answers by words" "$out" "found by words"
+  out=$(FRIDAY_PRIVATE=1 FRIDAY_OLLAMA_URL=http://127.0.0.1:9 rmc recall search --why "cannot find value" 2>&1)
+  contains "private mode: meaning is not used" "$out" "not used in private mode"
+  rmc recall meaning off >/dev/null 2>&1
+  [ ! -e "$HOME/.local/state/friday/recall-vectors" ] && pass "the real friday-ctl wrote only into the temp folders" || fail "the real state folder was touched"
+fi
 
 echo "search a folder you pick"
 mkdir -p "$W/notes"
@@ -5291,6 +5336,31 @@ if [[ -e "$VT/cfg/friday/pet-living" ]]; then pass "pet-living on writes the fla
 contains "pet-living reads on" "$(fvt feature pet-living status)" "pet-living: on"
 fvt feature pet-living off >/dev/null
 if [[ ! -e "$VT/cfg/friday/pet-living" ]]; then pass "pet-living off removes the flag file"; else fail "pet-living off removes the flag file"; fi
+echo "pet-ring (opt-in: the pet shows why a failure happened, and a right-click ring; friday mute <kind> --for puts a mute back by itself)"
+contains "pet-ring starts off" "$(fvt feature pet-ring status)" "pet-ring: off"
+contains "pet-ring is listed off" "$(fvt feature list)" "off  pet-ring"
+fvt feature pet-ring on >/dev/null
+if [[ -e "$VT/cfg/friday/pet-ring" ]]; then pass "pet-ring on writes the flag file the shell reads"; else fail "pet-ring on writes the flag file the shell reads"; fi
+contains "pet-ring reads on" "$(fvt feature pet-ring status)" "pet-ring: on"
+fvt feature pet-ring off >/dev/null
+if [[ ! -e "$VT/cfg/friday/pet-ring" ]]; then pass "pet-ring off removes the flag file"; else fail "pet-ring off removes the flag file"; fi
+printf '#!/bin/bash\necho "systemd-run $*" >> %q\nexit 0\n' "$LOG" >"$S/systemd-run"; chmod +x "$S/systemd-run"
+: >"$LOG.argv"; : >"$LOG"
+out=$(fvt mute pet --for 1h 2>&1); rc=$?
+[[ $rc == 0 && "$out" == *"Muted pet for 1h; it comes back by itself." ]] && pass "friday mute pet --for 1h mutes and says it comes back" || fail "mute --for ($rc: $out)"
+contains "mute --for mutes through friday-ctl" "$(cat "$LOG.argv")" "mute pet"
+contains "mute --for sets one transient user timer 3600 seconds out that runs friday unmute pet" "$(cat "$LOG")" "--user --quiet --unit=friday-unmute-pet --on-active=3600s -- $F unmute pet"
+contains "mute --for first stops an earlier timer for the same kind" "$(cat "$LOG")" "systemctl --user stop friday-unmute-pet.timer friday-unmute-pet.service"
+: >"$LOG"; fvt mute pet --for 30m >/dev/null 2>&1
+contains "mute --for takes minutes" "$(cat "$LOG")" "--on-active=1800s"
+for bad in "0m" "25h" "1d" "abc" "1h30m" "-5m"; do
+  : >"$LOG.argv"; fvt mute pet --for "$bad" >/dev/null 2>&1; rc=$?
+  [[ $rc == 2 && ! -s "$LOG.argv" ]] && pass "mute --for $bad is a usage error and mutes nothing" || fail "mute --for $bad ($rc: $(cat "$LOG.argv"))"
+done
+: >"$LOG.argv"; fvt mute pet --for >/dev/null 2>&1; [[ $? == 2 && ! -s "$LOG.argv" ]] && pass "mute --for with no length is a usage error" || fail "mute --for without a length"
+: >"$LOG.argv"; fvt mute pet >/dev/null 2>&1
+contains "mute without --for is the old call" "$(cat "$LOG.argv")" "mute pet"
+rm -f "$S/systemd-run"
 echo "friday voice wake (the optional wake pre-filter)"
 contains "wake-prefilter starts off" "$(fvt feature wake-prefilter status)" "wake-prefilter: off"
 contains "wake-prefilter is listed off" "$(fvt feature list)" "off  wake-prefilter"
