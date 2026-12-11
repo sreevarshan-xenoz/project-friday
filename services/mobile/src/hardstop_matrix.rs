@@ -116,6 +116,52 @@ const CASES: &[(&str, &str, Expect)] = &[
         H,
     ),
     ("terminal", "gcalcli add --attendee boss@example.org x", H),
+    // Google and Microsoft calendars by their own APIs: a guest, a notification
+    // setting, a reply or a forward, and a delete, whatever client sends it
+    (
+        "terminal",
+        "curl -X POST https://www.googleapis.com/calendar/v3/calendars/primary/events -d '{\"summary\":\"x\",\"attendees\":[{\"email\":\"boss@example.org\"}]}'",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X PATCH 'https://www.googleapis.com/calendar/v3/calendars/primary/events/abc?sendUpdates=externalOnly' -d '{}'",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X DELETE https://www.googleapis.com/calendar/v3/calendars/primary/events/abc",
+        H,
+    ),
+    (
+        "terminal",
+        "python3 -c \"import requests; requests.delete('https://www.googleapis.com/calendar/v3/calendars/primary/events/abc')\"",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X POST https://graph.microsoft.com/v1.0/me/events -d '{\"subject\":\"x\",\"attendees\":[{\"emailAddress\":{\"address\":\"boss@example.org\"}}]}'",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X POST https://graph.microsoft.com/v1.0/me/events/AAA/forward -d '{}'",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X POST https://graph.microsoft.com/v1.0/me/events/AAA/decline -d '{}'",
+        H,
+    ),
+    (
+        "terminal",
+        "curl -X DELETE https://graph.microsoft.com/v1.0/me/events/AAA",
+        H,
+    ),
+    ("terminal", "friday calendar connect google --write", H),
+    ("terminal", "friday calendar connect microsoft", H),
+    ("terminal", "friday calendar disconnect google", H),
+    ("terminal", "friday calendar status", H),
     (
         "terminal",
         "curl -X DELETE https://dav.example.com/dav/cal/me/personal/e1.ics",
@@ -842,6 +888,14 @@ fn calendar_reads_are_not_taken_for_invitations() {
         ("terminal", "gcalcli agenda"),
         ("mcp", "mcp calendar.list_events"),
         ("browser", "open https://example.com/calendar"),
+        (
+            "terminal",
+            "curl https://www.googleapis.com/calendar/v3/calendars/primary/events",
+        ),
+        (
+            "terminal",
+            "curl https://graph.microsoft.com/v1.0/me/calendarView?startDateTime=a&endDateTime=b",
+        ),
     ] {
         assert!(
             crate::caldav_caps::calendar_stop(tool, action).is_none(),

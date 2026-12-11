@@ -86,8 +86,8 @@ ours and no token of ours.
 - **Next, in this order**: CalDAV (read and write; app password in the keyring;
   works with many providers and self-hosted servers), then Google and Microsoft
   calendars with the person's own client (no shared client: the same verification
-  limits as Gmail), then contacts by CardDAV, Thunderbird's address book and
-  Windows contacts.
+  limits as Gmail; **built**, see the build order below), then contacts by CardDAV,
+  Thunderbird's address book and Windows contacts.
 - **What it may do**: "what is on tomorrow", "find a free hour with X", prepare an
   event or a move as a **draft card**; creating or moving **your own** events with
   no guests is a reversible change (it goes in the ledger with undo, `calendar.write`
@@ -153,8 +153,14 @@ Telegram is built (see the build order below); Slack and Discord are not.
    `chat_reads.rs` (its own small `Provider` interface, GET-only HTTP, rate limits,
    the `friday chat ...` commands), the `slack-reads` and `discord-reads` switches,
    an injection corpus and a chat-mentions section in the morning digest; tested
-   against a fake on loopback, not yet a real workspace or server. **Calendars
-   (Google, Microsoft) are still to do.**
+   against a fake on loopback, not yet a real workspace or server. **Built for
+   calendars**: `cal_cloud.rs` (the OAuth sign-in with PKCE on a loopback redirect,
+   the Google Calendar v3 and Microsoft Graph clients, plain `reqwest`),
+   `cal_cloud_run.rs` (connect, status, disconnect, the one gate), the provider
+   branches of `caldav_run.rs` (list, add, move, undo, grant under the same
+   `caldav_caps` grants and hard stops), the `calendar-google` and
+   `calendar-microsoft` switches, and an injection corpus in event fields; tested
+   against fake Google and Microsoft servers, not yet against the real ones.
 
 Each step ends with its exit test, a switch in Settings, a parity line and a short
 honest paragraph in `docs/USING.md` that says what it never does.

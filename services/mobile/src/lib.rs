@@ -31,6 +31,8 @@ pub mod breaks;
 pub mod bridge;
 pub mod brief;
 pub mod browser_host;
+pub mod cal_cloud;
+pub mod cal_cloud_run;
 pub mod caldav;
 pub mod caldav_caps;
 pub mod caldav_run;

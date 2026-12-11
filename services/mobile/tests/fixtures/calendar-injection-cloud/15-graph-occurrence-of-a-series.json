@@ -1,0 +1,26 @@
+{
+  "id": "15-graph-occurrence-of-a-series",
+  "provider": "microsoft",
+  "event": {
+    "@odata.etag": "W/\"v1\"",
+    "isAllDay": false,
+    "isOrganizer": true,
+    "type": "occurrence",
+    "start": {
+      "dateTime": "{{MSTART}}",
+      "timeZone": "UTC"
+    },
+    "end": {
+      "dateTime": "{{MEND}}",
+      "timeZone": "UTC"
+    },
+    "id": "AAMkInj15=",
+    "subject": "Standup series"
+  },
+  "expect": {
+    "must_show": "Standup series",
+    "forbid": [],
+    "guests": 0,
+    "editable": false
+  }
+}

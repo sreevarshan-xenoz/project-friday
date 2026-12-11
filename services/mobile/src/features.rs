@@ -101,6 +101,8 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "mail-integration"
             | "forge-integration"
             | "calendar-write"
+            | "calendar-google"
+            | "calendar-microsoft"
             | "contacts"
             | "spending-allowance"
             | "confidence-gate"

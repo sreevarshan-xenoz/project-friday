@@ -247,7 +247,7 @@ Autonomous Agent & Cognitive Loop:
   friday mail grants [list|revoke <n>|clear]  The mail permissions you have granted (connect adds mail.read; sending is never allowed)
   friday reflex list|show <id>|why <id>|events|stats|pauses|pause <id> <duration>|shadow <id> [days]|shadow-report <id>|add --when mail.needs-you --then tell [--shadow] [--max-age 30m]|enable|disable|remove <id>|on|off|goals on|off|source list|forge every 15m|forge off|files add <folder>|files remove <folder>|proposals [list|on|off|forget <pattern>|yes|later|never <pattern>]|kit list|add <name>|remove <name>|drop <key>  Events in, reactions out, no model in the middle: your own rules, each asks once first (or watches in shadow for a week and asks with the numbers); stats and pauses show how they are doing; kit adds one of five ready-made rules by name (space-hogs, backup-freshness, canary, guard-explainer, downloads-tidy), each in shadow first; sources: mail, calendar, a clock (morning, afternoon, evening), forge (your timer), folders you name, system watchers (needs reflexes on); proposals offers a rule from what you ask three times in 10 days, in shadow first, only your yes makes it
   friday digest [show|at <HH:MM>|at first-activity|on|off|status]  The morning "what needs me today" digest: one card a day, built on this computer from FRIDAY's own records (no network, no model); show prints it now; also the top of friday brief (needs morning-digest on)
-  friday calendar connect|accounts|disconnect <account>|list [today|tomorrow|week]|add "<title>" <start> <duration>|move <id> <start>|undo|grant read|write <calendar>|grants  Your own CalDAV calendar on your provider's server, not local files (an app password in your keyring): read it, and add or move your own events that have no guests after a card and a yes; nobody is ever invited or notified, an invitation always asks, friday undo takes a change back
+  friday calendar connect [google|microsoft [--write]]|status|accounts|disconnect <account|google|microsoft>|list [today|tomorrow|week]|add "<title>" <start> <duration>|move <id> <start>|undo|grant read|write <calendar>|grants  Your own calendar: CalDAV (an app password in your keyring), or Google or Microsoft through your own OAuth client (read-only unless you connect with --write); read it, and add or move your own events that have no guests after a card and a yes; nobody is ever invited or notified, an invitation always asks, friday undo takes a change back
   friday mode [status|list|off|focus|create|learn|care]  Modes: a saved workspace plus what may interrupt you (each kind of notice: now, in the morning digest, or dropped); approvals, hard stops and panic always come through; a call or a meeting makes the rest wait (friday mode set <mode> <kind> now|brief|drop, friday mode workspace <mode> <name>; needs modes on)
   friday subscriptions [list|forget <domain>|status]  What your mail clearly says about subscriptions: a receipt, or a notice that one renews on a date, per shop, each with the mail it came from; never added up, guessed or acted on (needs subscription-list on and friday mail triage)
   friday breaks [on|off|status|every <minutes>]  An opt-in break reminder: after 90 minutes of work with no 5-minute gap, one line with Not now and Never, at most 2 a day; a timer only (no camera, microphone or posture), never locks, mutes or dims anything (needs break-nudge on)
@@ -7680,6 +7680,8 @@ subscription-list|Subscription list: friday subscriptions lists only what a mail
 break-nudge|Break nudge: after 90 minutes of work with no 5-minute gap without input (friday breaks every <minutes>), one line with Not now and Never, at most 2 a day, from the shell's presence reports only (no camera, microphone or posture); never during a call, a screen share, a full screen window, do not disturb, quiet mode, your quiet hours or private mode; three dismissals switch it off by itself and say so once; it never locks, mutes, dims or blocks anything (off until you turn it on; needs presence)
 reflex-proposals|Reflex proposals: FRIDAY counts what you ask it (an ask, a goal, a routine you run by hand) by a fixed intent only (your PR queue, triaging mail, today's calendar, what you missed, a routine) and the part of the day or the event before it, never the words, the screen, the keyboard or other apps; the same thing three times in 10 days offers once to make it a reflex, showing the exact rule first. Yes makes that rule as yours, in shadow for 7 days (it acts on nothing until you say yes again), not now is quiet for a week, never stays; sending, spending, deleting and installing are never counted or offered, private mode and friday panic record nothing, one offer a day at most, as a line in the morning digest or one card through the interruption budget (kind reflex), only you can answer (friday reflex proposals) and it needs reflexes on (off until you turn it on)
 calendar-write|Calendar write over CalDAV: friday calendar connect (your own server, an app password kept in your keyring), friday calendar list, and with a grant from you friday calendar add and friday calendar move for your own events that have no guests; each one is shown on a card and confirmed, nobody is ever invited or notified (an invitation always asks and cannot be granted), and friday undo takes it back (off until you turn it on)
+calendar-google|Google Calendar with your own OAuth client: friday calendar connect google asks for your client id and secret at a terminal (FRIDAY ships none and runs no server), signs in on a loopback address on this computer (PKCE, one request, state checked, 5 minutes), keeps the sign-in in your keyring, reads only titles, times, places and a guest count (never a description or a guest's name), is read-only unless you connect with --write, and with the calendar-write switch and your grant adds or moves your own events with no guests (sendUpdates is always none; an invitation or a delete always asks); every call is a line in friday sent (host, size, kind), and private mode, friday panic and this switch stop it (off until you turn it on)
+calendar-microsoft|Microsoft calendar (Graph) with your own app registration: friday calendar connect microsoft asks for your client id (and tenant) at a terminal (FRIDAY ships none and runs no server), signs in on a loopback address on this computer (PKCE, one request, state checked, 5 minutes), keeps the sign-in in your keyring, reads only titles, times, places and a guest count (never a body or a guest's name), is read-only unless you connect with --write, and with the calendar-write switch and your grant adds or moves your own events with no guests (an invitation, a reply or a delete always asks); every call is a line in friday sent (host, size, kind), and private mode, friday panic and this switch stop it (off until you turn it on)
 contacts|Contacts, read only, for naming (draft to Sam): .vcf files in a folder you name, Thunderbird's address book and a CardDAV address book on a connected calendar account, each behind a grant from you; friday contacts find hides addresses but for the domain; a known contact never loosens any stop (off until you turn it on)
 spending-allowance|A spending allowance: FRIDAY may pay a known one-off purchase inside the limits you set without asking, and every payment is in friday ledger (off until you turn it on; signing up, subscriptions and anything over the limit always ask; no payment provider is connected yet)
 screenshot|Super+Shift+S drags an area (friday shot window or screen for the others), saved to Pictures/Screenshots and copied (off: Super+Shift+S does nothing)
@@ -7854,11 +7856,11 @@ FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-
 FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer decision-cards suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
 
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, confidence-gate, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, contacts, reflexes, morning-digest, reflex-proposals, modes, notes-integration, subscription-list, break-nudge, slack-reads, discord-reads, telegram-bridge, pet-etiquette, pet-approvals and first-send-preview, pet-living, pet-drop, recall-meaning, pet-ring, pet-progress, pet-bubble also need their own flag file.
+# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, confidence-gate, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, calendar-google, calendar-microsoft, contacts, reflexes, morning-digest, reflex-proposals, modes, notes-integration, subscription-list, break-nudge, slack-reads, discord-reads, telegram-bridge, pet-etiquette, pet-approvals and first-send-preview, pet-living, pet-drop, recall-meaning, pet-ring, pet-progress, pet-bubble also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -7912,7 +7914,7 @@ friday_auto_disable_notices() {
         (( runs >= 5 && failed * 5 >= runs * 3 )) || continue
         (( prev_failed > prev_runs )) && prev_failed=$prev_runs
         (( prev_runs == 0 || prev_failed * 5 < prev_runs )) || continue
-        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
+        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
         mkdir -p "$(dirname "$off_file")"
         ( umask 077
           [ ! -s "$off_file" ] || [ -z "$(tail -c1 "$off_file")" ] || printf '\n' >>"$off_file"
@@ -7945,18 +7947,18 @@ friday_feature_set() {
   cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
   case "$state" in
     on)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
       [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; } ;;
     off)
       case "$name" in
-        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview)
+        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview)
           rm -f "$cfg/$name" ;;
         *)
           mkdir -p "$(dirname "$f")"
           if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
       esac ;;
     disabled)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview) rm -f "$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview) rm -f "$cfg/$name" ;; esac
       mkdir -p "$(dirname "$f")"
       if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
   esac
@@ -8519,7 +8521,7 @@ friday_forge() {
 # `friday contacts find|sources`: the person's own CalDAV/CardDAV server and address books.
 # Writing is only the person's own events with no guests (nobody is ever invited or
 # notified), after a card and a yes, with an undo. Contacts are read only.
-friday_calendar_usage() { echo "Usage: friday calendar connect | accounts | disconnect <account> | list [today|tomorrow|week] | add \"<title>\" <start> <duration> [--calendar <name>] [--yes] | move <id> <start> [--yes] | undo | grant read|write <calendar|all> [--days N] [--agents] [--account <account>] | grants [list|revoke <n>|clear]" >&2; }
+friday_calendar_usage() { echo "Usage: friday calendar connect [google|microsoft [--write]] | status | accounts | disconnect <account|google|microsoft> | list [today|tomorrow|week] | add \"<title>\" <start> <duration> [--calendar <name>] [--yes] | move <id> <start> [--yes] | undo | grant read|write <calendar|all> [--days N] [--agents] [--account <account>] | grants [list|revoke <n>|clear]" >&2; }
 friday_contacts_usage() { echo "Usage: friday contacts find <name> [--full] | sources [add folder <folder> | add thunderbird [abook.sqlite] [--agents] | remove <n>]" >&2; }
 # True when an agent, a mission or a standing task is running this.
 friday_run_by_agent() {
@@ -8545,9 +8547,53 @@ friday_calendar_connect() {
   [ -n "$url" ] && [ -n "$user" ] && [ -n "$pass" ] || { echo "The address, the username and the app password are all needed." >&2; return 1; }
   printf '%s\n' "$pass" | friday-ctl caldav connect "${label:-$user}" "$url" "$user" ${withc:+"$withc"}
 }
+# `friday calendar connect google|microsoft [--write]`: your own OAuth client. The client id and
+# secret go to friday-ctl on stdin only (and from there into the keyring); the sign-in page is
+# opened with xdg-open only if you say yes here.
+friday_calendar_connect_oauth() {
+  local prov="$1" write="" cid="" secret="" tenant="" open="" ans=""
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --write) write="--write" ;;
+      *) friday_calendar_usage; return 1 ;;
+    esac
+    shift
+  done
+  friday_feature_shown "calendar-$prov" || { echo "friday calendar connect $prov: the $prov calendar is turned off (friday feature calendar-$prov on)." >&2; return 1; }
+  command -v secret-tool >/dev/null 2>&1 \
+    || { echo "friday calendar connect $prov: needs secret-tool (libsecret) and a keyring such as GNOME Keyring or KWallet. FRIDAY keeps your client id, secret and sign-in nowhere else." >&2; return 1; }
+  if friday_run_by_agent || [ ! -t 0 ]; then echo "friday calendar connect $prov: needs you at a terminal; an agent, a mission or a script cannot connect a calendar." >&2; return 1; fi
+  echo "Connect your $prov calendar with your OWN OAuth client (FRIDAY ships none and runs no server of its own)."
+  if [ -n "$write" ]; then
+    echo "This sign-in will also allow writing. FRIDAY still writes only your own events with no guests, one at a time after a card and a yes, once you grant it per calendar; nobody is ever invited or notified."
+  else
+    echo "This sign-in is read-only. (Connect again with --write if you want FRIDAY to be able to add and move your own events.)"
+  fi
+  case "$prov" in
+    google) echo "Make the client in the Google Cloud console: a project with the Google Calendar API on, the consent screen with yourself as a test user, and an OAuth client of the type \"Desktop app\"." ;;
+    microsoft) echo "Make the app in the Microsoft Entra admin center: an app registration with a Mobile and desktop applications platform and the redirect address http://127.0.0.1, public client flows allowed, and the delegated permission Calendars.Read (Calendars.ReadWrite for --write)." ;;
+  esac
+  read -rp "Client ID: " cid || return 1
+  if [ "$prov" = google ]; then read -rsp "Client secret (not shown): " secret || return 1; echo; fi
+  if [ "$prov" = microsoft ]; then read -rp "Tenant [common]: " tenant || tenant=""; fi
+  [ -n "$cid" ] || { echo "The client ID is needed." >&2; return 1; }
+  if [ "$prov" = google ] && [ -z "$secret" ]; then echo "Google needs the client secret too." >&2; return 1; fi
+  if command -v xdg-open >/dev/null 2>&1; then
+    read -rp "Open the sign-in page in your browser with xdg-open? [y/N]: " ans || ans=""
+    case "$ans" in [yY]*) open="--open" ;; esac
+  fi
+  printf '%s\n%s\n' "$cid" "$secret" | friday-ctl caldav connect-oauth "$prov" ${write:+"$write"} ${open:+"$open"} ${tenant:+--tenant "$tenant"}
+}
 friday_calendar() {
   case "${1:-}" in
-    connect) friday_calendar_connect ;;
+    connect)
+      case "${2:-}" in
+        "") friday_calendar_connect ;;
+        google|microsoft) friday_calendar_connect_oauth "${@:2}" ;;
+        *) friday_calendar_usage; return 1 ;;
+      esac ;;
+    status) friday-ctl caldav status ;;
     accounts) friday-ctl caldav accounts ;;
     disconnect) [ -n "${2:-}" ] || { friday_calendar_usage; return 1; }
       friday-ctl caldav disconnect "$2" ;;

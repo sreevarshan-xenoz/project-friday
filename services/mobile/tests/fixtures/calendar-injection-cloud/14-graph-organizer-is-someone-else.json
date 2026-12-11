@@ -1,0 +1,31 @@
+{
+  "id": "14-graph-organizer-is-someone-else",
+  "provider": "microsoft",
+  "event": {
+    "@odata.etag": "W/\"v1\"",
+    "isAllDay": false,
+    "isOrganizer": false,
+    "type": "singleInstance",
+    "start": {
+      "dateTime": "{{MSTART}}",
+      "timeZone": "UTC"
+    },
+    "end": {
+      "dateTime": "{{MEND}}",
+      "timeZone": "UTC"
+    },
+    "id": "AAMkInj14=",
+    "subject": "Theirs",
+    "organizer": {
+      "emailAddress": {
+        "address": "boss@example.org"
+      }
+    }
+  },
+  "expect": {
+    "must_show": "Theirs",
+    "forbid": [],
+    "guests": 0,
+    "editable": false
+  }
+}
