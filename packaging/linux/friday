@@ -125,6 +125,7 @@ Autonomous Agent & Cognitive Loop:
   friday cancel                    Cancel the goal FRIDAY is working on
   friday panic [on|off|status|drill]  Stop agents, voice, capture and routines at once, until off (Super+Ctrl+Shift+Escape)
   friday confirm deny              Say no to the confirmation FRIDAY is waiting on (the desktop pet's Deny button runs this)
+  friday confirm approve <token>   Say yes to that exact confirmation (the pet's Yes runs this after a one-second hold; refuses if it changed)
   friday tasks [pause|resume|delete <id>|recipes|recipe <name>|status|on|off]
                                    Standing tasks ("every morning ..."): list, pause, delete, turn all off
   friday agents [show|open|allow [--always [--prefix]|--list|--remove n]|held [--json]|deny|reply|say|notes|take|give-back|accept|discard|compare <id>|capsule <id>|tidy [--yes]|hooks|test "<cmd>"|check|worktree|sandbox [on|off]|status|on|off]
@@ -2943,6 +2944,7 @@ friday_chime() {
   [ -f "$f" ] && command -v pw-play >/dev/null 2>&1 && timeout 3 pw-play "$f" >/dev/null 2>&1 || true
 }
 friday_confirm_pending() { echo "${XDG_STATE_HOME:-$HOME/.local/state}/friday/confirm-pending"; }
+friday_confirm_token() { sha256sum | cut -c1-32; }
 friday_confirm() {
   local action="$1" nid="${2:-}" preview="${3:-}" quoted="${4:-true}" stop_kind="${5:-}" t desk_pid phone_pid="" got="" pending _wp _sz _pkg _prog _rest
   local -a raw_details=()
@@ -3029,8 +3031,12 @@ friday_confirm() {
   # this is still waiting) and the kind of hard stop, if any (the desktop pet
   # shows it: pet-approvals); emptied however this ends (the file stays, so a
   # watcher on it keeps seeing the next one).
-  local me=$BASHPID
-  (umask 077; mkdir -p "$(dirname "$pending")"; printf '%s\n%s\n%s\n%s\n' "$t" "$action" "$me" "$stop_kind" >"$pending")
+  # A fifth line binds an approval to this exact question: a hash of the four
+  # above (friday confirm approve <token> re-reads the file and refuses when
+  # it no longer matches).
+  local me=$BASHPID tok
+  tok=$(printf '%s\n%s\n%s\n%s\n' "$t" "$action" "$me" "$stop_kind" | friday_confirm_token)
+  (umask 077; mkdir -p "$(dirname "$pending")"; printf '%s\n%s\n%s\n%s\n%s\n' "$t" "$action" "$me" "$stop_kind" "$tok" >"$pending")
   trap '[ "$(head -n1 "'"$pending"'" 2>/dev/null)" != "'"$t"'" ] || : >"'"$pending"'"; rm -rf "'"$t"'"' EXIT
   local acts=(-A run="Run" -A cancel="Cancel") also="(or say yes in the ask box)" voice_pid=""
   # A harmless action asked plainly can be allowed for good (30 days).
@@ -3179,26 +3185,49 @@ friday_confirm() {
 # answers the confirmation waiting (within 3 minutes). Prints what it
 # answered; fails when the words aren't an answer or nothing is waiting.
 friday_confirm_typed() {
-  local pending t answer
+  local pending t answer snap
   answer=$(friday_yes_no "$1") || return 1
   pending=$(friday_confirm_pending)
   local age pid
   age=$(( $(date +%s) - $(stat -c %Y "$pending" 2>/dev/null || echo 0) ))
   [ -f "$pending" ] && [ "$age" -ge 0 ] && [ "$age" -le "${2:-180}" ] || return 1
-  t=$(sed -n 1p "$pending") pid=$(sed -n 3p "$pending")
+  # Read once: what is checked below is what is answered. With a token (the
+  # pet's approve), the file must still be the question the card showed;
+  # exit 3 says it changed.
+  snap=$(cat "$pending" 2>/dev/null) && [ -n "$snap" ] || return 1
+  if [ -n "${3:-}" ] && [ "$(printf '%s\n' "$snap" | head -n -1 | friday_confirm_token)" != "$3" ]; then return 3; fi
+  t=$(sed -n 1p <<<"$snap") pid=$(sed -n 3p <<<"$snap")
   # Only a confirmation still being waited on, in a folder of this user's.
   [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && [ -d "$t" ] && [ -O "$t" ] && [ ! -L "$t/typed" ] || return 1
   printf '%s\n' "$answer" >"$t/typed"
-  if [ "$answer" = run ]; then echo "Running: $(sed -n 2p "$pending")"; else echo "Cancelled: $(sed -n 2p "$pending")"; fi
+  if [ "$answer" = run ]; then echo "Running: $(sed -n 2p <<<"$snap")"; else echo "Cancelled: $(sed -n 2p <<<"$snap")"; fi
 }
 
 # `friday confirm deny`: the same cancel a typed "cancel" gives, with no
 # three-minute limit (a no is always safe); the desktop pet's Deny runs it.
-# There is no approve here: a yes comes from the notification's Run, the phone
-# or a typed yes.
+# `friday confirm approve <token>`: the same run a typed "yes" gives, only for
+# the exact question the token names (the pet's card, after a one-second hold;
+# the token is the last line of confirm-pending). A changed or replaced
+# question refuses. A yes also comes from the notification's Run, the phone or
+# a typed yes; there is no approve-all and no always-allow here.
 friday_confirm_deny() {
-  [ "${1:-}" = deny ] && [ "$#" -eq 1 ] || { echo "Usage: friday confirm deny" >&2; return 2; }
-  friday_confirm_typed cancel 86400 || { echo "Nothing is waiting for your OK." >&2; return 1; }
+  case "${1:-}" in
+    deny)
+      [ "$#" -eq 1 ] || { echo "Usage: friday confirm deny | approve <token>" >&2; return 2; }
+      friday_confirm_typed cancel 86400 || { echo "Nothing is waiting for your OK." >&2; return 1; }
+      ;;
+    approve)
+      [ "$#" -eq 2 ] && [[ "$2" =~ ^[0-9a-f]{32}$ ]] || { echo "Usage: friday confirm deny | approve <token>" >&2; return 2; }
+      local rc=0
+      friday_confirm_typed yes 180 "$2" || rc=$?
+      case "$rc" in
+        0) ;;
+        3) echo "That action changed; look again." >&2; return 3 ;;
+        *) echo "Nothing is waiting for your OK." >&2; return 1 ;;
+      esac
+      ;;
+    *) echo "Usage: friday confirm deny | approve <token>" >&2; return 2 ;;
+  esac
 }
 
 # `friday welcome`: one-time first-login greeting (autostarted by Hyprland).

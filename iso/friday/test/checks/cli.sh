@@ -4090,7 +4090,7 @@ contains "phone on asks first and declining changes nothing" "$(printf 'n\n' | P
 rm -f "$CS/pocketdesk"
 # A confirmation goes to the screen and, with a paired phone set to answer, the
 # phone too: the first answer wins; no answer is a cancel.
-eval "$(sed -n '/^friday_confirm_pending() {/p;/^friday_phone_app() {/,/^}/p;/^friday_confirm() {/,/^}/p' "$F")"
+eval "$(sed -n '/^friday_confirm_pending() {/p;/^friday_confirm_token() {/p;/^friday_phone_app() {/,/^}/p;/^friday_confirm() {/,/^}/p' "$F")"
 cat >"$CS/notify-send" <<'EOF2'
 #!/bin/sh
 # NS_ANSWER after NS_DELAY seconds, as a clicked action prints its key.
@@ -4170,7 +4170,37 @@ bash "$F" confirm deny >/dev/null 2>&1; wait
 [[ -f "$CP" && ! -s "$CP" && "$(stat -c %i "$CP")" == "$ino" ]] && pass "pet-approvals: the pending file is emptied in place when it ends (the watch survives)" || fail "pet-approvals: the pending file was removed or replaced"
 bash "$F" confirm deny >/dev/null 2>&1 && fail "pet-approvals: deny with nothing waiting succeeds" || pass "pet-approvals: deny with nothing waiting fails (the pet drops the card)"
 contains "pet-approvals: deny says nothing is waiting" "$(bash "$F" confirm deny 2>&1)" "Nothing is waiting for your OK"
-bash "$F" confirm approve >/dev/null 2>&1 && fail "pet-approvals: friday confirm approve exists" || pass "pet-approvals: there is no approve command (the pet only denies)"
+# pet-approvals PR 3: approve is bound to the exact question by a token (the
+# file's last line), goes through the typed-yes path, and refuses when it changed.
+(NS_ANSWER= NS_DELAY=8 PD_ANSWER=none PATH="$CS:$PATH" friday_confirm "git push origin main" "" "" true send >"$W/conf.out") &
+sleep 1
+tokA=$(sed -n 5p "$CP")
+[[ "$tokA" =~ ^[0-9a-f]{32}$ && "$(wc -l <"$CP")" == 5 ]] && pass "pet-approvals: the pending file ends in a 32-hex token that binds an approval to that question" || fail "pet-approvals: no token ($(cat "$CP" 2>&1 | tr '\n' '|'))"
+[[ "$tokA" == "$(head -n 4 "$CP" | sha256sum | cut -c1-32)" ]] && pass "pet-approvals: the token is a hash of the folder, action, waiter and kind" || fail "pet-approvals: token is not the hash of the four lines"
+bash "$F" confirm approve >/dev/null 2>&1; [[ $? == 2 ]] && pass "pet-approvals: approve with no token is a usage error" || fail "pet-approvals: approve without a token"
+bash "$F" confirm approve not-a-token >/dev/null 2>&1; [[ $? == 2 ]] && pass "pet-approvals: approve with a malformed token is a usage error" || fail "pet-approvals: approve with junk"
+bad=$(bash "$F" confirm approve 0123456789abcdef0123456789abcdef 2>&1); rc=$?
+[[ $rc == 3 && "$bad" == *"That action changed; look again."* ]] && pass "pet-approvals: a wrong token refuses (\"That action changed; look again.\", exit 3)" || fail "pet-approvals: wrong token ($rc: $bad)"
+[[ ! -e "$(sed -n 1p "$CP")/typed" ]] && pass "pet-approvals: a refused approve answers nothing (the waiter still waits)" || fail "pet-approvals: a wrong token still answered"
+kill -0 "$(sed -n 3p "$CP")" 2>/dev/null && pass "pet-approvals: the question is still waiting after a refusal" || fail "pet-approvals: the waiter is gone"
+bash "$F" confirm approve "$tokA" "$tokA" >/dev/null 2>&1; [[ $? == 2 ]] && pass "pet-approvals: approve takes exactly one token" || fail "pet-approvals: approve with two tokens"
+ok=$(bash "$F" confirm approve "$tokA" 2>&1); rc=$?
+[[ $rc == 0 && "$ok" == "Running: git push origin main" ]] && pass "pet-approvals: approve with the right token runs the same path a typed yes does" || fail "pet-approvals: approve ($rc: $ok)"
+wait
+[[ "$(cat "$W/conf.out")" == run ]] && pass "pet-approvals: the waiting confirmation answers run" || fail "pet-approvals: it did not run ($(cat "$W/conf.out"))"
+# A replaced question: the first card's token must not approve the second.
+(NS_ANSWER= NS_DELAY=8 PD_ANSWER=none PATH="$CS:$PATH" friday_confirm "git push origin dev" "" "" true send >"$W/conf.out") &
+sleep 1
+bash "$F" confirm approve "$tokA" >/dev/null 2>&1; [[ $? == 3 ]] && pass "pet-approvals: an old token does not approve a replaced question" || fail "pet-approvals: an old token approved the new question"
+tokB=$(sed -n 5p "$CP")
+[[ -n "$tokB" && "$tokB" != "$tokA" ]] && pass "pet-approvals: a new question has a new token" || fail "pet-approvals: same token for another question"
+kill "$(sed -n 3p "$CP")" 2>/dev/null; wait
+bash "$F" confirm approve "$tokB" >/dev/null 2>&1; [[ $? == 1 ]] && pass "pet-approvals: approve with nothing waiting fails (a dead waiter or an emptied file)" || fail "pet-approvals: approve with nothing waiting"
+contains "pet-approvals: approve says nothing is waiting" "$(bash "$F" confirm approve "$tokB" 2>&1)" "Nothing is waiting for your OK"
+(NS_ANSWER= NS_DELAY=8 PD_ANSWER=none PATH="$CS:$PATH" friday_confirm "git push origin main" "" "" true send >"$W/conf.out") &
+sleep 1
+bash "$F" confirm deny >/dev/null 2>&1; wait
+[[ "$(cat "$W/conf.out")" == cancel ]] && pass "pet-approvals: deny still cancels beside approve" || fail "pet-approvals: deny after the approve tests"
 (NS_ANSWER= NS_DELAY=4 PD_ANSWER=none PATH="$CS:$PATH" friday_confirm "rm -rf /tmp/x" "" "" true >"$W/conf.out") &
 sleep 1; [[ "$(sed -n 4p "$CP")" == delete ]] && pass "pet-approvals: the kind is worked out from the action when the daemon gave none" || fail "pet-approvals: no kind for rm ($(sed -n 4p "$CP"))"
 wait
@@ -5215,7 +5245,7 @@ if [[ -e "$VT/cfg/friday/pet-etiquette" ]]; then pass "pet-etiquette on writes t
 contains "pet-etiquette reads on" "$(fvt feature pet-etiquette status)" "pet-etiquette: on"
 fvt feature pet-etiquette off >/dev/null
 if [[ ! -e "$VT/cfg/friday/pet-etiquette" ]]; then pass "pet-etiquette off removes the flag file"; else fail "pet-etiquette off removes the flag file"; fi
-echo "pet-approvals (opt-in: the desktop pet holds a pending confirmation and can only deny it)"
+echo "pet-approvals (opt-in: the desktop pet holds a pending confirmation; Deny, or Yes after a one-second hold)"
 contains "pet-approvals starts off" "$(fvt feature pet-approvals status)" "pet-approvals: off"
 contains "pet-approvals is listed off" "$(fvt feature list)" "off  pet-approvals"
 fvt feature pet-approvals on >/dev/null
