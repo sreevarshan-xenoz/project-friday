@@ -235,7 +235,7 @@ sleep 2; grim "$W/friday-settings-permissions.png" 2>/dev/null || true
 printf '%s\n' '[{"ts":1700000000,"agent":"Claude Code","folder":"/w/site","command":"sudo apt install jq","why":"runs a command as another user","keys":false,"never":false}]' >"$W/held.json"
 timeout 10 qs -p "$FS" ipc call settings open Agents >/dev/null 2>&1 || true
 sleep 3; grim "$W/friday-settings-agents.png" 2>/dev/null || true
-for p in Home AI Permissions Privacy Agents Appearance Memory Activity Health; do
+for p in Home AI Permissions Privacy Agents Reflexes Appearance Memory Activity Health; do
   timeout 10 qs -p "$FS" ipc call settings open "$p" >/dev/null 2>&1 || true
   sleep 0.5
   [[ "$(timeout 10 qs -p "$FS" ipc call settings page 2>/dev/null)" == "$p" ]] || fail "FRIDAY Settings page $p did not open"

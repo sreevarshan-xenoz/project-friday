@@ -278,6 +278,11 @@ if [[ "\$*" == *"--confirm"* ]]; then
   printf '{\n "outcome": "completed",\n "result": "Confirmed and done."\n}\n'
   exit 0
 fi
+if [[ "\$*" == *firstsend* ]]; then
+  echo '{"accepted":true}'
+  printf '{\n "outcome": "failed",\n "error": "Confirm to run: first request to api.example.com (opencode)",\n "needs_confirmation": {\n   "tool": "first-send",\n   "action": "first request to api.example.com (opencode)",\n   "preview": "POST https://api.example.com/v1/chat/completions\\\\nauthorization: Bearer ****WXYZ",\n   "quoted": true\n }\n}\n'
+  exit 3
+fi
 if [[ "\$*" == *gated* ]]; then
   echo '{"accepted":true}'
   act="\${GATED_ACTION:-git status}"
@@ -1151,6 +1156,13 @@ else
   contains "the address is hidden but for the domain" "$cc_out" "***@example.com"
   case "$cc_out" in *"sam@example.com"*|*"555 0100"*) fail "the address or phone showed without --full" ;; *) pass "no address or phone without --full" ;; esac
   contains "--full shows the address" "$(run_cc contacts find sam --full 2>&1)" "sam@example.com"
+  contains "no provider host is remembered on a fresh HOME" "$(run_cc privacy providers 2>&1)" "No provider host has been allowed yet."
+  contains "first-send-preview shows as off" "$(run_cc privacy providers 2>&1)" "first-send-preview: off"
+  printf '{"hosts":[{"provider":"opencode","host":"api.example.com","first_seen":"2026-12-10T08:00:00+00:00"}]}\n' >"$CC/state/friday/first-send-hosts.json"
+  contains "a remembered host is listed with its first day" "$(run_cc privacy providers list 2>&1)" "api.example.com  opencode  since 2026-12-10"
+  contains "a pipe cannot forget a host" "$(run_cc privacy providers forget api.example.com 2>&1)" "Only you can do this"
+  grep -q api.example.com "$CC/state/friday/first-send-hosts.json" && pass "and the host is still remembered" || fail "a pipe forgot a host"
+  rm -f "$CC/state/friday/first-send-hosts.json"
   contains "an add with nothing connected says so" "$(run_cc caldav add Lunch "2026-12-22 12:00" 1h 2>&1)" "No calendar account is connected"
   contains "an invitation cannot be granted" "$(run_cc caldav grant invite all 2>&1)" "cannot be granted"
   [ -z "$(ls "$CC/state/friday" 2>/dev/null)" ] && pass "nothing was written to the state folder" || fail "state folder has: $(ls "$CC/state/friday")"
@@ -1226,11 +1238,11 @@ refuse "reflex refuses an unknown word" bash "$F" reflex bogus
 refuse "reflex show needs an id" bash "$F" reflex show
 refuse "reflex goals needs on or off" bash "$F" reflex goals maybe
 echo "reflex sources (forge on your own timer, folders you name; the stub friday-ctl records the words)"
-for w in "source:source list" "source list:source list" "source forge every 15m:source forge every 15m" "source forge off:source forge off" "source files add /tmp/example-downloads:source files add /tmp/example-downloads" "source files remove downloads:source files remove downloads"; do
+for w in "source:source list" "source list:source list" "source list --json:source list --json" "source forge every 15m:source forge every 15m" "source forge off:source forge off" "source files add /tmp/example-downloads:source files add /tmp/example-downloads" "source files remove downloads:source files remove downloads"; do
   : >"$LOG.argv"; bash "$F" reflex ${w%%:*} >/dev/null 2>&1
   contains "reflex ${w%%:*} reaches friday-ctl" "$(cat "$LOG.argv")" "reflex ${w#*:}"
 done
-for bad in "source bogus" "source forge" "source forge every" "source forge every 15m extra" "source forge off now" "source files" "source files add" "source files remove" "source list extra" "source files wipe x"; do
+for bad in "source bogus" "source forge" "source forge every" "source forge every 15m extra" "source forge off now" "source files" "source files add" "source files remove" "source list extra" "source list --json extra" "source files wipe x"; do
   refuse "reflex $bad is refused by the wrapper" bash "$F" reflex $bad
 done
 contains "the reflex usage names the sources" "$(bash "$F" reflex bogus 2>&1)" "source list|forge every"
@@ -1239,7 +1251,7 @@ contains "reflex is in the help" "$(bash "$F" help 2>&1)" "friday reflex list"
 contains "the reflex usage names add and goals" "$(bash "$F" reflex bogus 2>&1)" "goals on|off"
 contains "the mute help names the reflex kind" "$(bash "$F" help 2>&1)" "routine-offer, reflex"
 echo "reflex trust (shadow, stats, pauses, how old; the stub friday-ctl records the words)"
-for w in "stats" "pauses" "pause r1 2h" "shadow r1" "shadow r1 14" "shadow-report r1" "add --when mail.needs-you --then tell --shadow --max-age 30m"; do
+for w in "stats" "stats --json" "list --json" "pauses" "pause r1 2h" "shadow r1" "shadow r1 14" "shadow-report r1" "add --when mail.needs-you --then tell --shadow --max-age 30m"; do
   : >"$LOG.argv"; bash "$F" reflex $w >/dev/null 2>&1
   contains "reflex $w reaches friday-ctl" "$(cat "$LOG.argv")" "reflex $w"
 done
@@ -1268,6 +1280,14 @@ if [ ! -x "$REAL_CTL" ]; then skip "reflex trust with the real friday-ctl (build
   contains "stats lists a shadow rule" "$out" "shadow"
   contains "and an on rule" "$out" "on "
   contains "stats explains accepted" "$out" "accepted = yes answers"
+  out=$(frt reflex list --json 2>&1)
+  contains "list --json has both rules" "$(jq -r '[.rules[].id] | join(",")' <<<"$out")" "w,p"
+  contains "list --json spells out the time left in shadow" "$(jq -r '.rules[0].state_text' <<<"$out")" "shadow, "
+  contains "list --json says the switches" "$(jq -r '[.on, .goals, .stopped] | map(tostring) | join(",")' <<<"$out")" "false,false,false"
+  contains "list --json says what a rule does" "$(jq -r '.rules[1] | .when + "|" + .then + "|" + .level' <<<"$out")" "mail bill|tell you|auto"
+  contains "stats --json has the rules and a review list" "$(frt reflex stats --json | jq -r '(.rules | length | tostring) + " " + (.review | type)')" "2 array"
+  contains "source list --json has the forge and the folders" "$(frt reflex source list --json | jq -r '(.folders | length | tostring) + " " + (.forge_every_minutes | tostring)')" "0 null"
+  refuse "list --json takes no more words" frt reflex list --json extra
   out=$(frt reflex pause p 2h 2>&1); contains "pause says it turns itself back on" "$out" "turns itself back on"
   out=$(frt reflex pauses 2>&1)
   contains "pauses lists the paused rule with the time left" "$out" "p  paused, "
@@ -1403,11 +1423,11 @@ fi
 echo "reflex starter kit (five ready-made reflexes added by name; the stub friday-ctl records the words)"
 : >"$LOG.argv"; bash "$F" reflex kit >/dev/null 2>&1
 contains "kit alone lists" "$(cat "$LOG.argv")" "reflex kit list"
-for w in "list" "add space-hogs" "add space-hogs --now" "add backup-freshness --path /tmp/example-backups --max-age 7d" "add canary --in /tmp/example-docs --files 2 --freeze" "add guard-explainer" "add downloads-tidy --folder /tmp/example-downloads" "remove canary"; do
+for w in "list" "add space-hogs" "add space-hogs --now" "add backup-freshness --path /tmp/example-backups --max-age 7d" "add canary --in /tmp/example-docs --files 2 --freeze" "add guard-explainer" "add downloads-tidy --folder /tmp/example-downloads" "add waiting-on --days 3" "add meeting-prep" "add open-loops" "add bill-dates" "add ci-red-triage --repo /tmp/example-repo --repo /tmp/example-repo2" "remove canary" "drop held-0123456789ab"; do
   : >"$LOG.argv"; bash "$F" reflex kit $w >/dev/null 2>&1
   contains "reflex kit $w reaches friday-ctl" "$(cat "$LOG.argv")" "reflex kit $w"
 done
-for bad in "bogus" "add" "remove" "remove a b" "list now"; do
+for bad in "bogus" "add" "remove" "remove a b" "list now" "drop" "drop a b"; do
   refuse "reflex kit $bad is refused by the wrapper" bash "$F" reflex kit $bad
 done
 contains "the reflex usage names the kit" "$(bash "$F" reflex bogus 2>&1)" "kit list|add <name> [--now]"
@@ -1417,16 +1437,23 @@ if [ ! -x "$REAL_CTL" ]; then skip "the reflex kit with the real friday-ctl (bui
   ln -s "$REAL_CTL" "$KT/bin/friday-ctl"
   fkt() { env -u FRIDAY_STATE_FILE -u FRIDAY_REFLEX -u FRIDAY_AGENT -u FRIDAY_MISSION HOME="$KT/home" XDG_CONFIG_HOME="$KT/cfg" XDG_STATE_HOME="$KT/state" PATH="$KT/bin:$PATH" bash "$F" "$@"; }
   out=$(fkt reflex kit list 2>&1)
-  for n in space-hogs backup-freshness canary guard-explainer downloads-tidy; do
+  for n in space-hogs backup-freshness canary guard-explainer downloads-tidy waiting-on meeting-prep open-loops bill-dates ci-red-triage; do
     contains "the kit lists $n, not added" "$out" "$n  [not added]"
   done
   contains "and says what each never does" "$out" "never: deletes anything"
+  contains "waiting-on says why and what it never does" "$out" "A question you sent that nobody answered is easy to forget"
+  contains "waiting-on never shows a card of its own" "$out" "shows a card or notice of its own"
+  contains "meeting-prep never joins or replies" "$out" "never: joins, accepts, declines or replies to anything"
+  contains "open-loops never closes anything" "$out" "never: closes, answers, sends or deletes any of them"
+  contains "bill-dates never pays" "$out" "never: pays anything (spending always asks)"
+  contains "ci-red-triage never touches your checkout" "$out" "never: touches your working checkout"
   contains "and that it starts in shadow" "$out" "starts in shadow for 7 days"
   mkdir -p "$KT/home/Documents"
-  for w in "add space-hogs" "add canary --in $KT/home/Documents" "add downloads-tidy --folder $KT/home/Documents" "add backup-freshness" "add guard-explainer"; do
+  for w in "add space-hogs" "add canary --in $KT/home/Documents" "add downloads-tidy --folder $KT/home/Documents" "add backup-freshness" "add guard-explainer" "add waiting-on" "add meeting-prep" "add open-loops" "add bill-dates" "add ci-red-triage --repo $KT/home/Documents"; do
     out=$(fkt reflex kit $w 2>&1 </dev/null) && fail "reflex kit $w worked without a terminal" || contains "reflex kit $w needs a person at a terminal" "$out" "needs you at a terminal"
   done
   out=$(fkt reflex kit remove space-hogs 2>&1 </dev/null) && fail "kit remove worked without a terminal" || contains "kit remove needs a person at a terminal" "$out" "needs you at a terminal"
+  out=$(fkt reflex kit drop held-0123456789ab 2>&1 </dev/null) && fail "kit drop worked without a terminal" || contains "kit drop needs a person at a terminal" "$out" "needs you at a terminal"
   [ ! -e "$KT/cfg/friday/reflexes.json" ] && [ -z "$(ls -A "$KT/home/Documents")" ] && pass "and nothing was changed: no rule, no decoy file" || fail "the kit changed something without a terminal"
   refuse "an unknown kit name is refused" fkt reflex kit add nope
   [ ! -e "$HOME/.local/state/friday/reflex-state.json" ] && [ ! -e "$HOME/.config/friday/reflexes.json" ] && pass "the real friday-ctl wrote only into the temp folders" || fail "the real state or config folder was touched"
@@ -3512,6 +3539,42 @@ contains "ask-all says it asks before every action" "$(bash "$F" autonomy ask-al
 grep -qx 'FRIDAY_AUTONOMY=ask-all' "$HOME/.config/friday/friday.env" && pass "the daemon gets FRIDAY_AUTONOMY" || fail "FRIDAY_AUTONOMY not in friday.env"
 bash "$F" autonomy ask-risky >/dev/null
 
+echo "first-send preview (the first request to a new AI provider host)"
+contains "first-send-preview is off by default" "$(bash "$F" feature first-send-preview status 2>&1)" "first-send-preview: off"
+contains "friday privacy providers is in the help" "$(bash "$F" help 2>&1)" "friday privacy providers"
+: >"$LOG.argv"; bash "$F" privacy providers >/dev/null 2>&1
+contains "privacy providers reaches friday-ctl" "$(cat "$LOG.argv")" "privacy providers"
+: >"$LOG.argv"; bash "$F" privacy providers forget api.example.com >/dev/null 2>&1
+contains "privacy providers forget passes the host" "$(cat "$LOG.argv")" "privacy providers forget api.example.com"
+refuse "privacy needs a subcommand" bash "$F" privacy
+refuse "privacy providers forget needs a host" bash "$F" privacy providers forget
+refuse "privacy providers takes no other word" bash "$F" privacy providers wipe
+bash "$F" feature first-send-preview on >/dev/null
+[ -e "$HOME/.config/friday/first-send-preview" ] && pass "first-send-preview on makes its flag file" || fail "first-send-preview on: no flag file"
+bash "$F" feature first-send-preview off >/dev/null
+[ ! -e "$HOME/.config/friday/first-send-preview" ] && pass "first-send-preview off removes it" || fail "first-send-preview off: flag file stayed"
+# Asked from the desktop: the card carries the exact request, and Run asks again with the yes.
+: >"$LOG"; bash "$F" ask "firstsend question"; sleep 0.4
+contains "the card names the host" "$(cat "$LOG")" "first request to api.example.com (opencode)"
+contains "the card shows the request" "$(cat "$LOG")" "POST https://api.example.com/v1/chat/completions"
+contains "the card shows the key by its last four only" "$(cat "$LOG")" "Bearer ****WXYZ"
+contains "Run asks again with the yes" "$(cat "$LOG")" "friday-ctl-confirm"
+# At a terminal: the request is printed and a plain y/N answers it.
+if command -v script >/dev/null 2>&1; then
+  ask_tty() { printf '%s\n' "$1" | script -qec "bash '$F' ask firstsend question" /dev/null 2>&1 || true; }
+  : >"$LOG"; ty=$(ask_tty y)
+  contains "at a terminal the request is shown" "$ty" "POST https://api.example.com/v1/chat/completions"
+  contains "at a terminal it asks y/N" "$ty" "[y/N]"
+  contains "y sends it (the ask is made again with the yes)" "$(cat "$LOG")" "friday-ctl-confirm"
+  : >"$LOG"; ty=$(ask_tty n)
+  contains "n says nothing was sent" "$ty" "Not sent: nothing left this computer."
+  if grep -q "friday-ctl-confirm" "$LOG"; then fail "n still sent it"; else pass "n sends nothing"; fi
+  : >"$LOG"; ty=$(printf 'y\n' | FRIDAY_AGENT=1 script -qec "bash '$F' ask firstsend question" /dev/null 2>&1 || true)
+  if grep -qF "[y/N]" <<<"$ty"; then fail "an agent was asked y/N at its terminal"; else pass "an agent is never asked y/N"; fi
+else
+  skip "first-send at a terminal (needs script)"
+fi
+
 echo "panic"
 PB="$W/panic-bin"; mkdir -p "$PB"
 # pkill stubbed: the checks must not stop a real listen on this computer.
@@ -4072,7 +4135,7 @@ contains "phone on asks first and declining changes nothing" "$(printf 'n\n' | P
 rm -f "$CS/pocketdesk"
 # A confirmation goes to the screen and, with a paired phone set to answer, the
 # phone too: the first answer wins; no answer is a cancel.
-eval "$(sed -n '/^friday_confirm_pending() {/p;/^friday_phone_app() {/,/^}/p;/^friday_confirm() {/,/^}/p' "$F")"
+eval "$(sed -n '/^friday_confirm_pending() {/p;/^friday_confirm_token() {/p;/^friday_phone_app() {/,/^}/p;/^friday_confirm() {/,/^}/p' "$F")"
 cat >"$CS/notify-send" <<'EOF2'
 #!/bin/sh
 # NS_ANSWER after NS_DELAY seconds, as a clicked action prints its key.
@@ -4137,7 +4200,58 @@ sleep 1; said=$(bash "$F" ask "yes" 2>&1; cat "$LOG" | tail -n 3); wait
 (NS_ANSWER= NS_DELAY=8 PD_ANSWER=none conf >"$W/conf.out") &
 sleep 1; bash "$F" ask "no thanks" >/dev/null 2>&1; bash "$F" ask "cancel" >/dev/null 2>&1; wait
 [[ "$(cat "$W/conf.out")" == cancel ]] && pass "confirm: \"cancel\" in the ask box cancels" || fail "confirm: typed cancel"
-[ ! -e "$HOME/.local/state/friday/confirm-pending" ] && pass "confirm: nothing is left waiting" || fail "confirm-pending left behind"
+[ ! -s "$HOME/.local/state/friday/confirm-pending" ] && pass "confirm: nothing is left waiting" || fail "confirm-pending left behind"
+# The desktop pet (pet-approvals) watches that file: it holds the wait folder, the
+# action as given, who waits and the kind of hard stop; it is emptied (never
+# removed, so a watch on it keeps working) when the question ends.
+CP="$HOME/.local/state/friday/confirm-pending"
+(NS_ANSWER= NS_DELAY=6 PD_ANSWER=none PATH="$CS:$PATH" friday_confirm "git push origin main" "" "" true send >"$W/conf.out") &
+sleep 1
+[[ "$(sed -n 2p "$CP")" == "git push origin main" && "$(sed -n 4p "$CP")" == send && "$(sed -n 3p "$CP")" =~ ^[0-9]+$ && -d "$(sed -n 1p "$CP")" ]] \
+  && pass "pet-approvals: a pending confirmation shows its folder, exact action, waiter and hard-stop kind" || fail "pet-approvals: the pending file ($(cat "$CP" 2>&1 | tr '\n' '|'))"
+cp -p "$CP" "$W/pending.keep"; ino=$(stat -c %i "$CP")
+bash "$F" confirm deny >/dev/null 2>&1; wait
+[[ "$(cat "$W/conf.out")" == cancel ]] && pass "pet-approvals: friday confirm deny cancels the waiting confirmation" || fail "pet-approvals: deny ($(cat "$W/conf.out"))"
+[[ -f "$CP" && ! -s "$CP" && "$(stat -c %i "$CP")" == "$ino" ]] && pass "pet-approvals: the pending file is emptied in place when it ends (the watch survives)" || fail "pet-approvals: the pending file was removed or replaced"
+bash "$F" confirm deny >/dev/null 2>&1 && fail "pet-approvals: deny with nothing waiting succeeds" || pass "pet-approvals: deny with nothing waiting fails (the pet drops the card)"
+contains "pet-approvals: deny says nothing is waiting" "$(bash "$F" confirm deny 2>&1)" "Nothing is waiting for your OK"
+# pet-approvals PR 3: approve is bound to the exact question by a token (the
+# file's last line), goes through the typed-yes path, and refuses when it changed.
+(NS_ANSWER= NS_DELAY=8 PD_ANSWER=none PATH="$CS:$PATH" friday_confirm "git push origin main" "" "" true send >"$W/conf.out") &
+sleep 1
+tokA=$(sed -n 5p "$CP")
+[[ "$tokA" =~ ^[0-9a-f]{32}$ && "$(wc -l <"$CP")" == 5 ]] && pass "pet-approvals: the pending file ends in a 32-hex token that binds an approval to that question" || fail "pet-approvals: no token ($(cat "$CP" 2>&1 | tr '\n' '|'))"
+[[ "$tokA" == "$(head -n 4 "$CP" | sha256sum | cut -c1-32)" ]] && pass "pet-approvals: the token is a hash of the folder, action, waiter and kind" || fail "pet-approvals: token is not the hash of the four lines"
+bash "$F" confirm approve >/dev/null 2>&1; [[ $? == 2 ]] && pass "pet-approvals: approve with no token is a usage error" || fail "pet-approvals: approve without a token"
+bash "$F" confirm approve not-a-token >/dev/null 2>&1; [[ $? == 2 ]] && pass "pet-approvals: approve with a malformed token is a usage error" || fail "pet-approvals: approve with junk"
+bad=$(bash "$F" confirm approve 0123456789abcdef0123456789abcdef 2>&1); rc=$?
+[[ $rc == 3 && "$bad" == *"That action changed; look again."* ]] && pass "pet-approvals: a wrong token refuses (\"That action changed; look again.\", exit 3)" || fail "pet-approvals: wrong token ($rc: $bad)"
+[[ ! -e "$(sed -n 1p "$CP")/typed" ]] && pass "pet-approvals: a refused approve answers nothing (the waiter still waits)" || fail "pet-approvals: a wrong token still answered"
+kill -0 "$(sed -n 3p "$CP")" 2>/dev/null && pass "pet-approvals: the question is still waiting after a refusal" || fail "pet-approvals: the waiter is gone"
+bash "$F" confirm approve "$tokA" "$tokA" >/dev/null 2>&1; [[ $? == 2 ]] && pass "pet-approvals: approve takes exactly one token" || fail "pet-approvals: approve with two tokens"
+ok=$(bash "$F" confirm approve "$tokA" 2>&1); rc=$?
+[[ $rc == 0 && "$ok" == "Running: git push origin main" ]] && pass "pet-approvals: approve with the right token runs the same path a typed yes does" || fail "pet-approvals: approve ($rc: $ok)"
+wait
+[[ "$(cat "$W/conf.out")" == run ]] && pass "pet-approvals: the waiting confirmation answers run" || fail "pet-approvals: it did not run ($(cat "$W/conf.out"))"
+# A replaced question: the first card's token must not approve the second.
+(NS_ANSWER= NS_DELAY=8 PD_ANSWER=none PATH="$CS:$PATH" friday_confirm "git push origin dev" "" "" true send >"$W/conf.out") &
+sleep 1
+bash "$F" confirm approve "$tokA" >/dev/null 2>&1; [[ $? == 3 ]] && pass "pet-approvals: an old token does not approve a replaced question" || fail "pet-approvals: an old token approved the new question"
+tokB=$(sed -n 5p "$CP")
+[[ -n "$tokB" && "$tokB" != "$tokA" ]] && pass "pet-approvals: a new question has a new token" || fail "pet-approvals: same token for another question"
+kill "$(sed -n 3p "$CP")" 2>/dev/null; wait
+bash "$F" confirm approve "$tokB" >/dev/null 2>&1; [[ $? == 1 ]] && pass "pet-approvals: approve with nothing waiting fails (a dead waiter or an emptied file)" || fail "pet-approvals: approve with nothing waiting"
+contains "pet-approvals: approve says nothing is waiting" "$(bash "$F" confirm approve "$tokB" 2>&1)" "Nothing is waiting for your OK"
+(NS_ANSWER= NS_DELAY=8 PD_ANSWER=none PATH="$CS:$PATH" friday_confirm "git push origin main" "" "" true send >"$W/conf.out") &
+sleep 1
+bash "$F" confirm deny >/dev/null 2>&1; wait
+[[ "$(cat "$W/conf.out")" == cancel ]] && pass "pet-approvals: deny still cancels beside approve" || fail "pet-approvals: deny after the approve tests"
+(NS_ANSWER= NS_DELAY=4 PD_ANSWER=none PATH="$CS:$PATH" friday_confirm "rm -rf /tmp/x" "" "" true >"$W/conf.out") &
+sleep 1; [[ "$(sed -n 4p "$CP")" == delete ]] && pass "pet-approvals: the kind is worked out from the action when the daemon gave none" || fail "pet-approvals: no kind for rm ($(sed -n 4p "$CP"))"
+wait
+(NS_ANSWER= NS_DELAY=4 PD_ANSWER=none PATH="$CS:$PATH" friday_confirm "git status" "" "" true >"$W/conf.out") &
+sleep 1; [[ -z "$(sed -n 4p "$CP")" && "$(sed -n 2p "$CP")" == "git status" ]] && pass "pet-approvals: an action that is not a hard stop has an empty kind (the card says Asks first)" || fail "pet-approvals: kind for git status"
+wait
 # A pending file left by a killed confirmation doesn't take a later "yes".
 mkdir -p "$W/stale"; printf '%s\nrm -rf x\n%s\n' "$W/stale" 999999 >"$HOME/.local/state/friday/confirm-pending"
 : >"$LOG"; bash "$F" ask "yes"; sleep 0.3
@@ -5168,6 +5282,30 @@ mkdir -p "$VT/home/.local/share/friday/captions"; printf '10:00:01 Speaker 1: hi
 : >"$LOG.argv"; fvt meeting speakers rename 1 Priya >/dev/null 2>&1
 contains "meeting speakers rename renames in that meeting's notes only" "$(cat "$LOG.argv")" "meeting-speakers rename 1 Priya $VT/home/.local/share/friday/captions/2026-12-09-1000.txt"
 fvt meeting speakers rename 1 >/dev/null 2>&1 && fail "rename without a name is refused" || pass "rename without a name is refused"
+echo "pet-etiquette (opt-in: the pet steps aside in full screen and shows a private pose)"
+contains "pet-etiquette starts off" "$(fvt feature pet-etiquette status)" "pet-etiquette: off"
+contains "pet-etiquette is listed off" "$(fvt feature list)" "off  pet-etiquette"
+fvt feature pet-etiquette on >/dev/null
+if [[ -e "$VT/cfg/friday/pet-etiquette" ]]; then pass "pet-etiquette on writes the flag file the shell reads"; else fail "pet-etiquette on writes the flag file the shell reads"; fi
+contains "pet-etiquette reads on" "$(fvt feature pet-etiquette status)" "pet-etiquette: on"
+fvt feature pet-etiquette off >/dev/null
+if [[ ! -e "$VT/cfg/friday/pet-etiquette" ]]; then pass "pet-etiquette off removes the flag file"; else fail "pet-etiquette off removes the flag file"; fi
+echo "pet-approvals (opt-in: the desktop pet holds a pending confirmation; Deny, or Yes after a one-second hold)"
+contains "pet-approvals starts off" "$(fvt feature pet-approvals status)" "pet-approvals: off"
+contains "pet-approvals is listed off" "$(fvt feature list)" "off  pet-approvals"
+fvt feature pet-approvals on >/dev/null
+if [[ -e "$VT/cfg/friday/pet-approvals" ]]; then pass "pet-approvals on writes the flag file the shell reads"; else fail "pet-approvals on writes the flag file the shell reads"; fi
+contains "pet-approvals reads on" "$(fvt feature pet-approvals status)" "pet-approvals: on"
+fvt feature pet-approvals off >/dev/null
+if [[ ! -e "$VT/cfg/friday/pet-approvals" ]]; then pass "pet-approvals off removes the flag file"; else fail "pet-approvals off removes the flag file"; fi
+echo "pet-living (opt-in: Cookie grows up, sleeps, plays and walks)"
+contains "pet-living starts off" "$(fvt feature pet-living status)" "pet-living: off"
+contains "pet-living is listed off" "$(fvt feature list)" "off  pet-living"
+fvt feature pet-living on >/dev/null
+if [[ -e "$VT/cfg/friday/pet-living" ]]; then pass "pet-living on writes the flag file the shell reads"; else fail "pet-living on writes the flag file the shell reads"; fi
+contains "pet-living reads on" "$(fvt feature pet-living status)" "pet-living: on"
+fvt feature pet-living off >/dev/null
+if [[ ! -e "$VT/cfg/friday/pet-living" ]]; then pass "pet-living off removes the flag file"; else fail "pet-living off removes the flag file"; fi
 echo "friday voice wake (the optional wake pre-filter)"
 contains "wake-prefilter starts off" "$(fvt feature wake-prefilter status)" "wake-prefilter: off"
 contains "wake-prefilter is listed off" "$(fvt feature list)" "off  wake-prefilter"
@@ -5612,6 +5750,10 @@ swe wallpaper show >/dev/null
 swe wallpaper "$SW/wall2.jpg" >/dev/null
 if grep -q '^swaybg ' "$SW_LOG"; then fail "friday wallpaper show started swaybg while engine is skwd"; else pass "friday wallpaper show leaves swaybg alone while engine is skwd"; fi
 contains "shell.json static wallpaper still updates for hyprlock" "$(jq -r '.wallpaper' "$SW/cfg/friday/shell.json")" "$SW/wall2.jpg"
+# Chosen in the installer but not installed (no unit): the desktop still gets its wallpaper.
+: >"$SW_LOG"
+SKWD_NO_UNIT=1 swe wallpaper show >/dev/null
+grep -q '^swaybg ' "$SW_LOG" && pass "engine skwd without the unit falls back to swaybg on show" || fail "engine skwd without the unit left the desktop bare"
 
 : >"$SW_LOG"
 t0=$(date +%s%N)

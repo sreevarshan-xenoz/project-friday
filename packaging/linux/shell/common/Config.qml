@@ -50,6 +50,15 @@ Singleton {
   // Features switched off (`friday feature <name> off`): one name per line.
   property var featuresOff: []
   function featureOn(name) { return !root.featuresOff.includes(name); }
+  // An opt-in switch (off until `friday feature <name> on` writes its flag
+  // file in the config folder) that the shell reads: pet-etiquette,
+  // pet-approvals and pet-living.
+  property bool petEtiquetteFlag: false
+  readonly property bool petEtiquette: petEtiquetteFlag && featureOn("pet-etiquette")
+  property bool petApprovalsFlag: false
+  readonly property bool petApprovals: petApprovalsFlag && featureOn("pet-approvals")
+  property bool petLivingFlag: false
+  readonly property bool petLiving: petLivingFlag && featureOn("pet-living")
 
   readonly property var styles: ["aperture", "ember", "lean", "island", "dock", "rail", "keystone", "orbit", "statusline", "glaze", "blade", "taskbar", "neon", "monolith"]
   // A style and palette that go together (Look > Presets, friday shell
@@ -146,12 +155,42 @@ Singleton {
     onLoadFailed: root.featuresOff = []
   }
 
+  FileView {
+    id: etiquetteFile
+    path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-etiquette"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.petEtiquetteFlag = true
+    onLoadFailed: root.petEtiquetteFlag = false
+  }
+
+  FileView {
+    id: approvalsFile
+    path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-approvals"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.petApprovalsFlag = true
+    onLoadFailed: root.petApprovalsFlag = false
+  }
+
+  FileView {
+    id: livingFile
+    path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-living"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.petLivingFlag = true
+    onLoadFailed: root.petLivingFlag = false
+  }
+
   // A watch on a file that doesn't exist yet never fires when it appears, and
   // an atomic replace (friday shell style …) can drop it: re-read now and then.
   Timer {
     interval: 2000
     running: true
     repeat: true
-    onTriggered: { file.reload(); offFile.reload(); }
+    onTriggered: { file.reload(); offFile.reload(); etiquetteFile.reload(); approvalsFile.reload(); livingFile.reload(); }
   }
 }

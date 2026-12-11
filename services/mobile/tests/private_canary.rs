@@ -433,6 +433,7 @@ fn reflex_events(canary: &str) -> Vec<friday_mobile::reflex::Event> {
             .unwrap(),
         all_day: false,
         location: String::new(),
+        domains: Vec::new(),
     };
     let fact = |check: Option<&str>| Fact {
         host: "github.com",
@@ -440,6 +441,8 @@ fn reflex_events(canary: &str) -> Vec<friday_mobile::reflex::Event> {
         number: 12,
         title: format!("Fix parser {canary}"),
         check: check.map(str::to_string),
+        head: None,
+        run: None,
     };
     [
         reflex_run::mail_event(&entry, NOW),

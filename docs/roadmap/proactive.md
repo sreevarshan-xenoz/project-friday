@@ -157,6 +157,18 @@ this file and `autonomy.md` disagree, `autonomy.md` wins.
    failed` events, and `friday guard` keeping the masked tail of a failing check. Left out: the other ten of the
    fifteen, and a `friday tidy undo` that is also an entry in `friday undo`'s journal (that one has no kind for it).
 
+7. The starter kit, the other five: **built** (starter kit: ten built). `waiting-on` (mail you sent with no reply in N days,
+   one digest line each, from the headers the mail triage keeps of a Sent folder you granted; no card, no draft),
+   `meeting-prep` (a pack half an hour before, one card ten minutes before: domains, the last three mail subjects,
+   open forge items; the notes part waits for the notes integration, which is not on this branch), `open-loops` (a
+   "finish or drop" digest list; `friday reflex kit drop <key>` only stops listing; nothing is closed), `bill-dates`
+   (digest lines from 3 days before, one card on the due day, never pays) and `ci-red-triage` (a detached worktree of
+   the failing commit in FRIDAY's own folder for a repo you listed, a ready note, no agent started; removed when the
+   check passes or after 7 days, only if unchanged). To make them possible the engine gained: a hook result that is
+   counted but shows no notice (and costs no interruption), the calendar parser keeping the domain of each attendee,
+   the forge look keeping a failing check's commit and first log lines, and a commit-aware key for a failing check.
+   Left out: the remaining five of the fifteen.
+
 Each step ends with its exit test, a switch, a parity line and an honest paragraph
 in `docs/USING.md` that says what it never does.
 

@@ -71,25 +71,33 @@ const MAX_GOAL: usize = 200;
 /// run on this computer, with no model and no network: `test-note` writes a
 /// small note so the engine can be tested end to end, the rest are the starter
 /// kit's (`reflex_kit.rs`).
-pub const HOOKS: [&str; 6] = [
+pub const HOOKS: [&str; 11] = [
     "test-note",
     "space-hogs",
     "backup-freshness",
     "canary-freeze",
     "guard-explainer",
     "downloads-tidy",
+    "waiting-on",
+    "meeting-prep",
+    "open-loops",
+    "bill-dates",
+    "ci-red-triage",
 ];
 
 /// What a hook did: what it made (a file, for undo), a short sentence for the
-/// notice, how to undo it in words, and whether the notice stands without the
-/// word "Prepared:" before it. The default (nothing made, nothing to say) is a
-/// hook that found nothing to do.
+/// notice, how to undo it in words, whether the notice stands without the
+/// word "Prepared:" before it, and whether there is no notice at all (the
+/// reaction is counted and written down, and what it found is only in the
+/// morning digest). The default (nothing made, nothing to say) is a hook that
+/// found nothing to do.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct HookOut {
     pub made: Option<String>,
     pub line: Option<String>,
     pub undo: Option<String>,
     pub plain: bool,
+    pub quiet: bool,
 }
 
 /// One engine at a time in this process; a separate lock for the rules file.
@@ -747,7 +755,18 @@ impl Rule {
         format!(" and {}", parts.join(" and "))
     }
 
-    fn does(&self) -> String {
+    /// What triggers the rule, in words: "mail needs-you and sender matches *@example.com".
+    pub fn when_line(&self) -> String {
+        format!(
+            "{} {}{}",
+            self.when.source,
+            self.when.kind,
+            self.tests_text()
+        )
+    }
+
+    /// What the rule does, in words: "tell you".
+    pub fn does(&self) -> String {
         match &self.then {
             Then::Tell => "tell you".into(),
             Then::Prepare { hook } => format!("prepare it ({hook}, on this computer)"),
@@ -1231,7 +1250,17 @@ fn handle_one(env: &Env, ev: &Event, fx: &dyn Effects) -> Handled {
                 continue;
             }
         }
-        if !crate::interrupt_budget::allow_tagged(env.state_dir, BUDGET_KIND, critical(ev), env.now)
+        // A reaction that only adds to the morning digest shows nothing, so it
+        // costs no interruption.
+        let digest_only = act != Act::Card
+            && matches!(&r.then, Then::Prepare { hook } if crate::reflex_kit::digest_only(hook));
+        if !digest_only
+            && !crate::interrupt_budget::allow_tagged(
+                env.state_dir,
+                BUDGET_KIND,
+                critical(ev),
+                env.now,
+            )
         {
             results.push(skip("budget"));
             continue;
@@ -1376,10 +1405,12 @@ fn react(env: &Env, r: &Rule, ev: &Event, fx: &dyn Effects) -> Reacted {
             Ok(out) => {
                 let line = out.line.map(|l| format!(" {l}")).unwrap_or_default();
                 let lead = if out.plain { "" } else { "Prepared: " };
-                fx.tell(
-                    r,
-                    &format!("{lead}{}{old}{line} ({})", ev.summary, r.why_line()),
-                );
+                if !out.quiet {
+                    fx.tell(
+                        r,
+                        &format!("{lead}{}{old}{line} ({})", ev.summary, r.why_line()),
+                    );
+                }
                 let did = format!("prepared with {hook}");
                 ("prepared".into(), did, out.made, out.undo)
             }

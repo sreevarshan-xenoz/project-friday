@@ -18,7 +18,7 @@ echo "FRIDAY Settings covers the commands (docs/SETTINGS-PAGES.md)"
 SETTINGS_QML=$(cat "$REPO_ROOT"/packaging/linux/shell/settings/*.qml)
 for need in '"voice", "speak"' '"say"' '"screen-text"' '"app-context"' '"sent"' '"forget"' '"setup-ai"' '"free-models-train", "status"' \
             '"desktop", "status"' '"tasks", "status"' '"phone", "status"' '"face", "status"' '"helper", "status"' '"doctor"' '"report"' '"daemon", "restart"' 'friday connect' 'friday private' '"feature", "list"' '"autonomy", "status"' \
-            '"wallpaper", "engine", "status"' '"wallpaper", "engine", "skwd"' '"wallpaper", "engine", "swaybg"' '"wallpaper", "pick"'; do
+            '"reflex", "list", "--json"' '"reflex", "source", "list", "--json"' '"digest", "status"' '"wallpaper", "engine", "status"' '"wallpaper", "engine", "skwd"' '"wallpaper", "engine", "swaybg"' '"wallpaper", "pick"'; do
   if grep -qF -- "$need" <<<"$SETTINGS_QML"; then pass "Settings uses $need"; else fail "no FRIDAY Settings page uses $need"; fi
 done
 # Pairing a phone starts a server that lets it control this computer: the page
@@ -27,9 +27,25 @@ PERM="$REPO_ROOT/packaging/linux/shell/settings/PermissionsPage.qml"
 if [[ "$(grep -c 'phoneOn.run()' "$PERM")" == 1 ]] && grep 'phoneOn.run()' "$PERM" | grep -q 'confirmingPhone = false'; then
   pass "Settings runs 'phone on' only from its confirmation card"
 else fail "Settings may run 'phone on' without the confirmation card"; fi
-for page in Home AI Voice Permissions Privacy Features Health Accessibility Appearance; do
+for page in Home AI Voice Permissions Privacy Features Health Accessibility Appearance Reflexes; do
   [[ -f "$REPO_ROOT/packaging/linux/shell/settings/${page}Page.qml" ]] && pass "page file $page" || fail "missing ${page}Page.qml"
 done
+# The Reflexes page: every `friday reflex` and `friday digest` word it runs is in the CLI, and it
+# runs only commands that narrow. Turning a rule or a switch on, removing a rule and adding a
+# source open a terminal (Terminal.qml), where friday-ctl's person-at-a-terminal guard decides.
+RPAGE="$REPO_ROOT/packaging/linux/shell/settings/ReflexesPage.qml"
+CLI_REFLEX=$(sed -n '/^friday_reflex() {/,/^}/p' "$REPO_ROOT/packaging/linux/friday")
+CLI_DIGEST=$(sed -n '/^friday_digest() {/,/^}/p' "$REPO_ROOT/packaging/linux/friday")
+for v in $(grep -oE '"reflex", "[a-z-]+"' "$RPAGE" | sed 's/.*, "//; s/"//' | sort -u); do
+  if grep -qE "(^|[[:space:]|])$v([|)]|\$)" <<<"$CLI_REFLEX"; then pass "the Reflexes page's 'reflex $v' is a CLI word"; else fail "the Reflexes page runs 'reflex $v', which the CLI lacks"; fi
+done
+for v in $(grep -oE '"digest", "[a-z-]+"' "$RPAGE" | sed 's/.*, "//; s/"//' | sort -u); do
+  if grep -qE "(^|[[:space:]|])$v(:[0-9]|[|)])" <<<"$CLI_DIGEST"; then pass "the Reflexes page's 'digest $v' is a CLI word"; else fail "the Reflexes page runs 'digest $v', which the CLI lacks"; fi
+done
+widen=$(grep -nE 'act\.args = \["reflex", ("(enable|remove|add|on)"|"goals", "on"|"source", "forge", "every"|"source", "files", "add")|act\.args = \["digest", "on"|onArgs: \["' "$RPAGE" || true)
+if [[ -z "$widen" ]]; then pass "the Reflexes page runs no command that widens (they open a terminal)"; else fail "the Reflexes page runs a widening command itself: $widen"; fi
+grep -qF 'terminalOnArgs: ["reflex", "on"]' "$RPAGE" && grep -qF 'terminalOnArgs: ["reflex", "goals", "on"]' "$RPAGE" && grep -qF 'terminalOnArgs: ["digest", "on"]' "$RPAGE" \
+  && pass "the Reflexes page turns reflexes, goals and the digest on only in a terminal" || fail "the Reflexes page may turn a switch on without a terminal"
 grep -qF -- "Health & updates" "$REPO_ROOT/windows-tray/FridayTray/Fluent/SettingsWindow.xaml.cs" && pass "Windows has the Health & updates page" || fail "Windows lacks the Health & updates page"
 
 echo "FRIDAY Shell text size goes through Theme"
@@ -37,6 +53,115 @@ for f in desktop/Pet.qml desktop/WallpaperFade.qml components/Aura.qml; do
   if grep -nE 'duration: *[0-9]+ *[;}]|duration: *[0-9]+$' "$REPO_ROOT/packaging/linux/shell/$f" >/dev/null; then fail "$f has a bare numeric duration (use Theme.fast/medium/slow or N * Theme.speedScale)"; else pass "$f has no bare numeric duration"; fi
 done
 if grep -nE 'font\.pixelSize: *[0-9]' "$REPO_ROOT/packaging/linux/shell/answer/AnswerPill.qml" >/dev/null; then fail "the answer pill has a literal font.pixelSize (use Theme.fontS/M/L/XL or Theme.px)"; else pass "the answer pill has no literal font.pixelSize"; fi
+
+echo "The pet steps aside (pet-etiquette)"
+PET="$REPO_ROOT/packaging/linux/shell/desktop/Pet.qml"
+ETQ="$REPO_ROOT/packaging/linux/shell/services/Etiquette.qml"
+grep -qF 'hmon.activeWorkspace.hasFullscreen' "$PET" && pass "the pet reads Hyprland's fullscreen state from the workspace (an event, not a poll)" || fail "the pet no longer reads Hyprland's fullscreen state"
+grep -qF 'visible: !Etiquette.hidden && !pet.fullscreen' "$PET" && pass "a full screen window on its monitor hides the pet" || fail "the pet is not hidden in full screen"
+grep -qF 'mask: pet.away ? noInput : taking' "$PET" && pass "a hidden pet takes no input" || fail "a hidden pet may take input"
+t=$(grep -cE '^ *(running|enabled): .*(pet\.lives|pet\.move|Theme\.motion)' "$PET")
+g=$(grep -E '^ *(running|enabled): .*(pet\.lives|pet\.move|Theme\.motion)' "$PET" | grep -c 'pet\.away && !pet\.priv\|!pet\.away && !pet\.priv')
+[[ "$t" -ge 4 && "$t" == "$g" ]] && pass "every pet timer and the idle monitor stop while it is hidden or private ($t)" || fail "a pet timer does not stop while hidden or private ($g of $t)"
+grep -qF 'if (!pet.lives || pet.priv) return;' "$PET" && pass "the pet writes no life events in private mode" || fail "the pet may write life events in private mode"
+grep -qF 'function say(text) { if (pet.priv) return;' "$PET" && pass "the pet says nothing of its own in private mode" || fail "the pet may speak in private mode"
+grep -qF 'if (pet.priv) { pet.menuOpen = !pet.menuOpen; return; }' "$PET" && grep -qF '["friday", "private", "off"]' "$PET" && grep -qF '["friday", "panic"]' "$PET" \
+  && pass "in private mode a click opens only Private off and Panic" || fail "a private-mode click does more than the two-item menu"
+grep -qF 'if (pet.priv) return;' "$PET" && grep -qF 'd.accepted = false;' "$PET" && pass "private mode refuses a drop (with a bubble once)" || fail "private mode may accept a drop"
+grep -qF 'pet.priv ? "idle"' "$PET" && grep -qF 'closedFrame' "$PET" && pass "the private pose is the still idle sheet (eyes-closed frame where the sheet has one)" || fail "the private pose is missing"
+grep -qF 'Config.petEtiquette && streams.some' "$ETQ" && pass "voice-only call apps are read only with pet-etiquette on" || fail "call apps are read without the switch"
+if grep -nE 'application\.(process\.binary|name)' "$ETQ" | grep -qv 'who ='; then fail "Etiquette reads an app name outside the call check"; else pass "Etiquette reads an app name only for the call check"; fi
+grep -qF 'FileView {' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && grep -qF '/friday/pet-etiquette' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && pass "the shell reads pet-etiquette's flag file" || fail "the shell does not read pet-etiquette's flag file"
+if command -v qmllint >/dev/null 2>&1; then
+  expect "qmllint is clean on Pet.qml, Etiquette.qml and Config.qml" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$ETQ" "$REPO_ROOT/packaging/linux/shell/common/Config.qml"
+else skip "qmllint (not installed)"; fi
+
+echo "The pet holds a pending approval (pet-approvals)"
+grep -qF 'path: pet.stateDir + "/confirm-pending"' "$PET" && grep -qF 'watchChanges: true' "$PET" && pass "the pet watches confirm-pending (a file watch, no timer)" || fail "the pet does not watch confirm-pending"
+grep -qF 'readonly property bool holding: Config.petApprovals' "$PET" && pass "holding an approval needs the pet-approvals switch" || fail "the pet holds an approval without the switch"
+h=$(grep -A1 'readonly property bool holding:' "$PET" | tr -d '\n')
+if [[ "$h" == *'!Friday.privateMode'* && "$h" == *'!Friday.panicked'* && "$h" == *'!Etiquette.hidden'* && "$h" == *'!pet.fullscreen'* ]]; then pass "no envelope or card in private mode, after panic, or while the pet steps aside"; else fail "the card can show in private mode, after panic or while hidden"; fi
+grep -qF 'command: ["friday", "confirm", "deny"]' "$PET" && pass "Deny runs friday confirm deny (the typed cancel's route)" || fail "Deny does not run friday confirm deny"
+if grep -nE '"friday", *"(ask|goal)"|friday-ctl", *"(say|listen)"|"confirm", *"(run|yes|always)"|always|voice|speak|listen' <(sed -n '/Held approvals (switch: pet-approvals)\. `confirm-pending`/,/end of the approval card/p' "$PET" | grep -v '^ *//') | grep -q .; then fail "the pet's approval code has a voice, always-allow or ask route"; else pass "the pet's approval code has no voice, always-allow or ask route"; fi
+grep -qF 'command = ["friday", "confirm", "approve", pet.approvalToken]' "$PET" && pass "Yes runs friday confirm approve with the card's token" || fail "Yes does not run friday confirm approve <token>"
+[[ "$(grep -c '"friday", "confirm", "approve"' "$PET")" == 1 ]] && pass "the only route to a yes is that one command" || fail "the pet has another approve route"
+c=$(sed -n '/id: approvalCard/,/end of the approval card/p' "$PET")
+[[ "$(grep -c 'Chip {' <<<"$c")" == 1 && "$c" == *'text: "Deny"'* ]] && pass "the card has one Chip, Deny; Yes is the hold button" || fail "the card does not have exactly one Chip, Deny"
+[[ "$c" == *'id: yesBtn'* && "$c" == *'Accessible.name: "Hold for one second to approve"'* ]] && pass "Yes is named \"Hold for one second to approve\" for a screen reader" || fail "Yes has no accessible hold name"
+if grep -iqE 'always|voice|speak|listen' <<<"$(grep -v '^ *//' <<<"$c")"; then fail "the card offers or names a voice or always-allow answer"; else pass "the card has no always-allow or voice text"; fi
+grep -qF 'interval: 600' "$PET" && grep -qF 'onTriggered: pet.armed = true' "$PET" && grep -qF 'opacity: pet.armed ? 1 : 0.45' "$PET" && pass "Yes is greyed for a 600 ms arming timer after the card opens" || fail "Yes has no 600 ms arming timer"
+grep -qF 'if (pet.armed && pet.cardOpen && pet.holding) holdAnim.restart()' "$PET" && pass "a press counts only if it starts after arming" || fail "a press before arming can start the hold"
+[[ "$(grep -c 'readonly property int holdMs: 1000' "$PET")" == 1 && "$(grep -A8 'id: holdAnim' "$PET" | grep -c 'duration: pet.holdMs')" == 1 && "$(grep -c 'holdAnim.restart()' "$PET")" == 1 && "$(grep -c 'pet.approve()' "$PET")" == 1 ]] && pass "one 1000 ms hold (real time, not scaled by motion), started only by a press, ends in approve" || fail "the 1000 ms hold is not a single press-started animation"
+[[ "$c" == *'onReleased: pet.rearmHold()'* && "$c" == *'onExited: pet.rearmHold()'* && "$c" == *'onCanceled: pet.rearmHold()'* && "$c" == *'Window.onActiveChanged: if (!Window.active) pet.rearmHold()'* ]] && pass "letting go, moving off, a cancelled press or losing focus resets the hold" || fail "a way out of the hold does not reset it"
+grep -qF 'onApprovalTokenChanged: pet.rearm()' "$PET" && grep -qF 'onApprovalActionChanged: pet.rearm()' "$PET" && grep -qF 'onApprovalDirChanged: pet.rearm()' "$PET" && grep -qF 'onApprovalKindChanged: pet.rearm()' "$PET" && grep -qF 'onCardOpenChanged: pet.rearm()' "$PET" && pass "a change in the question (token, folder, action or kind) or a new card resets the hold and re-arms" || fail "a changed question does not reset the hold"
+if grep -nE 'Keys\.on(Return|Enter|Space)Pressed|Keys\.onPressed|Qt\.Key_(Return|Enter|Space)|Shortcut' <(sed -n '/Held approvals (switch: pet-approvals)\. `confirm-pending`/,/end of the approval card/p' "$PET") | grep -q .; then fail "Enter or Space is bound in the approval card"; else pass "Enter and Space are bound to nothing in the card (Yes has no key route)"; fi
+[[ "$c" == *'focus: true'* && "$(sed -n '/id: denyChip/,/pet.deny()/p' <<<"$c" | wc -l)" -ge 3 ]] && grep -qF 'denyChip.forceActiveFocus()' "$PET" && pass "focus and the first Tab stop are on Deny" || fail "Deny does not take focus first"
+[[ "$(sed -n '/id: yesBtn/,/Accessible.name/p' <<<"$c" | grep -c 'activeFocusOnTab: true')" == 0 && "$c" != *'Accessible.onPressAction'* ]] && pass "Yes is not a Tab stop and has no press action from a screen reader" || fail "Yes can be reached or pressed by key or screen reader"
+[[ "$c" == *'text: pet.approvalAction'* && "$c" == *'text: pet.kindText'* ]] && pass "the card shows the action verbatim and a word for its kind" || fail "the card lacks the verbatim action or the kind word"
+grep -qF 'Keys.onEscapePressed: pet.cardOpen = false' "$PET" && grep -qF 'onCleared: pet.cardOpen = false' "$PET" && pass "Esc and a click away close the card without deciding" || fail "Esc or a click away does not close the card"
+grep -qF 'Region { item: approvalCard.visible ? approvalCard : hit }' "$PET" && pass "the card takes the pointer; the rest of the window still does not" || fail "the card is not in the input mask"
+grep -qF 'cardGap = Math.max(12, 200 - px)' "$PET" && pass "the card opens at least 200 px from the pointer" || fail "the card may open under the pointer"
+t=$(grep -cE '^ *(running|enabled): .*(pet\.lives|pet\.move|Theme\.motion)' "$PET")
+g=$(grep -E '^ *(running|enabled): .*(pet\.lives|pet\.move|Theme\.motion)' "$PET" | grep -c 'pet\.away && !pet\.priv')
+[[ "$t" -ge 4 && "$t" == "$g" ]] && pass "the pet's move timers still stop while hidden or private ($t); the two it owns also stop while it holds" || fail "a pet timer lost its hidden-or-private guard"
+[[ "$(grep -cE '^ *(running|enabled): .*pet\.holding' "$PET")" == 2 ]] && pass "the idle and frame timers stop while it holds an approval" || fail "a timer runs while the pet holds an approval"
+if ! sed -n '/id: envelope/,/id: approvalCard/p' "$PET" | grep -qE 'Timer|interval:|SequentialAnimation|NumberAnimation|Behavior on'; then pass "the envelope adds no timer or animation"; else fail "the envelope adds a timer or animation"; fi
+# The card's only timer is the 600 ms arming one, started only while the card is open; its only animation is the hold, running only while pressed.
+[[ "$(grep -cE 'Timer \{|interval:' <<<"$c")" == 0 && "$(sed -n '/id: armTimer/,/^  }/p' "$PET" | grep -cE 'running:')" == 0 && "$(sed -n '/id: holdAnim/,/onFinished/p' "$PET" | grep -cE 'running:')" == 0 ]] && pass "the card has no timer of its own; the arming timer and the hold have no running: binding (the card starts them and a close stops them)" || fail "a card timer or animation runs on a binding"
+grep -qF 'armTimer.stop();' "$PET" && grep -qF 'if (pet.cardOpen && pet.holding) armTimer.start();' "$PET" && pass "the arming timer starts only while the card is open" || fail "the arming timer can run with the card closed"
+grep -qF 'petApprovalsFlag' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && grep -qF '/friday/pet-approvals' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && pass "the shell reads pet-approvals' flag file" || fail "the shell does not read pet-approvals' flag file"
+if command -v qmllint >/dev/null 2>&1; then
+  expect "qmllint is clean on Pet.qml and Config.qml (pet-approvals)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$REPO_ROOT/packaging/linux/shell/common/Config.qml"
+else skip "qmllint (not installed)"; fi
+
+echo "The pet grows up and lives (pet-living)"
+PETS="$REPO_ROOT/packaging/linux/shell/pets/cookie"
+# Every sheet in Pet.qml's table is on disk at exactly 8 x 6 of its cell, and the table lists no more and no fewer than Cookie's six new sheets.
+sheets=$(python3 -I - "$PET" "$PETS" <<'PYEOF'
+import re, struct, sys
+pet, d = sys.argv[1], sys.argv[2]
+rows = re.findall(r'"([a-z/]+)": \{ w: (\d+), h: (\d+), ox: (-?\d+), oy: (-?\d+) \}', open(pet).read())
+want = {"walk", "dance", "stretch", "play", "sleep", "baby/idle"}
+bad = [] if {r[0] for r in rows} == want else ["table lists " + ",".join(sorted(r[0] for r in rows))]
+for name, w, h, _, _ in rows:
+    try:
+        wh = struct.unpack(">II", open(f"{d}/{name}.png", "rb").read(24)[16:24])
+    except OSError:
+        bad.append(name + " missing"); continue
+    if wh != (8 * int(w), 6 * int(h)):
+        bad.append(f"{name} is {wh[0]}x{wh[1]}, table says {8*int(w)}x{6*int(h)}")
+    # A cell must not be absurdly big (memory): under 3 MP a sheet.
+    if wh[0] * wh[1] > 3_000_000:
+        bad.append(name + " is over 3 megapixels")
+print("ok" if not bad else "; ".join(bad))
+PYEOF
+)
+[[ "$sheets" == ok ]] && pass "Cookie's six life sheets exist, each 8x6 cells of the size Pet.qml's table says" || fail "life sheets: $sheets"
+[[ "$(grep -c 'pet\.dir +' "$PET")" == 1 ]] && grep -qF 'source: pet.sheet === "" ? "" : pet.dir + pet.sheet + ".png"' "$PET" && pass "one image loads one sheet by name: only the sheet in use is loaded" || fail "the pet loads more than the sheet in use"
+grep -qF 'readonly property bool lively: lives && Config.petLiving' "$PET" && grep -qF 'species === "cookie"' "$PET" && pass "living needs the pet-living switch and is Cookie only" || fail "living is not gated on pet-living and Cookie"
+grep -qF 'petLivingFlag' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && grep -qF '/friday/pet-living' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && pass "the shell reads pet-living's flag file" || fail "the shell does not read pet-living's flag file"
+[[ "$(grep -c 'Timer {' "$PET")" == 8 ]] && pass "the pet still has its eight timers (seven plus the approval card's arming one; pet-living adds none)" || fail "the pet's timer count changed"
+grep -qF 'actCmd.command = ["friday-ctl", "pet", "act"].concat(pet.canWalk ? ["walk"] : [])' "$PET" && pass "activities are rolled by the engine on the existing idle tick" || fail "the idle tick does not ask the engine"
+t=$(sed -n '/function tick()/,/^  }/p' "$PET")
+[[ "$t" == *'if (!pet.lively) { pet.move = "idle"; return; }'* ]] && pass "with the switch off the idle tick is exactly the old one (a breath)" || fail "the idle tick changed for a pet that is not living"
+w=$(grep -A1 'readonly property bool canWalk:' "$PET" | tr -d '\n')
+if [[ "$w" == *'Theme.motion'* && "$w" == *'!Friday.working'* && "$w" == *'!tap.containsMouse'* && "$w" == *'pet.line === ""'* && "$w" == *'!pet.asleep'* ]]; then pass "a walk needs motion, no work, no pointer on the pet, no bubble and an awake pet"; else fail "canWalk lost a guard"; fi
+d=$(sed -n '/function doAct(m)/,/^  }/p' "$PET")
+if [[ "$d" == *'pet.away'* && "$d" == *'pet.priv'* && "$d" == *'pet.holding'* && "$d" == *'Friday.working'* && "$d" == *'!Theme.motion'* ]]; then pass "private, full screen, a held approval, work and reduced motion all win over an activity"; else fail "doAct lost a guard"; fi
+grep -qF 'function onContainsMouseChanged() { if (tap.containsMouse && pet.move === "walk") pet.move = ""; }' "$PET" && pass "the pointer arriving stops a walk" || fail "a walk does not stop for the pointer"
+grep -qF 'onMoveChanged: { frame = 0; if (move !== "walk") walkAnim.stop(); }' "$PET" && grep -qF 'flinch.stop(); eggSway.stop(); ritual.stop(); bubbleHide.stop(); visitEnd.stop(); walkAnim.stop();' "$PET" && pass "a walk stops with its move and when the pet is hidden or private" || fail "a walk can outlive its move"
+r=$(sed -n '/function rouse(quiet)/,/^  }/p' "$PET")
+[[ "$r" == *'!Theme.motion'* ]] && pass "waking plays no stretch with reduced motion" || fail "waking stretches with reduced motion"
+n=$(sed -n '/function nap()/,/^  }/p' "$PET")
+[[ "$n" == *'pet.away'* && "$n" == *'pet.priv'* && "$n" == *'pet.holding'* && "$n" == *'Friday.working'* ]] && pass "it does not doze while hidden, private, holding an approval or working" || fail "nap lost a guard"
+grep -qF 'if (isIdle) pet.nap();' "$PET" && grep -qF 'pet.rouse(false); pet.life(["wake"]);' "$PET" && pass "it dozes off when the idle monitor says you are away and wakes when you are back" || fail "the idle monitor does not put it to sleep and wake it"
+if sed -n '/id: scarfItem/,/Accessible.name: "A red scarf"/p' "$PET" | grep -qE 'Timer|Animation|Behavior|layer\.enabled'; then fail "the scarf has a timer, animation or texture"; else pass "the scarf is a plain still drawing (no timer, animation or texture)"; fi
+grep -qF 'function preview(words: string): string' "$PET" && pass "a move can be previewed through quickshell ipc (friday shell ipc pet preview)" || fail "no preview call"
+c=$(grep -A4 'if sub == "act"' "$REPO_ROOT/services/mobile/src/bin/friday-ctl.rs")
+[[ "$c" == *'opt_in_on("pet-living")'* ]] && pass "friday-ctl pet act answers idle unless pet-living is on" || fail "pet act is not gated on pet-living"
+if command -v qmllint >/dev/null 2>&1; then
+  expect "qmllint is clean on Pet.qml and Config.qml (pet-living)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$REPO_ROOT/packaging/linux/shell/common/Config.qml"
+else skip "qmllint (not installed)"; fi
 
 echo "Hyprland Lua configs parse"
 LUAC=$(command -v luac5.4 || command -v luac || true)
@@ -363,6 +488,12 @@ for c in "friday wallpaper show" "friday idle"; do
   grep -q "o.exec_on_start(\"$c\")" "$AIROOTFS/etc/skel/.config/hypr/autostart.lua" \
     && pass "Hyprland autostarts $c" || fail "Hyprland does not start $c"
 done
+for p in libsecret gnome-keyring; do
+  grep -qw "$p" "$AIROOTFS/root/installer" && grep -q "$p:" "$REPO_ROOT/packaging/arch/PKGBUILD" \
+    && pass "installer installs $p and the package lists it as optional" || fail "$p is missing from the installer or the PKGBUILD optdepends"
+done
+grep -q 'gnome-keyring-daemon --start --components=secrets' "$REPO_ROOT/packaging/linux/hyprland/autostart.lua" \
+  && pass "Hyprland starts a keyring when no Secret Service is running" || fail "Hyprland does not start a keyring for secret-tool"
 grep -q 'o.bind("SUPER + L", "Lock", "friday lock"' "$AIROOTFS/etc/skel/.config/hypr/bindings.lua" \
   && pass "Super+L locks with friday lock" || fail "Super+L doesn't run friday lock"
 if grep -n 'omarchy-shell \|omarchy-menu \|omarchy-system-lock' "$AIROOTFS/etc/skel/.config/hypr/bindings.lua"; then

@@ -64,6 +64,7 @@ internal sealed partial class SettingsWindow : FluentWindow
         ("Desktop control", SymbolRegular.Cursor24),
         ("Agents", SymbolRegular.Bot24),
         ("Tasks", SymbolRegular.CalendarClock24),
+        ("Reflexes", SymbolRegular.Flash24),
         ("Shortcuts", SymbolRegular.Keyboard24),
         ("Browser", SymbolRegular.Globe24),
         ("Health & updates", SymbolRegular.HeartPulse24),
@@ -150,6 +151,7 @@ internal sealed partial class SettingsWindow : FluentWindow
             "Desktop control" => Desktop(),
             "Agents" => Agents(),
             "Tasks" => Tasks(),
+            "Reflexes" => ReflexesSection(),
             "Shortcuts" => Shortcuts(),
             "Browser" => Browser(),
             "Health & updates" => HealthAndUpdates(),
@@ -1755,6 +1757,131 @@ internal sealed partial class SettingsWindow : FluentWindow
         var (_, said) = await Ctl.RunAsync(_install, ["tasks", "recipe", id], TimeSpan.FromSeconds(15));
         Show("Tasks");
         Said(said.Trim());
+    }
+
+    private IEnumerable<UIElement> ReflexesSection()
+    {
+        yield return Note("A reflex is a rule you wrote: when something happens (a mail that needs you, a calendar event, a failing check), FRIDAY reacts the way you said, with no model in the middle. " +
+            "Reflexes are not on Windows yet: the mail, calendar and forge sources, the socket hand-off and the panic stop are Linux only, so this page lists the rules in your rules file and narrows them, " +
+            "but an event on this PC does not reach them. Buttons that turn things down work here; turning something on opens a console, so it is always you typing it.");
+        yield return Note("Reflexes: your rules tell you or prepare something on this computer. They never send, spend, delete or install, and private mode silences them. " +
+            "Goals: a rule may hand FRIDAY a goal to work on, with a standing task's limits (reads and reversible steps run, everything else is refused and logged).");
+        var body = new StackPanel();
+        yield return body;
+        LoadReflexes(body);
+        yield return Row(Pill("Check again", SymbolRegular.ArrowClockwise24), () => Show("Reflexes", animate: false));
+        yield return Caption("Events and pauses");
+        yield return Row(Pill("Recent events…", SymbolRegular.TaskListLtr24), () => ShowCtl("Recent events", Reflexes.EventsArgs));
+        yield return Row(Pill("What ends by itself…", SymbolRegular.Timer24), () => ShowCtl("What ends by itself", Reflexes.PausesArgs));
+        yield return Caption("Sources and the morning digest");
+        yield return Pair("Forge and watched folders", "not on Windows yet");
+        yield return Pair("Morning digest", "not on Windows yet");
+    }
+
+    /// <summary>Fills the switches and the rules from friday-ctl (once per page load, and again after each button).</summary>
+    private void LoadReflexes(StackPanel body)
+    {
+        _ = Task.Run(async () =>
+        {
+            var (_, json) = await Ctl.RunAsync(_install, Reflexes.ListArgs, TimeSpan.FromSeconds(10));
+            var list = Reflexes.Parse(json);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                body.Children.Clear();
+                if (list is null)
+                {
+                    body.Children.Add(Note("Couldn't read the rules: " + json.Trim()));
+                    return;
+                }
+                body.Children.Add(ReflexSwitchCard("Reflexes", list.Stopped ? "stopped by the panic switch" : list.On ? "on" : "off",
+                    list.On && !list.Stopped, Reflexes.TurnOffArgs, Reflexes.TurnOnArgs));
+                body.Children.Add(ReflexSwitchCard("Let a rule start a goal", list.Goals ? "on" : "off",
+                    list.Goals, Reflexes.GoalsOffArgs, Reflexes.GoalsOnArgs));
+                if (list.Problem is not null)
+                    body.Children.Add(Note("The rules file has a problem: " + list.Problem));
+                else if (list.Rules.Count == 0)
+                    body.Children.Add(Note("No rules yet. Add one in a console: friday-ctl reflex add --when mail.needs-you --then tell"));
+                foreach (var r in list.Rules)
+                    body.Children.Add(ReflexRuleCard(r));
+            });
+        });
+    }
+
+    /// <summary>A switch as a card: its state and one button. Turning it off runs here; turning it on opens a console.</summary>
+    private UIElement ReflexSwitchCard(string title, string state, bool on, string[] offArgs, string[] onArgs)
+    {
+        var button = on ? Pill("Turn off") : Pill("Turn on…");
+        button.Click += (_, _) =>
+        {
+            if (on)
+                ReflexCtl(offArgs);
+            else
+                ReflexInConsole(onArgs);
+        };
+        return Card(title, state, !on, button);
+    }
+
+    private UIElement ReflexRuleCard(ReflexRule r)
+    {
+        var (pause, turnOff, turnOn) = Reflexes.Buttons(r);
+        var buttons = new WrapPanel { Margin = new Thickness(-6, 10, 0, 0) };
+        void Add(Button b, Action click)
+        {
+            b.Margin = new Thickness(6, 0, 0, 6);
+            b.Click += (_, _) => click();
+            buttons.Children.Add(b);
+        }
+        // Narrowing: these run right here.
+        if (pause)
+            Add(Pill("Pause 1 day"), () => ReflexCtl(Reflexes.PauseArgs(r.Id)));
+        if (turnOff)
+            Add(Pill("Turn off"), () => ReflexCtl(Reflexes.DisableArgs(r.Id)));
+        Add(Pill("Why"), () => ShowCtl("Why " + r.Id, Reflexes.WhyArgs(r.Id)));
+        Add(Pill("Shadow report"), () => ShowCtl("Shadow report " + r.Id, Reflexes.ShadowReportArgs(r.Id)));
+        // Widening: these open a console, where you type it yourself.
+        if (turnOn)
+            Add(Pill("Turn on…"), () => ReflexInConsole(Reflexes.EnableArgs(r.Id)));
+        Add(Pill("Remove…"), () => ReflexInConsole(Reflexes.RemoveArgs(r.Id)));
+        var text = new StackPanel();
+        text.Children.Add(StyledText(new TextBlock { Text = r.Id + " · " + r.StateText, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap }, "FontSizeBody"));
+        text.Children.Add(StyledText(new TextBlock { Text = Reflexes.Describe(r), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) }, "FontSizeSmall", "Subtext", "LineHeightSmall"));
+        text.Children.Add(buttons);
+        return Surface(text);
+    }
+
+    /// <summary>Runs a command that only narrows, says what it printed, and reloads the page.</summary>
+    private async void ReflexCtl(string[] args)
+    {
+        if (!Reflexes.RunsHere(args))
+            return; // anything that widens goes to a console
+        try
+        {
+            var (ok, output) = await Ctl.RunAsync(_install, args, TimeSpan.FromSeconds(15));
+            if (ok)
+                Said(output.Trim());
+            else
+                MessageBox.Show(this, output.Trim(), "FRIDAY", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(this, e.Message, "FRIDAY", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        Show("Reflexes", animate: false);
+    }
+
+    /// <summary>Opens a console running a command that needs a person at a terminal; friday-ctl's own guard decides there.</summary>
+    private void ReflexInConsole(string[] args)
+    {
+        try
+        {
+            var comspec = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(comspec, Reflexes.ConsoleCommandLine(_install.Ctl, args)) { UseShellExecute = true });
+            Said("A console opened: it is typed there. Press Check again when you are done.");
+        }
+        catch (Exception e) when (e is ArgumentException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(this, "Couldn't open a console: " + e.Message, "FRIDAY", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private IEnumerable<UIElement> Shortcuts()

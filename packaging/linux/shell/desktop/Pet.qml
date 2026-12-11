@@ -1,6 +1,8 @@
 import QtQuick
 import QtQuick.Effects
+import QtQuick.Shapes
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Services.UPower
 import Quickshell.Wayland
@@ -24,8 +26,45 @@ import qs.services
 // Light by design: the window is just the pet's square; between moves it
 // shows one still frame (no redraws); a move is a six-second sprite sheet
 // at 8 frames a second (a breath about once a minute at rest), and only
-// the sheet in use is loaded. Hyprland draws a
-// fullscreen window over it.
+// the sheet in use is loaded.
+//
+// Etiquette (switch: pet-etiquette, opt-in). While a window is full screen on
+// its monitor it hides, takes no input and stops every timer (it asks
+// Hyprland's workspace once, on the event, never by polling). In private mode
+// it is inert: a still sleeping pose with a small lock, no drops, no asks, no
+// journal writes, and a click opens a menu with only Private off and Panic.
+//
+// Held approvals (switch: pet-approvals, opt-in). While FRIDAY waits for your
+// OK (the file `confirm-pending`, written by `friday` when it asks), the pet
+// stops and holds an envelope. A click on it opens a card: the kind of action
+// (a word, never only a colour), the action exactly as FRIDAY gave it, Deny
+// (the one that has focus) and Yes. Yes is greyed for 600 ms after the card
+// opens, then approves only after an unbroken one-second press with a ring
+// that fills; letting go, leaving the button or losing focus starts it over;
+// Enter and Space never approve, and a click alone does nothing. It approves
+// the exact question the card showed (a token from the file, checked again by
+// `friday confirm approve`); if the file changes under the card the hold and
+// the arming start over. Esc or a click away closes the card and decides
+// nothing. The card offers no spoken answer and no standing permission; the
+// notification, the phone and a typed yes still work as before. The card is
+// not shown in private mode or after panic, and closes when the question is
+// answered elsewhere or runs out. It reads the one file, watched, no polling;
+// the only timer is the 600 ms arming one, running only while the card is open.
+//
+// A living Cookie (switch: pet-living, opt-in; only Cookie has the sheets).
+// It starts as a baby (one sheet for every state) and grows into the teen,
+// today's Cookie, once its bond and a finished project say so; the engine
+// (`friday-ctl pet`) decides, the tricks it has learned come with the answer.
+// It sleeps at night (23:00 to 07:00), when you have been away, or when it is
+// tired: a still curled frame, one breath (the sleep sheet, once) on each of
+// the existing 45 second idle ticks, and on waking a stretch, then idle. While
+// awake the same tick sometimes plays with a spark or dances (the engine rolls
+// and caps them per hour), and now and then it walks a short way along the
+// bottom of its own window and sits there. Sitting is the idle pose. It adds
+// no timer of its own: every move is the frame timer's, started by an event or
+// the idle tick, and a move plays once and stops on a still frame. Reduced
+// motion (no motion) plays none of them: sleep and growth show as still frames.
+// Private mode, full screen, a hidden pet and a held approval always win.
 PanelWindow {
   id: pet
 
@@ -60,6 +99,25 @@ PanelWindow {
   property int persist: 7000
   readonly property var debut: ({ cookie: "…oh. hello.", ferro: "online.", iris: "so bright!", bolt: "ready!", kiri: "mm. hi.", nox: "…too bright." })
   readonly property bool lives: Config.featureOn("pet-life")
+  // pet-living (opt-in), Cookie only: growth, sleep, activities, walks.
+  readonly property bool lively: lives && Config.petLiving && !custom && species === "cookie"
+  // What the engine says: "baby" or "teen", the tricks it has learned (in the
+  // order it learns them), the scarf. Until it answers, it is the teen it was.
+  property string stage: "teen"
+  property var tricks: []
+  property bool scarf: false
+  // A preview (friday shell ipc pet show ...) overrides the engine.
+  property string stageShow: ""
+  property bool scarfShow: false
+  readonly property bool baby: lively && (stageShow !== "" ? stageShow === "baby" : stage === "baby")
+  readonly property bool wearsScarf: lively && !baby && (scarf || scarfShow)
+  property bool asleep: false
+  // Switched off (or the pet changed): it is home, awake and facing right again.
+  onLivelyChanged: if (!lively) { walkAnim.stop(); walkX = 0; facingLeft = false; asleep = false; stageShow = ""; scarfShow = false; }
+  property double awakeUntil: 0
+  property real walkX: 0
+  property bool facingLeft: false
+  readonly property real walkMax: 130
   // A pet you added is shown as picked, its sheets from your data folder
   // (friday shell pet add); FRIDAY's own come with the shell.
   readonly property bool custom: Config.pet !== "off" && !Config.builtInPets.includes(Config.pet)
@@ -67,33 +125,105 @@ PanelWindow {
   readonly property string dataDir: (Quickshell.env("XDG_DATA_HOME") || Quickshell.env("HOME") + "/.local/share") + "/friday"
   readonly property string dir: custom ? "file://" + dataDir + "/pets/" + species + "/" : Qt.resolvedUrl("../pets/" + species + "/")
 
+  // Cookie's life sheets are 8x6 of 48 frames like the others, but each has the
+  // cell its clip needs (the stretch reaches well outside the 160 px square):
+  // w and h in sheet pixels, ox and oy where the cell's top left lies in the
+  // idle cell's pixels. Same scale and baseline for all (pets/make-strips-life.sh
+  // prints these); drawn at size/cell of that.
+  readonly property var std: ({ w: 160, h: 160, ox: 0, oy: 0 })
+  readonly property var geoms: ({
+    "walk": { w: 157, h: 151, ox: 24, oy: -1 },
+    "dance": { w: 175, h: 151, ox: -6, oy: -4 },
+    "stretch": { w: 261, h: 205, ox: -31, oy: -38 },
+    "play": { w: 228, h: 172, ox: -40, oy: 7 },
+    "sleep": { w: 168, h: 158, ox: 19, oy: 6 },
+    "baby/idle": { w: 201, h: 156, ox: 6, oy: 3 }
+  })
+  // The sheet in use: only it is loaded. A baby has its idle sheet for every
+  // state; a sleeping teen shows the sleep sheet (still, or a breath).
+  readonly property string sheet: species === "off" ? "" : lively && baby ? "baby/idle"
+    : pet.priv ? "idle"
+    : lively && asleep && (move === "" || move === "sleep") ? "sleep" : (move || "idle")
+  readonly property var g: lively ? (geoms[sheet] || std) : std
+  readonly property real k: size / cell
+  // Room beside and below the pet's square for the stretch and the sleeper
+  // (they reach past it); the pet itself sits where it did.
+  readonly property int padR: lively ? 48 : 0
+  readonly property int baseBottom: (Config.dock ? 24 : 0) + (Theme.barAtBottom ? Theme.barReach + Theme.gap : Theme.gap * 2)
+  readonly property int winBottom: lively ? Math.max(0, baseBottom - 16) : baseBottom
+  readonly property int padB: baseBottom - winBottom
+  // Facing left (after a walk that way): the sheet is mirrored about the cat's
+  // own centre (x 93 of the idle cell).
+  readonly property bool flip: lively && facingLeft
+  // A baby's frame with the eyes closed (asleep or private).
+  readonly property int babyClosed: 44
+  // How big the baby is drawn, against the teen (see body's transform).
+  readonly property real babyK: 0.72
+
+  // Etiquette (pet-etiquette): full screen on this monitor hides it; private
+  // mode makes it inert. Both stop its timers.
+  readonly property bool etiquette: Config.petEtiquette
+  readonly property HyprlandMonitor hmon: Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE") ? Hyprland.monitorFor(modelData) : null
+  readonly property bool fullscreen: etiquette && hmon !== null && hmon.activeWorkspace !== null && hmon.activeWorkspace.hasFullscreen
+  readonly property bool away: etiquette && (fullscreen || Etiquette.hidden)
+  readonly property bool priv: etiquette && Friday.privateMode
+  // A frame with the eyes closed, for the pets whose sheet has one.
+  readonly property var closedFrame: ({ cookie: 20, ferro: 13, bolt: 8 })
+  property bool refused: false
+  property bool menuOpen: false
+  onAwayChanged: if (away) pet.still()
+  onPrivChanged: {
+    if (priv) { pet.still(); pet.line = ""; pet.denOpen = false; }
+    else { pet.refused = false; pet.menuOpen = false; }
+  }
+  // Stop whatever is moving: a hidden or private pet draws nothing.
+  function still() {
+    pet.move = "";
+    flinch.stop(); eggSway.stop(); ritual.stop(); bubbleHide.stop(); visitEnd.stop(); walkAnim.stop();
+  }
+
   // What it plays: "think" while FRIDAY works, "happy" once when an answer
   // comes, "idle" now and then, else nothing (a still frame).
-  property string move: Friday.working ? "think" : ""
+  property string move: Friday.working && !pet.away && !pet.priv ? "think" : ""
   property bool cheered: true
 
   // Steps aside during a screen share, a camera and do-not-disturb
   // (services/Etiquette.qml); a hidden window draws and ticks nothing.
-  visible: !Etiquette.hidden
+  visible: !Etiquette.hidden && !pet.fullscreen
 
   anchors { bottom: true; right: true }
-  margins.right: Theme.gap * 2
-  margins.bottom: (Config.dock ? 24 : 0) + (Theme.barAtBottom ? Theme.barReach + Theme.gap : Theme.gap * 2)
+  margins.right: lively ? 0 : Theme.gap * 2
+  margins.bottom: winBottom
   // Room above and left of the pet for a bubble and the stones; only the
   // pet's square (and the bubble while shown) takes the pointer.
-  implicitWidth: size + 330
-  implicitHeight: size + 140
-  mask: Region { item: hit; Region { item: bubble.visible ? bubble : hit } Region { item: denCard.visible ? denCard : hit } }
+  implicitWidth: pet.cardOpen ? Math.max(size + 330 + padR, size + pet.cardGap + approvalCard.width + 16 + padR) : size + 330 + padR
+  implicitHeight: pet.cardOpen ? Math.max(size + 140 + padB, approvalCard.height + 16 + padB) : size + 140 + padB
+  mask: pet.away ? noInput : taking
+  Region { id: noInput }
+  Region {
+    id: taking
+    item: hit
+    Region { item: bubble.visible ? bubble : hit }
+    Region { item: denCard.visible ? denCard : hit }
+    Region { item: privMenu.visible ? privMenu : hit }
+    Region { item: approvalCard.visible ? approvalCard : hit }
+  }
   exclusionMode: ExclusionMode.Ignore
   color: "transparent"
   WlrLayershell.namespace: "friday-pet"
   WlrLayershell.layer: WlrLayer.Top
+  // Keys only while the approval card is open (it opens on a click, so no
+  // focus is taken from what you are typing).
+  WlrLayershell.keyboardFocus: pet.cardOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
   Connections {
     target: Friday
     function onWorkingChanged() {
-      if (Friday.working) { pet.cheered = false; pet.move = "think"; }
-      else if (!pet.cheered && !Friday.lastFailed) { pet.cheered = true; pet.move = "happy"; pet.life(["touch", "ask"]); }
+      if (pet.away || pet.priv || pet.holding) return;
+      if (Friday.working) { pet.rouse(true); pet.cheered = false; pet.move = "think"; }
+      // A good answer: the cheer, which for a teen with a high bond is
+      // sometimes a dance (the engine's answer replaces the first frames).
+      else if (!pet.cheered && !Friday.lastFailed) { pet.cheered = true; pet.move = "happy"; pet.life(["touch", pet.lively ? "cheer" : "ask"]); }
       else pet.move = "";
     }
   }
@@ -106,7 +236,7 @@ PanelWindow {
   property string waitingAgent: ""
   property bool doneSeen: false
   onWaitingAgentChanged: {
-    if (pet.waitingAgent !== "" && !pet.egg) { pet.line = pet.waitingAgent + " is waiting for you"; bubbleHide.restart(); }
+    if (pet.waitingAgent !== "" && !pet.egg && !pet.priv) { pet.line = pet.waitingAgent + " is waiting for you"; bubbleHide.restart(); }
   }
   FileView {
     path: pet.stateDir + "/agents-waiting"
@@ -126,20 +256,132 @@ PanelWindow {
       // started is news.
       if (!pet.doneSeen) { pet.doneSeen = true; return; }
       const l = text().split("\n");
-      if (!pet.watchesAgents || pet.egg || l[0].trim() === "") return;
+      if (!pet.watchesAgents || pet.egg || pet.priv || l[0].trim() === "") return;
       if (l[1] && l[1].trim() === "done") pet.say(l[0].trim() + " is done");
       else { pet.line = l[0].trim() + " stopped"; bubbleHide.restart(); }
     }
     onLoadFailed: pet.doneSeen = true
   }
 
+  // Held approvals (switch: pet-approvals). `confirm-pending` holds the wait
+  // folder, the action (as many lines as it has), who waits and the kind of
+  // hard stop (spend, send, delete, install, or empty); `friday` empties it
+  // however the question ends, so a watch on it sees every one.
+  property string approvalDir: ""
+  property string approvalAction: ""
+  property string approvalKind: ""
+  property string approvalToken: ""
+  // A card whose answer was already gone when Deny was pressed (a stale file
+  // from a killed ask): hidden until the file changes.
+  property string dismissedDir: ""
+  property bool cardOpen: false
+  // How far left of the pet the card sits: the pointer is on the pet when it
+  // opens, so the card starts at least 200 px from it.
+  property real cardGap: 12
+  readonly property bool holding: Config.petApprovals && pet.approvalDir !== "" && pet.approvalDir !== pet.dismissedDir
+    && !Friday.privateMode && !Friday.panicked && !Etiquette.hidden && !pet.fullscreen
+  readonly property var kindLabels: ({ spend: "Spend", send: "Send as you", delete: "Delete or overwrite", install: "Install or sudo" })
+  readonly property string kindText: pet.kindLabels[pet.approvalKind] || "Asks first"
+  onHoldingChanged: {
+    if (holding) pet.move = "";
+    else pet.cardOpen = false;
+  }
+  // Yes can be held only once the card has been open for 600 ms (a click that
+  // carried over from opening it cannot approve), and starts over whenever the
+  // question under the card changes or the card closes.
+  property bool armed: false
+  // A safety, not decoration: one second of real time, whatever the motion setting.
+  readonly property int holdMs: 1000
+  function rearm() {
+    holdAnim.stop();
+    yesBtn.fill = 0;
+    pet.armed = false;
+    armTimer.stop();
+    if (pet.cardOpen && pet.holding) armTimer.start();
+  }
+  function rearmHold() { holdAnim.stop(); yesBtn.fill = 0; }
+  onCardOpenChanged: pet.rearm()
+  onApprovalTokenChanged: pet.rearm()
+  onApprovalDirChanged: pet.rearm()
+  onApprovalActionChanged: pet.rearm()
+  onApprovalKindChanged: pet.rearm()
+  Timer {
+    id: armTimer
+    interval: 600
+    repeat: false
+    onTriggered: pet.armed = true
+  }
+  // lines: wait folder, the action (as many lines as it has), who waits, the
+  // kind of hard stop (or empty) and the token that binds an approval to this
+  // exact question.
+  function readApproval(txt) {
+    const l = txt.split("\n");
+    if (l.length && l[l.length - 1] === "") l.pop();
+    if (l.length < 5 || l[0].trim() === "" || !/^[0-9a-f]{32}$/.test(l[l.length - 1].trim())) {
+      pet.approvalDir = ""; pet.approvalAction = ""; pet.approvalKind = ""; pet.approvalToken = "";
+      return;
+    }
+    pet.approvalDir = l[0].trim();
+    pet.approvalToken = l[l.length - 1].trim();
+    pet.approvalKind = l[l.length - 2].trim();
+    pet.approvalAction = l.slice(1, l.length - 3).join("\n");
+  }
+  FileView {
+    path: pet.stateDir + "/confirm-pending"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: pet.readApproval(text())
+    onLoadFailed: pet.readApproval("")
+  }
+  function toggleCard(px) {
+    if (pet.cardOpen) { pet.cardOpen = false; return; }
+    pet.cardGap = Math.max(12, 200 - px);
+    pet.cardOpen = true;
+    denyChip.forceActiveFocus();
+  }
+  // Deny is `friday confirm deny`, the same cancel as a typed "cancel".
+  Process {
+    id: denyCmd
+    command: ["friday", "confirm", "deny"]
+    onExited: code => { if (code !== 0) pet.say("that one was already answered"); }
+  }
+  function deny() {
+    pet.dismissedDir = pet.approvalDir;
+    pet.cardOpen = false;
+    denyCmd.running = true;
+  }
+  // Yes is `friday confirm approve <token>`: the same run a typed yes gives,
+  // for the exact question the card showed; it refuses (exit 3) when that
+  // changed, and the envelope then holds the new one.
+  Process {
+    id: approveCmd
+    onExited: code => {
+      if (code === 3) { pet.dismissedDir = ""; pet.say("that action changed; look again"); }
+      else if (code !== 0) pet.say("that one was already answered");
+    }
+  }
+  function approve() {
+    if (!pet.holding || !pet.cardOpen || !pet.armed || pet.approvalToken === "") return;
+    approveCmd.command = ["friday", "confirm", "approve", pet.approvalToken];
+    pet.dismissedDir = pet.approvalDir;
+    pet.cardOpen = false;
+    approveCmd.running = true;
+  }
+  // A click away closes the card, deciding nothing.
+  HyprlandFocusGrab {
+    windows: [pet]
+    active: pet.cardOpen && pet.hmon !== null
+    onCleared: pet.cardOpen = false
+  }
+
   // Ask the life engine (a few milliseconds, no model) and show the answer.
   function life(args) {
-    if (!pet.lives) return;
+    if (!pet.lives || pet.priv) return;
     lifeCmd.command = ["friday-ctl", "pet"].concat(args);
     lifeCmd.running = true;
   }
-  function say(text) { pet.line = text; bubbleHide.restart(); if (!pet.egg) pet.move = "happy"; }
+  function say(text) { if (pet.priv) return; pet.rouse(true); pet.line = text; bubbleHide.restart(); if (!pet.egg && !pet.holding) pet.move = "happy"; }
   // The ritual: from where the project was to where it is (a finished
   // project wraps to a new one), at most a dozen steps, about three seconds.
   function startRitual(l) {
@@ -169,6 +411,10 @@ PanelWindow {
     // The hatching moment: the egg rocks, then the pet says its first word.
     if (wasEgg && !pet.egg && !pet.hatchHold) { pet.say(pet.debut[pet.species] || "hello."); }
     if (!j.life) return;
+    pet.stage = j.life.stage || "teen";
+    pet.tricks = j.life.tricks || [];
+    pet.scarf = !!j.life.scarf;
+    if (j.life.cheer === "dance" && pet.lively && Theme.motion && pet.move === "happy" && pet.frame < 8 && !pet.baby) pet.move = "dance";
     pet.stones = j.life.stones;
     pet.startRitual(j.life);
     if (j.life.tempo) pet.tempo = j.life.tempo;
@@ -178,6 +424,7 @@ PanelWindow {
     else if (j.life.react === "purr" && pet.move === "") pet.move = "happy";
     if (j.life.react === "flinch") flinch.start();
     if (j.gift) { pet.line = "a gift! a new egg."; bubbleHide.restart(); }
+    pet.napIfDrowsy();
   }
   Process {
     id: lifeCmd
@@ -190,7 +437,7 @@ PanelWindow {
   Timer {
     interval: 1800000
     repeat: true
-    running: pet.lives
+    running: pet.lives && !pet.away && !pet.priv
     triggeredOnStart: true
     onTriggered: pet.life(["wake"])
   }
@@ -210,8 +457,12 @@ PanelWindow {
   // Event-driven: nothing runs while it is quiet.
   IdleMonitor {
     timeout: 600
-    enabled: pet.lives
-    onIsIdleChanged: if (!isIdle) pet.life(["wake"])
+    enabled: pet.lives && !pet.away && !pet.priv
+    onIsIdleChanged: {
+      // Away ten minutes: it dozes off. Back: it wakes (and stretches).
+      if (isIdle) pet.nap();
+      else { pet.rouse(false); pet.life(["wake"]); }
+    }
   }
   // It notices the machine, not you or your content (switch: pet-reactions):
   // the charger plugged in (a happy hop), unplugged or the network dropped
@@ -219,7 +470,7 @@ PanelWindow {
   // once in five minutes.
   property double lastReact: 0
   function react(move) {
-    if (!pet.lives || !Config.featureOn("pet-reactions") || pet.egg || pet.hatchHold || pet.move !== "") return;
+    if (!pet.lives || !Config.featureOn("pet-reactions") || pet.egg || pet.hatchHold || pet.move !== "" || pet.away || pet.priv) return;
     const now = Date.now();
     if (now - pet.lastReact < 300000) return;
     pet.lastReact = now;
@@ -267,22 +518,119 @@ PanelWindow {
     NumberAnimation { target: body; property: "x"; to: 0; duration: 50 * Theme.speedScale }
   }
 
-  // Now and then, when nothing else is on, it breathes and blinks.
+  // Now and then, when nothing else is on, it breathes and blinks. This one
+  // tick is all a living pet adds to: asleep it breathes once (the sleep
+  // sheet); awake the engine rolls (a few milliseconds, no model) whether it
+  // plays, dances, walks or just breathes.
   Timer {
     interval: 45000
     repeat: true
-    running: pet.move === "" && Theme.motion
-    onTriggered: pet.move = "idle"
+    running: pet.move === "" && Theme.motion && !pet.away && !pet.priv && !pet.holding
+    onTriggered: pet.tick()
+  }
+  function tick() {
+    if (!pet.lively) { pet.move = "idle"; return; }
+    if (!pet.asleep) pet.napIfDrowsy();
+    // A baby only breathes; a sleeper breathes in its sleep sheet.
+    if (pet.asleep) { pet.move = pet.baby ? "idle" : "sleep"; return; }
+    if (pet.baby) { pet.move = "idle"; return; }
+    actCmd.command = ["friday-ctl", "pet", "act"].concat(pet.canWalk ? ["walk"] : []);
+    actCmd.running = true;
+  }
+  Process {
+    id: actCmd
+    stdout: StdioCollector {
+      onStreamFinished: { let m = "idle"; try { m = JSON.parse(text).move || "idle"; } catch (e) {} pet.doAct(m); }
+    }
+    onExited: code => { if (code !== 0) pet.doAct("idle"); }
+  }
+  // Something else may have started while the engine answered.
+  function doAct(m) {
+    if (pet.move !== "" || pet.asleep || pet.away || pet.priv || pet.holding || Friday.working || !Theme.motion) return;
+    if (m === "walk" && pet.canWalk) pet.startWalk();
+    else pet.move = (m === "play" || m === "dance") ? m : "idle";
+  }
+
+  // Sleep: night, a tired pet or you away. Waking (you come back, a click, a
+  // FRIDAY event) stays awake half an hour unless you go away again.
+  function napIfDrowsy() {
+    const h = new Date().getHours();
+    if ((h >= 23 || h < 7 || pet.mood === "sleepy") && Date.now() > pet.awakeUntil) pet.nap();
+  }
+  function nap() {
+    if (!pet.lively || pet.asleep || pet.egg || pet.hatchHold || pet.away || pet.priv || pet.holding || Friday.working) return;
+    pet.asleep = true;
+    pet.move = "";
+    walkAnim.stop();
+  }
+  // quiet: no stretch (a say or a working change takes over the move itself).
+  function rouse(quiet) {
+    if (!pet.asleep) return;
+    pet.asleep = false;
+    pet.awakeUntil = Date.now() + 1800000;
+    if (quiet || !Theme.motion || pet.away || pet.priv || pet.holding) { pet.move = ""; return; }
+    pet.move = (!pet.baby && pet.tricks.includes("stretch")) ? "stretch" : "idle";
+  }
+
+  // A walk: along the bottom of its own window, the sheet played once while
+  // the whole pet slides (the sheet mirrored when it goes left, and it sits
+  // facing that way); the next walk brings it back. Never while FRIDAY works,
+  // under the pointer, with a bubble, card or den open, or in the way.
+  readonly property bool canWalk: Theme.motion && !Friday.working && !tap.containsMouse && !pet.egg && !pet.hatchHold
+    && pet.line === "" && !pet.denOpen && !pet.menuOpen && pet.visitor === "" && !pet.asleep
+  function startWalk() {
+    const left = pet.walkX < 1;
+    pet.facingLeft = left;
+    walkAnim.to = left ? pet.walkMax : 0;
+    // The sheet's own length at this pet's tempo, so it ends as the move does.
+    walkAnim.duration = (pet.frames - 1) * Math.round(12500 / pet.tempo);
+    pet.move = "walk";
+    walkAnim.restart();
+  }
+  NumberAnimation {
+    id: walkAnim
+    target: pet
+    property: "walkX"
+    easing.type: Easing.InOutSine
+  }
+  // The pointer arriving under it stops it where it is.
+  Connections {
+    target: tap
+    function onContainsMouseChanged() { if (tap.containsMouse && pet.move === "walk") pet.move = ""; }
+  }
+
+  // A preview for testing: friday shell ipc pet preview <words> (any of: idle
+  // think happy walk dance stretch play sleep wake baby teen scarf noscarf
+  // reset). Only with pet-living on; private, full screen and a held approval
+  // still win. Not what the engine decided, nothing saved.
+  IpcHandler {
+    target: "pet"
+    function preview(words: string): string { return pet.preview(words); }
+  }
+  function preview(words) {
+    if (!pet.lively) return "off";
+    for (const w of words.split(" ")) {
+      if (w === "baby" || w === "teen") pet.stageShow = w;
+      else if (w === "scarf") pet.scarfShow = true;
+      else if (w === "noscarf") pet.scarfShow = false;
+      else if (w === "reset") { pet.stageShow = ""; pet.scarfShow = false; pet.asleep = false; pet.walkX = 0; pet.facingLeft = false; pet.move = ""; }
+      else if (w === "sleep") { pet.asleep = true; pet.move = ""; }
+      else if (w === "wake") pet.rouse(false);
+      else if (pet.away || pet.priv || pet.holding || !Theme.motion) continue;
+      else if (w === "walk") { pet.asleep = false; pet.startWalk(); }
+      else if (["idle", "think", "happy", "dance", "stretch", "play"].includes(w)) { pet.asleep = false; pet.move = w; }
+    }
+    return "ok";
   }
 
   // The frame shown, stepped 8 times a second only while a move plays; a
   // move plays once (think loops while FRIDAY works).
   property int frame: 0
-  onMoveChanged: frame = 0
+  onMoveChanged: { frame = 0; if (move !== "walk") walkAnim.stop(); }
   Timer {
     interval: Math.round(12500 / pet.tempo)
     repeat: true
-    running: pet.move !== "" && Theme.motion
+    running: pet.move !== "" && Theme.motion && !pet.away && !pet.priv && !pet.holding
     onTriggered: {
       if (pet.frame < pet.frames - 1) pet.frame++;
       else if (pet.move === "think") pet.frame = 0;
@@ -296,13 +644,17 @@ PanelWindow {
     id: hit
     width: pet.size
     height: pet.size
-    anchors { right: parent.right; bottom: parent.bottom }
+    anchors { right: parent.right; bottom: parent.bottom; rightMargin: pet.padR + pet.walkX; bottomMargin: pet.padB }
   }
+  // The pet's own sheet cell, drawn where it lies against the 160 px square
+  // (the square itself for the three first sheets; mirrored about the cat's
+  // centre when it faces left).
   Item {
     id: body
-    width: pet.size
-    height: pet.size
-    anchors { right: parent.right; bottom: parent.bottom }
+    x: hit.x + (pet.flip ? 186 - pet.g.ox - pet.g.w : pet.g.ox) * pet.k
+    y: hit.y + pet.g.oy * pet.k
+    width: pet.g.w * pet.k
+    height: pet.g.h * pet.k
     clip: true
     visible: !pet.egg && !pet.hatchHold
     // A touch of the theme's accent over the sprite (switch: pet-tint), so
@@ -313,24 +665,111 @@ PanelWindow {
       colorization: 0.14
       colorizationColor: Theme.accent
     }
-    opacity: Friday.mode === "offline" ? 0.55 : pet.mood === "sleepy" ? 0.8 : 1
-    scale: tap.pressed ? 0.94 : drop.containsDrag ? 1.08 : 1
+    opacity: pet.priv ? 0.55 : Friday.mode === "offline" ? 0.55 : pet.baby && pet.asleep ? 0.6 : pet.mood === "sleepy" ? 0.8 : 1
+    scale: tap.pressed ? 0.94 : drop.containsDrag && !pet.priv ? 1.08 : 1
     Behavior on scale { NumberAnimation { duration: Theme.fast } }
+    // A baby reads smaller than the teen: its sheet is cut at the teen's scale
+    // but the kitten is chunkier, so it is drawn at babyK about its feet (the
+    // idle baseline, row 142) and moved so its middle (x 95.7 of the baby's
+    // frame) stands where the teen's does (x 86.8).
+    transform: [
+      Scale {
+        origin.x: ((pet.flip ? 186 - 95.7 : 95.7) - (pet.flip ? 186 - pet.g.ox - pet.g.w : pet.g.ox)) * pet.k
+        origin.y: (142 - pet.g.oy) * pet.k
+        xScale: pet.baby ? pet.babyK : 1
+        yScale: pet.baby ? pet.babyK : 1
+      },
+      Translate { x: pet.baby ? (pet.flip ? 8.9 : -8.9) * pet.k : 0 }
+    ]
     Image {
-      source: pet.species === "off" ? "" : pet.dir + (pet.move || "idle") + ".png"
-      width: pet.size * 8
-      height: pet.size * pet.frames / 8
-      sourceSize.width: pet.cell * 8
-      x: -(pet.frame % 8) * pet.size
-      y: -Math.floor(pet.frame / 8) * pet.size
+      source: pet.sheet === "" ? "" : pet.dir + pet.sheet + ".png"
+      width: pet.g.w * pet.k * 8
+      height: pet.g.h * pet.k * pet.frames / 8
+      sourceSize.width: pet.g.w * 8
+      // A baby shown still (asleep or private) has its eyes closed.
+      readonly property int shown: pet.baby && pet.move === "" && (pet.asleep || pet.priv) ? pet.babyClosed
+        : pet.priv ? (pet.closedFrame[pet.species] || 0) : pet.frame
+      mirror: pet.flip
+      x: -(pet.flip ? 7 - shown % 8 : shown % 8) * pet.g.w * pet.k
+      y: -Math.floor(shown / 8) * pet.g.h * pet.k
       smooth: true
       mipmap: true
     }
   }
 
+  // The scarf (a high bond): a soft band that follows the neck, a little
+  // narrower at the sides, in FRIDAY's red with a darker underside line, one
+  // short tail with a round end at the front left and a small knot. Drawn once
+  // (a Shape, in cell units scaled by k) over the sitting poses only (idle,
+  // think, happy); no timer, animation or texture.
+  Item {
+    id: scarfItem
+    visible: pet.wearsScarf && !pet.egg && !pet.hatchHold && !pet.priv && !pet.asleep && (pet.sheet === "idle" || pet.sheet === "think" || pet.sheet === "happy")
+    x: hit.x + (pet.flip ? 186 - 110 : 54) * pet.k
+    y: hit.y + 88 * pet.k
+    width: 56 * pet.k
+    height: 34 * pet.k
+    Accessible.role: Accessible.Graphic
+    Accessible.name: "A red scarf"
+    transform: Scale { origin.x: scarfItem.width / 2; xScale: pet.flip ? -1 : 1 }
+    Item {
+      width: 56
+      height: 34
+      scale: pet.k
+      transformOrigin: Item.TopLeft
+      Shape {
+        anchors.fill: parent
+        preferredRendererType: Shape.CurveRenderer
+        // The tail, under the band.
+        ShapePath {
+          fillColor: "#bf2646"
+          strokeColor: "#8e1b34"
+          strokeWidth: 0.8
+          joinStyle: ShapePath.RoundJoin
+          startX: 8; startY: 10
+          PathLine { x: 19; y: 11 }
+          PathLine { x: 16.5; y: 25 }
+          PathQuad { x: 7.5; y: 24; controlX: 11.5; controlY: 31 }
+          PathLine { x: 8; y: 10 }
+        }
+        // The band: a smile curve, 4 thick at the ends and 7 in the middle.
+        ShapePath {
+          fillColor: "#d42d51"
+          strokeColor: "#8e1b34"
+          strokeWidth: 0.8
+          joinStyle: ShapePath.RoundJoin
+          capStyle: ShapePath.RoundCap
+          startX: 1; startY: 3
+          PathQuad { x: 55; y: 3; controlX: 28; controlY: 15 }
+          PathLine { x: 54; y: 7 }
+          PathQuad { x: 2; y: 7; controlX: 28; controlY: 23 }
+          PathLine { x: 1; y: 3 }
+        }
+        // The darker underside line.
+        ShapePath {
+          fillColor: "transparent"
+          strokeColor: "#9d2040"
+          strokeWidth: 1.4
+          capStyle: ShapePath.RoundCap
+          startX: 4; startY: 7.2
+          PathQuad { x: 52; y: 7.2; controlX: 28; controlY: 21.5 }
+        }
+        // The knot.
+        ShapePath {
+          fillColor: "#e23a5c"
+          strokeColor: "#8e1b34"
+          strokeWidth: 0.8
+          startX: 8.5; startY: 8.5
+          PathArc { x: 19.5; y: 8.5; radiusX: 5.5; radiusY: 4; direction: PathArc.Clockwise }
+          PathArc { x: 8.5; y: 8.5; radiusX: 5.5; radiusY: 4; direction: PathArc.Clockwise }
+        }
+      }
+    }
+  }
+
   // A run waiting for your OK: a small badge on the pet.
   Rectangle {
-    visible: pet.waitingAgent !== "" && !pet.egg
+    visible: pet.waitingAgent !== "" && !pet.egg && !pet.priv
     width: 18
     height: 18
     radius: 9
@@ -342,6 +781,270 @@ PanelWindow {
       font.bold: true
       font.pixelSize: 12
       color: Theme.bg
+    }
+  }
+
+  // A confirmation waiting for you: the pet holds an envelope. A click on
+  // the pet (or the envelope) opens the card.
+  Item {
+    id: envelope
+    visible: pet.holding
+    width: 34
+    height: 24
+    anchors { left: hit.left; bottom: hit.bottom; leftMargin: 4; bottomMargin: 16 }
+    Accessible.role: Accessible.Button
+    Accessible.name: "FRIDAY is waiting for your OK: " + pet.kindText + ". Open the card"
+    Accessible.onPressAction: pet.toggleCard(0)
+    Rectangle {
+      anchors.fill: parent
+      radius: 4
+      color: Theme.surface
+      border.width: 2
+      border.color: Theme.warn
+    }
+    // The flap: two lines meeting in the middle.
+    Rectangle { x: 2; y: 6; width: 18; height: 2; rotation: 28; color: Theme.warn; transformOrigin: Item.Left }
+    Rectangle { x: 32; y: 6; width: 18; height: 2; rotation: 152; color: Theme.warn; transformOrigin: Item.Left }
+  }
+
+  // The card: solid, beside the pet and away from the pointer, nothing but
+  // what FRIDAY will run and one way to say no.
+  Rectangle {
+    id: approvalCard
+    visible: pet.cardOpen && pet.holding
+    anchors { right: hit.left; rightMargin: pet.cardGap; bottom: hit.bottom }
+    width: 380
+    height: cardCol.implicitHeight + 28
+    radius: Theme.round(16)
+    color: Theme.surface
+    border.width: 2
+    border.color: Theme.warn
+    Accessible.role: Accessible.Dialog
+    Accessible.name: "Approval waiting: " + pet.kindText
+    // Esc closes it, deciding nothing (keys arrive only while it is open).
+    Keys.onEscapePressed: pet.cardOpen = false
+    // Losing focus, like letting go, starts the hold over.
+    Window.onActiveChanged: if (!Window.active) pet.rearmHold()
+    Column {
+      id: cardCol
+      x: 14
+      y: 14
+      width: parent.width - 28
+      spacing: 10
+      Rectangle {
+        width: kindLabel.implicitWidth + 20
+        height: kindLabel.implicitHeight + 8
+        radius: height / 2
+        color: "transparent"
+        border.width: 2
+        border.color: Theme.warn
+        Label {
+          id: kindLabel
+          anchors.centerIn: parent
+          text: pet.kindText
+          font.bold: true
+          font.pixelSize: Theme.fontS
+          color: Theme.text
+        }
+      }
+      Label {
+        text: "FRIDAY wants to run:"
+        color: Theme.subtext
+        font.pixelSize: Theme.fontS
+      }
+      // The action exactly as FRIDAY gave it; long ones scroll, and say so.
+      Flickable {
+        id: actionFlick
+        width: parent.width
+        height: Math.min(actionText.implicitHeight, 150)
+        contentHeight: actionText.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        Label {
+          id: actionText
+          width: parent.width
+          text: pet.approvalAction
+          wrapMode: Text.WrapAnywhere
+          elide: Text.ElideNone
+          verticalAlignment: Text.AlignTop
+          font.family: Theme.mono
+          font.pixelSize: Theme.fontS
+        }
+      }
+      Label {
+        visible: actionFlick.contentHeight > actionFlick.height
+        text: "More below: scroll to read all of it"
+        color: Theme.warn
+        font.pixelSize: Theme.fontS
+      }
+      Row {
+        spacing: 12
+        Chip {
+          id: denyChip
+          text: "Deny"
+          focus: true
+          onClicked: pet.deny()
+        }
+        // Yes: greyed for 600 ms, then a one-second press with a ring that
+        // fills. Not a Tab stop, and no key presses it.
+        Rectangle {
+          id: yesBtn
+          property real fill: 0
+          width: yesRow.implicitWidth + 28
+          height: Math.max(Theme.px(32), yesRow.implicitHeight + Theme.px(10))
+          radius: Theme.round(height)
+          color: Theme.raised
+          opacity: pet.armed ? 1 : 0.45
+          border.width: 2
+          border.color: pet.armed ? Theme.warn : Theme.subtext
+          Accessible.role: Accessible.Button
+          Accessible.name: "Hold for one second to approve"
+          Rectangle {
+            x: 0
+            y: 0
+            width: parent.width * yesBtn.fill
+            height: parent.height
+            radius: parent.radius
+            color: Theme.warn
+            opacity: 0.35
+          }
+          Row {
+            id: yesRow
+            anchors.centerIn: parent
+            spacing: 8
+            Shape {
+              width: 22
+              height: 22
+              anchors.verticalCenter: parent.verticalCenter
+              preferredRendererType: Shape.CurveRenderer
+              ShapePath {
+                strokeColor: Theme.overlay
+                strokeWidth: 3
+                fillColor: "transparent"
+                PathAngleArc { centerX: 11; centerY: 11; radiusX: 8; radiusY: 8; startAngle: 0; sweepAngle: 360 }
+              }
+              ShapePath {
+                strokeColor: Theme.warn
+                strokeWidth: 3
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                PathAngleArc { centerX: 11; centerY: 11; radiusX: 8; radiusY: 8; startAngle: -90; sweepAngle: 360 * yesBtn.fill }
+              }
+            }
+            Label {
+              anchors.verticalCenter: parent.verticalCenter
+              text: "Yes"
+              font.bold: true
+              font.pixelSize: Theme.fontS + 1
+              color: Theme.text
+            }
+            Label {
+              anchors.verticalCenter: parent.verticalCenter
+              text: "hold to approve"
+              font.pixelSize: Theme.fontS
+              color: Theme.subtext
+            }
+          }
+          // Only a press that starts after arming counts; it runs only while
+          // the button is held, and every other way out starts it over.
+          NumberAnimation {
+            id: holdAnim
+            target: yesBtn
+            property: "fill"
+            from: 0
+            to: 1
+            duration: pet.holdMs
+            onFinished: pet.approve()
+          }
+          MouseArea {
+            id: yesMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: pet.armed ? Qt.PointingHandCursor : Qt.ForbiddenCursor
+            onPressed: { if (pet.armed && pet.cardOpen && pet.holding) holdAnim.restart(); }
+            onReleased: pet.rearmHold()
+            onCanceled: pet.rearmHold()
+            onExited: pet.rearmHold()
+          }
+        }
+      }
+      Label {
+        width: parent.width
+        text: "Hold Yes for one second to approve. Esc closes this and decides nothing."
+        wrapMode: Text.WordWrap
+        elide: Text.ElideNone
+        verticalAlignment: Text.AlignTop
+        color: Theme.subtext
+        font.pixelSize: Theme.fontS
+      }
+    }
+  }
+  // end of the approval card
+
+  // Private mode: a small lock on the still, dimmed pet (drawn here, no sheet).
+  Item {
+    id: lock
+    visible: pet.priv
+    width: 18
+    height: 22
+    anchors { right: hit.right; bottom: hit.bottom; margins: 6 }
+    Accessible.role: Accessible.Graphic
+    Accessible.name: "Private mode is on"
+    Rectangle {
+      width: 10
+      height: 12
+      radius: 5
+      anchors { horizontalCenter: parent.horizontalCenter; top: parent.top }
+      color: "transparent"
+      border.width: 2
+      border.color: Theme.text
+    }
+    Rectangle {
+      width: 18
+      height: 12
+      radius: 3
+      anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom }
+      color: Theme.text
+    }
+  }
+
+  // Private mode: the only two things the pet does, each the CLI's own command.
+  Rectangle {
+    id: privMenu
+    visible: pet.priv && pet.menuOpen
+    anchors { right: hit.right; bottom: hit.top; bottomMargin: bubble.visible ? bubble.height + 8 : 8 }
+    width: privCol.implicitWidth + 24
+    height: privCol.implicitHeight + 16
+    radius: Theme.round(14)
+    color: Theme.surface
+    Column {
+      id: privCol
+      anchors.centerIn: parent
+      spacing: 8
+      Label {
+        text: "Private off"
+        color: Theme.accent
+        font.pixelSize: Theme.fontS
+        Accessible.role: Accessible.Button
+        Accessible.name: text
+        MouseArea {
+          anchors.fill: parent
+          cursorShape: Qt.PointingHandCursor
+          onClicked: { pet.menuOpen = false; Quickshell.execDetached(["friday", "private", "off"]); }
+        }
+      }
+      Label {
+        text: "Panic"
+        color: Theme.warn
+        font.pixelSize: Theme.fontS
+        Accessible.role: Accessible.Button
+        Accessible.name: text
+        MouseArea {
+          anchors.fill: parent
+          cursorShape: Qt.PointingHandCursor
+          onClicked: { pet.menuOpen = false; Quickshell.execDetached(["friday", "panic"]); }
+        }
+      }
     }
   }
 
@@ -528,18 +1231,23 @@ PanelWindow {
     property double since: 0
     property double lastPet: 0
     onPositionChanged: m => {
+      if (pet.priv) return;
       const now = Date.now();
       if (now - since > 1500) { path = 0; since = now; }
       if (lastX >= 0) path += Math.abs(m.x - lastX);
       lastX = m.x;
       if (path > 260 && now - lastPet > 20000) {
         path = 0; lastPet = now;
+        pet.rouse(false);
         pet.life(["touch", "pet"]);
         if (pet.egg) eggSway.start();
       }
     }
     onExited: lastX = -1
     onClicked: m => {
+      if (pet.priv) { pet.menuOpen = !pet.menuOpen; return; }
+      if (pet.holding && m.button === Qt.LeftButton) { pet.toggleCard(m.x); return; }
+      pet.rouse(false);
       if (pet.egg) eggSway.start();
       if (m.button === Qt.MiddleButton) { pet.toggleDen(); return; }
       if (m.button === Qt.RightButton) pet.life(["touch", "poke"]);
@@ -552,7 +1260,14 @@ PanelWindow {
     id: drop
     anchors.fill: hit
     keys: ["text/uri-list"]
+    // Private mode takes nothing: it says so once and refuses the drop.
+    onEntered: d => {
+      if (!pet.priv) return;
+      d.accepted = false;
+      if (!pet.refused) { pet.refused = true; pet.line = "Private mode is on: I take nothing. Private off first."; bubbleHide.restart(); }
+    }
     onDropped: d => {
+      if (pet.priv) return;
       const u = d.urls.length ? String(d.urls[0]) : "";
       if (!u.startsWith("file://")) return;
       const path = decodeURIComponent(u.slice(7));

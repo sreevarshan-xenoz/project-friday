@@ -189,14 +189,20 @@ pub fn emit_mail(
     n
 }
 
-/// A calendar event about to start, as an event: the minutes left, and the
-/// title as a masked line.
-pub fn calendar_event(e: &crate::calendar::Event, minutes: i64, now: i64) -> Option<Event> {
-    let key = short_hash(&format!(
+/// The key of a calendar event: its start and title, hashed. The same one names
+/// the event the reflex sees and the pack meeting-prep prepared for it.
+pub(crate) fn calendar_key(e: &crate::calendar::Event) -> String {
+    short_hash(&format!(
         "{}|{}",
         e.start.format("%Y-%m-%dT%H:%M:%S"),
         e.title
-    ));
+    ))
+}
+
+/// A calendar event about to start, as an event: the minutes left, and the
+/// title as a masked line.
+pub fn calendar_event(e: &crate::calendar::Event, minutes: i64, now: i64) -> Option<Event> {
+    let key = calendar_key(e);
     let summary = reflex::summary_of(&format!("{} at {}", e.title, e.start.format("%H:%M")));
     let mut fields = BTreeMap::new();
     fields.insert("minutes".into(), Value::Num(minutes.max(0)));
@@ -502,13 +508,29 @@ async fn calendar_loop(state_dir: std::path::PathBuf) {
                 let now = Local::now().naive_local();
                 let events = crate::calendar::load(now, now + Duration::hours(24));
                 let at = Local::now().timestamp();
+                // meeting-prep: the pack is made half an hour ahead, the card
+                // comes with the event below, ten minutes ahead.
+                crate::reflex_kit::prepare_meetings(
+                    &sd,
+                    &crate::features::config_dir(),
+                    &events,
+                    at,
+                );
                 for (mins, e) in crate::calendar::starting_soon(&events, now) {
                     if let Some(ev) = calendar_event(&e, mins, at) {
                         process(&sd, &ev);
                     }
                 }
                 flush_now(&sd);
-                crate::calendar::next_lead_time(&events, now)
+                let prep = crate::reflex_kit::prep_wanted(&crate::features::config_dir())
+                    .then(|| {
+                        crate::calendar::next_before(&events, now, crate::reflex_kit::PREP_MINUTES)
+                    })
+                    .flatten();
+                match (crate::calendar::next_lead_time(&events, now), prep) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
             })
             .await
             .ok()
@@ -537,7 +559,7 @@ pub fn person_at_terminal(stdin_is_tty: bool, var: impl Fn(&str) -> Option<Strin
     !reflex_run && crate::forge_run::person_at_terminal(stdin_is_tty, var)
 }
 
-pub const USAGE: &str = "Usage: friday reflex list | show <id> | why <id> | events | stats | pauses | pause <id> <duration> | shadow <id> [days] | shadow-report <id> | add --when <source.kind> [--if field=value|field<=n|field>=n]... --then tell|goal \"<text>\"|prepare <hook> [--cooldown 1h] [--daily 3] [--max-age 30m] [--shadow] [--id <name>] | enable <id> | disable <id> | remove <id> | on | off | goals on|off | source list|forge every <dur>|forge off|files add <folder>|files remove <folder> | proposals [list|on|off|forget <pattern>|yes <pattern>|later <pattern>|never <pattern>] | kit list|add <name> [--now] [--in <folder>] [--files <n>] [--freeze] [--path <folder-or-file>] [--max-age <span>] [--folder <folder>]|remove <name>";
+pub const USAGE: &str = "Usage: friday reflex list | show <id> | why <id> | events | stats | pauses | pause <id> <duration> | shadow <id> [days] | shadow-report <id> | add --when <source.kind> [--if field=value|field<=n|field>=n]... --then tell|goal \"<text>\"|prepare <hook> [--cooldown 1h] [--daily 3] [--max-age 30m] [--shadow] [--id <name>] | enable <id> | disable <id> | remove <id> | on | off | goals on|off | source list|forge every <dur>|forge off|files add <folder>|files remove <folder> | proposals [list|on|off|forget <pattern>|yes <pattern>|later <pattern>|never <pattern>] | kit list|add <name> [--now] [--in <folder>] [--files <n>] [--freeze] [--path <folder-or-file>] [--max-age <span>] [--folder <folder>] [--days <n>] [--repo <path>]|remove <name>|drop <key>";
 
 pub(crate) const NEEDS_PERSON: &str = "That needs you at a terminal: a reflex can only be added, enabled or removed, and reflexes turned on, by you typing it yourself (not an agent, a mission, a standing task or a pipe). Nothing was changed.";
 
@@ -741,6 +763,19 @@ fn status_lines(env: &CliEnv) -> Vec<String> {
     out
 }
 
+/// `friday reflex list --json`: the switches and every rule, for the Settings pages.
+fn list_json(env: &CliEnv) -> String {
+    let l = reflex::load_rules(env.config_dir);
+    serde_json::json!({
+        "on": crate::features::opt_in_on(reflex::FEATURE),
+        "stopped": reflex::stopped(env.state_dir),
+        "goals": env.config_dir.join(reflex::GOALS_FLAG).is_file(),
+        "problem": l.problem,
+        "rules": l.rules.iter().map(|r| reflex_trust::rule_json(r, env.now)).collect::<Vec<_>>(),
+    })
+    .to_string()
+}
+
 /// Turns the `reflexes` switch on: its flag file, off the off-list, and the
 /// stop that `friday panic` left.
 fn switch_on(env: &CliEnv) -> Result<String, String> {
@@ -789,6 +824,7 @@ pub fn cli(env: &CliEnv, args: &[String], person: bool) -> Result<String, String
             .ok_or_else(|| format!("There is no rule called {id} (friday reflex list)."))
     };
     match a.as_slice() {
+        ["list", "--json"] => Ok(list_json(env)),
         [] | ["list"] => {
             let mut out = status_lines(env);
             let l = reflex::load_rules(env.config_dir);
@@ -822,6 +858,7 @@ pub fn cli(env: &CliEnv, args: &[String], person: bool) -> Result<String, String
             )
         }
         ["stats"] => reflex_trust::stats_table(env.config_dir, env.state_dir, env.now),
+        ["stats", "--json"] => reflex_trust::stats_json(env.config_dir, env.state_dir, env.now),
         ["pauses"] => Ok(reflex_trust::leases_report(
             env.config_dir,
             env.state_dir,
@@ -1437,5 +1474,88 @@ mod tests {
         // nobody listening is fine, and nothing is spooled
         nudge(&s);
         assert!(!s.join(SPOOL).exists());
+    }
+
+    #[test]
+    fn the_settings_pages_read_the_rules_and_sources_as_json() {
+        let (s, c) = dirs("json");
+        let j = |words: &str| -> serde_json::Value {
+            serde_json::from_str(&run(&s, &c, false, words).unwrap()).unwrap()
+        };
+        let empty = j("list --json");
+        assert_eq!(empty["rules"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            (&empty["on"], &empty["goals"], &empty["stopped"]),
+            (&false.into(), &false.into(), &false.into())
+        );
+        run(
+            &s,
+            &c,
+            true,
+            "add --when mail.needs-you --if sender=*@example.com --then tell --id boss",
+        )
+        .unwrap();
+        run(
+            &s,
+            &c,
+            true,
+            "add --when calendar.starts-soon --then tell --shadow --id cal",
+        )
+        .unwrap();
+        run(&s, &c, true, "add --when mail.bill --then tell --id bill").unwrap();
+        run(&s, &c, false, "pause bill 2h").unwrap();
+        run(&s, &c, true, "goals on").unwrap();
+        let l = j("list --json");
+        assert_eq!(l["goals"], true);
+        let rules = l["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 3);
+        let boss = &rules[0];
+        assert_eq!(boss["id"], "boss");
+        assert_eq!(
+            boss["when"],
+            "mail needs-you and sender matches *@example.com"
+        );
+        assert_eq!(boss["then"], "tell you");
+        assert_eq!(
+            (
+                &boss["level"],
+                &boss["state"],
+                &boss["fired"],
+                &boss["accept_pct"]
+            ),
+            (
+                &"suggest".into(),
+                &"suggested".into(),
+                &0.into(),
+                &serde_json::Value::Null
+            )
+        );
+        assert_eq!(boss["last_fired_text"], "never");
+        assert!(rules[1]["state_text"]
+            .as_str()
+            .unwrap()
+            .starts_with("shadow, 7d"));
+        assert!(rules[2]["state_text"]
+            .as_str()
+            .unwrap()
+            .starts_with("paused until "));
+        // the stats say the same, with the rules up for review
+        let st = j("stats --json");
+        assert_eq!(st["rules"].as_array().unwrap().len(), 3);
+        assert!(st["review"].is_array());
+        // an unreadable rules file is said, not a crash
+        std::fs::write(reflex::rules_path(&c), "{ nope").unwrap();
+        assert!(j("list --json")["problem"].is_string());
+        assert!(run(&s, &c, false, "stats --json").is_err());
+        // the sources
+        let (s2, c2) = dirs("json-src");
+        let src: serde_json::Value =
+            serde_json::from_str(&run(&s2, &c2, false, "source list --json").unwrap()).unwrap();
+        assert_eq!(src["forge_every_minutes"], serde_json::Value::Null);
+        assert_eq!(src["folders"].as_array().unwrap().len(), 0);
+        run(&s2, &c2, true, "source forge every 15m").unwrap();
+        let src: serde_json::Value =
+            serde_json::from_str(&run(&s2, &c2, false, "source list --json").unwrap()).unwrap();
+        assert_eq!(src["forge_every_minutes"], 15);
     }
 }
