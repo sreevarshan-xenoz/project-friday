@@ -43,6 +43,7 @@ pub mod chat_run;
 pub mod chat_telegram;
 pub mod check;
 pub mod commands;
+pub mod confidence;
 pub mod contacts;
 pub mod context_card;
 pub mod context_read;

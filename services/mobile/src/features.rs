@@ -81,6 +81,7 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "calendar-write"
             | "contacts"
             | "spending-allowance"
+            | "confidence-gate"
             | "wake-prefilter"
             | "notes-integration"
             | "slack-reads"

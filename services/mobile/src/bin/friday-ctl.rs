@@ -2525,6 +2525,13 @@ async fn main() -> std::process::ExitCode {
         );
         return std::process::ExitCode::SUCCESS;
     }
+    // `friday autonomy why`: the last step the confidence gate held, and why.
+    if raw.first().map(String::as_str) == Some("autonomy-why") {
+        let state = friday_mobile::shell_state::ShellState::default_path();
+        let dir = state.parent().unwrap_or(std::path::Path::new("."));
+        println!("{}", friday_mobile::confidence::why_in(dir));
+        return std::process::ExitCode::SUCCESS;
+    }
     // `friday autonomy classes [reset <class>|all]`: earned trust per class.
     if raw.first().map(String::as_str) == Some("autonomy-classes") {
         let state = friday_mobile::shell_state::ShellState::default_path();
@@ -7098,8 +7105,42 @@ fn spending_cmd(args: &[String]) -> std::process::ExitCode {
         ["currency", code] if code.len() == 3 && code.chars().all(|c| c.is_ascii_alphabetic()) => {
             cfg.currency = code.to_ascii_uppercase();
         }
+        // The payees FRIDAY may pay inside the limits (the first payment to a
+        // new one always asks). Only the person at a terminal changes the list.
+        ["payees"] | ["payees", "list"] => {
+            let ids = sp::known_payees(dir);
+            if ids.is_empty() {
+                println!("No payees yet: the first payment to anyone always asks.");
+            } else {
+                println!("Payees you have approved a payment to ({}):", ids.len());
+                for id in ids {
+                    println!("  {id}");
+                }
+            }
+            return std::process::ExitCode::SUCCESS;
+        }
+        ["payees", "forget", _] | ["payees", "clear"] => {
+            use std::io::IsTerminal;
+            if !friday_mobile::forge_run::person_at_terminal(std::io::stdin().is_terminal(), |k| {
+                std::env::var(k).ok()
+            }) {
+                eprintln!("friday-ctl: the payee list is changed only by you at a terminal, never by an agent or a pipe");
+                return std::process::ExitCode::from(2);
+            }
+            let what = rest.get(2).copied().filter(|_| rest[1] == "forget");
+            return match sp::forget_payees(dir, what) {
+                Ok(n) => {
+                    println!("Forgot {n} payee(s): their next payment asks again.");
+                    std::process::ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("friday-ctl: could not change the payee list: {e}");
+                    std::process::ExitCode::FAILURE
+                }
+            };
+        }
         _ => {
-            eprintln!("Usage: friday spending [status|on|off|limit task <amount>|limit month <amount>|currency <code>]");
+            eprintln!("Usage: friday spending [status|on|off|limit task <amount>|limit month <amount>|currency <code>|payees [list|forget <text>|clear]]");
             return std::process::ExitCode::from(2);
         }
     }

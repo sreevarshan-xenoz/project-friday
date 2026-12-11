@@ -91,6 +91,13 @@ pub(crate) struct ConfirmationGate {
     /// State and config folders for earned trust; `None` uses the real ones
     /// (a test sets them instead).
     pub(crate) earned_dirs: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// What the daemon doubts about the step being checked, for the
+    /// confidence gate. The tools set the per-step facts just before they
+    /// ask the gate; the failed count is this goal's.
+    pub(crate) doubts: crate::confidence::Doubts,
+    /// `confidence-gate` (opt-in); `None` reads the switch (a test sets it
+    /// instead).
+    pub(crate) confidence: Option<bool>,
     /// The yes that came with this goal, kept for the first-send check (the
     /// `confirm` above is cleared once the tools have run).
     pub(crate) first_send_confirm: Option<String>,
@@ -184,6 +191,9 @@ impl ConfirmationGate {
         let Some((tool, action)) = self.auto.take() else {
             return;
         };
+        if !ok {
+            self.doubts.failed = self.doubts.failed.saturating_add(1);
+        }
         if ok {
             if let (Some(proof), Some(dir)) = (proof, crate::desktop_tool::audit_dir()) {
                 crate::desktop_tool::append_audit(
@@ -263,6 +273,81 @@ impl ConfirmationGate {
         crate::earned_trust::active(&state, &config, class)
     }
 
+    /// What is doubted about the step being checked: the per-step facts the
+    /// tool set (cleared for the next step) and this goal's failed count.
+    fn take_step_doubts(&mut self) -> crate::confidence::Doubts {
+        let doubts = self.doubts.clone();
+        self.doubts.fuzzy = false;
+        self.doubts.guessed = false;
+        self.doubts.late = false;
+        doubts
+    }
+
+    /// The `confidence-gate` switch (opt-in, off by default).
+    pub(crate) fn confidence_on(&self) -> bool {
+        self.confidence
+            .unwrap_or_else(|| crate::features::opt_in_on(crate::confidence::SWITCH))
+    }
+
+    /// Whether the confidence gate holds this step (`doubts` from
+    /// [`Self::take_step_doubts`]). Never with the switch off. In a mission's
+    /// look it also counts "most of the steps used" as a doubt.
+    fn doubt_hold(
+        &self,
+        tool: &str,
+        exact_action: &str,
+        mut doubts: crate::confidence::Doubts,
+    ) -> Option<crate::confidence::Held> {
+        if !self.confidence_on() {
+            return None;
+        }
+        if self.scheduled && crate::standing::look_late() {
+            doubts.late = true;
+        }
+        crate::confidence::judge(tool, exact_action, &doubts)
+    }
+
+    /// The action log line for a step the confidence gate held: the score
+    /// and the signal names, never any text from the screen.
+    fn log_held(&self, tool: &str, exact_action: &str, held: &crate::confidence::Held) {
+        let Some(dir) = crate::desktop_tool::audit_dir() else {
+            return;
+        };
+        crate::desktop_tool::append_audit(
+            &dir,
+            &serde_json::json!({
+                "ts": chrono::Local::now().to_rfc3339(),
+                "verb": "asked",
+                "tool": tool,
+                "action": exact_action,
+                "why": "not sure",
+                "reason": held.reason(),
+                "score": (held.score * 100.0).round() / 100.0,
+                "signals": held.signals.iter().map(|s| s.name()).collect::<Vec<_>>(),
+                "ok": true,
+            }),
+        );
+    }
+
+    /// For a step that runs without calling the gate today (a window the
+    /// desktop tool focuses or moves): asks first only when the confidence
+    /// gate holds it. Otherwise it returns `Ok` and writes nothing, so what
+    /// ran before runs the same.
+    pub(crate) fn check_doubt(&mut self, tool: &str, exact_action: &str) -> Result<(), ToolResult> {
+        let doubts = self.take_step_doubts();
+        let at_act = !self.quoted
+            && self.level.unwrap_or_else(crate::autonomy::level) == crate::autonomy::Level::Act
+            && crate::autonomy::hard_stop(tool, exact_action).is_none();
+        if !at_act {
+            return Ok(());
+        }
+        let Some(held) = self.doubt_hold(tool, exact_action, doubts) else {
+            return Ok(());
+        };
+        self.log_held(tool, exact_action, &held);
+        self.ask_now(tool, exact_action, None, None, Some(held.reason()))
+    }
+
     fn inverse_asks(&self) -> bool {
         self.inverse_asks
             .unwrap_or_else(|| crate::features::on("no-inverse-asks"))
@@ -323,6 +408,16 @@ impl ConfirmationGate {
         provider: &dyn crate::spending::PaymentProvider,
     ) -> Result<Option<String>, ToolResult> {
         if self.confirm.as_deref().map(str::trim) == Some(exact_action.trim()) {
+            // The person's yes to this exact payment makes its payee known:
+            // later one-off payments to it are covered by the limits. Never
+            // from a standing task, and only for a one-off (what the
+            // allowance can pay).
+            if !self.scheduled && purchase.kind == crate::spending::Kind::OneOff {
+                if let (Some(dir), Some(id)) = (dir, crate::spending::payee_id(&purchase.merchant))
+                {
+                    let _ = crate::spending::remember_payee(dir, &id);
+                }
+            }
             return Ok(None);
         }
         let private = self.private_mode
@@ -368,6 +463,7 @@ impl ConfirmationGate {
         preview: Option<String>,
         stop: Option<crate::stop_detail::StopDetail>,
     ) -> Result<(), ToolResult> {
+        let step_doubts = self.take_step_doubts();
         // A mission's look stops at its step limit.
         if self.scheduled {
             if let Err(e) = crate::standing::look_step(None, true) {
@@ -404,13 +500,25 @@ impl ConfirmationGate {
         // from outside (it may hold instructions), and never for the four
         // things that always ask (spend, send as you, delete or overwrite,
         // install or run as another user).
-        if !self.quoted
+        let at_act = !self.quoted
             && self.level.unwrap_or_else(crate::autonomy::level) == crate::autonomy::Level::Act
-            && crate::autonomy::hard_stop(tool, exact_action).is_none()
+            && crate::autonomy::hard_stop(tool, exact_action).is_none();
+        let may_run = at_act
             && (!self.inverse_asks()
                 || crate::autonomy::has_inverse_or_reads(tool, exact_action)
-                || self.earned(tool, exact_action))
-        {
+                || self.earned(tool, exact_action));
+        // The confidence gate (off by default) may turn this "do and tell"
+        // into an ask when FRIDAY is unsure it is the right step. It never
+        // turns an ask into a run.
+        let held = if may_run {
+            self.doubt_hold(tool, exact_action, step_doubts)
+        } else {
+            None
+        };
+        if let Some(h) = &held {
+            self.log_held(tool, exact_action, h);
+        }
+        if may_run && held.is_none() {
             if let Some(dir) = crate::desktop_tool::audit_dir() {
                 crate::desktop_tool::append_audit(
                     &dir,
@@ -429,10 +537,7 @@ impl ConfirmationGate {
             return Ok(());
         }
         // At act, a step with no inverse asks and says so (`no-inverse-asks`).
-        let cannot_undo = !self.quoted
-            && self.level.unwrap_or_else(crate::autonomy::level) == crate::autonomy::Level::Act
-            && self.inverse_asks()
-            && crate::autonomy::hard_stop(tool, exact_action).is_none();
+        let cannot_undo = at_act && held.is_none() && self.inverse_asks();
         if cannot_undo {
             if let Some(dir) = crate::desktop_tool::audit_dir() {
                 crate::desktop_tool::append_audit(
@@ -454,6 +559,25 @@ impl ConfirmationGate {
         } else {
             preview
         };
+        self.ask_now(
+            tool,
+            exact_action,
+            preview,
+            stop,
+            held.as_ref().map(|h| h.reason()),
+        )
+    }
+
+    /// Records the question and returns the "Confirm to run" error. `unsure`
+    /// is the confidence gate's one plain line, first on the card.
+    fn ask_now(
+        &mut self,
+        tool: &str,
+        exact_action: &str,
+        preview: Option<String>,
+        stop: Option<crate::stop_detail::StopDetail>,
+        unsure: Option<&str>,
+    ) -> Result<(), ToolResult> {
         if self.pending.is_none() {
             self.note_asked(exact_action, now_ms());
             let rehearse_preview = crate::features::on("rehearse-preview");
@@ -471,6 +595,11 @@ impl ConfirmationGate {
                 }
             } else {
                 None
+            };
+            let preview = match (unsure, preview) {
+                (Some(u), Some(p)) => Some(format!("{u}\n{p}")),
+                (Some(u), None) => Some(u.to_string()),
+                (None, p) => p,
             };
             let is_private = self.private_mode
                 || std::env::var("FRIDAY_PRIVATE")
@@ -737,7 +866,10 @@ impl Tool for FilesystemCapabilityTool {
                     Err(e) => return ToolResult::error(e),
                 }
             } else if verb == "write_file" {
-                let p = filename_token(&action.instruction).unwrap_or_else(|| cwd.clone());
+                let named = filename_token(&action.instruction);
+                // No file named: the folder stands in for it (a guess).
+                self.gate.lock().unwrap().doubts.guessed = named.is_none();
+                let p = named.unwrap_or_else(|| cwd.clone());
                 params["path"] = json!(p);
             } else {
                 params["path"] = json!(cwd);
@@ -1015,13 +1147,13 @@ impl Tool for WindowsOpenTool {
 
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
         let exact = app_from_instruction(&action.instruction);
-        if let Err(err) = self
-            .gate
-            .lock()
-            .unwrap()
-            .check_or_record("windows.open", &exact)
         {
-            return err;
+            // No app named: the tool has to guess what to open.
+            let mut gate = self.gate.lock().unwrap();
+            gate.doubts.guessed = exact.trim().is_empty();
+            if let Err(err) = gate.check_or_record("windows.open", &exact) {
+                return err;
+            }
         }
         let res = self
             .adapter
@@ -3387,6 +3519,7 @@ impl GoalRunner {
             g.pending = None;
             g.quoted = carries_quoted_text(&goal);
             g.scheduled = opts.scheduled;
+            g.doubts = crate::confidence::Doubts::default();
         }
         let egress_path = self
             .fabric

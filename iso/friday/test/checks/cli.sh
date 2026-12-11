@@ -5342,6 +5342,18 @@ mkdir -p "$VT/home/.local/share/friday/captions"; printf '10:00:01 Speaker 1: hi
 : >"$LOG.argv"; fvt meeting speakers rename 1 Priya >/dev/null 2>&1
 contains "meeting speakers rename renames in that meeting's notes only" "$(cat "$LOG.argv")" "meeting-speakers rename 1 Priya $VT/home/.local/share/friday/captions/2026-12-09-1000.txt"
 fvt meeting speakers rename 1 >/dev/null 2>&1 && fail "rename without a name is refused" || pass "rename without a name is refused"
+echo "friday autonomy why and the confidence-gate switch"
+contains "confidence-gate starts off" "$(fvt feature confidence-gate status)" "confidence-gate: off"
+contains "confidence-gate is listed off" "$(fvt feature list)" "off  confidence-gate"
+fvt feature confidence-gate on >/dev/null 2>&1
+if [[ -e "$VT/cfg/friday/confidence-gate" ]]; then pass "turning confidence-gate on writes the flag file"; else fail "turning confidence-gate on writes the flag file"; fi
+contains "the confidence-gate switch reads on" "$(fvt feature confidence-gate status)" "confidence-gate: on"
+fvt feature confidence-gate off >/dev/null 2>&1
+if [[ ! -e "$VT/cfg/friday/confidence-gate" ]]; then pass "turning confidence-gate off removes the flag file"; else fail "turning confidence-gate off removes the flag file"; fi
+: >"$LOG.argv"; fvt autonomy why >/dev/null 2>&1
+contains "autonomy why asks friday-ctl" "$(cat "$LOG.argv")" "autonomy-why"
+: >"$LOG.argv"; fvt spending payees >/dev/null 2>&1
+contains "spending payees goes to friday-ctl" "$(cat "$LOG.argv")" "spending payees"
 echo "pet-etiquette (opt-in: the pet steps aside in full screen and shows a private pose)"
 contains "pet-etiquette starts off" "$(fvt feature pet-etiquette status)" "pet-etiquette: off"
 contains "pet-etiquette is listed off" "$(fvt feature list)" "off  pet-etiquette"
