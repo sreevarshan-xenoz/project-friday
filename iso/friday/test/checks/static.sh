@@ -142,6 +142,36 @@ if command -v qmllint >/dev/null 2>&1; then
   expect "qmllint is clean on Pet.qml and Config.qml (pet-drop)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$CFG"
 else skip "qmllint (not installed)"; fi
 
+echo "The pet shows progress (pet-progress)"
+CFG="$REPO_ROOT/packaging/linux/shell/common/Config.qml"
+grep -qF 'petProgressFlag && featureOn("pet-progress")' "$CFG" && grep -qF '/friday/pet-progress' "$CFG" && pass "the shell reads pet-progress' flag file and the switch" || fail "the shell does not read pet-progress"
+pc=$(sed -n '/^  \/\/ Progress (switch: pet-progress)/,/end of the progress block/p' "$PET" | grep -v '^ *//')
+[[ -n "$pc" ]] && pass "the progress block is there" || fail "the progress block is missing"
+[[ "$pc" != *Timer* && "$pc" != *interval:* && "$pc" != *Animation* && "$pc" != *Behavior* ]] && pass "the progress block has no timer or animation" || fail "the progress block has a timer or animation"
+[[ "$pc" != *'%'* ]] && pass "no percent anywhere in the progress block" || fail "a percent in the progress block"
+# The pips are driven by Friday.phase only, and only advance.
+[[ "$pc" == *'Friday.phase'* && "$pc" == *'Math.max(pet.pipStage, n)'* && "$pc" == *'function onPhaseChanged() { pet.pipSync(); }'* ]] && pass "pips are set from the phase on a phase change, and only go up" || fail "pips are not driven by the phase alone"
+[[ "$pc" == *'pet.pipStages[Friday.phase] || 0'* ]] && pass "an unknown or missing phase gives stage 0 (no pips)" || fail "an unknown phase may show pips"
+python3 -I - "$PET" "$REPO_ROOT/packaging/linux/shell/services/Friday.qml" <<'PYEOF' && pass "every mapped phase is a real daemon phase and the three stages are all used" || fail "the phase to stage table does not match the phases"
+import re, sys
+pet = open(sys.argv[1]).read()
+m = re.search(r'pipStages: \(\{(.*?)\}\)', pet, re.S)
+table = dict((k, int(v)) for k, v in re.findall(r'(\w+): (\d)', m.group(1)))
+fr = open(sys.argv[2]).read()
+phases = re.findall(r'"(\w+)"', re.search(r'readonly property var phases: \[(.*?)\]', fr, re.S).group(1))
+assert set(table) <= set(phases), set(table) - set(phases)
+assert "idle" not in table
+assert sorted(set(table.values())) == [1, 2, 3]
+order = [table[p] for p in phases if p in table]
+assert order == sorted(order), order
+PYEOF
+grep -qF 'visible: pet.progressOk && pet.parcel' "$PET" && grep -qF 'readonly property bool progressOk: Config.petProgress && !pet.away && !pet.priv && !pet.holding && !Friday.privateMode && !Friday.panicked' "$PET" && pass "private mode, panic, hidden, full screen and a held approval hide the pips and the parcel" || fail "the pips or parcel can show while stepped aside"
+grep -qF '/^completed$/i.test(Friday.lastOutcome)' "$PET" && grep -qF 'Qt.callLater(pet.parcelCheck)' "$PET" && pass "only a completed goal leaves a parcel" || fail "the parcel is not limited to completed"
+grep -qF 'function openParcel() { pet.parcel = false; Answer.openFull(); }' "$PET" && grep -qF 'if (pet.parcel && Date.now() - pet.parcelAt > 60000) pet.parcel = false;' "$PET" && pass "a click opens the last answer; the existing idle tick ends the parcel" || fail "the parcel click or expiry changed"
+if command -v qmllint >/dev/null 2>&1; then
+  expect "qmllint is clean on Pet.qml and Config.qml (pet-progress)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$CFG"
+else skip "qmllint (not installed)"; fi
+
 echo "Pet.qml and Config.qml: no method or property name is declared twice (a bad merge once did)"
 dup=$(python3 -I - "$PET" "$REPO_ROOT/packaging/linux/shell/common/Config.qml" <<'PYEOF'
 import re, sys

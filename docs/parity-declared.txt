@@ -90,6 +90,7 @@ pet-agents Linux desktop only (Hyprland, systemd, FRIDAY Shell or Arch)
 pet-eggs not on Windows yet
 pet-approvals not on Windows yet
 pet-drop not on Windows yet
+pet-progress not on Windows yet
 pet-etiquette not on Windows yet
 pet-life not on Windows yet
 pet-living not on Windows yet
