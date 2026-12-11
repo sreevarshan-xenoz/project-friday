@@ -37,12 +37,19 @@ import qs.services
 // Held approvals (switch: pet-approvals, opt-in). While FRIDAY waits for your
 // OK (the file `confirm-pending`, written by `friday` when it asks), the pet
 // stops and holds an envelope. A click on it opens a card: the kind of action
-// (a word, never only a colour), the action exactly as FRIDAY gave it, and
-// one button, Deny. Esc or a click away closes the card and decides nothing.
-// The pet cannot approve, offers no voice answer and no "always allow"; the
+// (a word, never only a colour), the action exactly as FRIDAY gave it, Deny
+// (the one that has focus) and Yes. Yes is greyed for 600 ms after the card
+// opens, then approves only after an unbroken one-second press with a ring
+// that fills; letting go, leaving the button or losing focus starts it over;
+// Enter and Space never approve, and a click alone does nothing. It approves
+// the exact question the card showed (a token from the file, checked again by
+// `friday confirm approve`); if the file changes under the card the hold and
+// the arming start over. Esc or a click away closes the card and decides
+// nothing. The card offers no spoken answer and no standing permission; the
 // notification, the phone and a typed yes still work as before. The card is
 // not shown in private mode or after panic, and closes when the question is
-// answered elsewhere or runs out. It reads the one file, watched, no polling.
+// answered elsewhere or runs out. It reads the one file, watched, no polling;
+// the only timer is the 600 ms arming one, running only while the card is open.
 //
 // A living Cookie (switch: pet-living, opt-in; only Cookie has the sheets).
 // It starts as a baby (one sheet for every state) and grows into the teen,
@@ -263,6 +270,7 @@ PanelWindow {
   property string approvalDir: ""
   property string approvalAction: ""
   property string approvalKind: ""
+  property string approvalToken: ""
   // A card whose answer was already gone when Deny was pressed (a stale file
   // from a killed ask): hidden until the file changes.
   property string dismissedDir: ""
@@ -278,13 +286,45 @@ PanelWindow {
     if (holding) pet.move = "";
     else pet.cardOpen = false;
   }
+  // Yes can be held only once the card has been open for 600 ms (a click that
+  // carried over from opening it cannot approve), and starts over whenever the
+  // question under the card changes or the card closes.
+  property bool armed: false
+  // A safety, not decoration: one second of real time, whatever the motion setting.
+  readonly property int holdMs: 1000
+  function rearm() {
+    holdAnim.stop();
+    yesBtn.fill = 0;
+    pet.armed = false;
+    armTimer.stop();
+    if (pet.cardOpen && pet.holding) armTimer.start();
+  }
+  function rearmHold() { holdAnim.stop(); yesBtn.fill = 0; }
+  onCardOpenChanged: pet.rearm()
+  onApprovalTokenChanged: pet.rearm()
+  onApprovalDirChanged: pet.rearm()
+  onApprovalActionChanged: pet.rearm()
+  onApprovalKindChanged: pet.rearm()
+  Timer {
+    id: armTimer
+    interval: 600
+    repeat: false
+    onTriggered: pet.armed = true
+  }
+  // lines: wait folder, the action (as many lines as it has), who waits, the
+  // kind of hard stop (or empty) and the token that binds an approval to this
+  // exact question.
   function readApproval(txt) {
     const l = txt.split("\n");
     if (l.length && l[l.length - 1] === "") l.pop();
-    if (l.length < 4 || l[0].trim() === "") { pet.approvalDir = ""; pet.approvalAction = ""; pet.approvalKind = ""; return; }
+    if (l.length < 5 || l[0].trim() === "" || !/^[0-9a-f]{32}$/.test(l[l.length - 1].trim())) {
+      pet.approvalDir = ""; pet.approvalAction = ""; pet.approvalKind = ""; pet.approvalToken = "";
+      return;
+    }
     pet.approvalDir = l[0].trim();
-    pet.approvalKind = l[l.length - 1].trim();
-    pet.approvalAction = l.slice(1, l.length - 2).join("\n");
+    pet.approvalToken = l[l.length - 1].trim();
+    pet.approvalKind = l[l.length - 2].trim();
+    pet.approvalAction = l.slice(1, l.length - 3).join("\n");
   }
   FileView {
     path: pet.stateDir + "/confirm-pending"
@@ -298,7 +338,7 @@ PanelWindow {
     if (pet.cardOpen) { pet.cardOpen = false; return; }
     pet.cardGap = Math.max(12, 200 - px);
     pet.cardOpen = true;
-    keys.forceActiveFocus();
+    denyChip.forceActiveFocus();
   }
   // Deny is `friday confirm deny`, the same cancel as a typed "cancel".
   Process {
@@ -310,6 +350,23 @@ PanelWindow {
     pet.dismissedDir = pet.approvalDir;
     pet.cardOpen = false;
     denyCmd.running = true;
+  }
+  // Yes is `friday confirm approve <token>`: the same run a typed yes gives,
+  // for the exact question the card showed; it refuses (exit 3) when that
+  // changed, and the envelope then holds the new one.
+  Process {
+    id: approveCmd
+    onExited: code => {
+      if (code === 3) { pet.dismissedDir = ""; pet.say("that action changed; look again"); }
+      else if (code !== 0) pet.say("that one was already answered");
+    }
+  }
+  function approve() {
+    if (!pet.holding || !pet.cardOpen || !pet.armed || pet.approvalToken === "") return;
+    approveCmd.command = ["friday", "confirm", "approve", pet.approvalToken];
+    pet.dismissedDir = pet.approvalDir;
+    pet.cardOpen = false;
+    approveCmd.running = true;
   }
   // A click away closes the card, deciding nothing.
   HyprlandFocusGrab {
@@ -764,6 +821,10 @@ PanelWindow {
     border.color: Theme.warn
     Accessible.role: Accessible.Dialog
     Accessible.name: "Approval waiting: " + pet.kindText
+    // Esc closes it, deciding nothing (keys arrive only while it is open).
+    Keys.onEscapePressed: pet.cardOpen = false
+    // Losing focus, like letting go, starts the hold over.
+    Window.onActiveChanged: if (!Window.active) pet.rearmHold()
     Column {
       id: cardCol
       x: 14
@@ -816,37 +877,109 @@ PanelWindow {
         color: Theme.warn
         font.pixelSize: Theme.fontS
       }
+      Row {
+        spacing: 12
+        Chip {
+          id: denyChip
+          text: "Deny"
+          focus: true
+          onClicked: pet.deny()
+        }
+        // Yes: greyed for 600 ms, then a one-second press with a ring that
+        // fills. Not a Tab stop, and no key presses it.
+        Rectangle {
+          id: yesBtn
+          property real fill: 0
+          width: yesRow.implicitWidth + 28
+          height: Math.max(Theme.px(32), yesRow.implicitHeight + Theme.px(10))
+          radius: Theme.round(height)
+          color: Theme.raised
+          opacity: pet.armed ? 1 : 0.45
+          border.width: 2
+          border.color: pet.armed ? Theme.warn : Theme.subtext
+          Accessible.role: Accessible.Button
+          Accessible.name: "Hold for one second to approve"
+          Rectangle {
+            x: 0
+            y: 0
+            width: parent.width * yesBtn.fill
+            height: parent.height
+            radius: parent.radius
+            color: Theme.warn
+            opacity: 0.35
+          }
+          Row {
+            id: yesRow
+            anchors.centerIn: parent
+            spacing: 8
+            Shape {
+              width: 22
+              height: 22
+              anchors.verticalCenter: parent.verticalCenter
+              preferredRendererType: Shape.CurveRenderer
+              ShapePath {
+                strokeColor: Theme.overlay
+                strokeWidth: 3
+                fillColor: "transparent"
+                PathAngleArc { centerX: 11; centerY: 11; radiusX: 8; radiusY: 8; startAngle: 0; sweepAngle: 360 }
+              }
+              ShapePath {
+                strokeColor: Theme.warn
+                strokeWidth: 3
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                PathAngleArc { centerX: 11; centerY: 11; radiusX: 8; radiusY: 8; startAngle: -90; sweepAngle: 360 * yesBtn.fill }
+              }
+            }
+            Label {
+              anchors.verticalCenter: parent.verticalCenter
+              text: "Yes"
+              font.bold: true
+              font.pixelSize: Theme.fontS + 1
+              color: Theme.text
+            }
+            Label {
+              anchors.verticalCenter: parent.verticalCenter
+              text: "hold to approve"
+              font.pixelSize: Theme.fontS
+              color: Theme.subtext
+            }
+          }
+          // Only a press that starts after arming counts; it runs only while
+          // the button is held, and every other way out starts it over.
+          NumberAnimation {
+            id: holdAnim
+            target: yesBtn
+            property: "fill"
+            from: 0
+            to: 1
+            duration: pet.holdMs
+            onFinished: pet.approve()
+          }
+          MouseArea {
+            id: yesMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: pet.armed ? Qt.PointingHandCursor : Qt.ForbiddenCursor
+            onPressed: { if (pet.armed && pet.cardOpen && pet.holding) holdAnim.restart(); }
+            onReleased: pet.rearmHold()
+            onCanceled: pet.rearmHold()
+            onExited: pet.rearmHold()
+          }
+        }
+      }
       Label {
         width: parent.width
-        text: "To approve, use Run on the notification, your phone, or type yes in the ask box."
+        text: "Hold Yes for one second to approve. Esc closes this and decides nothing."
         wrapMode: Text.WordWrap
         elide: Text.ElideNone
         verticalAlignment: Text.AlignTop
         color: Theme.subtext
         font.pixelSize: Theme.fontS
       }
-      Row {
-        spacing: 12
-        Chip {
-          text: "Deny"
-          onClicked: pet.deny()
-        }
-        Label {
-          anchors.verticalCenter: parent.verticalCenter
-          text: "Esc closes this and decides nothing"
-          color: Theme.subtext
-          font.pixelSize: Theme.fontS
-        }
-      }
     }
   }
-
-  // Esc closes the card (keys arrive only while it is open).
-  Item {
-    id: keys
-    focus: true
-    Keys.onEscapePressed: pet.cardOpen = false
-  }
+  // end of the approval card
 
   // Private mode: a small lock on the still, dimmed pet (drawn here, no sheet).
   Item {

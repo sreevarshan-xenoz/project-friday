@@ -195,7 +195,7 @@ check "the wallpaper is drawn (friday wallpaper: swaybg)" 'ps -eo args | grep -q
 check "idle dims, locks and blanks the screen (friday idle: hypridle)" 'pgrep -x hypridle >/dev/null'
 check "FRIDAY Shell is the password prompt (polkit agent)" 'jq -e ".polkit == true" ~/.config/friday/shell.json >/dev/null'
 check "no app failed to start in the session" '! journalctl --user -b --no-pager | grep -E "Command not found|App failure|binary could not be found"'
-check "commands the desktop runs are installed" 'm=""; for c in xdg-terminal-exec udiskie inotifywait nautilus hyprpicker wpctl brightnessctl grim slurp hyprlock hypridle swaybg fuzzel wl-paste notify-send playerctl jq btop xdg-user-dir powerprofilesctl; do command -v $c >/dev/null || m="$m $c"; done; [ -z "$m" ] || { echo "missing:$m"; false; }'
+check "commands the desktop runs are installed" 'm=""; for c in xdg-terminal-exec udiskie inotifywait nautilus hyprpicker secret-tool gnome-keyring-daemon wpctl brightnessctl grim slurp hyprlock hypridle swaybg fuzzel wl-paste notify-send playerctl jq btop xdg-user-dir powerprofilesctl; do command -v $c >/dev/null || m="$m $c"; done; [ -z "$m" ] || { echo "missing:$m"; false; }'
 check "friday in zsh is the FRIDAY CLI, not an alias" 'w=$(zsh -c "source ~/.zshrc >/dev/null 2>&1; whence -w friday"); echo "$w"; [ "$w" = "friday: command" ]'
 check "friday doctor finds no problems" 'friday doctor --quick'
 check "do and tell is the default level" 'friday autonomy | grep -q "act, do and tell"'

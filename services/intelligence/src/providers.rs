@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::egress::EgressGate;
+use crate::first_send;
 use crate::qualification::{
     routing_score, Budget, CandidateView, Preference, ProviderHealth, QualificationProfile,
     RequestRequirements, Requirement, QUALIFICATION_SCHEMA_VERSION,
@@ -636,6 +637,19 @@ pub trait Provider: Send + Sync {
 
     /// Endpoint host only (never full URL, query, or credentials), when HTTP-backed.
     fn endpoint_host(&self) -> Option<String> {
+        None
+    }
+
+    /// The request this provider would send for these arguments, secrets
+    /// masked, for the first-send preview. `None` when it has no HTTP request
+    /// to show (an app on this computer).
+    fn preview_request(
+        &self,
+        _model_id: &str,
+        _prompt: &str,
+        _stream: bool,
+        _json: bool,
+    ) -> Option<crate::first_send::RequestPreview> {
         None
     }
 
@@ -1303,15 +1317,16 @@ impl OpenAiProvider {
         }
     }
 
-    async fn send_chat_with(
+    /// The chat request as it goes out: its URL, headers (with the real key)
+    /// and body. The first-send preview is built from the same pieces.
+    fn chat_request(
         &self,
         api_key: &str,
         model_id: &str,
         prompt: &str,
         stream: bool,
         json: bool,
-    ) -> Result<reqwest::Response, String> {
-        let client = http_client();
+    ) -> Result<(String, reqwest::header::HeaderMap, serde_json::Value), String> {
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
 
         let mut headers = reqwest::header::HeaderMap::new();
@@ -1342,6 +1357,19 @@ impl OpenAiProvider {
         }
 
         let body = self.chat_body(model_id, prompt, stream, json);
+        Ok((url, headers, body))
+    }
+
+    async fn send_chat_with(
+        &self,
+        api_key: &str,
+        model_id: &str,
+        prompt: &str,
+        stream: bool,
+        json: bool,
+    ) -> Result<reqwest::Response, String> {
+        let client = http_client();
+        let (url, headers, body) = self.chat_request(api_key, model_id, prompt, stream, json)?;
 
         let res = client
             .post(&url)
@@ -1356,6 +1384,14 @@ impl OpenAiProvider {
         }
         Ok(res)
     }
+}
+
+/// A header map as name and value pairs (a value that is not text is left out).
+fn header_pairs(headers: &reqwest::header::HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
+        .collect()
 }
 
 /// The answer text of a (non-streamed) chat-completions response.
@@ -1419,6 +1455,33 @@ impl Provider for OpenAiProvider {
 
     fn endpoint_host(&self) -> Option<String> {
         crate::egress::url_host(&self.base_url)
+    }
+
+    fn preview_request(
+        &self,
+        model_id: &str,
+        prompt: &str,
+        stream: bool,
+        json: bool,
+    ) -> Option<crate::first_send::RequestPreview> {
+        let host = self.endpoint_host()?;
+        // The key that is next in turn (the turn is not moved by a preview).
+        let keys = key_pool(&self.api_key);
+        let key = keys
+            .get(next_key(&self.name, keys.len()))
+            .copied()
+            .unwrap_or("");
+        let (url, headers, body) = self
+            .chat_request(key, model_id, prompt, stream, json)
+            .ok()?;
+        Some(crate::first_send::RequestPreview::new(
+            &self.name,
+            &host,
+            "POST",
+            &url,
+            &header_pairs(&headers),
+            &body,
+        ))
     }
 
     async fn complete(
@@ -1600,6 +1663,35 @@ impl Provider for OmniRouteProvider {
 
     fn endpoint_host(&self) -> Option<String> {
         crate::egress::url_host(&self.base_url)
+    }
+
+    fn preview_request(
+        &self,
+        model_id: &str,
+        prompt: &str,
+        _stream: bool,
+        _json: bool,
+    ) -> Option<crate::first_send::RequestPreview> {
+        let host = self.endpoint_host()?;
+        let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
+        let body = serde_json::json!({
+            "model": model_id,
+            "messages": [{ "role": "user", "content": prompt }]
+        });
+        Some(crate::first_send::RequestPreview::new(
+            &self.name,
+            &host,
+            "POST",
+            &url,
+            &[
+                (
+                    "authorization".to_string(),
+                    format!("Bearer {}", self.api_key),
+                ),
+                ("content-type".to_string(), "application/json".to_string()),
+            ],
+            &body,
+        ))
     }
 
     async fn complete(
@@ -2783,6 +2875,19 @@ impl InferenceFabric {
                 return Err(e);
             }
         };
+        // The first request to a new provider host is shown first
+        // (`first-send-preview`): held or skipped, nothing has been sent.
+        if let first_send::Decision::Hold(e) | first_send::Decision::Skip(e) =
+            first_send::check(prov.as_ref(), &model.id, &prompt, false, require_json)
+        {
+            decision.failures.push(CandidateFailure {
+                provider: provider_name.clone(),
+                model: model.id.clone(),
+                error: sanitize_candidate_error(&e),
+            });
+            self.record_decision(decision);
+            return Err(e);
+        }
         let is_local = model.capabilities.contains(&ModelCapability::Local)
             || provider_name == "ollama"
             || provider_name == "llamacpp";
@@ -6634,6 +6739,11 @@ impl InferenceFabric {
         } else {
             None
         };
+        // Two providers race only when both have been sent to before
+        // (`first-send-preview`): a race would send a first request nobody
+        // looked at. Otherwise the chain runs one provider at a time.
+        let hedge_idx =
+            hedge_idx.filter(|&i| first_send::all_approved(&[candidates[0].1, candidates[i].1]));
         if let Some(hedge_idx) = hedge_idx {
             match self
                 .complete_hedged_pair(
@@ -6694,6 +6804,31 @@ impl InferenceFabric {
                     return Err(e);
                 }
             };
+            // The first request to a new provider host is shown first
+            // (`first-send-preview`). A held one ends this ask with the card
+            // the person answers; one nobody can be asked about is skipped
+            // like a failed provider. Nothing was sent either way.
+            match first_send::check(provider, &model.id, &prompt, progress.is_some(), json) {
+                first_send::Decision::Send => {}
+                first_send::Decision::Hold(e) => {
+                    decision.failures.push(CandidateFailure {
+                        provider: provider.name().to_string(),
+                        model: model.id.clone(),
+                        error: sanitize_candidate_error(&e),
+                    });
+                    self.record_decision(decision);
+                    return Err(e);
+                }
+                first_send::Decision::Skip(e) => {
+                    decision.failures.push(CandidateFailure {
+                        provider: provider.name().to_string(),
+                        model: model.id.clone(),
+                        error: sanitize_candidate_error(&e),
+                    });
+                    attempts -= 1;
+                    continue;
+                }
+            }
             let timeout = at_least(
                 self.timeout_for_prompt(&prompt),
                 provider.min_request_timeout(),
@@ -6872,6 +7007,21 @@ impl InferenceFabric {
                     return Err(e);
                 }
             };
+            // The first request to a new provider host is shown first
+            // (`first-send-preview`); nothing is sent until it is allowed.
+            match first_send::check(*provider, &model.id, prompt, false, false) {
+                first_send::Decision::Send => {}
+                first_send::Decision::Hold(e) => return Err(e),
+                first_send::Decision::Skip(e) => {
+                    failures.push((
+                        provider.name().to_string(),
+                        model.id.clone(),
+                        sanitize_candidate_error(&e),
+                    ));
+                    attempts -= 1;
+                    continue;
+                }
+            }
             // The configured deadline (screen asks get theirs), 3 s only when none is set.
             let attempt_deadline = at_least(
                 self.timeout_for_prompt(prompt),
