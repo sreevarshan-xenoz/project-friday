@@ -1394,6 +1394,36 @@ if [ ! -x "$REAL_CTL" ]; then skip "the digest with the real friday-ctl (build i
   out=$(fdg brief 2>&1); case "$out" in *"What needs you today"*) fail "the brief had the digest with it off" ;; *) pass "with it off the brief is as before" ;; esac
   [ ! -e "$HOME/.local/state/friday/digest-day" ] && pass "the real friday-ctl wrote only into the temp folders" || fail "the real state folder was touched"
 fi
+echo "modes (friday mode; the stub friday-ctl records the words)"
+contains "modes are off by default" "$(bash "$F" feature modes status 2>&1)" "modes: off"
+contains "modes have their row in the features list" "$(bash "$F" feature list 2>&1)" "modes"
+: >"$LOG.argv"; bash "$F" mode >/dev/null 2>&1
+contains "mode alone reaches friday-ctl" "$(cat "$LOG.argv")" "mode"
+for w in "status" "list" "off" "focus" "create" "learn" "care" "set focus pet now" "workspace focus deep work"; do
+  : >"$LOG.argv"; bash "$F" mode $w >/dev/null 2>&1
+  contains "mode $w reaches friday-ctl" "$(cat "$LOG.argv")" "mode $w"
+done
+contains "mode is in the help" "$(bash "$F" help 2>&1)" "friday mode [status|list|off|focus|create|learn|care]"
+if [ ! -x "$REAL_CTL" ]; then skip "modes with the real friday-ctl (build it: cargo build -p friday-mobile --bin friday-ctl)"; else
+  MD="$W/modes"; rm -rf "$MD"; mkdir -p "$MD/bin" "$MD/home" "$MD/cfg/friday" "$MD/state/friday"
+  ln -s "$REAL_CTL" "$MD/bin/friday-ctl"
+  fmd() { env -u FRIDAY_STATE_FILE -u FRIDAY_REFLEX FRIDAY_PRIVATE=0 HOME="$MD/home" XDG_CONFIG_HOME="$MD/cfg" XDG_STATE_HOME="$MD/state" PATH="$MD/bin:$PATH" bash "$F" "$@"; }
+  contains "status says modes are off" "$(fmd mode status 2>&1)" "Modes are off"
+  out=$(fmd mode focus 2>&1) && fail "a mode was picked with modes off" || contains "a mode needs the switch" "$out" "Modes are off"
+  [ ! -e "$MD/state/friday/mode-active" ] && pass "and nothing was set" || fail "a mode was set with modes off"
+  fmd feature modes on >/dev/null 2>&1
+  contains "status says no mode" "$(fmd mode status 2>&1)" "Mode: none"
+  out=$(fmd mode list 2>&1)
+  for m in focus create learn care; do contains "list shows $m" "$out" "$m"; done
+  contains "list says what always comes through" "$out" "Approvals, hard stops, friday panic and private mode always come through"
+  contains "focus names its policy" "$(fmd mode focus 2>&1)" "Mode focus: reflex brief"
+  contains "status says focus and the counts" "$(fmd mode status 2>&1)" "Mode: focus. Held 0, dropped 0 today."
+  out=$(fmd mode set focus pet now 2>&1 </dev/null) && fail "a mode was edited without a terminal" || contains "editing needs a person at a terminal" "$out" "at a terminal"
+  [ ! -e "$MD/cfg/friday/modes.json" ] && pass "and changed nothing" || fail "modes.json was written without a terminal"
+  refuse "an unknown mode is refused" fmd mode nap
+  fmd mode off >/dev/null 2>&1; [ ! -e "$MD/state/friday/mode-active" ] && pass "mode off clears it" || fail "the mode is still on"
+  [ ! -e "$HOME/.local/state/friday/mode-active" ] && pass "the real friday-ctl wrote only into the temp folders" || fail "the real state folder was touched"
+fi
 echo "reflex proposals (an offer from your own repeated asks; the stub friday-ctl records the words)"
 contains "proposals are off by default" "$(bash "$F" feature reflex-proposals status 2>&1)" "reflex-proposals: off"
 contains "proposals have their row in the features list" "$(bash "$F" feature list 2>&1)" "reflex-proposals"
@@ -5378,6 +5408,18 @@ mkdir -p "$VT/home/.local/share/friday/captions"; printf '10:00:01 Speaker 1: hi
 : >"$LOG.argv"; fvt meeting speakers rename 1 Priya >/dev/null 2>&1
 contains "meeting speakers rename renames in that meeting's notes only" "$(cat "$LOG.argv")" "meeting-speakers rename 1 Priya $VT/home/.local/share/friday/captions/2026-12-09-1000.txt"
 fvt meeting speakers rename 1 >/dev/null 2>&1 && fail "rename without a name is refused" || pass "rename without a name is refused"
+echo "friday autonomy why and the confidence-gate switch"
+contains "confidence-gate starts off" "$(fvt feature confidence-gate status)" "confidence-gate: off"
+contains "confidence-gate is listed off" "$(fvt feature list)" "off  confidence-gate"
+fvt feature confidence-gate on >/dev/null 2>&1
+if [[ -e "$VT/cfg/friday/confidence-gate" ]]; then pass "turning confidence-gate on writes the flag file"; else fail "turning confidence-gate on writes the flag file"; fi
+contains "the confidence-gate switch reads on" "$(fvt feature confidence-gate status)" "confidence-gate: on"
+fvt feature confidence-gate off >/dev/null 2>&1
+if [[ ! -e "$VT/cfg/friday/confidence-gate" ]]; then pass "turning confidence-gate off removes the flag file"; else fail "turning confidence-gate off removes the flag file"; fi
+: >"$LOG.argv"; fvt autonomy why >/dev/null 2>&1
+contains "autonomy why asks friday-ctl" "$(cat "$LOG.argv")" "autonomy-why"
+: >"$LOG.argv"; fvt spending payees >/dev/null 2>&1
+contains "spending payees goes to friday-ctl" "$(cat "$LOG.argv")" "spending payees"
 echo "pet-etiquette (opt-in: the pet steps aside in full screen and shows a private pose)"
 contains "pet-etiquette starts off" "$(fvt feature pet-etiquette status)" "pet-etiquette: off"
 contains "pet-etiquette is listed off" "$(fvt feature list)" "off  pet-etiquette"

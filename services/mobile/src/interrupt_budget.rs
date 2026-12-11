@@ -217,7 +217,16 @@ fn load_or_heal(state_dir: &Path) -> Result<Budget, ()> {
 /// Dry-run check of the shared interruption budget in `state_dir` for `kind`
 /// at `now` without recording a notice or modifying `interrupt-budget.json`.
 pub fn can_allow(state_dir: &Path, kind: &str, now: i64) -> bool {
-    if is_exempt(kind) || !crate::features::on("interrupt-budget") {
+    if is_exempt(kind) {
+        return true;
+    }
+    // A mode that holds or drops this kind is a no; nothing is counted.
+    if crate::attention::kind_of(kind)
+        .is_some_and(|a| !crate::attention::would_admit(state_dir, a, now))
+    {
+        return false;
+    }
+    if !crate::features::on("interrupt-budget") {
         return true;
     }
     let _guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -242,11 +251,35 @@ pub fn allow(state_dir: &Path, kind: &str, now: i64) -> bool {
 /// `exempt` flag for hard stops, panic/private-mode notices, agent holds, and
 /// user-asked actions.
 pub fn allow_tagged(state_dir: &Path, kind: &str, exempt: bool, now: i64) -> bool {
+    allow_for(
+        state_dir,
+        kind,
+        crate::attention::kind_of(kind),
+        exempt,
+        now,
+    )
+}
+
+/// [`allow_tagged`] with the attention kind named by the caller (a reflex
+/// event from the mail source is `Mail`, not `Reflex`). The budget kind is
+/// still what is counted and muted. Exempt calls never reach the modes.
+pub fn allow_for(
+    state_dir: &Path,
+    kind: &str,
+    attention: Option<crate::attention::Kind>,
+    exempt: bool,
+    now: i64,
+) -> bool {
     if exempt || is_exempt(kind) {
         // Still heal a corrupt file if present, but ALWAYS fail open for exempt calls.
         let _guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _ = load_or_heal(state_dir);
         return true;
+    }
+    // The active mode's policy (switch: modes): a notice it holds for the
+    // brief or drops is not shown, and is not counted against the budget.
+    if attention.is_some_and(|a| !crate::attention::admit(state_dir, a, now)) {
+        return false;
     }
     if !crate::features::on("interrupt-budget") {
         return true;

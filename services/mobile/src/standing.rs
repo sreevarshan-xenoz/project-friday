@@ -1629,6 +1629,18 @@ pub fn look_step(path: Option<&str>, count: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the running look has used four fifths of its mission's step
+/// limit (the confidence gate's "late" doubt). False outside a look and with
+/// no limit.
+pub fn look_late() -> bool {
+    let Some((m, look)) = active_mission_and_look() else {
+        return false;
+    };
+    m.max_steps
+        .filter(|n| *n > 0)
+        .is_some_and(|max| look.steps.saturating_mul(5) >= max.saturating_mul(4))
+}
+
 /// What a mission asks each time it looks: the goal, what it noted before,
 /// and what to do now. It still runs as a standing task: only what can be
 /// undone, nothing that spends, sends, deletes or installs.
@@ -1744,7 +1756,15 @@ fn finish_mission(path: &Path, id: &str) {
         .map(|m| m.notes.join(" "))
         .unwrap_or_default();
     let _ = store.save(path);
-    if cfg!(target_os = "linux") {
+    // The active mode's policy (switch: modes) may hold the notice for the brief.
+    let told = path.parent().is_none_or(|dir| {
+        crate::attention::admit(
+            dir,
+            crate::attention::Kind::Agent,
+            chrono::Local::now().timestamp(),
+        )
+    });
+    if told && cfg!(target_os = "linux") {
         let short: String = notes
             .chars()
             .rev()

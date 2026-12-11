@@ -170,6 +170,8 @@ fn done_day(state_dir: &Path) -> Option<String> {
 
 fn mark_day(state_dir: &Path, now: i64) {
     let _ = reflex::write_atomic(&state_dir.join(DAY_FILE), day_of(now).as_bytes());
+    // What a mode held back is said once.
+    crate::attention::mark_briefed(state_dir, now);
 }
 
 // ---- what it is built from ----------------------------------------------------
@@ -286,6 +288,7 @@ impl Digest {
                 "sent" => plural(s.count, "mail with no reply", "mails with no reply"),
                 "due" => plural(s.count, "bill due soon", "bills due soon"),
                 "loops" => plural(s.count, "open loop", "open loops"),
+                "held" => format!("{} held back by your mode", s.count),
                 _ => plural(s.count, "reflex item", "reflex items"),
             })
             .collect();
@@ -767,6 +770,19 @@ fn offer_section(env: &Env) -> Option<Section> {
     })
 }
 
+/// What the active mode held for the brief since the digest last said it, as
+/// kinds and counts (`attention.rs`): one line per mode, no text of any notice.
+fn held_section(env: &Env) -> Option<Section> {
+    let (count, lines) = crate::attention::brief_lines(env.state_dir, env.now);
+    (count > 0).then(|| Section {
+        key: "held",
+        title: "Held back by your mode",
+        source: "friday mode; the sections above have the details".into(),
+        count,
+        lines,
+    })
+}
+
 /// The digest, or `None` when the switch is off, private mode is on (then nothing
 /// is read) or there is nothing to say.
 pub fn build(env: &Env) -> Option<Digest> {
@@ -789,6 +805,7 @@ pub fn build(env: &Env) -> Option<Digest> {
         open_loops_section(env),
         reflex_section(env),
         offer_section(env),
+        held_section(env),
     ]
     .into_iter()
     .flatten()
