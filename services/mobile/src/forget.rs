@@ -169,6 +169,11 @@ pub fn everywhere(places: &Places, words: &str) -> Result<Vec<(&'static str, usi
             }
         }
         add(what, n);
+        // The vectors made from looks that held it go too (they hold no
+        // text; the rest are made again when meaning search next needs them).
+        if n > 0 && what == "screen recall" {
+            let _ = std::fs::remove_file(s.join("recall-vectors"));
+        }
     }
     // Answer history: each answer is a block; one that held it goes whole.
     for name in ["answers.md", "answers.1.md"] {
@@ -279,6 +284,7 @@ mod tests {
             "{\"text\":\"Pune map\"}\n{\"text\":\"code\"}\n",
         )
         .unwrap();
+        std::fs::write(s.join("recall-vectors"), b"FRV1").unwrap();
         std::fs::write(
             s.join("answers.md"),
             "<!-- friday answer -->\nYou live in Pune.\n---\n<!-- friday answer -->\nThe build passed.\n---\n",
@@ -322,6 +328,7 @@ mod tests {
             !s.join("research/1-pune.json").exists() && s.join("research/2-rust.json").exists()
         );
         assert!(!s.join("promises/a.json").exists());
+        assert!(!s.join("recall-vectors").exists(), "the vectors go too");
         let all = |p: PathBuf| {
             std::fs::read_to_string(p)
                 .unwrap_or_default()

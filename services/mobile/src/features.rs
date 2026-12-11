@@ -90,6 +90,7 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "morning-digest"
             | "reflex-proposals"
             | "telegram-bridge"
+            | "recall-meaning"
             | "pet-etiquette"
             | "pet-approvals"
             | "pet-drop"
