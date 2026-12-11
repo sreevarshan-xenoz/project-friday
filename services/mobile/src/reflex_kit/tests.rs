@@ -1550,6 +1550,7 @@ fn digest_env<'a>(
         slack: false,
         discord: false,
         proposals: false,
+        subscriptions: false,
         load_calendar: cal,
     }
 }

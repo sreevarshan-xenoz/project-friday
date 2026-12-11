@@ -51,6 +51,28 @@ fn on_in(file: &str, var: &str, name: &str) -> bool {
     !file.lines().any(|l| l.trim() == name) && !var.split(',').any(|v| v.trim() == name)
 }
 
+/// Like [`opt_in_on`] for a given config folder (a test, or a caller that was handed one).
+pub(crate) fn opt_in_on_dir(config_dir: &std::path::Path, name: &str) -> bool {
+    let file = std::fs::read_to_string(config_dir.join("features-off")).unwrap_or_default();
+    let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
+    opt_in_on_in(config_dir, &file, &var, name)
+}
+
+/// Turns an opt-in feature on: its flag file, and no line of `features-off`.
+pub(crate) fn enable_in(config_dir: &std::path::Path, name: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(config_dir)?;
+    std::fs::write(config_dir.join(name), "")?;
+    let off = config_dir.join("features-off");
+    if let Ok(text) = std::fs::read_to_string(&off) {
+        let kept: Vec<&str> = text.lines().filter(|l| l.trim() != name).collect();
+        std::fs::write(
+            &off,
+            kept.join("\n") + if kept.is_empty() { "" } else { "\n" },
+        )?;
+    }
+    Ok(())
+}
+
 /// [`opt_in_on`] for a named config folder (the flag file is in it).
 pub(crate) fn opt_in_on_in_dir(config_dir: &std::path::Path, name: &str) -> bool {
     on_in_dir(config_dir, name) && config_dir.join(name).is_file()
@@ -90,6 +112,8 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "reflexes"
             | "morning-digest"
             | "reflex-proposals"
+            | "subscription-list"
+            | "break-nudge"
             | "modes"
             | "telegram-bridge"
             | "recall-meaning"
