@@ -140,6 +140,8 @@ PRV="$REPO_ROOT/packaging/linux/shell/desktop/PetDropPreview.qml"
 if grep -qF 'target: "petdrop"' "$PRV" && ! grep -qE 'execDetached|Process|FileView|Timer' "$PRV"; then pass "the preview hook only shows the card (it asks and reads nothing)"; else fail "the drop preview hook does more than show the card"; fi
 if command -v qmllint >/dev/null 2>&1; then
   expect "qmllint is clean on Pet.qml and Config.qml (pet-drop)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$CFG"
+else skip "qmllint (not installed)"; fi
+
 echo "The pet grows up and lives (pet-living)"
 PETS="$REPO_ROOT/packaging/linux/shell/pets/cookie"
 # Every sheet in Pet.qml's table is on disk at exactly 8 x 6 of its cell, and the table lists no more and no fewer than Cookie's six new sheets.
