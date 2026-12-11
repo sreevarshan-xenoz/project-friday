@@ -465,12 +465,125 @@ impl std::fmt::Display for ContextReadError {
     }
 }
 
+/// The longest side, in pixels, of a screenshot that is sent to a model.
+/// Models scale bigger pictures down themselves, so the rest is wasted upload.
+const MAX_SENT_SIDE: u32 = 1568;
+
+/// The size a `w` x `h` picture is sent at: the longest side at most `max`,
+/// the shape kept, never bigger than it is.
+fn fit_size(w: u32, h: u32, max: u32) -> (u32, u32) {
+    let long = w.max(h);
+    if long <= max {
+        return (w, h);
+    }
+    let shrink =
+        |side: u32| ((side as u64 * max as u64 + long as u64 / 2) / long as u64).max(1) as u32;
+    (shrink(w), shrink(h))
+}
+
+/// Averages the source pixels each of `dst` pixels covers along one axis:
+/// for every destination index, the first source index and the weight of each
+/// source pixel it covers (summing to 1).
+fn axis_weights(src: usize, dst: usize) -> Vec<(usize, Vec<f32>)> {
+    let ratio = src as f64 / dst as f64;
+    (0..dst)
+        .map(|d| {
+            let (a, b) = (d as f64 * ratio, (d + 1) as f64 * ratio);
+            let first = a.floor() as usize;
+            let last = (b.ceil() as usize).min(src);
+            let w: Vec<f32> = (first..last)
+                .map(|s| ((b.min(s as f64 + 1.0) - a.max(s as f64)) / ratio) as f32)
+                .collect();
+            (first, w)
+        })
+        .collect()
+}
+
+/// A screenshot shrunk until its longest side is at most [`MAX_SENT_SIDE`]
+/// (area average, so small text stays readable), as PNG or as JPEG, whichever
+/// is smaller, with its mime. The picture as it is when it is already small
+/// enough, isn't an 8-bit RGB or RGBA PNG, or would not get any smaller.
+fn shrink_screenshot(png_bytes: &[u8]) -> (Vec<u8>, &'static str) {
+    shrink_png(png_bytes, MAX_SENT_SIDE).unwrap_or_else(|| (png_bytes.to_vec(), "image/png"))
+}
+
+fn shrink_png(png_bytes: &[u8], max: u32) -> Option<(Vec<u8>, &'static str)> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png_bytes))
+        .read_info()
+        .ok()?;
+    let (w, h) = reader.info().size();
+    let (dw, dh) = fit_size(w, h, max);
+    if (dw, dh) == (w, h) {
+        return None;
+    }
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let ch = match (info.color_type, info.bit_depth) {
+        (png::ColorType::Rgb, png::BitDepth::Eight) => 3,
+        (png::ColorType::Rgba, png::BitDepth::Eight) => 4,
+        _ => return None,
+    };
+    let (w, h, dw, dh) = (w as usize, h as usize, dw as usize, dh as usize);
+    let stride = info.line_size;
+    // Across first (every source row, to the new width), then down.
+    let across = axis_weights(w, dw);
+    let mut mid = vec![0f32; dw * h * ch];
+    for y in 0..h {
+        let row = &buf[y * stride..y * stride + w * ch];
+        for (x, (first, weights)) in across.iter().enumerate() {
+            for c in 0..ch {
+                mid[(y * dw + x) * ch + c] = weights
+                    .iter()
+                    .enumerate()
+                    .map(|(i, k)| k * row[(first + i) * ch + c] as f32)
+                    .sum();
+            }
+        }
+    }
+    let mut px = vec![0u8; dw * dh * ch];
+    for (y, (first, weights)) in axis_weights(h, dh).iter().enumerate() {
+        for x in 0..dw * ch {
+            let v: f32 = weights
+                .iter()
+                .enumerate()
+                .map(|(i, k)| k * mid[(first + i) * dw * ch + x])
+                .sum();
+            px[y * dw * ch + x] = v.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    let mut png_out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png_out, dw as u32, dh as u32);
+        enc.set_color(info.color_type);
+        enc.set_depth(info.bit_depth);
+        let mut wr = enc.write_header().ok()?;
+        wr.write_image_data(&px).ok()?;
+    }
+    // A screenshot has no see-through parts: JPEG takes the colours only.
+    let rgb: Vec<u8> = px.chunks(ch).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let mut jpeg_out = Vec::new();
+    let jpeg = jpeg_encoder::Encoder::new(&mut jpeg_out, JPEG_QUALITY)
+        .encode(&rgb, dw as u16, dh as u16, jpeg_encoder::ColorType::Rgb)
+        .is_ok();
+    let (best, mime) = if jpeg && jpeg_out.len() < png_out.len() {
+        (jpeg_out, "image/jpeg")
+    } else {
+        (png_out, "image/png")
+    };
+    (best.len() < png_bytes.len()).then_some((best, mime))
+}
+
+/// JPEG quality of a shrunk screenshot.
+const JPEG_QUALITY: u8 = 85;
+
 /// Build the text payload that travels the gate chain for a captured Screen.
 ///
 /// Screen yields raw PNG bytes; base64-encoding them lets the real (text/vision)
 /// provider seam receive the actual capture rather than an empty stub, while
 /// still passing through the string-based [`compose`] chain. Full image/vision
-/// delivery is qualified on the Linux target in R5-2-5-4.
+/// delivery is qualified on the Linux target in R5-2-5-4. A picture bigger
+/// than [`MAX_SENT_SIDE`] is shrunk here, after the secret fields were painted
+/// and the words read at full size.
 fn screen_payload(captured: &CapturedContext) -> Result<String, ContextReadError> {
     match captured {
         CapturedContext::Image {
@@ -481,7 +594,11 @@ fn screen_payload(captured: &CapturedContext) -> Result<String, ContextReadError
             let geom = geometry
                 .map(|g| g.slurp())
                 .unwrap_or_else(|| "fullscreen".to_string());
-            let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+            let (bytes, mime) = match *mime {
+                "image/png" => shrink_screenshot(bytes),
+                other => (bytes.clone(), other),
+            };
+            let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
             Ok(format!(
                 "SCREEN_CAPTURE mime={mime} geometry={geom} bytes={} data={encoded}",
                 bytes.len()
@@ -2127,6 +2244,216 @@ mod tests {
         .unwrap();
         assert!(payload.contains("geometry=0,0 1920x1080"));
         assert!(payload.contains("mime=image/png"));
+    }
+
+    fn png_size(png_bytes: &[u8]) -> (u32, u32) {
+        png::Decoder::new(std::io::Cursor::new(png_bytes))
+            .read_info()
+            .unwrap()
+            .info()
+            .size()
+    }
+
+    /// The size a PNG or a JPEG says it is.
+    fn picture_size(bytes: &[u8], mime: &str) -> (u32, u32) {
+        if mime == "image/png" {
+            return png_size(bytes);
+        }
+        assert_eq!(mime, "image/jpeg");
+        let sof = bytes
+            .windows(2)
+            .position(|m| m == [0xFF, 0xC0])
+            .expect("a baseline JPEG");
+        let at = |i: usize| u32::from(bytes[sof + i]) << 8 | u32::from(bytes[sof + i + 1]);
+        (at(7), at(5))
+    }
+
+    /// A picture with a smooth look and some noise, as a photo or wallpaper has.
+    fn photo_png(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, w, h);
+            enc.set_color(png::ColorType::Rgb);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut wr = enc.write_header().unwrap();
+            let mut seed = 12345u32;
+            let px: Vec<u8> = (0..w * h)
+                .flat_map(|i| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let n = (seed >> 28) as u8;
+                    let (x, y) = (i % w, i / w);
+                    [
+                        (x * 255 / w) as u8 / 2 + n,
+                        (y * 255 / h) as u8 / 2 + n,
+                        100 + n,
+                    ]
+                })
+                .collect();
+            wr.write_image_data(&px).unwrap();
+        }
+        out
+    }
+
+    /// The picture a payload carries, its mime, and the bytes count it states.
+    fn sent_picture(payload: &str) -> (Vec<u8>, String, usize) {
+        let line = payload.lines().next().unwrap();
+        let mime = line
+            .split("mime=")
+            .nth(1)
+            .and_then(|s| s.split(' ').next())
+            .unwrap()
+            .to_string();
+        let data = line.split("data=").nth(1).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .unwrap();
+        let stated = line
+            .split("bytes=")
+            .nth(1)
+            .and_then(|s| s.split(' ').next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        (bytes, mime, stated)
+    }
+
+    #[test]
+    fn sent_size_keeps_the_shape_and_never_grows() {
+        assert_eq!(fit_size(3840, 2160, 1568), (1568, 882));
+        assert_eq!(fit_size(2160, 3840, 1568), (882, 1568), "portrait");
+        assert_eq!(fit_size(1920, 1080, 1568), (1568, 882));
+        assert_eq!(fit_size(1280, 720, 1568), (1280, 720));
+        assert_eq!(fit_size(1568, 900, 1568), (1568, 900));
+        assert_eq!(fit_size(10000, 3, 1568), (1568, 1), "never to zero");
+    }
+
+    #[test]
+    fn a_big_screenshot_is_sent_smaller_and_the_mime_and_count_match() {
+        // A photo is smaller as JPEG; a flat picture as either, but still smaller.
+        for (big, mime) in [
+            (white_png(3840, 2160), None),
+            (photo_png(3840, 2160), Some("image/jpeg")),
+        ] {
+            let payload = screen_payload(&CapturedContext::Image {
+                bytes: big.clone(),
+                mime: "image/png",
+                geometry: None,
+            })
+            .unwrap();
+            let (sent, sent_mime, stated) = sent_picture(&payload);
+            assert!(mime.is_none_or(|m| m == sent_mime), "{sent_mime}");
+            assert_eq!(picture_size(&sent, &sent_mime), (1568, 882));
+            assert_eq!(stated, sent.len());
+            assert!(
+                sent.len() < big.len() / 2,
+                "{} of {}",
+                sent.len(),
+                big.len()
+            );
+        }
+    }
+
+    #[test]
+    fn a_portrait_screenshot_is_sent_with_its_long_side_cut() {
+        let payload = screen_payload(&CapturedContext::Image {
+            bytes: photo_png(1200, 2400),
+            mime: "image/png",
+            geometry: None,
+        })
+        .unwrap();
+        let (sent, mime, _) = sent_picture(&payload);
+        assert_eq!(picture_size(&sent, &mime), (784, 1568));
+    }
+
+    #[test]
+    fn a_screenshot_within_the_limit_goes_untouched() {
+        for (w, h) in [(1280, 720), (1568, 900), (600, 1568)] {
+            let small = photo_png(w, h);
+            let payload = screen_payload(&CapturedContext::Image {
+                bytes: small.clone(),
+                mime: "image/png",
+                geometry: Some(ScreenRegion::new(0, 0, w, h)),
+            })
+            .unwrap();
+            let (sent, mime, _) = sent_picture(&payload);
+            assert_eq!((sent, mime.as_str()), (small, "image/png"), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_8_bit_rgb_is_left_alone() {
+        let mut grey = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut grey, 4, 2);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut wr = enc.write_header().unwrap();
+            wr.write_image_data(&[0; 8]).unwrap();
+        }
+        assert!(shrink_png(&grey, 2).is_none(), "grey is left as it is");
+        assert!(shrink_png(b"not a png", 2).is_none());
+        assert_eq!(
+            shrink_screenshot(b"not a png"),
+            (b"not a png".to_vec(), "image/png")
+        );
+    }
+
+    /// Nothing but PNG is captured today; any other mime is sent as it is.
+    #[test]
+    fn another_mime_is_sent_as_it_is() {
+        let payload = screen_payload(&CapturedContext::Image {
+            bytes: b"ABC".to_vec(),
+            mime: "image/jpeg",
+            geometry: None,
+        })
+        .unwrap();
+        assert!(
+            payload.starts_with("SCREEN_CAPTURE mime=image/jpeg "),
+            "{payload}"
+        );
+        assert!(payload.contains(" bytes=3 data=QUJD"), "{payload}");
+    }
+
+    /// Not a check: `SHOT_IN=a.png SHOT_OUT=b.png cargo test -p friday-mobile
+    /// --release measure_shrink -- --ignored --nocapture` shrinks a picture
+    /// and prints the bytes, to look at how readable small text stays.
+    #[test]
+    #[ignore]
+    fn measure_shrink() {
+        let (Ok(input), Ok(output)) = (std::env::var("SHOT_IN"), std::env::var("SHOT_OUT")) else {
+            return;
+        };
+        let before = std::fs::read(input).unwrap();
+        let t = std::time::Instant::now();
+        let (after, mime) = shrink_screenshot(&before);
+        println!(
+            "{} -> {} bytes {mime}, {:?}",
+            before.len(),
+            after.len(),
+            t.elapsed()
+        );
+        std::fs::write(output, after).unwrap();
+    }
+
+    #[test]
+    fn shrinking_keeps_the_halves_of_a_split_picture() {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, 300, 2);
+            enc.set_color(png::ColorType::Rgb);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut wr = enc.write_header().unwrap();
+            let row: Vec<u8> = (0..300)
+                .flat_map(|x| if x < 150 { [0u8; 3] } else { [255u8; 3] })
+                .collect();
+            wr.write_image_data(&row.repeat(2)).unwrap();
+        }
+        // 300 -> 200 wide: black on the left half, white on the right.
+        let (small, mime) = shrink_png(&out, 200).unwrap();
+        assert_eq!(mime, "image/png", "flat colour");
+        assert_eq!(png_size(&small), (200, 1));
+        assert_eq!(pixel(&small, 50, 0), [0, 0, 0]);
+        assert_eq!(pixel(&small, 150, 0), [255, 255, 255]);
     }
 
     #[derive(Clone)]
