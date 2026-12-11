@@ -54,7 +54,7 @@ Singleton {
   // file in the config folder) that the shell reads: pet-etiquette and
   // pet-approvals and pet-drop.
   // file in the config folder) that the shell reads: pet-etiquette,
-  // pet-approvals and pet-living.
+  // pet-approvals, pet-living and pet-ring.
   property bool petEtiquetteFlag: false
   readonly property bool petEtiquette: petEtiquetteFlag && featureOn("pet-etiquette")
   property bool petApprovalsFlag: false
@@ -63,6 +63,8 @@ Singleton {
   readonly property bool petDrop: petDropFlag && featureOn("pet-drop")
   property bool petLivingFlag: false
   readonly property bool petLiving: petLivingFlag && featureOn("pet-living")
+  property bool petRingFlag: false
+  readonly property bool petRing: petRingFlag && featureOn("pet-ring")
 
   readonly property var styles: ["aperture", "ember", "lean", "island", "dock", "rail", "keystone", "orbit", "statusline", "glaze", "blade", "taskbar", "neon", "monolith"]
   // A style and palette that go together (Look > Presets, friday shell
@@ -199,12 +201,22 @@ Singleton {
     onLoadFailed: root.petLivingFlag = false
   }
 
+  FileView {
+    id: ringFile
+    path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-ring"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.petRingFlag = true
+    onLoadFailed: root.petRingFlag = false
+  }
+
   // A watch on a file that doesn't exist yet never fires when it appears, and
   // an atomic replace (friday shell style …) can drop it: re-read now and then.
   Timer {
     interval: 2000
     running: true
     repeat: true
-    onTriggered: { file.reload(); offFile.reload(); etiquetteFile.reload(); approvalsFile.reload(); dropFile.reload(); livingFile.reload(); }
+    onTriggered: { file.reload(); offFile.reload(); etiquetteFile.reload(); approvalsFile.reload(); dropFile.reload(); livingFile.reload(); ringFile.reload(); }
   }
 }

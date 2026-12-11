@@ -552,6 +552,24 @@ Everything else wins over it: in private mode it is the still private pose, in f
 
 To look at a move without waiting for it (testing; this ignores what it has learned): `friday shell ipc pet preview "dance"`. Words: `idle think happy walk dance stretch play sleep wake baby teen scarf noscarf reset`, several at once ("teen scarf"). Nothing is saved.
 
+### The pet shows why a failure happened, and a right-click ring (opt-in)
+
+Off by default (`friday feature pet-ring on`). With it off nothing about the pet changes.
+
+When an ask or goal fails (not when you cancel it), the pet holds a small "!" on its corner, a still mark that does not move, until you click it. A click opens a small card with the reason in plain words, the same cause and one step `friday fix-it` prints (never the raw error), and two buttons: Retry, which asks the same question the same way the answer pill's Ask again does (a screen ask still asks for your OK), and Close. The mark clears on Close, when a new ask starts, and when the next answer arrives. Esc or a click away closes the card and leaves the mark.
+
+A right click opens a small ring beside the pet. Each line is one action, and the line names the command it runs, so you can do the same from a terminal:
+
+| Line | Command |
+|---|---|
+| What's on screen | `friday ask --screen` (the usual per-use OK for the screen) |
+| Summarise selection | `friday ask --selection` |
+| Quiet the pet for an hour | `friday mute pet --for 1h` (puts the mute back by itself with a one-shot user timer; `friday unmute pet` ends it early) |
+| Private on, or Private off when it is on | `friday private on` or `friday private off` |
+| Panic | `friday panic` |
+
+Esc or a click away closes the ring. Poking the pet moves to pressing it with the left button for about 0.6 seconds without moving; with the switch off a right click pokes it as before. In private mode (with `pet-etiquette`) the pet keeps its own two-line menu, Private off and Panic, and neither the ring nor the card is shown. Nothing new runs while the pet is quiet: the only timer is the press one, and it runs only while the pet is pressed.
+
 ### How much room FRIDAY takes
 
 `friday storage` lists what FRIDAY keeps on this computer by size, largest first (local AI models, voice models, screen recall, agent runs, your answers, the log of what was sent), with the command that frees each, such as `friday local-ai off` or `friday forget answers`. It only looks; nothing is deleted until you run one of those. Models that Ollama keeps are its own and not counted.

@@ -5336,6 +5336,31 @@ if [[ -e "$VT/cfg/friday/pet-living" ]]; then pass "pet-living on writes the fla
 contains "pet-living reads on" "$(fvt feature pet-living status)" "pet-living: on"
 fvt feature pet-living off >/dev/null
 if [[ ! -e "$VT/cfg/friday/pet-living" ]]; then pass "pet-living off removes the flag file"; else fail "pet-living off removes the flag file"; fi
+echo "pet-ring (opt-in: the pet shows why a failure happened, and a right-click ring; friday mute <kind> --for puts a mute back by itself)"
+contains "pet-ring starts off" "$(fvt feature pet-ring status)" "pet-ring: off"
+contains "pet-ring is listed off" "$(fvt feature list)" "off  pet-ring"
+fvt feature pet-ring on >/dev/null
+if [[ -e "$VT/cfg/friday/pet-ring" ]]; then pass "pet-ring on writes the flag file the shell reads"; else fail "pet-ring on writes the flag file the shell reads"; fi
+contains "pet-ring reads on" "$(fvt feature pet-ring status)" "pet-ring: on"
+fvt feature pet-ring off >/dev/null
+if [[ ! -e "$VT/cfg/friday/pet-ring" ]]; then pass "pet-ring off removes the flag file"; else fail "pet-ring off removes the flag file"; fi
+printf '#!/bin/bash\necho "systemd-run $*" >> %q\nexit 0\n' "$LOG" >"$S/systemd-run"; chmod +x "$S/systemd-run"
+: >"$LOG.argv"; : >"$LOG"
+out=$(fvt mute pet --for 1h 2>&1); rc=$?
+[[ $rc == 0 && "$out" == *"Muted pet for 1h; it comes back by itself." ]] && pass "friday mute pet --for 1h mutes and says it comes back" || fail "mute --for ($rc: $out)"
+contains "mute --for mutes through friday-ctl" "$(cat "$LOG.argv")" "mute pet"
+contains "mute --for sets one transient user timer 3600 seconds out that runs friday unmute pet" "$(cat "$LOG")" "--user --quiet --unit=friday-unmute-pet --on-active=3600s -- $F unmute pet"
+contains "mute --for first stops an earlier timer for the same kind" "$(cat "$LOG")" "systemctl --user stop friday-unmute-pet.timer friday-unmute-pet.service"
+: >"$LOG"; fvt mute pet --for 30m >/dev/null 2>&1
+contains "mute --for takes minutes" "$(cat "$LOG")" "--on-active=1800s"
+for bad in "0m" "25h" "1d" "abc" "1h30m" "-5m"; do
+  : >"$LOG.argv"; fvt mute pet --for "$bad" >/dev/null 2>&1; rc=$?
+  [[ $rc == 2 && ! -s "$LOG.argv" ]] && pass "mute --for $bad is a usage error and mutes nothing" || fail "mute --for $bad ($rc: $(cat "$LOG.argv"))"
+done
+: >"$LOG.argv"; fvt mute pet --for >/dev/null 2>&1; [[ $? == 2 && ! -s "$LOG.argv" ]] && pass "mute --for with no length is a usage error" || fail "mute --for without a length"
+: >"$LOG.argv"; fvt mute pet >/dev/null 2>&1
+contains "mute without --for is the old call" "$(cat "$LOG.argv")" "mute pet"
+rm -f "$S/systemd-run"
 echo "friday voice wake (the optional wake pre-filter)"
 contains "wake-prefilter starts off" "$(fvt feature wake-prefilter status)" "wake-prefilter: off"
 contains "wake-prefilter is listed off" "$(fvt feature list)" "off  wake-prefilter"

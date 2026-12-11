@@ -224,7 +224,7 @@ Autonomous Agent & Cognitive Loop:
   friday quiet [on|off|toggle]     Quiet contract: the pet hides, no bubbles, no spoken answers (Super+Alt+Z)
   friday quiet for <duration>      The same, and it turns itself off after 30m, 2h or 1d (friday quiet off ends it sooner)
   friday budget                    How many proactive notices FRIDAY sent this hour and today, and what is muted
-  friday mute <kind|list>          Stop one kind of proactive notice (tell, unit-watch, crash-watch, routine-offer, reflex, digest, pet, decision-card, earned-trust, stall, voice-done, voice-progress), or list them
+  friday mute <kind|list>          Stop one kind of proactive notice (tell, unit-watch, crash-watch, routine-offer, reflex, digest, pet, decision-card, earned-trust, stall, voice-done, voice-progress), or list them; --for 1h puts it back by itself
   friday unmute <kind>             Turn a muted kind of proactive notice back on
   friday hold start|end --type     Voice typing: Super+Shift+Y, hold and speak, the words are typed where you are
   friday settings [page]           Open FRIDAY Settings (Super+I), e.g. friday settings keys
@@ -7590,6 +7590,7 @@ pet-etiquette|Off by default. The desktop pet steps further aside: it hides and 
 pet-approvals|Off by default. While FRIDAY waits for your OK on an action, the desktop pet stops and holds a small envelope; a click on it opens a card with the exact action as FRIDAY gave it (nothing summed up), what kind of action it is (Spend, Send as you, Delete or overwrite, Install or sudo, or Asks first) and one button, Deny, which says no (Esc or a click away closes the card and decides nothing). The pet cannot approve: Run is still the notification's button, your phone or a typed yes, and the pet offers no voice answer and no always-allow. The card closes by itself when the question is answered elsewhere, runs out, or you turn on private mode or panic
 pet-living|Off by default, Cookie only. The desktop pet grows up and lives: it starts as a baby and becomes the teen it is today once its bond and a finished project say so (a few days of use); it sleeps at night (23:00 to 07:00), when you are away, or when tired, and stretches when it wakes; it learns to play with a spark, then to stretch, then to dance as the bond grows, and wears a small red scarf at a high bond; now and then (a capped few an hour) it plays or dances, and about every half hour or less often it walks a short way along the bottom of its window and sits. It never walks while FRIDAY works, under the pointer, in full screen or in private mode, and with reduced motion it only shows still frames (it never reads your content)
 pet-drop|Off by default. What you drop on the desktop pet (a file or several, text, or a web link) is not read or sent: the pet shows a small card with exactly what it caught (the file names, the first 80 characters of the text, or the link's host and path) and the things it can do with it (Summarise, Explain, Ask…, and What is this? for a file); only a click on one of those asks FRIDAY, through the same command you would type. Cancel, Esc or a click away drops it. Private mode, the panic switch and a full-screen window refuse a drop. With it off, a file dropped on the pet is asked about at once, as before
+pet-ring|Off by default. Two things on the desktop pet. After an ask or goal fails, the pet holds a small ! until you click it: a card says in plain words why (what friday fix-it says) with Retry (the answer pill's Ask again) and Close. And a right click opens a small ring beside the pet: What's on screen (friday ask --screen, with its usual consent), Summarise selection (friday ask --selection), Quiet the pet for an hour (friday mute pet --for 1h), Private on or off (friday private on|off) and Panic (friday panic); Esc or a click away closes it, and each line names its command. Poking the pet moves to pressing it for about 0.6 seconds without moving. In private mode the pet's own small menu stays as it is
 pet-reactions|The desktop pet notices the machine: a happy hop when the charger is plugged in, a small stir when it is unplugged or the network drops (never your content)
 pet-tint|The desktop pet takes a touch of your theme's accent colour, so it matches your setup
 pet-life|The desktop pet lives its own life while you are away: a private little project, a mood that follows how you treat it, one pet at a time (it never reads your content)
@@ -7843,11 +7844,11 @@ FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-
 FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer decision-cards suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
 
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, contacts, reflexes, morning-digest, reflex-proposals, notes-integration, slack-reads, discord-reads, telegram-bridge, pet-etiquette, pet-approvals and first-send-preview, pet-living, pet-drop, recall-meaning also need their own flag file.
+# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, contacts, reflexes, morning-digest, reflex-proposals, notes-integration, slack-reads, discord-reads, telegram-bridge, pet-etiquette, pet-approvals and first-send-preview, pet-living, pet-drop, recall-meaning, pet-ring also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|first-send-preview) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-ring|first-send-preview) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -7901,7 +7902,7 @@ friday_auto_disable_notices() {
         (( runs >= 5 && failed * 5 >= runs * 3 )) || continue
         (( prev_failed > prev_runs )) && prev_failed=$prev_runs
         (( prev_runs == 0 || prev_failed * 5 < prev_runs )) || continue
-        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|first-send-preview) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
+        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-ring|first-send-preview) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
         mkdir -p "$(dirname "$off_file")"
         ( umask 077
           [ ! -s "$off_file" ] || [ -z "$(tail -c1 "$off_file")" ] || printf '\n' >>"$off_file"
@@ -7934,18 +7935,18 @@ friday_feature_set() {
   cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
   case "$state" in
     on)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|first-send-preview) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-ring|first-send-preview) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
       [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; } ;;
     off)
       case "$name" in
-        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|first-send-preview)
+        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-ring|first-send-preview)
           rm -f "$cfg/$name" ;;
         *)
           mkdir -p "$(dirname "$f")"
           if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
       esac ;;
     disabled)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|first-send-preview) rm -f "$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-ring|first-send-preview) rm -f "$cfg/$name" ;; esac
       mkdir -p "$(dirname "$f")"
       if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
   esac
@@ -11581,7 +11582,24 @@ In three to five short lines say what you would look at, what you might change (
     ;;
   mute)
     # Mute a kind of proactive notice (or list budget and muted kinds).
+    # `friday mute <kind> --for 30m|2h` puts it back by itself, with a
+    # one-shot systemd user timer (nothing keeps running in between).
     shift
+    if [ "${2:-}" = --for ]; then
+      [ $# -eq 3 ] && [[ "$1" =~ ^[a-z-]+$ && "$3" =~ ^([0-9]{1,3})([mh])$ ]] && (( 10#${BASH_REMATCH[1]} >= 1 )) \
+        || { echo "Usage: friday mute <kind> --for <N>m|<N>h   (up to 24 hours)" >&2; exit 2; }
+      mute_n=$(( 10#${BASH_REMATCH[1]} )) mute_secs=60
+      [ "${BASH_REMATCH[2]}" = h ] && mute_secs=3600
+      mute_secs=$(( mute_n * mute_secs ))
+      (( mute_secs <= 86400 )) || { echo "friday mute --for: 24 hours at most." >&2; exit 2; }
+      friday-ctl mute "$1" || exit $?
+      mute_unit="friday-unmute-$1"
+      systemctl --user stop "$mute_unit.timer" "$mute_unit.service" >/dev/null 2>&1 || true
+      systemd-run --user --quiet --unit="$mute_unit" --on-active="${mute_secs}s" -- "$(readlink -f "$0")" unmute "$1" \
+        || { echo "Muted $1, but couldn't set the timer to put it back: friday unmute $1" >&2; exit 1; }
+      echo "Muted $1 for $3; it comes back by itself."
+      exit 0
+    fi
     exec friday-ctl mute "$@"
     ;;
   unmute)
