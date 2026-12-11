@@ -504,7 +504,12 @@ pub fn heads_up(state_dir: &Path, now: NaiveDateTime, quiet: bool) {
         return;
     }
     let _ = std::fs::write(&file, serde_json::to_string(&told).unwrap_or_default());
+    let ts = chrono::Local::now().timestamp();
     for e in due {
+        // The active mode's policy (switch: modes) may hold or drop it.
+        if !crate::attention::admit(state_dir, crate::attention::Kind::Calendar, ts) {
+            continue;
+        }
         let body = format!("{} at {}", mask(&e.title), e.start.format("%H:%M"));
         if cfg!(target_os = "linux") {
             crate::notify::send(&["--app-name=FRIDAY", "--"], "Meeting in 10 minutes", &body);

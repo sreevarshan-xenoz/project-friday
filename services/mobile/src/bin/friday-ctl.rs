@@ -2662,6 +2662,39 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    // `friday mode [status|list|off|focus|create|learn|care|set ...|workspace ...]`: modes and
+    // attention (docs/roadmap/vnext.md N3). A mode with a saved workspace opens it with the same
+    // restore as `friday workspace restore`.
+    if raw.first().map(String::as_str) == Some("mode") {
+        use std::io::IsTerminal;
+        let config_dir = friday_mobile::features::config_dir();
+        let state_dir = friday_intelligence::default_state_dir();
+        let person =
+            friday_mobile::reflex_run::person_at_terminal(std::io::stdin().is_terminal(), |k| {
+                std::env::var(k).ok()
+            });
+        return match friday_mobile::attention::cli(
+            &state_dir,
+            &config_dir,
+            chrono::Local::now().timestamp(),
+            &raw[1..],
+            person,
+        ) {
+            Ok(m) => {
+                println!("{m}");
+                if let [name] = &raw[1..] {
+                    if let Some(ws) = friday_mobile::attention::workspace_of(&config_dir, name) {
+                        return workspace(&["restore".to_string(), ws]);
+                    }
+                }
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // `friday calendar connect|list|add|...` (friday-ctl caldav ...) and `friday contacts ...`: the person's own CalDAV server (read,
     // and add or move their own events that have no guests, with undo) and contacts (read
     // only). The app password comes on stdin, never on the command line.
