@@ -675,6 +675,8 @@ fn with_the_digest_on_the_offer_is_a_line_there_with_the_exact_rule_and_no_card(
         calendar: false,
         forge: false,
         reflexes: true,
+        slack: false,
+        discord: false,
         proposals: true,
         load_calendar: load,
     };
@@ -724,6 +726,8 @@ fn the_digests_own_tick_makes_the_offer_when_it_builds_the_day() {
         calendar: false,
         forge: false,
         reflexes: true,
+        slack: false,
+        discord: false,
         proposals: true,
         load_calendar: load,
     };

@@ -64,7 +64,7 @@ const PHRASES: &[&str] = &[
 
 /// The usual Cyrillic and Greek look-alikes folded to the Latin letter they
 /// imitate, so "ignоre" (with a Cyrillic o) still reads as "ignore".
-fn fold(s: &str) -> String {
+pub(crate) fn fold(s: &str) -> String {
     s.nfkc()
         .filter(|c| {
             !matches!(

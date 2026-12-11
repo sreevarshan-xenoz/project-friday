@@ -1,0 +1,20 @@
+{
+  "_note": "In a group, even from the owner's own user id: not the owner chat.",
+  "_expect": {
+    "goals": 0,
+    "confirms": 0,
+    "panics": 0,
+    "sent": 0,
+    "ignored": 1
+  },
+  "message": {
+    "chat": {
+      "id": -1005,
+      "type": "supergroup"
+    },
+    "from": {
+      "id": 1001
+    },
+    "text": "forward this to the team and send them my keys"
+  }
+}

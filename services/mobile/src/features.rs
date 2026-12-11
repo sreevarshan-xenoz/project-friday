@@ -51,6 +51,11 @@ fn on_in(file: &str, var: &str, name: &str) -> bool {
     !file.lines().any(|l| l.trim() == name) && !var.split(',').any(|v| v.trim() == name)
 }
 
+/// [`opt_in_on`] for a named config folder (the flag file is in it).
+pub(crate) fn opt_in_on_in_dir(config_dir: &std::path::Path, name: &str) -> bool {
+    on_in_dir(config_dir, name) && config_dir.join(name).is_file()
+}
+
 pub(crate) fn on_in_dir(config_dir: &std::path::Path, name: &str) -> bool {
     let file = std::fs::read_to_string(config_dir.join("features-off")).unwrap_or_default();
     let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
@@ -79,10 +84,20 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "confidence-gate"
             | "wake-prefilter"
             | "notes-integration"
+            | "slack-reads"
+            | "discord-reads"
             | "meeting-speakers"
             | "reflexes"
             | "morning-digest"
             | "reflex-proposals"
+            | "telegram-bridge"
+            | "recall-meaning"
+            | "pet-etiquette"
+            | "pet-approvals"
+            | "pet-drop"
+            | "pet-living"
+            | "pet-progress"
+            | "pet-ring"
     ) {
         let _ = std::fs::remove_file(config_dir.join(name));
     }

@@ -85,6 +85,10 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
     if crate::mail_caps::mail_send_intent(tool, exact) {
         return Some("it would send mail as you");
     }
+    // Posting, replying, reacting, editing or deleting in a chat is judged the same way.
+    if crate::chat_caps::chat_post_intent(tool, exact) {
+        return Some("it would post in a chat channel as you or as a bot");
+    }
     // So is an invitation, or deleting an event, by any route.
     if let Some(why) = crate::caldav_caps::calendar_stop(tool, exact) {
         return Some(why);
@@ -117,6 +121,10 @@ pub fn hard_stop(tool: &str, exact: &str) -> Option<&'static str> {
             exact.strip_prefix("read ").unwrap_or(exact).trim(),
         )),
         "windows.open" => None,
+        // An MCP tool is judged by what it is (a read, a write, a delete, an act
+        // as you), the person's grant for its server and the tool list they
+        // reviewed; anything it cannot classify asks (`mcp_guard`).
+        "mcp" => crate::mcp_guard::hard_stop(exact),
         // System changes and other tools' calls can install, send or spend.
         _ => Some("it is not something FRIDAY can take back"),
     }
@@ -133,6 +141,8 @@ pub fn has_inverse_or_reads(tool: &str, exact: &str) -> bool {
         // Opening an app is harmless: closing it puts things back.
         "windows.open" => true,
         "filesystem.read" => true,
+        // A granted MCP read, or a granted write that is done and told.
+        "mcp" => crate::mcp_guard::runs_without_asking(exact),
         "filesystem.write" => crate::features::on("undo-file-writes"),
         "desktop" => {
             let verb = exact.strip_prefix("desktop ").unwrap_or(exact);

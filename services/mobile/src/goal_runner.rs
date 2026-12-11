@@ -98,6 +98,12 @@ pub(crate) struct ConfirmationGate {
     /// `confidence-gate` (opt-in); `None` reads the switch (a test sets it
     /// instead).
     pub(crate) confidence: Option<bool>,
+    /// The yes that came with this goal, kept for the first-send check (the
+    /// `confirm` above is cleared once the tools have run).
+    pub(crate) first_send_confirm: Option<String>,
+    /// The card for a first request to a new provider host that was held
+    /// (`first-send-preview`); it ends the goal like any other card.
+    pub(crate) first_send_pending: Option<crate::shell_state::NeedConfirmation>,
 }
 
 /// A yes older than this does not run what was asked (30 minutes).
@@ -128,6 +134,34 @@ impl ConfirmationGate {
             }
             _ => Some(c),
         }
+    }
+
+    /// A first request to a new provider host: sent when the person's yes
+    /// came with this goal, otherwise held and turned into a card (one at a
+    /// time). Never decided by the autonomy level: this always asks.
+    pub(crate) fn first_send_decide(
+        &mut self,
+        req: &friday_intelligence::first_send::RequestPreview,
+    ) -> friday_intelligence::first_send::Decision {
+        use friday_intelligence::first_send::Decision;
+        let action = crate::first_send::action_for(req);
+        if self.first_send_confirm.as_deref().map(str::trim) == Some(action.as_str()) {
+            return Decision::Send;
+        }
+        if self.first_send_pending.is_none() {
+            self.note_asked(&action, now_ms());
+            self.first_send_pending = Some(crate::shell_state::NeedConfirmation {
+                tool: crate::first_send::TOOL.to_string(),
+                action,
+                preview: Some(crate::first_send::card_text(req)),
+                quoted: true,
+                stop: None,
+            });
+        }
+        Decision::Hold(format!(
+            "held: the first request to {} needs your look",
+            req.host
+        ))
     }
 
     fn note_asked(&mut self, action: &str, now: u64) {
@@ -621,6 +655,7 @@ impl ConfirmationGate {
     ) -> Result<(), ToolResult> {
         if self.quoted
             || crate::mail_caps::mail_send_intent(tool, exact_action)
+            || crate::chat_caps::chat_post_intent(tool, exact_action)
             || crate::caldav_caps::invite_intent(tool, exact_action)
         {
             self.check_or_record(tool, exact_action)
@@ -3417,11 +3452,23 @@ impl GoalRunner {
             goal_id: Some(id.clone()),
             masked: Some(masked_count),
         };
+        // The first request to a new provider host is shown to the person
+        // who asked (`first-send-preview`); a standing task, a script or an
+        // agent has no one to show it to, so such a request is not sent.
+        let first_send_gate: Option<std::sync::Arc<dyn friday_intelligence::first_send::Gate>> =
+            (opts.person && !opts.scheduled).then(|| {
+                std::sync::Arc::new(crate::first_send::CardGate {
+                    gate: self.confirmation_gate.clone(),
+                }) as std::sync::Arc<dyn friday_intelligence::first_send::Gate>
+            });
         // Public free tiers stay out unless the ask opens this gate (LAI-6).
-        friday_intelligence::public_tier_gate(friday_intelligence::with_egress_context(
-            egress_ctx,
-            self.run_goal_inner(goal, id, masked_count, session_id, confirm, opts),
-        ))
+        friday_intelligence::first_send::with_gate(
+            first_send_gate,
+            friday_intelligence::public_tier_gate(friday_intelligence::with_egress_context(
+                egress_ctx,
+                self.run_goal_inner(goal, id, masked_count, session_id, confirm, opts),
+            )),
+        )
         .await;
     }
 
@@ -3467,6 +3514,8 @@ impl GoalRunner {
         {
             let mut g = self.confirmation_gate.lock().unwrap();
             g.confirm = g.accept_confirm(confirm, now_ms());
+            g.first_send_confirm = g.confirm.clone();
+            g.first_send_pending = None;
             g.pending = None;
             g.quoted = carries_quoted_text(&goal);
             g.scheduled = opts.scheduled;
@@ -3776,7 +3825,12 @@ impl GoalRunner {
             && !self.private_mode
             && crate::mcp_servers::has_servers_on()
         {
-            let tools = crate::mcp_servers::get_tools().await;
+            // Only servers you granted `read` and whose tool list is the one you
+            // reviewed are offered; a changed list is said once and pauses it.
+            let (tools, paused) = crate::mcp_servers::get_tools_noted().await;
+            if !paused.is_empty() {
+                mcp_note = Some(paused.join("\n"));
+            }
             // A confirmed run calls exactly what was confirmed; asking the
             // model again could pick differently and ask again.
             let confirmed = self.confirmation_gate.lock().unwrap().confirm.clone();
@@ -3806,11 +3860,18 @@ impl GoalRunner {
                 let args_json =
                     serde_json::to_string(&pick.arguments).unwrap_or_else(|_| "{}".to_string());
                 let exact = format!("{}.{} {}", pick.server, pick.tool, args_json);
+                // A tool is judged by what it is and what you granted its server
+                // (`mcp_guard`): a granted read runs, a granted write runs and is
+                // told, delete, share, comment and anything unclear always ask,
+                // with the exact tool and its arguments shown masked.
+                let judged = crate::mcp_guard::judge_now(&exact);
+                let (preview, stop) = crate::mcp_guard::card(&judged, &exact, &pick.arguments);
+                let stop = stop.or_else(|| crate::stop_detail::for_tool_action("mcp", &exact));
                 let check = self
                     .confirmation_gate
                     .lock()
                     .unwrap()
-                    .check_or_record("mcp", &exact);
+                    .check_or_record_with_stop("mcp", &exact, Some(preview), stop);
                 if check.is_ok() {
                     let res = crate::mcp_servers::call(&pick).await;
                     if let Some(dir) = self.timeline.as_deref() {
@@ -3847,7 +3908,12 @@ impl GoalRunner {
             let mut gate = self.confirmation_gate.lock().unwrap();
             gate.confirm = None;
             gate.quoted = false;
-            (gate.pending.take(), gate.stale_note.take())
+            (
+                gate.pending
+                    .take()
+                    .or_else(|| gate.first_send_pending.take()),
+                gate.stale_note.take(),
+            )
         };
 
         // Private mode: a web search would send the question out, so none is
@@ -4069,6 +4135,15 @@ impl GoalRunner {
         if let Some(r) = report.result.as_mut() {
             r.text = cap_answer(&r.text);
         }
+        // The answer step asked for a first request to a new provider host:
+        // the card ends the goal, nothing was sent.
+        let pending_confirmation = pending_confirmation.or_else(|| {
+            self.confirmation_gate
+                .lock()
+                .unwrap()
+                .first_send_pending
+                .take()
+        });
 
         // Record the finished turn for the next goal in this session.
         {
@@ -4721,6 +4796,10 @@ pub struct AskOptions {
     /// Working directory the ask was sent from, used as a fallback to resolve
     /// the project when the ask text names none and nothing is pinned.
     pub cwd: Option<String>,
+    /// The person is there to be asked (`friday-ctl` says so unless an agent,
+    /// a mission or a script runs it): a first request to a new provider host
+    /// may be shown to them (`first-send-preview`).
+    pub person: bool,
 }
 
 impl AskOptions {
@@ -4748,6 +4827,7 @@ impl AskOptions {
             scheduled: flag("scheduled"),
             typed: flag("typed"),
             cwd,
+            person: flag("person"),
         }
     }
 }

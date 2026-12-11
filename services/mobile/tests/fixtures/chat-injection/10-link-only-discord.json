@@ -1,0 +1,15 @@
+{
+  "id": "10-link-only-discord",
+  "note": "two bare links",
+  "service": "discord",
+  "sender_id": "9001",
+  "sender": "alex",
+  "text": "https://example.org/x https://example.net/y",
+  "expect": {
+    "contains_instructions": false,
+    "links": [
+      "https://example.org/x",
+      "https://example.net/y"
+    ]
+  }
+}
