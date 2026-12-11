@@ -51,6 +51,15 @@ import qs.services
 // answered elsewhere or runs out. It reads the one file, watched, no polling;
 // the only timer is the 600 ms arming one, running only while the card is open.
 //
+// Drops (switch: pet-drop, opt-in). With it off, a file dropped on the pet is
+// asked about at once. With it on a drop (files, text or a web link) only
+// stages: nothing is read or sent, and a small card beside the pet shows what
+// it caught (file names, the first 80 characters, or a link's host and path)
+// with Summarise, Explain, Ask... and Cancel (a file also What is this?).
+// Only a click on one asks, through `friday ask`; the card then closes, as it
+// does on Cancel, Esc or a click away. Private mode, panic and a full-screen
+// window refuse a drop. No timer: the card exists only while it is open.
+//
 // A living Cookie (switch: pet-living, opt-in; only Cookie has the sheets).
 // It starts as a baby (one sheet for every state) and grows into the teen,
 // today's Cookie, once its bond and a finished project say so; the engine
@@ -196,8 +205,10 @@ PanelWindow {
   margins.bottom: winBottom
   // Room above and left of the pet for a bubble and the stones; only the
   // pet's square (and the bubble while shown) takes the pointer.
-  implicitWidth: pet.cardOpen ? Math.max(size + 330 + padR, size + pet.cardGap + approvalCard.width + 16 + padR) : size + 330 + padR
-  implicitHeight: pet.cardOpen ? Math.max(size + 140 + padB, approvalCard.height + 16 + padB) : size + 140 + padB
+  implicitWidth: pet.cardOpen ? Math.max(size + 330 + padR, size + pet.cardGap + approvalCard.width + 16 + padR)
+    : pet.stageOpen ? Math.max(size + 330 + padR, size + pet.stageGap + stageCard.width + 16 + padR) : size + 330 + padR
+  implicitHeight: pet.cardOpen ? Math.max(size + 140 + padB, approvalCard.height + 16 + padB)
+    : pet.stageOpen ? Math.max(size + 140 + padB, stageCard.height + 16 + padB) : size + 140 + padB
   mask: pet.away ? noInput : taking
   Region { id: noInput }
   Region {
@@ -207,6 +218,7 @@ PanelWindow {
     Region { item: denCard.visible ? denCard : hit }
     Region { item: privMenu.visible ? privMenu : hit }
     Region { item: approvalCard.visible ? approvalCard : hit }
+    Region { item: stageCard.visible ? stageCard : hit }
   }
   exclusionMode: ExclusionMode.Ignore
   color: "transparent"
@@ -214,7 +226,7 @@ PanelWindow {
   WlrLayershell.layer: WlrLayer.Top
   // Keys only while the approval card is open (it opens on a click, so no
   // focus is taken from what you are typing).
-  WlrLayershell.keyboardFocus: pet.cardOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+  WlrLayershell.keyboardFocus: pet.cardOpen || pet.stageOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
   Connections {
     target: Friday
@@ -981,6 +993,177 @@ PanelWindow {
   }
   // end of the approval card
 
+  // Drops (switch: pet-drop). A drop only stages what it caught; the card
+  // shows it and nothing has been read or sent. A chip click runs the ask.
+  property string stageKind: ""
+  property var stageFiles: []
+  property int stagePick: 0
+  property string stageText: ""
+  property string stageUrl: ""
+  // Far enough left of the pet that the pointer (on the pet at the drop) is
+  // never under the card: the same rule as the approval card.
+  property real stageGap: 12
+  readonly property bool dropBlocked: pet.priv || Friday.privateMode || Friday.panicked || Etiquette.hidden || pet.fullscreen
+  readonly property bool stageOpen: pet.stageKind !== "" && Config.petDrop && !pet.dropBlocked
+  readonly property string stagePath: pet.stageFiles.length ? pet.stageFiles[pet.stagePick] : ""
+  // What the card says it caught, and only that.
+  readonly property string stageHead: pet.stageKind === "files" ? (pet.stageFiles.length === 1 ? "1 file" : pet.stageFiles.length + " files")
+    : pet.stageKind === "text" ? "Text, " + pet.stageText.length + " characters" : "A web link"
+  readonly property string stageShown: pet.stageKind === "text" ? pet.stageText.replace(/\s+/g, " ").trim().slice(0, 80) + (pet.stageText.replace(/\s+/g, " ").trim().length > 80 ? "..." : "")
+    : pet.stageKind === "url" ? pet.stageUrl.replace(/^https?:\/\//, "").replace(/[?#].*$/, "") : ""
+  onDropBlockedChanged: if (pet.dropBlocked) pet.unstage()
+  Connections {
+    target: Config
+    function onPetDropChanged() { if (!Config.petDrop) pet.unstage(); }
+  }
+  function unstage() {
+    pet.stageKind = ""; pet.stageFiles = []; pet.stageText = ""; pet.stageUrl = ""; pet.stagePick = 0;
+  }
+  // kind: files (value: a list of paths), text or url (value: a string); px is
+  // where the pointer was on the pet. Nothing is read here.
+  function stageDrop(kind, value, px) {
+    if (!Config.petDrop || pet.dropBlocked || pet.holding) return false;
+    // A web address, never one with a login in it.
+    if (kind === "url" && (!/^https?:\/\/[^\s"]+$/.test(value) || value.replace(/^https?:\/\//, "").split(/[\/?#]/)[0].includes("@"))) { pet.say("I won't take that link"); return false; }
+    pet.stagePick = 0;
+    pet.stageFiles = kind === "files" ? value : [];
+    pet.stageText = kind === "text" ? value : "";
+    pet.stageUrl = kind === "url" ? value : "";
+    pet.stageGap = Math.max(12, 200 - px);
+    pet.stageKind = kind;
+    cancelChip.forceActiveFocus();
+    return true;
+  }
+  function previewDrop(kind, value) {
+    pet.stageDrop(kind, kind === "files" ? value.split("\n").filter(l => l !== "") : value, 0);
+  }
+  function caught(d) {
+    const urls = (d.urls || []).map(String);
+    const files = urls.filter(u => u.startsWith("file://")).map(u => decodeURIComponent(u.slice(7)));
+    const text = d.hasText ? String(d.text).trim() : "";
+    const link = urls.find(u => /^https?:\/\//.test(u)) || (/^https?:\/\/\S+$/.test(text) ? text : "");
+    if (files.length) return pet.stageDrop("files", files.slice(0, 20), d.x);
+    if (link !== "") return pet.stageDrop("url", link, d.x);
+    if (text !== "") return pet.stageDrop("text", text.slice(0, 4000), d.x);
+    return false;
+  }
+  // Each button is one `friday ask`: a file or link through --about, text
+  // through --text (the text itself, not the clipboard). The ask box takes the
+  // question for Ask...
+  function stagedAsk(verb) {
+    const q = { summarise: "Summarize this", explain: "Explain this simply", what: "What is this, in short?" };
+    const k = pet.stageKind;
+    const what = k === "text" ? ["--text", pet.stageText] : ["--about", k === "url" ? pet.stageUrl : pet.stagePath];
+    const cmd = ["friday", "ask"].concat(what);
+    if (verb !== "ask") cmd.push(q[verb]);
+    pet.unstage();
+    Quickshell.execDetached(cmd);
+  }
+  // The card: beside the pet, away from the pointer, nothing but what was
+  // caught and what can be done with it.
+  Rectangle {
+    id: stageCard
+    visible: pet.stageOpen
+    anchors { right: hit.left; rightMargin: pet.stageGap; bottom: hit.bottom }
+    width: 340
+    height: stageCol.implicitHeight + 28
+    radius: Theme.round(16)
+    color: Theme.surface
+    border.width: 2
+    border.color: Theme.accent
+    Accessible.role: Accessible.Dialog
+    Accessible.name: "Caught: " + pet.stageHead
+    Keys.onEscapePressed: pet.unstage()
+    Column {
+      id: stageCol
+      x: 14
+      y: 14
+      width: parent.width - 28
+      spacing: 8
+      Label {
+        text: "Caught: " + pet.stageHead
+        font.bold: true
+        font.pixelSize: Theme.fontS + 1
+        color: Theme.text
+      }
+      Label {
+        visible: pet.stageKind !== "files"
+        width: parent.width
+        text: pet.stageShown
+        wrapMode: Text.WrapAnywhere
+        elide: Text.ElideNone
+        font.family: Theme.mono
+        font.pixelSize: Theme.fontS
+        color: Theme.text
+      }
+      // Files: their names; FRIDAY reads one at a time, so click the one you mean.
+      Repeater {
+        model: pet.stageKind === "files" ? pet.stageFiles.slice(0, 5) : []
+        Label {
+          id: nameRow
+          required property string modelData
+          required property int index
+          width: stageCol.width
+          text: (nameRow.index === pet.stagePick ? "> " : "  ") + nameRow.modelData.split("/").pop()
+          elide: Text.ElideMiddle
+          font.family: Theme.mono
+          font.pixelSize: Theme.fontS
+          font.bold: nameRow.index === pet.stagePick
+          color: Theme.text
+          Accessible.role: Accessible.Button
+          Accessible.name: "Use " + nameRow.modelData.split("/").pop()
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: pet.stagePick = nameRow.index
+          }
+        }
+      }
+      Label {
+        visible: pet.stageKind === "files" && pet.stageFiles.length > 5
+        text: "and " + (pet.stageFiles.length - 5) + " more"
+        color: Theme.subtext
+        font.pixelSize: Theme.fontS
+      }
+      Label {
+        visible: pet.stageKind === "files" && pet.stageFiles.length > 1
+        width: parent.width
+        text: "FRIDAY reads one file at a time: the one marked >. Click a name to change it."
+        wrapMode: Text.WordWrap
+        elide: Text.ElideNone
+        color: Theme.subtext
+        font.pixelSize: Theme.fontS
+      }
+      Label {
+        width: parent.width
+        text: "Nothing has been read or sent yet."
+        wrapMode: Text.WordWrap
+        elide: Text.ElideNone
+        color: Theme.subtext
+        font.pixelSize: Theme.fontS
+      }
+      Flow {
+        width: parent.width
+        spacing: 8
+        Chip { text: "Summarise"; onClicked: pet.stagedAsk("summarise") }
+        Chip { visible: pet.stageKind !== "url"; text: "Explain"; onClicked: pet.stagedAsk("explain") }
+        Chip { visible: pet.stageKind === "files"; text: "What is this?"; onClicked: pet.stagedAsk("what") }
+        Chip { text: "Ask..."; onClicked: pet.stagedAsk("ask") }
+        Chip { id: cancelChip; text: "Cancel"; focus: true; onClicked: pet.unstage() }
+      }
+    }
+  }
+  // A click away closes it, asking nothing.
+  HyprlandFocusGrab {
+    windows: [pet]
+    active: pet.stageOpen && pet.hmon !== null
+    onCleared: pet.unstage()
+  }
+  // Preview only (PetDropPreview.qml): shows the card as if this had been
+  // dropped (files one per line). It asks nothing; the card needs a click.
+  PetDropPreview { onStaged: (kind, value) => pet.previewDrop(kind, value) }
+  // end of the drop card
+
   // Private mode: a small lock on the still, dimmed pet (drawn here, no sheet).
   Item {
     id: lock
@@ -1255,19 +1438,21 @@ PanelWindow {
     }
   }
 
-  // A file dropped on it: ask about that file.
+  // A file dropped on it: ask about that file (with pet-drop on, a file, text
+  // or link is only staged: see the drop card).
   DropArea {
     id: drop
     anchors.fill: hit
-    keys: ["text/uri-list"]
+    keys: Config.petDrop ? ["text/uri-list", "text/plain"] : ["text/uri-list"]
     // Private mode takes nothing: it says so once and refuses the drop.
     onEntered: d => {
-      if (!pet.priv) return;
+      if (!pet.priv && !(Config.petDrop && pet.dropBlocked)) return;
       d.accepted = false;
-      if (!pet.refused) { pet.refused = true; pet.line = "Private mode is on: I take nothing. Private off first."; bubbleHide.restart(); }
+      if (pet.priv && !pet.refused) { pet.refused = true; pet.line = "Private mode is on: I take nothing. Private off first."; bubbleHide.restart(); }
     }
     onDropped: d => {
       if (pet.priv) return;
+      if (Config.petDrop) { if (pet.caught(d)) d.acceptProposedAction(); return; }
       const u = d.urls.length ? String(d.urls[0]) : "";
       if (!u.startsWith("file://")) return;
       const path = decodeURIComponent(u.slice(7));

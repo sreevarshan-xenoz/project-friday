@@ -45,6 +45,8 @@ Autonomous Agent & Cognitive Loop:
   friday ask --region              Drag out an area of the screen and ask about it
   friday ask --point               Click one control (a button, a setting) and ask about it
   friday ask --follow-up           Ask a follow-up about the last answer
+  friday ask --text "<text>"       Ask about that exact text (what the desktop pet's drop uses)
+  friday ask --about <file|link>   Ask about a file or web address; the box asks the question
   friday ask --web ["<objective>"] Ask with web search results and cited sources
                                    In the question: @screen, @tab, @clip, @web or @file <path>
                                    pick what goes with it
@@ -7562,6 +7564,7 @@ pet-eggs|The pet may gift you another egg after weeks of good care (off: you kee
 pet-etiquette|Off by default. The desktop pet steps further aside: it hides and stops all its timers while a window is full screen on its monitor (Hyprland) or a call app (Zoom, Teams, Discord, Slack, Signal, Telegram, Skype, Webex) listens on your microphone, and in private mode it shows a still, sleeping pose with a lock, refuses drops and asks nothing, and writes nothing to its journal (its menu offers only Private off and Panic)
 pet-approvals|Off by default. While FRIDAY waits for your OK on an action, the desktop pet stops and holds a small envelope; a click on it opens a card with the exact action as FRIDAY gave it (nothing summed up), what kind of action it is (Spend, Send as you, Delete or overwrite, Install or sudo, or Asks first) and one button, Deny, which says no (Esc or a click away closes the card and decides nothing). The pet cannot approve: Run is still the notification's button, your phone or a typed yes, and the pet offers no voice answer and no always-allow. The card closes by itself when the question is answered elsewhere, runs out, or you turn on private mode or panic
 pet-living|Off by default, Cookie only. The desktop pet grows up and lives: it starts as a baby and becomes the teen it is today once its bond and a finished project say so (a few days of use); it sleeps at night (23:00 to 07:00), when you are away, or when tired, and stretches when it wakes; it learns to play with a spark, then to stretch, then to dance as the bond grows, and wears a small red scarf at a high bond; now and then (a capped few an hour) it plays or dances, and about every half hour or less often it walks a short way along the bottom of its window and sits. It never walks while FRIDAY works, under the pointer, in full screen or in private mode, and with reduced motion it only shows still frames (it never reads your content)
+pet-drop|Off by default. What you drop on the desktop pet (a file or several, text, or a web link) is not read or sent: the pet shows a small card with exactly what it caught (the file names, the first 80 characters of the text, or the link's host and path) and the things it can do with it (Summarise, Explain, Ask…, and What is this? for a file); only a click on one of those asks FRIDAY, through the same command you would type. Cancel, Esc or a click away drops it. Private mode, the panic switch and a full-screen window refuse a drop. With it off, a file dropped on the pet is asked about at once, as before
 pet-reactions|The desktop pet notices the machine: a happy hop when the charger is plugged in, a small stir when it is unplugged or the network drops (never your content)
 pet-tint|The desktop pet takes a touch of your theme's accent colour, so it matches your setup
 pet-life|The desktop pet lives its own life while you are away: a private little project, a mood that follows how you treat it, one pet at a time (it never reads your content)
@@ -7814,11 +7817,11 @@ FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-
 FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer decision-cards suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
 
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, contacts, reflexes, morning-digest, reflex-proposals, notes-integration, slack-reads, discord-reads, telegram-bridge, pet-etiquette, pet-approvals and first-send-preview, pet-living also need their own flag file.
+# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, contacts, reflexes, morning-digest, reflex-proposals, notes-integration, slack-reads, discord-reads, telegram-bridge, pet-etiquette, pet-approvals and first-send-preview, pet-living, pet-drop also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|pet-approvals|pet-living|first-send-preview) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|pet-approvals|pet-drop|pet-living|first-send-preview) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -7872,7 +7875,7 @@ friday_auto_disable_notices() {
         (( runs >= 5 && failed * 5 >= runs * 3 )) || continue
         (( prev_failed > prev_runs )) && prev_failed=$prev_runs
         (( prev_runs == 0 || prev_failed * 5 < prev_runs )) || continue
-        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|pet-approvals|pet-living|first-send-preview) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
+        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|pet-approvals|pet-drop|pet-living|first-send-preview) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
         mkdir -p "$(dirname "$off_file")"
         ( umask 077
           [ ! -s "$off_file" ] || [ -z "$(tail -c1 "$off_file")" ] || printf '\n' >>"$off_file"
@@ -7905,18 +7908,18 @@ friday_feature_set() {
   cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
   case "$state" in
     on)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|pet-approvals|pet-living|first-send-preview) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|pet-approvals|pet-drop|pet-living|first-send-preview) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
       [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; } ;;
     off)
       case "$name" in
-        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|pet-approvals|pet-living|first-send-preview)
+        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|pet-approvals|pet-drop|pet-living|first-send-preview)
           rm -f "$cfg/$name" ;;
         *)
           mkdir -p "$(dirname "$f")"
           if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
       esac ;;
     disabled)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|pet-approvals|pet-living|first-send-preview) rm -f "$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|contacts|reflexes|morning-digest|reflex-proposals|notes-integration|slack-reads|discord-reads|telegram-bridge|pet-etiquette|pet-approvals|pet-drop|pet-living|first-send-preview) rm -f "$cfg/$name" ;; esac
       mkdir -p "$(dirname "$f")"
       if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
   esac
@@ -9634,6 +9637,9 @@ case "${1:-}" in
     #                                   just that (any monitor)
     #   friday ask --follow-up [text]   ask about the last answer (the answer pill's
     #                                   Follow up)
+    #   friday ask --text "<text>" [question]  ask about that text (the pet's drop)
+    #   friday ask --about <file|link> [question]  ask about a file or web link;
+    #                                   with no question, the box asks it
     #   friday ask --web [text]         ask with web search results and cited sources
     #   @screen / @clip / @web / @file <path> in the question do the same
     #   (the window in front, the clipboard, a web search, a text file)
@@ -9651,7 +9657,7 @@ case "${1:-}" in
     # streams it); otherwise it arrives as a notification.
     shift
     use_point=false use_selection=false use_screen=false use_region=false use_followup=false use_web=false use_new=false use_clip=false another="" details="" daemon_down=false use_json=false use_picture=false
-    rewrite="" sel_window="" source_label=""
+    rewrite="" sel_window="" source_label="" drop_text="" about=""
     ask_args=()
     while [ $# -gt 0 ]; do
       case "${1:-}" in
@@ -9667,6 +9673,12 @@ case "${1:-}" in
         --new|-n) use_new=true; shift ;;
         --json) use_json=true; shift ;;
         --another) another="${2:-}"; shift; [ $# -eq 0 ] || shift ;;
+        # What the desktop pet was given by a drop (pet-drop): the text itself
+        # (as the selection would be, but not read from the clipboard), or a
+        # file or link that goes with the question typed in the box.
+        --text) drop_text="${2:-}"; [ -n "${drop_text//[[:space:]]/}" ] || exit 0
+                use_selection=true; shift; [ $# -eq 0 ] || shift ;;
+        --about) about="${2:-}"; shift; [ $# -eq 0 ] || shift ;;
         *) break ;;
       esac
     done
@@ -9757,9 +9769,17 @@ case "${1:-}" in
 
     if $use_selection; then
       # Primary selection (highlighted text) first, then the clipboard.
-      source_label="Selected"
-      context=$(timeout 2 wl-paste --primary --no-newline 2>/dev/null || true)
-      if [ -z "${context//[[:space:]]/}" ]; then
+      source_label="Selected" context=""
+      [ -n "$drop_text" ] || context=$(timeout 2 wl-paste --primary --no-newline 2>/dev/null || true)
+      if [ -n "$drop_text" ]; then
+        # Dropped on the pet: its own text, never the selection or clipboard,
+        # and never a token-shaped one.
+        source_label="Dropped text" context="$drop_text"
+        if friday_secret_shaped "$context"; then
+          notify "FRIDAY" "That text looks like a password or token, so I won't send it."
+          exit 0
+        fi
+      elif [ -z "${context//[[:space:]]/}" ]; then
         source_label="Clipboard"
         context=$(timeout 2 wl-paste --no-newline 2>/dev/null || true)
         # The clipboard often holds a just-copied password or token. Never
@@ -9800,7 +9820,11 @@ case "${1:-}" in
     fi
 
     if [ -z "$goal" ]; then
-      if $use_region; then
+      if [ -n "$about" ]; then
+        goal=$(fuzzel --dmenu --prompt-only="FRIDAY › " --width=60 \
+          --placeholder="Ask about $(basename -- "$about" | cut -c1-60)" </dev/null) || exit 0
+        [ -n "${goal// /}" ] || exit 0
+      elif $use_region; then
         goal=$(fuzzel --dmenu --prompt-only="FRIDAY ⬚ " --width=70 \
           --placeholder="Ask about the area you picked (a screenshot of it goes to your AI provider)$sens_note" </dev/null) || exit 0
         [ -z "$sens_note" ] || sens_seen=true
@@ -9938,6 +9962,13 @@ case "${1:-}" in
         goal=$(fuzzel --dmenu --prompt-only="FRIDAY › " --width=60 \
           --placeholder="Ask anything${agent_folder:+ · agents work in $agent_folder unless you name a folder}" </dev/null) || exit 0
       fi
+    fi
+    # A file or link given with --about goes in as the question's own @file or
+    # web address, so every check below is the one a typed one gets.
+    if [ -n "$about" ]; then
+      if [[ "$about" =~ ^https?://[^[:space:]\"]+$ ]]; then goal="$goal $about"
+      elif [[ "$about" != *\"* && "$about" != *$'\n'* ]]; then goal="$goal @file \"$about\""
+      else notify "FRIDAY" "I can't take a file with a quote or a line break in its name."; exit 0; fi
     fi
     # Privacy rule: web search happens ONLY when explicitly asked (--web, or question prefixes)
     shopt -s nocasematch
@@ -10489,6 +10520,7 @@ $offer"
         if $use_selection && [ -n "${context:-}" ]; then
           case "$source_label" in
             Clipboard) used_parts+=("your clipboard") ;;
+            "Dropped text") used_parts+=("the text you dropped") ;;
             File) used_parts+=("the file $(basename -- "$mention_file")") ;;
             *) used_parts+=("your selection") ;;
           esac
@@ -10706,6 +10738,7 @@ $offer"
           n=${#context}
           case "$source_label" in
             Clipboard) what="your clipboard" ;;
+            "Dropped text") what="the text you dropped" ;;
             File) what="the file $(basename -- "$mention_file")" ;;
             *) what="your selection${ask_app:+ from $ask_app}" ;;
           esac
