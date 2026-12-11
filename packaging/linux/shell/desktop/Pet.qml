@@ -90,6 +90,20 @@ import qs.services
 // Esc or a click away closes either card. Private mode keeps its own two-line
 // menu (the ring is not offered in the private pose). With the switch off nothing
 // changes. The only timer it adds is the press one, running only while pressed.
+//
+// An anchored ask (switch: pet-bubble, opt-in). A plain left click opens a small
+// box beside the pet with one text field; Enter runs `friday ask "<text>"` (one
+// argument) and closes it, Esc or a click away closes it and sends nothing. The
+// answer lands in the answer pill as ever. Pressing and holding the pet for about
+// 0.4 s (the same press timer, no new one) listens through `friday hold start`
+// and letting go sends the words through `friday hold end`, like Super+Y; the
+// pet then shows a small microphone and a dimmed pose. Every other way out
+// (Esc, the pointer leaving, losing focus, hiding, private mode, panic, full
+// screen, the switch going off, the shell reloading) also runs `friday hold end`,
+// and `friday hold` itself stops a recording after 30 s. Without voice set up
+// the hold only says so. With pet-ring also on, the long press talks and the
+// ring has a Poke line. Private mode, panic, a hidden pet and a held approval
+// show no box and never listen. With the switch off nothing changes.
 PanelWindow {
   id: pet
 
@@ -225,9 +239,11 @@ PanelWindow {
   // A walk takes the pet (and its cards, which sit left of it) up to walkMax
   // further left, so the window has that much room too.
   implicitWidth: walkRoom + (pet.cardOpen ? Math.max(size + 330 + padR, size + pet.cardGap + approvalCard.width + 16 + padR)
-    : pet.stageOpen ? Math.max(size + 330 + padR, size + pet.stageGap + stageCard.width + 16 + padR) : size + 330 + padR)
+    : pet.stageOpen ? Math.max(size + 330 + padR, size + pet.stageGap + stageCard.width + 16 + padR)
+    : pet.askShown ? Math.max(size + 330 + padR, size + pet.askGap + askCard.width + 16 + padR) : size + 330 + padR)
   implicitHeight: pet.cardOpen ? Math.max(size + 140 + padB, approvalCard.height + 16 + padB)
-    : pet.stageOpen ? Math.max(size + 140 + padB, stageCard.height + 16 + padB) : size + 140 + padB
+    : pet.stageOpen ? Math.max(size + 140 + padB, stageCard.height + 16 + padB)
+    : pet.ringShown ? Math.max(size + 140 + padB, ringCard.height + 16 + padB) : size + 140 + padB
   mask: pet.away ? noInput : taking
   Region { id: noInput }
   Region {
@@ -240,6 +256,7 @@ PanelWindow {
     Region { item: ringCard.visible ? ringCard : hit }
     Region { item: whyCard.visible ? whyCard : hit }
     Region { item: stageCard.visible ? stageCard : hit }
+    Region { item: askCard.visible ? askCard : hit }
     Region { item: parcelItem.visible ? parcelItem : hit }
     Region { item: pips.visible ? pips : hit }
   }
@@ -249,7 +266,7 @@ PanelWindow {
   WlrLayershell.layer: WlrLayer.Top
   // Keys only while the approval card is open (it opens on a click, so no
   // focus is taken from what you are typing).
-  WlrLayershell.keyboardFocus: pet.cardOpen || pet.stageOpen || pet.ringShown || pet.whyShown ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+  WlrLayershell.keyboardFocus: pet.cardOpen || pet.stageOpen || pet.ringShown || pet.whyShown || pet.askShown || pet.talking ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
   Connections {
     target: Friday
@@ -535,7 +552,7 @@ PanelWindow {
   // One card at a time: the den shuts the ring and the why card (and back).
   function toggleDen() {
     pet.denOpen = !pet.denOpen;
-    if (pet.denOpen) { pet.ringOpen = false; pet.whyOpen = false; denCmd.running = true; }
+    if (pet.denOpen) { pet.ringOpen = false; pet.whyOpen = false; pet.askOpen = false; denCmd.running = true; }
   }
   Process {
     id: eggCmd
@@ -710,7 +727,7 @@ PanelWindow {
       colorization: 0.14
       colorizationColor: Theme.accent
     }
-    opacity: pet.priv ? 0.55 : Friday.mode === "offline" ? 0.55 : pet.baby && pet.asleep ? 0.6 : pet.mood === "sleepy" ? 0.8 : 1
+    opacity: pet.priv ? 0.55 : pet.talking ? 0.6 : Friday.mode === "offline" ? 0.55 : pet.baby && pet.asleep ? 0.6 : pet.mood === "sleepy" ? 0.8 : 1
     scale: tap.pressed ? 0.94 : drop.containsDrag && !pet.priv ? 1.08 : 1
     Behavior on scale { NumberAnimation { duration: Theme.fast } }
     // A baby reads smaller than the teen: its sheet is cut at the teen's scale
@@ -1040,13 +1057,14 @@ PanelWindow {
   readonly property bool whyShown: pet.whyOpen && pet.failShown
   readonly property bool ringShown: pet.ringOpen && pet.ringOn && !pet.ringBusy
   // Each line names the command it runs (`friday ask --screen`, ...).
+  readonly property var ringPoke: ({ id: "poke", label: "Poke", hint: "friday-ctl pet touch poke" })
   readonly property var ringItems: [
     { id: "screen", label: "What's on screen", hint: "friday ask --screen" },
     { id: "selection", label: "Summarise selection", hint: "friday ask --selection" },
     { id: "mute", label: "Quiet the pet for an hour", hint: "friday mute pet --for 1h" },
     { id: "private", label: Friday.privateMode ? "Private off" : "Private on", hint: Friday.privateMode ? "friday private off" : "friday private on" },
     { id: "panic", label: "Panic", hint: "friday panic" }
-  ]
+  ].concat(Config.petBubble ? [pet.ringPoke] : [])
   onRingOnChanged: if (!ringOn) { pet.failMark = false; pet.whyOpen = false; pet.ringOpen = false; }
   // A new ask clears the mark; one that ends (even too fast for `working` to
   // be seen) sets it when it failed (not a cancel) and clears it when it did not.
@@ -1088,6 +1106,7 @@ PanelWindow {
     if (pet.whyOpen) { pet.whyOpen = false; return; }
     pet.ringOpen = false;
     pet.denOpen = false;
+    pet.askOpen = false;
     pet.whyText = "";
     pet.whyOpen = true;
     if (!whyCmd.running) whyCmd.running = true;
@@ -1105,6 +1124,7 @@ PanelWindow {
     if (pet.ringOpen) { pet.ringOpen = false; return; }
     pet.whyOpen = false;
     pet.denOpen = false;
+    pet.askOpen = false;
     pet.ringOpen = true;
     ringCard.forceActiveFocus();
   }
@@ -1115,6 +1135,7 @@ PanelWindow {
     else if (id === "mute") Quickshell.execDetached(["friday", "mute", "pet", "--for", "1h"]);
     else if (id === "private") Quickshell.execDetached(["friday", "private", Friday.privateMode ? "off" : "on"]);
     else if (id === "panic") Quickshell.execDetached(["friday", "panic"]);
+    else if (id === "poke") { pet.rouse(false); pet.life(["touch", "poke"]); }
   }
   // A click away closes either card.
   HyprlandFocusGrab {
@@ -1122,14 +1143,20 @@ PanelWindow {
     active: (pet.ringShown || pet.whyShown) && pet.hmon !== null
     onCleared: { pet.ringOpen = false; pet.whyOpen = false; }
   }
-  // Poke: pressed on the pet for about 0.6 s without moving (the switch's
-  // replacement for the right click). Runs only while pressed.
+  // The long press: pressed on the pet without moving. With pet-ring it pokes
+  // after about 0.6 s (the switch's replacement for the right click); with
+  // pet-bubble it talks after about 0.4 s (and the ring has a Poke line).
+  // Runs only while pressed.
   Timer {
     id: pokeTimer
-    interval: 600
+    interval: pet.bubbleOn ? 400 : 600
     repeat: false
-    running: pet.ringOn && tap.pressed && tap.pressedButtons === Qt.LeftButton && !tap.moved && !pet.ringBusy
-    onTriggered: { tap.longDone = true; pet.rouse(false); pet.life(["touch", "poke"]); }
+    running: (pet.bubbleOn ? !pet.bubbleBlocked : pet.ringOn) && tap.pressed && tap.pressedButtons === Qt.LeftButton && !tap.moved && !pet.ringBusy
+    onTriggered: {
+      tap.longDone = true;
+      if (pet.bubbleOn) pet.startTalk(tap.pressSeq);
+      else { pet.rouse(false); pet.life(["touch", "poke"]); }
+    }
   }
 
   // The still mark after a failure: a "!" (a shape, no colour alone), no animation.
@@ -1303,6 +1330,7 @@ PanelWindow {
     pet.stageText = kind === "text" ? value : "";
     pet.stageUrl = kind === "url" ? value : "";
     pet.stageGap = Math.max(12, 200 - px);
+    pet.askOpen = false;
     pet.stageKind = kind;
     cancelChip.forceActiveFocus();
     return true;
@@ -1504,7 +1532,7 @@ PanelWindow {
     id: parcelItem
     z: 5
     // Not while a pet card or menu is open: it would sit on the ring's corner.
-    visible: pet.progressOk && pet.parcel && !pet.ringShown && !pet.whyShown && !pet.stageOpen
+    visible: pet.progressOk && pet.parcel && !pet.ringShown && !pet.whyShown && !pet.stageOpen && !pet.askShown
       && !pet.cardOpen && !pet.denOpen && !pet.menuOpen
     width: 26
     height: 22
@@ -1522,6 +1550,151 @@ PanelWindow {
   }
   function openParcel() { pet.parcel = false; Answer.openFull(); }
   // end of the progress block
+
+  // Anchored ask (switch: pet-bubble). The box takes one line and runs one
+  // command; holding the pet talks through `friday hold`. Nothing here has a
+  // timer: the hold uses the pet-ring press timer above.
+  readonly property bool bubbleOn: Config.petBubble
+  readonly property bool bubbleBlocked: pet.dropBlocked || pet.holding || pet.away
+  property bool askOpen: false
+  // Far enough left of the pet that the pointer (on the pet at the click) is
+  // never under the box: the same rule as the cards.
+  property real askGap: 12
+  readonly property bool askShown: pet.askOpen && pet.bubbleOn && !pet.bubbleBlocked
+  // True only between `friday hold start` and `friday hold end`.
+  property bool talking: false
+  property bool endPending: false
+  property int talkSeq: 0
+  onBubbleBlockedChanged: if (pet.bubbleBlocked) { pet.stopTalk(); pet.askOpen = false; }
+  onVisibleChanged: if (!pet.visible) pet.stopTalk()
+  Component.onDestruction: pet.stopTalk()
+  Connections {
+    target: Config
+    function onPetBubbleChanged() { if (!Config.petBubble) { pet.stopTalk(); pet.askOpen = false; } }
+  }
+  function toggleAsk(px) {
+    if (pet.askOpen) { pet.askOpen = false; return; }
+    pet.ringOpen = false; pet.whyOpen = false; pet.denOpen = false;
+    pet.askGap = Math.max(12, 200 - px);
+    askField.text = "";
+    pet.askOpen = true;
+    askField.forceActiveFocus();
+  }
+  // The text is one argument. A leading dash would be read as an option, so
+  // such a text gets a space first.
+  function sendAsk(t) {
+    const q = t.trim();
+    if (q === "" || !pet.askShown) return;
+    pet.askOpen = false;
+    Quickshell.execDetached(["friday", "ask", q.startsWith("-") ? " " + q : q]);
+  }
+  // The microphone opens only for a press that is still held when voice is
+  // known to be set up; every stop goes through stopTalk.
+  function startTalk(seq) {
+    if (pet.bubbleBlocked || pet.talking) return;
+    pet.talkSeq = seq;
+    voiceCmd.running = true;
+  }
+  function stopTalk() {
+    if (!pet.talking) return;
+    pet.talking = false;
+    // After `hold start` has returned, so the end cannot overtake the start.
+    if (holdStart.running) pet.endPending = true;
+    else Quickshell.execDetached(["friday", "hold", "end"]);
+  }
+  Process {
+    id: voiceCmd
+    command: ["friday", "voice", "status"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        if (pet.bubbleBlocked) return;
+        if (!/^Voice: on/.test(text)) { pet.line = "Voice is off: friday voice setup"; bubbleHide.restart(); return; }
+        if (!tap.pressed || tap.pressSeq !== pet.talkSeq || tap.moved) return;
+        pet.talking = true;
+        tap.forceActiveFocus();
+        holdStart.running = true;
+      }
+    }
+  }
+  // No delay of its own: the pet's 0.4 s press is the hold, and a release
+  // before the recorder starts would otherwise open the ask box.
+  Process {
+    id: holdStart
+    command: ["friday", "hold", "start"]
+    environment: ({ FRIDAY_HOLD_DELAY: "0" })
+    onExited: {
+      if (pet.endPending) { pet.endPending = false; Quickshell.execDetached(["friday", "hold", "end"]); }
+    }
+  }
+  // The listening look: a small microphone on a dimmed pose, still.
+  Item {
+    id: micMark
+    visible: pet.talking
+    width: 22
+    height: 28
+    anchors { horizontalCenter: hit.horizontalCenter; top: hit.top; topMargin: 6 }
+    Accessible.role: Accessible.Graphic
+    Accessible.name: "Listening"
+    Rectangle { anchors.fill: parent; radius: 11; color: Theme.surface; border.width: 2; border.color: Theme.accent }
+    Rectangle { x: 7; y: 4; width: 8; height: 12; radius: 4; color: Theme.text }
+    Rectangle { x: 10; y: 17; width: 2; height: 4; color: Theme.text }
+    Rectangle { x: 6; y: 21; width: 10; height: 2; color: Theme.text }
+  }
+  Rectangle {
+    id: askCard
+    visible: pet.askShown
+    anchors { right: hit.left; rightMargin: pet.askGap; bottom: hit.bottom }
+    width: 320
+    height: Theme.px(40) + 24
+    radius: Theme.round(16)
+    color: Theme.surface
+    border.width: 2
+    border.color: Theme.accent
+    Accessible.role: Accessible.Dialog
+    Accessible.name: "Ask FRIDAY"
+    Keys.onEscapePressed: pet.askOpen = false
+    Rectangle {
+      x: 12
+      y: 12
+      width: parent.width - 24
+      height: Theme.px(40)
+      radius: Theme.round(height)
+      color: Theme.glassWell
+      border.width: askField.activeFocus ? Theme.focusWidth : Theme.borderWidth
+      border.color: askField.activeFocus ? Theme.accent : Theme.outline
+      TextInput {
+        id: askField
+        anchors.fill: parent
+        anchors.leftMargin: Theme.px(16)
+        anchors.rightMargin: Theme.px(16)
+        verticalAlignment: TextInput.AlignVCenter
+        color: Theme.text
+        font.family: Theme.sans
+        font.pixelSize: Theme.fontM
+        clip: true
+        Accessible.role: Accessible.EditableText
+        Accessible.name: "Ask FRIDAY"
+        Accessible.description: "Press Enter to ask, Escape to close"
+        onAccepted: pet.sendAsk(text)
+        Keys.onEscapePressed: pet.askOpen = false
+        Label {
+          anchors.fill: parent
+          visible: askField.text === ""
+          verticalAlignment: Text.AlignVCenter
+          text: "Ask FRIDAY…"
+          color: Theme.faint
+        }
+      }
+    }
+  }
+  // A click away closes the box, sending nothing, and ends a hold. The grab is
+  // also what gives the pet the keys (Esc) while it listens.
+  HyprlandFocusGrab {
+    windows: [pet]
+    active: (pet.askShown || pet.talking) && pet.hmon !== null
+    onCleared: { pet.askOpen = false; pet.stopTalk(); }
+  }
+  // end of the bubble block
 
   // Private mode: a small lock on the still, dimmed pet (drawn here, no sheet).
   Item {
@@ -1779,7 +1952,13 @@ PanelWindow {
     property real pressY: 0
     property bool moved: false
     property bool longDone: false
-    onPressed: m => { pressX = m.x; pressY = m.y; moved = false; longDone = false; }
+    // Which press it is, so a late answer never starts a hold for a later one.
+    property int pressSeq: 0
+    onPressed: m => { pressX = m.x; pressY = m.y; moved = false; longDone = false; pressSeq++; }
+    onReleased: pet.stopTalk()
+    onCanceled: pet.stopTalk()
+    Keys.onEscapePressed: pet.stopTalk()
+    Window.onActiveChanged: if (!Window.active) pet.stopTalk()
     onPositionChanged: m => {
       if (pressed && Math.abs(m.x - pressX) + Math.abs(m.y - pressY) > 8) moved = true;
       if (pet.priv) return;
@@ -1794,7 +1973,7 @@ PanelWindow {
         if (pet.egg) eggSway.start();
       }
     }
-    onExited: lastX = -1
+    onExited: { lastX = -1; pet.stopTalk(); }
     onClicked: m => {
       if (pet.priv) { pet.menuOpen = !pet.menuOpen; return; }
       if (pet.holding && m.button === Qt.LeftButton) { pet.toggleCard(m.x); return; }
@@ -1804,6 +1983,7 @@ PanelWindow {
       if (pet.egg) eggSway.start();
       if (m.button === Qt.MiddleButton) { pet.toggleDen(); return; }
       if (m.button === Qt.RightButton) { if (pet.ringOn) pet.toggleRing(); else pet.life(["touch", "poke"]); }
+      else if (pet.bubbleOn && !pet.bubbleBlocked) pet.toggleAsk(m.x);
       else Quickshell.execDetached(["friday", "ask"]);
     }
   }

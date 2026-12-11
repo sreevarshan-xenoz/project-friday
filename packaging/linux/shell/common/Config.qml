@@ -67,6 +67,8 @@ Singleton {
   readonly property bool petLiving: petLivingFlag && featureOn("pet-living")
   property bool petRingFlag: false
   readonly property bool petRing: petRingFlag && featureOn("pet-ring")
+  property bool petBubbleFlag: false
+  readonly property bool petBubble: petBubbleFlag && featureOn("pet-bubble")
 
   readonly property var styles: ["aperture", "ember", "lean", "island", "dock", "rail", "keystone", "orbit", "statusline", "glaze", "blade", "taskbar", "neon", "monolith"]
   // A style and palette that go together (Look > Presets, friday shell
@@ -223,12 +225,22 @@ Singleton {
     onLoadFailed: root.petRingFlag = false
   }
 
+  FileView {
+    id: bubbleFile
+    path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-bubble"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.petBubbleFlag = true
+    onLoadFailed: root.petBubbleFlag = false
+  }
+
   // A watch on a file that doesn't exist yet never fires when it appears, and
   // an atomic replace (friday shell style …) can drop it: re-read now and then.
   Timer {
     interval: 2000
     running: true
     repeat: true
-    onTriggered: { file.reload(); offFile.reload(); etiquetteFile.reload(); approvalsFile.reload(); dropFile.reload(); livingFile.reload(); ringFile.reload(); }
+    onTriggered: { file.reload(); offFile.reload(); etiquetteFile.reload(); approvalsFile.reload(); dropFile.reload(); livingFile.reload(); ringFile.reload(); bubbleFile.reload(); }
   }
 }
