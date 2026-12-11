@@ -114,6 +114,62 @@ if command -v qmllint >/dev/null 2>&1; then
   expect "qmllint is clean on Pet.qml and Config.qml (pet-approvals)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$REPO_ROOT/packaging/linux/shell/common/Config.qml"
 else skip "qmllint (not installed)"; fi
 
+echo "The pet stages a drop (pet-drop)"
+CFG="$REPO_ROOT/packaging/linux/shell/common/Config.qml"
+grep -qF 'petDropFlag && featureOn("pet-drop")' "$CFG" && grep -qF '/friday/pet-drop' "$CFG" && pass "the shell reads pet-drop's flag file and the switch" || fail "the shell does not read pet-drop"
+grep -qF 'keys: Config.petDrop ? ["text/uri-list", "text/plain"] : ["text/uri-list"]' "$PET" && pass "text and links are taken only with the switch on" || fail "text is taken without the switch"
+grep -qF 'if (Config.petDrop) { if (pet.caught(d)) d.acceptProposedAction(); return; }' "$PET" && pass "with the switch on a drop only stages (no ask in onDropped)" || fail "a drop does not stage first"
+grep -qF 'What is this, in short?' <(sed -n '/id: drop/,$p' "$PET") && pass "with the switch off a dropped file is asked about as before" || fail "the switch-off drop changed"
+# Nothing asks until a chip is clicked: the only places that start an ask are the old drop path and stagedAsk.
+d=$(grep -E '"friday", *"ask"' "$PET" | grep -vcE '^ *//')
+[[ "$d" == 3 ]] && pass "an ask starts in three places only: the pet click, the old file drop and a staged chip ($d)" || fail "an unexpected ask route in Pet.qml ($d)"
+c=$(sed -n '/Drops (switch: pet-drop). A drop only stages/,/end of the drop card/p' "$PET" | grep -v '^ *//')
+for v in 'text: "Summarise"' 'text: "Explain"' 'text: "Ask..."' 'text: "Cancel"' 'text: "What is this?"'; do [[ "$c" == *"$v"* ]] || fail "the drop card lacks the chip $v"; done
+pass "the drop card has Summarise, Explain, Ask..., What is this? and Cancel"
+[[ "$(grep -cE 'execDetached|Process \{|running = true' <<<"$c")" == 1 ]] && pass "the drop card starts a process in one place only (stagedAsk)" || fail "the drop card runs something outside stagedAsk"
+[[ "$(sed -n '/function caught/,/^  }/p' <<<"$c" | grep -cE 'execDetached|friday|FileView|Process')" == 0 ]] && pass "catching a drop reads and runs nothing" || fail "catching a drop reads or runs something"
+grep -qF 'pet.stageGap = Math.max(12, 200 - px);' "$PET" && grep -qF 'anchors { right: hit.left; rightMargin: pet.stageGap; bottom: hit.bottom }' "$PET" && pass "the drop card opens at least 200 px from the pointer" || fail "the drop card may open under the pointer"
+grep -qF 'Keys.onEscapePressed: pet.unstage()' "$PET" && grep -qF 'onCleared: pet.unstage()' "$PET" && grep -qF 'onClicked: pet.unstage()' "$PET" && pass "Cancel, Esc and a click away drop the item" || fail "the card cannot be dismissed one way"
+grep -qF 'Region { item: stageCard.visible ? stageCard : hit }' "$PET" && pass "the drop card takes the pointer; the rest of the window still does not" || fail "the drop card is not in the input mask"
+dbl=$(grep 'readonly property bool dropBlocked:' "$PET")
+if [[ "$dbl" == *'pet.priv'* && "$dbl" == *'Friday.privateMode'* && "$dbl" == *'Friday.panicked'* && "$dbl" == *'pet.fullscreen'* ]] && grep -qF 'onDropBlockedChanged: if (pet.dropBlocked) pet.unstage()' "$PET"; then pass "private mode, panic and full screen refuse a drop and close the card"; else fail "a drop is not refused in private mode, after panic or full screen"; fi
+if [[ "$c" == *Timer* || "$c" == *interval:* ]]; then fail "the drop card has a timer"; else pass "the drop card has no timer"; fi
+[[ "$c" == *'--about'* && "$c" == *'--text'* && "$c" != *'@file'* ]] && pass "a staged ask goes through friday ask --about and --text" || fail "a staged ask does not use the CLI's own flags"
+grep -qE 'URL|https' <<<"$(sed -n '/function caught/,/^  }/p' <<<"$c")" && grep -qF 'includes("@")' "$PET" && pass "a link with a login in it is refused" || fail "a link with a login is taken"
+PRV="$REPO_ROOT/packaging/linux/shell/desktop/PetDropPreview.qml"
+if grep -qF 'target: "petdrop"' "$PRV" && ! grep -qE 'execDetached|Process|FileView|Timer' "$PRV"; then pass "the preview hook only shows the card (it asks and reads nothing)"; else fail "the drop preview hook does more than show the card"; fi
+if command -v qmllint >/dev/null 2>&1; then
+  expect "qmllint is clean on Pet.qml and Config.qml (pet-drop)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$CFG"
+else skip "qmllint (not installed)"; fi
+
+echo "Pet.qml and Config.qml: no method or property name is declared twice (a bad merge once did)"
+dup=$(python3 -I - "$PET" "$REPO_ROOT/packaging/linux/shell/common/Config.qml" <<'PYEOF'
+import re, sys
+bad = []
+for f in sys.argv[1:]:
+    s = open(f).read()
+    for kind, rx in (("function", r"^  function (\w+)\("), ("property", r"^  (?:readonly )?property \w+ (\w+)")):
+        names = re.findall(rx, s, re.M)
+        bad += [f"{f.rsplit('/', 1)[-1]}: {kind} {n}" for n in sorted({n for n in names if names.count(n) > 1})]
+print("ok" if not bad else "; ".join(bad))
+PYEOF
+)
+[[ "$dup" == ok ]] && pass "no method or property is declared twice in Pet.qml or Config.qml" || fail "duplicate declarations: $dup"
+
+echo "Config.qml: each FileView has one id and one path (a bad merge once fused two)"
+fv=$(python3 -I - "$REPO_ROOT/packaging/linux/shell/common/Config.qml" <<'PYEOF'
+import re, sys
+s = open(sys.argv[1]).read()
+bad = []
+for m in re.finditer(r"FileView \{(.*?)\n  \}", s, re.S):
+    body = m.group(1)
+    if len(re.findall(r"^    id:", body, re.M)) != 1 or len(re.findall(r"^    path:", body, re.M)) != 1:
+        bad.append(body.strip().splitlines()[0])
+print("ok" if not bad else "bad block near: " + "; ".join(bad))
+PYEOF
+)
+[[ "$fv" == ok ]] && pass "every FileView in Config.qml has exactly one id and one path" || fail "Config.qml FileView: $fv"
+
 echo "The pet grows up and lives (pet-living)"
 PETS="$REPO_ROOT/packaging/linux/shell/pets/cookie"
 # Every sheet in Pet.qml's table is on disk at exactly 8 x 6 of its cell, and the table lists no more and no fewer than Cookie's six new sheets.

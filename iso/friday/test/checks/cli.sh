@@ -500,6 +500,36 @@ printf 'PNG' >"$W/drop/shot.png"
 : >"$LOG"; bash "$F" ask "what is this @file $W/drop/shot.png"; sleep 0.3
 contains "a picture says how to ask about it instead" "$(cat "$LOG")" "Super+Ctrl+Y"
 if grep -q "^friday-ctl" "$LOG"; then fail "a picture file still asked"; else pass "and asks nothing"; fi
+# What the pet's drop hands over (pet-drop): friday ask --text and --about. (Questions are worded so they do not
+# land in the ask history as "Summarize this", which the suggestions test below looks for.)
+: >"$LOG"; PRIMARY="primary words" CLIP="clip words" bash "$F" ask --text "the dropped words" "what is it"; sleep 0.3
+contains "--text sends the text it was given as context" "$(cat "$LOG")" "the dropped words"
+contains "as context" "$(cat "$LOG")" "Use this text as context"
+contains "and the answer says it was the dropped text" "$(cat "$LOG")" "the text you dropped"
+if grep -qE "primary words|clip words" "$LOG"; then fail "--text read the selection or clipboard"; else pass "--text never reads the selection or clipboard"; fi
+: >"$LOG"; PICK="tell me more" bash "$F" ask --text "words with no question"; sleep 0.3
+contains "--text with no question offers the verbs for that text" "$(cat "$LOG")" 'Dropped text: "words with no question'
+: >"$LOG"; bash "$F" ask --text "hunter2SecretToken99" "what is this"; sleep 0.3
+if grep -q "hunter2SecretToken99" "$LOG"; then fail "--text sent a token-shaped text"; else pass "--text refuses a token-shaped text"; fi
+: >"$LOG"; bash "$F" ask --text "   " "what is this"; sleep 0.3
+if grep -q "^friday-ctl" "$LOG"; then fail "--text with only spaces asked"; else pass "--text with nothing in it asks nothing"; fi
+: >"$LOG"; bash "$F" ask --text "@file $W/mention/main.rs" "what is this"; sleep 0.3
+if grep -q "let x: u32" "$LOG"; then fail "an @file inside dropped text was followed"; else pass "text that says @file is only content, never a file read"; fi
+: >"$LOG"; bash "$F" ask --about "$W/mention/main.rs" "what is wrong"; sleep 0.3
+contains "--about a file sends the file's text" "$(cat "$LOG")" "let x: u32"
+contains "and says which file" "$(cat "$LOG")" "the file main.rs"
+: >"$LOG"; PICK="what is wrong" bash "$F" ask --about "$W/mention/main.rs"; sleep 0.3
+contains "--about with no question asks it in the box, naming the file" "$(cat "$LOG")" "Ask about main.rs"
+contains "and then sends the file" "$(cat "$LOG")" "let x: u32"
+: >"$LOG"; PICK="" bash "$F" ask --about "$W/mention/main.rs"; sleep 0.3
+if grep -q "^friday-ctl" "$LOG"; then fail "an empty box asked about the file"; else pass "an empty question asks nothing"; fi
+: >"$LOG"; bash "$F" ask --about "https://example.com/page" "what is on this page"; sleep 0.3
+contains "--about a link puts the address in the question, for FRIDAY's page reader" "$(cat "$LOG")" "what is on this page https://example.com/page"
+printf 'x\n' >"$W/mention/a\"b.txt"
+: >"$LOG"; bash "$F" ask --about "$W/mention/a\"b.txt" "what is this"; sleep 0.3
+if grep -q "^friday-ctl" "$LOG"; then fail "--about took a file name with a quote in it"; else pass "--about refuses a file name with a quote in it"; fi
+: >"$LOG"; bash "$F" ask --about "$W/mention/.env" "what is this"; sleep 0.3
+if grep -q "API_KEY" "$LOG"; then fail "--about sent a .env file"; else pass "--about keeps @file's refusal of key files"; fi
 # "What changed …": the project's commits and the package log since then.
 mkdir -p "$W/wc"; git -C "$W/wc" init -q -b main; printf 'x\n' >"$W/wc/a.txt"
 git -C "$W/wc" add a.txt; git -C "$W/wc" -c user.name=t -c user.email=t@example.com commit -q -m "add the parser"
