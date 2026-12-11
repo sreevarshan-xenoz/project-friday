@@ -76,6 +76,29 @@ if command -v qmllint >/dev/null 2>&1; then
   expect "qmllint is clean on Pet.qml, Etiquette.qml and Config.qml" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$ETQ" "$REPO_ROOT/packaging/linux/shell/common/Config.qml"
 else skip "qmllint (not installed)"; fi
 
+echo "The pet holds a pending approval (pet-approvals)"
+grep -qF 'path: pet.stateDir + "/confirm-pending"' "$PET" && grep -qF 'watchChanges: true' "$PET" && pass "the pet watches confirm-pending (a file watch, no timer)" || fail "the pet does not watch confirm-pending"
+grep -qF 'readonly property bool holding: Config.petApprovals' "$PET" && pass "holding an approval needs the pet-approvals switch" || fail "the pet holds an approval without the switch"
+h=$(grep -A1 'readonly property bool holding:' "$PET" | tr -d '\n')
+if [[ "$h" == *'!Friday.privateMode'* && "$h" == *'!Friday.panicked'* && "$h" == *'!Etiquette.hidden'* && "$h" == *'!pet.fullscreen'* ]]; then pass "no envelope or card in private mode, after panic, or while the pet steps aside"; else fail "the card can show in private mode, after panic or while hidden"; fi
+grep -qF 'command: ["friday", "confirm", "deny"]' "$PET" && pass "Deny runs friday confirm deny (the typed cancel's route)" || fail "Deny does not run friday confirm deny"
+if grep -nE '"friday", *"(ask|goal|confirm)"[^]]*(run|yes|approve|always)|confirm", *"(approve|run|yes)"|friday-ctl", *"(say|listen)"' "$PET" | grep -qv 'deny'; then fail "the pet has an approve, voice or always-allow route"; else pass "the pet has no approve, voice or always-allow route"; fi
+c=$(sed -n '/id: approvalCard/,/id: keys/p' "$PET")
+[[ "$(grep -c 'Chip {' <<<"$c")" == 1 && "$c" == *'text: "Deny"'* ]] && pass "the card has one button, Deny" || fail "the card does not have exactly one button, Deny"
+[[ "$c" == *'text: pet.approvalAction'* && "$c" == *'text: pet.kindText'* ]] && pass "the card shows the action verbatim and a word for its kind" || fail "the card lacks the verbatim action or the kind word"
+grep -qF 'Keys.onEscapePressed: pet.cardOpen = false' "$PET" && grep -qF 'onCleared: pet.cardOpen = false' "$PET" && pass "Esc and a click away close the card without deciding" || fail "Esc or a click away does not close the card"
+grep -qF 'Region { item: approvalCard.visible ? approvalCard : hit }' "$PET" && pass "the card takes the pointer; the rest of the window still does not" || fail "the card is not in the input mask"
+grep -qF 'cardGap = Math.max(12, 200 - px)' "$PET" && pass "the card opens at least 200 px from the pointer" || fail "the card may open under the pointer"
+t=$(grep -cE '^ *(running|enabled): .*(pet\.lives|pet\.move|Theme\.motion)' "$PET")
+g=$(grep -E '^ *(running|enabled): .*(pet\.lives|pet\.move|Theme\.motion)' "$PET" | grep -c 'pet\.away && !pet\.priv')
+[[ "$t" -ge 4 && "$t" == "$g" ]] && pass "the pet's move timers still stop while hidden or private ($t); the two it owns also stop while it holds" || fail "a pet timer lost its hidden-or-private guard"
+[[ "$(grep -cE '^ *(running|enabled): .*pet\.holding' "$PET")" == 2 ]] && pass "the idle and frame timers stop while it holds an approval" || fail "a timer runs while the pet holds an approval"
+if ! sed -n '/id: approvalCard/,/id: keys/p;/id: envelope/,/id: approvalCard/p' "$PET" | grep -qE 'Timer|interval:|SequentialAnimation|NumberAnimation|Behavior on'; then pass "the envelope and card add no timer or animation"; else fail "the envelope or card adds a timer or animation"; fi
+grep -qF 'petApprovalsFlag' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && grep -qF '/friday/pet-approvals' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && pass "the shell reads pet-approvals' flag file" || fail "the shell does not read pet-approvals' flag file"
+if command -v qmllint >/dev/null 2>&1; then
+  expect "qmllint is clean on Pet.qml and Config.qml (pet-approvals)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$REPO_ROOT/packaging/linux/shell/common/Config.qml"
+else skip "qmllint (not installed)"; fi
+
 echo "Hyprland Lua configs parse"
 LUAC=$(command -v luac5.4 || command -v luac || true)
 LUA=$(command -v lua5.4 || command -v lua || true)

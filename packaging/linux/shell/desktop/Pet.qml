@@ -32,6 +32,16 @@ import qs.services
 // Hyprland's workspace once, on the event, never by polling). In private mode
 // it is inert: a still sleeping pose with a small lock, no drops, no asks, no
 // journal writes, and a click opens a menu with only Private off and Panic.
+//
+// Held approvals (switch: pet-approvals, opt-in). While FRIDAY waits for your
+// OK (the file `confirm-pending`, written by `friday` when it asks), the pet
+// stops and holds an envelope. A click on it opens a card: the kind of action
+// (a word, never only a colour), the action exactly as FRIDAY gave it, and
+// one button, Deny. Esc or a click away closes the card and decides nothing.
+// The pet cannot approve, offers no voice answer and no "always allow"; the
+// notification, the phone and a typed yes still work as before. The card is
+// not shown in private mode or after panic, and closes when the question is
+// answered elsewhere or runs out. It reads the one file, watched, no polling.
 PanelWindow {
   id: pet
 
@@ -109,8 +119,8 @@ PanelWindow {
   margins.bottom: (Config.dock ? 24 : 0) + (Theme.barAtBottom ? Theme.barReach + Theme.gap : Theme.gap * 2)
   // Room above and left of the pet for a bubble and the stones; only the
   // pet's square (and the bubble while shown) takes the pointer.
-  implicitWidth: size + 330
-  implicitHeight: size + 140
+  implicitWidth: pet.cardOpen ? Math.max(size + 330, size + pet.cardGap + approvalCard.width + 16) : size + 330
+  implicitHeight: pet.cardOpen ? Math.max(size + 140, approvalCard.height + 16) : size + 140
   mask: pet.away ? noInput : taking
   Region { id: noInput }
   Region {
@@ -119,16 +129,20 @@ PanelWindow {
     Region { item: bubble.visible ? bubble : hit }
     Region { item: denCard.visible ? denCard : hit }
     Region { item: privMenu.visible ? privMenu : hit }
+    Region { item: approvalCard.visible ? approvalCard : hit }
   }
   exclusionMode: ExclusionMode.Ignore
   color: "transparent"
   WlrLayershell.namespace: "friday-pet"
   WlrLayershell.layer: WlrLayer.Top
+  // Keys only while the approval card is open (it opens on a click, so no
+  // focus is taken from what you are typing).
+  WlrLayershell.keyboardFocus: pet.cardOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
   Connections {
     target: Friday
     function onWorkingChanged() {
-      if (pet.away || pet.priv) return;
+      if (pet.away || pet.priv || pet.holding) return;
       if (Friday.working) { pet.cheered = false; pet.move = "think"; }
       else if (!pet.cheered && !Friday.lastFailed) { pet.cheered = true; pet.move = "happy"; pet.life(["touch", "ask"]); }
       else pet.move = "";
@@ -170,13 +184,75 @@ PanelWindow {
     onLoadFailed: pet.doneSeen = true
   }
 
+  // Held approvals (switch: pet-approvals). `confirm-pending` holds the wait
+  // folder, the action (as many lines as it has), who waits and the kind of
+  // hard stop (spend, send, delete, install, or empty); `friday` empties it
+  // however the question ends, so a watch on it sees every one.
+  property string approvalDir: ""
+  property string approvalAction: ""
+  property string approvalKind: ""
+  // A card whose answer was already gone when Deny was pressed (a stale file
+  // from a killed ask): hidden until the file changes.
+  property string dismissedDir: ""
+  property bool cardOpen: false
+  // How far left of the pet the card sits: the pointer is on the pet when it
+  // opens, so the card starts at least 200 px from it.
+  property real cardGap: 12
+  readonly property bool holding: Config.petApprovals && pet.approvalDir !== "" && pet.approvalDir !== pet.dismissedDir
+    && !Friday.privateMode && !Friday.panicked && !Etiquette.hidden && !pet.fullscreen
+  readonly property var kindLabels: ({ spend: "Spend", send: "Send as you", delete: "Delete or overwrite", install: "Install or sudo" })
+  readonly property string kindText: pet.kindLabels[pet.approvalKind] || "Asks first"
+  onHoldingChanged: {
+    if (holding) pet.move = "";
+    else pet.cardOpen = false;
+  }
+  function readApproval(txt) {
+    const l = txt.split("\n");
+    if (l.length && l[l.length - 1] === "") l.pop();
+    if (l.length < 4 || l[0].trim() === "") { pet.approvalDir = ""; pet.approvalAction = ""; pet.approvalKind = ""; return; }
+    pet.approvalDir = l[0].trim();
+    pet.approvalKind = l[l.length - 1].trim();
+    pet.approvalAction = l.slice(1, l.length - 2).join("\n");
+  }
+  FileView {
+    path: pet.stateDir + "/confirm-pending"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: pet.readApproval(text())
+    onLoadFailed: pet.readApproval("")
+  }
+  function toggleCard(px) {
+    if (pet.cardOpen) { pet.cardOpen = false; return; }
+    pet.cardGap = Math.max(12, 200 - px);
+    pet.cardOpen = true;
+    keys.forceActiveFocus();
+  }
+  // Deny is `friday confirm deny`, the same cancel as a typed "cancel".
+  Process {
+    id: denyCmd
+    command: ["friday", "confirm", "deny"]
+    onExited: code => { if (code !== 0) pet.say("that one was already answered"); }
+  }
+  function deny() {
+    pet.dismissedDir = pet.approvalDir;
+    pet.cardOpen = false;
+    denyCmd.running = true;
+  }
+  // A click away closes the card, deciding nothing.
+  HyprlandFocusGrab {
+    windows: [pet]
+    active: pet.cardOpen && pet.hmon !== null
+    onCleared: pet.cardOpen = false
+  }
+
   // Ask the life engine (a few milliseconds, no model) and show the answer.
   function life(args) {
     if (!pet.lives || pet.priv) return;
     lifeCmd.command = ["friday-ctl", "pet"].concat(args);
     lifeCmd.running = true;
   }
-  function say(text) { if (pet.priv) return; pet.line = text; bubbleHide.restart(); if (!pet.egg) pet.move = "happy"; }
+  function say(text) { if (pet.priv) return; pet.line = text; bubbleHide.restart(); if (!pet.egg && !pet.holding) pet.move = "happy"; }
   // The ritual: from where the project was to where it is (a finished
   // project wraps to a new one), at most a dozen steps, about three seconds.
   function startRitual(l) {
@@ -308,7 +384,7 @@ PanelWindow {
   Timer {
     interval: 45000
     repeat: true
-    running: pet.move === "" && Theme.motion && !pet.away && !pet.priv
+    running: pet.move === "" && Theme.motion && !pet.away && !pet.priv && !pet.holding
     onTriggered: pet.move = "idle"
   }
 
@@ -319,7 +395,7 @@ PanelWindow {
   Timer {
     interval: Math.round(12500 / pet.tempo)
     repeat: true
-    running: pet.move !== "" && Theme.motion && !pet.away && !pet.priv
+    running: pet.move !== "" && Theme.motion && !pet.away && !pet.priv && !pet.holding
     onTriggered: {
       if (pet.frame < pet.frames - 1) pet.frame++;
       else if (pet.move === "think") pet.frame = 0;
@@ -381,6 +457,127 @@ PanelWindow {
       font.pixelSize: 12
       color: Theme.bg
     }
+  }
+
+  // A confirmation waiting for you: the pet holds an envelope. A click on
+  // the pet (or the envelope) opens the card.
+  Item {
+    id: envelope
+    visible: pet.holding
+    width: 34
+    height: 24
+    anchors { left: hit.left; bottom: hit.bottom; leftMargin: 4; bottomMargin: 16 }
+    Accessible.role: Accessible.Button
+    Accessible.name: "FRIDAY is waiting for your OK: " + pet.kindText + ". Open the card"
+    Accessible.onPressAction: pet.toggleCard(0)
+    Rectangle {
+      anchors.fill: parent
+      radius: 4
+      color: Theme.surface
+      border.width: 2
+      border.color: Theme.warn
+    }
+    // The flap: two lines meeting in the middle.
+    Rectangle { x: 2; y: 6; width: 18; height: 2; rotation: 28; color: Theme.warn; transformOrigin: Item.Left }
+    Rectangle { x: 32; y: 6; width: 18; height: 2; rotation: 152; color: Theme.warn; transformOrigin: Item.Left }
+  }
+
+  // The card: solid, beside the pet and away from the pointer, nothing but
+  // what FRIDAY will run and one way to say no.
+  Rectangle {
+    id: approvalCard
+    visible: pet.cardOpen && pet.holding
+    anchors { right: hit.left; rightMargin: pet.cardGap; bottom: hit.bottom }
+    width: 380
+    height: cardCol.implicitHeight + 28
+    radius: Theme.round(16)
+    color: Theme.surface
+    border.width: 2
+    border.color: Theme.warn
+    Accessible.role: Accessible.Dialog
+    Accessible.name: "Approval waiting: " + pet.kindText
+    Column {
+      id: cardCol
+      x: 14
+      y: 14
+      width: parent.width - 28
+      spacing: 10
+      Rectangle {
+        width: kindLabel.implicitWidth + 20
+        height: kindLabel.implicitHeight + 8
+        radius: height / 2
+        color: "transparent"
+        border.width: 2
+        border.color: Theme.warn
+        Label {
+          id: kindLabel
+          anchors.centerIn: parent
+          text: pet.kindText
+          font.bold: true
+          font.pixelSize: Theme.fontS
+          color: Theme.text
+        }
+      }
+      Label {
+        text: "FRIDAY wants to run:"
+        color: Theme.subtext
+        font.pixelSize: Theme.fontS
+      }
+      // The action exactly as FRIDAY gave it; long ones scroll, and say so.
+      Flickable {
+        id: actionFlick
+        width: parent.width
+        height: Math.min(actionText.implicitHeight, 150)
+        contentHeight: actionText.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        Label {
+          id: actionText
+          width: parent.width
+          text: pet.approvalAction
+          wrapMode: Text.WrapAnywhere
+          elide: Text.ElideNone
+          verticalAlignment: Text.AlignTop
+          font.family: Theme.mono
+          font.pixelSize: Theme.fontS
+        }
+      }
+      Label {
+        visible: actionFlick.contentHeight > actionFlick.height
+        text: "More below: scroll to read all of it"
+        color: Theme.warn
+        font.pixelSize: Theme.fontS
+      }
+      Label {
+        width: parent.width
+        text: "To approve, use Run on the notification, your phone, or type yes in the ask box."
+        wrapMode: Text.WordWrap
+        elide: Text.ElideNone
+        verticalAlignment: Text.AlignTop
+        color: Theme.subtext
+        font.pixelSize: Theme.fontS
+      }
+      Row {
+        spacing: 12
+        Chip {
+          text: "Deny"
+          onClicked: pet.deny()
+        }
+        Label {
+          anchors.verticalCenter: parent.verticalCenter
+          text: "Esc closes this and decides nothing"
+          color: Theme.subtext
+          font.pixelSize: Theme.fontS
+        }
+      }
+    }
+  }
+
+  // Esc closes the card (keys arrive only while it is open).
+  Item {
+    id: keys
+    focus: true
+    Keys.onEscapePressed: pet.cardOpen = false
   }
 
   // Private mode: a small lock on the still, dimmed pet (drawn here, no sheet).
@@ -647,6 +844,7 @@ PanelWindow {
     onExited: lastX = -1
     onClicked: m => {
       if (pet.priv) { pet.menuOpen = !pet.menuOpen; return; }
+      if (pet.holding && m.button === Qt.LeftButton) { pet.toggleCard(m.x); return; }
       if (pet.egg) eggSway.start();
       if (m.button === Qt.MiddleButton) { pet.toggleDen(); return; }
       if (m.button === Qt.RightButton) pet.life(["touch", "poke"]);

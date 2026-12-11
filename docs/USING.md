@@ -529,6 +529,12 @@ Off by default (`friday feature pet-etiquette on`). With it on, the pet hides an
 
 In private mode the pet is inert: a still, dimmed pose (eyes closed where its sheet has that frame) with a small lock. It refuses a dropped file with one line, asks nothing, speaks nothing, and writes nothing to its journal. A click opens a two-item menu, Private off and Panic, which run `friday private off` and `friday panic`. FRIDAY Material and FRIDAY Pop, when they merge, read the same two things (`Config.petEtiquette`, `Friday.privateMode`) and the pet's `away` and `priv` flags; their own pet drawing needs the same stop-the-timers rule.
 
+### The pet holds a waiting approval (opt-in)
+
+Off by default (`friday feature pet-approvals on`). When FRIDAY asks for your OK on an action (the notification with Run and Cancel), the pet stops and holds a small envelope. Click the pet or the envelope to open a card: a word for the kind of action (Spend, Send as you, Delete or overwrite, Install or sudo, or Asks first for anything else), the action exactly as FRIDAY gave it, nothing summed up, and one button, Deny, which says no (`friday confirm deny` does the same from a terminal). Esc, or a click anywhere else, closes the card and decides nothing. The card opens at least 200 px away from where you clicked.
+
+The pet cannot approve: Run stays on the notification, on your phone, or as a typed yes in the ask box, and the pet offers no voice answer and no "always allow". The notification and the phone work exactly as before; the pet is one more place to see it. The card closes when the question is answered elsewhere or runs out, and it does not show in private mode, after `friday panic`, or while the pet is hidden (full screen, a call, `friday quiet`); the notification still has the question then. It watches one small file FRIDAY keeps beside its state (`confirm-pending`), so it never polls and never sees anything but the question.
+
 ### How much room FRIDAY takes
 
 `friday storage` lists what FRIDAY keeps on this computer by size, largest first (local AI models, voice models, screen recall, agent runs, your answers, the log of what was sent), with the command that frees each, such as `friday local-ai off` or `friday forget answers`. It only looks; nothing is deleted until you run one of those. Models that Ollama keeps are its own and not counted.
