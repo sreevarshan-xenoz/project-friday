@@ -142,6 +142,20 @@ if command -v qmllint >/dev/null 2>&1; then
   expect "qmllint is clean on Pet.qml and Config.qml (pet-drop)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$CFG"
 else skip "qmllint (not installed)"; fi
 
+echo "Config.qml: each FileView has one id and one path (a bad merge once fused two)"
+fv=$(python3 -I - "$REPO_ROOT/packaging/linux/shell/common/Config.qml" <<'PYEOF'
+import re, sys
+s = open(sys.argv[1]).read()
+bad = []
+for m in re.finditer(r"FileView \{(.*?)\n  \}", s, re.S):
+    body = m.group(1)
+    if len(re.findall(r"^    id:", body, re.M)) != 1 or len(re.findall(r"^    path:", body, re.M)) != 1:
+        bad.append(body.strip().splitlines()[0])
+print("ok" if not bad else "bad block near: " + "; ".join(bad))
+PYEOF
+)
+[[ "$fv" == ok ]] && pass "every FileView in Config.qml has exactly one id and one path" || fail "Config.qml FileView: $fv"
+
 echo "The pet grows up and lives (pet-living)"
 PETS="$REPO_ROOT/packaging/linux/shell/pets/cookie"
 # Every sheet in Pet.qml's table is on disk at exactly 8 x 6 of its cell, and the table lists no more and no fewer than Cookie's six new sheets.

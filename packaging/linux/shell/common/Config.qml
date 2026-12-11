@@ -187,6 +187,9 @@ Singleton {
     onFileChanged: reload()
     onLoaded: root.petDropFlag = true
     onLoadFailed: root.petDropFlag = false
+  }
+
+  FileView {
     id: livingFile
     path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-living"
     watchChanges: true
@@ -202,6 +205,6 @@ Singleton {
     interval: 2000
     running: true
     repeat: true
-    onTriggered: { file.reload(); offFile.reload(); etiquetteFile.reload(); approvalsFile.reload(); livingFile.reload(); }
+    onTriggered: { file.reload(); offFile.reload(); etiquetteFile.reload(); approvalsFile.reload(); dropFile.reload(); livingFile.reload(); }
   }
 }
