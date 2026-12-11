@@ -34,6 +34,8 @@ chrono = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }
 png = "0.17"
+# Screenshots are sent as JPEG when that is smaller (no dependencies of its own).
+jpeg-encoder = { version = "0.6", default-features = false }
 base64 = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
