@@ -735,6 +735,9 @@ impl Ev {
             start: self.start,
             all_day: self.all_day,
             location: self.location.clone(),
+            // A provider's guests are only counted (never kept), so there are
+            // no domains to offer meeting prep.
+            domains: Vec::new(),
         }
     }
 }
