@@ -47,6 +47,7 @@ pub const KINDS: &[&str] = &[
     "stall",
     "voice-done",
     "voice-progress",
+    "break-nudge",
 ];
 
 static FILE_LOCK: Mutex<()> = Mutex::new(());

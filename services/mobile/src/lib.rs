@@ -27,6 +27,7 @@ pub mod backup;
 pub mod battery_sched;
 #[cfg(target_os = "linux")]
 pub mod boot_time;
+pub mod breaks;
 pub mod bridge;
 pub mod brief;
 pub mod browser_host;
@@ -156,6 +157,7 @@ pub mod speech;
 pub mod spending;
 pub mod standing;
 pub mod stop_detail;
+pub mod subscriptions;
 pub mod system_tool;
 pub mod thoughts;
 pub mod tidy;

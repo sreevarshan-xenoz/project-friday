@@ -1542,6 +1542,72 @@ if [ ! -x "$REAL_CTL" ]; then skip "reflex proposals with the real friday-ctl (b
   fpx reflex proposals off >/dev/null 2>&1; [ ! -e "$PX/cfg/friday/reflex-proposals" ] && pass "proposals off removes the switch" || fail "the switch is still there"
   [ ! -e "$HOME/.local/state/friday/reflex-asks.jsonl" ] && pass "the real friday-ctl wrote only into the temp folders" || fail "the real state folder was touched"
 fi
+echo "subscription list and break nudge (off by default; the stub friday-ctl records the words)"
+contains "the subscription list is off by default" "$(bash "$F" feature subscription-list status 2>&1)" "subscription-list: off"
+contains "it has its row in the features list" "$(bash "$F" feature list 2>&1)" "subscription-list"
+contains "break-nudge is off by default" "$(bash "$F" feature break-nudge status 2>&1)" "break-nudge: off"
+contains "it has its row in the features list" "$(bash "$F" feature list 2>&1)" "break-nudge"
+: >"$LOG.argv"; bash "$F" subscriptions >/dev/null 2>&1
+contains "subscriptions alone lists" "$(cat "$LOG.argv")" "subscriptions list"
+for w in "list" "status" "forget shop.example.com"; do
+  : >"$LOG.argv"; bash "$F" subscriptions $w >/dev/null 2>&1
+  contains "subscriptions $w reaches friday-ctl" "$(cat "$LOG.argv")" "subscriptions $w"
+done
+for bad in "bogus" "list now" "forget" "forget a b" "forget bad;domain" "status x" "cancel shop.example.com"; do
+  refuse "subscriptions $bad is refused by the wrapper" bash "$F" subscriptions $bad
+done
+contains "subscriptions is in the help" "$(bash "$F" help 2>&1)" "friday subscriptions [list|forget <domain>|status]"
+: >"$LOG.argv"; bash "$F" breaks >/dev/null 2>&1
+contains "breaks alone shows the status" "$(cat "$LOG.argv")" "breaks status"
+for w in "status" "on" "off" "every 45"; do
+  : >"$LOG.argv"; bash "$F" breaks $w >/dev/null 2>&1
+  contains "breaks $w reaches friday-ctl" "$(cat "$LOG.argv")" "breaks $w"
+done
+for bad in "bogus" "every" "every soon" "every 45 extra" "every -5" "on off" "status x"; do
+  refuse "breaks $bad is refused by the wrapper" bash "$F" breaks $bad
+done
+contains "breaks is in the help" "$(bash "$F" help 2>&1)" "friday breaks [on|off|status|every <minutes>]"
+contains "the mute help names the break kind" "$(bash "$F" help 2>&1)" "voice-progress, break-nudge"
+if [ ! -x "$REAL_CTL" ]; then skip "the subscription list and the break nudge with the real friday-ctl (build it: cargo build -p friday-mobile --bin friday-ctl)"; else
+  SB="$W/subs"; rm -rf "$SB"; mkdir -p "$SB/bin" "$SB/home" "$SB/cfg/friday" "$SB/state/friday"
+  ln -s "$REAL_CTL" "$SB/bin/friday-ctl"
+  sb_now=$(date +%s); sb_soon=$(date -d "+3 days" +%F)
+  fsb() { env -u FRIDAY_STATE_FILE -u FRIDAY_REFLEX FRIDAY_PRIVATE="${SB_PRIVATE:-0}" HOME="$SB/home" XDG_CONFIG_HOME="$SB/cfg" XDG_STATE_HOME="$SB/state" FRIDAY_FEATURES_OFF=calendar PATH="$SB/bin:$PATH" bash "$F" "$@"; }
+  {
+    jq -nc --argjson t "$sb_now" '{id:"me@example.com/INBOX/1/1",domain:"shop.example.com",kind:"charge",amount:[999,"USD"],on:"2026-11-14",stated:true,mail_date:1796119200,line:"You were charged $9.99 on 2026-11-14 for your Acme Plus subscription.",ts:$t}'
+    jq -nc --argjson t "$sb_now" --arg on "$sb_soon" '{id:"me@example.com/INBOX/1/2",domain:"club.example.org",kind:"renewal",amount:[11900,"USD"],on:$on,stated:true,mail_date:1796119200,line:"Your club membership renews soon for $119.00.",ts:$t}'
+  } >"$SB/state/friday/subscriptions.jsonl"
+  contains "the list says it is off by default" "$(fsb subscriptions list 2>&1)" "The subscription list is off"
+  contains "and so does status" "$(fsb subscriptions status 2>&1)" "off (friday feature subscription-list on)"
+  : >"$SB/cfg/friday/subscription-list"
+  out=$(fsb subscriptions list 2>&1)
+  contains "list names the shops" "$out" "shop.example.com"
+  contains "list shows the charge as the mail said it" "$out" "charged 9.99 USD on 2026-11-14"
+  contains "list shows the renewal" "$out" "renews on $sb_soon, 119.00 USD"
+  contains "list says nothing was done" "$out" "Nothing was cancelled, opened or sent"
+  case "$(tr 'A-Z' 'a-z' <<<"$out")" in *total*|*"per month"*|*"per year"*|*monthly*|*yearly*|*"128.99"*) fail "the list has a total or a rate: $out" ;; *) pass "no total, no rate in the list" ;; esac
+  contains "status counts the items" "$(fsb subscriptions status 2>&1)" "on, 2 item(s) from 2 shop(s)"
+  out=$(SB_PRIVATE=1 fsb subscriptions list 2>&1); contains "private mode shows nothing" "$out" "Private mode is on: nothing is computed or shown"
+  : >"$SB/cfg/friday/morning-digest"; : >"$SB/cfg/friday/mail-integration"
+  contains "the digest has the renewal line" "$(fsb digest show 2>&1)" "renews in 3 days: club.example.org, 119.00 USD, as read from the mail of 2026-12-01"
+  out=$(SB_PRIVATE=1 fsb digest show 2>&1); contains "private mode leaves the digest empty" "$out" "Private mode is on: nothing is read or shown"
+  out=$(fsb subscriptions forget club.example.org 2>&1); contains "forget drops the shop" "$out" "Forgot 1 item(s) from club.example.org"
+  contains "and the list has one shop left" "$(fsb subscriptions status 2>&1)" "on, 1 item(s) from 1 shop(s)"
+  out=$(fsb subscriptions cancel shop.example.com 2>&1) && fail "an unknown subcommand worked" || contains "there is no cancel" "$out" "Usage: friday subscriptions"
+  contains "breaks is off by default" "$(fsb breaks status 2>&1)" "Break nudges: off (friday breaks on)"
+  out=$(fsb breaks on 2>&1 </dev/null) && fail "breaks on worked without a terminal" || contains "breaks on needs a person at a terminal" "$out" "needs you at a terminal"
+  [ ! -e "$SB/cfg/friday/break-nudge" ] && pass "and changed nothing" || fail "the switch file was made without a terminal"
+  : >"$SB/cfg/friday/break-nudge"
+  out=$(fsb breaks status 2>&1)
+  contains "status says the interval and the cap" "$out" "after 90 minutes of work with no gap of 5 minutes without input, at most 2 a day"
+  contains "status says what it never does" "$out" "never locks, mutes, dims or blocks anything"
+  out=$(fsb breaks every 45 2>&1); contains "every sets the minutes" "$out" "after 45 minutes"
+  contains "and the file holds it" "$(cat "$SB/cfg/friday/break-nudge-every")" "45"
+  out=$(fsb breaks every 5 2>&1) && fail "an interval of 5 minutes was accepted" || contains "a too short interval is refused" "$out" "from 30 to 480"
+  contains "the old interval stays" "$(fsb breaks status 2>&1)" "after 45 minutes"
+  fsb breaks off >/dev/null 2>&1; [ ! -e "$SB/cfg/friday/break-nudge" ] && pass "breaks off removes the switch" || fail "the switch is still there"
+  [ ! -e "$HOME/.local/state/friday/subscriptions.jsonl" ] && [ ! -e "$HOME/.local/state/friday/break-nudge.json" ] && pass "the real friday-ctl wrote only into the temp folders" || fail "the real state folder was touched"
+fi
 echo "reflex starter kit (five ready-made reflexes added by name; the stub friday-ctl records the words)"
 : >"$LOG.argv"; bash "$F" reflex kit >/dev/null 2>&1
 contains "kit alone lists" "$(cat "$LOG.argv")" "reflex kit list"

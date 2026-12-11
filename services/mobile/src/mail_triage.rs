@@ -418,7 +418,7 @@ fn is(re: &Regex, s: &str) -> bool {
     re.is_match(s).unwrap_or(false)
 }
 
-fn warnings(m: &MailMessage, i: &Inspection) -> Vec<Flag> {
+pub(crate) fn warnings(m: &MailMessage, i: &Inspection) -> Vec<Flag> {
     let mut out: Vec<Flag> = i
         .flags
         .iter()
@@ -563,6 +563,16 @@ fn year_for(m: u32, d: u32, today: NaiveDate) -> Option<NaiveDate> {
 /// dots; slashes only when the order is clear), and day-month or month-day
 /// with English month names. Nothing impossible or ambiguous is returned.
 pub fn find_dates(text: &str, today: NaiveDate) -> Vec<(usize, NaiveDate)> {
+    dates(text, Some(today))
+}
+
+/// Only the dates that state their year (a date such as "March 3" is not one:
+/// which year it means would be a guess).
+pub fn find_dates_stated(text: &str) -> Vec<(usize, NaiveDate)> {
+    dates(text, None)
+}
+
+fn dates(text: &str, today: Option<NaiveDate>) -> Vec<(usize, NaiveDate)> {
     let mut out: Vec<(usize, NaiveDate)> = Vec::new();
     let num = |s: &str| s.parse::<u32>().ok();
     for c in rx!(r"(?<![\d/-])(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?![\d])")
@@ -610,7 +620,7 @@ pub fn find_dates(text: &str, today: NaiveDate) -> Vec<(usize, NaiveDate)> {
         };
         let dt = match year.and_then(num) {
             Some(y) => ymd(y as i32, m, d),
-            None => year_for(m, d, today),
+            None => today.and_then(|t| year_for(m, d, t)),
         };
         if let Some(dt) = dt {
             out.push((pos, dt));
