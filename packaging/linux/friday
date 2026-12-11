@@ -11281,9 +11281,11 @@ $offer"
     friday_mode "$@"
     ;;
   subscriptions)
+    shift
     friday_subscriptions "$@"
     ;;
   breaks)
+    shift
     friday_breaks "$@"
     ;;
   proxy)
