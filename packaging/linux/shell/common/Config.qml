@@ -60,6 +60,8 @@ Singleton {
   property bool petApprovalsFlag: false
   readonly property bool petApprovals: petApprovalsFlag && featureOn("pet-approvals")
   property bool petDropFlag: false
+  property bool petProgressFlag: false
+  readonly property bool petProgress: petProgressFlag && featureOn("pet-progress")
   readonly property bool petDrop: petDropFlag && featureOn("pet-drop")
   property bool petLivingFlag: false
   readonly property bool petLiving: petLivingFlag && featureOn("pet-living")
@@ -189,6 +191,16 @@ Singleton {
     onFileChanged: reload()
     onLoaded: root.petDropFlag = true
     onLoadFailed: root.petDropFlag = false
+  }
+
+  FileView {
+    id: progressFile
+    path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-progress"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.petProgressFlag = true
+    onLoadFailed: root.petProgressFlag = false
   }
 
   FileView {

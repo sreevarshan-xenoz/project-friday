@@ -51,6 +51,11 @@ import qs.services
 // answered elsewhere or runs out. It reads the one file, watched, no polling;
 // the only timer is the 600 ms arming one, running only while the card is open.
 //
+// Progress (switch: pet-progress, opt-in). While a goal runs, three pips above
+// the pet show the stage of the daemon's published phase (never a percentage;
+// they move on a phase change only); a goal that completes leaves a parcel
+// whose click opens the last answer. No timer of its own.
+//
 // Drops (switch: pet-drop, opt-in). With it off, a file dropped on the pet is
 // asked about at once. With it on a drop (files, text or a web link) only
 // stages: nothing is read or sent, and a small card beside the pet shows what
@@ -169,6 +174,7 @@ PanelWindow {
   // Room beside and below the pet's square for the stretch and the sleeper
   // (they reach past it); the pet itself sits where it did.
   readonly property int padR: lively ? 48 : 0
+  readonly property int walkRoom: lively ? walkMax : 0
   readonly property int baseBottom: (Config.dock ? 24 : 0) + (Theme.barAtBottom ? Theme.barReach + Theme.gap : Theme.gap * 2)
   readonly property int winBottom: lively ? Math.max(0, baseBottom - 16) : baseBottom
   readonly property int padB: baseBottom - winBottom
@@ -199,7 +205,7 @@ PanelWindow {
   // Stop whatever is moving: a hidden or private pet draws nothing.
   function still() {
     pet.move = "";
-    flinch.stop(); eggSway.stop(); ritual.stop(); bubbleHide.stop(); visitEnd.stop(); walkAnim.stop();
+    flinch.stop(); shakeX = 0; eggSway.stop(); ritual.stop(); bubbleHide.stop(); visitEnd.stop(); walkAnim.stop();
   }
 
   // What it plays: "think" while FRIDAY works, "happy" once when an answer
@@ -216,8 +222,10 @@ PanelWindow {
   margins.bottom: winBottom
   // Room above and left of the pet for a bubble and the stones; only the
   // pet's square (and the bubble while shown) takes the pointer.
-  implicitWidth: pet.cardOpen ? Math.max(size + 330 + padR, size + pet.cardGap + approvalCard.width + 16 + padR)
-    : pet.stageOpen ? Math.max(size + 330 + padR, size + pet.stageGap + stageCard.width + 16 + padR) : size + 330 + padR
+  // A walk takes the pet (and its cards, which sit left of it) up to walkMax
+  // further left, so the window has that much room too.
+  implicitWidth: walkRoom + (pet.cardOpen ? Math.max(size + 330 + padR, size + pet.cardGap + approvalCard.width + 16 + padR)
+    : pet.stageOpen ? Math.max(size + 330 + padR, size + pet.stageGap + stageCard.width + 16 + padR) : size + 330 + padR)
   implicitHeight: pet.cardOpen ? Math.max(size + 140 + padB, approvalCard.height + 16 + padB)
     : pet.stageOpen ? Math.max(size + 140 + padB, stageCard.height + 16 + padB) : size + 140 + padB
   mask: pet.away ? noInput : taking
@@ -232,6 +240,8 @@ PanelWindow {
     Region { item: ringCard.visible ? ringCard : hit }
     Region { item: whyCard.visible ? whyCard : hit }
     Region { item: stageCard.visible ? stageCard : hit }
+    Region { item: parcelItem.visible ? parcelItem : hit }
+    Region { item: pips.visible ? pips : hit }
   }
   exclusionMode: ExclusionMode.Ignore
   color: "transparent"
@@ -522,7 +532,11 @@ PanelWindow {
       onStreamFinished: { try { pet.denData = JSON.parse(text); } catch (e) {} }
     }
   }
-  function toggleDen() { pet.denOpen = !pet.denOpen; if (pet.denOpen) denCmd.running = true; }
+  // One card at a time: the den shuts the ring and the why card (and back).
+  function toggleDen() {
+    pet.denOpen = !pet.denOpen;
+    if (pet.denOpen) { pet.ringOpen = false; pet.whyOpen = false; denCmd.running = true; }
+  }
   Process {
     id: eggCmd
     stdout: StdioCollector {
@@ -536,11 +550,15 @@ PanelWindow {
     }
   }
   Timer { id: bubbleHide; interval: pet.persist; onTriggered: pet.line = "" }
+  // The flinch moves only this small offset: body and scarf stay bound to
+  // `hit`, so nothing else (a walk, a card) ever leaves the drawn pet behind.
+  // (An animation on body.x itself left it at the window's left edge.)
+  property real shakeX: 0
   SequentialAnimation {
     id: flinch
-    NumberAnimation { target: body; property: "x"; to: -6; duration: 50 * Theme.speedScale }
-    NumberAnimation { target: body; property: "x"; to: 6; duration: 50 * Theme.speedScale }
-    NumberAnimation { target: body; property: "x"; to: 0; duration: 50 * Theme.speedScale }
+    NumberAnimation { target: pet; property: "shakeX"; to: -6; duration: 50 * Theme.speedScale }
+    NumberAnimation { target: pet; property: "shakeX"; to: 6; duration: 50 * Theme.speedScale }
+    NumberAnimation { target: pet; property: "shakeX"; to: 0; duration: 50 * Theme.speedScale }
   }
 
   // Now and then, when nothing else is on, it breathes and blinks. This one
@@ -554,6 +572,7 @@ PanelWindow {
     onTriggered: pet.tick()
   }
   function tick() {
+    if (pet.parcel && Date.now() - pet.parcelAt > 60000) pet.parcel = false;
     if (!pet.lively) { pet.move = "idle"; return; }
     if (!pet.asleep) pet.napIfDrowsy();
     // A baby only breathes; a sleeper breathes in its sleep sheet.
@@ -626,7 +645,7 @@ PanelWindow {
 
   // A preview for testing: friday shell ipc pet preview <words> (any of: idle
   // think happy walk dance stretch play sleep wake baby teen scarf noscarf
-  // reset). Only with pet-living on; private, full screen and a held approval
+  // reset, flinch). Only with pet-living on; private, full screen and a held approval
   // still win. Not what the engine decided, nothing saved.
   IpcHandler {
     target: "pet"
@@ -641,6 +660,7 @@ PanelWindow {
       else if (w === "reset") { pet.stageShow = ""; pet.scarfShow = false; pet.asleep = false; pet.walkX = 0; pet.facingLeft = false; pet.move = ""; }
       else if (w === "sleep") { pet.asleep = true; pet.move = ""; }
       else if (w === "wake") pet.rouse(false);
+      else if (w === "flinch") flinch.start();
       else if (pet.away || pet.priv || pet.holding || !Theme.motion) continue;
       else if (w === "walk") { pet.asleep = false; pet.startWalk(); }
       else if (["idle", "think", "happy", "dance", "stretch", "play"].includes(w)) { pet.asleep = false; pet.move = w; }
@@ -676,7 +696,7 @@ PanelWindow {
   // centre when it faces left).
   Item {
     id: body
-    x: hit.x + (pet.flip ? 186 - pet.g.ox - pet.g.w : pet.g.ox) * pet.k
+    x: hit.x + (pet.flip ? 186 - pet.g.ox - pet.g.w : pet.g.ox) * pet.k + pet.shakeX
     y: hit.y + pet.g.oy * pet.k
     width: pet.g.w * pet.k
     height: pet.g.h * pet.k
@@ -730,7 +750,7 @@ PanelWindow {
   Item {
     id: scarfItem
     visible: pet.wearsScarf && !pet.egg && !pet.hatchHold && !pet.priv && !pet.asleep && (pet.sheet === "idle" || pet.sheet === "think" || pet.sheet === "happy")
-    x: hit.x + (pet.flip ? 186 - 110 : 54) * pet.k
+    x: hit.x + (pet.flip ? 186 - 110 : 54) * pet.k + pet.shakeX
     y: hit.y + 88 * pet.k
     width: 56 * pet.k
     height: 34 * pet.k
@@ -1067,6 +1087,7 @@ PanelWindow {
   function toggleWhy() {
     if (pet.whyOpen) { pet.whyOpen = false; return; }
     pet.ringOpen = false;
+    pet.denOpen = false;
     pet.whyText = "";
     pet.whyOpen = true;
     if (!whyCmd.running) whyCmd.running = true;
@@ -1083,6 +1104,7 @@ PanelWindow {
   function toggleRing() {
     if (pet.ringOpen) { pet.ringOpen = false; return; }
     pet.whyOpen = false;
+    pet.denOpen = false;
     pet.ringOpen = true;
     ringCard.forceActiveFocus();
   }
@@ -1414,6 +1436,92 @@ PanelWindow {
   // dropped (files one per line). It asks nothing; the card needs a click.
   PetDropPreview { onStaged: (kind, value) => pet.previewDrop(kind, value) }
   // end of the drop card
+
+  // Progress (switch: pet-progress). Three pips above the pet show the stage
+  // of the goal in flight, from the phase the daemon publishes and nothing
+  // else: they move on a phase change only, never go back within a goal, and
+  // are gone when it ends. A finished goal leaves a parcel; a click opens the
+  // last answer. No timer: the parcel's age is checked by the idle tick.
+  readonly property var pipStages: ({ observe: 1, attend: 1, investigate: 1, plan: 2, simulate: 2, execute: 2,
+    verify: 3, reflect: 3, consolidate: 3, learn: 3 })
+  readonly property var pipNames: ["", "thinking", "working", "checking"]
+  readonly property string goalId: Friday.current ? String(Friday.current.id || "") : ""
+  property int pipStage: 0
+  property bool parcel: false
+  property double parcelAt: 0
+  readonly property bool progressOk: Config.petProgress && !pet.away && !pet.priv && !pet.holding && !Friday.privateMode && !Friday.panicked
+  function pipSync() {
+    const n = Friday.working ? (pet.pipStages[Friday.phase] || 0) : 0;
+    pet.pipStage = Friday.working ? Math.max(pet.pipStage, n) : 0;
+    if (Friday.working) pet.parcel = false;
+  }
+  Connections {
+    target: Friday
+    function onPhaseChanged() { pet.pipSync(); }
+    function onWorkingChanged() {
+      pet.pipSync();
+      // After the daemon's whole state has been read, so the outcome is this goal's.
+      if (!Friday.working) Qt.callLater(pet.parcelCheck);
+    }
+  }
+  onGoalIdChanged: { pet.pipStage = 0; pet.pipSync(); }
+  Connections {
+    target: Config
+    function onPetProgressChanged() { pet.pipSync(); if (!Config.petProgress) pet.parcel = false; }
+  }
+  Item {
+    id: pips
+    visible: pet.progressOk && pet.pipStage > 0
+    width: 43
+    height: 11
+    anchors { horizontalCenter: hit.horizontalCenter; bottom: hit.top; bottomMargin: 2 }
+    Accessible.role: Accessible.StaticText
+    Accessible.name: "Working: " + (pet.pipNames[pet.pipStage] || "")
+    Repeater {
+      model: 3
+      Rectangle {
+        x: index * 16
+        width: 11; height: 11; radius: 6
+        color: index < pet.pipStage ? Theme.accent : Theme.surface
+        border.width: 2
+        border.color: index < pet.pipStage ? Theme.accent : Theme.subtext
+      }
+    }
+  }
+  MouseArea { id: pipHover; z: 5; visible: pips.visible; anchors.fill: pips; anchors.margins: -4; hoverEnabled: true }
+  Rectangle {
+    visible: pips.visible && pipHover.containsMouse
+    anchors { horizontalCenter: pips.horizontalCenter; bottom: pips.top; bottomMargin: 4 }
+    width: pipTip.implicitWidth + 16
+    height: pipTip.implicitHeight + 8
+    radius: Theme.round(8)
+    color: Theme.surface
+    border.width: 1
+    border.color: Theme.overlay
+    Text { id: pipTip; anchors.centerIn: parent; text: "Working: " + Friday.phase; color: Theme.text; font.pixelSize: 12 }
+  }
+  Item {
+    id: parcelItem
+    z: 5
+    // Not while a pet card or menu is open: it would sit on the ring's corner.
+    visible: pet.progressOk && pet.parcel && !pet.ringShown && !pet.whyShown && !pet.stageOpen
+      && !pet.cardOpen && !pet.denOpen && !pet.menuOpen
+    width: 26
+    height: 22
+    anchors { right: hit.left; bottom: hit.bottom; rightMargin: 6; bottomMargin: 16 }
+    Accessible.role: Accessible.Button
+    Accessible.name: "FRIDAY finished: open the answer"
+    Accessible.onPressAction: pet.openParcel()
+    Rectangle { anchors.fill: parent; radius: 4; color: Theme.surface; border.width: 2; border.color: Theme.accent }
+    Rectangle { x: 11; y: 0; width: 4; height: 22; color: Theme.accent }
+    Rectangle { x: 0; y: 9; width: 26; height: 4; color: Theme.accent }
+    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: pet.openParcel() }
+  }
+  function parcelCheck() {
+    if (!Friday.working && Config.petProgress && /^completed$/i.test(Friday.lastOutcome)) { pet.parcel = true; pet.parcelAt = Date.now(); }
+  }
+  function openParcel() { pet.parcel = false; Answer.openFull(); }
+  // end of the progress block
 
   // Private mode: a small lock on the still, dimmed pet (drawn here, no sheet).
   Item {
