@@ -575,6 +575,20 @@ A right click opens a small ring beside the pet. Each line is one action, and th
 
 Esc or a click away closes the ring. Poking the pet moves to pressing it with the left button for about 0.6 seconds without moving; with the switch off a right click pokes it as before. In private mode (with `pet-etiquette`) the pet keeps its own two-line menu, Private off and Panic, and neither the ring nor the card is shown. Nothing new runs while the pet is quiet: the only timer is the press one, and it runs only while the pet is pressed.
 
+### Ask from the pet: a typed box and hold-to-talk (opt-in)
+
+Off by default (`friday feature pet-bubble on`). With it off a click on the pet opens the usual ask box (`friday ask`), exactly as before.
+
+With it on, a plain left click opens a small box beside the pet (at least 200 px from where you clicked, never under the pointer) with one field, "Ask FRIDAY…", ready to type in. Enter runs `friday ask "<what you typed>"` and closes the box; the answer arrives in the answer pill, as every ask does. Nothing streams into the box itself: the box only takes the question. Esc, a click anywhere else or a click on the pet again closes it and sends nothing, and an empty field sends nothing. The field is an ordinary text input with the accessible name "Ask FRIDAY". A text that starts with a dash gets a space in front of it, so it is a question and never an option.
+
+Pressing and holding the pet for about 0.4 seconds (without moving) listens, like holding Super+Y: it runs `friday hold start`, and letting go runs `friday hold end`, which turns your words into text on this computer and asks them. While it listens the pet is dimmed and wears a small microphone; there is no animation. The microphone is open only while the button is down. Letting go, Esc, moving the pointer off the pet, the pet's window losing focus, the pet hiding (a screen share, do-not-disturb, a full-screen window), private mode, `friday panic`, turning the switch off and the shell reloading each end it, and `friday hold` itself stops a recording after 30 seconds whatever happens. A quick click never listens. If voice is not set up (`friday voice status`), a press-and-hold only says "Voice is off: friday voice setup" and does nothing else. There is no wake word and nothing listens without the held button; Super+Y, held, is the keyboard way to do the same and is unchanged.
+
+Private mode, `friday panic`, a hidden or full-screen pet and a waiting approval show no box and never listen; with those the click does what it did before the switch.
+
+If `pet-ring` is also on, its poke (pressing about 0.6 seconds) gives way: with `pet-bubble` on, the long press talks, and the right-click ring gets a sixth line, Poke (`friday-ctl pet touch poke`), so poking is still one click away. With `pet-bubble` off the long press pokes as before.
+
+The only timer involved is the pet-ring press timer, now 0.4 seconds with this switch on, and it runs only while the pet is pressed.
+
 ### How much room FRIDAY takes
 
 `friday storage` lists what FRIDAY keeps on this computer by size, largest first (local AI models, voice models, screen recall, agent runs, your answers, the log of what was sent), with the command that frees each, such as `friday local-ai off` or `friday forget answers`. It only looks; nothing is deleted until you run one of those. Models that Ollama keeps are its own and not counted.

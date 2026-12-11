@@ -122,7 +122,7 @@ grep -qF 'if (Config.petDrop) { if (pet.caught(d)) d.acceptProposedAction(); ret
 grep -qF 'What is this, in short?' <(sed -n '/id: drop/,$p' "$PET") && pass "with the switch off a dropped file is asked about as before" || fail "the switch-off drop changed"
 # Nothing asks until a chip is clicked: the only places that start an ask are the old drop path, stagedAsk, the pet click and the two one-click ring lines.
 d=$(grep -E '"friday", *"ask"' "$PET" | grep -vcE '^ *//')
-[[ "$d" == 5 ]] && pass "an ask starts in five places only, each one a click: the pet click, the old file drop, a staged chip, and the ring's screen and selection lines ($d)" || fail "an unexpected ask route in Pet.qml ($d)"
+[[ "$d" == 6 ]] && pass "an ask starts in six places only, each one a click or an Enter: the pet click, the old file drop, a staged chip, the ring's screen and selection lines, and the typed ask of pet-bubble ($d)" || fail "an unexpected ask route in Pet.qml ($d)"
 c=$(sed -n '/Drops (switch: pet-drop). A drop only stages/,/end of the drop card/p' "$PET" | grep -v '^ *//')
 for v in 'text: "Summarise"' 'text: "Explain"' 'text: "Ask..."' 'text: "Cancel"' 'text: "What is this?"'; do [[ "$c" == *"$v"* ]] || fail "the drop card lacks the chip $v"; done
 pass "the drop card has Summarise, Explain, Ask..., What is this? and Cancel"
@@ -170,6 +170,48 @@ grep -qF '/^completed$/i.test(Friday.lastOutcome)' "$PET" && grep -qF 'Qt.callLa
 grep -qF 'function openParcel() { pet.parcel = false; Answer.openFull(); }' "$PET" && grep -qF 'if (pet.parcel && Date.now() - pet.parcelAt > 60000) pet.parcel = false;' "$PET" && pass "a click opens the last answer; the existing idle tick ends the parcel" || fail "the parcel click or expiry changed"
 if command -v qmllint >/dev/null 2>&1; then
   expect "qmllint is clean on Pet.qml and Config.qml (pet-progress)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$CFG"
+else skip "qmllint (not installed)"; fi
+
+echo "The pet takes a typed ask and a held talk (pet-bubble)"
+CFGB="$REPO_ROOT/packaging/linux/shell/common/Config.qml"
+grep -qF 'readonly property bool petBubble: petBubbleFlag && featureOn("pet-bubble")' "$CFGB" && grep -qF '/friday/pet-bubble' "$CFGB" && grep -qF 'bubbleFile.reload()' "$CFGB" && pass "the shell reads pet-bubble's flag file (watched, and re-read on the existing tick) and the switch" || fail "the shell does not read pet-bubble"
+b=$(sed -n '/^  \/\/ Anchored ask (switch: pet-bubble)/,/end of the bubble block/p' "$PET" | grep -v '^ *//')
+[[ -n "$b" ]] && pass "the bubble block is in one place" || fail "no bubble block found"
+[[ "$b" != *Timer* && "$b" != *interval:* && "$b" != *Animation* && "$b" != *Behavior* ]] && pass "the bubble block has no timer or animation (the hold rides the existing press timer)" || fail "the bubble block has a timer or animation"
+# The typed ask is ONE argv element, never built into a shell string.
+sa=$(sed -n '/function sendAsk(t)/,/^  }/p' <<<"$b")
+[[ "$sa" == *'Quickshell.execDetached(["friday", "ask", q.startsWith("-") ? " " + q : q]);'* && "$sa" != *'sh'*'-c'* && "$sa" != *'bash'* && "$(grep -cE 'execDetached' <<<"$sa")" == 1 ]] && pass "the typed text is passed to friday ask as one argument (never through a shell string)" || fail "the typed ask is not one argv element"
+grep -qE '"(sh|bash|zsh)"' <<<"$b" && fail "the bubble block starts a shell" || pass "the bubble block starts no shell"
+[[ "$sa" == *'if (q === "" || !pet.askShown) return;'* ]] && pass "empty text sends nothing, and nothing is sent while the box is not shown" || fail "an empty ask can be sent"
+[[ "$b" == *'Keys.onEscapePressed: pet.askOpen = false'* && "$b" == *'onCleared: { pet.askOpen = false; pet.stopTalk(); }'* && "$b" == *'onAccepted: pet.sendAsk(text)'* ]] && pass "Enter sends; Esc and a click away close the box and send nothing" || fail "the box cannot be dismissed one way"
+[[ "$b" == *'Accessible.name: "Ask FRIDAY"'* && "$b" == *'Accessible.role: Accessible.EditableText'* && "$b" == *'text: "Ask FRIDAY…"'* ]] && pass "the field has an accessible name and the placeholder Ask FRIDAY…" || fail "the field lacks its accessible name or placeholder"
+grep -qF 'Region { item: askCard.visible ? askCard : hit }' "$PET" && grep -qF 'pet.askGap = Math.max(12, 200 - px);' "$PET" && grep -qF 'anchors { right: hit.left; rightMargin: pet.askGap; bottom: hit.bottom }' "$PET" && pass "the box takes the pointer and opens at least 200 px from it" || fail "the box may open under the pointer or is not in the input mask"
+# Private mode, panic, hidden, full screen and a held approval show no box and never listen.
+bb=$(grep 'readonly property bool bubbleBlocked:' "$PET")
+[[ "$bb" == *'pet.dropBlocked || pet.holding || pet.away'* ]] && grep -qF 'readonly property bool askShown: pet.askOpen && pet.bubbleOn && !pet.bubbleBlocked' "$PET" && grep -qF 'readonly property bool dropBlocked: pet.priv || Friday.privateMode || Friday.panicked || Etiquette.hidden || pet.fullscreen' "$PET" && pass "private mode, panic, a hidden or full-screen pet and a held approval show no box and never listen" || fail "the bubble is not refused in a private or stepped-aside state"
+# The hold: the mic starts in one place, only from a press that is still held and after voice status says on.
+[[ "$(grep -c '"hold", "start"' <<<"$b")" == 1 && "$(grep -c 'holdStart.running = true' <<<"$b")" == 1 ]] && pass "friday hold start is in one place and started from one line" || fail "friday hold start can run from another place"
+vs=$(sed -n '/id: voiceCmd/,/id: holdStart/p' <<<"$b")
+[[ "$vs" == *'command: ["friday", "voice", "status"]'* && "$vs" == *'if (pet.bubbleBlocked) return;'* && "$vs" == *'if (!/^Voice: on/.test(text)) { pet.line = "Voice is off: friday voice setup"; bubbleHide.restart(); return; }'* && "$vs" == *'if (!tap.pressed || tap.pressSeq !== pet.talkSeq || tap.moved) return;'* ]] && pass "the mic needs voice on, the same press still held, and no blocked state; without voice the hold says Voice is off: friday voice setup" || fail "the mic can start without a held press or without voice"
+[[ "$(grep -c 'pet.startTalk(' "$PET")" == 1 && "$(grep -c 'startTalk(tap.pressSeq)' "$PET")" == 1 ]] && pass "talking starts only from the press timer" || fail "talking starts from another place"
+# Every stop path runs `friday hold end` (stopTalk), and only stopTalk runs it.
+[[ "$(grep -c '"hold", "end"' <<<"$b")" == 2 ]] && pass "friday hold end is run by stopTalk (and by the start's exit, so the end never overtakes the start)" || fail "friday hold end is run from an unexpected place"
+st=$(sed -n '/function stopTalk()/,/^  }/p' <<<"$b")
+[[ "$st" == *'if (!pet.talking) return;'* && "$st" == *'pet.talking = false;'* ]] || fail "stopTalk is not guarded by talking"
+ok=1
+for w in 'onReleased: pet.stopTalk()' 'onCanceled: pet.stopTalk()' 'Keys.onEscapePressed: pet.stopTalk()' 'Window.onActiveChanged: if (!Window.active) pet.stopTalk()' "onExited: { lastX = -1; pet.stopTalk(); }" 'onVisibleChanged: if (!pet.visible) pet.stopTalk()' 'Component.onDestruction: pet.stopTalk()' 'onCleared: { pet.askOpen = false; pet.stopTalk(); }' 'onBubbleBlockedChanged: if (pet.bubbleBlocked) { pet.stopTalk(); pet.askOpen = false; }' 'function onPetBubbleChanged() { if (!Config.petBubble) { pet.stopTalk(); pet.askOpen = false; } }'; do
+  grep -qF -- "$w" "$PET" || { ok=0; echo "  missing stop path: $w"; }
+done
+[[ $ok == 1 ]] && pass "release, cancel, Esc, losing focus, the pointer leaving, a click away, hiding, a blocked state (private, panic, full screen), the switch going off and the shell reloading all run friday hold end" || fail "a stop path does not run friday hold end"
+grep -qF 'environment: ({ FRIDAY_HOLD_DELAY: "0" })' "$PET" && pass "the hold starts recording at once (the pet's own 0.4 s press is the hold)" || fail "the hold has a second delay"
+[[ "$(grep -c 'FRIDAY_HOLD_DELAY' "$REPO_ROOT/packaging/linux/friday")" -ge 1 ]] && grep -qF 'most=30' "$REPO_ROOT/packaging/linux/friday" && pass "friday hold caps a recording at 30 s by itself" || fail "friday hold has no length cap"
+[[ "$(sed -n '/id: micMark/,/^  }/p' <<<"$b" | grep -cE 'Timer|Animation|Behavior')" == 0 && "$b" == *'visible: pet.talking'* ]] && pass "the listening look is a still microphone shown only while talking" || fail "the listening look animates or shows when not talking"
+grep -qF 'opacity: pet.priv ? 0.55 : pet.talking ? 0.6 :' "$PET" && pass "the pose is dimmed while listening (no new sprite)" || fail "the pose is not dimmed while listening"
+# With the switch off: the click is the old one; no stop or start can run.
+grep -qF 'else if (pet.bubbleOn && !pet.bubbleBlocked) pet.toggleAsk(m.x);' "$PET" && grep -qF 'else Quickshell.execDetached(["friday", "ask"]);' "$PET" && pass "with the switch off (or in a blocked state) a click still runs friday ask" || fail "the old click changed"
+[[ "$(grep -c 'running: .*pet\.bubbleOn' "$PET")" == 1 && "$(grep -c 'ringPoke' "$PET")" == 2 ]] && pass "the only running binding on the switch is the press timer; the ring's Poke line is added only with the switch on" || fail "an unexpected binding on pet-bubble"
+if command -v qmllint >/dev/null 2>&1; then
+  expect "qmllint is clean on Pet.qml and Config.qml (pet-bubble)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$CFGB"
 else skip "qmllint (not installed)"; fi
 
 echo "Pet.qml and Config.qml: no method or property name is declared twice (a bad merge once did)"
@@ -251,7 +293,7 @@ PYEOF
 [[ "$(grep -c 'pet\.dir +' "$PET")" == 1 ]] && grep -qF 'source: pet.sheet === "" ? "" : pet.dir + pet.sheet + ".png"' "$PET" && pass "one image loads one sheet by name: only the sheet in use is loaded" || fail "the pet loads more than the sheet in use"
 grep -qF 'readonly property bool lively: lives && Config.petLiving' "$PET" && grep -qF 'species === "cookie"' "$PET" && pass "living needs the pet-living switch and is Cookie only" || fail "living is not gated on pet-living and Cookie"
 grep -qF 'petLivingFlag' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && grep -qF '/friday/pet-living' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && pass "the shell reads pet-living's flag file" || fail "the shell does not read pet-living's flag file"
-[[ "$(grep -c 'Timer {' "$PET")" == 9 ]] && pass "the pet has its nine timers (seven plus the approval card's arming one and pet-ring's press one; pet-living adds none)" || fail "the pet's timer count changed"
+[[ "$(grep -c 'Timer {' "$PET")" == 9 ]] && pass "the pet has its nine timers (seven plus the approval card's arming one and the press one; pet-living and pet-bubble add none)" || fail "the pet's timer count changed"
 grep -qF 'actCmd.command = ["friday-ctl", "pet", "act"].concat(pet.canWalk ? ["walk"] : [])' "$PET" && pass "activities are rolled by the engine on the existing idle tick" || fail "the idle tick does not ask the engine"
 t=$(sed -n '/function tick()/,/^  }/p' "$PET")
 [[ "$t" == *'if (!pet.lively) { pet.move = "idle"; return; }'* ]] && pass "with the switch off the idle tick is exactly the old one (a breath)" || fail "the idle tick changed for a pet that is not living"
@@ -294,7 +336,7 @@ grep -qF 'Region { item: ringCard.visible ? ringCard : hit }' "$PET" && grep -qF
 ring=$(sed -n '/function ringRun(id)/,/^  }/p' "$PET")
 want=('friday", "ask", "--screen"' 'friday", "ask", "--selection"' 'friday", "mute", "pet", "--for", "1h"' 'friday", "private", Friday.privateMode ? "off" : "on"' 'friday", "panic"')
 ok=1; for w in "${want[@]}"; do grep -qF "$w" <<<"$ring" || ok=0; done
-[[ $ok == 1 && "$(grep -c 'Quickshell.execDetached' <<<"$ring")" == 5 && "$(grep -c 'id === ' <<<"$ring")" == 5 ]] && pass "the ring has five lines and each is one existing command (ask --screen, ask --selection, mute pet --for 1h, private on|off, panic)" || fail "a ring line is not exactly one existing command"
+[[ $ok == 1 && "$(grep -c 'Quickshell.execDetached' <<<"$ring")" == 5 && "$(grep -c 'id === ' <<<"$ring")" == 6 ]] && pass "the ring has five lines and each is one existing command (ask --screen, ask --selection, mute pet --for 1h, private on|off, panic), plus the Poke line pet-bubble adds" || fail "a ring line is not exactly one existing command"
 hints=$(grep -cE '^ *\{ id: "[a-z]+", label: .*hint: .*"friday ' <<<"$r"); [[ "$hints" == 5 ]] && pass "each ring line names its command on the menu (a hint under the label)" || fail "a ring line does not name its command ($hints hints)"
 for cmd in 'friday ask --screen' 'friday ask --selection' 'friday mute pet --for 1h' 'friday private on' 'friday panic'; do
   grep -qF "$cmd" "$REPO_ROOT/docs/USING.md" || fail "USING.md does not name: $cmd"
@@ -303,8 +345,8 @@ done; pass "USING.md names every ring command"
 a=$(grep -n 'if (pet.priv) { pet.menuOpen = !pet.menuOpen; return; }' "$PET" | cut -d: -f1); b=$(grep -n 'if (pet.ringOn) pet.toggleRing()' "$PET" | cut -d: -f1)
 [[ -n "$a" && -n "$b" && "$a" -lt "$b" && "$r" == *'readonly property bool ringShown: pet.ringOpen && pet.ringOn && !pet.ringBusy'* && "$r" == *'function onPrivChanged() { if (pet.priv) { pet.failMark = false; pet.whyOpen = false; pet.ringOpen = false; } }'* ]] && pass "in the private pose the old two-line menu answers the click and the ring and the why card close" || fail "the ring can open in the private pose"
 grep -qF 'if (m.button === Qt.RightButton) { if (pet.ringOn) pet.toggleRing(); else pet.life(["touch", "poke"]); }' "$PET" && pass "with the switch off a right click pokes exactly as before" || fail "the right click changed with the switch off"
-[[ "$(grep -c 'pet.life(\["touch", "poke"\])' "$PET")" == 2 && "$r" == *'onTriggered: { tap.longDone = true; pet.rouse(false); pet.life(["touch", "poke"]); }'* ]] && pass "the poke has two routes only: the old right click (switch off) and the long press" || fail "the poke has another route"
-[[ "$r" == *'running: pet.ringOn && tap.pressed && tap.pressedButtons === Qt.LeftButton && !tap.moved && !pet.ringBusy'* && "$r" == *'interval: 600'* && "$r" == *'repeat: false'* ]] && pass "the long press is a 600 ms timer that runs only while the pet is pressed, still, with the switch on" || fail "the long-press timer can run when not pressed"
+[[ "$(grep -c 'pet.life(\["touch", "poke"\])' "$PET")" == 3 && "$r" == *'else { pet.rouse(false); pet.life(["touch", "poke"]); }'* ]] && pass "the poke has three routes only: the old right click (switch off), the long press (pet-bubble off) and the ring's Poke line (pet-bubble on)" || fail "the poke has another route"
+[[ "$r" == *'running: (pet.bubbleOn ? !pet.bubbleBlocked : pet.ringOn) && tap.pressed && tap.pressedButtons === Qt.LeftButton && !tap.moved && !pet.ringBusy'* && "$r" == *'interval: pet.bubbleOn ? 400 : 600'* && "$r" == *'repeat: false'* ]] && pass "the long press is a 600 ms timer that runs only while the pet is pressed, still, with the switch on" || fail "the long-press timer can run when not pressed"
 grep -qF 'if (pressed && Math.abs(m.x - pressX) + Math.abs(m.y - pressY) > 8) moved = true;' "$PET" && grep -qF 'if (tap.longDone) { tap.longDone = false; return; }' "$PET" && pass "moving cancels the long press and a poke's release asks nothing" || fail "the long press does not stop on a move"
 if grep -nE '^ *(running|enabled):.*(pet\.ringOn|failMark|ringOpen|whyOpen)' "$PET" | grep -v 'tap.pressed' | grep -q .; then fail "a timer runs on the ring's state without a press"; else pass "no timer runs on the ring's or the mark's state (nothing new runs at rest)"; fi
 if command -v qmllint >/dev/null 2>&1; then

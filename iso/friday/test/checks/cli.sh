@@ -5374,6 +5374,14 @@ if [[ -e "$VT/cfg/friday/pet-ring" ]]; then pass "pet-ring on writes the flag fi
 contains "pet-ring reads on" "$(fvt feature pet-ring status)" "pet-ring: on"
 fvt feature pet-ring off >/dev/null
 if [[ ! -e "$VT/cfg/friday/pet-ring" ]]; then pass "pet-ring off removes the flag file"; else fail "pet-ring off removes the flag file"; fi
+echo "pet-bubble (opt-in: a typed ask box and hold-to-talk on the pet)"
+contains "pet-bubble starts off" "$(fvt feature pet-bubble status)" "pet-bubble: off"
+contains "pet-bubble is listed off" "$(fvt feature list)" "off  pet-bubble"
+fvt feature pet-bubble on >/dev/null
+if [[ -e "$VT/cfg/friday/pet-bubble" ]]; then pass "pet-bubble on writes the flag file the shell reads"; else fail "pet-bubble on writes the flag file the shell reads"; fi
+contains "pet-bubble reads on" "$(fvt feature pet-bubble status)" "pet-bubble: on"
+fvt feature pet-bubble off >/dev/null
+if [[ ! -e "$VT/cfg/friday/pet-bubble" ]]; then pass "pet-bubble off removes the flag file"; else fail "pet-bubble off removes the flag file"; fi
 printf '#!/bin/bash\necho "systemd-run $*" >> %q\nexit 0\n' "$LOG" >"$S/systemd-run"; chmod +x "$S/systemd-run"
 : >"$LOG.argv"; : >"$LOG"
 out=$(fvt mute pet --for 1h 2>&1); rc=$?
