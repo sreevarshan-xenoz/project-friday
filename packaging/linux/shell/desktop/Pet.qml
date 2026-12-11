@@ -65,6 +65,17 @@ import qs.services
 // the idle tick, and a move plays once and stops on a still frame. Reduced
 // motion (no motion) plays none of them: sleep and growth show as still frames.
 // Private mode, full screen, a hidden pet and a held approval always win.
+//
+// A failure's why and a right-click ring (switch: pet-ring, opt-in). After an
+// ask or goal fails the pet holds a still "!" until clicked; a click opens a card
+// with the plain reason (`friday fix-it`, which says it without the raw error)
+// and Retry (the answer pill's Ask again) or Close. A right click opens a small
+// ring beside the pet, each line one existing command and named on its line:
+// What's on screen, Summarise selection, Quiet the pet for an hour, Private on or
+// off, Panic. Poking moves to pressing the pet for about 0.6 s without moving.
+// Esc or a click away closes either card. Private mode keeps its own two-line
+// menu (the ring is not offered in the private pose). With the switch off nothing
+// changes. The only timer it adds is the press one, running only while pressed.
 PanelWindow {
   id: pet
 
@@ -207,6 +218,8 @@ PanelWindow {
     Region { item: denCard.visible ? denCard : hit }
     Region { item: privMenu.visible ? privMenu : hit }
     Region { item: approvalCard.visible ? approvalCard : hit }
+    Region { item: ringCard.visible ? ringCard : hit }
+    Region { item: whyCard.visible ? whyCard : hit }
   }
   exclusionMode: ExclusionMode.Ignore
   color: "transparent"
@@ -214,7 +227,7 @@ PanelWindow {
   WlrLayershell.layer: WlrLayer.Top
   // Keys only while the approval card is open (it opens on a click, so no
   // focus is taken from what you are typing).
-  WlrLayershell.keyboardFocus: pet.cardOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+  WlrLayershell.keyboardFocus: pet.cardOpen || pet.ringShown || pet.whyShown ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
   Connections {
     target: Friday
@@ -981,6 +994,245 @@ PanelWindow {
   }
   // end of the approval card
 
+  // A failure's why and the right-click ring (switch: pet-ring). Everything it
+  // does is one existing command; its only timer is the press one, running only
+  // while the pet is pressed.
+  readonly property bool ringOn: Config.petRing
+  property bool failMark: false
+  property bool whyOpen: false
+  property bool ringOpen: false
+  property string whyText: ""
+  // Not shown in the private pose, while hidden or while it holds an approval.
+  readonly property bool ringBusy: pet.priv || pet.away || pet.holding
+  readonly property bool failShown: pet.ringOn && pet.failMark && !pet.ringBusy
+  readonly property bool whyShown: pet.whyOpen && pet.failShown
+  readonly property bool ringShown: pet.ringOpen && pet.ringOn && !pet.ringBusy
+  // Each line names the command it runs (`friday ask --screen`, ...).
+  readonly property var ringItems: [
+    { id: "screen", label: "What's on screen", hint: "friday ask --screen" },
+    { id: "selection", label: "Summarise selection", hint: "friday ask --selection" },
+    { id: "mute", label: "Quiet the pet for an hour", hint: "friday mute pet --for 1h" },
+    { id: "private", label: Friday.privateMode ? "Private off" : "Private on", hint: Friday.privateMode ? "friday private off" : "friday private on" },
+    { id: "panic", label: "Panic", hint: "friday panic" }
+  ]
+  onRingOnChanged: if (!ringOn) { pet.failMark = false; pet.whyOpen = false; pet.ringOpen = false; }
+  // A new ask clears the mark; one that ends (even too fast for `working` to
+  // be seen) sets it when it failed (not a cancel) and clears it when it did not.
+  // Told apart by when it ended (state.json last_goal.completed_ms); a failure
+  // from before the shell started is not news.
+  property double failSeen: -1
+  Connections {
+    target: Friday
+    function onWorkingChanged() {
+      if (Friday.working) { pet.failMark = false; pet.whyOpen = false; }
+    }
+    function onParsedChanged() {
+      if (!pet.ringOn || !Friday.present) return;
+      const d = Friday.last ? Number(Friday.last.completed_ms || 0) : 0;
+      if (pet.failSeen < 0) { pet.failSeen = d; return; }
+      if (d === pet.failSeen) return;
+      pet.failSeen = d;
+      pet.failMark = !pet.priv && Friday.lastFailed && !/cancel/i.test(Friday.lastOutcome);
+      if (!pet.failMark) pet.whyOpen = false;
+    }
+  }
+  Connections {
+    target: pet
+    function onPrivChanged() { if (pet.priv) { pet.failMark = false; pet.whyOpen = false; pet.ringOpen = false; } }
+  }
+  // The plain reason is what `friday fix-it` says (a cause and one step, never
+  // the raw error), read when the card opens.
+  Process {
+    id: whyCmd
+    command: ["friday", "fix-it"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        const t = text.trim();
+        pet.whyText = t.startsWith("What went wrong") ? t : "That didn't finish, and there is nothing more to say about why. Try again.";
+      }
+    }
+  }
+  function toggleWhy() {
+    if (pet.whyOpen) { pet.whyOpen = false; return; }
+    pet.ringOpen = false;
+    pet.whyText = "";
+    pet.whyOpen = true;
+    if (!whyCmd.running) whyCmd.running = true;
+    whyClose.forceActiveFocus();
+  }
+  function whyClosed() { pet.whyOpen = false; pet.failMark = false; }
+  // Retry is the answer pill's Ask again (the same ask, the same way); with no
+  // answer remembered it asks the last question plainly.
+  function whyRetry() {
+    pet.whyClosed();
+    if (Answer.goal !== "") Answer.askAgain();
+    else if (Friday.lastGoal !== "") Friday.ask(Friday.lastGoal);
+  }
+  function toggleRing() {
+    if (pet.ringOpen) { pet.ringOpen = false; return; }
+    pet.whyOpen = false;
+    pet.ringOpen = true;
+    ringCard.forceActiveFocus();
+  }
+  function ringRun(id) {
+    pet.ringOpen = false;
+    if (id === "screen") Quickshell.execDetached(["friday", "ask", "--screen", "What is on my screen, in short?"]);
+    else if (id === "selection") Quickshell.execDetached(["friday", "ask", "--selection", "Summarise this in a few sentences."]);
+    else if (id === "mute") Quickshell.execDetached(["friday", "mute", "pet", "--for", "1h"]);
+    else if (id === "private") Quickshell.execDetached(["friday", "private", Friday.privateMode ? "off" : "on"]);
+    else if (id === "panic") Quickshell.execDetached(["friday", "panic"]);
+  }
+  // A click away closes either card.
+  HyprlandFocusGrab {
+    windows: [pet]
+    active: (pet.ringShown || pet.whyShown) && pet.hmon !== null
+    onCleared: { pet.ringOpen = false; pet.whyOpen = false; }
+  }
+  // Poke: pressed on the pet for about 0.6 s without moving (the switch's
+  // replacement for the right click). Runs only while pressed.
+  Timer {
+    id: pokeTimer
+    interval: 600
+    repeat: false
+    running: pet.ringOn && tap.pressed && tap.pressedButtons === Qt.LeftButton && !tap.moved && !pet.ringBusy
+    onTriggered: { tap.longDone = true; pet.rouse(false); pet.life(["touch", "poke"]); }
+  }
+
+  // The still mark after a failure: a "!" (a shape, no colour alone), no animation.
+  Rectangle {
+    id: failMarkItem
+    visible: pet.failShown
+    width: 20
+    height: 20
+    radius: 10
+    anchors { left: hit.left; top: hit.top; margins: 8 }
+    color: Theme.error
+    Accessible.role: Accessible.Button
+    Accessible.name: "That didn't finish. Click to see why"
+    Accessible.onPressAction: pet.toggleWhy()
+    Label {
+      anchors.centerIn: parent
+      text: "!"
+      font.bold: true
+      font.pixelSize: 13
+      color: Theme.bg
+    }
+  }
+
+  Rectangle {
+    id: whyCard
+    visible: pet.whyShown
+    anchors { right: hit.left; rightMargin: 12; bottom: hit.bottom }
+    width: 300
+    height: whyCol.implicitHeight + 28
+    radius: Theme.round(16)
+    color: Theme.surface
+    border.width: 2
+    border.color: Theme.error
+    Accessible.role: Accessible.Dialog
+    Accessible.name: "Why that didn't finish"
+    Keys.onEscapePressed: pet.whyOpen = false
+    Column {
+      id: whyCol
+      x: 14
+      y: 14
+      width: parent.width - 28
+      spacing: 10
+      Label {
+        text: "That didn't finish"
+        font.bold: true
+        font.pixelSize: Theme.fontS + 1
+        color: Theme.text
+      }
+      Label {
+        width: parent.width
+        text: pet.whyText !== "" ? pet.whyText : "Looking…"
+        wrapMode: Text.WordWrap
+        elide: Text.ElideNone
+        verticalAlignment: Text.AlignTop
+        maximumLineCount: 8
+        color: Theme.text
+        font.pixelSize: Theme.fontS
+      }
+      Row {
+        spacing: 12
+        Chip {
+          id: whyRetryChip
+          text: "Retry"
+          primary: true
+          onClicked: pet.whyRetry()
+        }
+        Chip {
+          id: whyClose
+          text: "Close"
+          focus: true
+          onClicked: pet.whyClosed()
+        }
+      }
+    }
+  }
+
+  // The ring: five lines beside the pet, each the name of what it does and the
+  // command it runs. Esc or a click away closes it.
+  Rectangle {
+    id: ringCard
+    visible: pet.ringShown
+    anchors { right: hit.left; rightMargin: 12; bottom: hit.bottom }
+    width: 250
+    height: ringCol.implicitHeight + 16
+    radius: Theme.round(16)
+    color: Theme.surface
+    border.width: 1
+    border.color: Theme.overlay
+    focus: true
+    Accessible.role: Accessible.Dialog
+    Accessible.name: "Pet actions"
+    Keys.onEscapePressed: pet.ringOpen = false
+    Column {
+      id: ringCol
+      x: 8
+      y: 8
+      width: parent.width - 16
+      spacing: 2
+      Repeater {
+        model: pet.ringItems
+        Rectangle {
+          id: ringRow
+          required property var modelData
+          width: parent.width
+          height: 40
+          radius: Theme.round(10)
+          color: rowMouse.containsMouse ? Theme.overlay : "transparent"
+          Accessible.role: Accessible.Button
+          Accessible.name: ringRow.modelData.label + " (" + ringRow.modelData.hint + ")"
+          Accessible.onPressAction: pet.ringRun(ringRow.modelData.id)
+          Column {
+            anchors { left: parent.left; leftMargin: 10; verticalCenter: parent.verticalCenter }
+            Label {
+              text: ringRow.modelData.label
+              font.pixelSize: Theme.fontS + 1
+              color: ringRow.modelData.id === "panic" ? Theme.warn : Theme.text
+            }
+            Label {
+              text: ringRow.modelData.hint
+              font.family: Theme.mono
+              font.pixelSize: Theme.fontS - 1
+              color: Theme.subtext
+            }
+          }
+          MouseArea {
+            id: rowMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: pet.ringRun(ringRow.modelData.id)
+          }
+        }
+      }
+    }
+  }
+  // end of the ring
+
   // Private mode: a small lock on the still, dimmed pet (drawn here, no sheet).
   Item {
     id: lock
@@ -1219,7 +1471,8 @@ PanelWindow {
   }
 
   // Stroking (pointer moved back and forth over it) pets it; a right click
-  // pokes it; a left click opens the ask box.
+  // pokes it (with pet-ring: a long press pokes, a right click opens the ring);
+  // a left click opens the ask box.
   MouseArea {
     id: tap
     anchors.fill: hit
@@ -1230,7 +1483,15 @@ PanelWindow {
     property real path: 0
     property double since: 0
     property double lastPet: 0
+    // pet-ring: where a press began, whether it moved, and whether it was
+    // already a poke (the long press), so its release asks nothing.
+    property real pressX: 0
+    property real pressY: 0
+    property bool moved: false
+    property bool longDone: false
+    onPressed: m => { pressX = m.x; pressY = m.y; moved = false; longDone = false; }
     onPositionChanged: m => {
+      if (pressed && Math.abs(m.x - pressX) + Math.abs(m.y - pressY) > 8) moved = true;
       if (pet.priv) return;
       const now = Date.now();
       if (now - since > 1500) { path = 0; since = now; }
@@ -1247,10 +1508,12 @@ PanelWindow {
     onClicked: m => {
       if (pet.priv) { pet.menuOpen = !pet.menuOpen; return; }
       if (pet.holding && m.button === Qt.LeftButton) { pet.toggleCard(m.x); return; }
+      if (tap.longDone) { tap.longDone = false; return; }
+      if (pet.failShown && m.button === Qt.LeftButton) { pet.toggleWhy(); return; }
       pet.rouse(false);
       if (pet.egg) eggSway.start();
       if (m.button === Qt.MiddleButton) { pet.toggleDen(); return; }
-      if (m.button === Qt.RightButton) pet.life(["touch", "poke"]);
+      if (m.button === Qt.RightButton) { if (pet.ringOn) pet.toggleRing(); else pet.life(["touch", "poke"]); }
       else Quickshell.execDetached(["friday", "ask"]);
     }
   }

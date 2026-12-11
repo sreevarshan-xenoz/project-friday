@@ -140,7 +140,7 @@ PYEOF
 [[ "$(grep -c 'pet\.dir +' "$PET")" == 1 ]] && grep -qF 'source: pet.sheet === "" ? "" : pet.dir + pet.sheet + ".png"' "$PET" && pass "one image loads one sheet by name: only the sheet in use is loaded" || fail "the pet loads more than the sheet in use"
 grep -qF 'readonly property bool lively: lives && Config.petLiving' "$PET" && grep -qF 'species === "cookie"' "$PET" && pass "living needs the pet-living switch and is Cookie only" || fail "living is not gated on pet-living and Cookie"
 grep -qF 'petLivingFlag' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && grep -qF '/friday/pet-living' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && pass "the shell reads pet-living's flag file" || fail "the shell does not read pet-living's flag file"
-[[ "$(grep -c 'Timer {' "$PET")" == 8 ]] && pass "the pet still has its eight timers (seven plus the approval card's arming one; pet-living adds none)" || fail "the pet's timer count changed"
+[[ "$(grep -c 'Timer {' "$PET")" == 9 ]] && pass "the pet has its nine timers (seven plus the approval card's arming one and pet-ring's press one; pet-living adds none)" || fail "the pet's timer count changed"
 grep -qF 'actCmd.command = ["friday-ctl", "pet", "act"].concat(pet.canWalk ? ["walk"] : [])' "$PET" && pass "activities are rolled by the engine on the existing idle tick" || fail "the idle tick does not ask the engine"
 t=$(sed -n '/function tick()/,/^  }/p' "$PET")
 [[ "$t" == *'if (!pet.lively) { pet.move = "idle"; return; }'* ]] && pass "with the switch off the idle tick is exactly the old one (a breath)" || fail "the idle tick changed for a pet that is not living"
@@ -161,6 +161,43 @@ c=$(grep -A4 'if sub == "act"' "$REPO_ROOT/services/mobile/src/bin/friday-ctl.rs
 [[ "$c" == *'opt_in_on("pet-living")'* ]] && pass "friday-ctl pet act answers idle unless pet-living is on" || fail "pet act is not gated on pet-living"
 if command -v qmllint >/dev/null 2>&1; then
   expect "qmllint is clean on Pet.qml and Config.qml (pet-living)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$REPO_ROOT/packaging/linux/shell/common/Config.qml"
+else skip "qmllint (not installed)"; fi
+
+echo "The pet shows why a failure happened and has a right-click ring (pet-ring)"
+CFGQ="$REPO_ROOT/packaging/linux/shell/common/Config.qml"
+grep -qF 'readonly property bool ringOn: Config.petRing' "$PET" && grep -qF 'readonly property bool petRing: petRingFlag && featureOn("pet-ring")' "$CFGQ" && pass "the ring and the failure mark need the pet-ring switch" || fail "pet-ring is not gated on its switch"
+grep -qF 'petRingFlag' "$CFGQ" && grep -qF '/friday/pet-ring' "$CFGQ" && grep -qF 'ringFile.reload()' "$CFGQ" && pass "the shell reads pet-ring's flag file (watched, and re-read on the existing tick)" || fail "the shell does not read pet-ring's flag file"
+r=$(sed -n '/A failure.s why and the right-click ring (switch: pet-ring)\. Everything/,/end of the ring/p' "$PET")
+[[ -n "$r" ]] && pass "the ring block is in one place after the approval card" || fail "no ring block found"
+[[ "$r" == *'readonly property bool failShown: pet.ringOn && pet.failMark && !pet.ringBusy'* && "$r" == *'readonly property bool ringBusy: pet.priv || pet.away || pet.holding'* ]] && pass "the failure mark needs the switch and is not shown in private mode, while hidden or while an approval is held" || fail "the failure mark lost a guard"
+[[ "$r" == *'pet.failMark = !pet.priv && Friday.lastFailed && !/cancel/i.test(Friday.lastOutcome);'* && "$r" == *'if (Friday.working) { pet.failMark = false; pet.whyOpen = false; }'* ]] && pass "a failed ask or goal sets the mark; a new ask or a good answer clears it (a cancel is not a failure)" || fail "the mark is not driven by Friday.lastFailed"
+[[ "$r" == *'Number(Friday.last.completed_ms || 0)'* && "$r" == *'if (pet.failSeen < 0) { pet.failSeen = d; return; }'* && "$r" == *'if (!pet.ringOn || !Friday.present) return;'* ]] && pass "a failure from before the shell started is not news, and nothing is read with the switch off" || fail "the mark can show an old failure"
+if sed -n '/id: failMarkItem/,/^  }/p' <<<"$r" | grep -qE 'Timer|Animation|Behavior'; then fail "the failure mark animates or has a timer"; else pass "the failure mark is a still shape (no timer, animation or behaviour)"; fi
+grep -qF 'command: ["friday", "fix-it"]' <<<"$r" && pass "the card's reason is what friday fix-it says (a cause and one step, no raw error)" || fail "the card's reason is not friday fix-it"
+if grep -qE 'lastDetail|Friday\.lastGoal \+|result|error:' <<<"$(grep -v '^ *//' <<<"$r" | grep -v 'Theme.error')"; then fail "the card could show a raw result or error"; else pass "the card never shows the raw result or error"; fi
+[[ "$r" == *'if (Answer.goal !== "") Answer.askAgain();'* ]] && pass "Retry is the answer pill's Ask again (Answer.askAgain)" || fail "Retry is not the answer pill's route"
+[[ "$(grep -c 'text: "Retry"' <<<"$r")" == 1 && "$(grep -c 'text: "Close"' <<<"$r")" == 1 && "$(sed -n '/id: whyCard/,/id: ringCard/p' <<<"$r" | grep -c 'Chip {')" == 2 ]] && pass "the why card has two buttons, Retry and Close" || fail "the why card does not have exactly Retry and Close"
+grep -qF 'function whyClosed() { pet.whyOpen = false; pet.failMark = false; }' <<<"$r" && grep -qF 'onClicked: pet.whyClosed()' <<<"$r" && pass "Close clears the mark" || fail "Close does not clear the mark"
+[[ "$r" == *'Keys.onEscapePressed: pet.whyOpen = false'* && "$r" == *'Keys.onEscapePressed: pet.ringOpen = false'* && "$r" == *'onCleared: { pet.ringOpen = false; pet.whyOpen = false; }'* ]] && pass "Esc and a click away close the why card and the ring" || fail "Esc or a click away does not close them"
+grep -qF 'Region { item: ringCard.visible ? ringCard : hit }' "$PET" && grep -qF 'Region { item: whyCard.visible ? whyCard : hit }' "$PET" && pass "the ring and the why card take the pointer; the rest of the window still does not" || fail "the ring or the why card is not in the input mask"
+ring=$(sed -n '/function ringRun(id)/,/^  }/p' "$PET")
+want=('friday", "ask", "--screen"' 'friday", "ask", "--selection"' 'friday", "mute", "pet", "--for", "1h"' 'friday", "private", Friday.privateMode ? "off" : "on"' 'friday", "panic"')
+ok=1; for w in "${want[@]}"; do grep -qF "$w" <<<"$ring" || ok=0; done
+[[ $ok == 1 && "$(grep -c 'Quickshell.execDetached' <<<"$ring")" == 5 && "$(grep -c 'id === ' <<<"$ring")" == 5 ]] && pass "the ring has five lines and each is one existing command (ask --screen, ask --selection, mute pet --for 1h, private on|off, panic)" || fail "a ring line is not exactly one existing command"
+hints=$(grep -cE '^ *\{ id: "[a-z]+", label: .*hint: .*"friday ' <<<"$r"); [[ "$hints" == 5 ]] && pass "each ring line names its command on the menu (a hint under the label)" || fail "a ring line does not name its command ($hints hints)"
+for cmd in 'friday ask --screen' 'friday ask --selection' 'friday mute pet --for 1h' 'friday private on' 'friday panic'; do
+  grep -qF "$cmd" "$REPO_ROOT/docs/USING.md" || fail "USING.md does not name: $cmd"
+done; pass "USING.md names every ring command"
+# Private mode: the pose's own two-line menu comes first; the ring is behind it and its card is not shown while private.
+a=$(grep -n 'if (pet.priv) { pet.menuOpen = !pet.menuOpen; return; }' "$PET" | cut -d: -f1); b=$(grep -n 'if (pet.ringOn) pet.toggleRing()' "$PET" | cut -d: -f1)
+[[ -n "$a" && -n "$b" && "$a" -lt "$b" && "$r" == *'readonly property bool ringShown: pet.ringOpen && pet.ringOn && !pet.ringBusy'* && "$r" == *'function onPrivChanged() { if (pet.priv) { pet.failMark = false; pet.whyOpen = false; pet.ringOpen = false; } }'* ]] && pass "in the private pose the old two-line menu answers the click and the ring and the why card close" || fail "the ring can open in the private pose"
+grep -qF 'if (m.button === Qt.RightButton) { if (pet.ringOn) pet.toggleRing(); else pet.life(["touch", "poke"]); }' "$PET" && pass "with the switch off a right click pokes exactly as before" || fail "the right click changed with the switch off"
+[[ "$(grep -c 'pet.life(\["touch", "poke"\])' "$PET")" == 2 && "$r" == *'onTriggered: { tap.longDone = true; pet.rouse(false); pet.life(["touch", "poke"]); }'* ]] && pass "the poke has two routes only: the old right click (switch off) and the long press" || fail "the poke has another route"
+[[ "$r" == *'running: pet.ringOn && tap.pressed && tap.pressedButtons === Qt.LeftButton && !tap.moved && !pet.ringBusy'* && "$r" == *'interval: 600'* && "$r" == *'repeat: false'* ]] && pass "the long press is a 600 ms timer that runs only while the pet is pressed, still, with the switch on" || fail "the long-press timer can run when not pressed"
+grep -qF 'if (pressed && Math.abs(m.x - pressX) + Math.abs(m.y - pressY) > 8) moved = true;' "$PET" && grep -qF 'if (tap.longDone) { tap.longDone = false; return; }' "$PET" && pass "moving cancels the long press and a poke's release asks nothing" || fail "the long press does not stop on a move"
+if grep -nE '^ *(running|enabled):.*(pet\.ringOn|failMark|ringOpen|whyOpen)' "$PET" | grep -v 'tap.pressed' | grep -q .; then fail "a timer runs on the ring's state without a press"; else pass "no timer runs on the ring's or the mark's state (nothing new runs at rest)"; fi
+if command -v qmllint >/dev/null 2>&1; then
+  expect "qmllint is clean on Pet.qml and Config.qml (pet-ring)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$CFGQ"
 else skip "qmllint (not installed)"; fi
 
 echo "Hyprland Lua configs parse"
