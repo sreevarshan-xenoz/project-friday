@@ -357,6 +357,8 @@ fn digest_text(state: &std::path::Path, cfg: &std::path::Path, now: i64, on: boo
         calendar: false,
         forge: false,
         reflexes: false,
+        slack: false,
+        discord: false,
         proposals: false,
         subscriptions: on,
         load_calendar: load,
