@@ -1756,7 +1756,15 @@ fn finish_mission(path: &Path, id: &str) {
         .map(|m| m.notes.join(" "))
         .unwrap_or_default();
     let _ = store.save(path);
-    if cfg!(target_os = "linux") {
+    // The active mode's policy (switch: modes) may hold the notice for the brief.
+    let told = path.parent().is_none_or(|dir| {
+        crate::attention::admit(
+            dir,
+            crate::attention::Kind::Agent,
+            chrono::Local::now().timestamp(),
+        )
+    });
+    if told && cfg!(target_os = "linux") {
         let short: String = notes
             .chars()
             .rev()
