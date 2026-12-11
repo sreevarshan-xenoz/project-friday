@@ -348,6 +348,98 @@ if [[ "$(uname -s)" == Linux ]]; then
   else fail "the private window reached: $kept"; fi
 fi
 
+# The first request to a new provider host is shown first (first-send-preview,
+# off until turned on). The "cloud" fake listens on this computer's own network
+# address, so it is a host FRIDAY has not sent to (loopback never counts); no
+# packet leaves the computer, and the real providers sit behind a dead proxy.
+# Skipped where no such address exists or off Linux (the switch lives in a
+# different folder on Windows).
+echo "first request to a new provider host"
+FS_IP=$("$PY" -c 'import socket
+try:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("192.0.2.1", 9)); print(s.getsockname()[0])
+except OSError:
+    print("")' 2>/dev/null || true)
+if [[ "$(uname -s)" != Linux || -z "$FS_IP" || "$FS_IP" == 127.* ]]; then
+  echo "  skip first-send preview (needs Linux and a non-loopback address here)"
+else
+  kill $DAEMON 2>/dev/null; wait $DAEMON 2>/dev/null || true
+  rm -f "$W/state-fs.json" "$W/cloud_model.log" "$W/first-send-hosts.json"
+  touch "$W/cloud_model.log"
+  rm -f "$W/cloud_port"
+  FAKE_MODEL_BIND="$FS_IP" "$PY" tests/e2e/fake_model.py "$W/cloud_port" "$W/cloud_model.log" &
+  CLOUD_FAKE=$!
+  for _ in $(seq 900); do [[ -s "$W/cloud_port" ]] && break; sleep 0.1; done
+  [[ -s "$W/cloud_port" ]] || { echo "fake cloud model never started" >&2; exit 1; }
+  FS_PORT=$(cat "$W/cloud_port")
+  mkdir -p "$W/config/friday"; : >"$W/config/friday/first-send-preview"
+  FS_KEY="test-first-send-key-0123456789WXYZ"
+  fs=(env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY -u all_proxy
+    HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 NO_PROXY="$FS_IP,127.0.0.1,localhost"
+    FRIDAY_STATE_FILE="$W/state-fs.json" FRIDAY_MEMORY_DIR="$W/memory-fs" FRIDAY_LISTEN=127.0.0.1:0
+    HOME="$W/home" XDG_CONFIG_HOME="$W/config"
+    FRIDAY_OPENCODE_CLI=off OPENGATEWAY_API_KEY="$FS_KEY" OPENGATEWAY_BASE_URL="http://$FS_IP:$FS_PORT/v1")
+  "${fs[@]}" "$DAEMON_BIN" >"$W/daemon-fs.log" 2>&1 &
+  DAEMON=$!
+  for _ in $(seq 120); do grep -q '"status": *"running"' "$W/state-fs.json" 2>/dev/null && break; sleep 0.5; done
+  if grep -q '"status": *"running"' "$W/state-fs.json" 2>/dev/null; then pass "daemon running with first-send-preview on"
+  else fail "first-send daemon never reported running"; tail -20 "$W/daemon-fs.log"; exit 1; fi
+  fs_field() { "$PY" -c 'import json,sys
+d=json.JSONDecoder(); s=sys.stdin.read(); i=0; last={}
+while (j := s.find("{", i)) >= 0:
+    try: o, n = d.raw_decode(s[j:]); i = j + n
+    except ValueError: i = j + 1; continue
+    if isinstance(o, dict) and "outcome" in o: last = o
+nc = last.get("needs_confirmation") or {}
+print({"outcome": last.get("outcome", ""), "tool": nc.get("tool", ""), "action": nc.get("action", ""),
+       "preview": nc.get("preview", ""), "result": last.get("result") or "", "error": last.get("error") or ""}[sys.argv[1]])' "$1"; }
+  fs_q="What does the Rust error E0308 mean?"
+  rc=0; out=$("${fs[@]}" timeout 90 "$CTL_BIN" goal --wait "$fs_q" 2>&1) || rc=$?
+  fs_action=$(fs_field action <<<"$out"); fs_preview=$(fs_field preview <<<"$out")
+  if [[ $rc == 3 && $(fs_field tool <<<"$out") == first-send && "$fs_action" == "first request to $FS_IP (opengateway)" ]]; then
+    pass "the first ask is held with a card: $fs_action"
+  else fail "first ask: rc=$rc tool=$(fs_field tool <<<"$out") action=$fs_action out=${out:0:300}"; fi
+  [[ "$fs_preview" == *"POST http://$FS_IP:$FS_PORT/v1/chat/completions"* && "$fs_preview" == *"$fs_q"* ]] \
+    && pass "the card shows the request: method, address and the question" || fail "card: ${fs_preview:0:300}"
+  [[ "$fs_preview" == *"Bearer ****WXYZ"* && "$fs_preview" != *"$FS_KEY"* && "$fs_preview" != *0123456789* ]] \
+    && pass "the card shows the key by its last four only" || fail "card key: ${fs_preview:0:300}"
+  [[ ! -s "$W/cloud_model.log" ]] && pass "nothing was sent while it was held" || fail "the held request was sent: $(cat "$W/cloud_model.log")"
+  [[ ! -e "$W/first-send-hosts.json" ]] && pass "nothing is remembered yet" || fail "a host was remembered before the yes"
+  rc=0; out=$("${fs[@]}" timeout 90 "$CTL_BIN" goal --wait --confirm "$fs_action" "$fs_q" 2>&1) || rc=$?
+  if [[ $rc == 0 && "$(fs_field result <<<"$out")" == "FAKE-MODEL-ANSWER: $fs_q"* ]]; then pass "Run sends it: the model's answer comes back"
+  else fail "after Run: rc=$rc out=${out:0:300}"; fi
+  fs_sent=$(wc -l <"$W/cloud_model.log")
+  [[ $fs_sent -ge 1 ]] && pass "after Run the requests went out ($fs_sent: planning and the answer)" || fail "nothing was sent after Run"
+  if grep -q "\"host\": *\"$FS_IP\"" "$W/first-send-hosts.json" 2>/dev/null && grep -q first_seen "$W/first-send-hosts.json"; then pass "the host is remembered (host and first-seen time)"
+  else fail "host not remembered: $(cat "$W/first-send-hosts.json" 2>/dev/null)"; fi
+  if grep -rqlF -e "$FS_KEY" -e "E0308" "$W/first-send-hosts.json" "$W/egress.jsonl" 2>/dev/null; then fail "the key or the question is in the hosts file or the egress log"
+  else pass "neither the key nor the question is in the hosts file or the egress log"; fi
+  rc=0; out=$("${fs[@]}" timeout 90 "$CTL_BIN" goal --wait "$fs_q" 2>&1) || rc=$?
+  [[ $rc == 0 && $(wc -l <"$W/cloud_model.log") -gt $fs_sent ]] && pass "a second ask is not previewed" || fail "second ask: rc=$rc requests=$(wc -l <"$W/cloud_model.log") out=${out:0:200}"
+  fs_sent=$(wc -l <"$W/cloud_model.log")
+  out=$("${fs[@]}" "$CTL_BIN" privacy providers 2>&1)
+  [[ "$out" == *"first-send-preview: on"* && "$out" == *"$FS_IP  opengateway"* ]] && pass "friday-ctl privacy providers lists it" || fail "privacy providers: $out"
+  rc=0; "${fs[@]}" "$CTL_BIN" privacy providers forget "$FS_IP" </dev/null >/dev/null 2>&1 || rc=$?
+  [[ $rc != 0 ]] && grep -q "$FS_IP" "$W/first-send-hosts.json" && pass "forgetting needs a person at a terminal" || fail "forget without a terminal: rc=$rc"
+  # Forgotten (by hand, there is no terminal here): a script, a standing task or an agent is not asked, and nothing is sent.
+  rm -f "$W/first-send-hosts.json"
+  for how in "--json" "agent" "mission" "scheduled"; do
+    case "$how" in
+      --json) rc=0; out=$("${fs[@]}" timeout 90 "$CTL_BIN" goal --json "$fs_q" 2>/dev/null) || rc=$? ;;
+      agent) rc=0; out=$("${fs[@]}" FRIDAY_AGENT=1 timeout 90 "$CTL_BIN" goal --wait "$fs_q" 2>&1) || rc=$? ;;
+      mission) rc=0; out=$("${fs[@]}" FRIDAY_MISSION=1 timeout 90 "$CTL_BIN" goal --wait "$fs_q" 2>&1) || rc=$? ;;
+      scheduled) rc=0; out=$("${fs[@]}" timeout 90 "$CTL_BIN" goal --wait --scheduled "$fs_q" 2>&1) || rc=$? ;;
+    esac
+    if [[ $rc != 0 && "$(fs_field error <<<"$out")" == "Not sent: FRIDAY has not sent anything to $FS_IP before"* && $(wc -l <"$W/cloud_model.log") == $fs_sent ]]; then
+      pass "$how: never asked, the request is not sent"
+    else fail "$how: rc=$rc requests=$(wc -l <"$W/cloud_model.log") out=${out:0:300}"; fi
+  done
+  [[ ! -e "$W/first-send-hosts.json" ]] && pass "and nothing was remembered" || fail "a host was remembered for an unasked request"
+  kill $CLOUD_FAKE 2>/dev/null; wait $CLOUD_FAKE 2>/dev/null || true
+  CLOUD_FAKE=""
+  rm -f "$W/config/friday/first-send-preview"
+fi
+
 # No model reachable at all (the local one down, and every remote one behind
 # a dead proxy): the ask fails and says why in plain words, instead of
 # "completing" with an empty memory lookup.

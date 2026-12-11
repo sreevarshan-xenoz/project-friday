@@ -91,6 +91,13 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "reflex-proposals"
             | "modes"
             | "telegram-bridge"
+            | "recall-meaning"
+            | "pet-etiquette"
+            | "pet-approvals"
+            | "pet-drop"
+            | "pet-living"
+            | "pet-progress"
+            | "pet-ring"
     ) {
         let _ = std::fs::remove_file(config_dir.join(name));
     }

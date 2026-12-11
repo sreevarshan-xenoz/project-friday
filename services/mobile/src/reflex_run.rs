@@ -763,6 +763,19 @@ fn status_lines(env: &CliEnv) -> Vec<String> {
     out
 }
 
+/// `friday reflex list --json`: the switches and every rule, for the Settings pages.
+fn list_json(env: &CliEnv) -> String {
+    let l = reflex::load_rules(env.config_dir);
+    serde_json::json!({
+        "on": crate::features::opt_in_on(reflex::FEATURE),
+        "stopped": reflex::stopped(env.state_dir),
+        "goals": env.config_dir.join(reflex::GOALS_FLAG).is_file(),
+        "problem": l.problem,
+        "rules": l.rules.iter().map(|r| reflex_trust::rule_json(r, env.now)).collect::<Vec<_>>(),
+    })
+    .to_string()
+}
+
 /// Turns the `reflexes` switch on: its flag file, off the off-list, and the
 /// stop that `friday panic` left.
 fn switch_on(env: &CliEnv) -> Result<String, String> {
@@ -811,6 +824,7 @@ pub fn cli(env: &CliEnv, args: &[String], person: bool) -> Result<String, String
             .ok_or_else(|| format!("There is no rule called {id} (friday reflex list)."))
     };
     match a.as_slice() {
+        ["list", "--json"] => Ok(list_json(env)),
         [] | ["list"] => {
             let mut out = status_lines(env);
             let l = reflex::load_rules(env.config_dir);
@@ -844,6 +858,7 @@ pub fn cli(env: &CliEnv, args: &[String], person: bool) -> Result<String, String
             )
         }
         ["stats"] => reflex_trust::stats_table(env.config_dir, env.state_dir, env.now),
+        ["stats", "--json"] => reflex_trust::stats_json(env.config_dir, env.state_dir, env.now),
         ["pauses"] => Ok(reflex_trust::leases_report(
             env.config_dir,
             env.state_dir,
@@ -1459,5 +1474,88 @@ mod tests {
         // nobody listening is fine, and nothing is spooled
         nudge(&s);
         assert!(!s.join(SPOOL).exists());
+    }
+
+    #[test]
+    fn the_settings_pages_read_the_rules_and_sources_as_json() {
+        let (s, c) = dirs("json");
+        let j = |words: &str| -> serde_json::Value {
+            serde_json::from_str(&run(&s, &c, false, words).unwrap()).unwrap()
+        };
+        let empty = j("list --json");
+        assert_eq!(empty["rules"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            (&empty["on"], &empty["goals"], &empty["stopped"]),
+            (&false.into(), &false.into(), &false.into())
+        );
+        run(
+            &s,
+            &c,
+            true,
+            "add --when mail.needs-you --if sender=*@example.com --then tell --id boss",
+        )
+        .unwrap();
+        run(
+            &s,
+            &c,
+            true,
+            "add --when calendar.starts-soon --then tell --shadow --id cal",
+        )
+        .unwrap();
+        run(&s, &c, true, "add --when mail.bill --then tell --id bill").unwrap();
+        run(&s, &c, false, "pause bill 2h").unwrap();
+        run(&s, &c, true, "goals on").unwrap();
+        let l = j("list --json");
+        assert_eq!(l["goals"], true);
+        let rules = l["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 3);
+        let boss = &rules[0];
+        assert_eq!(boss["id"], "boss");
+        assert_eq!(
+            boss["when"],
+            "mail needs-you and sender matches *@example.com"
+        );
+        assert_eq!(boss["then"], "tell you");
+        assert_eq!(
+            (
+                &boss["level"],
+                &boss["state"],
+                &boss["fired"],
+                &boss["accept_pct"]
+            ),
+            (
+                &"suggest".into(),
+                &"suggested".into(),
+                &0.into(),
+                &serde_json::Value::Null
+            )
+        );
+        assert_eq!(boss["last_fired_text"], "never");
+        assert!(rules[1]["state_text"]
+            .as_str()
+            .unwrap()
+            .starts_with("shadow, 7d"));
+        assert!(rules[2]["state_text"]
+            .as_str()
+            .unwrap()
+            .starts_with("paused until "));
+        // the stats say the same, with the rules up for review
+        let st = j("stats --json");
+        assert_eq!(st["rules"].as_array().unwrap().len(), 3);
+        assert!(st["review"].is_array());
+        // an unreadable rules file is said, not a crash
+        std::fs::write(reflex::rules_path(&c), "{ nope").unwrap();
+        assert!(j("list --json")["problem"].is_string());
+        assert!(run(&s, &c, false, "stats --json").is_err());
+        // the sources
+        let (s2, c2) = dirs("json-src");
+        let src: serde_json::Value =
+            serde_json::from_str(&run(&s2, &c2, false, "source list --json").unwrap()).unwrap();
+        assert_eq!(src["forge_every_minutes"], serde_json::Value::Null);
+        assert_eq!(src["folders"].as_array().unwrap().len(), 0);
+        run(&s2, &c2, true, "source forge every 15m").unwrap();
+        let src: serde_json::Value =
+            serde_json::from_str(&run(&s2, &c2, false, "source list --json").unwrap()).unwrap();
+        assert_eq!(src["forge_every_minutes"], 15);
     }
 }

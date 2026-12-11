@@ -400,6 +400,55 @@ pub fn stats_table(config_dir: &Path, state_dir: &Path, now: i64) -> Result<Stri
     Ok(out.join("\n"))
 }
 
+/// A rule as the Settings pages list it: the same words and numbers as
+/// `friday reflex stats`, with the state spelled out (time left in shadow, the
+/// time a pause ends).
+pub fn rule_json(r: &Rule, now: i64) -> serde_json::Value {
+    let state_text = match state_word(r, now) {
+        "shadow" if r.shadow_until > now => {
+            format!("shadow, {} left", left_text(r.shadow_until - now))
+        }
+        "shadow" => "shadow, its review is due".to_string(),
+        "paused" => format!("paused until {}", when_text(r.paused_until)),
+        other => other.to_string(),
+    };
+    serde_json::json!({
+        "id": r.id,
+        "when": r.when_line(),
+        "then": r.does(),
+        "level": match r.level {
+            reflex::Level::Auto => "auto",
+            reflex::Level::Suggest => "suggest",
+        },
+        "state": state_word(r, now),
+        "state_text": state_text,
+        "fired": r.counters.fired,
+        "accepted": r.counters.accepted,
+        "dismissed": r.counters.dismissed,
+        "undone": r.counters.undone,
+        "accept_pct": accept_pct(&r.counters),
+        "last_fired": r.last_fired,
+        "last_fired_text": ago(r.last_fired, now),
+    })
+}
+
+/// `friday reflex stats --json`: one object per rule and the ids up for review.
+pub fn stats_json(config_dir: &Path, state_dir: &Path, now: i64) -> Result<String, String> {
+    let l = load_rules(config_dir);
+    if let Some(p) = l.problem {
+        return Err(p);
+    }
+    let review: Vec<String> = landfill_candidates(&l.rules, &load_tstate(state_dir), now)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    Ok(serde_json::json!({
+        "rules": l.rules.iter().map(|r| rule_json(r, now)).collect::<Vec<_>>(),
+        "review": review,
+    })
+    .to_string())
+}
+
 /// The state of the trust side that is not a rule: when the next review is,
 /// which rules were kept for a while, which are never asked about.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
