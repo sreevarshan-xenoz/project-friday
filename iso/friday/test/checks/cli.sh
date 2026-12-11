@@ -5283,6 +5283,14 @@ if [[ -e "$VT/cfg/friday/pet-approvals" ]]; then pass "pet-approvals on writes t
 contains "pet-approvals reads on" "$(fvt feature pet-approvals status)" "pet-approvals: on"
 fvt feature pet-approvals off >/dev/null
 if [[ ! -e "$VT/cfg/friday/pet-approvals" ]]; then pass "pet-approvals off removes the flag file"; else fail "pet-approvals off removes the flag file"; fi
+echo "pet-living (opt-in: Cookie grows up, sleeps, plays and walks)"
+contains "pet-living starts off" "$(fvt feature pet-living status)" "pet-living: off"
+contains "pet-living is listed off" "$(fvt feature list)" "off  pet-living"
+fvt feature pet-living on >/dev/null
+if [[ -e "$VT/cfg/friday/pet-living" ]]; then pass "pet-living on writes the flag file the shell reads"; else fail "pet-living on writes the flag file the shell reads"; fi
+contains "pet-living reads on" "$(fvt feature pet-living status)" "pet-living: on"
+fvt feature pet-living off >/dev/null
+if [[ ! -e "$VT/cfg/friday/pet-living" ]]; then pass "pet-living off removes the flag file"; else fail "pet-living off removes the flag file"; fi
 echo "friday voice wake (the optional wake pre-filter)"
 contains "wake-prefilter starts off" "$(fvt feature wake-prefilter status)" "wake-prefilter: off"
 contains "wake-prefilter is listed off" "$(fvt feature list)" "off  wake-prefilter"

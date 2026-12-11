@@ -140,6 +140,53 @@ PRV="$REPO_ROOT/packaging/linux/shell/desktop/PetDropPreview.qml"
 if grep -qF 'target: "petdrop"' "$PRV" && ! grep -qE 'execDetached|Process|FileView|Timer' "$PRV"; then pass "the preview hook only shows the card (it asks and reads nothing)"; else fail "the drop preview hook does more than show the card"; fi
 if command -v qmllint >/dev/null 2>&1; then
   expect "qmllint is clean on Pet.qml and Config.qml (pet-drop)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$CFG"
+echo "The pet grows up and lives (pet-living)"
+PETS="$REPO_ROOT/packaging/linux/shell/pets/cookie"
+# Every sheet in Pet.qml's table is on disk at exactly 8 x 6 of its cell, and the table lists no more and no fewer than Cookie's six new sheets.
+sheets=$(python3 -I - "$PET" "$PETS" <<'PYEOF'
+import re, struct, sys
+pet, d = sys.argv[1], sys.argv[2]
+rows = re.findall(r'"([a-z/]+)": \{ w: (\d+), h: (\d+), ox: (-?\d+), oy: (-?\d+) \}', open(pet).read())
+want = {"walk", "dance", "stretch", "play", "sleep", "baby/idle"}
+bad = [] if {r[0] for r in rows} == want else ["table lists " + ",".join(sorted(r[0] for r in rows))]
+for name, w, h, _, _ in rows:
+    try:
+        wh = struct.unpack(">II", open(f"{d}/{name}.png", "rb").read(24)[16:24])
+    except OSError:
+        bad.append(name + " missing"); continue
+    if wh != (8 * int(w), 6 * int(h)):
+        bad.append(f"{name} is {wh[0]}x{wh[1]}, table says {8*int(w)}x{6*int(h)}")
+    # A cell must not be absurdly big (memory): under 3 MP a sheet.
+    if wh[0] * wh[1] > 3_000_000:
+        bad.append(name + " is over 3 megapixels")
+print("ok" if not bad else "; ".join(bad))
+PYEOF
+)
+[[ "$sheets" == ok ]] && pass "Cookie's six life sheets exist, each 8x6 cells of the size Pet.qml's table says" || fail "life sheets: $sheets"
+[[ "$(grep -c 'pet\.dir +' "$PET")" == 1 ]] && grep -qF 'source: pet.sheet === "" ? "" : pet.dir + pet.sheet + ".png"' "$PET" && pass "one image loads one sheet by name: only the sheet in use is loaded" || fail "the pet loads more than the sheet in use"
+grep -qF 'readonly property bool lively: lives && Config.petLiving' "$PET" && grep -qF 'species === "cookie"' "$PET" && pass "living needs the pet-living switch and is Cookie only" || fail "living is not gated on pet-living and Cookie"
+grep -qF 'petLivingFlag' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && grep -qF '/friday/pet-living' "$REPO_ROOT/packaging/linux/shell/common/Config.qml" && pass "the shell reads pet-living's flag file" || fail "the shell does not read pet-living's flag file"
+[[ "$(grep -c 'Timer {' "$PET")" == 8 ]] && pass "the pet still has its eight timers (seven plus the approval card's arming one; pet-living adds none)" || fail "the pet's timer count changed"
+grep -qF 'actCmd.command = ["friday-ctl", "pet", "act"].concat(pet.canWalk ? ["walk"] : [])' "$PET" && pass "activities are rolled by the engine on the existing idle tick" || fail "the idle tick does not ask the engine"
+t=$(sed -n '/function tick()/,/^  }/p' "$PET")
+[[ "$t" == *'if (!pet.lively) { pet.move = "idle"; return; }'* ]] && pass "with the switch off the idle tick is exactly the old one (a breath)" || fail "the idle tick changed for a pet that is not living"
+w=$(grep -A1 'readonly property bool canWalk:' "$PET" | tr -d '\n')
+if [[ "$w" == *'Theme.motion'* && "$w" == *'!Friday.working'* && "$w" == *'!tap.containsMouse'* && "$w" == *'pet.line === ""'* && "$w" == *'!pet.asleep'* ]]; then pass "a walk needs motion, no work, no pointer on the pet, no bubble and an awake pet"; else fail "canWalk lost a guard"; fi
+d=$(sed -n '/function doAct(m)/,/^  }/p' "$PET")
+if [[ "$d" == *'pet.away'* && "$d" == *'pet.priv'* && "$d" == *'pet.holding'* && "$d" == *'Friday.working'* && "$d" == *'!Theme.motion'* ]]; then pass "private, full screen, a held approval, work and reduced motion all win over an activity"; else fail "doAct lost a guard"; fi
+grep -qF 'function onContainsMouseChanged() { if (tap.containsMouse && pet.move === "walk") pet.move = ""; }' "$PET" && pass "the pointer arriving stops a walk" || fail "a walk does not stop for the pointer"
+grep -qF 'onMoveChanged: { frame = 0; if (move !== "walk") walkAnim.stop(); }' "$PET" && grep -qF 'flinch.stop(); eggSway.stop(); ritual.stop(); bubbleHide.stop(); visitEnd.stop(); walkAnim.stop();' "$PET" && pass "a walk stops with its move and when the pet is hidden or private" || fail "a walk can outlive its move"
+r=$(sed -n '/function rouse(quiet)/,/^  }/p' "$PET")
+[[ "$r" == *'!Theme.motion'* ]] && pass "waking plays no stretch with reduced motion" || fail "waking stretches with reduced motion"
+n=$(sed -n '/function nap()/,/^  }/p' "$PET")
+[[ "$n" == *'pet.away'* && "$n" == *'pet.priv'* && "$n" == *'pet.holding'* && "$n" == *'Friday.working'* ]] && pass "it does not doze while hidden, private, holding an approval or working" || fail "nap lost a guard"
+grep -qF 'if (isIdle) pet.nap();' "$PET" && grep -qF 'pet.rouse(false); pet.life(["wake"]);' "$PET" && pass "it dozes off when the idle monitor says you are away and wakes when you are back" || fail "the idle monitor does not put it to sleep and wake it"
+if sed -n '/id: scarfItem/,/Accessible.name: "A red scarf"/p' "$PET" | grep -qE 'Timer|Animation|Behavior|layer\.enabled'; then fail "the scarf has a timer, animation or texture"; else pass "the scarf is a plain still drawing (no timer, animation or texture)"; fi
+grep -qF 'function preview(words: string): string' "$PET" && pass "a move can be previewed through quickshell ipc (friday shell ipc pet preview)" || fail "no preview call"
+c=$(grep -A4 'if sub == "act"' "$REPO_ROOT/services/mobile/src/bin/friday-ctl.rs")
+[[ "$c" == *'opt_in_on("pet-living")'* ]] && pass "friday-ctl pet act answers idle unless pet-living is on" || fail "pet act is not gated on pet-living"
+if command -v qmllint >/dev/null 2>&1; then
+  expect "qmllint is clean on Pet.qml and Config.qml (pet-living)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$PET" "$REPO_ROOT/packaging/linux/shell/common/Config.qml"
 else skip "qmllint (not installed)"; fi
 
 echo "Hyprland Lua configs parse"
