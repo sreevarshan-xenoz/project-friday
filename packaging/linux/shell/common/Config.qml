@@ -51,12 +51,16 @@ Singleton {
   property var featuresOff: []
   function featureOn(name) { return !root.featuresOff.includes(name); }
   // An opt-in switch (off until `friday feature <name> on` writes its flag
+  // file in the config folder) that the shell reads: pet-etiquette and
+  // pet-approvals and pet-drop.
   // file in the config folder) that the shell reads: pet-etiquette,
   // pet-approvals and pet-living.
   property bool petEtiquetteFlag: false
   readonly property bool petEtiquette: petEtiquetteFlag && featureOn("pet-etiquette")
   property bool petApprovalsFlag: false
   readonly property bool petApprovals: petApprovalsFlag && featureOn("pet-approvals")
+  property bool petDropFlag: false
+  readonly property bool petDrop: petDropFlag && featureOn("pet-drop")
   property bool petLivingFlag: false
   readonly property bool petLiving: petLivingFlag && featureOn("pet-living")
 
@@ -176,6 +180,16 @@ Singleton {
   }
 
   FileView {
+    id: dropFile
+    path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-drop"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.petDropFlag = true
+    onLoadFailed: root.petDropFlag = false
+  }
+
+  FileView {
     id: livingFile
     path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-living"
     watchChanges: true
@@ -191,6 +205,6 @@ Singleton {
     interval: 2000
     running: true
     repeat: true
-    onTriggered: { file.reload(); offFile.reload(); etiquetteFile.reload(); approvalsFile.reload(); livingFile.reload(); }
+    onTriggered: { file.reload(); offFile.reload(); etiquetteFile.reload(); approvalsFile.reload(); dropFile.reload(); livingFile.reload(); }
   }
 }
