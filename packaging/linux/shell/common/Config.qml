@@ -52,11 +52,13 @@ Singleton {
   function featureOn(name) { return !root.featuresOff.includes(name); }
   // An opt-in switch (off until `friday feature <name> on` writes its flag
   // file in the config folder) that the shell reads: pet-etiquette and
-  // pet-approvals.
+  // pet-approvals and pet-drop.
   property bool petEtiquetteFlag: false
   readonly property bool petEtiquette: petEtiquetteFlag && featureOn("pet-etiquette")
   property bool petApprovalsFlag: false
   readonly property bool petApprovals: petApprovalsFlag && featureOn("pet-approvals")
+  property bool petDropFlag: false
+  readonly property bool petDrop: petDropFlag && featureOn("pet-drop")
 
   readonly property var styles: ["aperture", "ember", "lean", "island", "dock", "rail", "keystone", "orbit", "statusline", "glaze", "blade", "taskbar", "neon", "monolith"]
   // A style and palette that go together (Look > Presets, friday shell
@@ -171,6 +173,16 @@ Singleton {
     onFileChanged: reload()
     onLoaded: root.petApprovalsFlag = true
     onLoadFailed: root.petApprovalsFlag = false
+  }
+
+  FileView {
+    id: dropFile
+    path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-drop"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.petDropFlag = true
+    onLoadFailed: root.petDropFlag = false
   }
 
   // A watch on a file that doesn't exist yet never fires when it appears, and
