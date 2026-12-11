@@ -5045,6 +5045,26 @@ fn pet(args: &[String]) -> std::process::ExitCode {
     let mut out = serde_json::json!({ "active": family.active, "hatched": hatched });
     if egg.is_none() {
         let mut l = life::load(&dir, &family.active);
+        // `pet act [walk]` (switch pet-living): what the idle pet does next.
+        // Saved only when a count changed (once an hour at most when quiet).
+        if sub == "act" {
+            let before = l.clone();
+            let mv = if friday_mobile::features::opt_in_on("pet-living") {
+                life::pick(
+                    &mut l,
+                    now,
+                    hour,
+                    args.get(1).map(String::as_str) == Some("walk"),
+                )
+            } else {
+                "idle"
+            };
+            if l != before {
+                let _ = life::save(&dir, &family.active, &l);
+            }
+            println!("{{\"move\":\"{mv}\"}}");
+            return std::process::ExitCode::SUCCESS;
+        }
         let mut r = match sub {
             "touch" => life::touch(
                 &mut l,

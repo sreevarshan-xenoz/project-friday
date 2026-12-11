@@ -46,6 +46,17 @@ pub struct Life {
     /// Which pet this memory belongs to; gives it its own voice.
     #[serde(default)]
     pub species: String,
+    /// Grown up (see [`Life::stage`]): once true it stays true.
+    #[serde(default)]
+    pub grown: bool,
+    /// The hour (unix seconds / 3600) the activity count belongs to, how many
+    /// activities (play, dance) it did in it, and when it last walked.
+    #[serde(default)]
+    pub act_hour: i64,
+    #[serde(default)]
+    pub acts: u32,
+    #[serde(default)]
+    pub last_walk: i64,
 }
 
 impl Life {
@@ -61,6 +72,156 @@ impl Life {
             ..Life::default()
         }
     }
+}
+
+/// Growth (switch pet-living; only Cookie has the sheets). Two stages, baby
+/// then teen (today's Cookie is the teen): no adult, no elder, and it never
+/// goes back down. The numbers are days of ordinary use, not minutes: a bond
+/// point comes from a stroke or an ask (about a dozen a day), and a project
+/// is a dozen stones, one every few hours while you are away.
+///   teen        bond >= 50 and one project finished (a few days)
+///   play        bond >= 55
+///   stretch     bond >= 65 (when it wakes)
+///   dance       bond >= 75
+///   red scarf   bond >= 90
+/// A pet whose bond was already past the teen mark before this existed is a
+/// teen at once (see [`load`]); a newly hatched one starts as a baby.
+pub const TEEN_BOND: i32 = 50;
+pub const TEEN_PROJECTS: u32 = 1;
+pub const PLAY_BOND: i32 = 55;
+pub const STRETCH_BOND: i32 = 65;
+pub const DANCE_BOND: i32 = 75;
+pub const SCARF_BOND: i32 = 90;
+/// Bond from which a good answer sometimes makes it dance instead of cheer.
+pub const CHEER_DANCE_BOND: i32 = 85;
+/// Most activities (play, dance) in one clock hour.
+pub const ACTS_PER_HOUR: u32 = 2;
+/// Least time between two walks, in seconds.
+pub const WALK_GAP: i64 = 25 * 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Baby,
+    Teen,
+}
+
+impl Stage {
+    pub fn name(self) -> &'static str {
+        match self {
+            Stage::Baby => "baby",
+            Stage::Teen => "teen",
+        }
+    }
+}
+
+/// Night, when it sleeps: 23:00 to 07:00 local.
+pub fn is_night(hour: u32) -> bool {
+    !(7..23).contains(&hour)
+}
+
+impl Life {
+    /// Derived: a teen once it has grown (sticky) or bond and projects say so.
+    pub fn stage(&self) -> Stage {
+        if self.grown || (self.bond >= TEEN_BOND && self.finished >= TEEN_PROJECTS) {
+            Stage::Teen
+        } else {
+            Stage::Baby
+        }
+    }
+
+    /// Make a stage reached permanent, so nothing can send it back.
+    fn settle(&mut self) {
+        if self.stage() == Stage::Teen {
+            self.grown = true;
+        }
+    }
+
+    /// The tricks it has learned, in the order it learns them (none as a baby).
+    pub fn tricks(&self) -> Vec<&'static str> {
+        if self.stage() != Stage::Teen {
+            return Vec::new();
+        }
+        [
+            ("play", PLAY_BOND),
+            ("stretch", STRETCH_BOND),
+            ("dance", DANCE_BOND),
+        ]
+        .iter()
+        .filter(|(_, b)| self.bond >= *b)
+        .map(|(n, _)| *n)
+        .collect()
+    }
+
+    pub fn scarf(&self) -> bool {
+        self.stage() == Stage::Teen && self.bond >= SCARF_BOND
+    }
+
+    fn knows(&self, trick: &str) -> bool {
+        self.tricks().contains(&trick)
+    }
+
+    /// Count an activity in the current clock hour.
+    fn count_act(&mut self, now: i64) {
+        let h = now.div_euclid(3600);
+        if self.act_hour != h {
+            self.act_hour = h;
+            self.acts = 0;
+        }
+        self.acts += 1;
+    }
+
+    fn acts_left(&self, now: i64) -> bool {
+        self.act_hour != now.div_euclid(3600) || self.acts < ACTS_PER_HOUR
+    }
+}
+
+/// What the awake, idle pet does next. The shell asks on its existing idle
+/// tick (about every 45 seconds while nothing else is on): "idle" (breathe),
+/// "play", "dance" or "walk". Only a teen Cookie does more than breathe, only
+/// by day, and only what it has learned. The chance is small and the hour is
+/// capped, so the pet seems alive and never busy. `may_walk` is the shell
+/// saying a walk is possible now (not working, not under the pointer, not
+/// holding anything). The roll depends only on `now`, so it is exact in tests
+/// and nothing has to be saved unless a count changed.
+pub fn pick(l: &mut Life, now: i64, hour: u32, may_walk: bool) -> &'static str {
+    if l.species != "cookie" || l.stage() != Stage::Teen || is_night(hour) {
+        return "idle";
+    }
+    let mut seed = (l.seed ^ (now as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1;
+    let (a, b) = (next(&mut seed), next(&mut seed));
+    if may_walk && now - l.last_walk >= WALK_GAP && a % 8 == 0 {
+        l.last_walk = now;
+        return "walk";
+    }
+    if l.acts_left(now) {
+        let mv = if l.knows("dance") && b % 60 == 7 {
+            "dance"
+        } else if l.knows("play") && b % 20 == 3 {
+            "play"
+        } else {
+            return "idle";
+        };
+        l.count_act(now);
+        return mv;
+    }
+    "idle"
+}
+
+/// A goal finished well: usually the happy cheer, now and then (when the bond
+/// is high and the hour's activities are not used up) a dance instead.
+fn cheer(l: &mut Life, now: i64) -> &'static str {
+    let mut seed = (l.seed ^ (now as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1;
+    if l.species == "cookie"
+        && l.stage() == Stage::Teen
+        && l.bond >= CHEER_DANCE_BOND
+        && l.knows("dance")
+        && l.acts_left(now)
+        && next(&mut seed) % 3 == 0
+    {
+        l.count_act(now);
+        return "dance";
+    }
+    "happy"
 }
 
 impl Default for Life {
@@ -80,6 +241,10 @@ impl Default for Life {
             seed: 0x9E37_79B9_7F4A_7C15,
             calm: 60,
             species: String::new(),
+            grown: false,
+            act_hour: 0,
+            acts: 0,
+            last_walk: 0,
         }
     }
 }
@@ -119,6 +284,13 @@ pub struct Reaction {
     pub tempo: u32,
     /// How long a bubble stays, in milliseconds (its own patience).
     pub persist_ms: u32,
+    /// "baby" | "teen", the tricks it has learned, and whether it wears the
+    /// red scarf (only Cookie has the sheets; the shell ignores these for others).
+    pub stage: &'static str,
+    pub tricks: Vec<&'static str>,
+    pub scarf: bool,
+    /// After a "cheer" touch: "happy" or "dance".
+    pub cheer: &'static str,
 }
 
 /// Cookie was called Mote before 2026-12-03; an old name in a saved file or a
@@ -145,7 +317,7 @@ pub fn load(state_dir: &Path, species: &str) -> Life {
     }
     std::fs::read_to_string(file(state_dir, species))
         .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
+        .and_then(|s| parse(&s))
         .map(|mut l: Life| {
             if l.species.is_empty() {
                 l.species = species.into();
@@ -153,6 +325,20 @@ pub fn load(state_dir: &Path, species: &str) -> Life {
             l
         })
         .unwrap_or_else(|| Life::new(species))
+}
+
+/// A saved life. One written before growth existed has no `grown`: if its bond
+/// is already past the teen mark it is a teen at once (no one loses what they
+/// have), otherwise it grows by the usual rule.
+fn parse(text: &str) -> Option<Life> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let legacy = v.get("grown").is_none();
+    let mut l: Life = serde_json::from_value(v).ok()?;
+    if legacy && l.bond >= TEEN_BOND {
+        l.grown = true;
+    }
+    l.settle();
+    Some(l)
 }
 
 pub fn save(state_dir: &Path, species: &str, life: &Life) -> std::io::Result<()> {
@@ -472,6 +658,7 @@ pub fn wake(l: &mut Life, now: i64, hour: u32) -> Reaction {
     if l.ts == 0 {
         l.ts = now;
         l.day = now.div_euclid(86_400);
+        l.settle();
         return finish(l, r);
     }
     let away = (now - l.ts).max(0);
@@ -515,6 +702,7 @@ pub fn wake(l: &mut Life, now: i64, hour: u32) -> Reaction {
     if r.returned {
         r.line = speak(l, now, hour, true);
     }
+    l.settle();
     finish(l, r)
 }
 
@@ -525,6 +713,9 @@ fn finish(l: &Life, mut r: Reaction) -> Reaction {
     let t = temperament(&l.species);
     r.tempo = t.tempo_pct;
     r.persist_ms = t.persist_ms;
+    r.stage = l.stage().name();
+    r.tricks = l.tricks();
+    r.scarf = l.scarf();
     r
 }
 
@@ -550,15 +741,20 @@ pub fn touch(l: &mut Life, kind: &str, now: i64, hour: u32) -> Reaction {
             l.hush = (l.hush * 2).min(16);
             l.mood = (l.mood - 2).max(0);
         }
-        "ask" => {
+        // An answer that went well: the same as an ask, and it may dance.
+        "ask" | "cheer" => {
             l.mood = (l.mood + 2).min(100);
             l.bond = (l.bond + 1).min(100);
             l.energy = (l.energy - 1).max(0);
+            if kind == "cheer" {
+                r.cheer = cheer(l, now);
+            }
         }
         _ => {}
     }
     l.bond = l.bond.max(10);
     l.ts = now;
+    l.settle();
     if kind == "pet" && l.pokes <= 4 {
         r.line = speak(l, now, hour, false);
     }
@@ -1315,5 +1511,278 @@ mod tests {
         std::fs::write(state.join("state.json"), r#"{"private":false}"#).unwrap();
         assert!(!is_private_in(&state, &cfg));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // --- growth, tricks, sleep and activities (pet-living) ---
+
+    fn cookie(bond: i32, finished: u32) -> Life {
+        let mut l = Life::new("cookie");
+        l.bond = bond;
+        l.finished = finished;
+        l
+    }
+
+    #[test]
+    fn a_new_pet_is_a_baby_and_a_teen_needs_bond_and_a_project() {
+        assert_eq!(Life::new("cookie").stage(), Stage::Baby);
+        assert_eq!(cookie(TEEN_BOND, 0).stage(), Stage::Baby, "bond alone");
+        assert_eq!(
+            cookie(TEEN_BOND - 1, 3).stage(),
+            Stage::Baby,
+            "a project alone"
+        );
+        assert_eq!(cookie(TEEN_BOND, TEEN_PROJECTS).stage(), Stage::Teen);
+        assert_eq!(cookie(100, 9).stage(), Stage::Teen);
+        assert_eq!(Stage::Baby.name(), "baby");
+        assert_eq!(Stage::Teen.name(), "teen");
+    }
+
+    #[test]
+    fn growing_up_takes_days_not_minutes() {
+        // A bond point is a stroke or an ask: from the start (20) to the teen
+        // mark takes thirty of them, and strokes count once in twenty seconds.
+        let mut l = Life::new("cookie");
+        let mut n = 0;
+        while cookie(l.bond, 1).stage() == Stage::Baby {
+            touch(&mut l, "ask", 1_000 + n, 12);
+            n += 1;
+        }
+        assert_eq!(n, i64::from(TEEN_BOND - Life::new("cookie").bond));
+        assert!(n >= 20, "{n} interactions");
+    }
+
+    #[test]
+    fn a_stage_once_reached_never_goes_back() {
+        let mut l = cookie(60, 1);
+        wake(&mut l, 1_000, 12);
+        assert!(l.grown);
+        l.bond = 10;
+        l.finished = 0;
+        assert_eq!(l.stage(), Stage::Teen);
+        // And a touch settles it too.
+        let mut m = cookie(TEEN_BOND - 1, 1);
+        touch(&mut m, "pet", 1_000, 12);
+        assert!(m.grown);
+        m.bond = 10;
+        assert_eq!(m.stage(), Stage::Teen);
+    }
+
+    #[test]
+    fn an_old_save_past_the_mark_is_a_teen_at_once_and_a_new_one_is_a_baby() {
+        let dir = std::env::temp_dir().join(format!("friday-grow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A save from before growth existed: no "grown", no project finished.
+        let mut v = serde_json::to_value(cookie(75, 0)).unwrap();
+        for k in ["grown", "act_hour", "acts", "last_walk"] {
+            v.as_object_mut().unwrap().remove(k);
+        }
+        std::fs::write(file(&dir, "cookie"), serde_json::to_vec(&v).unwrap()).unwrap();
+        let old = load(&dir, "cookie");
+        assert_eq!(old.stage(), Stage::Teen, "no regression for what they have");
+        assert_eq!(old.tricks(), vec!["play", "stretch", "dance"]);
+        // An old save below the mark grows by the usual rule.
+        v["bond"] = serde_json::json!(TEEN_BOND - 1);
+        std::fs::write(file(&dir, "cookie"), serde_json::to_vec(&v).unwrap()).unwrap();
+        assert_eq!(load(&dir, "cookie").stage(), Stage::Baby);
+        // A save that knows about growth is trusted as written.
+        let mut fresh = cookie(75, 0);
+        fresh.grown = false;
+        save(&dir, "cookie", &fresh).unwrap();
+        assert_eq!(load(&dir, "cookie").stage(), Stage::Baby);
+        // No file at all: a baby.
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(load(&dir, "cookie").stage(), Stage::Baby);
+    }
+
+    #[test]
+    fn tricks_unlock_in_order_and_only_for_a_teen() {
+        assert!(cookie(100, 0).tricks().is_empty(), "a baby has none");
+        let order = |b| cookie(b, 1).tricks();
+        assert_eq!(order(TEEN_BOND), Vec::<&str>::new());
+        assert_eq!(order(PLAY_BOND), vec!["play"]);
+        assert_eq!(order(STRETCH_BOND - 1), vec!["play"]);
+        assert_eq!(order(STRETCH_BOND), vec!["play", "stretch"]);
+        assert_eq!(order(DANCE_BOND - 1), vec!["play", "stretch"]);
+        assert_eq!(order(DANCE_BOND), vec!["play", "stretch", "dance"]);
+        const {
+            assert!(
+                PLAY_BOND < STRETCH_BOND && STRETCH_BOND < DANCE_BOND && DANCE_BOND < SCARF_BOND
+            );
+            assert!(TEEN_BOND <= PLAY_BOND && SCARF_BOND <= CHEER_DANCE_BOND + 5);
+        }
+        assert!(!cookie(SCARF_BOND - 1, 1).scarf());
+        assert!(cookie(SCARF_BOND, 1).scarf());
+        assert!(!cookie(100, 0).scarf(), "a baby has no scarf");
+    }
+
+    #[test]
+    fn the_reaction_carries_stage_tricks_and_scarf() {
+        let mut l = cookie(SCARF_BOND, 1);
+        let r = touch(&mut l, "pet", 1_000, 12);
+        assert_eq!(r.stage, "teen");
+        assert_eq!(r.tricks, vec!["play", "stretch", "dance"]);
+        assert!(r.scarf);
+        let mut b = Life::new("cookie");
+        let r = wake(&mut b, 1_000, 12);
+        assert_eq!((r.stage, r.tricks.len(), r.scarf), ("baby", 0, false));
+    }
+
+    /// Ask for a move every 45 seconds from `start` for `secs` seconds.
+    fn run(
+        l: &mut Life,
+        start: i64,
+        secs: i64,
+        hour: u32,
+        may_walk: bool,
+    ) -> Vec<(i64, &'static str)> {
+        (0..secs / 45)
+            .map(|i| (start + i * 45, start + i * 45))
+            .map(|(t, now)| (t, pick(l, now, hour, may_walk)))
+            .collect()
+    }
+
+    #[test]
+    fn only_a_teen_cookie_by_day_does_more_than_breathe() {
+        let t = 1_800_000_000;
+        let moves = |l: &mut Life, hour| {
+            run(l, t, 86_400, hour, true)
+                .into_iter()
+                .map(|(_, m)| m)
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            moves(&mut cookie(100, 0), 12).iter().all(|m| *m == "idle"),
+            "a baby"
+        );
+        assert!(
+            moves(&mut cookie(100, 1), 23).iter().all(|m| *m == "idle"),
+            "at night"
+        );
+        assert!(
+            moves(&mut cookie(100, 1), 3).iter().all(|m| *m == "idle"),
+            "at night"
+        );
+        let mut ferro = cookie(100, 1);
+        ferro.species = "ferro".into();
+        assert!(
+            moves(&mut ferro, 12).iter().all(|m| *m == "idle"),
+            "another pet has no sheets"
+        );
+        assert!(
+            moves(&mut cookie(100, 1), 12).iter().any(|m| *m != "idle"),
+            "a teen by day does"
+        );
+        assert!(!is_night(7) && !is_night(22) && is_night(23) && is_night(0) && is_night(6));
+    }
+
+    #[test]
+    fn it_does_only_what_it_has_learned() {
+        let t = 1_800_000_000;
+        let kinds = |bond| {
+            let mut l = cookie(bond, 1);
+            let mut seen = std::collections::BTreeSet::new();
+            for h in 0..200 {
+                for (_, m) in run(&mut l, t + h * 3600, 3600, 12, false) {
+                    seen.insert(m);
+                }
+            }
+            seen
+        };
+        assert_eq!(kinds(TEEN_BOND), ["idle"].into());
+        assert_eq!(kinds(PLAY_BOND), ["idle", "play"].into());
+        assert_eq!(
+            kinds(STRETCH_BOND),
+            ["idle", "play"].into(),
+            "stretch is for waking up"
+        );
+        assert_eq!(kinds(DANCE_BOND), ["dance", "idle", "play"].into());
+    }
+
+    #[test]
+    fn activities_are_capped_per_hour_and_walks_are_spaced() {
+        let t = 1_800_000_000; // on the hour
+        let mut l = cookie(100, 1);
+        let all = run(&mut l, t, 7 * 86_400, 12, true);
+        let mut per_hour = std::collections::BTreeMap::new();
+        let mut walks = Vec::new();
+        for (now, m) in &all {
+            match *m {
+                "play" | "dance" => *per_hour.entry(now.div_euclid(3600)).or_insert(0u32) += 1,
+                "walk" => walks.push(*now),
+                _ => {}
+            }
+        }
+        assert!(!per_hour.is_empty(), "it does play");
+        assert!(
+            per_hour.values().all(|n| *n <= ACTS_PER_HOUR),
+            "{per_hour:?}"
+        );
+        assert!(
+            per_hour.values().any(|n| *n == ACTS_PER_HOUR),
+            "the cap is reached sometimes"
+        );
+        assert!(walks.len() > 20, "a week has walks: {}", walks.len());
+        assert!(
+            walks.windows(2).all(|w| w[1] - w[0] >= WALK_GAP),
+            "walks are at least 25 minutes apart"
+        );
+        // The shell saying no (working, pointer on it, a bubble) means no walk.
+        let mut l = cookie(100, 1);
+        assert!(run(&mut l, t, 86_400, 12, false)
+            .iter()
+            .all(|(_, m)| *m != "walk"));
+    }
+
+    #[test]
+    fn a_pick_is_the_same_for_the_same_moment_and_changes_nothing_else() {
+        let t = 1_800_000_000;
+        let (mut a, mut b) = (cookie(100, 1), cookie(100, 1));
+        assert_eq!(
+            run(&mut a, t, 3600, 12, true),
+            run(&mut b, t, 3600, 12, true)
+        );
+        // Only the counts and the walk time change, so the shell saves rarely.
+        let (mut c, before) = (cookie(100, 1), cookie(100, 1));
+        pick(&mut c, t + 1, 3, true);
+        assert_eq!(c, before, "at night nothing is touched");
+        let (mut s, mut seed_before) = (cookie(100, 1), cookie(100, 1));
+        run(&mut s, t, 86_400, 12, true);
+        seed_before.act_hour = s.act_hour;
+        seed_before.acts = s.acts;
+        seed_before.last_walk = s.last_walk;
+        assert_eq!(s, seed_before);
+    }
+
+    #[test]
+    fn a_good_answer_sometimes_makes_a_proud_teen_dance_within_the_cap() {
+        let t = 1_800_000_000;
+        let mut dances = 0;
+        let mut l = cookie(100, 1);
+        for i in 0..300 {
+            let r = touch(&mut l, "cheer", t + i * 600, 12);
+            assert!(["happy", "dance"].contains(&r.cheer));
+            dances += i32::from(r.cheer == "dance");
+        }
+        assert!(
+            dances > 20 && dances < 150,
+            "{dances} dances in 300 answers"
+        );
+        // Several answers in one minute still stay inside the hour's cap.
+        let mut l = cookie(100, 1);
+        let burst = (0..200)
+            .filter(|i| touch(&mut l, "cheer", t + i, 12).cheer == "dance")
+            .count();
+        assert!(burst as u32 <= ACTS_PER_HOUR, "{burst}");
+        // A lower bond, a baby, or a plain ask: never.
+        for (bond, finished) in [(CHEER_DANCE_BOND - 2, 1), (100, 0)] {
+            let mut l = cookie(bond, finished);
+            assert!((0..200).all(|i| {
+                l.bond = bond; // the answer itself adds a point
+                touch(&mut l, "cheer", t + i * 600, 12).cheer == "happy"
+            }));
+        }
+        let mut l = cookie(100, 1);
+        assert!(touch(&mut l, "ask", t, 12).cheer.is_empty());
     }
 }

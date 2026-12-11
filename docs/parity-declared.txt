@@ -91,6 +91,7 @@ pet-eggs not on Windows yet
 pet-approvals not on Windows yet
 pet-etiquette not on Windows yet
 pet-life not on Windows yet
+pet-living not on Windows yet
 pet-packs not on Windows yet
 pet-reactions not on Windows yet
 pet-speech not on Windows yet
