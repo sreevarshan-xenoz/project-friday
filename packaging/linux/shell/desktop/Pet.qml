@@ -174,6 +174,7 @@ PanelWindow {
   // Room beside and below the pet's square for the stretch and the sleeper
   // (they reach past it); the pet itself sits where it did.
   readonly property int padR: lively ? 48 : 0
+  readonly property int walkRoom: lively ? walkMax : 0
   readonly property int baseBottom: (Config.dock ? 24 : 0) + (Theme.barAtBottom ? Theme.barReach + Theme.gap : Theme.gap * 2)
   readonly property int winBottom: lively ? Math.max(0, baseBottom - 16) : baseBottom
   readonly property int padB: baseBottom - winBottom
@@ -204,7 +205,7 @@ PanelWindow {
   // Stop whatever is moving: a hidden or private pet draws nothing.
   function still() {
     pet.move = "";
-    flinch.stop(); eggSway.stop(); ritual.stop(); bubbleHide.stop(); visitEnd.stop(); walkAnim.stop();
+    flinch.stop(); shakeX = 0; eggSway.stop(); ritual.stop(); bubbleHide.stop(); visitEnd.stop(); walkAnim.stop();
   }
 
   // What it plays: "think" while FRIDAY works, "happy" once when an answer
@@ -221,8 +222,10 @@ PanelWindow {
   margins.bottom: winBottom
   // Room above and left of the pet for a bubble and the stones; only the
   // pet's square (and the bubble while shown) takes the pointer.
-  implicitWidth: pet.cardOpen ? Math.max(size + 330 + padR, size + pet.cardGap + approvalCard.width + 16 + padR)
-    : pet.stageOpen ? Math.max(size + 330 + padR, size + pet.stageGap + stageCard.width + 16 + padR) : size + 330 + padR
+  // A walk takes the pet (and its cards, which sit left of it) up to walkMax
+  // further left, so the window has that much room too.
+  implicitWidth: walkRoom + (pet.cardOpen ? Math.max(size + 330 + padR, size + pet.cardGap + approvalCard.width + 16 + padR)
+    : pet.stageOpen ? Math.max(size + 330 + padR, size + pet.stageGap + stageCard.width + 16 + padR) : size + 330 + padR)
   implicitHeight: pet.cardOpen ? Math.max(size + 140 + padB, approvalCard.height + 16 + padB)
     : pet.stageOpen ? Math.max(size + 140 + padB, stageCard.height + 16 + padB) : size + 140 + padB
   mask: pet.away ? noInput : taking
@@ -529,7 +532,11 @@ PanelWindow {
       onStreamFinished: { try { pet.denData = JSON.parse(text); } catch (e) {} }
     }
   }
-  function toggleDen() { pet.denOpen = !pet.denOpen; if (pet.denOpen) denCmd.running = true; }
+  // One card at a time: the den shuts the ring and the why card (and back).
+  function toggleDen() {
+    pet.denOpen = !pet.denOpen;
+    if (pet.denOpen) { pet.ringOpen = false; pet.whyOpen = false; denCmd.running = true; }
+  }
   Process {
     id: eggCmd
     stdout: StdioCollector {
@@ -543,11 +550,15 @@ PanelWindow {
     }
   }
   Timer { id: bubbleHide; interval: pet.persist; onTriggered: pet.line = "" }
+  // The flinch moves only this small offset: body and scarf stay bound to
+  // `hit`, so nothing else (a walk, a card) ever leaves the drawn pet behind.
+  // (An animation on body.x itself left it at the window's left edge.)
+  property real shakeX: 0
   SequentialAnimation {
     id: flinch
-    NumberAnimation { target: body; property: "x"; to: -6; duration: 50 * Theme.speedScale }
-    NumberAnimation { target: body; property: "x"; to: 6; duration: 50 * Theme.speedScale }
-    NumberAnimation { target: body; property: "x"; to: 0; duration: 50 * Theme.speedScale }
+    NumberAnimation { target: pet; property: "shakeX"; to: -6; duration: 50 * Theme.speedScale }
+    NumberAnimation { target: pet; property: "shakeX"; to: 6; duration: 50 * Theme.speedScale }
+    NumberAnimation { target: pet; property: "shakeX"; to: 0; duration: 50 * Theme.speedScale }
   }
 
   // Now and then, when nothing else is on, it breathes and blinks. This one
@@ -634,7 +645,7 @@ PanelWindow {
 
   // A preview for testing: friday shell ipc pet preview <words> (any of: idle
   // think happy walk dance stretch play sleep wake baby teen scarf noscarf
-  // reset). Only with pet-living on; private, full screen and a held approval
+  // reset, flinch). Only with pet-living on; private, full screen and a held approval
   // still win. Not what the engine decided, nothing saved.
   IpcHandler {
     target: "pet"
@@ -649,6 +660,7 @@ PanelWindow {
       else if (w === "reset") { pet.stageShow = ""; pet.scarfShow = false; pet.asleep = false; pet.walkX = 0; pet.facingLeft = false; pet.move = ""; }
       else if (w === "sleep") { pet.asleep = true; pet.move = ""; }
       else if (w === "wake") pet.rouse(false);
+      else if (w === "flinch") flinch.start();
       else if (pet.away || pet.priv || pet.holding || !Theme.motion) continue;
       else if (w === "walk") { pet.asleep = false; pet.startWalk(); }
       else if (["idle", "think", "happy", "dance", "stretch", "play"].includes(w)) { pet.asleep = false; pet.move = w; }
@@ -684,7 +696,7 @@ PanelWindow {
   // centre when it faces left).
   Item {
     id: body
-    x: hit.x + (pet.flip ? 186 - pet.g.ox - pet.g.w : pet.g.ox) * pet.k
+    x: hit.x + (pet.flip ? 186 - pet.g.ox - pet.g.w : pet.g.ox) * pet.k + pet.shakeX
     y: hit.y + pet.g.oy * pet.k
     width: pet.g.w * pet.k
     height: pet.g.h * pet.k
@@ -738,7 +750,7 @@ PanelWindow {
   Item {
     id: scarfItem
     visible: pet.wearsScarf && !pet.egg && !pet.hatchHold && !pet.priv && !pet.asleep && (pet.sheet === "idle" || pet.sheet === "think" || pet.sheet === "happy")
-    x: hit.x + (pet.flip ? 186 - 110 : 54) * pet.k
+    x: hit.x + (pet.flip ? 186 - 110 : 54) * pet.k + pet.shakeX
     y: hit.y + 88 * pet.k
     width: 56 * pet.k
     height: 34 * pet.k
@@ -1075,6 +1087,7 @@ PanelWindow {
   function toggleWhy() {
     if (pet.whyOpen) { pet.whyOpen = false; return; }
     pet.ringOpen = false;
+    pet.denOpen = false;
     pet.whyText = "";
     pet.whyOpen = true;
     if (!whyCmd.running) whyCmd.running = true;
@@ -1091,6 +1104,7 @@ PanelWindow {
   function toggleRing() {
     if (pet.ringOpen) { pet.ringOpen = false; return; }
     pet.whyOpen = false;
+    pet.denOpen = false;
     pet.ringOpen = true;
     ringCard.forceActiveFocus();
   }
@@ -1489,7 +1503,9 @@ PanelWindow {
   Item {
     id: parcelItem
     z: 5
-    visible: pet.progressOk && pet.parcel
+    // Not while a pet card or menu is open: it would sit on the ring's corner.
+    visible: pet.progressOk && pet.parcel && !pet.ringShown && !pet.whyShown && !pet.stageOpen
+      && !pet.cardOpen && !pet.denOpen && !pet.menuOpen
     width: 26
     height: 22
     anchors { right: hit.left; bottom: hit.bottom; rightMargin: 6; bottomMargin: 16 }
