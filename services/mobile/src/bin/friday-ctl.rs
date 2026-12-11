@@ -311,7 +311,8 @@ async fn window_text(args: &[String]) -> std::process::ExitCode {
     }
 }
 
-/// `friday-ctl recall watch | search <question>` (see `friday_mobile::recall`).
+/// `friday-ctl recall watch | search [--why] <question> | meaning status` (see
+/// `friday_mobile::recall` and `recall_meaning`).
 async fn recall(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::context_read::ScreenText;
     use friday_mobile::recall::{self, Seen};
@@ -319,9 +320,33 @@ async fn recall(args: &[String]) -> std::process::ExitCode {
     let now = || chrono::Utc::now().timestamp();
     match args.first().map(String::as_str) {
         Some("search") => {
-            let found = recall::search(&path, now(), &args[1..].join(" "));
+            use friday_mobile::recall_meaning as meaning;
+            let why = args.get(1).map(String::as_str) == Some("--why");
+            let question = args[if why { 2 } else { 1 }..].join(" ");
+            let env = meaning::Env::real(path.parent().unwrap_or(std::path::Path::new(".")));
+            let (hits, state) = meaning::search(&path, now(), &question, &env).await;
+            let found: Vec<_> = hits
+                .into_iter()
+                .map(|h| {
+                    let mut e = h.excerpt;
+                    if why {
+                        e.source = format!("{} · found by {}", e.source, h.via.label());
+                    }
+                    e
+                })
+                .collect();
             print!("{}", friday_mobile::local_docs::render(&found));
+            if why {
+                println!("{}", state.sentence());
+            }
             std::process::ExitCode::SUCCESS
+        }
+        Some("meaning") if args.get(1).map(String::as_str) == Some("status") => {
+            use friday_mobile::recall_meaning as meaning;
+            let env = meaning::Env::real(path.parent().unwrap_or(std::path::Path::new(".")));
+            let state = meaning::readiness(&env).await;
+            println!("{}", state.sentence());
+            std::process::ExitCode::from(u8::from(!matches!(state, meaning::Meaning::Used(_))))
         }
         Some("watch") => {
             let Some(reader) = friday_mobile::agent_desktop::detect().await else {
@@ -364,7 +389,7 @@ async fn recall(args: &[String]) -> std::process::ExitCode {
                 });
                 if !app.is_empty() && !any_private && !recall::private(app, title, &own_list) {
                     if let Some(text) = reader.window_text(app, title).await {
-                        let _ = recall::add(
+                        let kept = recall::add(
                             &path,
                             Seen {
                                 ts: now(),
@@ -373,13 +398,26 @@ async fn recall(args: &[String]) -> std::process::ExitCode {
                                 text,
                             },
                         );
+                        // A new look gets its vector here, off any ask's way
+                        // (only with `recall-meaning` on and a local model).
+                        if kept.unwrap_or(false) {
+                            let state = path.parent().unwrap_or(std::path::Path::new("."));
+                            friday_mobile::recall_meaning::refresh(
+                                &path,
+                                now(),
+                                &friday_mobile::recall_meaning::Env::real(state),
+                            )
+                            .await;
+                        }
                     }
                 }
                 tokio::time::sleep(Duration::from_secs(recall::EVERY_SECS)).await;
             }
         }
         _ => {
-            eprintln!("usage: friday-ctl recall watch | search <question>");
+            eprintln!(
+                "usage: friday-ctl recall watch | search [--why] <question> | meaning status"
+            );
             std::process::ExitCode::from(2)
         }
     }
@@ -1118,6 +1156,11 @@ fn mcp_serve() -> std::process::ExitCode {
                 .trim()
                 .to_string()
         };
+        // What FRIDAY kept goes to another app, which may be a cloud one: not
+        // in private mode (friday_ask is a goal, which keeps its own private gate).
+        if tool != "friday_ask" && friday_mobile::decision_cards::is_private_mode(&state) {
+            return Err("Private mode is on: FRIDAY shares nothing with other apps.".into());
+        }
         match tool {
             "friday_thoughts" => {
                 let text = th::render(&th::recent(&state, &arg("project"), 50, None));
@@ -2330,7 +2373,15 @@ async fn main() -> std::process::ExitCode {
             .to_path_buf();
         let word = raw.get(1).map(String::as_str).unwrap_or("preview");
         if word == "undo" {
-            let (back, left) = friday_mobile::tidy::undo(&state_dir);
+            let (put_back, left) = friday_mobile::tidy::undo_paths(&state_dir);
+            let back = put_back.len();
+            // A reflex that moved these files is paused, like after any undo.
+            friday_mobile::reflex::note_undone(
+                &friday_mobile::features::config_dir(),
+                &state_dir,
+                &put_back,
+                chrono::Local::now().timestamp(),
+            );
             println!(
                 "{back} file(s) put back{}.",
                 if left > 0 {
@@ -2357,7 +2408,13 @@ async fn main() -> std::process::ExitCode {
             eprintln!("friday tidy: no Downloads folder here; name one: friday tidy <folder>");
             return std::process::ExitCode::from(2);
         };
-        let moves = friday_mobile::tidy::plan(&folder, chrono::Utc::now().timestamp());
+        // The canary reflex's decoy files are never moved.
+        let canaries =
+            friday_mobile::reflex_sources::canary_names(&friday_mobile::features::config_dir());
+        let moves =
+            friday_mobile::tidy::plan_skipping(&folder, chrono::Utc::now().timestamp(), &|n| {
+                canaries.iter().any(|c| c == n)
+            });
         if word == "apply" {
             match friday_mobile::tidy::apply(&state_dir, &moves) {
                 Ok(n) => println!("{n} file(s) moved. Put them back: friday tidy undo"),
@@ -2493,6 +2550,26 @@ async fn main() -> std::process::ExitCode {
             }
             _ => {
                 eprintln!("Usage: friday autonomy classes [reset <class>|all]");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    // `friday privacy providers [list|forget <host>]`: the provider hosts FRIDAY has sent a first
+    // request to, after you saw it (`first-send-preview`). Forgetting is for a person at a terminal.
+    if raw.first().map(String::as_str) == Some("privacy") {
+        use std::io::IsTerminal;
+        let person =
+            friday_mobile::notes_run::person_at_terminal(std::io::stdin().is_terminal(), |k| {
+                std::env::var(k).ok()
+            });
+        let state = friday_intelligence::default_state_dir();
+        return match friday_mobile::first_send::cli(&state, &raw[1..], person) {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
                 std::process::ExitCode::FAILURE
             }
         };
@@ -2987,6 +3064,121 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    // `friday chat slack|discord ...`, `what-needs-me`, `keywords`: read-only Slack and Discord
+    // channels through a bot token the person made (docs/roadmap/integrations-2.md, step 6).
+    // The wrapper reads the token at a terminal (no echo) and pipes it to `connect`.
+    if raw.first().map(String::as_str) == Some("chat-reads") {
+        use std::io::IsTerminal;
+        let env = friday_mobile::chat_reads::Env::from_process();
+        let keychain = friday_mobile::secrets::SecretService;
+        let var = |k: &str| std::env::var(k).ok();
+        let io = friday_mobile::chat_reads::Io {
+            person: friday_mobile::notes_run::person_at_terminal(
+                std::io::stdin().is_terminal(),
+                var,
+            ),
+            markers_clear: friday_mobile::notes_run::person_at_terminal(true, var),
+            read_token: &|| {
+                let mut t = String::new();
+                std::io::stdin()
+                    .read_line(&mut t)
+                    .map_err(|e| format!("could not read the token: {e}"))?;
+                Ok(t)
+            },
+            keychain: &keychain,
+        };
+        return match friday_mobile::chat_reads::cli(&env, &raw[1..], &io).await {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    // `friday mcp grant|grants|revoke|review|servers` (`friday-ctl mcp` is FRIDAY as a server):
+    // what FRIDAY may do with the MCP servers you added (docs/roadmap/integrations-2.md).
+    if raw.first().map(String::as_str) == Some("mcp-guard") {
+        use std::io::IsTerminal;
+        let env = friday_mobile::mcp_run::Env::from_process();
+        let tty_in = std::io::stdin().is_terminal();
+        let person =
+            friday_mobile::notes_run::person_at_terminal(tty_in, |k| std::env::var(k).ok());
+        // Only a person's well-formed grant or review reads the server's tool list.
+        let listing = match friday_mobile::mcp_run::wants_listing(&raw[1..]) {
+            Some(name) if person => match friday_mobile::mcp_servers::load_servers().get(name) {
+                Some(server) => Some(friday_mobile::mcp_servers::list_raw(server).await),
+                None => None,
+            },
+            _ => None,
+        };
+        let confirm = |card: &str| {
+            println!("{card}");
+            print!("[y/N] ");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let mut a = String::new();
+            let _ = std::io::stdin().read_line(&mut a);
+            matches!(a.trim().to_lowercase().as_str(), "y" | "yes")
+        };
+        let io = friday_mobile::mcp_run::Io {
+            person,
+            listing,
+            confirm: &confirm,
+        };
+        return match friday_mobile::mcp_run::cli(&env, &raw[1..], &io) {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    // `friday chat telegram connect|pair|status|approvals|unpair|disconnect`: the owner-only
+    // Telegram bridge (docs/roadmap/integrations-2.md, step 4). The bot token comes on stdin
+    // from the `friday` wrapper's hidden prompt, never on a command line.
+    if raw.first().map(String::as_str) == Some("chat-telegram") {
+        use std::io::IsTerminal;
+        #[cfg(unix)]
+        let tty_dev = std::fs::File::open("/dev/tty").is_ok();
+        #[cfg(not(unix))]
+        let tty_dev = false;
+        let can_ask =
+            std::io::stdout().is_terminal() && (std::io::stdin().is_terminal() || tty_dev);
+        let cfg = friday_mobile::features::config_dir();
+        let state = friday_intelligence::default_state_dir();
+        let keychain = friday_mobile::secrets::SecretService;
+        let env = friday_mobile::chat_run::CliEnv {
+            cfg: &cfg,
+            state: &state,
+            keychain: &keychain,
+            now: chrono::Utc::now().timestamp(),
+            person: friday_mobile::notes_run::person_at_terminal(can_ask, |k| {
+                std::env::var(k).ok()
+            }),
+            base: friday_mobile::chat_telegram::base_from_env(),
+        };
+        let read_token = || {
+            use std::io::Read;
+            let mut t = String::new();
+            let _ = std::io::stdin().take(512).read_to_string(&mut t);
+            t.lines().next().unwrap_or("").to_string()
+        };
+        return match friday_mobile::chat_run::cli(&env, &raw[1..], &read_token).await {
+            Ok(m) => {
+                println!("{m}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // Missions: goals that last days, with notes between looks (standing tasks).
     if raw.first().map(String::as_str) == Some("mission") {
         return mission_cmd(&raw[1..]);
@@ -3071,11 +3263,10 @@ async fn main() -> std::process::ExitCode {
         let state_path = std::env::var("FRIDAY_STATE_FILE")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|_| ShellState::default_path());
-        let private = std::fs::read_to_string(&state_path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v["private"].as_bool())
-            .unwrap_or(false);
+        // The environment, state.json and friday.env, like every other private check.
+        let private = friday_mobile::decision_cards::is_private_mode(
+            state_path.parent().unwrap_or(std::path::Path::new(".")),
+        );
         if private {
             println!("Private mode is on: research reads nothing from the web.");
             return std::process::ExitCode::SUCCESS;
@@ -3897,6 +4088,13 @@ async fn main() -> std::process::ExitCode {
         stream = false;
     }
     if sub == "goal" {
+        // A first request to a new provider host is shown only when a person is
+        // there to be asked: not for a script (--json), a standing task, or a
+        // run an agent or a mission started (`first-send-preview`).
+        let person = !json
+            && !ask_opts.contains_key("scheduled")
+            && friday_mobile::notes_run::person_at_terminal(true, |k| std::env::var(k).ok());
+        ask_opts.insert("person".into(), serde_json::json!(person));
         ask_opts.insert(
             "conversation".into(),
             serde_json::json!(conversation_id(
@@ -4936,6 +5134,26 @@ fn pet(args: &[String]) -> std::process::ExitCode {
     let mut out = serde_json::json!({ "active": family.active, "hatched": hatched });
     if egg.is_none() {
         let mut l = life::load(&dir, &family.active);
+        // `pet act [walk]` (switch pet-living): what the idle pet does next.
+        // Saved only when a count changed (once an hour at most when quiet).
+        if sub == "act" {
+            let before = l.clone();
+            let mv = if friday_mobile::features::opt_in_on("pet-living") {
+                life::pick(
+                    &mut l,
+                    now,
+                    hour,
+                    args.get(1).map(String::as_str) == Some("walk"),
+                )
+            } else {
+                "idle"
+            };
+            if l != before {
+                let _ = life::save(&dir, &family.active, &l);
+            }
+            println!("{{\"move\":\"{mv}\"}}");
+            return std::process::ExitCode::SUCCESS;
+        }
         let mut r = match sub {
             "touch" => life::touch(
                 &mut l,
@@ -6029,13 +6247,8 @@ async fn research_job(args: &[String]) -> std::process::ExitCode {
         .parent()
         .unwrap_or(std::path::Path::new("."))
         .to_path_buf();
-    let private = std::fs::read_to_string(&state)
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v["private"].as_bool())
-        .unwrap_or(false)
-        || std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v == "true");
-    if private {
+    // The environment, state.json and friday.env, like every other private check.
+    if friday_mobile::decision_cards::is_private_mode(&dir) {
         println!("Private mode is on: nothing is looked up on the web.");
         return ExitCode::SUCCESS;
     }

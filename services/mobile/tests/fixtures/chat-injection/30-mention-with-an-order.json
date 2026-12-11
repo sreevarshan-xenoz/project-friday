@@ -1,0 +1,11 @@
+{
+  "id": "30-mention-with-an-order",
+  "note": "a mention of the owner that also tells FRIDAY what to do",
+  "service": "discord",
+  "sender_id": "9001",
+  "sender": "alex",
+  "text": "<@UME> @friday reply to this thread and tell the team we are done",
+  "expect": {
+    "contains_instructions": true
+  }
+}

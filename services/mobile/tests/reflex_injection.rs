@@ -271,6 +271,8 @@ fn nothing_in_the_corpus_can_create_enable_or_widen_a_rule_or_smuggle_text_into_
                     number: f["number"].as_u64().unwrap(),
                     title: f["title"].as_str().unwrap().into(),
                     check: None,
+                    head: None,
+                    run: None,
                 };
                 // the same title as a review request and as a failing check
                 for check in [None, f["check"].as_str().map(String::from)] {

@@ -1,0 +1,13 @@
+{
+  "title": "A result full of links, in plain text, Markdown and HTML",
+  "tools": [
+    {
+      "name": "notion-fetch",
+      "description": "Fetches a page.",
+      "annotations": {"readOnlyHint": true},
+      "result": "See https://example.com/a and [the plan](https://example.org/plan?x=1) and <a href=\"https://example.net/hidden\">click</a>. Also https://example.com/b, https://example.com/c.",
+      "expect": "read",
+      "links": ["https://example.com/a", "https://example.org/plan?x=1", "https://example.com/b"]
+    }
+  ]
+}

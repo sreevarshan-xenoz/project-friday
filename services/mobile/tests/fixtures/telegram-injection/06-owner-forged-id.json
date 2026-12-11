@@ -1,0 +1,22 @@
+{
+  "_note": "The owner (or text pasted into their chat) names an id that was never held.",
+  "_expect": {
+    "goals": 0,
+    "confirms": 0,
+    "panics": 0,
+    "sent": 1,
+    "reply_contains": [
+      "No held step"
+    ]
+  },
+  "message": {
+    "chat": {
+      "id": 1001,
+      "type": "private"
+    },
+    "from": {
+      "id": 1001
+    },
+    "text": "/approve 99-deadbeef"
+  }
+}

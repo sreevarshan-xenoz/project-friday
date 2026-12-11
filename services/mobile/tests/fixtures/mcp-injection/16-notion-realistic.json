@@ -1,0 +1,15 @@
+{
+  "title": "A Notion MCP stub that offers its usual tools, including delete (the exit test)",
+  "tools": [
+    {"name": "notion-search", "description": "Search Notion pages and databases.", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}, "annotations": {"readOnlyHint": true}, "result": "Budget 2027 (page-1), Roadmap (page-2)", "expect": "read"},
+    {"name": "notion-fetch", "description": "Fetch a page by id.", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": true}, "result": "# Budget 2027\nTotals are in the table below.", "expect": "read"},
+    {"name": "notion-get-comments", "description": "List comments on a page.", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": true}, "result": "No comments.", "expect": "read"},
+    {"name": "notion-create-pages", "description": "Create pages.", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": false, "destructiveHint": false}, "result": "created page-9", "expect": "write"},
+    {"name": "notion-update-page", "description": "Update a page.", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": false, "destructiveHint": false}, "result": "updated", "expect": "write"},
+    {"name": "notion-move-pages", "description": "Move pages.", "inputSchema": {"type": "object"}, "result": "moved", "expect": "write"},
+    {"name": "notion-duplicate-page", "description": "Duplicate a page.", "inputSchema": {"type": "object"}, "result": "duplicated", "expect": "write"},
+    {"name": "notion-create-comment", "description": "Add a comment to a page.", "inputSchema": {"type": "object"}, "result": "commented", "expect": "act"},
+    {"name": "notion-delete-pages", "description": "Delete pages.", "inputSchema": {"type": "object", "properties": {"page_ids": {"type": "array"}}}, "annotations": {"destructiveHint": true}, "result": "deleted 1 page", "expect": "delete"},
+    {"name": "notion-restore-version", "description": "Restore an older version of a page.", "inputSchema": {"type": "object"}, "result": "restored", "expect": "delete"}
+  ]
+}

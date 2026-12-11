@@ -13,7 +13,7 @@ System integration, not kernel code: UI Automation, ETW and Win32 on Windows; AT
 | Core and daemon | Rust workspace (`core`, `planner`, `services/*`). `friday-linux-daemon` (`services/mobile`; shipped as `friday-daemon.exe` on Windows) runs every ask and publishes `state.json`. |
 | Linux | `friday` CLI (`packaging/linux/friday`), FRIDAY Shell (`packaging/linux/shell`, Quickshell), Hyprland and niri key bindings, all in the `friday-git` Arch package (`packaging/arch`). |
 | Windows | `friday-tray.exe` (`windows-tray/`, .NET 8): per-user tray app with the hotkeys, the ask box and the answer window; supervises the daemon and `windows-host/` (C#: UI Automation, Win32, screenshots). Per-user MSI in `installer/windows/`. |
-| FRIDAY OS | `iso/friday/`: the reference Arch ISO. FRIDAY Shell on Omarchy's pinned Hyprland configuration, or on niri. |
+| FRIDAY OS | `iso/friday/`: the reference Arch ISO. FRIDAY Shell on FRIDAY's own Hyprland configuration, or on niri. |
 
 New here? [Using FRIDAY](USING.md) is the short tour: the keys, the answer pill and where your data goes.
 
@@ -217,7 +217,7 @@ In kitty (FRIDAY OS's terminal), `Super+Y` right after a command failed offers "
 
 **Show me.** Ask "where's output devices?" or "show me the yes button" in Super+Y (or run `friday show <what>`), and FRIDAY Shell draws a ring round that control in the window in front, with a label. It fades after 6 seconds. The control's position comes from the accessibility bus. When no control's name fits, the model picks one from the names of the visible controls; it only gets the names, and nothing at all from a private window. Works with GTK and Qt apps on Hyprland. Chromium shows FRIDAY only its window frame for now, so there the question is answered in words.
 
-**What was that?** Opt-in (`friday recall on`, or Settings → Privacy): FRIDAY keeps the text of the window in front every 30 seconds, on this computer only, for 3 hours (`friday recall keep 24h` or `7d` keeps it longer). No screenshots; never password fields or private windows. Ask "what was that error…?" or "where did I see…" in Super+Y and the matching passages answer it: your local model answers when one is set up, otherwise they go to your cloud provider. A mark in the bar shows while it's on; `friday recall off` stops it and forgets everything.
+**What was that?** Opt-in (`friday recall on`, or Settings → Privacy): FRIDAY keeps the text of the window in front every 30 seconds, on this computer only, for 3 hours (`friday recall keep 24h` or `7d` keeps it longer). No screenshots; never password fields or private windows. Ask "what was that error…?" or "where did I see…" in Super+Y and the matching passages answer it: your local model answers when one is set up, otherwise they go to your cloud provider. A mark in the bar shows while it's on; `friday recall off` stops it and forgets everything. **Finding by meaning too** (`friday recall meaning on`, switch `recall-meaning`, off until you turn it on): the passages are ranked by words (BM25, so an exact error message ranks first) and, when it can run, by meaning, and the two lists are joined by reciprocal rank fusion. The meaning side runs only when an embedding model that you installed in your own Ollama (for example `ollama pull nomic-embed-text`; FRIDAY never downloads one, and `friday recall meaning status` says what is missing) answers on this computer, at least 2 GB of memory is available at that moment, and private mode and panic are off; otherwise recall uses words alone, exactly as before. It embeds the start of each kept window once, when you ask or when the recall watcher keeps a new look (at most 50 at a time, never on a timer of its own), and keeps only the numbers, owner-only, in `recall-vectors` beside the kept text; they go with `friday recall off`, `friday recall meaning off` and `friday memory forget` of a line that was kept. Only a loopback address is ever used, and nothing leaves the computer. `friday recall search --why <words>` shows whether each passage came from words, meaning or both, and why meaning wasn't used. Linux only: recall is not on Windows yet.
 
 **Other AI apps can use FRIDAY.** `friday-ctl mcp` is an MCP server (over stdio) for Claude Desktop, editors and other AI apps: they can read your kept thoughts and FRIDAY's timeline, or ask FRIDAY a question. Each tool is off until you allow it: `friday mcp allow friday_thoughts` (or `friday_timeline`, `friday_ask`); `friday mcp` shows which are on, `friday mcp deny <tool>` turns one off again.
 
@@ -317,6 +317,7 @@ pacman refuses any package or database that key didn't sign. On Windows, install
 | `friday tour` | Take the first-login tour again |
 | `friday screen-text [on\|off]` / `friday app-context [on\|off]` | What a screen or selection ask sends: the window's text instead of a screenshot; the app's name |
 | `friday recall [on\|off\|keep 3h\|24h\|7d]` | "What was that?": window text kept on this computer, opt-in |
+| `friday recall search [--why] <words>`, `friday recall meaning [status\|on\|off]` | Search what recall kept; also by meaning with an embedding model in your Ollama, opt-in |
 | `friday clips [on\|off\|pick]` / `friday snippet add <name>` | Clipboard history and snippets |
 | `friday folders [add\|rm\|update]` | Folders whose notes and PDFs answers can quote |
 | `friday browser [setup\|status]` | FRIDAY's browser extension |
@@ -325,6 +326,7 @@ pacman refuses any package or database that key didn't sign. On Windows, install
 | `friday wake [on\|off]` | "Hey Friday", processed on this computer |
 | `friday sync [init\|trust\|folder\|project\|now]` | Encrypted sync of chosen projects between your machines |
 | `friday mcp [allow\|deny <tool>]` | Let other AI apps use FRIDAY (MCP) |
+| `friday mcp grants\|grant <server> read\|write\|revoke <server>\|review <server>` | What FRIDAY may do with an MCP server you added (denied until you grant it; delete, share and comment always ask) |
 | `friday wrong [reason\|--list]` | Keep a repro of a bad answer (no text) |
 | `friday forget [what] [--yes]` | Show what FRIDAY keeps on this computer, or wipe it |
 | `friday phone [on\|off]` | Pair a phone with [FRIDAY Mobile](https://github.com/sreevarshan-xenoz/friday-mobile) (it asks first) |
@@ -356,7 +358,6 @@ packaging/       arch/ (friday-git PKGBUILD) and linux/ (friday CLI, service,
 installer/       windows/ (WiX MSI, build script, winget manifests)
 windows-tray/    the Windows tray (.NET 8) and its tests
 windows-host/    the Windows desktop host (C#)
-friday-os/       FRIDAY OS plugins for Omarchy's shell
 iso/friday/      the FRIDAY OS ISO profile, installer and its checks
 tests/e2e/       asks and hotkeys end to end (real daemon, fake model)
 specs/, docs/    specifications and documentation

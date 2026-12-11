@@ -7,6 +7,12 @@
 //! The cache holds the result, the mail id, the From address, the subject
 //! (masked, at most 80 characters) and the date: never a mail body. Entries
 //! older than 30 days are dropped, and `friday mail forget` clears the file.
+//!
+//! When a granted folder is the Sent folder, the headers the run already reads
+//! from it (never a body: your own mail is not even fetched whole) are also kept
+//! in `mail-sent.jsonl`, for the `waiting-on` reflex: the recipient's domain, the
+//! masked subject, the date and a hash of the thread, and whether anyone has
+//! written in that thread since. Nothing is read from a folder you did not grant.
 //! Nothing here sends, changes or deletes mail. Sorting needs the person's
 //! `mail.triage` grant for the account and folder (besides `mail.read`).
 
@@ -26,6 +32,7 @@ use crate::mail_triage::{
 };
 
 pub const FILE: &str = "mail-triage.jsonl";
+pub const SENT_FILE: &str = "mail-sent.jsonl";
 pub const KEEP_DAYS: i64 = 30;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -80,8 +87,136 @@ pub fn save(dir: &Path, entries: &[Entry], now: i64) -> Result<(), String> {
     std::fs::rename(&tmp, path_in(dir)).map_err(|e| e.to_string())
 }
 
+/// A mail you sent, from its headers only.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sent {
+    pub id: String,
+    /// A hash of the thread (its References, In-Reply-To or Message-ID, or the
+    /// subject): enough to tell that a mail belongs to it, nothing to read.
+    pub thread: String,
+    /// The domain of the first recipient.
+    pub domain: String,
+    /// Masked, at most 80 characters.
+    pub subject: String,
+    pub date: i64,
+    /// When it was recorded (unix seconds).
+    pub ts: i64,
+    /// Someone else wrote in the thread after it.
+    #[serde(default)]
+    pub replied: bool,
+}
+
+/// The mails you sent that are still kept, without lines that are older than
+/// [`KEEP_DAYS`] or unreadable.
+pub fn load_sent(dir: &Path, now: i64) -> Vec<Sent> {
+    std::fs::read_to_string(dir.join(SENT_FILE))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Sent>(l).ok())
+        .filter(|e| now - e.ts <= KEEP_DAYS * 86_400)
+        .collect()
+}
+
+fn save_sent(dir: &Path, all: &[Sent]) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut text = String::new();
+    for e in all {
+        text += &serde_json::to_string(e).map_err(|e| e.to_string())?;
+        text.push('\n');
+    }
+    let tmp = dir.join(format!("{SENT_FILE}.tmp"));
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, dir.join(SENT_FILE)).map_err(|e| e.to_string())
+}
+
+/// Whether a folder is the Sent folder, by its name (the last part of the path).
+pub fn is_sent_folder(name: &str) -> bool {
+    let last = name
+        .rsplit(['/', '.'])
+        .next()
+        .unwrap_or(name)
+        .trim()
+        .to_lowercase();
+    matches!(
+        last.as_str(),
+        "sent" | "sent items" | "sent mail" | "sent messages"
+    )
+}
+
+/// Keeps what the newest headers of one account's granted folders say about
+/// mail you sent (`seen`: folder name, headers). A mail in a Sent folder that is
+/// from you to someone else is recorded once; a mail from someone else in any
+/// folder, dated after it and in its thread, marks it answered.
+pub fn record_sent(
+    dir: &Path,
+    me: &[String],
+    seen: &[(&str, &[MailMessage])],
+    now: i64,
+) -> Result<(), String> {
+    let mut all = load_sent(dir, now);
+    let before = all.clone();
+    let is_me = |a: &str| me.iter().any(|m| m == &a.to_lowercase());
+    let mut incoming: HashMap<String, i64> = HashMap::new();
+    for (_, msgs) in seen {
+        for m in msgs.iter().filter(|m| !is_me(&m.from.addr)) {
+            if let Some(d) = m.date {
+                let t = incoming
+                    .entry(crate::reflex_run::short_hash(&m.thread_key))
+                    .or_insert(d);
+                *t = (*t).max(d);
+            }
+        }
+    }
+    for (_, msgs) in seen.iter().filter(|(f, _)| is_sent_folder(f)) {
+        for m in msgs.iter().filter(|m| is_me(&m.from.addr)) {
+            let (Some(date), Some(to)) = (
+                m.date,
+                m.to.iter().find(|a| !is_me(&a.addr)).map(|a| &a.addr),
+            ) else {
+                continue;
+            };
+            let domain = to.rsplit_once('@').map(|(_, d)| d.trim().to_lowercase());
+            let Some(domain) = domain.filter(|d| {
+                d.len() <= 60
+                    && d.contains('.')
+                    && d.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+            }) else {
+                continue;
+            };
+            if m.hints.auto_submitted || m.hints.bulk || all.iter().any(|e| e.id == m.id) {
+                continue;
+            }
+            all.push(Sent {
+                id: m.id.clone(),
+                thread: crate::reflex_run::short_hash(&m.thread_key),
+                domain,
+                subject: crate::reflex::name_of(&mail_triage::masked_subject(&m.subject), 80),
+                date,
+                ts: now,
+                replied: false,
+            });
+        }
+    }
+    for e in all.iter_mut().filter(|e| !e.replied) {
+        if incoming.get(&e.thread).is_some_and(|d| *d > e.date) {
+            e.replied = true;
+        }
+    }
+    if all == before {
+        return Ok(());
+    }
+    save_sent(dir, &all)
+}
+
 /// `friday mail forget`.
 pub fn forget(dir: &Path) -> Result<String, String> {
+    let _ = std::fs::remove_file(dir.join(SENT_FILE));
     let n = std::fs::read_to_string(path_in(dir))
         .map(|t| t.lines().filter(|l| !l.trim().is_empty()).count())
         .unwrap_or(0);
@@ -91,7 +226,7 @@ pub fn forget(dir: &Path) -> Result<String, String> {
         Err(e) => return Err(format!("{FILE}: {e}")),
     }
     Ok(format!(
-        "Forgot {n} sorted mail(s). Nothing else was kept: FRIDAY never stores mail text."
+        "Forgot {n} sorted mail(s) and the headers kept of mail you sent. Nothing else was kept: FRIDAY never stores mail text."
     ))
 }
 
@@ -338,6 +473,17 @@ pub async fn run(env: &RunEnv<'_>, o: &Options) -> Result<String, String> {
                 }
                 Err(e) => notes.push(format!("{}: {f}: {e}", a.account)),
             }
+        }
+        // What the headers say about mail you sent, for the waiting-on reflex.
+        let seen: Vec<(&str, &[MailMessage])> = heads
+            .iter()
+            .map(|(_, f, msgs)| (f.as_str(), msgs.as_slice()))
+            .collect();
+        if let Err(e) = record_sent(env.state_dir, &me, &seen, mail.now) {
+            notes.push(format!(
+                "{}: could not keep sent-mail headers: {e}",
+                a.account
+            ));
         }
         // Pass 2: sort what is not already in the cache.
         let ctx = Context {

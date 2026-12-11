@@ -380,6 +380,8 @@ async fn main() {
                 .unwrap_or_default(),
         )
         .start();
+    // The Telegram bridge: idle (no network) until its switch is on and a chat is paired.
+    friday_mobile::chat_run::start();
     let screen_ask = friday_mobile::context_read::ScreenAskManager::new(screen_reader.clone())
         .with_bus(bus.clone());
 

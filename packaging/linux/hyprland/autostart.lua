@@ -7,4 +7,8 @@ hl.on("hyprland.start", function()
   hl.exec_cmd("systemctl --user import-environment $(env | cut -d'=' -f 1)")
   hl.exec_cmd("dbus-update-activation-environment --systemd --all")
   hl.exec_cmd(o.launch("udiskie --automount --no-notify --no-tray"))
+  -- A keyring for friday mail/chat/calendar connect (secret-tool): start
+  -- GNOME Keyring's secrets only if no Secret Service (KWallet, KeePassXC,
+  -- an already running keyring) owns the name on the session bus.
+  hl.exec_cmd("command -v gnome-keyring-daemon >/dev/null && ! busctl --user status org.freedesktop.secrets >/dev/null 2>&1 && gnome-keyring-daemon --start --components=secrets")
 end)

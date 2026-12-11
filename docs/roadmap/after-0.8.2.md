@@ -12,7 +12,7 @@ Owner-approved on 2026-11-23: every idea from the 12-repo brainstorm except the 
 | 1 | CTX-4 | Ask first when "this" is ambiguous | new | S | 13 | If selection, window and screen could all be meant, one short chip asks which; clear asks never prompt. |
 | 2 | CTX-6 | Ephemeral one-use capture handle | partly there | S | 12 | A screen grab lives in memory for one ask chain (with its follow-ups), then is gone; "captured, not saved" shows. |
 | 3 | PRV-1 | Untrusted text can't trigger actions: flag it, force a confirmation | partly there | M | 17 | Page, window and clipboard text with instructions is flagged; an action after reading it always asks. |
-| 4 | PRV-16 | Private-window canary tests across every subsystem | new | S | 5 | A test plants a canary in a private window and proves it never reaches capture, extension, logs, memory, agents or providers. |
+| 4 | PRV-16 | Private-window canary tests across every subsystem | built for the reflex engine, digest, mail, forge, notes, CalDAV, Telegram, MCP, research, meeting speakers and agents (`services/mobile/tests/private_canary.rs`, `friday report` in `cli.sh`); what no test can drive is listed at the bottom of that file | S | 5 | A test plants a canary in a private window and proves it never reaches capture, extension, logs, memory, agents or providers. |
 | 5 | PKG-2 | Published eval of the core ask | partly there | M | 15 | CI runs 30 fixed screen/selection asks and publishes the pass rate (fake model labelled as such). |
 | 6 | CTX-2 | (moved to the end, owner 2026-11-23) | | | | |
 | 7 | MEM-3 | Proposed memories you approve | new | S | 16 | After an answer a chip says "remember: you use Fish?"; nothing is stored until you accept. |
@@ -25,7 +25,7 @@ Owner-approved on 2026-11-23: every idea from the 12-repo brainstorm except the 
 | 14 | VOI-7 | Pause listening for meetings | new | S | 10 | One toggle, or auto when a call app holds the mic, stops the wake word; the tray shows "paused". |
 | 15 | AGT-3 | A git worktree per coding-agent run | new | M | 14 | Agent edits land in a separate worktree and merge only on Accept. |
 | 16 | AGT-1 | Quiet hours and budgets for standing tasks | new | S | 15 | Tasks stay silent at night and stop at a daily call/token cap. |
-| 17 | MEM-4 | Hybrid keyword + local vector recall, keyword-only on low RAM | new | M | 16 | Recall finds past answers by meaning and by exact error text. |
+| 17 | MEM-4 | Hybrid keyword + local vector recall, keyword-only on low RAM | built as an opt-in (`friday recall meaning on`, switch `recall-meaning`, Linux) | M | 16 | Screen recall ranks by BM25 and, when an embedding model the person installed in Ollama answers on loopback and 2 GB of memory is free, by meaning too, joined by reciprocal rank fusion (k=60); `friday recall search --why` shows which. It covers what recall keeps (window text), not the answers log. Tested against a fake engine; a real Ollama pass and a cosine cut-off check against real models are owed. |
 | 18 | MEM-1 | One readable memory file you can edit | already planned | M | 17 | Everything FRIDAY remembers about you in a plain file or page: read, correct, pin, export, forget. |
 | 19 | MEM-2 | Memory import from other assistants, dry run first | new | M | 17 | Bring CLAUDE.md or other notes in; a preview lists what would be added. |
 | 20 | PKG-1 | Documented stable `friday ask --json` | partly there | S | 16 | Scripts get the answer as JSON with exit codes; covered by e2e. |

@@ -190,23 +190,20 @@ run_ft "maybe"
 [[ ! -s "$FT/calls.log" ]] && grep -q "ignoring unknown FRIDAY_FREE_TRAIN='maybe'" "$FT/err" \
   && pass "invalid FRIDAY_FREE_TRAIN warns and stays unset" || fail "invalid FRIDAY_FREE_TRAIN: $(cat "$FT/err")"
 # Wallpaper engine (FRIDAY_WALLPAPER_ENGINE): defaults to swaybg (writes
-# nothing extra); skwd enables skwd-walld.service offline for first login and
-# runs `friday wallpaper engine skwd` inside /mnt as the new user without
-# failing the install if the service cannot start in chroot.
+# nothing extra); skwd writes the state `friday wallpaper engine skwd` leaves
+# (the choice file and the skwd-walld.service symlink) straight into /mnt,
+# because no user systemd manager runs in the chroot.
 WE="$WORK/wallpaper-engine"; rm -rf "$WE"; mkdir -p "$WE/mnt/home/alice" "$WE/live"
 expect "installer defaults FRIDAY_WALLPAPER_ENGINE to swaybg" grep -q 'FRIDAY_WALLPAPER_ENGINE="${FRIDAY_WALLPAPER_ENGINE:-swaybg}"' "$ROOT/installer"
 [[ "$(env -u FRIDAY_WALLPAPER_ENGINE bash -c "source '$ROOT/friday-tui.sh'; printf '%s:%s' \"\$FRIDAY_WALLPAPER_ENGINE\" \"\$(friday_wallpaper_engine_label)\"")" == "swaybg:FRIDAY default (swaybg)" ]] \
   && pass "FRIDAY_WALLPAPER_ENGINE defaults to swaybg" || fail "FRIDAY_WALLPAPER_ENGINE default wrong"
 run_we() {
-  local val="${1:-}" fail_cmd="${2:-0}"
+  local val="${1:-}"
   : >"$WE/calls.log"
   rm -rf "$WE/mnt/home/alice/.config"
-  env ${val:+FRIDAY_WALLPAPER_ENGINE="$val"} HOME="$WE/live" WE_LOG="$WE/calls.log" WE_FAIL="$fail_cmd" bash -c '
+  env ${val:+FRIDAY_WALLPAPER_ENGINE="$val"} HOME="$WE/live" WE_LOG="$WE/calls.log" bash -c '
     source "$1"
-    arch-chroot() {
-      echo "chroot $*" >>"$WE_LOG"
-      if [[ "$WE_FAIL" == 1 && "$*" == *"friday wallpaper engine skwd"* ]]; then return 1; fi
-    }
+    arch-chroot() { echo "chroot $*" >>"$WE_LOG"; }
     friday_apply_wallpaper_engine "$2/mnt" alice /home/alice
   ' _ "$ROOT/friday-tui.sh" "$WE" 2>"$WE/err"
 }
@@ -220,11 +217,12 @@ run_we "skwd"
 [[ "$(readlink "$WE/mnt/home/alice/.config/systemd/user/default.target.wants/skwd-walld.service" 2>/dev/null)" == "/usr/lib/systemd/user/skwd-walld.service" ]] \
   && pass "FRIDAY_WALLPAPER_ENGINE=skwd enables skwd-walld.service for first login" || fail "skwd-walld.service symlink missing"
 contains "FRIDAY_WALLPAPER_ENGINE=skwd chowns the user's config dirs in /mnt" "$(cat "$WE/calls.log")" "chroot $WE/mnt chown -R alice:alice /home/alice/.config/friday /home/alice/.config/systemd"
-contains "FRIDAY_WALLPAPER_ENGINE=skwd runs friday wallpaper engine skwd as the user in /mnt" "$(cat "$WE/calls.log")" "chroot $WE/mnt runuser -u alice -- env HOME=/home/alice XDG_CONFIG_HOME=/home/alice/.config friday wallpaper engine skwd"
+[[ "$(cat "$WE/mnt/home/alice/.config/friday/wallpaper-engine" 2>/dev/null)" == skwd \
+   && "$(stat -c %a "$WE/mnt/home/alice/.config/friday/wallpaper-engine")" == 600 ]] \
+  && pass "FRIDAY_WALLPAPER_ENGINE=skwd writes the engine choice file (600) like friday wallpaper engine skwd" || fail "wallpaper-engine file missing or wrong"
+[[ "$(grep -c . "$WE/calls.log")" == 1 ]] && ! grep -q "friday wallpaper engine" "$WE/calls.log" \
+  && pass "FRIDAY_WALLPAPER_ENGINE=skwd does not run friday inside the chroot (no user systemd there)" || fail "the chroot ran: $(cat "$WE/calls.log")"
 [[ ! -e "$WE/live/.config/friday" ]] && pass "wallpaper engine step never touches the live user's profile" || fail "touched live profile"
-run_we "skwd" 1 && grep -q "could not start skwd-wall in chroot" "$WE/err" \
-  && [[ -L "$WE/mnt/home/alice/.config/systemd/user/default.target.wants/skwd-walld.service" ]] \
-  && pass "skwd-wall service failure in chroot warns without failing the install" || fail "chroot failure aborted wallpaper engine setup"
 run_we "maybe"
 [[ ! -s "$WE/calls.log" ]] && grep -q "ignoring unknown FRIDAY_WALLPAPER_ENGINE='maybe'" "$WE/err" \
   && pass "invalid FRIDAY_WALLPAPER_ENGINE warns and stays swaybg" || fail "invalid FRIDAY_WALLPAPER_ENGINE: $(cat "$WE/err")"

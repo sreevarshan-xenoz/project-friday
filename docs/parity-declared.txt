@@ -46,6 +46,7 @@ etiquette not on Windows yet
 evidence-labels not on Windows yet
 extension-autoinstall in the tray list only (no Linux switch row yet)
 failure-watch not on Windows yet
+first-send-preview not on Windows yet (the daemon holds a first request and the tray's confirmation card shows it with Run and Cancel, but the switch is only set by the Linux `friday feature` command and `friday privacy providers` is Linux only)
 fix-it not on Windows yet
 forge-integration not on Windows yet (GitHub and GitLab through your own gh and glab: the classifier and grants are portable Rust, but the `friday forge` wrapper and the hard-stop switch are Linux only)
 friday-check not on Windows yet
@@ -88,7 +89,14 @@ page-watch not on Windows yet
 panic-key not on Windows yet
 pet-agents Linux desktop only (Hyprland, systemd, FRIDAY Shell or Arch)
 pet-eggs not on Windows yet
+pet-approvals not on Windows yet
+pet-drop not on Windows yet
+pet-progress not on Windows yet
+pet-etiquette not on Windows yet
 pet-life not on Windows yet
+pet-living not on Windows yet
+pet-ring not on Windows yet
+pet-bubble not on Windows yet
 pet-packs not on Windows yet
 pet-reactions not on Windows yet
 pet-speech not on Windows yet
@@ -102,7 +110,7 @@ power-profile not on Windows yet
 pressure-watch not on Windows yet
 promises not on Windows yet
 readable-export not on Windows yet
-reflexes not on Windows yet (the engine and its rules file are portable Rust, but the `friday reflex` wrapper (with `friday reflex source`), the socket hand-off and the panic stop are Linux only; the file watcher is the cross-platform notify crate (ReadDirectoryChangesW on Windows) but has only been run on Linux, and the tray has no Reflexes page)
+reflexes not on Windows yet (the engine and its rules file are portable Rust, but the `friday reflex` wrapper (with `friday reflex source`), the socket hand-off and the panic stop are Linux only; the file watcher is the cross-platform notify crate (ReadDirectoryChangesW on Windows) but has only been run on Linux; the tray's Reflexes page lists the rules and narrows them (a widening command opens a console), but shows sources and the digest as not on Windows yet)
 reflex-proposals not on Windows yet (the counting and the rule are portable Rust behind friday-ctl reflex, but the hooks that write an ask (friday ask, friday goal, friday routine run) and the card are wired for Linux only, and the tray has no switch or page for it)
 rehearsal not on Windows yet
 rehearse-preview not on Windows yet
@@ -122,6 +130,7 @@ stale-approvals not on Windows yet
 staged-update-check in the tray list only (Windows MSI staged preflight)
 stall-notice not on Windows yet
 subscription-list not on Windows yet (the list is portable Rust behind friday-ctl subscriptions, but it is filled by friday mail triage, which is a Linux CLI with a keyring (secret-tool), and the tray has no switch or page for it)
+telegram-bridge not on Windows yet (the bridge itself is portable Rust, but the bot token lives in the Linux keyring and the `friday chat telegram` wrapper is Linux only)
 tell-as-it-happens not on Windows yet
 thinking-filler not on Windows yet
 timer-card not on Windows yet
@@ -147,3 +156,6 @@ why not on Windows yet
 workspace-overview not on Windows yet
 wrap-up-question not on Windows yet
 wrong-button in the tray list only (no Linux switch row yet)
+slack-reads not on Windows yet (the Slack reads, grants, guard and rate-limit handling are portable Rust, but the `friday chat` wrapper, the hidden token prompt and the keyring (secret-tool) are Linux only)
+discord-reads not on Windows yet (the Discord reads, grants, guard and rate-limit handling are portable Rust, but the `friday chat` wrapper, the hidden token prompt and the keyring (secret-tool) are Linux only)
+recall-meaning not on Windows yet (screen recall itself is Linux only for now)
