@@ -60,6 +60,7 @@ pub fn candidates(egress: &str, now: i64) -> (Vec<Wish>, Option<i64>) {
     for e in egress
         .lines()
         .filter_map(|l| serde_json::from_str::<friday_intelligence::EgressEntry>(l).ok())
+        .filter(|e| e.is_model_call())
     {
         let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&e.ts).map(|t| t.timestamp()) else {
             continue;
@@ -213,6 +214,17 @@ mod tests {
         assert!(t.contains("3 times"));
         assert!(t.find("Free first").unwrap() < t.find("own key").unwrap());
         assert!(!t.to_lowercase().contains("subscription") && !t.contains("plan"));
+    }
+
+    #[test]
+    fn a_failed_mail_or_download_is_not_a_failed_ask() {
+        let line = format!(
+            r#"{{"ts":"{}","provider":"imap","model":"-","kinds":["session"],"text_chars":0,"outcome":"error","error":"free_limit","flow":"mail"}}"#,
+            chrono::DateTime::from_timestamp(T - 86_400, 0)
+                .unwrap()
+                .to_rfc3339()
+        );
+        assert!(candidates(&vec![line; 5].join("\n"), T).0.is_empty());
     }
 
     #[test]

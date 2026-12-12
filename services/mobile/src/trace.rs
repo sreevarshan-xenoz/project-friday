@@ -186,6 +186,7 @@ pub fn from_contents(
     let egress_entries: Vec<EgressEntry> = egress
         .lines()
         .filter_map(|l| serde_json::from_str::<EgressEntry>(l).ok())
+        .filter(|e| e.is_model_call())
         .collect();
     let timing_entries: Vec<Value> = timings
         .lines()

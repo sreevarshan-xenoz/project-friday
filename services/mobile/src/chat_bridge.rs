@@ -606,27 +606,24 @@ impl<C: Channel> Bridge<C> {
     /// One line in the egress log for a call out: where, how big, what kind.
     /// Never the text.
     fn log_out(&self, kind: &str, bytes: usize, result: &Result<(), ChannelError>) {
-        let mut e = friday_intelligence::egress::EgressEntry {
-            ts: chrono::Utc::now().to_rfc3339(),
-            provider: self.ch.name().to_string(),
-            model: "bot-api".into(),
-            kinds: vec![kind.to_string()],
-            outcome: if result.is_ok() { "ok" } else { "error" }.into(),
-            host: Some(self.ch.host()),
-            request_bytes: Some(bytes),
-            ..Default::default()
-        };
-        if let Err(err) = result {
-            e.error = Some(
-                match err {
-                    ChannelError::RateLimited(_) => "free_limit",
-                    ChannelError::Other(m) if m.contains("timed out") => "timeout",
+        crate::sent_log::log_at(
+            &self.s.egress,
+            &friday_intelligence::FlowLine {
+                flow: "chat",
+                provider: self.ch.name(),
+                kind,
+                host: &self.ch.host(),
+                switch: "telegram-bridge",
+                sent: bytes,
+                received: None,
+                ok: result.is_ok(),
+                error: Some(match result {
+                    Err(ChannelError::RateLimited(_)) => "free_limit",
+                    Err(ChannelError::Other(m)) if m.contains("timed out") => "timeout",
                     _ => "other",
-                }
-                .into(),
-            );
-        }
-        friday_intelligence::egress::append_entry(&self.s.egress, &e);
+                }),
+            },
+        );
     }
 
     /// Sends `text` to the owner chat: cleaned, masked, in plain text, in at

@@ -2452,6 +2452,7 @@ impl InferenceFabric {
                 facts.response_bytes
             },
             private: if self.private_mode { Some(true) } else { None },
+            ..Default::default()
         };
         crate::egress::append_entry(&self.egress_log_path, &entry);
         // A paid provider's tokens count toward the monthly cap (`friday limit`).

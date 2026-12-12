@@ -36,6 +36,9 @@ struct Sent {
     outcome: String,
     #[serde(default)]
     ts: String,
+    /// Set on a mail, chat, forge, calendar or download line: not an answer.
+    #[serde(default)]
+    flow: Option<String>,
 }
 
 /// The name a person knows a provider by.
@@ -129,7 +132,7 @@ pub fn report(state_dir: &Path, now: DateTime<Utc>) -> String {
         .lines()
         .rev()
         .filter_map(|l| serde_json::from_str::<Sent>(l).ok())
-        .find(|s| s.outcome == "ok");
+        .find(|s| s.outcome == "ok" && s.flow.is_none());
     match last_ok {
         Some(s) => out.push_str(&format!(
             "Last answer: {} · {}{}\n",

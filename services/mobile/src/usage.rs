@@ -40,6 +40,10 @@ pub fn report(egress: &str, since: i64, days: u32) -> String {
         let Ok(e) = serde_json::from_str::<friday_intelligence::EgressEntry>(line) else {
             continue;
         };
+        // Mail, chat, forge, calendar and download lines are in `friday sent`, not here.
+        if !e.is_model_call() {
+            continue;
+        }
         let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&e.ts) else {
             continue;
         };
@@ -153,6 +157,23 @@ mod tests {
         assert_eq!(
             report("", since, 7),
             "No calls to an AI provider in the last 7 day(s)."
+        );
+    }
+
+    #[test]
+    fn mail_chat_forge_calendar_and_download_lines_are_not_ai_calls() {
+        let log = [
+            r#"{"ts":"2026-11-23T08:00:00Z","provider":"opencode","model":"m","kinds":["text"],"text_chars":400,"outcome":"ok"}"#,
+            r#"{"ts":"2026-11-23T08:01:00Z","provider":"imap","model":"-","kinds":["session"],"text_chars":0,"outcome":"error","error":"timeout","host":"mail.example.com","flow":"mail","switch":"mail-integration"}"#,
+        ]
+        .join("\n");
+        let since = chrono::DateTime::parse_from_rfc3339("2026-11-20T00:00:00Z")
+            .unwrap()
+            .timestamp();
+        let said = report(&log, since, 7);
+        assert!(
+            said.contains("opencode") && !said.contains("imap"),
+            "{said}"
         );
     }
 }

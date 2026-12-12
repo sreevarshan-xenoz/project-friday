@@ -19,7 +19,8 @@ pub fn tally(
         let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&e.ts) else {
             continue;
         };
-        if ts < since {
+        // Asks only: mail, chat, forge, calendar and download lines are in `friday sent`.
+        if ts < since || !e.is_model_call() {
             continue;
         }
         if e.local == Some(true) {
@@ -266,6 +267,19 @@ fn windows_remote(netstat: &str, pids: &HashSet<String>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mail_or_download_line_is_not_an_ask() {
+        let now = chrono::Utc::now();
+        let line = serde_json::json!({
+            "ts": (now - chrono::Duration::hours(1)).to_rfc3339(),
+            "provider": "imap", "model": "-", "kinds": ["session"], "text_chars": 0,
+            "outcome": "ok", "flow": "mail", "host": "mail.example.com",
+        })
+        .to_string();
+        let (off, local) = tally(&line, now - chrono::Duration::hours(24));
+        assert!(off.is_empty() && local == 0);
+    }
 
     #[test]
     fn the_report_counts_what_left_and_what_stayed() {

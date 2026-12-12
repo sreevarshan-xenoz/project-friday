@@ -24,7 +24,11 @@ pub fn current(state_dir: &Path, voice_dir: &Path) -> Identity {
         .lines()
         .rev()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .find(|v| v["outcome"] == "ok" && v["model"].as_str().is_some_and(|m| !m.is_empty()))
+        .find(|v| {
+            v["outcome"] == "ok"
+                && v["flow"].is_null()
+                && v["model"].as_str().is_some_and(|m| !m.is_empty())
+        })
         .and_then(|v| v["model"].as_str().map(String::from));
     let voice = std::fs::read_to_string(voice_dir.join("settings.json"))
         .ok()
@@ -106,6 +110,15 @@ mod tests {
     fn egress(d: &Path, model: &str) {
         let line = format!("{{\"provider\":\"p\",\"model\":\"{model}\",\"outcome\":\"ok\"}}\n");
         std::fs::write(d.join("egress.jsonl"), line).unwrap();
+    }
+
+    #[test]
+    fn a_mail_or_download_line_is_not_the_model_of_the_last_answer() {
+        let (d, v) = dirs();
+        let lines = "{\"provider\":\"p\",\"model\":\"model-a\",\"outcome\":\"ok\"}\n\
+            {\"provider\":\"imap\",\"model\":\"mail-model-fake\",\"outcome\":\"ok\",\"flow\":\"mail\"}\n";
+        std::fs::write(d.join("egress.jsonl"), lines).unwrap();
+        assert_eq!(current(&d, &v).model.as_deref(), Some("model-a"));
     }
 
     #[test]
