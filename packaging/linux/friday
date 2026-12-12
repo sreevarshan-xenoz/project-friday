@@ -269,7 +269,8 @@ Skill Forge:
   friday publish <id-or-path>      Publish validated skill
 
 Desktop & System Substrate:
-  friday look desktop [friday|material|status]  The desktop look: FRIDAY Shell (default) or FRIDAY Material (a Material 3 Expressive desktop, switched live and back)
+  friday look desktop [friday|material|pop|status]  The desktop look: FRIDAY Shell (default), FRIDAY Material (a Material 3 Expressive desktop) or FRIDAY Pop (keycap blocks and phone panels), switched live and back
+  friday look pop wallpapers fetch  Pop's own default wallpaper, downloaded from upstream at a pinned commit and checked (a terminal only; nothing is shipped)
   friday shell [start|restart|stop] Run FRIDAY Shell (bar, drawers, notifications)
   friday shell <drawer>            Toggle a drawer: friday control calendar launcher session
   friday shell overview            Every workspace with its windows (Super+Tab)
@@ -291,6 +292,7 @@ Desktop & System Substrate:
   friday shell palette [name]      Shell colours: core, ember, polar, frost, moss, dawn, walnut, rose, nocturne, mauve, neon, contrast
   friday shot [region|window|screen]  A screenshot, saved to Pictures/Screenshots and copied (Super+Shift+S)
   friday wallpaper [list|next|show|pick|engine|off|<image>]  The desktop wallpaper (FRIDAY OS; swaybg by default, or skwd)
+  friday wallpaper pack list|add <pack>|remove <pack>, friday wallpaper get <pack>/<name>  FRIDAY's own CC0 wallpapers from github.com/sreevarshan-xenoz/friday-wallpapers, checked against the manifest's sha256 (a terminal only; switch wallpaper-packs, off by default); pack add anime|girl|manga is a labelled third-party source
   friday lock                      Lock the screen (hyprlock in FRIDAY's colours)
   friday idle                      Dim, lock and turn the screen off when idle (hypridle)
   friday theme [list|set <name>|apply]  Terminal, btop and picker colours from FRIDAY's palette (set = friday shell palette + apply)
@@ -401,6 +403,21 @@ for _, name in ipairs({ "look", "colors", "rules" }) do
 end
 LUA
     fi
+    # FRIDAY Pop (friday look desktop pop): its window look and rules, then the shell's own
+    # overrides (Settings > Hyprland, Game Mode), which it writes and keeps last.
+    if [ "$(friday_look_desktop)" = pop ]; then
+      cat <<LUA
+-- FRIDAY Pop: SekaiPop's window look, loaded over the above (friday look desktop friday removes it).
+for _, name in ipairs({ "look", "rules" }) do
+  local path = "$FRIDAY_SHARE_DIR/pop/hypr/" .. name .. ".lua"
+  local file = io.open(path, "r")
+  if file then file:close(); dofile(path) end
+end
+local overrides = (os.getenv("HOME") or "") .. "/.config/hypr/sekaipop_overrides.lua"
+local ofile = io.open(overrides, "r")
+if ofile then ofile:close(); pcall(dofile, overrides) end
+LUA
+    fi
   } >"${conf%/*}/hypr-look.lua.tmp" && mv -f "${conf%/*}/hypr-look.lua.tmp" "${conf%/*}/hypr-look.lua"
   {
     echo "// FRIDAY Shell's look for windows (style: $style, palette: $palette)."
@@ -427,7 +444,11 @@ LUA
 # Quickshell desktop (packaging/linux/material). `friday look desktop`; the choice
 # is one word in ~/.config/friday/look-desktop (no file: FRIDAY Shell).
 friday_look_desktop() {
-  [ "$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/friday/look-desktop" 2>/dev/null || true)" = material ] && echo material || echo friday
+  case "$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/friday/look-desktop" 2>/dev/null || true)" in
+    material) echo material ;;
+    pop) echo pop ;;
+    *) echo friday ;;
+  esac
 }
 # The folder FRIDAY Material runs from: a copy in ~/.config/friday/material/quickshell
 # (or $FRIDAY_MATERIAL_DIR) takes precedence over the packaged one, like FRIDAY Shell's.
@@ -523,17 +544,294 @@ friday_material_ipc() {
     *) ipc_args=("$@") ;;
   esac
 }
+# ---- wallpaper packs (friday wallpaper pack|get ...) and FRIDAY Pop's own wallpaper ----
+# FRIDAY's wallpapers live in their own public repository (github.com/sreevarshan-xenoz/friday-wallpapers, CC0),
+# not in the package: new ones arrive without a FRIDAY release. Its manifest.json on main (not pinned) names every
+# file with its sha256 and size; the person's own computer downloads only paths under packs/ that the manifest
+# lists, from one host, with no redirect, up to 40 MB a file, refuses any file whose sha256 differs, and keeps them
+# in ~/.local/share/friday/wallpapers/packs/<pack>/. A person at a terminal only (it downloads), behind the switch
+# wallpaper-packs (off by default); each download is written to the egress log (friday sent).
+# A second, clearly labelled source is third-party: the manifests in $FRIDAY_SHARE_DIR/pop/wallpaper-packs pin
+# folders of github.com/dharmx/walls (no licence: the artists own the pictures) at one commit.
+friday_wallpaper_packs_src() { echo "${FRIDAY_POP_PACKS_SRC:-$FRIDAY_SHARE_DIR/pop/wallpaper-packs}"; }
+friday_wallpaper_packs_dir() { echo "${FRIDAY_WALLPAPER_PACKS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/friday/wallpapers/packs}"; }
+friday_wp_cap=41943040
+# The base url of FRIDAY's wallpaper repository. FRIDAY_WALLPAPERS_BASE may only name this computer (the tests'
+# in-process fake server); it can never point the downloads anywhere else.
+friday_wp_base() {
+  local b="${FRIDAY_WALLPAPERS_BASE:-}"
+  if [ -n "$b" ]; then
+    [[ "$b" =~ ^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(/[A-Za-z0-9._/-]*)?$ ]] || { echo "friday: FRIDAY_WALLPAPERS_BASE may only name this computer (http://127.0.0.1:PORT)" >&2; return 1; }
+    echo "${b%/}"
+  else
+    echo "https://raw.githubusercontent.com/sreevarshan-xenoz/friday-wallpapers/main"
+  fi
+}
+# friday_fetch_verified <url> <sha256> <size> <destination>: the file or nothing. No redirect is followed, nothing
+# over the size cap is taken, and only raw.githubusercontent.com (or the loopback base) is spoken to.
+friday_fetch_verified() {
+  local url="$1" sum="$2" size="$3" dest="$4" part proto=https
+  case "$url" in
+    https://raw.githubusercontent.com/*) ;;
+    http://127.0.0.1:*|http://localhost:*|http://\[::1\]:*) [ -n "${FRIDAY_WALLPAPERS_BASE:-}" ] && [[ "$url" == "${FRIDAY_WALLPAPERS_BASE%/}"/* ]] && proto=http || { echo "friday: refusing a download from outside raw.githubusercontent.com" >&2; return 1; } ;;
+    *) echo "friday: refusing a download from outside raw.githubusercontent.com" >&2; return 1 ;;
+  esac
+  [[ "$sum" =~ ^[0-9a-f]{64}$ && "$size" =~ ^[0-9]+$ ]] && [ "$size" -gt 0 ] && [ "$size" -le "$friday_wp_cap" ] || { echo "friday: a bad manifest line (or a file over 40 MB), nothing downloaded" >&2; return 1; }
+  part="$dest.part.$$"
+  if ! curl -fsS --proto "=$proto" --max-redirs 0 --max-filesize "$friday_wp_cap" --max-time 600 --connect-timeout 20 -o "$part" -- "$url" 2>/dev/null; then rm -f "$part"; echo "friday: download failed: ${dest##*/}" >&2; return 1; fi
+  if [ "$(stat -c %s "$part" 2>/dev/null)" != "$size" ] || [ "$(sha256sum "$part" | cut -d' ' -f1)" != "$sum" ]; then
+    rm -f "$part"; echo "friday: ${dest##*/} does not match its pinned checksum: refused and deleted" >&2; return 1
+  fi
+  mv -f "$part" "$dest"
+}
+# A manifest header value: "# key: value".
+friday_manifest_get() { sed -n "s/^# $2: //p" "$1" | head -1; }
+friday_wallpaper_packs_ready() {
+  friday_feature_shown wallpaper-packs || { echo "friday: wallpaper packs are off (friday feature wallpaper-packs on). They download pictures onto this computer only." >&2; return 1; }
+  if ! { [ -t 0 ] && [ -t 1 ]; }; then echo "friday: downloading needs a person at a terminal; run this one yourself." >&2; return 1; fi
+  command -v curl >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || { echo "friday: curl, sha256sum and jq are needed" >&2; return 1; }
+}
+# What a download adds to the egress log (friday sent): one line, no picture and no text of the person's.
+friday_wp_egress() {
+  local host="$1" n="$2" bytes="$3" d="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
+  mkdir -p "$d" 2>/dev/null || return 0
+  jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg host "$host" --arg o "downloaded $n wallpapers ($bytes bytes)" \
+    '{ts:$ts, provider:"wallpapers", model:$host, text_chars:0, image_bytes:0, masked:0, outcome:$o, kinds:["download"]}' >>"$d/egress.jsonl" 2>/dev/null || true
+}
+# FRIDAY's manifest, read from main now (never cached, never pinned): one row a picture, "pack<TAB>name<TAB>path<TAB>sha256<TAB>bytes".
+# Only rows whose path is packs/<pack>/<name>.<ext> with a plain name, a 64-hex sha256 and 1..40 MB survive.
+friday_wp_manifest() {
+  local base tmp
+  base=$(friday_wp_base) || return 1
+  tmp=$(mktemp "${TMPDIR:-/tmp}/friday-wp-manifest.XXXXXX") || return 1
+  local proto=https; [ -n "${FRIDAY_WALLPAPERS_BASE:-}" ] && proto=http
+  if ! curl -fsS --proto "=$proto" --max-redirs 0 --max-filesize 4194304 --max-time 60 --connect-timeout 20 -o "$tmp" -- "$base/manifest.json" 2>/dev/null; then
+    rm -f "$tmp"; echo "friday: could not read the wallpaper manifest ($base/manifest.json)" >&2; return 1
+  fi
+  if ! jq -e '.version == 1 and (.wallpapers | type == "array")' "$tmp" >/dev/null 2>&1; then rm -f "$tmp"; echo "friday: the wallpaper manifest is not version 1" >&2; return 1; fi
+  jq -r '.wallpapers[] | . as $w
+    | select(($w.path|type)=="string" and ($w.name|type)=="string" and ($w.pack|type)=="string" and ($w.sha256|type)=="string" and ($w.bytes|type)=="number")
+    | select($w.path | test("^packs/[a-z0-9][a-z0-9-]{0,39}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\\.(jpg|jpeg|png|webp)$"))
+    | select(($w.path|split("/")[1]) == $w.pack)
+    | select(($w.path|split("/")[2]|sub("\\.(jpg|jpeg|png|webp)$";"")) == $w.name)
+    | select($w.sha256 | test("^[0-9a-f]{64}$"))
+    | select($w.bytes > 0 and $w.bytes <= 41943040 and ($w.bytes|floor) == $w.bytes)
+    | [$w.pack, $w.name, $w.path, $w.sha256, ($w.bytes|tostring)] | @tsv' "$tmp"
+  rm -f "$tmp"
+}
+friday_wallpaper_pack() {
+  local sub="${1:-list}" name="${2:-}" src dst m rows
+  src=$(friday_wallpaper_packs_src); dst=$(friday_wallpaper_packs_dir)
+  case "$sub" in
+    list)
+      friday_wp_base >/dev/null || return 1
+      echo "FRIDAY wallpapers (CC0, github.com/sreevarshan-xenoz/friday-wallpapers; friday wallpaper pack add <pack>, friday wallpaper get <pack>/<name>):"
+      if friday_wallpaper_packs_ready 2>/dev/null && rows=$(friday_wp_manifest); then
+        if [ -z "$rows" ]; then echo "  (none published yet)"
+        else awk -F'\t' '{n[$1]++; b[$1]+=$5} END {for (p in n) printf "  %-12s %d wallpapers, %d MB\n", p, n[p], b[p]/1048576}' <<<"$rows" | sort; fi
+      else echo "  (needs: friday feature wallpaper-packs on, and a terminal; it reads the repository's manifest)"; fi
+      echo "Third-party (not FRIDAY's: the artists own these pictures; friday wallpaper pack add <name>):"
+      for m in "$src"/*.manifest; do
+        [ -f "$m" ] || continue
+        printf '  %-12s %s files, %s MB, github.com/%s (pinned)\n' "$(basename "$m" .manifest)" "$(grep -cv '^#' "$m")" \
+          "$(awk -F'\t' '!/^#/ {s+=$2} END {printf "%d", s/1048576}' "$m")" "$(friday_manifest_get "$m" repo)"
+      done
+      echo "On this computer ($dst):"
+      for m in "$dst"/*/; do
+        [ -d "$m" ] || continue
+        printf '  %-12s %s files\n' "$(basename "$m")" "$(find "$m" -maxdepth 1 -type f ! -name CREDITS.txt | wc -l)"
+      done
+      return 0 ;;
+    get)
+      local pk="${name%%/*}" nm="${name#*/}" row sum size path ext
+      [[ "$name" == */* && "$pk" =~ ^[a-z0-9][a-z0-9-]{0,39}$ && "$nm" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]] || { echo "Usage: friday wallpaper get <pack>/<name>" >&2; return 2; }
+      friday_wallpaper_packs_ready || return 1
+      rows=$(friday_wp_manifest) || return 1
+      row=$(awk -F'\t' -v p="$pk" -v n="$nm" '$1 == p && $2 == n {print; exit}' <<<"$rows")
+      [ -n "$row" ] || { echo "friday: no wallpaper $name in the manifest (friday wallpaper pack list)" >&2; return 1; }
+      IFS=$'\t' read -r _ _ path sum size <<<"$row"
+      ext="${path##*.}"
+      mkdir -p "$dst/$pk" || return 1
+      friday_fetch_verified "$(friday_wp_base)/$path" "$sum" "$size" "$dst/$pk/$nm.$ext" || return 1
+      friday_wp_egress "$(friday_wp_base | sed -E 's#^https?://([^/]+).*#\1#')" 1 "$size"
+      echo "Saved $dst/$pk/$nm.$ext (friday wallpaper \"$dst/$pk/$nm.$ext\" to use it)." ;;
+    add)
+      local list=0 arg
+      shift 2 || true
+      for arg in "$@"; do [ "$arg" = --list ] && list=1; done
+      [[ "$name" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || { echo "Usage: friday wallpaper pack add <pack> [--list]  (third-party: anime, girl, manga)" >&2; return 2; }
+      # A third-party pack is named by its manifest here; anything else is a FRIDAY pack, read from the repository.
+      if [ -f "$src/$name.manifest" ]; then friday_wp_thirdparty_add "$name" "$list" "$src/$name.manifest" "$dst"; return $?; fi
+      if [ "$list" = 1 ]; then
+        friday_wallpaper_packs_ready 2>/dev/null || { echo "friday: listing a FRIDAY pack reads the repository's manifest: friday feature wallpaper-packs on, at a terminal" >&2; return 1; }
+      else friday_wallpaper_packs_ready || return 1; fi
+      rows=$(friday_wp_manifest) || return 1
+      rows=$(awk -F'\t' -v p="$name" '$1 == p' <<<"$rows")
+      [ -n "$rows" ] || { echo "friday: no pack $name (friday wallpaper pack list)" >&2; return 1; }
+      local n_files mb ans
+      n_files=$(wc -l <<<"$rows"); mb=$(awk -F'\t' '{s+=$5} END {printf "%d", s/1048576}' <<<"$rows")
+      if [ "$list" = 1 ]; then
+        echo "$name: $n_files wallpapers, $mb MB (CC0, github.com/sreevarshan-xenoz/friday-wallpapers)."
+        awk -F'\t' '{print "  " $2 "  (" int($5/1024) " KB)"}' <<<"$rows"
+        return 0
+      fi
+      echo "Download $n_files wallpapers ($mb MB) of the $name pack from github.com/sreevarshan-xenoz/friday-wallpapers (CC0) into $dst/$name?"
+      echo "The list is read from the repository's main branch now; each file is checked against the sha256 it names."
+      read -r -p "Continue? [y/N] " ans </dev/tty || return 1
+      case "$ans" in y|Y|yes) ;; *) echo "Nothing downloaded."; return 0 ;; esac
+      mkdir -p "$dst/$name" || return 1
+      local pk nm path sum size done_n=0 bad=0 total=0 ext base host
+      base=$(friday_wp_base) || return 1
+      host=$(sed -E 's#^https?://([^/]+).*#\1#' <<<"$base")
+      while IFS=$'\t' read -r pk nm path sum size; do
+        ext="${path##*.}"
+        if [ -f "$dst/$name/$nm.$ext" ] && [ "$(sha256sum "$dst/$name/$nm.$ext" | cut -d' ' -f1)" = "$sum" ]; then done_n=$((done_n + 1)); continue; fi
+        if friday_fetch_verified "$base/$path" "$sum" "$size" "$dst/$name/$nm.$ext"; then done_n=$((done_n + 1)); total=$((total + size)); else bad=$((bad + 1)); fi
+      done <<<"$rows"
+      cat >"$dst/$name/CREDITS.txt" <<EOF
+These wallpapers come from https://github.com/sreevarshan-xenoz/friday-wallpapers (pack $name), released under CC0.
+FRIDAY does not ship them: this computer downloaded the files the repository's manifest lists, each checked against its sha256.
+Remove them with: friday wallpaper pack remove $name
+EOF
+      friday_wp_egress "$host" "$done_n" "$total"
+      echo "$name: $done_n of $n_files wallpapers in $dst/$name$([ "$bad" = 0 ] || echo " ($bad refused or failed)")"
+      echo "Use one: friday wallpaper \"$dst/$name/<file>\""
+      [ "$bad" = 0 ] ;;
+    remove)
+      [[ "$name" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || { echo "Usage: friday wallpaper pack remove <pack>" >&2; return 2; }
+      [ -d "$dst/$name" ] || { echo "friday: no pack $name on this computer" >&2; return 1; }
+      rm -rf -- "${dst:?}/$name"; echo "Removed the $name pack." ;;
+    *) echo "Usage: friday wallpaper pack list | add <pack> [--list] | remove <pack>;  friday wallpaper get <pack>/<name>" >&2; return 2 ;;
+  esac
+}
+# The third-party source: pinned folders of github.com/dharmx/walls, from the manifests shipped with FRIDAY.
+friday_wp_thirdparty_add() {
+  local name="$1" list="$2" m="$3" dst="$4" repo commit folder base n_files mb ans
+  if [ "$list" = 1 ]; then
+    echo "$name (third-party, the artists own these): $(grep -cv '^#' "$m") files, $(awk -F'\t' '!/^#/ {s+=$2} END {printf "%d", s/1048576}' "$m") MB. $(friday_manifest_get "$m" repo) at commit $(friday_manifest_get "$m" commit), folder $(friday_manifest_get "$m" folder)."
+    awk -F'\t' '!/^#/ {print "  " $3 "  (" int($2/1024) " KB)"}' "$m"
+    return 0
+  fi
+  friday_wallpaper_packs_ready || return 1
+  repo=$(friday_manifest_get "$m" repo); commit=$(friday_manifest_get "$m" commit); folder=$(friday_manifest_get "$m" folder)
+  [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$commit" =~ ^[0-9a-f]{40}$ && "$folder" =~ ^[a-z]{3,12}$ ]] || { echo "friday: a bad manifest header" >&2; return 1; }
+  base="https://raw.githubusercontent.com/$repo/$commit/$folder"
+  n_files=$(grep -cv '^#' "$m"); mb=$(awk -F'\t' '!/^#/ {s+=$2} END {printf "%d", s/1048576}' "$m")
+  echo "THIRD-PARTY, not FRIDAY's: download $n_files pictures ($mb MB) from github.com/$repo (commit ${commit:0:12}, folder $folder) into $dst/$name?"
+  echo "They belong to their artists (the repository has no licence); they stay on this computer. Each is checked against a pinned checksum."
+  read -r -p "Continue? [y/N] " ans </dev/tty || return 1
+  case "$ans" in y|Y|yes) ;; *) echo "Nothing downloaded."; return 0 ;; esac
+  mkdir -p "$dst/$name" || return 1
+  local sum size fname done_n=0 bad=0 total=0 enc
+  while IFS=$'\t' read -r sum size fname; do
+    [ -n "$sum" ] && [ "${sum:0:1}" != "#" ] || continue
+    # A name that is a plain file name, nothing that climbs or hides.
+    if [[ ! "$fname" =~ ^[A-Za-z0-9][A-Za-z0-9._\ +\(\)\'-]*$ ]] || [[ "$fname" == *..* ]]; then echo "friday: skipping an unsafe name in the manifest" >&2; bad=$((bad + 1)); continue; fi
+    if [ -f "$dst/$name/$fname" ] && [ "$(sha256sum "$dst/$name/$fname" | cut -d' ' -f1)" = "$sum" ]; then done_n=$((done_n + 1)); continue; fi
+    enc=$(jq -nr --arg s "$fname" '$s|@uri')
+    if friday_fetch_verified "$base/$enc" "$sum" "$size" "$dst/$name/$fname"; then done_n=$((done_n + 1)); total=$((total + size)); else bad=$((bad + 1)); fi
+  done < <(grep -v '^#' "$m")
+  cat >"$dst/$name/CREDITS.txt" <<EOF
+THIRD-PARTY pictures, not FRIDAY's: from https://github.com/$repo (folder $folder, commit $commit).
+That repository has no licence: the images belong to their artists. FRIDAY does not ship them; this
+computer downloaded the listed files, each checked against a pinned sha256 (friday wallpaper pack add $name).
+Remove them with: friday wallpaper pack remove $name
+EOF
+  friday_wp_egress raw.githubusercontent.com "$done_n" "$total"
+  echo "$name: $done_n of $n_files pictures in $dst/$name$([ "$bad" = 0 ] || echo " ($bad refused or failed)")"
+  echo "Use one: friday wallpaper \"$dst/$name/<file>\"   (or point FRIDAY Pop's wallpaper folder here: friday shell ipc options set wallpaper.folder \"$dst/$name\")"
+  [ "$bad" = 0 ]
+}
+# friday look pop wallpapers fetch: SekaiPop's own default wallpaper (fan art whose rights are unknown,
+# so not shipped), pinned by URL and sha256 in pop-default.pin, into the picture folder FRIDAY Pop lists.
+friday_pop_look() {
+  case "${1:-} ${2:-}" in
+    "wallpapers fetch") ;;
+    *) echo "Usage: friday look pop wallpapers fetch" >&2; return 2 ;;
+  esac
+  local pin url sum size fname dst ans
+  pin="$(friday_wallpaper_packs_src)/pop-default.pin"
+  [ -f "$pin" ] || { echo "friday: FRIDAY Pop's wallpaper pin is not installed ($pin)" >&2; return 1; }
+  friday_wallpaper_packs_ready || return 1
+  url=$(friday_manifest_get "$pin" url); sum=$(friday_manifest_get "$pin" sha256); size=$(friday_manifest_get "$pin" size); fname=$(friday_manifest_get "$pin" name)
+  [[ "$fname" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "friday: a bad pin" >&2; return 1; }
+  dst="${XDG_PICTURES_DIR:-$HOME/Pictures}/Wallpapers"
+  echo "Download SekaiPop's own default wallpaper ($((size / 1048576)) MB, $(friday_manifest_get "$pin" source)) into $dst?"
+  echo "It is fan art whose rights are unknown to FRIDAY; it stays on this computer and is checked against a pinned checksum."
+  read -r -p "Continue? [y/N] " ans </dev/tty || return 1
+  case "$ans" in y|Y|yes) ;; *) echo "Nothing downloaded."; return 0 ;; esac
+  mkdir -p "$dst" || return 1
+  friday_fetch_verified "$url" "$sum" "$size" "$dst/$fname" || return 1
+  echo "Saved $dst/$fname (friday wallpaper \"$dst/$fname\" to use it)."
+}
+
+# FRIDAY Pop (friday look desktop pop): Blapples' SekaiPop Quickshell desktop (packaging/linux/pop),
+# with FRIDAY's surfaces in its own look. The folder it runs from: a copy in
+# ~/.config/friday/pop/quickshell (or $FRIDAY_POP_DIR) takes precedence over the packaged one.
+friday_pop_dir() {
+  local d="${FRIDAY_POP_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/friday/pop/quickshell}"
+  [ -f "$d/shell.qml" ] || d="$FRIDAY_SHARE_DIR/pop/quickshell"
+  echo "$d"
+}
+# What FRIDAY Pop needs around it, set only for its own quickshell process: the name
+# `sekaipop`, which its code uses to call itself (qs -c sekaipop ipc ...), pointed at this
+# copy through a link in the runtime folder; FRIDAY's wallpaper as its first-run picture
+# (FRIDAY_POP_WALLPAPER: its own bundled one is fan art and is not shipped); an icon theme.
+friday_pop_env() {
+  local dir="$1" run conf w t
+  run="$(friday_run)"
+  mkdir -p "$run/friday-pop-xdg/quickshell"
+  ln -sfn "$dir" "$run/friday-pop-xdg/quickshell/sekaipop"
+  export XDG_CONFIG_DIRS="$run/friday-pop-xdg:${XDG_CONFIG_DIRS:-/etc/xdg}"
+  conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json"
+  w=$(jq -r '.wallpaper // empty' "$conf" 2>/dev/null || true)
+  [ -f "$w" ] || w=$(find "$friday_wallpapers_dir" -type f \( -name '*.jpg' -o -name '*.png' -o -name '*.webp' \) 2>/dev/null | sort | head -1)
+  [ -f "$w" ] && export FRIDAY_POP_WALLPAPER="$w"
+  if [ -z "${QS_ICON_THEME:-}" ]; then
+    for t in Papirus Adwaita; do
+      if [ -d "/usr/share/icons/$t" ]; then export QS_ICON_THEME="$t"; break; fi
+    done
+  fi
+}
+# `friday wallpaper <image>` under FRIDAY Pop: its own wallpaper layer takes the picture
+# (its `wallpaper set`), colours and all. Quietly nothing while the shell is not running.
+friday_pop_wallpaper_set() {
+  local f="$1" dir
+  [ -f "$f" ] || return 0
+  dir="$(friday_pop_dir)"
+  friday_pop_env "$dir"
+  timeout 10 quickshell -p "$dir" ipc call -- wallpaper set "$f" >/dev/null 2>&1 </dev/null || true
+}
+# `friday shell ipc <target> <fn> [args]` under FRIDAY Pop: FRIDAY's own IPC targets (answer, ring,
+# captions, tour, shell, notifications: friday-link/) are the same in every look; these three it
+# already has under another name or with another shape, so they are translated here:
+#   settings open [<Page>]|close   its `settings show|hide` (FRIDAY's pages are not in its settings phone)
+#   overview toggle|close          its `overview toggle|hide`
+#   wallpaper toggle|close         its `wallpaperpicker toggle|hide`
+friday_pop_ipc() {
+  case "${1:-} ${2:-}" in
+    "settings open") ipc_args=(settings show) ;;
+    "settings close") ipc_args=(settings hide) ;;
+    "overview close") ipc_args=(overview hide) ;;
+    "wallpaper toggle") ipc_args=(wallpaperpicker toggle) ;;
+    "wallpaper close") ipc_args=(wallpaperpicker hide) ;;
+    *) ipc_args=("$@") ;;
+  esac
+}
 friday_look_desktop_cmd() {
   local want="${1:-status}" cur conf pidfile i started=0
   conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/look-desktop"
   cur=$(friday_look_desktop)
   case "$want" in
     status)
-      if [ "$cur" = material ]; then echo "Desktop look: material (FRIDAY Material; friday look desktop friday goes back)"
-      else echo "Desktop look: friday (FRIDAY Shell; friday look desktop material tries FRIDAY Material)"; fi
+      case "$cur" in
+        material) echo "Desktop look: material (FRIDAY Material; friday look desktop friday goes back)" ;;
+        pop) echo "Desktop look: pop (FRIDAY Pop; friday look desktop friday goes back)" ;;
+        *) echo "Desktop look: friday (FRIDAY Shell; friday look desktop material or pop tries another)" ;;
+      esac
       return 0 ;;
-    friday|material) ;;
-    *) echo "Usage: friday look desktop [friday|material|status]" >&2; return 2 ;;
+    friday|material|pop) ;;
+    *) echo "Usage: friday look desktop [friday|material|pop|status]" >&2; return 2 ;;
   esac
   if [ "$want" = material ]; then
     friday_feature_on material-look || { echo "FRIDAY Material is turned off (friday feature material-look on)." >&2; return 1; }
@@ -541,6 +839,13 @@ friday_look_desktop_cmd() {
     command -v quickshell >/dev/null 2>&1 || { echo "friday: quickshell is not installed." >&2; return 1; }
     # One lock screen, FRIDAY's (Material's own never engages): without hyprlock nothing would lock.
     command -v hyprlock >/dev/null 2>&1 || { echo "friday: FRIDAY Material locks the screen with hyprlock (friday lock), which is not installed." >&2; return 1; }
+  fi
+  if [ "$want" = pop ]; then
+    friday_feature_on pop-look || { echo "FRIDAY Pop is turned off (friday feature pop-look on)." >&2; return 1; }
+    [ -f "$(friday_pop_dir)/shell.qml" ] || { echo "friday: FRIDAY Pop is not installed ($FRIDAY_SHARE_DIR/pop/quickshell)." >&2; return 1; }
+    command -v quickshell >/dev/null 2>&1 || { echo "friday: quickshell is not installed." >&2; return 1; }
+    # One lock screen, FRIDAY's (Pop's own never engages): without hyprlock nothing would lock.
+    command -v hyprlock >/dev/null 2>&1 || { echo "friday: FRIDAY Pop locks the screen with hyprlock (friday lock), which is not installed." >&2; return 1; }
   fi
   if [ "$cur" = "$want" ]; then echo "Desktop look: already $want."; return 0; fi
   # Stop the shell that is running (it knows its own folder from the old choice), wait
@@ -555,18 +860,23 @@ friday_look_desktop_cmd() {
     done
   fi
   mkdir -p "${conf%/*}"
-  if [ "$want" = material ]; then printf 'material\n' >"$conf.tmp" && mv -f "$conf.tmp" "$conf"
+  if [ "$want" != friday ]; then printf '%s\n' "$want" >"$conf.tmp" && mv -f "$conf.tmp" "$conf"
   else
     rm -f "$conf"
-    rm -rf "$(friday_run)/friday-material" "$(friday_run)/friday-material-xdg"
   fi
+  # What the look being left set up in the runtime folder goes with it.
+  [ "$want" = material ] || rm -rf "$(friday_run)/friday-material" "$(friday_run)/friday-material-xdg"
+  [ "$want" = pop ] || rm -rf "$(friday_run)/friday-pop-xdg"
   shell_window_look
-  # One wallpaper layer: Material draws its own (no swaybg); FRIDAY Shell's swaybg comes back.
+  # One wallpaper layer: Material and Pop draw their own (no swaybg); FRIDAY Shell's swaybg comes back.
   if [ -n "${WAYLAND_DISPLAY:-}" ]; then friday_wallpaper_show >/dev/null 2>&1 || true; fi
   [ -n "${WAYLAND_DISPLAY:-}" ] && started=1
   if [ "$started" = 1 ]; then setsid -f "$0" shell start >/dev/null 2>&1 </dev/null || true; fi
-  if [ "$want" = material ]; then echo "Desktop look: material. FRIDAY Material starts in a moment; friday look desktop friday goes back."
-  else echo "Desktop look: friday. FRIDAY Shell starts in a moment."; fi
+  case "$want" in
+    material) echo "Desktop look: material. FRIDAY Material starts in a moment; friday look desktop friday goes back." ;;
+    pop) echo "Desktop look: pop. FRIDAY Pop starts in a moment; friday look desktop friday goes back." ;;
+    *) echo "Desktop look: friday. FRIDAY Shell starts in a moment." ;;
+  esac
 }
 
 # Where FRIDAY keeps its small runtime files (pid files, the terminal
@@ -636,7 +946,7 @@ friday_wallpaper_show() {
   # FRIDAY Material draws the wallpaper itself (one layer): no swaybg under it, and
   # one left over from FRIDAY Shell goes. `friday wallpaper <image>` reaches it
   # through friday_material_follow.
-  if [ "$(friday_look_desktop)" = material ]; then friday_wallpaper_stop_swaybg; return 0; fi
+  if [ "$(friday_look_desktop)" = material ] || [ "$(friday_look_desktop)" = pop ]; then friday_wallpaper_stop_swaybg; return 0; fi
   local conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json" f old pidfile
   pidfile="$(friday_run)/friday-wallpaper-$(id -u).pid"
   # One change at a time (Super+Ctrl+Shift+T pressed quickly), so no swaybg is lost.
@@ -824,6 +1134,8 @@ friday_wallpaper() {
     show) friday_wallpaper_show; return 0 ;;
     engine) shift; friday_wallpaper_engine "$@"; return $? ;;
     pick) shift; friday_wallpaper_pick "$@"; return $? ;;
+    pack) shift; friday_wallpaper_pack "$@"; return $? ;;
+    get) shift; friday_wallpaper_pack get "$@"; return $? ;;
     off) f="" ;;
     next)
       # The one after the current, in list order, round to the first.
@@ -853,6 +1165,8 @@ friday_wallpaper() {
   friday_wallpaper_show
   # FRIDAY Material's palette follows (it takes a few seconds, so not waited for).
   if [ -n "$f" ] && [ "$(friday_look_desktop)" = material ]; then (friday_material_follow "$f" >/dev/null 2>&1 </dev/null &); fi
+  # FRIDAY Pop's wallpaper layer takes the picture.
+  if [ -n "$f" ] && [ "$(friday_look_desktop)" = pop ]; then (friday_pop_wallpaper_set "$f" >/dev/null 2>&1 </dev/null &); fi
   shell_window_look
   [ -z "$f" ] || friday_cue wallpaper
   if [ -n "$f" ]; then echo "Wallpaper: $f${accent:+ (accent $accent)}"; else echo "FRIDAY no longer sets a wallpaper."; fi
@@ -1373,7 +1687,7 @@ friday_check() {
     if [ -z "$miss" ]; then okl "hotkeys: Super+Y, Super+Alt+Y and Super+Ctrl+Y are bound"
     else prob "hotkeys: not bound: ${miss% }" "friday keys update, then sign in again"; fi
   fi
-  if pgrep -f 'quickshell.*friday/(shell|material)' >/dev/null 2>&1; then okl "shell is running"
+  if pgrep -f 'quickshell.*friday/(shell|material|pop)' >/dev/null 2>&1; then okl "shell is running"
   else prob "FRIDAY Shell is not running" "friday shell start"; fi
   if command -v notify-send >/dev/null 2>&1; then okl "notifications: notify-send is installed"
   else prob "notifications: notify-send is missing" "sudo pacman -S libnotify"; fi
@@ -1621,7 +1935,7 @@ friday_doctor() {
   # notification tools.
   local pkgs=(fuzzel libnotify jq)
   # FRIDAY Shell: running, or set to start with Hyprland but not up.
-  if pgrep -f 'quickshell.*friday/(shell|material)' >/dev/null 2>&1; then
+  if pgrep -f 'quickshell.*friday/(shell|material|pop)' >/dev/null 2>&1; then
     ok "FRIDAY Shell is running"
     pkgs=(quickshell ttf-jetbrains-mono-nerd noto-fonts "${pkgs[@]}")
   elif grep -rqs 'friday shell' "${XDG_CONFIG_HOME:-$HOME/.config}/hypr"; then
@@ -1655,6 +1969,14 @@ friday_doctor() {
     else warn "FRIDAY Material: no icon theme (Papirus or Adwaita) is installed, so icons show as missing" "sudo pacman -S papirus-icon-theme"; fi
     if command -v matugen >/dev/null 2>&1; then ok "FRIDAY Material: matugen is installed (the wallpaper's colours)"
     else warn "FRIDAY Material: matugen is not installed, so the colours do not follow the wallpaper" "sudo pacman -S matugen"; fi
+  fi
+  # FRIDAY Pop: hyprlock is its only lock screen, and it draws its icons from the Material Symbols font.
+  if [ "$(friday_look_desktop)" = pop ]; then
+    ok "desktop look: FRIDAY Pop (friday look desktop friday goes back)"
+    if command -v hyprlock >/dev/null 2>&1; then ok "FRIDAY Pop: hyprlock is installed (friday lock)"
+    else bad "FRIDAY Pop: hyprlock is not installed (nothing would lock the screen)" "sudo pacman -S hyprlock"; fi
+    if fc-list 2>/dev/null | grep -qi "Material Symbols"; then ok "FRIDAY Pop: the Material Symbols font is installed"
+    else warn "FRIDAY Pop: the Material Symbols font is not installed, so its icons show as letters" "sudo pacman -S ttf-material-symbols-variable"; fi
   fi
   local tool
   for tool in friday-ctl fuzzel notify-send jq; do
@@ -7718,6 +8040,8 @@ obscura-reader|With friday obscura installed, web pages are read by it (about 30
 wallpaper-fade|A new wallpaper fades in over the old one (FRIDAY Shell; none with motion off)
 bar-resources|FRIDAY Shell's bar shows how much CPU and memory are in use (warning colour when either runs hot)
 desktop-pet|FRIDAY Shell's desktop pet in the bottom-right corner (friday shell pet picks which)
+pop-look|FRIDAY Pop, a third desktop look you can switch to (friday look desktop pop; keycap blocks and phone panels, FRIDAY Shell stays the default, and off: the command refuses and FRIDAY Shell runs)
+wallpaper-packs|friday wallpaper pack add (anime, girl or manga) and friday look pop wallpapers fetch download pictures that belong to their artists, from a pinned GitHub commit, checked against pinned checksums, onto this computer only (off until you turn it on; a person at a terminal only)
 material-look|FRIDAY Material, a second desktop look you can switch to (friday look desktop material; FRIDAY Shell stays the default, and off: the command refuses and FRIDAY Shell runs)
 quick-transforms|A selection that is a JWT, a timestamp, a colour, base64, JSON, a cron line or percent-encoded text is decoded on your computer with no model (a quick action in friday ask --selection)
 offline-translate|Translate a selection or text on your computer with Argos Translate, if you installed it (friday translate); nothing is sent and FRIDAY bundles no models
@@ -8038,11 +8362,11 @@ FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-
 FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer decision-cards suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
 
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, confidence-gate, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, calendar-google, calendar-microsoft, contacts, reflexes, morning-digest, reflex-proposals, modes, notes-integration, subscription-list, break-nudge, slack-reads, discord-reads, telegram-bridge, pet-etiquette, pet-approvals and first-send-preview, pet-living, pet-drop, recall-meaning, pet-ring, pet-progress, pet-bubble also need their own flag file.
+# What the Features list shows: wallpaper-packs, self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, confidence-gate, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, calendar-google, calendar-microsoft, contacts, reflexes, morning-digest, reflex-proposals, modes, notes-integration, subscription-list, break-nudge, slack-reads, discord-reads, telegram-bridge, pet-etiquette, pet-approvals and first-send-preview, pet-living, pet-drop, recall-meaning, pet-ring, pet-progress, pet-bubble also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview|wallpaper-packs) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -8096,7 +8420,7 @@ friday_auto_disable_notices() {
         (( runs >= 5 && failed * 5 >= runs * 3 )) || continue
         (( prev_failed > prev_runs )) && prev_failed=$prev_runs
         (( prev_runs == 0 || prev_failed * 5 < prev_runs )) || continue
-        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
+        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview|wallpaper-packs) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
         mkdir -p "$(dirname "$off_file")"
         ( umask 077
           [ ! -s "$off_file" ] || [ -z "$(tail -c1 "$off_file")" ] || printf '\n' >>"$off_file"
@@ -8129,18 +8453,18 @@ friday_feature_set() {
   cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
   case "$state" in
     on)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview|wallpaper-packs) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
       [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; } ;;
     off)
       case "$name" in
-        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview)
+        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview|wallpaper-packs)
           rm -f "$cfg/$name" ;;
         *)
           mkdir -p "$(dirname "$f")"
           if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
       esac ;;
     disabled)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview) rm -f "$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview|wallpaper-packs) rm -f "$cfg/$name" ;; esac
       mkdir -p "$(dirname "$f")"
       if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
   esac
@@ -12033,11 +12357,13 @@ In three to five short lines say what you would look at, what you might change (
     done
     ;;
   look)
-    # `friday look desktop [friday|material|status]`: which desktop look runs.
+    # `friday look desktop [friday|material|pop|status]`: which desktop look runs;
+    # `friday look pop wallpapers fetch`: FRIDAY Pop's own default wallpaper.
     shift
     case "${1:-}" in
       desktop) friday_look_desktop_cmd "${2:-status}" ;;
-      *) echo "Usage: friday look desktop [friday|material|status]" >&2; exit 2 ;;
+      pop) friday_pop_look "${2:-}" "${3:-}" ;;
+      *) echo "Usage: friday look desktop [friday|material|pop|status] | friday look pop wallpapers fetch" >&2; exit 2 ;;
     esac
     ;;
   shell)
@@ -12048,7 +12374,16 @@ In three to five short lines say what you would look at, what you might change (
     [ -f "$dir/shell.qml" ] || dir="$FRIDAY_SHARE_DIR/shell"
     # With FRIDAY Material chosen (friday look desktop material) every `friday shell`
     # command talks to it; if it can't run here, FRIDAY Shell comes up instead.
-    mat=""
+    mat="" pop=""
+    if [ "$(friday_look_desktop)" = pop ]; then
+      pdir="$(friday_pop_dir)"
+      if [ -f "$pdir/shell.qml" ] && friday_feature_on pop-look && command -v quickshell >/dev/null 2>&1 && command -v hyprlock >/dev/null 2>&1; then
+        dir="$pdir"; pop=1
+        case "${1:-start}" in start | restart) friday_pop_env "$dir" ;; esac
+      else
+        echo "friday: FRIDAY Pop is chosen but can't run here; using FRIDAY Shell (friday look desktop friday makes it the choice)" >&2
+      fi
+    fi
     if [ "$(friday_look_desktop)" = material ]; then
       mdir="$(friday_material_dir)"
       if [ -f "$mdir/shell.qml" ] && friday_feature_on material-look && command -v quickshell >/dev/null 2>&1 && command -v hyprlock >/dev/null 2>&1; then
@@ -12298,13 +12633,13 @@ In three to five short lines say what you would look at, what you might change (
       close)   exec quickshell -p "$dir" ipc call shell close ;;
       # "--" first: a value like --screen (the answer card's mode) is an
       # argument, not one of quickshell's options.
-      ipc)     shift; ipc_args=("$@"); [ -z "$mat" ] || friday_material_ipc "$@"
+      ipc)     shift; ipc_args=("$@"); [ -z "$mat" ] || friday_material_ipc "$@"; [ -z "$pop" ] || friday_pop_ipc "$@"
                exec quickshell -p "$dir" ipc call -- "${ipc_args[@]}" ;;
       friday|control|calendar|launcher|session)
                exec quickshell -p "$dir" ipc call shell toggle "$1" ;;
-      overview) ipc_args=(overview toggle); [ -z "$mat" ] || friday_material_ipc "${ipc_args[@]}"
+      overview) ipc_args=(overview toggle); [ -z "$mat" ] || friday_material_ipc "${ipc_args[@]}"; [ -z "$pop" ] || friday_pop_ipc "${ipc_args[@]}"
                exec quickshell -p "$dir" ipc call -- "${ipc_args[@]}" ;;
-      wallpaper) ipc_args=(wallpaper toggle); [ -z "$mat" ] || friday_material_ipc "${ipc_args[@]}"
+      wallpaper) ipc_args=(wallpaper toggle); [ -z "$mat" ] || friday_material_ipc "${ipc_args[@]}"; [ -z "$pop" ] || friday_pop_ipc "${ipc_args[@]}"
                exec quickshell -p "$dir" ipc call -- "${ipc_args[@]}" ;;
       *) echo "Usage: friday shell [start|restart|stop|close|friday|control|calendar|launcher|session|overview|wallpaper|dock [on|off]|shelf [on|off]|system-widget [on|off]|pet [name|off]|autohide|corners|background [on|off]|text-size [1-4]|high-contrast [on|off]|performance [auto|full|low]|reduce-transparency [on|off]|preset [name]|style [name]|palette [name]|ipc <target> <fn> [args]]" >&2; exit 1 ;;
     esac

@@ -1,0 +1,61 @@
+FRIDAY Pop: a vendored copy of Blapples' SekaiPop Quickshell desktop
+
+Upstream   https://github.com/Blapples/SekaiPop
+Commit     da9f4f598d9b28cd3156513c1828feb65e48f1a3
+           ("Merge pull request #184 from masshirodev/fix/settings-lost-on-startup")
+Licence    GPL-3.0 (LICENSE here is upstream's, unchanged)
+Lineage    SekaiPop is adapted from end-4's dots-hyprland (Illogical Impulse). Its README
+           credits pCtrade (the audio visualizers), p3dro (the Discord voice service) and
+           ilyamiro (the equalizer engine, the welcome screen's structure). All are
+           credited in CREDITS.md.
+
+What is here
+  quickshell/   sekaipop/, the shell, kept as it is (the folder, QML ids, file names and
+                the config folder ~/.config/sekaipop are not renamed, so the next
+                upstream merge stays small)
+  hypr/         the parts of its Hyprland config the shell needs to look right:
+                  rules.lua   hypr/hyprland/rules.lua, window rules and the layer rule
+                              that switches the compositor's animation off for the
+                              shell's own surfaces (they pop and swallow by themselves)
+                  look.lua    cut from hypr/hyprland/general.lua: gaps, squircle corners,
+                              blur, shadow, curves and animations (not monitor, gestures,
+                              input, misc, cursor, binds, xwayland, dwindle)
+                FRIDAY's own Hyprland config loads these only while the look is Pop
+                (friday look desktop pop).
+  LICENSE
+  wallpaper-packs/   FRIDAY's own: the third-party manifests (dharmx/walls anime, girl, manga at a
+                pinned commit) and the pin of upstream's default wallpaper that `friday wallpaper
+                pack add` and `friday look pop wallpapers fetch` check downloads against (names and
+                sha256 only, no images). FRIDAY's own wallpapers are not here: they are read from
+                github.com/sreevarshan-xenoz/friday-wallpapers (CC0) when asked
+
+Left out, and why
+  assets/images/default-wallpaper.png   3.0 MB anime fan art, rights unknown. FRIDAY's
+                wallpaper is the default instead; `friday look pop wallpapers fetch`
+                gets upstream's, pinned and checked, onto the person's machine only
+  tests/        1.7 MB test suites; nothing at run time uses them
+  root of the repository:  install.sh, get.sh, install-deps.sh, check-deps.sh (installers
+                that write into the home folder and download programs), plugins.json,
+                docs/, examples/, README.md and its images (screenshots with fan art),
+                hypr/hyprland.lua, hypr/hypridle.conf, hypr/custom/, hypr/hyprland/
+                keybinds.lua, execs.lua, env.lua, variables.lua and scripts, and
+                hypr/sekaipop_overrides.lua (FRIDAY owns the keys, the startup list, the
+                idle times and the monitors)
+  No other image is character art: the images that are here are three small patterns
+  (lcd-mesh.png, lock-dots.png, phone-shadow.png) and the Solar-style icon set under
+  assets/icons (SVG).
+
+Renamed (the text the person sees; ids, file names and the config folder keep upstream's names)
+  The six character-unit themes (ids vs, leoneed, mmj, vbs, wxs, nightcord; colours untouched):
+    Virtual Singer -> Teal       Leo/need -> Blue           MORE MORE JUMP! -> Green
+    Vivid BAD SQUAD -> Pink      Wonderlands x Showtime -> Orange   Nightcord at 25:00 -> Violet
+  "SekaiPop" in shown text -> "FRIDAY Pop"; the welcome title and the lock style text lose "Project
+  SEKAI"; the visualizer styles "Sekai" -> "Keys" and "Pop"; "Sekai Pad" -> "Pad". The full list of
+  edits, file by file, is FRIDAY-CHANGES.txt.
+
+How to bump
+  bash packaging/linux/pop/update-from-upstream.sh <commit>
+  It fetches that commit into a temp folder, copies it the way this folder was made and
+  prints the diff. It changes nothing and is never run in CI. Take an update by hand,
+  redo FRIDAY's changes (FRIDAY-CHANGES.txt), and change the commit above, in its own
+  commit.

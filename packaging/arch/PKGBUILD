@@ -27,7 +27,8 @@ pkgrel=1
 pkgdesc="FRIDAY: press a key, ask about what's on screen or selected, get an answer"
 arch=('x86_64')
 url="https://github.com/sreevarshan-xenoz/project-friday"
-# GPL-3.0-only: FRIDAY Material (packaging/linux/material, ii-p3drovfx's desktop), licence beside it.
+# GPL-3.0-only: FRIDAY Material (packaging/linux/material, ii-p3drovfx's desktop) and FRIDAY Pop (packaging/linux/pop,
+# Blapples' SekaiPop), licences beside them.
 license=('AGPL-3.0-only' 'GPL-3.0-only')
 depends=('gcc-libs' 'glibc' 'openssl' 'bash' 'curl' 'jq' 'python' 'fuzzel' 'libnotify' 'wl-clipboard' 'hicolor-icon-theme')
 makedepends=('cargo' 'git')
@@ -60,7 +61,7 @@ optdepends=(
   'arch-wiki-lite: answers from the Arch wiki on this computer, offline too'
   'tealdeer: answers from tldr pages on this computer (after tldr --update)'
   'sound-theme-freedesktop: the sound before FRIDAY listens for a spoken run or cancel'
-  'qt6-5compat: FRIDAY Material (friday look desktop material; also needs quickshell on Hyprland)'
+  'qt6-5compat: FRIDAY Material and FRIDAY Pop (friday look desktop material|pop; also needs quickshell on Hyprland)'
   'qt6-multimedia: FRIDAY Material, sounds and video'
   'qt6-positioning: FRIDAY Material, location (weather, once you turn weather on)'
   'qt6-svg: FRIDAY Material, icons'
@@ -186,6 +187,12 @@ package() {
   cp -a "$lin/material/." "$pkgdir/usr/share/friday/material/"
   rm -f "$pkgdir/usr/share/friday/material/update-from-upstream.sh"
   install -Dm644 "$lin/material/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/material-GPL-3.0"
+  # FRIDAY Pop (Blapples' SekaiPop, run by `friday look desktop pop`), and the manifests of the wallpaper
+  # packs `friday wallpaper pack add` checks its downloads against (names and checksums, no pictures).
+  install -d "$pkgdir/usr/share/friday/pop"
+  cp -a "$lin/pop/." "$pkgdir/usr/share/friday/pop/"
+  rm -f "$pkgdir/usr/share/friday/pop/update-from-upstream.sh"
+  install -Dm644 "$lin/pop/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/pop-GPL-3.0"
   # The key FRIDAY releases are signed with, for pacman's [friday] repo.
   install -Dm644 "$lin/whats-new" -t "$pkgdir/usr/share/friday"
   install -Dm644 packaging/arch/friday-signing-key.asc packaging/arch/friday-signing-key.fpr \

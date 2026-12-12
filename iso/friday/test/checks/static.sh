@@ -723,13 +723,13 @@ contains "and declares its licence" "$(cat "$REPO_ROOT/packaging/arch/PKGBUILD")
 # desktop (friday-link/sync.sh writes them), nothing from either desktop imported, and FRIDAY's own
 # singletons (the same names in both) not shadowed by a second definition.
 LINK="$REPO_ROOT/packaging/linux/friday-link"
-expect "the FRIDAY link: FRIDAY Shell's and FRIDAY Material's copies equal friday-link/ (bash friday-link/sync.sh)" bash "$LINK/sync.sh" --check
+expect "the FRIDAY link: FRIDAY Shell's, Material's and Pop's copies equal friday-link/ (bash friday-link/sync.sh)" bash "$LINK/sync.sh" --check
 if grep -qE '^import (qs|"\.\./)' "$LINK"/*.qml; then fail "friday-link imports from a desktop (it must need only Qt, Quickshell and its Io, Wayland and Pipewire modules)"
 else pass "friday-link imports nothing from either desktop"; fi
 for t in answer ring captions tour shell notifications; do
-  n=$(grep -rhE "^\s*target: \"$t\"" "$REPO_ROOT/packaging/linux/shell" "$MQS" --include='*.qml' | wc -l)
-  if (( n == 2 )); then pass "IPC target $t is defined once per desktop (in its copy of the link)"
-  else fail "IPC target $t is defined $n times across the two desktops (want 2: one link copy each)"; fi
+  n=$(grep -rhE "^\s*target: \"$t\"" "$REPO_ROOT/packaging/linux/shell" "$MQS" "$REPO_ROOT/packaging/linux/pop/quickshell" --include='*.qml' | wc -l)
+  if (( n == 3 )); then pass "IPC target $t is defined once per desktop (in its copy of the link)"
+  else fail "IPC target $t is defined $n times across the three desktops (want 3: one link copy each)"; fi
 done
 # The safety hooks in FRIDAY Material: one lock screen, cards of FRIDAY's that no DND hides.
 contains "Material: Session.lock() runs friday lock" "$(cat "$MQS/modules/common/functions/Session.qml")" '["friday", "lock"]'
@@ -830,6 +830,120 @@ if grep -q 'function tourBegin' "$MQS/modules/friday/FridayHost.qml"; then fail 
 contains "Material: the tour card is loaded while the tour runs" "$(cat "$MQS/modules/friday/FridayHost.qml")" 'component: FridayTourCard'
 # Pet, widget and tour files import nothing of FRIDAY Shell's.
 if grep -qE '^import qs\.(common|components|link)$' "$MQS"/modules/friday/Friday{Pet,PetWindow,PetPick,TourCard,DeskWidget}.qml; then fail "Material: a FRIDAY file imports FRIDAY Shell's modules"; else pass "Material: pet, widget and tour card import only Material's modules and the link"; fi
+
+echo "FRIDAY Pop (the vendored SekaiPop desktop, packaging/linux/pop)"
+POP="$REPO_ROOT/packaging/linux/pop"; PQS="$POP/quickshell"
+for f in "$PQS/shell.qml" "$PQS/assets/images/friday.svg" "$PQS/modules/friday/FridayHost.qml" "$PQS/modules/friday/FridayPopWindow.qml" \
+         "$PQS/modules/friday/FridayAnswerCard.qml" "$PQS/modules/friday/FridayCardsWindow.qml" "$PQS/modules/friday/FridayPet.qml" \
+         "$PQS/modules/friday/shaders/petTint.frag.qsb" "$POP/hypr/rules.lua" "$POP/hypr/look.lua" "$POP/LICENSE" "$POP/VENDORED.txt" \
+         "$POP/FRIDAY-CHANGES.txt" "$POP/update-from-upstream.sh" "$POP/wallpaper-packs/anime.manifest" "$POP/wallpaper-packs/girl.manifest" \
+         "$POP/wallpaper-packs/manga.manifest" "$POP/wallpaper-packs/pop-default.pin"; do
+  expect "${f#"$REPO_ROOT"/}" test -s "$f"
+done
+if cmp -s "$REPO_ROOT/packaging/linux/brand/friday.svg" "$PQS/assets/images/friday.svg"; then pass "Pop: its FRIDAY logo is a copy of brand/friday.svg"
+else fail "Pop: assets/images/friday.svg differs from packaging/linux/brand/friday.svg"; fi
+# The artwork that is not ours to ship: no fan-art wallpaper, and no picture over 1 MB at all.
+if [[ -e "$PQS/assets/images/default-wallpaper.png" ]]; then fail "Pop: upstream's default wallpaper (fan art) is in the tree"; else pass "Pop: upstream's fan-art default wallpaper is not in the tree"; fi
+big=$(find "$POP" -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' -o -iname '*.gif' -o -iname '*.svg' -o -iname '*.mp4' -o -iname '*.webm' \) -size +1048576c -print)
+if [[ -z "$big" ]]; then pass "Pop: no picture or video over 1 MB (the images are three small patterns, the logo and the SVG icon set)"
+else fail "Pop: pictures over 1 MB: ${big//$REPO_ROOT\//}"; fi
+pics=$(find "$POP" -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' -o -iname '*.gif' \) -printf '%P\n' | sort | tr '\n' ' ')
+if [[ "$pics" == "quickshell/assets/images/lcd-mesh.png quickshell/assets/images/lock-dots.png quickshell/assets/images/phone-shadow.png " ]]; then pass "Pop: the only bitmaps are the three reviewed patterns"
+else fail "Pop: a bitmap that is not on the reviewed list: $pics"; fi
+# The shell is FRIDAY's: nothing names Omarchy, the unit-theme names and Project SEKAI wording are gone from what is shown.
+if grep -rIqiE 'omarchy' "$POP" --exclude=VENDORED.txt --exclude=FRIDAY-CHANGES.txt 2>/dev/null; then fail "Pop: the word Omarchy is in the tree"; else pass "Pop: the tree does not name Omarchy"; fi
+oldnames=$(grep -rIlE 'Virtual Singer|Leo/need|MORE MORE JUMP|Vivid BAD SQUAD|Wonderlands.?x?.?Showtime|Nightcord at 25' "$POP" --exclude=VENDORED.txt --exclude=FRIDAY-CHANGES.txt 2>/dev/null || true)
+if [[ -z "$oldnames" ]]; then pass "Pop: the six unit-theme names are renamed everywhere"; else fail "Pop: unit-theme names left in ${oldnames//$REPO_ROOT\//}"; fi
+shown=$(grep -rnE '"[^"]*(Project (Sekai|SEKAI)|Sekai Pad|Welcome to Sekai)[^"]*"' "$PQS" --include='*.qml' --include='*.js' 2>/dev/null | grep -vE '^\S+:[0-9]+:\s*//' || true)
+if [[ -z "$shown" ]]; then pass "Pop: no Project SEKAI wording in a string it shows"; else fail "Pop: Project SEKAI wording in a shown string: $shown"; fi
+for t in "Teal" "Blue" "Green" "Pink" "Orange" "Violet"; do
+  grep -q "name: \"$t\"" "$PQS/services/ThemeService.qml" && pass "Pop: theme $t is listed" || fail "Pop: theme $t is not in ThemeService"
+done
+# Secrets and programs: none.
+secret_files=$(find "$POP" \( -name '.env' -o -name '.env.*' -o -name '*.pem' -o -name '*.key' -o -name 'id_rsa*' \) -print)
+if [[ -z "$secret_files" ]]; then pass "Pop has no .env, key or token file"; else fail "secret-looking files in Pop: $secret_files"; fi
+secret_hits=$(grep -rIE '(ghp_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|sk-[A-Za-z0-9]{32}|AIza[0-9A-Za-z_-]{35}|xox[bp]-[0-9A-Za-z-]{10}|-----BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16})' "$POP" 2>/dev/null | cut -d: -f1 | sort -u || true)
+if [[ -z "$secret_hits" ]]; then pass "no key or token text in Pop"; else fail "key or token text in: ${secret_hits//$REPO_ROOT\//}"; fi
+if need python3; then
+  bins=$(python3 -I - "$POP" <<'PY'
+import os, sys
+magics = (b"\x7fELF", b"MZ", b"\xfe\xed\xfa", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\x00asm")
+for root, dirs, files in os.walk(sys.argv[1]):
+    for f in files:
+        p = os.path.join(root, f)
+        if os.path.islink(p):
+            continue
+        with open(p, "rb") as h:
+            head = h.read(4)
+        if head.startswith(magics) or f.endswith((".so", ".exe", ".dll", ".dylib", ".AppImage", ".wasm", ".jar")):
+            print(p)
+PY
+)
+  if [[ -z "$bins" ]]; then pass "Pop ships no binary program (the .qsb files are compiled shaders)"; else fail "binary programs in Pop: ${bins//$REPO_ROOT\//}"; fi
+else skip "binary scan of Pop (no python3)"; fi
+# Every relative QML import and every shell-internal module resolves.
+while IFS=: read -r file imp; do
+  dir=$(dirname "$file"); target=$(sed -E 's/^import "([^"]+)".*/\1/' <<<"$imp")
+  [[ -e "$dir/$target" ]] || fail "Pop: QML import $target missing (from ${file#"$PQS"/})"
+done < <(grep -rHoE '^import "[^"]+"' "$PQS" --include='*.qml')
+while IFS= read -r mod; do
+  [[ -d "$PQS/$(tr . / <<<"${mod#qs.}")" ]] || fail "Pop: QML module $mod has no directory"
+done < <(grep -rhoE '^import qs(\.[A-Za-z0-9_]+)+' "$PQS" --include='*.qml' | awk '{print $2}' | sort -u)
+pass "Pop's internal QML modules resolve"
+# Everything that talks to a web service starts off (the list is in FRIDAY-CHANGES.txt).
+SETQ="$PQS/services/SettingsService.qml"
+for k in net.weather net.lyrics net.wallhaven net.plugins bar.weather bar.discord launcher.webSuggestions updates.shellNotify lock.lyrics lock.fingerprint; do
+  if grep -qE "^\s*\"$k\": false," "$SETQ"; then pass "Pop: $k is off by default"; else fail "Pop: $k is not off by default"; fi
+done
+contains "Pop: weather waits for net.weather" "$(cat "$PQS/services/WeatherSource.qml")" 'SettingsService.flag("net.weather")'
+contains "Pop: lyrics wait for net.lyrics" "$(cat "$PQS/services/LyricsService.qml")" 'SettingsService.flag("net.lyrics")'
+contains "Pop: Wallhaven waits for net.wallhaven" "$(cat "$PQS/services/WallhavenService.qml")" 'SettingsService.flag("net.wallhaven")'
+contains "Pop: plugin lists and installs wait for net.plugins" "$(cat "$PQS/services/PluginRepoService.qml")" 'SettingsService.flag("net.plugins")'
+contains "Pop: the upstream update check asks nothing" "$(cat "$PQS/services/UpdateService.qml")" 'updated with FRIDAY'
+if grep -rqE 'uguu\.se/upload|lens\.google\.com' "$PQS" --include='*.sh' --include='*.qml' --include='*.js'; then fail "Pop: the region picker can still upload a screenshot"; else pass "Pop: nothing uploads a screenshot (Image search is removed)"; fi
+if bash -c "cd /tmp && bash '$PQS/scripts/discordVoice/vencord-companion/install.sh'" >/dev/null 2>&1; then fail "Pop: the Vencord installer ran"; else pass "Pop: the Vencord installer refuses"; fi
+# One lock screen, FRIDAY's; first-run wallpaper FRIDAY's; FRIDAY's cards bypass do-not-disturb.
+contains "Pop: lock() runs friday lock" "$(cat "$PQS/services/LockState.qml")" '["friday", "lock"]'
+contains "Pop: the first-run wallpaper is FRIDAY's" "$(cat "$PQS/shell.qml")" 'FRIDAY_POP_WALLPAPER'
+contains "Pop: FRIDAY's cards are handed over before do-not-disturb is looked at" "$(cat "$PQS/services/NotificationSource.qml")" 'FridayCards.accepts(n)'
+contains "Pop: FridayCards takes critical and button cards from FRIDAY only" "$(cat "$PQS/modules/friday/FridayCards.qml")" 'String(n.appName) === "FRIDAY" && (n.actions.length > 0 || root.isCritical(n))'
+contains "Pop: shell.qml loads FridayHost" "$(cat "$PQS/shell.qml")" 'FridayHost {'
+# The pop-up and swallow motion is Pop's own (SekaiPopup's curves), reused by every FRIDAY card.
+for f in FridayAnswerCard FridayCardsWindow FridayTourCard FridayPanel; do
+  contains "Pop: $f opens and closes through FridayPopWindow" "$(cat "$PQS/modules/friday/$f.qml")" 'FridayPopWindow {'
+done
+contains "Pop: FridayPopWindow pops in with SekaiPopup's curve" "$(cat "$PQS/modules/friday/FridayPopWindow.qml")" 'duration: 340; easing.type: Easing.OutBack; easing.overshoot: 1.3'
+contains "Pop: FridayPopWindow swallows with SekaiPopup's curve" "$(cat "$PQS/modules/friday/FridayPopWindow.qml")" 'duration: 170; easing.type: Easing.InCubic'
+contains "Pop: SekaiPopup still has the curves FridayPopWindow copies" "$(cat "$PQS/modules/sekai/bar/SekaiPopup.qml")" 'easing.overshoot: 1.3'
+if grep -rhoE 'WlrLayershell.namespace: "[^"]+"' "$PQS/modules/friday" | grep -vq '"sekaipop-friday-'; then fail "Pop: a FRIDAY window has a namespace outside sekaipop-friday-* (the no-animation layer rule would miss it)"; else pass "Pop: every FRIDAY window is in the sekaipop-friday-* namespace"; fi
+contains "Pop: the pet steps aside for Etiquette and a fullscreen window" "$(cat "$PQS/modules/friday/FridayPet.qml")" 'present: !Etiquette.hidden && !pet.fullscreen'
+contains "Pop: the pet is loaded only while its switch is on" "$(cat "$PQS/modules/friday/FridayHost.qml")" 'active: FridayPetPick.shown'
+contains "Pop: the pet loads one still frame at rest" "$(cat "$PQS/modules/friday/FridayPet.qml")" 'sourceClipRect: Qt.rect(0, 0, pet.cell, '
+if grep -rqE 'MultiEffect' "$PQS/modules/friday" --include='*.qml'; then fail "Pop: a FRIDAY file uses MultiEffect (the pet's tint is a small shader)"; else pass "Pop: no FRIDAY file uses MultiEffect"; fi
+if grep -qE '^import qs\.(common|components|link)$' "$PQS"/modules/friday/*.qml; then fail "Pop: a FRIDAY file imports FRIDAY Shell's modules"; else pass "Pop: no FRIDAY file imports FRIDAY Shell's modules"; fi
+# The wallpaper packs: pinned, checked, no picture in the repository.
+for m in anime girl manga; do
+  f="$POP/wallpaper-packs/$m.manifest"
+  commit=$(sed -n 's/^# commit: //p' "$f" | head -1); folder=$(sed -n 's/^# folder: //p' "$f" | head -1)
+  if [[ "$commit" =~ ^[0-9a-f]{40}$ && "$folder" == "$m" ]]; then pass "pack $m: pinned to commit ${commit:0:12}"; else fail "pack $m: a bad header (commit '$commit', folder '$folder')"; fi
+  badrows=$(grep -v '^#' "$f" | awk -F'\t' 'NF != 3 || $1 !~ /^[0-9a-f]{64}$/ || $2 !~ /^[0-9]+$/ || $3 !~ /^[A-Za-z0-9][A-Za-z0-9._ +()\047-]*$/ || $3 ~ /\.\./ {print NR}' | head -3 | tr '\n' ' ')
+  if [[ -z "$badrows" ]]; then pass "pack $m: every row is sha256, size and a plain file name ($(grep -vc '^#' "$f") files)"; else fail "pack $m: bad rows $badrows"; fi
+done
+pin="$POP/wallpaper-packs/pop-default.pin"
+if grep -qE '^# url: https://raw\.githubusercontent\.com/Blapples/SekaiPop/[0-9a-f]{40}/' "$pin" && grep -qE '^# sha256: [0-9a-f]{64}$' "$pin"; then pass "Pop's wallpaper pin is a raw url at a commit with a sha256"; else fail "Pop's wallpaper pin is malformed"; fi
+if find "$POP/wallpaper-packs" -type f | grep -vqE '\.(manifest|pin)$'; then fail "Pop: wallpaper-packs holds a file that is not a manifest or a pin"; else pass "Pop: wallpaper-packs holds manifests and a pin only"; fi
+contains "the pack command refuses without a terminal" "$(cat "$REPO_ROOT/packaging/linux/friday")" 'downloading needs a person at a terminal'
+contains "the pack command checks every file against its pinned sha256" "$(cat "$REPO_ROOT/packaging/linux/friday")" 'does not match its pinned checksum: refused and deleted'
+if need luac5.4 || need luac; then
+  LC=$(command -v luac5.4 || command -v luac)
+  for f in "$POP"/hypr/*.lua; do expect "luac -p ${f#"$REPO_ROOT"/}" "$LC" -p "$f"; done
+fi
+contains "the package installs FRIDAY Pop" "$(cat "$REPO_ROOT/packaging/arch/PKGBUILD")" 'usr/share/friday/pop'
+if need qmllint; then
+  # Not gating (a vendored tree this size has warnings of its own): syntax errors among the files FRIDAY wrote.
+  pop_err=$(find "$PQS/modules/friday" -maxdepth 1 -name '*.qml' -exec qmllint {} + 2>&1 | grep -ciE 'syntax error' || true)
+  if [[ "$pop_err" == 0 ]]; then pass "qmllint: no syntax error in FRIDAY's Pop files"; else fail "qmllint: $pop_err syntax errors in FRIDAY's Pop files"; fi
+else skip "qmllint of FRIDAY Pop (no qmllint)"; fi
 
 echo "FRIDAY Shell is the default desktop"
 FSH="$REPO_ROOT/packaging/linux/shell"

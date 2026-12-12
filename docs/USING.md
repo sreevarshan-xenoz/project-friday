@@ -537,7 +537,7 @@ When a coding agent FRIDAY runs for you stops to wait for your OK, a small "!" s
 
 Off by default (`friday feature pet-etiquette on`). With it on, the pet hides and stops all its timers while a window is full screen on its monitor (Hyprland; it listens for the event, it never polls), and comes back when full screen ends. It also hides while a call app (Zoom, Teams, Discord, Slack, Signal, Telegram, Skype, Webex) is listening on your microphone, so a voice-only call is covered as well as a camera or screen share; this reads only the stream's program name, in memory, against that short list. A call in a browser tab is not seen unless the browser also shares video: use `friday quiet` (Super+Alt+Z) for those.
 
-In private mode the pet is inert: a still, dimmed pose (eyes closed where its sheet has that frame) with a small lock. It refuses a dropped file with one line, asks nothing, speaks nothing, and writes nothing to its journal. A click opens a two-item menu, Private off and Panic, which run `friday private off` and `friday panic`. FRIDAY Material and FRIDAY Pop, when they merge, read the same two things (`Config.petEtiquette`, `Friday.privateMode`) and the pet's `away` and `priv` flags; their own pet drawing needs the same stop-the-timers rule.
+In private mode the pet is inert: a still, dimmed pose (eyes closed where its sheet has that frame) with a small lock. It refuses a dropped file with one line, asks nothing, speaks nothing, and writes nothing to its journal. A click opens a two-item menu, Private off and Panic, which run `friday private off` and `friday panic`. FRIDAY Material and FRIDAY Pop read the same two things (`Config.petEtiquette`, `Friday.privateMode`) and the pet's `away` and `priv` flags; their own pet drawing needs the same stop-the-timers rule.
 
 ### The pet holds a waiting approval (opt-in)
 
@@ -632,6 +632,12 @@ springing or pulsing; `friday.nomotion` on the installer's boot line keeps its
 waiting screen still too.
 In the aperture look the answer card and the drawers unfold from the ring at the top centre in a short scale and fade; `friday feature card-unfold off` keeps their plain motion.
 In the aperture bar's workspace ring (Hyprland), Shift+click a blade sends the window in front to that workspace and stays where you are; Ctrl+Shift+click sends it and goes with it. Hover the ring for the reminder. `friday feature blade-move off` keeps a click to plain switching.
+
+## FRIDAY Pop and the wallpaper packs (optional, Linux, Hyprland)
+
+`friday look desktop pop` switches to FRIDAY Pop, a copy of Blapples' [SekaiPop](https://github.com/Blapples/SekaiPop) Quickshell desktop (GPL-3.0): keycap blocks, a phone-shaped quick panel and settings, an equalizer, an edit-desktop mode. `friday look desktop friday` (or `material`) goes back; FRIDAY Shell stays the default and the choice is kept across restarts. `friday feature pop-look off` makes the command refuse. FRIDAY runs inside it: the ask box and answer card (with Copy, Type it, Follow up, That was wrong), approval cards, the listening ring, captions, the tour, a FRIDAY key on its bar that shows private mode and panic, an "Ask FRIDAY" row in its launcher, and the desktop pet (the same pet as FRIDAY Material's, in its own small window; it does not have the newer pet features of FRIDAY Shell: waiting approvals, drops, progress, the ring menu, the bubble and the growing pet). `friday lock` is the only lock screen (its own never engages; it needs hyprlock). Everything that talks to a web service starts off (weather, lyrics, Wallhaven, plugin lists, Discord voice, web suggestions, the update check); each is under its Settings > General > Network switch.
+
+Its own default wallpaper is fan art and is not shipped; it starts on FRIDAY's wallpaper. `friday look pop wallpapers fetch` downloads upstream's (pinned to a commit and checked against a sha256, onto this computer only). `friday wallpaper pack list|add|remove` and `friday wallpaper get <pack>/<name>` download FRIDAY's own CC0 wallpapers, or (anime, girl, manga) pictures that belong to their artists from a pinned commit; each file is checked against a sha256 and nothing is fetched until you turn `wallpaper-packs` on (`friday feature wallpaper-packs on`) and ask at a terminal.
 
 ## Wallpaper engines
 

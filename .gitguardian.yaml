@@ -1,6 +1,7 @@
-# The Material desktop look is third-party code copied as-is (packaging/linux/material/VENDORED.txt):
+# The Material and Pop desktop looks are third-party code copied as-is (VENDORED.txt in each folder):
 # its sample inputs and placeholder keys are upstream's, not FRIDAY's secrets.
 version: 2
 secret:
   ignored_paths:
     - packaging/linux/material/**
+    - packaging/linux/pop/**

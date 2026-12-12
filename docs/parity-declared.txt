@@ -71,6 +71,8 @@ look-in not on Windows yet
 machine-facts not on Windows yet
 mail-integration not on Windows yet (read-only IMAP, local triage, reply drafts and the `friday mail` commands are Linux CLI only; the Rust code is portable but the keychain and the tray UI are not wired)
 material-look Linux only: FRIDAY Material is a Quickshell desktop look, there is no Windows version
+pop-look Linux only: FRIDAY Pop is a Quickshell desktop look, there is no Windows version
+wallpaper-packs Linux only: the wallpaper pack and Pop wallpaper downloads are `friday` CLI commands for a terminal
 mcp-import not on Windows yet
 meeting-heads-up not on Windows yet
 meeting-notes not on Windows yet

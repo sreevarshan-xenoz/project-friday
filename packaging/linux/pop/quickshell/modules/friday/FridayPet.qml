@@ -1,0 +1,605 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import Quickshell.Services.UPower
+import Quickshell.Wayland
+import qs
+import qs.services
+import qs.modules.common
+import qs.modules.common.widgets
+import qs.modules.friday.link
+
+// The desktop pet in FRIDAY Pop: FRIDAY Shell's desktop/Pet.qml with Pop's colours
+// (FridayTheme) and the same behaviour, switches and sprite sheets (shell.json "pet":
+// "cookie" and the others; "off" hides it; switch: desktop-pet; the pet-life, pet-agents,
+// pet-reactions, pet-tint switches work as there). Loaded by FridayHost only while it is on,
+// so it costs nothing otherwise. A small creature in the bottom-right corner that shows what
+// FRIDAY is doing: it thinks while FRIDAY works and cheers when an answer is ready. A click
+// opens the ask box; a file dropped on it is asked about. FRIDAY's own characters, animated
+// once with Google Flow.
+//
+// With the pet-life switch on it also lives: `friday-ctl pet` keeps its mood, its little
+// project (stones by the pet) and its family (the first pet is a random egg; a new egg comes
+// as a gift after weeks of good care). Stroking it (move the pointer back and forth over it)
+// pets it, a right click pokes it, and its bubbles (a few a day by mood and bond) are
+// dismissed by a click. Nothing runs while it is quiet.
+//
+// Light by design (the same as in FRIDAY Material): between moves it shows one still 160 px
+// frame (a clipped load: the sheet is not kept); a move is a six-second sprite sheet at 8
+// frames a second (a breath about once a minute at rest) that is loaded for the move and let
+// go after it. While it is hidden (a screen share, do-not-disturb, a fullscreen window) or the
+// screen has been idle for two minutes, its timers stop and nothing is loaded. The tint is a
+// few-line shader (shaders/petTint.frag), not QtQuick.Effects' big one. It is drawn in the
+// small window of FridayPetWindow.qml: this shell has no full-screen click-through layer to
+// borrow, and a window of the pet's own size costs far less than one the size of the screen.
+Item {
+  id: pet
+
+  // Set by the host: the screen's name (for a bottom bar's height), whether a
+  // fullscreen window is up there, and how far in from the window's right and bottom
+  // edge the pet sits (the host's window is the whole screen, or only the pet's box).
+  property string screenName: ""
+  property bool fullscreen: false
+  property real insetRight: 0
+  property real insetBottom: 0
+  // Where the pet should sit: the gap and a bottom bar's height are left clear.
+  readonly property real marginRight: 5 + 8
+  readonly property real marginBottom: 5 + 8 + pet.bottomBar
+  // Room above and left of the pet for a bubble and the stones.
+  readonly property real boxWidth: size + 330
+  readonly property real boxHeight: size + 140
+  // What takes the pointer: the pet's square, its bubble and its den while they show.
+  readonly property var maskHit: pet.present ? hit : null
+  readonly property var maskBubble: pet.present ? (bubble.visible ? bubble : hit) : null
+  readonly property var maskDen: pet.present ? (denCard.visible ? denCard : hit) : null
+
+  // Each state is a sheet of 48 square 160 px frames, 8 to a row, in
+  // pets/<name>/<state>.png: idle (breathe and blink), think, happy.
+  readonly property int frames: 48
+  readonly property int cell: 160
+  readonly property int size: 112
+  // The family's active pet when it has a life, else shell.json's pick.
+  property string lifeSpecies: ""
+  property bool egg: false
+  property string line: ""
+  property int stones: 0
+  // The stones as shown: after a long absence they are placed one by one
+  // (the return ritual) before the pet says anything.
+  property int shown: 0
+  // The den (middle click): a shelf of everyone, open on purpose.
+  property bool denOpen: false
+  property var denData: []
+  // A rare sibling visit: its still pose beside the pet for a while.
+  property string visitor: ""
+  property var ritualSteps: []
+  property string pendingLine: ""
+  property string mood: "calm"
+  property double hatchAt: 0
+  property bool hatchHold: false
+  // Its own tempo (percent of normal) and bubble patience, from the engine.
+  property int tempo: 100
+  property int persist: 7000
+  readonly property var debut: ({ cookie: "…oh. hello.", ferro: "online.", iris: "so bright!", bolt: "ready!", kiri: "mm. hi.", nox: "…too bright." })
+  readonly property bool lives: FridayFeatures.on("pet-life")
+  // A pet you added is shown as picked, its sheets from your data folder
+  // (friday shell pet add); FRIDAY's own come with the shell.
+  readonly property bool custom: FridayPetPick.pet !== "off" && !FridayPetPick.builtIn.includes(FridayPetPick.pet)
+  readonly property string species: custom ? FridayPetPick.pet : (lives && lifeSpecies !== "" ? lifeSpecies : FridayPetPick.pet)
+  readonly property string dir: custom ? "file://" + FridayPetPick.dataDir + "/pets/" + species + "/" : FridayPetPick.builtInDir + species + "/"
+
+  // What it plays: "think" while FRIDAY works, "happy" once when an answer
+  // comes, "idle" now and then, else nothing (a still frame).
+  property string move: Friday.working ? "think" : ""
+  property bool cheered: true
+
+  // Steps aside during a screen share, a camera, do-not-disturb and `friday quiet`
+  // (the link's Etiquette: the first of FRIDAY's extras in this look that it holds
+  // back) and while a fullscreen window is up. Hidden, it draws and ticks nothing.
+  readonly property bool present: !Etiquette.hidden && !pet.fullscreen
+  visible: pet.present
+  // Two minutes without input (a screen left alone, locked or off): it stops moving.
+  // Idle inhibitors (a video playing) count as input.
+  readonly property bool calm: pet.present && !stillMonitor.isIdle
+  IdleMonitor {
+    id: stillMonitor
+    timeout: 120
+    enabled: pet.present
+  }
+  // A move that could not play (hidden or idle) is dropped, except FRIDAY thinking.
+  onCalmChanged: if (!pet.calm && pet.move !== "think") pet.move = ""
+
+  // A bottom bar's height is left clear; a side or top bar does not touch the corner.
+  readonly property real bottomBar: BarPositionService.position === "bottom" ? BarPositionService.thickness + 14 : 0
+  implicitWidth: boxWidth
+  implicitHeight: boxHeight
+
+  Connections {
+    target: Friday
+    function onWorkingChanged() {
+      if (Friday.working) { pet.cheered = false; pet.move = "think"; }
+      else if (!pet.cheered && !Friday.lastFailed) { pet.cheered = true; pet.move = "happy"; pet.life(["touch", "ask"]); }
+      else pet.move = "";
+    }
+  }
+
+  // Coding agents FRIDAY runs (switch: pet-agents): a run waiting for your
+  // OK shows a badge and says so; a run that ends says so once. Two small
+  // files the daemon keeps beside its state, watched (no polling).
+  readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/friday"
+  readonly property bool watchesAgents: FridayFeatures.on("pet-agents")
+  property string waitingAgent: ""
+  property bool doneSeen: false
+  onWaitingAgentChanged: {
+    if (pet.waitingAgent !== "" && !pet.egg) { pet.line = pet.waitingAgent + " is waiting for you"; bubbleHide.restart(); }
+  }
+  FileView {
+    path: pet.stateDir + "/agents-waiting"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: pet.waitingAgent = pet.watchesAgents ? text().split("\n")[0].trim() : ""
+    onLoadFailed: pet.waitingAgent = ""
+  }
+  FileView {
+    path: pet.stateDir + "/agents-done"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      // The file is there from an earlier run: only a change after the shell
+      // started is news.
+      if (!pet.doneSeen) { pet.doneSeen = true; return; }
+      const l = text().split("\n");
+      if (!pet.watchesAgents || pet.egg || l[0].trim() === "") return;
+      if (l[1] && l[1].trim() === "done") pet.say(l[0].trim() + " is done");
+      else { pet.line = l[0].trim() + " stopped"; bubbleHide.restart(); }
+    }
+    onLoadFailed: pet.doneSeen = true
+  }
+
+  // Ask the life engine (a few milliseconds, no model) and show the answer.
+  function life(args) {
+    if (!pet.lives) return;
+    lifeCmd.command = ["friday-ctl", "pet"].concat(args);
+    lifeCmd.running = true;
+  }
+  function say(text) { pet.line = text; bubbleHide.restart(); if (!pet.egg) pet.move = "happy"; }
+  // The ritual: from where the project was to where it is (a finished
+  // project wraps to a new one), at most a dozen steps, about three seconds.
+  function startRitual(l) {
+    const steps = [];
+    if (l.returned && !pet.egg) {
+      let n = l.from_stones;
+      if (l.finished > l.from_finished) { while (n < 12) steps.push(++n); n = 0; }
+      while (n < l.stones) steps.push(++n);
+    }
+    pet.ritualSteps = steps.slice(-12);
+    if (pet.ritualSteps.length === 0) { pet.shown = l.stones; return; }
+    pet.shown = l.from_stones;
+    ritual.interval = Math.max(120, Math.min(600, Math.round(3000 / pet.ritualSteps.length)));
+    ritual.start();
+  }
+  function applyLife(j) {
+    if (j.off || !j.active) return;
+    if (j.visit && !pet.egg) { pet.visitor = j.visit; visitEnd.restart(); pet.say(j.visit + " came by."); }
+    pet.lifeSpecies = j.active;
+    const fam = (j.family || []).find(m => m.species === j.active);
+    const wasEgg = pet.egg;
+    pet.egg = !!(fam && fam.egg);
+    // It hatches only while you are there. The ceremony: the egg rocks, then
+    // two and a half seconds of nothing, then the pet and its first word.
+    if (j.hatched && j.hatched === j.active) { pet.hatchHold = true; hatchBeat.restart(); eggSway.start(); }
+    pet.hatchAt = fam ? fam.hatch_at : 0;
+    // The hatching moment: the egg rocks, then the pet says its first word.
+    if (wasEgg && !pet.egg && !pet.hatchHold) { pet.say(pet.debut[pet.species] || "hello."); }
+    if (!j.life) return;
+    pet.stones = j.life.stones;
+    pet.startRitual(j.life);
+    if (j.life.tempo) pet.tempo = j.life.tempo;
+    if (j.life.persist_ms) pet.persist = j.life.persist_ms;
+    pet.mood = j.life.mood;
+    if (j.life.line) { if (ritual.running) pet.pendingLine = j.life.line; else pet.say(j.life.line); }
+    else if (j.life.react === "purr" && pet.move === "") pet.move = "happy";
+    if (j.life.react === "flinch") flinch.start();
+    if (j.gift) { pet.line = "a gift! a new egg."; bubbleHide.restart(); }
+  }
+  Process {
+    id: lifeCmd
+    stdout: StdioCollector {
+      onStreamFinished: { try { pet.applyLife(JSON.parse(text)); } catch (e) {} }
+    }
+  }
+  // On start, then every half hour (it plays missing time forward only
+  // after you were away; otherwise nothing changes).
+  Timer {
+    interval: 1800000
+    repeat: true
+    running: pet.lives
+    triggeredOnStart: true
+    onTriggered: pet.life(["wake"])
+  }
+  Timer {
+    id: ritual
+    repeat: true
+    onTriggered: {
+      if (pet.ritualSteps.length) { pet.shown = pet.ritualSteps[0]; pet.ritualSteps = pet.ritualSteps.slice(1); }
+      if (!pet.ritualSteps.length) {
+        ritual.stop();
+        pet.shown = pet.stones;
+        if (pet.pendingLine !== "") { pet.say(pet.pendingLine); pet.pendingLine = ""; }
+      }
+    }
+  }
+  // Back after being away (ten minutes idle, then any input): ask once.
+  // Event-driven: nothing runs while it is quiet.
+  IdleMonitor {
+    timeout: 600
+    enabled: pet.lives
+    onIsIdleChanged: if (!isIdle) pet.life(["wake"])
+  }
+  // It notices the machine, not you or your content (switch: pet-reactions):
+  // the charger plugged in (a happy hop), unplugged or the network dropped
+  // (a small stir). Events only, never while another move plays, and at most
+  // once in five minutes.
+  property double lastReact: 0
+  function react(move) {
+    if (!pet.lives || !FridayFeatures.on("pet-reactions") || pet.egg || pet.hatchHold || pet.move !== "") return;
+    const now = Date.now();
+    if (now - pet.lastReact < 300000) return;
+    pet.lastReact = now;
+    pet.move = move;
+  }
+  Connections {
+    target: UPower
+    function onOnBatteryChanged() { pet.react(UPower.onBattery ? "idle" : "happy"); }
+  }
+  // (FRIDAY Material's pet also reacts to losing the network; this shell has no network singleton to watch.)
+  Timer {
+    id: hatchBeat
+    interval: 2500
+    onTriggered: { pet.hatchHold = false; pet.say(pet.debut[pet.species] || "hello."); }
+  }
+  Timer { id: visitEnd; interval: 45000; onTriggered: pet.visitor = "" }
+  Process {
+    id: denCmd
+    command: ["friday-ctl", "pet", "den"]
+    stdout: StdioCollector {
+      onStreamFinished: { try { pet.denData = JSON.parse(text); } catch (e) {} }
+    }
+  }
+  function toggleDen() { pet.denOpen = !pet.denOpen; if (pet.denOpen) denCmd.running = true; }
+  Process {
+    id: eggCmd
+    stdout: StdioCollector {
+      onStreamFinished: { pet.life(["wake"]); denCmd.running = true; }
+    }
+  }
+  Process {
+    id: switchCmd
+    stdout: StdioCollector {
+      onStreamFinished: { pet.life(["wake"]); denCmd.running = true; }
+    }
+  }
+  Timer { id: bubbleHide; interval: pet.persist; onTriggered: pet.line = "" }
+  SequentialAnimation {
+    id: flinch
+    NumberAnimation { target: body; property: "x"; to: -6; duration: 50 * FridayTheme.speedScale }
+    NumberAnimation { target: body; property: "x"; to: 6; duration: 50 * FridayTheme.speedScale }
+    NumberAnimation { target: body; property: "x"; to: 0; duration: 50 * FridayTheme.speedScale }
+  }
+
+  // Now and then, when nothing else is on, it breathes and blinks.
+  Timer {
+    interval: 45000
+    repeat: true
+    running: pet.move === "" && FridayTheme.motion && pet.calm
+    onTriggered: pet.move = "idle"
+  }
+
+  // The frame shown, stepped 8 times a second only while a move plays; a
+  // move plays once (think loops while FRIDAY works).
+  property int frame: 0
+  onMoveChanged: frame = 0
+  Timer {
+    interval: Math.round(12500 / pet.tempo)
+    repeat: true
+    running: pet.move !== "" && FridayTheme.motion && pet.calm
+    onTriggered: {
+      if (pet.frame < pet.frames - 1) pet.frame++;
+      else if (pet.move === "think") pet.frame = 0;
+      else pet.move = "";
+    }
+  }
+
+  // The whole sheet, moved under a clip so one frame shows: a step only
+  // moves it, so nothing is decoded or redrawn between steps.
+  Item {
+    id: hit
+    width: pet.size
+    height: pet.size
+    anchors { right: parent.right; bottom: parent.bottom; rightMargin: pet.insetRight; bottomMargin: pet.insetBottom }
+  }
+  Item {
+    id: body
+    width: pet.size
+    height: pet.size
+    anchors { right: hit.right; bottom: hit.bottom }
+    clip: true
+    visible: !pet.egg && !pet.hatchHold
+    // A touch of the theme's accent over the sprite (switch: pet-tint), so
+    // the pet grows up in your rice. One small texture, redrawn only when
+    // the frame steps.
+    layer.enabled: FridayFeatures.on("pet-tint")
+    layer.effect: ShaderEffect {
+      fragmentShader: Qt.resolvedUrl("shaders/petTint.frag.qsb")
+      property color tint: FridayTheme.accent
+      property real amount: 0.14
+    }
+    opacity: Friday.mode === "offline" ? 0.55 : pet.mood === "sleepy" ? 0.8 : 1
+    scale: tap.pressed ? 0.94 : drop.containsDrag ? 1.08 : 1
+    Behavior on scale { NumberAnimation { duration: FridayTheme.fast } }
+    // At rest: only the first idle frame, loaded as a 160 px clip of the sheet (the
+    // texture is one frame, not the sheet). During a move (and not hidden or idle): the
+    // whole sheet for that move, scaled once to the size it is shown at (not kept after).
+    readonly property bool sheetOn: pet.move !== "" && pet.calm && pet.species !== "off" && !pet.egg && !pet.hatchHold
+    Image {
+      visible: !body.sheetOn
+      source: pet.species === "off" || pet.egg || pet.hatchHold || !pet.present ? "" : pet.dir + "idle.png"
+      sourceClipRect: Qt.rect(0, 0, pet.cell, pet.cell)
+      width: pet.size
+      height: pet.size
+      smooth: true
+      mipmap: true
+    }
+    Image {
+      visible: body.sheetOn
+      source: body.sheetOn ? pet.dir + pet.move + ".png" : ""
+      cache: false
+      width: pet.size * 8
+      height: pet.size * pet.frames / 8
+      sourceSize.width: Math.min(pet.cell * 8, Math.ceil(pet.size * 8 * Screen.devicePixelRatio))
+      x: -(pet.frame % 8) * pet.size
+      y: -Math.floor(pet.frame / 8) * pet.size
+      smooth: true
+    }
+  }
+
+  // A run waiting for your OK: a small badge on the pet.
+  Rectangle {
+    visible: pet.waitingAgent !== "" && !pet.egg
+    width: 18
+    height: 18
+    radius: 9
+    anchors { right: hit.right; top: hit.top; margins: 8 }
+    color: FridayTheme.warn
+    Text {
+    font.family: FridayTheme.sans
+      anchors.centerIn: parent
+      text: "!"
+      font.bold: true
+      font.pixelSize: 12
+      color: FridayTheme.bg
+    }
+  }
+
+  // An egg until it hatches: still, drawn here (no sheet to load).
+  Rectangle {
+    visible: pet.egg || pet.hatchHold
+    width: 46
+    height: 60
+    anchors { horizontalCenter: hit.horizontalCenter; bottom: hit.bottom; bottomMargin: 10 }
+    radius: 23
+    color: FridayTheme.accent
+    opacity: 0.85
+    id: eggShape
+    transformOrigin: Item.Bottom
+    // Warms as hatching nears (a binding, no timer).
+    border.width: 2
+    border.color: Qt.rgba(1, 1, 1, Math.max(0, Math.min(0.7, 1 - (pet.hatchAt - Date.now() / 1000) / 259200)))
+    SequentialAnimation on rotation {
+      id: eggSway
+      running: false
+      NumberAnimation { to: -5; duration: 90 * FridayTheme.speedScale }
+      NumberAnimation { to: 5; duration: 90 * FridayTheme.speedScale }
+      NumberAnimation { to: 0; duration: 90 * FridayTheme.speedScale }
+    }
+    Rectangle { x: 12; y: 16; width: 8; height: 8; radius: 4; color: FridayTheme.bg; opacity: 0.5 }
+    Rectangle { x: 26; y: 32; width: 6; height: 6; radius: 3; color: FridayTheme.bg; opacity: 0.5 }
+  }
+
+  // Its little project: one stone per step, a row beside it.
+  Row {
+    visible: pet.shown > 0 && !pet.egg
+    anchors { right: hit.left; bottom: hit.bottom; bottomMargin: 6 }
+    spacing: 2
+    Repeater {
+      model: pet.shown
+      Rectangle { width: 6; height: 6; radius: 3; color: FridayTheme.subtext; opacity: 0.6 }
+    }
+  }
+
+  // The visitor, still: its idle pose, no animation.
+  Item {
+    visible: pet.visitor !== "" && !pet.egg
+    width: 72
+    height: 72
+    clip: true
+    anchors { right: hit.left; rightMargin: 10; bottom: hit.bottom }
+    Image {
+      source: pet.visitor === "" ? "" : FridayPetPick.builtInDir + pet.visitor + "/idle.png"
+      sourceClipRect: Qt.rect(0, 0, pet.cell, pet.cell)
+      width: 72
+      height: 72
+      smooth: true
+      mipmap: true
+    }
+  }
+
+  // The den: everyone on a shelf, as still poses (nothing animates while it
+  // is open, nothing is loaded while it is shut). Click a hatched pet to
+  // bring it out. Middle click on the pet opens and shuts it.
+  Rectangle {
+    id: denCard
+    visible: pet.denOpen
+    anchors { right: hit.right; bottom: hit.top; bottomMargin: bubble.visible ? bubble.height + 8 : 8 }
+    width: denRow.implicitWidth + 24
+    height: denRow.implicitHeight + 20
+    radius: FridayTheme.round(height > 100 ? 18 : height)
+    color: FridayTheme.surface
+    Row {
+      id: denRow
+      anchors.centerIn: parent
+      spacing: 10
+      Repeater {
+        model: pet.denData
+        Column {
+          id: slot
+          required property var modelData
+          spacing: 2
+          opacity: modelData.active ? 1 : 0.85
+          Item {
+            width: 56
+            height: 56
+            clip: true
+            Image {
+              visible: !slot.modelData.egg
+              source: FridayPetPick.builtInDir + slot.modelData.species + "/idle.png"
+              sourceClipRect: Qt.rect(0, 0, pet.cell, pet.cell)
+              width: 56
+              height: 56
+              smooth: true
+              mipmap: true
+            }
+            Rectangle {
+              visible: slot.modelData.egg
+              width: 30
+              height: 40
+              radius: 15
+              anchors.centerIn: parent
+              color: FridayTheme.accent
+              opacity: 0.8
+            }
+            MouseArea {
+              anchors.fill: parent
+              enabled: !slot.modelData.egg && !slot.modelData.active
+              cursorShape: Qt.PointingHandCursor
+              onClicked: { switchCmd.command = ["friday-ctl", "pet", "switch", slot.modelData.species]; switchCmd.running = true; }
+            }
+          }
+          Text {
+    font.family: FridayTheme.sans
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: slot.modelData.egg ? "egg" : slot.modelData.species + (slot.modelData.active ? " •" : "")
+            color: FridayTheme.text
+            font.pixelSize: FridayTheme.fontS
+          }
+          Row {
+            visible: slot.modelData.egg
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: 6
+            Text {
+    font.family: FridayTheme.sans
+              text: slot.modelData.dormant ? "take out" : "later"
+              color: FridayTheme.accent
+              font.pixelSize: FridayTheme.fontS
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: { eggCmd.command = ["friday-ctl", "pet", "egg", slot.modelData.dormant ? "out" : "later", slot.modelData.species]; eggCmd.running = true; }
+              }
+            }
+            Text {
+    font.family: FridayTheme.sans
+              visible: slot.modelData.can_turn
+              text: "turn"
+              color: FridayTheme.accent
+              font.pixelSize: FridayTheme.fontS
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: { eggCmd.command = ["friday-ctl", "pet", "egg", "turn", slot.modelData.species]; eggCmd.running = true; }
+              }
+            }
+          }
+          Text {
+    font.family: FridayTheme.sans
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: !slot.modelData.egg
+            text: slot.modelData.stones + " stones"
+            color: FridayTheme.subtext
+            font.pixelSize: FridayTheme.fontS
+          }
+        }
+      }
+    }
+  }
+
+  // A bubble above it; a click dismisses it (it speaks less after that).
+  Rectangle {
+    id: bubble
+    visible: pet.line !== ""
+    anchors { right: hit.right; bottom: hit.top }
+    width: Math.min(bubbleText.implicitWidth + 20, pet.boxWidth)
+    height: bubbleText.implicitHeight + 14
+    radius: FridayTheme.round(height)
+    color: FridayTheme.surface
+    Text {
+    font.family: FridayTheme.sans
+      id: bubbleText
+      anchors.centerIn: parent
+      text: pet.line
+      color: FridayTheme.text
+      font.pixelSize: FridayTheme.fontS
+    }
+    MouseArea {
+      anchors.fill: parent
+      onClicked: { pet.line = ""; pet.life(["touch", "shush"]); }
+    }
+  }
+
+  // Stroking (pointer moved back and forth over it) pets it; a right click
+  // pokes it; a left click opens the ask box.
+  MouseArea {
+    id: tap
+    anchors.fill: hit
+    hoverEnabled: true
+    acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+    cursorShape: Qt.PointingHandCursor
+    property real lastX: -1
+    property real path: 0
+    property double since: 0
+    property double lastPet: 0
+    onPositionChanged: m => {
+      const now = Date.now();
+      if (now - since > 1500) { path = 0; since = now; }
+      if (lastX >= 0) path += Math.abs(m.x - lastX);
+      lastX = m.x;
+      if (path > 260 && now - lastPet > 20000) {
+        path = 0; lastPet = now;
+        pet.life(["touch", "pet"]);
+        if (pet.egg) eggSway.start();
+      }
+    }
+    onExited: lastX = -1
+    onClicked: m => {
+      if (pet.egg) eggSway.start();
+      if (m.button === Qt.MiddleButton) { pet.toggleDen(); return; }
+      if (m.button === Qt.RightButton) pet.life(["touch", "poke"]);
+      else Quickshell.execDetached(["friday", "ask"]);
+    }
+  }
+
+  // A file dropped on it: ask about that file.
+  DropArea {
+    id: drop
+    anchors.fill: hit
+    keys: ["text/uri-list"]
+    onDropped: d => {
+      const u = d.urls.length ? String(d.urls[0]) : "";
+      if (!u.startsWith("file://")) return;
+      const path = decodeURIComponent(u.slice(7));
+      Quickshell.execDetached(["friday", "ask", "@file \"" + path + "\" What is this, in short?"]);
+      d.acceptProposedAction();
+    }
+  }
+}

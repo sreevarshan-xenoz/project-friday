@@ -4,7 +4,7 @@ import QtQuick
 import Quickshell
 
 // The FRIDAY link: what FRIDAY expects of whichever Quickshell desktop runs it
-// (FRIDAY Shell, FRIDAY Material). This folder is the one definition of that
+// (FRIDAY Shell, FRIDAY Material, FRIDAY Pop). This folder is the one definition of that
 // contract, and it needs nothing from either desktop (only QtQuick, Quickshell
 // and its Io, Wayland and Pipewire modules):
 //   - files it reads: state.json, panic, quiet, friday-say.pid, last-memories,
@@ -19,7 +19,7 @@ import Quickshell
 // What differs between desktops goes through `adapter`, an object the desktop
 // sets once at start-up. Everything on it is optional; a missing one is logged
 // and does nothing:
-//   look                       "friday" | "material"
+//   look                       "friday" | "material" | "pop"
 //   dnd                        bool, do-not-disturb is on
 //   setDnd(on)                 turn it on or off
 //   dismissOne(), dismissAll(), invokeLast()   the newest notification
