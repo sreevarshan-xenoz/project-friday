@@ -111,7 +111,23 @@ pub fn installed_in(root: &Path, pins: &Pins) -> bool {
 }
 
 /// Downloads one pinned file with `curl` and refuses it unless it matches.
+/// One line in `friday sent`: the host and the size.
 fn fetch(pin: &Pin, into: &Path, progress: bool) -> Result<PathBuf, String> {
+    let got = fetch_checked(pin, into, progress);
+    let bytes = std::fs::metadata(into.join(&pin.name))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    crate::sent_log::download(
+        &pin.url,
+        "speaker-labels",
+        bytes,
+        got.is_ok(),
+        crate::sent_log::SETUP,
+    );
+    got
+}
+
+fn fetch_checked(pin: &Pin, into: &Path, progress: bool) -> Result<PathBuf, String> {
     let dest = into.join(&pin.name);
     if progress {
         eprintln!("Downloading {}", pin.name);

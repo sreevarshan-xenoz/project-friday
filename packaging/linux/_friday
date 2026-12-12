@@ -8,7 +8,7 @@ _friday() {
     'goal:Dispatch an autonomous goal'
     'cancel:Cancel the goal FRIDAY is working on'
     'answers:Show past answers'
-    'sent:Show what left this machine for AI providers'
+    'sent:Show what left this machine (AI requests, mail, chat, forge, calendar, downloads)'
     'captions:Live captions of what you hear (on|off|toggle|status)'
     'wake:Say "hey Friday" to ask, hands free (status|on|off)'
     'show:Ring a control in the window in front'
