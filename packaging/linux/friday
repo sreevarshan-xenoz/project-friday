@@ -7021,6 +7021,16 @@ friday_git() {
     -c diff.external= -c protocol.ext.allow=never -c core.hooksPath=/dev/null "$@"
 }
 
+# friday_home_tilde <path>: the path with this home folder written as ~, so the
+# login name in /home/<name> isn't sent to an AI provider with an error's folder.
+friday_home_tilde() {
+  if [ -n "${HOME:-}" ] && [ "$HOME" != / ] && [[ "$1" == "$HOME" || "$1" == "$HOME"/* ]]; then
+    printf '~%s' "${1#"$HOME"}"
+  else
+    printf '%s' "$1"
+  fi
+}
+
 # friday_private_folder <folder>: the private-windows line (a folder: /… or
 # ~/…) that folder is in, or nothing. Commands run there are private.
 friday_private_folder() {
@@ -10902,10 +10912,10 @@ case "${1:-}" in
           private_win="$term_private"
           goal="Explain why this command failed and how to fix it"
           if [ -n "$out" ]; then
-            context=$(printf 'Command: %s\nFolder: %s\nExit code: %s\nOutput:\n%s' "$t_cmd" "$t_cwd" "$t_exit" "$out")
+            context=$(printf 'Command: %s\nFolder: %s\nExit code: %s\nOutput:\n%s' "$t_cmd" "$(friday_home_tilde "$t_cwd")" "$t_exit" "$out")
             [ "${#context}" -le 8000 ] || context="${context: -8000}"
           else
-            goal=$(printf '%s. Command: %s. Folder: %s. Exit code: %s. Its output is in the terminal window shown.' "$goal" "$t_cmd" "$t_cwd" "$t_exit")
+            goal=$(printf '%s. Command: %s. Folder: %s. Exit code: %s. Its output is in the terminal window shown.' "$goal" "$t_cmd" "$(friday_home_tilde "$t_cwd")" "$t_exit")
             use_screen=true; ask_args+=(--screen)
           fi
           explaining_error=true
@@ -10914,7 +10924,7 @@ case "${1:-}" in
           out=$(timeout 3 kitten @ --to "unix:$le_sock" get-text --match "id:$le_id" --extent last_cmd_output 2>/dev/null \
             | tail -n 150 | cut -c1-400 || true)
           goal="Explain why this command failed and how to fix it"
-          context=$(printf 'Command: %s\nFolder: %s\nExit code: %s\nOutput:\n%s' "$le_cmd" "$le_cwd" "$le_exit" "${out:-(no output)}")
+          context=$(printf 'Command: %s\nFolder: %s\nExit code: %s\nOutput:\n%s' "$le_cmd" "$(friday_home_tilde "$le_cwd")" "$le_exit" "${out:-(no output)}")
           # The end matters most (the error is usually last).
           [ "${#context}" -le 8000 ] || context="${context: -8000}"
           explaining_error=true

@@ -2117,6 +2117,12 @@ contains "Super+Y in foot offers to explain the failed command" "$(head -n1 "$W/
 : >"$LOG"; XDG_RUNTIME_DIR="$RUN" PICK="Explain the error from: make test (exit 2)" bash "$F" ask; sleep 0.3
 contains "with no way to read its output, FRIDAY looks at the window" "$(cat "$LOG")" "context screen --yes --ask"
 contains "and the model gets the command and exit code" "$(cat "$LOG")" "Command: make test. Folder: /home/me/app. Exit code: 2."
+# A folder under your home goes as ~: the login name in /home/<name> stays here.
+printf 'done\t%s\t2\t%s\tmake test\n' "$(date +%s)" "$HOME/app" >"$RUN/friday-term/$TERM_SH"
+: >"$LOG"; XDG_RUNTIME_DIR="$RUN" PICK="Explain the error from: make test (exit 2)" bash "$F" ask; sleep 0.3
+contains "a folder under your home is sent as ~" "$(cat "$LOG")" "Command: make test. Folder: ~/app. Exit code: 2."
+if grep -qF "Folder: $HOME" "$LOG"; then fail "the home folder's path went to the model"; else pass "the home folder's path is not sent"; fi
+printf 'done\t%s\t2\t/home/me/app\tmake test\n' "$(date +%s)" >"$RUN/friday-term/$TERM_SH"
 # Your own prompts that bring their own context show with nothing selected.
 mkdir -p "$HOME/.config/friday"
 printf '%s\n' "Summarize @clip" "# a note" "Make this formal" >"$HOME/.config/friday/prompts"
