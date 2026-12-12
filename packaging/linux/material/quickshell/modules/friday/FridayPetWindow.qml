@@ -24,7 +24,8 @@ PanelWindow {
   visible: pet.present
   WlrLayershell.namespace: "friday-pet"
   WlrLayershell.layer: WlrLayer.Top
-  WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+  // Keys (Esc on the drop card) only while the card is open; it opens on a drop, so no focus is taken from what you are typing.
+  WlrLayershell.keyboardFocus: pet.dropOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
   FridayPet {
     id: pet

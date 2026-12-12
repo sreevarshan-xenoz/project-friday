@@ -25,7 +25,8 @@ PanelWindow {
   visible: pet.present
   WlrLayershell.namespace: "sekaipop-friday-pet"
   WlrLayershell.layer: WlrLayer.Top
-  WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+  // Keys (Esc on the drop card) only while the card is open; it opens on a drop, so no focus is taken from what you are typing.
+  WlrLayershell.keyboardFocus: pet.dropOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
   // A fullscreen window on the focused workspace: the pet stops (its timers and sprites) while it is up.
   readonly property var focusedWorkspace: Hyprland.focusedMonitor ? Hyprland.focusedMonitor.activeWorkspace : null
