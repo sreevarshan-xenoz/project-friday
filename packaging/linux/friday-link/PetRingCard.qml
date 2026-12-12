@@ -8,8 +8,10 @@ import Quickshell.Hyprland
 // command it runs: What's on screen (`friday ask --screen`, with its usual consent), Summarise
 // selection (`friday ask --selection`), Quiet the pet for an hour (`friday mute pet --for 1h`),
 // Private on or off (`friday private on|off`), Panic (`friday panic`) and Poke (the pet's own
-// poke, `friday-ctl pet touch poke`, which needs pet-life). Opening the card runs nothing: only
-// a click on a line runs its command, and the card then closes. Esc or a click away closes it.
+// poke, `friday-ctl pet touch poke`, which needs pet-life; this line is there only with
+// pet-bubble on, as in Shell: without it a press of about 0.6 s on the pet pokes). Opening
+// the card runs nothing: only a click on a line runs its command, and the card then closes.
+// Esc or a click away closes it.
 // With the switch off a right click pokes as before. Private mode (which keeps its own two-line
 // menu), panic, a hidden or full-screen pet and a held approval show no ring. No timer and no
 // file read: it exists only while open. The wording and the commands are FRIDAY Shell's (the
@@ -24,6 +26,9 @@ Rectangle {
 
   property bool switchOn: false
   property bool blocked: false
+  // The Poke line: only with pet-bubble on (the pet sets it), as in FRIDAY Shell; without
+  // it a long press on the pet pokes, so the ring does not offer it twice.
+  property bool showPoke: false
   // The window the card lives in, for the click-away grab (Hyprland only).
   property var hostWindow: QsWindow.window
   property color surfaceColor: "#202020"
@@ -47,9 +52,8 @@ Rectangle {
     { id: "selection", label: "Summarise selection", hint: "friday ask --selection" },
     { id: "mute", label: "Quiet the pet for an hour", hint: "friday mute pet --for 1h" },
     { id: "private", label: Friday.privateMode ? "Private off" : "Private on", hint: Friday.privateMode ? "friday private off" : "friday private on" },
-    { id: "panic", label: "Panic", hint: "friday panic" },
-    ring.ringPoke
-  ]
+    { id: "panic", label: "Panic", hint: "friday panic" }
+  ].concat(ring.showPoke ? [ring.ringPoke] : [])
 
   visible: ring.open
   width: 250
