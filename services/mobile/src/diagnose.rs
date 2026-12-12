@@ -349,8 +349,100 @@ fn first_json(reply: &str) -> Option<Value> {
     serde_json::from_str(reply.get(start..=end)?).ok()
 }
 
+/// The person's login name, this computer's name and home folder, as the
+/// commands above print them (`ps aux`, `uname -a`, `hostname`, `whoami`,
+/// journal lines). They are taken out of what the model is shown and put back
+/// in what it answers, here on this computer.
+#[derive(Default)]
+struct Names {
+    user: Option<String>,
+    host: Option<String>,
+    home: Option<String>,
+}
+
+const USER_TOKEN: &str = "<user>";
+const HOST_TOKEN: &str = "<host>";
+
+impl Names {
+    fn here() -> Self {
+        let first = |keys: &[&str]| {
+            keys.iter()
+                .find_map(|k| std::env::var(k).ok())
+                .map(|v| v.trim().to_string())
+        };
+        // Too short or too common a name would turn ordinary words into tokens.
+        let usable = |n: Option<String>| {
+            n.filter(|n| n.len() >= 3 && !["root", "localhost", "friday"].contains(&n.as_str()))
+        };
+        Self {
+            user: usable(first(&["USER", "USERNAME", "LOGNAME"])),
+            host: usable(
+                std::fs::read_to_string("/proc/sys/kernel/hostname")
+                    .ok()
+                    .map(|h| h.trim().to_string())
+                    .or_else(|| first(&["COMPUTERNAME"])),
+            ),
+            home: first(&["HOME", "USERPROFILE"]).filter(|h| h.len() > 1),
+        }
+    }
+
+    /// `text` with the home folder as `~`, the login name as `<user>` and the
+    /// computer's name as `<host>` (whole words only); on Windows also the
+    /// value of the `Registered Owner` line `systeminfo` prints.
+    fn mask(&self, text: &str) -> String {
+        let mut out = match &self.home {
+            Some(h) => replace_word(text, h, "~"),
+            None => text.to_string(),
+        };
+        if let Some(u) = &self.user {
+            out = replace_word(&out, u, USER_TOKEN);
+        }
+        if let Some(h) = &self.host {
+            out = replace_word(&out, h, HOST_TOKEN);
+        }
+        out.lines()
+            .map(|l| match l.split_once(':') {
+                Some((k, _)) if k.trim().starts_with("Registered ") => format!("{k}: <name>"),
+                _ => l.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// `text` with the tokens turned back into the names they stand for.
+    fn unmask(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        if let Some(u) = &self.user {
+            out = out.replace(USER_TOKEN, u);
+        }
+        if let Some(h) = &self.host {
+            out = out.replace(HOST_TOKEN, h);
+        }
+        out
+    }
+}
+
+/// `text` with each whole-word `word` replaced (a word is not part of a longer
+/// run of letters, digits or underscores).
+fn replace_word(text: &str, word: &str, with: &str) -> String {
+    let word_char = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for (i, _) in text.match_indices(word) {
+        let before = text[..i].chars().next_back();
+        let after = text[i + word.len()..].chars().next();
+        if i >= last && !before.is_some_and(word_char) && !after.is_some_and(word_char) {
+            out.push_str(&text[last..i]);
+            out.push_str(with);
+            last = i + word.len();
+        }
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
 /// Runs one allowed command and returns its output, masked and cut short.
-async fn run(cmd: &str, windows: bool) -> String {
+async fn run(cmd: &str, windows: bool, names: &Names) -> String {
     let mut words = cmd.split_whitespace();
     let program = words.next().unwrap_or("");
     let mut command = if windows && (program.contains('-') && !program.starts_with('-')) {
@@ -381,13 +473,14 @@ async fn run(cmd: &str, windows: bool) -> String {
         Err(_) => "(timed out)".into(),
     };
     let (masked, _) = friday_goal_execution::mask_secrets(&out);
-    masked.chars().take(OUTPUT_CHARS).collect()
+    names.mask(&masked).chars().take(OUTPUT_CHARS).collect()
 }
 
 /// Troubleshoots with read-only commands (`system.diagnose`).
 pub struct DiagnoseTool {
     model: std::sync::Arc<dyn LlmStrategyClient>,
     windows: bool,
+    names: Names,
 }
 
 impl DiagnoseTool {
@@ -395,6 +488,7 @@ impl DiagnoseTool {
         Self {
             model,
             windows: cfg!(windows),
+            names: Names::here(),
         }
     }
 }
@@ -455,7 +549,7 @@ impl Tool for DiagnoseTool {
                         skipped.join(", ")
                     ));
                 }
-                return ToolResult::success(out);
+                return ToolResult::success(self.names.unmask(&out));
             }
             let commands: Vec<String> = choice["run"]
                 .as_array()
@@ -469,8 +563,10 @@ impl Tool for DiagnoseTool {
                 return ToolResult::error("couldn't tell what to check");
             }
             for cmd in commands {
-                if read_only(&cmd, self.windows) {
-                    let output = run(&cmd, self.windows).await;
+                // The model may write the tokens it was shown; the command is run as them.
+                let real = self.names.unmask(&cmd);
+                if read_only(&real, self.windows) {
+                    let output = run(&real, self.windows, &self.names).await;
                     notes.push_str(&format!("$ {cmd}\n{output}\n\n"));
                     ran.push(format!("`{cmd}`"));
                 } else {
@@ -532,6 +628,73 @@ mod tests {
         assert!(prompts[1].contains("$ uname -s\nLinux"), "{}", prompts[1]);
         assert!(prompts[1].contains("not run: it isn't on FRIDAY's read-only list"));
         let _ = std::fs::remove_dir("/tmp/friday-diagnose-never");
+    }
+
+    fn names() -> Names {
+        Names {
+            user: Some("zelda".into()),
+            host: Some("castle-7".into()),
+            home: Some("/home/zelda".into()),
+        }
+    }
+
+    #[test]
+    fn names_are_taken_out_of_command_output_and_put_back_in_the_answer() {
+        let n = names();
+        let out = "zelda 1 0.0 /home/zelda/bin/x\nLinux castle-7 6.1 x86_64\nzeldas-ghost castle-77 zelda_2\n";
+        let masked = n.mask(out);
+        assert_eq!(
+            masked,
+            "<user> 1 0.0 ~/bin/x\nLinux <host> 6.1 x86_64\nzeldas-ghost castle-77 zelda_2"
+        );
+        assert_eq!(
+            n.unmask("Check <host> as <user>."),
+            "Check castle-7 as zelda."
+        );
+        // Windows' systeminfo names the registered owner, often a real name.
+        assert_eq!(
+            n.mask("Host Name: castle-7\r\nRegistered Owner:  Zelda Hyrule\r\nOS Name: Windows 11"),
+            "Host Name: <host>\nRegistered Owner: <name>\nOS Name: Windows 11"
+        );
+        // Nothing to take out: nothing changes.
+        assert_eq!(Names::default().mask("zelda castle-7"), "zelda castle-7");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_model_never_sees_this_computers_name_and_the_answer_has_it_back() {
+        let host = std::process::Command::new("uname")
+            .arg("-n")
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap();
+        assert!(!host.is_empty());
+        let model = std::sync::Arc::new(Script(std::sync::Mutex::new((
+            vec![
+                r#"{"run": ["uname -n"]}"#,
+                r#"{"answer": "The computer <host> is fine."}"#,
+            ],
+            vec![],
+        ))));
+        let tool = DiagnoseTool {
+            model: model.clone(),
+            windows: false,
+            names: Names {
+                host: Some(host.clone()),
+                ..Names::default()
+            },
+        };
+        let action = Action::single("is it ok", Capability::Custom(CAPABILITY.into()), "g2");
+        let r = tool
+            .execute(&action, &ExecutionContext::for_goal("g2"))
+            .await;
+        assert!(r.success, "{r:?}");
+        let prompts = &model.0.lock().unwrap().1;
+        let seen = prompts[1].split("$ uname -n\n").nth(1).unwrap();
+        assert!(seen.starts_with("<host>"), "{seen}");
+        assert!(r
+            .output
+            .starts_with(&format!("The computer {host} is fine.")));
     }
 
     #[test]

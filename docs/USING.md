@@ -82,6 +82,15 @@ Some things FRIDAY does itself and sends nowhere: volume, mute, do not disturb,
 battery, timers, opening Wi-Fi settings. The answer says
 "On this computer · nothing was sent".
 
+Under the `instant-answers` switch (with arithmetic and unit conversions) it also
+answers "what time is it" and "what's the date", runs media words through
+`playerctl` ("play", "pause", "play/pause", "next", "skip", "previous", "last track",
+"stop the music") and sets the screen's brightness through `brightnessctl`
+("brightness 40%", "brightness up", "brightness down", in steps of 10 points, never
+below 5%). Without `playerctl` or a running player, or without `brightnessctl`
+or a backlight, the question goes on to the model as before. "undo" puts the
+brightness back. The time follows the shell's 12/24-hour setting.
+
 ## Local AI on a small computer
 
 `friday setup-ai local` picks a model that fits the memory it may use (Light is a quarter of the computer's memory, Balanced half, Most three quarters). The smallest it offers is a Tiny model, Qwen3-0.6B (about 0.6 GB to download, about 1 GB of memory while it answers, text only, Apache-2.0), so a 4 GB computer's Light preset, or a 2 GB computer's Balanced, still answers a little on its own and offline. Tiny models are for short, simple asks: cloud models still answer first while you are online and the Tiny one backs them up, and below 1 GB of budget it still says there is too little memory.
