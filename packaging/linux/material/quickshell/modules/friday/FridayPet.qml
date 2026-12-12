@@ -65,6 +65,15 @@ import qs.modules.friday.link
 // the pet for an hour, Private on or off, Panic, Poke), each run only by a click on its line (opening it runs nothing).
 // A new ask or a good answer clears the mark; a cancel is not a failure. Private mode (its own menu stays), panic, a pet
 // that steps aside and a held approval show neither; with the switch off a right click pokes as before. One card at a time.
+// An anchored ask and hold-to-talk (switch: pet-bubble, opt-in), as in FRIDAY Shell's pet. A plain left click opens the link's
+// PetAskBox, a small box beside the pet with one text field: Enter runs `friday ask "<text>"` (one argument), Esc or a click
+// away closes it and sends nothing. Pressing and holding the pet for about 0.4 s (the pet's one press timer, which exists
+// only while the pointer is down) listens through `friday hold start`; letting go sends the words through `friday hold end`.
+// Every other way out (Esc, the pointer leaving, losing focus, hiding, private mode, panic, full screen, a held approval, the
+// switch going off, the pet going away) also runs `friday hold end`, and `friday hold` stops a recording after 30 s. Without
+// voice set up the hold only says so. With the switch on the ring has a Poke line and the long press talks; with it off, with
+// pet-ring on, a press of about 0.6 s pokes (as in Shell) and the ring has no Poke line. Nothing shows or listens in private
+// mode, after panic, while the pet steps aside or while an approval is held; with the switch off nothing changes.
 Item {
   id: pet
 
@@ -81,13 +90,14 @@ Item {
   // Room above and left of the pet for a bubble and the stones.
   // (The drop card, while it is open, needs more room beside the pet than a bubble.)
   readonly property real boxWidth: approvalCard.open ? Math.max(size + 330, size + approvalCard.gap + approvalCard.width + 16)
-    : dropCard.open ? Math.max(size + 330, size + dropCard.gap + dropCard.width + 16) : size + 330
+    : dropCard.open ? Math.max(size + 330, size + dropCard.gap + dropCard.width + 16)
+    : askBox.open ? Math.max(size + 330, size + askBox.gap + askBox.card.width + 16) : size + 330
   readonly property real boxHeight: approvalCard.open ? Math.max(size + 140, approvalCard.height + 16)
     : dropCard.open ? Math.max(size + 140, dropCard.height + 16)
     : whyCard.open ? Math.max(size + 140, whyCard.height + 16)
     : ringCard.open ? Math.max(size + 140, ringCard.height + 16) : size + 140
-  // A card (drop, approval, why or ring) is open: the pet's window takes keys (Esc) only then.
-  readonly property bool cardOpen: dropCard.open || approvalCard.open || whyCard.open || ringCard.open
+  // A card (drop, approval, why or ring) or the ask box is open: the pet's window takes keys (Esc, typing) only then.
+  readonly property bool cardOpen: dropCard.open || approvalCard.open || whyCard.open || ringCard.open || askBox.open
   // What takes the pointer: the pet's square, its bubble and its den while they show.
   readonly property var maskHit: pet.present ? hit : null
   readonly property var maskBubble: pet.present ? (bubble.visible ? bubble : hit) : null
@@ -96,7 +106,7 @@ Item {
   // opens the other shut, the drop card is refused while a question waits, the menu is private mode only and
   // the parcel is hidden in private mode and while a card or the den is open), so the den's slot carries them
   // all and the hosts' input regions need no new line.
-  readonly property var maskDen: pet.present ? (denCard.visible ? denCard : dropCard.visible ? dropCard : approvalCard.visible ? approvalCard : whyCard.visible ? whyCard : ringCard.visible ? ringCard : privMenu.visible ? privMenu : progress.parcelItem.visible ? progress.parcelItem : hit) : null
+  readonly property var maskDen: pet.present ? (denCard.visible ? denCard : dropCard.visible ? dropCard : approvalCard.visible ? approvalCard : whyCard.visible ? whyCard : ringCard.visible ? ringCard : askBox.card.visible ? askBox.card : privMenu.visible ? privMenu : progress.parcelItem.visible ? progress.parcelItem : hit) : null
 
   // Each state is a sheet of 48 square 160 px frames, 8 to a row, in
   // pets/<name>/<state>.png: idle (breathe and blink), think, happy.
@@ -330,7 +340,7 @@ Item {
       onStreamFinished: { try { pet.denData = JSON.parse(text); } catch (e) {} }
     }
   }
-  function toggleDen() { if (pet.priv || approvalCard.open) return; dropCard.unstage(); ringCard.close(); whyCard.close(); pet.denOpen = !pet.denOpen; if (pet.denOpen) denCmd.running = true; }
+  function toggleDen() { if (pet.priv || approvalCard.open) return; dropCard.unstage(); ringCard.close(); whyCard.close(); askBox.close(); pet.denOpen = !pet.denOpen; if (pet.denOpen) denCmd.running = true; }
   Process {
     id: eggCmd
     stdout: StdioCollector {
@@ -398,7 +408,7 @@ Item {
       property color tint: FridayTheme.accent
       property real amount: 0.14
     }
-    opacity: pet.priv ? 0.55 : Friday.mode === "offline" ? 0.55 : pet.mood === "sleepy" ? 0.8 : 1
+    opacity: pet.priv ? 0.55 : askBox.talking ? 0.6 : Friday.mode === "offline" ? 0.55 : pet.mood === "sleepy" ? 0.8 : 1
     scale: tap.pressed ? 0.94 : drop.containsDrag && !pet.priv ? 1.08 : 1
     Behavior on scale { NumberAnimation { duration: FridayTheme.fast } }
     // At rest: only the first idle frame, loaded as a 160 px clip of the sheet (the
@@ -508,7 +518,7 @@ Item {
     anchors.fill: hit
     switchOn: FridayFeatures.petProgress
     blocked: pet.dropBlocked || approvalCard.holding
-    cardsOpen: pet.denOpen || dropCard.open || whyCard.open || ringCard.open
+    cardsOpen: pet.denOpen || dropCard.open || whyCard.open || ringCard.open || askBox.open
     hovered: tap.containsMouse
     surfaceColor: FridayTheme.surface
     textColor: FridayTheme.text
@@ -701,7 +711,23 @@ Item {
     property real path: 0
     property double since: 0
     property double lastPet: 0
+    // pet-bubble and pet-ring: where a press began, whether it moved, and whether it was
+    // already a long press (a hold or a poke), so its release opens and asks nothing.
+    property real pressX: 0
+    property real pressY: 0
+    property bool moved: false
+    property bool longDone: false
+    // Which press it is, so a late answer never starts a hold for a later one.
+    property int pressSeq: 0
+    onPressed: m => { pressX = m.x; pressY = m.y; moved = false; longDone = false; pressSeq++; }
+    onReleased: askBox.stopTalk()
+    onCanceled: askBox.stopTalk()
+    Keys.onEscapePressed: askBox.stopTalk()
+    Window.onActiveChanged: if (!Window.active) askBox.stopTalk()
     onPositionChanged: m => {
+      if (pressed && Math.abs(m.x - pressX) + Math.abs(m.y - pressY) > 8) moved = true;
+      // A held press that is dragged off the pet ends the hold (no exit event comes while a button is down).
+      if (pressed && (m.x < 0 || m.y < 0 || m.x > width || m.y > height)) askBox.stopTalk();
       const now = Date.now();
       if (now - since > 1500) { path = 0; since = now; }
       if (lastX >= 0) path += Math.abs(m.x - lastX);
@@ -712,18 +738,38 @@ Item {
         if (pet.egg) eggSway.start();
       }
     }
-    onExited: lastX = -1
+    onExited: { lastX = -1; askBox.stopTalk(); }
     onClicked: m => {
       if (pet.priv) { privMenu.toggle(); return; }
       // A question waits: a left click opens its card (nothing is approved by a click).
       if (approvalCard.holding && m.button === Qt.LeftButton) { approvalCard.toggle(m.x); return; }
+      // The release of a long press (a hold or a poke) asks and opens nothing.
+      if (tap.longDone) { tap.longDone = false; return; }
       // A failure's mark: a left click opens its card (pet-ring).
       if (whyCard.markShown && m.button === Qt.LeftButton) { whyCard.toggle(); return; }
       if (pet.egg) eggSway.start();
       if (m.button === Qt.MiddleButton) { pet.toggleDen(); return; }
       // A right click opens the ring with pet-ring on, else pokes as before.
       if (m.button === Qt.RightButton) { if (ringCard.switchOn) ringCard.toggle(); else pet.life(["touch", "poke"]); }
+      // With pet-bubble on a left click opens the ask box (and does nothing while it is blocked); else the usual ask.
+      else if (askBox.switchOn) { if (!askBox.blocked) askBox.toggle(m.x); }
       else Quickshell.execDetached(["friday", "ask"]);
+    }
+  }
+
+  // The long press (pet-bubble, pet-ring): pressed on the pet without moving. With pet-bubble it listens after about
+  // 0.4 s; without it, with pet-ring, it pokes after about 0.6 s (the ring has no Poke line then). It exists only
+  // while the pointer is down and still, and nothing starts in private mode, after panic, while the pet steps aside
+  // or while an approval is held.
+  Timer {
+    id: pressTimer
+    interval: askBox.switchOn ? 400 : 600
+    repeat: false
+    running: (askBox.switchOn ? !askBox.blocked : ringCard.switchOn) && tap.pressed && tap.pressedButtons === Qt.LeftButton && !tap.moved && !pet.dropBlocked && !approvalCard.holding
+    onTriggered: {
+      tap.longDone = true;
+      if (askBox.switchOn) askBox.startTalk(tap.pressSeq);
+      else pet.life(["touch", "poke"]);
     }
   }
 
@@ -767,7 +813,7 @@ Item {
     fontS: FridayTheme.fontS
     cornerRadius: FridayTheme.radius
     anchors { right: hit.left; rightMargin: dropCard.gap; bottom: hit.bottom }
-    onOpenChanged: if (dropCard.open) { pet.denOpen = false; ringCard.close(); whyCard.close(); }
+    onOpenChanged: if (dropCard.open) { pet.denOpen = false; ringCard.close(); whyCard.close(); askBox.close(); }
     onRefused: why => pet.say(why)
   }
 
@@ -789,7 +835,7 @@ Item {
     fontS: FridayTheme.fontS
     cornerRadius: FridayTheme.radius
     anchors { right: hit.left; rightMargin: approvalCard.gap; bottom: hit.bottom }
-    onOpenChanged: if (approvalCard.open) { pet.denOpen = false; ringCard.close(); whyCard.close(); }
+    onOpenChanged: if (approvalCard.open) { pet.denOpen = false; ringCard.close(); whyCard.close(); askBox.close(); }
     onSaid: line => pet.say(line)
   }
 
@@ -811,7 +857,7 @@ Item {
     fontS: FridayTheme.fontS
     cornerRadius: FridayTheme.radius
     anchors { right: hit.left; rightMargin: 12; bottom: hit.bottom }
-    onOpenChanged: if (whyCard.open) { pet.denOpen = false; ringCard.close(); dropCard.unstage(); }
+    onOpenChanged: if (whyCard.open) { pet.denOpen = false; ringCard.close(); dropCard.unstage(); askBox.close(); }
   }
 
   // The right-click ring (switch: pet-ring): the link's PetRingCard, each line one existing command run only by a
@@ -820,6 +866,7 @@ Item {
   PetRingCard {
     id: ringCard
     switchOn: FridayFeatures.petRing
+    showPoke: askBox.switchOn
     blocked: pet.dropBlocked || approvalCard.holding
     surfaceColor: FridayTheme.surface
     textColor: FridayTheme.text
@@ -831,7 +878,32 @@ Item {
     fontS: FridayTheme.fontS
     cornerRadius: FridayTheme.radius
     anchors { right: hit.left; rightMargin: 12; bottom: hit.bottom }
-    onOpenChanged: if (ringCard.open) { pet.denOpen = false; whyCard.close(); dropCard.unstage(); }
+    onOpenChanged: if (ringCard.open) { pet.denOpen = false; whyCard.close(); dropCard.unstage(); askBox.close(); }
     onPoked: pet.life(["touch", "poke"])
+  }
+
+  // The anchored ask and hold-to-talk (switch: pet-bubble). The box, the microphone, `friday voice status`, `friday hold`
+  // and `friday ask` are the link's; the pet hands over the switch, when it must stay shut or silent, and the press it
+  // follows (the long press itself is the pet's one press timer above).
+  PetAskBox {
+    id: askBox
+    anchors.fill: hit
+    switchOn: FridayFeatures.petBubble
+    blocked: pet.dropBlocked || approvalCard.holding
+    pressed: tap.pressed
+    pressSeq: tap.pressSeq
+    moved: tap.moved
+    surfaceColor: FridayTheme.surface
+    textColor: FridayTheme.text
+    subtextColor: FridayTheme.faint
+    accentColor: FridayTheme.accent
+    wellColor: FridayTheme.raised
+    outlineColor: FridayTheme.outline
+    fontFamily: FridayTheme.sans
+    fontS: FridayTheme.fontS
+    cornerRadius: FridayTheme.radius
+    onOpenChanged: if (askBox.open) { pet.denOpen = false; ringCard.close(); whyCard.close(); dropCard.unstage(); }
+    onSaid: line => { pet.line = line; bubbleHide.restart(); }
+    onTalkStarted: tap.forceActiveFocus()
   }
 }

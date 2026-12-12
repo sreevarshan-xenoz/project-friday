@@ -537,4 +537,36 @@ Step 13: the pet's failure mark, why card and right-click ring (pet-ring)
   FridayPetWindow, the fallback, does take keys while a card is open); nothing is drawn in private mode (with or
   without pet-etiquette), after panic, while the pet is hidden or full screen, or while an approval is held.
   Still missing from this pet (FRIDAY Shell's has them): the living pet (baby, sleep, walks, evolve), the
-  anchored ask bubble and hold-to-talk (pet-bubble), and pet-agents' coding-agent count badge.
+  anchored ask bubble and hold-to-talk (pet-bubble), and pet-agents' coding-agent count badge. (The ask bubble
+  and hold-to-talk came in Step 14, which also makes Poke a ring line only with pet-bubble on, as in Shell.)
+
+Step 14: the pet's anchored ask and hold-to-talk (pet-bubble)
+  FRIDAY Shell's pet, with pet-bubble on, opens a small typed-ask box beside it on a click and listens while you
+  hold it. Material's pet has both now, the same words and the same commands. All FRIDAY's own files (nothing
+  vendored):
+  friday-link/PetAskBox.qml       new, the box and the hold. A plain left click opens one text field ("Ask FRIDAY…");
+                     Enter runs `friday ask "<text>"` with the text as ONE argument (a leading dash gets a space;
+                     empty text sends nothing); Esc or a click away closes it and sends nothing. A press that has
+                     lasted the long-press time runs `friday voice status` and, only if voice is on and the same
+                     press is still held and has not moved, `friday hold start` (FRIDAY_HOLD_DELAY=0); letting go,
+                     a cancelled press, Esc, the pointer leaving, losing focus, the pet hidden, private mode, panic,
+                     full screen, a held approval, the switch going off and the pet going away all run
+                     `friday hold end` (once, after the start has returned). `friday hold` itself stops a recording
+                     after 30 s. A still microphone shows while it listens. No timer, no file read.
+  friday-link/PetRingCard.qml     a new `showPoke`: Poke is a ring line only when the pet says so (pet-bubble on).
+  friday-link/FridayFeatures.qml  reads pet-bubble's flag file and the switch (no new switch; it rides the one
+                     re-read timer it already has).
+  modules/friday/FridayPet.qml   the box; the pet's one new Timer, the press timer, which exists only while the
+                     pointer is down on the pet, still and not blocked: 0.4 s starts the hold with pet-bubble;
+                     without it, with pet-ring on, 0.6 s pokes (as in Shell); the release of a long press opens and
+                     asks nothing; the pose is dimmed while listening; the box closes, and is closed by, the den,
+                     the drop, approval, why and ring cards (one at a time) and takes the pointer in the den's
+                     slot; the window takes keys while the box is open (FridayPetWindow's one rule).
+  Unlike what Step 13 says of the cards, the box does get the keys in the corner window: while it is open (or a
+  hold runs) it takes a Hyprland focus grab, which hands the window keyboard focus, so typing and Esc work (checked
+  in the VM).
+  Differences from FRIDAY Shell's pet: with pet-bubble on and a blocked state (private mode, panic, hidden, full
+  screen, a held approval) a left click does nothing, where Shell falls back to the plain `friday ask` box (this
+  pet never starts anything in those states); the box is drawn at a fixed 320 x 64 with the same 200 px gap rule.
+  Still missing from this pet (FRIDAY Shell's has them): the living pet (baby, sleep, walks, evolve) and
+  pet-agents' coding-agent count badge.
