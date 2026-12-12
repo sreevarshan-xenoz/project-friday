@@ -821,7 +821,7 @@ contains "Material: the pet is drawn inside the one corner window, not in a wind
 if grep -qE '^PanelWindow|WlrLayershell' "$MQS/modules/friday/FridayPet.qml"; then fail "Material: the pet is a window again (it is an Item inside its host's window)"; else pass "Material: the pet itself is an Item (no window of its own)"; fi
 contains "Material: only the pet's square, bubble and den take the pointer in the corner window" "$(cat "$MQS/modules/ii/screenCorners/ScreenCorners.qml")" 'petLoader.item.maskHit'
 contains "Material: the pet's timers stop while it is hidden or the screen is idle" "$(cat "$MQS/modules/friday/FridayPet.qml")" 'FridayTheme.motion && pet.calm'
-contains "Material: the pet loads one still frame at rest (a clip of the sheet), the whole sheet only for a move" "$(cat "$MQS/modules/friday/FridayPet.qml")" 'sourceClipRect: Qt.rect(0, 0, pet.cell, pet.cell)'
+contains "Material: the pet loads one still frame at rest (a clip of the sheet), the whole sheet only for a move" "$(cat "$MQS/modules/friday/FridayPet.qml")" 'sourceClipRect: Qt.rect((pet.stillFrame % 8) * pet.cell, Math.floor(pet.stillFrame / 8) * pet.cell, pet.cell, pet.cell)'
 contains "Material: the pet's switch is desktop-pet, as in FRIDAY Shell" "$(cat "$MQS/modules/friday/FridayPetPick.qml")" 'FridayFeatures.on("desktop-pet")'
 contains "Material: the desktop widget is in its widget registry" "$(cat "$MQS/modules/ii/background/widgets/WidgetsRegistry.qml")" '"widgetId": "friday"'
 contains "Material: the desktop widget obeys the switch desktop-widgets" "$(cat "$MQS/modules/friday/FridayDeskWidget.qml")" 'FridayFeatures.on("desktop-widgets")'
@@ -918,7 +918,67 @@ contains "Pop: SekaiPopup still has the curves FridayPopWindow copies" "$(cat "$
 if grep -rhoE 'WlrLayershell.namespace: "[^"]+"' "$PQS/modules/friday" | grep -vq '"sekaipop-friday-'; then fail "Pop: a FRIDAY window has a namespace outside sekaipop-friday-* (the no-animation layer rule would miss it)"; else pass "Pop: every FRIDAY window is in the sekaipop-friday-* namespace"; fi
 contains "Pop: the pet steps aside for Etiquette and a fullscreen window" "$(cat "$PQS/modules/friday/FridayPet.qml")" 'present: !Etiquette.hidden && !pet.fullscreen'
 contains "Pop: the pet is loaded only while its switch is on" "$(cat "$PQS/modules/friday/FridayHost.qml")" 'active: FridayPetPick.shown'
-contains "Pop: the pet loads one still frame at rest" "$(cat "$PQS/modules/friday/FridayPet.qml")" 'sourceClipRect: Qt.rect(0, 0, pet.cell, '
+contains "Pop: the pet loads one still frame at rest" "$(cat "$PQS/modules/friday/FridayPet.qml")" 'sourceClipRect: Qt.rect((pet.stillFrame % 8) * pet.cell, '
+# The pets of Material and Pop stage a drop like FRIDAY Shell's (switch: pet-drop): the card is the link's
+# PetDropCard (one source, three equal copies), nothing is asked or read until a button is clicked, and
+# private mode, panic and a hidden pet refuse a drop. Their pets draw their own (older) copy of Pet.qml, which
+# once asked about a dropped file at once even with the switch on.
+echo "The pets of Material and Pop stage a drop (pet-drop)"
+PDC="$REPO_ROOT/packaging/linux/friday-link/PetDropCard.qml"; PDB="$REPO_ROOT/packaging/linux/friday-link/PetDropBus.qml"
+SHELL_PET="$REPO_ROOT/packaging/linux/shell/desktop/Pet.qml"
+if cmp -s "$PDC" "$REPO_ROOT/packaging/linux/shell/link/PetDropCard.qml" && cmp -s "$PDC" "$MQS/modules/friday/link/PetDropCard.qml" && cmp -s "$PDC" "$PQS/modules/friday/link/PetDropCard.qml" \
+   && cmp -s "$PDB" "$REPO_ROOT/packaging/linux/shell/link/PetDropBus.qml" && cmp -s "$PDB" "$MQS/modules/friday/link/PetDropBus.qml" && cmp -s "$PDB" "$PQS/modules/friday/link/PetDropBus.qml"; then
+  pass "the drop card and its preview hook are the same file in the link and in FRIDAY Shell's, Material's and Pop's copies"
+else fail "a copy of PetDropCard.qml or PetDropBus.qml differs from friday-link/ (bash packaging/linux/friday-link/sync.sh)"; fi
+FF="$REPO_ROOT/packaging/linux/friday-link/FridayFeatures.qml"
+grep -qF 'petDropFlag && on("pet-drop")' "$FF" && grep -qF '/friday/pet-drop' "$FF" && pass "the link's FridayFeatures reads pet-drop's flag file and the switch (the link imports no desktop's Config)" || fail "the link does not read pet-drop"
+# The card says what FRIDAY Shell's says, and asks the same way: every string is in both files.
+for w in '"Nothing has been read or sent yet."' '"FRIDAY reads one file at a time: the one marked >. Click a name to change it."' '"Caught: "' '"A web link"' '"Text, "' '" characters"' \
+         '"I won'"'"'t take that link"' '"Summarize this"' '"Explain this simply"' '"What is this, in short?"' '"--about"' '"--text"' '"Summarise"' '"Explain"' '"What is this?"' '"Ask..."' '"Cancel"' \
+         '.slice(0, 80)' '"and "' '" more"'; do
+  if grep -qF -- "$w" "$SHELL_PET" && grep -qF -- "$w" "$PDC"; then :; else fail "the drop card's wording $w differs from FRIDAY Shell's"; fi
+done
+pass "the drop card's wording and ask commands are FRIDAY Shell's"
+grep -qF 'readonly property bool open: card.kind !== "" && card.switchOn && !card.blocked' "$PDC" && grep -qF 'onBlockedChanged: if (card.blocked) card.unstage()' "$PDC" && grep -qF 'onSwitchOnChanged: if (!card.switchOn) card.unstage()' "$PDC" \
+  && pass "the card shows only with the switch on and not blocked, and closes when either changes" || fail "the card can show with the switch off or while blocked"
+grep -qF 'Keys.onEscapePressed: card.unstage()' "$PDC" && grep -qF 'onCleared: card.unstage()' "$PDC" && grep -qF 'onClicked: card.unstage()' "$PDC" && grep -qF 'card.gap = Math.max(12, 200 - px);' "$PDC" \
+  && pass "the card closes on Cancel, Esc and a click away, and opens at least 200 px from the pointer" || fail "the card cannot be dismissed one way, or may open under the pointer"
+pc=$(grep -v '^ *//' "$PDC")
+[[ "$(grep -cE 'execDetached' <<<"$pc")" == 1 && "$(sed -n '/function stagedAsk/,/^  }/p' <<<"$pc" | grep -c 'Quickshell.execDetached(cmd)')" == 1 ]] && pass "the card starts a process in one place only (stagedAsk, run by a button)" || fail "the card runs something outside stagedAsk"
+[[ "$(sed -n '/function caught/,/^  }/p' <<<"$pc" | grep -cE 'execDetached|friday|FileView|Process')" == 0 && "$(grep -cE 'FileView|Process \{|readFile|Timer|interval:' <<<"$pc")" == 0 ]] && pass "catching a drop reads and runs nothing, and the card has no file read and no timer" || fail "the card reads a file, runs something at catch time or has a timer"
+if grep -qE 'execDetached|Process|FileView|Timer' "$PDB"; then fail "the drop preview hook does more than show the card"; else pass "the preview hook (IPC petdrop) only shows the card"; fi
+for look in "Material:$MQS" "Pop:$PQS"; do
+  n=${look%%:*}; d=${look#*:}; PET="$d/modules/friday/FridayPet.qml"; WIN="$d/modules/friday/FridayPetWindow.qml"
+  grep -qF 'switchOn: FridayFeatures.petDrop' "$PET" && grep -qF 'keys: FridayFeatures.petDrop ? ["text/uri-list", "text/plain"] : ["text/uri-list"]' "$PET" && pass "$n: the pet reads the pet-drop switch (text and links only with it on)" || fail "$n: the pet does not read pet-drop"
+  python3 -I - "$PET" <<'PY' && pass "$n: with the switch on a drop only stages (no ask before the card's button)" || fail "$n: a drop can ask before the card's button"
+import re, sys
+s = open(sys.argv[1]).read()
+m = re.search(r'onDropped: d => \{(.*?)\n    \}\n  \}', s, re.S)
+assert m, "no onDropped"
+b = m.group(1)
+i = b.index('if (FridayFeatures.petDrop) { if (dropCard.caught(d)) d.acceptProposedAction(); return; }')
+assert b.index('if (pet.dropBlocked) return;') < i < b.index('execDetached'), "the staged path must return before the old ask"
+assert b.count('execDetached') == 1
+PY
+  grep -qF 'readonly property bool dropBlocked: pet.priv || Friday.privateMode || Friday.panicked || Etiquette.hidden || pet.fullscreen' "$PET" && grep -qF 'blocked: pet.dropBlocked' "$PET" && grep -qF 'if (pet.dropBlocked) return;' "$PET" && grep -qF 'd.accepted = false;' "$PET" \
+    && pass "$n: private mode, panic and a hidden or full-screen pet refuse a drop (also with the switch off) and close the card" || fail "$n: a drop is not refused in private mode, after panic or while hidden"
+  grep -qF 'PetDropCard {' "$PET" && grep -qF 'anchors { right: hit.left; rightMargin: dropCard.gap; bottom: hit.bottom }' "$PET" && pass "$n: the pet shows the link's PetDropCard beside it" || fail "$n: the pet has no drop card"
+  [[ "$(grep -E '"friday", *"ask"' "$PET" | grep -vcE '^ *//')" == 2 ]] && pass "$n: an ask starts in two places only: the pet click and the old file drop (switch off)" || fail "$n: an unexpected ask route in FridayPet.qml"
+  grep -qF 'readonly property var maskDen: pet.present ? (denCard.visible ? denCard : dropCard.visible ? dropCard : hit) : null' "$PET" && grep -qF 'Region { item: pet.maskDen }' "$WIN" && pass "$n: the card takes the pointer (the den's slot of the input region)" || fail "$n: the card is not in the input region"
+  grep -qF 'WlrLayershell.keyboardFocus: pet.dropOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None' "$WIN" && pass "$n: the pet's own window takes keys only while the card is open" || fail "$n: the pet's window takes keys outside the card"
+  grep -qF 'readonly property bool priv: FridayFeatures.petEtiquette && Friday.privateMode' "$PET" && grep -qF 'readonly property bool calm: pet.present && !pet.priv && !stillMonitor.isIdle' "$PET" \
+    && grep -qF 'if (!pet.lives || pet.priv) return;' "$PET" && grep -qF 'function say(text) { if (pet.priv) return;' "$PET" && grep -qF 'Private mode is on: I take nothing. Private off first.' "$PET" \
+    && pass "$n: private mode (pet-etiquette) stops every timer, says nothing, writes no life event and refuses drops" || fail "$n: the private pose is missing or not inert"
+  grep -qF 'if (pet.priv) return;' <(sed -n '/id: tap/,/id: drop/p' "$PET") && grep -qF 'opacity: pet.priv ? 0.55' "$PET" && grep -qF 'closedFrame' "$PET" && pass "$n: the private pose is dimmed, eyes closed (the sheet's closed frame), with a lock, and a click does nothing" || fail "$n: the private pose lacks its look or a click acts"
+  if grep -qE 'running: .*pet\.lives\s*$' "$PET"; then fail "$n: a pet timer runs in private mode"; else pass "$n: no timer runs on pet-life alone (each stops in private mode)"; fi
+  if command -v qmllint >/dev/null 2>&1; then
+    if qmllint "$PET" "$WIN" 2>&1 | grep -qiE 'syntax error'; then fail "$n: qmllint finds a syntax error in the pet files"; else pass "$n: qmllint: no syntax error in FridayPet.qml and FridayPetWindow.qml"; fi
+  fi
+done
+if command -v qmllint >/dev/null 2>&1; then
+  # (PetDropBus.qml, a singleton like ShellBus.qml, exits non-zero with no message under qmllint, so it is left out.)
+  expect "qmllint is clean on the link's PetDropCard.qml and FridayFeatures.qml" qmllint -I /usr/lib/qt6/qml "$PDC" "$FF"
+else skip "qmllint of the link (not installed)"; fi
 if grep -rqE 'MultiEffect' "$PQS/modules/friday" --include='*.qml'; then fail "Pop: a FRIDAY file uses MultiEffect (the pet's tint is a small shader)"; else pass "Pop: no FRIDAY file uses MultiEffect"; fi
 if grep -qE '^import qs\.(common|components|link)$' "$PQS"/modules/friday/*.qml; then fail "Pop: a FRIDAY file imports FRIDAY Shell's modules"; else pass "Pop: no FRIDAY file imports FRIDAY Shell's modules"; fi
 # The wallpaper packs: pinned, checked, no picture in the repository.
