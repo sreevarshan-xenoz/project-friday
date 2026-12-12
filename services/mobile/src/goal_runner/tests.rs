@@ -4989,10 +4989,12 @@ fn a_failed_action_allowed_without_asking_is_logged_as_not_completed() {
     assert!(read()
         .lines()
         .any(|l| l.contains("did_not_complete") && l.contains(&action)));
-    // Nothing left to finish: a second call writes nothing.
-    let before = read().lines().count();
+    // Nothing left to finish: a second call writes nothing. Count only this
+    // test's own lines: the audit log is shared with tests running in parallel.
+    let mine = || read().lines().filter(|l| l.contains(&action)).count();
+    let before = mine();
     g.finish_auto(false);
-    assert_eq!(read().lines().count(), before);
+    assert_eq!(mine(), before);
 }
 
 #[test]
