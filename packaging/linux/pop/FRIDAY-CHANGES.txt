@@ -168,9 +168,17 @@ and FridayPetWindow.qml are the only Pop files that changed (the card and the gr
 keys only while a card is open, so Esc works here). FRIDAY's notification card for the same question (Run,
 Cancel, drawn by FridayCards) is not changed and stays the first thing seen: the pet shows only an envelope
 until it is clicked, and answering in either place empties the file, so the other goes.
+
+The pet's private menu and its progress pips and parcel (pet-progress) are FRIDAY Material's too (its Step 12):
+the link's PetPrivateMenu (a click on the private pet opens Private off and Panic, run only by a click on a
+line) and PetProgress (three pips for the daemon's published phase and a parcel that opens the last answer),
+in Pop's colours, with FRIDAY Shell's words and mapping. They add no timer (the pet's idle tick ages the
+parcel), draw nothing in private mode, after panic, while the pet is hidden or full screen, or while an
+approval is held, and take the pointer in the den's slot of the pet window's input region. FridayPet.qml is
+the only Pop file that changed.
 Still missing from Pop's pet (FRIDAY Shell's has them): the living pet (baby, sleep, walks, evolve), the
-failure card and right-click ring, progress pips and the parcel, the anchored ask bubble and hold-to-talk,
-Private mode's two-line menu, and pet-agents' coding-agent count badge.
+failure card and right-click ring (pet-ring), the anchored ask bubble and hold-to-talk (pet-bubble), and
+pet-agents' coding-agent count badge.
 
 Not ported from FRIDAY Material's pet: its reaction to losing the network (this shell has no
 network singleton to watch). FridayPopWindow keeps the bottom cards (the tour) clear of the dock.

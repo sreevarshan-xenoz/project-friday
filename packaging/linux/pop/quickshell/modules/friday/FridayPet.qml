@@ -48,6 +48,13 @@ import qs.modules.friday.link
 // pet that steps aside hide it. FRIDAY's own notification card for the same question (Run, Cancel) is
 // the first thing you see; the envelope is only a second way in, and answering in either one empties the
 // file, so the other goes. The notification is not changed.
+// Private menu (private mode with pet-etiquette on, as in FRIDAY Shell's pet): a click on the inert pet opens
+// the link's PetPrivateMenu, two lines, Private off (`friday private off`) and Panic (`friday panic`); nothing runs
+// until a line is clicked. It is not shown after panic or while the pet steps aside.
+// Progress (switch: pet-progress, opt-in), as in FRIDAY Shell's pet: while a goal runs, the link's PetProgress shows
+// three pips above the pet for the daemon's published phase (thinking, working, checking) and, when a goal
+// completes, a parcel whose click opens the last answer. No timer of its own (the idle tick ends an old parcel);
+// private mode, panic, a pet that steps aside and a held approval hide both.
 Item {
   id: pet
 
@@ -72,10 +79,11 @@ Item {
   // What takes the pointer: the pet's square, its bubble and its den while they show.
   readonly property var maskHit: pet.present ? hit : null
   readonly property var maskBubble: pet.present ? (bubble.visible ? bubble : hit) : null
-  // The den, the drop card and the approval card never show together (one opens the other shut, and the
-  // drop card is refused while a question waits), so the den's slot carries the cards too and the hosts'
-  // input regions need no new line.
-  readonly property var maskDen: pet.present ? (denCard.visible ? denCard : dropCard.visible ? dropCard : approvalCard.visible ? approvalCard : hit) : null
+  // The den, the drop card, the approval card, the private menu and the result parcel never show together (one
+  // opens the other shut, the drop card is refused while a question waits, the menu is private mode only and
+  // the parcel is hidden in private mode and while a card or the den is open), so the den's slot carries them
+  // all and the hosts' input regions need no new line.
+  readonly property var maskDen: pet.present ? (denCard.visible ? denCard : dropCard.visible ? dropCard : approvalCard.visible ? approvalCard : privMenu.visible ? privMenu : progress.parcelItem.visible ? progress.parcelItem : hit) : null
 
   // Each state is a sheet of 48 square 160 px frames, 8 to a row, in
   // pets/<name>/<state>.png: idle (breathe and blink), think, happy.
@@ -330,7 +338,7 @@ Item {
     interval: 45000
     repeat: true
     running: pet.move === "" && FridayTheme.motion && pet.calm
-    onTriggered: pet.move = "idle"
+    onTriggered: { progress.tick(); pet.move = "idle"; }
   }
 
   // The frame shown, stepped 8 times a second only while a move plays; a
@@ -451,6 +459,38 @@ Item {
       anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom }
       color: FridayTheme.text
     }
+  }
+
+  // Private mode: the only two things the pet does, each the CLI's own command; a click on the pet opens
+  // them. The menu is the link's; panic and a hidden pet close it.
+  PetPrivateMenu {
+    id: privMenu
+    active: pet.priv && !Friday.panicked && pet.present
+    surfaceColor: FridayTheme.surface
+    accentColor: FridayTheme.accent
+    warnColor: FridayTheme.warn
+    fontFamily: FridayTheme.sans
+    fontS: FridayTheme.fontS
+    cornerRadius: FridayTheme.radius
+    anchors { right: hit.right; bottom: hit.top; bottomMargin: bubble.visible ? bubble.height + 8 : 8 }
+  }
+
+  // Progress (switch: pet-progress). The pips above the pet and the parcel left of it are the link's; the
+  // pet hands over the switch, where the pointer is, and when they must stay hidden.
+  PetProgress {
+    id: progress
+    anchors.fill: hit
+    switchOn: FridayFeatures.petProgress
+    blocked: pet.dropBlocked || approvalCard.holding
+    cardsOpen: pet.denOpen || dropCard.open
+    hovered: tap.containsMouse
+    surfaceColor: FridayTheme.surface
+    textColor: FridayTheme.text
+    subtextColor: FridayTheme.subtext
+    accentColor: FridayTheme.accent
+    overlayColor: FridayTheme.overlay
+    fontFamily: FridayTheme.sans
+    cornerRadius: FridayTheme.radiusS
   }
 
   // An egg until it hatches: still, drawn here (no sheet to load).
@@ -653,7 +693,7 @@ Item {
     }
     onExited: lastX = -1
     onClicked: m => {
-      if (pet.priv) return;
+      if (pet.priv) { privMenu.toggle(); return; }
       // A question waits: a left click opens its card (nothing is approved by a click).
       if (approvalCard.holding && m.button === Qt.LeftButton) { approvalCard.toggle(m.x); return; }
       if (pet.egg) eggSway.start();
