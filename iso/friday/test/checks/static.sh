@@ -964,12 +964,12 @@ PY
     && pass "$n: private mode, panic and a hidden or full-screen pet refuse a drop (also with the switch off) and close the card" || fail "$n: a drop is not refused in private mode, after panic or while hidden"
   grep -qF 'PetDropCard {' "$PET" && grep -qF 'anchors { right: hit.left; rightMargin: dropCard.gap; bottom: hit.bottom }' "$PET" && pass "$n: the pet shows the link's PetDropCard beside it" || fail "$n: the pet has no drop card"
   [[ "$(grep -E '"friday", *"ask"' "$PET" | grep -vcE '^ *//')" == 2 ]] && pass "$n: an ask starts in two places only: the pet click and the old file drop (switch off)" || fail "$n: an unexpected ask route in FridayPet.qml"
-  grep -qF 'readonly property var maskDen: pet.present ? (denCard.visible ? denCard : dropCard.visible ? dropCard : approvalCard.visible ? approvalCard : hit) : null' "$PET" && grep -qF 'Region { item: pet.maskDen }' "$WIN" && pass "$n: the card takes the pointer (the den's slot of the input region)" || fail "$n: the card is not in the input region"
+  grep -qF 'readonly property var maskDen: pet.present ? (denCard.visible ? denCard : dropCard.visible ? dropCard : approvalCard.visible ? approvalCard : whyCard.visible ? whyCard : ringCard.visible ? ringCard : privMenu.visible ? privMenu : progress.parcelItem.visible ? progress.parcelItem : hit) : null' "$PET" && grep -qF 'Region { item: pet.maskDen }' "$WIN" && pass "$n: the card takes the pointer (the den's slot of the input region)" || fail "$n: the card is not in the input region"
   grep -qF 'WlrLayershell.keyboardFocus: pet.cardOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None' "$WIN" && pass "$n: the pet's own window takes keys only while a card is open" || fail "$n: the pet's window takes keys outside the card"
   grep -qF 'readonly property bool priv: FridayFeatures.petEtiquette && Friday.privateMode' "$PET" && grep -qF 'readonly property bool calm: pet.present && !pet.priv && !approvalCard.holding && !stillMonitor.isIdle' "$PET" \
     && grep -qF 'if (!pet.lives || pet.priv) return;' "$PET" && grep -qF 'function say(text) { if (pet.priv) return;' "$PET" && grep -qF 'Private mode is on: I take nothing. Private off first.' "$PET" \
     && pass "$n: private mode (pet-etiquette) stops every timer, says nothing, writes no life event and refuses drops" || fail "$n: the private pose is missing or not inert"
-  grep -qF 'if (pet.priv) return;' <(sed -n '/id: tap/,/id: drop/p' "$PET") && grep -qF 'opacity: pet.priv ? 0.55' "$PET" && grep -qF 'closedFrame' "$PET" && pass "$n: the private pose is dimmed, eyes closed (the sheet's closed frame), with a lock, and a click does nothing" || fail "$n: the private pose lacks its look or a click acts"
+  grep -qF 'if (pet.priv) { privMenu.toggle(); return; }' <(sed -n '/id: tap/,/id: drop/p' "$PET") && grep -qF 'opacity: pet.priv ? 0.55' "$PET" && grep -qF 'closedFrame' "$PET" && pass "$n: the private pose is dimmed, eyes closed (the sheet's closed frame), with a lock, and a click only opens the menu" || fail "$n: the private pose lacks its look or a click acts"
   if grep -qE 'running: .*pet\.lives\s*$' "$PET"; then fail "$n: a pet timer runs in private mode"; else pass "$n: no timer runs on pet-life alone (each stops in private mode)"; fi
   if command -v qmllint >/dev/null 2>&1; then
     if qmllint "$PET" "$WIN" 2>&1 | grep -qiE 'syntax error'; then fail "$n: qmllint finds a syntax error in the pet files"; else pass "$n: qmllint: no syntax error in FridayPet.qml and FridayPetWindow.qml"; fi
@@ -1032,7 +1032,7 @@ for look in "Material:$MQS" "Pop:$PQS"; do
   grep -qF 'blocked: pet.dropBlocked' <(sed -n '/PetApprovalCard {/,$p' "$PET") && pass "$n: private mode, panic and a hidden or full-screen pet hide the approval card (the drop card's block list)" || fail "$n: the approval card is not blocked in private mode or after panic"
   grep -qF 'if (approvalCard.holding && m.button === Qt.LeftButton) { approvalCard.toggle(m.x); return; }' "$PET" && [[ "$(grep -v '^ *//' "$PET" | grep -cE '"confirm"|approve\(|\.approve')" == 0 ]] && pass "$n: a click on the pet only opens the card; the pet itself has no approve route" || fail "$n: a click on the pet can approve, or the pet runs confirm"
   grep -qF 'onSaid: line => pet.say(line)' "$PET" && grep -qF 'anchors { right: hit.left; rightMargin: approvalCard.gap; bottom: hit.bottom }' "$PET" && pass "$n: the card sits beside the pet, at least 200 px from the pointer, and the pet says when an answer found the question gone" || fail "$n: the approval card is not placed beside the pet"
-  grep -qF 'blocked: pet.dropBlocked || approvalCard.holding' "$PET" && grep -qF 'function toggleDen() { if (pet.priv || approvalCard.open) return;' "$PET" && grep -qF 'onOpenChanged: if (approvalCard.open) { pet.denOpen = false; }' "$PET" && pass "$n: at most one card: the drop card is refused and the den shut while a question waits" || fail "$n: the approval card can show beside the den or the drop card"
+  grep -qF 'blocked: pet.dropBlocked || approvalCard.holding' "$PET" && grep -qF 'function toggleDen() { if (pet.priv || approvalCard.open) return;' "$PET" && grep -qF 'onOpenChanged: if (approvalCard.open) { pet.denOpen = false; ringCard.close(); whyCard.close(); }' "$PET" && pass "$n: at most one card: the drop card is refused and the den shut while a question waits" || fail "$n: the approval card can show beside the den or the drop card"
   grep -qF 'readonly property bool cardOpen: dropCard.open || approvalCard.open' "$PET" && grep -qF 'readonly property real boxWidth: approvalCard.open ?' "$PET" && grep -qF 'readonly property real boxHeight: approvalCard.open ?' "$PET" && pass "$n: the pet's box grows for the card and its window takes keys only while a card is open" || fail "$n: the box or the key focus ignores the approval card"
   [[ "$(grep -c 'Timer {' "$PET")" == 7 ]] && pass "$n: the pet still has its seven timers (the card's arming timer is in the link, started only while the card is open)" || fail "$n: the pet's timer count changed"
   if command -v qmllint >/dev/null 2>&1; then
@@ -1043,6 +1043,146 @@ if command -v qmllint >/dev/null 2>&1; then
   expect "qmllint is clean on the link's PetApprovalCard.qml and PetEnvelope.qml" qmllint -I /usr/lib/qt6/qml "$PAC" "$PEN"
 else skip "qmllint of the approval card (not installed)"; fi
 grep -qF 'pet-approvals now works in all three looks' "$REPO_ROOT/docs/USING.md" && grep -qF 'pet-approvals' "$MQS/../FRIDAY-CHANGES.txt" && grep -qF 'pet-approvals' "$PQS/../FRIDAY-CHANGES.txt" && pass "USING.md and both FRIDAY-CHANGES.txt files say approvals work in the Material and Pop pets" || fail "the docs or a FRIDAY-CHANGES.txt do not mention the Material and Pop pets' approvals"
+# The pets of Material and Pop get FRIDAY Shell's private-mode menu and its progress pips and parcel
+# (switch: pet-progress): the link's PetPrivateMenu and PetProgress (one source, three equal copies), read
+# through FridayFeatures like pet-drop and pet-approvals. Their pets draw their own (older) copy of Pet.qml.
+echo "The pets of Material and Pop have the private menu and the progress pips (pet-progress)"
+PPM="$REPO_ROOT/packaging/linux/friday-link/PetPrivateMenu.qml"; PPG="$REPO_ROOT/packaging/linux/friday-link/PetProgress.qml"
+same=1
+for f in PetPrivateMenu.qml PetProgress.qml FridayFeatures.qml; do
+  for d in "$REPO_ROOT/packaging/linux/shell/link" "$MQS/modules/friday/link" "$PQS/modules/friday/link"; do
+    cmp -s "$REPO_ROOT/packaging/linux/friday-link/$f" "$d/$f" || same=0
+  done
+done
+[[ $same == 1 ]] && pass "the private menu, the progress pips and FridayFeatures are the same file in the link and in FRIDAY Shell's, Material's and Pop's copies" || fail "a copy of PetPrivateMenu.qml, PetProgress.qml or FridayFeatures.qml differs from friday-link/ (bash packaging/linux/friday-link/sync.sh)"
+grep -qF 'petProgressFlag && on("pet-progress")' "$FF" && grep -qF '/friday/pet-progress' "$FF" && pass "the link's FridayFeatures reads pet-progress' flag file and the switch (no new switch)" || fail "the link does not read pet-progress"
+[[ "$(grep -c 'Timer {' "$FF")" == 1 ]] && grep -qF 'progressFile.reload();' "$FF" && pass "the progress flag rides FridayFeatures' one existing re-read timer (no new timer)" || fail "FridayFeatures has a new timer or does not re-read the progress flag"
+if grep -qE '^import qs|Config\.|Theme\.' "$PPM" "$PPG"; then fail "the private menu or the progress pips import or read a desktop's Config or theme"; else pass "the private menu and the progress pips import no desktop's Config or theme (colours come in as properties)"; fi
+# The menu: FRIDAY Shell's two lines, each the CLI's own command, run by a click and nothing else.
+for w in '"Private off"' '"Panic"' '["friday", "private", "off"]' '["friday", "panic"]'; do
+  if grep -qF -- "$w" "$SHELL_PET" && grep -qF -- "$w" "$PPM"; then :; else fail "the private menu's $w differs from FRIDAY Shell's"; fi
+done
+pass "the private menu's two lines and their commands (friday private off, friday panic) are FRIDAY Shell's"
+pm=$(grep -v '^ *//' "$PPM")
+[[ "$(grep -c 'execDetached' <<<"$pm")" == 2 && "$(grep -B2 'execDetached' <<<"$pm" | grep -c 'onClicked:')" == 2 ]] && pass "the menu runs something in two places only, each a click on a line (opening it runs nothing)" || fail "the private menu runs something outside a click"
+if grep -qE 'Timer|interval:|FileView|Process|Keys\.|Shortcut|Component\.onCompleted|onVisibleChanged|onOpenChanged' <<<"$pm"; then fail "the private menu has a timer, a file read, a key route or an on-open hook"; else pass "the private menu has no timer, file read, key route or on-open hook"; fi
+grep -qF 'function toggle() { if (menu.active) menu.open = !menu.open; }' "$PPM" && grep -qF 'onActiveChanged: if (!menu.active) menu.open = false' "$PPM" && grep -qF 'visible: menu.active && menu.open' "$PPM" && pass "the menu opens only while active and closes the moment that stops" || fail "the menu can open or stay open while not active"
+# The pips and the parcel: FRIDAY Shell's mapping, wording and states.
+pg=$(grep -v '^ *//' "$PPG")
+[[ "$pg" != *Timer* && "$pg" != *interval:* && "$pg" != *Animation* && "$pg" != *Behavior* && "$pg" != *FileView* && "$pg" != *Process* && "$pg" != *'%'* ]] && pass "the progress pips have no timer, animation, file read, process or percent" || fail "the progress pips have a timer, animation, file read, process or percent"
+python3 -I - "$SHELL_PET" "$PPG" "$REPO_ROOT/packaging/linux/friday-link/Friday.qml" <<'PYEOF' && pass "the phase to stage table and the stage names equal FRIDAY Shell's, and every mapped phase is a real daemon phase" || fail "the phase to stage table or the stage names differ from FRIDAY Shell's"
+import re, sys
+def table(path):
+    s = open(path).read()
+    m = re.search(r'pipStages: \(\{(.*?)\}\)', s, re.S)
+    return dict((k, int(v)) for k, v in re.findall(r'(\w+): (\d)', m.group(1))), re.search(r'pipNames: (\[.*?\])', s).group(1)
+shell, shell_names = table(sys.argv[1])
+link, link_names = table(sys.argv[2])
+assert shell == link, (shell, link)
+assert shell_names == link_names == '["", "thinking", "working", "checking"]', (shell_names, link_names)
+fr = open(sys.argv[3]).read()
+phases = re.findall(r'"(\w+)"', re.search(r'readonly property var phases: \[(.*?)\]', fr, re.S).group(1))
+assert set(link) <= set(phases) and sorted(set(link.values())) == [1, 2, 3]
+PYEOF
+for w in '"Working: "' '"FRIDAY finished: open the answer"' 'Friday.phase' '(prog.pipStages[Friday.phase] || 0)' 'Math.max(prog.pipStage, n)' '/^completed$/i.test(Friday.lastOutcome)' 'Date.now() - prog.parcelAt > 60000' 'Qt.callLater(prog.parcelCheck)' 'Answer.openFull()'; do
+  s=${w//prog./pet.}
+  if grep -qF -- "$s" "$SHELL_PET"; then :; else fail "the progress wording or state $w is not FRIDAY Shell's"; fi
+  grep -qF -- "$w" "$PPG" || fail "the progress pips lack $w"
+done
+pass "the pips' and the parcel's wording and states (names, tooltip, parcel label, completed only, 60 s, open the answer) are FRIDAY Shell's"
+[[ "$pg" == *'function onPhaseChanged() { prog.pipSync(); }'* && "$pg" == *'onGoalIdChanged: { prog.pipStage = 0; prog.pipSync(); }'* && "$pg" == *'prog.pipStage = Friday.working ? Math.max(prog.pipStage, n) : 0;'* ]] && pass "the pips follow the published phase on a phase change, only go up within a goal and clear with it" || fail "the pips are not driven by the published phase alone"
+grep -qF 'readonly property bool progressOk: prog.switchOn && !prog.blocked' "$PPG" && grep -qF 'visible: prog.progressOk && prog.pipStage > 0' "$PPG" && grep -qF 'visible: prog.progressOk && prog.parcel && !prog.cardsOpen' "$PPG" && pass "nothing is drawn with the switch off or while blocked (the pips need a stage, the parcel a completed goal)" || fail "the pips or the parcel can draw with the switch off or while blocked"
+grep -qF 'onSwitchOnChanged: { prog.pipSync(); if (!prog.switchOn) prog.parcel = false; }' "$PPG" && grep -qF '!Friday.privateMode && !Friday.panicked && /^completed$/i.test(Friday.lastOutcome)' "$PPG" && pass "turning the switch off drops the parcel, and no parcel is left by a goal that ends in private mode or after panic" || fail "the parcel survives the switch or a private goal"
+[[ "$(grep -c 'MouseArea {' <<<"$pg")" == 1 && "$(grep -c 'execDetached' <<<"$pg")" == 0 && "$(grep -c 'Answer.openFull()' <<<"$pg")" == 1 && "$(grep -c 'onClicked: prog.openParcel()' <<<"$pg")" == 1 ]] && pass "the parcel's click is the one pointer area and the one thing that runs (Answer.openFull)" || fail "the progress pips take the pointer or run something outside the parcel click"
+for look in "Material:$MQS" "Pop:$PQS"; do
+  n=${look%%:*}; d=${look#*:}; PET="$d/modules/friday/FridayPet.qml"; WIN="$d/modules/friday/FridayPetWindow.qml"
+  grep -qF 'PetPrivateMenu {' "$PET" && grep -qF 'PetProgress {' "$PET" && grep -qF 'switchOn: FridayFeatures.petProgress' "$PET" && pass "$n: the pet reads the pet-progress switch through FridayFeatures and shows the link's pips, parcel and private menu" || fail "$n: the pet does not read pet-progress or lacks the private menu or the pips"
+  grep -qF 'blocked: pet.dropBlocked || approvalCard.holding' <(sed -n '/PetProgress {/,/^  }/p' "$PET") && grep -qF 'cardsOpen: pet.denOpen || dropCard.open' "$PET" && pass "$n: private mode, panic, a hidden or full-screen pet and a held approval hide the pips and the parcel; the parcel yields to the den and the drop card" || fail "$n: the pips or the parcel can show in private mode, after panic, while hidden or while an approval is held"
+  grep -qF 'active: pet.priv && !Friday.panicked && pet.present' "$PET" && grep -qF 'readonly property bool priv: FridayFeatures.petEtiquette && Friday.privateMode' "$PET" && pass "$n: the private menu is for the private pose only (pet-etiquette, as in FRIDAY Shell) and panic or a hidden pet closes it" || fail "$n: the private menu can show outside the private pose, after panic or while hidden"
+  grep -qF 'if (pet.priv) { privMenu.toggle(); return; }' <(sed -n '/id: tap/,/id: drop/p' "$PET") && [[ "$(grep -v '^ *//' "$PET" | grep -cE '"private"|"panic"')" == 0 ]] && pass "$n: a click on the private pet only opens the menu; the pet itself runs neither private nor panic" || fail "$n: a click in private mode does more than open the menu, or the pet runs private or panic"
+  grep -qF 'hovered: tap.containsMouse' "$PET" && grep -qF 'onTriggered: { progress.tick(); pet.move = "idle"; }' "$PET" && pass "$n: the parcel is aged by the pet's existing idle tick and the tooltip follows the pointer on the pet (no timer, no extra input region)" || fail "$n: the progress pips have their own tick or input region"
+  [[ "$(grep -c 'Timer {' "$PET")" == 7 && "$(grep -c 'Timer {' <(sed -n '/PetPrivateMenu {/,/An egg until it hatches/p' "$PET"))" == 0 ]] && pass "$n: still seven pet timers (the menu and the pips add none)" || fail "$n: the pet's timer count changed"
+  [[ "$(grep -E '"friday", *"ask"' "$PET" | grep -vcE '^ *//')" == 2 ]] && pass "$n: an ask still starts in two places only (the menu and the pips add none)" || fail "$n: an unexpected ask route in FridayPet.qml"
+  grep -qF 'privMenu.visible ? privMenu : progress.parcelItem.visible ? progress.parcelItem : hit' "$PET" && grep -qF 'Region { item: pet.maskDen }' "$WIN" && pass "$n: the menu and the parcel take the pointer in the den's slot (no host change)" || fail "$n: the menu or the parcel is not in the input region"
+  grep -qF 'WlrLayershell.keyboardFocus: pet.cardOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None' "$WIN" && grep -qF 'readonly property bool cardOpen: dropCard.open || approvalCard.open' "$PET" && pass "$n: the window takes keys only while a card is open (the menu and the pips take none)" || fail "$n: the menu or the pips take keys"
+  if command -v qmllint >/dev/null 2>&1; then
+    if qmllint "$PET" "$WIN" 2>&1 | grep -qiE 'syntax error'; then fail "$n: qmllint finds a syntax error in the pet files (private menu, progress)"; else pass "$n: qmllint: no syntax error in FridayPet.qml and FridayPetWindow.qml (private menu, progress)"; fi
+  fi
+done
+if command -v qmllint >/dev/null 2>&1; then
+  expect "qmllint is clean on the link's PetPrivateMenu.qml, PetProgress.qml and FridayFeatures.qml" qmllint -I /usr/lib/qt6/qml "$PPM" "$PPG" "$FF"
+else skip "qmllint of the private menu and the pips (not installed)"; fi
+grep -qF 'pet-progress and the private menu now work in all three looks' "$REPO_ROOT/docs/USING.md" && grep -qF 'pet-progress' "$MQS/../FRIDAY-CHANGES.txt" && grep -qF 'pet-progress' "$PQS/../FRIDAY-CHANGES.txt" && pass "USING.md and both FRIDAY-CHANGES.txt files say the private menu and the progress pips work in the Material and Pop pets" || fail "the docs or a FRIDAY-CHANGES.txt do not mention the Material and Pop pets' private menu and progress"
+
+# The pets of Material and Pop get FRIDAY Shell's failure mark, why card and right-click ring
+# (switch: pet-ring): the link's PetFailMark, PetWhyCard and PetRingCard (one source, three equal copies),
+# read through FridayFeatures like the other pet switches.
+echo "The pets of Material and Pop show a failure's why and a right-click ring (pet-ring)"
+PFM="$REPO_ROOT/packaging/linux/friday-link/PetFailMark.qml"; PWC="$REPO_ROOT/packaging/linux/friday-link/PetWhyCard.qml"; PRC="$REPO_ROOT/packaging/linux/friday-link/PetRingCard.qml"
+same=1
+for f in PetFailMark.qml PetWhyCard.qml PetRingCard.qml FridayFeatures.qml; do
+  for d in "$REPO_ROOT/packaging/linux/shell/link" "$MQS/modules/friday/link" "$PQS/modules/friday/link"; do
+    cmp -s "$REPO_ROOT/packaging/linux/friday-link/$f" "$d/$f" || same=0
+  done
+done
+[[ $same == 1 ]] && pass "the failure mark, the why card, the ring and FridayFeatures are the same file in the link and in FRIDAY Shell's, Material's and Pop's copies" || fail "a copy of PetFailMark.qml, PetWhyCard.qml, PetRingCard.qml or FridayFeatures.qml differs from friday-link/ (bash packaging/linux/friday-link/sync.sh)"
+bash "$REPO_ROOT/packaging/linux/friday-link/sync.sh" --check >/dev/null 2>&1 && pass "friday-link/sync.sh --check passes" || fail "friday-link/sync.sh --check fails"
+grep -qF 'petRingFlag && on("pet-ring")' "$FF" && grep -qF '/friday/pet-ring' "$FF" && pass "the link's FridayFeatures reads pet-ring's flag file and the switch (no new switch)" || fail "the link does not read pet-ring"
+[[ "$(grep -c 'Timer {' "$FF")" == 1 ]] && grep -qF 'ringFile.reload();' "$FF" && pass "the ring flag rides FridayFeatures' one existing re-read timer (no new timer)" || fail "FridayFeatures has a new timer or does not re-read the ring flag"
+if grep -qE '^import qs|Config\.|Theme\.' "$PFM" "$PWC" "$PRC"; then fail "the failure mark, the why card or the ring import or read a desktop's Config or theme"; else pass "the failure mark, the why card and the ring import no desktop's Config or theme (colours come in as properties)"; fi
+# The wording and the commands are FRIDAY Shell's: every string is in both files.
+for w in '"That didn'"'"'t finish"' '"Looking…"' '"That didn'"'"'t finish, and there is nothing more to say about why. Try again."' 't.startsWith("What went wrong")' '["friday", "fix-it"]' '"Retry"' '"Close"' \
+         '"Why that didn'"'"'t finish"' '"That didn'"'"'t finish. Click to see why"' 'maximumLineCount: 8' 'Answer.askAgain()' 'Friday.ask(Friday.lastGoal)' \
+         '"What'"'"'s on screen"' '"Summarise selection"' '"Quiet the pet for an hour"' '"Private off"' '"Private on"' '"Panic"' '"Poke"' '"Pet actions"' \
+         'hint: "friday ask --screen"' 'hint: "friday ask --selection"' 'hint: "friday mute pet --for 1h"' 'hint: "friday panic"' 'hint: "friday-ctl pet touch poke"' 'hint: Friday.privateMode ? "friday private off" : "friday private on"' \
+         '["friday", "ask", "--screen", "What is on my screen, in short?"]' '["friday", "ask", "--selection", "Summarise this in a few sentences."]' '["friday", "mute", "pet", "--for", "1h"]' '["friday", "private", Friday.privateMode ? "off" : "on"]' '["friday", "panic"]'; do
+  if grep -qF -- "$w" "$SHELL_PET" && cat "$PFM" "$PWC" "$PRC" | grep -qF -- "$w"; then :; else fail "the why card or ring wording or command $w differs from FRIDAY Shell's"; fi
+done
+pass "the why card's, the mark's and the ring's wording and commands (fix-it, mute pet for an hour, ask --screen and --selection, private, panic, Poke) are FRIDAY Shell's"
+# The failure logic is Shell's: the same state, the same outcomes, and no raw error text anywhere.
+for w in 'Number(Friday.last.completed_ms || 0)' 'Friday.lastFailed && !/cancel/i.test(Friday.lastOutcome)' 'if (Friday.working)' 'if (card.failSeen < 0) { card.failSeen = d; return; }'; do
+  s=${w//card./pet.}
+  if grep -qF -- "$s" "$SHELL_PET"; then :; else fail "the failure logic $w is not FRIDAY Shell's"; fi
+  grep -qF -- "$w" "$PWC" || fail "the why card lacks $w"
+done
+pass "the mark follows state.json's last_goal.completed_ms and outcome (a cancel is not a failure; a failure from before the shell started is not news)"
+wc=$(grep -v '^ *//' "$PWC")
+grep -qF 'if (Friday.working) { card.failMark = false; card.whyOpen = false; }' "$PWC" && grep -qF 'if (!card.failMark) card.whyOpen = false;' "$PWC" && grep -qF 'function onPrivateModeChanged() { if (Friday.privateMode) { card.failMark = false; card.whyOpen = false; } }' "$PWC" && pass "a new ask or a good answer clears the mark, and so does private mode" || fail "a new ask, a good answer or private mode does not clear the mark"
+if grep -qE 'lastDetail|\.error\b|\.result\b|failed_reason|\.partial' <<<"$wc"; then fail "the why card reads a raw error or result field"; else pass "the why card never reads state.json's error or result text (only friday fix-it's own words)"; fi
+[[ "$(grep -c 'card.whyText = ' <<<"$wc")" == 2 && "$wc" == *'card.whyText = t.startsWith("What went wrong") ? t :'* ]] && pass "the card shows only fix-it's \"What went wrong\" text or the fixed fallback line (never other output, raw model or provider errors included)" || fail "the card can show text other than fix-it's own or the fallback"
+# Nothing runs without a click.
+rc=$(grep -v '^ *//' "$PRC")
+[[ "$(grep -c 'execDetached' <<<"$rc")" == 5 && "$(sed -n '/function ringRun(id) {/,/^  }/p' <<<"$rc" | grep -c 'execDetached')" == 5 ]] && pass "the ring runs something in one function only (ringRun), five commands and the pet's own poke" || fail "the ring runs something outside ringRun"
+[[ "$(grep -c 'ringRun(' <<<"$rc")" == 3 && "$(grep -B1 'ring.ringRun(ringRow.modelData.id)' <<<"$rc" | grep -c 'onClicked:\|Accessible.onPressAction:')" == 2 ]] && pass "ringRun is called from a click on a line and a screen reader's press only (opening the ring runs nothing)" || fail "ringRun is called from somewhere other than a line"
+if grep -qE 'Timer|interval:|FileView|Process|Component\.onCompleted|onVisibleChanged|onOpenChanged' <<<"$rc"; then fail "the ring has a timer, a file read, a process or an on-open hook"; else pass "the ring has no timer, file read, process or on-open hook"; fi
+[[ "$(grep -c 'whyCmd.running = true' <<<"$wc")" == 1 && "$(sed -n '/function toggle() {/,/^  }/p' <<<"$wc" | grep -c 'whyCmd.running = true')" == 1 && "$(grep -c 'running:' <<<"$wc")" == 0 && "$(grep -c 'execDetached' <<<"$wc")" == 0 && "$(grep -c 'Friday.ask(' <<<"$wc")" == 1 && "$(sed -n '/function whyRetry() {/,/^  }/p' <<<"$wc" | grep -c 'Friday.ask(\|Answer.askAgain()')" == 2 ]] && pass "the why card runs friday fix-it only when it opens, and asks only from its Retry (Ask again)" || fail "the why card runs something outside opening and Retry"
+if grep -qE 'Timer|interval:|Animation|Behavior|FileView' <<<"$wc" || grep -qE 'Timer|Animation|Behavior|FileView|Process|execDetached|MouseArea' <(grep -v '^ *//' "$PFM"); then fail "the why card or the mark has a timer, animation or file read, or the mark takes the pointer"; else pass "the why card and the mark have no timer, animation or file read, and the mark takes no pointer (a click on the pet opens the card)"; fi
+grep -qF 'readonly property bool markShown: card.switchOn && card.failMark && !card.blocked' "$PWC" && grep -qF 'readonly property bool open: card.whyOpen && card.markShown' "$PWC" && grep -qF 'readonly property bool open: ring.ringOpen && ring.switchOn && !ring.blocked' "$PRC" && grep -qF 'onBlockedChanged: if (card.blocked) card.whyOpen = false' "$PWC" && grep -qF 'onBlockedChanged: if (ring.blocked) ring.ringOpen = false' "$PRC" && grep -qF 'onSwitchOnChanged: if (!card.switchOn) { card.failMark = false; card.whyOpen = false; }' "$PWC" && pass "nothing is drawn with the switch off or while blocked, and either going away closes the cards (the switch off also drops the mark)" || fail "the mark, the card or the ring can draw with the switch off or while blocked"
+grep -qF 'Keys.onEscapePressed: card.whyOpen = false' "$PWC" && grep -qF 'Keys.onEscapePressed: ring.ringOpen = false' "$PRC" && grep -qF 'onCleared: card.whyOpen = false' "$PWC" && grep -qF 'onCleared: ring.ringOpen = false' "$PRC" && pass "Esc or a click away closes the why card and the ring, running nothing" || fail "the why card or the ring cannot be dismissed by Esc or a click away"
+roles_new=$(cat "$PFM" "$PWC" "$PRC" | grep -o 'Accessible\.role: Accessible\.[A-Za-z]*' | sort -u)
+roles_old=$(cat "$PDC" "$PAC" "$PEN" "$PPM" | grep -o 'Accessible\.role: Accessible\.[A-Za-z]*' | sort -u)
+[[ -n "$roles_new" && -z "$(comm -23 <(echo "$roles_new") <(echo "$roles_old"))" ]] && pass "every Accessible role the new files use is one the shipped link files already use (the VM once caught an invalid role that qmllint missed)" || fail "a new file uses an Accessible role that no shipped link file uses (check it is one of Qt's)"
+for look in "Material:$MQS" "Pop:$PQS"; do
+  n=${look%%:*}; d=${look#*:}; PET="$d/modules/friday/FridayPet.qml"; WIN="$d/modules/friday/FridayPetWindow.qml"
+  [[ "$(grep -c 'switchOn: FridayFeatures.petRing' "$PET")" == 2 ]] && grep -qF 'PetWhyCard {' "$PET" && grep -qF 'PetRingCard {' "$PET" && grep -qF 'PetFailMark {' "$PET" && pass "$n: the pet reads the pet-ring switch through FridayFeatures and shows the link's mark, why card and ring" || fail "$n: the pet does not read pet-ring through FridayFeatures or lacks the mark, the why card or the ring"
+  [[ "$(sed -n '/PetWhyCard {/,/^  }/p' "$PET" | grep -c 'blocked: pet.dropBlocked || approvalCard.holding')" == 1 && "$(sed -n '/PetRingCard {/,/^  }/p' "$PET" | grep -c 'blocked: pet.dropBlocked || approvalCard.holding')" == 1 ]] && grep -qF 'readonly property bool dropBlocked: pet.priv || Friday.privateMode || Friday.panicked || Etiquette.hidden || pet.fullscreen' "$PET" && pass "$n: private mode, panic, a hidden or full-screen pet and a held approval hide the mark, the why card and the ring" || fail "$n: the mark, the why card or the ring can show in private mode, after panic, while hidden or while an approval is held"
+  grep -qF 'if (pet.priv) { privMenu.toggle(); return; }' <(sed -n '/id: tap/,/id: drop/p' "$PET") && grep -qF 'if (whyCard.markShown && m.button === Qt.LeftButton) { whyCard.toggle(); return; }' "$PET" && grep -qF 'if (m.button === Qt.RightButton) { if (ringCard.switchOn) ringCard.toggle(); else pet.life(["touch", "poke"]); }' "$PET" && pass "$n: a left click on a marked pet opens the why card, a right click opens the ring (or pokes with the switch off), and the private pose keeps its own menu" || fail "$n: the pet's click routes for the mark and the ring are wrong"
+  [[ "$(grep -v '^ *//' "$PET" | grep -cE 'fix-it|"mute"|"--screen"|"--selection"|execDetached\(\["friday", "private"')" == 0 ]] && pass "$n: the pet itself runs none of the ring's commands (they are the ring's, run by its lines)" || fail "$n: the pet runs a ring or why command itself"
+  [[ "$(grep -c 'Timer {' "$PET")" == 7 && "$(grep -c 'Timer {' <(sed -n '/PetFailMark {/,/Private mode: a small lock/p' "$PET"))" == 0 && "$(grep -c 'Timer {' <(sed -n '/PetWhyCard {/,$p' "$PET"))" == 0 ]] && pass "$n: still seven pet timers (the mark, the why card and the ring add none)" || fail "$n: the pet's timer count changed"
+  [[ "$(grep -E '"friday", *"ask"' "$PET" | grep -vcE '^ *//')" == 2 ]] && pass "$n: an ask still starts in two places only (the ring's are in the link)" || fail "$n: an unexpected ask route in FridayPet.qml"
+  grep -qF 'readonly property bool cardOpen: dropCard.open || approvalCard.open || whyCard.open || ringCard.open' "$PET" && grep -qF 'WlrLayershell.keyboardFocus: pet.cardOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None' "$WIN" && pass "$n: the window takes keys only while a card (drop, approval, why or ring) is open" || fail "$n: the window can take keys with no card open, or not for the new cards"
+  grep -qF 'approvalCard.visible ? approvalCard : whyCard.visible ? whyCard : ringCard.visible ? ringCard : privMenu.visible ? privMenu' "$PET" && grep -qF 'Region { item: pet.maskDen }' "$WIN" && pass "$n: the why card and the ring take the pointer in the den's slot (no host change)" || fail "$n: the why card or the ring is not in the input region"
+  [[ "$(grep -c 'ringCard.close(); whyCard.close()' "$PET")" == 3 && "$(grep -c 'onOpenChanged: if (whyCard.open) { pet.denOpen = false; ringCard.close(); dropCard.unstage(); }' "$PET")" == 1 && "$(grep -c 'onOpenChanged: if (ringCard.open) { pet.denOpen = false; whyCard.close(); dropCard.unstage(); }' "$PET")" == 1 ]] && pass "$n: one card at a time (the den, the drop card, the approval card, the why card and the ring each close the others)" || fail "$n: two cards can be open together"
+  grep -qF 'onPoked: pet.life(["touch", "poke"])' "$PET" && pass "$n: the ring's Poke is the pet's own poke (friday-ctl pet touch poke, with pet-life), as a right click was" || fail "$n: the ring's Poke does not reach the pet's poke"
+  if command -v qmllint >/dev/null 2>&1; then
+    if qmllint "$PET" "$WIN" 2>&1 | grep -qiE 'syntax error'; then fail "$n: qmllint finds a syntax error in the pet files (pet-ring)"; else pass "$n: qmllint: no syntax error in FridayPet.qml and FridayPetWindow.qml (pet-ring)"; fi
+  fi
+done
+if command -v qmllint >/dev/null 2>&1; then
+  expect "qmllint is clean on the link's PetFailMark.qml, PetWhyCard.qml, PetRingCard.qml and FridayFeatures.qml" qmllint -I /usr/lib/qt6/qml "$PFM" "$PWC" "$PRC" "$FF"
+else skip "qmllint of the failure mark, the why card and the ring (not installed)"; fi
+grep -qF 'pet-ring now works in all three looks' "$REPO_ROOT/docs/USING.md" && grep -qF 'pet-ring' "$MQS/../FRIDAY-CHANGES.txt" && grep -qF 'pet-ring' "$PQS/../FRIDAY-CHANGES.txt" && pass "USING.md and both FRIDAY-CHANGES.txt files say the failure mark, the why card and the ring work in the Material and Pop pets" || fail "the docs or a FRIDAY-CHANGES.txt do not mention the Material and Pop pets' pet-ring"
+
 if grep -rqE 'MultiEffect' "$PQS/modules/friday" --include='*.qml'; then fail "Pop: a FRIDAY file uses MultiEffect (the pet's tint is a small shader)"; else pass "Pop: no FRIDAY file uses MultiEffect"; fi
 if grep -qE '^import qs\.(common|components|link)$' "$PQS"/modules/friday/*.qml; then fail "Pop: a FRIDAY file imports FRIDAY Shell's modules"; else pass "Pop: no FRIDAY file imports FRIDAY Shell's modules"; fi
 # The wallpaper packs: pinned, checked, no picture in the repository.

@@ -12,6 +12,10 @@ import Quickshell.Io
 // (~/.config/friday/pet-drop), read here because the link's PetDropCard needs it
 // in the Material and Pop pets. pet-approvals is the same kind of switch
 // (~/.config/friday/pet-approvals), read here because the link's PetApprovalCard needs it
+// in the Material and Pop pets. pet-progress is the same kind of switch
+// (~/.config/friday/pet-progress), read here because the link's PetProgress needs it
+// in the Material and Pop pets. pet-ring is the same kind of switch
+// (~/.config/friday/pet-ring), read here because the link's PetWhyCard and PetRingCard need it
 // in the Material and Pop pets.
 Singleton {
   id: root
@@ -27,6 +31,12 @@ Singleton {
 
   property bool petApprovalsFlag: false
   readonly property bool petApprovals: petApprovalsFlag && on("pet-approvals")
+
+  property bool petProgressFlag: false
+  readonly property bool petProgress: petProgressFlag && on("pet-progress")
+
+  property bool petRingFlag: false
+  readonly property bool petRing: petRingFlag && on("pet-ring")
 
   FileView {
     id: offFile
@@ -68,12 +78,32 @@ Singleton {
     onLoadFailed: root.petApprovalsFlag = false
   }
 
+  FileView {
+    id: progressFile
+    path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-progress"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.petProgressFlag = true
+    onLoadFailed: root.petProgressFlag = false
+  }
+
+  FileView {
+    id: ringFile
+    path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-ring"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.petRingFlag = true
+    onLoadFailed: root.petRingFlag = false
+  }
+
   // A watch on a file that doesn't exist yet never fires when it appears, and
   // an atomic replace can drop it: re-read now and then.
   Timer {
     interval: 2000
     running: true
     repeat: true
-    onTriggered: { offFile.reload(); etiquetteFile.reload(); dropFile.reload(); approvalsFile.reload(); }
+    onTriggered: { offFile.reload(); etiquetteFile.reload(); dropFile.reload(); approvalsFile.reload(); progressFile.reload(); ringFile.reload(); }
   }
 }

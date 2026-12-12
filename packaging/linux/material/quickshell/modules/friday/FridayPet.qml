@@ -51,6 +51,20 @@ import qs.modules.friday.link
 // pet that steps aside hide it. FRIDAY's own notification card for the same question (Run, Cancel) is
 // the first thing you see; the envelope is only a second way in, and answering in either one empties the
 // file, so the other goes. The notification is not changed.
+// Private menu (private mode with pet-etiquette on, as in FRIDAY Shell's pet): a click on the inert pet opens
+// the link's PetPrivateMenu, two lines, Private off (`friday private off`) and Panic (`friday panic`); nothing runs
+// until a line is clicked. It is not shown after panic or while the pet steps aside.
+// Progress (switch: pet-progress, opt-in), as in FRIDAY Shell's pet: while a goal runs, the link's PetProgress shows
+// three pips above the pet for the daemon's published phase (thinking, working, checking) and, when a goal
+// completes, a parcel whose click opens the last answer. No timer of its own (the idle tick ends an old parcel);
+// private mode, panic, a pet that steps aside and a held approval hide both.
+// A failure's why and a right-click ring (switch: pet-ring, opt-in), as in FRIDAY Shell's pet. After an ask or goal fails
+// (state.json, through the link's Friday singleton: no poll, no timer) the pet holds a still "!" until clicked; a click
+// opens the link's PetWhyCard (the plain reason, what `friday fix-it` says, never the raw error, with Retry and Close).
+// A right click opens the link's PetRingCard, one line per existing command (What's on screen, Summarise selection, Quiet
+// the pet for an hour, Private on or off, Panic, Poke), each run only by a click on its line (opening it runs nothing).
+// A new ask or a good answer clears the mark; a cancel is not a failure. Private mode (its own menu stays), panic, a pet
+// that steps aside and a held approval show neither; with the switch off a right click pokes as before. One card at a time.
 Item {
   id: pet
 
@@ -69,16 +83,20 @@ Item {
   readonly property real boxWidth: approvalCard.open ? Math.max(size + 330, size + approvalCard.gap + approvalCard.width + 16)
     : dropCard.open ? Math.max(size + 330, size + dropCard.gap + dropCard.width + 16) : size + 330
   readonly property real boxHeight: approvalCard.open ? Math.max(size + 140, approvalCard.height + 16)
-    : dropCard.open ? Math.max(size + 140, dropCard.height + 16) : size + 140
-  // A card (drop or approval) is open: the pet's window takes keys (Esc) only then.
-  readonly property bool cardOpen: dropCard.open || approvalCard.open
+    : dropCard.open ? Math.max(size + 140, dropCard.height + 16)
+    : whyCard.open ? Math.max(size + 140, whyCard.height + 16)
+    : ringCard.open ? Math.max(size + 140, ringCard.height + 16) : size + 140
+  // A card (drop, approval, why or ring) is open: the pet's window takes keys (Esc) only then.
+  readonly property bool cardOpen: dropCard.open || approvalCard.open || whyCard.open || ringCard.open
   // What takes the pointer: the pet's square, its bubble and its den while they show.
   readonly property var maskHit: pet.present ? hit : null
   readonly property var maskBubble: pet.present ? (bubble.visible ? bubble : hit) : null
-  // The den, the drop card and the approval card never show together (one opens the other shut, and the
-  // drop card is refused while a question waits), so the den's slot carries the cards too and the hosts'
-  // input regions need no new line.
-  readonly property var maskDen: pet.present ? (denCard.visible ? denCard : dropCard.visible ? dropCard : approvalCard.visible ? approvalCard : hit) : null
+  // (The why card and the ring join them: they close each other and the den, and show neither in private mode.)
+  // The den, the drop card, the approval card, the private menu and the result parcel never show together (one
+  // opens the other shut, the drop card is refused while a question waits, the menu is private mode only and
+  // the parcel is hidden in private mode and while a card or the den is open), so the den's slot carries them
+  // all and the hosts' input regions need no new line.
+  readonly property var maskDen: pet.present ? (denCard.visible ? denCard : dropCard.visible ? dropCard : approvalCard.visible ? approvalCard : whyCard.visible ? whyCard : ringCard.visible ? ringCard : privMenu.visible ? privMenu : progress.parcelItem.visible ? progress.parcelItem : hit) : null
 
   // Each state is a sheet of 48 square 160 px frames, 8 to a row, in
   // pets/<name>/<state>.png: idle (breathe and blink), think, happy.
@@ -312,7 +330,7 @@ Item {
       onStreamFinished: { try { pet.denData = JSON.parse(text); } catch (e) {} }
     }
   }
-  function toggleDen() { if (pet.priv || approvalCard.open) return; dropCard.unstage(); pet.denOpen = !pet.denOpen; if (pet.denOpen) denCmd.running = true; }
+  function toggleDen() { if (pet.priv || approvalCard.open) return; dropCard.unstage(); ringCard.close(); whyCard.close(); pet.denOpen = !pet.denOpen; if (pet.denOpen) denCmd.running = true; }
   Process {
     id: eggCmd
     stdout: StdioCollector {
@@ -338,7 +356,7 @@ Item {
     interval: 45000
     repeat: true
     running: pet.move === "" && FridayTheme.motion && pet.calm
-    onTriggered: pet.move = "idle"
+    onTriggered: { progress.tick(); pet.move = "idle"; }
   }
 
   // The frame shown, stepped 8 times a second only while a move plays; a
@@ -434,6 +452,15 @@ Item {
     anchors { left: hit.left; bottom: hit.bottom; leftMargin: 4; bottomMargin: 16 }
   }
 
+  // An ask or goal failed (pet-ring): the pet holds a still "!"; a click opens the why card.
+  PetFailMark {
+    card: whyCard
+    errorColor: FridayTheme.error
+    glyphColor: FridayTheme.bg
+    fontFamily: FridayTheme.sans
+    anchors { left: hit.left; top: hit.top; margins: 8 }
+  }
+
   // Private mode: a small lock on the still, dimmed pet (drawn here, no sheet).
   Item {
     visible: pet.priv
@@ -458,6 +485,38 @@ Item {
       anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom }
       color: FridayTheme.text
     }
+  }
+
+  // Private mode: the only two things the pet does, each the CLI's own command; a click on the pet opens
+  // them. The menu is the link's; panic and a hidden pet close it.
+  PetPrivateMenu {
+    id: privMenu
+    active: pet.priv && !Friday.panicked && pet.present
+    surfaceColor: FridayTheme.surface
+    accentColor: FridayTheme.accent
+    warnColor: FridayTheme.warn
+    fontFamily: FridayTheme.sans
+    fontS: FridayTheme.fontS
+    cornerRadius: FridayTheme.radius
+    anchors { right: hit.right; bottom: hit.top; bottomMargin: bubble.visible ? bubble.height + 8 : 8 }
+  }
+
+  // Progress (switch: pet-progress). The pips above the pet and the parcel left of it are the link's; the
+  // pet hands over the switch, where the pointer is, and when they must stay hidden.
+  PetProgress {
+    id: progress
+    anchors.fill: hit
+    switchOn: FridayFeatures.petProgress
+    blocked: pet.dropBlocked || approvalCard.holding
+    cardsOpen: pet.denOpen || dropCard.open || whyCard.open || ringCard.open
+    hovered: tap.containsMouse
+    surfaceColor: FridayTheme.surface
+    textColor: FridayTheme.text
+    subtextColor: FridayTheme.subtext
+    accentColor: FridayTheme.accent
+    overlayColor: FridayTheme.overlay
+    fontFamily: FridayTheme.sans
+    cornerRadius: FridayTheme.radiusS
   }
 
   // An egg until it hatches: still, drawn here (no sheet to load).
@@ -655,12 +714,15 @@ Item {
     }
     onExited: lastX = -1
     onClicked: m => {
-      if (pet.priv) return;
+      if (pet.priv) { privMenu.toggle(); return; }
       // A question waits: a left click opens its card (nothing is approved by a click).
       if (approvalCard.holding && m.button === Qt.LeftButton) { approvalCard.toggle(m.x); return; }
+      // A failure's mark: a left click opens its card (pet-ring).
+      if (whyCard.markShown && m.button === Qt.LeftButton) { whyCard.toggle(); return; }
       if (pet.egg) eggSway.start();
       if (m.button === Qt.MiddleButton) { pet.toggleDen(); return; }
-      if (m.button === Qt.RightButton) pet.life(["touch", "poke"]);
+      // A right click opens the ring with pet-ring on, else pokes as before.
+      if (m.button === Qt.RightButton) { if (ringCard.switchOn) ringCard.toggle(); else pet.life(["touch", "poke"]); }
       else Quickshell.execDetached(["friday", "ask"]);
     }
   }
@@ -705,7 +767,7 @@ Item {
     fontS: FridayTheme.fontS
     cornerRadius: FridayTheme.radius
     anchors { right: hit.left; rightMargin: dropCard.gap; bottom: hit.bottom }
-    onOpenChanged: if (dropCard.open) { pet.denOpen = false; }
+    onOpenChanged: if (dropCard.open) { pet.denOpen = false; ringCard.close(); whyCard.close(); }
     onRefused: why => pet.say(why)
   }
 
@@ -727,7 +789,49 @@ Item {
     fontS: FridayTheme.fontS
     cornerRadius: FridayTheme.radius
     anchors { right: hit.left; rightMargin: approvalCard.gap; bottom: hit.bottom }
-    onOpenChanged: if (approvalCard.open) { pet.denOpen = false; }
+    onOpenChanged: if (approvalCard.open) { pet.denOpen = false; ringCard.close(); whyCard.close(); }
     onSaid: line => pet.say(line)
+  }
+
+  // A failure's why (switch: pet-ring). The card, the "!" it belongs to, the watch on state.json (through the
+  // link's Friday singleton) and `friday fix-it` (read when the card opens) are the link's. Private mode, panic,
+  // a pet that steps aside and a held approval hide it; the den, the ring and the cards give way to it.
+  PetWhyCard {
+    id: whyCard
+    switchOn: FridayFeatures.petRing
+    blocked: pet.dropBlocked || approvalCard.holding
+    surfaceColor: FridayTheme.surface
+    textColor: FridayTheme.text
+    subtextColor: FridayTheme.subtext
+    accentColor: FridayTheme.accent
+    errorColor: FridayTheme.error
+    chipColor: FridayTheme.raised
+    chipTextColor: FridayTheme.text
+    fontFamily: FridayTheme.sans
+    fontS: FridayTheme.fontS
+    cornerRadius: FridayTheme.radius
+    anchors { right: hit.left; rightMargin: 12; bottom: hit.bottom }
+    onOpenChanged: if (whyCard.open) { pet.denOpen = false; ringCard.close(); dropCard.unstage(); }
+  }
+
+  // The right-click ring (switch: pet-ring): the link's PetRingCard, each line one existing command run only by a
+  // click on it (friday ask --screen, friday ask --selection, friday mute pet --for 1h, friday private on|off,
+  // friday panic) and Poke, the pet's own.
+  PetRingCard {
+    id: ringCard
+    switchOn: FridayFeatures.petRing
+    blocked: pet.dropBlocked || approvalCard.holding
+    surfaceColor: FridayTheme.surface
+    textColor: FridayTheme.text
+    subtextColor: FridayTheme.subtext
+    warnColor: FridayTheme.warn
+    overlayColor: FridayTheme.overlay
+    outlineColor: FridayTheme.overlay
+    fontFamily: FridayTheme.sans
+    fontS: FridayTheme.fontS
+    cornerRadius: FridayTheme.radius
+    anchors { right: hit.left; rightMargin: 12; bottom: hit.bottom }
+    onOpenChanged: if (ringCard.open) { pet.denOpen = false; whyCard.close(); dropCard.unstage(); }
+    onPoked: pet.life(["touch", "poke"])
   }
 }
