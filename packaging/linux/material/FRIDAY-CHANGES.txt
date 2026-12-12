@@ -505,4 +505,36 @@ Step 12: the pet's private menu and its progress pips and parcel (pet-progress)
   of the input region (ScreenCorners.qml needed no new line); they are never shown with a card or the den.
   Still missing from this pet (FRIDAY Shell's has them): the living pet (baby, sleep, walks, evolve), the
   failure card and right-click ring (pet-ring), the anchored ask bubble and hold-to-talk (pet-bubble), and
-  pet-agents' coding-agent count badge.
+  pet-agents' coding-agent count badge. (The failure card and the ring came in Step 13.)
+
+Step 13: the pet's failure mark, why card and right-click ring (pet-ring)
+  FRIDAY Shell's pet, with pet-ring on, holds a "!" after an ask or goal fails, opens a card with the plain
+  reason on a click, and opens a ring of actions on a right click. Material's pet has all three now, the same
+  words and the same commands. All FRIDAY's own files (nothing vendored):
+  friday-link/PetFailMark.qml     new, the still "!" (a shape; no timer, no animation, takes no pointer: a click
+                     on the pet opens the card).
+  friday-link/PetWhyCard.qml      new, the card (what `friday fix-it` says, never the raw error, with Retry = the
+                     answer pill's Ask again, and Close) and the rule for the mark: it follows state.json's
+                     last_goal (completed_ms and outcome) through the link's Friday singleton, so no poll and
+                     no timer; a new ask or a good answer clears it; a cancel is not a failure; a failure from
+                     before the shell started is not news. `friday fix-it` runs when the card opens and at no
+                     other time; anything it prints that is not its own "What went wrong" text is replaced by
+                     a fixed line.
+  friday-link/PetRingCard.qml     new, the ring: What's on screen (`friday ask --screen`), Summarise selection
+                     (`friday ask --selection`), Quiet the pet for an hour (`friday mute pet --for 1h`),
+                     Private on or off (`friday private on|off`), Panic (`friday panic`) and Poke (the pet's own,
+                     `friday-ctl pet touch poke`, needs pet-life). Opening it runs nothing; a click on a line
+                     runs that one command and closes it. No timer, no file read.
+  friday-link/FridayFeatures.qml  reads pet-ring's flag file and the switch (no new switch; it rides the one
+                     re-read timer it already has).
+  modules/friday/FridayPet.qml   the three components; a left click on a marked pet opens the card, a right click
+                     opens the ring (with the switch off it pokes as before); the den, the drop card, the
+                     approval card, the why card and the ring close one another (one card at a time) and take
+                     the pointer in the den's slot of the input region; no new timer.
+  Differences from FRIDAY Shell's pet: Poke is always a line of the ring (in Shell it is a line only with
+  pet-bubble, because the long press pokes otherwise; this pet has no long press); the cards are drawn in the
+  click-through corner window, which takes no keys, so Esc does not close them there (a click elsewhere does;
+  FridayPetWindow, the fallback, does take keys while a card is open); nothing is drawn in private mode (with or
+  without pet-etiquette), after panic, while the pet is hidden or full screen, or while an approval is held.
+  Still missing from this pet (FRIDAY Shell's has them): the living pet (baby, sleep, walks, evolve), the
+  anchored ask bubble and hold-to-talk (pet-bubble), and pet-agents' coding-agent count badge.
