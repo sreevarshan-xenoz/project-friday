@@ -3,12 +3,12 @@
 [tool.black]
 line-length = 100
 target-version = ["py312"]
-extend-exclude = "iso/friday/airootfs/usr/share/|packaging/linux/material/"
+extend-exclude = "iso/friday/airootfs/usr/share/|packaging/linux/material/|packaging/linux/pop/"
 
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-extend-exclude = ["iso/friday/airootfs/usr/share", "packaging/linux/material"]
+extend-exclude = ["iso/friday/airootfs/usr/share", "packaging/linux/material", "packaging/linux/pop"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
@@ -19,7 +19,7 @@ python_version = "3.12"
 strict = true
 ignore_missing_imports = true
 # fake-mpris.py is a test stand-in built on dbus-python, which has no type information.
-exclude = ["^iso/friday/airootfs/usr/share/", "^packaging/linux/material/", "^target/", "^iso/friday/test/checks/fake-mpris\\.py$"]
+exclude = ["^iso/friday/airootfs/usr/share/", "^packaging/linux/material/", "^packaging/linux/pop/", "^target/", "^iso/friday/test/checks/fake-mpris\\.py$"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

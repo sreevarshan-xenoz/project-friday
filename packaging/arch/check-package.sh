@@ -62,6 +62,21 @@ for f in usr/share/friday/material/quickshell/shell.qml usr/share/friday/materia
   grep -qx "$f" <<<"$files" && ok "$f" || bad "missing $f"
 done
 
+# FRIDAY Pop: every QML file of the vendored tree is in the package, with its window rules,
+# licence and the wallpaper-pack manifests (names and checksums only: no picture).
+src=$(cd "$(dirname "$0")/../linux/pop/quickshell" && find . -name '*.qml' | wc -l)
+pkgd=$(grep -c '^usr/share/friday/pop/quickshell/.*\.qml$' <<<"$files")
+[[ "$src" -eq "$pkgd" ]] && ok "FRIDAY Pop: $pkgd QML files" || bad "FRIDAY Pop: $pkgd of $src QML files packaged"
+for f in usr/share/friday/pop/quickshell/shell.qml usr/share/friday/pop/quickshell/modules/friday/FridayHost.qml \
+  usr/share/friday/pop/quickshell/modules/friday/link/Friday.qml usr/share/friday/pop/hypr/rules.lua \
+  usr/share/friday/pop/wallpaper-packs/anime.manifest usr/share/friday/pop/wallpaper-packs/pop-default.pin \
+  usr/share/licenses/friday-git/pop-GPL-3.0; do
+  grep -qx "$f" <<<"$files" && ok "$f" || bad "missing $f"
+done
+if grep -qE '^usr/share/friday/pop/.*\.(png|jpe?g|webp)$' <<<"$files" && grep -E '^usr/share/friday/pop/.*\.(png|jpe?g|webp)$' <<<"$files" | grep -qvE 'assets/images/(lcd-mesh|lock-dots|phone-shadow)\.png'; then
+  bad "FRIDAY Pop packages a picture it should not"
+else ok "FRIDAY Pop packages no picture (three small patterns only)"; fi
+
 if command -v namcap >/dev/null; then
   echo "namcap"
   # Errors only; warnings (e.g. dependency hints) are informational.

@@ -8,7 +8,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 lin="$(dirname "$here")"
-copies=("$lin/shell/link" "$lin/material/quickshell/modules/friday/link")
+copies=("$lin/shell/link" "$lin/material/quickshell/modules/friday/link" "$lin/pop/quickshell/modules/friday/link")
 
 if [[ "${1:-}" == "--check" ]]; then
   bad=0

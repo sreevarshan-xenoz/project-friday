@@ -4988,6 +4988,94 @@ if [[ ! -e "$HOME/.config/friday/look-desktop" ]]; then pass "friday look deskto
 if grep -q 'material/hypr' "$look"; then fail "Material's window look is still loaded after switching back"; else pass "switching back leaves nothing of Material in the window look"; fi
 : >"$LOG"; "${mt_env[@]}" bash "$F" shell control
 contains "and friday shell talks to FRIDAY Shell again" "$(cat "$LOG")" "qs-ipc -p $SH ipc call shell toggle control"
+# FRIDAY Pop: `friday look desktop pop`, its IPC translation, and the wallpaper packs (no network here).
+PS="$W/pop-share"; rm -rf "$PS"; mkdir -p "$PS/pop/quickshell" "$PS/pop/hypr" "$PS/pop/wallpaper-packs"
+touch "$PS/pop/quickshell/shell.qml"; cp "$REPO_ROOT"/packaging/linux/pop/wallpaper-packs/* "$PS/pop/wallpaper-packs/"
+pp_env=(env FRIDAY_SHARE_DIR="$PS" FRIDAY_SHELL_DIR="$SH" XDG_RUNTIME_DIR="$SH/run" WAYLAND_DISPLAY= FRIDAY_SHELL_BACKOFF=0 FRIDAY_WALLPAPER_PACKS_DIR="$W/pop-packs")
+rm -f "$HOME/.config/friday/look-desktop"
+refuse "FRIDAY Pop is refused where it isn't installed" env FRIDAY_SHARE_DIR="$W/nothing" HOME="$HOME" bash "$F" look desktop pop
+"${pp_env[@]}" bash "$F" feature pop-look off >/dev/null
+refuse "FRIDAY Pop is refused while its switch is off" "${pp_env[@]}" bash "$F" look desktop pop
+"${pp_env[@]}" bash "$F" feature pop-look on >/dev/null
+"${pp_env[@]}" bash "$F" look desktop pop >/dev/null
+contains "friday look desktop pop saves the choice" "$(cat "$HOME/.config/friday/look-desktop")" "pop"
+contains "friday look desktop status says pop" "$("${pp_env[@]}" bash "$F" look desktop status)" "Desktop look: pop"
+contains "windows get FRIDAY Pop's look and rules after FRIDAY Shell's" "$(cat "$look")" "$PS/pop/hypr/"
+contains "and the shell's own overrides file last" "$(cat "$look")" "sekaipop_overrides.lua"
+: >"$LOG"; "${pp_env[@]}" bash "$F" shell control
+contains "with Pop chosen, friday shell talks to its folder" "$(cat "$LOG")" "qs-ipc -p $PS/pop/quickshell ipc call shell toggle control"
+: >"$LOG"; "${pp_env[@]}" bash "$F" shell ipc settings open Keys
+contains "settings open is Pop's settings show" "$(cat "$LOG")" "settings show"
+: >"$LOG"; "${pp_env[@]}" bash "$F" shell wallpaper
+contains "wallpaper toggle is Pop's wallpaperpicker toggle" "$(cat "$LOG")" "wallpaperpicker toggle"
+: >"$LOG"; "${pp_env[@]}" bash "$F" shell ipc answer state
+contains "FRIDAY's own IPC targets are passed through untouched" "$(cat "$LOG")" "answer state"
+# With Pop chosen, `friday wallpaper <image>` hands the image to its own `wallpaper set` (in the background).
+: >"$LOG"; : >"$W/pop-wall.jpg"
+"${pp_env[@]}" bash "$F" wallpaper "$W/pop-wall.jpg" >/dev/null
+for _ in $(seq 1 50); do grep -q "wallpaper set" "$LOG" 2>/dev/null && break; sleep 0.1; done
+contains "with Pop chosen, friday wallpaper hands the image to its wallpaper set" "$(cat "$LOG")" "wallpaper set $W/pop-wall.jpg"
+"${pp_env[@]}" bash "$F" look desktop friday >/dev/null
+if [[ ! -e "$HOME/.config/friday/look-desktop" ]]; then pass "friday look desktop friday removes the Pop choice"; else fail "the look choice file is left behind (pop)"; fi
+if grep -q 'pop/hypr' "$look"; then fail "Pop's window look is still loaded after switching back"; else pass "switching back leaves nothing of Pop in the window look"; fi
+# Wallpaper packs: third-party manifests listed, off until switched on, never without a terminal, never an unknown name.
+contains "pack list names the third-party packs, labelled" "$("${pp_env[@]}" bash "$F" wallpaper pack list)" "Third-party (not FRIDAY's: the artists own these pictures"
+contains "pack list names anime" "$("${pp_env[@]}" bash "$F" wallpaper pack list)" "anime"
+contains "a third-party pack --list shows what would be downloaded (no download)" "$("${pp_env[@]}" bash "$F" wallpaper pack add girl --list)" "girl (third-party, the artists own these): 8 files"
+refuse "a bad pack name is refused" "${pp_env[@]}" bash "$F" wallpaper pack add 'no/such'
+contains "wallpaper-packs is off by default" "$("${pp_env[@]}" bash "$F" feature wallpaper-packs status 2>&1)" "wallpaper-packs: off"
+contains "pack add says how to turn the switch on" "$("${pp_env[@]}" bash "$F" wallpaper pack add girl 2>&1 </dev/null || true)" "wallpaper-packs on"
+"${pp_env[@]}" bash "$F" feature wallpaper-packs on >/dev/null
+contains "pack add refuses without a terminal" "$("${pp_env[@]}" bash "$F" wallpaper pack add girl 2>&1 </dev/null || true)" "needs a person at a terminal"
+contains "get refuses without a terminal" "$("${pp_env[@]}" bash "$F" wallpaper get demo/one 2>&1 </dev/null || true)" "needs a person at a terminal"
+if [[ ! -e "$W/pop-packs/girl" ]]; then pass "nothing was downloaded without a terminal"; else fail "a pack folder was made without a terminal"; fi
+contains "look pop wallpapers fetch refuses without a terminal" "$("${pp_env[@]}" bash "$F" look pop wallpapers fetch 2>&1 </dev/null || true)" "needs a person at a terminal"
+contains "FRIDAY_WALLPAPERS_BASE may only name this computer" "$(FRIDAY_WALLPAPERS_BASE=http://example.com/x "${pp_env[@]}" bash "$F" wallpaper pack list 2>&1)" "FRIDAY_WALLPAPERS_BASE"
+# FRIDAY's own wallpapers (the manifest of github.com/sreevarshan-xenoz/friday-wallpapers), against an in-process fake on
+# 127.0.0.1 (never the real network): only manifest paths under packs/ are fetched, a wrong sha256 is refused and deleted.
+if need python3 script; then
+  FW="$W/fw"; rm -rf "$FW"; mkdir -p "$FW/packs/demo"
+  head -c 3000 /dev/urandom >"$FW/packs/demo/one.jpg"; head -c 2000 /dev/urandom >"$FW/packs/demo/two.jpg"; head -c 500 /dev/urandom >"$FW/secret.jpg"
+  s1=$(sha256sum "$FW/packs/demo/one.jpg" | cut -d' ' -f1); sx=$(sha256sum "$FW/secret.jpg" | cut -d' ' -f1)
+  jq -n --arg s1 "$s1" --arg sx "$sx" '{version:1, wallpapers:[
+    {pack:"demo",name:"one",path:"packs/demo/one.jpg",sha256:$s1,bytes:3000,width:1,height:1,tags:[]},
+    {pack:"demo",name:"two",path:"packs/demo/two.jpg",sha256:("0"*64),bytes:2000,width:1,height:1,tags:[]},
+    {pack:"demo",name:"out",path:"secret.jpg",sha256:$sx,bytes:500,width:1,height:1,tags:[]},
+    {pack:"demo",name:"up",path:"packs/../secret.jpg",sha256:$sx,bytes:500,width:1,height:1,tags:[]},
+    {pack:"demo",name:"huge",path:"packs/demo/huge.jpg",sha256:$sx,bytes:99999999,width:1,height:1,tags:[]}]}' >"$FW/manifest.json"
+  cat >"$W/fakewp.py" <<'PYS'
+import http.server, sys
+root, portfile, logfile = sys.argv[1:4]
+class H(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *a, **k): super().__init__(*a, directory=root, **k)
+    def log_message(self, fmt, *a): open(logfile, "a").write(self.path + "\n")
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(portfile, "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+PYS
+  rm -f "$W/fakewp.port" "$W/fakewp.log"; (python3 -I "$W/fakewp.py" "$FW" "$W/fakewp.port" "$W/fakewp.log" >/dev/null 2>&1 & echo $! >"$W/fakewp.pid")
+  for _ in $(seq 1 50); do [[ -s "$W/fakewp.port" ]] && break; sleep 0.1; done
+  fw_env=(env PATH="${PATH#"$S":}" FRIDAY_SHARE_DIR="$PS" FRIDAY_WALLPAPERS_BASE="http://127.0.0.1:$(cat "$W/fakewp.port")" FRIDAY_WALLPAPER_PACKS_DIR="$W/fw-packs" XDG_STATE_HOME="$W/fw-state")
+  rm -rf "$W/fw-packs" "$W/fw-state"
+  tty_run() { local ans="$1"; shift; printf '%s\n' "$ans" | script -qec "$(printf '%q ' "$@")" /dev/null 2>&1 | tr -d '\r'; }
+  contains "pack list reads the manifest and counts the valid rows" "$(tty_run n "${fw_env[@]}" bash "$F" wallpaper pack list)" "2 wallpapers"
+  contains "pack add --list names the files" "$(tty_run n "${fw_env[@]}" bash "$F" wallpaper pack add demo --list)" "one  ("
+  out=$(tty_run y "${fw_env[@]}" bash "$F" wallpaper pack add demo)
+  contains "pack add downloads the good file" "$out" "demo: 1 of 2 wallpapers"
+  contains "and refuses the one whose sha256 differs" "$out" "two.jpg does not match its pinned checksum: refused and deleted"
+  if [[ -f "$W/fw-packs/demo/one.jpg" && "$(sha256sum "$W/fw-packs/demo/one.jpg" | cut -d' ' -f1)" == "$s1" ]]; then pass "the good file is saved, checked"; else fail "one.jpg is not saved"; fi
+  if [[ ! -e "$W/fw-packs/demo/two.jpg" ]] && ! ls "$W/fw-packs/demo" | grep -q part; then pass "the refused file and its part file are gone"; else fail "a refused file was kept"; fi
+  contains "a CREDITS.txt says the pictures are CC0 and from the repository" "$(cat "$W/fw-packs/demo/CREDITS.txt")" "released under CC0"
+  if grep -qE 'secret\.jpg|\.\.|huge' "$W/fakewp.log"; then fail "a path outside packs/ (or a file over the cap) was requested: $(grep -E 'secret|\.\.|huge' "$W/fakewp.log" | head -2 | tr '\n' ' ')"; else pass "no path outside packs/ and no over-cap file was requested"; fi
+  rm -f "$W/fw-packs/demo/one.jpg"
+  contains "get fetches one file" "$(tty_run n "${fw_env[@]}" bash "$F" wallpaper get demo/one)" "Saved $W/fw-packs/demo/one.jpg"
+  contains "get refuses a wrong sha256" "$(tty_run n "${fw_env[@]}" bash "$F" wallpaper get demo/two)" "refused and deleted"
+  contains "get says when the manifest has no such file" "$(tty_run n "${fw_env[@]}" bash "$F" wallpaper get demo/nope)" "no wallpaper demo/nope"
+  contains "a download is written to the egress log" "$(cat "$W/fw-state/friday/egress.jsonl" 2>/dev/null)" '"provider":"wallpapers"'
+  contains "pack remove removes the folder" "$("${fw_env[@]}" bash "$F" wallpaper pack remove demo)" "Removed the demo pack"
+  kill "$(cat "$W/fakewp.pid")" 2>/dev/null || true
+else skip "wallpaper downloads against a fake server (needs python3 and script)"; fi
+"${pp_env[@]}" bash "$F" feature wallpaper-packs off >/dev/null
 # friday theme: terminal and tool colours from the palette, into a temp state dir.
 TH="$W/theme-home"; rm -rf "$TH"; mkdir -p "$TH/config/friday"
 th_env=(env HOME="$TH" XDG_CONFIG_HOME="$TH/config" XDG_STATE_HOME="$TH/state" XDG_RUNTIME_DIR="$TH/run" FRIDAY_SHELL_DIR="$REPO_ROOT/packaging/linux/shell")
