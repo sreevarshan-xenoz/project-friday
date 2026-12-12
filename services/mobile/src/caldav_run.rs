@@ -185,7 +185,8 @@ async fn open(env: &Env<'_>, a: &Account) -> Result<Dav, String> {
             a.account
         )
     })?;
-    Dav::new(&a.url, &a.username, &password, env.extra_root)
+    Ok(Dav::new(&a.url, &a.username, &password, env.extra_root)?
+        .logging_to(&crate::sent_log::file_in(env.state_dir), "calendar grant"))
 }
 
 /// Text from a calendar or an address book, safe to print: control characters
@@ -229,7 +230,10 @@ pub async fn connect(env: &Env<'_>, n: NewAccount<'_>) -> Result<String, String>
     if !valid_name(&account) || !valid_name(username) {
         return Err("the user name needs to be filled in (no spaces)".into());
     }
-    let dav = Dav::new(url.as_str(), username, n.password, env.extra_root)?;
+    let dav = Dav::new(url.as_str(), username, n.password, env.extra_root)?.logging_to(
+        &crate::sent_log::file_in(env.state_dir),
+        crate::sent_log::SETUP,
+    );
     let found = dav.discover().await?;
     let mut names = Vec::new();
     if let Some(h) = &found.calendar_home {
