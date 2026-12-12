@@ -155,6 +155,10 @@ pub fn resolve_base(service: Service, token: &str, over: Option<&str>) -> Result
 
 struct Http {
     client: reqwest::Client,
+    /// `slack` or `discord`, for the egress log.
+    service: &'static str,
+    /// The switch that allows reading this service.
+    switch: &'static str,
     base: String,
     auth: String,
     token: String,
@@ -192,10 +196,16 @@ impl Http {
             .ok()
             .and_then(|u| u.host_str().map(str::to_string))
             .unwrap_or_default();
+        let (name, switch) = match service {
+            Service::Slack => ("slack", "slack-reads"),
+            Service::Discord => ("discord", "discord-reads"),
+        };
         Ok(Http {
             client: b
                 .build()
                 .map_err(|_| "could not set up the HTTP client".to_string())?,
+            service: name,
+            switch,
             base,
             auth: format!("{scheme} {token}"),
             token: token.to_string(),
@@ -220,6 +230,26 @@ impl Http {
             ReadError::Network(s) => ReadError::Network(self.scrub(&s)),
             other => other,
         }
+    }
+
+    /// One line in `friday sent` for one request: the host, the bytes and the
+    /// switch, never a channel, a message or the token.
+    fn note(&self, sent: usize, got: usize, status: Option<u16>) {
+        let ok = status.is_some_and(|s| (200..300).contains(&s));
+        crate::sent_log::log(&friday_intelligence::FlowLine {
+            flow: "chat",
+            provider: self.service,
+            kind: "read",
+            host: &self.host,
+            switch: self.switch,
+            sent,
+            received: Some(got),
+            ok,
+            error: Some(match status {
+                Some(429) => "free_limit",
+                _ => "other",
+            }),
+        });
     }
 
     async fn pause(&self, d: Duration) {
@@ -247,6 +277,7 @@ impl Http {
                 .send()
                 .await
                 .map_err(|e| {
+                    self.note(url.len(), 0, None);
                     ReadError::Network(if e.is_timeout() {
                         format!("{} did not answer in time", self.host)
                     } else {
@@ -280,11 +311,13 @@ impl Http {
             {
                 body.extend_from_slice(&chunk);
                 if body.len() > MAX_BODY {
+                    self.note(url.len(), body.len(), None);
                     return Err(ReadError::Api(
                         "the answer was too large and was dropped".into(),
                     ));
                 }
             }
+            self.note(url.len(), body.len(), Some(status));
             let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             if status == 429 {
                 let secs = retry_header
