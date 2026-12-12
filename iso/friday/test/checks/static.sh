@@ -956,7 +956,7 @@ if [[ -n "$(git -C "$REPO_ROOT" ls-files 2>/dev/null | head -1)" ]]; then
 else skip "suzuha: no tracked-file check (not a git checkout)"; fi
 if find "$SZ" -type f \( -name '*.rs' -o -name '*.toml' -o -name '*.qml' -o -name '*.lock' -o -name '*.png' -o -name '*.svg' -o -name '*.ttf' \) | grep -q .; then fail "suzuha: source or assets under packaging/linux/suzuha"; else pass "suzuha: no source or assets under packaging/linux/suzuha"; fi
 contains "suzuha: the pin has suzuha's commit" "$(cat "$SZ/suzuha.pin")" '# suzuha_commit: c4c03cec9c67ea133d6a07c490fe5c1c9675907f'
-contains "suzuha: the pin has amane's commit" "$(cat "$SZ/suzuha.pin")" '# amane_commit: 1d9321557c8d725e799a9e51fb859751c463d887'
+contains "suzuha: the pin has amane's commit" "$(cat "$SZ/suzuha.pin")" '# amane_commit: 7c786fca4b42afa08e885b51a1116c4f480bf11c'
 contains "suzuha: the pin says suzuha has no licence" "$(cat "$SZ/suzuha.pin")" 'suzuha_licence: none (all rights reserved'
 contains "suzuha: the pin says amane is MIT" "$(cat "$SZ/suzuha.pin")" 'amane_licence: MIT'
 if grep -qE '^# (suzuha|amane)_url: https://github\.com/MystiaFin/(suzuha|amane)$' "$SZ/suzuha.pin" && [[ "$(grep -c '_url: ' "$SZ/suzuha.pin")" == 2 ]]; then pass "suzuha: both urls are the authors' github.com repositories"; else fail "suzuha: a url in the pin is not MystiaFin's repository"; fi

@@ -5,5 +5,7 @@
 # suzuha_commit: c4c03cec9c67ea133d6a07c490fe5c1c9675907f
 # suzuha_licence: none (all rights reserved by its author; it takes no pull requests)
 # amane_url: https://github.com/MystiaFin/amane
-# amane_commit: 1d9321557c8d725e799a9e51fb859751c463d887
+# amane_commit: 7c786fca4b42afa08e885b51a1116c4f480bf11c
 # amane_licence: MIT
+# amane_branch: dev (suzuha uses the per-app volume API that only amane's dev branch has; amane's main branch does
+# not build it. This is the last dev commit before amane's rendering rewrite and the one suzuha was built with.)
