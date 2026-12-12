@@ -6,6 +6,7 @@ import Quickshell.Wayland
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // The statusline style's bar (Theme.statusline): one slim solid line along
 // the bottom, in segments like a terminal's statusline. Left: FRIDAY's state

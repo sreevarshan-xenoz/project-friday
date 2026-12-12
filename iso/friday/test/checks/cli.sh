@@ -4916,6 +4916,78 @@ contains "niri's windows get the look too (dock gaps)" "$(cat "$HOME/.config/fri
 "${sh_env[@]}" bash "$F" shell palette classic >/dev/null
 contains "the retired classic palette is saved as core" "$(cat "$HOME/.config/friday/shell.json")" '"palette": "core"'
 if "${sh_env[@]}" bash "$F" shell palette list | grep -q classic; then fail "classic is still in the palette list"; else pass "classic is no longer in the palette list"; fi
+# FRIDAY Material: `friday look desktop`, with the stub quickshell and a stub share folder.
+MS="$W/material-share"; rm -rf "$MS"; mkdir -p "$MS/material/quickshell" "$MS/material/matugen" "$MS/material/hypr"
+touch "$MS/material/quickshell/shell.qml"; cp "$REPO_ROOT/packaging/linux/material/matugen/friday.toml" "$MS/material/matugen/"
+mt_env=(env FRIDAY_SHARE_DIR="$MS" FRIDAY_SHELL_DIR="$SH" XDG_RUNTIME_DIR="$SH/run" WAYLAND_DISPLAY= FRIDAY_SHELL_BACKOFF=0)
+rm -f "$HOME/.config/friday/look-desktop"
+# (Material needs hyprlock: it locks with `friday lock`, never with its own lock screen.)
+printf '#!/bin/bash\necho "hyprlock $*" >> %q\n' "$LOG" >"$S/hyprlock"; chmod +x "$S/hyprlock"
+contains "the desktop look is FRIDAY Shell by default" "$("${mt_env[@]}" bash "$F" look desktop status)" "Desktop look: friday"
+refuse "an unknown look is refused" "${mt_env[@]}" bash "$F" look desktop nosuchlook
+refuse "FRIDAY Material is refused where it isn't installed" env FRIDAY_SHARE_DIR="$W/nothing" HOME="$HOME" bash "$F" look desktop material
+"${mt_env[@]}" bash "$F" feature material-look off >/dev/null
+refuse "FRIDAY Material is refused while its switch is off" "${mt_env[@]}" bash "$F" look desktop material
+"${mt_env[@]}" bash "$F" feature material-look on >/dev/null
+mv "$S/hyprlock" "$S/hyprlock.off"
+if command -v hyprlock >/dev/null 2>&1; then skip "FRIDAY Material refused without hyprlock (a real hyprlock is installed here)"
+else refuse "FRIDAY Material is refused without hyprlock (it would leave nothing to lock the screen)" "${mt_env[@]}" bash "$F" look desktop material; fi
+mv "$S/hyprlock.off" "$S/hyprlock"
+"${mt_env[@]}" bash "$F" look desktop material >/dev/null
+contains "friday look desktop material saves the choice" "$(cat "$HOME/.config/friday/look-desktop")" "material"
+contains "windows get FRIDAY Material's look after FRIDAY Shell's" "$(cat "$look")" "$MS/material/hypr/"
+# With Material chosen, `friday wallpaper <image>` hands the image to its own switchwall.sh (in the background).
+mkdir -p "$MS/material/quickshell/scripts/colors"
+printf '#!/bin/bash\necho "args=$*" >"%s"\n' "$W/material-switchwall.log" >"$MS/material/quickshell/scripts/colors/switchwall.sh"
+rm -f "$W/material-switchwall.log"; : >"$W/material-wall.jpg"
+"${mt_env[@]}" bash "$F" wallpaper "$W/material-wall.jpg" >/dev/null
+for _ in $(seq 1 50); do [[ -s "$W/material-switchwall.log" ]] && break; sleep 0.1; done
+contains "with Material chosen, friday wallpaper recolours it from the image" "$(cat "$W/material-switchwall.log" 2>/dev/null)" "--image $W/material-wall.jpg"
+contains "and keeps its light or dark mode (dark on a first run)" "$(cat "$W/material-switchwall.log" 2>/dev/null)" "--mode dark"
+: >"$LOG"; "${mt_env[@]}" bash "$F" shell control
+contains "with Material chosen, friday shell talks to its folder" "$(cat "$LOG")" "qs-ipc -p $MS/material/quickshell ipc call shell toggle control"
+# The FRIDAY link's targets are the same in both looks; three names differ in Material (friday_material_ipc).
+: >"$LOG"; "${mt_env[@]}" bash "$F" shell ipc settings open Keys
+contains "Material: settings open <Page> becomes settings openPage friday-<page> (its window has FRIDAY's pages)" "$(cat "$LOG")" "ipc call -- settings openPage friday-keys"
+if grep -q "settings open Keys" "$LOG"; then fail "Material: the page name reached its argument-less settings open"; else pass "Material: and the page name is not passed to its settings open (that takes none)"; fi
+: >"$LOG"; "${mt_env[@]}" bash "$F" shell ipc settings open; "${mt_env[@]}" bash "$F" settings AI; "${mt_env[@]}" bash "$F" settings voice
+contains "Material: settings open with no page opens FRIDAY's Home page" "$(cat "$LOG")" "ipc call -- settings openPage friday-home"
+contains "Material: friday settings AI opens the AI page" "$(cat "$LOG")" "ipc call -- settings openPage friday-ai"
+contains "Material: friday settings voice opens the Voice page, whatever the case" "$(cat "$LOG")" "ipc call -- settings openPage friday-voice"
+: >"$LOG"; "${mt_env[@]}" bash "$F" shell ipc settings open Appearance
+contains "Material: a page it has no copy of (Appearance) opens its settings window" "$(cat "$LOG")" "ipc call -- settings open"
+if grep -q "openPage" "$LOG"; then fail "Material: Appearance was sent to a page that does not exist"; else pass "Material: and names no page"; fi
+: >"$LOG"; "${mt_env[@]}" bash "$F" shell overview; "${mt_env[@]}" bash "$F" shell ipc overview close; "${mt_env[@]}" bash "$F" shell wallpaper
+contains "Material: Super+Tab goes to its overview" "$(cat "$LOG")" "ipc call -- search workspacesToggle"
+contains "Material: the close gesture goes to its overview" "$(cat "$LOG")" "ipc call -- search close"
+contains "Material: Super+Ctrl+T goes to its wallpaper picker" "$(cat "$LOG")" "ipc call -- wallpaperSelector toggle"
+: >"$LOG"; "${mt_env[@]}" bash "$F" shell ipc notifications dismissOne; "${mt_env[@]}" bash "$F" shell ipc answer present true goal body "" "" ""
+contains "Material: the shared notifications target is called as it is" "$(cat "$LOG")" "ipc call -- notifications dismissOne"
+contains "Material: and the shared answer target" "$(cat "$LOG")" "ipc call -- answer present true goal body"
+# It has the tour card too: the welcome is the tour (FRIDAY's, asked through the link's IPC), not a notification.
+rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/friday/welcomed"
+: >"$LOG"; FRIDAY_WELCOME_DELAY=0 "${mt_env[@]}" bash "$F" welcome --force >/dev/null 2>&1
+contains "Material: the welcome starts FRIDAY's tour card" "$(cat "$LOG")" "ipc call -- tour begin"
+if grep -q "^notify " "$LOG"; then fail "Material: the tour welcome also notified"; else pass "Material: the tour card replaces the welcome notification"; fi
+# FRIDAY's doctor says which look runs, and what Material needs around it.
+dk=$("${mt_env[@]}" bash "$F" doctor --quick 2>&1 || true)
+contains "doctor names the look in use (Material)" "$dk" "desktop look: FRIDAY Material"
+contains "doctor checks hyprlock for Material" "$dk" "FRIDAY Material: hyprlock is installed"
+contains "doctor checks Material's icon theme" "$dk" "FRIDAY Material: "
+contains "doctor checks matugen for Material" "$dk" "matugen"
+# One wallpaper layer: no swaybg while the look is Material, FRIDAY Shell's comes back with it.
+printf '#!/bin/bash\necho "swaybg $*" >> %q\ntrap '"'"'exit'"'"' TERM\nsleep 30 & wait\n' "$LOG" >"$S/swaybg"; chmod +x "$S/swaybg"
+echo '{ "wallpaper": "'"$W/material-wall.jpg"'" }' >"$HOME/.config/friday/shell.json"
+: >"$LOG"; "${mt_env[@]}" bash "$F" wallpaper show
+if grep -q "^swaybg" "$LOG"; then fail "Material: friday wallpaper show started swaybg (a second wallpaper layer)"; else pass "Material: friday wallpaper show starts no swaybg"; fi
+: >"$LOG"; "${mt_env[@]}" bash "$F" wallpaper "$W/material-wall.jpg" >/dev/null
+if grep -q "^swaybg" "$LOG"; then fail "Material: friday wallpaper <image> started swaybg"; else pass "Material: friday wallpaper <image> starts no swaybg (its own switchwall.sh draws it)"; fi
+rm -f "$S/swaybg" "$HOME/.config/friday/shell.json"
+"${mt_env[@]}" bash "$F" look desktop friday >/dev/null
+if [[ ! -e "$HOME/.config/friday/look-desktop" ]]; then pass "friday look desktop friday removes the choice"; else fail "the look choice file is left behind"; fi
+if grep -q 'material/hypr' "$look"; then fail "Material's window look is still loaded after switching back"; else pass "switching back leaves nothing of Material in the window look"; fi
+: >"$LOG"; "${mt_env[@]}" bash "$F" shell control
+contains "and friday shell talks to FRIDAY Shell again" "$(cat "$LOG")" "qs-ipc -p $SH ipc call shell toggle control"
 # friday theme: terminal and tool colours from the palette, into a temp state dir.
 TH="$W/theme-home"; rm -rf "$TH"; mkdir -p "$TH/config/friday"
 th_env=(env HOME="$TH" XDG_CONFIG_HOME="$TH/config" XDG_STATE_HOME="$TH/state" XDG_RUNTIME_DIR="$TH/run" FRIDAY_SHELL_DIR="$REPO_ROOT/packaging/linux/shell")

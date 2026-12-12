@@ -3,6 +3,7 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import qs.common
+import qs.link
 
 // What FRIDAY is doing, as one word for the aperture ring's edge
 // (bar/ApertureRing.qml). It adds nothing of its own: every state is read

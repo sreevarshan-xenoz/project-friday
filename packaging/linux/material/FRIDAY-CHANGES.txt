@@ -1,0 +1,434 @@
+What FRIDAY changed in this copy of ii-p3drovfx (3cf4bfe)
+
+Rule: no internal QML id, file path or config key was renamed (the config
+folder ~/.config/illogical-impulse, the config name `ii` and the `qs -c ii`
+calls stay), so the next upstream merge stays small. Every change below
+carries a "FRIDAY" comment in the file, except the logo and the Welcome texts.
+
+Not in upstream (new files)
+  FRIDAY-CHANGES.txt, VENDORED.txt, update-from-upstream.sh
+  quickshell/modules/friday/FridayHost.qml   FRIDAY's side of the FRIDAY link (below)
+  quickshell/modules/friday/link/            a copy of packaging/linux/friday-link/, written
+                             by its sync.sh (edit it there, never here: the static checks fail
+                             when the copy differs)
+  matugen/friday.toml        colour config that writes only the shell's own
+                             palette files under ~/.local/state/quickshell
+  quickshell/assets/icons/friday.svg   packaging/linux/brand/friday.svg, copied
+  quickshell/assets/icons/illogical-impulse.svg   end-4's mark, from upstream's
+                             dots/.local/share/icons, for the About credits
+                             (the icon theme does not have it here)
+
+Branding (what the person sees)
+  assets/profile.png         was a copy of anime artwork (the default profile
+                             picture); now the FRIDAY logo rendered at 512 px
+  modules/common/Config.qml  bar.topLeftIcon default "friday.svg" (was "spark")
+  modules/ii/bar/widgets/policies/{Policies,Outline,Expressive}PanelButton.qml,
+  modules/ii/background/widgets/utility/AiChatWidget.qml
+                             the FRIDAY logo keeps its own colours (no tint)
+  modules/common/PanelFamily.qml   family name "FRIDAY Material" (id unchanged)
+  SettingsWindow.qml, modules/common/Appearance.qml
+                             window title "FRIDAY Settings" (and the two window
+                             rules that match that title)
+  modules/settings/configs/AboutConfig.qml
+                             header: FRIDAY logo, "FRIDAY Material", and the line
+                             "Based on ii-p3drovfx by P3DROVFX, ii-vynx and
+                             illogical-impulse by end-4 (GPL-3.0)"; the upstream
+                             update, branch and fork pieces are hidden; the
+                             lineage tiles stay as credits ("Based on")
+  modules/welcome/*          "II" in the Welcome texts is "FRIDAY"
+  services/maintenance/FeatureDeps.qml   notifications come from "FRIDAY"; the
+                             "missing core packages" notice is off (friday-git
+                             lists what it needs)
+  modules/tablet/setup/TabletHelperSetup.qml, services/KeyringStorage.qml,
+  apps/services/KeyringStorage.qml     window title / keyring label say FRIDAY
+  Left as they were: the sub-app window titles ("ii Notes", "ii Clock", ...:
+  Hyprland rules match them), the translations (the changed texts fall back to
+  their English), the README and *.md beside the shell, upstream's links in
+  the Welcome and About credits.
+
+Running from /usr/share (read-only) instead of ~/.config/quickshell/ii
+  Each of these used a hard-coded ~/.config/quickshell/ii:
+  services/SearchRegistry.qml, services/LocalSend.qml, services/IiLinkService.qml,
+  services/KdeConnectService.qml, scripts/filemanager/launch.sh,
+  scripts/email/oauth_server.py     now use this copy of the shell
+  scripts/colors/switchwall.sh      QUICKSHELL_ROOT is this copy; MATUGEN_DIR
+                                    follows FRIDAY_MATUGEN_DIR
+  scripts/colors/matugen.sh         adds --config $FRIDAY_MATUGEN_CONFIG
+                                    (matugen/friday.toml) unless a config was given
+  modules/common/Directories.qml, scripts/list_user_widgets.py,
+  scripts/notes/keep_api.py, apps/email/EmailAuth.qml,
+  modules/ii/cheatsheet/email/EmailAuth.qml
+                                    the user's own widgets, Google token and .env
+                                    folder is ~/.config/friday/material
+  services/ShellUpdates.qml         looks for the upstream remote in
+                                    ~/.config/friday/material (nothing there)
+
+Network and downloads (see VENDORED.txt for the list)
+  scripts/rust-helpers.sh, scripts/cpp-helpers.sh   fetch_one downloads nothing;
+                                    `install` builds from source
+  modules/common/Config.qml         defaults flipped to off, each marked
+                                    "FRIDAY: off by default (network)"
+  services/Weather.qml              no location lookup or weather request until
+                                    bar.weather.enable
+
+Step 3a (first run in the test VM: icons, colours, wallpaper, weather, desktop folders)
+  packaging/linux/friday (not in this folder)
+                    friday_material_env: QS_ICON_THEME for the shell, the icon theme named in its
+                    own config (appearance.iconTheme, Papirus until changed), else Adwaita. Why:
+                    FRIDAY OS sets no Qt platform theme, so Qt had only hicolor and every folder
+                    and app icon was the magenta/black missing-icon square. Changing the theme in
+                    its Settings takes effect at the next start of the shell.
+                    friday_material_first_start, friday_material_follow: on the shell's first start
+                    (config.json exists, background.wallpaperPath empty) FRIDAY's wallpaper
+                    (shell.json "wallpaper") becomes Material's and its palette is generated by
+                    its switchwall.sh through matugen/friday.toml; `friday wallpaper <image>` does
+                    the same while the look is Material. Why: it showed upstream's purple palette
+                    and its own wallpaper.
+  scripts/colors/switchwall.sh
+                    FRIDAY_MATERIAL_SEED (set only by the two functions above) makes matugen
+                    start from that colour (the accent FRIDAY takes from the wallpaper, else the
+                    palette's own: Core red) instead of the picture's dominant colour, which for
+                    FRIDAY's black-and-red pictures is near-black, i.e. a grey palette. It is not
+                    stored as the accent. Settings' own wallpaper picker sets no seed: upstream
+                    behaviour. Also: the video-wallpaper restore folder moved from
+                    ~/.config/hypr/custom (does not exist on FRIDAY OS) to
+                    ~/.config/friday/material and is created; pre_process no longer sets the GTK
+                    theme to adw-gtk3 (not installed; the person's setting is not ours to change),
+                    the light/dark colour-scheme setting stays.
+  modules/common/Config.qml
+                    appearance.palette.type default "scheme-tonal-spot" (was "scheme-intense").
+                    Intense is Fidelity plus a surface boost that needs python-materialyoucolor
+                    (AUR only, not installed); without it Intense is Fidelity, and Fidelity's
+                    tertiary for a red seed is green (green clock and media pills on a red desktop).
+  modules/ii/bar/widgets/weather/{Expressive,Horizon,Sculpt,Tessera}Weather*.qml, WeatherBar.qml
+                    visible: Config.options.bar.weather.enable. Why: with weather off (our
+                    default) the bar showed a sun and "0°". (Edit mode still shows a stand-in.)
+  modules/common/Directories.qml
+                    desktop folder: ~/Desktop when the XDG desktop folder is the home folder
+                    itself. FRIDAY OS's user-dirs.dirs has XDG_DESKTOP_DIR="$HOME/", so the
+                    desktop listed the home folder (Documents, Videos, Downloads, Work, Music,
+                    Pictures, Projects, as icons). The feature (files and folders on the desktop,
+                    drag and drop) stays; the desktop starts empty.
+  packaging/arch/PKGBUILD, iso/friday/airootfs/root/installer
+                    papirus-icon-theme (optdepends / installed with the desktop), and qt6-sensors,
+                    python-pillow, which the first run needed and the installer did not have.
+  modules/ii/screenCorners/ScreenCorners.qml
+                    AllCornersWindow: the four rounded screen corners in one click-through
+                    window per screen (mask: Region {}), unless the corner-open hot corners
+                    (sidebar.cornerOpen.enable, off by default) are on: then the four small
+                    windows as before. Why: each window costs a render context. In the test VM
+                    (software renderer) the four corner windows were ~250 MB of the shell's
+                    1.18 GB; one window is ~60 MB (measured: no corner windows 930 MB, one 989,
+                    four 1180). The look is the same.
+
+RAM, measured in the test VM (llvmpipe; FRIDAY Shell there: 713 MB RSS, 607 MB PSS, ~3% CPU)
+  Material at its first run, 60-80 s after start (RSS): 1.14-1.26 GB. After step 3a: ~1.05 GB.
+  Leave-one-out and add-one-in runs (each a full start, 65 s, RSS; noise is about +-40 MB):
+    only the bar and the wallpaper                      742 MB   (the floor: its services, 3 windows)
+    + desktop widgets/shortcuts window                  818
+    + sidebars                                          800
+    + dock 772, notifications 771, overview 764, cheatsheet 745, lock 716, overlay 721,
+      dynamic island 710, media controls 724            (each within noise of the floor)
+    all panels                                          1178
+    all minus the four corner windows                   925   (-255)
+    all, corners off in config                          930
+    all, one corner window visible                      989
+    all minus every other group tried (region selector, screen translator, on-screen keyboard,
+    key presses, live draw, oled saver, session screen, color picker, window switchers,
+    wallpaper selector, polkit, cheatsheet, usage/health apps): within noise
+  Tried and found to change nothing measurable (so left as upstream has them): the Settings
+  window warm-up (15 s after start), the desktop media widget, health / iiTools / phone alarm /
+  touch gestures / sounds off, MALLOC_ARENA_MAX=2.
+  What is left: Material is ~959,000 lines of QML in 3,597 files against FRIDAY Shell's 12,000
+  in 99, compiled from source at every start (Quickshell serves it through the qs: scheme, which
+  Qt's disk cache refuses); the Material Symbols font is 67 MB resident; its two full-screen
+  windows (wallpaper, desktop widgets) cost ~60 MB each here. None of these is a small local
+  change, so none was touched.
+
+Step 4a: the FRIDAY link (the contract FRIDAY expects of a shell)
+  packaging/linux/friday-link/ is the one definition of it, shared with FRIDAY Shell (which keeps
+  its own copy in shell/link/): state.json and the files beside it, and the IPC targets the CLI
+  and the daemon call (answer, ring, captions, tour, shell, notifications), plus the presence
+  report. It imports nothing from either desktop. What differs between desktops is a small
+  adapter object FridayHost.qml hands over at start-up.
+  shell.qml                  two lines: `import "modules/friday"` and `FridayHost {}`
+  services/Notifications.qml `__qs_friday_` actions are handed to FridayHost (one prefix test in
+                             executeShellAction); a `fridayAnswer` flag on the wrapper for the
+                             answer card (see 4b)
+  What each IPC target does here (FridayHost.qml):
+    (answer, ring and captions were notifications and log lines in this step; Step 5 replaces
+     them with the answer card and the two overlays)
+    answer present  a notification (Copy, Ask again, Open full answer, That was wrong; a failed
+                    one is critical, so it stays), shown under do-not-disturb too
+    answer receipt  a short notice "Sent: ..." (what leaves the computer is still shown)
+    answer listening/dictating/state/...  the link's state only: no card yet
+    ring, captions  the link remembers them; nothing draws them yet, a log line says so
+    tour            `friday tour` (the notification tour); `friday welcome` skips the IPC here
+    shell <drawer>  control -> the dashboard sidebar; launcher -> the overview (search);
+                    session -> the session screen; calendar -> the calendar app;
+                    friday -> the ask box (`friday ask`) until the FRIDAY tab exists (Step 5: the tab)
+    shell close     closes the sidebars, the session screen and the overview
+    notifications   dismissOne / dismissAll / invokeLast act on its notification centre;
+                    setDnd, toggleDnd and isDnd are its `silent`
+    settings, overview, wallpaper: Material has these under other names, so the CLI translates
+    them (packaging/linux/friday, friday_material_ipc): `settings open <Page>` -> `settings open`
+    (the Page is not passed: its open() takes none; since Step 6 it is `settings openPage friday-<page>`),
+    `overview toggle|close` -> `search
+    workspacesToggle|close`, `wallpaper toggle` -> `wallpaperSelector toggle`. Nothing upstream
+    was renamed.
+  Presence runs from FridayHost (the daemon needs it). Etiquette was not started until Step 6.
+
+Step 4b: safe to be the default
+  modules/common/functions/Session.qml, modules/common/panels/lock/LockScreen.qml
+                    lock() runs `friday lock` and returns: FRIDAY's hyprlock (face unlock; it
+                    refuses a second one) is the only lock screen. Material's own surface never
+                    engages (its lock IPC and shortcut, the sleep lock and the session screen's
+                    Lock button all end in lock()). `friday look desktop material` is refused
+                    without hyprlock.
+  services/Notifications.qml, modules/ii/notificationPopup/NotificationPopup.qml
+                    A notification from FRIDAY with critical urgency (FRIDAY's approval, decision
+                    and earned-trust cards, the stop notice and the private-window refusals) is
+                    shown whatever do-not-disturb, the fullscreen auto-DND or an open sidebar say,
+                    makes its sound, and has no timeout: it stays until answered or dismissed.
+                    The popup list under do-not-disturb holds only FRIDAY's. The answer card
+                    (fridayAnswer) is shown under do-not-disturb but times out as usual.
+  packaging/linux/friday
+                    friday_wallpaper_show starts no swaybg while the look is Material (and stops
+                    one left from FRIDAY Shell); switching the look starts or stops it. `friday
+                    wallpaper <image>` still goes through friday_material_follow (its own
+                    switchwall.sh, with FRIDAY's accent as the seed).
+  Keys of FRIDAY OS (all go through the CLI): the notification keys (Super+comma family) work;
+    Super+Y, Super+Alt+Y, Super+Ctrl+Y, panic and cancel have no shell dependency; Super+Tab and
+    the four-finger gestures and Super+Ctrl+T work through the translation above; Super+I and
+    Super+K open its Settings window, on FRIDAY's Home and Keys pages (Step 6); Super+A, B and O ("Open FRIDAY") open the ask box (Step 5: the FRIDAY tab); Super+N and M open
+    its dashboard sidebar; Super tap opens its overview/search; Ctrl+Alt+Delete and the power
+    key open its session screen.
+
+Step 5: the FRIDAY surfaces in Material's own look (answer card, ring, captions, sidebar tab, launcher)
+  New files, all in quickshell/modules/friday/, all Material 3 Expressive (Appearance.m3colors,
+  its rounding, its animation curves), all fed only by the link singletons (no new IPC):
+  FridayTheme.qml    FRIDAY's Theme.* names answered by Appearance, so FRIDAY Shell's QML runs here
+                     with `Theme.` renamed (why: reuse of the mark without a rewrite)
+  FridayOrb.qml      a copy of FRIDAY Shell's components/Orb.qml on FridayTheme (why: the mark in
+                     its states, in the wallpaper's colours)
+  FridayAnswerCard.qml  the answer pill under the bar: listening/dictating, working, the streamed
+                     answer, the receipt line of what was sent, private and failed styling, Copy /
+                     Type / Ask again / Full answer / Wrong (why: replaces the notification
+                     fallback of Step 4a; a LazyLoader in FridayHost, so it costs nothing at rest)
+  FridayRingOverlay.qml, FridayCaptionOverlay.qml   the "show me" ring and live captions, click-
+                     through layers (why: the link only remembered them before)
+  FridaySidebar.qml  the FRIDAY tab of the left sidebar: state, ask box, waiting coding-agent steps
+                     with Allow/Deny, recent answers, standing tasks, quick actions (why: FRIDAY's
+                     drawer for this look)
+  FridayDesk.qml     reads agents-live.json, answers.md and standing.json for the tab and the panel;
+                     a singleton that watches nothing until the tab first asks
+  FridayAskField.qml, FridayChip.qml   the ask box pill and the tonal button the surfaces use
+  FridayLauncher.qml the "Ask FRIDAY" row and FRIDAY's quick commands (why: Search)
+  FridayPanel.qml    the quick commands as a Search panel
+Edits to vendored files (each carries a "FRIDAY" comment)
+  modules/friday/FridayHost.qml   (ours) the notification code is gone; three LazyLoaders show the
+                     answer card, ring and captions only while they show; `shell friday` opens or
+                     closes the FRIDAY tab
+  GlobalStates.qml   dashboardEnabled is also true when policies.friday is on; the left-sidebar
+                     toggle (the bar's mark and the notch) sets policiesRequestTabIcon = "assistant",
+                     so it opens on the FRIDAY tab
+  modules/common/Config.qml   policies.friday (1): the switch for the tab, row and panel
+  modules/ii/sidebarPolicies/SidebarPoliciesContent.qml   one tabs entry (FRIDAY, first), its
+                     Component, and the import of modules/friday
+  modules/common/SearchPanelRegistry.qml   one row: the FRIDAY panel
+  modules/common/SearchResultSectionRegistry.qml   one section "friday", first
+  modules/ii/overview/SearchWidget.qml   sectionOrder always has "friday" first; rowSection maps
+                     the "friday:ask" key to it; selectFirst (launchTarget) lets Enter launch the
+                     app that matches what was typed, so a typed question is sent only when no app
+                     matches and Enter is on the Ask FRIDAY row
+  services/LauncherSearch.qml   the results list gets FridayLauncher.rows(...) in front (and the import)
+  Left as Step 4b made them: services/Notifications.qml still has the `fridayAnswer` flag and the
+  `__qs_friday_` action prefix. Nothing sets them since the answer card replaced the notification;
+  they are harmless and were not removed so the committed, tested notification code stays as it was.
+  RAM with all of Step 5 (test VM, 70 s after the switch to Material, idle): VmRSS 994-996 MB
+  (about 1.05 GB before it, so no increase measurable within the +-40 MB noise); idle CPU 8 ticks
+  in 20 s (0.4% of one core). The cards and overlays are LazyLoaders and the desk's file watches
+  start only when the tab or panel is first opened.
+
+Step 6: FRIDAY's Settings pages, and its status and presence on the bar
+  New files, all in quickshell/modules/friday/ (FRIDAY Material only, none upstream):
+  pages/Friday<Page>Page.qml   twelve pages, each the page of FRIDAY Shell's settings/<Page>Page.qml
+                     in Material's page parts (ContentPage, ContentSection, ConfigSwitch, tonal
+                     buttons): Home, AI, Voice, Permissions, Privacy, Agents, Memory, Activity,
+                     Features, Keys, Commands, Health. Each runs the same `friday ...` commands as
+                     its page there (the static checks fail if one runs another). Appearance and
+                     Accessibility are not ported: every control on them writes FRIDAY Shell's own
+                     shell.json (text size, contrast, rings, wallpaper engine), which this look
+                     does not read, so they would be dead switches here; Material has its own
+                     Colors, Interface & Fonts and Background pages. The Features page is a list
+                     that builds only the rows on screen (235 switches; as ConfigSwitch rows they
+                     cost about 135 MB) and asks each switch's state from `friday feature list`
+                     once, not with a `friday feature <name> status` per switch.
+  pages/FridayCmd.qml, FridayToggle.qml, FridayOutput.qml, FridayField.qml, FridayAsk.qml,
+  FridayLabel.qml    what the pages share: a copy of FRIDAY Shell's settings/Cmd.qml; a switch
+                     driven by `friday ... status|on|off` on Material's ConfigSwitch (the same
+                     properties as FRIDAY Shell's Toggle.qml, including the confirmation card);
+                     the output box, a text box, the "are you sure" card and body text
+  FridayStatusChips.qml, FridayStatusPill.qml   the bar widget friday_status_indicator: a red
+                     "Panic" pill while the panic switch is on, a tonal "Private" pill while
+                     private mode is on; no room taken while neither is; pressing one opens the
+                     page with its switch (Permissions, AI); fed by Friday.panicked and
+                     Friday.privateMode of the link
+Edits to vendored files (each carries a "FRIDAY" comment)
+  modules/common/SettingsPageRegistry.qml   twelve rows (id friday-<page>, not searched) first in
+                     `pages`, and a "FRIDAY" group first in `groups`: the window opens on FRIDAY's
+                     Home, and the sidebar and Ctrl+PageUp/Down follow the same order
+  packaging/linux/friday (friday_material_ipc)   `settings open <Page>` -> `settings openPage
+                     friday-<page>` (no page: Home; a page it has no copy of: just opens the
+                     window), so `friday settings <Page>`, the settings IPC, Super+I (Home) and
+                     Super+K (Keys) open the exact page, as in FRIDAY Shell
+  modules/common/Config.qml   currentConfigVersion 36, a migration that adds friday_status_indicator
+                     (not shown until a pill is on) to an existing bar layout after the mark, and
+                     the same entry in the default left layout
+  modules/common/BarComponentRegistry.qml   the component's row (so Edit Mode knows it)
+  modules/ii/bar/registry/BarWidgetRegistry.qml   its style (always expressive), and its file
+  modules/ii/bar/widgets/policies/{Policies,Expressive,Outline}PanelButton.qml   the bar's mark
+                     (the FRIDAY logo, when bar.topLeftIcon is friday.svg) is FridayOrb: idle,
+                     working (the blades turn, a dot and an arc), speaking (lit F), listening
+                     (a ring of ticks) or stopped (amber, panic); any other icon the person picks
+                     is drawn as before
+  modules/friday/FridayOrb.qml   its default mode adds "stopped" while the panic switch is on
+  modules/friday/FridayChip.qml  `text:` (a Button's own) works as well as `label:`
+  modules/friday/FridayHost.qml  Etiquette starts beside Presence (the link has both): they hide
+                     FRIDAY's extras while a screen share, do-not-disturb or `friday quiet` is on.
+                     Nothing in this look is an "extra" yet (the pet is the first), so for now it
+                     logs the change; the pages folder is imported here so the pages (loaded by
+                     path) can import it
+  RAM (test VM, Material at rest, 105 s after the switch, never opened Settings): VmRSS 1005 and
+  1011 MB (994-996 MB before Step 6: +9 to +15 MB, inside the +30 MB budget); idle CPU 7 to 9 ticks
+  in 20 s. Opening the Settings window itself is +165 MB (Voice page, 1170 MB; Material's Colors
+  page 1201 MB); it is Material's window, not FRIDAY's pages. The pages and pills are Loader-built
+  by the registry and the bar, so nothing of them exists until opened or shown.
+
+Step 7: the pet, FRIDAY's desktop widget and the tour card
+  New files, all in quickshell/modules/friday/ (FRIDAY Material only, none upstream):
+  FridayPet.qml      FRIDAY Shell's desktop/Pet.qml with FridayTheme for Theme and Material's own
+                     rounding and text: the same sprite sheets (FRIDAY Shell's pets/ folder,
+                     $FRIDAY_SHARE_DIR/shell/pets, or the pets you added), the same moods, life
+                     engine (`friday-ctl pet`), bubbles, den, egg, stones, agent badge, hops and
+                     tint, and the same switches (desktop-pet, pet-life, pet-agents, pet-reactions,
+                     pet-tint, pet-speech). Bottom-right, above a bottom bar. `visible:
+                     !Etiquette.hidden`: Etiquette's first extra to hold back (a screen share, a
+                     camera, do-not-disturb, `friday quiet`).
+  FridayPetPick.qml  which pet: shell.json "pet" and "customPets" and the switch desktop-pet, the
+                     way FRIDAY Shell's Config.qml decides it (read only; `friday shell pet` writes)
+  FridayDeskWidget.qml  FRIDAY's desktop card as a Material background widget (id "friday"): the
+                     logo and what FRIDAY is doing, an ask box (Enter sends it to `friday ask`; it
+                     takes the keyboard the way the To-Do widget's field does), the last answer
+                     (a press opens the FRIDAY tab), the standing tasks and the next timer. Move,
+                     scale, pin and lock it like any widget. Hidden while the switch desktop-
+                     widgets is off. FRIDAY Shell's clock, computer and music cards are not
+                     ported: Material has its own clock, resource and media widgets.
+  FridayTourCard.qml the tour card (the link's Tour: the same steps as FRIDAY Shell's) at the
+                     bottom middle of the focused screen, in Material's colours and chips; never
+                     takes the keyboard
+  FridayTheme.qml    speedScale (the pet's hops stand still when animations are off)
+Edits to vendored files (each carries a "FRIDAY" comment)
+  modules/friday/FridayHost.qml   two LazyLoaders (the tour card while the tour runs; the pet while
+                     FridayPetPick.shown); the `tourBegin` adapter function is gone, so the link's
+                     Tour shows the card instead of running `friday tour` as notifications
+  modules/ii/background/widgets/WidgetsRegistry.qml   one entry: "friday" (category Utility, so
+                     the Widgets page lists it)
+  modules/ii/background/widgets/WidgetStateManager.qml   a fresh desktop's widget list also gets the
+                     FRIDAY card (existing configs: the version 37 migration below)
+  modules/settings/configs/AboutConfig.qml   a "Welcome" section with one button that opens this
+                     shell's own Welcome: the only way in (it never starts by itself); FRIDAY's
+                     tour is the first-run guide
+  packaging/linux/friday   friday_welcome asks the shell for the tour under both looks (Material
+                     had the notification); `friday tour` and the first login show the card.
+                     friday doctor says which look is in use and, for Material, whether hyprlock, an
+                     icon theme (Papirus or Adwaita) and matugen are there.
+  RAM (test VM, Material at rest, 104-112 s after a restart, nothing opened, VmRSS; noise about +-40 MB):
+    baseline, no FRIDAY widget, no pet                          1013 MB  (was 1005-1011 before this step)
+    FRIDAY widget with the logo as an image, pet off             988 MB  (inside the noise: no cost)
+    a stock Material card widget (quote), for comparison        1026 MB
+    FRIDAY widget with FridayOrb in it, pet off                 1069 MB  (+56: its shapes in the widget layer, so the
+                                                                         widget shows the logo as a plain image instead)
+    FRIDAY widget (image) + pet on (switch desktop-pet on)      1095, 1103 MB (two runs); pet-tint off: 1100
+  So the widget costs nothing measurable and the pet costs about +90 to +110 MB over 988-1013: it is one more
+  layer-shell window (about 60 MB each in this VM, as FRIDAY Shell's notes say) plus its sprite sheet. That is
+  over the +30 MB budget. It is on only while desktop-pet is on (the default, as in FRIDAY Shell); turned off
+  (friday feature desktop-pet off) nothing of it is built. Idle CPU with the pet shown: 35 ticks in 20 s once
+  (an idle blink), 10 ticks in 20 s with it off.
+
+Step 8, part 1: features that overlap FRIDAY's are hidden by default (audit, section 6)
+  modules/common/Config.qml   defaults (each marked "FRIDAY: off by default"; each can be turned on
+                     again in Material's Settings):
+                       policies.ai 0              Material's AI chat (the Intelligence tab, its search panel,
+                                                  `ai ask`): FRIDAY is the assistant
+                       policies.phone 0           the phone stack (KDE Connect, scrcpy, mirror, call, mic,
+                                                  camera, island phone sources): FRIDAY Mobile is the phone story
+                       emailApp.enable false      the Email app and its search entry
+                       search.modules.cheatsheet.gmailPanel false   (cheatsheet.enableGmail was already off)
+                       search.modules.clipboard false, dynamicIsland.widgets.clipboard.enable false
+                                                  its clipboard panel and notch card: FRIDAY's clips are the clipboard
+                     Already off and left so (the static check keeps it so): update checks
+                     (updates.enableCheck, update.autoCheckInterval), dictation (no `dictation` key: its
+                     service is off), the password manager (not in the default bar), Outlook and Gmail
+                     calendar imports, Keep sync.
+                     currentConfigVersion 37 and a migration: an existing config gets the six values above
+                     once (so a later choice in Settings stays) and the FRIDAY desktop card in its
+                     widget list.
+  modules/ii/overview/Overview.qml   toggleClipboard(): while search.modules.clipboard is off, the bind
+                     that opened its clipboard panel runs `friday clips pick` (Super+V is the same picker)
+  GlobalStates.qml   toggleCheatsheet() and openCheatsheet() with no tab or "keybinds" run `friday
+                     settings Keys` (FRIDAY's key list); the cheatsheet's other tabs are as before
+  services/CalendarIcsFileImport.qml, apps/services/CalendarIcsFileImport.qml,
+  modules/ii/cheatsheet/timetable/EventSidebar.qml, apps/calendar/EventSidebar.qml
+                     importFridayList(): a button "Import FRIDAY's calendars" next to "Import ICS file" reads
+                     ~/.config/friday/calendars (the list `friday calendar` reads: a file or a folder of
+                     .ics a line, `~` allowed, `#` ignored) and imports each file through the existing
+                     importer. Calendar sources must still be turned on there (they are off by default).
+  Kept as they are (audit: keep): calendar UI, notes, to-do, OSD, timers, media, notification centre.
+
+Step 9: the pet without its own window, one small shader instead of MultiEffect (perf)
+  The pet costs +9 MB (was +70 to +83) in the test VM. What changed, all FRIDAY Material only:
+  modules/friday/FridayPet.qml   is an Item now, not a PanelWindow: it is drawn inside a window that is
+                     there anyway (ScreenCorners.qml, below) and the host's input region lets only its
+                     square, bubble and den take the pointer; clicks elsewhere go through to the windows
+                     below. Same moods, life engine, bubbles, den, egg, stones, agent badge, switches,
+                     Etiquette hold-back. Also:
+                       - hidden (Etiquette: a screen share, do-not-disturb, `friday quiet`) or a fullscreen
+                         window on its screen (`fullscreen`, from the host): its timers stop and no sprite
+                         is loaded (before, only the window was hidden; the timers ran on);
+                       - two minutes without input (IdleMonitor; idle inhibitors such as a video count as
+                         input): the move stops (a "think" resumes with the screen) and no sheet is loaded;
+                       - at rest it loads one 160 px frame (Image sourceClipRect of idle.png: a 100 KB
+                         texture), the whole sheet only for a move, scaled once to the size it is shown
+                         at (not the 1280 px sheet, no mipmaps, cache off, so it is let go after the
+                         move). The visitor and the den load one clipped frame too (were whole sheets);
+                         an egg loads nothing.
+                       - the tint (switch pet-tint) is shaders/petTint.frag(.qsb) in a ShaderEffect layer
+                         instead of QtQuick.Effects' MultiEffect: the same idea (keep the sprite's
+                         brightness, lean its colour 14% toward the accent), a few lines. MultiEffect's
+                         big shader cost about 80 MB in the VM's software renderer on its own.
+                         (Rebuild: /usr/lib/qt6/bin/qsb --qt6 -o petTint.frag.qsb petTint.frag)
+  modules/friday/FridayPetWindow.qml   new: the pet's own small window (the old behaviour), now only the
+                     fallback for a Material set up without the corner window below.
+  modules/friday/FridayPetPick.qml   `hosted`: true while the corner window draws the pet.
+  modules/friday/FridayHost.qml   the pet's LazyLoader is the fallback: FridayPetPick.shown && !hosted.
+  modules/ii/screenCorners/ScreenCorners.qml   AllCornersWindow (the one full-screen, click-through
+                     Overlay window that draws the four rounded corners; present while "fake screen
+                     rounding" is Always or When not fullscreen and the hot corners are off, the
+                     defaults) also hosts FridayPet on the first screen: a Loader, a Binding for
+                     FridayPetPick.hosted, and its mask, empty before, now the pet's square, bubble
+                     and den. It hides the pet while a fullscreen window is up (the old window was
+                     on the Top layer, under a fullscreen one; this one is Overlay).
+  Why this window: Material's background-widgets window is full-screen too, but on the Bottom layer,
+  under every window; the pet has to stay above them, as FRIDAY Shell's does.
+  RAM (test VM, Material at rest, 108-110 s after a restart, nothing opened, VmRSS; noise about +-40 MB):
+    pet off                                                             1028 MB
+    before this step: pet in its own window, MultiEffect tint           1096, 1104 MB   (+68, +76)
+    pet in the corner window, MultiEffect tint                          1111 MB         (+83)
+    pet in the corner window, pet-tint off                              1023 MB         (-5: nothing)
+    pet in the corner window, pet-tint and pet-life off                 1030 MB         (+2)
+    pet in the corner window, petTint.frag tint (this step)             1037 MB         (+9)
+  So the window was not the cost in the shared window: the effect was. Earlier (Step 7) the pet in its
+  own window with the tint off still measured 1100, so a window of its own was about as expensive; the
+  shared window plus the small shader is the combination that costs +9. The smaller sprite loads are in
+  the noise (a sheet is 4.9 MB, now 2.4 MB while a move plays and 0.1 MB at rest).

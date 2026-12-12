@@ -546,6 +546,9 @@ fn deliver_notice(state_dir: &Path, cand: &PendingCandidate) {
         let out = tokio::process::Command::new("notify-send")
             .args([
                 "--app-name=FRIDAY",
+                // Never held back by do-not-disturb or a fullscreen window, and stays until answered.
+                "--urgency=critical",
+                "--category=friday.decision",
                 "--wait",
                 "--expire-time=20000",
                 "--action=accept=Remember",

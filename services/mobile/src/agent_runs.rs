@@ -817,6 +817,10 @@ fn ask_desktop(
         let out = tokio::process::Command::new(&bin)
             .args([
                 "--app-name=FRIDAY",
+                // A hard stop is never held back by do-not-disturb or a fullscreen window,
+                // and stays until answered (FRIDAY Shell and FRIDAY Material both read this).
+                "--urgency=critical",
+                "--category=friday.approval",
                 "--wait",
                 "--action=deny=Deny",
                 "--action=allow=Allow",
@@ -4740,6 +4744,43 @@ mod tests {
             }
             assert_eq!(got.as_deref(), want, "{action}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A hard stop must not sit unseen behind do-not-disturb or a fullscreen
+    /// window: the card is critical and tagged, which FRIDAY Shell and FRIDAY
+    /// Material both show over those and keep until it is answered.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_approval_card_is_critical_so_no_shell_holds_it_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("friday-card-crit-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("ns");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\ncase \"$*\" in *--urgency=critical*--category=friday.approval*--wait*) echo allow;; *) exit 9;; esac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("run-crit.json"), "{}").unwrap();
+        let mut got = None;
+        for _ in 0..3 {
+            ask_desktop(
+                bin.clone(),
+                dir.clone(),
+                "run-crit".into(),
+                "t".into(),
+                "b".into(),
+            )
+            .await
+            .unwrap();
+            got = std::fs::read_to_string(dir.join("run-crit.answer")).ok();
+            if got.is_some() {
+                break;
+            }
+        }
+        assert_eq!(got.as_deref(), Some("allow"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -5,6 +5,7 @@ import Quickshell.Wayland
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // The tour's card, at the bottom middle of the focused screen (above the
 // dock), clear of the answer pill. Never takes the keyboard: the tour is

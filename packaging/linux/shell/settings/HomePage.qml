@@ -4,6 +4,7 @@ import Quickshell
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 ColumnLayout {
   spacing: 16

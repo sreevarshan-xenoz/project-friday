@@ -5,6 +5,7 @@ import Quickshell.Wayland
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // The bar. Left: launcher and workspaces. Centre: FRIDAY and the clock.
 // Right: tray, media, the status pill and power. Where it sits and its shape

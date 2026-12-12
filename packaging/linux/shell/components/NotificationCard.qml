@@ -6,6 +6,7 @@ import Quickshell.Widgets
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // One notification. A strip on the left carries its weight: ember for
 // FRIDAY, red for critical, quiet otherwise. FRIDAY's answers get the orb, a

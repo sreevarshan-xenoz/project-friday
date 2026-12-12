@@ -5,6 +5,7 @@ import Quickshell.Io
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // FRIDAY's own drawer: what it is doing, a place to ask, and what it said
 // last. Opening it sends nothing; a question goes out only on Enter or Send.

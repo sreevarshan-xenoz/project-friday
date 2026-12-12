@@ -27,8 +27,9 @@ pkgrel=1
 pkgdesc="FRIDAY: press a key, ask about what's on screen or selected, get an answer"
 arch=('x86_64')
 url="https://github.com/sreevarshan-xenoz/project-friday"
-license=('AGPL-3.0-only')
-depends=('gcc-libs' 'glibc' 'openssl' 'bash' 'curl' 'jq' 'fuzzel' 'libnotify' 'wl-clipboard' 'hicolor-icon-theme')
+# GPL-3.0-only: FRIDAY Material (packaging/linux/material, ii-p3drovfx's desktop), licence beside it.
+license=('AGPL-3.0-only' 'GPL-3.0-only')
+depends=('gcc-libs' 'glibc' 'openssl' 'bash' 'curl' 'jq' 'python' 'fuzzel' 'libnotify' 'wl-clipboard' 'hicolor-icon-theme')
 makedepends=('cargo' 'git')
 optdepends=(
   'grim: ask about the screen (friday ask --screen)'
@@ -59,6 +60,26 @@ optdepends=(
   'arch-wiki-lite: answers from the Arch wiki on this computer, offline too'
   'tealdeer: answers from tldr pages on this computer (after tldr --update)'
   'sound-theme-freedesktop: the sound before FRIDAY listens for a spoken run or cancel'
+  'qt6-5compat: FRIDAY Material (friday look desktop material; also needs quickshell on Hyprland)'
+  'qt6-multimedia: FRIDAY Material, sounds and video'
+  'qt6-positioning: FRIDAY Material, location (weather, once you turn weather on)'
+  'qt6-svg: FRIDAY Material, icons'
+  'qt6-imageformats: FRIDAY Material, more image types'
+  'qt6-virtualkeyboard: FRIDAY Material, on-screen keyboard'
+  'qt6-sensors: FRIDAY Material, device sensors'
+  'qt6-wayland: FRIDAY Material, Wayland surfaces'
+  'matugen: FRIDAY Material, colours taken from the wallpaper'
+  'ttf-material-symbols-variable: FRIDAY Material, its icons'
+  'papirus-icon-theme: FRIDAY Material, folder and app icons (without it: Adwaita)'
+  'python-pillow: FRIDAY Material, image helpers'
+  'python-gobject: FRIDAY Material, phone and Bluetooth helpers'
+  'python-dbus: FRIDAY Material, phone helpers'
+  'cliphist: FRIDAY Material, clipboard history'
+  'playerctl: FRIDAY Material, media keys and player controls'
+  'upower: FRIDAY Material, battery'
+  'ddcutil: FRIDAY Material, external monitor brightness'
+  'libqalculate: FRIDAY Material, calculator in its search'
+  'translate-shell: FRIDAY Material, translator'
 )
 provides=("$_name")
 conflicts=("$_name")
@@ -159,6 +180,12 @@ package() {
   find "$lin/shell" -type f \( -name '*.qml' -o -name '*.png' \) -print0 | while IFS= read -r -d '' f; do
     install -Dm644 "$f" "$pkgdir/usr/share/friday/shell/${f#"$lin/shell/"}"
   done
+  # FRIDAY Material (ii-p3drovfx's Quickshell desktop, run by `friday look desktop material`):
+  # the whole tree with its modes and links; the upstream-update helper stays in the repository.
+  install -d "$pkgdir/usr/share/friday/material"
+  cp -a "$lin/material/." "$pkgdir/usr/share/friday/material/"
+  rm -f "$pkgdir/usr/share/friday/material/update-from-upstream.sh"
+  install -Dm644 "$lin/material/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/material-GPL-3.0"
   # The key FRIDAY releases are signed with, for pacman's [friday] repo.
   install -Dm644 "$lin/whats-new" -t "$pkgdir/usr/share/friday"
   install -Dm644 packaging/arch/friday-signing-key.asc packaging/arch/friday-signing-key.fpr \

@@ -3,6 +3,7 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import qs.link
 
 // User settings from ~/.config/friday/shell.json. Every key is optional and
 // the file itself may be missing or malformed: each accessor falls back to a
@@ -48,15 +49,13 @@ Singleton {
   property var settings: ({})
 
   // Features switched off (`friday feature <name> off`): one name per line.
-  property var featuresOff: []
-  function featureOn(name) { return !root.featuresOff.includes(name); }
+  // `friday feature <name> off`: the FRIDAY link reads the file.
+  function featureOn(name) { return FridayFeatures.on(name); }
   // An opt-in switch (off until `friday feature <name> on` writes its flag
-  // file in the config folder) that the shell reads: pet-etiquette and
-  // pet-approvals and pet-drop.
-  // file in the config folder) that the shell reads: pet-etiquette,
-  // pet-approvals, pet-living and pet-ring.
-  property bool petEtiquetteFlag: false
-  readonly property bool petEtiquette: petEtiquetteFlag && featureOn("pet-etiquette")
+  // file in the config folder) that the shell reads: pet-etiquette (read by the
+  // FRIDAY link, in FridayFeatures), pet-approvals, pet-drop, pet-progress,
+  // pet-living, pet-ring and pet-bubble.
+  readonly property bool petEtiquette: FridayFeatures.petEtiquette
   property bool petApprovalsFlag: false
   readonly property bool petApprovals: petApprovalsFlag && featureOn("pet-approvals")
   property bool petDropFlag: false
@@ -156,26 +155,6 @@ Singleton {
   }
 
   FileView {
-    id: offFile
-    path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/features-off"
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: root.featuresOff = text().split("\n").map(l => l.trim()).filter(l => l !== "")
-    onLoadFailed: root.featuresOff = []
-  }
-
-  FileView {
-    id: etiquetteFile
-    path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-etiquette"
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: root.petEtiquetteFlag = true
-    onLoadFailed: root.petEtiquetteFlag = false
-  }
-
-  FileView {
     id: approvalsFile
     path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-approvals"
     watchChanges: true
@@ -241,6 +220,6 @@ Singleton {
     interval: 2000
     running: true
     repeat: true
-    onTriggered: { file.reload(); offFile.reload(); etiquetteFile.reload(); approvalsFile.reload(); dropFile.reload(); livingFile.reload(); ringFile.reload(); bubbleFile.reload(); }
+    onTriggered: { file.reload(); approvalsFile.reload(); dropFile.reload(); progressFile.reload(); livingFile.reload(); ringFile.reload(); bubbleFile.reload(); }
   }
 }

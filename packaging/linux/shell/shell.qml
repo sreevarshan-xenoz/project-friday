@@ -24,6 +24,7 @@ import qs.ring
 import qs.settings
 import qs.common
 import qs.services
+import qs.link
 
 ShellRoot {
   Variants {
@@ -67,5 +68,9 @@ ShellRoot {
 
   // Touch the singletons that must run from the start: the notification
   // server has to own the bus name before anything notifies.
-  Component.onCompleted: [Notifs.dnd, Shell.drawer, Friday.mode, Answer.state, History.entries, Tour.active, Settings.open, Commands.all, Captions.shown, Ring.shown, Sounds.on, Presence.on, Jobs.on]
+  // (The FRIDAY link's IPC targets, shell and notifications, answer to this shell's adapter.)
+  Component.onCompleted: {
+    FridayLink.adapter = LinkAdapter;
+    [Notifs.dnd, Shell.drawer, ShellBus.drawers, NotificationsBus.dnd, Friday.mode, Answer.state, History.entries, Tour.active, Settings.open, Commands.all, Captions.shown, Ring.shown, Sounds.on, Presence.on, Jobs.on];
+  }
 }

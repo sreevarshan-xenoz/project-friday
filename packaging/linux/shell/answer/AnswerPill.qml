@@ -6,6 +6,7 @@ import Quickshell.Wayland
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // FRIDAY's answers, in one surface under the middle of the bar (above the
 // dock) on the focused screen. It starts as a small pill while FRIDAY works,

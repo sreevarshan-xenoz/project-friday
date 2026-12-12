@@ -1,0 +1,115 @@
+FRIDAY Material: a vendored copy of ii-p3drovfx's Quickshell desktop
+
+Upstream   https://github.com/P3DROVFX/ii-p3drovfx
+Commit     3cf4bfe78e67bce8415f65cfac3f4bf5ff582e5e
+           ("perf(boot): split desktopTools/imageBrowsers services, defer
+           overlays, and gate DesktopEntries")
+Licence    GPL-3.0 (LICENSE here is upstream's, unchanged). Third-party
+           parts keep their own licence text in licenses/ (MIT, LGPL-3.0) and
+           in modules/common/widgets/shapes/LICENSE (Apache-2.0).
+Lineage    ii-p3drovfx is a fork of ii-vynx (vaguesyntax), which is based on
+           illogical-impulse (end-4/dots-hyprland). All three are credited in
+           CREDITS.md.
+
+What is here
+  quickshell/   dots/.config/quickshell/ii, the tree kept as it is
+  hypr/         the parts of its Hyprland config the shell needs to look right:
+                  rules.lua   hypr/hyprland/rules.lua, window, layer and
+                              workspace rules (blur, animations, floats)
+                  colors.lua  hypr/hyprland/colors.lua, border colours
+                  look.lua    cut from hypr/hyprland/general.lua: gaps,
+                              squircle corners, blur, shadow, curves and
+                              animations (not monitor, input, gestures,
+                              binds, tearing, plug-in hooks)
+                FRIDAY's own Hyprland config loads these only while the look
+                is Material (friday look desktop material).
+  matugen/      dots/.config/matugen: the colour templates
+  LICENSE, licenses/
+
+Shapes library
+  quickshell/modules/common/widgets/shapes is a git submodule upstream
+  (https://github.com/end-4/rounded-polygon-qmljs). It was not in the
+  checkout, so it is copied from FRIDAY's other copy of the same library,
+  iso/friday/airootfs/usr/share/friday/dots-hyprland/.config/quickshell/ii/
+  modules/common/widgets/shapes, which is pinned at e31ec4cb4ebf6a46b267f5c42eabf6874916fa16.
+  That is the commit ii-p3drovfx's own submodule pointer names too
+  (git ls-tree at 3cf4bfe). Apache-2.0.
+
+Left out, and why
+  docs/                       2.9 MB  upstream's notes and audit data; no QML reads them
+  tests/ and every */tests/,
+  scripts/**/testdata/        ~3.5 MB test suites and fixtures; nothing at run time uses them
+  .github/, .gitignore        git and CI files
+  .env.example                the author's template for secrets; FRIDAY ships no secrets
+  root of the repository:     setup-ii-p3drovfx.sh, setup/, sdata/, update-fork.sh,
+                              diagnose/, dots-extra/  (installers and updaters that
+                              write into the home folder and download programs)
+  other dots/ folders:        Kvantum, kitty, foot, fish, fuzzel, wlogout, mpv, kde
+                              colours, the hypr keybinds, exec-once, env, hyprlock,
+                              hypridle, .local: they replace the person's own
+                              programs and settings, so FRIDAY does not ship them.
+  Kept although it looks like extra: README.md and the other *.md beside
+  the shell, every translation, every asset (the file manager banner is
+  read by the About page; none were dropped).
+
+How to bump
+  bash packaging/linux/material/update-from-upstream.sh <commit>
+  It fetches that commit into a temp folder, copies it the way this folder was
+  made and prints the diff. It changes nothing and is never run in CI. Take an
+  update by hand, redo FRIDAY's changes (FRIDAY-CHANGES.txt), and change the
+  commit above, in its own commit.
+
+FRIDAY's changes
+  See FRIDAY-CHANGES.txt: branding, paths that no longer assume
+  ~/.config/quickshell/ii, and the network defaults below. Nothing was renamed
+  inside the code.
+
+Network: what talks to a web service, and how it is off
+  A first start sends nothing to the internet. Off by default in Config.qml
+  (the setting that turns each on is in the Settings page of the same name, or
+  ~/.config/illogical-impulse/config.json; an existing config.json keeps its
+  own values):
+    AI plan usage (reads the credentials of Claude Code, Codex, opencode and
+      sends quota requests)       bar.aiPlanUsage.enabled, .autoRefresh, .claudeNetworkEnabled
+    Sports (ESPN)                 bar.sports.apiEnabled
+    Weather and location          bar.weather.enable (every weather widget waits for it)
+    Public holidays (Nager.Date)  calendar.holidays.enable
+    System update check           updates.enableCheck (runs checkupdates, which syncs package lists)
+    Upstream git update check     update.autoCheckInterval ("disabled")
+    Lyrics (LRCLIB, Genius, Netease, BetterLyrics, YouTube Music)   lyricsService.enable
+    Web suggestions in search (what you type goes to the search engine)  search.webSuggestions.enable
+    Favicons for quick links      search.modules.quicklinks.fetchFavicons
+    YouTube music videos (Media mode)   background.mediaMode.musicVideo.enable
+    LocalSend (LAN discovery)     localsend.autoStart
+    Gmail in the cheatsheet       cheatsheet.enableGmail
+  Already off upstream: Google Drive backup (googleDrive.enabled), TickTick and
+  Google Tasks (todo.provider is "local"), Gmail and Outlook calendar imports.
+  Only when the person uses them (nothing runs before): the AI chat (OpenRouter,
+  Gemini, Ollama... with the person's own key), the wallpaper and booru
+  browsers (wallhaven, unsplash, zerochan, ...), GIF, dictionary and media
+  downloader panels, speed test, translator (Google Cloud), the preset store
+  (GitHub), widget extensions, the GitHub contributions widget, Anki sync, the
+  password manager, and the cover art a media player itself names.
+  Programs are never downloaded by the shell's helper scripts: rust-helpers.sh
+  and cpp-helpers.sh (and so sni_watcher and the other helpers) only build from
+  source; the shell starts without the helpers. install_localsend_cli.sh,
+  install_droidcam.sh and ii_icon_pack.sh still download when the person asks
+  for them in Settings.
+  Not network, but it reads other programs' data: ai_status_monitor.py (the
+  process list) and browser_sites_helper.py (browser history, for search).
+
+Assets with their own rights that stay: vendor and AI brand logos in
+assets/icons (trademarks, shown to name the service). assets/profile.png (anime
+artwork upstream) was replaced with the FRIDAY logo.
+
+Upstream authors' names and e-mail addresses stay where upstream has them
+(patch headers in scripts/wf-recorder-ii, a copyright line in the matugen
+templates): they are attribution.
+
+Not redistributable, so NOT in this copy (removed before the first commit):
+assets/fonts/sf-pro-display (Apple SF Pro Display: Apple's licence forbids
+redistribution), assets/fonts/Ndot57-Regular.otf (Nothing's Ndot), assets/fonts/
+"LED Dot-Matrix.ttf" and assets/fonts/nagasaki.ttf (licences unknown),
+assets/icons/macos-trash*.png (Apple artwork), assets/images/devices/* (phone and
+earbud product photos). The widgets that use them fall back to a system font or
+show no picture; FRIDAY-made replacements can be added later.

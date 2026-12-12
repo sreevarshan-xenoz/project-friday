@@ -4,6 +4,7 @@ import Quickshell.Wayland
 import qs.common
 import qs.components
 import qs.services
+import qs.link
 
 // The live captions (services/Captions.qml): a bar low on the focused
 // screen. Clicks pass through it.
