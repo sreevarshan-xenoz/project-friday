@@ -479,4 +479,30 @@ Step 11: the pet holds an approval (pet-approvals)
   `confirm-pending`, and the other goes.
   Still missing from this pet (FRIDAY Shell's has them): the living pet (baby, sleep, walks, evolve), the
   failure card and right-click ring, progress pips and the parcel, the anchored ask bubble and hold-to-talk,
-  Private mode's two-line menu, and pet-agents' coding-agent count badge.
+  Private mode's two-line menu, and pet-agents' coding-agent count badge. (The pips, the parcel and the
+  menu came in Step 12.)
+
+Step 12: the pet's private menu and its progress pips and parcel (pet-progress)
+  FRIDAY Shell's pet offers two lines when you click it in private mode (Private off, Panic) and, with
+  pet-progress on, shows three pips above it while a goal runs and a parcel when one completes. Material's
+  pet has both now, the same words and the same commands. All FRIDAY's own files (nothing vendored):
+  friday-link/PetPrivateMenu.qml   new, the two lines (`friday private off`, `friday panic`), run by a click
+                     and nothing else; no timer, no file read, no key route; shown only while the pet is in
+                     its private pose (pet-etiquette on, as in FRIDAY Shell) and not after panic.
+  friday-link/PetProgress.qml      new, the three pips from the phase the link's Friday singleton already
+                     reads from state.json (thinking: observe, attend, investigate; working: plan, simulate,
+                     execute; checking: verify, reflect, consolidate, learn), the tooltip, and the parcel
+                     whose click is Answer.openFull() (`friday answers --last`). No timer, file read or
+                     process. Nothing is drawn with the switch off, in private mode, after panic, while the
+                     pet is hidden or full screen, or while an approval is held.
+  friday-link/FridayFeatures.qml   reads pet-progress' flag file and the switch (no new switch; it rides the
+                     one re-read timer it already has).
+  modules/friday/FridayPet.qml   the two components; a click on the private pet opens the menu (it did
+                     nothing before); the pet's existing idle tick ages the parcel (no new timer).
+  Differences from FRIDAY Shell's pet: the tooltip shows while the pointer is on the pet (the pips are drawn
+  in the click-through window and take no pointer); no parcel is left by a goal that ends in private mode or
+  after panic; the menu is closed after panic too. The menu and the parcel take the pointer in the den's slot
+  of the input region (ScreenCorners.qml needed no new line); they are never shown with a card or the den.
+  Still missing from this pet (FRIDAY Shell's has them): the living pet (baby, sleep, walks, evolve), the
+  failure card and right-click ring (pet-ring), the anchored ask bubble and hold-to-talk (pet-bubble), and
+  pet-agents' coding-agent count badge.
