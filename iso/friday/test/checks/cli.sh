@@ -639,9 +639,13 @@ contains "and what FRIDAY remembers" "$backup_list" "alice/.local/state/friday/m
 touch "$U/cache/friday-git-1.1-1-x86_64.pkg.tar.zst" "$U/cache/hyprland-0.41-1-x86_64.pkg.tar.zst"
 : >"$U/log"; touch "$U/broken"
 printf '#!/bin/bash\n[ -e "$UP/broken" ] && [[ "$1" == *friday-linux-daemon ]] && { echo "pref=2" >"$UP/home/alice/.config/friday/friday.env"; echo "{\\"fact\\":\\"migrated\\"}" >"$UP/home/alice/.local/state/friday/memory/episodes.jsonl"; echo "libgone.so => not found"; }\nexit 0\n' >"$U/bin/ldd"
+# Four older-looking-newer backups (a future modification time): the rotation keeps three, and must
+# never throw away the backup it just made, or the restore below finds nothing to put back.
+for n in 1 2 3 4; do echo x >"$U/state/settings-9999$n.tar"; done; touch -d '+1 day' "$U"/state/settings-9999?.tar
 out=$(up $'friday-git 1.1\nhyprland 0.41' $'friday-git 1.2\nhyprland 0.42')
 contains "the settings are as they were before the upgrade" "$(cat "$U/home/alice/.config/friday/friday.env")" "pref=1"
 contains "and so is the memory" "$(cat "$U/home/alice/.local/state/friday/memory/episodes.jsonl")" "before"
+[ "$(ls -1 "$U"/state/settings-*.tar | wc -l)" -eq 3 ] && pass "the rotation kept three backups, the new one among them" || fail "backup rotation: $(ls -1 "$U"/state/settings-*.tar | wc -l) kept"
 echo upgrade-restore >"$U/home/alice/.config/friday/features-off"
 touch "$U/cache/friday-git-1.1-1-x86_64.pkg.tar.zst" "$U/cache/hyprland-0.41-1-x86_64.pkg.tar.zst"; touch "$U/broken"
 up $'friday-git 1.1\nhyprland 0.41' $'friday-git 1.2\nhyprland 0.42' >/dev/null
