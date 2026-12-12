@@ -154,6 +154,13 @@ Wallpaper
   packaging/linux/friday. wallpaper-packs/ holds the third-party manifests (dharmx/walls folders
   anime, girl and manga at a pinned commit, names and sha256 only) and pop-default.pin.
 
+The pet's drop card and private pose are FRIDAY Material's (its Step 10): with pet-drop on a drop is only
+staged on the link's PetDropCard (same words and `friday ask` calls as FRIDAY Shell's pet) and asks nothing
+until a button is clicked; private mode shows the dimmed, eyes-closed pose with a lock and refuses drops.
+Pop's FridayPetWindow grows for the card and takes keys only while it is open. Not in Pop's pet yet (FRIDAY
+Shell's has them): approvals, the living pet, the failure card and ring, progress pips, the anchored ask and
+hold-to-talk, and Private mode's menu.
+
 Not ported from FRIDAY Material's pet: its reaction to losing the network (this shell has no
 network singleton to watch). FridayPopWindow keeps the bottom cards (the tour) clear of the dock.
 

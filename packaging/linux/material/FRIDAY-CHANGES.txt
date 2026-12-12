@@ -432,3 +432,24 @@ Step 9: the pet without its own window, one small shader instead of MultiEffect 
   own window with the tint off still measured 1100, so a window of its own was about as expensive; the
   shared window plus the small shader is the combination that costs +9. The smaller sprite loads are in
   the noise (a sheet is 4.9 MB, now 2.4 MB while a move plays and 0.1 MB at rest).
+
+Step 10: the pet stages a drop (pet-drop), and has a private pose
+  Material's pet is its own, older copy of FRIDAY Shell's Pet.qml: with pet-drop on it still asked about a
+  dropped file at once. It stages like FRIDAY Shell's now: a drop (files, text or a web link) only shows
+  a card (what it caught; "Nothing has been read or sent yet.") and asks nothing until a button is clicked;
+  the same words, the same `friday ask --about / --text` calls, the same refusals (private mode, panic, a
+  pet that steps aside, a link with a login in it). With the switch off a dropped file is asked about at
+  once, as before. What changed, all FRIDAY's own files (nothing vendored):
+  friday-link/PetDropCard.qml   new, the card and its staging logic, one source for FRIDAY Shell's, Material's
+                     and Pop's copies of the link (sync.sh); colours come in as properties, so it imports no
+                     desktop's theme. friday-link/PetDropBus.qml is the IPC preview hook (`friday shell ipc
+                     petdrop stage text "..."`), a singleton so the handler exists once.
+  friday-link/FridayFeatures.qml   reads pet-drop's flag file and the switch, as it does for pet-etiquette.
+  modules/friday/FridayPet.qml   the drop area, `dropBlocked`, the card (anchored left of the pet, in the den's
+                     slot of the input region, so ScreenCorners.qml needed no new line), and the private
+                     pose (pet-etiquette on, as in FRIDAY Shell): dimmed, eyes closed (the sheet's closed
+                     frame), a small lock; no move, no bubble, no life event, no ask; a click does nothing.
+  modules/friday/FridayPetWindow.qml   (the fallback window) takes keys only while the card is open.
+  Not in this pet yet (FRIDAY Shell's has them): approvals on the pet, the living pet (baby, sleep, walks),
+  the failure card and right-click ring, progress pips and the parcel, the anchored ask and hold-to-talk,
+  and Private mode's two-line menu.

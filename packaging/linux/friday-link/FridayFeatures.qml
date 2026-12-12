@@ -8,7 +8,9 @@ import Quickshell.Io
 // ~/.config/friday/features-off. `on(name)` is true unless the name is listed.
 // pet-etiquette is an opt-in switch (off until `friday feature pet-etiquette on`
 // writes its flag file, ~/.config/friday/pet-etiquette), read here because the
-// link's Etiquette needs it in both desktops.
+// link's Etiquette needs it in both desktops. pet-drop is the same kind of switch
+// (~/.config/friday/pet-drop), read here because the link's PetDropCard needs it
+// in the Material and Pop pets.
 Singleton {
   id: root
 
@@ -17,6 +19,9 @@ Singleton {
 
   property bool petEtiquetteFlag: false
   readonly property bool petEtiquette: petEtiquetteFlag && on("pet-etiquette")
+
+  property bool petDropFlag: false
+  readonly property bool petDrop: petDropFlag && on("pet-drop")
 
   FileView {
     id: offFile
@@ -38,12 +43,22 @@ Singleton {
     onLoadFailed: root.petEtiquetteFlag = false
   }
 
+  FileView {
+    id: dropFile
+    path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-drop"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.petDropFlag = true
+    onLoadFailed: root.petDropFlag = false
+  }
+
   // A watch on a file that doesn't exist yet never fires when it appears, and
   // an atomic replace can drop it: re-read now and then.
   Timer {
     interval: 2000
     running: true
     repeat: true
-    onTriggered: { offFile.reload(); etiquetteFile.reload(); }
+    onTriggered: { offFile.reload(); etiquetteFile.reload(); dropFile.reload(); }
   }
 }

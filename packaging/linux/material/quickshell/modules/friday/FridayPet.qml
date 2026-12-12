@@ -35,6 +35,13 @@ import qs.modules.friday.link
 // let go after it. While it is hidden (a screen share, do-not-disturb, a fullscreen
 // window) or the screen has been idle for two minutes, its timers stop and nothing
 // is loaded.
+// Drops (switch: pet-drop, opt-in), as in FRIDAY Shell's pet. With it off, a file dropped on
+// the pet is asked about at once. With it on a drop (files, text or a web link) only stages:
+// nothing is read or sent, and the link's PetDropCard (the card, the same wording and the
+// same `friday ask` calls as FRIDAY Shell's) shows what it caught and waits for a click.
+// Private mode, panic and a pet that steps aside refuse a drop. Private mode (with
+// pet-etiquette on, as there) shows a still, dimmed pose with its eyes closed and a small
+// lock: no moves, no bubbles, no life events, no asks.
 Item {
   id: pet
 
@@ -49,12 +56,16 @@ Item {
   readonly property real marginRight: Appearance.sizes.hyprlandGapsOut + 8
   readonly property real marginBottom: Appearance.sizes.hyprlandGapsOut + 8 + pet.bottomBar
   // Room above and left of the pet for a bubble and the stones.
-  readonly property real boxWidth: size + 330
-  readonly property real boxHeight: size + 140
+  // (The drop card, while it is open, needs more room beside the pet than a bubble.)
+  readonly property real boxWidth: dropCard.open ? Math.max(size + 330, size + dropCard.gap + dropCard.width + 16) : size + 330
+  readonly property real boxHeight: dropCard.open ? Math.max(size + 140, dropCard.height + 16) : size + 140
+  readonly property bool dropOpen: dropCard.open
   // What takes the pointer: the pet's square, its bubble and its den while they show.
   readonly property var maskHit: pet.present ? hit : null
   readonly property var maskBubble: pet.present ? (bubble.visible ? bubble : hit) : null
-  readonly property var maskDen: pet.present ? (denCard.visible ? denCard : hit) : null
+  // The den and the drop card never show together (one opens the other shut), so the den's
+  // slot carries the card too and the hosts' input regions need no new line.
+  readonly property var maskDen: pet.present ? (denCard.visible ? denCard : dropCard.visible ? dropCard : hit) : null
 
   // Each state is a sheet of 48 square 160 px frames, 8 to a row, in
   // pets/<name>/<state>.png: idle (breathe and blink), think, happy.
@@ -100,9 +111,22 @@ Item {
   // back) and while a fullscreen window is up. Hidden, it draws and ticks nothing.
   readonly property bool present: !Etiquette.hidden && !pet.fullscreen
   visible: pet.present
+  // Private mode (pet-etiquette on, as in FRIDAY Shell): a still, dimmed pose with its eyes
+  // closed (the sheet's closed frame where it has one) and a small lock. It stops every move
+  // and timer (they run only while calm), says nothing, writes no life event, asks nothing.
+  readonly property bool priv: FridayFeatures.petEtiquette && Friday.privateMode
+  readonly property var closedFrame: ({ cookie: 20, ferro: 13, bolt: 8 })
+  readonly property int stillFrame: pet.priv ? (pet.closedFrame[pet.species] || 0) : 0
+  property bool refused: false
+  onPrivChanged: {
+    if (pet.priv) { pet.move = ""; pet.line = ""; pet.denOpen = false; flinch.stop(); eggSway.stop(); ritual.stop(); bubbleHide.stop(); visitEnd.stop(); }
+    else pet.refused = false;
+  }
+  // What a drop is refused for (the same list as FRIDAY Shell's).
+  readonly property bool dropBlocked: pet.priv || Friday.privateMode || Friday.panicked || Etiquette.hidden || pet.fullscreen
   // Two minutes without input (a screen left alone, locked or off): it stops moving.
   // Idle inhibitors (a video playing) count as input.
-  readonly property bool calm: pet.present && !stillMonitor.isIdle
+  readonly property bool calm: pet.present && !pet.priv && !stillMonitor.isIdle
   IdleMonitor {
     id: stillMonitor
     timeout: 120
@@ -134,7 +158,7 @@ Item {
   property string waitingAgent: ""
   property bool doneSeen: false
   onWaitingAgentChanged: {
-    if (pet.waitingAgent !== "" && !pet.egg) { pet.line = pet.waitingAgent + " is waiting for you"; bubbleHide.restart(); }
+    if (pet.waitingAgent !== "" && !pet.egg && !pet.priv) { pet.line = pet.waitingAgent + " is waiting for you"; bubbleHide.restart(); }
   }
   FileView {
     path: pet.stateDir + "/agents-waiting"
@@ -154,7 +178,7 @@ Item {
       // started is news.
       if (!pet.doneSeen) { pet.doneSeen = true; return; }
       const l = text().split("\n");
-      if (!pet.watchesAgents || pet.egg || l[0].trim() === "") return;
+      if (!pet.watchesAgents || pet.egg || pet.priv || l[0].trim() === "") return;
       if (l[1] && l[1].trim() === "done") pet.say(l[0].trim() + " is done");
       else { pet.line = l[0].trim() + " stopped"; bubbleHide.restart(); }
     }
@@ -163,11 +187,11 @@ Item {
 
   // Ask the life engine (a few milliseconds, no model) and show the answer.
   function life(args) {
-    if (!pet.lives) return;
+    if (!pet.lives || pet.priv) return;
     lifeCmd.command = ["friday-ctl", "pet"].concat(args);
     lifeCmd.running = true;
   }
-  function say(text) { pet.line = text; bubbleHide.restart(); if (!pet.egg) pet.move = "happy"; }
+  function say(text) { if (pet.priv) return; pet.line = text; bubbleHide.restart(); if (!pet.egg) pet.move = "happy"; }
   // The ritual: from where the project was to where it is (a finished
   // project wraps to a new one), at most a dozen steps, about three seconds.
   function startRitual(l) {
@@ -184,7 +208,7 @@ Item {
     ritual.start();
   }
   function applyLife(j) {
-    if (j.off || !j.active) return;
+    if (j.off || !j.active || pet.priv) return;
     if (j.visit && !pet.egg) { pet.visitor = j.visit; visitEnd.restart(); pet.say(j.visit + " came by."); }
     pet.lifeSpecies = j.active;
     const fam = (j.family || []).find(m => m.species === j.active);
@@ -218,7 +242,7 @@ Item {
   Timer {
     interval: 1800000
     repeat: true
-    running: pet.lives
+    running: pet.lives && !pet.priv
     triggeredOnStart: true
     onTriggered: pet.life(["wake"])
   }
@@ -238,7 +262,7 @@ Item {
   // Event-driven: nothing runs while it is quiet.
   IdleMonitor {
     timeout: 600
-    enabled: pet.lives
+    enabled: pet.lives && !pet.priv
     onIsIdleChanged: if (!isIdle) pet.life(["wake"])
   }
   // It notices the machine, not you or your content (switch: pet-reactions):
@@ -275,7 +299,7 @@ Item {
       onStreamFinished: { try { pet.denData = JSON.parse(text); } catch (e) {} }
     }
   }
-  function toggleDen() { pet.denOpen = !pet.denOpen; if (pet.denOpen) denCmd.running = true; }
+  function toggleDen() { if (pet.priv) return; dropCard.unstage(); pet.denOpen = !pet.denOpen; if (pet.denOpen) denCmd.running = true; }
   Process {
     id: eggCmd
     stdout: StdioCollector {
@@ -343,8 +367,8 @@ Item {
       property color tint: FridayTheme.accent
       property real amount: 0.14
     }
-    opacity: Friday.mode === "offline" ? 0.55 : pet.mood === "sleepy" ? 0.8 : 1
-    scale: tap.pressed ? 0.94 : drop.containsDrag ? 1.08 : 1
+    opacity: pet.priv ? 0.55 : Friday.mode === "offline" ? 0.55 : pet.mood === "sleepy" ? 0.8 : 1
+    scale: tap.pressed ? 0.94 : drop.containsDrag && !pet.priv ? 1.08 : 1
     Behavior on scale { NumberAnimation { duration: FridayTheme.fast } }
     // At rest: only the first idle frame, loaded as a 160 px clip of the sheet (the
     // texture is one frame, not the sheet). During a move (and not hidden or idle): the
@@ -353,7 +377,7 @@ Item {
     Image {
       visible: !body.sheetOn
       source: pet.species === "off" || pet.egg || pet.hatchHold || !pet.present ? "" : pet.dir + "idle.png"
-      sourceClipRect: Qt.rect(0, 0, pet.cell, pet.cell)
+      sourceClipRect: Qt.rect((pet.stillFrame % 8) * pet.cell, Math.floor(pet.stillFrame / 8) * pet.cell, pet.cell, pet.cell)
       width: pet.size
       height: pet.size
       smooth: true
@@ -374,7 +398,7 @@ Item {
 
   // A run waiting for your OK: a small badge on the pet.
   Rectangle {
-    visible: pet.waitingAgent !== "" && !pet.egg
+    visible: pet.waitingAgent !== "" && !pet.egg && !pet.priv
     width: 18
     height: 18
     radius: 9
@@ -386,6 +410,32 @@ Item {
       font.bold: true
       font.pixelSize: 12
       color: FridayTheme.bg
+    }
+  }
+
+  // Private mode: a small lock on the still, dimmed pet (drawn here, no sheet).
+  Item {
+    visible: pet.priv
+    width: 18
+    height: 22
+    anchors { right: hit.right; bottom: hit.bottom; margins: 6 }
+    Accessible.role: Accessible.Graphic
+    Accessible.name: "Private mode is on"
+    Rectangle {
+      width: 10
+      height: 12
+      radius: 5
+      anchors { horizontalCenter: parent.horizontalCenter; top: parent.top }
+      color: "transparent"
+      border.width: 2
+      border.color: FridayTheme.text
+    }
+    Rectangle {
+      width: 18
+      height: 12
+      radius: 3
+      anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom }
+      color: FridayTheme.text
     }
   }
 
@@ -584,6 +634,7 @@ Item {
     }
     onExited: lastX = -1
     onClicked: m => {
+      if (pet.priv) return;
       if (pet.egg) eggSway.start();
       if (m.button === Qt.MiddleButton) { pet.toggleDen(); return; }
       if (m.button === Qt.RightButton) pet.life(["touch", "poke"]);
@@ -591,17 +642,47 @@ Item {
     }
   }
 
-  // A file dropped on it: ask about that file.
+  // A file dropped on it: with pet-drop on, a file, text or link is only staged (see the
+  // drop card); with it off, the file is asked about at once, as before. Private mode, panic
+  // and a pet that steps aside refuse it.
   DropArea {
     id: drop
     anchors.fill: hit
-    keys: ["text/uri-list"]
+    keys: FridayFeatures.petDrop ? ["text/uri-list", "text/plain"] : ["text/uri-list"]
+    // Private mode takes nothing: it says so once and refuses the drop.
+    onEntered: d => {
+      if (!pet.dropBlocked) return;
+      d.accepted = false;
+      if (pet.priv && !pet.refused) { pet.refused = true; pet.line = "Private mode is on: I take nothing. Private off first."; bubbleHide.restart(); }
+    }
     onDropped: d => {
+      if (pet.dropBlocked) return;
+      if (FridayFeatures.petDrop) { if (dropCard.caught(d)) d.acceptProposedAction(); return; }
       const u = d.urls.length ? String(d.urls[0]) : "";
       if (!u.startsWith("file://")) return;
       const path = decodeURIComponent(u.slice(7));
       Quickshell.execDetached(["friday", "ask", "@file \"" + path + "\" What is this, in short?"]);
       d.acceptProposedAction();
     }
+  }
+
+  // Drops (switch: pet-drop). A drop only stages what it caught; the card shows it and
+  // nothing has been read or sent. A button click runs the ask. The card is the link's.
+  PetDropCard {
+    id: dropCard
+    switchOn: FridayFeatures.petDrop
+    blocked: pet.dropBlocked
+    surfaceColor: FridayTheme.surface
+    textColor: FridayTheme.text
+    subtextColor: FridayTheme.subtext
+    accentColor: FridayTheme.accent
+    chipColor: FridayTheme.raised
+    chipTextColor: FridayTheme.text
+    fontFamily: FridayTheme.sans
+    fontS: FridayTheme.fontS
+    cornerRadius: FridayTheme.radius
+    anchors { right: hit.left; rightMargin: dropCard.gap; bottom: hit.bottom }
+    onOpenChanged: if (dropCard.open) { pet.denOpen = false; }
+    onRefused: why => pet.say(why)
   }
 }
