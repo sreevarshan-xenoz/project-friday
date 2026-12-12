@@ -157,9 +157,20 @@ Wallpaper
 The pet's drop card and private pose are FRIDAY Material's (its Step 10): with pet-drop on a drop is only
 staged on the link's PetDropCard (same words and `friday ask` calls as FRIDAY Shell's pet) and asks nothing
 until a button is clicked; private mode shows the dimmed, eyes-closed pose with a lock and refuses drops.
-Pop's FridayPetWindow grows for the card and takes keys only while it is open. Not in Pop's pet yet (FRIDAY
-Shell's has them): approvals, the living pet, the failure card and ring, progress pips, the anchored ask and
-hold-to-talk, and Private mode's menu.
+Pop's FridayPetWindow grows for the card and takes keys only while it is open.
+
+The pet's approvals (pet-approvals) are FRIDAY Material's too (its Step 11): the link's PetApprovalCard and
+PetEnvelope on Pop's pet, in Pop's colours. While FRIDAY waits for your OK on a hard stop the pet holds an
+envelope; a click on it opens the card (the action as given, Deny, and Yes, which approves only after a
+one-second press with a filling ring; a click, Enter or Space never approves). It watches the one file
+`confirm-pending` (no polling), and runs `friday confirm approve <token>` or `friday confirm deny`. FridayPet.qml
+and FridayPetWindow.qml are the only Pop files that changed (the card and the grown pet window, which takes
+keys only while a card is open, so Esc works here). FRIDAY's notification card for the same question (Run,
+Cancel, drawn by FridayCards) is not changed and stays the first thing seen: the pet shows only an envelope
+until it is clicked, and answering in either place empties the file, so the other goes.
+Still missing from Pop's pet (FRIDAY Shell's has them): the living pet (baby, sleep, walks, evolve), the
+failure card and right-click ring, progress pips and the parcel, the anchored ask bubble and hold-to-talk,
+Private mode's two-line menu, and pet-agents' coding-agent count badge.
 
 Not ported from FRIDAY Material's pet: its reaction to losing the network (this shell has no
 network singleton to watch). FridayPopWindow keeps the bottom cards (the tour) clear of the dock.

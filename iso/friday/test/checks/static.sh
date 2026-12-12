@@ -960,13 +960,13 @@ i = b.index('if (FridayFeatures.petDrop) { if (dropCard.caught(d)) d.acceptPropo
 assert b.index('if (pet.dropBlocked) return;') < i < b.index('execDetached'), "the staged path must return before the old ask"
 assert b.count('execDetached') == 1
 PY
-  grep -qF 'readonly property bool dropBlocked: pet.priv || Friday.privateMode || Friday.panicked || Etiquette.hidden || pet.fullscreen' "$PET" && grep -qF 'blocked: pet.dropBlocked' "$PET" && grep -qF 'if (pet.dropBlocked) return;' "$PET" && grep -qF 'd.accepted = false;' "$PET" \
+  grep -qF 'readonly property bool dropBlocked: pet.priv || Friday.privateMode || Friday.panicked || Etiquette.hidden || pet.fullscreen' "$PET" && grep -qF 'blocked: pet.dropBlocked || approvalCard.holding' "$PET" && grep -qF 'if (pet.dropBlocked) return;' "$PET" && grep -qF 'd.accepted = false;' "$PET" \
     && pass "$n: private mode, panic and a hidden or full-screen pet refuse a drop (also with the switch off) and close the card" || fail "$n: a drop is not refused in private mode, after panic or while hidden"
   grep -qF 'PetDropCard {' "$PET" && grep -qF 'anchors { right: hit.left; rightMargin: dropCard.gap; bottom: hit.bottom }' "$PET" && pass "$n: the pet shows the link's PetDropCard beside it" || fail "$n: the pet has no drop card"
   [[ "$(grep -E '"friday", *"ask"' "$PET" | grep -vcE '^ *//')" == 2 ]] && pass "$n: an ask starts in two places only: the pet click and the old file drop (switch off)" || fail "$n: an unexpected ask route in FridayPet.qml"
-  grep -qF 'readonly property var maskDen: pet.present ? (denCard.visible ? denCard : dropCard.visible ? dropCard : hit) : null' "$PET" && grep -qF 'Region { item: pet.maskDen }' "$WIN" && pass "$n: the card takes the pointer (the den's slot of the input region)" || fail "$n: the card is not in the input region"
-  grep -qF 'WlrLayershell.keyboardFocus: pet.dropOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None' "$WIN" && pass "$n: the pet's own window takes keys only while the card is open" || fail "$n: the pet's window takes keys outside the card"
-  grep -qF 'readonly property bool priv: FridayFeatures.petEtiquette && Friday.privateMode' "$PET" && grep -qF 'readonly property bool calm: pet.present && !pet.priv && !stillMonitor.isIdle' "$PET" \
+  grep -qF 'readonly property var maskDen: pet.present ? (denCard.visible ? denCard : dropCard.visible ? dropCard : approvalCard.visible ? approvalCard : hit) : null' "$PET" && grep -qF 'Region { item: pet.maskDen }' "$WIN" && pass "$n: the card takes the pointer (the den's slot of the input region)" || fail "$n: the card is not in the input region"
+  grep -qF 'WlrLayershell.keyboardFocus: pet.cardOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None' "$WIN" && pass "$n: the pet's own window takes keys only while a card is open" || fail "$n: the pet's window takes keys outside the card"
+  grep -qF 'readonly property bool priv: FridayFeatures.petEtiquette && Friday.privateMode' "$PET" && grep -qF 'readonly property bool calm: pet.present && !pet.priv && !approvalCard.holding && !stillMonitor.isIdle' "$PET" \
     && grep -qF 'if (!pet.lives || pet.priv) return;' "$PET" && grep -qF 'function say(text) { if (pet.priv) return;' "$PET" && grep -qF 'Private mode is on: I take nothing. Private off first.' "$PET" \
     && pass "$n: private mode (pet-etiquette) stops every timer, says nothing, writes no life event and refuses drops" || fail "$n: the private pose is missing or not inert"
   grep -qF 'if (pet.priv) return;' <(sed -n '/id: tap/,/id: drop/p' "$PET") && grep -qF 'opacity: pet.priv ? 0.55' "$PET" && grep -qF 'closedFrame' "$PET" && pass "$n: the private pose is dimmed, eyes closed (the sheet's closed frame), with a lock, and a click does nothing" || fail "$n: the private pose lacks its look or a click acts"
@@ -979,6 +979,70 @@ if command -v qmllint >/dev/null 2>&1; then
   # (PetDropBus.qml, a singleton like ShellBus.qml, exits non-zero with no message under qmllint, so it is left out.)
   expect "qmllint is clean on the link's PetDropCard.qml and FridayFeatures.qml" qmllint -I /usr/lib/qt6/qml "$PDC" "$FF"
 else skip "qmllint of the link (not installed)"; fi
+
+# The pets of Material and Pop hold an approval like FRIDAY Shell's (switch: pet-approvals): the card is the
+# link's PetApprovalCard (one source, three equal copies) with the link's PetEnvelope; Yes is a one-second
+# hold and nothing else approves; the file `confirm-pending` is watched, never polled; private mode, panic and
+# a hidden pet hide the card. Their pets draw their own (older) copy of Pet.qml, which had none of it.
+echo "The pets of Material and Pop hold an approval (pet-approvals)"
+PAC="$REPO_ROOT/packaging/linux/friday-link/PetApprovalCard.qml"; PEN="$REPO_ROOT/packaging/linux/friday-link/PetEnvelope.qml"
+same=1
+for f in PetApprovalCard.qml PetEnvelope.qml FridayFeatures.qml; do
+  for d in "$REPO_ROOT/packaging/linux/shell/link" "$MQS/modules/friday/link" "$PQS/modules/friday/link"; do
+    cmp -s "$REPO_ROOT/packaging/linux/friday-link/$f" "$d/$f" || same=0
+  done
+done
+[[ $same == 1 ]] && pass "the approval card, the envelope and FridayFeatures are the same file in the link and in FRIDAY Shell's, Material's and Pop's copies" || fail "a copy of PetApprovalCard.qml, PetEnvelope.qml or FridayFeatures.qml differs from friday-link/ (bash packaging/linux/friday-link/sync.sh)"
+grep -qF 'petApprovalsFlag && on("pet-approvals")' "$FF" && grep -qF '/friday/pet-approvals' "$FF" && pass "the link's FridayFeatures reads pet-approvals' flag file and the switch (no new switch)" || fail "the link does not read pet-approvals"
+[[ "$(grep -c 'Timer {' "$FF")" == 1 ]] && grep -qF 'approvalsFile.reload();' "$FF" && pass "the flag rides FridayFeatures' one existing re-read timer (no new timer)" || fail "FridayFeatures has a new timer or does not re-read the approvals flag"
+if grep -qE '^import qs|Config\.|Theme\.' "$PAC" "$PEN"; then fail "the approval card or envelope imports or reads a desktop's Config or theme"; else pass "the approval card and envelope import no desktop's Config or theme (colours come in as properties)"; fi
+# The card says what FRIDAY Shell's says: every string is in both files.
+for w in '"FRIDAY wants to run:"' '"More below: scroll to read all of it"' '"Deny"' '"Yes"' '"hold to approve"' '"Hold Yes for one second to approve. Esc closes this and decides nothing."' \
+         '"Approval waiting: "' '"Hold for one second to approve"' '"Spend"' '"Send as you"' '"Delete or overwrite"' '"Install or sudo"' '"Asks first"' \
+         '"that one was already answered"' '"that action changed; look again"' '"FRIDAY is waiting for your OK: "' '". Open the card"' 'interval: 600' 'holdMs: 1000'; do
+  if grep -qF -- "$w" "$SHELL_PET" && { grep -qF -- "$w" "$PAC" || grep -qF -- "$w" "$PEN"; }; then :; else fail "the approval card's wording $w differs from FRIDAY Shell's"; fi
+done
+pass "the approval card's wording, 600 ms arming and 1000 ms hold are FRIDAY Shell's"
+for cmdline in '"friday", "confirm", "deny"' '"friday", "confirm", "approve", card.token'; do
+  grep -qF -- "${cmdline//card.token/pet.approvalToken}" "$SHELL_PET" && grep -qF -- "$cmdline" "$PAC" || fail "the approval card's command $cmdline differs from FRIDAY Shell's"
+done
+pass "Yes runs friday confirm approve <token> and Deny runs friday confirm deny, as in FRIDAY Shell's"
+pa=$(grep -v '^ *//' "$PAC")
+# Nothing approves except the end of the one-second hold.
+[[ "$(grep -c '"confirm", "approve"' <<<"$pa")" == 1 && "$(grep -c 'approveCmd.running = true' <<<"$pa")" == 1 && "$(grep -c 'card.approve()' <<<"$pa")" == 1 && "$(grep -c 'holdAnim.restart()' <<<"$pa")" == 1 ]] \
+  && grep -qF 'onFinished: card.approve()' "$PAC" && pass "the only route to a yes: the end of the hold animation calls approve(), which runs the one approve command" || fail "the approval card has another way to approve"
+grep -qF 'if (card.armed && card.cardOpen && card.holding) holdAnim.restart()' "$PAC" && grep -qF 'if (!card.holding || !card.cardOpen || !card.armed || card.token === "") return;' "$PAC" && pass "a press counts only after arming, and approve() re-checks that the card is open, armed and holding with a token" || fail "a press before arming can start the hold, or approve() does not re-check"
+[[ "$(grep -A8 'id: holdAnim' "$PAC" | grep -c 'duration: card.holdMs')" == 1 && "$(grep -c 'readonly property int holdMs: 1000' "$PAC")" == 1 && "$(sed -n '/id: holdAnim/,/onFinished/p' "$PAC" | grep -cE 'running:')" == 0 ]] && pass "one 1000 ms hold (real time, not scaled by motion), with no running: binding: only a press starts it" || fail "the hold is not a single press-started 1000 ms animation"
+yb=$(sed -n '/id: yesBtn/,$p' "$PAC")
+[[ "$yb" == *'onReleased: card.rearmHold()'* && "$yb" == *'onExited: card.rearmHold()'* && "$yb" == *'onCanceled: card.rearmHold()'* ]] && grep -qF 'Window.onActiveChanged: if (!Window.active) card.rearmHold()' "$PAC" && pass "letting go, moving off, a cancelled press or losing focus resets the hold" || fail "a way out of the hold does not reset it"
+grep -qF 'onHoldingChanged: if (!card.holding) card.cardOpen = false' "$PAC" && grep -qF 'onCardOpenChanged: card.rearm()' "$PAC" && pass "private mode, panic or a hidden pet (blocked) makes holding false, which closes the card and stops the hold" || fail "a block does not close the card and stop the hold"
+for k in Token Dir Action Kind; do grep -qF "on${k}Changed: card.rearm()" "$PAC" || fail "a change of the question's $k does not reset the hold"; done
+pass "a change in the question (token, folder, action or kind) resets the hold and re-arms"
+if sed -n '/id: yesBtn/,$p' <<<"$pa" | grep -nE 'Keys\.onPressed|Keys\.onSpacePressed|Qt\.Key_|Shortcut|activeFocusOnTab|Accessible\.onPressAction' | grep -q .; then fail "Yes has a key, tab or screen-reader press route"; else pass "Yes is not a Tab stop and has no key or screen-reader press (Enter and Space reach only Deny)"; fi
+[[ "$(grep -c 'DenyChip {' <<<"$pa")" == 1 && "$(sed -n '/id: denyChip/,/card.deny()/p' "$PAC" | grep -c 'label: "Deny"')" == 1 && "$(grep -c 'Keys.onReturnPressed\|Keys.onEnterPressed' <<<"$pa")" == 2 ]] && grep -qF 'denyChip.forceActiveFocus()' "$PAC" && pass "one chip, Deny, has the focus (Enter and Return press only it)" || fail "the card has another chip or Deny does not take focus"
+grep -qF 'function deny() {' "$PAC" && [[ "$(sed -n '/function deny() {/,/^  }/p' "$PAC" | grep -c 'denyCmd.running = true')" == 1 ]] && pass "No runs friday confirm deny and closes the card" || fail "No does not deny"
+if grep -iqE 'always|voice|speak|listen|"ask"|"goal"|"run"|"yes"[^;]*confirm' <<<"$pa"; then fail "the approval card has a voice, always-allow or ask route"; else pass "the approval card has no voice, always-allow or ask route"; fi
+grep -qF 'Keys.onEscapePressed: card.cardOpen = false' "$PAC" && grep -qF 'onCleared: card.cardOpen = false' "$PAC" && pass "Esc and a click away close the card without deciding" || fail "Esc or a click away does not close the card"
+[[ "$(grep -c 'Timer {' "$PAC")" == 1 && "$(sed -n '/id: armTimer/,/^  }/p' "$PAC" | grep -cE 'running:')" == 0 && "$(grep -c 'armTimer.start()' "$PAC")" == 1 ]] && grep -qF 'if (card.cardOpen && card.holding) armTimer.start();' "$PAC" && pass "the card's one timer is the 600 ms arming one: no running: binding, started only while the card is open" || fail "the approval card has a timer beyond the arming one, or one that runs on a binding"
+grep -qF 'path: card.stateDir + "/confirm-pending"' "$PAC" && [[ "$(grep -c 'FileView {' "$PAC")" == 1 && "$(grep -A4 'FileView {' "$PAC" | grep -c 'watchChanges: true')" == 1 ]] && pass "the question comes from one watched file, confirm-pending (the same watch FRIDAY Shell uses; no polling)" || fail "the approval card does not watch confirm-pending"
+if sed -n '/id: envelope/,$p' "$PEN" | grep -qE 'Timer|interval:|Animation|Behavior on'; then fail "the envelope has a timer or animation"; else pass "the envelope is a still drawing (no timer or animation)"; fi
+for look in "Material:$MQS" "Pop:$PQS"; do
+  n=${look%%:*}; d=${look#*:}; PET="$d/modules/friday/FridayPet.qml"; WIN="$d/modules/friday/FridayPetWindow.qml"
+  grep -qF 'switchOn: FridayFeatures.petApprovals' "$PET" && grep -qF 'PetApprovalCard {' "$PET" && grep -qF 'PetEnvelope {' "$PET" && pass "$n: the pet reads the pet-approvals switch through FridayFeatures and shows the link's card and envelope" || fail "$n: the pet does not read pet-approvals or lacks the card"
+  grep -qF 'blocked: pet.dropBlocked' <(sed -n '/PetApprovalCard {/,$p' "$PET") && pass "$n: private mode, panic and a hidden or full-screen pet hide the approval card (the drop card's block list)" || fail "$n: the approval card is not blocked in private mode or after panic"
+  grep -qF 'if (approvalCard.holding && m.button === Qt.LeftButton) { approvalCard.toggle(m.x); return; }' "$PET" && [[ "$(grep -v '^ *//' "$PET" | grep -cE '"confirm"|approve\(|\.approve')" == 0 ]] && pass "$n: a click on the pet only opens the card; the pet itself has no approve route" || fail "$n: a click on the pet can approve, or the pet runs confirm"
+  grep -qF 'onSaid: line => pet.say(line)' "$PET" && grep -qF 'anchors { right: hit.left; rightMargin: approvalCard.gap; bottom: hit.bottom }' "$PET" && pass "$n: the card sits beside the pet, at least 200 px from the pointer, and the pet says when an answer found the question gone" || fail "$n: the approval card is not placed beside the pet"
+  grep -qF 'blocked: pet.dropBlocked || approvalCard.holding' "$PET" && grep -qF 'function toggleDen() { if (pet.priv || approvalCard.open) return;' "$PET" && grep -qF 'onOpenChanged: if (approvalCard.open) { pet.denOpen = false; }' "$PET" && pass "$n: at most one card: the drop card is refused and the den shut while a question waits" || fail "$n: the approval card can show beside the den or the drop card"
+  grep -qF 'readonly property bool cardOpen: dropCard.open || approvalCard.open' "$PET" && grep -qF 'readonly property real boxWidth: approvalCard.open ?' "$PET" && grep -qF 'readonly property real boxHeight: approvalCard.open ?' "$PET" && pass "$n: the pet's box grows for the card and its window takes keys only while a card is open" || fail "$n: the box or the key focus ignores the approval card"
+  [[ "$(grep -c 'Timer {' "$PET")" == 7 ]] && pass "$n: the pet still has its seven timers (the card's arming timer is in the link, started only while the card is open)" || fail "$n: the pet's timer count changed"
+  if command -v qmllint >/dev/null 2>&1; then
+    if qmllint "$PET" "$WIN" 2>&1 | grep -qiE 'syntax error'; then fail "$n: qmllint finds a syntax error in the pet files (approvals)"; else pass "$n: qmllint: no syntax error in FridayPet.qml and FridayPetWindow.qml (approvals)"; fi
+  fi
+done
+if command -v qmllint >/dev/null 2>&1; then
+  expect "qmllint is clean on the link's PetApprovalCard.qml and PetEnvelope.qml" qmllint -I /usr/lib/qt6/qml "$PAC" "$PEN"
+else skip "qmllint of the approval card (not installed)"; fi
+grep -qF 'pet-approvals now works in all three looks' "$REPO_ROOT/docs/USING.md" && grep -qF 'pet-approvals' "$MQS/../FRIDAY-CHANGES.txt" && grep -qF 'pet-approvals' "$PQS/../FRIDAY-CHANGES.txt" && pass "USING.md and both FRIDAY-CHANGES.txt files say approvals work in the Material and Pop pets" || fail "the docs or a FRIDAY-CHANGES.txt do not mention the Material and Pop pets' approvals"
 if grep -rqE 'MultiEffect' "$PQS/modules/friday" --include='*.qml'; then fail "Pop: a FRIDAY file uses MultiEffect (the pet's tint is a small shader)"; else pass "Pop: no FRIDAY file uses MultiEffect"; fi
 if grep -qE '^import qs\.(common|components|link)$' "$PQS"/modules/friday/*.qml; then fail "Pop: a FRIDAY file imports FRIDAY Shell's modules"; else pass "Pop: no FRIDAY file imports FRIDAY Shell's modules"; fi
 # The wallpaper packs: pinned, checked, no picture in the repository.

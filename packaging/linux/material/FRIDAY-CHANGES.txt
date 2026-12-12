@@ -450,6 +450,33 @@ Step 10: the pet stages a drop (pet-drop), and has a private pose
                      pose (pet-etiquette on, as in FRIDAY Shell): dimmed, eyes closed (the sheet's closed
                      frame), a small lock; no move, no bubble, no life event, no ask; a click does nothing.
   modules/friday/FridayPetWindow.qml   (the fallback window) takes keys only while the card is open.
-  Not in this pet yet (FRIDAY Shell's has them): approvals on the pet, the living pet (baby, sleep, walks),
-  the failure card and right-click ring, progress pips and the parcel, the anchored ask and hold-to-talk,
-  and Private mode's two-line menu.
+  Not in this pet yet (FRIDAY Shell's has them): the living pet (baby, sleep, walks), the failure card and
+  right-click ring, progress pips and the parcel, the anchored ask and hold-to-talk, and Private mode's
+  two-line menu. (Approvals came in Step 11.)
+
+Step 11: the pet holds an approval (pet-approvals)
+  FRIDAY Shell's pet holds an envelope while FRIDAY waits for your OK on a hard stop (spend, send as you,
+  delete or overwrite, install or sudo) and opens a card on a click: the action as given, Deny, and a Yes
+  that approves only after a one-second press with a filling ring. Material's pet has it now, the same
+  words and the same two commands (`friday confirm approve <token>`, `friday confirm deny`). All FRIDAY's own
+  files (nothing vendored):
+  friday-link/PetApprovalCard.qml   new, the card, the watch on the one file `confirm-pending` (a FileView,
+                     as in FRIDAY Shell: no polling), the 600 ms arming timer (started only while the card is
+                     open) and the hold (one animation, only while pressed). Colours come in as properties.
+  friday-link/PetEnvelope.qml       new, the still envelope on the pet.
+  friday-link/FridayFeatures.qml    reads pet-approvals' flag file and the switch (no new switch; it rides the
+                     one re-read timer it already has).
+  modules/friday/FridayPet.qml   the envelope, a left click on the pet opens the card while a question waits,
+                     the card beside the pet (in the den's slot of the input region, so ScreenCorners.qml
+                     needed no new line), the pet stops its moves while it holds, and while a question waits
+                     the drop card is refused and the den stays shut (one card at a time). Private mode,
+                     panic and a hidden pet hide it and stop a hold.
+  modules/friday/FridayPetWindow.qml   (the fallback window) takes keys only while a card is open. In the
+                     corner window that normally hosts the pet (ScreenCorners.qml, no keys), Esc does not
+                     close the card; Deny and a click away do.
+  Two cards for one question: FRIDAY's notification card (Run, Cancel) is the first thing seen and is not
+  changed; the pet only holds an envelope until the person clicks it. Answering in either place empties
+  `confirm-pending`, and the other goes.
+  Still missing from this pet (FRIDAY Shell's has them): the living pet (baby, sleep, walks, evolve), the
+  failure card and right-click ring, progress pips and the parcel, the anchored ask bubble and hold-to-talk,
+  Private mode's two-line menu, and pet-agents' coding-agent count badge.
