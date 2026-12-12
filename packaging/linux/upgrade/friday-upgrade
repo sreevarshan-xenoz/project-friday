@@ -74,9 +74,10 @@ backup="$STATE/settings-$ts.tar"
       -o -path './*/.local/state/friday/lessons.jsonl' \) -type f -size -16M -print0 2>/dev/null
   } | head -z -n 2000 | tar -cf "$backup" --null --no-recursion -T - 2>/dev/null || true
 )
-# Keep the newest three of each.
-ls -1t "$STATE"/before-*.txt 2>/dev/null | tail -n +4 | xargs -r rm -f
-ls -1t "$STATE"/settings-*.tar 2>/dev/null | tail -n +4 | xargs -r rm -f
+# Keep the newest three of each, and never the one just made: backups made in the same
+# second tie on modification time, and the order of a tie must not drop the new one.
+ls -1t "$STATE"/before-*.txt 2>/dev/null | grep -vxF "$before" | tail -n +3 | xargs -r rm -f
+ls -1t "$STATE"/settings-*.tar 2>/dev/null | grep -vxF "$backup" | tail -n +3 | xargs -r rm -f
 
 # 3. The upgrade.
 kernel=false
