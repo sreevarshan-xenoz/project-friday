@@ -59,7 +59,7 @@ _friday() {
     'create-skill:Create a new skill template'
     'validate:Validate a skill manifest'
     'publish:Publish a validated skill'
-    'look:The desktop look: FRIDAY Shell, Material or Pop (desktop friday|material|pop|status; pop wallpapers fetch)'
+    'look:The desktop look: FRIDAY Shell, Material, Pop or suzuha (desktop friday|material|pop|suzuha|status; pop wallpapers fetch; suzuha install|remove)'
     'shell:Run FRIDAY Shell or toggle one of its drawers'
     'spending:An opt-in spending allowance (status|on|off|limit|currency)'
     'wallpaper:The desktop wallpaper (current|list|next|show|pick|engine|pack|off|<image>)'
@@ -122,7 +122,7 @@ _friday() {
     setup-ai) _arguments '--keep-others[keep the other providers'"'"' keys]' '--only[use only this provider'"'"'s key]' '1:provider:(opencode gemini groq nvidia-nim openrouter cerebras sambanova cloudflare-workers-ai empero runcrate axforge local)' ;;
     welcome)  _arguments '--force[show it even if already shown]' ;;
     daemon)   _values 'action' status start stop restart logs ;;
-    look)     if [[ "$words[3]" == desktop ]]; then _values 'look' friday material pop status; elif [[ "$words[3]" == pop ]]; then _values 'what' wallpapers; else _values 'what' desktop pop; fi ;;
+    look)     if [[ "$words[3]" == desktop ]]; then _values 'look' friday material pop suzuha status; elif [[ "$words[3]" == pop ]]; then _values 'what' wallpapers; elif [[ "$words[3]" == suzuha ]]; then _values 'action' status install update remove session rollback; else _values 'what' desktop pop suzuha; fi ;;
     shell)    _values 'action' start restart stop close ipc friday control calendar launcher session ;;
     spending) if [[ "$words[3]" == limit ]]; then _values 'which' task month; else _values 'action' status on off limit currency; fi ;;
     wallpaper) if [[ "$words[3]" == pack ]]; then _values 'pack' list add remove; else _values 'action' current list next show pick engine pack get off; fi ;;

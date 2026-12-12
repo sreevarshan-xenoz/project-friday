@@ -37,7 +37,7 @@ optdepends=(
   'bubblewrap: coding agents in a sandbox (friday agents sandbox on)'
   'tesseract: a picked area, or a window with no text of its own, goes as its words read here, not a picture'
   'hyprland: the bundled keybindings and window context'
-  'niri: the bundled keybindings (/usr/share/friday/niri/friday.kdl)'
+  'niri: the bundled keybindings (/usr/share/friday/niri/friday.kdl), and the suzuha look (friday look suzuha; also needs rust and git to build it)'
   'foot: open full answers in a terminal'
   'gum: interactive provider picker in friday setup-ai'
   'quickshell: FRIDAY Shell (friday shell)'
@@ -165,6 +165,9 @@ package() {
   install -Dm755 "$lin/hypr/lock-info" -t "$pkgdir/usr/share/friday/hypr"
   install -Dm644 "$lin/hypr/hyprlock.conf" -t "$pkgdir/usr/share/friday/hypr"
   install -Dm644 "$lin/niri/friday.kdl" -t "$pkgdir/usr/share/friday/niri"
+  # The suzuha look (friday look suzuha): FRIDAY's pin and niri config only; suzuha itself is downloaded from its
+  # author on the person's computer, never packaged.
+  install -Dm644 "$lin/suzuha/suzuha.pin" "$lin/suzuha/niri.kdl" -t "$pkgdir/usr/share/friday/suzuha"
   # The Neon sound set (friday sounds neon), made by sounds/make-neon.py.
   install -Dm644 "$lin/sounds/neon/"*.oga -t "$pkgdir/usr/share/friday/sounds/neon"
   # App bundles for `friday bundles` (the first-login tour offers them).

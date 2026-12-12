@@ -5076,6 +5076,148 @@ PYS
   kill "$(cat "$W/fakewp.pid")" 2>/dev/null || true
 else skip "wallpaper downloads against a fake server (needs python3 and script)"; fi
 "${pp_env[@]}" bash "$F" feature wallpaper-packs off >/dev/null
+# The suzuha look (friday look suzuha ..., friday look desktop suzuha), against a FAKE upstream: two local git repositories
+# stand in for suzuha and amane, a stub cargo makes a stub amane, and a stub niri validates. No real network, no real build.
+if need git script; then
+  SZH="$W/suzuha"; rm -rf "$SZH"; mkdir -p "$SZH/up" "$SZH/bin" "$SZH/share/suzuha" "$SZH/home"
+  gitc() { git -c user.name=t -c user.email=t@example.com -c init.defaultBranch=main -c commit.gpgsign=false "$@"; }
+  for r in suzuha amane; do
+    mkdir -p "$SZH/up/$r.work"; (cd "$SZH/up/$r.work" && gitc init -q . && echo "fake $r 1" >README && gitc add README && gitc commit -qm one)
+    gitc clone -q --bare "$SZH/up/$r.work" "$SZH/up/$r.git"
+  done
+  s1=$(git -C "$SZH/up/suzuha.work" rev-parse HEAD); a1=$(git -C "$SZH/up/amane.work" rev-parse HEAD)
+  (cd "$SZH/up/suzuha.work" && echo "fake suzuha 2" >README && gitc commit -qam two && gitc push -q "$SZH/up/suzuha.git" HEAD:main)
+  s2=$(git -C "$SZH/up/suzuha.work" rev-parse HEAD)
+  mkpin() { printf '# suzuha_url: https://github.com/MystiaFin/suzuha\n# suzuha_commit: %s\n# amane_url: https://github.com/MystiaFin/amane\n# amane_commit: %s\n' "$1" "$2" >"$3"; }
+  mkpin "$s1" "$a1" "$SZH/pin1"; mkpin "$s2" "$a1" "$SZH/pin2"; mkpin "$(printf 'a%.0s' $(seq 40))" "$a1" "$SZH/pinbad"
+  cp "$REPO_ROOT/packaging/linux/suzuha/niri.kdl" "$SZH/share/suzuha/niri.kdl"
+  # The stubs: cargo install makes <root>/bin/amane; that amane records what it is asked; niri records and validates.
+  cat >"$SZH/bin/cargo" <<STUB
+#!/bin/bash
+echo "cargo \$*" >>"$SZH/calls.log"
+[ -n "\$STUB_CARGO_FAIL" ] && { echo "error: failed to run custom build command for fake-sys" >&2; exit 101; }
+root=""; while [ \$# -gt 0 ]; do [ "\$1" = --root ] && root="\$2"; shift; done
+mkdir -p "\$root/bin"
+cat >"\$root/bin/amane" <<'AMANE'
+#!/bin/bash
+echo "amane \$* in \$PWD" >>"CALLSLOG"
+AMANE
+sed -i "s|CALLSLOG|$SZH/calls.log|" "\$root/bin/amane"; chmod +x "\$root/bin/amane"
+STUB
+  chmod +x "$SZH/bin/cargo"
+  printf '#!/bin/bash\necho "niri $*" >>"%s"\n' "$SZH/calls.log" >"$SZH/bin/niri.stub"; chmod +x "$SZH/bin/niri.stub"
+  sz_env=(env HOME="$SZH/home" XDG_CONFIG_HOME="$SZH/home/.config" XDG_DATA_HOME="$SZH/home/.local/share" XDG_STATE_HOME="$SZH/home/.state" XDG_RUNTIME_DIR="$SZH/run"
+    FRIDAY_SHARE_DIR="$SZH/share" FRIDAY_SUZUHA_PIN="$SZH/pin1" FRIDAY_SUZUHA_SUZUHA_URL="$SZH/up/suzuha.git" FRIDAY_SUZUHA_AMANE_URL="$SZH/up/amane.git"
+    FRIDAY_SHELL_DIR="$SH" FRIDAY_SHELL_BACKOFF=0 WAYLAND_DISPLAY= PATH="$SZH/bin:$PATH")
+  mkdir -p "$SZH/run" "$SZH/home/.config"
+  sz_tty() { local ans="$1"; shift; printf '%s\n' "$ans" | script -qec "$(printf '%q ' "$@")" /dev/null 2>&1 | tr -d '\r'; }
+  sz_cfg="$SZH/home/.config"; sz_up="$sz_cfg/amane"; sz_marker="$sz_cfg/friday/suzuha/marker"
+  # Off by default, and the command says how to turn it on.
+  contains "suzuha-look is off by default" "$("${sz_env[@]}" bash "$F" feature suzuha-look status 2>&1)" "suzuha-look: off"
+  contains "suzuha: install says how to turn the switch on" "$(sz_tty yes "${sz_env[@]}" bash "$F" look suzuha install)" "friday feature suzuha-look on"
+  contains "suzuha: status says it is off" "$("${sz_env[@]}" bash "$F" look suzuha status)" "suzuha look: off"
+  "${sz_env[@]}" bash "$F" feature suzuha-look on >/dev/null
+  contains "suzuha: status says not installed, the pin, the credit and the licence" "$("${sz_env[@]}" bash "$F" look suzuha status)" "not installed"
+  contains "suzuha: status shows the pinned commit" "$("${sz_env[@]}" bash "$F" look suzuha status)" "suzuha ${s1:0:12}"
+  contains "suzuha: status credits MystiaFin and says there is no licence" "$("${sz_env[@]}" bash "$F" look suzuha status)" "suzuha has no licence (all rights reserved)"
+  contains "suzuha: the look is FRIDAY's own by default" "$("${sz_env[@]}" bash "$F" look desktop status)" "Desktop look: friday"
+  # Not at a terminal: refused, nothing made.
+  contains "suzuha: install refuses without a terminal" "$("${sz_env[@]}" bash "$F" look suzuha install 2>&1 </dev/null || true)" "needs a person at a terminal"
+  if [[ ! -e "$sz_up" && ! -e "$sz_marker" ]]; then pass "suzuha: nothing was made without a terminal"; else fail "suzuha: something was made without a terminal"; fi
+  # niri missing (a real niri here would hide this): say what to get.
+  if command -v niri >/dev/null 2>&1; then skip "suzuha: install refused without niri (a real niri is installed here)"
+  else contains "suzuha: install without niri names the package" "$(sz_tty yes "${sz_env[@]}" bash "$F" look suzuha install)" "sudo pacman -S niri"; fi
+  cp "$SZH/bin/niri.stub" "$SZH/bin/niri"
+  # A ~/.config/amane that is not FRIDAY's is never touched.
+  mkdir -p "$sz_up"; echo "mine" >"$sz_up/notes"
+  out=$(sz_tty yes "${sz_env[@]}" bash "$F" look suzuha install)
+  contains "suzuha: a foreign ~/.config/amane is refused" "$out" "FRIDAY did not make it, so it is left alone"
+  if [[ "$(cat "$sz_up/notes")" == mine && ! -e "$sz_marker" && ! -d "$sz_up/.git" ]]; then pass "suzuha: the foreign ~/.config/amane is untouched and no marker is written"; else fail "suzuha: the foreign ~/.config/amane was changed"; fi
+  contains "suzuha: remove refuses where FRIDAY made nothing" "$(sz_tty yes "${sz_env[@]}" bash "$F" look suzuha remove)" "nothing of FRIDAY's to remove"
+  if [[ "$(cat "$sz_up/notes")" == mine ]]; then pass "suzuha: remove left the foreign ~/.config/amane alone"; else fail "suzuha: remove touched the foreign ~/.config/amane"; fi
+  rm -rf "$sz_up"
+  # A pin that upstream does not have: refused, and nothing is left.
+  out=$(sz_tty yes "${sz_env[@]}" env FRIDAY_SUZUHA_PIN="$SZH/pinbad" bash "$F" look suzuha install)
+  contains "suzuha: a commit that is not the pin is refused" "$out" "is not what FRIDAY pinned: refused"
+  if [[ ! -e "$sz_up" && ! -e "$sz_marker" && ! -e "$sz_cfg/friday/suzuha" && ! -e "$SZH/home/.local/share/friday/suzuha" ]]; then pass "suzuha: a refused pin leaves nothing behind"; else fail "suzuha: a refused pin left files behind"; fi
+  # Saying no downloads nothing.
+  out=$(sz_tty no "${sz_env[@]}" bash "$F" look suzuha install)
+  contains "suzuha: the prompt says what is downloaded and that suzuha is unlicensed" "$out" "no licence (all rights reserved)"
+  contains "suzuha: the prompt names both repositories (the fake ones here)" "$out" "$SZH/up/amane.git at ${a1:0:12}"
+  contains "suzuha: the prompt names crates.io" "$out" "crates.io"
+  contains "suzuha: the prompt says nothing changes until yes" "$out" "Nothing is changed until you say yes"
+  contains "suzuha: answering no downloads nothing" "$out" "Nothing downloaded."
+  if [[ ! -e "$sz_up" && ! -e "$sz_marker" ]]; then pass "suzuha: nothing was made after a no"; else fail "suzuha: something was made after a no"; fi
+  # Yes: both clones at exactly the pin, built, the marker and FRIDAY's own niri config.
+  : >"$SZH/calls.log"
+  # A build that fails (here: cargo) keeps the downloads and says so; running it again carries on from them.
+  out=$(sz_tty yes "${sz_env[@]}" env STUB_CARGO_FAIL=1 bash "$F" look suzuha install)
+  contains "suzuha: a failed build shows cargo's error" "$out" "failed to run custom build command"
+  contains "suzuha: and keeps the downloads" "$out" "the downloads are kept"
+  if [[ "$(git -C "$sz_up" rev-parse HEAD 2>/dev/null)" == "$s1" && -f "$sz_marker" ]] && ! grep -q '^built=' "$sz_marker"; then pass "suzuha: after a failed build the clones are at the pin and it is marked unfinished"; else fail "suzuha: a failed build left a wrong state"; fi
+  contains "suzuha: status calls it unfinished" "$("${sz_env[@]}" bash "$F" look suzuha status)" "an unfinished install"
+  refuse "suzuha: the look is refused while unfinished" "${sz_env[@]}" NIRI_SOCKET="$SZH/niri.sock" bash "$F" look desktop suzuha
+  out=$(sz_tty yes "${sz_env[@]}" bash "$F" look suzuha install)
+  contains "suzuha: install again builds from the kept downloads" "$out" "Type yes to build"
+  contains "suzuha: the install finishes" "$out" "Done. Start suzuha on niri"
+  if [[ "$(git -C "$sz_up" rev-parse HEAD 2>/dev/null)" == "$s1" ]]; then pass "suzuha: ~/.config/amane is at exactly the pinned suzuha commit"; else fail "suzuha: ~/.config/amane is not at the pin"; fi
+  if [[ "$(git -C "$SZH/home/.local/share/friday/suzuha/amane-src" rev-parse HEAD 2>/dev/null)" == "$a1" ]]; then pass "suzuha: amane's source is at exactly the pinned amane commit"; else fail "suzuha: amane is not at the pin"; fi
+  contains "suzuha: the marker records the folder FRIDAY made" "$(cat "$sz_marker")" "dir=$sz_up"
+  contains "suzuha: the marker records the pins and that it was built" "$(cat "$sz_marker")" "suzuha=$s1"
+  contains "suzuha: the marker says it was built" "$(cat "$sz_marker")" "built="
+  contains "suzuha: amane is built with cargo install --path cli" "$(cat "$SZH/calls.log")" "cargo install --path cli --root $SZH/home/.local/share/friday/suzuha/amane-root"
+  contains "suzuha: suzuha is built with amane compile inside its own folder" "$(cat "$SZH/calls.log")" "amane compile in $sz_up"
+  contains "suzuha: FRIDAY's niri config is checked with niri validate" "$(cat "$SZH/calls.log")" "niri validate -c $sz_cfg/friday/suzuha/config.kdl"
+  contains "suzuha: FRIDAY's niri config starts the amane that was built" "$(cat "$sz_cfg/friday/suzuha/config.kdl")" "spawn-at-startup \"$SZH/home/.local/share/friday/suzuha/amane-root/bin/amane\" \"run\""
+  contains "suzuha: the lock bind is friday lock" "$(cat "$sz_cfg/friday/suzuha/config.kdl")" 'spawn "friday" "lock"'
+  contains "suzuha: the answer to the egress log" "$(cat "$SZH/home/.state/friday/egress.jsonl")" '"provider":"suzuha"'
+  if [[ ! -e "$sz_cfg/niri" ]]; then pass "suzuha: the person's own niri config was never touched or created"; else fail "suzuha: a ~/.config/niri appeared"; fi
+  contains "suzuha: install again says it is already there" "$(sz_tty yes "${sz_env[@]}" bash "$F" look suzuha install)" "already installed"
+  contains "suzuha: status says installed and built" "$("${sz_env[@]}" bash "$F" look suzuha status)" "installed, built"
+  # Update: only to the pin FRIDAY itself moved, never latest.
+  contains "suzuha: update at the same pin does nothing" "$(sz_tty yes "${sz_env[@]}" bash "$F" look suzuha update)" "Already at the commits this FRIDAY pins"
+  contains "suzuha: status says a newer pin is waiting" "$("${sz_env[@]}" env FRIDAY_SUZUHA_PIN="$SZH/pin2" bash "$F" look suzuha status)" "a newer pin is waiting"
+  out=$(sz_tty yes "${sz_env[@]}" env FRIDAY_SUZUHA_PIN="$SZH/pin2" bash "$F" look suzuha update)
+  contains "suzuha: update to a new pin finishes" "$out" "Updated."
+  if [[ "$(git -C "$sz_up" rev-parse HEAD)" == "$s2" ]]; then pass "suzuha: the update moved suzuha to the new pin and no further"; else fail "suzuha: the update is not at the new pin"; fi
+  out=$(sz_tty yes "${sz_env[@]}" env FRIDAY_SUZUHA_PIN="$SZH/pinbad" bash "$F" look suzuha update)
+  contains "suzuha: an update to a commit upstream does not have is refused" "$out" "is not what FRIDAY pinned: refused"
+  if [[ "$(git -C "$sz_up" rev-parse HEAD)" == "$s2" ]]; then pass "suzuha: a refused update leaves the clone where it was"; else fail "suzuha: a refused update moved the clone"; fi
+  # The look in a niri session: not elsewhere, FRIDAY Shell gives way, one lock screen, the rollback.
+  contains "suzuha: the look is refused outside niri, saying why" "$("${sz_env[@]}" bash "$F" look desktop suzuha 2>&1 || true)" "this session is not niri"
+  contains "suzuha: and says how to start a niri session" "$("${sz_env[@]}" bash "$F" look desktop suzuha 2>&1 || true)" "friday look suzuha session"
+  if [[ ! -e "$sz_cfg/friday/look-desktop" ]]; then pass "suzuha: a refused look is not saved"; else fail "suzuha: the look was saved outside niri"; fi
+  : >"$SZH/calls.log"
+  "${sz_env[@]}" NIRI_SOCKET="$SZH/niri.sock" bash "$F" look desktop suzuha >/dev/null
+  contains "suzuha: in a niri session the look is saved" "$(cat "$sz_cfg/friday/look-desktop")" "suzuha"
+  contains "suzuha: status names it" "$("${sz_env[@]}" bash "$F" look desktop status)" "Desktop look: suzuha"
+  for _ in $(seq 1 30); do grep -q "amane run" "$SZH/calls.log" 2>/dev/null && break; sleep 0.1; done
+  contains "suzuha: amane run is started" "$(cat "$SZH/calls.log")" "amane run in"
+  : >"$LOG"; "${sz_env[@]}" NIRI_SOCKET="$SZH/niri.sock" bash "$F" shell start
+  contains "suzuha: with it chosen on niri, friday shell start leaves FRIDAY Shell down" "$("${sz_env[@]}" NIRI_SOCKET="$SZH/niri.sock" bash "$F" shell start)" "suzuha is this desktop's shell"
+  if grep -q "qs-start" "$LOG"; then fail "suzuha: FRIDAY Shell started beside suzuha"; else pass "suzuha: no quickshell was started beside it"; fi
+  : >"$LOG"; "${sz_env[@]}" bash "$F" shell control >/dev/null 2>&1 || true
+  contains "suzuha: outside niri friday shell still talks to FRIDAY Shell" "$(cat "$LOG")" "ipc call shell toggle control"
+  : >"$SZH/calls.log"; "${sz_env[@]}" bash "$F" look suzuha session >/dev/null 2>&1 || true
+  contains "suzuha: session runs niri with FRIDAY's config" "$(cat "$SZH/calls.log")" "niri -c $sz_cfg/friday/suzuha/config.kdl"
+  "${sz_env[@]}" bash "$F" look suzuha rollback >/dev/null
+  if [[ ! -e "$sz_cfg/friday/look-desktop" ]]; then pass "suzuha: rollback goes back to FRIDAY Shell"; else fail "suzuha: rollback left the choice"; fi
+  # Remove deletes only what FRIDAY made, after asking, and not a clone that has moved on.
+  (cd "$sz_up" && echo mine >mine.txt && gitc add mine.txt && gitc commit -qm mine)
+  out=$(sz_tty yes "${sz_env[@]}" bash "$F" look suzuha remove)
+  contains "suzuha: remove refuses to delete a clone that is no longer FRIDAY's" "$out" "not FRIDAY's to delete"
+  if [[ -f "$sz_up/mine.txt" ]]; then pass "suzuha: the changed clone is still there"; else fail "suzuha: a changed clone was deleted"; fi
+  (cd "$sz_up" && gitc reset -q --hard "$s2")
+  out=$(sz_tty no "${sz_env[@]}" bash "$F" look suzuha remove)
+  contains "suzuha: remove asks first" "$out" "Nothing deleted."
+  if [[ -d "$sz_up/.git" ]]; then pass "suzuha: nothing is deleted after a no"; else fail "suzuha: deleted after a no"; fi
+  contains "suzuha: remove refuses without a terminal" "$("${sz_env[@]}" bash "$F" look suzuha remove 2>&1 </dev/null || true)" "needs a person at a terminal"
+  out=$(sz_tty yes "${sz_env[@]}" bash "$F" look suzuha remove)
+  contains "suzuha: remove finishes" "$out" "Removed."
+  if [[ ! -e "$sz_up" && ! -e "$sz_cfg/friday/suzuha" && ! -e "$SZH/home/.local/share/friday/suzuha" ]]; then pass "suzuha: remove deleted what FRIDAY made"; else fail "suzuha: remove left files behind"; fi
+  "${sz_env[@]}" bash "$F" feature suzuha-look off >/dev/null
+  contains "suzuha: off again, the command refuses" "$("${sz_env[@]}" bash "$F" look desktop suzuha 2>&1 || true)" "friday feature suzuha-look on"
+else skip "suzuha look against a fake upstream (needs git and script)"; fi
 # friday theme: terminal and tool colours from the palette, into a temp state dir.
 TH="$W/theme-home"; rm -rf "$TH"; mkdir -p "$TH/config/friday"
 th_env=(env HOME="$TH" XDG_CONFIG_HOME="$TH/config" XDG_STATE_HOME="$TH/state" XDG_RUNTIME_DIR="$TH/run" FRIDAY_SHELL_DIR="$REPO_ROOT/packaging/linux/shell")

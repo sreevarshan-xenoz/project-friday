@@ -1,0 +1,9 @@
+# FRIDAY's pin for the suzuha look (friday look suzuha install|update). FRIDAY bumps these itself, in its own
+# commit; the command never follows "latest". Nothing of suzuha is in this repository: it is downloaded from
+# its author, onto the person's own computer, after they say yes, and checked to be exactly this commit.
+# suzuha_url: https://github.com/MystiaFin/suzuha
+# suzuha_commit: c4c03cec9c67ea133d6a07c490fe5c1c9675907f
+# suzuha_licence: none (all rights reserved by its author; it takes no pull requests)
+# amane_url: https://github.com/MystiaFin/amane
+# amane_commit: 1d9321557c8d725e799a9e51fb859751c463d887
+# amane_licence: MIT

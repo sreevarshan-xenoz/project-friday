@@ -1,0 +1,83 @@
+// FRIDAY's niri config for the suzuha look (friday look suzuha session). Written by FRIDAY, copied to
+// ~/.config/friday/suzuha/config.kdl with @AMANE@ replaced by the path of the amane that was built;
+// your own ~/.config/niri/config.kdl is never read or changed. `niri validate -c <file>` checks it.
+
+input {
+    keyboard {
+        xkb {
+        }
+        numlock
+    }
+    touchpad {
+        tap
+        natural-scroll
+    }
+}
+
+layout {
+    default-column-width { proportion 0.5; }
+}
+
+hotkey-overlay { skip-at-startup; }
+
+// Qt 6 and Chromium apps join the accessibility bus only when asked; FRIDAY reads and operates apps through it.
+environment {
+    QT_LINUX_ACCESSIBILITY_ALWAYS_ON "1"
+    ACCESSIBILITY_ENABLED "1"
+}
+
+// suzuha's shell, from the amane that friday look suzuha install built. Its own code is untouched.
+spawn-at-startup "@AMANE@" "run"
+
+binds {
+    Mod+Shift+Slash { show-hotkey-overlay; }
+
+    // FRIDAY's keys, the same as on Hyprland (Mod is Super; Alt when niri runs nested). niri's binds see only
+    // the press: with voice on (friday voice setup), press once to speak and again to ask.
+    Mod+Y hotkey-overlay-title="FRIDAY: Ask" { spawn "friday" "hold" "toggle"; }
+    Mod+Shift+Y hotkey-overlay-title="FRIDAY: Voice typing" { spawn "friday" "hold" "toggle" "--type"; }
+    Mod+Alt+Y hotkey-overlay-title="FRIDAY: Ask about selected text" { spawn "friday" "ask" "--selection"; }
+    Mod+Ctrl+Y hotkey-overlay-title="FRIDAY: Ask about the screen" { spawn "friday" "ask" "--screen"; }
+    Mod+Ctrl+Escape hotkey-overlay-title="FRIDAY: Stop what it is doing" { spawn "friday" "cancel"; }
+    Mod+Ctrl+Shift+Escape hotkey-overlay-title="FRIDAY: Stop everything (again: back on)" { spawn "friday" "panic" "toggle"; }
+
+    // One lock screen: FRIDAY's. suzuha's own lock is not bound here (see friday look suzuha status).
+    Mod+Ctrl+L hotkey-overlay-title="Lock" { spawn "friday" "lock"; }
+
+    // suzuha's own panels, through its IPC (amane ipc call <target> <action>, as its README lists).
+    Mod+Space hotkey-overlay-title="suzuha: Launcher" { spawn "@AMANE@" "ipc" "call" "launcher" "toggle"; }
+    Mod+Shift+W hotkey-overlay-title="suzuha: Wallpapers" { spawn "@AMANE@" "ipc" "call" "wallpaper" "toggle"; }
+    Mod+N hotkey-overlay-title="suzuha: Notifications and quick settings" { spawn "@AMANE@" "ipc" "call" "utility" "toggle"; }
+    Mod+Shift+C hotkey-overlay-title="suzuha: Control center" { spawn "@AMANE@" "ipc" "call" "control" "toggle"; }
+
+    Mod+Return hotkey-overlay-title="Terminal" { spawn "alacritty"; }
+    Mod+W repeat=false { close-window; }
+    Mod+O repeat=false { toggle-overview; }
+
+    Mod+Left  { focus-column-left; }
+    Mod+Right { focus-column-right; }
+    Mod+Up    { focus-window-up; }
+    Mod+Down  { focus-window-down; }
+    Mod+Shift+Left  { move-column-left; }
+    Mod+Shift+Right { move-column-right; }
+    Mod+Shift+Up    { move-window-up; }
+    Mod+Shift+Down  { move-window-down; }
+
+    Mod+1 { focus-workspace 1; }
+    Mod+2 { focus-workspace 2; }
+    Mod+3 { focus-workspace 3; }
+    Mod+4 { focus-workspace 4; }
+    Mod+Shift+1 { move-column-to-workspace 1; }
+    Mod+Shift+2 { move-column-to-workspace 2; }
+    Mod+Shift+3 { move-column-to-workspace 3; }
+    Mod+Shift+4 { move-column-to-workspace 4; }
+
+    Mod+R { switch-preset-column-width; }
+    Mod+F { maximize-column; }
+    Mod+Shift+F { fullscreen-window; }
+    Mod+V { toggle-window-floating; }
+
+    Print { screenshot; }
+
+    Mod+Shift+E { quit; }
+}
