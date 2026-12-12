@@ -269,7 +269,8 @@ Skill Forge:
   friday publish <id-or-path>      Publish validated skill
 
 Desktop & System Substrate:
-  friday look desktop [friday|material|pop|status]  The desktop look: FRIDAY Shell (default), FRIDAY Material (a Material 3 Expressive desktop) or FRIDAY Pop (keycap blocks and phone panels), switched live and back
+  friday look desktop [friday|material|pop|suzuha|status]  The desktop look: FRIDAY Shell (default), FRIDAY Material (a Material 3 Expressive desktop), FRIDAY Pop (keycap blocks and phone panels) or suzuha (a niri shell, built from upstream), switched live and back
+  friday look suzuha [status|install|update|remove|session|rollback]  The opt-in suzuha look for niri: downloads github.com/MystiaFin/suzuha and amane at pinned commits and builds them on this computer, after you type yes (a terminal only; FRIDAY ships none of it)
   friday look pop wallpapers fetch  Pop's own default wallpaper, downloaded from upstream at a pinned commit and checked (a terminal only; nothing is shipped)
   friday shell [start|restart|stop] Run FRIDAY Shell (bar, drawers, notifications)
   friday shell <drawer>            Toggle a drawer: friday control calendar launcher session
@@ -447,6 +448,7 @@ friday_look_desktop() {
   case "$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/friday/look-desktop" 2>/dev/null || true)" in
     material) echo material ;;
     pop) echo pop ;;
+    suzuha) echo suzuha ;;
     *) echo friday ;;
   esac
 }
@@ -827,11 +829,13 @@ friday_look_desktop_cmd() {
       case "$cur" in
         material) echo "Desktop look: material (FRIDAY Material; friday look desktop friday goes back)" ;;
         pop) echo "Desktop look: pop (FRIDAY Pop; friday look desktop friday goes back)" ;;
+        suzuha) echo "Desktop look: suzuha (a niri shell by MystiaFin, built from upstream; on niri only, FRIDAY Shell everywhere else; friday look suzuha rollback goes back)" ;;
         *) echo "Desktop look: friday (FRIDAY Shell; friday look desktop material or pop tries another)" ;;
       esac
       return 0 ;;
+    suzuha) friday_suzuha_use; return $? ;;
     friday|material|pop) ;;
-    *) echo "Usage: friday look desktop [friday|material|pop|status]" >&2; return 2 ;;
+    *) echo "Usage: friday look desktop [friday|material|pop|suzuha|status]" >&2; return 2 ;;
   esac
   if [ "$want" = material ]; then
     friday_feature_on material-look || { echo "FRIDAY Material is turned off (friday feature material-look on)." >&2; return 1; }
@@ -864,6 +868,7 @@ friday_look_desktop_cmd() {
   else
     rm -f "$conf"
   fi
+  [ "$cur" != suzuha ] || friday_suzuha_stop
   # What the look being left set up in the runtime folder goes with it.
   [ "$want" = material ] || rm -rf "$(friday_run)/friday-material" "$(friday_run)/friday-material-xdg"
   [ "$want" = pop ] || rm -rf "$(friday_run)/friday-pop-xdg"
@@ -876,6 +881,256 @@ friday_look_desktop_cmd() {
     material) echo "Desktop look: material. FRIDAY Material starts in a moment; friday look desktop friday goes back." ;;
     pop) echo "Desktop look: pop. FRIDAY Pop starts in a moment; friday look desktop friday goes back." ;;
     *) echo "Desktop look: friday. FRIDAY Shell starts in a moment." ;;
+  esac
+}
+
+# FRIDAY's suzuha look (friday look suzuha ..., friday look desktop suzuha): MystiaFin's suzuha, a niri shell
+# on the same author's amane framework. suzuha has no licence (all rights reserved), so FRIDAY ships, copies
+# and patches none of it: on a yes typed at a terminal, git clones both repositories from github.com at the
+# commits pinned in suzuha.pin (anything else is refused), amane is built with cargo and `amane compile` builds
+# suzuha. suzuha goes in ~/.config/amane, amane's source and binary in FRIDAY's data folder, and FRIDAY's own
+# niri config and a marker file in ~/.config/friday/suzuha. A ~/.config/amane that FRIDAY did not create is
+# never touched, and neither is your own niri config.
+friday_suzuha_pin() { echo "${FRIDAY_SUZUHA_PIN:-$FRIDAY_SHARE_DIR/suzuha/suzuha.pin}"; }
+friday_suzuha_cfg() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/friday/suzuha"; }
+friday_suzuha_data() { echo "${XDG_DATA_HOME:-$HOME/.local/share}/friday/suzuha"; }
+friday_suzuha_dir() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/amane"; }
+friday_suzuha_amane() { echo "$(friday_suzuha_data)/amane-root/bin/amane"; }
+# The marker: what FRIDAY made, one key=value a line. Written before anything is downloaded.
+friday_suzuha_get() { sed -n "s/^$1=//p" "$(friday_suzuha_cfg)/marker" 2>/dev/null | head -1; }
+friday_suzuha_head_is() { [ "$(git -C "$1" rev-parse HEAD 2>/dev/null)" = "$2" ]; }
+friday_suzuha_tilde() { printf '%s' "${1/#$HOME/\~}"; }
+friday_suzuha_short() { printf '%s' "${1:0:12}"; }
+friday_suzuha_egress() {
+  local d="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
+  mkdir -p "$d" 2>/dev/null || return 0
+  jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg host "$1" --arg o "downloaded $2" \
+    '{ts:$ts, provider:"suzuha", model:$host, text_chars:0, image_bytes:0, masked:0, outcome:$o, kinds:["download"]}' >>"$d/egress.jsonl" 2>/dev/null || true
+}
+# Clone $1 into $2 and put it at exactly $3; anything else is refused.
+friday_suzuha_clone() {
+  git clone -q --no-checkout "$1" "$2" || { echo "friday: could not download $1" >&2; return 1; }
+  git -C "$2" -c advice.detachedHead=false checkout -q --detach "$3" 2>/dev/null \
+    && friday_suzuha_head_is "$2" "$3" || { echo "friday: $1 has no commit $3, so it is not what FRIDAY pinned: refused" >&2; return 1; }
+}
+# Move a clone that FRIDAY made to a new pin: a changed file is yours, so it stops there.
+friday_suzuha_move() {
+  [ -z "$(git -C "$1" status --porcelain 2>/dev/null)" ] || { echo "friday: $1 has changes that are not FRIDAY's; not touching it" >&2; return 1; }
+  git -C "$1" fetch -q origin 2>/dev/null && git -C "$1" -c advice.detachedHead=false checkout -q --detach "$2" 2>/dev/null \
+    && friday_suzuha_head_is "$1" "$2" || { echo "friday: no commit $2 upstream, so it is not what FRIDAY pinned: refused" >&2; return 1; }
+}
+# Delete only what the marker says FRIDAY made (and only while suzuha is still the clone FRIDAY made; "own": it was
+# made a moment ago by an install that failed, or was stopped before both clones finished: it may sit at any commit).
+friday_suzuha_wipe() {
+  local cfg dir data
+  cfg="$(friday_suzuha_cfg)"; dir="$(friday_suzuha_dir)"; data="$(friday_suzuha_data)"
+  [ -f "$cfg/marker" ] || return 0
+  [ "$(friday_suzuha_get dir)" = "$dir" ] || { echo "friday: the marker names another folder; not deleting anything" >&2; return 1; }
+  if [ "$(friday_suzuha_get created)" = 1 ] && [ -d "$dir" ]; then
+    if [ "${1:-}" != own ] && [ -n "$(friday_suzuha_get cloned)" ] && [ -d "$dir/.git" ] && ! friday_suzuha_head_is "$dir" "$(friday_suzuha_get suzuha)"; then
+      echo "friday: $dir is not at the commit FRIDAY downloaded any more, so it is not FRIDAY's to delete; left alone" >&2; return 1
+    fi
+    rm -rf -- "$dir"
+  fi
+  rm -rf -- "$data/amane-src" "$data/amane-root" "$data/build.log"
+  rmdir "$data" 2>/dev/null || true
+  rm -rf -- "$cfg"
+}
+friday_suzuha_niri_missing() {
+  command -v niri >/dev/null 2>&1 && return 1
+  echo "friday: niri is not installed, and suzuha runs only on niri (FRIDAY OS's own desktop is Hyprland). Get it: sudo pacman -S niri" >&2
+}
+friday_suzuha_installed() { [ -f "$(friday_suzuha_cfg)/marker" ] && [ -n "$(friday_suzuha_get built)" ] && [ -x "$(friday_suzuha_amane)" ]; }
+friday_suzuha_status() {
+  local pin sc ac state
+  pin="$(friday_suzuha_pin)"
+  [ -f "$pin" ] || { echo "friday: the suzuha pin is not installed ($pin)" >&2; return 1; }
+  sc=$(friday_manifest_get "$pin" suzuha_commit); ac=$(friday_manifest_get "$pin" amane_commit)
+  if ! friday_feature_shown suzuha-look; then state="off (friday feature suzuha-look on)"
+  elif friday_suzuha_installed; then
+    state="installed, built"
+    friday_suzuha_head_is "$(friday_suzuha_dir)" "$(friday_suzuha_get suzuha)" || state="installed, but ~/.config/amane is no longer at the commit FRIDAY downloaded"
+    [ "$(friday_suzuha_get suzuha)" = "$sc" ] && [ "$(friday_suzuha_get amane)" = "$ac" ] || state="$state; a newer pin is waiting: friday look suzuha update"
+  elif [ -f "$(friday_suzuha_cfg)/marker" ]; then state="an unfinished install (friday look suzuha install carries on from its downloads; remove clears it)"
+  else state="not installed (friday look suzuha install)"; fi
+  echo "suzuha look: $state"
+  echo "  pinned:  suzuha $(friday_suzuha_short "$sc") ($(friday_manifest_get "$pin" suzuha_url)), amane $(friday_suzuha_short "$ac") ($(friday_manifest_get "$pin" amane_url))"
+  if command -v niri >/dev/null 2>&1; then echo "  niri:    installed"; else echo "  niri:    not installed (sudo pacman -S niri)"; fi
+  if [ -n "${NIRI_SOCKET:-}" ]; then echo "  session: niri"; else echo "  session: not niri (friday look suzuha session starts one with FRIDAY's config)"; fi
+  echo "  look:    $([ "$(friday_look_desktop)" = suzuha ] && echo "suzuha is chosen" || echo "FRIDAY's own ($(friday_look_desktop)) is chosen")"
+  echo "  lock:    FRIDAY's (friday lock, bound to Mod+Ctrl+L); suzuha's own lock is not bound"
+  echo "Credit: suzuha by MystiaFin, on the author's amane framework (MIT). suzuha has no licence (all rights reserved):"
+  echo "FRIDAY ships, copies and patches none of it; it is downloaded from its author, onto this computer only."
+}
+friday_suzuha_install() {
+  local pin sc ac su au cfg dir data log ans resume
+  friday_feature_shown suzuha-look || { echo "friday: the suzuha look is off (friday feature suzuha-look on). It downloads someone else's shell onto this computer." >&2; return 1; }
+  if ! { [ -t 0 ] && [ -t 1 ]; }; then echo "friday: this downloads and builds software, so it needs a person at a terminal; run it yourself." >&2; return 1; fi
+  pin="$(friday_suzuha_pin)"
+  [ -f "$pin" ] || { echo "friday: the suzuha pin is not installed ($pin)" >&2; return 1; }
+  sc=$(friday_manifest_get "$pin" suzuha_commit); ac=$(friday_manifest_get "$pin" amane_commit)
+  [[ "$sc" =~ ^[0-9a-f]{40}$ && "$ac" =~ ^[0-9a-f]{40}$ ]] || { echo "friday: a bad pin" >&2; return 1; }
+  su="${FRIDAY_SUZUHA_SUZUHA_URL:-$(friday_manifest_get "$pin" suzuha_url)}"; au="${FRIDAY_SUZUHA_AMANE_URL:-$(friday_manifest_get "$pin" amane_url)}"
+  command -v git >/dev/null 2>&1 && command -v cargo >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || { echo "friday: git, cargo (a Rust toolchain: sudo pacman -S rust) and jq are needed" >&2; return 1; }
+  friday_suzuha_niri_missing && return 1
+  cfg="$(friday_suzuha_cfg)"; dir="$(friday_suzuha_dir)"; data="$(friday_suzuha_data)"
+  resume=""
+  if [ -f "$cfg/marker" ]; then
+    if friday_suzuha_installed; then echo "friday: already installed (friday look suzuha status; update for a newer pin, remove to undo)." >&2; return 1; fi
+    # A build that stopped (a missing library, a Ctrl-C): the downloads are kept, this carries on from them.
+    [ "$(friday_suzuha_get suzuha)" = "$sc" ] && [ "$(friday_suzuha_get amane)" = "$ac" ] \
+      && friday_suzuha_head_is "$dir" "$sc" && friday_suzuha_head_is "$data/amane-src" "$ac" \
+      || { echo "friday: an earlier install did not finish and does not match this pin: friday look suzuha remove, then install again." >&2; return 1; }
+    resume=1
+  fi
+  if [ -z "$resume" ] && [ -e "$dir" ]; then
+    echo "friday: $dir already exists and FRIDAY did not make it, so it is left alone. Move it aside yourself and run this again." >&2; return 1
+  fi
+  if [ -n "$resume" ]; then
+    echo "An earlier suzuha install stopped while building; its downloads are still here ($(friday_suzuha_short "$sc"), $(friday_suzuha_short "$ac"))."
+    echo "This builds again from them, and downloads the Rust crates again from crates.io where cargo needs them."
+    read -r -p "Type yes to build: " ans </dev/tty || return 1
+    [ "$ans" = yes ] || { echo "Nothing changed."; return 0; }
+    friday_suzuha_egress crates.io "the Rust crates of amane and suzuha (a build resumed)"
+    friday_suzuha_build "$data/build.log" || { echo "friday: the downloads are kept; fix what the error above says and run this again, or friday look suzuha remove" >&2; return 1; }
+    echo "Done. Start suzuha on niri with FRIDAY's config: friday look suzuha session"
+    return 0
+  fi
+  echo "suzuha is someone else's personal niri shell (by MystiaFin). It has no licence (all rights reserved) and its author takes"
+  echo "no pull requests, so FRIDAY ships none of it: this downloads it from its author, onto this computer only."
+  echo
+  echo "Nothing is changed until you say yes. This would download and build, on this computer:"
+  echo "  1. $au at $(friday_suzuha_short "$ac") (the framework, MIT licence), into $(friday_suzuha_tilde "$data")/amane-src"
+  echo "  2. $su at $(friday_suzuha_short "$sc"), into $(friday_suzuha_tilde "$dir")"
+  echo "  3. the Rust crates both need, from crates.io (cargo downloads them)"
+  echo "The downloads are small (about 30 MB in all) but cargo then compiles everything: expect about 2 GB of build files on disk and,"
+  echo "on a 4-core computer, about 5 minutes (longer on a slower one)."
+  echo "Your own niri config is never edited: FRIDAY writes its own, $(friday_suzuha_tilde "$cfg")/config.kdl (FRIDAY's keys, friday lock)."
+  echo "Undo it all with: friday look suzuha remove"
+  read -r -p "Type yes to download and build: " ans </dev/tty || return 1
+  [ "$ans" = yes ] || { echo "Nothing downloaded."; return 0; }
+  mkdir -p "$cfg" "$data" || return 1
+  log="$data/build.log"
+  printf '%s\n' "dir=$dir" "created=1" "suzuha=$sc" "amane=$ac" >"$cfg/marker"
+  trap 'trap - INT TERM; exit 130' INT TERM
+  friday_suzuha_egress github.com "two repositories (suzuha, amane) and their crates.io dependencies"
+  if ! { echo "Downloading amane..."; friday_suzuha_clone "$au" "$data/amane-src" "$ac" \
+      && echo "Downloading suzuha..." && friday_suzuha_clone "$su" "$dir" "$sc"; }; then
+    friday_suzuha_wipe own; trap - INT TERM
+    echo "friday: nothing of suzuha is left behind." >&2
+    return 1
+  fi
+  printf 'cloned=1\n' >>"$cfg/marker"
+  if ! friday_suzuha_build "$log"; then
+    trap - INT TERM
+    echo "friday: the downloads are kept (nothing is lost): fix what the error above says and run this again to build, or friday look suzuha remove." >&2
+    return 1
+  fi
+  trap - INT TERM
+  echo "Done. Start suzuha on niri with FRIDAY's config: friday look suzuha session"
+}
+# Build amane (cargo install, into FRIDAY's data folder), then suzuha with `amane compile`, and write FRIDAY's niri config.
+friday_suzuha_build() {
+  local log="$1" cfg dir data amane locked=()
+  cfg="$(friday_suzuha_cfg)"; dir="$(friday_suzuha_dir)"; data="$(friday_suzuha_data)"; amane="$(friday_suzuha_amane)"
+  [ -f "$data/amane-src/Cargo.lock" ] && locked=(--locked)
+  echo "Building amane (cargo install), this takes a while..."
+  (cd "$data/amane-src" && cargo install --path cli --root "$data/amane-root" "${locked[@]}") 2>&1 | tee -a "$log"
+  [ "${PIPESTATUS[0]}" = 0 ] && [ -x "$amane" ] || { echo "friday: building amane failed (see above)" >&2; return 1; }
+  echo "Building suzuha (amane compile), this takes a while too..."
+  (cd "$dir" && PATH="${amane%/*}:$PATH" amane compile) 2>&1 | tee -a "$log"
+  [ "${PIPESTATUS[0]}" = 0 ] || { echo "friday: building suzuha failed (see above)" >&2; return 1; }
+  sed "s|@AMANE@|$amane|" "$FRIDAY_SHARE_DIR/suzuha/niri.kdl" >"$cfg/config.kdl" || return 1
+  if ! niri validate -c "$cfg/config.kdl" >>"$log" 2>&1; then echo "friday: niri does not accept FRIDAY's config for it (niri validate; see $log)" >&2; return 1; fi
+  printf 'built=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$cfg/marker"
+}
+friday_suzuha_update() {
+  local pin sc ac cfg dir data log ans
+  friday_feature_shown suzuha-look || { echo "friday: the suzuha look is off (friday feature suzuha-look on)." >&2; return 1; }
+  if ! { [ -t 0 ] && [ -t 1 ]; }; then echo "friday: this downloads and builds software, so it needs a person at a terminal; run it yourself." >&2; return 1; fi
+  friday_suzuha_installed || { echo "friday: suzuha is not installed by FRIDAY (friday look suzuha install)." >&2; return 1; }
+  pin="$(friday_suzuha_pin)"; cfg="$(friday_suzuha_cfg)"; dir="$(friday_suzuha_dir)"; data="$(friday_suzuha_data)"
+  sc=$(friday_manifest_get "$pin" suzuha_commit); ac=$(friday_manifest_get "$pin" amane_commit)
+  [[ "$sc" =~ ^[0-9a-f]{40}$ && "$ac" =~ ^[0-9a-f]{40}$ ]] || { echo "friday: a bad pin" >&2; return 1; }
+  if [ "$(friday_suzuha_get suzuha)" = "$sc" ] && [ "$(friday_suzuha_get amane)" = "$ac" ]; then
+    echo "Already at the commits this FRIDAY pins. An update comes only when FRIDAY itself moves the pin (never \"latest\")."; return 0
+  fi
+  friday_suzuha_head_is "$dir" "$(friday_suzuha_get suzuha)" || { echo "friday: $dir is no longer at the commit FRIDAY downloaded; not touching it" >&2; return 1; }
+  echo "FRIDAY pins newer commits: suzuha $(friday_suzuha_short "$(friday_suzuha_get suzuha)") -> $(friday_suzuha_short "$sc"), amane $(friday_suzuha_short "$(friday_suzuha_get amane)") -> $(friday_suzuha_short "$ac")."
+  echo "This downloads them from github.com (and crates.io) and rebuilds both."
+  read -r -p "Type yes to update: " ans </dev/tty || return 1
+  [ "$ans" = yes ] || { echo "Nothing changed."; return 0; }
+  log="$data/build.log"
+  friday_suzuha_egress github.com "an update of two repositories (suzuha, amane) and their crates.io dependencies"
+  friday_suzuha_move "$data/amane-src" "$ac" && friday_suzuha_move "$dir" "$sc" || return 1
+  sed -i -e "s/^suzuha=.*/suzuha=$sc/" -e "s/^amane=.*/amane=$ac/" -e '/^built=/d' "$cfg/marker"
+  friday_suzuha_build "$log" || { echo "friday: the update did not build; fix what the error says and run friday look suzuha install to build again from the downloads, or remove" >&2; return 1; }
+  echo "Updated."
+}
+friday_suzuha_remove() {
+  local ans
+  [ -f "$(friday_suzuha_cfg)/marker" ] || { echo "friday: FRIDAY has installed no suzuha, so there is nothing of FRIDAY's to remove (a ~/.config/amane of yours is never touched)." >&2; return 1; }
+  if ! { [ -t 0 ] && [ -t 1 ]; }; then echo "friday: removing needs a person at a terminal; run it yourself." >&2; return 1; fi
+  echo "This deletes what FRIDAY downloaded and built for suzuha: $(friday_suzuha_tilde "$(friday_suzuha_dir)"), $(friday_suzuha_tilde "$(friday_suzuha_data)") and $(friday_suzuha_tilde "$(friday_suzuha_cfg)")."
+  read -r -p "Type yes to delete: " ans </dev/tty || return 1
+  [ "$ans" = yes ] || { echo "Nothing deleted."; return 0; }
+  if [ "$(friday_look_desktop)" = suzuha ]; then friday_look_desktop_cmd "$(friday_suzuha_previous)" >/dev/null || true; fi
+  friday_suzuha_wipe || return 1
+  echo "Removed."
+}
+friday_suzuha_previous() {
+  local p
+  p=$(cat "$(friday_suzuha_cfg)/previous-look" 2>/dev/null || true)
+  case "$p" in material|pop) echo "$p" ;; *) echo friday ;; esac
+}
+# `amane run` starts the shell it compiled, a process called amane-shell.
+friday_suzuha_running() { pgrep -u "$(id -u)" -x amane-shell >/dev/null 2>&1; }
+friday_suzuha_start() {
+  friday_suzuha_running && return 0
+  PATH="$(friday_suzuha_data)/amane-root/bin:$PATH" setsid -f amane run >/dev/null 2>&1 </dev/null || true
+}
+friday_suzuha_stop() { pgrep -u "$(id -u)" -x amane-shell | xargs -r kill 2>/dev/null || true; }
+# friday look suzuha session: niri, with FRIDAY's config for the look (from a TTY, or nested in another desktop to try it).
+friday_suzuha_session() {
+  friday_feature_shown suzuha-look || { echo "friday: the suzuha look is off (friday feature suzuha-look on)." >&2; return 1; }
+  friday_suzuha_niri_missing && return 1
+  friday_suzuha_installed || { echo "friday: suzuha is not installed by FRIDAY (friday look suzuha install)." >&2; return 1; }
+  exec niri -c "$(friday_suzuha_cfg)/config.kdl"
+}
+# friday look desktop suzuha: from inside a niri session, FRIDAY Shell gives way and suzuha starts, live. The
+# session's own config is not edited (FRIDAY OS's niri config already has FRIDAY's keys; the one from
+# friday look suzuha session does too).
+friday_suzuha_use() {
+  friday_feature_shown suzuha-look || { echo "friday: the suzuha look is off (friday feature suzuha-look on)." >&2; return 1; }
+  friday_suzuha_niri_missing && return 1
+  friday_suzuha_installed || { echo "friday: suzuha is not installed by FRIDAY (friday look suzuha install)." >&2; return 1; }
+  friday_suzuha_head_is "$(friday_suzuha_dir)" "$(friday_suzuha_get suzuha)" || { echo "friday: ~/.config/amane is no longer at the commit FRIDAY downloaded; not using it" >&2; return 1; }
+  if [ -z "${NIRI_SOCKET:-}" ]; then
+    echo "friday: this session is not niri, and suzuha runs only there. Start one with FRIDAY's config: friday look suzuha session (from a TTY, or nested here to try it)." >&2
+    return 1
+  fi
+  local cur pidfile i conf
+  cur=$(friday_look_desktop); conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/look-desktop"
+  [ "$cur" = suzuha ] || printf '%s\n' "$cur" >"$(friday_suzuha_cfg)/previous-look"
+  pidfile="$(friday_run)/friday-shell-$(id -u).pid"
+  if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+    bash "$0" shell stop >/dev/null 2>&1 || true
+    for i in $(seq 1 50); do [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null || break; sleep 0.1; done
+  fi
+  mkdir -p "${conf%/*}"; printf 'suzuha\n' >"$conf.tmp" && mv -f "$conf.tmp" "$conf"
+  friday_wallpaper_stop_swaybg
+  friday_suzuha_start
+  echo "Desktop look: suzuha. suzuha starts in a moment; friday look desktop $(friday_suzuha_previous) (or friday look suzuha rollback) goes back."
+}
+friday_suzuha_look() {
+  case "${1:-status}" in
+    status) friday_suzuha_status ;;
+    install) friday_suzuha_install ;;
+    update) friday_suzuha_update ;;
+    remove) friday_suzuha_remove ;;
+    session) friday_suzuha_session ;;
+    rollback) friday_look_desktop_cmd "$(friday_suzuha_previous)" ;;
+    *) echo "Usage: friday look suzuha [status|install|update|remove|session|rollback]" >&2; return 2 ;;
   esac
 }
 
@@ -947,6 +1202,8 @@ friday_wallpaper_show() {
   # one left over from FRIDAY Shell goes. `friday wallpaper <image>` reaches it
   # through friday_material_follow.
   if [ "$(friday_look_desktop)" = material ] || [ "$(friday_look_desktop)" = pop ]; then friday_wallpaper_stop_swaybg; return 0; fi
+  # suzuha draws its own wallpaper on niri (one layer).
+  if [ "$(friday_look_desktop)" = suzuha ] && [ -n "${NIRI_SOCKET:-}" ]; then friday_wallpaper_stop_swaybg; return 0; fi
   local conf="${XDG_CONFIG_HOME:-$HOME/.config}/friday/shell.json" f old pidfile
   pidfile="$(friday_run)/friday-wallpaper-$(id -u).pid"
   # One change at a time (Super+Ctrl+Shift+T pressed quickly), so no swaybg is lost.
@@ -8042,6 +8299,7 @@ bar-resources|FRIDAY Shell's bar shows how much CPU and memory are in use (warni
 desktop-pet|FRIDAY Shell's desktop pet in the bottom-right corner (friday shell pet picks which)
 pop-look|FRIDAY Pop, a third desktop look you can switch to (friday look desktop pop; keycap blocks and phone panels, FRIDAY Shell stays the default, and off: the command refuses and FRIDAY Shell runs)
 wallpaper-packs|friday wallpaper pack add (anime, girl or manga) and friday look pop wallpapers fetch download pictures that belong to their artists, from a pinned GitHub commit, checked against pinned checksums, onto this computer only (off until you turn it on; a person at a terminal only)
+suzuha-look|The suzuha look for niri (friday look suzuha install): downloads and builds MystiaFin's suzuha shell from its author, after you type yes at a terminal; off until you turn it on, FRIDAY Shell stays the default and nothing of suzuha is shipped by FRIDAY
 material-look|FRIDAY Material, a second desktop look you can switch to (friday look desktop material; FRIDAY Shell stays the default, and off: the command refuses and FRIDAY Shell runs)
 quick-transforms|A selection that is a JWT, a timestamp, a colour, base64, JSON, a cron line or percent-encoded text is decoded on your computer with no model (a quick action in friday ask --selection)
 offline-translate|Translate a selection or text on your computer with Argos Translate, if you installed it (friday translate); nothing is sent and FRIDAY bundles no models
@@ -8362,11 +8620,11 @@ FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-
 FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer decision-cards suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
 
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: wallpaper-packs, self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, confidence-gate, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, calendar-google, calendar-microsoft, contacts, reflexes, morning-digest, reflex-proposals, modes, notes-integration, subscription-list, break-nudge, slack-reads, discord-reads, telegram-bridge, pet-etiquette, pet-approvals and first-send-preview, pet-living, pet-drop, recall-meaning, pet-ring, pet-progress, pet-bubble also need their own flag file.
+# What the Features list shows: wallpaper-packs, self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, confidence-gate, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, calendar-google, calendar-microsoft, contacts, reflexes, morning-digest, reflex-proposals, modes, notes-integration, subscription-list, break-nudge, slack-reads, discord-reads, telegram-bridge, pet-etiquette, pet-approvals and first-send-preview, pet-living, pet-drop, recall-meaning, pet-ring, pet-progress, pet-bubble, suzuha-look also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview|wallpaper-packs) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview|wallpaper-packs|suzuha-look) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -8420,7 +8678,7 @@ friday_auto_disable_notices() {
         (( runs >= 5 && failed * 5 >= runs * 3 )) || continue
         (( prev_failed > prev_runs )) && prev_failed=$prev_runs
         (( prev_runs == 0 || prev_failed * 5 < prev_runs )) || continue
-        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview|wallpaper-packs) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
+        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview|wallpaper-packs|suzuha-look) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
         mkdir -p "$(dirname "$off_file")"
         ( umask 077
           [ ! -s "$off_file" ] || [ -z "$(tail -c1 "$off_file")" ] || printf '\n' >>"$off_file"
@@ -8453,18 +8711,18 @@ friday_feature_set() {
   cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
   case "$state" in
     on)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview|wallpaper-packs) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview|wallpaper-packs|suzuha-look) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
       [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; } ;;
     off)
       case "$name" in
-        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview|wallpaper-packs)
+        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview|wallpaper-packs|suzuha-look)
           rm -f "$cfg/$name" ;;
         *)
           mkdir -p "$(dirname "$f")"
           if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
       esac ;;
     disabled)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview|wallpaper-packs) rm -f "$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|first-send-preview|wallpaper-packs|suzuha-look) rm -f "$cfg/$name" ;; esac
       mkdir -p "$(dirname "$f")"
       if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
   esac
@@ -12357,13 +12615,15 @@ In three to five short lines say what you would look at, what you might change (
     done
     ;;
   look)
-    # `friday look desktop [friday|material|pop|status]`: which desktop look runs;
-    # `friday look pop wallpapers fetch`: FRIDAY Pop's own default wallpaper.
+    # `friday look desktop [friday|material|pop|suzuha|status]`: which desktop look runs;
+    # `friday look pop wallpapers fetch`: FRIDAY Pop's own default wallpaper;
+    # `friday look suzuha ...`: the opt-in suzuha look for niri, built from upstream.
     shift
     case "${1:-}" in
       desktop) friday_look_desktop_cmd "${2:-status}" ;;
       pop) friday_pop_look "${2:-}" "${3:-}" ;;
-      *) echo "Usage: friday look desktop [friday|material|pop|status] | friday look pop wallpapers fetch" >&2; exit 2 ;;
+      suzuha) friday_suzuha_look "${2:-status}" ;;
+      *) echo "Usage: friday look desktop [friday|material|pop|suzuha|status] | friday look pop wallpapers fetch | friday look suzuha [status|install|update|remove|session|rollback]" >&2; exit 2 ;;
     esac
     ;;
   shell)
@@ -12375,6 +12635,14 @@ In three to five short lines say what you would look at, what you might change (
     # With FRIDAY Material chosen (friday look desktop material) every `friday shell`
     # command talks to it; if it can't run here, FRIDAY Shell comes up instead.
     mat="" pop=""
+    # With suzuha chosen and this a niri session, suzuha is the shell: FRIDAY Shell stays down (it would be a
+    # second bar and a second notification server). Anywhere else (Hyprland) FRIDAY Shell runs as usual.
+    if [ "$(friday_look_desktop)" = suzuha ] && [ -n "${NIRI_SOCKET:-}" ] && friday_suzuha_installed; then
+      case "${1:-start}" in
+        start | restart) friday_suzuha_start; echo "suzuha is this desktop's shell (friday look desktop friday goes back)"; exit 0 ;;
+        stop) friday_suzuha_stop; exit 0 ;;
+      esac
+    fi
     if [ "$(friday_look_desktop)" = pop ]; then
       pdir="$(friday_pop_dir)"
       if [ -f "$pdir/shell.qml" ] && friday_feature_on pop-look && command -v quickshell >/dev/null 2>&1 && command -v hyprlock >/dev/null 2>&1; then

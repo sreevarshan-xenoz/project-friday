@@ -945,6 +945,38 @@ if need qmllint; then
   if [[ "$pop_err" == 0 ]]; then pass "qmllint: no syntax error in FRIDAY's Pop files"; else fail "qmllint: $pop_err syntax errors in FRIDAY's Pop files"; fi
 else skip "qmllint of FRIDAY Pop (no qmllint)"; fi
 
+echo "The suzuha look (installed from upstream; nothing of suzuha is in this repository)"
+SZ="$REPO_ROOT/packaging/linux/suzuha"
+FR="$REPO_ROOT/packaging/linux/friday"
+# suzuha has no licence (all rights reserved): FRIDAY may point at it and pin it, never carry any of it.
+if [[ "$(find "$SZ" -type f | sort | tr '\n' ' ')" == "$SZ/niri.kdl $SZ/suzuha.pin " ]]; then pass "suzuha: packaging/linux/suzuha holds only FRIDAY's pin and niri config"; else fail "suzuha: packaging/linux/suzuha holds something besides suzuha.pin and niri.kdl"; fi
+if [[ -n "$(git -C "$REPO_ROOT" ls-files 2>/dev/null | head -1)" ]]; then
+  szfiles=$(git -C "$REPO_ROOT" ls-files | grep -iE '(^|/)(amane|suzuha)([/._-]|$)' | grep -vE '^(packaging/linux/suzuha/(suzuha\.pin|niri\.kdl)|docs/.*)$' || true)
+  if [[ -z "$szfiles" ]]; then pass "suzuha: no file or folder named after suzuha or amane is tracked (apart from the pin, the config and docs)"; else fail "suzuha: tracked files named after suzuha or amane: $(head -3 <<<"$szfiles" | tr '\n' ' ')"; fi
+else skip "suzuha: no tracked-file check (not a git checkout)"; fi
+if find "$SZ" -type f \( -name '*.rs' -o -name '*.toml' -o -name '*.qml' -o -name '*.lock' -o -name '*.png' -o -name '*.svg' -o -name '*.ttf' \) | grep -q .; then fail "suzuha: source or assets under packaging/linux/suzuha"; else pass "suzuha: no source or assets under packaging/linux/suzuha"; fi
+contains "suzuha: the pin has suzuha's commit" "$(cat "$SZ/suzuha.pin")" '# suzuha_commit: c4c03cec9c67ea133d6a07c490fe5c1c9675907f'
+contains "suzuha: the pin has amane's commit" "$(cat "$SZ/suzuha.pin")" '# amane_commit: 7c786fca4b42afa08e885b51a1116c4f480bf11c'
+contains "suzuha: the pin says suzuha has no licence" "$(cat "$SZ/suzuha.pin")" 'suzuha_licence: none (all rights reserved'
+contains "suzuha: the pin says amane is MIT" "$(cat "$SZ/suzuha.pin")" 'amane_licence: MIT'
+if grep -qE '^# (suzuha|amane)_url: https://github\.com/MystiaFin/(suzuha|amane)$' "$SZ/suzuha.pin" && [[ "$(grep -c '_url: ' "$SZ/suzuha.pin")" == 2 ]]; then pass "suzuha: both urls are the authors' github.com repositories"; else fail "suzuha: a url in the pin is not MystiaFin's repository"; fi
+for k in "Mod+Y " "Mod+Alt+Y " "Mod+Ctrl+Y "; do
+  if grep -qF "    $k" "$SZ/niri.kdl" && grep -F "    $k" "$SZ/niri.kdl" | grep -q 'spawn "friday"'; then pass "suzuha: niri config binds ${k% }"; else fail "suzuha: niri config does not bind ${k% }"; fi
+done
+contains "suzuha: the lock bind is friday lock" "$(cat "$SZ/niri.kdl")" 'spawn "friday" "lock"'
+if grep -v '^ *//' "$SZ/niri.kdl" | grep -v 'spawn "friday" "lock"' | grep -qE '"ipc" "call" "lock"'; then fail "suzuha: niri config binds suzuha's own lock (amane ipc call lock)"; else pass "suzuha: niri config binds no other lock screen"; fi
+contains "suzuha: niri config starts amane" "$(cat "$SZ/niri.kdl")" 'spawn-at-startup "@AMANE@" "run"'
+if grep -q 'spawn-at-startup "friday" "shell"' "$SZ/niri.kdl"; then fail "suzuha: niri config starts FRIDAY Shell beside it"; else pass "suzuha: niri config starts no second shell"; fi
+# The switch is in every list the repository requires: the row, the Features comment and the five opt-in case lists.
+contains "suzuha-look: has its Features row" "$(cat "$FR")" $'\nsuzuha-look|The suzuha look for niri'
+if [[ "$(grep -c '|first-send-preview|wallpaper-packs|suzuha-look)' "$FR")" == 5 ]]; then pass "suzuha-look: is in all five opt-in switch lists"; else fail "suzuha-look: missing from an opt-in switch list (expected 5)"; fi
+contains "suzuha-look: is in the Features comment" "$(cat "$FR")" 'suzuha-look also need their own flag file'
+contains "suzuha: the shell zsh completion knows it" "$(cat "$REPO_ROOT/packaging/linux/_friday")" 'status install update remove session rollback'
+contains "suzuha: the package installs the pin and config" "$(cat "$REPO_ROOT/packaging/arch/PKGBUILD")" 'usr/share/friday/suzuha'
+contains "suzuha: CREDITS names it" "$(cat "$REPO_ROOT/CREDITS.md")" 'MystiaFin/suzuha'
+contains "suzuha: the install refuses without a terminal" "$(cat "$FR")" 'this downloads and builds software, so it needs a person at a terminal'
+contains "suzuha: the install checks the clone is at the pin" "$(cat "$FR")" 'is not what FRIDAY pinned: refused'
+
 echo "FRIDAY Shell is the default desktop"
 FSH="$REPO_ROOT/packaging/linux/shell"
 expect "packaging/linux/shell/shell.qml" test -s "$FSH/shell.qml"

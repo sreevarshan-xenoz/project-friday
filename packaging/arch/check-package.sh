@@ -62,6 +62,12 @@ for f in usr/share/friday/material/quickshell/shell.qml usr/share/friday/materia
   grep -qx "$f" <<<"$files" && ok "$f" || bad "missing $f"
 done
 
+# The suzuha look ships FRIDAY's pin and niri config, never any of suzuha itself.
+for f in usr/share/friday/suzuha/suzuha.pin usr/share/friday/suzuha/niri.kdl; do
+  grep -qx "$f" <<<"$files" && ok "$f" || bad "missing $f"
+done
+if [[ "$(grep -cE '^usr/share/friday/suzuha/[^/]+$' <<<"$files")" -eq 2 && "$(grep -c '^usr/share/friday/suzuha/.' <<<"$files")" -eq 2 ]]; then ok "the package holds only the suzuha pin and config"; else bad "the package holds something else under usr/share/friday/suzuha"; fi
+
 # FRIDAY Pop: every QML file of the vendored tree is in the package, with its window rules,
 # licence and the wallpaper-pack manifests (names and checksums only: no picture).
 src=$(cd "$(dirname "$0")/../linux/pop/quickshell" && find . -name '*.qml' | wc -l)
