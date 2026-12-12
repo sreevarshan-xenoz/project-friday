@@ -614,8 +614,10 @@ friday_wp_manifest() {
   tmp=$(mktemp "${TMPDIR:-/tmp}/friday-wp-manifest.XXXXXX") || return 1
   local proto=https; [ -n "${FRIDAY_WALLPAPERS_BASE:-}" ] && proto=http
   if ! curl -fsS --proto "=$proto" --max-redirs 0 --max-filesize 4194304 --max-time 60 --connect-timeout 20 -o "$tmp" -- "$base/manifest.json" 2>/dev/null; then
+    friday_egress_note wallpapers "$base" 0 wallpaper-packs error
     rm -f "$tmp"; echo "friday: could not read the wallpaper manifest ($base/manifest.json)" >&2; return 1
   fi
+  friday_egress_note wallpapers "$base" "$(stat -c %s "$tmp" 2>/dev/null || echo 0)" wallpaper-packs
   if ! jq -e '.version == 1 and (.wallpapers | type == "array")' "$tmp" >/dev/null 2>&1; then rm -f "$tmp"; echo "friday: the wallpaper manifest is not version 1" >&2; return 1; fi
   jq -r '.wallpapers[] | . as $w
     | select(($w.path|type)=="string" and ($w.name|type)=="string" and ($w.pack|type)=="string" and ($w.sha256|type)=="string" and ($w.bytes|type)=="number")
