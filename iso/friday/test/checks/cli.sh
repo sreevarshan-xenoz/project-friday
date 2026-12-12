@@ -3568,6 +3568,122 @@ contains "undo: the volume goes back" "$(cat "$LOG")" "wpctl set-volume @DEFAULT
 contains "undo: and its mute" "$(cat "$LOG")" "wpctl set-mute @DEFAULT_AUDIO_SINK@ 0"
 contains "undo: says what it undid" "$out" "Undid the volume change: volume back to 55%."
 contains "undo: then there's nothing left" "$(bash "$F" undo)" "Nothing to undo."
+# More instant answers: the time and date, media keys and brightness. Real
+# playerctl and brightnessctl are never run: stubs only, and a PATH without
+# them for the "not installed" cases.
+echo "local commands: time, media, brightness"
+cat >"$S/playerctl" <<STUB
+#!/bin/sh
+echo "playerctl \$*" >>"$LOG"
+if [ "\$1" = --list-all ]; then [ -n "\$NOPLAYER" ] || echo spotify.instance1234; fi
+exit 0
+STUB
+cat >"$S/brightnessctl" <<STUB
+#!/bin/sh
+echo "brightnessctl \$*" >>"$LOG"
+[ -z "\$NOBACKLIGHT" ] || exit 1
+if [ "\$1" = -m ]; then echo "intel_backlight,backlight,4800,\${BRIGHT:-50}%,9600"; fi
+exit 0
+STUB
+chmod +x "$S/playerctl" "$S/brightnessctl"
+# The same tools with those two left out, for "not installed".
+NP="$W/nopc"; rm -rf "$NP"; mkdir -p "$NP"
+while IFS= read -r d; do
+  for f in "$d"/*; do [ -x "$f" ] && [ ! -d "$f" ] || continue; ln -sf "$f" "$NP/${f##*/}"; done
+done < <(tr ':' '\n' <<<"$PATH" | tac)
+rm -f "$NP/playerctl" "$NP/brightnessctl"
+mkdir -p "$HOME/.config/friday"; rm -f "$HOME/.config/friday/shell.json"
+asked() { : >"$LOG"; bash "$F" ask "$1" >/dev/null 2>&1; sleep 0.3; }
+t1=$(date +%H:%M); asked "What time is it?"; t2=$(date +%H:%M)
+a=$(cat "$state/last-answer.md")
+if [[ "$a" == *"It's $t1."* || "$a" == *"It's $t2."* ]]; then pass "time: the local clock, 24 hours"; else fail "time answer was: $a"; fi
+if grep -q "^friday-ctl" "$LOG"; then fail "the time went to the model"; else pass "the time asks no model"; fi
+t1=$(date +%H:%M); asked "what's the time"; t2=$(date +%H:%M); a=$(cat "$state/last-answer.md")
+if [[ "$a" == *"It's $t1."* || "$a" == *"It's $t2."* ]]; then pass "time: what's the time"; else fail "what's the time answer was: $a"; fi
+printf '{"clock24h": false}\n' >"$HOME/.config/friday/shell.json"
+t1=$(date '+%-I:%M %p'); asked "what time is it"; t2=$(date '+%-I:%M %p'); a=$(cat "$state/last-answer.md")
+if [[ "$a" == *"It's $t1."* || "$a" == *"It's $t2."* ]]; then pass "time: 12 hours when the shell is set to it"; else fail "12-hour answer was: $a"; fi
+rm -f "$HOME/.config/friday/shell.json"
+for q in "what day is it" "What's today's date?" "what's the date today" "what is the date"; do
+  d1=$(date '+%A, %-d %B %Y'); asked "$q"; d2=$(date '+%A, %-d %B %Y'); a=$(cat "$state/last-answer.md")
+  if [[ "$a" == *"Today is $d1."* || "$a" == *"Today is $d2."* ]]; then pass "date: $q"; else fail "date answer to \"$q\" was: $a"; fi
+done
+asked "what is the time complexity of quicksort"
+contains "a question that only starts like the time goes to the model" "$(cat "$LOG")" "friday-ctl"
+# Media: the verb goes to playerctl and the answer names the player.
+for pair in "play:play" "pause:pause" "play/pause:play-pause" "next:next" "skip:next" "previous:previous" "last track:previous" "stop the music:stop"; do
+  asked "${pair%%:*}"
+  if grep -qx "playerctl ${pair##*:}" "$LOG"; then pass "media: \"${pair%%:*}\" is playerctl ${pair##*:}"; else fail "media: \"${pair%%:*}\" did not run playerctl ${pair##*:}: $(cat "$LOG")"; fi
+  if grep -q "^friday-ctl" "$LOG"; then fail "\"${pair%%:*}\" went to the model"; fi
+done
+asked "pause"
+contains "media: the answer says what it did and which player" "$(cat "$state/last-answer.md")" "Paused (spotify)."
+for q in "stop" "last" "play me something by Bach" "next week's plan"; do
+  asked "$q"
+  if grep -qE "^playerctl (play|pause|play-pause|next|previous|stop)$" "$LOG"; then fail "\"$q\" ran a media command"; else pass "media: \"$q\" is not a media command"; fi
+  contains "\"$q\" goes on to the model" "$(cat "$LOG")" "friday-ctl"
+done
+: >"$LOG"; NOPLAYER=1 bash "$F" ask "pause" >/dev/null 2>&1; sleep 0.3
+if grep -qx "playerctl pause" "$LOG"; then fail "paused with no player running"; else pass "media: no player running, nothing is paused"; fi
+contains "media: no player running goes on to the model" "$(cat "$LOG")" "friday-ctl"
+: >"$LOG"; PATH="$NP" bash "$F" ask "pause" >/dev/null 2>&1; sleep 0.3
+contains "media: no playerctl installed goes on to the model" "$(cat "$LOG")" "friday-ctl"
+# Brightness: set, step by ten points, and undo.
+rm -f "$state/undo.jsonl"
+asked "brightness 40%"
+if grep -qx "brightnessctl set 40%" "$LOG"; then pass "brightness: 40% is set"; else fail "brightness 40% did not set it: $(cat "$LOG")"; fi
+contains "brightness: says what it did" "$(cat "$state/last-answer.md")" "Brightness set to 40%."
+if grep -q "^friday-ctl" "$LOG"; then fail "brightness went to the model"; else pass "brightness asks no model"; fi
+: >"$LOG"; out=$(bash "$F" undo)
+if grep -qx "brightnessctl set 50%" "$LOG"; then pass "brightness: undo puts the old level back"; else fail "brightness undo did not set 50%: $(cat "$LOG")"; fi
+contains "brightness: undo says so" "$out" "Undid the brightness change: brightness back to 50%."
+contains "brightness: then there's nothing left" "$(bash "$F" undo)" "Nothing to undo."
+asked "set the brightness to 70"
+grep -qx "brightnessctl set 70%" "$LOG" && pass "brightness: set the brightness to 70" || fail "set the brightness to 70: $(cat "$LOG")"
+asked "brightness up"
+grep -qx "brightnessctl set 60%" "$LOG" && pass "brightness: up is ten points" || fail "brightness up: $(cat "$LOG")"
+asked "brightness down"
+grep -qx "brightnessctl set 40%" "$LOG" && pass "brightness: down is ten points" || fail "brightness down: $(cat "$LOG")"
+asked "lower the screen brightness"
+grep -qx "brightnessctl set 40%" "$LOG" && pass "brightness: lower the screen brightness" || fail "lower the screen brightness: $(cat "$LOG")"
+asked "brightness 0"
+grep -qx "brightnessctl set 5%" "$LOG" && pass "brightness: never to nothing (5% at least)" || fail "brightness 0: $(cat "$LOG")"
+asked "brightness 250"
+grep -qx "brightnessctl set 100%" "$LOG" && pass "brightness: never above 100%" || fail "brightness 250: $(cat "$LOG")"
+rm -f "$state/undo.jsonl"; : >"$LOG"; BRIGHT=100 bash "$F" ask "brightness up" >/dev/null 2>&1; sleep 0.3
+[ ! -s "$state/undo.jsonl" ] && pass "brightness: no undo entry when nothing changed" || fail "an undo entry was kept for no change"
+for q in "brightness" "brightness is a word" "what is brightness"; do
+  asked "$q"
+  if grep -q "^brightnessctl set" "$LOG"; then fail "\"$q\" changed the brightness"; else pass "brightness: \"$q\" changes nothing"; fi
+done
+: >"$LOG"; NOBACKLIGHT=1 bash "$F" ask "brightness 40%" >/dev/null 2>&1; sleep 0.3
+contains "brightness: no backlight goes on to the model" "$(cat "$LOG")" "friday-ctl"
+: >"$LOG"; PATH="$NP" bash "$F" ask "brightness up" >/dev/null 2>&1; sleep 0.3
+contains "brightness: no brightnessctl installed goes on to the model" "$(cat "$LOG")" "friday-ctl"
+# An odd saved level is never handed to brightnessctl.
+printf '{"ts":"t","said":"the brightness change","kind":"brightness","args":["50; id"]}\n' >"$state/undo.jsonl"
+: >"$LOG"; out=$(bash "$F" undo || true)
+if grep -q "^brightnessctl set" "$LOG"; then fail "undo set an odd brightness"; else pass "brightness: undo refuses an odd saved level"; fi
+rm -f "$state/undo.jsonl"
+# The switch: off, all of them go to the model; the existing commands stay.
+bash "$F" feature instant-answers off >/dev/null
+for q in "what time is it" "what day is it" "pause" "brightness 40%"; do
+  asked "$q"
+  contains "switched off, \"$q\" goes to the model" "$(cat "$LOG")" "friday-ctl"
+  if grep -qE "^(playerctl (play|pause|play-pause|next|previous|stop)|brightnessctl set)" "$LOG"; then fail "switched off, \"$q\" still ran a tool"; fi
+done
+asked "volume 30"
+contains "switched off, the volume command still works" "$(cat "$LOG")" "wpctl set-volume @DEFAULT_AUDIO_SINK@ 30%"
+bash "$F" feature instant-answers on >/dev/null
+# Private mode changes nothing for them: they send nothing either way.
+cp "$envf" "$W/env.keep3" 2>/dev/null || : >"$W/env.keep3"
+printf 'FRIDAY_PRIVATE=1\n' >>"$envf"
+asked "pause"
+if grep -qx "playerctl pause" "$LOG" && ! grep -q "^friday-ctl" "$LOG"; then pass "private mode: media is still answered here"; else fail "private mode: pause: $(cat "$LOG")"; fi
+asked "volume 30"
+contains "private mode: the volume command is answered here, as before" "$(cat "$LOG")" "wpctl set-volume @DEFAULT_AUDIO_SINK@ 30%"
+cp "$W/env.keep3" "$envf"
+rm -f "$state/undo.jsonl"
 # A window the daemon moved (desktop_tool writes this entry): undo moves it back.
 cat >"$S/hyprctl" <<STUB
 #!/bin/bash
