@@ -2682,6 +2682,20 @@ pub struct GoalRunner {
     remember_private: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// The switch that lets a goal's web fetch use the page-reader gateway
+/// (`r.jina.ai`) after a direct fetch failed. Off by default.
+pub(crate) const WEB_FETCH_GATEWAY: &str = "web-fetch-gateway";
+
+/// Whether the gateway may be asked: the switch is on and private mode is not.
+/// The environment is read too: private mode can be turned on after the
+/// runner was built.
+fn gateway_allowed(switch_on: bool, private_mode: bool) -> bool {
+    switch_on
+        && !private_mode
+        && !std::env::var("FRIDAY_PRIVATE")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
 /// The in-flight goal the control subscriber matches `task.cancel` /
 /// `task.pause` against (the id flows in `goal.started`). Only the id is
 /// needed — it is unique per run, so a stale control command can never
@@ -2980,23 +2994,33 @@ impl GoalRunner {
         // binding resolver (health-gated provider fallback) instead of a
         // single hardwired adapter — registered ahead of the plain evidence
         // adapters so both verbs resolve here. Search: the configured endpoint
-        // (or the default) as the `duckduckgo` provider. Fetch: the `jina`
-        // gateway (Jina Reader, `https://r.jina.ai/` — the target URL is
-        // percent-encoded into the gateway URL by the dispatch) first, with
-        // the `direct` plain-HTTP-GET provider as the health-gated fallback
-        // when the gateway is unreachable. The same configured endpoint keeps
-        // the hermetic test path intact.
+        // (or the default) as the `duckduckgo` provider, straight to it. Fetch:
+        // the page itself first (the `direct` plain-HTTP-GET provider); the
+        // `jina` gateway (Jina Reader, `https://r.jina.ai/`, which sees the
+        // page's address) only behind the `web-fetch-gateway` switch (off by
+        // default, read on every fetch), never in private mode, and only after
+        // the direct fetch failed or read nothing. The same configured endpoint
+        // keeps the hermetic test path intact.
         let search_endpoint = web_endpoint
             .clone()
             .unwrap_or_else(|| DEFAULT_SEARCH_ENDPOINT.to_string());
-        executive.register_tool(Box::new(ResolvingWebTool::for_web(
-            Arc::new(web_adapter.clone()),
-            vec![WebSearchProvider::new("duckduckgo", search_endpoint)],
-            vec![
-                WebFetchProvider::gateway("jina", JINA_READER_PREFIX),
-                WebFetchProvider::new("direct", ""),
-            ],
-        )));
+        let gateway_private = remember_private.clone();
+        executive.register_tool(Box::new(
+            ResolvingWebTool::for_web(
+                Arc::new(web_adapter.clone()),
+                vec![WebSearchProvider::new("duckduckgo", search_endpoint)],
+                vec![
+                    WebFetchProvider::new("direct", ""),
+                    WebFetchProvider::gateway("jina", JINA_READER_PREFIX),
+                ],
+            )
+            .with_gateway_gate(Arc::new(move || {
+                gateway_allowed(
+                    crate::features::opt_in_on(WEB_FETCH_GATEWAY),
+                    gateway_private.load(std::sync::atomic::Ordering::SeqCst),
+                )
+            })),
+        ));
         // Real evidence adapters — the same seam the bridge/daemon use
         // (`AdapterTool::for_evidence`), so evidence actions run real tools.
         // The web adapter is deliberately NOT in this list: the resolver-backed

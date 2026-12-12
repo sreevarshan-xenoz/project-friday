@@ -450,3 +450,6 @@ still requires broader qualification.
   pipeline's `(channel, url)` dedupe/corroboration intact. Jina is the
   production fetch primary with `direct` as the health-gated fallback
   (`services/mobile/src/goal_runner.rs:567`).
+  **Changed 2026-12-12:** `direct` is now first and the gateway is only an
+  opt-in fallback (switch `web-fetch-gateway`, off by default; see
+  `docs/Security.md`).

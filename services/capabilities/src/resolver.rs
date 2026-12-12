@@ -71,6 +71,10 @@ pub type Dispatch = Arc<
         + Sync,
 >;
 
+/// The error text an adapter gives when the egress policy refused the
+/// destination (`WebAdapter`'s `to_result`). The resolver stops at it.
+pub const EGRESS_DENIED: &str = "egress denied";
+
 /// Thread-safe resolver over candidate bindings keyed by canonical capability
 /// id. Registration is `Healthy` by default; probes/orchestration write live
 /// health via [`BindingResolver::set_health`].
@@ -201,7 +205,15 @@ impl BindingResolver {
                         error: None,
                     };
                 }
-                Err(e) => failures.push(format!("{}: {e}", candidate.provider)),
+                Err(e) => {
+                    // A refusal by the egress policy is not a provider being
+                    // down: no later provider may be used to get around it.
+                    let denied = e == EGRESS_DENIED;
+                    failures.push(format!("{}: {e}", candidate.provider));
+                    if denied {
+                        break;
+                    }
+                }
             }
         }
 
@@ -485,6 +497,27 @@ mod tests {
             vec!["duckduckgo", "jina"],
             "failure trail recorded"
         );
+    }
+
+    #[tokio::test]
+    async fn an_egress_denial_stops_the_fallback() {
+        let r = BindingResolver::new();
+        for p in ["direct", "gateway"] {
+            r.register_with_health(
+                "web.fetch",
+                p,
+                binding("web", "fetch"),
+                CapabilityHealth::Healthy,
+            );
+        }
+        let mut results = HashMap::new();
+        results.insert("direct", Err::<serde_json::Value, _>(EGRESS_DENIED));
+        results.insert("gateway", Ok(serde_json::json!({"text": "x"})));
+        let out = r
+            .execute("web.fetch", &serde_json::json!({}), &fake_result(results))
+            .await;
+        assert!(!out.success, "{out:?}");
+        assert_eq!(out.attempted, vec!["direct"], "the gateway was not tried");
     }
 
     #[tokio::test]
