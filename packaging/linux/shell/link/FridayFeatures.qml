@@ -10,6 +10,8 @@ import Quickshell.Io
 // writes its flag file, ~/.config/friday/pet-etiquette), read here because the
 // link's Etiquette needs it in both desktops. pet-drop is the same kind of switch
 // (~/.config/friday/pet-drop), read here because the link's PetDropCard needs it
+// in the Material and Pop pets. pet-approvals is the same kind of switch
+// (~/.config/friday/pet-approvals), read here because the link's PetApprovalCard needs it
 // in the Material and Pop pets.
 Singleton {
   id: root
@@ -22,6 +24,9 @@ Singleton {
 
   property bool petDropFlag: false
   readonly property bool petDrop: petDropFlag && on("pet-drop")
+
+  property bool petApprovalsFlag: false
+  readonly property bool petApprovals: petApprovalsFlag && on("pet-approvals")
 
   FileView {
     id: offFile
@@ -53,12 +58,22 @@ Singleton {
     onLoadFailed: root.petDropFlag = false
   }
 
+  FileView {
+    id: approvalsFile
+    path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-approvals"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.petApprovalsFlag = true
+    onLoadFailed: root.petApprovalsFlag = false
+  }
+
   // A watch on a file that doesn't exist yet never fires when it appears, and
   // an atomic replace can drop it: re-read now and then.
   Timer {
     interval: 2000
     running: true
     repeat: true
-    onTriggered: { offFile.reload(); etiquetteFile.reload(); dropFile.reload(); }
+    onTriggered: { offFile.reload(); etiquetteFile.reload(); dropFile.reload(); approvalsFile.reload(); }
   }
 }

@@ -39,6 +39,15 @@ import qs.modules.friday.link
 // Private mode, panic and a pet that steps aside refuse a drop. Private mode (with
 // pet-etiquette on, as there) shows a still, dimmed pose with its eyes closed and a small
 // lock: no moves, no bubbles, no life events, no asks.
+// Approvals (switch: pet-approvals, opt-in), as in FRIDAY Shell's pet. While FRIDAY waits for your OK
+// on a hard stop (spending money, sending as you, deleting or overwriting, installing or sudo) the pet
+// stops and holds an envelope; a click on it opens the link's PetApprovalCard (the card, the same
+// wording and the same two commands as FRIDAY Shell's): the action as FRIDAY gave it, Deny, and Yes,
+// which approves only after a one-second unbroken press with a ring that fills (a click, Enter or Space
+// never approves). It watches the one file `confirm-pending` (no polling). Private mode, panic and a
+// pet that steps aside hide it. FRIDAY's own notification card for the same question (Run, Cancel) is
+// the first thing you see; the envelope is only a second way in, and answering in either one empties the
+// file, so the other goes. The notification is not changed.
 Item {
   id: pet
 
@@ -54,15 +63,19 @@ Item {
   readonly property real marginBottom: 5 + 8 + pet.bottomBar
   // Room above and left of the pet for a bubble and the stones.
   // (The drop card, while it is open, needs more room beside the pet than a bubble.)
-  readonly property real boxWidth: dropCard.open ? Math.max(size + 330, size + dropCard.gap + dropCard.width + 16) : size + 330
-  readonly property real boxHeight: dropCard.open ? Math.max(size + 140, dropCard.height + 16) : size + 140
-  readonly property bool dropOpen: dropCard.open
+  readonly property real boxWidth: approvalCard.open ? Math.max(size + 330, size + approvalCard.gap + approvalCard.width + 16)
+    : dropCard.open ? Math.max(size + 330, size + dropCard.gap + dropCard.width + 16) : size + 330
+  readonly property real boxHeight: approvalCard.open ? Math.max(size + 140, approvalCard.height + 16)
+    : dropCard.open ? Math.max(size + 140, dropCard.height + 16) : size + 140
+  // A card (drop or approval) is open: the pet's window takes keys (Esc) only then.
+  readonly property bool cardOpen: dropCard.open || approvalCard.open
   // What takes the pointer: the pet's square, its bubble and its den while they show.
   readonly property var maskHit: pet.present ? hit : null
   readonly property var maskBubble: pet.present ? (bubble.visible ? bubble : hit) : null
-  // The den and the drop card never show together (one opens the other shut), so the den's
-  // slot carries the card too and the hosts' input regions need no new line.
-  readonly property var maskDen: pet.present ? (denCard.visible ? denCard : dropCard.visible ? dropCard : hit) : null
+  // The den, the drop card and the approval card never show together (one opens the other shut, and the
+  // drop card is refused while a question waits), so the den's slot carries the cards too and the hosts'
+  // input regions need no new line.
+  readonly property var maskDen: pet.present ? (denCard.visible ? denCard : dropCard.visible ? dropCard : approvalCard.visible ? approvalCard : hit) : null
 
   // Each state is a sheet of 48 square 160 px frames, 8 to a row, in
   // pets/<name>/<state>.png: idle (breathe and blink), think, happy.
@@ -123,7 +136,7 @@ Item {
   readonly property bool dropBlocked: pet.priv || Friday.privateMode || Friday.panicked || Etiquette.hidden || pet.fullscreen
   // Two minutes without input (a screen left alone, locked or off): it stops moving.
   // Idle inhibitors (a video playing) count as input.
-  readonly property bool calm: pet.present && !pet.priv && !stillMonitor.isIdle
+  readonly property bool calm: pet.present && !pet.priv && !approvalCard.holding && !stillMonitor.isIdle
   IdleMonitor {
     id: stillMonitor
     timeout: 120
@@ -291,7 +304,7 @@ Item {
       onStreamFinished: { try { pet.denData = JSON.parse(text); } catch (e) {} }
     }
   }
-  function toggleDen() { if (pet.priv) return; dropCard.unstage(); pet.denOpen = !pet.denOpen; if (pet.denOpen) denCmd.running = true; }
+  function toggleDen() { if (pet.priv || approvalCard.open) return; dropCard.unstage(); pet.denOpen = !pet.denOpen; if (pet.denOpen) denCmd.running = true; }
   Process {
     id: eggCmd
     stdout: StdioCollector {
@@ -404,6 +417,14 @@ Item {
       font.pixelSize: 12
       color: FridayTheme.bg
     }
+  }
+
+  // A question waits for your OK (pet-approvals): the pet holds an envelope; a click opens the card.
+  PetEnvelope {
+    card: approvalCard
+    surfaceColor: FridayTheme.surface
+    warnColor: FridayTheme.warn
+    anchors { left: hit.left; bottom: hit.bottom; leftMargin: 4; bottomMargin: 16 }
   }
 
   // Private mode: a small lock on the still, dimmed pet (drawn here, no sheet).
@@ -633,6 +654,8 @@ Item {
     onExited: lastX = -1
     onClicked: m => {
       if (pet.priv) return;
+      // A question waits: a left click opens its card (nothing is approved by a click).
+      if (approvalCard.holding && m.button === Qt.LeftButton) { approvalCard.toggle(m.x); return; }
       if (pet.egg) eggSway.start();
       if (m.button === Qt.MiddleButton) { pet.toggleDen(); return; }
       if (m.button === Qt.RightButton) pet.life(["touch", "poke"]);
@@ -669,7 +692,7 @@ Item {
   PetDropCard {
     id: dropCard
     switchOn: FridayFeatures.petDrop
-    blocked: pet.dropBlocked
+    blocked: pet.dropBlocked || approvalCard.holding
     surfaceColor: FridayTheme.surface
     textColor: FridayTheme.text
     subtextColor: FridayTheme.subtext
@@ -682,5 +705,27 @@ Item {
     anchors { right: hit.left; rightMargin: dropCard.gap; bottom: hit.bottom }
     onOpenChanged: if (dropCard.open) { pet.denOpen = false; }
     onRefused: why => pet.say(why)
+  }
+
+  // Approvals (switch: pet-approvals). The card, the watch on `confirm-pending` and the two commands
+  // (friday confirm approve <token> after a one-second hold, friday confirm deny) are the link's.
+  // Private mode, panic and a pet that steps aside hide it; with a card open the pet's window takes
+  // keys, and the den and the drop card give way.
+  PetApprovalCard {
+    id: approvalCard
+    switchOn: FridayFeatures.petApprovals
+    blocked: pet.dropBlocked
+    surfaceColor: FridayTheme.surface
+    textColor: FridayTheme.text
+    subtextColor: FridayTheme.subtext
+    warnColor: FridayTheme.warn
+    raisedColor: FridayTheme.raised
+    overlayColor: FridayTheme.overlay
+    fontFamily: FridayTheme.sans
+    fontS: FridayTheme.fontS
+    cornerRadius: FridayTheme.radius
+    anchors { right: hit.left; rightMargin: approvalCard.gap; bottom: hit.bottom }
+    onOpenChanged: if (approvalCard.open) { pet.denOpen = false; }
+    onSaid: line => pet.say(line)
   }
 }
