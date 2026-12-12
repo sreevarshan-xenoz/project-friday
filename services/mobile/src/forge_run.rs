@@ -163,13 +163,34 @@ pub fn run(env: &Env, role: Role, tool: Tool, args: &[&str]) -> Result<String, S
     // A waiter thread reaps the child; this thread wakes on its answer or on the
     // deadline, never on a timer of its own.
     let pid = child.id();
+    // The tool talks to the forge itself: one line in `friday sent`, the host
+    // and the size of what came back, never a repository, a title or a word.
+    let note = |got: usize, ok: bool| {
+        crate::sent_log::log_at(
+            &crate::sent_log::file_in(&env.state),
+            &friday_intelligence::FlowLine {
+                flow: "forge",
+                provider: name,
+                kind: "read",
+                host: &cmd.host,
+                switch: caps::SWITCH,
+                sent: 0,
+                received: Some(got),
+                ok,
+                error: if ok { None } else { Some("other") },
+            },
+        );
+    };
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(child.wait());
     });
     let status = match rx.recv_timeout(env.timeout) {
         Ok(Ok(s)) => Some(s),
-        Ok(Err(e)) => return Err(format!("{name}: {e}")),
+        Ok(Err(e)) => {
+            note(0, false);
+            return Err(format!("{name}: {e}"));
+        }
         Err(_) => {
             kill_pid(pid);
             None
@@ -178,6 +199,7 @@ pub fn run(env: &Env, role: Role, tool: Tool, args: &[&str]) -> Result<String, S
     // After a timeout the readers are left to finish on their own: a grandchild
     // of the CLI may still hold the pipes open, and we do not wait for it.
     let Some(status) = status else {
+        note(0, false);
         return Err(format!(
             "{name} took longer than {} seconds and was stopped",
             env.timeout.as_secs()
@@ -185,6 +207,7 @@ pub fn run(env: &Env, role: Role, tool: Tool, args: &[&str]) -> Result<String, S
     };
     let (stdout, cut) = t_out.join().unwrap_or_default();
     let (stderr, _) = t_err.join().unwrap_or_default();
+    note(stdout.len(), status.success());
     if !status.success() {
         let msg = String::from_utf8_lossy(&stderr);
         let first = msg.lines().next().unwrap_or("it failed");
