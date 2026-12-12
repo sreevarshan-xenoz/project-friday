@@ -32,6 +32,7 @@
 //! health-gated fallback.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -168,6 +169,15 @@ pub struct ResolvingWebTool {
     resolver: BindingResolver,
     dispatch: friday_capabilities::Dispatch,
     capabilities: Vec<Capability>,
+    /// Names of the fetch providers that are gateways (a non-empty prefix).
+    gateway_names: Vec<String>,
+    /// Asked on every fetch whether the gateways may be used at all; `None`
+    /// leaves them as registered. A gateway that is not allowed is skipped,
+    /// never tried.
+    gateway_gate: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// The last answer of `gateway_gate` (true without one): when a gateway
+    /// can follow, a direct fetch that read nothing counts as a failure.
+    gateway_live: Arc<AtomicBool>,
 }
 
 impl ResolvingWebTool {
@@ -268,11 +278,20 @@ impl ResolvingWebTool {
             .iter()
             .map(|p| (p.name.clone(), p.url_prefix.clone()))
             .collect();
+        let gateway_names: Vec<String> = fetch
+            .iter()
+            .filter(|p| !p.url_prefix.is_empty())
+            .map(|p| p.name.clone())
+            .collect();
+        let gateway_live = Arc::new(AtomicBool::new(true));
+        let live = gateway_live.clone();
         let dispatch: friday_capabilities::Dispatch = Arc::new(
             move |candidate: &friday_capabilities::CandidateBinding, params: &serde_json::Value| {
                 let adapter = adapter.clone();
+                let live = live.clone();
                 let adapter_name = candidate.binding.adapter.clone();
                 let verb = candidate.binding.action.clone();
+                let is_fetch = verb == "fetch";
                 // Reserved context keys injected by `execute` (see the const
                 // docs above). Read them out, strip them, and forward onto the
                 // ActionRequest exactly as `AdapterTool::route` does.
@@ -303,6 +322,18 @@ impl ResolvingWebTool {
                     "fetch" => {
                         if let Some(prefix) = fetch_prefixes.get(&candidate.provider) {
                             if let Some(url) = parameters.get("url").and_then(|v| v.as_str()) {
+                                // The address of a page on this computer or
+                                // the local network never goes to a gateway.
+                                if !prefix.is_empty()
+                                    && !friday_actions::EgressPolicy::new()
+                                        .check_url(None, url)
+                                        .is_allow()
+                                {
+                                    return Box::pin(async {
+                                        Err("a private address is not sent to a gateway"
+                                            .to_string())
+                                    });
+                                }
                                 parameters["url"] = json!(compose_gateway_url(prefix, url));
                             }
                         }
@@ -322,6 +353,18 @@ impl ResolvingWebTool {
                     req.permissions = permissions;
                     let result = adapter.execute(req).await;
                     if result.success {
+                        // With a gateway to fall back on, a page that gave no
+                        // readable text counts as a failed fetch.
+                        let unreadable = is_fetch
+                            && live.load(Ordering::Relaxed)
+                            && result
+                                .output
+                                .get("text")
+                                .and_then(|t| t.as_str())
+                                .is_some_and(|t| t.trim().is_empty());
+                        if unreadable {
+                            return Err("no readable text".to_string());
+                        }
                         Ok(result.output)
                     } else {
                         Err(result
@@ -337,7 +380,19 @@ impl ResolvingWebTool {
             resolver,
             dispatch,
             capabilities,
+            gateway_names,
+            gateway_gate: None,
+            gateway_live,
         }
+    }
+
+    /// Ask `gate` before every fetch whether the gateway providers may be
+    /// used. While it says no they are skipped (not tried, not in the
+    /// attempted trail), so a fetch never reaches one.
+    pub fn with_gateway_gate(mut self, gate: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.gateway_live.store(gate(), Ordering::Relaxed);
+        self.gateway_gate = Some(gate);
+        self
     }
 
     /// Live health update for the `web.search` candidates — an orchestrator /
@@ -419,6 +474,21 @@ impl Tool for ResolvingWebTool {
         }
         if !context.permissions.is_empty() {
             parameters[RESERVED_PERMISSIONS] = json!(context.permissions);
+        }
+
+        if verb == "fetch" {
+            if let Some(gate) = &self.gateway_gate {
+                let allowed = gate();
+                self.gateway_live.store(allowed, Ordering::Relaxed);
+                let health = if allowed {
+                    CapabilityHealth::Healthy
+                } else {
+                    CapabilityHealth::Offline
+                };
+                for name in &self.gateway_names {
+                    self.resolver.set_health("web.fetch", name, health);
+                }
+            }
         }
 
         let started = Instant::now();
@@ -1456,5 +1526,173 @@ mod tests {
         );
         assert_eq!(params["endpoint"], "http://127.0.0.1:9/");
         assert_eq!(params["query"], "rust async");
+    }
+
+    // ── Direct first; the gateway only as an allowed fallback ──────
+
+    /// What the scripted adapter does for a direct (non-gateway) GET.
+    #[derive(Clone)]
+    enum Direct {
+        Text(&'static str),
+        Fail(&'static str),
+    }
+
+    /// A fetch adapter with no network: records every URL it is asked for,
+    /// answers a gateway URL (it starts with the Jina prefix) with a page,
+    /// and a direct URL as scripted.
+    struct ScriptedFetch {
+        calls: Arc<std::sync::Mutex<Vec<String>>>,
+        direct: Direct,
+    }
+
+    #[async_trait]
+    impl ActionAdapter for ScriptedFetch {
+        fn tool(&self) -> &str {
+            "web"
+        }
+
+        fn actions(&self) -> Vec<&str> {
+            vec!["fetch"]
+        }
+
+        async fn execute(&self, req: ActionRequest) -> friday_actions::ActionResult {
+            let url = req.parameters["url"].as_str().unwrap_or("").to_string();
+            self.calls.lock().unwrap().push(url.clone());
+            let page = |text: &str| {
+                friday_actions::ActionResult::success(json!({
+                    "url": url, "title": "t", "text": text, "chars": text.len(), "truncated": false,
+                }))
+            };
+            if url.starts_with(JINA_READER_PREFIX) {
+                return page("from the gateway");
+            }
+            match &self.direct {
+                Direct::Text(t) => page(t),
+                Direct::Fail(e) => friday_actions::ActionResult::error(*e),
+            }
+        }
+    }
+
+    /// The production order: direct first, then the gateway, behind a gate.
+    fn gated_tool(
+        direct: Direct,
+        gateway_allowed: bool,
+    ) -> (ResolvingWebTool, Arc<std::sync::Mutex<Vec<String>>>) {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let tool = ResolvingWebTool::for_web_fetch(
+            Arc::new(ScriptedFetch {
+                calls: calls.clone(),
+                direct,
+            }),
+            vec![
+                WebFetchProvider::new("direct", ""),
+                WebFetchProvider::gateway("jina", JINA_READER_PREFIX),
+            ],
+        )
+        .with_gateway_gate(Arc::new(move || gateway_allowed));
+        (tool, calls)
+    }
+
+    const PAGE: &str = "https://example.com/docs";
+
+    async fn run(tool: &ResolvingWebTool, url: &str) -> ToolResult {
+        tool.execute(&fetch_action(url), &ExecutionContext::for_goal("g1"))
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_page_that_reads_is_fetched_direct_and_the_gateway_is_never_asked() {
+        let (tool, calls) = gated_tool(Direct::Text("readable words"), true);
+        let result = run(&tool, PAGE).await;
+        assert!(result.success, "{:?}", result.error);
+        assert_eq!(result.metadata["provider"], "direct");
+        assert_eq!(*calls.lock().unwrap(), vec![PAGE.to_string()]);
+    }
+
+    #[tokio::test]
+    async fn with_the_switch_on_a_failed_direct_fetch_falls_back_to_the_gateway() {
+        let (tool, calls) = gated_tool(Direct::Fail("GET failed"), true);
+        let result = run(&tool, PAGE).await;
+        assert!(result.success, "{:?}", result.error);
+        assert_eq!(result.metadata["provider"], "jina");
+        assert_eq!(result.metadata["attempted"], json!(["direct", "jina"]));
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls[0], PAGE, "the direct fetch comes first");
+        assert_eq!(calls[1], compose_gateway_url(JINA_READER_PREFIX, PAGE));
+        // The evidence names the page, not the gateway URL.
+        assert_eq!(parsed_output(&result)["url"], PAGE);
+    }
+
+    #[tokio::test]
+    async fn with_the_switch_on_a_page_with_nothing_readable_falls_back_to_the_gateway() {
+        let (tool, calls) = gated_tool(Direct::Text("  \n "), true);
+        let result = run(&tool, PAGE).await;
+        assert!(result.success, "{:?}", result.error);
+        assert_eq!(result.metadata["provider"], "jina");
+        assert_eq!(calls.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn with_the_switch_off_the_gateway_is_never_asked_even_after_a_failure() {
+        let (tool, calls) = gated_tool(Direct::Fail("GET failed"), false);
+        let result = run(&tool, PAGE).await;
+        assert!(!result.success);
+        assert_eq!(result.metadata["attempted"], json!(["direct"]));
+        assert_eq!(*calls.lock().unwrap(), vec![PAGE.to_string()]);
+    }
+
+    #[tokio::test]
+    async fn with_the_switch_off_an_empty_page_is_returned_as_before() {
+        let (tool, calls) = gated_tool(Direct::Text(""), false);
+        let result = run(&tool, PAGE).await;
+        assert!(result.success, "{:?}", result.error);
+        assert_eq!(result.metadata["provider"], "direct");
+        assert_eq!(calls.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_switch_is_read_on_every_fetch() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let allowed = Arc::new(AtomicBool::new(false));
+        let on = allowed.clone();
+        let tool = ResolvingWebTool::for_web_fetch(
+            Arc::new(ScriptedFetch {
+                calls: calls.clone(),
+                direct: Direct::Fail("GET failed"),
+            }),
+            vec![
+                WebFetchProvider::new("direct", ""),
+                WebFetchProvider::gateway("jina", JINA_READER_PREFIX),
+            ],
+        )
+        .with_gateway_gate(Arc::new(move || on.load(Ordering::SeqCst)));
+        assert!(!run(&tool, PAGE).await.success);
+        allowed.store(true, Ordering::SeqCst);
+        assert!(
+            run(&tool, PAGE).await.success,
+            "turned on: next fetch uses it"
+        );
+        allowed.store(false, Ordering::SeqCst);
+        assert!(!run(&tool, PAGE).await.success, "turned off again");
+    }
+
+    #[tokio::test]
+    async fn a_refusal_by_the_egress_policy_is_not_worked_around_by_the_gateway() {
+        let (tool, calls) = gated_tool(Direct::Fail("egress denied"), true);
+        let result = run(&tool, PAGE).await;
+        assert!(!result.success);
+        assert_eq!(*calls.lock().unwrap(), vec![PAGE.to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_private_address_is_never_sent_to_the_gateway() {
+        let (tool, calls) = gated_tool(Direct::Fail("GET failed"), true);
+        let result = run(&tool, "http://10.0.0.7/admin").await;
+        assert!(!result.success);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec!["http://10.0.0.7/admin".to_string()],
+            "only the direct attempt was made"
+        );
     }
 }

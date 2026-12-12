@@ -5900,3 +5900,23 @@ fn private_mode_and_panic_are_unaffected_by_the_payee_rule() {
     assert!(fake.paid.borrow().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_page_reader_gateway_needs_its_switch_and_never_runs_in_private_mode() {
+    // `web-fetch-gateway` is off until its flag file exists.
+    let dir = std::env::temp_dir().join(format!("friday-wfg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(!crate::features::opt_in_on_in_dir(&dir, WEB_FETCH_GATEWAY));
+    crate::features::enable_in(&dir, WEB_FETCH_GATEWAY).unwrap();
+    assert!(crate::features::opt_in_on_in_dir(&dir, WEB_FETCH_GATEWAY));
+    crate::features::disable_in(&dir, WEB_FETCH_GATEWAY).unwrap();
+    assert!(!crate::features::opt_in_on_in_dir(&dir, WEB_FETCH_GATEWAY));
+    assert!(!dir.join(WEB_FETCH_GATEWAY).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // The gate the fetch tool asks: both conditions.
+    assert!(!gateway_allowed(false, false), "switch off");
+    assert!(!gateway_allowed(true, true), "private mode");
+    assert!(!gateway_allowed(false, true));
+}

@@ -461,6 +461,8 @@ A web page you ask about ("summarize https://…") is read by FRIDAY's headless 
 
 Web search happens only when you ask for it, and never in private mode.
 
+When a goal you gave has a step that opens a web page, FRIDAY fetches the page straight from its site, so the address goes to that site and nobody else. If that fetch fails or reads nothing, FRIDAY can ask a page-reader gateway (r.jina.ai, a third-party service) to read it instead; the page's address then goes to that company. That is off by default: `friday feature web-fetch-gateway on` turns it on, `off` turns it off again, with no restart. The gateway is only ever a fallback after the direct fetch, never first, never in private mode, and never for an address on this computer or your network.
+
 ## Privacy
 
 - `friday sent` lists what left this computer: which provider, text or

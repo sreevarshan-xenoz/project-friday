@@ -5950,6 +5950,14 @@ if [[ -e "$VT/cfg/friday/pet-bubble" ]]; then pass "pet-bubble on writes the fla
 contains "pet-bubble reads on" "$(fvt feature pet-bubble status)" "pet-bubble: on"
 fvt feature pet-bubble off >/dev/null
 if [[ ! -e "$VT/cfg/friday/pet-bubble" ]]; then pass "pet-bubble off removes the flag file"; else fail "pet-bubble off removes the flag file"; fi
+echo "web-fetch-gateway (opt-in: the r.jina.ai page reader is only a fallback after a direct fetch failed)"
+contains "web-fetch-gateway starts off" "$(fvt feature web-fetch-gateway status)" "web-fetch-gateway: off"
+contains "web-fetch-gateway is listed off" "$(fvt feature list)" "off  web-fetch-gateway"
+fvt feature web-fetch-gateway on >/dev/null
+if [[ -e "$VT/cfg/friday/web-fetch-gateway" ]]; then pass "web-fetch-gateway on writes the flag file the daemon reads"; else fail "web-fetch-gateway on writes the flag file the daemon reads"; fi
+contains "web-fetch-gateway reads on" "$(fvt feature web-fetch-gateway status)" "web-fetch-gateway: on"
+fvt feature web-fetch-gateway off >/dev/null
+if [[ ! -e "$VT/cfg/friday/web-fetch-gateway" ]]; then pass "web-fetch-gateway off removes the flag file"; else fail "web-fetch-gateway off removes the flag file"; fi
 printf '#!/bin/bash\necho "systemd-run $*" >> %q\nexit 0\n' "$LOG" >"$S/systemd-run"; chmod +x "$S/systemd-run"
 : >"$LOG.argv"; : >"$LOG"
 out=$(fvt mute pet --for 1h 2>&1); rc=$?
