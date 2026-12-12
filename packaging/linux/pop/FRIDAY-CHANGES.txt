@@ -186,8 +186,19 @@ failure. Opening the card or the ring runs nothing; a click on a line runs its o
 of the ring here (this pet has no long press). They draw nothing in private mode, after panic, while the pet is
 hidden or full screen, or while an approval is held, close one another and the den (one card at a time) and take
 the pointer in the grown pet window's den slot. FridayPet.qml is the only Pop file that changed.
-Still missing from Pop's pet (FRIDAY Shell's has them): the living pet (baby, sleep, walks, evolve), the
-anchored ask bubble and hold-to-talk (pet-bubble), and pet-agents' coding-agent count badge.
+The pet's anchored ask and hold-to-talk (pet-bubble) are FRIDAY Material's too (its Step 14): the link's PetAskBox
+(a click opens one text field, "Ask FRIDAY…"; Enter runs `friday ask "<text>"` with the text as one argument, empty
+text sends nothing, Esc or a click away closes it and sends nothing; a press of about 0.4 s runs `friday voice
+status` and, with voice on and the press still held, `friday hold start`; letting go, Esc, the pointer leaving,
+losing focus, the pet hidden, private mode, panic, full screen, a held approval, the switch going off or the pet
+going away runs `friday hold end`), in Pop's colours, with FRIDAY Shell's words and commands. The pet gets one new
+Timer, the press timer, which exists only while the pointer is down on the pet (0.4 s with pet-bubble, 0.6 s pokes
+with pet-ring alone, as in Shell); the ring's Poke line shows only with pet-bubble on, as in Shell. Nothing is
+drawn or started in private mode, after panic, while the pet is hidden or full screen, or while an approval is
+held; the box closes the other cards and they close it (one at a time), takes the pointer in the grown pet
+window's den slot, and the window takes keys while it is open. FridayPet.qml is the only Pop file that changed.
+Still missing from Pop's pet (FRIDAY Shell's has them): the living pet (baby, sleep, walks, evolve), and
+pet-agents' coding-agent count badge.
 
 Not ported from FRIDAY Material's pet: its reaction to losing the network (this shell has no
 network singleton to watch). FridayPopWindow keeps the bottom cards (the tour) clear of the dock.
