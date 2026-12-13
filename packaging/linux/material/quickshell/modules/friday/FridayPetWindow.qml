@@ -14,8 +14,8 @@ PanelWindow {
 
   screen: Quickshell.screens[0] ?? null
   anchors { bottom: true; right: true }
-  margins.right: pet.marginRight
-  margins.bottom: pet.marginBottom
+  margins.right: pet.winRight
+  margins.bottom: pet.winBottom
   implicitWidth: pet.boxWidth
   implicitHeight: pet.boxHeight
   mask: Region { item: pet.maskHit; Region { item: pet.maskBubble } Region { item: pet.maskDen } }
@@ -31,6 +31,7 @@ PanelWindow {
   FridayPet {
     id: pet
     anchors.fill: parent
+    boxed: true
     screenName: win.screen?.name ?? ""
   }
 }
