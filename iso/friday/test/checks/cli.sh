@@ -2935,10 +2935,38 @@ out1=$(bash "$F" sent 1 2>&1 || true)
 contains "limit N prints last entry" "$out1" "Kilo"
 if grep -q "1,240 chars" <<<"$out1"; then fail "sent 1 printed older entries"; else pass "sent 1 limits table to last entry"; fi
 
+# Mail, chat, forge, calendar and download lines: the host, the size and the switch, never any content.
+cat >"$state/egress.jsonl" <<EOF
+{"ts":"$ts1","provider":"opencode","model":"m1","kinds":["text"],"text_chars":1240,"image_bytes":0,"masked":0,"outcome":"ok","host":"api.example.com"}
+{"ts":"$ts1","provider":"imap","model":"-","kinds":["session"],"text_chars":0,"image_bytes":0,"outcome":"ok","host":"mail.example.com","request_bytes":812,"response_bytes":20480,"flow":"mail","switch":"mail-integration"}
+{"ts":"$ts1","provider":"slack","model":"-","kinds":["read"],"text_chars":0,"image_bytes":0,"outcome":"ok","host":"slack.com","request_bytes":90,"response_bytes":3100,"flow":"chat","switch":"slack-reads"}
+{"ts":"$ts1","provider":"gh","model":"-","kinds":["read"],"text_chars":0,"image_bytes":0,"outcome":"error","error":"other","host":"github.com","request_bytes":0,"response_bytes":0,"flow":"forge","switch":"forge-integration"}
+EOF
+out=$(bash "$F" sent 2>&1 || true)
+contains "sent lists a mail session by host, size and switch" "$out" "mail (session): 812 B out, 20,480 B in; switch: mail-integration"
+contains "sent shows the host where the model is" "$out" "mail.example.com"
+contains "sent lists a Slack read" "$out" "chat (read): 90 B out, 3,100 B in; switch: slack-reads"
+contains "sent lists a forge read and its outcome" "$out" "forge (read): 0 B out, 0 B in; switch: forge-integration"
+contains "an ask still reads as an ask beside them" "$out" "text 1,240 chars"
+contains "the summary counts them all" "$out" "4 requests in the last 7 days"
 printf '{"last_goal":{"outcome":"completed","sent":"Sent 2 KB of text to Kilo, no image"}}\n' >"$state/state.json"
 contains "sent --last prints the last answer's receipt" "$(bash "$F" sent --last 2>&1)" "Sent 2 KB of text to Kilo, no image"
 rm -f "$state/state.json"
 contains "sent --last with no receipt says so" "$(bash "$F" sent --last 2>&1)" "No receipt"
+
+# The shell's downloads go through friday-ctl's own writer: the same file, mode and rotation as every other line.
+if [ -x "$REAL_CTL" ]; then
+  en="$W/en-state"; rm -rf "$en"
+  XDG_STATE_HOME="$en" "$REAL_CTL" egress-note download tool download "https://user:pw-fake@files.example.com:8443/private/name.bin?token=tok-fake" "setup command" 1234
+  en_log="$(cat "$en/friday/egress.jsonl" 2>/dev/null)"
+  contains "egress-note writes the host, the size and the switch" "$en_log" '"host":"files.example.com"'
+  contains "and the size" "$en_log" '"response_bytes":1234'
+  if grep -qE 'pw-fake|tok-fake|private|name\.bin|user|8443' <<<"$en_log"; then fail "egress-note kept a login, a path, a query or a port"; else pass "egress-note keeps no login, path, query, port or file name"; fi
+  expect "the egress log is mode 600" test "$(stat -c %a "$en/friday/egress.jsonl")" = 600
+  XDG_STATE_HOME="$en" "$REAL_CTL" egress-note secret tool download example.com "setup command" 1 2>/dev/null && fail "egress-note took an unknown flow" || pass "egress-note refuses a flow that is not on its list"
+  XDG_STATE_HOME="$en" "$REAL_CTL" egress-note download "a b/c" download example.com "setup command" 1 2>/dev/null && fail "egress-note took a provider that is not a plain word" || pass "egress-note refuses words that are not plain"
+  expect "a refused note writes nothing" test "$(wc -l <"$en/friday/egress.jsonl")" = 1
+else skip "egress-note with the real friday-ctl (build it: cargo build -p friday-mobile --bin friday-ctl)"; fi
 
 echo "recall (what was that?)"
 : >"$LOG"; out=$(bash "$F" recall on </dev/null)
@@ -5181,7 +5209,9 @@ srv.serve_forever()
 PYS
   rm -f "$W/fakewp.port" "$W/fakewp.log"; (python3 -I "$W/fakewp.py" "$FW" "$W/fakewp.port" "$W/fakewp.log" >/dev/null 2>&1 & echo $! >"$W/fakewp.pid")
   for _ in $(seq 1 50); do [[ -s "$W/fakewp.port" ]] && break; sleep 0.1; done
-  fw_env=(env PATH="${PATH#"$S":}" FRIDAY_SHARE_DIR="$PS" FRIDAY_WALLPAPERS_BASE="http://127.0.0.1:$(cat "$W/fakewp.port")" FRIDAY_WALLPAPER_PACKS_DIR="$W/fw-packs" XDG_STATE_HOME="$W/fw-state")
+  # The downloads are noted through the real friday-ctl's egress writer (when it is built).
+  mkdir -p "$W/fw-bin"; [ -x "$REAL_CTL" ] && ln -sf "$REAL_CTL" "$W/fw-bin/friday-ctl"
+  fw_env=(env PATH="$W/fw-bin:${PATH#"$S":}" FRIDAY_SHARE_DIR="$PS" FRIDAY_WALLPAPERS_BASE="http://127.0.0.1:$(cat "$W/fakewp.port")" FRIDAY_WALLPAPER_PACKS_DIR="$W/fw-packs" XDG_STATE_HOME="$W/fw-state")
   rm -rf "$W/fw-packs" "$W/fw-state"
   tty_run() { local ans="$1"; shift; printf '%s\n' "$ans" | script -qec "$(printf '%q ' "$@")" /dev/null 2>&1 | tr -d '\r'; }
   contains "pack list reads the manifest and counts the valid rows" "$(tty_run n "${fw_env[@]}" bash "$F" wallpaper pack list)" "2 wallpapers"
@@ -5197,7 +5227,18 @@ PYS
   contains "get fetches one file" "$(tty_run n "${fw_env[@]}" bash "$F" wallpaper get demo/one)" "Saved $W/fw-packs/demo/one.jpg"
   contains "get refuses a wrong sha256" "$(tty_run n "${fw_env[@]}" bash "$F" wallpaper get demo/two)" "refused and deleted"
   contains "get says when the manifest has no such file" "$(tty_run n "${fw_env[@]}" bash "$F" wallpaper get demo/nope)" "no wallpaper demo/nope"
-  contains "a download is written to the egress log" "$(cat "$W/fw-state/friday/egress.jsonl" 2>/dev/null)" '"provider":"wallpapers"'
+  if [ -x "$REAL_CTL" ]; then
+    fw_log="$(cat "$W/fw-state/friday/egress.jsonl" 2>/dev/null)"
+    contains "a download is written to the egress log, with the switch that allowed it" "$fw_log" '"provider":"wallpapers"'
+    contains "its line says download, the host and the switch" "$fw_log" '"flow":"download"'
+    contains "the host is the server, not an address" "$fw_log" '"host":"127.0.0.1"'
+    contains "and the switch that allowed it is named" "$fw_log" '"switch":"wallpaper-packs"'
+    if grep -qE 'one\.jpg|two\.jpg|packs/demo|manifest' <<<"$fw_log"; then fail "the egress line names a file or a path"; else pass "the egress line holds no file name or path"; fi
+    expect "the egress log is private to you (mode 600)" test "$(stat -c %a "$W/fw-state/friday/egress.jsonl")" = 600
+    out=$("${fw_env[@]}" bash "$F" sent 2>&1 || true)
+    contains "friday sent lists it: the host, the size and the switch, no content" "$out" "download (download): 0 B out"
+    contains "friday sent names the switch" "$out" "switch: wallpaper-packs"
+  else skip "a download is written to the egress log (build friday-ctl: cargo build -p friday-mobile --bin friday-ctl)"; fi
   contains "pack remove removes the folder" "$("${fw_env[@]}" bash "$F" wallpaper pack remove demo)" "Removed the demo pack"
   kill "$(cat "$W/fakewp.pid")" 2>/dev/null || true
 else skip "wallpaper downloads against a fake server (needs python3 and script)"; fi
@@ -5296,7 +5337,7 @@ STUB
   contains "suzuha: FRIDAY's niri config is checked with niri validate" "$(cat "$SZH/calls.log")" "niri validate -c $sz_cfg/friday/suzuha/config.kdl"
   contains "suzuha: FRIDAY's niri config starts the amane that was built" "$(cat "$sz_cfg/friday/suzuha/config.kdl")" "spawn-at-startup \"$SZH/home/.local/share/friday/suzuha/amane-root/bin/amane\" \"run\""
   contains "suzuha: the lock bind is friday lock" "$(cat "$sz_cfg/friday/suzuha/config.kdl")" 'spawn "friday" "lock"'
-  contains "suzuha: the answer to the egress log" "$(cat "$SZH/home/.state/friday/egress.jsonl")" '"provider":"suzuha"'
+  contains "suzuha: the downloads are noted through friday-ctl's egress writer (the host and the switch, no address)" "$(cat "$LOG.argv")" "egress-note download suzuha download github.com suzuha-look - ok"
   if [[ ! -e "$sz_cfg/niri" ]]; then pass "suzuha: the person's own niri config was never touched or created"; else fail "suzuha: a ~/.config/niri appeared"; fi
   contains "suzuha: install again says it is already there" "$(sz_tty yes "${sz_env[@]}" bash "$F" look suzuha install)" "already installed"
   contains "suzuha: status says installed and built" "$("${sz_env[@]}" bash "$F" look suzuha status)" "installed, built"

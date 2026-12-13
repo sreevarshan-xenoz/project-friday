@@ -1030,3 +1030,69 @@ async fn a_title_longer_than_a_title_or_empty_is_refused_before_any_request() {
     }
     assert!(f.st().requests.is_empty());
 }
+
+#[tokio::test]
+async fn every_calendar_request_is_a_line_in_friday_sent_without_a_title_or_a_name() {
+    let (f, d, kc) = (start().await, Dirs::new(), MemKeychain::default());
+    ready(&f, &d, &kc).await;
+    seed(&f, "own-1", "Dentist-FAKE-TITLE", "");
+    run::list(&person(&d, &kc), Range::Today).await.unwrap();
+    run::add(
+        &person(&d, &kc),
+        "Lunch-FAKE-TITLE",
+        "2026-12-20 12:00",
+        "1h",
+        None,
+        &confirm(&ALWAYS),
+    )
+    .await
+    .unwrap();
+    let file = d.state.join("egress.jsonl");
+    let log = std::fs::read_to_string(&file).unwrap();
+    let lines: Vec<serde_json::Value> = log
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let has = |kind: &str, switch: &str| {
+        lines.iter().any(|v| {
+            v["flow"] == "calendar"
+                && v["provider"] == "caldav"
+                && v["kinds"][0] == kind
+                && v["switch"] == switch
+                && v["host"] == "127.0.0.1"
+                && v["outcome"] == "ok"
+                && v["response_bytes"].is_u64()
+        })
+    };
+    assert!(has("read", "setup command"), "connecting: {log}");
+    assert!(has("read", "calendar grant"), "listing: {log}");
+    assert!(has("write", "calendar-write"), "adding: {log}");
+    for never in [
+        "Dentist-FAKE-TITLE",
+        "Lunch-FAKE-TITLE",
+        "Personal",
+        "personal",
+        "alice",
+        PASS,
+        USER,
+    ] {
+        assert!(!log.contains(never), "{never} is in the egress log");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    // Refused before any request: nothing is sent, so nothing is logged.
+    caps::clear_in(&d.config).unwrap();
+    let n = lines.len();
+    run::list(&person(&d, &kc), Range::Week).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap().lines().count(),
+        n,
+        "a refused read was logged"
+    );
+}

@@ -2245,7 +2245,15 @@ pub(crate) fn fetch(pin: (&str, &str, &str), into: &Path) -> Result<PathBuf, Str
 }
 
 /// Downloads `url` to `dest` with `curl` and removes it unless it matches `sha`.
+/// One line in `friday sent`: the host, the size, no file name.
 pub(crate) fn download(url: &str, dest: &Path, sha: &str) -> Result<(), String> {
+    let got = download_checked(url, dest, sha);
+    let bytes = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+    crate::sent_log::download(url, "voice", bytes, got.is_ok(), crate::sent_log::SETUP);
+    got
+}
+
+fn download_checked(url: &str, dest: &Path, sha: &str) -> Result<(), String> {
     let file = dest.file_name().unwrap_or_default().to_string_lossy();
     let status = Command::new("curl")
         .args(["-fL", "--silent", "--show-error", "-o"])

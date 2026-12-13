@@ -85,6 +85,43 @@ fn status_lists_what_needs_me_from_both_forges_and_only_reads() {
     assert!(out.contains("Your open PRs (1)"), "{out}");
     assert!(out.contains("CI failing"), "{out}");
     assert!(!s.wrote());
+    // Each tool run is a line in `friday sent`: the forge's host, the size and
+    // the switch, never a repository, a title or a number.
+    let log = std::fs::read_to_string(env.state.join("egress.jsonl")).unwrap();
+    let lines: Vec<serde_json::Value> = log
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    for (tool, host) in [("gh", "github.com"), ("glab", "gitlab.com")] {
+        let l = lines
+            .iter()
+            .find(|v| v["provider"] == tool)
+            .unwrap_or_else(|| panic!("no {tool} line in {log}"));
+        assert_eq!(l["flow"], "forge", "{l}");
+        assert_eq!(l["host"], host, "{l}");
+        assert_eq!(l["switch"], "forge-integration", "{l}");
+        assert_eq!(l["outcome"], "ok", "{l}");
+        assert!(l["response_bytes"].as_u64().unwrap() > 0, "{l}");
+    }
+    for never in [
+        "Fix the parser",
+        "Crash on empty input",
+        "Add retries",
+        "example-org",
+        "example-group",
+        "demo",
+    ] {
+        assert!(!log.contains(never), "{never} is in the egress log");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(env.state.join("egress.jsonl"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     for call in s.calls() {
         let mut argv = vec!["gh"];
         argv.extend(call.split(' '));
@@ -141,6 +178,8 @@ fn nothing_runs_without_the_switch_a_grant_or_outside_private_mode() {
     env.private_mode = true;
     assert!(cli(&env, &args(&["status"]), false).is_err());
     assert!(s.calls().is_empty(), "{:?}", s.calls());
+    // Nothing ran, so nothing is in `friday sent`.
+    assert!(!env.state.join("egress.jsonl").exists());
 }
 
 #[test]

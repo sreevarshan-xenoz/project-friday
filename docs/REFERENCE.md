@@ -37,7 +37,7 @@ New here? [Using FRIDAY](USING.md) is the short tour: the keys, the answer pill 
 - **Four hard stops always ask:** spending money, sending as you, deleting or overwriting, and installing or sudo.
 - **Screen capture needs your consent** each time, and a private window is never captured.
 - **Private mode and `friday panic` win.** `friday private on` keeps every ask on this computer; `friday panic on` stops agents, voice, capture and routines until you turn it off.
-- **You can see what left.** `friday sent` lists every request that went to an AI provider, with secrets masked first.
+- **You can see what left.** `friday sent` lists every request that went to an AI provider, with secrets masked first, and every mail, chat, forge, calendar and download call too: one line each with the host, the size, the time and the switch that allowed it, never any content.
 - **No usage reporting.** FRIDAY sends no analytics or telemetry to anyone; its own measurements stay on your computer.
 - **Upgrades back up your settings first** (`friday upgrade now` saves them, and puts the old versions back if FRIDAY or the desktop no longer starts). It does not yet merge your edits to files FRIDAY installs.
 - **AGPL-3.0 with an attribution term:** the source is open, and anything that ships or serves FRIDAY keeps its credit line ([LICENSE](../LICENSE), [NOTICE](../NOTICE)).
@@ -305,7 +305,7 @@ pacman refuses any package or database that key didn't sign. On Windows, install
 | `friday-ctl local-ai detect\|presets [--json]\|engines [--json]\|model <MB>\|local-first <model> <order> [tps]` | The same sizing in Rust, for Windows and scripts (checked against the bash one) |
 | `friday providers` | How each AI provider is doing right now (OK, limit hit, key refused…) and who answered last; also in FRIDAY Settings → AI |
 | `friday answers [--last]` | Past answers (kept private, in `~/.local/state/friday`) |
-| `friday sent [N]` | What left this machine for AI providers (egress log) |
+| `friday sent [N]` | What left this machine (egress log): each request to an AI provider, and one line per mail session, Slack or Discord read, forge run, calendar request, download or backup (host, size, time and the switch that allowed it; never any message, subject, title, address or file name) |
 | `friday undo` | Put back the last thing FRIDAY changed: volume, mute, Do not disturb, a rewrite or paste (Ctrl+Z in that window). "undo" in the ask box does the same |
 | `friday shell style\|palette` | FRIDAY Shell's look, matched on Hyprland or niri |
 | `friday look desktop [friday\|material\|pop\|status]` | The desktop look: FRIDAY Shell (default), FRIDAY Material (ii-p3drovfx's Material 3 Expressive Quickshell desktop) or FRIDAY Pop (Blapples' SekaiPop: keycap blocks and phone panels, with FRIDAY's own surfaces in its look and its pop-up and swallow motion). Linux, Hyprland. One command each way; nothing of the other looks runs while one is chosen. Pop's network extras (weather, lyrics, Wallhaven, plugin lists, web suggestions) are off until switched on in its Settings > General > Network |

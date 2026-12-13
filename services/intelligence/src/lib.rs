@@ -17,8 +17,8 @@ pub use context_gate::{
 };
 pub use egress::{
     append_entry, append_entry_bounded, current_egress_context, default_egress_path,
-    default_state_dir, state_dir_from, with_egress_context, EgressAction, EgressContext,
-    EgressEntry, EgressGate, EgressMode, EgressVerdict,
+    default_state_dir, flow_entry, log_flow, state_dir_from, with_egress_context, EgressAction,
+    EgressContext, EgressEntry, EgressGate, EgressMode, EgressVerdict, FlowLine,
 };
 pub use parser::{LlmResponse, ParsedTask, ResponseInterpreter};
 pub use planner_backend::InferenceBackend;

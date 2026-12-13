@@ -623,7 +623,20 @@ fn fixture_msgs() -> Vec<Msg> {
         .collect()
 }
 
+/// The egress log of this test run: one temp file, set before the first connection.
+fn egress_log() -> PathBuf {
+    static LOG: OnceLock<PathBuf> = OnceLock::new();
+    LOG.get_or_init(|| {
+        let p =
+            std::env::temp_dir().join(format!("friday-mail-egress-{}.jsonl", std::process::id()));
+        std::env::set_var("FRIDAY_EGRESS_FILE", &p);
+        p
+    })
+    .clone()
+}
+
 fn login<'a>(port: u16, pass: &'a str, root: Option<&'a [u8]>) -> Login<'a> {
+    egress_log();
     Login {
         host: "localhost",
         port,
@@ -1333,4 +1346,70 @@ async fn a_lost_keychain_entry_is_said_plainly() {
         .unwrap();
     assert!(out.contains("keychain has no password"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_session_is_one_line_in_friday_sent_with_no_content() {
+    let log = egress_log();
+    let pw = password();
+    let mut cfg = Config::new(vec![simple(
+        1,
+        "ana@example.com",
+        "SUBJECT-MARKER-FAKE",
+        "BODY-MARKER-FAKE",
+    )]);
+    cfg.ignore_partial = false;
+    let f = tls_fake(cfg, cert()).await;
+    let mut c = mail_imap::connect(&login(f.port, &pw, Some(&cert().cert)))
+        .await
+        .unwrap();
+    let p = permit("INBOX");
+    c.examine("INBOX", &p).await.unwrap();
+    let m = c.message(1, &p).await.unwrap();
+    assert_eq!(m.subject, "SUBJECT-MARKER-FAKE");
+    // Nothing is written while the session is open; the line comes when it ends.
+    c.logout().await;
+    let text = std::fs::read_to_string(&log).unwrap();
+    let line = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["flow"] == "mail" && v["outcome"] == "ok" && v["host"] == "localhost")
+        .expect("a mail line for the session");
+    assert_eq!(line["provider"], "imap");
+    assert_eq!(line["switch"], "mail-integration");
+    assert!(line["request_bytes"].as_u64().unwrap() > 0, "{line}");
+    assert!(line["response_bytes"].as_u64().unwrap() > 100, "{line}");
+    // Not a word of the mail, the account or the password in the whole log.
+    for never in [
+        "SUBJECT-MARKER-FAKE",
+        "BODY-MARKER-FAKE",
+        "ana@example.com",
+        USER,
+        pw.as_str(),
+        "INBOX",
+    ] {
+        assert!(!text.contains(never), "{never} is in the egress log");
+    }
+    // A server that is not trusted is a line too (the host was asked): an error, no sizes of mail.
+    let before = text.lines().count();
+    let _ = mail_imap::connect(&login(f.port, &pw, None))
+        .await
+        .unwrap_err();
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.lines().count() > before,
+        "a refused try is not in the log"
+    );
+    assert!(text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .any(|v| v["flow"] == "mail" && v["outcome"] == "error" && v["host"] == "localhost"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&log).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 }

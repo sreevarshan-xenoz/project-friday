@@ -575,27 +575,27 @@ fn log_egress(
     status: Option<u16>,
 ) {
     let ok = status.is_some_and(|s| (200..300).contains(&s));
-    let mut e = friday_intelligence::egress::EgressEntry {
-        ts: chrono::Utc::now().to_rfc3339(),
-        provider: p.egress_name().to_string(),
-        model: "calendar-api".into(),
-        kinds: vec![kind.to_string()],
-        outcome: if ok { "ok" } else { "error" }.into(),
-        host: Some(host.to_string()),
-        request_bytes: Some(bytes),
-        ..Default::default()
-    };
-    if !ok {
-        e.error = Some(
-            match status {
+    crate::sent_log::log_at(
+        path,
+        &friday_intelligence::FlowLine {
+            flow: "calendar",
+            provider: p.egress_name(),
+            kind,
+            host,
+            switch: match p {
+                Provider::Google => "calendar-google",
+                Provider::Microsoft => "calendar-microsoft",
+            },
+            sent: bytes,
+            received: None,
+            ok,
+            error: Some(match status {
                 Some(429) => "free_limit",
                 None => "timeout",
                 _ => "other",
-            }
-            .into(),
-        );
-    }
-    friday_intelligence::egress::append_entry(path, &e);
+            }),
+        },
+    );
 }
 
 fn form_size(form: &[(&str, &str)]) -> usize {

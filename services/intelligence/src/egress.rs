@@ -91,6 +91,75 @@ pub struct EgressEntry {
     /// `true` when private mode was active (no trace details kept).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private: Option<bool>,
+    /// For a call that is not a question to an AI model: what it was, one of
+    /// `mail`, `chat`, `forge`, `calendar`, `download`, `backup` or `update`. Lines with
+    /// it are listed by `friday sent` but are not model calls (`friday usage`,
+    /// the last answer's model and the failure counts skip them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
+    /// The switch that allowed the call (`friday feature <name>`), or
+    /// `setup command` for a download you started by typing its command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch: Option<String>,
+}
+
+impl EgressEntry {
+    /// Whether this line is a call to an AI model (or one of its providers).
+    pub fn is_model_call(&self) -> bool {
+        self.flow.is_none()
+    }
+}
+
+/// One call, or one batch of calls, that left this computer for something
+/// other than an AI model: mail, chat, a forge, a calendar, a download.
+/// Where, what kind, how big and which switch allowed it; never any content.
+pub struct FlowLine<'a> {
+    /// `mail`, `chat`, `forge`, `calendar`, `download`, `backup` or `update`.
+    pub flow: &'a str,
+    /// The service in a word (`imap`, `slack`, `caldav`, `huggingface`, ...).
+    pub provider: &'a str,
+    /// What it did in a word (`read`, `oauth`, `model`, ...).
+    pub kind: &'a str,
+    /// A host name; a whole address is cut down to its host.
+    pub host: &'a str,
+    /// The feature switch that allowed it, or `setup command`.
+    pub switch: &'a str,
+    /// Bytes sent.
+    pub sent: usize,
+    /// Bytes received, when known.
+    pub received: Option<usize>,
+    pub ok: bool,
+    /// Why it failed in one word (`free_limit`, `timeout`, `other`).
+    pub error: Option<&'a str>,
+}
+
+/// The log line for `f`: the host only (never a path, query, port or login),
+/// sizes and words from a fixed list, no content.
+pub fn flow_entry(f: &FlowLine) -> EgressEntry {
+    EgressEntry {
+        ts: chrono::Utc::now().to_rfc3339(),
+        provider: f.provider.to_string(),
+        model: "-".to_string(),
+        kinds: vec![f.kind.to_string()],
+        outcome: if f.ok { "ok" } else { "error" }.to_string(),
+        error: if f.ok {
+            None
+        } else {
+            f.error.map(str::to_string)
+        },
+        host: Some(url_host(f.host).unwrap_or_else(|| "unknown".to_string())),
+        request_bytes: Some(f.sent),
+        response_bytes: f.received,
+        flow: Some(f.flow.to_string()),
+        switch: Some(f.switch.to_string()),
+        ..Default::default()
+    }
+}
+
+/// Writes one line for `f` to the egress log at `path` (the same file, mode
+/// 0600 and rotation as every other line). Never fails the call it describes.
+pub fn log_flow(path: &Path, f: &FlowLine) {
+    append_entry(path, &flow_entry(f));
 }
 
 /// Extract only the host from a URL (never scheme, userinfo, path, query, or port).
@@ -693,6 +762,87 @@ mod tests {
             ..Default::default()
         };
         append_entry(&invalid_path, &entry);
+    }
+
+    fn flow(url: &str) -> FlowLine<'_> {
+        FlowLine {
+            flow: "mail",
+            provider: "imap",
+            kind: "read",
+            host: url,
+            switch: "mail-integration",
+            sent: 120,
+            received: Some(4096),
+            ok: true,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn a_flow_line_has_the_host_kind_size_and_switch_and_nothing_else() {
+        // A whole address with a login, a path and a query is cut to its host.
+        let e = flow_entry(&flow(
+            "https://user:pw-fake@mail.example.com:993/inbox?q=subject-fake",
+        ));
+        let json = serde_json::to_string(&e).unwrap();
+        assert!(json.contains("\"host\":\"mail.example.com\""), "{json}");
+        assert!(json.contains("\"flow\":\"mail\""), "{json}");
+        assert!(json.contains("\"kinds\":[\"read\"]"), "{json}");
+        assert!(json.contains("\"request_bytes\":120"), "{json}");
+        assert!(json.contains("\"response_bytes\":4096"), "{json}");
+        assert!(json.contains("\"switch\":\"mail-integration\""), "{json}");
+        for never in ["pw-fake", "subject-fake", "inbox", "user"] {
+            assert!(!json.contains(never), "{never} in {json}");
+        }
+        assert!(!e.is_model_call());
+        let ask = EgressEntry::default();
+        assert!(ask.is_model_call());
+        // Not a host at all: it says so instead of keeping the text.
+        let e = flow_entry(&flow("not a host / with words"));
+        assert_eq!(e.host.as_deref(), Some("unknown"));
+    }
+
+    #[test]
+    fn a_failed_flow_names_the_reason_in_a_word() {
+        let mut f = flow("mail.example.com");
+        f.ok = false;
+        f.error = Some("timeout");
+        let e = flow_entry(&f);
+        assert_eq!(
+            (e.outcome.as_str(), e.error.as_deref()),
+            ("error", Some("timeout"))
+        );
+    }
+
+    #[test]
+    fn flow_lines_share_the_log_its_mode_and_its_rotation() {
+        let dir =
+            std::env::temp_dir().join(format!("egress_flow_{}", uuid::Uuid::new_v4().simple()));
+        let path = dir.join("egress.jsonl");
+        log_flow(&path, &flow("mail.example.com"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "mode {mode:o}");
+        }
+        // The same rotation as the ask lines: past the bound, the newest half stays.
+        for i in 0..8 {
+            let mut e = flow_entry(&flow("mail.example.com"));
+            e.request_bytes = Some(i);
+            append_entry_bounded(&path, &e, 700);
+        }
+        let content = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert!(lines.len() < 9, "not rotated: {} lines", lines.len());
+        assert!(lines.last().unwrap().contains("\"request_bytes\":7"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "rotated file mode {mode:o}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

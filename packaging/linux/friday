@@ -103,7 +103,7 @@ Autonomous Agent & Cognitive Loop:
   friday forget [what]             Show what FRIDAY keeps on this computer, or wipe it
   friday uninstall [--purge] [--yes]  Show what FRIDAY keeps and how to remove the program or your data
   friday actions [N]               Show what FRIDAY did on your desktop (windows, apps, media)
-  friday sent [N|--last]           Show what left this machine for AI providers (egress log); --last: the last answer's one-line receipt
+  friday sent [N|--last]           Show what left this machine (egress log): AI requests, mail, chat, forge, calendar and download lines (host, size, switch; never content); --last: the last answer's one-line receipt
   friday privacy providers [list|forget <host>]  The AI provider hosts you allowed a first request to (needs first-send-preview on); forget one to see its next first request again
   friday trace [ask-id|last]       What one past ask sent, to whom (host only), and how long each stage took
   friday usage [days]              Calls, failures, free-limit hits and speed per AI provider
@@ -546,6 +546,17 @@ friday_material_ipc() {
     *) ipc_args=("$@") ;;
   esac
 }
+# One line in the egress log (friday sent) for a download or upload that left this computer, written by
+# friday-ctl's own writer (the same file, mode and rotation as every other line): friday_egress_note <provider>
+# <host or address> <bytes, or - when not known> <the switch that allowed it, or "setup command"> [ok|error]
+# [download|backup]. Only the host is kept, with the size and the time; never a file name, an address or content.
+# It never fails what it describes.
+friday_egress_note() {
+  local h="${2#*://}"
+  h="${h%%[/?#]*}"; h="${h##*@}"; h="${h%%:*}"
+  command -v friday-ctl >/dev/null 2>&1 || return 0
+  friday-ctl egress-note "${6:-download}" "$1" "${6:-download}" "$h" "$4" "${3:--}" "${5:-ok}" >/dev/null 2>&1 || true
+}
 # ---- wallpaper packs (friday wallpaper pack|get ...) and FRIDAY Pop's own wallpaper ----
 # FRIDAY's wallpapers live in their own public repository (github.com/sreevarshan-xenoz/friday-wallpapers, CC0),
 # not in the package: new ones arrive without a FRIDAY release. Its manifest.json on main (not pinned) names every
@@ -594,12 +605,7 @@ friday_wallpaper_packs_ready() {
   command -v curl >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || { echo "friday: curl, sha256sum and jq are needed" >&2; return 1; }
 }
 # What a download adds to the egress log (friday sent): one line, no picture and no text of the person's.
-friday_wp_egress() {
-  local host="$1" n="$2" bytes="$3" d="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
-  mkdir -p "$d" 2>/dev/null || return 0
-  jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg host "$host" --arg o "downloaded $n wallpapers ($bytes bytes)" \
-    '{ts:$ts, provider:"wallpapers", model:$host, text_chars:0, image_bytes:0, masked:0, outcome:$o, kinds:["download"]}' >>"$d/egress.jsonl" 2>/dev/null || true
-}
+friday_wp_egress() { friday_egress_note wallpapers "$1" "$3" wallpaper-packs; }
 # FRIDAY's manifest, read from main now (never cached, never pinned): one row a picture, "pack<TAB>name<TAB>path<TAB>sha256<TAB>bytes".
 # Only rows whose path is packs/<pack>/<name>.<ext> with a plain name, a 64-hex sha256 and 1..40 MB survive.
 friday_wp_manifest() {
@@ -608,8 +614,10 @@ friday_wp_manifest() {
   tmp=$(mktemp "${TMPDIR:-/tmp}/friday-wp-manifest.XXXXXX") || return 1
   local proto=https; [ -n "${FRIDAY_WALLPAPERS_BASE:-}" ] && proto=http
   if ! curl -fsS --proto "=$proto" --max-redirs 0 --max-filesize 4194304 --max-time 60 --connect-timeout 20 -o "$tmp" -- "$base/manifest.json" 2>/dev/null; then
+    friday_egress_note wallpapers "$base" 0 wallpaper-packs error
     rm -f "$tmp"; echo "friday: could not read the wallpaper manifest ($base/manifest.json)" >&2; return 1
   fi
+  friday_egress_note wallpapers "$base" "$(stat -c %s "$tmp" 2>/dev/null || echo 0)" wallpaper-packs
   if ! jq -e '.version == 1 and (.wallpapers | type == "array")' "$tmp" >/dev/null 2>&1; then rm -f "$tmp"; echo "friday: the wallpaper manifest is not version 1" >&2; return 1; fi
   jq -r '.wallpapers[] | . as $w
     | select(($w.path|type)=="string" and ($w.name|type)=="string" and ($w.pack|type)=="string" and ($w.sha256|type)=="string" and ($w.bytes|type)=="number")
@@ -901,12 +909,7 @@ friday_suzuha_get() { sed -n "s/^$1=//p" "$(friday_suzuha_cfg)/marker" 2>/dev/nu
 friday_suzuha_head_is() { [ "$(git -C "$1" rev-parse HEAD 2>/dev/null)" = "$2" ]; }
 friday_suzuha_tilde() { printf '%s' "${1/#$HOME/\~}"; }
 friday_suzuha_short() { printf '%s' "${1:0:12}"; }
-friday_suzuha_egress() {
-  local d="${XDG_STATE_HOME:-$HOME/.local/state}/friday"
-  mkdir -p "$d" 2>/dev/null || return 0
-  jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg host "$1" --arg o "downloaded $2" \
-    '{ts:$ts, provider:"suzuha", model:$host, text_chars:0, image_bytes:0, masked:0, outcome:$o, kinds:["download"]}' >>"$d/egress.jsonl" 2>/dev/null || true
-}
+friday_suzuha_egress() { friday_egress_note suzuha "$1" - suzuha-look; }
 # Clone $1 into $2 and put it at exactly $3; anything else is refused.
 friday_suzuha_clone() {
   git clone -q --no-checkout "$1" "$2" || { echo "friday: could not download $1" >&2; return 1; }
@@ -2723,7 +2726,8 @@ friday_backup_github() {
       local branch
       branch=$(git -C "$dir" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true); branch=${branch#origin/}
       git -C "$dir" push -q -u origin "HEAD:${branch:-main}" \
-        || { echo "Couldn't push to $repo (signed in? gh auth status)." >&2; return 1; }
+        || { friday_egress_note github-backup github.com 0 "friday backup github" error backup; echo "Couldn't push to $repo (signed in? gh auth status)." >&2; return 1; }
+      friday_egress_note github-backup github.com "$(stat -c %s "$dir/friday-backup.tar.gz.age" 2>/dev/null || echo 0)" "friday backup github" ok backup
       echo "Backed up to https://github.com/$repo (encrypted)." ;;
     restore)
       [ -n "$repo" ] || repo="${2:-}"
@@ -2942,8 +2946,10 @@ friday_bundles_install() {
     for p in "${aur[@]}"; do
       echo "Building $p from the AUR..."
       rm -rf "${cache:?}/$p"; mkdir -p "$cache" || true
-      if git clone -q --depth 1 "https://aur.archlinux.org/$p.git" "$cache/$p" \
-          && (cd "$cache/$p" && makepkg -si --noconfirm --needed); then got+=("$p"); else failed+=("$p"); fi
+      if git clone -q --depth 1 "https://aur.archlinux.org/$p.git" "$cache/$p"; then
+        friday_egress_note aur aur.archlinux.org - "setup command"
+        if (cd "$cache/$p" && makepkg -si --noconfirm --needed); then got+=("$p"); else failed+=("$p"); fi
+      else friday_egress_note aur aur.archlinux.org - "setup command" error; failed+=("$p"); fi
       rm -rf "${cache:?}/$p"
     done
   fi
@@ -3445,7 +3451,8 @@ friday_tool() { # <name> [install|remove|status]
       url="https://github.com/$repo/releases/download/v$ver/$asset"
       tmp=$(mktemp -d) || return 1
       echo "Downloading $name $ver ($asset)..."
-      if ! curl -fsSL --proto '=https' --retry 2 -o "$tmp/$asset" "$url"; then rm -rf "$tmp"; echo "friday: couldn't download $url" >&2; return 1; fi
+      if ! curl -fsSL --proto '=https' --retry 2 -o "$tmp/$asset" "$url"; then friday_egress_note "$name" "$url" 0 "setup command" error; rm -rf "$tmp"; echo "friday: couldn't download $url" >&2; return 1; fi
+      friday_egress_note "$name" "$url" "$(stat -c %s "$tmp/$asset" 2>/dev/null || echo 0)" "setup command"
       got=$(sha256sum "$tmp/$asset" | cut -d' ' -f1)
       if [ "$got" != "$sum" ]; then rm -rf "$tmp"; echo "friday: $name's download doesn't match its pinned checksum; not installed" >&2; return 1; fi
       mkdir -p "$tmp/x" && tar -xzf "$tmp/$asset" -C "$tmp/x" || { rm -rf "$tmp"; echo "friday: couldn't unpack $asset" >&2; return 1; }
@@ -3599,10 +3606,12 @@ friday_companion() { # [install|start|stop|remove|status] [riko|airi|utsuwa|vtub
       else
         echo "$dl_msg"
         if ! curl -fsSL --proto '=https' --retry 2 -o "$pkg_file" "$url"; then
+          friday_egress_note "$name" "$url" 0 ai-companion error
           rm -rf "$tmp"
           echo "friday: couldn't download $url" >&2
           return 1
         fi
+        friday_egress_note "$name" "$url" "$(stat -c %s "$pkg_file" 2>/dev/null || echo 0)" ai-companion
       fi
       got=$(sha256sum "$pkg_file" | cut -d' ' -f1)
       if [ "$got" != "$sum" ]; then
@@ -4034,7 +4043,8 @@ EOF
       if ! command -v gaze >/dev/null 2>&1; then
         local tmp; tmp=$(mktemp -d)
         sudo pacman -S --needed --noconfirm base-devel git || return 1
-        git clone --depth 1 https://aur.archlinux.org/gaze-bin.git "$tmp/gaze-bin" || { rm -rf "$tmp"; return 1; }
+        git clone --depth 1 https://aur.archlinux.org/gaze-bin.git "$tmp/gaze-bin" || { friday_egress_note aur aur.archlinux.org - "setup command" error; rm -rf "$tmp"; return 1; }
+        friday_egress_note aur aur.archlinux.org - "setup command"
         (cd "$tmp/gaze-bin" && makepkg -si --noconfirm) || { rm -rf "$tmp"; echo "friday: could not build Gaze" >&2; return 1; }
         rm -rf "$tmp"
       fi
@@ -5660,7 +5670,8 @@ friday_voice() {
       if [ ! -s "$model" ]; then
         mkdir -p "$(dirname "$model")"
         curl -fL --progress-bar -o "$model.part" \
-          https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin || { rm -f "$model.part"; return 1; }
+          https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin || { friday_egress_note voice huggingface.co 0 "setup command" error; rm -f "$model.part"; return 1; }
+        friday_egress_note voice huggingface.co "$(stat -c %s "$model.part" 2>/dev/null || echo 0)" "setup command"
         [ "$(stat -c %s "$model.part")" -gt 50000000 ] || { rm -f "$model.part"; echo "friday: the model download looks wrong" >&2; return 1; }
         mv "$model.part" "$model"
       fi
@@ -5672,6 +5683,7 @@ friday_voice() {
           && echo "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf  $vad.part" | sha256sum -c --quiet - 2>/dev/null \
           && mv "$vad.part" "$vad" \
           || { rm -f "$vad.part"; echo "(The speech detector didn't download; voice works without it.)"; }
+        friday_egress_note voice huggingface.co "$(stat -c %s "$vad" 2>/dev/null || echo 0)" "setup command"
       fi
       echo "Voice is on. Hold Super+Y and speak."
       echo "(More accurate hearing, on this computer too: friday voice hear)"
@@ -6348,6 +6360,14 @@ friday_sent_map_provider() {
     codex) echo "Codex" ;;
     antigravity) echo "Antigravity" ;;
     cline) echo "Cline" ;;
+    imap) echo "IMAP mail" ;;
+    slack) echo "Slack" ;;
+    discord) echo "Discord" ;;
+    gh) echo "GitHub (gh)" ;;
+    glab) echo "GitLab (glab)" ;;
+    caldav) echo "CalDAV" ;;
+    google-calendar) echo "Google Calendar" ;;
+    microsoft-calendar) echo "Microsoft Calendar" ;;
     searxng) echo "SearXNG" ;;
     brave) echo "Brave" ;;
     duckduckgo) echo "DuckDuckGo" ;;
@@ -8104,14 +8124,18 @@ friday_sent() {
   done < <(jq -r '[.ts // "", .provider // "", .model // "", (.text_chars // 0), (.image_bytes // 0), (.masked // 0), .outcome // ""] | @tsv' "$f" 2>/dev/null)
 
   local table_rows=""
-  while IFS=$'\t' read -r ts provider model text_chars image_bytes masked outcome kinds; do
+  while IFS=$'\t' read -r ts provider model text_chars image_bytes masked outcome kinds flow host out_bytes in_bytes switch; do
     [ -z "$ts" ] && continue
     local p_name local_time chars_fmt ib what
     p_name=$(friday_sent_map_provider "$provider")
     local_time=$(date -d "$ts" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "$ts")
     chars_fmt=$(friday_sent_format_num "${text_chars:-0}")
     ib="${image_bytes:-0}"
-    if [[ "$kinds" == *"search"* ]]; then
+    if [ -n "$flow" ] && [ "$flow" != - ]; then
+      # Mail, chat, forge, calendar, download: the host, the size and the switch, never any content.
+      model="$host"
+      what="$flow ($kinds): $(friday_sent_format_num "${out_bytes:-0}") B out, $(friday_sent_format_num "${in_bytes:-0}") B in; switch: $switch"
+    elif [[ "$kinds" == *"search"* ]]; then
       what="search $chars_fmt chars"
     elif [ "$ib" -ge 1024 ]; then
       local kb=$(( (ib + 512) / 1024 ))
@@ -8122,7 +8146,7 @@ friday_sent() {
       what="text $chars_fmt chars"
     fi
     table_rows+="$(printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$local_time" "$p_name" "$model" "$what" "${masked:-0}" "$outcome")"$'\n'
-  done < <(tail -n "$n" "$f" | jq -r '[.ts // "", .provider // "", .model // "", (.text_chars // 0), (.image_bytes // 0), (.masked // 0), .outcome // "", ((.kinds // []) | join(","))] | @tsv' 2>/dev/null)
+  done < <(tail -n "$n" "$f" | jq -r '[.ts // "", .provider // "", .model // "", (.text_chars // 0), (.image_bytes // 0), (.masked // 0), .outcome // "", (((.kinds // []) | join(",")) | if . == "" then "-" else . end), (.flow // "-"), (.host // "-"), (.request_bytes // 0), (.response_bytes // 0), (.switch // "-")] | @tsv' 2>/dev/null)
 
   if [ -n "$table_rows" ]; then
     {
@@ -9981,7 +10005,8 @@ friday_fetch() {
     fi
     sleep 1
   done
-  wait "$pid" || { rm -f "$part"; echo "download failed: $1"; return 1; }
+  wait "$pid" || { rm -f "$part"; friday_egress_note models "$1" 0 "setup command" error; echo "download failed: $1"; return 1; }
+  friday_egress_note models "$1" "$(stat -c %s "$part" 2>/dev/null || echo 0)" "setup command"
   if ! echo "$2  $part" | sha256sum -c --status 2>/dev/null; then
     rm -f "$part"; echo "checksum mismatch for $(basename "$3")"; return 1
   fi
@@ -10021,7 +10046,8 @@ friday_local_install_ollama() {
       esac
     done < <(friday-ctl local-ai pull "$1" 2>/dev/null || true)
   fi
-  $ok || ollama pull "$1" >&2 || { echo "ollama pull $1 failed"; return 1; }
+  $ok || { ollama pull "$1" >&2 && friday_egress_note ollama registry.ollama.ai - "setup command" \
+    || { friday_egress_note ollama registry.ollama.ai - "setup command" error; echo "ollama pull $1 failed"; return 1; }; }
   LOCAL_BASE_URL="http://127.0.0.1:11434/v1"
 }
 
@@ -10494,7 +10520,7 @@ friday_private() {
         echo "Timed out waiting for Ollama at http://127.0.0.1:11434" >&2
         return 1
       fi
-      ollama pull "$model"
+      ollama pull "$model" && friday_egress_note ollama registry.ollama.ai - "setup command"
       local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env"
       mkdir -p "$(dirname "$env_file")"
       (

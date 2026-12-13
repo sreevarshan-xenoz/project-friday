@@ -252,6 +252,8 @@ pub struct Dav {
     user: String,
     pass: String,
     client: reqwest::Client,
+    /// Where each request is noted for `friday sent`, with the switch word.
+    egress: Option<(std::path::PathBuf, &'static str)>,
 }
 
 impl Dav {
@@ -281,7 +283,37 @@ impl Dav {
             user: user.to_string(),
             pass: pass.to_string(),
             client,
+            egress: None,
         })
+    }
+
+    /// Notes each request in the egress log at `path` (`friday sent`): the
+    /// server's host, the size and `switch`; never a calendar, a name or a word.
+    /// A write is always noted as `calendar-write`.
+    pub fn logging_to(mut self, path: &std::path::Path, switch: &'static str) -> Dav {
+        self.egress = Some((path.to_path_buf(), switch));
+        self
+    }
+
+    fn note(&self, method: &str, sent: usize, got: usize, ok: bool) {
+        let Some((path, switch)) = &self.egress else {
+            return;
+        };
+        let write = !matches!(method, "GET" | "PROPFIND" | "REPORT" | "OPTIONS" | "HEAD");
+        crate::sent_log::log_at(
+            path,
+            &friday_intelligence::FlowLine {
+                flow: "calendar",
+                provider: "caldav",
+                kind: if write { "write" } else { "read" },
+                host: self.base.host_str().unwrap_or(""),
+                switch: if write { "calendar-write" } else { switch },
+                sent,
+                received: Some(got),
+                ok,
+                error: if ok { None } else { Some("other") },
+            },
+        );
     }
 
     pub fn base(&self) -> &Url {
@@ -336,7 +368,9 @@ impl Dav {
             if let Some(b) = body {
                 req = req.body(b.to_string());
             }
+            let sent = body.map_or(0, str::len);
             let mut resp = req.send().await.map_err(|e| {
+                self.note(method, sent, 0, false);
                 self.scrub(&format!("could not reach the server: {}", e.without_url()))
             })?;
             let status = resp.status().as_u16();
@@ -358,19 +392,21 @@ impl Dav {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
             if resp.content_length().is_some_and(|n| n as usize > MAX_BODY) {
+                self.note(method, sent, 0, false);
                 return Err("the server's answer is too big".into());
             }
             let mut bytes: Vec<u8> = Vec::new();
-            while let Some(chunk) = resp
-                .chunk()
-                .await
-                .map_err(|e| self.scrub(&format!("the answer was cut off: {}", e.without_url())))?
-            {
+            while let Some(chunk) = resp.chunk().await.map_err(|e| {
+                self.note(method, sent, bytes.len(), false);
+                self.scrub(&format!("the answer was cut off: {}", e.without_url()))
+            })? {
                 if bytes.len() + chunk.len() > MAX_BODY {
+                    self.note(method, sent, bytes.len(), false);
                     return Err("the server's answer is too big".into());
                 }
                 bytes.extend_from_slice(&chunk);
             }
+            self.note(method, sent, bytes.len(), (200..400).contains(&status));
             return Ok(Response {
                 status,
                 etag,

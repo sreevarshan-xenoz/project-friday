@@ -59,10 +59,13 @@ any autonomous decision can be replayed and explained after the fact.
 Every data flow FRIDAY has that reaches another computer, from a search of this
 repository for network calls (`reqwest`, `curl`, `git clone`, `HttpClient` and
 the web requests of the QML shells). `friday sent` is the egress log; it holds
-counts and hosts, never the words (`services/intelligence/src/egress.rs`).
-"Not in `friday sent`" means no code that writes to that log was found for the
-flow. A row that says "not verified" is a flow found in the code whose detail
-was not read to the end. A switch is `friday feature <name> on|off`; "off by
+counts and hosts, never the words (`services/intelligence/src/egress.rs`). Every
+call or batch of calls that leaves this computer for mail, chat, a forge, a
+calendar or a download is one line in it, next to the questions asked of an AI
+provider (what a line holds is under the table). "Not in `friday sent`" means
+no code that writes to that log was found for the flow, and the reason is in
+the row. A row that says "not verified" is a flow found in the code whose
+detail was not read to the end. A switch is `friday feature <name> on|off`; "off by
 default" rows need their own flag file too. The ISO installer (pacstrap, the
 AUR) and the vendored end-4 dots are not covered.
 
@@ -80,28 +83,53 @@ AUR) and the vendored end-4 dots are not covered.
 | The page a goal's web fetch step opens (the site itself, fetched directly first) | A plain GET of the page's address; each redirect is checked against the egress policy first, an address on this computer or your network is refused, and the page text is quoted to the model as data | When a goal you gave includes a web fetch step; how often that happens in ordinary asks: not verified | Not verified for private mode (the page-reader gateway below is never used in it) | Not in `friday sent` |
 | `r.jina.ai` (a third-party page-reader gateway) | The address of the page, in the gateway's URL (the gateway then fetches the page itself) | Only with `web-fetch-gateway` on, only after the direct fetch of that page failed or read nothing, never first, never in private mode, never for an address on this computer or your network | `web-fetch-gateway` (off by default; `friday feature web-fetch-gateway on`) | Not in `friday sent`; `friday feature web-fetch-gateway status` shows the switch |
 | DuckDuckGo's HTML page (the search step of a goal's plan) | The search words, straight to DuckDuckGo (no gateway) | When a goal you gave includes a web search step; how often that happens in ordinary asks: not verified | Private mode and any switch for this step: not verified | Not in `friday sent` |
-| Your mail server (IMAP over TLS) | Your sign-in and read-only commands; mail text stays on this computer unless you granted `mail.egress` for a hosted model (a local model on this computer is the only other reader) | When you run `friday mail ...` or a granted step reads | `mail-integration` (off by default), `mail.read` and `mail.egress` grants | `friday mail accounts`; not in `friday sent` |
-| Your CalDAV and CardDAV server | Your sign-in and calendar or contact requests; a write only with the grant | When you run `friday calendar ...` or `friday contacts ...` with an account connected | `calendar-write` for writes, `contacts` (off by default), grants | Not in `friday sent` |
+| Your mail server (IMAP over TLS) | Your sign-in and read-only commands; mail text stays on this computer unless you granted `mail.egress` for a hosted model (a local model on this computer is the only other reader) | When you run `friday mail ...` or a granted step reads | `mail-integration` (off by default), `mail.read` and `mail.egress` grants | `friday sent` (kind `mail`: one line a session, the server's host and the bytes each way), `friday mail accounts` |
+| Your CalDAV and CardDAV server | Your sign-in and calendar or contact requests; a write only with the grant | When you run `friday calendar ...` or `friday contacts ...` with an account connected | `calendar-write` for writes, `contacts` (off by default), grants | `friday sent` (kind `calendar`: one line a request, host and size) |
 | Google Calendar and Microsoft Graph, with your own OAuth client | Read-only requests for title, time, place, id and guest count; writes only with `--write`, `calendar-write` and a grant | When you or a goal you gave ask for the calendar | `calendar-google`, `calendar-microsoft` (off by default), private mode, `friday panic` | `friday sent` (host, size, kind) |
-| GitHub and GitLab, through your own `gh` and `glab` | Whatever those tools send for a read-only query; FRIDAY has no token or network code of its own here | When you run `friday forge ...` and have a grant | `forge-integration` (off by default), grants | Not in `friday sent` |
-| Slack and Discord, with a bot token you made | Read-only requests (GET) for channels you granted | Only when you run a `friday chat ... read` or `what-needs-me` | `slack-reads`, `discord-reads` (off by default), grants, private mode, `friday panic` | Not in `friday sent` |
-| Telegram (`api.telegram.org`), your own bot, one owner chat | Long polling for your messages and plain-text replies, secrets masked | While paired and on; nothing at all when off, unpaired, in private mode or with `friday panic` on | `telegram-bridge` (off by default) | `friday sent` (host, size, kind) |
-| Hugging Face and GitHub releases: AI models, speech models, voices | Download requests for pinned files, each checked against a pinned sha256 (llama.cpp and its GGUF models, the whisper model and speech detector, sherpa-onnx engines and voices, wake-word files, speaker-label files) | Only when you run the setup command for it (`friday setup-ai local`, `friday voice setup`, `friday voice speak setup`, `friday voice wake setup sherpa`, `friday voice speakers setup`) | `wake-prefilter`, `meeting-speakers` and the others are off until set up | Not in `friday sent` |
-| Ollama's registry | `ollama pull <model>` run for you | When you pick a local model in `friday setup-ai local` or `friday private on` | Your choice of local model | Not in `friday sent` |
-| github.com release downloads and the Arch and AUR servers: obscura, desktop companions, apps from `friday bundles`, system packages | A download request; obscura and companions are checked against pinned checksums | Only when you run `friday obscura install`, `friday companion install` or `friday bundles install` | `obscura-reader`, `ai-companion` (off by default) | Not in `friday sent` |
+| GitHub and GitLab, through your own `gh` and `glab` | Whatever those tools send for a read-only query; FRIDAY has no token or network code of its own here | When you run `friday forge ...` and have a grant | `forge-integration` (off by default), grants | `friday sent` (kind `forge`: one line a `gh` or `glab` run, the forge's host and the bytes that came back) |
+| Slack and Discord, with a bot token you made | Read-only requests (GET) for channels you granted | Only when you run a `friday chat ... read` or `what-needs-me` | `slack-reads`, `discord-reads` (off by default), grants, private mode, `friday panic` | `friday sent` (kind `chat`: one line a request, host and size) |
+| Telegram (`api.telegram.org`), your own bot, one owner chat | Long polling for your messages and plain-text replies, secrets masked | While paired and on; nothing at all when off, unpaired, in private mode or with `friday panic` on | `telegram-bridge` (off by default) | `friday sent` (host, size, kind) for each reply and typing sign; the long polls that wait for your messages carry nothing of yours and are not listed one by one |
+| Hugging Face and GitHub releases: AI models, speech models, voices | Download requests for pinned files, each checked against a pinned sha256 (llama.cpp and its GGUF models, the whisper model and speech detector, sherpa-onnx engines and voices, wake-word files, speaker-label files) | Only when you run the setup command for it (`friday setup-ai local`, `friday voice setup`, `friday voice speak setup`, `friday voice wake setup sherpa`, `friday voice speakers setup`) | `wake-prefilter`, `meeting-speakers` and the others are off until set up | `friday sent` (kind `download`: the host and the size of each file) |
+| Ollama's registry | `ollama pull <model>` run for you | When you pick a local model in `friday setup-ai local` or `friday private on` | Your choice of local model | `friday sent` (kind `download`, host `registry.ollama.ai`; the size when Ollama says it) |
+| github.com release downloads and the Arch and AUR servers: obscura, desktop companions, apps from `friday bundles`, system packages | A download request; obscura and companions are checked against pinned checksums | Only when you run `friday obscura install`, `friday companion install` or `friday bundles install` | `obscura-reader`, `ai-companion` (off by default) | `friday sent` (kind `download`) for obscura, `llmfit`, companions and the AUR clones of `friday bundles` and `friday face setup`; not for pacman's own requests (its mirrors are pacman's, not FRIDAY's: see the package mirrors row) |
 | github.com (wallpaper packs, the suzuha look) | Download requests for the files a manifest lists (read from the wallpapers repository's main branch, each file checked against the manifest's sha256; the anime, girl and manga packs come from a pinned commit of a third-party repository), or a clone of the suzuha upstream repositories | Only when you run `friday wallpaper pack add` or `friday look suzuha install` (you type yes) | `wallpaper-packs`, `suzuha-look` (off by default) | `friday sent` (kind `download`) |
-| GitHub, for the encrypted backup (`friday backup github`) | An age-encrypted backup pushed to your own `friday-backup` repository; the key stays here | After you set it up, once a day | `friday backup github` (setup, status) | Your own repository; not in `friday sent` |
+| GitHub, for the encrypted backup (`friday backup github`) | An age-encrypted backup pushed to your own `friday-backup` repository; the key stays here | After you set it up, once a day | `friday backup github` (setup, status) | `friday sent` (kind `backup`, host `github.com`, the size of the encrypted file); the repository is your own |
 | The package mirrors (`friday upgrade`) | pacman's usual requests | Only when you run `friday upgrade now`, or daily if you turned on `friday upgrade auto on` | `friday upgrade auto on|off` | `friday upgrade status` |
-| `api.github.com` (Windows tray update check) | One request for the latest release a minute after sign-in; the MSI is downloaded only if you say yes, and checked against `SHA256SUMS` | On by default on Windows. On Linux FRIDAY checks nothing: updates come from your package manager | `update-check` (Windows) | Not in `friday sent` |
-| Your AI provider's address (`friday doctor`, `friday check`) | An empty request to the host to see that it answers; no question | When you run the command | None | Not in `friday sent` |
-| example.com, 1.1.1.1 and your router (`friday net`) | Two pings, one name lookup and one request, no data of yours | When you run `friday net` | `net-ladder` | Not in `friday sent` |
+| `api.github.com` (Windows tray update check) | One request for the latest release a minute after sign-in; the MSI is downloaded only if you say yes, and checked against `SHA256SUMS` | On by default on Windows. On Linux FRIDAY checks nothing: updates come from your package manager | `update-check` (Windows) | Not in `friday sent`: the tray is C# and has no writer for that log |
+| Your AI provider's address (`friday doctor`, `friday check`) | An empty request to the host to see that it answers; no question | When you run the command | None | Not in `friday sent`: an empty request, nothing of yours in it |
+| example.com, 1.1.1.1 and your router (`friday net`) | Two pings, one name lookup and one request, no data of yours | When you run `friday net` | `net-ladder` | Not in `friday sent`: two pings, a lookup and one request with no data of yours |
 | Your paired phone (FRIDAY Mobile, over your network or tailnet) | What each phone's permissions allow: answers you send to it, approvals, the pet's mood, undo cards | Only phones you paired with a PIN, while `friday phone on` is on | `phone-send`, `phone-pet`, `phone-undo-feed`, `friday phone off`, `friday phone unpair` | `friday phone devices`. The phone app is a separate package and repository: not verified here |
-| A coding agent FRIDAY starts or supervises (opencode, Claude Code, Codex, ...) | The agent sends what it reads in the folder to its own AI; FRIDAY holds no credential for it | When you start or approve an agent run; `friday private on` starts none | `friday agents hooks off` for your own sessions | Not in `friday sent` |
-| MCP servers you switch on | Whatever you grant a server; a remote one is reached over HTTP with server-sent events | Only for servers you added and granted | `mcp-tools`, grants | Not verified |
+| A coding agent FRIDAY starts or supervises (opencode, Claude Code, Codex, ...) | The agent sends what it reads in the folder to its own AI; FRIDAY holds no credential for it | When you start or approve an agent run; `friday private on` starts none | `friday agents hooks off` for your own sessions | Not in `friday sent`: the agent's own traffic, not FRIDAY's (FRIDAY starts it and holds no credential) |
+| MCP servers you switch on | Whatever you grant a server; a remote one is reached over HTTP with server-sent events | Only for servers you added and granted | `mcp-tools`, grants | Not in `friday sent`: the MCP client crate has no writer for that log (a remote server's address and size are not recorded) |
 | FRIDAY Shell | Nothing found: no web request in `packaging/linux/shell` | Never | None | Not applicable |
-| FRIDAY Pop and FRIDAY Material (vendored shells; look switchable) | Weather and location, lyrics, sports, wallpaper sources, plugin lists, mail and similar widgets of the upstream shell | Pop starts with every one of them off (its `FRIDAY-CHANGES.txt`); Material has 13 defaults flipped to off and marked "FRIDAY: off by default (network)" in its `Config.qml`, and weather off in `Weather.qml`; panels you open yourself (booru, GIFs, dictionary, speed test): not verified | Each widget's own setting under Settings | Not in `friday sent` |
-| skwd-wall (optional wallpaper engine) | Requests to Wallhaven and Steam | Only when you open those tabs in its own interface | `skwd-wall` | Not in `friday sent` (`docs/USING.md`) |
+| FRIDAY Pop and FRIDAY Material (vendored shells; look switchable) | Weather and location, lyrics, sports, wallpaper sources, plugin lists, mail and similar widgets of the upstream shell | Pop starts with every one of them off (its `FRIDAY-CHANGES.txt`); Material has 13 defaults flipped to off and marked "FRIDAY: off by default (network)" in its `Config.qml`, and weather off in `Weather.qml`; panels you open yourself (booru, GIFs, dictionary, speed test): not verified | Each widget's own setting under Settings | Not in `friday sent`: the vendored shell makes these requests in its own process |
+| skwd-wall (optional wallpaper engine) | Requests to Wallhaven and Steam | Only when you open those tabs in its own interface | `skwd-wall` | Not in `friday sent`: its own program makes them (`docs/USING.md`) |
 | An HTTPS proxy, if you set one | The daemon's own requests, through it | Always, once set (`HTTPS_PROXY` in `friday.env`) | `friday proxy` | Not applicable |
+
+### What a line in `friday sent` holds
+
+One line per call, or per batch of calls (a mail session, a forge run, a
+download), written by the same code and into the same file as the lines for AI
+providers (`egress.jsonl` in the state folder, mode 0600, the newest half kept
+when it passes about 1 MB). A line has:
+
+- the **time** and **whether it worked** (`ok` or `error`, with one word for
+  why: `timeout`, `free_limit` or `other`);
+- the **kind**: `mail`, `chat`, `forge`, `calendar`, `download` or `backup`,
+  and the service (`imap`, `slack`, `discord`, `gh`, `glab`, `caldav`,
+  `google-calendar`, `huggingface`, ...);
+- the **host** only, such as `mail.example.com`: never a full address, a path,
+  a query, a port, a login or a token;
+- the **size** in bytes each way when it is known (a `git clone` has none);
+- the **switch** that allowed it (`mail-integration`, `slack-reads`,
+  `forge-integration`, `calendar-google`, ...), or `setup command` for a download
+  you started by typing its command.
+
+It never has any content: no message, subject, sender or address, no channel
+or event title, no repository name, no file name, no word you wrote. Nothing is
+sent in private mode or with a switch off, so nothing is logged then (a call
+that was refused before any request leaves no line). `friday forget sent`
+clears the file; `friday report` does not include it.
 
 Two flows stay on this computer by construction: speech in (whisper.cpp) and
 speech out (sherpa-onnx voices) both run locally, and `friday sync` writes

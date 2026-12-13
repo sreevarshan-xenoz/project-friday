@@ -486,7 +486,95 @@ impl<S> std::fmt::Debug for Client<S> {
     }
 }
 
-pub type TlsClient = Client<tokio_native_tls::TlsStream<tokio::net::TcpStream>>;
+pub type TlsClient = Client<Tally<tokio_native_tls::TlsStream<tokio::net::TcpStream>>>;
+
+/// The connection with a tally of its bytes. When the session ends (the
+/// client or the draft writer is dropped) it is one line in `friday sent`: the
+/// server's host, the bytes each way, the time and the switch. Never a word
+/// of what was said (the tally sees only counts).
+pub struct Tally<S> {
+    inner: S,
+    host: String,
+    sent: usize,
+    got: usize,
+    ok: bool,
+}
+
+impl<S> Tally<S> {
+    fn new(inner: S, host: &str) -> Self {
+        Tally {
+            inner,
+            host: host.to_string(),
+            sent: 0,
+            got: 0,
+            ok: false,
+        }
+    }
+}
+
+/// One session, or one try at one, in the egress log.
+fn log_session(host: &str, sent: usize, got: usize, ok: bool, error: Option<&str>) {
+    crate::sent_log::log(&friday_intelligence::FlowLine {
+        flow: "mail",
+        provider: "imap",
+        kind: "session",
+        host,
+        switch: "mail-integration",
+        sent,
+        received: Some(got),
+        ok,
+        error,
+    });
+}
+
+impl<S> Drop for Tally<S> {
+    fn drop(&mut self) {
+        log_session(&self.host, self.sent, self.got, self.ok, Some("other"));
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Tally<S> {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let me = self.get_mut();
+        let before = buf.filled().len();
+        let r = std::pin::Pin::new(&mut me.inner).poll_read(cx, buf);
+        if matches!(r, std::task::Poll::Ready(Ok(()))) {
+            me.got += buf.filled().len() - before;
+        }
+        r
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Tally<S> {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        data: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let me = self.get_mut();
+        let r = std::pin::Pin::new(&mut me.inner).poll_write(cx, data);
+        if let std::task::Poll::Ready(Ok(n)) = r {
+            me.sent += n;
+        }
+        r
+    }
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
 
 /// Connects over TLS, checks the certificate against the platform's roots and
 /// the host name, signs in. A server without TLS, an invalid or mismatched
@@ -505,23 +593,38 @@ pub async fn connect(l: &Login<'_>) -> Result<TlsClient, String> {
         );
     }
     let tls = tokio_native_tls::TlsConnector::from(b.build().map_err(|e| scrub(e.to_string()))?);
+    // A try that never got a connection is a line too (the host was asked).
+    let tried = |error: &str| log_session(l.host, 0, 0, false, Some(error));
     let tcp = tokio::time::timeout(
         CONNECT_TIMEOUT,
         tokio::net::TcpStream::connect((l.host, l.port)),
     )
     .await
-    .map_err(|_| format!("{}:{} did not answer in time", l.host, l.port))?
-    .map_err(|e| scrub(format!("could not connect to {}:{}: {e}", l.host, l.port)))?;
+    .map_err(|_| {
+        tried("timeout");
+        format!("{}:{} did not answer in time", l.host, l.port)
+    })?
+    .map_err(|e| {
+        tried("other");
+        scrub(format!("could not connect to {}:{}: {e}", l.host, l.port))
+    })?;
     let stream = tokio::time::timeout(CONNECT_TIMEOUT, tls.connect(l.host, tcp))
         .await
-        .map_err(|_| "the TLS handshake took too long".to_string())?
+        .map_err(|_| {
+            tried("timeout");
+            "the TLS handshake took too long".to_string()
+        })?
         .map_err(|e| {
+            tried("other");
             scrub(format!(
                 "{}:{} did not give a valid TLS connection, so FRIDAY will not talk to it (a mail server must offer TLS with a certificate valid for its name): {e}",
                 l.host, l.port
             ))
         })?;
-    Client::start(stream, l).await
+    // From here the tally writes the line when the session is dropped.
+    let mut c = Client::start(Tally::new(stream, l.host), l).await?;
+    c.io.get_mut().ok = true;
+    Ok(c)
 }
 
 fn secret_forms(username: &str, password: &str) -> Vec<String> {

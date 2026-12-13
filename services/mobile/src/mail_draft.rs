@@ -533,7 +533,8 @@ impl<S> std::fmt::Debug for DraftWriter<S> {
     }
 }
 
-pub type TlsWriter = DraftWriter<tokio_native_tls::TlsStream<tokio::net::TcpStream>>;
+pub type TlsWriter =
+    DraftWriter<crate::mail_imap::Tally<tokio_native_tls::TlsStream<tokio::net::TcpStream>>>;
 
 /// Signs in the way the reader does (TLS only, certificate checked, the same
 /// password handling) and keeps only the writer's few commands.

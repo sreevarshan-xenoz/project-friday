@@ -160,7 +160,23 @@ pub fn installed_in(root: &Path) -> bool {
 }
 
 /// Downloads one pinned file with `curl` and refuses it unless it matches.
+/// One line in `friday sent`: the host and the size.
 fn fetch(base: &str, pin: &Pin, into: &Path, progress: bool) -> Result<PathBuf, String> {
+    let got = fetch_checked(base, pin, into, progress);
+    let bytes = std::fs::metadata(into.join(pin.path.rsplit('/').next().unwrap_or(pin.path)))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    crate::sent_log::download(
+        base,
+        "wake-word",
+        bytes,
+        got.is_ok(),
+        crate::sent_log::SETUP,
+    );
+    got
+}
+
+fn fetch_checked(base: &str, pin: &Pin, into: &Path, progress: bool) -> Result<PathBuf, String> {
     let name = pin.path.rsplit('/').next().unwrap_or(pin.path);
     let dest = into.join(name);
     if progress {
@@ -1329,6 +1345,20 @@ mod tests {
         let root = d.join("data/wake");
         setup_in(&root, &base, &pins, false).unwrap();
         assert!(installed_in(&root));
+        // Each download is a line in `friday sent`: the host and the size, no file name.
+        let log = std::fs::read_to_string(crate::egress_path()).unwrap();
+        let mine = log
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .any(|v| {
+                v["flow"] == "download"
+                    && v["provider"] == "wake-word"
+                    && v["host"] == "127.0.0.1"
+                    && v["switch"] == "setup command"
+                    && v["response_bytes"].as_u64().is_some_and(|n| n > 0)
+            });
+        assert!(mine, "{log}");
+        assert!(!log.contains("lib.tar.bz2") && !log.contains("model.tar.bz2"));
         assert!(!root.join("lib/libother.so").exists());
         assert_eq!(
             std::fs::read_to_string(root.join("model/keywords.txt")).unwrap(),

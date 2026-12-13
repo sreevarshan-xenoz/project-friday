@@ -1745,8 +1745,19 @@ fn say(args: &[String]) -> std::process::ExitCode {
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
-    friday_mobile::secrets::resolve_env();
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    // `friday-ctl egress-note ...`: one line in `friday sent` for a download the
+    // shell made (host, size, switch; never a name or content).
+    if raw.first().map(String::as_str) == Some("egress-note") {
+        return match friday_mobile::sent_log::note(&raw[1..]) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::from(2)
+            }
+        };
+    }
+    friday_mobile::secrets::resolve_env();
     if raw.first().map(String::as_str) == Some("models") {
         return models(&raw[1..]).await;
     }

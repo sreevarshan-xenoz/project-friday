@@ -737,7 +737,27 @@ impl PullProgress {
 
 /// Downloads `model` with Ollama's API, calling `on` with each change in
 /// progress (a percent at most once).
+/// One line in `friday sent`: Ollama's registry, the size, not the model's name.
 pub async fn ollama_pull(model: &str, mut on: impl FnMut(&PullEvent)) -> Result<(), String> {
+    let mut mb = 0;
+    let got = ollama_pull_inner(model, |e| {
+        if let PullEvent::Progress(_, _, total) = e {
+            mb = *total;
+        }
+        on(e)
+    })
+    .await;
+    crate::sent_log::download(
+        "registry.ollama.ai",
+        "ollama",
+        mb.saturating_mul(1_048_576),
+        got.is_ok(),
+        crate::sent_log::SETUP,
+    );
+    got
+}
+
+async fn ollama_pull_inner(model: &str, mut on: impl FnMut(&PullEvent)) -> Result<(), String> {
     use futures::StreamExt;
     let http = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(5))
@@ -890,8 +910,26 @@ pub fn llama_args(model: &Path, projector: Option<&Path>, gpu: bool) -> Vec<Stri
 }
 
 /// Downloads `url` to `dest` (through a `.part` file), refused unless its
-/// sha256 matches; `on` hears how far it is.
+/// sha256 matches; `on` hears how far it is. One line in `friday sent`: the
+/// host and the size, not the file's name.
 async fn fetch_checked(
+    http: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    sha: &str,
+    on: &mut impl FnMut(&PullEvent),
+) -> Result<(), String> {
+    let got = fetch_checked_inner(http, url, dest, sha, on).await;
+    let bytes = if got.is_ok() {
+        std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0)
+    } else {
+        0
+    };
+    crate::sent_log::download(url, "models", bytes, got.is_ok(), crate::sent_log::SETUP);
+    got
+}
+
+async fn fetch_checked_inner(
     http: &reqwest::Client,
     url: &str,
     dest: &Path,

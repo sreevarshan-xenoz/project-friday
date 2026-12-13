@@ -37,6 +37,7 @@ fn hermetic() {
         std::env::set_var("HOME", &base);
         std::env::set_var("XDG_CONFIG_HOME", base.join("config"));
         std::env::set_var("XDG_STATE_HOME", base.join("state"));
+        std::env::set_var("FRIDAY_EGRESS_FILE", egress_file());
         for v in [
             "FRIDAY_AGENT",
             "FRIDAY_MISSION",
@@ -46,6 +47,22 @@ fn hermetic() {
             std::env::remove_var(v);
         }
     });
+}
+
+/// The one egress log of this test run (`friday sent`'s file).
+fn egress_file() -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "friday-chat-reads-egress-{}.jsonl",
+        std::process::id()
+    ))
+}
+
+fn egress_lines() -> Vec<Value> {
+    std::fs::read_to_string(egress_file())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
 }
 
 // ---- the fake service ------------------------------------------------------------
@@ -763,6 +780,65 @@ async fn private_mode_and_panic_stop_every_read() {
     let err = w.run("slack read general").await.unwrap_err();
     has(&err, "friday panic");
     assert_eq!(w.fake.reqs().len(), n);
+}
+
+#[tokio::test]
+async fn a_read_is_a_line_in_friday_sent_with_the_host_size_and_switch_and_no_words() {
+    let w = world("sent").await;
+    w.connect_both().await;
+    w.run("slack grant general").await.unwrap();
+    w.run("discord grant general").await.unwrap();
+    // Nothing is sent, so nothing is logged, while a read is refused.
+    let sent_before = w.fake.reqs().len();
+    let mut off = w.env.clone();
+    off.slack_on = false;
+    let io = Io {
+        person: true,
+        markers_clear: true,
+        read_token: &|| Ok(String::new()),
+        keychain: &w.kc,
+    };
+    assert!(cli(
+        &off,
+        &["slack".into(), "read".into(), "general".into()],
+        &io
+    )
+    .await
+    .is_err());
+    assert_eq!(
+        w.fake.reqs().len(),
+        sent_before,
+        "a refused read sent something"
+    );
+    w.run("slack read general").await.unwrap();
+    w.run("discord read general").await.unwrap();
+    let all = egress_lines();
+    let find = |service: &str, switch: &str| {
+        all.iter().find(|v| {
+            v["flow"] == "chat"
+                && v["provider"] == service
+                && v["switch"] == switch
+                && v["kinds"][0] == "read"
+                && v["outcome"] == "ok"
+        })
+    };
+    for (service, switch) in [("slack", "slack-reads"), ("discord", "discord-reads")] {
+        let line = find(service, switch).unwrap_or_else(|| panic!("no {service} line"));
+        assert_eq!(line["host"], "127.0.0.1", "{line}");
+        assert!(line["response_bytes"].as_u64().unwrap() > 0, "{line}");
+        assert!(line["ts"].as_str().is_some());
+    }
+    // No word of a message, a channel or the token in the whole log.
+    let text = std::fs::read_to_string(egress_file()).unwrap();
+    for never in [
+        "can you look at the deploy?",
+        "lunch?",
+        "Alex Doe",
+        "general",
+        token().as_str(),
+    ] {
+        assert!(!text.contains(never), "{never} is in the egress log");
+    }
 }
 
 #[tokio::test]

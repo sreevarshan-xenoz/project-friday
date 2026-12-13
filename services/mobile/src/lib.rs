@@ -149,6 +149,7 @@ pub mod routine;
 pub mod screen_rank;
 pub mod secrets;
 pub mod self_card;
+pub mod sent_log;
 pub mod session;
 pub mod shell_state;
 pub mod show_me;
@@ -220,7 +221,9 @@ pub fn runtime_dir() -> std::path::PathBuf {
 /// Where `egress.jsonl` is kept. A test never writes the person's own log:
 /// unless it points the state folder somewhere itself, it gets a temporary file.
 pub fn egress_path() -> std::path::PathBuf {
-    if cfg!(test)
+    // `cargo test` sets CARGO_MANIFEST_DIR for the integration tests too, which
+    // are not `cfg(test)` builds of this crate.
+    if (cfg!(test) || std::env::var_os("CARGO_MANIFEST_DIR").is_some())
         && std::env::var_os("FRIDAY_STATE_FILE").is_none()
         && std::env::var_os("FRIDAY_EGRESS_FILE").is_none()
     {
