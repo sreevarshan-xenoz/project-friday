@@ -48,7 +48,21 @@ internal static class Screenshots
         SaveWpf(new EgressWindow(install.Paths), folder, "what-left-this-pc");
         SaveWpf(new ProviderWindow(install.Paths.EnvFile), folder, "ai-provider");
         SaveWpf(new AccountsWindow(install.Paths.EnvFile), folder, "accounts");
+        foreach (var pose in new[] { PetPose.Idle, PetPose.Think, PetPose.Happy })
+            SaveWpf(SamplePet(pose), folder, "pet-" + DesktopPet.Sheet(pose));
         return 0;
+    }
+
+    /// <summary>The desktop pet in one pose, at its default spot (it asks and hides nothing here).</summary>
+    private static PetWindow SamplePet(PetPose pose)
+    {
+        var pet = new PetWindow(() => { }, () => { }, () => { }, (_, _) => { });
+        var area = System.Windows.SystemParameters.WorkArea;
+        var box = DesktopPet.Place(null, [new(area.Left, area.Top, area.Width, area.Height)], new(area.Left, area.Top, area.Width, area.Height));
+        pet.Left = box.Left;
+        pet.Top = box.Top;
+        pet.SetPose(pose);
+        return pet;
     }
 
     private static void Save(Form form, string folder, string name)
