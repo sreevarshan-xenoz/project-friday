@@ -599,3 +599,4 @@ Step 15: the living pet (pet-living)
   does not stretch in those states either; the pet has no `friday shell ipc pet preview` command (that is Shell's);
   the idle breath still waits for two minutes without input to stop (Material's own rule).
   Still missing from this pet (FRIDAY Shell's has it): pet-agents' coding-agent count badge.
+  The pet's tint layer is off on the software renderer (it draws no ShaderEffect: the sprite came up empty).

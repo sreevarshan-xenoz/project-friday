@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
-import Quickshell.Widgets
 import qs.common
 import qs.components
 import qs.services
@@ -411,17 +410,12 @@ Item {
       RowLayout {
         id: mediaRow
         spacing: 12
-        ClippingRectangle {
+        RoundImage {
           implicitWidth: 44; implicitHeight: 44
           radius: Theme.sharp ? 2 : 12
           color: Theme.overlay
-          Image {
-            anchors.fill: parent
-            source: mediaFace.player && mediaFace.on ? mediaFace.player.trackArtUrl : ""
-            fillMode: Image.PreserveAspectCrop
-            asynchronous: true
-            sourceSize: Qt.size(88, 88)
-          }
+          source: mediaFace.player && mediaFace.on ? mediaFace.player.trackArtUrl : ""
+          sourceSize: Qt.size(88, 88)
         }
         ColumnLayout {
           spacing: 1
