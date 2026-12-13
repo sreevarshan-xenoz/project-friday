@@ -129,18 +129,12 @@ Rectangle {
           onLinkActivated: link => Qt.openUrlExternally(link)
         }
       }
-      ClippingRectangle {
+      RoundImage {
         visible: root.notification && root.notification.image !== ""
         implicitWidth: 48
         implicitHeight: 48
         radius: 10
-        color: "transparent"
-        Image {
-          anchors.fill: parent
-          source: root.notification ? root.notification.image : ""
-          fillMode: Image.PreserveAspectCrop
-          asynchronous: true
-        }
+        source: root.notification ? root.notification.image : ""
       }
     }
 
