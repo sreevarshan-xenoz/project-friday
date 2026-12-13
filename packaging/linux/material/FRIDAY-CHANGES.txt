@@ -570,3 +570,32 @@ Step 14: the pet's anchored ask and hold-to-talk (pet-bubble)
   pet never starts anything in those states); the box is drawn at a fixed 320 x 64 with the same 200 px gap rule.
   Still missing from this pet (FRIDAY Shell's has them): the living pet (baby, sleep, walks, evolve) and
   pet-agents' coding-agent count badge.
+
+Step 15: the living pet (pet-living)
+  FRIDAY Shell's pet, with pet-living on (and pet-life), is a living Cookie: a baby that grows into a teen with its
+  bond and a finished project, sleeps at night (23:00 to 07:00), when you are away or tired, stretches when it wakes,
+  plays, dances and walks a short way along the bottom now and then, and wears a scarf at a high bond. Material's pet
+  has all of it now. FRIDAY's own files (nothing vendored):
+  friday-link/PetLiving.qml       new, plain data: the sheet table (Shell's, row for row), which sheet is drawn, the
+                     stage, tricks and scarf read from the `friday-ctl pet` answer the pet already asks for (no poll).
+                     No timer, no file read, no Config or theme.
+  friday-link/PetScarf.qml        new, the scarf's drawing (Shell's shape, line for line), a still shape.
+  friday-link/FridayFeatures.qml  reads pet-living's flag file and the switch (off by default; it rides the one
+                     re-read timer it already has).
+  modules/friday/FridayPet.qml   one block (the same text as Pop's: a static check keeps them equal): the tick, the
+                     engine's activity roll (`friday-ctl pet act`, on the existing 45 s idle tick only), sleep, waking,
+                     the walk (a NumberAnimation of walkX, no Timer), and the rules for when it keeps still; the body
+                     is drawn from `hit` plus the sheet's cell (the flinch moves only a small shake offset now: it
+                     moved the body itself before and left it at the window's edge); the still frame and the moving
+                     sheet are loaded by sheet name from the shell's pets/ folder, as before (the ISO is near its
+                     size limit: no picture is added). No new Timer (still eight).
+  modules/friday/FridayPetWindow.qml   (the fallback window only) sets `boxed`, so the pet's own window grows by the
+                     walk's room (130 px) and the sprite padding while it lives, and sits that much further out.
+  Where the pet walks in Material: it draws inside the shell's whole-screen click-through corner window
+  (ScreenCorners.qml, not touched), so there is no window edge to clip it: it walks up to 130 px to the left of its
+  corner, as in Shell, and sits where it always did when the switch is off. Its click area, cards and marks follow it.
+  Differences from FRIDAY Shell's pet: after `friday panic`, and while any card, the ask box or the den is open, the
+  pet stays still and a move that is playing stops when one opens (Shell's walk only stops for the pointer); waking
+  does not stretch in those states either; the pet has no `friday shell ipc pet preview` command (that is Shell's);
+  the idle breath still waits for two minutes without input to stop (Material's own rule).
+  Still missing from this pet (FRIDAY Shell's has it): pet-agents' coding-agent count badge.

@@ -821,7 +821,7 @@ contains "Material: the pet is drawn inside the one corner window, not in a wind
 if grep -qE '^PanelWindow|WlrLayershell' "$MQS/modules/friday/FridayPet.qml"; then fail "Material: the pet is a window again (it is an Item inside its host's window)"; else pass "Material: the pet itself is an Item (no window of its own)"; fi
 contains "Material: only the pet's square, bubble and den take the pointer in the corner window" "$(cat "$MQS/modules/ii/screenCorners/ScreenCorners.qml")" 'petLoader.item.maskHit'
 contains "Material: the pet's timers stop while it is hidden or the screen is idle" "$(cat "$MQS/modules/friday/FridayPet.qml")" 'FridayTheme.motion && pet.calm'
-contains "Material: the pet loads one still frame at rest (a clip of the sheet), the whole sheet only for a move" "$(cat "$MQS/modules/friday/FridayPet.qml")" 'sourceClipRect: Qt.rect((pet.stillFrame % 8) * pet.cell, Math.floor(pet.stillFrame / 8) * pet.cell, pet.cell, pet.cell)'
+contains "Material: the pet loads one still frame at rest (a clip of the sheet), the whole sheet only for a move" "$(cat "$MQS/modules/friday/FridayPet.qml")" 'sourceClipRect: Qt.rect((pet.stillFrame % 8) * pet.g.w, Math.floor(pet.stillFrame / 8) * pet.g.h, pet.g.w, pet.g.h)'
 contains "Material: the pet's switch is desktop-pet, as in FRIDAY Shell" "$(cat "$MQS/modules/friday/FridayPetPick.qml")" 'FridayFeatures.on("desktop-pet")'
 contains "Material: the desktop widget is in its widget registry" "$(cat "$MQS/modules/ii/background/widgets/WidgetsRegistry.qml")" '"widgetId": "friday"'
 contains "Material: the desktop widget obeys the switch desktop-widgets" "$(cat "$MQS/modules/friday/FridayDeskWidget.qml")" 'FridayFeatures.on("desktop-widgets")'
@@ -918,7 +918,7 @@ contains "Pop: SekaiPopup still has the curves FridayPopWindow copies" "$(cat "$
 if grep -rhoE 'WlrLayershell.namespace: "[^"]+"' "$PQS/modules/friday" | grep -vq '"sekaipop-friday-'; then fail "Pop: a FRIDAY window has a namespace outside sekaipop-friday-* (the no-animation layer rule would miss it)"; else pass "Pop: every FRIDAY window is in the sekaipop-friday-* namespace"; fi
 contains "Pop: the pet steps aside for Etiquette and a fullscreen window" "$(cat "$PQS/modules/friday/FridayPet.qml")" 'present: !Etiquette.hidden && !pet.fullscreen'
 contains "Pop: the pet is loaded only while its switch is on" "$(cat "$PQS/modules/friday/FridayHost.qml")" 'active: FridayPetPick.shown'
-contains "Pop: the pet loads one still frame at rest" "$(cat "$PQS/modules/friday/FridayPet.qml")" 'sourceClipRect: Qt.rect((pet.stillFrame % 8) * pet.cell, '
+contains "Pop: the pet loads one still frame at rest" "$(cat "$PQS/modules/friday/FridayPet.qml")" 'sourceClipRect: Qt.rect((pet.stillFrame % 8) * pet.g.w, '
 # The pets of Material and Pop stage a drop like FRIDAY Shell's (switch: pet-drop): the card is the link's
 # PetDropCard (one source, three equal copies), nothing is asked or read until a button is clicked, and
 # private mode, panic and a hidden pet refuse a drop. Their pets draw their own (older) copy of Pet.qml, which
@@ -1033,7 +1033,7 @@ for look in "Material:$MQS" "Pop:$PQS"; do
   grep -qF 'if (approvalCard.holding && m.button === Qt.LeftButton) { approvalCard.toggle(m.x); return; }' "$PET" && [[ "$(grep -v '^ *//' "$PET" | grep -cE '"confirm"|approve\(|\.approve')" == 0 ]] && pass "$n: a click on the pet only opens the card; the pet itself has no approve route" || fail "$n: a click on the pet can approve, or the pet runs confirm"
   grep -qF 'onSaid: line => pet.say(line)' "$PET" && grep -qF 'anchors { right: hit.left; rightMargin: approvalCard.gap; bottom: hit.bottom }' "$PET" && pass "$n: the card sits beside the pet, at least 200 px from the pointer, and the pet says when an answer found the question gone" || fail "$n: the approval card is not placed beside the pet"
   grep -qF 'blocked: pet.dropBlocked || approvalCard.holding' "$PET" && grep -qF 'function toggleDen() { if (pet.priv || approvalCard.open) return;' "$PET" && grep -qF 'onOpenChanged: if (approvalCard.open) { pet.denOpen = false; ringCard.close(); whyCard.close(); askBox.close(); }' "$PET" && pass "$n: at most one card: the drop card is refused and the den shut while a question waits" || fail "$n: the approval card can show beside the den or the drop card"
-  grep -qF 'readonly property bool cardOpen: dropCard.open || approvalCard.open' "$PET" && grep -qF 'readonly property real boxWidth: approvalCard.open ?' "$PET" && grep -qF 'readonly property real boxHeight: approvalCard.open ?' "$PET" && pass "$n: the pet's box grows for the card and its window takes keys only while a card is open" || fail "$n: the box or the key focus ignores the approval card"
+  grep -qF 'readonly property bool cardOpen: dropCard.open || approvalCard.open' "$PET" && grep -qF 'readonly property real boxWidth: pet.walkRoom + pet.padR + (approvalCard.open ?' "$PET" && grep -qF 'readonly property real boxHeight: pet.padB + (approvalCard.open ?' "$PET" && pass "$n: the pet's box grows for the card and its window takes keys only while a card is open" || fail "$n: the box or the key focus ignores the approval card"
   [[ "$(grep -c 'Timer {' "$PET")" == 8 ]] && pass "$n: the pet still has its eight timers (the eighth is the press timer of pet-bubble and pet-ring, which runs only while the pointer is down) (the card's arming timer is in the link, started only while the card is open)" || fail "$n: the pet's timer count changed"
   if command -v qmllint >/dev/null 2>&1; then
     if qmllint "$PET" "$WIN" 2>&1 | grep -qiE 'syntax error'; then fail "$n: qmllint finds a syntax error in the pet files (approvals)"; else pass "$n: qmllint: no syntax error in FridayPet.qml and FridayPetWindow.qml (approvals)"; fi
@@ -1100,7 +1100,7 @@ for look in "Material:$MQS" "Pop:$PQS"; do
   grep -qF 'blocked: pet.dropBlocked || approvalCard.holding' <(sed -n '/PetProgress {/,/^  }/p' "$PET") && grep -qF 'cardsOpen: pet.denOpen || dropCard.open' "$PET" && pass "$n: private mode, panic, a hidden or full-screen pet and a held approval hide the pips and the parcel; the parcel yields to the den and the drop card" || fail "$n: the pips or the parcel can show in private mode, after panic, while hidden or while an approval is held"
   grep -qF 'active: pet.priv && !Friday.panicked && pet.present' "$PET" && grep -qF 'readonly property bool priv: FridayFeatures.petEtiquette && Friday.privateMode' "$PET" && pass "$n: the private menu is for the private pose only (pet-etiquette, as in FRIDAY Shell) and panic or a hidden pet closes it" || fail "$n: the private menu can show outside the private pose, after panic or while hidden"
   grep -qF 'if (pet.priv) { privMenu.toggle(); return; }' <(sed -n '/id: tap/,/id: drop/p' "$PET") && [[ "$(grep -v '^ *//' "$PET" | grep -cE '"private"|"panic"')" == 0 ]] && pass "$n: a click on the private pet only opens the menu; the pet itself runs neither private nor panic" || fail "$n: a click in private mode does more than open the menu, or the pet runs private or panic"
-  grep -qF 'hovered: tap.containsMouse' "$PET" && grep -qF 'onTriggered: { progress.tick(); pet.move = "idle"; }' "$PET" && pass "$n: the parcel is aged by the pet's existing idle tick and the tooltip follows the pointer on the pet (no timer, no extra input region)" || fail "$n: the progress pips have their own tick or input region"
+  grep -qF 'hovered: tap.containsMouse' "$PET" && grep -qF 'onTriggered: pet.tick()' "$PET" && pass "$n: the parcel is aged by the pet's existing idle tick and the tooltip follows the pointer on the pet (no timer, no extra input region)" || fail "$n: the progress pips have their own tick or input region"
   [[ "$(grep -c 'Timer {' "$PET")" == 8 && "$(grep -c 'Timer {' <(sed -n '/PetPrivateMenu {/,/An egg until it hatches/p' "$PET"))" == 0 ]] && pass "$n: still eight pet timers (the menu and the pips add none)" || fail "$n: the pet's timer count changed"
   [[ "$(grep -E '"friday", *"ask"' "$PET" | grep -vcE '^ *//')" == 2 ]] && pass "$n: an ask still starts in two places only (the menu and the pips add none)" || fail "$n: an unexpected ask route in FridayPet.qml"
   grep -qF 'privMenu.visible ? privMenu : progress.parcelItem.visible ? progress.parcelItem : hit' "$PET" && grep -qF 'Region { item: pet.maskDen }' "$WIN" && pass "$n: the menu and the parcel take the pointer in the den's slot (no host change)" || fail "$n: the menu or the parcel is not in the input region"
@@ -1274,6 +1274,172 @@ if command -v qmllint >/dev/null 2>&1; then
   expect "qmllint is clean on the link's PetAskBox.qml, PetRingCard.qml and FridayFeatures.qml (pet-bubble)" qmllint -I /usr/lib/qt6/qml "$PAB" "$PRC" "$FF"
 else skip "qmllint of the ask box (not installed)"; fi
 grep -qF 'pet-bubble now works in all three looks' "$REPO_ROOT/docs/USING.md" && grep -qF 'pet-bubble' "$MQS/../FRIDAY-CHANGES.txt" && grep -qF 'pet-bubble' "$PQS/../FRIDAY-CHANGES.txt" && pass "USING.md and both FRIDAY-CHANGES.txt files say the typed ask and the held talk work in the Material and Pop pets" || fail "the docs or a FRIDAY-CHANGES.txt do not mention the Material and Pop pets' pet-bubble"
+
+# The pets of Material and Pop live like FRIDAY Shell's (switch: pet-living): the link's PetLiving (the sheet table, the
+# stage) and PetScarf (the drawing), and one behaviour block in each FridayPet.qml, the same text in both.
+echo "The pets of Material and Pop grow up and live (pet-living)"
+PLV="$REPO_ROOT/packaging/linux/friday-link/PetLiving.qml"; PSC="$REPO_ROOT/packaging/linux/friday-link/PetScarf.qml"
+same=1
+for f in PetLiving.qml PetScarf.qml FridayFeatures.qml; do
+  for d in "$REPO_ROOT/packaging/linux/shell/link" "$MQS/modules/friday/link" "$PQS/modules/friday/link"; do
+    cmp -s "$REPO_ROOT/packaging/linux/friday-link/$f" "$d/$f" || same=0
+  done
+done
+[[ $same == 1 ]] && pass "PetLiving, PetScarf and FridayFeatures are the same file in the link and in FRIDAY Shell's, Material's and Pop's copies" || fail "a copy of PetLiving.qml, PetScarf.qml or FridayFeatures.qml differs from friday-link/ (bash packaging/linux/friday-link/sync.sh)"
+bash "$REPO_ROOT/packaging/linux/friday-link/sync.sh" --check >/dev/null 2>&1 && pass "friday-link/sync.sh --check passes (pet-living)" || fail "friday-link/sync.sh --check fails (pet-living)"
+grep -qF 'petLiving: petLivingFlag && on("pet-living")' "$FF" && grep -qF '/friday/pet-living' "$FF" && pass "the link's FridayFeatures reads pet-living's flag file and the switch (off by default; no new switch)" || fail "the link does not read pet-living"
+[[ "$(grep -c 'Timer {' "$FF")" == 1 ]] && grep -qF 'livingFile.reload();' "$FF" && pass "the living flag rides FridayFeatures' one existing re-read timer (no new timer)" || fail "FridayFeatures has a new timer or does not re-read the living flag"
+if grep -qE '^import qs|Config\.|Theme\.' "$PLV" "$PSC"; then fail "PetLiving or PetScarf imports or reads a desktop's Config or theme"; else pass "PetLiving and PetScarf import no desktop's Config or theme"; fi
+if grep -v '^ *//' "$PLV" "$PSC" | grep -qE 'Timer|interval:|Animation|Behavior|FileView|Process|execDetached|MouseArea|layer\.enabled'; then fail "PetLiving or PetScarf has a timer, animation, file read, process, pointer area or texture"; else pass "PetLiving is plain data and PetScarf a plain still drawing (no timer, animation, file read, process or texture)"; fi
+# The geometry table, babyK, babyClosed and the scarf's drawing are FRIDAY Shell's, equal row for row.
+tbl=$(python3 -I - "$SHELL_PET" "$PLV" "$PSC" <<'PYEOF'
+import re, sys
+shell, plv, psc = (open(p).read() for p in sys.argv[1:4])
+bad = []
+row = r'"([a-z/]+)": \{ w: (\d+), h: (\d+), ox: (-?\d+), oy: (-?\d+) \}'
+a, b = re.findall(row, shell), re.findall(row, plv)
+if not a or a != b: bad.append("the sheet table differs")
+for pat in (r'readonly property \w+ babyK: ([0-9.]+)', r'readonly property \w+ babyClosed: (\d+)', r'readonly property var std: (\(\{[^)]*\}\))'):
+    x, y = re.findall(pat, shell), re.findall(pat, plv)
+    if not x or x != y: bad.append(pat.split(":")[0].split()[-1] + " differs")
+def lines(s):
+    s = s[s.index("Shape {"):]
+    return [l.strip() for l in s.splitlines() if l.strip() and not l.strip().startswith("//")]
+sa, sb = lines(shell[shell.index("id: scarfItem"):]), lines(psc)
+n = len(sb)
+if sa[:n] != sb: bad.append("the scarf's drawing differs")
+print("ok" if not bad else "; ".join(bad))
+PYEOF
+)
+[[ "$tbl" == ok ]] && pass "the sheet table, the standard cell, babyK, babyClosed and the scarf's drawing are FRIDAY Shell's, equal" || fail "living data differs from FRIDAY Shell's: $tbl"
+sheets=$(python3 -I - "$PLV" "$PETS" <<'PYEOF'
+import re, struct, sys
+src, d = sys.argv[1], sys.argv[2]
+rows = re.findall(r'"([a-z/]+)": \{ w: (\d+), h: (\d+), ox: (-?\d+), oy: (-?\d+) \}', open(src).read())
+want = {"walk", "dance", "stretch", "play", "sleep", "baby/idle"}
+bad = [] if {r[0] for r in rows} == want else ["table lists " + ",".join(sorted(r[0] for r in rows))]
+for name, w, h, _, _ in rows:
+    try:
+        wh = struct.unpack(">II", open(f"{d}/{name}.png", "rb").read(24)[16:24])
+    except OSError:
+        bad.append(name + " missing"); continue
+    if wh != (8 * int(w), 6 * int(h)): bad.append(f"{name} is {wh[0]}x{wh[1]}, table says {8*int(w)}x{6*int(h)}")
+for extra in ("idle", "think", "happy"):
+    try: open(f"{d}/{extra}.png", "rb").close()
+    except OSError: bad.append(extra + " missing")
+print("ok" if not bad else "; ".join(bad))
+PYEOF
+)
+[[ "$sheets" == ok ]] && pass "every sheet the link's table names (and idle, think, happy) exists in the shell's pets/cookie folder, 8x6 cells of the size the table says" || fail "living sheets: $sheets"
+# No picture is added to either look: the sheets are read from the shell's pets folder (the package and the ISO are size-limited).
+newbmp=$(find "$MQS/modules/friday" "$PQS/modules/friday" "$REPO_ROOT/packaging/linux/friday-link" -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' -o -iname '*.gif' -o -iname '*.svg' \) | head -3)
+[[ -z "$newbmp" ]] && pass "no bitmap is added to Material's or Pop's friday folders or the link" || fail "a picture sits in a look's friday folder or the link: $newbmp"
+dupes=$(python3 -I - "$PETS" "$MQS" "$PQS" <<'PYEOF'
+import hashlib, os, sys
+pets, *looks = sys.argv[1:]
+def h(p): return hashlib.sha256(open(p, "rb").read()).hexdigest()
+ours = {h(os.path.join(r, f)) for r, _, fs in os.walk(pets) for f in fs if f.endswith(".png")}
+bad = []
+for look in looks:
+    for r, _, fs in os.walk(look):
+        for f in fs:
+            if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) and h(os.path.join(r, f)) in ours: bad.append(os.path.join(r, f))
+print("ok" if not bad else "; ".join(bad[:3]))
+PYEOF
+)
+[[ "$dupes" == ok ]] && pass "no copy of one of Cookie's sheets sits in Material's or Pop's tree" || fail "a duplicated Cookie sheet: $dupes"
+grep -qF 'readonly property string builtInDir: "file://" + shareDir + "/shell/pets/"' "$MQS/modules/friday/FridayPetPick.qml" && grep -qF 'readonly property string builtInDir: "file://" + shareDir + "/shell/pets/"' "$PQS/modules/friday/FridayPetPick.qml" && pass "both looks read the pets' sheets from the shell's pets/ folder" || fail "a look does not read the sheets from the shell's pets/ folder"
+for look in "Material:$MQS" "Pop:$PQS"; do
+  n=${look%%:*}; d=${look#*:}; PET="$d/modules/friday/FridayPet.qml"; WIN="$d/modules/friday/FridayPetWindow.qml"
+  blk=$(sed -n '/pet-living -* begin/,/pet-living -* end/p' "$PET")
+  nb=$(grep -v '^ *//' <<<"$blk")
+  [[ -n "$blk" && "$(grep -c 'pet-living -* begin' "$PET")" == 1 && "$(grep -c 'pet-living -* end' "$PET")" == 1 ]] && pass "$n: the pet has one living block" || fail "$n: the pet's living block is missing or doubled"
+  grep -qF 'readonly property bool lively: pet.lives && FridayFeatures.petLiving && !pet.custom && pet.species === "cookie"' "$PET" && pass "$n: living needs pet-life, the pet-living switch (through FridayFeatures) and is Cookie only" || fail "$n: living is not gated on pet-life, pet-living and Cookie"
+  [[ "$(grep -c 'Timer {' "$PET")" == 8 && "$(grep -c 'Timer {' <<<"$nb")" == 0 && "$(grep -c 'FileView' <<<"$nb")" == 0 && "$(grep -c 'Process {' <<<"$nb")" == 1 ]] && pass "$n: still eight pet timers; the living block adds none, no file read and one Process (the engine's act)" || fail "$n: the pet's timer count changed or the living block polls"
+  [[ "$(grep -c 'onTriggered: pet.tick()' "$PET")" == 1 && "$(grep -cE '^ *(running|enabled):.*(lively|asleep|walk)' "$PET")" == 0 ]] && pass "$n: the one 45 s idle tick calls tick(); nothing runs on living state (no new running binding)" || fail "$n: the idle tick or a running binding changed"
+  grep -qF 'actCmd.command = ["friday-ctl", "pet", "act"].concat(pet.canWalk ? ["walk"] : []);' "$PET" && grep -qF 'actCmd.command = ["friday-ctl", "pet", "act"].concat(pet.canWalk ? ["walk"] : [])' "$SHELL_PET" && [[ "$(grep -c '"act"' "$PET")" == 1 ]] && pass "$n: activities are rolled by the engine (friday-ctl pet act), as in Shell, on the idle tick only" || fail "$n: the activity roll differs from Shell's or runs elsewhere"
+  t=$(sed -n '/function tick() {/,/^  }/p' "$PET")
+  [[ "$t" == *'if (!pet.lively) { pet.move = "idle"; return; }'* && "$t" == *'progress.tick();'* && "$t" == *'if (!pet.stirs) return;'* && "$t" == *'if (pet.baby) { pet.move = "idle"; return; }'* ]] && pass "$n: with the switch off the idle tick is exactly the old one (progress tick, a breath); a living pet that must not stir does nothing" || fail "$n: the idle tick changed for a pet that is not living or ignores a stop"
+  ok=1
+  for w in 'readonly property bool stirs: pet.lively && pet.calm && !Friday.panicked && !pet.cardOpen && !pet.denOpen' 'readonly property bool calm: pet.present && !pet.priv && !approvalCard.holding && !stillMonitor.isIdle'; do
+    grep -qF -- "$w" "$PET" || { ok=0; echo "  missing: $w"; }
+  done
+  [[ $ok == 1 ]] && pass "$n: it stirs only when not private, hidden, full screen, idle, panicked, holding an approval, or with a card or the den open" || fail "$n: the rule for when it may move lost a condition"
+  grep -qF 'onStirsChanged: if (!pet.stirs && pet.lively && pet.move !== "" && pet.move !== "think") pet.move = ""' "$PET" && pass "$n: a card opening, private mode, panic or hiding stops a move that is playing" || fail "$n: a move can outlive the pet being told to keep still"
+  w=$(grep -A1 'readonly property bool canWalk:' "$PET" | tr -d '\n')
+  if [[ "$w" == *'FridayTheme.motion'* && "$w" == *'!Friday.working'* && "$w" == *'!tap.containsMouse'* && "$w" == *'pet.line === ""'* && "$w" == *'!pet.asleep'* && "$w" == *'!pet.denOpen'* && "$w" == *'!pet.cardOpen'* ]]; then pass "$n: a walk needs motion, no work, no pointer on the pet, no bubble, no card or den and an awake pet"; else fail "$n: canWalk lost a guard"; fi
+  dd=$(sed -n '/function doAct(m) {/,/^  }/p' "$PET")
+  [[ "$dd" == *'!pet.stirs'* && "$dd" == *'Friday.working'* && "$dd" == *'!FridayTheme.motion'* && "$dd" == *'pet.asleep'* ]] && pass "$n: private, panic, hidden, a card, a held approval, work and reduced motion all win over an activity" || fail "$n: doAct lost a guard"
+  nn=$(sed -n '/function nap() {/,/^  }/p' "$PET")
+  [[ "$nn" == *'!pet.present'* && "$nn" == *'pet.priv'* && "$nn" == *'approvalCard.holding'* && "$nn" == *'Friday.working'* ]] && pass "$n: it does not doze while hidden, private, holding an approval or working" || fail "$n: nap lost a guard"
+  rr=$(sed -n '/function rouse(quiet) {/,/^  }/p' "$PET")
+  [[ "$rr" == *'!FridayTheme.motion'* && "$rr" == *'pet.priv'* && "$rr" == *'Friday.panicked'* && "$rr" == *'pet.cardOpen'* && "$rr" == *'living.tricks.includes("stretch")'* ]] && pass "$n: waking stretches only a teen that has learned it, and not with reduced motion, private, panic, hidden, a card or a held approval" || fail "$n: rouse lost a guard"
+  grep -qF 'function onContainsMouseChanged() { if (tap.containsMouse && pet.move === "walk") pet.move = ""; }' "$PET" && grep -qF 'function onContainsMouseChanged() { if (tap.containsMouse && pet.move === "walk") pet.move = ""; }' "$SHELL_PET" && pass "$n: the pointer arriving stops a walk (Shell's line)" || fail "$n: a walk does not stop for the pointer"
+  grep -qF 'onMoveChanged: { frame = 0; if (move !== "walk") walkAnim.stop(); }' "$PET" && grep -qF 'bubbleHide.stop(); visitEnd.stop(); walkAnim.stop(); }' "$PET" && pass "$n: a walk stops with its move and when the pet turns private" || fail "$n: a walk can outlive its move"
+  grep -qF 'if (isIdle) pet.nap();' "$PET" && grep -qF 'else { pet.rouse(false); pet.life(["wake"]); }' "$PET" && pass "$n: it dozes off when the idle monitor says you are away and wakes when you are back (as Shell)" || fail "$n: the idle monitor does not put it to sleep and wake it"
+  [[ "$(grep -c 'living.read(j.life);' "$PET")" == 1 ]] && grep -qF 'pet.life(["touch", pet.lively ? "cheer" : "ask"])' "$PET" && pass "$n: the stage, tricks and scarf are read from the life answer the pet already asks for (no poll), and a cheer can be a dance" || fail "$n: the stage is not read from the engine's answer"
+  # What a person reads and the numbers are FRIDAY Shell's: every one is in both files.
+  ok=1
+  for w in 'h >= 23 || h < 7 || pet.mood === "sleepy"' 'pet.awakeUntil = Date.now() + 1800000;' 'walkAnim.duration = (pet.frames - 1) * Math.round(12500 / pet.tempo);' 'readonly property real walkMax: 130' 'easing.type: Easing.InOutSine' 'pet.move = (!pet.baby && ' 'if (pet.asleep) { pet.move = pet.baby ? "idle" : "sleep"; return; }' 'const left = pet.walkX < 1;' "[\"walk\", \"dance\", \"stretch\", \"play\", \"sleep\"]"; do
+    if [[ "$w" == '["walk"'* ]]; then continue; fi
+    grep -qF -- "$w" "$SHELL_PET" && grep -qF -- "$w" "$PET" || { ok=0; echo "  differs from Shell: $w"; }
+  done
+  [[ $ok == 1 ]] && pass "$n: the night hours, the half hour awake, the walk's length and reach, easing and sleeping rules are FRIDAY Shell's" || fail "$n: a living rule differs from FRIDAY Shell's"
+  # Placement: the drawn pet derives from hit; nothing else offsets it (the flinch bug), and a walk moves `hit` by walkX alone.
+  pp=$(python3 -I - "$PET" <<'PYEOF'
+import re, sys
+s = open(sys.argv[1]).read()
+bad = []
+for m in re.finditer(r'target: *(body|hit|scarfItem)\b[^\n]*', s):
+    blk = s[m.start():m.start() + 200].split('\n')[0]
+    if re.search(r'property: *"(x|y)"', blk): bad.append("an animation writes " + m.group(1) + " x/y")
+if re.search(r'Behavior on (x|y)\b', s): bad.append("a Behavior on x or y")
+if re.search(r'\b(body|hit|scarfItem)\.(x|y) *=[^=]', s): bad.append("a script assigns x/y")
+for name in ("body", "scarfItem"):
+    m = re.search(r'id: ' + name + r'\n(.*?)\n  \}', s, re.S)
+    xs = re.findall(r'^    x: (.*)$', m.group(1), re.M) if m else []
+    if len(xs) != 1 or not xs[0].startswith("hit.x + ") or not xs[0].endswith("+ pet.shakeX"): bad.append(name + ".x is not hit.x + sheet table + pet.shakeX")
+m = re.search(r'id: body\n(.*?)\n  \}', s, re.S)
+ys = re.findall(r'^    y: (.*)$', m.group(1), re.M) if m else []
+if ys != ["hit.y + pet.g.oy * pet.k"]: bad.append("body.y is not hit.y + the sheet table")
+m = re.search(r'id: hit\n(.*?)\n  \}', s, re.S)
+if not m or "rightMargin: pet.insetRight + pet.padR + pet.walkX; bottomMargin: pet.insetBottom + pet.padB" not in m.group(1): bad.append("hit is not placed by the inset, padR and walkX")
+print("ok" if not bad else "; ".join(bad))
+PYEOF
+)
+  [[ "$pp" == ok ]] && pass "$n: body and scarf x/y derive only from hit, the sheet table and the shake offset; hit moves by walkX alone; no animation or script writes them" || fail "$n: the drawn pet can leave its click area: $pp"
+  grep -qF 'NumberAnimation { target: pet; property: "shakeX"; to: -6;' "$PET" && ! grep -qE 'target: body; property: "x"' "$PET" && pass "$n: the flinch moves only the shake offset (it left the pet at the window's edge before)" || fail "$n: the flinch moves the body itself"
+  # The window: only the pet's own window needs the room; the whole-screen corner window does not (and ScreenCorners.qml is untouched).
+  [[ "$(grep -c 'boxed: true' "$WIN")" == 1 && "$(grep -c 'margins.right: pet.winRight' "$WIN")" == 1 && "$(grep -c 'margins.bottom: pet.winBottom' "$WIN")" == 1 && "$(grep -c 'implicitWidth: pet.boxWidth' "$WIN")" == 1 ]] && pass "$n: the pet's own window grows by the walk room and the sprite padding while it lives, and shifts out by the same" || fail "$n: the pet's window does not make room for the living pet"
+  grep -qF 'readonly property real boxWidth: pet.walkRoom + pet.padR + (approvalCard.open' "$PET" && grep -qF 'readonly property real boxHeight: pet.padB + (approvalCard.open' "$PET" && pass "$n: the window's size adds walk room and padding to the card sizes (as Shell's does), the cards' own sizes unchanged" || fail "$n: the window size lost the walk room or padding"
+  grep -qF 'readonly property int walkRoom: pet.boxed && pet.lively ? pet.walkMax : 0' "$PET" && grep -qF 'readonly property int padR: pet.boxed && pet.lively ? 48 : 0' "$PET" && pass "$n: with the switch off (or not boxed) there is no extra room: the window and the pet are what they were" || fail "$n: the room is not tied to the switch"
+  # Drawing: one image per use, by sheet name, from the shell's folder; a mirrored pet reads the sheet backwards.
+  [[ "$(grep -c 'pet\.dir + pet\.sheet' "$PET")" == 2 && "$(grep -c 'pet\.dir +' "$PET")" == 2 ]] && grep -qF 'x: -(pet.flip ? 7 - pet.frame % 8 : pet.frame % 8) * pet.g.w * pet.k' "$PET" && grep -qF 'sourceClipRect: Qt.rect((pet.stillFrame % 8) * pet.g.w, Math.floor(pet.stillFrame / 8) * pet.g.h, pet.g.w, pet.g.h)' "$PET" && pass "$n: one still frame at rest and the whole sheet only for a move, both by sheet name (only the sheet in use is loaded)" || fail "$n: the pet loads more than the sheet in use"
+  [[ "$(grep -c 'PetScarf {' "$PET")" == 1 ]] && grep -qF 'visible: pet.wearsScarf && !pet.egg && !pet.hatchHold && !pet.priv && !pet.asleep && (pet.sheet === "idle" || pet.sheet === "think" || pet.sheet === "happy")' "$PET" && pass "$n: the scarf shows on a high-bond teen over the sitting poses only, never asleep, private, as an egg or on a baby" || fail "$n: the scarf's rule differs from Shell's"
+  grep -qF 'opacity: pet.priv ? 0.55 : askBox.talking ? 0.6 : Friday.mode === "offline" ? 0.55 : pet.baby && pet.asleep ? 0.6 : pet.mood === "sleepy" ? 0.8 : 1' "$PET" && grep -qF 'readonly property int stillFrame: pet.baby && (pet.asleep || pet.priv) ? living.babyClosed : pet.priv ? (pet.closedFrame[pet.species] || 0) : 0' "$PET" && pass "$n: a baby asleep or private shows its eyes-closed frame, dimmed like Shell's; private teens keep the closed idle frame" || fail "$n: the sleeping or private pose differs from Shell's"
+  dupd=$(python3 -I - "$PET" "$WIN" <<'PYEOF'
+import re, sys
+bad = []
+for f in sys.argv[1:]:
+    s = open(f).read()
+    for kind, rx in (("property", r"^ *(?:readonly )?property (?:[\w<>.]+) (\w+)(?::|$)"), ("function", r"^ *function (\w+)\("), ("id", r"^ *id: (\w+)$")):
+        names = re.findall(rx, s, re.M)
+        bad += [f"{f.rsplit('/', 1)[-1]}: {kind} {n}" for n in sorted({n for n in names if names.count(n) > 1})]
+print("ok" if not bad else "; ".join(bad))
+PYEOF
+)
+  [[ "$dupd" == ok ]] && pass "$n: no property, function or id is declared twice in the pet files (a merge once fused two and the whole shell failed to load)" || fail "$n: duplicate declarations: $dupd"
+  if command -v qmllint >/dev/null 2>&1; then
+    if qmllint "$PET" "$WIN" "$d/modules/friday/link/PetLiving.qml" "$d/modules/friday/link/PetScarf.qml" 2>&1 | grep -qiE 'syntax error'; then fail "$n: qmllint finds a syntax error in the pet files (pet-living)"; else pass "$n: qmllint: no syntax error in FridayPet.qml, FridayPetWindow.qml, PetLiving.qml and PetScarf.qml (pet-living)"; fi
+  fi
+done
+# The two behaviour blocks are one text.
+if diff -q <(sed -n '/pet-living -* begin/,/pet-living -* end/p' "$MQS/modules/friday/FridayPet.qml") <(sed -n '/pet-living -* begin/,/pet-living -* end/p' "$PQS/modules/friday/FridayPet.qml") >/dev/null; then pass "the living block is identical in Material's and Pop's FridayPet.qml"; else fail "the living blocks of Material's and Pop's FridayPet.qml differ"; fi
+[[ "$(grep -c 'boxed' "$MQS/modules/ii/screenCorners/ScreenCorners.qml")" == 0 ]] && pass "Material's corner window (the whole screen) is not touched: the pet walks inside it up to 130 px, and nothing is clipped" || fail "Material's ScreenCorners.qml was changed for the pet's walk"
+if command -v qmllint >/dev/null 2>&1; then
+  expect "qmllint is clean on the link's PetLiving.qml, PetScarf.qml and FridayFeatures.qml (pet-living)" qmllint -I /usr/lib/qt6/qml "$PLV" "$PSC" "$FF"
+else skip "qmllint of PetLiving and PetScarf (not installed)"; fi
+grep -qF 'pet-living now works in all three looks' "$REPO_ROOT/docs/USING.md" && grep -qF 'pet-living' "$MQS/../FRIDAY-CHANGES.txt" && grep -qF 'pet-living' "$PQS/../FRIDAY-CHANGES.txt" && pass "USING.md and both FRIDAY-CHANGES.txt files say the living pet works in the Material and Pop pets" || fail "the docs or a FRIDAY-CHANGES.txt do not mention the Material and Pop pets' pet-living"
 
 if grep -rqE 'MultiEffect' "$PQS/modules/friday" --include='*.qml'; then fail "Pop: a FRIDAY file uses MultiEffect (the pet's tint is a small shader)"; else pass "Pop: no FRIDAY file uses MultiEffect"; fi
 if grep -qE '^import qs\.(common|components|link)$' "$PQS"/modules/friday/*.qml; then fail "Pop: a FRIDAY file imports FRIDAY Shell's modules"; else pass "Pop: no FRIDAY file imports FRIDAY Shell's modules"; fi
