@@ -197,8 +197,18 @@ with pet-ring alone, as in Shell); the ring's Poke line shows only with pet-bubb
 drawn or started in private mode, after panic, while the pet is hidden or full screen, or while an approval is
 held; the box closes the other cards and they close it (one at a time), takes the pointer in the grown pet
 window's den slot, and the window takes keys while it is open. FridayPet.qml is the only Pop file that changed.
-Still missing from Pop's pet (FRIDAY Shell's has them): the living pet (baby, sleep, walks, evolve), and
-pet-agents' coding-agent count badge.
+The living pet (pet-living) is FRIDAY Material's too (its Step 15): Cookie as a baby and a teen (the stage comes from
+the `friday-ctl pet` answer the pet already asks for; no poll), sleeping at night, when you are away or tired,
+stretching when it wakes, playing, dancing and walking a short way now and then, and a scarf at a high bond, with
+FRIDAY Shell's sheets (read from the shell's pets/ folder: no picture is added), rules and words. The sheet table and
+the stage are the link's PetLiving, the scarf's drawing the link's PetScarf, and the behaviour is one block in
+FridayPet.qml, the same text as Material's (a static check keeps the two equal). It adds no timer. Pop's pet window
+grows by the walk's room (130 px to the left) and the sprite padding (48 px right, up to 16 px below) while the
+pet lives, and sits that much further out (about 30 px further from the corner, as in FRIDAY Shell); FridayPetWindow.qml
+changed for that (it sets `boxed` and takes the window margins from the pet). The pet stays still in private mode,
+after panic, while hidden or full screen, with reduced motion, with a card, the ask box or the den open, and while an
+approval is held. Still missing from Pop's pet (FRIDAY Shell's has them): pet-agents' coding-agent count badge and the
+`friday shell ipc pet preview` command.
 
 Not ported from FRIDAY Material's pet: its reaction to losing the network (this shell has no
 network singleton to watch). FridayPopWindow keeps the bottom cards (the tour) clear of the dock.
