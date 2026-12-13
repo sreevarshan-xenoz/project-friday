@@ -2975,13 +2975,21 @@ impl GoalRunner {
         // wrapper. The same configured adapter backs the evidence seam too, so
         // a test-pointed endpoint keeps every web action hermetic.
         let web_adapter = match &web_endpoint {
-            Some(endpoint) => WebAdapter::with_endpoint(endpoint.clone()),
+            // Only the hermetic test runner gets here: its stand-in server is on
+            // loopback, so a fetch may start there.
+            Some(endpoint) => {
+                WebAdapter::with_endpoint(endpoint.clone()).allowing_local_fetch_for_tests()
+            }
             None => WebAdapter::new(),
         };
-        executive.register_tool(Box::new(WebSearchCapabilityTool {
-            adapter: web_adapter.clone(),
-            gate: confirmation_gate.clone(),
-        }));
+        executive.register_tool(NothingOutInPrivate::boxed(
+            WebSearchCapabilityTool {
+                adapter: web_adapter.clone(),
+                gate: confirmation_gate.clone(),
+            },
+            "search the web",
+            &remember_private,
+        ));
         // The dedicated docs-search tool: the planner's direct goals carry the
         // `docs.search` custom id, and the registry resolves first-match.
         // Registered ahead of `evidence:docs` (which also advertises it) so a

@@ -205,7 +205,7 @@ async fn internal_redirect_is_refused_before_the_second_request() {
     .await;
 
     // Unscoped: internal destinations are denied unconditionally.
-    let adapter = WebAdapter::new();
+    let adapter = WebAdapter::new().allowing_local_fetch_for_tests();
     let res = adapter.execute(fetch(&server.url("/public"))).await;
 
     assert!(!res.success);
@@ -230,7 +230,7 @@ async fn internal_redirect_is_refused_before_the_second_request() {
     assert!(!err.contains(secret), "error leaked the secret: {err}");
 
     // Scoped: even a scope that grants the literal cannot open internal nets.
-    let adapter = WebAdapter::new();
+    let adapter = WebAdapter::new().allowing_local_fetch_for_tests();
     let mut req = fetch(&server.url("/public"));
     req.security_scope = Some(SecurityScope::new(&["127.0.0.1", "example.com"], &[]));
     let res = adapter.execute(req).await;
@@ -250,7 +250,7 @@ async fn out_of_scope_redirect_is_refused_before_contacting_the_target() {
     })
     .await;
 
-    let adapter = WebAdapter::new();
+    let adapter = WebAdapter::new().allowing_local_fetch_for_tests();
     let mut req = fetch(&server.url("/public"));
     req.security_scope = Some(SecurityScope::new(&["example.com"], &[]));
     let res = adapter.execute(req).await;
@@ -281,7 +281,7 @@ async fn relative_redirect_location_is_resolved_and_checked() {
     })
     .await;
 
-    let adapter = WebAdapter::new();
+    let adapter = WebAdapter::new().allowing_local_fetch_for_tests();
     let res = adapter.execute(fetch(&server.url("/public"))).await;
 
     assert!(!res.success);
@@ -304,7 +304,7 @@ async fn in_scope_redirect_passes_the_guard() {
     })
     .await;
 
-    let adapter = WebAdapter::new();
+    let adapter = WebAdapter::new().allowing_local_fetch_for_tests();
     let mut req = fetch(&server.url("/public"));
     req.security_scope = Some(SecurityScope::new(&["allowed.example"], &[]));
     let res = adapter.execute(req).await;
