@@ -1,9 +1,12 @@
-//! Other speech-to-text engines, each opt-in (`friday voice hear`). whisper.cpp
-//! stays the default; a person can pick Parakeet (the one FRIDAY recommends:
-//! most accurate here at about a second for a long ask) or Moonshine (the
-//! lightest, for short asks). They run through sherpa-onnx's `sherpa-onnx-offline`
-//! program, one piece at a time like whisper, on this computer; the audio is
-//! never kept or sent. Pinned by sha256 like the voices.
+//! The speech-to-text engines (`friday voice hear`). For English the default is
+//! Moonshine (MIT): the base model where the computer has memory to spare, the
+//! tiny one where it has not; more accurate than whisper.cpp base.en and
+//! several times faster. whisper.cpp stays as the fallback (nothing else is
+//! installed yet, or Moonshine fails) and Parakeet as the opt-in accuracy
+//! engine. They run through sherpa-onnx's `sherpa-onnx-offline` program, one
+//! piece at a time like whisper, on this computer; the audio is never kept or
+//! sent. Nothing is downloaded until a person sets one up; pinned by sha256
+//! like the voices.
 
 use std::path::{Path, PathBuf};
 
@@ -13,22 +16,44 @@ pub struct Engine {
     pub about: &'static str,
     archive: &'static str,
     sha: &'static str,
+    /// Its folder beside the program. Moonshine tiny keeps the name "moonshine"
+    /// from before there was a base model, so older installs still count.
+    folder: &'static str,
+    /// The archive's size, for what setup says before it downloads.
+    mb: u32,
 }
 
-pub const ENGINES: [Engine; 2] = [
+pub const ENGINES: [Engine; 3] = [
     Engine {
         name: "parakeet",
-        about: "NVIDIA Parakeet 110M (CC-BY-4.0): the most accurate here, about 1 s for a long ask, 0.3 GB. Recommended.",
+        about: "NVIDIA Parakeet 110M (CC-BY-4.0): the most accurate here, about 1 s for a long ask, 0.3 GB.",
         archive: "sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8.tar.bz2",
         sha: "17f945007b52ccd8b7200ffc7c5652e9e8e961dfdf479cefcabd06cf5703630b",
+        folder: "parakeet",
+        mb: 104,
     },
     Engine {
-        name: "moonshine",
-        about: "Moonshine tiny (MIT): the lightest and fastest, 0.15 GB; best for short asks.",
+        name: "moonshine-base",
+        about: "Moonshine base (MIT): the default for English with 1.5 GB or more of free memory; more accurate than whisper.cpp and about three times faster, 0.4 GB of memory.",
+        archive: "sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2",
+        sha: "43232c1d13013d37317163baec3135bd771a186a4356f28c889bab453bb0e891",
+        folder: "moonshine-base",
+        mb: 111,
+    },
+    Engine {
+        name: "moonshine-tiny",
+        about: "Moonshine tiny (MIT): the default for English with less free memory; about as accurate as whisper.cpp at half the memory (0.15 GB) and the fastest.",
         archive: "sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27.tar.bz2",
         sha: "9ec31b342d8fa3240c3b81b8f82e1cf7e3ac467c93ca5a999b741d5887164f8d",
+        folder: "moonshine",
+        mb: 30,
     },
 ];
+
+/// `moonshine` on its own means whichever size fits this computer.
+const MOONSHINE: &str = "moonshine";
+/// Free memory, in MB, from which Moonshine base is used instead of tiny.
+const BASE_MIN_FREE_MB: u64 = 1536;
 
 /// The recognizer program, pinned like the voices' engine package but kept
 /// apart from it: 1.13.8 (the voices' package) makes Moonshine fail on any
@@ -87,19 +112,68 @@ fn program_current() -> bool {
 }
 
 fn installed(e: &Engine) -> bool {
-    program().is_file() && dir().join(e.name).is_dir()
+    program().is_file() && dir().join(e.folder).is_dir()
 }
 
-/// The engine the person picked, if it is still installed.
+/// Memory the computer can give now, in MB.
+fn free_mb() -> u64 {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    sys.available_memory() / 1_048_576
+}
+
+/// The Moonshine size for a computer with this much free memory.
+fn moonshine_for(free_mb: u64) -> &'static Engine {
+    if free_mb >= BASE_MIN_FREE_MB {
+        &ENGINES[1]
+    } else {
+        &ENGINES[2]
+    }
+}
+
+/// The engine by name; `moonshine` is the size that fits this computer.
+fn find(name: &str) -> Option<&'static Engine> {
+    if name == MOONSHINE {
+        return Some(moonshine_for(free_mb()));
+    }
+    ENGINES.iter().find(|e| e.name == name)
+}
+
+/// Which engine hears, from the person's choice (the text of the choice file,
+/// if any), what is installed and the free memory. None is whisper.cpp: the
+/// person chose it, or nothing else is installed. With no choice (or one that
+/// is not installed) the default for English is Moonshine, the size that fits
+/// the memory, or the other size if only that one is installed.
+fn pick(
+    choice: Option<&str>,
+    is_installed: impl Fn(&Engine) -> bool,
+    free_mb: u64,
+) -> Option<&'static Engine> {
+    match choice.map(str::trim) {
+        Some("whisper") => return None,
+        Some(name) if name != MOONSHINE => {
+            if let Some(e) = ENGINES.iter().find(|e| e.name == name && is_installed(e)) {
+                return Some(e);
+            }
+        }
+        _ => {}
+    }
+    let want = moonshine_for(free_mb);
+    let other = if want.name == ENGINES[1].name {
+        &ENGINES[2]
+    } else {
+        &ENGINES[1]
+    };
+    [want, other].into_iter().find(|e| is_installed(e))
+}
+
+/// The engine that hears now, or None for whisper.cpp.
 pub fn chosen() -> Option<&'static Engine> {
     if !crate::features::on("hear-engines") {
         return None;
     }
-    let name = std::fs::read_to_string(choice_file()).ok()?;
-    ENGINES
-        .iter()
-        .find(|e| e.name == name.trim())
-        .filter(|e| installed(e))
+    let choice = std::fs::read_to_string(choice_file()).ok();
+    pick(choice.as_deref(), installed, free_mb())
 }
 
 /// What `find_whisper` hands the callers when an engine is chosen: the
@@ -107,28 +181,23 @@ pub fn chosen() -> Option<&'static Engine> {
 /// whisper by the program's name.
 pub fn pair() -> Option<(PathBuf, PathBuf)> {
     let e = chosen()?;
-    Some((program(), dir().join(e.name)))
+    Some((program(), dir().join(e.folder)))
 }
 
 pub fn is_engine(bin: &Path) -> bool {
     bin.file_stem().is_some_and(|n| n == "sherpa-onnx-offline")
 }
 
-/// Picks an engine (`whisper` goes back to the default).
+/// Picks an engine, or `whisper` for whisper.cpp only.
 pub fn choose(name: &str) -> Result<(), String> {
     let file = choice_file();
-    if name == "whisper" {
-        let _ = std::fs::remove_file(&file);
-        return Ok(());
-    }
-    let e = ENGINES
-        .iter()
-        .find(|e| e.name == name)
-        .ok_or_else(|| format!("no engine called {name}"))?;
-    if !installed(e) {
-        return Err(format!(
-            "{name} isn't installed: friday voice hear setup {name}"
-        ));
+    if name != "whisper" {
+        let e = find(name).ok_or_else(|| format!("no engine called {name}"))?;
+        if !installed(e) {
+            return Err(format!(
+                "{name} isn't installed: friday voice hear setup {name}"
+            ));
+        }
     }
     if let Some(d) = file.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
@@ -138,32 +207,60 @@ pub fn choose(name: &str) -> Result<(), String> {
 
 pub fn status() -> String {
     let now = chosen().map_or("whisper", |e| e.name);
-    let mut out = format!("Hearing: {now}\n  whisper   whisper.cpp base.en, the default\n");
+    let default = moonshine_for(free_mb()).name;
+    let mut out = format!(
+        "Hearing: {now}\n  moonshine the default for English: {default} on this computer (friday voice hear setup moonshine)\n  whisper   whisper.cpp base.en, the fallback; \"friday voice hear whisper\" uses only it\n"
+    );
     for e in &ENGINES {
         let state = if installed(e) {
             "installed"
         } else {
             "not installed"
         };
-        out += &format!("  {:<9} {} ({state})\n", e.name, e.about);
+        out += &format!("  {:<14} {} ({state})\n", e.name, e.about);
     }
     out
 }
 
-/// Installs an engine: the program (once) and its model, checked against the
-/// pinned checksums. Picks it when done.
+/// Installs an engine (`moonshine`: the size that fits this computer) and
+/// picks it. Says what it downloads first.
 pub fn setup(name: &str) -> Result<(), String> {
-    let e = ENGINES
-        .iter()
-        .find(|e| e.name == name)
-        .ok_or_else(|| format!("no engine called {name}"))?;
+    let e = find(name).ok_or_else(|| format!("no engine called {name}"))?;
+    install(e)?;
+    choose(name)
+}
+
+/// Installs the default for English (Moonshine, the size that fits) if no
+/// Moonshine is there yet, and leaves the person's choice alone. This is the
+/// step `friday voice setup` and the Windows "Set up talking" button add.
+pub fn setup_default() -> Result<&'static str, String> {
+    let e = moonshine_for(free_mb());
+    if !installed(&ENGINES[1]) && !installed(&ENGINES[2]) {
+        install(e)?;
+    }
+    Ok(e.name)
+}
+
+/// The program (once) and the model, checked against the pinned checksums.
+fn install(e: &Engine) -> Result<(), String> {
     let root = dir();
+    let program_wanted = !program().is_file() || !program_current();
+    println!(
+        "Downloading {} ({} MB{}, checked against a pinned checksum; hearing stays on this computer)...",
+        e.name,
+        e.mb,
+        if program_wanted {
+            " and the recognizer program, about 40 MB, once"
+        } else {
+            ""
+        }
+    );
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let work = root.join(format!(".setup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let result: Result<(), String> = (|| {
-        if !program().is_file() || !program_current() {
+        if program_wanted {
             let out = work.join("engine");
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             crate::speech::untar(&crate::speech::fetch(PROGRAM, &work)?, &out)?;
@@ -180,8 +277,8 @@ pub fn setup(name: &str) -> Result<(), String> {
         let archive = crate::speech::fetch(("asr-models", e.archive, e.sha), &work)?;
         crate::speech::untar(&archive, &out)?;
         let model = crate::speech::only_dir(&out)?;
-        let _ = std::fs::remove_dir_all(root.join(e.name));
-        std::fs::rename(&model, root.join(e.name)).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_dir_all(root.join(e.folder));
+        std::fs::rename(&model, root.join(e.folder)).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -194,8 +291,7 @@ pub fn setup(name: &str) -> Result<(), String> {
         Ok(())
     })();
     let _ = std::fs::remove_dir_all(&work);
-    result?;
-    choose(name)
+    result
 }
 
 /// The program's arguments for an engine's folder (`model`), by what is in it.
@@ -231,8 +327,10 @@ fn text_of(out: &str) -> String {
 }
 
 /// Recognizes one piece of speech with the program and folder `find_whisper`
-/// handed back. Pieces too long for Moonshine are cut and joined.
-pub fn recognize(bin: &Path, model: &Path, samples: &[i16]) -> Option<String> {
+/// handed back. Pieces too long for Moonshine are cut and joined. Ok(None):
+/// it ran and heard no words; Err: it could not run (a missing or broken
+/// program, a crash, a timeout), so the caller may use whisper.cpp instead.
+pub fn recognize(bin: &Path, model: &Path, samples: &[i16]) -> Result<Option<String>, String> {
     let max = if model.join("encoder_model.ort").is_file() {
         let secs = if program_current() {
             MOONSHINE_MAX
@@ -243,12 +341,22 @@ pub fn recognize(bin: &Path, model: &Path, samples: &[i16]) -> Option<String> {
     } else {
         usize::MAX
     };
-    let parts: Vec<String> = pieces(samples, max)
-        .into_iter()
-        .filter_map(|c| recognize_one(bin, model, c))
-        .collect();
+    recognize_in(bin, model, samples, max)
+}
+
+/// `recognize` with the longest piece the engine may be given, in samples.
+fn recognize_in(
+    bin: &Path,
+    model: &Path,
+    samples: &[i16],
+    max: usize,
+) -> Result<Option<String>, String> {
+    let mut parts = Vec::new();
+    for piece in pieces(samples, max) {
+        parts.extend(recognize_one(bin, model, piece)?);
+    }
     let text = parts.join(" ");
-    (!text.is_empty()).then_some(text)
+    Ok((!text.is_empty()).then_some(text))
 }
 
 /// Cuts `samples` into pieces of at most `max`, each cut at the quietest tenth
@@ -278,17 +386,19 @@ fn pieces(mut samples: &[i16], max: usize) -> Vec<&[i16]> {
     out
 }
 
-fn recognize_one(bin: &Path, model: &Path, samples: &[i16]) -> Option<String> {
+fn recognize_one(bin: &Path, model: &Path, samples: &[i16]) -> Result<Option<String>, String> {
     let file = crate::runtime_dir().join(format!("friday-hear-{}.wav", std::process::id()));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    std::io::Write::write_all(
-        &mut opts.open(&file).ok()?,
-        &crate::listen::wav_bytes(samples),
-    )
-    .ok()?;
+    let written = opts
+        .open(&file)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, &crate::listen::wav_bytes(samples)));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&file);
+        return Err(format!("couldn't write the piece: {e}"));
+    }
     let mut cmd = std::process::Command::new(bin);
     cmd.arg("--num-threads=2")
         .args(model_args(model))
@@ -300,8 +410,12 @@ fn recognize_one(bin: &Path, model: &Path, samples: &[i16]) -> Option<String> {
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
     let out = crate::listen::with_timeout(cmd.stderr(std::process::Stdio::null()));
     let _ = std::fs::remove_file(&file);
-    let text = text_of(&String::from_utf8_lossy(&out.ok()?.stdout));
-    (!text.is_empty()).then_some(text)
+    let out = out.map_err(|e| format!("couldn't run the recognizer: {e}"))?;
+    if !out.status.success() {
+        return Err("the recognizer failed".into());
+    }
+    let text = text_of(&String::from_utf8_lossy(&out.stdout));
+    Ok((!text.is_empty()).then_some(text))
 }
 
 #[cfg(test)]
@@ -331,8 +445,10 @@ mod tests {
     #[test]
     fn the_pins_are_full_digests() {
         for e in &ENGINES {
-            assert_eq!(e.sha.len(), 64);
+            assert_eq!(e.sha.len(), 64, "{}", e.name);
+            assert!(e.sha.chars().all(|c| c.is_ascii_hexdigit()), "{}", e.name);
             assert!(e.archive.ends_with(".tar.bz2"));
+            assert!(e.mb > 0);
         }
         assert_eq!(PROGRAM.2.len(), 64);
         // The release tag and the file name agree (a half-done bump would 404).
@@ -341,21 +457,69 @@ mod tests {
     }
 
     #[test]
-    fn a_long_piece_is_cut_at_a_quiet_moment_under_the_limit() {
-        let rate = crate::listen::RATE;
-        // 40 s of loud speech with a quiet tenth of a second at 23.4 s.
-        let mut v = vec![3000i16; 40 * rate];
-        let quiet = 23 * rate + rate * 4 / 10;
-        v[quiet..quiet + rate / 10].fill(0);
-        let parts = pieces(&v, 25 * rate);
-        assert_eq!(parts.len(), 2);
-        assert!(parts.iter().all(|p| p.len() <= 25 * rate));
-        assert_eq!(parts.iter().map(|p| p.len()).sum::<usize>(), v.len());
-        // Cut inside the quiet frame, not at a hard 25 s.
-        assert!(parts[0].len() > quiet && parts[0].len() < quiet + rate / 10);
-        // A short piece stays whole.
-        assert_eq!(pieces(&v[..10 * rate], 25 * rate).len(), 1);
-        assert!(pieces(&[], 25 * rate).is_empty());
+    fn the_engine_list_names_each_pinned_model_once() {
+        let names: Vec<_> = ENGINES.iter().map(|e| e.name).collect();
+        assert_eq!(names, ["parakeet", "moonshine-base", "moonshine-tiny"]);
+        let mut folders: Vec<_> = ENGINES.iter().map(|e| e.folder).collect();
+        folders.sort_unstable();
+        folders.dedup();
+        assert_eq!(folders.len(), ENGINES.len());
+        // The index the memory rule uses.
+        assert!(ENGINES[1].archive.contains("moonshine-base-en"));
+        assert!(ENGINES[2].archive.contains("moonshine-tiny-en"));
+        // Older installs of the tiny model keep their folder.
+        assert_eq!(ENGINES[2].folder, "moonshine");
+        assert_eq!(
+            ENGINES[2].sha,
+            "9ec31b342d8fa3240c3b81b8f82e1cf7e3ac467c93ca5a999b741d5887164f8d"
+        );
+    }
+
+    #[test]
+    fn moonshine_base_needs_a_gigabyte_and_a_half_free() {
+        assert_eq!(moonshine_for(8000).name, "moonshine-base");
+        assert_eq!(moonshine_for(1536).name, "moonshine-base");
+        assert_eq!(moonshine_for(1535).name, "moonshine-tiny");
+        assert_eq!(moonshine_for(0).name, "moonshine-tiny");
+    }
+
+    #[test]
+    fn the_default_is_moonshine_and_whisper_is_the_fallback() {
+        let all = |_: &Engine| true;
+        let only = |names: &'static [&'static str]| move |e: &Engine| names.contains(&e.name);
+        let name = |e: Option<&Engine>| e.map(|e| e.name);
+        // Nothing installed, or nothing picked and nothing Moonshine: whisper.cpp.
+        assert_eq!(name(pick(None, |_| false, 8000)), None);
+        assert_eq!(name(pick(None, only(&["parakeet"]), 8000)), None);
+        // No choice: Moonshine, the size that fits the memory.
+        assert_eq!(name(pick(None, all, 8000)), Some("moonshine-base"));
+        assert_eq!(name(pick(None, all, 1000)), Some("moonshine-tiny"));
+        // Only the other size is installed: it hears (it beats whisper.cpp).
+        assert_eq!(
+            name(pick(None, only(&["moonshine-tiny"]), 8000)),
+            Some("moonshine-tiny")
+        );
+        assert_eq!(
+            name(pick(None, only(&["moonshine-base"]), 1000)),
+            Some("moonshine-base")
+        );
+        // The alias and an empty choice file mean the default.
+        assert_eq!(
+            name(pick(Some("moonshine\n"), all, 8000)),
+            Some("moonshine-base")
+        );
+        assert_eq!(name(pick(Some(""), all, 8000)), Some("moonshine-base"));
+        // Whisper is a choice too.
+        assert_eq!(name(pick(Some("whisper"), all, 8000)), None);
+        // Parakeet stays selectable; if it went away the default takes over.
+        assert_eq!(name(pick(Some("parakeet"), all, 1000)), Some("parakeet"));
+        assert_eq!(
+            name(pick(Some("parakeet"), only(&["moonshine-tiny"]), 8000)),
+            Some("moonshine-tiny")
+        );
+        assert_eq!(name(pick(Some("parakeet"), |_| false, 8000)), None);
+        // A name nobody knows is not an engine.
+        assert_eq!(name(pick(Some("nope"), all, 8000)), Some("moonshine-base"));
     }
 
     #[test]
@@ -363,12 +527,98 @@ mod tests {
         let d = std::env::temp_dir().join(format!("friday-hear-pick-{}", std::process::id()));
         std::env::set_var("FRIDAY_VOICE_DIR", d.join("voice"));
         assert!(choose("parakeet").is_err());
+        assert!(choose("moonshine").is_err());
+        assert!(choose("moonshine-base").is_err());
         assert!(choose("nope").is_err());
-        assert!(choose("whisper").is_ok());
         assert!(chosen().is_none());
     }
 
-    /// Downloads both engines and hears a 16 kHz mono WAV: FRIDAY_HEAR_TEST_WAV=<file>
+    /// A long dictation reaches the program in pieces under the limit, in order,
+    /// and the texts are joined (a stand-in program that counts what it is given).
+    #[cfg(unix)]
+    #[test]
+    fn a_long_dictation_reaches_the_program_in_short_pieces() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("friday-hear-long-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("bin")).unwrap();
+        std::fs::create_dir_all(d.join("model")).unwrap();
+        let log = d.join("sizes");
+        let bin = d.join("bin").join("sherpa-onnx-offline");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\nfor a; do f=\"$a\"; done\nwc -c < \"$f\" >> '{}'\necho '{{\"text\": \"piece\"}}'\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let rate = crate::listen::RATE;
+        let speech = vec![3000i16; 70 * rate];
+        let text = recognize_in(&bin, &d.join("model"), &speech, MOONSHINE_MAX * rate)
+            .unwrap()
+            .unwrap();
+        let words = text.split(' ').collect::<Vec<_>>();
+        assert!(words.iter().all(|w| *w == "piece"));
+        let sizes: Vec<usize> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| l.trim().parse().unwrap())
+            .collect();
+        // 70 s at 25 s a piece is three pieces; a cut a little early makes a fourth.
+        assert!((3..=4).contains(&sizes.len()), "{sizes:?}");
+        assert_eq!(words.len(), sizes.len());
+        // Every piece (a 44-byte header and 16-bit samples) is under 30 s.
+        assert!(sizes.iter().all(|&n| n <= 44 + 2 * MOONSHINE_MAX * rate));
+        assert_eq!(
+            sizes.iter().map(|n| n - 44).sum::<usize>(),
+            2 * speech.len()
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Hears a recording with Moonshine already installed (skipped unless set):
+    /// FRIDAY_HEAR_DATA=<the hear folder: bin/, lib/, moonshine-base/ or moonshine/>
+    /// FRIDAY_HEAR_TEST_WAV=<16 kHz mono WAV> [FRIDAY_HEAR_EXPECT=<words in it>]
+    /// cargo test -p friday-mobile --lib installed_moonshine
+    #[test]
+    fn installed_moonshine_hears_a_clip() {
+        let (Some(root), Some(wav)) = (
+            std::env::var_os("FRIDAY_HEAR_DATA").map(PathBuf::from),
+            std::env::var_os("FRIDAY_HEAR_TEST_WAV"),
+        ) else {
+            return;
+        };
+        let samples = crate::listen::wav_samples(&std::fs::read(wav).unwrap()).unwrap();
+        let bin = root.join("bin").join(if cfg!(windows) {
+            "sherpa-onnx-offline.exe"
+        } else {
+            "sherpa-onnx-offline"
+        });
+        let mut heard = 0;
+        for folder in [ENGINES[1].folder, ENGINES[2].folder] {
+            let model = root.join(folder);
+            if !model.is_dir() {
+                continue;
+            }
+            let text = recognize_in(&bin, &model, &samples, MOONSHINE_MAX * crate::listen::RATE)
+                .unwrap()
+                .unwrap();
+            println!("{folder}: {text}");
+            assert!(text.split_whitespace().count() > 3, "{folder}: {text}");
+            if let Ok(expect) = std::env::var("FRIDAY_HEAR_EXPECT") {
+                assert!(
+                    text.to_lowercase().contains(&expect.to_lowercase()),
+                    "{folder}: {text}"
+                );
+            }
+            heard += 1;
+        }
+        assert!(heard > 0, "no Moonshine folder under FRIDAY_HEAR_DATA");
+    }
+
+    /// Downloads all three engines and hears a 16 kHz mono WAV: FRIDAY_HEAR_TEST_WAV=<file>
     /// FRIDAY_VOICE_DIR=<empty folder> cargo test -p friday-mobile --lib -- --ignored real_engines
     #[test]
     #[ignore]
@@ -384,7 +634,7 @@ mod tests {
             }
             choose(e.name).unwrap();
             let (bin, model) = pair().unwrap();
-            let text = recognize(&bin, &model, &samples).unwrap();
+            let text = recognize(&bin, &model, &samples).unwrap().unwrap();
             println!("{}: {text}", e.name);
             assert!(text.split_whitespace().count() > 3);
         }

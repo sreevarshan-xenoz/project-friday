@@ -1315,14 +1315,19 @@ internal sealed partial class SettingsWindow : FluentWindow
         yield return Caption("Talk to FRIDAY");
         if (!Listening.Installed(paths))
         {
-            yield return Note($"Hold {key} and speak; let go and FRIDAY answers. Your speech becomes text on this PC (whisper.cpp) and only the text is asked, like a typed question. " +
-                "It downloads once (about 150 MB, checked against a fixed checksum). A tap still opens the ask box.");
+            yield return Note($"Hold {key} and speak; let go and FRIDAY answers. Your speech becomes text on this PC (Moonshine, with whisper.cpp as the fallback) and only the text is asked, like a typed question. " +
+                "It downloads once (about 300 MB, checked against fixed checksums). A tap still opens the ask box.");
             yield return Download("Set up talking", primary: true, setup: ["listen", "setup"]);
         }
         else
         {
             yield return Note($"Hold {key} and speak; let go and FRIDAY answers. A tap opens the ask box. " +
                 "Your speech becomes text on this PC and is never kept. Switch it off under Features (hold-to-talk).");
+            if (!Listening.HearingInstalled(paths))
+            {
+                yield return Note("Moonshine hears English more accurately and faster than whisper.cpp. It downloads once (about 150 MB, checked against fixed checksums) and whisper.cpp stays as the fallback.");
+                yield return Download("Set up Moonshine hearing", primary: false, setup: ["listen", "hear", "install"]);
+            }
             yield return Switch(
                 "Listen for \"Hey Friday\"",
                 "No key at all: say \"Hey Friday, what's the weather?\" (\"Hey Friday, keep listening\" for a conversation; \"Hey Friday, stop\" while it talks). " +

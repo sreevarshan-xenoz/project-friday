@@ -183,6 +183,7 @@ Autonomous Agent & Cognitive Loop:
                                    cloud covers what it can't (friday setup-ai local)
   friday face [status|setup|remove] Face unlock for the lock screen (Gaze)
   friday voice [status|setup|remove|preview on|off] Hold Super+Y and speak (speech to text on this computer)
+  friday voice hear [status|setup moonshine|parakeet|moonshine-base|moonshine-tiny|whisper]  What hears you: Moonshine by default once set up (English), Parakeet for accuracy, whisper.cpp as the fallback; each downloaded only when you ask
   friday voice speak [setup [linnet|phonon|pocket|tinyvoca|kokoro|kitten|supertonic]|on|off|voices|try [N]|voice N|status]
   friday voice wake [status|setup sherpa|on|off]  An optional small spotter in front of "hey Friday": less CPU in a talky room (opt-in, 37 MB)
   friday voice speakers [status|setup|on|off]  "Speaker 1, Speaker 2" in a call's notes; keeps a temporary recording until the notes are written (opt-in, 113 MB)
@@ -5665,7 +5666,9 @@ friday_voice() {
       ;;
     setup)
       echo "Voice: hold Super+Y, speak, let go. Speech becomes text on this computer;"
-      echo "only the text is asked, like a typed question. Needs whisper-cpp and a 142 MB model."
+      echo "only the text is asked, like a typed question. Needs whisper-cpp and a 142 MB model"
+      echo "(the fallback), then Moonshine, FRIDAY's default for English (30 to 111 MB by how much"
+      echo "memory is free, plus a 40 MB program; each file checked against a pinned checksum)."
       [ -n "$(friday_whisper)" ] || sudo pacman -S --needed --noconfirm whisper-cpp || return 1
       if [ ! -s "$model" ]; then
         mkdir -p "$(dirname "$model")"
@@ -5685,8 +5688,10 @@ friday_voice() {
           || { rm -f "$vad.part"; echo "(The speech detector didn't download; voice works without it.)"; }
         friday_egress_note voice huggingface.co "$(stat -c %s "$vad" 2>/dev/null || echo 0)" "setup command"
       fi
+      # The default for English; a failure leaves whisper.cpp hearing you.
+      friday-ctl listen hear install </dev/null || echo "(Moonshine didn't install; whisper.cpp hears you. Try again: friday voice hear setup moonshine)"
       echo "Voice is on. Hold Super+Y and speak."
-      echo "(More accurate hearing, on this computer too: friday voice hear)"
+      echo "(The most accurate hearing, on this computer too: friday voice hear setup parakeet)"
       ;;
     remove|off)
       rm -f "$model"; echo "Voice is off (whisper-cpp stays installed)."
@@ -5936,14 +5941,19 @@ friday_hold() {
       if [ "${2:-}" = "--type" ] && [ ! -e "$d/recording" ]; then date +%s%3N >"$d/lasttap"; fi
       rm -f "$d/pressed"
       if [ -e "$d/recording" ]; then
-        local i text
+        local i text rc
         for i in $(seq 10); do [ -s "$d/rec.pid" ] && break; sleep 0.05; done
         kill -TERM "$(cat "$d/rec.pid" 2>/dev/null)" 2>/dev/null || true
         for i in $(seq 20); do kill -0 "$(cat "$d/rec.pid" 2>/dev/null)" 2>/dev/null || break; sleep 0.05; done
         rm -f "$d/recording" "$d/rec.pid"
         text=""
-        friday_voice_silent "$d/rec.wav" || text=$("$(friday_whisper)" -m "$(friday_voice_model)" -f "$d/rec.wav" -nt -np 2>/dev/null \
-          | tr '\n' ' ' | sed -e 's/\[[^]]*\]//g' -e 's/  */ /g' -e 's/^ //' -e 's/ $//')
+        friday_voice_silent "$d/rec.wav" || {
+          # What friday voice hear picked (Moonshine by default once it is set up) hears it first;
+          # 0 text, 1 nothing caught. Any other exit (no engine installed yet, an older friday-ctl) leaves it to whisper.cpp.
+          text=$(friday-ctl listen file "$d/rec.wav" 2>/dev/null </dev/null) && rc=0 || rc=$?
+          [ "$rc" -le 1 ] || text=$("$(friday_whisper)" -m "$(friday_voice_model)" -f "$d/rec.wav" -nt -np 2>/dev/null \
+            | tr '\n' ' ' | sed -e 's/\[[^]]*\]//g' -e 's/  */ /g' -e 's/^ //' -e 's/ $//')
+        }
         rm -f "$d/rec.wav"
         if [ -z "${text//[[:space:]]/}" ]; then
           pill dismiss || true
@@ -8434,7 +8444,7 @@ wrap-up-question|The daily report ends with one question at most, taken from wha
 ledger|friday ledger lists what FRIDAY did without asking at autonomy act, and the morning brief says how many
 earned-trust|After 5 clean runs in a row of a kind of step that asks first (windows, apps, volume, new files), FRIDAY suggests once, quietly, to do that kind without asking; nothing changes without your yes, an undo or a failure drops it again, and spending, sending as you, deleting or overwriting and installing are never offered (friday autonomy classes lists them, reset clears them)
 trust-page|friday trust lists how often each kind of action ran without asking and how often you undid it over the last 30 days (read-only)
-hear-engines|Choose another speech-to-text engine than whisper (friday voice hear parakeet: the one FRIDAY recommends, or moonshine for short asks); each is downloaded only when you set it up, and whisper stays the default
+hear-engines|Choose what turns your speech into text: Moonshine hears English by default once it is set up (friday voice hear setup moonshine), Parakeet is the most accurate (friday voice hear setup parakeet) and whisper.cpp is the fallback (friday voice hear whisper); each is downloaded only when you set it up
 voice-conversation|Conversation mode: after a spoken answer FRIDAY listens twelve seconds with no chime and goes on until you say thanks or stay quiet (friday voice conversation on)
 tell-as-it-happens|At the do-and-tell level FRIDAY shows a short notice when it does something without asking (not on a call or in quiet; at most one every few seconds)
 guard|friday guard <command> --every 10m: when your own check (a build, a test) starts failing FRIDAY says so once and starts on it, doing only what can be undone; the command is yours, typed by you, and FRIDAY's models cannot add one

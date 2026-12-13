@@ -1820,6 +1820,13 @@ async fn main() -> std::process::ExitCode {
             )),
             Some("wake") => std::process::ExitCode::from(friday_mobile::listen::run_wake()),
             Some("hold") => std::process::ExitCode::from(friday_mobile::listen::run_hold()),
+            Some("file") => match raw.get(2) {
+                Some(path) => std::process::ExitCode::from(friday_mobile::listen::run_file(path)),
+                None => {
+                    eprintln!("usage: friday-ctl listen file <recording.wav>");
+                    std::process::ExitCode::from(2)
+                }
+            },
             Some("answer") => std::process::ExitCode::from(friday_mobile::listen::run_answer(
                 raw.iter()
                     .position(|a| a == "--wait")
@@ -1837,6 +1844,10 @@ async fn main() -> std::process::ExitCode {
                         .get(3)
                         .ok_or_else(|| "which engine? friday voice hear".to_string())
                         .and_then(|n| friday_mobile::hear::setup(n)),
+                    // The default for English, without changing the person's choice.
+                    Some("install") => friday_mobile::hear::setup_default().map(|name| {
+                        println!("Hearing: {name} installed (the default for English).")
+                    }),
                     Some(name) => friday_mobile::hear::choose(name),
                 };
                 match result {
@@ -1888,7 +1899,7 @@ async fn main() -> std::process::ExitCode {
             }
             _ => {
                 eprintln!(
-                    "usage: friday-ctl listen captions [--mic] [--record] | wake | hold | answer | barge | hear | prefilter | setup"
+                    "usage: friday-ctl listen captions [--mic] [--record] | wake | hold | file <wav> | answer | barge | hear | prefilter | setup"
                 );
                 std::process::ExitCode::from(2)
             }
