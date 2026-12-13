@@ -151,6 +151,23 @@ internal static partial class Native
         return GetForegroundWindow() == hWnd;
     }
 
+    // The desktop pet: a window that never takes focus or a taskbar button,
+    // and whether a full-screen app or a locked screen says it should hide.
+    public const int GWL_EXSTYLE = -20;
+    public const int WS_EX_NOACTIVATE = 0x08000000, WS_EX_TOOLWINDOW = 0x00000080;
+
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    public static partial int GetWindowLong(IntPtr hWnd, int nIndex);
+
+    [LibraryImport("user32.dll", EntryPoint = "SetWindowLongW")]
+    public static partial int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [LibraryImport("shell32.dll")]
+    private static partial int SHQueryUserNotificationState(out int state);
+
+    /// <summary>SHQueryUserNotificationState's answer; 5 (free to notify) when it can't say.</summary>
+    public static int NotificationState() => SHQueryUserNotificationState(out var state) == 0 ? state : 5;
+
     [StructLayout(LayoutKind.Sequential)]
     public struct KEYBDINPUT
     {

@@ -48,6 +48,20 @@ grep -qF 'terminalOnArgs: ["reflex", "on"]' "$RPAGE" && grep -qF 'terminalOnArgs
   && pass "the Reflexes page turns reflexes, goals and the digest on only in a terminal" || fail "the Reflexes page may turn a switch on without a terminal"
 grep -qF -- "Health & updates" "$REPO_ROOT/windows-tray/FridayTray/Fluent/SettingsWindow.xaml.cs" && pass "Windows has the Health & updates page" || fail "Windows lacks the Health & updates page"
 
+echo "the Windows desktop pet (switch desktop-pet)"
+WT="$REPO_ROOT/windows-tray/FridayTray"
+for sheet in idle think happy; do
+  if cmp -s "$WT/Fluent/Pets/cookie/$sheet.png" "$REPO_ROOT/packaging/linux/shell/pets/cookie/$sheet.png"; then pass "the Windows pet's $sheet sheet is FRIDAY Shell's Cookie sheet"; else fail "the Windows pet's $sheet sheet is missing or differs from packaging/linux/shell/pets/cookie/$sheet.png"; fi
+done
+contains "the tray exe carries the pet's sprites (so the MSI ships them)" "$(cat "$WT/FridayTray.csproj")" '<Resource Include="Fluent\Pets\cookie\*.png" />'
+contains "the pet window never takes focus" "$(cat "$WT/Fluent/PetWindow.cs")" 'Native.WS_EX_NOACTIVATE'
+contains "the pet window is not activated when shown" "$(cat "$WT/Fluent/PetWindow.cs")" 'ShowActivated = false'
+contains "the pet window has no taskbar entry" "$(cat "$WT/Fluent/PetWindow.cs")" 'ShowInTaskbar = false'
+if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$WT/PetHost.cs" "$WT/Fluent/PetWindow.cs"; then fail "the Windows pet adds a timer or polling loop (it must ride the tray's status timer)"; else pass "the Windows pet adds no timer or loop of its own"; fi
+contains "the tray's status timer drives the pet" "$(sed -n '/private void UpdateStatus/,/^    }/p' "$WT/TrayContext.cs")" '_pet.Refresh(state)'
+contains "the pet is in --screenshots" "$(cat "$WT/Screenshots.cs")" 'SamplePet'
+contains "Settings can turn the pet on (an opt-in switch)" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" 'or DesktopPet.SwitchName'
+
 echo "FRIDAY Shell text size goes through Theme"
 for f in desktop/Pet.qml desktop/WallpaperFade.qml components/Aura.qml; do
   if grep -nE 'duration: *[0-9]+ *[;}]|duration: *[0-9]+$' "$REPO_ROOT/packaging/linux/shell/$f" >/dev/null; then fail "$f has a bare numeric duration (use Theme.fast/medium/slow or N * Theme.speedScale)"; else pass "$f has no bare numeric duration"; fi
