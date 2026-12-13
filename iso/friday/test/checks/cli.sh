@@ -17,7 +17,7 @@ printf '%s\n' "\$*" >> "$LOG.argv"
 # The mail password arrives on stdin, never in the arguments.
 if [[ "\$1" == mail-connect ]]; then cat >"$LOG.stdin"; exit 0; fi
 if [[ "\$1" == caldav && ( "\$2" == connect || "\$2" == connect-oauth ) ]]; then cat >"$LOG.stdin"; exit 0; fi
-args=(); for a in "\$@"; do if [[ "\$a" == - ]]; then args+=("\$(cat)"); else args+=("\$a"); fi; done; set -- "\${args[@]}"
+args=(); for a in "\$@"; do if [[ "\$a" == - && "\$1" != egress-note ]]; then args+=("\$(cat)"); else args+=("\$a"); fi; done; set -- "\${args[@]}"
 # The quick transforms: nothing matches here (the real one is tested in Rust).
 if [[ "\$1" == transform ]]; then cat >/dev/null; exit 1; fi
 if [[ "\$1" == say ]]; then
