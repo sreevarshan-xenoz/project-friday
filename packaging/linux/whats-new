@@ -2,6 +2,16 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.28.0
+- Two new optional desktop looks, FRIDAY Material (a Material 3 desktop) and FRIDAY Pop, chosen with `friday look desktop material|pop` and switched back the same way; FRIDAY Shell stays the default. A third, for niri, is downloaded from its author onto your computer only if you ask (`friday look desktop suzuha`).
+- The desk pet got a life: Cookie grows from a baby to a teen, sleeps, walks and plays; you can drop a file, text or link on it and nothing is asked until you confirm; it holds a waiting approval (hold one second to say yes), shows a "!" when something fails and a small ring of quick actions, shows progress pips and a result parcel, and takes a typed question or a held press to talk. Most of these now work in Material and Pop too. All are off until you turn them on.
+- Modes: a saved workspace plus what may interrupt you, with focus, create, learn and care (friday mode).
+- A confidence gate (off by default) and a rule that the first payment to a new payee always asks.
+- Opt-in: a list of subscriptions your mail clearly states, a break reminder (a timer and nothing else), and Google and Microsoft calendars through your own OAuth client, read-only unless you say so.
+- Smarter memory: recall now matches by meaning as well as words.
+- Screen asks send a much smaller picture (about 200 KB instead of megabytes), so they answer faster.
+- Privacy: goal web fetches now go direct to the site first and the third-party gateway is an opt-in fallback (web-fetch-gateway); your login name, computer name and home folder stay out of what the model sees; docs/Security.md has one table of everything that leaves your computer.
+- Instant answers: ask for the time or date, play, pause or skip the music, or set the brightness, and FRIDAY does it at once without a model.
 ## 0.27.0
 - FRIDAY OS is fully standalone: its own Hyprland config, boot splash, binds, themes and system files.
 - A new default look: the aperture bar with a reply line, glass cards that unfold from it, a living ring that shows what FRIDAY is doing, and blade gauges for CPU and memory (Shift+click a workspace blade moves the window there).
