@@ -2715,7 +2715,7 @@ fn gateway_allowed(switch_on: bool, private_mode: bool) -> bool {
 /// `friday.env`, or the private flag in `state.json`). Both win over every
 /// grant, trust level and switch, so each outbound step asks this on every
 /// call. The text is what the step answers with.
-fn outbound_refusal_in(
+pub(crate) fn outbound_refusal_in(
     what: &str,
     runner_private: bool,
     state_dir: &std::path::Path,
@@ -3167,17 +3167,32 @@ impl GoalRunner {
         // <app>" goal (the model finds the program), so the fixed
         // name-to-program tool is registered only without it.
         let has_desktop = fabric.is_some() && crate::desktop_tool::enabled();
+        let mut desktop_tool: Option<Arc<dyn Tool>> = None;
         if let (Some(f), true) = (&fabric, has_desktop) {
-            executive.register_tool(Box::new(
-                crate::desktop_tool::DesktopControlTool::with_adapter(
+            let tool: Arc<dyn Tool> =
+                Arc::new(crate::desktop_tool::DesktopControlTool::with_adapter(
                     crate::desktop_tool::default_adapter(),
                     crate::model_jobs::for_job(f, "chores"),
                     confirmation_gate.clone(),
                     executive.abort_token(),
                     crate::desktop_tool::audit_dir(),
                     crate::desktop_tool::default_ui(),
-                ),
-            ));
+                ));
+            executive.register_tool(Box::new(crate::music::SharedTool(tool.clone())));
+            desktop_tool = Some(tool);
+        }
+        // Music in riff (the person's own player, over its local socket): plain
+        // music asks go there; with riff not running or the switch off, a pause
+        // or a skip goes to the desktop tool above as before. Real runs only:
+        // a hermetic runner never talks to a socket.
+        let has_music = fabric.is_some() && !cfg!(test);
+        if has_music {
+            executive.register_tool(Box::new(crate::music::MusicTool::new(
+                Arc::new(friday_actions::RiffAdapter::new()),
+                desktop_tool,
+                remember_private.clone(),
+                crate::desktop_tool::audit_dir(),
+            )));
         }
         if let Some(adapter) = windows {
             if !has_desktop {
@@ -3289,6 +3304,10 @@ impl GoalRunner {
         if has_desktop {
             world_state =
                 world_state.with_tool(Capability::Custom(crate::desktop_tool::CAPABILITY.into()));
+        }
+        if has_music {
+            world_state =
+                world_state.with_tool(Capability::Custom(crate::music::CAPABILITY.into()));
         }
         if has_system {
             world_state =
