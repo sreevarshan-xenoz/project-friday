@@ -1410,7 +1410,7 @@ PYEOF
   [[ "$pp" == ok ]] && pass "$n: body and scarf x/y derive only from hit, the sheet table and the shake offset; hit moves by walkX alone; no animation or script writes them" || fail "$n: the drawn pet can leave its click area: $pp"
   grep -qF 'NumberAnimation { target: pet; property: "shakeX"; to: -6;' "$PET" && ! grep -qE 'target: body; property: "x"' "$PET" && pass "$n: the flinch moves only the shake offset (it left the pet at the window's edge before)" || fail "$n: the flinch moves the body itself"
   # The window: only the pet's own window needs the room; the whole-screen corner window does not (and ScreenCorners.qml is untouched).
-  [[ "$(grep -c 'boxed: true' "$WIN")" == 1 && "$(grep -c 'margins.right: pet.winRight' "$WIN")" == 1 && "$(grep -c 'margins.bottom: pet.winBottom' "$WIN")" == 1 && "$(grep -c 'implicitWidth: pet.boxWidth' "$WIN")" == 1 ]] && pass "$n: the pet's own window grows by the walk room and the sprite padding while it lives, and shifts out by the same" || fail "$n: the pet's window does not make room for the living pet"
+  [[ "$(grep -c 'boxed: true' "$WIN")" == 1 && "$(grep -c 'margins.right: .*pet.winRight' "$WIN")" == 1 && "$(grep -c 'margins.bottom: .*pet.winBottom' "$WIN")" == 1 && "$(grep -c 'implicitWidth: pet.boxWidth' "$WIN")" == 1 ]] && pass "$n: the pet's own window grows by the walk room and the sprite padding while it lives, and shifts out by the same" || fail "$n: the pet's window does not make room for the living pet"
   grep -qF 'readonly property real boxWidth: pet.walkRoom + pet.padR + (approvalCard.open' "$PET" && grep -qF 'readonly property real boxHeight: pet.padB + (approvalCard.open' "$PET" && pass "$n: the window's size adds walk room and padding to the card sizes (as Shell's does), the cards' own sizes unchanged" || fail "$n: the window size lost the walk room or padding"
   grep -qF 'readonly property int walkRoom: pet.boxed && pet.lively ? pet.walkMax : 0' "$PET" && grep -qF 'readonly property int padR: pet.boxed && pet.lively ? 48 : 0' "$PET" && pass "$n: with the switch off (or not boxed) there is no extra room: the window and the pet are what they were" || fail "$n: the room is not tied to the switch"
   # Drawing: one image per use, by sheet name, from the shell's folder; a mirrored pet reads the sheet backwards.
@@ -1442,10 +1442,12 @@ else skip "qmllint of PetLiving and PetScarf (not installed)"; fi
 grep -qF 'pet-living now works in all three looks' "$REPO_ROOT/docs/USING.md" && grep -qF 'pet-living' "$MQS/../FRIDAY-CHANGES.txt" && grep -qF 'pet-living' "$PQS/../FRIDAY-CHANGES.txt" && pass "USING.md and both FRIDAY-CHANGES.txt files say the living pet works in the Material and Pop pets" || fail "the docs or a FRIDAY-CHANGES.txt do not mention the Material and Pop pets' pet-living"
 
 # Pop's pet at startup: the tint's layer is off on the software renderer (it draws no ShaderEffect, so the sprite
-# came up empty whenever the shell drew in software: a virtual machine's graphics or two crashes).
-echo "Pop's pet draws on the software renderer (no tint layer there)"
-PETQ="$PQS/modules/friday/FridayPet.qml"
+# came up empty whenever the shell drew in software: a virtual machine's graphics or two crashes), and the pet window's
+# margin follows the pet-living flag once the window is up (Quickshell drops a margin that changes before the first configure).
+echo "Pop's pet draws at startup (tint on the software renderer, margin with pet-living on at start)"
+PETQ="$PQS/modules/friday/FridayPet.qml"; PWQ="$PQS/modules/friday/FridayPetWindow.qml"
 [[ "$(grep -c 'layer.enabled:' "$PETQ")" == 1 ]] && grep -qF 'layer.enabled: FridayFeatures.on("pet-tint") && GraphicsInfo.api !== GraphicsInfo.Software && GraphicsInfo.api !== GraphicsInfo.Unknown' "$PETQ" && pass "Pop: the pet's tint layer is off on the software renderer (and until the window says which renderer it has)" || fail "Pop: the pet's tint layer is not guarded against the software renderer"
+[[ "$(grep -c 'margins\.' "$PWQ")" == 2 ]] && grep -qF 'margins.right: win.settled ? pet.winRight : pet.marginRight' "$PWQ" && grep -qF 'margins.bottom: win.settled ? pet.winBottom : pet.marginBottom' "$PWQ" && grep -qF 'Timer { running: true; interval: 500; onTriggered: win.settled = true }' "$PWQ" && pass "Pop: the pet window's margins follow the pet only once the window has been up (pet-living on at start)" || fail "Pop: the pet window's margins are not set after the window is up"
 if grep -rqE 'MultiEffect' "$PQS/modules/friday" --include='*.qml'; then fail "Pop: a FRIDAY file uses MultiEffect (the pet's tint is a small shader)"; else pass "Pop: no FRIDAY file uses MultiEffect"; fi
 if grep -qE '^import qs\.(common|components|link)$' "$PQS"/modules/friday/*.qml; then fail "Pop: a FRIDAY file imports FRIDAY Shell's modules"; else pass "Pop: no FRIDAY file imports FRIDAY Shell's modules"; fi
 # The wallpaper packs: pinned, checked, no picture in the repository.

@@ -209,7 +209,8 @@ changed for that (it sets `boxed` and takes the window margins from the pet). Th
 after panic, while hidden or full screen, with reduced motion, with a card, the ask box or the den open, and while an
 approval is held. Still missing from Pop's pet (FRIDAY Shell's has them): pet-agents' coding-agent count badge and the
 `friday shell ipc pet preview` command.
-The pet's tint layer is off on the software renderer (it draws no ShaderEffect: the sprite came up empty).
+The pet's tint layer is off on the software renderer (it draws no ShaderEffect: the sprite came up empty), and the pet
+window's margins follow the pet only once the window has been up half a second (pet-living on at start kept the old 13 px).
 
 Not ported from FRIDAY Material's pet: its reaction to losing the network (this shell has no
 network singleton to watch). FridayPopWindow keeps the bottom cards (the tour) clear of the dock.

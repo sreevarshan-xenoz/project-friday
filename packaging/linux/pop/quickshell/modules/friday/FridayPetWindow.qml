@@ -15,8 +15,13 @@ PanelWindow {
 
   screen: Quickshell.screens[0] ?? null
   anchors { bottom: true; right: true }
-  margins.right: pet.winRight
-  margins.bottom: pet.winBottom
+  // Quickshell drops a margin that changes between the window being made and the compositor's first
+  // configure, and the pet-living flag loads in that gap (the window then kept its old 13 px margin until
+  // the switch was toggled): the margin follows the pet's only once the window has been up a moment.
+  property bool settled: false
+  Timer { running: true; interval: 500; onTriggered: win.settled = true }
+  margins.right: win.settled ? pet.winRight : pet.marginRight
+  margins.bottom: win.settled ? pet.winBottom : pet.marginBottom
   implicitWidth: pet.boxWidth
   implicitHeight: pet.boxHeight
   mask: Region { item: pet.maskHit; Region { item: pet.maskBubble } Region { item: pet.maskDen } }
