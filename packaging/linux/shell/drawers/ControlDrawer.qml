@@ -3,7 +3,6 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Bluetooth
 import Quickshell.Services.Mpris
-import Quickshell.Widgets
 import qs.common
 import qs.components
 import qs.services
@@ -280,17 +279,12 @@ FocusScope {
           anchors.fill: parent
           anchors.margins: 10
           spacing: 12
-          ClippingRectangle {
+          RoundImage {
             implicitWidth: 44
             implicitHeight: 44
             radius: 8
             color: Theme.raised
-            Image {
-              anchors.fill: parent
-              source: root.player ? root.player.trackArtUrl : ""
-              fillMode: Image.PreserveAspectCrop
-              asynchronous: true
-            }
+            source: root.player ? root.player.trackArtUrl : ""
           }
           ColumnLayout {
             Layout.fillWidth: true

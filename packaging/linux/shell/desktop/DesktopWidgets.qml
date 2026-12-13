@@ -4,7 +4,6 @@ import QtQuick.Shapes
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
-import Quickshell.Widgets
 import qs.common
 import qs.components
 import qs.services
@@ -280,19 +279,13 @@ PanelWindow {
           implicitWidth: 72; implicitHeight: 72
           Rectangle { anchors.fill: parent; radius: Theme.sharp ? 2 : 16; color: Theme.overlay }
           Glyph { anchors.centerIn: parent; text: Icons.play; size: 26; color: Theme.faint; visible: art.status !== Image.Ready }
-          ClippingRectangle {
+          RoundImage {
+            id: art
             anchors.fill: parent
             radius: Theme.sharp ? 2 : 16
-            color: "transparent"
             visible: art.status === Image.Ready
-            Image {
-              id: art
-              anchors.fill: parent
-              source: mediaCard.player ? mediaCard.player.trackArtUrl : ""
-              fillMode: Image.PreserveAspectCrop
-              asynchronous: true
-              sourceSize: Qt.size(144, 144)
-            }
+            source: mediaCard.player ? mediaCard.player.trackArtUrl : ""
+            sourceSize: Qt.size(144, 144)
           }
         }
         ColumnLayout {
