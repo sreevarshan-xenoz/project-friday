@@ -819,6 +819,14 @@ fn capability_for_description(description: &str) -> Capability {
         return Capability::Custom("web.open".into());
     }
 
+    // 9a2. Music in the person's own player (riff): exactly one plain music
+    //     command ("pause the music", "play something calm", "what's
+    //     playing"). Anything longer, or about a video or a game, is not one
+    //     and goes on to desktop control as before.
+    if crate::music_ask::parse(&d).is_some() {
+        return Capability::Custom("music.control".into());
+    }
+
     // 9b. Control the desktop: windows, workspaces, volume, brightness, media
     //     and the power profile (FRIDAY OS). Only an instruction ("put it on
     //     workspace 2", "pause the music"), never a question about them.
@@ -1807,10 +1815,6 @@ mod tests {
             "set the volume to 30",
             "mute the sound",
             "turn the brightness down",
-            "pause the music",
-            "skip this song",
-            "please play the next track",
-            "can you pause the music",
             "click the save button in gedit",
             "press the play button",
             "type hello into the search field",
@@ -1819,7 +1823,6 @@ mod tests {
             "in nautilus, press the Search Everywhere switch",
             "in the settings app, turn on the dark mode switch",
             "press the Search Everywhere switch",
-            "what's playing",
             "go to desktop 2",
             "switch to the next virtual desktop",
             "how many virtual desktops do I have",
@@ -1859,6 +1862,54 @@ mod tests {
                 "'{goal}' should not be desktop control"
             );
         }
+    }
+
+    /// One plain music command goes to the music tool (riff), which hands a
+    /// pause or a skip to desktop control when riff isn't running; a longer
+    /// instruction, a video or a game does not.
+    #[test]
+    fn plain_music_commands_route_to_music_control() {
+        let planning = Planning::new();
+        let music = Capability::Custom("music.control".into());
+        for goal in [
+            "pause the music",
+            "skip this song",
+            "please play the next track",
+            "can you pause the music",
+            "what's playing",
+            "play something calm",
+            "play some jazz",
+            "turn it down",
+            "louder",
+            "previous song",
+            "queue blue in green",
+            "set the music volume to 30%",
+        ] {
+            assert_eq!(
+                planning.infer_capability(goal, &[]),
+                music,
+                "'{goal}' should be music control"
+            );
+        }
+        for goal in [
+            "play lofi on youtube",
+            "play chess with me",
+            "pause the music and open firefox",
+            "set the volume to 30",
+            "launch spotify",
+            "summarize this song review",
+        ] {
+            assert_ne!(
+                planning.infer_capability(goal, &[]),
+                music,
+                "'{goal}' should not be music control"
+            );
+        }
+        // The pause that rode along with a window move still reaches desktop control.
+        assert_eq!(
+            planning.infer_capability("put firefox on workspace 2 and pause the music", &[]),
+            Capability::Custom("desktop.control".into())
+        );
     }
 
     /// S4: file-target opens stay filesystem reads ("open the README.md"), and

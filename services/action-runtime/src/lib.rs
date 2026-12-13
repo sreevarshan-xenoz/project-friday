@@ -21,6 +21,9 @@ pub mod safe_git;
 
 pub use agent_driver::SkillAgentDriver;
 
+pub use adapters::riff::{
+    default_socket as riff_socket, risk_of as music_risk_of, VERBS as MUSIC_VERBS,
+};
 pub use adapters::sim::sim_registry;
 pub use adapters::{
     agent_for_site, browser_capability_specs, desktop_risk_of, hypr_signature,
@@ -31,8 +34,9 @@ pub use adapters::{
     DocumentId, DocumentMetadata, DocumentSource, ExpertProfile, ExpertRouter, FilesystemAdapter,
     GeminiAdapter, GenericWebAgent, GitAdapter, GrokAdapter, MeasuredOutcome, PerplexityAdapter,
     ProviderCapabilities, ProviderCapability, ProviderEntry, ProviderId, ProviderRegistry,
-    ProviderStats, ProviderTelemetry, ReasoningAdapter, ReasoningProvider, TerminalAdapter,
-    Transport, WebAdapter, WebAgent, WebAgentAdapter, WebAgentResponse, DESKTOP_VERBS,
+    ProviderStats, ProviderTelemetry, ReasoningAdapter, ReasoningProvider, RiffAdapter, RiffClient,
+    RiffError, TerminalAdapter, Transport, WebAdapter, WebAgent, WebAgentAdapter, WebAgentResponse,
+    DESKTOP_VERBS,
 };
 #[cfg(target_os = "linux")]
 pub use adapters::{

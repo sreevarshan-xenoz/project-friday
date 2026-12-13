@@ -1743,6 +1743,95 @@ fn say(args: &[String]) -> std::process::ExitCode {
     }
 }
 
+/// `friday-ctl riff <verb> [words]` (`friday music ...`): control riff, the
+/// person's music player, over its local socket. `riff ask <words>` is the
+/// instant-answers path: exit 3 when the words are not a music command, riff
+/// isn't running or the switch is off, so the caller goes on as before.
+async fn riff(args: &[String]) -> std::process::ExitCode {
+    use friday_mobile::music::{self, Cmd, Env, Outcome};
+    let state_dir = friday_mobile::desktop_tool::audit_dir().unwrap_or_default();
+    let config_dir = friday_mobile::features::config_dir();
+    let env = Env {
+        state_dir: &state_dir,
+        config_dir: &config_dir,
+        runner_private: false,
+        now: chrono::Utc::now().timestamp(),
+    };
+    let adapter = friday_actions::RiffAdapter::new();
+    let rest = args.get(1..).unwrap_or_default();
+    let words = rest.join(" ");
+    let cmd = match args.first().map(String::as_str) {
+        Some("status") => {
+            let line = if !friday_mobile::features::on(music::SWITCH) {
+                "riff: disabled (friday feature riff-control on)"
+            } else if friday_actions::RiffClient::new().running().await {
+                "riff: running"
+            } else {
+                "riff: not running"
+            };
+            println!("{line}");
+            return std::process::ExitCode::SUCCESS;
+        }
+        Some("ask") => {
+            let Some(cmd) = music::parse(&words) else {
+                return std::process::ExitCode::from(3);
+            };
+            return match music::run(&adapter, &env, &cmd).await {
+                // riff is up but has nothing loaded: a pause or a skip is for
+                // whichever other player has something.
+                Outcome::Failed(t)
+                    if t == "Nothing is playing."
+                        && cmd.another_player_can()
+                        && cmd != Cmd::Now =>
+                {
+                    std::process::ExitCode::from(3)
+                }
+                Outcome::Said(t) | Outcome::Failed(t) => {
+                    println!("{t}");
+                    std::process::ExitCode::SUCCESS
+                }
+                Outcome::NoRiff(_) | Outcome::Off => std::process::ExitCode::from(3),
+            };
+        }
+        Some("play") if words.is_empty() => Some(Cmd::Resume),
+        Some("play") => music::parse(&format!("play {words}")),
+        Some("queue") if !words.is_empty() => Some(Cmd::Queue(words.clone())),
+        Some("pause") => Some(Cmd::Pause),
+        Some("resume") => Some(Cmd::Resume),
+        Some("stop") => Some(Cmd::Stop),
+        Some("next") => Some(Cmd::Next),
+        Some("previous" | "prev") => Some(Cmd::Previous),
+        Some("now" | "now-playing") => Some(Cmd::Now),
+        Some("volume") => match words.trim() {
+            "up" => Some(Cmd::VolumeDelta(0.1)),
+            "down" => Some(Cmd::VolumeDelta(-0.1)),
+            v => v
+                .trim_end_matches('%')
+                .parse::<f64>()
+                .ok()
+                .filter(|n| (0.0..=100.0).contains(n))
+                .map(|n| Cmd::VolumeLevel(n / 100.0)),
+        },
+        _ => None,
+    };
+    let Some(cmd) = cmd else {
+        eprintln!(
+            "usage: friday music play <what>|pause|resume|stop|next|previous|volume up|down|<0-100>|now|queue <what>"
+        );
+        return std::process::ExitCode::from(2);
+    };
+    match music::run(&adapter, &env, &cmd).await {
+        Outcome::Said(t) => {
+            println!("{t}");
+            std::process::ExitCode::SUCCESS
+        }
+        other => {
+            eprintln!("{}", other.text());
+            std::process::ExitCode::from(1)
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
@@ -1763,6 +1852,9 @@ async fn main() -> std::process::ExitCode {
     }
     if raw.first().map(String::as_str) == Some("say") {
         return say(&raw[1..]);
+    }
+    if raw.first().map(String::as_str) == Some("riff") {
+        return riff(&raw[1..]).await;
     }
     // `friday-ctl voice-task <words>`: what the wake word does with "cancel
     // that", "no, I meant X" and "resume", typed instead. Exit 3: not a command

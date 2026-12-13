@@ -23,6 +23,7 @@ pub mod git;
 pub mod mcp;
 pub mod provider;
 pub mod reasoning;
+pub mod riff;
 pub mod sim;
 pub mod telemetry;
 pub mod terminal;
@@ -53,6 +54,7 @@ pub use reasoning::{
     ConfidenceTier, ConsultResult, ExpertRouter, LatencyTier, ReasoningAdapter, ReasoningProvider,
     ReasoningRequest, RoutingPolicy,
 };
+pub use riff::{RiffAdapter, RiffClient, RiffError};
 pub use telemetry::{MeasuredOutcome, ProviderStats, ProviderTelemetry};
 pub use terminal::TerminalAdapter;
 #[cfg(target_os = "linux")]

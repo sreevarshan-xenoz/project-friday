@@ -110,6 +110,7 @@ pub mod mcp_servers;
 pub mod meeting_speakers;
 pub mod memory_refusals;
 pub mod model_jobs;
+pub mod music;
 pub mod net_ladder;
 pub mod notes;
 pub mod notes_caps;

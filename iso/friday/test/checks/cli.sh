@@ -8,6 +8,8 @@ F="$REPO_ROOT/packaging/linux/friday"
 W="$WORK/cli"; S="$W/stub"; LOG="$W/calls.log"
 rm -rf "$W"; mkdir -p "$S" "$W/home"
 export HOME="$W/home" XDG_STATE_HOME="" XDG_CONFIG_HOME="" USER="${USER:-tester}" FRIDAY_WELCOME_DELAY=0
+# Never the real riff: a socket that does not exist, unless a check makes one.
+export RIFF_SOCKET="$W/no-riff.sock"
 : >"$LOG"
 
 cat >"$S/friday-ctl" <<EOF
@@ -25,6 +27,21 @@ if [[ "\$1" == say ]]; then
   if [[ "\$2" == "-" ]]; then text=\$(cat); else text="\${*:2}"; fi
   printf 'friday-ctl-say %s%s\n' "\${FRIDAY_SAY_SPEAKER:+[voice \$FRIDAY_SAY_SPEAKER] }" "\$text" >> "$LOG"
   exit "\${SAY_EXIT:-0}"
+fi
+# friday-ctl riff ask WORDS: exit 3 unless these are music words (or
+# RIFF_STUB_EXIT3 says riff has nothing); friday-ctl riff VERB: just logged. Its own
+# log prefix, so a model call stays easy to tell apart from it.
+if [[ "\$1" == riff ]]; then
+  printf 'riffctl %s\n' "\${*:2}" >> "$LOG"
+  if [[ "\$2" == ask ]]; then
+    [ -z "\$RIFF_STUB_EXIT3" ] || exit 3
+    case "\${*:3}" in
+      pause|next|previous|"what's playing"|louder|"play something calm"|"turn it down") echo "riff did: \${*:3}"; exit 0 ;;
+      *) exit 3 ;;
+    esac
+  fi
+  echo "riff verb: \${*:2}"
+  exit 0
 fi
 if [[ "\$1" == doc-text ]]; then
   printf 'friday-ctl-doc-text %s\n' "\${*:2}" >> "$LOG"
@@ -3669,6 +3686,55 @@ if grep -qx "playerctl pause" "$LOG"; then fail "paused with no player running";
 contains "media: no player running goes on to the model" "$(cat "$LOG")" "friday-ctl"
 : >"$LOG"; PATH="$NP" bash "$F" ask "pause" >/dev/null 2>&1; sleep 0.3
 contains "media: no playerctl installed goes on to the model" "$(cat "$LOG")" "friday-ctl"
+# riff, the music player: when its socket exists, music words go to it first
+# (friday-ctl riff ask); with no socket, or riff saying it can't, the checks
+# above are how it was (playerctl). Only a stub socket file and a stub friday-ctl.
+echo "local commands: riff first"
+RS="$W/riff.sock"; rm -f "$RS"
+python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$RS" </dev/null
+[ -S "$RS" ] || fail "the stub riff socket was not made"
+for q in "pause" "next" "previous" "what's playing" "louder" "play something calm" "turn it down"; do
+  RIFF_SOCKET="$RS" asked "$q"
+  if grep -qx "riffctl ask $q" "$LOG"; then pass "riff: \"$q\" goes to riff"; else fail "riff: \"$q\" did not go to riff: $(cat "$LOG")"; fi
+  if grep -qE "^(playerctl (play|pause|play-pause|next|previous|stop)$|friday-ctl)" "$LOG"; then fail "riff: \"$q\" also ran playerctl or the model"; fi
+done
+RIFF_SOCKET="$RS" asked "pause"
+contains "riff: its answer is the answer" "$(cat "$state/last-answer.md")" "riff did: pause"
+asked "pause"
+if grep -q "^riffctl" "$LOG"; then fail "riff: no socket, riff was still asked"; else pass "riff: no socket, riff is not asked"; fi
+grep -qx "playerctl pause" "$LOG" && pass "riff: not running, playerctl pauses as before" || fail "riff: not running, pause: $(cat "$LOG")"
+: >"$LOG"; RIFF_STUB_EXIT3=1 RIFF_SOCKET="$RS" bash "$F" ask "pause" >/dev/null 2>&1; sleep 0.3
+grep -qx "playerctl pause" "$LOG" && pass "riff: riff has nothing to do, playerctl pauses" || fail "riff: exit 3, pause: $(cat "$LOG")"
+RIFF_SOCKET="$RS" asked "what is the capital of France"
+contains "riff: words that are no music command go on to the model" "$(cat "$LOG")" "friday-ctl"
+bash "$F" feature riff-control off >/dev/null
+RIFF_SOCKET="$RS" asked "pause"
+if grep -q "^riffctl" "$LOG"; then fail "riff: switched off, riff was still asked"; else pass "riff: switched off, riff is not asked"; fi
+grep -qx "playerctl pause" "$LOG" && pass "riff: switched off, playerctl pauses as before" || fail "riff: off, pause: $(cat "$LOG")"
+contains "riff: the switch is listed off" "$(bash "$F" feature list)" "off  riff-control"
+bash "$F" feature riff-control on >/dev/null
+contains "riff: the switch is on by default" "$(bash "$F" feature riff-control status)" "riff-control: on"
+bash "$F" feature instant-answers off >/dev/null
+RIFF_SOCKET="$RS" asked "pause"
+if grep -q "^riffctl" "$LOG"; then fail "riff: instant answers off, riff was asked"; else pass "riff: instant answers off, it goes on to the model"; fi
+bash "$F" feature instant-answers on >/dev/null
+# friday music: straight to friday-ctl riff; no words means what's playing.
+: >"$LOG"; out=$(bash "$F" music pause)
+grep -qx "riffctl pause" "$LOG" && pass "friday music pause goes to friday-ctl riff" || fail "friday music pause: $(cat "$LOG")"
+contains "friday music prints its answer" "$out" "riff verb: pause"
+: >"$LOG"; bash "$F" music >/dev/null
+grep -qx "riffctl now" "$LOG" && pass "friday music alone asks what's playing" || fail "friday music alone: $(cat "$LOG")"
+: >"$LOG"; bash "$F" music play something calm >/dev/null
+grep -qx "riffctl play something calm" "$LOG" && pass "friday music play <words> passes the words" || fail "friday music play: $(cat "$LOG")"
+dk=$(RIFF_SOCKET="$RS" HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor --quick 2>&1 || true)
+contains "doctor says riff is running" "$dk" "riff: running"
+dk=$(HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor --quick 2>&1 || true)
+contains "doctor says riff is not running" "$dk" "riff: not running"
+bash "$F" feature riff-control off >/dev/null
+dk=$(RIFF_SOCKET="$RS" HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor --quick 2>&1 || true)
+contains "doctor says riff control is disabled" "$dk" "riff: disabled"
+bash "$F" feature riff-control on >/dev/null
+rm -f "$RS"
 # Brightness: set, step by ten points, and undo.
 rm -f "$state/undo.jsonl"
 asked "brightness 40%"

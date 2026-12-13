@@ -94,6 +94,8 @@ pub const TABLE: &[Rule] = &[
     rule("agents", "a step that deletes, moves, fetches from the web, runs any other command, or works outside the folder", Level::Ask, "can't be undone from the run"),
     rule("browser", "open an address that isn't http or https", Level::Block, "file: and other schemes can read this computer"),
     rule("system", "diagnose with a command that changes something", Level::Block, "diagnosing never changes anything"),
+    rule("music", "play, pause, skip, queue or set the volume in riff, your music player", Level::Watched, "undone by doing the opposite; only your own words reach it, and only when riff is running"),
+    rule("music", "search for or play online music in private mode or after friday panic", Level::Block, "riff would reach the network; pause, skip and your own files still work"),
     rule("agents", "start a run in private mode", Level::Block, "private asks stay on this computer"),
     rule("tasks", "a standing task, running on its own, does something that would ask first", Level::Block, "nobody is there to say yes; it's logged in the action log"),
     rule("terminal", "wipe a disk, delete the system or home folder, or send a key file away (any mode, any yes)", Level::Block, "can't be undone; refused for FRIDAY and for coding agents alike"),
@@ -251,6 +253,21 @@ mod tests {
             ),
             Decision::Deny(_)
         ));
+    }
+
+    #[test]
+    fn every_music_action_is_a_look_or_an_undoable_change_and_the_table_says_so() {
+        for verb in friday_actions::MUSIC_VERBS {
+            let risk = friday_actions::music_risk_of(verb).expect(verb);
+            assert!(matches!(risk, DesktopRisk::Read | DesktopRisk::Reversible));
+        }
+        assert!(friday_actions::music_risk_of("delete_library").is_none());
+        let music: Vec<Level> = TABLE
+            .iter()
+            .filter(|r| r.tool == "music")
+            .map(|r| r.level)
+            .collect();
+        assert_eq!(music, [Level::Watched, Level::Block]);
     }
 
     #[test]
