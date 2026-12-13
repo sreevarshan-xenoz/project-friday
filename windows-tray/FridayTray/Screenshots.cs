@@ -50,13 +50,23 @@ internal static class Screenshots
         SaveWpf(new AccountsWindow(install.Paths.EnvFile), folder, "accounts");
         foreach (var pose in new[] { PetPose.Idle, PetPose.Think, PetPose.Happy })
             SaveWpf(SamplePet(pose), folder, "pet-" + DesktopPet.Sheet(pose));
+        // The failure mark, its why card and the right-click ring (switch: pet-ring).
+        SaveWpf(SamplePet(PetPose.Idle, mark: true), folder, "pet-fail");
+        var why = new PetWhyWindow(() => { });
+        why.SetReason("What went wrong: There is no working AI key or provider.\nWhat to do: Run `friday setup-ai` and choose a provider or paste a key.");
+        why.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen;
+        SaveWpf(why, folder, "pet-why");
+        var ring = new PetMenuWindow(PetRing.Items(true, keys[AskKind.Screen], keys[AskKind.Selection]), _ => { });
+        ring.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen;
+        SaveWpf(ring, folder, "pet-ring");
         return 0;
     }
 
     /// <summary>The desktop pet in one pose, at its default spot (it asks and hides nothing here).</summary>
-    private static PetWindow SamplePet(PetPose pose)
+    private static PetWindow SamplePet(PetPose pose, bool mark = false)
     {
-        var pet = new PetWindow(() => { }, () => { }, () => { }, (_, _) => { });
+        var pet = new PetWindow(() => { }, () => { }, (_, _) => { });
+        pet.SetMark(mark);
         var area = System.Windows.SystemParameters.WorkArea;
         var box = DesktopPet.Place(null, [new(area.Left, area.Top, area.Width, area.Height)], new(area.Left, area.Top, area.Width, area.Height));
         pet.Left = box.Left;

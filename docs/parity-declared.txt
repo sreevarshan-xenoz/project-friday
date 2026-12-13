@@ -103,7 +103,6 @@ pet-progress not on Windows yet
 pet-etiquette not on Windows yet
 pet-life not on Windows yet
 pet-living not on Windows yet
-pet-ring not on Windows yet
 pet-bubble not on Windows yet
 web-fetch-gateway not on Windows yet (the tray has no way to turn an opt-in switch on; the daemon's direct-first fetch is the same on both)
 pet-packs not on Windows yet

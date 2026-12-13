@@ -101,7 +101,8 @@ internal sealed class TrayContext : ApplicationContext
                 uiContext.Post(_ => OpenSettings(), null);
         }) { IsBackground = true, Name = "FRIDAY open-window listener" }.Start();
         _icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) _ = AskAsync(AskKind.Plain); };
-        _pet = new PetHost(install, () => _ = AskAsync(AskKind.Plain));
+        _pet = new PetHost(install, (kind, prefill, target) => _ = AskFromPetAsync(kind, prefill, target),
+            kind => _hotkeys.Labels.TryGetValue(kind, out var l) ? l : null);
         UpdateStatus();
         WakeChanged();
         _poll.Tick += (_, _) => { UpdateStatus(); _ = RunDueTasksAsync(); CheckAgentRuns(); };
@@ -363,6 +364,24 @@ internal sealed class TrayContext : ApplicationContext
         current.Cancel();
         for (var i = 0; i < 40 && _asking; i++)
             await Task.Delay(50);
+    }
+
+    /// <summary>
+    /// The pet's asks. A card of the pet's took the focus, so the window the ask is about (the one
+    /// that was in front when the menu opened) is brought back first, and "Type it" and a screen
+    /// ask use it; the taskbar or this app is no such window.
+    /// </summary>
+    private async Task AskFromPetAsync(AskKind kind, string? prefill, IntPtr target)
+    {
+        if (target != IntPtr.Zero
+            && !string.Equals(Native.ProcessNameOf(target), "friday-tray", StringComparison.OrdinalIgnoreCase)
+            && Native.GetClassName(target) is not ("Shell_TrayWnd" or "NotifyIconOverflowWindow" or "Shell_SecondaryTrayWnd"))
+        {
+            _askTarget = target;
+            Native.RestoreForeground(target);
+            await FocusWait.WaitForForegroundAsync(target, Native.GetForegroundWindow);
+        }
+        await AskAsync(kind, prefill: prefill);
     }
 
     private async Task AskAsync(AskKind kind, bool pickArea = false, string? prefill = null)
