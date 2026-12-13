@@ -1441,6 +1441,11 @@ if command -v qmllint >/dev/null 2>&1; then
 else skip "qmllint of PetLiving and PetScarf (not installed)"; fi
 grep -qF 'pet-living now works in all three looks' "$REPO_ROOT/docs/USING.md" && grep -qF 'pet-living' "$MQS/../FRIDAY-CHANGES.txt" && grep -qF 'pet-living' "$PQS/../FRIDAY-CHANGES.txt" && pass "USING.md and both FRIDAY-CHANGES.txt files say the living pet works in the Material and Pop pets" || fail "the docs or a FRIDAY-CHANGES.txt do not mention the Material and Pop pets' pet-living"
 
+# Pop's pet at startup: the tint's layer is off on the software renderer (it draws no ShaderEffect, so the sprite
+# came up empty whenever the shell drew in software: a virtual machine's graphics or two crashes).
+echo "Pop's pet draws on the software renderer (no tint layer there)"
+PETQ="$PQS/modules/friday/FridayPet.qml"
+[[ "$(grep -c 'layer.enabled:' "$PETQ")" == 1 ]] && grep -qF 'layer.enabled: FridayFeatures.on("pet-tint") && GraphicsInfo.api !== GraphicsInfo.Software && GraphicsInfo.api !== GraphicsInfo.Unknown' "$PETQ" && pass "Pop: the pet's tint layer is off on the software renderer (and until the window says which renderer it has)" || fail "Pop: the pet's tint layer is not guarded against the software renderer"
 if grep -rqE 'MultiEffect' "$PQS/modules/friday" --include='*.qml'; then fail "Pop: a FRIDAY file uses MultiEffect (the pet's tint is a small shader)"; else pass "Pop: no FRIDAY file uses MultiEffect"; fi
 if grep -qE '^import qs\.(common|components|link)$' "$PQS"/modules/friday/*.qml; then fail "Pop: a FRIDAY file imports FRIDAY Shell's modules"; else pass "Pop: no FRIDAY file imports FRIDAY Shell's modules"; fi
 # The wallpaper packs: pinned, checked, no picture in the repository.

@@ -545,8 +545,10 @@ Item {
     visible: !pet.egg && !pet.hatchHold
     // A touch of the theme's accent over the sprite (switch: pet-tint), so
     // the pet grows up in your rice. One small texture, redrawn only when
-    // the frame steps.
-    layer.enabled: FridayFeatures.on("pet-tint")
+    // the frame steps. Not on the software renderer (FRIDAY_SHELL_RENDER=software, a virtual machine's
+    // graphics, or after two crashes: friday shell_supervise): it draws no ShaderEffect, so the whole
+    // layer, the sprite with it, came up empty. It waits for the window to say which renderer it has.
+    layer.enabled: FridayFeatures.on("pet-tint") && GraphicsInfo.api !== GraphicsInfo.Software && GraphicsInfo.api !== GraphicsInfo.Unknown
     layer.effect: ShaderEffect {
       fragmentShader: Qt.resolvedUrl("shaders/petTint.frag.qsb")
       property color tint: FridayTheme.accent
