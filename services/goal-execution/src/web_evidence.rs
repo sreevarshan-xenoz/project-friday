@@ -915,7 +915,7 @@ mod tests {
     async fn web_search_resolves_through_healthy_provider_to_normalized_evidence() {
         let base = serve_html(RESULTS_HTML).await;
         let tool = ResolvingWebTool::for_web_search(
-            Arc::new(WebAdapter::new()),
+            Arc::new(WebAdapter::new().allowing_local_fetch_for_tests()),
             vec![WebSearchProvider::new("duckduckgo", base)],
         );
 
@@ -963,7 +963,7 @@ mod tests {
     async fn primary_failure_falls_back_to_secondary_provider() {
         let base = serve_html(RESULTS_HTML).await;
         let tool = ResolvingWebTool::for_web_search(
-            Arc::new(WebAdapter::new()),
+            Arc::new(WebAdapter::new().allowing_local_fetch_for_tests()),
             vec![
                 WebSearchProvider::new("primary", dead_endpoint()),
                 WebSearchProvider::new("fallback", base),
@@ -1005,7 +1005,7 @@ mod tests {
     async fn web_fetch_resolves_through_healthy_provider_to_normalized_evidence() {
         let base = serve_html(FETCH_HTML).await;
         let tool = ResolvingWebTool::for_web_fetch(
-            Arc::new(WebAdapter::new()),
+            Arc::new(WebAdapter::new().allowing_local_fetch_for_tests()),
             vec![WebFetchProvider::new("direct", "")],
         );
         let url = format!("{base}article");
@@ -1046,7 +1046,7 @@ mod tests {
         let base = serve_html(FETCH_HTML).await;
         let url = format!("{base}article");
         let tool = ResolvingWebTool::for_web_fetch(
-            Arc::new(WebAdapter::new()),
+            Arc::new(WebAdapter::new().allowing_local_fetch_for_tests()),
             vec![
                 // A gateway provider whose prefix points at a dead host: the
                 // composed URL is dead/fetch?url=<target> → connection refused,
@@ -1096,7 +1096,7 @@ mod tests {
     async fn jina_style_gateway_receives_the_percent_encoded_target_over_real_transport() {
         let gateway = serve_echo().await;
         let tool = ResolvingWebTool::for_web_fetch(
-            Arc::new(WebAdapter::new()),
+            Arc::new(WebAdapter::new().allowing_local_fetch_for_tests()),
             vec![WebFetchProvider::gateway("jina", gateway)],
         );
         // A target full of gateway-breaking characters — the exact case the
@@ -1182,7 +1182,7 @@ mod tests {
     async fn live_health_update_reroutes_selection() {
         let base = serve_html(RESULTS_HTML).await;
         let tool = ResolvingWebTool::for_web_search(
-            Arc::new(WebAdapter::new()),
+            Arc::new(WebAdapter::new().allowing_local_fetch_for_tests()),
             vec![
                 WebSearchProvider::new("primary", base.clone()),
                 WebSearchProvider::new("backup", base),
@@ -1216,7 +1216,7 @@ mod tests {
         let base = serve_html(FETCH_HTML).await;
         let url = format!("{base}article");
         let tool = ResolvingWebTool::for_web_fetch(
-            Arc::new(WebAdapter::new()),
+            Arc::new(WebAdapter::new().allowing_local_fetch_for_tests()),
             vec![
                 WebFetchProvider::new("primary", format!("{}/fetch?url=", dead_endpoint())),
                 WebFetchProvider::new("backup", ""),
@@ -1246,7 +1246,7 @@ mod tests {
     #[tokio::test]
     async fn all_providers_failing_is_a_structured_capability_error() {
         let tool = ResolvingWebTool::for_web_search(
-            Arc::new(WebAdapter::new()),
+            Arc::new(WebAdapter::new().allowing_local_fetch_for_tests()),
             vec![
                 WebSearchProvider::new("primary", dead_endpoint()),
                 WebSearchProvider::new("fallback", dead_endpoint()),
@@ -1271,7 +1271,7 @@ mod tests {
     #[tokio::test]
     async fn fetch_all_providers_failing_is_a_structured_capability_error() {
         let tool = ResolvingWebTool::for_web_fetch(
-            Arc::new(WebAdapter::new()),
+            Arc::new(WebAdapter::new().allowing_local_fetch_for_tests()),
             vec![
                 WebFetchProvider::new("gateway", format!("{}/fetch?url=", dead_endpoint())),
                 WebFetchProvider::new("gateway2", format!("{}/fetch?url=", dead_endpoint())),
@@ -1296,7 +1296,10 @@ mod tests {
 
     #[tokio::test]
     async fn no_providers_is_a_clean_capability_error() {
-        let tool = ResolvingWebTool::for_web_search(Arc::new(WebAdapter::new()), vec![]);
+        let tool = ResolvingWebTool::for_web_search(
+            Arc::new(WebAdapter::new().allowing_local_fetch_for_tests()),
+            vec![],
+        );
         let result = tool
             .execute(&evidence_action(), &ExecutionContext::for_goal("g1"))
             .await;
@@ -1315,7 +1318,7 @@ mod tests {
     #[tokio::test]
     async fn search_only_tool_refuses_fetch_and_other_channels_honestly() {
         let tool = ResolvingWebTool::for_web_search(
-            Arc::new(WebAdapter::new()),
+            Arc::new(WebAdapter::new().allowing_local_fetch_for_tests()),
             vec![WebSearchProvider::new("duckduckgo", dead_endpoint())],
         );
         let ctx = ExecutionContext::for_goal("g1");
@@ -1355,7 +1358,7 @@ mod tests {
     #[tokio::test]
     async fn combined_tool_serves_both_verbs_and_refuses_others() {
         let tool = ResolvingWebTool::for_web(
-            Arc::new(WebAdapter::new()),
+            Arc::new(WebAdapter::new().allowing_local_fetch_for_tests()),
             vec![WebSearchProvider::new("duckduckgo", dead_endpoint())],
             vec![WebFetchProvider::new("direct", "")],
         );
@@ -1398,7 +1401,7 @@ mod tests {
         let base = serve_html(FETCH_HTML).await;
         let url = format!("{base}article");
         let tool = ResolvingWebTool::for_web(
-            Arc::new(WebAdapter::new()),
+            Arc::new(WebAdapter::new().allowing_local_fetch_for_tests()),
             vec![WebSearchProvider::new("duckduckgo", dead_endpoint())],
             vec![WebFetchProvider::new("direct", "")],
         );

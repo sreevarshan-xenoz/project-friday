@@ -5920,3 +5920,163 @@ fn the_page_reader_gateway_needs_its_switch_and_never_runs_in_private_mode() {
     assert!(!gateway_allowed(true, true), "private mode");
     assert!(!gateway_allowed(false, true));
 }
+
+// ── Private mode and panic: no goal step sends anything out ─────────────
+
+/// A loopback server that counts the requests it gets and answers each with
+/// a small page. Nothing may reach it in private mode.
+fn counting_server() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let addr = listener.local_addr().expect("addr");
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = hits.clone();
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut s, _)) => {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let mut buf = [0u8; 1024];
+                    let _ = s.read(&mut buf);
+                    let body = "<html><title>T</title><body><a href=\"https://example.com/\">Example</a> hello</body></html>";
+                    let _ = s.write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    );
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+    });
+    (format!("http://{addr}/"), hits)
+}
+
+/// Runs the tool the runner would pick for `action`, or None when none is.
+async fn run_planned(runner: &GoalRunner, action: &Action) -> Option<ToolResult> {
+    let ctx = ExecutionContext::for_goal("goal-1");
+    let exec = runner.executive.lock().await;
+    let tool = exec.tool_for(action)?;
+    Some(tool.execute(action, &ctx).await)
+}
+
+fn evidence_action(channel: &str, id: &str, params: serde_json::Value) -> Action {
+    let mut a = Action::single(
+        format!("gather evidence: {channel} ({id})"),
+        Capability::Custom(id.into()),
+        "goal-1",
+    );
+    a.parameters = params;
+    a
+}
+
+#[tokio::test]
+async fn private_mode_stops_every_goal_step_that_sends_something_out() {
+    let (base, hits) = counting_server();
+    let hit = |n: usize| assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), n);
+    let bus = EventBus::new();
+    let runner = GoalRunner::with_web_endpoint(bus, base.clone()).with_private_mode(true);
+    let refused = |r: Option<ToolResult>, what: &str| {
+        let r = r.unwrap_or_else(|| panic!("{what}: no tool"));
+        assert!(!r.success, "{what}: ran in private mode");
+        let e = r.error.unwrap_or_default();
+        assert!(e.contains("Private mode is on"), "{what}: {e}");
+        assert!(e.contains("nothing leaves this computer"), "{what}: {e}");
+    };
+
+    // The goal's web search step (the SearchWeb tool and the evidence one).
+    let search = Action::single("Search the web for rust", Capability::SearchWeb, "goal-1");
+    refused(run_planned(&runner, &search).await, "web search");
+    let ev_search = evidence_action("web", "web.search", json!({ "query": "rust" }));
+    refused(
+        run_planned(&runner, &ev_search).await,
+        "web.search evidence",
+    );
+    // The goal's web fetch step.
+    let fetch = evidence_action("web", "web.fetch", json!({ "url": format!("{base}page") }));
+    refused(run_planned(&runner, &fetch).await, "web.fetch evidence");
+    // Asking a web assistant (no message: it would fail before any browser).
+    let ask = evidence_action("webagent", "webagent.ask", json!({}));
+    refused(run_planned(&runner, &ask).await, "webagent.ask evidence");
+    hit(0);
+
+    // Control: the same steps do reach the server with private mode off.
+    let bus = EventBus::new();
+    let open = GoalRunner::with_web_endpoint(bus, base.clone());
+    let r = run_planned(&open, &search).await.expect("tool");
+    assert!(r.success, "control search: {:?}", r.error);
+    let r = run_planned(&open, &fetch).await.expect("tool");
+    assert!(r.success, "control fetch: {:?}", r.error);
+    hit(2);
+}
+
+#[test]
+fn panic_and_every_private_signal_refuse_an_outbound_step() {
+    let root = std::env::temp_dir().join(format!("friday-outbound-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (state, config) = (root.join("state"), root.join("config"));
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    let ask = |private: bool| outbound_refusal_in("reach the web", private, &state, &config);
+
+    assert_eq!(ask(false), None, "nothing on: allowed");
+    // The runner's own flag.
+    assert!(ask(true).unwrap().starts_with("Private mode is on"));
+    // `friday private on` writes friday.env; the shell's flag is in state.json.
+    std::fs::write(config.join("friday.env"), "FRIDAY_PRIVATE=1\n").unwrap();
+    assert!(ask(false).unwrap().starts_with("Private mode is on"));
+    std::fs::remove_file(config.join("friday.env")).unwrap();
+    std::fs::write(state.join("state.json"), r#"{"private":true}"#).unwrap();
+    assert!(ask(false).unwrap().starts_with("Private mode is on"));
+    std::fs::remove_file(state.join("state.json")).unwrap();
+    assert_eq!(ask(false), None);
+    // Panic wins, and says so.
+    std::fs::write(state.join("panic"), "").unwrap();
+    let why = ask(false).unwrap();
+    assert!(why.contains("panic switch"), "{why}");
+    assert!(why.contains("nothing leaves this computer"), "{why}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// "play <x> on youtube" looks the video up on YouTube from FRIDAY itself;
+/// in private mode it opens the search page and says why.
+#[tokio::test]
+async fn private_mode_skips_the_youtube_lookup_and_says_so() {
+    let opened: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let seen = opened.clone();
+    let looked_up = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let looks = looked_up.clone();
+    let gate = Arc::new(Mutex::new(ConfirmationGate {
+        private_mode: true,
+        ..Default::default()
+    }));
+    let tool = BrowserCapabilityTool {
+        open: Arc::new(move |url: &str, _b: Option<&str>| {
+            seen.lock().unwrap().push(url.to_string());
+            Ok(())
+        }),
+        first_video: Arc::new(move |_| {
+            looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string()) })
+        }),
+        gate,
+    };
+    let action = Action::single(
+        "play lofi beats on youtube",
+        Capability::Custom("web.open".into()),
+        "goal-1",
+    );
+    let res = tool
+        .execute(&action, &ExecutionContext::for_goal("goal-1"))
+        .await;
+    assert!(res.success, "{:?}", res.error);
+    assert_eq!(looked_up.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let urls = opened.lock().unwrap().clone();
+    assert_eq!(urls.len(), 1);
+    assert!(urls[0].contains("results?search_query=lofi"), "{urls:?}");
+    assert!(res.output.contains("Private mode is on"), "{}", res.output);
+}
