@@ -24,14 +24,36 @@ pub const ENGINES: [Engine; 2] = [
     },
     Engine {
         name: "moonshine",
-        about: "Moonshine tiny (MIT): the lightest and fastest, 0.15 GB; best for short asks (long ones are cut in 7 s pieces).",
+        about: "Moonshine tiny (MIT): the lightest and fastest, 0.15 GB; best for short asks.",
         archive: "sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27.tar.bz2",
         sha: "9ec31b342d8fa3240c3b81b8f82e1cf7e3ac467c93ca5a999b741d5887164f8d",
     },
 ];
 
-/// Moonshine's longest piece, in seconds (it returns nothing for more).
-const MOONSHINE_MAX: usize = 7;
+/// The recognizer program, pinned like the voices' engine package but kept
+/// apart from it: 1.13.8 (the voices' package) makes Moonshine fail on any
+/// piece over about 9 s, and 2.0 (the release that fixed it) dropped the
+/// espeak-ng phonemizer the Kitten voice needs, so each keeps its own.
+/// The "no TTS" build is the same program and ONNX Runtime without the voices.
+#[cfg(not(windows))]
+const PROGRAM: (&str, &str, &str) = (
+    "v2.0.4",
+    "sherpa-onnx-v2.0.4-linux-x64-shared-no-tts.tar.bz2",
+    "cfcec5d93bf52bd3d4653fe766a6cf6018ca2986563a4245617b9353c1eb1327",
+);
+#[cfg(windows)]
+const PROGRAM: (&str, &str, &str) = (
+    "v2.0.4",
+    "sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-no-tts.tar.bz2",
+    "156c0bc9d11c2e487988af145b1884e52b407930e4fbe5f0ff16fb65c7a639a8",
+);
+
+/// Moonshine's longest piece, in seconds. The pinned program handles 35 s, but
+/// the model is made for short speech: a long ask is cut at a quiet moment
+/// before 30 s.
+const MOONSHINE_MAX: usize = 25;
+/// What an older install's program (1.13.8) can do: nothing past about 9 s.
+const MOONSHINE_MAX_OLD: usize = 7;
 
 fn dir() -> PathBuf {
     crate::speech::voice_dir()
@@ -51,6 +73,17 @@ fn program() -> PathBuf {
     } else {
         "sherpa-onnx-offline"
     })
+}
+
+/// The release tag of the installed program, written when it was installed.
+fn program_version_file() -> PathBuf {
+    dir().join("program-version")
+}
+
+/// Is the installed program the pinned one? Installs from before the pin
+/// carry the older 1.13.8 and no marker.
+fn program_current() -> bool {
+    std::fs::read_to_string(program_version_file()).is_ok_and(|t| t.trim() == PROGRAM.0)
 }
 
 fn installed(e: &Engine) -> bool {
@@ -130,13 +163,15 @@ pub fn setup(name: &str) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let result: Result<(), String> = (|| {
-        if !program().is_file() {
+        if !program().is_file() || !program_current() {
             let out = work.join("engine");
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-            crate::speech::untar(&crate::speech::fetch(crate::speech::ENGINE, &work)?, &out)?;
+            crate::speech::untar(&crate::speech::fetch(PROGRAM, &work)?, &out)?;
             let top = crate::speech::only_dir(&out)?;
+            let exe = program();
+            let exe = exe.file_name().unwrap_or_default().to_string_lossy();
             crate::speech::copy_files(&top.join("bin"), &root.join("bin"), |n| {
-                n.starts_with("sherpa-onnx-offline") && !n.contains("tts") || n.ends_with(".dll")
+                n == exe || n.ends_with(".dll")
             })?;
             crate::speech::copy_files(&top.join("lib"), &root.join("lib"), |n| n.contains(".so"))?;
         }
@@ -155,6 +190,7 @@ pub fn setup(name: &str) -> Result<(), String> {
         if !program().is_file() {
             return Err("the engine download held no recognizer program".into());
         }
+        std::fs::write(program_version_file(), PROGRAM.0).map_err(|e| e.to_string())?;
         Ok(())
     })();
     let _ = std::fs::remove_dir_all(&work);
@@ -198,16 +234,48 @@ fn text_of(out: &str) -> String {
 /// handed back. Pieces too long for Moonshine are cut and joined.
 pub fn recognize(bin: &Path, model: &Path, samples: &[i16]) -> Option<String> {
     let max = if model.join("encoder_model.ort").is_file() {
-        MOONSHINE_MAX * crate::listen::RATE
+        let secs = if program_current() {
+            MOONSHINE_MAX
+        } else {
+            MOONSHINE_MAX_OLD
+        };
+        secs * crate::listen::RATE
     } else {
         usize::MAX
     };
-    let parts: Vec<String> = samples
-        .chunks(max)
+    let parts: Vec<String> = pieces(samples, max)
+        .into_iter()
         .filter_map(|c| recognize_one(bin, model, c))
         .collect();
     let text = parts.join(" ");
     (!text.is_empty()).then_some(text)
+}
+
+/// Cuts `samples` into pieces of at most `max`, each cut at the quietest tenth
+/// of a second in the last three seconds it could have, so a word isn't split.
+fn pieces(mut samples: &[i16], max: usize) -> Vec<&[i16]> {
+    const FRAME: usize = crate::listen::FRAME;
+    let mut out = Vec::new();
+    while samples.len() > max {
+        let from = max.saturating_sub(3 * crate::listen::RATE);
+        let cut = (from..=max - FRAME)
+            .step_by(FRAME)
+            .min_by(|&a, &b| {
+                let (qa, qb) = (
+                    crate::listen::rms(&samples[a..a + FRAME]),
+                    crate::listen::rms(&samples[b..b + FRAME]),
+                );
+                qa.total_cmp(&qb)
+            })
+            .map_or(max, |i| i + FRAME / 2);
+        let (head, rest) = samples.split_at(cut);
+        out.push(head);
+        samples = rest;
+    }
+    if !samples.is_empty() {
+        out.push(samples);
+    }
+    out
 }
 
 fn recognize_one(bin: &Path, model: &Path, samples: &[i16]) -> Option<String> {
@@ -266,6 +334,28 @@ mod tests {
             assert_eq!(e.sha.len(), 64);
             assert!(e.archive.ends_with(".tar.bz2"));
         }
+        assert_eq!(PROGRAM.2.len(), 64);
+        // The release tag and the file name agree (a half-done bump would 404).
+        assert!(PROGRAM.1.contains(PROGRAM.0));
+        assert!(PROGRAM.1.contains("no-tts"));
+    }
+
+    #[test]
+    fn a_long_piece_is_cut_at_a_quiet_moment_under_the_limit() {
+        let rate = crate::listen::RATE;
+        // 40 s of loud speech with a quiet tenth of a second at 23.4 s.
+        let mut v = vec![3000i16; 40 * rate];
+        let quiet = 23 * rate + rate * 4 / 10;
+        v[quiet..quiet + rate / 10].fill(0);
+        let parts = pieces(&v, 25 * rate);
+        assert_eq!(parts.len(), 2);
+        assert!(parts.iter().all(|p| p.len() <= 25 * rate));
+        assert_eq!(parts.iter().map(|p| p.len()).sum::<usize>(), v.len());
+        // Cut inside the quiet frame, not at a hard 25 s.
+        assert!(parts[0].len() > quiet && parts[0].len() < quiet + rate / 10);
+        // A short piece stays whole.
+        assert_eq!(pieces(&v[..10 * rate], 25 * rate).len(), 1);
+        assert!(pieces(&[], 25 * rate).is_empty());
     }
 
     #[test]
@@ -289,7 +379,10 @@ mod tests {
             .map(|b| i16::from_le_bytes([b[0], b[1]]))
             .collect();
         for e in &ENGINES {
-            setup(e.name).unwrap();
+            if !installed(e) {
+                setup(e.name).unwrap();
+            }
+            choose(e.name).unwrap();
             let (bin, model) = pair().unwrap();
             let text = recognize(&bin, &model, &samples).unwrap();
             println!("{}: {text}", e.name);
