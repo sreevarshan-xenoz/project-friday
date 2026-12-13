@@ -174,6 +174,47 @@ pub fn wav_bytes(samples: &[i16]) -> Vec<u8> {
     out
 }
 
+/// The samples of a 16 kHz mono 16-bit WAV (what `wav_bytes` writes and
+/// `pw-record` records). The recorder may be stopped before it fixes the sizes
+/// in the header, so a data chunk that claims more than the file holds, or
+/// nothing, runs to the end of the file.
+pub fn wav_samples(bytes: &[u8]) -> Option<Vec<i16>> {
+    if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
+        return None;
+    }
+    let mut at = 12;
+    let mut format_ok = false;
+    while at + 8 <= bytes.len() {
+        let id = &bytes[at..at + 4];
+        let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().ok()?) as usize;
+        let start = at + 8;
+        if id == b"fmt " {
+            let f = bytes.get(start..start + 16)?;
+            let channels = u16::from_le_bytes([f[2], f[3]]);
+            let rate = u32::from_le_bytes([f[4], f[5], f[6], f[7]]);
+            let bits = u16::from_le_bytes([f[14], f[15]]);
+            format_ok = channels == 1 && rate == RATE as u32 && bits == 16;
+        } else if id == b"data" {
+            if !format_ok {
+                return None;
+            }
+            let end = if size == 0 || start + size > bytes.len() {
+                bytes.len()
+            } else {
+                start + size
+            };
+            return Some(
+                bytes[start..end]
+                    .chunks_exact(2)
+                    .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                    .collect(),
+            );
+        }
+        at = start + size + (size & 1);
+    }
+    None
+}
+
 /// Whisper's text without its bracketed markers ("[BLANK_AUDIO]", "(music)")
 /// and extra spaces.
 pub fn clean_text(raw: &str) -> String {
@@ -613,13 +654,9 @@ fn note_pace(text: &str, sample_count: usize) {
 /// Runs whisper.cpp on a piece: tidied (fillers, dictionary) or word for
 /// word (captions of what the computer plays).
 fn transcribe_as(whisper: &Path, model: &Path, samples: &[i16], tidy: bool) -> Option<String> {
-    // Another engine the person picked (`friday voice hear`): same tidying after.
+    // The engine `friday voice hear` picked (Moonshine by default): same tidying after.
     if crate::hear::is_engine(whisper) {
-        let mut text = clean_text(&crate::hear::recognize(whisper, model, samples)?);
-        if tidy {
-            text = Dictionary::load().apply(&drop_fillers(&text));
-        }
-        return (!text.is_empty()).then_some(text);
+        return transcribe_engine(whisper, model, samples, tidy, whisper_pair);
     }
     let file = crate::runtime_dir().join(format!("friday-listen-{}.wav", std::process::id()));
     let mut opts = std::fs::OpenOptions::new();
@@ -668,6 +705,31 @@ fn transcribe_as(whisper: &Path, model: &Path, samples: &[i16], tidy: bool) -> O
         text = dict.apply(&drop_fillers(&text));
     }
     (!text.is_empty()).then_some(text)
+}
+
+/// An engine hears the piece; if it could not run at all (a broken install, a
+/// crash, a timeout) whisper.cpp, when `fallback` finds it, hears it instead.
+/// An engine that ran and found no words is an answer, not a failure.
+fn transcribe_engine(
+    program: &Path,
+    model: &Path,
+    samples: &[i16],
+    tidy: bool,
+    fallback: impl FnOnce() -> Option<(std::path::PathBuf, std::path::PathBuf)>,
+) -> Option<String> {
+    match crate::hear::recognize(program, model, samples) {
+        Ok(heard) => {
+            let mut text = clean_text(&heard?);
+            if tidy {
+                text = Dictionary::load().apply(&drop_fillers(&text));
+            }
+            (!text.is_empty()).then_some(text)
+        }
+        Err(_) => {
+            let (whisper, model) = fallback()?;
+            transcribe_as(&whisper, &model, samples, tidy)
+        }
+    }
 }
 
 /// Whether whisper.cpp's speech detector (Silero, beside the model) hears a
@@ -759,9 +821,12 @@ pub(crate) fn with_timeout(
 /// whisper.cpp and the model `friday voice setup` installs, if both are there.
 #[cfg(not(windows))]
 pub fn find_whisper() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
-    if let Some(pair) = crate::hear::pair() {
-        return Some(pair);
-    }
+    crate::hear::pair().or_else(whisper_pair)
+}
+
+/// whisper.cpp alone: what hears when no engine is picked or one can't run.
+#[cfg(not(windows))]
+fn whisper_pair() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
     let path = std::env::var_os("PATH")?;
     let bin = std::env::split_paths(&path)
         .flat_map(|d| [d.join("whisper-cli"), d.join("whisper-cpp")])
@@ -779,9 +844,12 @@ pub fn find_whisper() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
 /// whisper.cpp and the model `friday-ctl listen setup` installs, if both are there.
 #[cfg(windows)]
 pub fn find_whisper() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
-    if let Some(pair) = crate::hear::pair() {
-        return Some(pair);
-    }
+    crate::hear::pair().or_else(whisper_pair)
+}
+
+/// whisper.cpp alone: what hears when no engine is picked or one can't run.
+#[cfg(windows)]
+fn whisper_pair() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
     let dir = whisper_dir();
     let (bin, model) = (
         dir.join("Release").join("whisper-cli.exe"),
@@ -850,7 +918,37 @@ pub fn setup(dir: &std::path::Path) -> Result<(), String> {
             std::fs::rename(&part, &file).map_err(|e| e.to_string())?;
         }
     }
+    // The default for English, Moonshine. whisper.cpp above stays as the
+    // fallback, so a failure here leaves hearing working.
+    match crate::hear::setup_default() {
+        Ok(name) => {
+            println!("Hearing: {name} (the default for English), whisper.cpp as the fallback.")
+        }
+        Err(e) => eprintln!("friday-ctl: Moonshine didn't install ({e}); whisper.cpp hears you."),
+    }
     Ok(())
+}
+
+/// `friday-ctl listen file <wav>`: what the chosen engine hears in a recording
+/// (`friday voice hear`: Moonshine by default once it is installed), printed.
+/// Exit 0 with the text; 1 when nothing was caught; 3 when no engine is
+/// installed (the caller's own whisper.cpp hears it then); 4 when the file is
+/// not a 16 kHz mono WAV.
+pub fn run_file(path: &str) -> u8 {
+    let Some((program, model)) = crate::hear::pair() else {
+        return 3;
+    };
+    let Some(samples) = std::fs::read(path).ok().and_then(|b| wav_samples(&b)) else {
+        eprintln!("friday-ctl: {path} is not a 16 kHz mono WAV");
+        return 4;
+    };
+    match transcribe(&program, &model, &samples) {
+        Some(text) => {
+            println!("{text}");
+            0
+        }
+        None => 1,
+    }
 }
 
 /// The longest hold that is recorded.
@@ -1625,6 +1723,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_recording_is_read_back_even_with_an_unfinished_header() {
+        let samples: Vec<i16> = (0..1000).map(|i| (i * 7 - 3000) as i16).collect();
+        let good = wav_bytes(&samples);
+        assert_eq!(wav_samples(&good).unwrap(), samples);
+        // pw-record killed mid-stream: the data size is zero, or more than there is.
+        let mut open = good.clone();
+        open[40..44].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(wav_samples(&open).unwrap(), samples);
+        open[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(wav_samples(&open).unwrap(), samples);
+        // A header with extra chunks before the data is walked.
+        let mut extra = good[..36].to_vec();
+        extra.extend_from_slice(b"LIST");
+        extra.extend_from_slice(&4u32.to_le_bytes());
+        extra.extend_from_slice(b"abcd");
+        extra.extend_from_slice(&good[36..]);
+        assert_eq!(wav_samples(&extra).unwrap(), samples);
+        // Not a recording this program makes: stereo, 48 kHz, or not a WAV.
+        let mut stereo = good.clone();
+        stereo[22..24].copy_from_slice(&2u16.to_le_bytes());
+        assert!(wav_samples(&stereo).is_none());
+        let mut fast = good.clone();
+        fast[24..28].copy_from_slice(&48_000u32.to_le_bytes());
+        assert!(wav_samples(&fast).is_none());
+        assert!(wav_samples(b"not a wav at all").is_none());
+        assert!(wav_samples(&[]).is_none());
+    }
+
+    #[test]
     fn a_call_app_holding_the_microphone_is_found() {
         let dump = r#"[
           {"type":"PipeWire:Interface:Node","info":{"state":"running","props":{"media.class":"Stream/Input/Audio","application.process.binary":"pw-record","application.name":"pw-record"}}},
@@ -1982,6 +2109,56 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
         // The model at a fixed revision, not whatever "main" is today.
         assert!(!MODEL.1.contains("/main/"));
         assert!(!VAD_MODEL.1.contains("/main/"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_engine_that_cannot_run_falls_back_to_whisper() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("friday-fallback-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let script = |name: &str, body: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let model = dir.join("model");
+        std::fs::create_dir_all(&model).unwrap();
+        let whisper = (script("whisper-cli", "echo from whisper"), dir.join("ggml"));
+        let piece = vec![1000i16; FRAME * 5];
+        let say = |text: &str| {
+            script(
+                "bin/sherpa-onnx-offline",
+                &format!("echo '{{\"text\": \"{text}\"}}'"),
+            )
+        };
+        // The engine hears: whisper is not asked.
+        let engine = say("from moonshine");
+        let asked = std::cell::Cell::new(false);
+        let text = transcribe_engine(&engine, &model, &piece, false, || {
+            asked.set(true);
+            Some(whisper.clone())
+        });
+        assert_eq!(text.as_deref(), Some("from moonshine"));
+        assert!(!asked.get());
+        // The engine ran and heard no words: that is the answer, not a failure.
+        let engine = say("");
+        let text = transcribe_engine(&engine, &model, &piece, false, || {
+            asked.set(true);
+            Some(whisper.clone())
+        });
+        assert_eq!(text, None);
+        assert!(!asked.get());
+        // The engine crashes: whisper.cpp hears it, and with no whisper there is nothing.
+        let engine = script("bin/sherpa-onnx-offline", "exit 1");
+        let text = transcribe_engine(&engine, &model, &piece, false, || Some(whisper.clone()));
+        assert_eq!(text.as_deref(), Some("from whisper"));
+        assert_eq!(
+            transcribe_engine(&engine, &model, &piece, false, || None),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

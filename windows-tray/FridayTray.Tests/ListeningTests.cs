@@ -131,4 +131,23 @@ public class WakeTests
         }
         finally { try { Directory.Delete(root, true); } catch (IOException) { } }
     }
+
+    [Fact]
+    public void Hearing_is_installed_when_a_moonshine_folder_is_there()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var paths = new Paths(root.FullName, root.FullName);
+            Assert.False(Listening.HearingInstalled(paths));
+            Directory.CreateDirectory(Path.Combine(Listening.HearDir(paths), "parakeet"));
+            Assert.False(Listening.HearingInstalled(paths));
+            Directory.CreateDirectory(Path.Combine(Listening.HearDir(paths), "moonshine-base"));
+            Assert.True(Listening.HearingInstalled(paths));
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
 }

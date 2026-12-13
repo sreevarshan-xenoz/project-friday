@@ -315,7 +315,8 @@ pacman refuses any package or database that key didn't sign. On Windows, install
 | `friday doctor` | Why isn't FRIDAY working? |
 | `friday report` | A redacted bug report to read, then share |
 | `friday face setup` | Face unlock for the lock screen (Gaze, on this computer; `status`, `remove`) |
-| `friday voice setup` | Hold Super+Y and speak; speech becomes text on this computer (whisper.cpp) |
+| `friday voice hear [setup moonshine\|parakeet\|whisper]` | What hears you: Moonshine by default for English once set up, Parakeet most accurate, whisper.cpp the fallback |
+| `friday voice setup` | Hold Super+Y and speak; speech becomes text on this computer (whisper.cpp, then Moonshine, the default for English) |
 | `friday voice speak [setup\|on\|off\|voice N\|status]` / `friday say "text"` | FRIDAY reads answers aloud in a voice made on this computer (`friday say --stop` stops it) |
 | `friday app [page]` | Open FRIDAY Settings (a window for voice, AI, privacy and health; no terminal needed) |
 | `friday tour` | Take the first-login tour again |

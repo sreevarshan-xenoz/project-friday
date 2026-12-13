@@ -330,6 +330,20 @@ jobs:
           foreach ($w in $wavs) { if ($w.Length -lt 20000) { throw "Kokoro: $($w.Name) is too small ($($w.Length) bytes)" } }
           Write-Host "Kokoro spoke $($wavs.Count) sentences"
           exit 0
+      - name: Hearing (Moonshine on the pinned 2.0.4 recognizer; hears a sentence the voice step spoke)
+        run: |
+          $ctl = "$env:LOCALAPPDATA\Programs\FRIDAY\friday-ctl.exe"
+          & $ctl listen hear install
+          if ($LASTEXITCODE -ne 0) { throw "friday-ctl listen hear install exited $LASTEXITCODE" }
+          $status = (& $ctl listen hear) -join "`n"
+          if ($status -notmatch 'moonshine-(base|tiny)\s.*\(installed\)') { throw "Moonshine should be installed, got: $status" }
+          $hear = "$env:LOCALAPPDATA\friday\hear"
+          if ((Get-Content "$hear\program-version").Trim() -ne "v2.0.4") { throw "the recognizer program is not the pinned release" }
+          $model = @("moonshine-base", "moonshine") | ForEach-Object { Join-Path $hear $_ } | Where-Object { Test-Path $_ } | Select-Object -First 1
+          $wav = Get-ChildItem "$env:RUNNER_TEMP\say-dump" -Filter *.wav | Select-Object -First 1
+          $out = & "$hear\bin\sherpa-onnx-offline.exe" "--num-threads=2" "--moonshine-encoder=$model\encoder_model.ort" "--moonshine-merged-decoder=$model\decoder_model_merged.ort" "--tokens=$model\tokens.txt" $wav.FullName 2>&1 | Out-String
+          if ($out -notmatch '"text": "[^"]*(hello|test|voice|friday)') { throw "Moonshine did not hear the spoken sentence: $out" }
+          Write-Host "Moonshine heard: $(($out -split "`n" | Select-String '"text"' | Select-Object -First 1))"
       - name: Smoke test (tray --smoke)
         run: |
           $p = Start-Process "$env:LOCALAPPDATA\Programs\FRIDAY\friday-tray.exe" -ArgumentList '--smoke' -Wait -PassThru

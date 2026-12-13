@@ -3,7 +3,7 @@ namespace FridayTray.Core;
 /// <summary>
 /// Hold-to-talk: hold the ask key and speak, let go and the words are asked
 /// (as hold Super+Y on Linux). `friday-ctl listen hold` records and turns the
-/// speech into text on this PC with whisper.cpp, which `friday-ctl listen
+/// speech into text on this PC (Moonshine by default, whisper.cpp as the fallback), which `friday-ctl listen
 /// setup` downloads; only the text is asked.
 /// </summary>
 public static class Listening
@@ -58,6 +58,13 @@ public static class Listening
         var (kind, text) = (line[..tab], line[(tab + 1)..].Trim());
         return kind is "note" or "ask" or "followup" && text.Length > 0 ? (kind, text) : null;
     }
+
+    public static string HearDir(Paths p) => Path.Combine(p.StateDir, "hear");
+
+    /// <summary>Moonshine (base, or tiny from before there was a base) is installed beside the recognizer program.</summary>
+    public static bool HearingInstalled(Paths p) =>
+        Directory.Exists(Path.Combine(HearDir(p), "moonshine-base"))
+        || Directory.Exists(Path.Combine(HearDir(p), "moonshine"));
 
     public static bool Installed(Paths p) =>
         File.Exists(Path.Combine(WhisperDir(p), "Release", "whisper-cli.exe"))

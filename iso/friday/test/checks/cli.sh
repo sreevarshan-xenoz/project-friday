@@ -240,6 +240,12 @@ if [[ "\$1" == workspace ]]; then
   fi
   exit 0
 fi
+if [[ "\$1" == listen && "\$2" == file ]]; then
+  # An installed hearing engine (friday voice hear) hears a recording; 3 means none is installed.
+  echo "hearing-engine-asked" >> "$LOG"
+  [ -f "$W/engine-heard" ] && { cat "$W/engine-heard"; exit 0; }
+  exit 3
+fi
 if [[ "\$1" == listen ]]; then
   printf 'friday-ctl-listen %s\n' "\$*" >> "$LOG"
   if [[ "\$2" == barge ]]; then
@@ -252,6 +258,7 @@ if [[ "\$1" == listen ]]; then
     [ -f "$W/heard" ] && { cat "$W/heard"; rm -f "$W/heard"; exit 0; }
     exit 1
   fi
+  [[ "\$2" == hear ]] && exit 0
   echo "/notes/2026-11-20-0905.txt"
   sleep 30
   exit 0
@@ -4118,6 +4125,15 @@ bash "$F" feature voice-vad off >/dev/null
 if grep -q "^vad " "$LOG"; then fail "the detector ran with voice-vad off"; else pass "voice-vad off: no detector"; fi
 bash "$F" feature voice-vad on >/dev/null
 rm -f "$S/whisper-vad-speech-segments" "$HOME/.local/share/friday/whisper/ggml-silero-v5.1.2.bin"
+# An installed hearing engine (friday voice hear: Moonshine by default) hears the recording; whisper.cpp stays out of it.
+echo "what time is it in Kyoto" >"$W/engine-heard"
+: >"$LOG"; bash "$F" hold start; sleep 0.9; bash "$F" hold end; sleep 0.3
+contains "hold: the recording goes to the hearing engine" "$(cat "$LOG")" "hearing-engine-asked"
+contains "hold: what the engine heard is asked" "$(cat "$LOG")" "what time is it in Kyoto"
+if grep -q "whisper-cli ran" "$LOG"; then fail "whisper ran though an engine heard it"; else pass "hold: whisper.cpp stays out when an engine hears"; fi
+rm -f "$W/engine-heard"
+: >"$LOG"; bash "$F" hold start; sleep 0.9; bash "$F" hold end; sleep 0.3
+contains "hold: with no engine installed whisper.cpp hears it" "$(cat "$LOG")" "whisper-cli ran"
 printf '#!/bin/bash\n[ -n "$WHISPER_SILENT" ] && exit 0\necho " what time is it in Tokyo"\n' >"$S/whisper-cli"
 # (The tap just above is followed at once by more key presses: its half-second timer must not start a recording for them.)
 # Voice typing (hold Super+Shift+Y): the same recording, but the words are typed where you are, not asked.
