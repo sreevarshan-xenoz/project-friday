@@ -1439,6 +1439,10 @@ impl Tool for BrowserCapabilityTool {
             let first = action.instruction.lines().next().unwrap_or("");
             friday_goal_execution::planning::names_youtube(first).then(|| youtube_query(first))
         };
+        // Private mode and panic: no lookup of the video from FRIDAY itself;
+        // the search page opens in the person's browser instead, and the
+        // answer says why.
+        let mut note: Option<String> = None;
         let url = match (url_from_instruction(&action.instruction), youtube()) {
             (Some(url), _) => Some(url),
             (None, Some(None)) => Some("https://www.youtube.com/".to_string()),
@@ -1450,8 +1454,12 @@ impl Tool for BrowserCapabilityTool {
                 );
                 // An ask carrying quoted text asks before anything is sent:
                 // no lookup then, just the search page behind the yes.
-                let quoted = self.gate.lock().unwrap().quoted;
-                Some(if quoted {
+                let (quoted, private) = {
+                    let gate = self.gate.lock().unwrap();
+                    (gate.quoted, gate.private_mode)
+                };
+                note = outbound_refusal("look up the video", private);
+                Some(if quoted || note.is_some() {
                     search
                 } else {
                     (self.first_video)(q).await.unwrap_or(search)
@@ -1481,9 +1489,15 @@ impl Tool for BrowserCapabilityTool {
             .and_then(|w| BROWSERS.iter().find(|b| b.0 == w))
             .map(|b| b.1);
         match (self.open)(&url, browser) {
-            Ok(()) => ToolResult::success(match name {
-                Some(n) => format!("Opened {url} in {n}."),
-                None => format!("Opened {url} in your browser."),
+            Ok(()) => ToolResult::success({
+                let opened = match name {
+                    Some(n) => format!("Opened {url} in {n}."),
+                    None => format!("Opened {url} in your browser."),
+                };
+                match note {
+                    Some(why) => format!("{why} {opened}"),
+                    None => opened,
+                }
             }),
             Err(e) => ToolResult::error(e),
         }
@@ -2696,6 +2710,83 @@ fn gateway_allowed(switch_on: bool, private_mode: bool) -> bool {
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
+/// Why a step that sends something out must not run right now: `friday panic`
+/// is on, or private mode is (the runner's own flag, `FRIDAY_PRIVATE`,
+/// `friday.env`, or the private flag in `state.json`). Both win over every
+/// grant, trust level and switch, so each outbound step asks this on every
+/// call. The text is what the step answers with.
+fn outbound_refusal_in(
+    what: &str,
+    runner_private: bool,
+    state_dir: &std::path::Path,
+    config_dir: &std::path::Path,
+) -> Option<String> {
+    if state_dir.join("panic").exists() {
+        return Some(format!(
+            "FRIDAY is stopped by the panic switch, so it didn't {what}; nothing leaves this computer."
+        ));
+    }
+    (runner_private || crate::pet_life::is_private_in(state_dir, config_dir)).then(|| {
+        format!("Private mode is on, so FRIDAY didn't {what}; nothing leaves this computer.")
+    })
+}
+
+fn outbound_refusal(what: &str, runner_private: bool) -> Option<String> {
+    let state_dir = crate::desktop_tool::audit_dir().unwrap_or_default();
+    outbound_refusal_in(
+        what,
+        runner_private,
+        &state_dir,
+        &crate::features::config_dir(),
+    )
+}
+
+/// A tool that sends something out of this computer, behind the private-mode
+/// and panic check: the one place every such goal step passes through.
+struct NothingOutInPrivate {
+    inner: Box<dyn Tool>,
+    /// What the step would have done, for the refusal ("search the web").
+    what: &'static str,
+    private: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl NothingOutInPrivate {
+    fn boxed(
+        inner: impl Tool + 'static,
+        what: &'static str,
+        private: &Arc<std::sync::atomic::AtomicBool>,
+    ) -> Box<dyn Tool> {
+        Box::new(Self {
+            inner: Box::new(inner),
+            what,
+            private: private.clone(),
+        })
+    }
+}
+
+#[async_trait]
+impl Tool for NothingOutInPrivate {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn description(&self) -> &str {
+        self.inner.description()
+    }
+
+    fn capabilities(&self) -> Vec<Capability> {
+        self.inner.capabilities()
+    }
+
+    async fn execute(&self, action: &Action, ctx: &ExecutionContext) -> ToolResult {
+        let private = self.private.load(std::sync::atomic::Ordering::SeqCst);
+        match outbound_refusal(self.what, private) {
+            Some(why) => ToolResult::error(why),
+            None => self.inner.execute(action, ctx).await,
+        }
+    }
+}
+
 /// The in-flight goal the control subscriber matches `task.cancel` /
 /// `task.pause` against (the id flows in `goal.started`). Only the id is
 /// needed — it is unique per run, so a stale control command can never
@@ -2806,6 +2897,11 @@ impl GoalRunner {
         self.workspaces
             .clone()
             .unwrap_or_else(crate::workspace::dir)
+    }
+
+    /// Private mode or `friday panic` is on right now: nothing is sent out.
+    fn sends_nothing(&self) -> bool {
+        outbound_refusal("", self.private_mode).is_some()
     }
 
     pub fn with_private_mode(mut self, enabled: bool) -> Self {
@@ -3013,7 +3109,7 @@ impl GoalRunner {
             .clone()
             .unwrap_or_else(|| DEFAULT_SEARCH_ENDPOINT.to_string());
         let gateway_private = remember_private.clone();
-        executive.register_tool(Box::new(
+        executive.register_tool(NothingOutInPrivate::boxed(
             ResolvingWebTool::for_web(
                 Arc::new(web_adapter.clone()),
                 vec![WebSearchProvider::new("duckduckgo", search_endpoint)],
@@ -3028,6 +3124,8 @@ impl GoalRunner {
                     gateway_private.load(std::sync::atomic::Ordering::SeqCst),
                 )
             })),
+            "reach the web",
+            &remember_private,
         ));
         // Real evidence adapters — the same seam the bridge/daemon use
         // (`AdapterTool::for_evidence`), so evidence actions run real tools.
@@ -3041,7 +3139,14 @@ impl GoalRunner {
             Arc::new(WebAgentAdapter::new()),
         ];
         for adapter in evidence_adapters {
-            executive.register_tool(Box::new(AdapterTool::for_evidence(adapter)));
+            // Asking a website's chat assistant types the goal into that site.
+            let sends_out = adapter.tool() == "webagent";
+            let tool = AdapterTool::for_evidence(adapter);
+            executive.register_tool(if sends_out {
+                NothingOutInPrivate::boxed(tool, "ask a web assistant", &remember_private)
+            } else {
+                Box::new(tool)
+            });
         }
         // The built-in ExecuteCommand capability (planner's infer_capability
         // default) → the real terminal adapter.
@@ -3854,7 +3959,7 @@ impl GoalRunner {
         let mut mcp_note: Option<String> = None;
         if token_limit_error.is_none()
             && crate::features::on("mcp-tools")
-            && !self.private_mode
+            && !self.sends_nothing()
             && crate::mcp_servers::has_servers_on()
         {
             // Only servers you granted `read` and whose tool list is the one you
@@ -3950,7 +4055,7 @@ impl GoalRunner {
 
         // Private mode: a web search would send the question out, so none is
         // made; the answer says so.
-        let web_blocked = web && self.private_mode;
+        let web_blocked = web && self.sends_nothing();
         let web_note = if web_blocked {
             "Private mode is on, so FRIDAY didn't search the web; this is from the local model alone."
         } else {
@@ -3990,7 +4095,7 @@ impl GoalRunner {
             .flatten();
         let page_asked = page_url.is_some();
         if let Some(url) = page_url {
-            if self.private_mode {
+            if self.sends_nothing() {
                 page_note = Some(format!(
                     "Private mode is on, so FRIDAY didn't read {url}; this is from the local model alone."
                 ));
