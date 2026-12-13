@@ -22,6 +22,8 @@ internal sealed class TrayContext : ApplicationContext
     // FRIDAY's own llama-server, when llama.cpp is the local engine (Settings, Local AI).
     private readonly Supervised _llama;
     private readonly System.Windows.Forms.Timer _poll = new() { Interval = 2000 };
+    // The desktop pet (switch: desktop-pet); it rides the status timer above.
+    private readonly PetHost _pet;
     private string _mode = "";
     private bool _asking;
 
@@ -99,6 +101,7 @@ internal sealed class TrayContext : ApplicationContext
                 uiContext.Post(_ => OpenSettings(), null);
         }) { IsBackground = true, Name = "FRIDAY open-window listener" }.Start();
         _icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) _ = AskAsync(AskKind.Plain); };
+        _pet = new PetHost(install, () => _ = AskAsync(AskKind.Plain));
         UpdateStatus();
         WakeChanged();
         _poll.Tick += (_, _) => { UpdateStatus(); _ = RunDueTasksAsync(); CheckAgentRuns(); };
@@ -1059,25 +1062,38 @@ internal sealed class TrayContext : ApplicationContext
                 SpeakSoFar(partial);
             }, null);
         };
-        var (ok, output, exitCode) = await Ctl.RunAsync(
-            _install,
-            Asking.CtlArguments(kind, question, request, confirm, options),
-            TimeSpan.FromSeconds(240),
-            onLine,
-            inflight.Token,
-            kind == AskKind.Screen ? null : request);
+        _pet.Asking(true);
+        CtlResult run;
+        try
+        {
+            run = await Ctl.RunAsync(
+                _install,
+                Asking.CtlArguments(kind, question, request, confirm, options),
+                TimeSpan.FromSeconds(240),
+                onLine,
+                inflight.Token,
+                kind == AskKind.Screen ? null : request);
+        }
+        catch
+        {
+            _pet.Asking(false, failed: true);
+            throw;
+        }
+        var (ok, output, exitCode) = run;
         if (_inflight == inflight)
             _inflight = null;
         poll.Stop();
         // A newer question replaced this one: its card goes, nothing is shown.
         if (inflight.IsCancellationRequested)
         {
+            _pet.Asking(false, failed: true);
             saying?.Stop();
             if (answer is { IsClosed: false })
                 answer.Close();
             return;
         }
         var outcome = Asking.Interpret(kind, question, exitCode, output);
+        _pet.Asking(false, failed: !outcome.Ok);
         _log.Save(question, context, outcome, DateTime.Now, kind == AskKind.Screen && outcome.Ok);
 
         // A screen ask, or closed while it was on its way: show it now.
@@ -1412,6 +1428,7 @@ internal sealed class TrayContext : ApplicationContext
     private void UpdateStatus()
     {
         var state = DaemonState.Read(_install.Paths.StateFile);
+        _pet.Refresh(state);
         var text = _wake is null ? state.Detail : "Hey Friday: listening · " + state.Detail;
         _icon.Text = text.Length > 60 ? text[..60] : text;
         if (state.Mode == _mode)
