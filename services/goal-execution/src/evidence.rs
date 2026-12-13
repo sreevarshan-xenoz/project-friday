@@ -562,7 +562,8 @@ mod tests {
         )
         .await;
 
-        let tool = AdapterTool::for_evidence(Arc::new(WebAdapter::new()));
+        let tool =
+            AdapterTool::for_evidence(Arc::new(WebAdapter::new().allowing_local_fetch_for_tests()));
         let action = Action::single(
             "gather evidence: web (web.search)",
             Capability::Custom("web.search".into()),

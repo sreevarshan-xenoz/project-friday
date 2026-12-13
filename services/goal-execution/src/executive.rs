@@ -1206,6 +1206,12 @@ impl Executive {
         self.goal_engine.registry.register(tool);
     }
 
+    /// The tool a planned action would run, without running it (what the
+    /// registry resolves for it, evidence channels first).
+    pub fn tool_for(&self, action: &Action) -> Option<&dyn Tool> {
+        self.goal_engine.registry.resolve_action(action)
+    }
+
     /// Manually inject a goal into the attention queue.
     pub fn add_goal(&mut self, description: impl Into<String>, importance: f32) {
         let goal = Goal::new(description);

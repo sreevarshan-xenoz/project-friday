@@ -9,15 +9,16 @@
 //! The adapter is read-only by construction (it only issues GET requests), so
 //! it is classified `Risk::Safe` in the native capability table.
 //!
-//! **Trust & SSRF note:** params are host-supplied (the planner/spec decides
-//! what to fetch) and the scheme guard only blocks non-http(s) URLs — it does
-//! NOT block internal networks (localhost, cloud metadata, RFC1918 ranges).
-//! This matches the platform's model (the permission layer is the boundary,
-//! same as `filesystem.read_file`); a hardened deployment should add an
-//! allowlist/denylist in the policy layer. Since #12-C2 the adapter also
-//! re-checks every *redirect hop* against the egress policy before issuing the
-//! next request, so a 302 that lands on `127.0.0.1`/RFC1918 (or outside the
-//! attached security scope) is refused before it is ever contacted.
+//! **Trust & SSRF note:** the page a `web.fetch` names is planner-supplied, so
+//! it is never an address on this computer or the local network: a numeric
+//! `127.0.0.1`, RFC1918, link-local or IPv6-local address, and `localhost`, are
+//! refused before any request (a name that resolves inside is refused the same
+//! way, and every *redirect hop* is re-checked against the egress policy
+//! before the next request). There is no grant that lifts this; only an
+//! adapter built with [`WebAdapter::allowing_local_fetch_for_tests`] fetches a
+//! local first address, so a hermetic test can use a loopback server. The
+//! search endpoint is host-configured, not planner-supplied, and is not
+//! checked here.
 
 use async_trait::async_trait;
 use serde_json::json;
@@ -55,6 +56,8 @@ pub struct WebAdapter {
     client: reqwest::Client,
     default_endpoint: String,
     egress: EgressPolicy,
+    /// Tests only: a fetch may start on a local address.
+    local_fetch: bool,
 }
 
 impl Default for WebAdapter {
@@ -85,7 +88,16 @@ impl WebAdapter {
                 .expect("reqwest client build"),
             default_endpoint: default_endpoint.into(),
             egress: EgressPolicy::new(),
+            local_fetch: false,
         }
+    }
+
+    /// For hermetic tests against a loopback server only: lets a fetch start
+    /// on a local address. Redirect hops are still checked. Never used by the
+    /// daemon.
+    pub fn allowing_local_fetch_for_tests(mut self) -> Self {
+        self.local_fetch = true;
+        self
     }
 
     /// Configure the policy used to classify redirect hops. Defaults to
@@ -149,6 +161,22 @@ impl WebAdapter {
         // reading local files or other schemes through `url`.
         if !url.starts_with("http://") && !url.starts_with("https://") {
             return ActionResult::error(format!("unsupported url scheme: {url}"));
+        }
+        // A numeric address on this computer or the local network, or
+        // `localhost`, is not something a planned step may read.
+        if !self.local_fetch {
+            if let EgressDecision::Deny {
+                reason: EgressDenyReason::InternalDestination,
+            } = self.egress.check_url(req.security_scope.as_ref(), &url)
+            {
+                return ActionResult::error(
+                    "an address on this computer or your network is not fetched (egress denied)",
+                )
+                .with_metadata(
+                    "egress_deny",
+                    json!(EgressDenyReason::InternalDestination.as_str()),
+                );
+            }
         }
         let body = match self.get_text(req, &url).await {
             Ok(b) => b,
@@ -531,6 +559,70 @@ mod tests {
             extract_title("<HTML><HEAD><TITLE>Mixed Case</TITLE></HEAD></HTML>"),
             "Mixed Case"
         );
+    }
+
+    /// A literal address on this computer or the local network is refused
+    /// before any request, whatever its spelling; the control (the test-only
+    /// opt-in) does reach the same server.
+    #[tokio::test]
+    async fn a_literal_local_address_is_refused_before_any_request() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let adapter = WebAdapter::new();
+        for host in [
+            format!("127.0.0.1:{port}"),
+            format!("2130706433:{port}"),
+            format!("0x7f.1:{port}"),
+            format!("[::1]:{port}"),
+            format!("[::ffff:127.0.0.1]:{port}"),
+            format!("0.0.0.0:{port}"),
+            "10.0.0.5".to_string(),
+            "192.168.1.1".to_string(),
+            "172.16.0.9".to_string(),
+            "169.254.169.254".to_string(),
+            format!("localhost:{port}"),
+        ] {
+            let req = ActionRequest::new(
+                "web",
+                "fetch",
+                json!({ "url": format!("http://{host}/admin") }),
+            );
+            let res = adapter.execute(req).await;
+            assert!(!res.success, "{host}: {res:?}");
+            assert_eq!(
+                res.metadata["egress_deny"], "internal_destination",
+                "{host}"
+            );
+        }
+        let reached = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+        assert!(reached.is_err(), "a request reached the local server");
+
+        // The test-only opt-in does fetch it.
+        let adapter = WebAdapter::new().allowing_local_fetch_for_tests();
+        let serve = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            let _ = s.read(&mut buf).await;
+            let body = "<title>T</title>hello";
+            let _ = s
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await;
+        });
+        let req = ActionRequest::new(
+            "web",
+            "fetch",
+            json!({ "url": format!("http://127.0.0.1:{port}/") }),
+        );
+        let res = adapter.execute(req).await;
+        assert!(res.success, "{res:?}");
+        let _ = serve.await;
     }
 
     #[test]
