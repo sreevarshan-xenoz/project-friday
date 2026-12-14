@@ -2,6 +2,13 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.29.0
+- The desk pet is on Windows too (opt-in, `desktop-pet`): Cookie sits at the corner of your screen, shows a mark when something failed and a card that says why (`pet-ring` adds a right-click ring), takes a typed ask or a held talk (`pet-bubble`), and lives (grows, sleeps, walks, plays: `pet-living`). Linux got the living pet in the Material and Pop looks as well.
+- Hearing: Moonshine is now the default English speech recognition, more accurate than whisper and about three times faster, with whisper as the fallback (set it up once with `friday voice hear setup moonshine`; the Super+Y and Win+Y hold use it).
+- Music: FRIDAY controls riff, your music player, natively: "play something calm", pause, next, previous, volume, what's playing (`friday music ...`, on by default, Linux; it falls back to `playerctl` when riff is not running; the switch is `riff-control`).
+- Privacy: private mode and panic now stop every step a goal can take that sends something out (web search, page fetch, the web assistant, the YouTube lookup), and a goal's page fetch refuses local addresses. A new opt-in, `private-blocks-installs`, also stops package installs and updates in private mode (off by default).
+- `friday sent` now records every flow that leaves your computer, not only AI questions.
+- Fixes: the desk pet, notification pictures and cover art drew blank on the software renderer (virtual machines and after a crash loop); the Pop pet window margin when the living pet is already on.
 ## 0.28.0
 - Two new optional desktop looks, FRIDAY Material (a Material 3 desktop) and FRIDAY Pop, chosen with `friday look desktop material|pop` and switched back the same way; FRIDAY Shell stays the default. A third, for niri, is downloaded from its author onto your computer only if you ask (`friday look desktop suzuha`).
 - The desk pet got a life: Cookie grows from a baby to a teen, sleeps, walks and plays; you can drop a file, text or link on it and nothing is asked until you confirm; it holds a waiting approval (hold one second to say yes), shows a "!" when something fails and a small ring of quick actions, shows progress pips and a result parcel, and takes a typed question or a held press to talk. Most of these now work in Material and Pop too. All are off until you turn them on.
