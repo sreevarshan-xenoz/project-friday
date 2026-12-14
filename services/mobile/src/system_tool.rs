@@ -278,6 +278,10 @@ pub struct SystemTool {
     abort: Arc<AtomicBool>,
     audit_dir: Option<PathBuf>,
     poll: Duration,
+    /// The runner's private-mode flag, for `private-blocks-installs`.
+    private: Arc<AtomicBool>,
+    /// FRIDAY's config folder: where the switch and the private flag are read.
+    config_dir: PathBuf,
 }
 
 const GUIDE: &str = r#"Turn the person's request into one operation on their Arch Linux system.
@@ -310,7 +314,35 @@ impl SystemTool {
             abort,
             audit_dir,
             poll: Duration::from_secs(2),
+            private: Arc::default(),
+            config_dir: crate::features::config_dir(),
         }
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn with_private(mut self, private: Arc<AtomicBool>) -> Self {
+        self.private = private;
+        self
+    }
+
+    /// With `private-blocks-installs` on, an update or an install (they
+    /// contact the mirrors) is refused while private mode or panic is on, and
+    /// before anything is asked. A removal contacts nothing and is not stopped.
+    fn refused(&self, op: &SysOp) -> Option<ToolResult> {
+        let what = match op {
+            SysOp::Update => "update the system".to_string(),
+            SysOp::Install(p) => format!("install {p}"),
+            SysOp::Remove(_) => return None,
+        };
+        crate::goal_runner::install_refusal_in(
+            &what,
+            self.private.load(Ordering::SeqCst),
+            self.audit_dir
+                .as_deref()
+                .unwrap_or(std::path::Path::new("")),
+            &self.config_dir,
+        )
+        .map(ToolResult::error)
     }
 
     /// One line in `actions.jsonl`: what was done to the system, and how it went.
@@ -420,7 +452,10 @@ impl Tool for SystemTool {
                 return err;
             }
             return match SysOp::parse(c.trim()) {
-                Some(op) => self.run(&op, "(confirmed)").await,
+                Some(op) => match self.refused(&op) {
+                    Some(refusal) => refusal,
+                    None => self.run(&op, "(confirmed)").await,
+                },
                 None => ToolResult::error("that confirmation is not for a system action"),
             };
         }
@@ -463,6 +498,10 @@ impl Tool for SystemTool {
                 });
             }
         };
+        // A refused step is not asked about.
+        if let Some(refusal) = self.refused(&op) {
+            return refusal;
+        }
         // Always ask first, naming the exact action; nothing has been changed.
         let preview = if crate::features::on("action-check") {
             Some(op.preview())
@@ -615,6 +654,137 @@ mod tests {
             .contains("system install htop (pacman -S --needed htop)"));
         assert!(link.started().is_empty());
         assert_eq!(g.lock().unwrap().pending.as_ref().unwrap().tool, "system");
+    }
+
+    /// A tool with its own config and state folders: the switch on or off,
+    /// private mode (the runner's flag) on or off, and the panic marker.
+    fn private_tool(
+        tag: &str,
+        reply: &str,
+        switch: bool,
+        private: bool,
+        panic: bool,
+    ) -> (SystemTool, Arc<Link>, Arc<Mutex<ConfirmationGate>>) {
+        let base =
+            std::env::temp_dir().join(format!("friday-sys-pbi-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (cfg, state) = (base.join("cfg"), base.join("state"));
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        if switch {
+            crate::features::enable_in(&cfg, crate::goal_runner::PRIVATE_BLOCKS_INSTALLS).unwrap();
+        }
+        if panic {
+            std::fs::write(state.join("panic"), "").unwrap();
+        }
+        let g = gate();
+        let link = Link::finishing("done", "");
+        let mut t = tool(Model::new(reply), link.clone(), g.clone())
+            .with_private(Arc::new(AtomicBool::new(private)));
+        t.config_dir = cfg;
+        t.audit_dir = Some(state);
+        (t, link, g)
+    }
+
+    const INSTALL_HTOP: &str = r#"{"op":"install","package":"htop"}"#;
+
+    #[test]
+    fn the_switch_is_off_until_it_is_turned_on() {
+        let dir =
+            std::env::temp_dir().join(format!("friday-sys-pbi-default-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!crate::features::opt_in_on_dir(
+            &dir,
+            crate::goal_runner::PRIVATE_BLOCKS_INSTALLS
+        ));
+    }
+
+    #[tokio::test]
+    async fn switch_off_and_private_an_install_still_asks_as_before() {
+        let (t, link, g) = private_tool("off", INSTALL_HTOP, false, true, false);
+        let res = run(&t, "install htop").await;
+        assert!(res
+            .error
+            .unwrap()
+            .contains("system install htop (pacman -S --needed htop)"));
+        assert!(g.lock().unwrap().pending.is_some());
+        assert!(link.started().is_empty());
+    }
+
+    #[tokio::test]
+    async fn switch_on_and_private_an_install_and_an_update_are_refused_with_no_prompt() {
+        for (reply, said) in [
+            (INSTALL_HTOP, "didn't install htop"),
+            (r#"{"op":"update"}"#, "didn't update the system"),
+        ] {
+            let (t, link, g) = private_tool("on", reply, true, true, false);
+            let res = run(&t, "do it").await;
+            assert!(!res.success);
+            let err = res.error.unwrap();
+            assert!(
+                err.contains("Private mode is on and you asked it to block installs"),
+                "{err}"
+            );
+            assert!(err.contains(said) && err.contains("nothing leaves this computer"));
+            assert!(
+                g.lock().unwrap().pending.is_none(),
+                "no prompt for a refused step"
+            );
+            assert!(link.started().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn switch_on_but_not_private_is_unchanged() {
+        let (t, link, g) = private_tool("notpriv", INSTALL_HTOP, true, false, false);
+        let res = run(&t, "install htop").await;
+        assert!(res
+            .error
+            .unwrap()
+            .contains("system install htop (pacman -S --needed htop)"));
+        assert!(g.lock().unwrap().pending.is_some());
+        assert!(link.started().is_empty());
+    }
+
+    #[tokio::test]
+    async fn switch_on_and_the_panic_marker_refuses_too() {
+        let (t, link, g) = private_tool("panic", INSTALL_HTOP, true, false, true);
+        let res = run(&t, "install htop").await;
+        let err = res.error.unwrap();
+        assert!(
+            err.contains("panic switch") && err.contains("didn't install htop"),
+            "{err}"
+        );
+        assert!(g.lock().unwrap().pending.is_none());
+        assert!(link.started().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_install_is_refused_when_private_turned_on_since() {
+        let (t, link, g) = private_tool("late", "unused", true, true, false);
+        g.lock().unwrap().confirm = Some(SysOp::Install("htop".into()).exact());
+        let res = run(&t, "install htop").await;
+        assert!(!res.success);
+        assert!(res.error.unwrap().contains("block installs"));
+        assert!(link.started().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_removal_contacts_no_mirror_and_is_not_refused() {
+        let (t, _link, g) = private_tool(
+            "remove",
+            r#"{"op":"remove","package":"htop"}"#,
+            true,
+            true,
+            false,
+        );
+        let res = run(&t, "remove htop").await;
+        assert!(res
+            .error
+            .unwrap()
+            .contains("system remove htop (pacman -R htop)"));
+        assert!(g.lock().unwrap().pending.is_some());
     }
 
     #[tokio::test]

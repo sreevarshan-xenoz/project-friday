@@ -6081,6 +6081,14 @@ if [[ -e "$VT/cfg/friday/web-fetch-gateway" ]]; then pass "web-fetch-gateway on 
 contains "web-fetch-gateway reads on" "$(fvt feature web-fetch-gateway status)" "web-fetch-gateway: on"
 fvt feature web-fetch-gateway off >/dev/null
 if [[ ! -e "$VT/cfg/friday/web-fetch-gateway" ]]; then pass "web-fetch-gateway off removes the flag file"; else fail "web-fetch-gateway off removes the flag file"; fi
+echo "private-blocks-installs (opt-in: private mode and panic also refuse package installs and updates)"
+contains "private-blocks-installs starts off" "$(fvt feature private-blocks-installs status)" "private-blocks-installs: off"
+contains "private-blocks-installs is listed off" "$(fvt feature list)" "off  private-blocks-installs"
+fvt feature private-blocks-installs on >/dev/null
+if [[ -e "$VT/cfg/friday/private-blocks-installs" ]]; then pass "private-blocks-installs on writes the flag file the daemon reads"; else fail "private-blocks-installs on writes the flag file the daemon reads"; fi
+contains "private-blocks-installs reads on" "$(fvt feature private-blocks-installs status)" "private-blocks-installs: on"
+fvt feature private-blocks-installs off >/dev/null
+if [[ ! -e "$VT/cfg/friday/private-blocks-installs" ]]; then pass "private-blocks-installs off removes the flag file"; else fail "private-blocks-installs off removes the flag file"; fi
 printf '#!/bin/bash\necho "systemd-run $*" >> %q\nexit 0\n' "$LOG" >"$S/systemd-run"; chmod +x "$S/systemd-run"
 : >"$LOG.argv"; : >"$LOG"
 out=$(fvt mute pet --for 1h 2>&1); rc=$?

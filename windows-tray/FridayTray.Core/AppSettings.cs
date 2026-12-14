@@ -326,6 +326,7 @@ public static class AppSettings
         ("drop-file", "Drop one text file onto the ask box to ask about it"),
         ("auto-disable-features", "If a feature that was working starts failing right after an update, turn that one feature off and say so once; safety features are never turned off this way"),
         ("desktop-pet", "A desktop pet: Cookie sits in the bottom-right corner, thinks while FRIDAY works and cheers when an answer is ready; click it to ask, drag it where you like, right-click to hide it (off until you turn it on; it steps aside in private mode, after panic, behind a full-screen app and while the PC is locked)"),
+        ("private-blocks-installs", "Private mode (or the panic switch) also blocks installs: FRIDAY refuses to install or update packages, or run a package manager from a terminal step, before it asks (off until you turn it on; installs contact download servers)"),
         ("pet-ring", "Off until you turn it on, and the desktop pet must be on too. After an ask or goal fails, the pet holds a small ! until you click it: a card says in plain words why, with Retry and Close. A right click opens a small ring of actions: What's on screen, Summarise selection, Hide for an hour and Turn the pet off, each with where else to find it; Esc or a click away closes it"),
         ("pet-bubble", "Off until you turn it on, and the desktop pet must be on too. A click on the pet opens a small box beside it: type a question and press Enter to ask it, Esc or a click away closes it. Pressing and holding the pet for about half a second listens while you hold it, like holding Win+Y: let go and what you said is asked; Esc, private mode, panic or hiding the pet stop it and throw the words away"),
         ("trace", "Ask trace shows what the last ask sent, to whom (host only), byte sizes and stage timings (Copy last ask trace in Health & updates)"),
@@ -345,6 +346,9 @@ public static class AppSettings
 
     /// <summary>The spending allowance switch: off until its flag file exists (the daemon reads it; limits are set with friday spending).</summary>
     public const string SpendingAllowance = "spending-allowance";
+
+    /// <summary>The switch that makes private mode block package installs: off until its flag file exists (the daemon reads that file).</summary>
+    public const string PrivateBlocksInstalls = "private-blocks-installs";
 
     public static string SpendingAllowanceFlag(Paths p) => Path.Combine(p.ConfigDir, SpendingAllowance);
 
