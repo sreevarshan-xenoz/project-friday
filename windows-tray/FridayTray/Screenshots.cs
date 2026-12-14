@@ -66,7 +66,31 @@ internal static class Screenshots
         var listening = SamplePet(PetPose.Idle);
         listening.SetTalking(true);
         SaveWpf(listening, folder, "pet-listening");
+        // The living Cookie (switch: pet-living): a baby, a teen, asleep, mid-walk, and with the scarf.
+        SaveWpf(LivingSample("baby"), folder, "pet-baby");
+        SaveWpf(LivingSample("teen"), folder, "pet-teen");
+        SaveWpf(LivingSample("teen", asleep: true), folder, "pet-sleep");
+        SaveWpf(LivingSample("teen", walk: true), folder, "pet-walk");
+        SaveWpf(LivingSample("teen", scarf: true), folder, "pet-scarf");
         return 0;
+    }
+
+    /// <summary>The living pet at its default spot, as the engine's answer would make it (nothing is asked here).</summary>
+    private static PetWindow LivingSample(string stage, bool asleep = false, bool walk = false, bool scarf = false)
+    {
+        var life = new LivingPet();
+        life.Read(new PetLifeAnswer(false, "cookie", false, true, stage, stage == "baby" ? [] : ["play", "stretch", "dance"], scarf, "calm", 80, "", ""));
+        if (asleep)
+            life.Nap(calm: true, working: false);
+        if (walk)
+            life.Act("walk", calm: true, motion: true, working: false, walkable: true, walkX: 0, room: PetLiving.WalkMax);
+        var pet = new PetWindow(() => { }, () => { }, (_, _) => { }, lively: true);
+        var area = System.Windows.SystemParameters.WorkArea;
+        var whole = new PetBox(area.Left, area.Top, area.Width, area.Height);
+        var box = DesktopPet.Place(null, [whole], whole, PetLiving.Margin);
+        pet.PlaceRest(box.Left, box.Top);
+        pet.SetLook(life.Look());
+        return pet;
     }
 
     /// <summary>The desktop pet in one pose, at its default spot (it asks and hides nothing here).</summary>

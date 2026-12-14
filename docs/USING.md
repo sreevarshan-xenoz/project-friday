@@ -679,7 +679,7 @@ A right click opens the ring beside the pet, each line with a small hint under i
 
 Both ask lines act on the window that was in front when you right-clicked. Opening the ring runs nothing; only a click on a line does. Esc or a click away closes it, and a second right click closes it too. The ring is also not shown in private mode, after panic, behind a full-screen app or while the PC is locked, because the pet itself is not. Nothing new runs while the pet is quiet: no timer, no new polling.
 
-Not on the Windows ring yet: Private on/off and Panic (Windows has no private-mode or panic command to run from it), Poke (Windows has no pet life), and the "why" line in the ring (the Linux ring has none either).
+Not on the Windows ring yet: Private on/off and Panic (Windows has no private-mode or panic command to run from it), Poke (the Windows pet has no poke yet), and the "why" line in the ring (the Linux ring has none either).
 
 #### A typed box and hold-to-talk (switch pet-bubble)
 
@@ -706,9 +706,23 @@ Every way out ends the listening, and all but the release and the 30-second limi
 
 The tray's own hold loop (the 30 ms one Win+Y's hold runs) watches the button, Esc, the lock and, about every 300 ms, private mode, panic and the switches; the pet adds no timer or loop of its own, and nothing waits while the pet is not pressed. The pet never listens in private mode or after panic: the press then does what it did before. This differs from Linux in one way: on Linux Esc and the other ends also send what was said, here only a release does. There is no wake word and nothing listens without the held button; Win+Y, held, is unchanged.
 
-With `pet-ring` also on nothing changes between the two: Windows has no Poke (no pet life), so the long press talks with the switch on and does nothing with it off, and the ring has no extra line.
+With `pet-ring` also on nothing changes between the two: Windows has no Poke yet, so the long press talks with the switch on and does nothing with it off, and the ring has no extra line.
 
-Not on Windows yet (Linux has them, each behind its own switch): files dropped on the pet, held approvals, progress pips, the living Cookie (baby and teen, sleep, walks), the agent badge, the private pose and its menu, other pets and the Material and Pop looks. Pet etiquette's Linux-only checks (a call on the microphone, a screen share) are not covered either.
+#### The living Cookie (switch pet-living)
+
+Off by default, and the pet itself must be on. Turn it on in Settings (General, Features, the line about Cookie growing up), or create an empty file named `pet-living` in `%APPDATA%\friday` (turning the switch off deletes it; it is also off when `pet-living` or `pet-life`, which the engine needs, is in `FRIDAY_FEATURES_OFF`). It is the same switch as on Linux, with the same stages, tricks and thresholds: they are decided by the engine, `friday-ctl pet`, not by the tray (see "The pet grows up and lives" above). With it off nothing about the pet changes, and the window is the small one it was.
+
+With it on Cookie is a baby (one picture set for every state, drawn smaller) until its bond is 50 and it has finished one little project, then the teen it has been. A stroke (the pointer travelling over it) or a good answer is one bond point. The tricks come with the bond as on Linux: play with a red spark at 55, a stretch when it wakes at 65, a dance at 75, and a red scarf at 90 (drawn over the sitting poses only, as FRIDAY Shell draws it). Only the default pet has the pictures; an egg, or `pet-life` off, leaves the plain pet of the first slice.
+
+It sleeps at night (23:00 to 07:00), after ten minutes with no keyboard or mouse (the tray asks Windows once on its two-second check), or when it is tired: a still curled frame, and one slow breath on the 45-second tick. When you come back, click it, stroke it, or FRIDAY starts to work, it wakes (a stretch first if it has learned it, no stretch for work or a click that opens a card) and stays awake half an hour. Awake and idle, every 45 seconds, it asks `friday-ctl pet act`, which sometimes says play, rarely dance, now and then walk (at most two plays or dances an hour, a walk at most every 25 minutes, only what it has learned). A walk takes it up to 130 pixels to the left along the bottom of its own window (never past the left edge of the screen it is on, and not at all with less than 40 pixels of room) and sits it there facing left; the next walk brings it home. The pointer coming onto a walking pet stops it where it is, and its click area, the ask box, the why card and the ring follow it. A good answer sometimes makes a teen with a bond of 85 dance instead of cheer.
+
+It stays still and inert (nothing starts, and what plays stops where it is) in private mode, after `panic`, behind a full-screen app, while the PC is locked, for the hour it was sent away, while the ring, the why card or the typed box is open, while it listens (hold-to-talk) and while you drag it. With Windows' animations off it plays none of these moves: sleep and the baby and teen stages show as still frames. It never takes focus, and a click on a see-through part of it still goes to the window under it.
+
+The window is larger with the switch on (room for the walk to the left and for the stretch, which reaches past the pet's square) and the pet sits about 30 pixels further from the right edge by default so the stretch is not cut off; a spot you dragged it to is kept. It adds no timer and no loop: the tray's own two-second check drives it, `friday-ctl pet` is asked every half hour, when you are back, after a good answer and after a stroke, `friday-ctl pet act` once per idle tick, and the sprite sheet and a walk's slide are two animations that run only while a move plays. The pictures are FRIDAY Shell's own (six more sheets in the tray, about 1.2 MB).
+
+Not on the Windows living pet yet: the engine's speech bubbles, eggs and the den, a charger or network reaction (`pet-reactions`), Poke, and the screen-share and call checks of pet etiquette.
+
+Not on Windows yet (Linux has them, each behind its own switch): files dropped on the pet, held approvals, progress pips, the agent badge, the private pose and its menu, other pets and the Material and Pop looks. Pet etiquette's Linux-only checks (a call on the microphone, a screen share) are not covered either.
 
 ### How much room FRIDAY takes
 
