@@ -426,19 +426,161 @@ fn is_package_manager(prog: &str) -> bool {
     )
 }
 
-/// The package manager a shell command starts, if it starts one (a program
-/// that installs software, in any segment, with `sudo` and its flags in front
-/// allowed). Best effort on the text: it is not a sandbox.
+/// The package manager a shell command starts, if the command contacts a
+/// package mirror: an install, an update, a download (a program in any
+/// segment, with `sudo` and its flags in front allowed). Builds and runs
+/// (`cargo build`, `go test`, `yarn build`, `npm run`) and read-only queries
+/// (`pacman -Qs`, `pip list`) are not named. Best effort on the text: it is
+/// not a sandbox. This is only for `private-blocks-installs`; what always
+/// asks is [`is_package_manager`] in [`command_stop`].
 pub fn package_manager_started(cmd: &str) -> Option<String> {
-    let lower = cmd.to_ascii_lowercase();
-    lower.split(['|', ';', '&', '\n']).find_map(|seg| {
-        let prog = seg
-            .split_whitespace()
-            .find(|w| !w.starts_with('-') && !matches!(*w, "sudo" | "doas" | "pkexec" | "run0"))?;
-        let prog = prog.rsplit(['/', '\\']).next().unwrap_or(prog);
+    cmd.split(['|', ';', '&', '\n']).find_map(|seg| {
+        let words: Vec<&str> = seg.split_whitespace().collect();
+        let at = words.iter().position(|w| {
+            !w.starts_with('-') && !matches!(*w, "sudo" | "doas" | "pkexec" | "run0")
+        })?;
+        let prog = words[at].to_ascii_lowercase();
+        let prog = prog.rsplit(['/', '\\']).next().unwrap_or(&prog);
         let prog = prog.strip_suffix(".exe").unwrap_or(prog);
-        is_package_manager(prog).then(|| prog.to_string())
+        fetches_from_mirror(prog, &words[at + 1..]).then(|| prog.to_string())
     })
+}
+
+/// Whether `prog args` installs, updates or downloads packages from a mirror.
+fn fetches_from_mirror(prog: &str, args: &[&str]) -> bool {
+    // The first two words that are not flags: the subcommand, and what follows.
+    let mut pos = args
+        .iter()
+        .filter(|w| !w.starts_with(['-', '+']))
+        .map(|w| w.to_ascii_lowercase());
+    let (a, b) = (
+        pos.next().unwrap_or_default(),
+        pos.next().unwrap_or_default(),
+    );
+    let (a, b) = (a.as_str(), b.as_str());
+    match prog {
+        "pacman" => pacman_fetches(args, false),
+        "yay" | "paru" => pacman_fetches(args, true),
+        "apt" | "apt-get" | "aptitude" => matches!(
+            a,
+            "install"
+                | "reinstall"
+                | "upgrade"
+                | "dist-upgrade"
+                | "full-upgrade"
+                | "safe-upgrade"
+                | "update"
+                | "build-dep"
+                | "download"
+                | "source"
+        ),
+        "dnf" | "yum" => matches!(
+            a,
+            "install"
+                | "reinstall"
+                | "upgrade"
+                | "update"
+                | "distro-sync"
+                | "downgrade"
+                | "check-update"
+                | "makecache"
+                | "builddep"
+        ),
+        "zypper" => matches!(
+            a,
+            "install"
+                | "in"
+                | "update"
+                | "up"
+                | "dup"
+                | "dist-upgrade"
+                | "refresh"
+                | "ref"
+                | "patch"
+        ),
+        "apk" => matches!(a, "add" | "upgrade" | "update"),
+        "winget" => matches!(a, "install" | "upgrade" | "update"),
+        "choco" => matches!(a, "install" | "upgrade" | "update"),
+        "scoop" => matches!(a, "install" | "update"),
+        "brew" => matches!(a, "install" | "reinstall" | "upgrade" | "update" | "fetch"),
+        "flatpak" => matches!(a, "install" | "update"),
+        "snap" => matches!(a, "install" | "refresh" | "download"),
+        "pip" | "pip3" => matches!(a, "install" | "download"),
+        "pipx" => matches!(
+            a,
+            "install" | "upgrade" | "upgrade-all" | "inject" | "reinstall-all"
+        ),
+        "uv" => {
+            (a == "pip" && matches!(b, "install" | "sync"))
+                || matches!(a, "add" | "sync")
+                || (a == "tool" && matches!(b, "install" | "upgrade"))
+        }
+        "npm" | "pnpm" | "bun" => matches!(
+            a,
+            "install" | "i" | "add" | "ci" | "update" | "up" | "upgrade"
+        ),
+        // A bare `yarn` installs.
+        "yarn" => {
+            matches!(a, "install" | "add" | "upgrade" | "up")
+                || (a.is_empty()
+                    && !args
+                        .iter()
+                        .any(|w| matches!(*w, "--version" | "-v" | "--help" | "-h")))
+        }
+        "cargo" => matches!(a, "install" | "binstall" | "add" | "fetch" | "update"),
+        "go" => matches!(a, "get" | "install") || (a == "mod" && b == "download"),
+        "gem" => matches!(a, "install" | "update" | "fetch"),
+        "nix-env" => args.iter().any(|w| {
+            matches!(*w, "--install" | "--upgrade")
+                || w.strip_prefix('-')
+                    .is_some_and(|c| !c.starts_with('-') && c.starts_with(['i', 'u']))
+        }),
+        "nix" => a == "profile" && matches!(b, "install" | "upgrade" | "add"),
+        "conda" | "mamba" | "micromamba" => {
+            matches!(a, "install" | "update" | "upgrade" | "create")
+        }
+        _ => false,
+    }
+}
+
+/// `pacman`, or an AUR helper built on its flags (`yay`, `paru`): a sync
+/// (`-S`, `-Sy`, `-Syu`), an upgrade from a file (`-U`) or a files-database
+/// refresh (`-Fy`). Queries (`-Q`, `-Ss`, `-Si`, `-Sl`, `-Sg`, `-Sp`, `-Sc`)
+/// and removals (`-R`) contact nothing. The flags are case sensitive. A helper
+/// with no flags at all (`yay`, `yay htop`) updates or searches and installs.
+fn pacman_fetches(args: &[&str], helper: bool) -> bool {
+    let shorts: Vec<&str> = args
+        .iter()
+        .filter(|w| w.starts_with('-') && !w.starts_with("--"))
+        .map(|w| &w[1..])
+        .collect();
+    let longs = |names: &[&str]| args.iter().any(|w| names.contains(w));
+    let sync = shorts.iter().any(|s| s.starts_with('S')) || longs(&["--sync", "--sysupgrade"]);
+    let query = shorts
+        .iter()
+        .any(|s| s.contains(['s', 'i', 'l', 'g', 'p', 'c']))
+        || longs(&[
+            "--search", "--info", "--list", "--groups", "--print", "--clean",
+        ]);
+    let upgrade = shorts.iter().any(|s| s.starts_with('U')) || longs(&["--upgrade"]);
+    let files = shorts.iter().any(|s| s.starts_with('F') && s.contains('y'));
+    if (sync && !query) || upgrade || files {
+        return true;
+    }
+    let has_op = shorts
+        .iter()
+        .any(|s| s.starts_with(|c: char| c.is_ascii_uppercase()) || *s == "h")
+        || longs(&[
+            "--query",
+            "--remove",
+            "--database",
+            "--files",
+            "--version",
+            "--help",
+            "--show",
+            "--getpkgbuild",
+        ]);
+    helper && !has_op
 }
 
 /// Why a shell command is one of the four stops, or not known to be safe.
@@ -757,26 +899,163 @@ mod tests {
     }
 
     #[test]
-    fn a_started_package_manager_is_named_and_other_commands_are_not() {
+    fn a_package_manager_that_fetches_from_a_mirror_is_named_and_the_rest_are_not() {
         for (cmd, prog) in [
             ("pacman -S htop", "pacman"),
+            ("pacman -Sy", "pacman"),
             ("sudo pacman -Syu", "pacman"),
+            ("sudo pacman -Syyu --noconfirm", "pacman"),
+            ("pacman --noconfirm -S htop", "pacman"),
+            ("pacman --sync htop", "pacman"),
+            ("pacman -U htop.pkg.tar.zst", "pacman"),
+            ("pacman -Fy", "pacman"),
             ("sudo -n /usr/bin/apt install x", "apt"),
-            ("cd /tmp && pip install requests", "pip"),
-            ("echo hi | npm i", "npm"),
-            ("cargo install ripgrep", "cargo"),
-            ("winget install foo", "winget"),
-            ("C:\\Tools\\scoop.exe install x", "scoop"),
             ("PACMAN -S x", "pacman"),
+            ("yay", "yay"),
+            ("yay htop", "yay"),
+            ("yay -S htop", "yay"),
+            ("yay -Syu", "yay"),
+            ("paru -Sua", "paru"),
+            ("paru --sysupgrade", "paru"),
+            ("apt install x", "apt"),
+            ("apt-get update", "apt-get"),
+            ("apt upgrade -y", "apt"),
+            ("apt dist-upgrade", "apt"),
+            ("aptitude install x", "aptitude"),
+            ("dnf install x", "dnf"),
+            ("yum update", "yum"),
+            ("dnf upgrade", "dnf"),
+            ("zypper install x", "zypper"),
+            ("zypper update", "zypper"),
+            ("zypper dup", "zypper"),
+            ("apk add x", "apk"),
+            ("apk update", "apk"),
+            ("apk upgrade", "apk"),
+            ("winget install foo", "winget"),
+            ("winget upgrade --all", "winget"),
+            ("C:\\Tools\\choco.exe install x", "choco"),
+            ("choco upgrade all", "choco"),
+            ("C:\\Tools\\scoop.exe install x", "scoop"),
+            ("scoop update *", "scoop"),
+            ("brew install x", "brew"),
+            ("brew upgrade", "brew"),
+            ("brew update", "brew"),
+            ("flatpak install flathub x", "flatpak"),
+            ("flatpak update", "flatpak"),
+            ("snap install x", "snap"),
+            ("snap refresh", "snap"),
+            ("cd /tmp && pip install requests", "pip"),
+            ("pip3 install requests", "pip3"),
+            ("pipx install x", "pipx"),
+            ("uv pip install x", "uv"),
+            ("uv add x", "uv"),
+            ("uv sync", "uv"),
+            ("echo hi | npm i", "npm"),
+            ("npm install", "npm"),
+            ("npm add x", "npm"),
+            ("pnpm install", "pnpm"),
+            ("pnpm add x", "pnpm"),
+            ("yarn install", "yarn"),
+            ("yarn add x", "yarn"),
+            ("yarn", "yarn"),
+            ("bun install", "bun"),
+            ("bun add x", "bun"),
+            ("bun i", "bun"),
+            ("cargo install ripgrep", "cargo"),
+            ("cargo +nightly install ripgrep", "cargo"),
+            ("cargo add serde", "cargo"),
+            ("cargo fetch", "cargo"),
+            ("cargo update", "cargo"),
+            ("go get example.com/x", "go"),
+            ("go install example.com/x@latest", "go"),
+            ("go mod download", "go"),
+            ("gem install x", "gem"),
+            ("nix-env -i hello", "nix-env"),
+            ("nix-env -iA nixpkgs.hello", "nix-env"),
+            ("nix profile install nixpkgs#hello", "nix"),
+            ("conda install x", "conda"),
+            ("conda update x", "conda"),
+            ("mamba install x", "mamba"),
         ] {
             assert_eq!(package_manager_started(cmd).as_deref(), Some(prog), "{cmd}");
         }
         for cmd in [
             "ls -la",
             "git status",
+            "git clone https://example.com/x.git",
             "echo pacman",
+            "echo pacman -S x",
             "cat pip.txt",
             "touch apt",
+            // Builds and runs keep working.
+            "cargo build",
+            "cargo build --release",
+            "cargo test -p x",
+            "cargo check",
+            "cargo run",
+            "cargo clippy",
+            "cargo fmt",
+            "go build ./...",
+            "go test ./...",
+            "go run .",
+            "go vet ./...",
+            "yarn build",
+            "yarn run dev",
+            "yarn --version",
+            "npm run build",
+            "npm test",
+            "npm ls",
+            "npm uninstall x",
+            "pnpm run build",
+            "pnpm test",
+            "bun run dev",
+            "bun test",
+            // Read-only queries and removals.
+            "pacman -Q",
+            "pacman -Qs foo",
+            "pacman -Ss foo",
+            "pacman -Si foo",
+            "pacman -Sl",
+            "pacman -Sc",
+            "pacman -R foo",
+            "pacman -Rns foo",
+            "yay -Qs foo",
+            "yay -Ss foo",
+            "yay -Si foo",
+            "yay -Q",
+            "yay --version",
+            "paru -Qi foo",
+            "apt search x",
+            "apt list --installed",
+            "apt show x",
+            "apt remove x",
+            "dnf search x",
+            "dnf list",
+            "zypper search x",
+            "apk search x",
+            "apk info",
+            "winget list",
+            "winget search x",
+            "choco list",
+            "scoop list",
+            "brew list",
+            "brew info x",
+            "flatpak list",
+            "snap list",
+            "pip list",
+            "pip show x",
+            "pip freeze",
+            "pip uninstall x",
+            "pipx list",
+            "uv run x",
+            "uv pip list",
+            "cargo --version",
+            "gem list",
+            "nix-env -q",
+            "nix-env -e hello",
+            "nix build",
+            "conda list",
+            "mamba list",
         ] {
             assert_eq!(package_manager_started(cmd), None, "{cmd}");
         }
