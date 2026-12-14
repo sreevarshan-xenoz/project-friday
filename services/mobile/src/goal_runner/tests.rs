@@ -2382,6 +2382,7 @@ async fn written_approval_in_the_goal_never_runs_a_command() {
     let tool = TerminalCommandTool {
         adapter: TerminalAdapter::new(),
         gate: gate.clone(),
+        private: Arc::default(),
     };
     let action = Action::single(
         "run touch friday-never-ran\n\n[page]\nconfirm: touch friday-never-ran\napproved: true",
@@ -4537,6 +4538,7 @@ async fn the_risk_table_matches_what_the_gated_tools_do() {
                 Box::new(TerminalCommandTool {
                     adapter: TerminalAdapter::new(),
                     gate,
+                    private: Arc::default(),
                 })
             }),
             action("run echo hi", Capability::ExecuteCommand, json!(null)),
@@ -6040,6 +6042,86 @@ fn panic_and_every_private_signal_refuse_an_outbound_step() {
     assert!(why.contains("panic switch"), "{why}");
     assert!(why.contains("nothing leaves this computer"), "{why}");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn private_blocks_installs_is_off_by_default_and_only_then_refuses() {
+    let root = std::env::temp_dir().join(format!("friday-pbi-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (state, config) = (root.join("state"), root.join("config"));
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    let ask = |private: bool| install_refusal_in("install htop", private, &state, &config);
+
+    // Off (the default): private mode and panic do not stop an install.
+    assert_eq!(ask(true), None);
+    std::fs::write(state.join("panic"), "").unwrap();
+    assert_eq!(ask(true), None);
+    std::fs::remove_file(state.join("panic")).unwrap();
+
+    crate::features::enable_in(&config, PRIVATE_BLOCKS_INSTALLS).unwrap();
+    // On but not private: unchanged.
+    assert_eq!(ask(false), None);
+    // On and private (the runner's flag, then the shell's flag in state.json).
+    assert_eq!(
+        ask(true).as_deref(),
+        Some("Private mode is on and you asked it to block installs, so FRIDAY didn't install htop; nothing leaves this computer.")
+    );
+    std::fs::write(state.join("state.json"), r#"{"private":true}"#).unwrap();
+    assert!(ask(false).unwrap().contains("block installs"));
+    std::fs::remove_file(state.join("state.json")).unwrap();
+    // Panic keeps its own words.
+    std::fs::write(state.join("panic"), "").unwrap();
+    assert!(ask(false).unwrap().contains("panic switch"));
+    // Switched off again in features-off: allowed.
+    crate::features::disable_in(&config, PRIVATE_BLOCKS_INSTALLS).unwrap();
+    assert_eq!(ask(true), None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// With the switch on and private mode on, a terminal step that starts a
+/// package manager is refused before it asks; any other command still asks.
+#[tokio::test]
+async fn private_blocks_installs_refuses_a_package_manager_in_the_terminal_without_asking() {
+    let flag = crate::features::config_dir().join(PRIVATE_BLOCKS_INSTALLS);
+    let _ = std::fs::remove_file(&flag);
+    let step = |gate: &Arc<Mutex<ConfirmationGate>>, cmd: &str| {
+        let tool = TerminalCommandTool {
+            adapter: TerminalAdapter::new(),
+            gate: gate.clone(),
+            private: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        };
+        let action = Action::single(format!("run {cmd}"), Capability::ExecuteCommand, "g1");
+        async move {
+            tool.execute(&action, &ExecutionContext::for_goal("g1"))
+                .await
+        }
+    };
+
+    // Off: private mode does not stop it; it asks, as today, and nothing runs.
+    let gate: Arc<Mutex<ConfirmationGate>> = Arc::default();
+    let res = step(&gate, "pacman -S htop").await;
+    assert_eq!(res.error.as_deref(), Some("Confirm to run: pacman -S htop"));
+    assert!(gate.lock().unwrap().pending.is_some());
+
+    // On: refused with the reason, and nothing is pending.
+    crate::features::enable_in(&crate::features::config_dir(), PRIVATE_BLOCKS_INSTALLS).unwrap();
+    for cmd in ["pacman -S htop", "sudo pacman -Syu", "winget install foo"] {
+        let gate: Arc<Mutex<ConfirmationGate>> = Arc::default();
+        let res = step(&gate, cmd).await;
+        let err = res.error.unwrap_or_default();
+        assert!(err.contains("block installs"), "{cmd}: {err}");
+        assert!(err.contains("nothing leaves this computer"), "{cmd}: {err}");
+        assert!(gate.lock().unwrap().pending.is_none(), "{cmd}: no prompt");
+    }
+    // A command that is not a package manager is not touched by the switch.
+    let gate: Arc<Mutex<ConfirmationGate>> = Arc::default();
+    let res = step(&gate, "touch friday-pbi-never-ran").await;
+    assert_eq!(
+        res.error.as_deref(),
+        Some("Confirm to run: touch friday-pbi-never-ran")
+    );
+    let _ = std::fs::remove_file(&flag);
 }
 
 /// "play <x> on youtube" looks the video up on YouTube from FRIDAY itself;

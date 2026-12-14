@@ -685,6 +685,8 @@ pub(crate) fn carries_quoted_text(goal: &str) -> bool {
 struct TerminalCommandTool {
     adapter: TerminalAdapter,
     gate: Arc<Mutex<ConfirmationGate>>,
+    /// The runner's private-mode flag, for `private-blocks-installs`.
+    private: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Real filesystem tool for the built-in `ListDirectory` / `ReadFile` /
@@ -713,6 +715,15 @@ impl Tool for TerminalCommandTool {
 
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
         let exact = command_from_instruction(&action.instruction);
+        // With `private-blocks-installs` on, a package manager is not started
+        // in private mode or after panic, and nothing is asked about it.
+        if let Some(prog) = crate::autonomy::package_manager_started(&exact) {
+            let private = self.private.load(std::sync::atomic::Ordering::SeqCst);
+            if let Some(why) = install_refusal(&format!("run the package manager {prog}"), private)
+            {
+                return ToolResult::error(why);
+            }
+        }
         // A purchase the spending allowance permits is paid by its provider,
         // not run; one it does not permit asks like any hard stop.
         let purchase = self.gate.lock().unwrap().check_purchase(&exact);
@@ -2741,6 +2752,43 @@ fn outbound_refusal(what: &str, runner_private: bool) -> Option<String> {
     )
 }
 
+/// The opt-in switch that makes private mode (and panic) also block package
+/// installs and updates, which contact the distribution's mirrors. Off by
+/// default: they are hard stops that always ask, and the owner's default is
+/// that private mode does not stop them.
+pub(crate) const PRIVATE_BLOCKS_INSTALLS: &str = "private-blocks-installs";
+
+/// Why a package install or update must not run (or even be asked about):
+/// `private-blocks-installs` is on and private mode or panic is. Panic keeps
+/// its own text. `None` with the switch off, which is how it behaves today.
+pub(crate) fn install_refusal_in(
+    what: &str,
+    runner_private: bool,
+    state_dir: &std::path::Path,
+    config_dir: &std::path::Path,
+) -> Option<String> {
+    if !crate::features::opt_in_on_dir(config_dir, PRIVATE_BLOCKS_INSTALLS) {
+        return None;
+    }
+    let why = outbound_refusal_in(what, runner_private, state_dir, config_dir)?;
+    if state_dir.join("panic").exists() {
+        return Some(why);
+    }
+    Some(format!(
+        "Private mode is on and you asked it to block installs, so FRIDAY didn't {what}; nothing leaves this computer."
+    ))
+}
+
+pub(crate) fn install_refusal(what: &str, runner_private: bool) -> Option<String> {
+    let state_dir = crate::desktop_tool::audit_dir().unwrap_or_default();
+    install_refusal_in(
+        what,
+        runner_private,
+        &state_dir,
+        &crate::features::config_dir(),
+    )
+}
+
 /// A tool that sends something out of this computer, behind the private-mode
 /// and panic check: the one place every such goal step passes through.
 struct NothingOutInPrivate {
@@ -3153,6 +3201,7 @@ impl GoalRunner {
         executive.register_tool(Box::new(TerminalCommandTool {
             adapter: TerminalAdapter::new(),
             gate: confirmation_gate.clone(),
+            private: remember_private.clone(),
         }));
 
         // S4 live-kernel adapters: the Windows host (named-pipe to the C# host)
@@ -3214,13 +3263,16 @@ impl GoalRunner {
         #[cfg(target_os = "linux")]
         let has_system = match &fabric {
             Some(f) if crate::system_tool::enabled() => {
-                executive.register_tool(Box::new(crate::system_tool::SystemTool::new(
-                    crate::model_jobs::for_job(f, "chores"),
-                    Arc::new(crate::system_tool::DbusHelper),
-                    confirmation_gate.clone(),
-                    executive.abort_token(),
-                    crate::desktop_tool::audit_dir(),
-                )));
+                executive.register_tool(Box::new(
+                    crate::system_tool::SystemTool::new(
+                        crate::model_jobs::for_job(f, "chores"),
+                        Arc::new(crate::system_tool::DbusHelper),
+                        confirmation_gate.clone(),
+                        executive.abort_token(),
+                        crate::desktop_tool::audit_dir(),
+                    )
+                    .with_private(remember_private.clone()),
+                ));
                 true
             }
             _ => false,

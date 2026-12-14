@@ -395,6 +395,52 @@ fn terminal_stop(cmd: &str, forge_read_ok: impl Fn(&str) -> bool) -> Option<&'st
     command_stop(cmd)
 }
 
+/// The programs that install software: a package manager or a language's own
+/// installer. The one list behind "it installs software" and the
+/// `private-blocks-installs` switch.
+fn is_package_manager(prog: &str) -> bool {
+    matches!(
+        prog,
+        "pacman"
+            | "yay"
+            | "paru"
+            | "apt"
+            | "apt-get"
+            | "dnf"
+            | "zypper"
+            | "flatpak"
+            | "snap"
+            | "brew"
+            | "pip"
+            | "pip3"
+            | "pipx"
+            | "gem"
+            | "winget"
+            | "choco"
+            | "scoop"
+            | "npm"
+            | "cargo"
+            | "pnpm"
+            | "yarn"
+            | "go"
+    )
+}
+
+/// The package manager a shell command starts, if it starts one (a program
+/// that installs software, in any segment, with `sudo` and its flags in front
+/// allowed). Best effort on the text: it is not a sandbox.
+pub fn package_manager_started(cmd: &str) -> Option<String> {
+    let lower = cmd.to_ascii_lowercase();
+    lower.split(['|', ';', '&', '\n']).find_map(|seg| {
+        let prog = seg
+            .split_whitespace()
+            .find(|w| !w.starts_with('-') && !matches!(*w, "sudo" | "doas" | "pkexec" | "run0"))?;
+        let prog = prog.rsplit(['/', '\\']).next().unwrap_or(prog);
+        let prog = prog.strip_suffix(".exe").unwrap_or(prog);
+        is_package_manager(prog).then(|| prog.to_string())
+    })
+}
+
 /// Why a shell command is one of the four stops, or not known to be safe.
 /// Strict on purpose: the only commands that run without asking are a few
 /// that read or make something new, with plain words and a short list of
@@ -422,9 +468,7 @@ fn command_stop(cmd: &str) -> Option<&'static str> {
             .unwrap_or("");
         let named = match prog {
             "sudo" | "su" | "doas" | "pkexec" | "run0" => Some("it runs as another user"),
-            "pacman" | "yay" | "paru" | "apt" | "apt-get" | "dnf" | "zypper" | "flatpak"
-            | "snap" | "brew" | "pip" | "pip3" | "pipx" | "gem" | "winget" | "choco" | "npm"
-            | "cargo" | "pnpm" | "yarn" | "go" => Some("it installs software"),
+            p if is_package_manager(p) => Some("it installs software"),
             "rm" | "rmdir" | "shred" | "unlink" | "mv" | "cp" | "dd" | "truncate" | "tee"
             | "sed" | "ln" => Some("it can delete or overwrite files"),
             "mail" | "sendmail" | "msmtp" | "mutt" | "swaks" | "scp" | "rsync" | "ssh" | "curl"
@@ -710,6 +754,32 @@ mod tests {
             assert_eq!(command_stop(c), Some(SECRET_REASON), "{c}");
         }
         assert_eq!(command_stop("cat notes.txt"), None);
+    }
+
+    #[test]
+    fn a_started_package_manager_is_named_and_other_commands_are_not() {
+        for (cmd, prog) in [
+            ("pacman -S htop", "pacman"),
+            ("sudo pacman -Syu", "pacman"),
+            ("sudo -n /usr/bin/apt install x", "apt"),
+            ("cd /tmp && pip install requests", "pip"),
+            ("echo hi | npm i", "npm"),
+            ("cargo install ripgrep", "cargo"),
+            ("winget install foo", "winget"),
+            ("C:\\Tools\\scoop.exe install x", "scoop"),
+            ("PACMAN -S x", "pacman"),
+        ] {
+            assert_eq!(package_manager_started(cmd).as_deref(), Some(prog), "{cmd}");
+        }
+        for cmd in [
+            "ls -la",
+            "git status",
+            "echo pacman",
+            "cat pip.txt",
+            "touch apt",
+        ] {
+            assert_eq!(package_manager_started(cmd), None, "{cmd}");
+        }
     }
 
     #[test]

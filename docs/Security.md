@@ -98,6 +98,7 @@ AUR) and the vendored end-4 dots are not covered.
 | github.com (wallpaper packs, the suzuha look) | Download requests for the files a manifest lists (read from the wallpapers repository's main branch, each file checked against the manifest's sha256; the anime, girl and manga packs come from a pinned commit of a third-party repository), or a clone of the suzuha upstream repositories | Only when you run `friday wallpaper pack add` or `friday look suzuha install` (you type yes) | `wallpaper-packs`, `suzuha-look` (off by default) | `friday sent` (kind `download`) |
 | GitHub, for the encrypted backup (`friday backup github`) | An age-encrypted backup pushed to your own `friday-backup` repository; the key stays here | After you set it up, once a day | `friday backup github` (setup, status) | `friday sent` (kind `backup`, host `github.com`, the size of the encrypted file); the repository is your own |
 | The package mirrors (`friday upgrade`) | pacman's usual requests | Only when you run `friday upgrade now`, or daily if you turned on `friday upgrade auto on` | `friday upgrade auto on|off` | `friday upgrade status` |
+| The package mirrors and registries, through a goal (the system helper's install or update, or a package manager in a terminal step you confirm: pacman, yay, paru, apt, dnf, zypper, winget, choco, scoop, pip, npm, cargo, flatpak, snap, brew) | The package manager's usual requests; a removal contacts nothing | Only after you confirm the exact step: installs, updates and these commands are hard stops that always ask. Not blocked by default in private mode or after `friday panic`; blocked when `private-blocks-installs` is on | `private-blocks-installs` (off by default: with it on, private mode and panic refuse these steps before they ask) | The helper's steps are in `friday actions`; not in `friday sent` (the mirrors are the package manager's, not FRIDAY's) |
 | `api.github.com` (Windows tray update check) | One request for the latest release a minute after sign-in; the MSI is downloaded only if you say yes, and checked against `SHA256SUMS` | On by default on Windows. On Linux FRIDAY checks nothing: updates come from your package manager | `update-check` (Windows) | Not in `friday sent`: the tray is C# and has no writer for that log |
 | Your AI provider's address (`friday doctor`, `friday check`) | An empty request to the host to see that it answers; no question | When you run the command | None | Not in `friday sent`: an empty request, nothing of yours in it |
 | example.com, 1.1.1.1 and your router (`friday net`) | Two pings, one name lookup and one request, no data of yours | When you run `friday net` | `net-ladder` | Not in `friday sent`: two pings, a lookup and one request with no data of yours |
@@ -158,10 +159,18 @@ FRIDAY itself sends nothing.
   check private mode and `friday panic` on every call and refuse with a plain
   sentence ("Private mode is on, so FRIDAY didn't reach the web; nothing leaves
   this computer."); the `r.jina.ai` gateway is never used in private mode. Two
-  things are not stopped, because they are yours: a page you ask FRIDAY to open
-  opens in your own browser (the browser contacts the site, FRIDAY sends
-  nothing), and a command or package install you confirm yourself runs as you
-  confirmed it.
+  things are not stopped by default, because they are yours: a page you ask
+  FRIDAY to open opens in your own browser (the browser contacts the site,
+  FRIDAY sends nothing), and a command or package install you confirm yourself
+  runs as you confirmed it (installs contact the package mirrors; they are hard
+  stops that always ask first). If you want nothing to leave this computer,
+  installs included, turn on `private-blocks-installs` (off by default): while
+  private mode or `friday panic` is on, FRIDAY then refuses to install or update
+  a package, or to start a package manager from a terminal step, before it asks
+  ("Private mode is on and you asked it to block installs, so FRIDAY didn't
+  install htop; nothing leaves this computer."). It reads the command's text
+  (it is not a sandbox): a package manager started inside another program or a
+  script is not seen. A removal contacts no mirror and is not blocked.
 - **Your voice**: audio is turned into text on this computer.
 - **The words, in the log**: `friday sent` records counts, kinds and hosts only.
 - **Bug reports**: `friday report` writes a redacted file (home folder, login
