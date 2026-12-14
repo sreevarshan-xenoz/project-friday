@@ -46,7 +46,7 @@ internal sealed class PetWindow : Window
     private readonly Action _click, _menu;
     private readonly Action<double, double> _moved;
     private readonly System.Windows.Controls.Label _sprite;
-    private readonly System.Windows.Controls.Border _mark, _mic;
+    private readonly System.Windows.Controls.Border _mark, _mic, _lock, _envelope;
     private readonly Canvas _body = new() { Width = DesktopPet.Size, Height = DesktopPet.Size, Focusable = false };
     private readonly TranslateTransform _walk = new();
     private readonly Canvas _scarf = LivingScarf();
@@ -90,6 +90,9 @@ internal sealed class PetWindow : Window
 
     /// <summary>Listening: no drag, dimmed, with the microphone.</summary>
     public bool Talking { get; private set; }
+
+    /// <summary>The private pose (switch pet-etiquette): still, dimmed, eyes shut, with a lock.</summary>
+    public bool Private { get; private set; }
 
     public PetWindow(Action click, Action menu, Action<double, double> moved, bool lively = false)
     {
@@ -159,6 +162,17 @@ internal sealed class PetWindow : Window
             },
         };
         AutomationProperties.SetName(_mic.Child, PetBubble.ListeningName);
+
+        // The private pose's lock (switch: pet-etiquette), bottom right of the pet's square: a shape and a name, still.
+        _lock = Badge("\uE72E", System.Windows.Media.Color.FromRgb(0xF2, 0xF2, 0xF2), 24, 22, new CornerRadius(11));
+        AutomationProperties.SetName(_lock.Child, PetEtiquette.LockName);
+        Canvas.SetLeft(_lock, DesktopPet.Size - 24 - 6);
+        Canvas.SetTop(_lock, DesktopPet.Size - 22 - 8);
+
+        // The held approval (switch: pet-approvals): a small envelope at the pet's lower left, FRIDAY Shell's place for it.
+        _envelope = Badge("\uE715", System.Windows.Media.Color.FromRgb(0xE8, 0xB0, 0x4F), 34, 24, new CornerRadius(4));
+        Canvas.SetLeft(_envelope, 4);
+        Canvas.SetTop(_envelope, DesktopPet.Size - 16 - 24);
         // The pet's square: the sprite, the scarf over it, the mark and the microphone. A walk moves all of it.
         Canvas.SetLeft(_mark, 8);
         Canvas.SetTop(_mark, 8);
@@ -169,6 +183,8 @@ internal sealed class PetWindow : Window
         _body.Children.Add(_scarf);
         _body.Children.Add(_mark);
         _body.Children.Add(_mic);
+        _body.Children.Add(_lock);
+        _body.Children.Add(_envelope);
         _body.RenderTransform = _walk;
         Canvas.SetLeft(_body, OffX);
         Canvas.SetTop(_body, OffY);
@@ -281,18 +297,81 @@ internal sealed class PetWindow : Window
     /// the work area. The card is a window, not a WPF popup menu: a popup would not open from
     /// this focus-less window.
     /// </summary>
-    public void Beside(Window card)
+    public void Beside(Window card, double extra = 0)
     {
         var area = SystemParameters.WorkArea;
         card.WindowStartupLocation = WindowStartupLocation.Manual;
         // The pet's square as drawn now (a walked pet is not at its place), not the window's edge.
         var petLeft = Left + OffX - WalkX;
         var petBottom = Top + OffY + DesktopPet.Size;
-        card.Left = Math.Max(area.Left, petLeft - card.Width - 4);
+        card.Left = Math.Max(area.Left, petLeft - card.Width - 4 - extra);
         card.Top = area.Top;
         // Its height is known once it is laid out.
         card.Loaded += (_, _) => card.Top = Math.Max(area.Top, Math.Min(petBottom, area.Bottom) - card.ActualHeight);
     }
+
+    /// <summary>A small dark badge with one Segoe MDL2 glyph, hidden until asked for (a text element, so that screen readers and UI Automation see it).</summary>
+    private static System.Windows.Controls.Border Badge(string glyph, System.Windows.Media.Color edge, double width, double height, CornerRadius corners) => new()
+    {
+        Width = width,
+        Height = height,
+        CornerRadius = corners,
+        Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x11, 0x13, 0x18)),
+        BorderBrush = new SolidColorBrush(edge),
+        BorderThickness = new Thickness(2),
+        Visibility = Visibility.Collapsed,
+        Child = new TextBlock
+        {
+            Text = glyph,
+            FontFamily = new System.Windows.Media.FontFamily("Segoe MDL2 Assets"),
+            FontSize = 13,
+            Foreground = new SolidColorBrush(edge),
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+            VerticalAlignment = System.Windows.VerticalAlignment.Center,
+        },
+    };
+
+    /// <summary>
+    /// Holds (or lets go of) an approval: the envelope at the pet's lower left, still. A click on it is a
+    /// click on the pet; the host opens the card.
+    /// </summary>
+    public void SetHeld(bool on, string kind)
+    {
+        _envelope.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(_envelope.Child, on ? PetApprovals.EnvelopeName(kind) : "");
+    }
+
+    /// <summary>
+    /// The private pose: the still frame <paramref name="look"/> says (eyes shut, faint) with the lock,
+    /// and nothing else drawn on the pet. Leaving it clears the pose so that the next drawing starts afresh.
+    /// </summary>
+    public void SetPrivate(bool on, PetLook look)
+    {
+        if (on)
+        {
+            Private = true;
+            _lock.Visibility = Visibility.Visible;
+            _mic.Visibility = Visibility.Collapsed;
+            _envelope.Visibility = Visibility.Collapsed;
+            SetLook(look);
+            AutomationProperties.SetItemStatus(_sprite, PetEtiquette.PoseStatus);
+            return;
+        }
+        if (!Private)
+            return;
+        Private = false;
+        _lock.Visibility = Visibility.Collapsed;
+        StopMoving();
+        _sprite.Opacity = 1;
+        _sprite.RenderTransform = Transform.Identity;
+        _sprite.Width = _sprite.Height = DesktopPet.Size;
+        Canvas.SetLeft(_sprite, 0);
+        Canvas.SetTop(_sprite, 0);
+        AutomationProperties.SetItemStatus(_sprite, "");
+    }
+
+    /// <summary>How far right of the pet's left edge the pointer is (0 to the pet's size), for a card that must open away from a click.</summary>
+    public double PointerFromLeft() => Math.Clamp(Mouse.GetPosition(this).X - (OffX - WalkX), 0, DesktopPet.Size);
 
     /// <summary>The failure mark: drawn while <paramref name="on"/>, still (no animation).</summary>
     public void SetMark(bool on) => _mark.Visibility = on ? Visibility.Visible : Visibility.Collapsed;

@@ -662,7 +662,7 @@ Off by default. Turn it on in FRIDAY's Settings (General, Features, "A desktop p
 
 Cookie, the same pet as in FRIDAY Shell, sits in the bottom-right corner of your main screen, just above the taskbar. It thinks (the thinking sprite) while FRIDAY works on a goal or an ask you typed, cheers for six seconds when an answer comes (not when an ask fails), and is one still picture the rest of the time. Click it to open the ask box, as the tray icon does. Drag it anywhere: it remembers the spot (a one-line file, `desktop-pet-position`, in the same folder) and is kept on screen if a monitor goes away or the taskbar moves. Right-click it for Hide for an hour (until the tray restarts at the latest) and Turn the pet off, or, with the pet-ring switch below, for the ring.
 
-It steps aside and does nothing in private mode, after `panic`, while a full-screen app, game or video is in front, while the PC is locked or a screen saver runs, and for the hour you sent it away. It never takes focus from what you are typing, has no taskbar button, and a click on a see-through part of it goes to the window under it. It adds no timer: it uses the tray's own two-second status check, and one eight-frames-a-second animation only while it thinks or cheers; with Windows' animations turned off it shows still pictures. The sprites are inside `friday-tray.exe` (about 0.5 MB more in the installer).
+It steps aside and does nothing in private mode (with the `pet-etiquette` switch below it stays, still, as the private pose), after `panic`, while a full-screen app, game or video is in front, while the PC is locked or a screen saver runs, and for the hour you sent it away. It never takes focus from what you are typing, has no taskbar button, and a click on a see-through part of it goes to the window under it. It adds no timer: it uses the tray's own two-second status check, and one eight-frames-a-second animation only while it thinks or cheers; with Windows' animations turned off it shows still pictures. The sprites are inside `friday-tray.exe` (about 0.5 MB more in the installer).
 
 #### The failure mark, the why card and the ring (switch pet-ring)
 
@@ -679,7 +679,7 @@ A right click opens the ring beside the pet, each line with a small hint under i
 | Hide for an hour | the pet steps aside for an hour (until the tray restarts at the latest) |
 | Turn the pet off | the same as switching it off in Settings |
 
-Both ask lines act on the window that was in front when you right-clicked. Opening the ring runs nothing; only a click on a line does. Esc or a click away closes it, and a second right click closes it too. The ring is also not shown in private mode, after panic, behind a full-screen app or while the PC is locked, because the pet itself is not. Nothing new runs while the pet is quiet: no timer, no new polling.
+Both ask lines act on the window that was in front when you right-clicked. Opening the ring runs nothing; only a click on a line does. Esc or a click away closes it, and a second right click closes it too. The ring is also not shown in private mode (the pet is gone, or inert in the private pose), after panic, behind a full-screen app or while the PC is locked, nor while the pet holds an approval. Nothing new runs while the pet is quiet: no timer, no new polling.
 
 Not on the Windows ring yet: Private on/off and Panic (Windows has no private-mode or panic command to run from it), Poke (the Windows pet has no poke yet), and the "why" line in the ring (the Linux ring has none either).
 
@@ -724,7 +724,27 @@ The window is larger with the switch on (room for the walk to the left and for t
 
 Not on the Windows living pet yet: the engine's speech bubbles, eggs and the den, a charger or network reaction (`pet-reactions`), Poke, and the screen-share and call checks of pet etiquette.
 
-Not on Windows yet (Linux has them, each behind its own switch): files dropped on the pet, held approvals, progress pips, the agent badge, the private pose and its menu, other pets and the Material and Pop looks. Pet etiquette's Linux-only checks (a call on the microphone, a screen share) are not covered either.
+#### A held approval (switch pet-approvals)
+
+Off by default, and the pet itself must be on. Turn it on in Settings (General, Features, the line about the envelope), or create an empty file named `pet-approvals` in `%APPDATA%\friday` (turning the switch off deletes it; it is also off when `pet-approvals` is in `FRIDAY_FEATURES_OFF`). It is the same switch as on Linux, with the same words and rules. With it off nothing about the pet changes.
+
+What it holds is a coding agent's step that waits for your yes or no: the run FRIDAY records in its agents folder with the status "waiting for you", the same step the agent's own prompt window ("Agent approval") asks about. The tray reads those runs on its own two-second status check already; with the switch on the pet stops (its pose goes still) and holds a small envelope at its lower left. A run that asks a question (it wants words, not a yes) is not held: that stays with the prompt window. Click the pet or the envelope to open a card: a word for the kind of step (Install or sudo, Delete or overwrite, Send as you, or Asks first for anything else, worked out from the program the step starts with), the step exactly as the agent gave it (a long one scrolls and says so), the agent's reason, and two buttons. Deny says no and is the one with focus. Esc, the corner button or a click anywhere else closes the card and decides nothing. The card opens at least 200 px away from where you clicked.
+
+Yes is a hold, never a click. It is greyed for the first 0.6 seconds after the card opens, so a click that carried over cannot approve. After that you press and keep pressing for one second while the button fills; letting go early, moving off the button or losing focus starts it over, and a click alone does nothing. Enter and Space never approve (they only press Deny), Yes is not a Tab stop and has no UI Automation action, so it is for the pointer. The hold approves exactly the step the card shows: if the run has moved on to another step, or was answered somewhere else, nothing is written. One question gets one answer: a second press, a second card or a second tick cannot answer it again. Allow and Deny write the same answer file the prompt window writes, through the same code; there is no approve-all and no "always allow" on the pet, and no spoken answer.
+
+When more than one run waits, the pet holds the one that has waited longest and the card says how many wait after it; answering one brings up the next. The prompt window still opens for each waiting run as before (answering in either place clears the other within two seconds), and the pet is one more place to see and answer it. The pet holds nothing in private mode, after `panic`, behind a full-screen app, while the PC is locked or while it is sent away; the prompt window still has the question then. It adds no timer or loop: the 0.6 seconds and the one second are one animation each, running only while the card is open.
+
+Windows differs from Linux in one way: the question is an agent's waiting step (Windows has no `confirm-pending` file; FRIDAY's own "run it?" confirmations on Windows are the Run and Cancel buttons on the answer card), and the fill is a bar across the button, not a ring.
+
+#### The private pose (switch pet-etiquette)
+
+Off by default, and the pet itself must be on. Turn it on in Settings (General, Features, the line about private mode), or create an empty file named `pet-etiquette` in `%APPDATA%\friday` (turning the switch off deletes it; it is also off when `pet-etiquette` is in `FRIDAY_FEATURES_OFF`). It is the same switch as on Linux. Without it the pet steps aside in private mode, as before.
+
+With it on, private mode no longer hides the pet: it stays on screen in a still, dimmed pose with its eyes closed (the same frame FRIDAY Shell uses, a baby's own closed frame when it is a baby) and a small lock; its name for screen readers is "Private mode is on". It is inert: a click, a right click and a press do nothing (no ask box, no ring, no listening, no card), nothing plays or walks, nothing is held (no envelope, no approval card) and nothing is written to its journal. You can still drag it. Panic, a full-screen app, the lock screen and "Hide for an hour" still hide it, panic first. When private mode ends it is itself again.
+
+Not here: the Linux pet's two-item menu (Private off and Panic) in this pose, because Windows has no private-mode or panic command to run from the pet; and the call and screen-share checks of the Linux switch. The pet already steps aside for a full-screen app on Windows whatever this switch says.
+
+Not on Windows yet (Linux has them, each behind its own switch): files dropped on the pet, progress pips, the agent badge, other pets and the Material and Pop looks. Pet etiquette's Linux-only checks (a call on the microphone, a screen share) are not covered either.
 
 ### How much room FRIDAY takes
 

@@ -62,8 +62,11 @@ public static class DesktopPet
         flagExists && AppSettings.FeatureOn(env, SwitchName);
 
     /// <summary>The pet steps aside in private mode, after panic, behind a full-screen app, video or game, while the screen is locked, and for the hour it was sent away.</summary>
-    public static bool Visible(PetSurroundings s) =>
-        s.SwitchOn && !s.Private && !s.Panicked && !s.FullScreen && !s.Locked && !s.Quiet;
+    public static bool Visible(PetSurroundings s) => Visible(s, privatePose: false);
+
+    /// <summary>The same, except that with <paramref name="privatePose"/> (switch pet-etiquette) the pet stays, still, in private mode.</summary>
+    public static bool Visible(PetSurroundings s, bool privatePose) =>
+        s.SwitchOn && (privatePose || !s.Private) && !s.Panicked && !s.FullScreen && !s.Locked && !s.Quiet;
 
     // SHQueryUserNotificationState: 1 not present (locked, screen saver), 2 busy
     // (a full-screen app), 3 a full-screen Direct3D app, 4 presentation mode,

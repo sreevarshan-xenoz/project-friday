@@ -33,6 +33,8 @@ internal sealed class PetHost
     private readonly PetMood _mood = new();
     private readonly PetHold _hold = new();
     private readonly PetFailMark _fail = new();
+    private readonly PetHeld _held = new();
+    private PetApprovalWindow? _approval;
     private readonly SynchronizationContext _ui;
     private PetWindow? _window;
     private PetWhyWindow? _why;
@@ -40,7 +42,7 @@ internal sealed class PetHost
     private PetAskWindow? _bubble;
     private int _polls;
     private DaemonState _state = new("offline", "");
-    private bool _asking, _failed, _locked, _listening;
+    private bool _asking, _failed, _locked, _listening, _holding, _privPose;
     private DateTime _quietUntil = DateTime.MinValue;
     private readonly LivingPet _life = new();
     private PetPose _before = PetPose.Idle;
@@ -76,6 +78,18 @@ internal sealed class PetHost
         Apply();
     }
 
+    /// <summary>
+    /// From the tray's status tick, with the agent runs it just read (switch: pet-approvals): the ones
+    /// that wait for a yes or no, the longest-waiting first. The pet changes only when what it holds does.
+    /// </summary>
+    public void Approvals(IReadOnlyList<AgentRun> runs)
+    {
+        var before = (_held.Current?.Key, _held.Behind);
+        _held.Update(runs, DateTime.UtcNow);
+        if (before != (_held.Current?.Key, _held.Behind))
+            Apply();
+    }
+
     private void Apply()
     {
         var paths = _install.Paths;
@@ -87,7 +101,12 @@ internal sealed class PetHost
         }
         var env = EnvFile.Load(paths.EnvFile);
         var around = Surroundings(env, _state);
-        var visible = DesktopPet.Visible(around);
+        // The private pose (switch: pet-etiquette) keeps the pet on screen, still, in private mode; without it the pet steps aside.
+        var privatePose = PetEtiquette.PrivatePose(around, PetEtiquette.IsOn(env, File.Exists(PetEtiquette.FlagFile(paths))));
+        var visible = DesktopPet.Visible(around, privatePose);
+        // A waiting approval (switch: pet-approvals): the pet holds it while it is on screen and not private.
+        var approvalsOn = PetApprovals.IsOn(env, File.Exists(PetApprovals.FlagFile(paths)));
+        var holding = PetApprovals.Holds(approvalsOn, around, _held.Current is null ? 0 : 1);
         var lively = PetLiving.IsOn(env, File.Exists(PetLiving.FlagFile(paths)));
         // The switch flipped: the window changes size (it keeps its saved place), and a pet that no longer lives is plain.
         if (_window is not null && _window.Lively != lively)
@@ -100,6 +119,8 @@ internal sealed class PetHost
         var bubble = BubbleOn(env);
         if (PetBubble.Blocker(around, bubble) is { } blocked)
             EndHold(blocked);
+        else if (holding)
+            EndHold(PetHoldEnd.Hidden);
         if (!bubble)
             CloseBubble();
         var pose = _mood.Update(_asking || _state.Mode == "working", DateTime.UtcNow, _failed);
@@ -114,6 +135,8 @@ internal sealed class PetHost
         {
             CloseCards(menu: true);
             CloseBubble();
+            CloseApproval();
+            _holding = false;
             _life.End();
             _window?.Conceal();
             return;
@@ -140,13 +163,49 @@ internal sealed class PetHost
             Reposition();
             FluentApp.Show(_window);
         }
+        _privPose = privatePose;
+        if (privatePose)
+        {
+            // Inert: a still frame with its eyes shut and a lock; no card, no box, no move, nothing held.
+            CloseCards(menu: true);
+            CloseBubble();
+            CloseApproval();
+            _holding = false;
+            _life.End();
+            _window.SetHeld(false, "");
+            _window.SetPrivate(true, PetEtiquette.Look(_life.Baby, _life.FacingLeft));
+            return;
+        }
+        _window.SetPrivate(false, default);
+        if (holding)
+        {
+            // It stops and holds an envelope; a card for another question than the first one waiting goes.
+            var first = _held.Current!;
+            if (!_holding)
+                HoldStill();
+            _holding = true;
+            _window.SetHeld(true, PetApprovals.Kind(first.Step));
+            if (_approval is { IsClosed: false } open && open.Approval.Key != first.Key)
+                open.Close();
+            if (lively)
+                _window.SetLook(_life.Look());
+            else
+                _window.SetPose(PetPose.Idle);
+            return;
+        }
+        if (_holding)
+        {
+            _holding = false;
+            CloseApproval();
+            _window.SetHeld(false, "");
+        }
         if (lively)
             Live(pose, around);
         else
             _window.SetPose(pose);
     }
 
-    private bool CardOpen => _why is { IsClosed: false } || _menu is { IsClosed: false } || _bubble is { IsClosed: false };
+    private bool CardOpen => _why is { IsClosed: false } || _menu is { IsClosed: false } || _bubble is { IsClosed: false } || _approval is { IsClosed: false } || _holding;
 
     /// <summary>
     /// The living pet's part of the status tick: asks how it is every half hour and when you are back, dozes
@@ -306,6 +365,14 @@ internal sealed class PetHost
     /// </summary>
     private void OnClick()
     {
+        // Private pose: inert, a click does nothing. A held approval: a click opens its card.
+        if (_privPose)
+            return;
+        if (_holding)
+        {
+            ToggleApproval();
+            return;
+        }
         var click = PetBubble.Click(BubbleOn(EnvFile.Load(_install.Paths.EnvFile)), _fail.Marked);
         // A click wakes a sleeping pet (with a stretch, unless a card is about to open).
         if (_window is { Lively: true })
@@ -373,7 +440,7 @@ internal sealed class PetHost
     /// </summary>
     public PetTalkStart TalkStart(int press)
     {
-        if (_window is null || !_window.StillPressed(press))
+        if (_window is null || _holding || _privPose || !_window.StillPressed(press))
             return PetTalkStart.No;
         var env = EnvFile.Load(_install.Paths.EnvFile);
         var bubble = BubbleOn(env);
@@ -435,6 +502,61 @@ internal sealed class PetHost
     {
         EndHold(PetHoldEnd.TrayExit);
         CloseBubble();
+        CloseApproval();
+    }
+
+    /// <summary>
+    /// The approval card for the first question the pet holds. It decides nothing by opening; Deny and the
+    /// Yes hold are the only ways to answer, through <see cref="Answer"/>.
+    /// </summary>
+    private void ToggleApproval()
+    {
+        if (_window is null || _held.Current is not { } question)
+            return;
+        if (_approval is { IsClosed: false })
+        {
+            _approval.Close();
+            return;
+        }
+        CloseCards(menu: true);
+        CloseBubble();
+        HoldStill();
+        var card = new PetApprovalWindow(question, _held.Behind, a => Answer(a, allow: false), Approve);
+        _approval = card;
+        // The pointer is on the pet when it opens: the card starts at least 200 px from it.
+        _window.Beside(card, Math.Max(0, 196 - _window.PointerFromLeft()));
+        FluentApp.Show(card);
+        card.Activate();
+    }
+
+    /// <summary>The Yes hold ran its second: it approves only the question the card showed, still held, with the card open and armed.</summary>
+    private void Approve(PetApproval shown)
+    {
+        var open = _approval is { IsClosed: false } c && c.Approval.Key == shown.Key ? _approval : null;
+        if (!PetApprovals.MayApprove(_holding, open is not null, open?.Armed == true, _held.Current?.Key == shown.Key, PetWindow.ButtonDown()))
+            return;
+        Answer(shown, allow: true);
+    }
+
+    /// <summary>
+    /// The one place an approval is answered, the way the tray's prompt window answers a run (the answer file
+    /// of <see cref="AgentRuns.Answer"/>): once per question, and only while the run still waits on exactly
+    /// the step that was shown. Then the card closes and the pet is itself again.
+    /// </summary>
+    private void Answer(PetApproval shown, bool allow)
+    {
+        if (!_held.Claim(shown, DateTime.UtcNow))
+            return;
+        if (!AgentRuns.Answer(_install.Paths.AgentsDir, shown.RunId, allow ? "allow" : "deny", shown.Pending))
+            _held.Release(shown);
+        CloseApproval();
+        Apply();
+    }
+
+    private void CloseApproval()
+    {
+        if (_approval is { IsClosed: false })
+            _approval.Close();
     }
 
     /// <summary>
@@ -480,7 +602,7 @@ internal sealed class PetHost
     /// </summary>
     private void OpenMenu()
     {
-        if (_window is null || _hold.Active)
+        if (_window is null || _hold.Active || _holding || _privPose)
             return;
         var ring = PetRing.IsOn(EnvFile.Load(_install.Paths.EnvFile), File.Exists(PetRing.FlagFile(_install.Paths)));
         // A second right click closes the open menu, as a click on the pet closes the why card.
@@ -540,6 +662,8 @@ internal sealed class PetHost
         EndHold(PetHoldEnd.SwitchOff);
         CloseCards(menu: true);
         CloseBubble();
+        CloseApproval();
+        _holding = _privPose = false;
         _window.Close();
         _window = null;
     }

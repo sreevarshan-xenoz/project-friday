@@ -85,9 +85,11 @@ public static class AgentRuns
 
     /// <summary>
     /// Writes the answer for a run waiting for the person (allow, deny, or reply:&lt;text&gt;).
-    /// Validates the id and ensures the run is waiting_for_you.
+    /// Validates the id and ensures the run is waiting_for_you. With <paramref name="expect"/> (the pet's
+    /// card) it also ensures the run still waits on exactly that step and reason, so an answer is only
+    /// ever for the question that was shown.
     /// </summary>
-    public static bool Answer(string dir, string id, string answer)
+    public static bool Answer(string dir, string id, string answer, AgentPending? expect = null)
     {
         if (!IsValidId(id) || string.IsNullOrEmpty(answer))
             return false;
@@ -109,6 +111,8 @@ public static class AgentRuns
             if (run is null || run.Status != "waiting_for_you")
                 return false;
             if (isReply && !run.IsQuestion)
+                return false;
+            if (expect is not null && (run.Pending?.Step != expect.Step || run.Pending?.Why != expect.Why))
                 return false;
         }
         catch (Exception e) when (e is JsonException or IOException or InvalidOperationException)

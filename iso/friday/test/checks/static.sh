@@ -190,7 +190,7 @@ if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$LP" "$WT/PetHost.cs" "$
 contains "calm is hidden-or-not plus card, listening and drag" "$(cat "$LP")" 'DesktopPet.Visible(s) && !cardOpen && !listening && !dragging'
 contains "the host asks calm with the open cards, the hold and the drag" "$(sed -n '/private void Live/,/^    }/p' "$WT/PetHost.cs")" 'PetLiving.Calm(around, CardOpen, _hold.Active, _window!.Dragging)'
 contains "a hidden pet (private mode, panic, full screen, locked, sent away) stops its move" "$(sed -n '/private void Apply/,/^    }/p' "$WT/PetHost.cs")" '_life.End();'
-[[ "$(grep -c 'HoldStill();' "$WT/PetHost.cs")" == 4 ]] && pass "the typed box, the why card, the ring and a listening each hold the pet still (4 places)" || fail "HoldStill is not called by the box, the card, the ring and the listening"
+[[ "$(grep -c 'HoldStill();' "$WT/PetHost.cs")" == 6 ]] && pass "the typed box, the why card, the ring, a listening, a held approval and its card each hold the pet still (6 places)" || fail "HoldStill is not called by the box, the card, the ring, the listening, a held approval and its card"
 contains "a drag stops the move first" "$(cat "$WT/PetHost.cs")" '_window.DragStarted += _life.End;'
 contains "the window stops its move before a drag (the pet never moves while it is dragged)" "$(cat "$WT/Fluent/PetWindow.cs")" 'DragStarted?.Invoke();
         StopMoving();'
@@ -202,6 +202,57 @@ contains "the five living pets are in --screenshots" "$(cat "$WT/Screenshots.cs"
 for name in pet-teen pet-sleep pet-walk pet-scarf; do contains "$name is in --screenshots" "$(cat "$WT/Screenshots.cs")" "\"$name\""; done
 for w in 'Windows has no pet life' 'the living Cookie (baby and teen, sleep, walks)'; do
   if grep -qF -- "$w" "$REPO_ROOT/docs/USING.md"; then fail "docs/USING.md still says the Windows pet has no life ('$w')"; else pass "docs/USING.md no longer says '$w'"; fi
+done
+
+echo "the Windows pet holds an approval and has a private pose (switches pet-approvals, pet-etiquette)"
+PA="$CORE/PetApprovals.cs"
+PE="$CORE/PetEtiquette.cs"
+PAW="$WT/Fluent/PetApprovalWindow.cs"
+contains "the switch is the Linux one: pet-approvals, off until its flag file exists" "$(cat "$PA")" 'public const string SwitchName = "pet-approvals";'
+contains "pet-approvals is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("pet-approvals",'
+contains "Settings can turn pet-approvals on (an opt-in switch)" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" 'or PetApprovals.SwitchName'
+contains "the switch is the Linux one: pet-etiquette, off until its flag file exists" "$(cat "$PE")" 'public const string SwitchName = "pet-etiquette";'
+contains "pet-etiquette is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("pet-etiquette",'
+contains "Settings can turn pet-etiquette on (an opt-in switch)" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" 'or PetEtiquette.SwitchName'
+for line in "Hold for one second to approve" "Hold Yes for one second to approve. Esc closes this and decides nothing." "More below: scroll to read all of it" "FRIDAY is waiting for your OK: " "Approval waiting: " "Delete or overwrite" "Install or sudo" "Send as you" "Asks first"; do
+  contains "the Windows pet says '$line' as FRIDAY Shell does" "$(cat "$PA")" "$line"
+  contains "FRIDAY Shell's pet says '$line' too" "$(cat "$PETQ")" "$line"
+done
+contains "the Windows pet says 'Private mode is on' as FRIDAY Shell does" "$(cat "$PE")" '"Private mode is on"'
+contains "FRIDAY Shell's pet says 'Private mode is on' too" "$(cat "$PETQ")" 'Accessible.name: "Private mode is on"'
+contains "Yes is greyed for Shell's 600 ms" "$(cat "$PETQ")" 'interval: 600'
+contains "and the Windows card's is 600 ms" "$(cat "$PA")" 'ArmAfter = TimeSpan.FromMilliseconds(600)'
+contains "Yes is held for Shell's one second" "$(cat "$PETQ")" 'readonly property int holdMs: 1000'
+contains "and the Windows hold is one second" "$(cat "$PA")" 'HoldFor = TimeSpan.FromMilliseconds(1000)'
+contains "Shell's private pose is Cookie's frame 20, and the baby's 44" "$(cat "$PETQ")" 'closedFrame: ({ cookie: 20'
+contains "and the Windows pose is frame 20" "$(cat "$PE")" 'ClosedFrame = 20'
+contains "Shell's baby frame is 44 (BabyClosed = 44 is checked against it above)" "$(cat "$PETQ")" 'babyClosed: 44'
+contains "Shell dims the private pose to 0.55" "$(cat "$PETQ")" 'opacity: pet.priv ? 0.55'
+contains "and so does the Windows pose" "$(cat "$PE")" 'Dim = 0.55'
+contains "Shell's pose needs pet-etiquette" "$(cat "$PETQ")" 'readonly property bool priv: etiquette && Friday.privateMode'
+contains "and so does the Windows one" "$(cat "$PE")" 'switchOn && s.SwitchOn && s.Private && !s.Panicked'
+contains "a held approval is never held in private mode, after panic or while hidden (it is the pet's own visibility)" "$(cat "$PA")" 'switchOn && waiting > 0 && DesktopPet.Visible(s)'
+# One answer route: the same file the tray's prompt window writes, through AgentRuns.Answer, from one place.
+[[ "$(grep -c 'AgentRuns.Answer(' "$WT/PetHost.cs")" == 1 ]] && pass "an approval is answered in one place on the pet (AgentRuns.Answer, the prompt window's own)" || fail "the pet answers an approval in more than one place"
+contains "the answer is bound to the step the card showed" "$(sed -n '/private void Answer(PetApproval/,/^    }/p' "$WT/PetHost.cs")" 'shown.Pending'
+contains "an answer is claimed once per question" "$(sed -n '/private void Answer(PetApproval/,/^    }/p' "$WT/PetHost.cs")" '_held.Claim(shown'
+contains "Yes approves only a held, open, armed, same-question, still-pressed card" "$(sed -n '/private void Approve(PetApproval/,/^    }/p' "$WT/PetHost.cs")" 'PetApprovals.MayApprove('
+contains "the Yes hold ends only with the button still down" "$(cat "$PAW")" 'Mouse.LeftButton != MouseButtonState.Pressed'
+contains "Yes is no Tab stop (a label that takes no focus)" "$(cat "$PAW")" 'Focusable = false,'
+if grep -nE 'KeyDown|KeyUp|IsDefault|InputBinding|Key\.(Enter|Return|Space)|Click \+=' <(grep -v '^ *//' "$PAW" | grep -v '^ *///') | grep -vE 'denyButton\.Click' | grep -q .; then fail "a key or a click other than Deny's can reach the approval card's Yes"; else pass "Enter and Space are bound to nothing in the card; only Deny has a click handler (Yes has no key route)"; fi
+if grep -nE 'always|voice|[Ss]peak|[Ll]isten|Ctl\.|Say\(' <(grep -v '^ *//' "$PAW" | grep -v '^ *///') <(sed -n '/private void ToggleApproval/,/private void CloseApproval/p' "$WT/PetHost.cs" | grep -v '^ *//' | grep -v '^ *///') | grep -q .; then fail "the pet's approval code has a voice, always-allow or friday-ctl route"; else pass "the pet's approval code has no voice, always-allow or friday-ctl route"; fi
+contains "the tray's own status tick hands the pet the runs it already reads" "$(sed -n '/private void CheckAgentRuns/,/^    }/p' "$WT/TrayContext.cs")" '_pet.Approvals(runs);'
+contains "a click on a held pet opens the card; a private pose click does nothing" "$(sed -n '/private void OnClick/,/^    }/p' "$WT/PetHost.cs")" 'if (_privPose)'
+contains "no menu is offered while it holds an approval or in the private pose" "$(sed -n '/private void OpenMenu/,/^    }/p' "$WT/PetHost.cs")" '_hold.Active || _holding || _privPose'
+contains "a talk does not start while it holds or in the private pose" "$(sed -n '/public PetTalkStart TalkStart/,/^    }/p' "$WT/PetHost.cs")" '_holding || _privPose'
+contains "the private pose closes every card and draws nothing else" "$(sed -n '/private void Apply/,/^    }/p' "$WT/PetHost.cs")" 'SetPrivate(true, PetEtiquette.Look('
+contains "the held approval is in --screenshots (pet-hold)" "$(cat "$WT/Screenshots.cs")" '"pet-hold"'
+contains "the approval card is in --screenshots (pet-approval)" "$(cat "$WT/Screenshots.cs")" '"pet-approval"'
+contains "the private pose is in --screenshots (pet-private)" "$(cat "$WT/Screenshots.cs")" '"pet-private"'
+if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$PA" "$PE" "$PAW"; then fail "the held approval or the private pose adds a timer or polling loop"; else pass "the held approval and the private pose add no timer or loop (the 0.6 s and 1 s are one animation each, and the tray's status tick does the rest)"; fi
+[[ "$(grep -c 'BeginAnimation(' "$PAW")" == 3 ]] && pass "the card's animations are the arm wait, the fill and its reset only (3 BeginAnimation calls)" || fail "the approval card's animation count changed"
+for w in 'held approvals, progress pips' 'the private pose and its menu'; do
+  if grep -qF -- "$w" "$REPO_ROOT/docs/USING.md"; then fail "docs/USING.md still says the Windows pet lacks it ('$w')"; else pass "docs/USING.md no longer says '$w'"; fi
 done
 
 echo "FRIDAY Shell text size goes through Theme"
