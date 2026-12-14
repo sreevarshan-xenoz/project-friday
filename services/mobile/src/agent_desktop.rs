@@ -1606,7 +1606,7 @@ fn front_window(windows: &[Value], app: &str, title: &str) -> Option<String> {
 const MAX_SCREEN_TEXT: usize = 12_000;
 
 /// Words in a field's name that make it a card field.
-const CARD_WORDS: [&str; 7] = [
+pub(crate) const CARD_WORDS: [&str; 7] = [
     "card number",
     "credit card",
     "debit card",
@@ -1682,7 +1682,7 @@ pub fn secret_field_bounds(tree: &Value) -> Vec<[i64; 4]> {
 }
 
 /// Whether a node is a password, protected or card field (as for blanking).
-fn secret_node(node: &Value) -> bool {
+pub(crate) fn secret_node(node: &Value) -> bool {
     let s = |k: &str| {
         node.get(k)
             .and_then(Value::as_str)

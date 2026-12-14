@@ -27,6 +27,10 @@ pub mod method {
     /// Explicit, user-initiated Screen context read (R5-2-5-2). Composed by the
     /// daemon: collector → ContextGate → EgressGate → provider. Never ambient.
     pub const CONTEXT_READ: &str = "context.read";
+    /// Where a control is in the window in front (`friday where`): the same
+    /// guard and gates as `context.read`; the model is shown control names
+    /// and answers with an id, never a place.
+    pub const UI_WHERE: &str = "ui.where";
     /// Read the desktop pet's current look (counts + fixed-pool line only).
     pub const PET_LOOK: &str = "pet.look";
     /// Pet the desktop pet (same touch path as desktop petting).
