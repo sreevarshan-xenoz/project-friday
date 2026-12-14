@@ -62,6 +62,25 @@ contains "the tray's status timer drives the pet" "$(sed -n '/private void Updat
 contains "the pet is in --screenshots" "$(cat "$WT/Screenshots.cs")" 'SamplePet'
 contains "Settings can turn the pet on (an opt-in switch)" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" 'or DesktopPet.SwitchName'
 
+echo "the Windows pet's failure mark, why card and ring (switch pet-ring)"
+CORE="$REPO_ROOT/windows-tray/FridayTray.Core"
+contains "the switch is the Linux one: pet-ring, off until its flag file exists" "$(cat "$CORE/PetRing.cs")" 'public const string SwitchName = "pet-ring";'
+contains "pet-ring is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("pet-ring",'
+contains "Settings can turn pet-ring on (an opt-in switch)" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" 'or PetRing.SwitchName'
+for line in "That didn't finish" "That didn't finish, and there is nothing more to say about why. Try again." "What's on screen" "Summarise selection" "What is on my screen, in short?" "Summarise this in a few sentences."; do
+  contains "the Windows pet says '$line' as FRIDAY Shell does" "$(cat "$CORE/PetRing.cs")" "$line"
+  contains "FRIDAY Shell's pet says '$line' too" "$(cat "$REPO_ROOT/packaging/linux/shell/desktop/Pet.qml" "$REPO_ROOT/packaging/linux/friday-link/PetWhyCard.qml")" "$line"
+done
+contains "the why text is what friday-ctl fix-it says" "$(cat "$WT/PetHost.cs")" '["fix-it"]'
+contains "fix-it runs when the card opens, from ToggleWhy only" "$(sed -n '/private void ToggleWhy/,/^    }/p' "$WT/PetHost.cs")" 'ReadWhyAsync(card)'
+contains "a failure's mark is judged by the pet's own rules (fail, error, abort; not cancel)" "$(cat "$CORE/PetRing.cs")" '"fail|error|abort"'
+contains "the pet's menu runs nothing when it opens (a line runs on its own click)" "$(cat "$WT/Fluent/PetMenuWindow.cs")" 'b.Click += (_, _) => { Close(); run(id); };'
+contains "the tray's status timer carries the mark too (the same Refresh)" "$(cat "$WT/PetHost.cs")" '_fail.Update('
+contains "the failure mark, why card and ring are in --screenshots" "$(cat "$WT/Screenshots.cs")" '"pet-fail"'
+contains "the why card is in --screenshots" "$(cat "$WT/Screenshots.cs")" '"pet-why"'
+contains "the ring is in --screenshots" "$(cat "$WT/Screenshots.cs")" '"pet-ring"'
+if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$WT/Fluent/PetWhyWindow.cs" "$WT/Fluent/PetMenuWindow.cs" "$CORE/PetRing.cs"; then fail "the pet's cards or rules add a timer or polling loop"; else pass "the pet's cards and rules add no timer or loop"; fi
+
 echo "FRIDAY Shell text size goes through Theme"
 for f in desktop/Pet.qml desktop/WallpaperFade.qml components/Aura.qml; do
   if grep -nE 'duration: *[0-9]+ *[;}]|duration: *[0-9]+$' "$REPO_ROOT/packaging/linux/shell/$f" >/dev/null; then fail "$f has a bare numeric duration (use Theme.fast/medium/slow or N * Theme.speedScale)"; else pass "$f has no bare numeric duration"; fi

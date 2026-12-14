@@ -18,8 +18,9 @@ namespace FridayTray.Fluent;
 /// is just the sprite's square and a see-through pixel lets a click go to
 /// what is underneath. One keyframe animation steps through the sheet's 48
 /// frames at 8 a second, only while a move is playing; at rest the pet is one
-/// still frame and nothing redraws. A click asks, a drag moves it, a right
-/// click opens a two-line menu.
+/// still frame and nothing redraws. A click asks (or, while it holds the
+/// failure mark, opens the why card), a drag moves it, a right click opens
+/// its menu. The host decides what each opens; the window only draws.
 /// </summary>
 internal sealed class PetWindow : Window
 {
@@ -35,17 +36,17 @@ internal sealed class PetWindow : Window
         Viewbox = Frames[0],
     };
 
-    private readonly Action _ask, _hideForAnHour, _turnOff;
+    private readonly Action _click, _menu;
     private readonly Action<double, double> _moved;
+    private readonly System.Windows.Controls.Border _mark;
     private PetPose? _pose;
     private bool _down;
     private System.Windows.Point _downAt;
 
-    public PetWindow(Action ask, Action hideForAnHour, Action turnOff, Action<double, double> moved)
+    public PetWindow(Action click, Action menu, Action<double, double> moved)
     {
-        _ask = ask;
-        _hideForAnHour = hideForAnHour;
-        _turnOff = turnOff;
+        _click = click;
+        _menu = menu;
         _moved = moved;
 
         Title = "FRIDAY pet";
@@ -63,7 +64,31 @@ internal sealed class PetWindow : Window
         var sprite = new System.Windows.Controls.Border { Background = _brush, Focusable = false };
         RenderOptions.SetBitmapScalingMode(sprite, BitmapScalingMode.HighQuality);
         AutomationProperties.SetName(sprite, "FRIDAY pet");
-        Content = sprite;
+
+        // The failure mark (switch: pet-ring): a still "!" on the pet's top-left corner, a shape
+        // and not colour alone. A click on it is a click on the pet.
+        _mark = new System.Windows.Controls.Border
+        {
+            Width = 20,
+            Height = 20,
+            CornerRadius = new CornerRadius(10),
+            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE0, 0x43, 0x6B)),
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+            VerticalAlignment = System.Windows.VerticalAlignment.Top,
+            Margin = new Thickness(8),
+            Visibility = Visibility.Collapsed,
+            Child = new TextBlock
+            {
+                Text = "!",
+                FontWeight = FontWeights.Bold,
+                FontSize = 13,
+                Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x10, 0x10, 0x10)),
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                VerticalAlignment = System.Windows.VerticalAlignment.Center,
+            },
+        };
+        AutomationProperties.SetName(_mark, PetRing.MarkName);
+        Content = new Grid { Children = { sprite, _mark } };
 
         MouseLeftButtonDown += (_, e) => { _down = true; _downAt = e.GetPosition(this); };
         MouseMove += OnMouseMove;
@@ -72,10 +97,10 @@ internal sealed class PetWindow : Window
             if (!_down)
                 return;
             _down = false;
-            _ask();
+            _click();
         };
         MouseLeave += (_, _) => _down = false;
-        MouseRightButtonUp += (_, _) => OpenMenu();
+        MouseRightButtonUp += (_, _) => _menu();
     }
 
     /// <summary>No focus and no Alt-Tab entry, whatever is clicked.</summary>
@@ -102,20 +127,22 @@ internal sealed class PetWindow : Window
     }
 
     /// <summary>
-    /// Two lines in a small card beside the pet. It is a window, not a WPF
-    /// popup menu: a popup would not open from this focus-less window.
+    /// Puts a card beside the pet: to its left, its bottom edge level with the pet's, inside
+    /// the work area. The card is a window, not a WPF popup menu: a popup would not open from
+    /// this focus-less window.
     /// </summary>
-    private void OpenMenu()
+    public void Beside(Window card)
     {
-        var menu = new PetMenuWindow(_hideForAnHour, _turnOff);
         var area = SystemParameters.WorkArea;
-        menu.Left = Math.Max(area.Left, Left - menu.Width - 4);
-        menu.Top = area.Top;
-        // Its height is known once it is laid out: bottom edges level with the pet's, inside the work area.
-        menu.Loaded += (_, _) => menu.Top = Math.Max(area.Top, Math.Min(Top + Height, area.Bottom) - menu.ActualHeight);
-        FluentApp.Show(menu);
-        menu.Activate();
+        card.WindowStartupLocation = WindowStartupLocation.Manual;
+        card.Left = Math.Max(area.Left, Left - card.Width - 4);
+        card.Top = area.Top;
+        // Its height is known once it is laid out.
+        card.Loaded += (_, _) => card.Top = Math.Max(area.Top, Math.Min(Top + Height, area.Bottom) - card.ActualHeight);
     }
+
+    /// <summary>The failure mark: drawn while <paramref name="on"/>, still (no animation).</summary>
+    public void SetMark(bool on) => _mark.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
 
     /// <summary>Draws the pose: a still frame at rest, a loop while FRIDAY thinks, one play for a cheer.</summary>
     public void SetPose(PetPose pose)
