@@ -50,6 +50,12 @@ internal static class Screenshots
         SaveWpf(new AccountsWindow(install.Paths.EnvFile), folder, "accounts");
         foreach (var pose in new[] { PetPose.Idle, PetPose.Think, PetPose.Happy })
             SaveWpf(SamplePet(pose), folder, "pet-" + DesktopPet.Sheet(pose));
+        // The other five pets (Settings, Appearance), each in its own sheets, and a reaction (switch: pet-reactions): mid-hop, a still frame of the happy sheet.
+        foreach (var other in PetChoice.Pets.Where(p => p != PetChoice.Cookie))
+            SaveWpf(SamplePet(PetPose.Idle, species: other), folder, "pet-" + other);
+        var hop = SamplePet(PetPose.Idle, species: "iris");
+        hop.SetLook(new PetLook("happy", PetLiving.Std, Playing: false, Loop: false, Frame: 14, Flip: false, Baby: false, Scarf: false, Opacity: 1, FrameMs: PetLiving.FrameMs(100), WalkTo: null));
+        SaveWpf(hop, folder, "pet-reaction");
         // The failure mark, its why card and the right-click ring (switch: pet-ring).
         SaveWpf(SamplePet(PetPose.Idle, mark: true), folder, "pet-fail");
         var why = new PetWhyWindow(() => { });
@@ -132,9 +138,9 @@ internal static class Screenshots
     }
 
     /// <summary>The desktop pet in one pose, at its default spot (it asks and hides nothing here).</summary>
-    private static PetWindow SamplePet(PetPose pose, bool mark = false)
+    private static PetWindow SamplePet(PetPose pose, bool mark = false, string species = PetChoice.Cookie)
     {
-        var pet = new PetWindow(() => { }, () => { }, (_, _) => { });
+        var pet = new PetWindow(() => { }, () => { }, (_, _) => { }, species: species);
         pet.SetMark(mark);
         var area = System.Windows.SystemParameters.WorkArea;
         var box = DesktopPet.Place(null, [new(area.Left, area.Top, area.Width, area.Height)], new(area.Left, area.Top, area.Width, area.Height));

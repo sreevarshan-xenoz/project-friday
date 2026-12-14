@@ -35,8 +35,8 @@ public static class PetEtiquette
     public static bool PrivatePose(PetSurroundings s, bool switchOn) =>
         switchOn && s.SwitchOn && s.Private && !s.Panicked && !s.FullScreen && !s.Locked && !s.Quiet;
 
-    /// <summary>What the window draws in the private pose: one still frame, eyes shut, faint.</summary>
-    public static PetLook Look(bool baby, bool flip) => new(
+    /// <summary>What the window draws in the private pose: one still frame, eyes shut, faint (the closed frame is the pet's own: <see cref="PetChoice.ClosedFrame"/>).</summary>
+    public static PetLook Look(bool baby, bool flip, string pet = PetChoice.Cookie) => new(
         baby ? "baby/idle" : "idle", PetLiving.Cell(baby ? "baby/idle" : "idle"), Playing: false, Loop: false,
-        baby ? BabyClosedFrame : ClosedFrame, flip, baby, Scarf: false, Dim, FrameMs: 100, WalkTo: null);
+        baby ? BabyClosedFrame : PetChoice.ClosedFrame(pet), flip, baby, Scarf: false, Dim, FrameMs: 100, WalkTo: null);
 }
