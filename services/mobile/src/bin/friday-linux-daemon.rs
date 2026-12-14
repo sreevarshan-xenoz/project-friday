@@ -337,6 +337,13 @@ async fn main() {
     if std::env::var("FRIDAY_SCREEN_TEXT").is_ok_and(|v| matches!(v.trim(), "0" | "false")) {
         screen_reader = screen_reader.check_only();
     }
+    // "Where is ...?" reads the controls of the window in front on the
+    // accessibility bus (Linux; Windows has no source yet).
+    #[cfg(target_os = "linux")]
+    {
+        screen_reader =
+            screen_reader.with_controls(Arc::new(friday_mobile::show_me::AtspiControls));
+    }
     let screen_reader = Arc::new(screen_reader);
     tracing::info!(
         "[context.read] Screen reader armed (collector=Real, provider={context_label}); no ambient capture"
@@ -534,7 +541,9 @@ async fn main() {
             // R5-2-5-2: explicit Screen context read. Scoped to `Screen` only;
             // never ambient. Consent is a per-use, request-attributable opt-in.
             // Screen asks run in their own tokio task; at most one runs at a time.
-            if cmd.method == friday_mobile::method::CONTEXT_READ {
+            if cmd.method == friday_mobile::method::CONTEXT_READ
+                || cmd.method == friday_mobile::method::UI_WHERE
+            {
                 if let Err(err_msg) = screen_ask
                     .try_start(
                         &cmd,

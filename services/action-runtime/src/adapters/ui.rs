@@ -817,11 +817,13 @@ impl UiAdapter {
         self.backend.get_node(&current_id).await
     }
 
-    /// Showing, named controls (see `CONTROL_ROLES`), at most 150.
+    /// Showing, named controls (see `CONTROL_ROLES`), at most 150, each with
+    /// the name of the nearest named element it sits in (`parent`).
     async fn collect_controls(
         &self,
         node_id: &str,
         current_path: &str,
+        parent: &str,
         depth: usize,
         out: &mut Vec<Value>,
     ) -> Result<(), String> {
@@ -845,9 +847,19 @@ impl UiAdapter {
                 format!("{current_path}/{i}")
             };
             if !child.name.trim().is_empty() && CONTROL_ROLES.contains(&child.role.as_str()) {
-                out.push(json!({ "path": child_path, "role": child.role, "name": child.name }));
+                out.push(json!({
+                    "path": child_path,
+                    "role": child.role,
+                    "name": child.name,
+                    "parent": parent,
+                }));
             }
-            Box::pin(self.collect_controls(&child.id, &child_path, depth + 1, out)).await?;
+            let below = if child.name.trim().is_empty() {
+                parent
+            } else {
+                child.name.as_str()
+            };
+            Box::pin(self.collect_controls(&child.id, &child_path, below, depth + 1, out)).await?;
         }
         Ok(())
     }
@@ -1299,7 +1311,10 @@ impl UiAdapter {
                     Err(e) => return (Err(e), base_risk),
                 };
                 let mut out = Vec::new();
-                if let Err(e) = self.collect_controls(&app_info.id, "", 1, &mut out).await {
+                if let Err(e) = self
+                    .collect_controls(&app_info.id, "", "", 1, &mut out)
+                    .await
+                {
                     return (Err(e), base_risk);
                 }
                 (Ok(json!(out)), base_risk)
@@ -2698,6 +2713,8 @@ mod tests {
             .collect();
         assert_eq!(names, ["Playback", "Output Devices", "Apply"]);
         assert_eq!(res.output[1]["path"], "0/0/1");
+        // The nearest named element a control sits in (the unnamed tab list is skipped).
+        assert_eq!(res.output[1]["parent"], "Volume Control");
     }
 
     #[tokio::test]

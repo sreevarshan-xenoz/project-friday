@@ -55,8 +55,9 @@ Autonomous Agent & Cognitive Loop:
   friday captions [on|off|toggle]  Live captions of what you hear (--mic: the microphone), with
                                    notes saved; local, a few seconds behind
   friday wake [status|on|off]      Say "hey Friday" and your question, hands free (opt-in)
-  friday show <what>               Ring that control in the window in front ("where's …"
-                                   and "show me …" in the ask box do the same)
+  friday where <what>              Ring that control in the window in front ("where's …"
+                                   and "show me …" in the ask box do the same; friday show
+                                   works too; switch show-me)
   friday wrong [reason|--list]     The last answer was wrong: keep a repro (no question or
                                    answer text) to turn into a test
   friday shell-hook [zsh|bash]     Lines for your shell's rc file: Super+Y explains a failed
@@ -1916,7 +1917,7 @@ friday_health() {
   else printf '  %b Screen asks: needs grim and slurp\n' "$off"; fi
   if command -v tesseract >/dev/null 2>&1; then printf '  %b Screen words read here: tesseract\n' "$on"
   else printf '  %b Screen words read here: needs tesseract (sudo pacman -S tesseract tesseract-data-eng)\n' "$off"; fi
-  sw screen-what-changed screen-secret-check blank-secret-fields screen-ocr tree-trim point-ask screen-quote look-again
+  sw screen-what-changed screen-secret-check blank-secret-fields screen-ocr tree-trim point-ask show-me screen-quote look-again
 }
 
 # `friday check`: the first-hour self-test, one line per part and, for a
@@ -4292,12 +4293,18 @@ friday_undo() {
 }
 
 # friday_show <question>: ring the control it names in the focused window
-# (friday-ctl show, FRIDAY Shell's ring). When no name fits, the model picks
-# from the names of the window's controls (not in a private window). Fails
-# when FRIDAY can't see inside that app, or nothing fits.
+# (`friday-ctl where`, FRIDAY Shell's ring). The daemon (ui.where) lists the
+# window's controls by name, asks the model only when the question's own words
+# don't settle it (it answers with an id from that list, never a place), and
+# refuses in a private window, in private mode without a local model and
+# after `friday panic`. Fails when FRIDAY can't see inside that app, or
+# nothing fits; friday_show_why then holds the reason in plain words.
+friday_show_why=""
 friday_show() {
   command -v friday-ctl >/dev/null 2>&1 && command -v hyprctl >/dev/null 2>&1 || return 1
-  local out names app request reply pick class
+  local out class
+  friday_show_why=""
+  friday_feature_on show-me || { friday_show_why="Show me where is turned off (friday feature show-me on)."; return 1; }
   # A web page: FRIDAY's browser extension outlines the thing on the page
   # itself (never in a private window: the extension isn't let in there).
   class=$(timeout 2 hyprctl activewindow -j 2>/dev/null | jq -r '.class // ""' 2>/dev/null || true)
@@ -4307,20 +4314,13 @@ friday_show() {
     # windows the title doesn't show): nothing of it goes anywhere else.
     [ "$(jq -r '.error // empty' <<<"$out" 2>/dev/null)" = "no tab FRIDAY may read" ] && return 1
   fi
-  out=$(timeout 20 friday-ctl show - <<<"$1" 2>/dev/null) || return 1
+  out=$(timeout 70 friday-ctl where --json - <<<"$1" 2>/dev/null) || true
   if [ "$(jq -r '.found' <<<"$out" 2>/dev/null)" != true ]; then
-    names=$(jq -r '(.controls // []) | join("\n")' <<<"$out" 2>/dev/null || true)
-    app=$(jq -r '.app // "this app"' <<<"$out" 2>/dev/null || echo "this app")
-    [ -n "$names" ] && [ -z "$(friday_private_window)" ] || return 1
-    request=$(printf 'Someone using %s asked: "%s"\nThese are the controls they can see now, one per line:\n%s\nIf the question is about something in this app, which one should they click first to get there? Reply with only its name exactly as written. If the question is not about this app (a place, a fact, anything else), or none fits, reply NONE.' "$app" "$1" "$names")
-    reply=$(friday-ctl goal --wait - <<<"$request" 2>/dev/null) || true
-    pick=$(jq -rs 'map(select(type == "object" and .outcome? == "completed")) | last | .result // empty' <<<"$reply" 2>/dev/null | head -n1 || true)
-    [ -n "$pick" ] && [ "$pick" != NONE ] || return 1
-    out=$(timeout 20 friday-ctl show --exact "$pick" - <<<"$1" 2>/dev/null) || return 1
-    [ "$(jq -r '.found' <<<"$out" 2>/dev/null)" = true ] || return 1
+    friday_show_why=$(jq -r '.reason // empty' <<<"$out" 2>/dev/null || true)
+    return 1
   fi
-  bash "$0" shell ipc ring point "$(jq -r .x <<<"$out")" "$(jq -r .y <<<"$out")" \
-    "$(jq -r .width <<<"$out")" "$(jq -r .height <<<"$out")" "Here: $(jq -r .name <<<"$out")" >/dev/null 2>&1
+  bash "$0" shell ipc ring point "$(jq -r .bounds.x <<<"$out")" "$(jq -r .bounds.y <<<"$out")" \
+    "$(jq -r .bounds.width <<<"$out")" "$(jq -r .bounds.height <<<"$out")" "Here: $(jq -r .name <<<"$out")" >/dev/null 2>&1
 }
 
 # `friday recall [status|on|off]`: "What was that?" — the text of the windows
@@ -8529,6 +8529,7 @@ spoken-length|Spoken answers say two, six or all sentences (friday voice speak l
 dictation-history|The last 20 voice-typed texts stay on this computer, to get one back (friday dictations)
 tree-trim|A window's text leaves out what the app marks hidden, collapsed menus' items, repeated controls and icon glyphs, so asks are smaller
 point-ask|friday ask --point: click one control and ask about it; only it, what it sits in and its neighbours go, as text
+show-me|friday where <what>: FRIDAY rings that control in the window in front; only control names and what they sit in are read (never values, text fields, passwords or private windows), and the model is asked only when the words don't settle it
 retention|Finished agent runs, the agent hooks log and wrong-answer reports go after 30 days (friday-ctl retention shows every rule)
 screen-quote|An answer about a window ends with the exact line it relied on (From the screen: ...), checked against what was sent
 forget-everywhere|friday memory forget also removes every copy: the journal, conversations, day summaries, screen recall and answers (your thoughts stay)
@@ -12083,10 +12084,13 @@ $offer"
       *) echo "Usage: friday watch [region|until <command>|gone <title words>|<url> [--every 6h]|list|stop [id]]" >&2; exit 2 ;;
     esac
     ;;
-  show)
+  where|show)
     shift
-    [ -n "$*" ] || { echo "Usage: friday show <what>   (for example: friday show output devices)" >&2; exit 2; }
-    friday_show "$*" || { echo "Couldn't find \"$*\" in the window in front." >&2; exit 1; }
+    [ -n "$*" ] || { echo "Usage: friday where <what>   (for example: friday where output devices)" >&2; exit 2; }
+    friday_show "$*" || {
+      [ -n "$friday_show_why" ] || friday_show_why="Couldn't find \"$*\" in the window in front."
+      echo "$friday_show_why" >&2; exit 1
+    }
     ;;
   providers)
     exec friday-ctl providers
