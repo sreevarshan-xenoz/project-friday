@@ -75,7 +75,7 @@ friday doctor                # checks that everything works
 
 **Other Linux distros (x86_64 only):** download `friday-linux-x86_64-<version>.tar.gz` from the [latest release](https://github.com/sreevarshan-xenoz/project-friday/releases/latest) (not distro-signed; check it with `SHA256SUMS` and `SHA256SUMS.sig`, [how](docs/VERIFY.md)). Unpack it and run `./friday/install.sh` (installs into `~/.local` with no `sudo`, or pass `--prefix <dir>`); run `./friday/uninstall.sh` to remove it.
 
-**Windows 10 or 11:** download `FRIDAY-<version>-x64.msi` from the [latest release](https://github.com/sreevarshan-xenoz/project-friday/releases/latest) and run it. It installs just for you (no administrator rights) and starts from the tray. Windows may warn about an "unknown publisher": the installer is not code-signed yet. Check it against `SHA256SUMS` ([how](docs/VERIFY.md)); the warning fades as more people install it.
+**Windows 10 or 11:** download `FRIDAY-<version>-x64.msi` from the [latest release](https://github.com/sreevarshan-xenoz/project-friday/releases/latest) and run it. It installs just for you (no administrator rights) and starts from the tray. The installer is not code-signed yet, so Microsoft Defender or SmartScreen may warn ("unknown publisher", or a wrong malware guess). Anyone can check the file: compare its hash with the line in the release's `SHA256SUMS` (in PowerShell, `Get-FileHash .\FRIDAY-<version>-x64.msi -Algorithm SHA256`, or `certutil -hashfile FRIDAY-<version>-x64.msi SHA256`; [more](docs/VERIFY.md)), and when the release notes end with "Scan reports", they link the VirusTotal results for the installer. See [Code signing policy](#code-signing-policy).
 
 Then press the key. More install detail, updates and the signed package repository are in [the reference](docs/REFERENCE.md#installation). Using a coding agent? Tell it to follow [INSTALL_FOR_AGENTS.md](INSTALL_FOR_AGENTS.md): it asks you before anything that needs admin rights.
 
@@ -105,6 +105,12 @@ Then press the key. More install detail, updates and the signed package reposito
 - **Private mode and `friday panic` always win.** Panic stops agents, voice, capture and routines until you turn it off.
 - **Everything that left is listed** (`friday sent`), with secrets masked, and each answer says what it sent.
 - **Open source, AGPL-3.0**, with continuous tests on every change. Report a vulnerability privately through [SECURITY.md](SECURITY.md).
+
+## Code signing policy
+
+The Windows installer is not code-signed yet. FRIDAY applied to the SignPath Foundation's free program for open-source projects; the application was not accepted for now, and this section will be updated if a certificate is issued by them or anyone else. Until then no release file carries a publisher signature, and the release's `SHA256SUMS` (itself signed with FRIDAY's update key, see [docs/VERIFY.md](docs/VERIFY.md)) is how a download is checked.
+
+Roles: the maintainer is the only person who builds and publishes releases, from the tagged source of this repository through its GitHub Actions workflow ([`release.yml`](.github/workflows/release.yml)); there is no other build path.
 
 ## Help build it
 
