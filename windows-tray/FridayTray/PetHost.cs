@@ -24,7 +24,10 @@ internal enum PetTalkStart { No, NotSetUp, Go }
 /// is dragged. With <c>pet-drop</c> on the pet takes a drop of files, text or a link: a card shows what it caught and
 /// nothing is read or sent until a button on it is pressed (the ask then goes the typed box's way); with
 /// <c>pet-progress</c> on, pips show the stage of a running goal and a parcel waits when it finished well, both from the
-/// status tick's state.json read. The lock and monitor events are listened to only while the pet is on screen.
+/// status tick's state.json read. With <c>pet-agents</c> (on unless switched off, the Linux default) a badge shows a coding agent that runs or
+/// waits and the pet says when one waits or ends; with <c>pet-speech</c> (the same) and <c>pet-living</c> it speaks the lines the engine
+/// gives within its own budget, in a bubble window that takes no focus and goes with the status tick when its time is up; with
+/// <c>pet-living</c> a right click pokes it (the ring has a Poke line). The lock and monitor events are listened to only while the pet is on screen.
 /// </summary>
 internal sealed class PetHost
 {
@@ -38,6 +41,14 @@ internal sealed class PetHost
     private readonly PetFailMark _fail = new();
     private readonly PetHeld _held = new();
     private readonly PetPips _progress = new();
+    private readonly PetAgentWatch _agents = new();
+    private readonly PetSpeaker _speaker = new();
+    private PetSpeechWindow? _speech;
+    private IReadOnlyList<AgentRun> _runs = [];
+    private bool _runsFresh;
+    private PetAgentBadge _badge = PetAgentBadge.None;
+    private string? _engineLine;
+    private int _persistMs;
     private readonly Action<PetDropBuilt, IntPtr> _dropAsk;
     private readonly Action _openLast;
     private PetDropWindow? _dropCard;
@@ -100,6 +111,9 @@ internal sealed class PetHost
     /// </summary>
     public void Approvals(IReadOnlyList<AgentRun> runs)
     {
+        // The same read serves the agent badge (switch pet-agents): handed on once, by the next Apply.
+        _runs = runs;
+        _runsFresh = true;
         var before = (_held.Current?.Key, _held.Behind);
         _held.Update(runs, DateTime.UtcNow);
         if (before != (_held.Current?.Key, _held.Behind))
@@ -123,6 +137,21 @@ internal sealed class PetHost
         // A waiting approval (switch: pet-approvals): the pet holds it while it is on screen and not private.
         var approvalsOn = PetApprovals.IsOn(env, File.Exists(PetApprovals.FlagFile(paths)));
         var holding = PetApprovals.Holds(approvalsOn, around, _held.Current is null ? 0 : 1);
+        // Agents (switch pet-agents): looked at once per read of the runs, whether or not the pet is on screen, so what ended while it was hidden is not news later.
+        var agentsOn = PetAgents.IsOn(env);
+        string? line = null;
+        if (!agentsOn)
+        {
+            _agents.Reset();
+            _badge = PetAgentBadge.None;
+        }
+        else if (_runsFresh)
+        {
+            var news = _agents.Update(_runs);
+            _badge = news.Badge;
+            line = news.Line;
+        }
+        _runsFresh = false;
         var lively = PetLiving.IsOn(env, File.Exists(PetLiving.FlagFile(paths)));
         // The switch flipped: the window changes size (it keeps its saved place), and a pet that no longer lives is plain.
         if (_window is not null && _window.Lively != lively)
@@ -158,6 +187,8 @@ internal sealed class PetHost
             CloseBubble();
             CloseApproval();
             CloseDrop();
+            DropSpeech();
+            _engineLine = null;
             _holding = false;
             _life.End();
             if (_window is not null)
@@ -196,6 +227,8 @@ internal sealed class PetHost
             CloseDrop();
         _window.SetProgress(showProgress ? _progress.Stage : 0, _state.Phase, showProgress && _progress.Parcel);
         _privPose = privatePose;
+        _window.SetAgents(_badge, PetAgents.Shown(agentsOn, privatePose));
+        Speak(env, around, privatePose, holding, agentsOn ? line : null);
         if (privatePose)
         {
             // Inert: a still frame with its eyes shut and a lock; no card, no box, no move, nothing held.
@@ -286,7 +319,7 @@ internal sealed class PetHost
     }
 
     /// <summary>The engine's answer (the stage, tricks, scarf and mood), asked a few milliseconds' worth: no model runs.</summary>
-    private async Task RunLifeAsync(string[] args)
+    private async Task RunLifeAsync(string[] args, bool poke = false)
     {
         if (_lifeBusy)
             return;
@@ -302,6 +335,14 @@ internal sealed class PetHost
             _life.Cheer(answer.Cheer, motion, now);
             _life.Purr(answer.React, motion, now);
             _life.NapIfDrowsy(now, CalmNow(), _asking || _state.Mode == "working");
+            // A bubble line the engine gave (only within its own budget): shown by the next Apply if the rules allow it then.
+            if (answer.PersistMs > 0)
+                _persistMs = answer.PersistMs;
+            if (!_life.Plain && PetSpeech.Clean(answer.Line) is { } engineLine)
+                _engineLine = engineLine;
+            // The answer to a poke, once.
+            if (poke && _window is { } pet)
+                pet.Poke(PetPoke.React(answer.React, motion));
             Apply();
         }
         finally
@@ -368,6 +409,8 @@ internal sealed class PetHost
     /// <summary>A card, the typed box or a listening has the pet's attention: it wakes quietly and what it was playing stops where it is.</summary>
     private void HoldStill()
     {
+        // A card, the typed box or a listening has the pet's attention: no bubble beside it.
+        DropSpeech();
         if (_window is not { Lively: true } w)
             return;
         w.StopMoving();
@@ -535,6 +578,7 @@ internal sealed class PetHost
     public void Shutdown()
     {
         EndHold(PetHoldEnd.TrayExit);
+        DropSpeech();
         CloseBubble();
         CloseApproval();
         CloseDrop();
@@ -678,6 +722,89 @@ internal sealed class PetHost
     }
 
     /// <summary>
+    /// The pet's bubble (switches pet-agents, pet-speech): a line the agents brought or the engine gave is shown when the
+    /// rules allow it now, and dropped when they do not; the one showing goes when its time is up (the status tick
+    /// finds out) or the rules stop allowing it. One at a time, over the pet, in a window that takes no focus.
+    /// </summary>
+    private void Speak(IReadOnlyDictionary<string, string> env, PetSurroundings around, bool privatePose, bool holding, string? agentLine)
+    {
+        if (_window is null)
+            return;
+        var now = DateTime.UtcNow;
+        var may = PetSpeech.May(around, privatePose, CardOpen || holding, _hold.Active, _window.Dragging);
+        var stay = PetSpeech.Stay(_persistMs);
+        // The engine's line needs pet-speech (and pet-life); an agent's needs pet-agents, which the caller checked.
+        if (_engineLine is { } engine)
+        {
+            _engineLine = null;
+            if (PetSpeech.IsOn(env))
+                _speaker.Say(engine, stay, may, now);
+        }
+        if (agentLine is not null)
+            _speaker.Say(agentLine, stay, may, now);
+        _speaker.Update(may, now);
+        if (_speaker.Text is not { } text)
+        {
+            CloseSpeech();
+            return;
+        }
+        if (_speech is not { IsClosed: false } || _speech.Line != text)
+        {
+            CloseSpeech();
+            var bubble = new PetSpeechWindow(text);
+            bubble.Dismissed += OnSpeechDismissed;
+            _speech = bubble;
+            _window.Above(bubble);
+            bubble.SizeChanged += (_, _) => _window?.Above(bubble);
+            FluentApp.Show(bubble);
+        }
+        _window.Above(_speech);
+    }
+
+    /// <summary>A click on the bubble: it goes, and the engine hears a shush (it speaks less after that).</summary>
+    private void OnSpeechDismissed()
+    {
+        if (!_speaker.Dismiss())
+            return;
+        CloseSpeech();
+        if (_window is { Lively: true } && PetSpeech.IsOn(EnvFile.Load(_install.Paths.EnvFile)))
+            _ = RunLifeAsync(["touch", "shush"]);
+    }
+
+    private void CloseSpeech()
+    {
+        if (_speech is { IsClosed: false })
+            _speech.Close();
+        _speech = null;
+    }
+
+    /// <summary>The bubble goes and what it said is forgotten (a card opened, the pet hid, the switch went off).</summary>
+    private void DropSpeech()
+    {
+        _speaker.Dismiss();
+        CloseSpeech();
+    }
+
+    /// <summary>
+    /// A poke (a right click on the living pet without the ring, or the ring's Poke line): a sleeping pet wakes,
+    /// the engine counts it and the pet answers once with what the engine says. Inert under every etiquette rule
+    /// (<see cref="PetPoke.Allowed"/>); a poke while the engine is still answering the last one is dropped.
+    /// </summary>
+    private void Poke()
+    {
+        if (_window is not { Lively: true } w)
+            return;
+        var env = EnvFile.Load(_install.Paths.EnvFile);
+        var around = Surroundings(env, _state);
+        if (!PetLiving.IsOn(env, File.Exists(PetLiving.FlagFile(_install.Paths)))
+            || !PetPoke.Allowed(true, around, _privPose, CardOpen, _hold.Active, w.Dragging))
+            return;
+        _life.Rouse(quiet: false, calm: true, System.Windows.SystemParameters.ClientAreaAnimation, DateTime.Now);
+        _ = RunLifeAsync(PetPoke.Args, poke: true);
+        Apply();
+    }
+
+    /// <summary>
     /// The why card: the reason is what <c>friday-ctl fix-it</c> says, read when the card opens
     /// and at no other time. Retry asks the question again in the ask box.
     /// </summary>
@@ -724,6 +851,14 @@ internal sealed class PetHost
         if (_window is null || _hold.Active || _holding || _privPose)
             return;
         var ring = PetRing.IsOn(EnvFile.Load(_install.Paths.EnvFile), File.Exists(PetRing.FlagFile(_install.Paths)));
+        // The living pet without the ring: a right click pokes it, as on Linux (no menu).
+        if (!ring && _window.Lively)
+        {
+            // A right click that closed a card (a click away) is that click, not a poke.
+            if (DateTime.UtcNow - _window.CardClosedAt > PetPoke.AfterCard)
+                Poke();
+            return;
+        }
         // A second right click closes the open menu, as a click on the pet closes the why card.
         if (_menu is { IsClosed: false })
         {
@@ -735,7 +870,7 @@ internal sealed class PetHost
         CloseBubble();
         CloseDrop();
         HoldStill();
-        var menu = new PetMenuWindow(PetRing.Items(ring, _key(AskKind.Screen), _key(AskKind.Selection)), id =>
+        var menu = new PetMenuWindow(PetRing.Items(ring, _key(AskKind.Screen), _key(AskKind.Selection), pokeOn: _window.Lively), id =>
         {
             switch (id)
             {
@@ -743,6 +878,7 @@ internal sealed class PetHost
                 case PetRing.Selection: _ask(AskKind.Selection, PetRing.SelectionQuestion, target); break;
                 case PetRing.Hide: HideForAnHour(); break;
                 case PetRing.TurnOff: TurnOff(); break;
+                case PetPoke.Id: Poke(); break;
             }
         });
         _menu = menu;
@@ -784,6 +920,10 @@ internal sealed class PetHost
         CloseBubble();
         CloseApproval();
         CloseDrop();
+        DropSpeech();
+        _agents.Reset();
+        _badge = PetAgentBadge.None;
+        _engineLine = null;
         _progress.Reset();
         _holding = _privPose = false;
         _window.Close();

@@ -30,6 +30,7 @@ public static class SimpleMode
         "question-card",
         "agent-holds-phone",
         "activity",
+        "pet-agents",
         "escalation-ladder",
         "agent-resume",
         "agent-compare",

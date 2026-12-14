@@ -72,21 +72,25 @@ public static class PetRing
     /// <summary>
     /// The lines of the right-click menu. With the switch off it is the first slice's two lines
     /// (no hints); with it on, the ring: the two asks Windows has, then the same two lines. Drop,
-    /// held approvals, bubble, poke, Private and Panic are not here: Windows has none of them yet.
+    /// held approvals, bubble, Private and Panic are not here: Windows has none of them yet. With
+    /// <paramref name="pokeOn"/> (the living pet) the ring ends with Poke, Linux's last line.
     /// </summary>
-    public static IReadOnlyList<PetRingItem> Items(bool ringOn, string? screenKey = null, string? selectionKey = null)
+    public static IReadOnlyList<PetRingItem> Items(bool ringOn, string? screenKey = null, string? selectionKey = null, bool pokeOn = false)
     {
         PetRingItem hide = new(Hide, "Hide for an hour", ringOn ? "Back in an hour" : "");
         PetRingItem off = new(TurnOff, "Turn the pet off", ringOn ? "Settings turns it back on" : "");
         if (!ringOn)
             return [hide, off];
-        return
+        List<PetRingItem> items =
         [
             new(Screen, "What's on screen", screenKey ?? "Tray menu: Ask about the screen"),
             new(Selection, "Summarise selection", selectionKey ?? "Tray menu: Ask about selection"),
             hide,
             off,
         ];
+        if (pokeOn)
+            items.Add(new(PetPoke.Id, PetPoke.Label, PetPoke.Hint));
+        return items;
     }
 }
 

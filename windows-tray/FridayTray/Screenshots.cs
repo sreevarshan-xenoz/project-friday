@@ -86,6 +86,24 @@ internal static class Screenshots
         var parcel = SamplePet(PetPose.Idle);
         parcel.SetProgress(0, "", parcel: true);
         SaveWpf(parcel, folder, "pet-parcel");
+        // The agent badge, a speech bubble and a poke (switches: pet-agents, pet-speech, and the living pet's poke). Nothing is read or asked.
+        var badge = SamplePet(PetPose.Idle);
+        badge.SetAgents(PetAgents.Badge([new AgentRun("r1a2b", "claude", "C:\\work", Status: "waiting_for_you", Pending: new AgentPending("npm install left-pad", "wants to install a package"))]), true);
+        SaveWpf(badge, folder, "pet-badge");
+        var running = SamplePet(PetPose.Idle);
+        running.SetAgents(PetAgents.Badge([new AgentRun("r1a2b", "claude", Status: "running"), new AgentRun("r3c4d", "opencode", Status: "running")]), true);
+        SaveWpf(running, folder, "pet-badge-running");
+        var talker = SamplePet(PetPose.Idle);
+        var said = new PetSpeechWindow("claude is waiting for you");
+        talker.Above(said);
+        said.SizeChanged += (_, _) => talker.Above(said);
+        SaveWpf(talker, folder, "pet-speech", said);
+        var poked = LivingSample("teen");
+        poked.SetPokeOffset(-PetPoke.FlinchPx);
+        SaveWpf(poked, folder, "pet-poke");
+        var pokeRing = new PetMenuWindow(PetRing.Items(true, keys[AskKind.Screen], keys[AskKind.Selection], pokeOn: true), _ => { });
+        pokeRing.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen;
+        SaveWpf(pokeRing, folder, "pet-poke-ring");
         // The living Cookie (switch: pet-living): a baby, a teen, asleep, mid-walk, and with the scarf.
         SaveWpf(LivingSample("baby"), folder, "pet-baby");
         SaveWpf(LivingSample("teen"), folder, "pet-teen");
@@ -199,21 +217,25 @@ internal static class Screenshots
     }
 
     /// <summary>A WPF window: shown where it places itself, captured once its entrance has settled.</summary>
-    private static void SaveWpf(System.Windows.Window window, string folder, string name)
+    /// <summary>Saves a picture of the window; with <paramref name="with"/>, of both (the pet and the bubble or ring beside it).</summary>
+    private static void SaveWpf(System.Windows.Window window, string folder, string name, System.Windows.Window? with = null)
     {
         try
         {
             Console.WriteLine($"[screenshots] {name}: show");
             FluentApp.Show(window);
+            if (with is not null)
+                FluentApp.Show(with);
             window.Activate();
             // The entrance settles; the first WPF window also loads WPF itself.
             Pump(_firstWpf ? 4000 : 1400);
             _firstWpf = false;
             var toDevice = System.Windows.PresentationSource.FromVisual(window)?.CompositionTarget?.TransformToDevice
                 ?? System.Windows.Media.Matrix.Identity;
-            var b = new Rectangle(
-                (int)Math.Round(window.Left * toDevice.M11), (int)Math.Round(window.Top * toDevice.M22),
-                (int)Math.Round(window.ActualWidth * toDevice.M11), (int)Math.Round(window.ActualHeight * toDevice.M22));
+            Rectangle Box(System.Windows.Window w) => new(
+                (int)Math.Round(w.Left * toDevice.M11), (int)Math.Round(w.Top * toDevice.M22),
+                (int)Math.Round(w.ActualWidth * toDevice.M11), (int)Math.Round(w.ActualHeight * toDevice.M22));
+            var b = with is null ? Box(window) : Rectangle.Union(Box(window), Box(with));
             using var bmp = new Bitmap(b.Width, b.Height);
             using (var g = Graphics.FromImage(bmp))
                 g.CopyFromScreen(b.Location, Point.Empty, b.Size);
@@ -227,6 +249,7 @@ internal static class Screenshots
         finally
         {
             window.Close();
+            with?.Close();
             Pump(200);
         }
     }

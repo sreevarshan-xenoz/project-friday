@@ -46,12 +46,12 @@ internal sealed class PetWindow : Window
     private readonly Action _click, _menu;
     private readonly Action<double, double> _moved;
     private readonly System.Windows.Controls.Label _sprite;
-    private readonly System.Windows.Controls.Border _mark, _mic, _lock, _envelope;
+    private readonly System.Windows.Controls.Border _mark, _mic, _lock, _envelope, _agent;
     // Labels, so that UI Automation sees them (a bare Canvas or Border has no automation peer).
     private readonly System.Windows.Controls.Label _pips, _parcel;
     private readonly System.Windows.Controls.Border[] _dots = new System.Windows.Controls.Border[PetProgress.Pips];
     private readonly Canvas _body = new() { Width = DesktopPet.Size, Height = DesktopPet.Size, Focusable = false };
-    private readonly TranslateTransform _walk = new();
+    private readonly TranslateTransform _walk = new(), _shake = new();
     private readonly Canvas _scarf = LivingScarf();
     private readonly PetStroke _stroke = new();
     private PetPose? _pose;
@@ -87,6 +87,9 @@ internal sealed class PetWindow : Window
 
     /// <summary>The left button went down on the pet; the number says which press it is.</summary>
     public event Action<int>? Pressed;
+
+    /// <summary>When a card beside the pet last closed (a click away closes it before the click's own release arrives): a right click right after it is that click, not a poke.</summary>
+    public DateTime CardClosedAt { get; private set; } = DateTime.MinValue;
 
     /// <summary>The left button came up over the pet.</summary>
     public event Action? Released;
@@ -183,6 +186,26 @@ internal sealed class PetWindow : Window
         Canvas.SetLeft(_envelope, 4);
         Canvas.SetTop(_envelope, DesktopPet.Size - 16 - 24);
 
+        // The agent badge (switch: pet-agents): a small round badge at the pet's top right, FRIDAY Shell's place for it (8 px in,
+        // 18 px across); a "!" in the warning colour when an agent waits, a number when several do or run, a play mark for one
+        // that runs. Drawn with a shape and text, still; a screen reader gets its name.
+        _agent = new System.Windows.Controls.Border
+        {
+            Width = 18,
+            Height = 18,
+            CornerRadius = new CornerRadius(9),
+            Visibility = Visibility.Collapsed,
+            Child = new TextBlock
+            {
+                FontWeight = FontWeights.Bold,
+                FontSize = 12,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                VerticalAlignment = System.Windows.VerticalAlignment.Center,
+            },
+        };
+        Canvas.SetLeft(_agent, DesktopPet.Size - 18 - 8);
+        Canvas.SetTop(_agent, 8);
+
         // Progress (switch: pet-progress): three round pips at the pet's top edge (above it when the window has the room), drawn
         // with shapes; and the result parcel at its lower left, a small box with a ribbon, which takes its own click.
         var row = new Canvas { Width = 43, Height = 11, Focusable = false };
@@ -240,9 +263,10 @@ internal sealed class PetWindow : Window
         _body.Children.Add(_mic);
         _body.Children.Add(_lock);
         _body.Children.Add(_envelope);
+        _body.Children.Add(_agent);
         _body.Children.Add(_pips);
         _body.Children.Add(_parcel);
-        _body.RenderTransform = _walk;
+        _body.RenderTransform = new TransformGroup { Children = { _walk, _shake } };
         Canvas.SetLeft(_body, OffX);
         Canvas.SetTop(_body, OffY);
         Content = new Canvas { Width = Width, Height = Height, Children = { _body } };
@@ -426,6 +450,7 @@ internal sealed class PetWindow : Window
     {
         var area = SystemParameters.WorkArea;
         card.WindowStartupLocation = WindowStartupLocation.Manual;
+        card.Closed += (_, _) => CardClosedAt = DateTime.UtcNow;
         // The pet's square as drawn now (a walked pet is not at its place), not the window's edge.
         var petLeft = Left + OffX - WalkX;
         var petBottom = Top + OffY + DesktopPet.Size;
@@ -455,6 +480,65 @@ internal sealed class PetWindow : Window
             VerticalAlignment = System.Windows.VerticalAlignment.Center,
         },
     };
+
+    /// <summary>
+    /// The agent badge (switch pet-agents): drawn while <paramref name="on"/> and there is something to say, named for
+    /// screen readers ("claude is waiting for you", "2 coding agents are running"). Nothing animates.
+    /// </summary>
+    public void SetAgents(PetAgentBadge badge, bool on)
+    {
+        var show = on && badge.Kind != PetAgentKind.None;
+        _agent.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show)
+            return;
+        var waiting = badge.Kind == PetAgentKind.Waiting;
+        var text = (TextBlock)_agent.Child;
+        _agent.Background = new SolidColorBrush(waiting ? System.Windows.Media.Color.FromRgb(0xE8, 0xB0, 0x4F) : System.Windows.Media.Color.FromRgb(0xD4, 0x2D, 0x51));
+        var face = PetAgents.Face(badge);
+        // A lone runner has no number: a play mark (a glyph of Segoe MDL2 Assets), so that colour is not the only sign.
+        text.FontFamily = face == "" ? new System.Windows.Media.FontFamily("Segoe MDL2 Assets") : new System.Windows.Media.FontFamily("Segoe UI");
+        text.FontSize = face == "" ? 9 : 12;
+        text.Text = face == "" ? "\uE768" : face;
+        text.Foreground = waiting ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x11, 0x13, 0x18)) : Brushes.White;
+        AutomationProperties.SetName(text, badge.Name);
+        AutomationProperties.SetItemStatus(text, waiting ? "waiting" : "running");
+        _agent.ToolTip = badge.Name;
+    }
+
+    /// <summary>
+    /// The answer to a poke, once: a flinch is FRIDAY Shell's three steps (6 px left, 6 px right, home), a bob a small hop. It plays
+    /// on its own offset, so a walk or a drag is not touched, and only for as long as it takes.
+    /// </summary>
+    public void Poke(PetPokeReaction reaction)
+    {
+        _shake.BeginAnimation(TranslateTransform.XProperty, null);
+        _shake.BeginAnimation(TranslateTransform.YProperty, null);
+        _shake.X = _shake.Y = 0;
+        if (reaction == PetPokeReaction.None)
+            return;
+        var flinch = reaction == PetPokeReaction.Flinch;
+        var move = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
+        var step = TimeSpan.FromMilliseconds(flinch ? PetPoke.StepMs : PetPoke.BobMs);
+        double[] to = flinch ? [-PetPoke.FlinchPx, PetPoke.FlinchPx, 0] : [-PetPoke.BobPx, 0];
+        for (var i = 0; i < to.Length; i++)
+            move.KeyFrames.Add(new LinearDoubleKeyFrame(to[i], KeyTime.FromTimeSpan(step * (i + 1))));
+        Timeline.SetDesiredFrameRate(move, 30);
+        _shake.BeginAnimation(flinch ? TranslateTransform.XProperty : TranslateTransform.YProperty, move);
+    }
+
+    /// <summary>
+    /// Puts a small window (the speech bubble) over the pet, its right edge level with the pet's, inside the work
+    /// area; the pet as drawn now (a walked pet is not at its place).
+    /// </summary>
+    public void Above(Window bubble)
+    {
+        var area = SystemParameters.WorkArea;
+        var width = bubble.ActualWidth > 0 ? bubble.ActualWidth : double.IsNaN(bubble.Width) ? 160 : bubble.Width;
+        var height = bubble.ActualHeight > 0 ? bubble.ActualHeight : 36;
+        var petLeft = Left + OffX - WalkX;
+        bubble.Left = Math.Clamp(petLeft + DesktopPet.Size - width, area.Left, Math.Max(area.Left, area.Right - width));
+        bubble.Top = Math.Max(area.Top, Top + OffY - height - 6);
+    }
 
     /// <summary>
     /// Holds (or lets go of) an approval: the envelope at the pet's lower left, still. A click on it is a
@@ -613,6 +697,9 @@ internal sealed class PetWindow : Window
 
     /// <summary>Puts the pet <paramref name="x"/> px left of its place without a move (a walk's end, for a screenshot).</summary>
     public void SetWalkX(double x) => _walk.X = -x;
+
+    /// <summary>Draws the pet <paramref name="x"/> px to the right of its place without a move (a poke's mid-step, for a screenshot).</summary>
+    public void SetPokeOffset(double x) => _shake.X = x;
 
     /// <summary>The red scarf: the same drawing as FRIDAY Shell's (desktop/Pet.qml), in its 56 by 34 cell: a tail under a soft band, a darker underside line and a knot.</summary>
     private static Canvas LivingScarf()
