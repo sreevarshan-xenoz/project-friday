@@ -15,8 +15,8 @@ public readonly record struct PetCell(int W, int H, int Ox, int Oy);
 /// </summary>
 public readonly record struct PetLook(string Sheet, PetCell Cell, bool Playing, bool Loop, int Frame, bool Flip, bool Baby, bool Scarf, double Opacity, int FrameMs, double? WalkTo);
 
-/// <summary>What <c>friday-ctl pet</c> says (its stage, tricks, scarf and mood) and what <c>friday-ctl pet act</c> says (its move).</summary>
-public sealed record PetLifeAnswer(bool Off, string Active, bool Egg, bool HasLife, string Stage, IReadOnlyList<string> Tricks, bool Scarf, string Mood, int Tempo, string Cheer, string React);
+/// <summary>What <c>friday-ctl pet</c> says (its stage, tricks, scarf, mood, and a bubble line with how long it stays, which the engine only gives within its budget) and what <c>friday-ctl pet act</c> says (its move).</summary>
+public sealed record PetLifeAnswer(bool Off, string Active, bool Egg, bool HasLife, string Stage, IReadOnlyList<string> Tricks, bool Scarf, string Mood, int Tempo, string Cheer, string React, string Line = "", int PersistMs = 0);
 
 /// <summary>The next step of the idle tick: nothing to ask (a breath, or it sleeps), or ask the engine what to do.</summary>
 public enum PetTick { Done, Ask }
@@ -154,7 +154,8 @@ public static class PetLiving
             return new PetLifeAnswer(off, active, egg, true, stage == "baby" ? "baby" : "teen", tricks,
                 life.TryGetProperty("scarf", out var s) && s.ValueKind == JsonValueKind.True, Str(life, "mood") is { Length: > 0 } mood ? mood : "calm",
                 life.TryGetProperty("tempo", out var tp) && tp.ValueKind == JsonValueKind.Number && tp.TryGetInt32(out var n) && n > 0 ? n : 100,
-                Str(life, "cheer"), Str(life, "react"));
+                Str(life, "cheer"), Str(life, "react"), Str(life, "line"),
+                life.TryGetProperty("persist_ms", out var pm) && pm.ValueKind == JsonValueKind.Number && pm.TryGetInt32(out var ms) ? ms : 0);
         }
         catch (JsonException)
         {

@@ -336,11 +336,88 @@ contains "a new ask takes the parcel" "$(sed -n '/public void Asking/,/^    }/p'
 contains "the parcel opens the last answer, as the tray menu's Last answer does" "$(cat "$WT/TrayContext.cs")" '() => Open(_install.Paths.LastAnswerFile));'
 contains "a click on the parcel is not a click on the pet" "$(cat "$PW")" '_parcel.MouseLeftButtonDown += (_, e) => e.Handled = true;'
 if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$PD" "$PP" "$PDW" "$PH" "$PW"; then fail "the drop or the progress adds a timer or polling loop"; else pass "the drop and the progress add no timer or loop (the tray's status tick does the rest)"; fi
-[[ "$(grep -c 'BeginAnimation(' "$PW")" == 8 ]] && pass "the pet window has no new animation (the pips and the parcel are still; 8 BeginAnimation calls as before)" || fail "the pet window's animation count changed"
+[[ "$(grep -c 'BeginAnimation(' "$PW")" == 11 ]] && pass "the pet window's animations are the old 8 and the poke's 3 (clear x, clear y, play one); the pips, the parcel and the badge are still" || fail "the pet window's animation count changed"
 [[ -z "$(git -C "$REPO_ROOT" ls-files -o --exclude-standard windows-tray/FridayTray/Fluent | grep -E '\.(png|jpg|ico|bmp)$')" ]] && pass "no new picture was added for the pips, the parcel or the card (shapes only)" || fail "a new picture was added"
 for w in 'files dropped on the pet, progress pips'; do
   if grep -qF -- "$w" "$REPO_ROOT/docs/USING.md"; then fail "docs/USING.md still says the Windows pet lacks it ('$w')"; else pass "docs/USING.md no longer says '$w'"; fi
 done
+
+echo "the Windows pet has an agent badge, speech bubbles and a poke (switches pet-agents, pet-speech)"
+PAG="$CORE/PetAgents.cs"
+PSP="$CORE/PetSpeech.cs"
+PPK="$CORE/PetPoke.cs"
+PSW="$WT/Fluent/PetSpeechWindow.cs"
+LNX="$REPO_ROOT/packaging/linux/friday"
+contains "the switch is the Linux one: pet-agents" "$(cat "$PAG")" 'public const string SwitchName = "pet-agents";'
+contains "the switch is the Linux one: pet-speech" "$(cat "$PSP")" 'public const string SwitchName = "pet-speech";'
+[[ -n "$(grep '^pet-agents|' "$LNX")" && "$(grep '^pet-agents|' "$LNX")" != *'Off by default.'* ]] && pass "Linux's catalogue has pet-agents, on by default (so on Windows it is on unless switched off)" || fail "pet-agents changed its default on Linux"
+[[ -n "$(grep '^pet-speech|' "$LNX")" && "$(grep '^pet-speech|' "$LNX")" != *'Off by default.'* ]] && pass "Linux's catalogue has pet-speech, on by default" || fail "pet-speech changed its default on Linux"
+contains "pet-agents is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("pet-agents",'
+contains "pet-speech is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("pet-speech",'
+contains "Quiet preset turns pet-speech off, as Linux's list does" "$(cat "$CORE/QuietPreset.cs")" '"pet-speech",'
+contains "Linux's quiet list has pet-speech" "$(grep '^FRIDAY_QUIET_OFF=' "$LNX")" 'pet-speech'
+contains "Simple mode turns pet-agents off, as Linux's list does" "$(cat "$CORE/SimpleMode.cs")" '"pet-agents",'
+contains "Linux's simple list has pet-agents" "$(grep '^FRIDAY_SIMPLE_OFF=' "$LNX")" 'pet-agents'
+contains "FRIDAY_FEATURES_OFF wins: the agent switch is read through FeatureOn" "$(cat "$PAG")" 'AppSettings.FeatureOn(env, SwitchName)'
+contains "and so is the speech switch, with pet-life which the engine needs" "$(cat "$PSP")" 'AppSettings.FeatureOn(env, SwitchName) && AppSettings.FeatureOn(env, PetLiving.LifeSwitch)'
+# The words and numbers are Shell's.
+contains "Shell says '<agent> is waiting for you'" "$(cat "$PETQ")" 'pet.waitingAgent + " is waiting for you"'
+contains "and the Windows pet does" "$(cat "$PAG")" '" is waiting for you"'
+contains "Shell says '<agent> is done'" "$(cat "$PETQ")" '" is done"'
+contains "and the Windows pet does" "$(cat "$PAG")" '" is done"'
+contains "Shell says '<agent> stopped'" "$(cat "$PETQ")" '" stopped"'
+contains "and the Windows pet does" "$(cat "$PAG")" '" stopped"'
+contains "Shell's badge is 18 px, 8 px in from the pet's top right" "$(sed -n '/A run waiting for your OK: a small badge on the pet/,/^  }/p' "$PETQ")" 'anchors { right: hit.right; top: hit.top; margins: 8 }'
+contains "and the Windows badge is 18 px at the same place" "$(cat "$PW")" 'Canvas.SetLeft(_agent, DesktopPet.Size - 18 - 8);'
+contains "Shell's badge shows a ! in the warning colour" "$(sed -n '/A run waiting for your OK: a small badge on the pet/,/^  }/p' "$PETQ")" 'text: "!"'
+contains "Shell's default bubble patience is 7000 ms" "$(cat "$PETQ")" 'property int persist: 7000'
+contains "and the Windows default is 7000 ms" "$(cat "$PSP")" 'DefaultStay = TimeSpan.FromMilliseconds(7000)'
+contains "the bubble stays as long as the engine's persist_ms says" "$(cat "$PETQ")" 'if (j.life.persist_ms) pet.persist = j.life.persist_ms;'
+contains "and so does the Windows pet" "$(cat "$CORE/PetLiving.cs")" 'life.TryGetProperty("persist_ms"'
+contains "Shell says the engine's life.line" "$(cat "$PETQ")" 'if (j.life.line)'
+contains "and the Windows pet reads life.line" "$(cat "$CORE/PetLiving.cs")" 'Str(life, "line")'
+contains "a click on the bubble is a shush, as on Linux" "$(cat "$PETQ")" 'pet.life(["touch", "shush"])'
+contains "and so on Windows" "$(sed -n '/private void OnSpeechDismissed/,/^    }/p' "$PH")" '["touch", "shush"]'
+contains "Shell pokes with touch poke" "$(cat "$PETQ")" 'pet.life(["touch", "poke"])'
+contains "and the Windows pet tells the engine the same two words" "$(cat "$PPK")" 'Args = ["touch", "poke"]'
+contains "Shell's flinch is 6 px" "$(sed -n '/id: flinch/,/^  }/p' "$PETQ")" 'to: -6'
+contains "and the Windows flinch is 6 px, three 50 ms steps" "$(cat "$PPK")" 'FlinchPx = 6, StepMs = 50'
+contains "Shell's ring ends with a Poke line" "$(cat "$PETQ")" 'label: "Poke", hint: "friday-ctl pet touch poke"'
+contains "and so does the Windows ring" "$(cat "$PPK")" 'Hint = "friday-ctl pet touch poke"'
+# The rules: the agent lines need only pet-agents; the engine's lines need pet-speech; both respect the pet's etiquette.
+contains "an agent line is shown only with pet-agents" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'agentsOn ? line : null'
+contains "the engine's line needs pet-speech" "$(sed -n '/private void Speak(/,/^    }/p' "$PH")" 'if (PetSpeech.IsOn(env))'
+contains "no line from the engine for a pet that is not Cookie or an egg" "$(sed -n '/private async Task RunLifeAsync/,/^    }/p' "$PH")" 'if (!_life.Plain && PetSpeech.Clean(answer.Line) is { } engineLine)'
+contains "a line is shown only when the pet may speak (private mode, panic, full screen, lock, a card, listening, dragging)" "$(sed -n '/private void Speak(/,/^    }/p' "$PH")" 'PetSpeech.May(around, privatePose, CardOpen || holding, _hold.Active, _window.Dragging)'
+contains "the rule has the pet's own visibility in it (private mode, panic, full screen, locked, sent away)" "$(cat "$PSP")" 'DesktopPet.Visible(s) && !privatePose'
+contains "a line the rules do not allow is dropped, not kept" "$(cat "$PSP")" 'if (!may || PetSpeech.Clean(line) is not { } text)'
+contains "a poke is taken only by the living, calm, visible, non-private pet" "$(cat "$PPK")" 'livingOn && DesktopPet.Visible(s) && !privatePose && !cardOpen && !listening && !dragging'
+contains "the poke checks the switches and the rules again at the click" "$(sed -n '/private void Poke()/,/^    }/p' "$PH")" 'PetPoke.Allowed(true, around, _privPose, CardOpen, _hold.Active, w.Dragging)'
+[[ "$(grep -c 'RunLifeAsync(PetPoke.Args' "$PH")" == 1 ]] && pass "a poke reaches the engine from one place" || fail "the pet pokes the engine from more than one place"
+contains "a card, the typed box or a listening takes the bubble away first" "$(sed -n '/private void HoldStill/,/^    }/p' "$PH")" 'DropSpeech();'
+contains "the pet hiding takes the bubble away" "$(sed -n '/if (!visible)/,/return;/p' "$PH")" 'DropSpeech();'
+contains "closing the pet takes the bubble away" "$(sed -n '/    private void Close()/,/^    }/p' "$PH")" 'DropSpeech();'
+contains "the bubble is a window that takes no focus" "$(cat "$PSW")" 'Native.WS_EX_NOACTIVATE | Native.WS_EX_TOOLWINDOW'
+contains "and is not activated when shown" "$(cat "$PSW")" 'ShowActivated = false;'
+contains "and is only as big as its words" "$(cat "$PSW")" 'SizeToContent = SizeToContent.WidthAndHeight;'
+if grep -qE 'KeyDown|KeyUp|Key\.|new [A-Za-z.]*Button|Ctl\.|File\.|Process|Task\.' <(grep -v '^ *//' "$PSW" | grep -v '^ *///'); then fail "the bubble takes keys, has buttons or runs something"; else pass "the bubble takes no keys, has no buttons and runs nothing (a click only dismisses)"; fi
+contains "the badge is not a click target of its own (it is part of the pet)" "$(cat "$PW")" '_body.Children.Add(_agent);'
+contains "the badge is hidden in the private pose" "$(cat "$CORE/PetAgents.cs")" 'public static bool Shown(bool switchOn, bool privatePose) => switchOn && !privatePose;'
+contains "the badge is drawn from the tick's Apply" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" '_window.SetAgents(_badge, PetAgents.Shown(agentsOn, privatePose));'
+contains "the tray hands the pet the runs it already reads on its own tick" "$(sed -n '/private void CheckAgentRuns/,/^    }/p' "$WT/TrayContext.cs")" '_pet.Approvals(runs);'
+contains "without the ring the living pet's right click pokes (no menu, no card)" "$(sed -n '/private void OpenMenu/,/^    }/p' "$PH")" 'if (!ring && _window.Lively)'
+contains "a right click that closed a card (a click away) is not a poke: the pet notes when a card last closed" "$(sed -n '/private void OpenMenu/,/^    }/p' "$PH")" 'PetPoke.AfterCard'
+contains "the ring's Poke line is offered to the living pet" "$(sed -n '/private void OpenMenu/,/^    }/p' "$PH")" 'pokeOn: _window.Lively'
+contains "the agent badge is in --screenshots (pet-badge)" "$(cat "$WT/Screenshots.cs")" '"pet-badge"'
+contains "a speech bubble is in --screenshots (pet-speech)" "$(cat "$WT/Screenshots.cs")" '"pet-speech"'
+contains "a poke is in --screenshots (pet-poke)" "$(cat "$WT/Screenshots.cs")" '"pet-poke"'
+if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$PAG" "$PSP" "$PPK" "$PSW"; then fail "the badge, the speech or the poke adds a timer or polling loop"; else pass "the badge, the speech and the poke add no timer or loop (the tray's status tick does the rest)"; fi
+if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' <(sed -n '/private void Speak(/,/private void ToggleWhy/p' "$PH" | grep -v '^ *//' | grep -v '^ *///'); then fail "the host's speech or poke code adds a timer or loop"; else pass "the host's speech and poke code add no timer or loop"; fi
+[[ -z "$(git -C "$REPO_ROOT" ls-files -o --exclude-standard windows-tray/FridayTray | grep -E '\.(png|jpg|ico|bmp)$')" ]] && pass "no new picture was added for the badge, the bubble or the poke (shapes and text; the poke reuses the living pet)" || fail "a new picture was added"
+for w in 'the agent badge, other pets'; do
+  if grep -qF -- "$w" "$REPO_ROOT/docs/USING.md"; then fail "docs/USING.md still says the Windows pet lacks it ('$w')"; else pass "docs/USING.md no longer says '$w'"; fi
+done
+if grep -qF 'Poke (the Windows pet has no poke yet)' "$REPO_ROOT/docs/USING.md" || grep -qF 'Windows has no Poke yet' "$REPO_ROOT/docs/USING.md"; then fail "docs/USING.md still says the Windows pet has no poke"; else pass "docs/USING.md no longer says the Windows pet has no poke"; fi
 
 echo "FRIDAY Shell text size goes through Theme"
 for f in desktop/Pet.qml desktop/WallpaperFade.qml components/Aura.qml; do

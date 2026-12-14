@@ -20,6 +20,7 @@ public static class QuietPreset
         "explain-error-chip",
         "propose-memories",
         "state-sounds",
+        "pet-speech",
     ];
 
     public static string FlagFile(Paths p) => Path.Combine(p.ConfigDir, SwitchName);
