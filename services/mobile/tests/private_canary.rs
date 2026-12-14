@@ -1433,6 +1433,104 @@ fn agents_row(r: &Rig, private: bool) -> LocalBoxFuture<'_, Seen> {
     })
 }
 
+// ---- rows: "show me where" (`ui.where`; the window's control names, from a fake accessibility bus) ----
+
+/// Controls a model is shown only when the question's own words don't settle
+/// it: one of them carries the canary in its name.
+struct CanaryControls(String);
+
+#[async_trait::async_trait]
+impl friday_mobile::show_me::ControlSource for CanaryControls {
+    async fn controls(&self) -> Option<Vec<friday_mobile::show_me::Control>> {
+        let c = |name: &str, path: &str| friday_mobile::show_me::Control {
+            path: path.into(),
+            role: "Button".into(),
+            name: name.into(),
+            parent: "Toolbar".into(),
+            app: "app".into(),
+        };
+        Some(vec![
+            c("Open", "0/1"),
+            c(&format!("Share {}", self.0), "0/2"),
+            c("Dark style", "0/3"),
+        ])
+    }
+
+    async fn locate(
+        &self,
+        _: &friday_mobile::show_me::Control,
+    ) -> Result<friday_mobile::show_me::Bounds, String> {
+        Ok(friday_mobile::show_me::Bounds {
+            x: 1,
+            y: 2,
+            width: 3,
+            height: 4,
+        })
+    }
+}
+
+/// A model that keeps every prompt it is sent.
+#[derive(Clone, Default)]
+struct PromptSeam(Arc<Mutex<Vec<String>>>);
+
+#[async_trait::async_trait]
+impl friday_mobile::context_read::ProviderSeam for PromptSeam {
+    async fn send(&self, payload: &str) -> Result<String, String> {
+        self.0.lock().unwrap().push(payload.to_string());
+        Ok(r#"{"id":"c3","reason":"the theme switch"}"#.into())
+    }
+}
+
+/// Asks "where's the night theme?" in a window of `class`; `private` is what the
+/// row makes private: the window, private mode (no local model) or panic.
+async fn where_run(r: &Rig, class: &str, mode: bool, panic: bool) -> Seen {
+    use friday_context_collector::{window_command, ContextCollector, FakeCommandRunner};
+    r.set_private(mode);
+    if panic {
+        std::fs::write(r.state.join("panic"), "").unwrap();
+    }
+    let win = window_command();
+    let args: Vec<&str> = win.1.iter().map(String::as_str).collect();
+    let json = format!(r#"{{"class":"{class}","title":"notes","at":[0,0],"size":[800,600]}}"#);
+    let runner = FakeCommandRunner::new().script_stdout(&win.0, &args, json.as_bytes());
+    let seam = PromptSeam::default();
+    let reader = friday_mobile::context_read::ScreenReader::new(
+        ContextCollector::new(runner),
+        seam.clone(),
+        "fabric",
+    )
+    .with_controls(Arc::new(CanaryControls(r.canary.clone())));
+    reader.consent();
+    let (ok, result) = reader.where_result("where's the night theme").await;
+    let bodies = seam.0.lock().unwrap().clone();
+    if mode || panic || class == "keepassxc" {
+        assert!(!ok, "refused: {result}");
+        assert!(bodies.is_empty(), "nothing was sent: {bodies:?}");
+    } else {
+        assert!(ok, "{result}");
+        assert_eq!(result["name"], "Dark style");
+    }
+    Seen {
+        outputs: vec![result.to_string()],
+        bodies,
+    }
+}
+
+fn where_window_row(r: &Rig, private: bool) -> LocalBoxFuture<'_, Seen> {
+    // `private` is the place: a password manager's window, or (the control) an editor.
+    Box::pin(async move {
+        where_run(r, if private { "keepassxc" } else { "gedit" }, false, false).await
+    })
+}
+
+fn where_mode_row(r: &Rig, private: bool) -> LocalBoxFuture<'_, Seen> {
+    Box::pin(async move { where_run(r, "gedit", private, false).await })
+}
+
+fn where_panic_row(r: &Rig, private: bool) -> LocalBoxFuture<'_, Seen> {
+    Box::pin(async move { where_run(r, "gedit", false, private).await })
+}
+
 // ---- what no row drives, and why ----
 //
 // Nothing here is faked: these are the seams that need the network, a desktop
@@ -1543,6 +1641,21 @@ async fn a_canary_in_private_mode_reaches_no_subsystem() {
             name: "agents",
             run: agents_row,
             control: &[Sink::Files],
+        },
+        Row {
+            name: "where-window",
+            run: where_window_row,
+            control: &[Sink::Bodies],
+        },
+        Row {
+            name: "where-mode",
+            run: where_mode_row,
+            control: &[Sink::Bodies],
+        },
+        Row {
+            name: "where-panic",
+            run: where_panic_row,
+            control: &[Sink::Bodies],
         },
     ];
     for row in &rows {

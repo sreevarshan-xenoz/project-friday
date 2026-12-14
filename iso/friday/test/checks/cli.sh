@@ -214,19 +214,11 @@ if [[ "\$1" == browser && "\$2" == find ]]; then
   [ -n "\${PAGE_PRIVATE:-}" ] && { echo '{"error":"no tab FRIDAY may read"}'; exit 1; }
   echo '{"found":false}'; exit 1
 fi
-if [[ "\$1" == show ]]; then
-  printf 'friday-ctl-show %s\n' "\$*" >> "$LOG"
-  if [[ "\$2" == --exact ]]; then
-    [[ "\$3" == Appearance ]] && { echo '{"found":true,"name":"Appearance","x":30,"y":200,"width":180,"height":40}'; exit 0; }
-    echo '{"found":false,"app":"Settings","controls":[]}'; exit 0
-  fi
-  none='{"found":false,"error":"not on the bus"}'
+if [[ "\$1" == where || "\$1" == show ]]; then
+  printf 'friday-ctl-where %s\n' "\$*" >> "$LOG"
+  none='{"found":false,"reason":"FRIDAY cannot see controls inside Settings (its accessibility tree is not available)."}'
   printf '%s\n' "\${SHOW_REPLY:-\$none}"
-  exit 0
-fi
-if [[ "\$*" == *"should they click first"* ]]; then
-  printf 'friday-ctl-pick %s\n' "\$*" >> "$LOG"
-  echo '{"accepted":true}'; printf '{\n "outcome": "completed",\n "result": "Appearance"\n}\n'; exit 0
+  [[ "\${SHOW_REPLY:-\$none}" == '{"found":true'* ]]; exit \$?
 fi
 if [[ "\$1" == routine && "\$2" == suggest ]]; then
   [ -z "\${ROUTINE_OFFER:-}" ] || echo "\$ROUTINE_OFFER"
@@ -3100,19 +3092,26 @@ mkdir -p "$W/fakeshell"; : >"$W/fakeshell/shell.qml"
 printf '#!/bin/bash\necho "quickshell $*" >>"%s"\n' "$LOG" >"$S/quickshell"; chmod +x "$S/quickshell"
 printf '#!/bin/bash\n[[ "$*" == "activewindow -j" ]] && printf %%s %q\nexit 0\n' '{"class":"org.gnome.Settings","pid":77,"title":"Settings","at":[0,0]}' >"$S/hyprctl"; chmod +x "$S/hyprctl"
 export FRIDAY_SHELL_DIR="$W/fakeshell"
-: >"$LOG"; SHOW_REPLY='{"found":true,"name":"Output Devices","x":213,"y":46,"width":131,"height":37}' bash "$F" ask "where's output devices"; sleep 0.3
-contains "where's …: FRIDAY looks in the window in front" "$(cat "$LOG")" "friday-ctl-show show where's output devices"
-contains "and rings what it found" "$(cat "$LOG")" "ipc call -- ring point 213 46 131 37 Here: Output Devices"
+: >"$LOG"; SHOW_REPLY='{"found":true,"id":"c4","name":"Output Devices","reason":"its name matches what you asked","bounds":{"x":213,"y":46,"width":131,"height":37}}' bash "$F" ask "where's output devices"; sleep 0.3
+contains "where's …: the daemon is asked (ui.where) about the window in front" "$(cat "$LOG")" "friday-ctl-where where --json where's output devices"
+contains "and what it found is ringed" "$(cat "$LOG")" "ipc call -- ring point 213 46 131 37 Here: Output Devices"
 if grep -q "^friday-ctl '" "$LOG"; then fail "a found control still asked the AI"; else pass "a found control asks no AI"; fi
-: >"$LOG"; SHOW_REPLY='{"found":false,"app":"Settings","controls":["Wi-Fi","Appearance","Sound"]}' bash "$F" ask "where is dark mode"; sleep 0.3
-contains "no name fits: the model picks from the control names" "$(cat "$LOG")" "friday-ctl-pick"
-contains "and its pick is ringed" "$(cat "$LOG")" "ipc call -- ring point 30 200 180 40 Here: Appearance"
+if grep -q "friday-ctl-pick\|should they click first" "$LOG"; then fail "the script still asks the model itself"; else pass "the script never asks the model itself: the daemon's gates do"; fi
+: >"$LOG"; SHOW_REPLY='{"found":true,"id":"c2","name":"Appearance","reason":"it holds the theme","bounds":{"x":30,"y":200,"width":180,"height":40}}' bash "$F" ask "where is dark mode"; sleep 0.3
+contains "a meaning question is the daemon's too: its pick is ringed" "$(cat "$LOG")" "ipc call -- ring point 30 200 180 40 Here: Appearance"
 : >"$LOG"; bash "$F" ask "where is the eiffel tower"; sleep 0.3
 if grep -q "ring show" "$LOG"; then fail "drew a ring for a question about the world"; else pass "an app FRIDAY can't see: no ring"; fi
 contains "and the question is answered in words" "$(cat "$LOG")" "friday-ctl where\\ is\\ the\\ eiffel\\ tower"
-printf '#!/bin/bash\n[[ "$*" == "activewindow -j" ]] && printf %%s %q\nexit 0\n' '{"class":"org.keepassxc.KeePassXC","pid":78,"title":"Passwords","at":[0,0]}' >"$S/hyprctl"
-: >"$LOG"; SHOW_REPLY='{"found":false,"app":"KeePassXC","controls":["Entry 1"]}' bash "$F" ask "where is my bank entry"; sleep 0.3
-if grep -q "friday-ctl-pick" "$LOG"; then fail "sent a private window's controls to the model"; else pass "a private window's controls stay here"; fi
+: >"$LOG"; out=$(SHOW_REPLY='{"found":false,"reason":"This window looks private, so FRIDAY did not read it and nothing was sent."}' bash "$F" where "my bank entry" 2>&1) || true
+contains "friday where says why in plain words" "$out" "looks private"
+if grep -q "quickshell" "$LOG"; then fail "rang a window that was refused"; else pass "and draws nothing"; fi
+: >"$LOG"; out=$(SHOW_REPLY='{"found":true,"id":"c1","name":"Save","reason":"","bounds":{"x":1,"y":2,"width":3,"height":4}}' bash "$F" show save 2>&1) || true
+contains "friday show still works as friday where" "$(cat "$LOG")" "ipc call -- ring point 1 2 3 4 Here: Save"
+bash "$F" feature show-me off >/dev/null
+: >"$LOG"; out=$(bash "$F" where "save" 2>&1) || true
+contains "with show-me off, friday where says so" "$out" "turned off"
+if grep -q "friday-ctl-where" "$LOG"; then fail "asked the daemon with show-me off"; else pass "and asks nothing"; fi
+bash "$F" feature show-me on >/dev/null
 # A FRIDAY Shell slow to reply (4 s) still gets the answer in its centre pill,
 # never a notification on the right instead.
 printf '#!/bin/bash\n[[ "$*" == *"call -- answer"* ]] && sleep 4\necho "quickshell $*" >>"%s"\n' "$LOG" >"$S/quickshell"
@@ -3127,11 +3126,11 @@ contains "the answer card's --screen mode is passed after --" "$(cat "$LOG")" "i
 printf '#!/bin/bash\n[[ "$*" == "activewindow -j" ]] && printf %%s %q\nexit 0\n' '{"class":"chromium","pid":79,"title":"Example - Chromium","at":[0,0]}' >"$S/hyprctl"
 : >"$LOG"; PAGE_FIND=1 bash "$F" ask "where is sign in"; sleep 0.3
 contains "a page in front: the extension looks on the page" "$(cat "$LOG")" "friday-ctl-browser-find browser find where is sign in"
-if grep -q "friday-ctl-show" "$LOG"; then fail "looked in the app after the page found it"; else pass "and found there, nothing else is asked"; fi
+if grep -q "friday-ctl-where" "$LOG"; then fail "looked in the app after the page found it"; else pass "and found there, nothing else is asked"; fi
 : >"$LOG"; bash "$F" ask "where is the bookmarks bar"; sleep 0.3
-contains "not on the page: the browser's own controls are looked at" "$(cat "$LOG")" "friday-ctl-show show where is the bookmarks bar"
-: >"$LOG"; PAGE_PRIVATE=1 SHOW_REPLY='{"found":false,"app":"Chromium","controls":["Bank login"]}' bash "$F" ask "where is the bookmarks bar"; sleep 0.3
-if grep -q "friday-ctl-show\|friday-ctl-pick" "$LOG"; then fail "the browser called the tab private, but its controls were still read"
+contains "not on the page: the browser's own controls are looked at" "$(cat "$LOG")" "friday-ctl-where where --json where is the bookmarks bar"
+: >"$LOG"; PAGE_PRIVATE=1 SHOW_REPLY='{"found":true,"id":"c1","name":"Bank login","reason":"","bounds":{"x":1,"y":2,"width":3,"height":4}}' bash "$F" ask "where is the bookmarks bar"; sleep 0.3
+if grep -q "friday-ctl-where" "$LOG"; then fail "the browser called the tab private, but its controls were still read"
 else pass "a tab the browser calls private: nothing else is looked at"; fi
 unset FRIDAY_SHELL_DIR; rm -f "$S/hyprctl" "$S/quickshell"
 
@@ -4495,11 +4494,11 @@ contains "config-guard switch turns it off" "$(bash "$F" config-guard status)" "
 bash "$F" feature config-guard on >/dev/null
 rm -rf "$HOME/.config/hypr" "$S/hyprctl" "$state"/hypr-*
 
-# Every command `friday` takes is in its help (the Settings Commands page), apart from aliases and internal ones.
+# Every command `friday` takes is in its help (the Settings Commands page), apart from aliases (`show` is `where`) and internal ones.
 hl=$(bash "$F" help)
 missing="" n=0
 for c in $(awk '/^case "\$\{1:-\}" in/ { on = 1 } on && /^  [a-z][a-z0-9|-]*\)/ { sub(/\).*/, ""); gsub(/ /, ""); gsub(/\|/, " "); print }' "$F"); do
-  case "$c" in features|system-info|welcome|term-watch) continue ;; esac
+  case "$c" in features|system-info|welcome|term-watch|show) continue ;; esac
   n=$((n + 1)); grep -qE "^  friday $c( |$)" <<<"$hl" || missing+="$c "
 done
 [[ -z "$missing" && $n -gt 40 ]] && pass "help lists every command" || fail "help lacks: $missing"
