@@ -21,7 +21,10 @@ internal enum PetTalkStart { No, NotSetUp, Go }
 /// after a good answer or a stroke) and the idle roll from <c>friday-ctl pet act</c> (every 45
 /// seconds while nothing plays), with the rules of <see cref="LivingPet"/>; the walk, the sleep
 /// and the rest stand still while it is hidden, a card or the typed box is open, it listens or
-/// is dragged. The lock and monitor events are listened to only while the pet is on screen.
+/// is dragged. With <c>pet-drop</c> on the pet takes a drop of files, text or a link: a card shows what it caught and
+/// nothing is read or sent until a button on it is pressed (the ask then goes the typed box's way); with
+/// <c>pet-progress</c> on, pips show the stage of a running goal and a parcel waits when it finished well, both from the
+/// status tick's state.json read. The lock and monitor events are listened to only while the pet is on screen.
 /// </summary>
 internal sealed class PetHost
 {
@@ -34,6 +37,11 @@ internal sealed class PetHost
     private readonly PetHold _hold = new();
     private readonly PetFailMark _fail = new();
     private readonly PetHeld _held = new();
+    private readonly PetPips _progress = new();
+    private readonly Action<PetDropBuilt, IntPtr> _dropAsk;
+    private readonly Action _openLast;
+    private PetDropWindow? _dropCard;
+    private PetAskWindow? _dropBox;
     private PetApprovalWindow? _approval;
     private readonly SynchronizationContext _ui;
     private PetWindow? _window;
@@ -53,8 +61,13 @@ internal sealed class PetHost
     /// <param name="key">The hotkey label of an ask kind, or null.</param>
     /// <param name="send">Asks a question typed into the pet's box, through the same path as the ask box; the window is the one that was in front.</param>
     /// <param name="press">A press on the pet that may become a held talk: the tray waits the hold time and asks back (<see cref="TalkStart"/>).</param>
-    public PetHost(Install install, Action<AskKind, string?, IntPtr> ask, Func<AskKind, string?> key, Action<string, IntPtr> send, Action<int> press)
+    /// <param name="dropAsk">Asks what a confirmed drop became, through the same path as the typed box (or says why it cannot).</param>
+    /// <param name="openLast">Opens the last answer (the result parcel's click).</param>
+    public PetHost(Install install, Action<AskKind, string?, IntPtr> ask, Func<AskKind, string?> key, Action<string, IntPtr> send, Action<int> press,
+        Action<PetDropBuilt, IntPtr> dropAsk, Action openLast)
     {
+        _dropAsk = dropAsk;
+        _openLast = openLast;
         _install = install;
         _ask = ask;
         _key = key;
@@ -75,6 +88,9 @@ internal sealed class PetHost
     {
         _asking = busy;
         _failed = failed;
+        // A new ask takes the parcel of the last one.
+        if (busy)
+            _progress.Take();
         Apply();
     }
 
@@ -123,6 +139,11 @@ internal sealed class PetHost
             EndHold(PetHoldEnd.Hidden);
         if (!bubble)
             CloseBubble();
+        // Progress (switch: pet-progress): the pips follow the goal the daemon reports; a goal that ends while they may not be shown leaves no parcel.
+        var progressOn = PetProgress.IsOn(env, File.Exists(PetProgress.FlagFile(paths)));
+        var showProgress = PetProgress.Shown(progressOn, around, holding, _hold.Active, _away);
+        _progress.Update(progressOn, _state.Mode == "working", _state.GoalId, _state.Phase, _state.LastOutcome, showProgress, DateTime.UtcNow);
+        var dropOn = PetDrop.IsOn(env, File.Exists(PetDrop.FlagFile(paths)));
         var pose = _mood.Update(_asking || _state.Mode == "working", DateTime.UtcNow, _failed);
         _failed = false;
         // The failure mark follows state.json's last goal (switch: pet-ring); the Linux pet's rules.
@@ -136,8 +157,11 @@ internal sealed class PetHost
             CloseCards(menu: true);
             CloseBubble();
             CloseApproval();
+            CloseDrop();
             _holding = false;
             _life.End();
+            if (_window is not null)
+                _window.DropOn = false;
             _window?.Conceal();
             return;
         }
@@ -147,6 +171,8 @@ internal sealed class PetHost
             _window = new PetWindow(OnClick, OpenMenu, Moved, lively);
             _window.Pressed += Pressed;
             _window.Released += () => EndHold(PetHoldEnd.Release);
+            _window.Dropped += OnDropped;
+            _window.ParcelClicked += OnParcel;
             if (lively)
             {
                 _window.MoveEnded += MoveEnded;
@@ -163,6 +189,12 @@ internal sealed class PetHost
             Reposition();
             FluentApp.Show(_window);
         }
+        // A drop is taken only with the switch on, the pet on screen and not private, and no talk held; else a card goes.
+        var dropAllowed = PetDrop.Accepts(dropOn, around, _hold.Active);
+        _window.DropOn = dropAllowed;
+        if (!dropAllowed)
+            CloseDrop();
+        _window.SetProgress(showProgress ? _progress.Stage : 0, _state.Phase, showProgress && _progress.Parcel);
         _privPose = privatePose;
         if (privatePose)
         {
@@ -205,7 +237,7 @@ internal sealed class PetHost
             _window.SetPose(pose);
     }
 
-    private bool CardOpen => _why is { IsClosed: false } || _menu is { IsClosed: false } || _bubble is { IsClosed: false } || _approval is { IsClosed: false } || _holding;
+    private bool CardOpen => _why is { IsClosed: false } || _menu is { IsClosed: false } || _bubble is { IsClosed: false } || _approval is { IsClosed: false } || _dropCard is { IsClosed: false } || _dropBox is { IsClosed: false } || _holding;
 
     /// <summary>
     /// The living pet's part of the status tick: asks how it is every half hour and when you are back, dozes
@@ -403,6 +435,7 @@ internal sealed class PetHost
         }
         var target = Native.GetForegroundWindow();
         CloseCards(menu: true);
+        CloseDrop();
         HoldStill();
         var box = new PetAskWindow(question => _send(question, target));
         _bubble = box;
@@ -454,6 +487,7 @@ internal sealed class PetHost
             return PetTalkStart.NotSetUp;
         CloseCards(menu: true);
         CloseBubble();
+        CloseDrop();
         _hold.Begin(DateTime.UtcNow);
         HoldStill();
         _window.SetTalking(true);
@@ -503,6 +537,7 @@ internal sealed class PetHost
         EndHold(PetHoldEnd.TrayExit);
         CloseBubble();
         CloseApproval();
+        CloseDrop();
     }
 
     /// <summary>
@@ -520,6 +555,7 @@ internal sealed class PetHost
         }
         CloseCards(menu: true);
         CloseBubble();
+        CloseDrop();
         HoldStill();
         var card = new PetApprovalWindow(question, _held.Behind, a => Answer(a, allow: false), Approve);
         _approval = card;
@@ -553,6 +589,88 @@ internal sealed class PetHost
         Apply();
     }
 
+    /// <summary>
+    /// Something was dropped on the pet (switch pet-drop): what it caught is read from the drop's own names and
+    /// text (no file is opened) and shown on a card beside the pet, at least 200 px from the pointer. Nothing is
+    /// asked: only a button on the card does that, through <see cref="ChooseDrop"/>.
+    /// </summary>
+    private void OnDropped(System.Windows.IDataObject data, double pointerFromLeft)
+    {
+        if (_window is null || !DropAllowed())
+            return;
+        var (files, text, urls) = PetWindow.ReadDrop(data);
+        if (PetDrop.Caught(files, text, urls, Directory.Exists) is not { } item)
+            return;
+        // Let the drop return to its source before a window opens.
+        _ui.Post(_ =>
+        {
+            if (_window is null || !DropAllowed())
+                return;
+            CloseCards(menu: true);
+            CloseBubble();
+            CloseApproval();
+            CloseDrop();
+            HoldStill();
+            var card = new PetDropWindow(item, (verb, pick) => ChooseDrop(item, verb, pick));
+            _dropCard = card;
+            _window.Beside(card, PetDrop.Extra(pointerFromLeft));
+            FluentApp.Show(card);
+            card.Activate();
+        }, null);
+    }
+
+    /// <summary>Does the pet take a drop right now? Looked at again at every step: the switch, private mode, panic, hiding and a held talk.</summary>
+    private bool DropAllowed()
+    {
+        var env = EnvFile.Load(_install.Paths.EnvFile);
+        return PetDrop.Accepts(PetDrop.IsOn(env, File.Exists(PetDrop.FlagFile(_install.Paths))),
+            Surroundings(env, DaemonState.Read(_install.Paths.StateFile)), _hold.Active);
+    }
+
+    /// <summary>A button on the drop card: the ask goes the typed box's way; Ask... opens the box about the item. Nothing is sent if private mode or panic began meanwhile.</summary>
+    private void ChooseDrop(PetDropItem item, PetDropVerb verb, int pick)
+    {
+        if (!DropAllowed())
+            return;
+        if (PetDrop.Question(verb) is { } question)
+        {
+            _dropAsk(PetDrop.Build(item, pick, question), IntPtr.Zero);
+            return;
+        }
+        // Opened while the card is still up: the card's own Deactivated then closes it, and the box keeps the keys.
+        if (_window is null)
+            return;
+        CloseBubble();
+        if (_dropBox is { IsClosed: false })
+            _dropBox.Close();
+        // Its own slot, not the typed box's: that one belongs to pet-bubble and goes when that switch is off.
+        var box = new PetAskWindow(typed =>
+        {
+            if (DropAllowed())
+                _dropAsk(PetDrop.Build(item, pick, typed), IntPtr.Zero);
+        }, PetDrop.AskHint(item, pick));
+        _dropBox = box;
+        _window.Beside(box);
+        FluentApp.Show(box);
+        box.Activate();
+    }
+
+    private void CloseDrop()
+    {
+        if (_dropCard is { IsClosed: false })
+            _dropCard.Close();
+        if (_dropBox is { IsClosed: false })
+            _dropBox.Close();
+    }
+
+    /// <summary>The result parcel was clicked (switch pet-progress): it goes, and the last answer opens, as the tray menu's Last answer does.</summary>
+    private void OnParcel()
+    {
+        _progress.Take();
+        _openLast();
+        Apply();
+    }
+
     private void CloseApproval()
     {
         if (_approval is { IsClosed: false })
@@ -574,6 +692,7 @@ internal sealed class PetHost
         }
         CloseCards(menu: true);
         CloseBubble();
+        CloseDrop();
         HoldStill();
         var question = PetRing.Question(_state.LastGoal);
         var card = new PetWhyWindow(() => _ask(AskKind.Plain, question == "" ? null : question, IntPtr.Zero));
@@ -614,6 +733,7 @@ internal sealed class PetHost
         var target = Native.GetForegroundWindow();
         CloseCards(menu: false);
         CloseBubble();
+        CloseDrop();
         HoldStill();
         var menu = new PetMenuWindow(PetRing.Items(ring, _key(AskKind.Screen), _key(AskKind.Selection)), id =>
         {
@@ -663,6 +783,8 @@ internal sealed class PetHost
         CloseCards(menu: true);
         CloseBubble();
         CloseApproval();
+        CloseDrop();
+        _progress.Reset();
         _holding = _privPose = false;
         _window.Close();
         _window = null;

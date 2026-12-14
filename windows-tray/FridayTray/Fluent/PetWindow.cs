@@ -47,6 +47,9 @@ internal sealed class PetWindow : Window
     private readonly Action<double, double> _moved;
     private readonly System.Windows.Controls.Label _sprite;
     private readonly System.Windows.Controls.Border _mark, _mic, _lock, _envelope;
+    // Labels, so that UI Automation sees them (a bare Canvas or Border has no automation peer).
+    private readonly System.Windows.Controls.Label _pips, _parcel;
+    private readonly System.Windows.Controls.Border[] _dots = new System.Windows.Controls.Border[PetProgress.Pips];
     private readonly Canvas _body = new() { Width = DesktopPet.Size, Height = DesktopPet.Size, Focusable = false };
     private readonly TranslateTransform _walk = new();
     private readonly Canvas _scarf = LivingScarf();
@@ -87,6 +90,12 @@ internal sealed class PetWindow : Window
 
     /// <summary>The left button came up over the pet.</summary>
     public event Action? Released;
+
+    /// <summary>The result parcel (switch pet-progress) was clicked.</summary>
+    public event Action? ParcelClicked;
+
+    /// <summary>Something was dropped on the pet (switch pet-drop): what it holds, and how far right of the pet's left edge the pointer was.</summary>
+    public event Action<System.Windows.IDataObject, double>? Dropped;
 
     /// <summary>Listening: no drag, dimmed, with the microphone.</summary>
     public bool Talking { get; private set; }
@@ -173,6 +182,52 @@ internal sealed class PetWindow : Window
         _envelope = Badge("\uE715", System.Windows.Media.Color.FromRgb(0xE8, 0xB0, 0x4F), 34, 24, new CornerRadius(4));
         Canvas.SetLeft(_envelope, 4);
         Canvas.SetTop(_envelope, DesktopPet.Size - 16 - 24);
+
+        // Progress (switch: pet-progress): three round pips at the pet's top edge (above it when the window has the room), drawn
+        // with shapes; and the result parcel at its lower left, a small box with a ribbon, which takes its own click.
+        var row = new Canvas { Width = 43, Height = 11, Focusable = false };
+        for (var i = 0; i < _dots.Length; i++)
+        {
+            _dots[i] = new System.Windows.Controls.Border { Width = 11, Height = 11, CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(2) };
+            Canvas.SetLeft(_dots[i], i * 16);
+            row.Children.Add(_dots[i]);
+        }
+        _pips = new System.Windows.Controls.Label { Width = 43, Height = 11, Padding = new Thickness(0), Focusable = false, Visibility = Visibility.Collapsed, Content = row };
+        Canvas.SetLeft(_pips, (DesktopPet.Size - 43) / 2);
+        Canvas.SetTop(_pips, Lively ? -13 : 2);
+        var box = new System.Windows.Controls.Border
+        {
+            Width = 26,
+            Height = 22,
+            CornerRadius = new CornerRadius(4),
+            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x11, 0x13, 0x18)),
+            BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xD4, 0x2D, 0x51)),
+            BorderThickness = new Thickness(2),
+            Child = new Canvas { Width = 22, Height = 18, Focusable = false },
+        };
+        var ribbon = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xD4, 0x2D, 0x51));
+        ((Canvas)box.Child).Children.Add(new System.Windows.Shapes.Rectangle { Width = 4, Height = 18, Fill = ribbon, RenderTransform = new TranslateTransform(9, 0) });
+        ((Canvas)box.Child).Children.Add(new System.Windows.Shapes.Rectangle { Width = 22, Height = 4, Fill = ribbon, RenderTransform = new TranslateTransform(0, 7) });
+        _parcel = new System.Windows.Controls.Label
+        {
+            Width = 26,
+            Height = 22,
+            Padding = new Thickness(0),
+            Focusable = false,
+            Visibility = Visibility.Collapsed,
+            Cursor = System.Windows.Input.Cursors.Hand,
+            Content = box,
+        };
+        AutomationProperties.SetName(_parcel, PetProgress.ParcelName);
+        Canvas.SetLeft(_parcel, 4);
+        Canvas.SetTop(_parcel, DesktopPet.Size - 16 - 22);
+        // Its own press: it is not a click on the pet, and a drag cannot start from it.
+        _parcel.MouseLeftButtonDown += (_, e) => e.Handled = true;
+        _parcel.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            ParcelClicked?.Invoke();
+        };
         // The pet's square: the sprite, the scarf over it, the mark and the microphone. A walk moves all of it.
         Canvas.SetLeft(_mark, 8);
         Canvas.SetTop(_mark, 8);
@@ -185,11 +240,23 @@ internal sealed class PetWindow : Window
         _body.Children.Add(_mic);
         _body.Children.Add(_lock);
         _body.Children.Add(_envelope);
+        _body.Children.Add(_pips);
+        _body.Children.Add(_parcel);
         _body.RenderTransform = _walk;
         Canvas.SetLeft(_body, OffX);
         Canvas.SetTop(_body, OffY);
         Content = new Canvas { Width = Width, Height = Height, Children = { _body } };
 
+        // Drops (switch: pet-drop): the window takes none until the host says so (DropOn), and the pet's own drag
+        // is a window move, never a drag and drop, so the two cannot be confused.
+        DragEnter += OnDrag;
+        DragOver += OnDrag;
+        Drop += (_, e) =>
+        {
+            e.Handled = true;
+            if (DropOn)
+                Dropped?.Invoke(e.Data, Math.Clamp(e.GetPosition(this).X - (OffX - WalkX), 0, DesktopPet.Size));
+        };
         MouseLeftButtonDown += (_, e) =>
         {
             _down = true;
@@ -218,6 +285,64 @@ internal sealed class PetWindow : Window
             _stroke.Leave();
         };
         MouseRightButtonUp += (_, _) => _menu();
+    }
+
+    /// <summary>Does the pet take a drop now? Only while the host says so: the window is no drop target otherwise.</summary>
+    public bool DropOn
+    {
+        get => AllowDrop;
+        set => AllowDrop = value;
+    }
+
+    private void OnDrag(object sender, System.Windows.DragEventArgs e)
+    {
+        e.Handled = true;
+        e.Effects = DropOn && PetDrop.Formats.Any(f => e.Data.GetDataPresent(f)) ? System.Windows.DragDropEffects.Link : System.Windows.DragDropEffects.None;
+    }
+
+    /// <summary>The files, text and links a drop carries (names and text only: no file is opened).</summary>
+    public static (string[] Files, string? Text, string[] Urls) ReadDrop(System.Windows.IDataObject data)
+    {
+        try
+        {
+            var files = data.GetDataPresent(System.Windows.DataFormats.FileDrop) ? data.GetData(System.Windows.DataFormats.FileDrop) as string[] ?? [] : [];
+            var text = data.GetDataPresent(System.Windows.DataFormats.UnicodeText) ? data.GetData(System.Windows.DataFormats.UnicodeText) as string
+                : data.GetDataPresent(System.Windows.DataFormats.Text) ? data.GetData(System.Windows.DataFormats.Text) as string : null;
+            var urls = new List<string>();
+            foreach (var (format, wide) in new[] { ("UniformResourceLocatorW", true), ("UniformResourceLocator", false) })
+            {
+                if (!data.GetDataPresent(format) || data.GetData(format) is not MemoryStream stream)
+                    continue;
+                if (PetDrop.DecodeLink(stream.ToArray(), wide) is { } url)
+                    urls.Add(url);
+            }
+            return (files, text, urls.ToArray());
+        }
+        catch (Exception e) when (e is System.Runtime.InteropServices.COMException or IOException or InvalidOperationException)
+        {
+            return ([], null, []);
+        }
+    }
+
+    /// <summary>
+    /// The progress pips (switch pet-progress): <paramref name="stage"/> of three lit (0: none shown), named by the
+    /// phase for screen readers and the tip; and the result parcel.
+    /// </summary>
+    public void SetProgress(int stage, string phase, bool parcel)
+    {
+        _pips.Visibility = stage > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var lit = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xD4, 0x2D, 0x51));
+        var dark = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x11, 0x13, 0x18));
+        var rim = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x8A, 0x8F, 0x9C));
+        for (var i = 0; i < _dots.Length; i++)
+        {
+            _dots[i].Background = i < stage ? lit : dark;
+            _dots[i].BorderBrush = i < stage ? lit : rim;
+        }
+        AutomationProperties.SetName(_pips, PetProgress.Name(stage));
+        AutomationProperties.SetItemStatus(_pips, phase);
+        _pips.ToolTip = stage > 0 ? PetProgress.Tip(phase) : null;
+        _parcel.Visibility = parcel ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>No focus and no Alt-Tab entry, whatever is clicked.</summary>

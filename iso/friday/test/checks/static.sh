@@ -190,7 +190,7 @@ if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$LP" "$WT/PetHost.cs" "$
 contains "calm is hidden-or-not plus card, listening and drag" "$(cat "$LP")" 'DesktopPet.Visible(s) && !cardOpen && !listening && !dragging'
 contains "the host asks calm with the open cards, the hold and the drag" "$(sed -n '/private void Live/,/^    }/p' "$WT/PetHost.cs")" 'PetLiving.Calm(around, CardOpen, _hold.Active, _window!.Dragging)'
 contains "a hidden pet (private mode, panic, full screen, locked, sent away) stops its move" "$(sed -n '/private void Apply/,/^    }/p' "$WT/PetHost.cs")" '_life.End();'
-[[ "$(grep -c 'HoldStill();' "$WT/PetHost.cs")" == 6 ]] && pass "the typed box, the why card, the ring, a listening, a held approval and its card each hold the pet still (6 places)" || fail "HoldStill is not called by the box, the card, the ring, the listening, a held approval and its card"
+[[ "$(grep -c 'HoldStill();' "$WT/PetHost.cs")" == 7 ]] && pass "the typed box, the why card, the ring, a listening, a held approval and its card and a drop's card each hold the pet still (7 places)" || fail "HoldStill is not called by the box, the card, the ring, the listening, a held approval and its card and a drop's card"
 contains "a drag stops the move first" "$(cat "$WT/PetHost.cs")" '_window.DragStarted += _life.End;'
 contains "the window stops its move before a drag (the pet never moves while it is dragged)" "$(cat "$WT/Fluent/PetWindow.cs")" 'DragStarted?.Invoke();
         StopMoving();'
@@ -252,6 +252,93 @@ contains "the private pose is in --screenshots (pet-private)" "$(cat "$WT/Screen
 if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$PA" "$PE" "$PAW"; then fail "the held approval or the private pose adds a timer or polling loop"; else pass "the held approval and the private pose add no timer or loop (the 0.6 s and 1 s are one animation each, and the tray's status tick does the rest)"; fi
 [[ "$(grep -c 'BeginAnimation(' "$PAW")" == 3 ]] && pass "the card's animations are the arm wait, the fill and its reset only (3 BeginAnimation calls)" || fail "the approval card's animation count changed"
 for w in 'held approvals, progress pips' 'the private pose and its menu'; do
+  if grep -qF -- "$w" "$REPO_ROOT/docs/USING.md"; then fail "docs/USING.md still says the Windows pet lacks it ('$w')"; else pass "docs/USING.md no longer says '$w'"; fi
+done
+
+echo "the Windows pet takes drops and shows progress (switches pet-drop, pet-progress)"
+PD="$CORE/PetDrop.cs"
+PP="$CORE/PetProgress.cs"
+PDW="$WT/Fluent/PetDropWindow.cs"
+PW="$WT/Fluent/PetWindow.cs"
+PH="$WT/PetHost.cs"
+contains "the switch is the Linux one: pet-drop, off until its flag file exists" "$(cat "$PD")" 'public const string SwitchName = "pet-drop";'
+contains "Linux's catalogue has pet-drop, off by default" "$(grep '^pet-drop|' "$REPO_ROOT/packaging/linux/friday")" 'Off by default.'
+contains "pet-drop is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("pet-drop",'
+contains "Settings can turn pet-drop on (an opt-in switch)" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" 'or PetDrop.SwitchName'
+contains "the switch is the Linux one: pet-progress, off until its flag file exists" "$(cat "$PP")" 'public const string SwitchName = "pet-progress";'
+contains "Linux's catalogue has pet-progress, off by default" "$(grep '^pet-progress|' "$REPO_ROOT/packaging/linux/friday")" 'Off by default.'
+contains "pet-progress is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("pet-progress",'
+contains "Settings can turn pet-progress on (an opt-in switch)" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" 'or PetProgress.SwitchName'
+# The drop's limits and words are FRIDAY Shell's.
+contains "Shell takes 20 files" "$(cat "$PETQ")" 'files.slice(0, 20)'
+contains "and the Windows pet takes 20" "$(cat "$PD")" 'MaxFiles = 20'
+contains "Shell takes 4000 characters of text" "$(cat "$PETQ")" 'text.slice(0, 4000)'
+contains "and the Windows pet takes 4000" "$(cat "$PD")" 'MaxText = 4000'
+contains "Shell shows 80 characters" "$(cat "$PETQ")" 'slice(0, 80)'
+contains "and the Windows card shows 80" "$(cat "$PD")" 'ShownChars = 80'
+contains "Shell lists five names" "$(cat "$PETQ")" 'pet.stageFiles.slice(0, 5)'
+contains "and the Windows card lists five" "$(cat "$PD")" 'ShownFiles = 5'
+contains "Shell's card opens 200 px from the pointer" "$(cat "$PETQ")" 'Math.max(12, 200 - px)'
+contains "and the Windows card's gap is 200" "$(cat "$PD")" 'MinGap = 200'
+for line in "Nothing has been read or sent yet." "FRIDAY reads one file at a time: the one marked >. Click a name to change it." "That text looks like a password or token, so I won't send it."; do
+  contains "the Windows pet says '$line'" "$(cat "$PD")" "$line"
+done
+contains "Shell says 'Nothing has been read or sent yet.'" "$(cat "$PETQ")" 'Nothing has been read or sent yet.'
+contains "Shell says the one-at-a-time line" "$(cat "$PETQ")" 'FRIDAY reads one file at a time: the one marked >. Click a name to change it.'
+for q in 'Summarize this' 'Explain this simply' 'What is this, in short?'; do
+  contains "the Windows pet asks '$q'" "$(cat "$PD")" "\"$q\""
+  contains "Shell asks '$q'" "$(cat "$PETQ")" "\"$q\""
+done
+for v in 'Summarise' 'Explain' 'What is this?' 'Ask...'; do
+  contains "the Windows card has the button '$v'" "$(cat "$PD")" "\"$v\""
+  contains "Shell's card has the chip '$v'" "$(cat "$PETQ")" "text: \"$v\""
+done
+contains "a file goes in as the question's own @file, as Shell's --about does" "$(cat "$PD")" '" @file \"" + path'
+contains "text is the context and refused when token-shaped (the daemon's rule)" "$(cat "$PD")" 'Asking.LooksLikeSecret(item.Text)'
+contains "a link with a login is refused" "$(cat "$PD")" "host.Contains('@')"
+# Nothing is asked until a button is pressed.
+[[ "$(grep -c '_dropAsk(' "$PH")" == 2 ]] && pass "a drop is asked in two places only: a card button and the Ask... box (2)" || fail "an unexpected ask route for a drop in PetHost.cs"
+c=$(sed -n '/private void ChooseDrop/,/^    }/p' "$PH")
+[[ "$(grep -c '_dropAsk(' <<<"$c")" == 2 ]] && pass "both are in ChooseDrop" || fail "a drop is asked outside ChooseDrop"
+[[ "$c" == *'if (!DropAllowed())'* && "$(grep -c 'DropAllowed()' <<<"$c")" == 2 ]] && pass "private mode, panic and hiding are looked at again at the button and at the Ask... box's Enter" || fail "a drop button does not look at private mode again"
+c=$(sed -n '/private void OnDropped/,/^    }/p' "$PH")
+if grep -qE '_dropAsk|Ctl\.|File\.(Read|Open)|ReadAll|FileStream|StreamReader|_send\(|_ask\(' <<<"$c"; then fail "catching a drop reads or asks something"; else pass "catching a drop reads no file and asks nothing"; fi
+contains "a drop is taken only when the pet may take it" "$c" 'if (_window is null || !DropAllowed())'
+contains "the pet's own checks are the Linux ones: switch, on screen, not private, no talk" "$(cat "$PD")" 'switchOn && DesktopPet.Visible(s) && !listening'
+contains "the window is a drop target only while the host says so" "$(cat "$PW")" 'set => AllowDrop = value;'
+contains "the host sets it from the same check on every tick" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" '_window.DropOn = dropAllowed;'
+contains "and closes the card when the check fails" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'CloseDrop();'
+contains "the window offers no drop when the switch is off (Effects None)" "$(cat "$PW")" 'DropOn && PetDrop.Formats.Any'
+contains "a drop is read from the drop's own names and text (no file opened)" "$(sed -n '/public static (string\[\] Files, string? Text, string\[\] Urls) ReadDrop/,/^    }/p' "$PW")" 'DataFormats.FileDrop'
+[[ "$(grep -c 'choose(' "$PDW")" == 1 ]] && pass "the drop card calls back from one place only (the buttons that are not Cancel)" || fail "the drop card calls back from an unexpected place"
+contains "Cancel only closes the card" "$(cat "$PDW")" 'cancel.Click += (_, _) => Close();'
+contains "Esc, the corner button and a click away only close (the card base and Deactivated)" "$(cat "$PDW")" 'Deactivated += (_, _) => { if (!_closing) Close(); };'
+if grep -qE 'Ctl\.|File\.|Process|Task\.|_ask|friday-ctl' <(grep -v '^ *//' "$PDW" | grep -v '^ *///'); then fail "the drop card runs or reads something"; else pass "the drop card runs and reads nothing"; fi
+contains "the drop card opens at least 200 px from the pointer" "$(sed -n '/private void OnDropped/,/^    }/p' "$PH")" 'PetDrop.Extra(pointerFromLeft)'
+contains "a drop's card is in --screenshots (pet-drop)" "$(cat "$WT/Screenshots.cs")" '"pet-drop"'
+contains "the pips are in --screenshots (pet-pips)" "$(cat "$WT/Screenshots.cs")" '"pet-pips"'
+contains "the parcel is in --screenshots (pet-parcel)" "$(cat "$WT/Screenshots.cs")" '"pet-parcel"'
+# Progress: the same source and the same table as Shell.
+for ph in 'observe: 1, attend: 1, investigate: 1, plan: 2, simulate: 2, execute: 2' 'verify: 3, reflect: 3, consolidate: 3, learn: 3'; do
+  contains "Shell's pip stages have: $ph" "$(cat "$PETQ")" "$ph"
+done
+for ph in '"observe" or "attend" or "investigate" => 1' '"plan" or "simulate" or "execute" => 2' '"verify" or "reflect" or "consolidate" or "learn" => 3'; do
+  contains "the Windows stages have: $ph" "$(cat "$PP")" "$ph"
+done
+contains "Shell's parcel lasts a minute" "$(cat "$PETQ")" 'Date.now() - pet.parcelAt > 60000'
+contains "and the Windows parcel lasts a minute" "$(cat "$PP")" 'ParcelFor = TimeSpan.FromSeconds(60)'
+contains "Shell shows the parcel for a goal that completed" "$(cat "$PETQ")" '/^completed$/i.test(Friday.lastOutcome)'
+contains "and so does Windows (state.json's last outcome)" "$(cat "$PP")" '"completed"'
+contains "the pips read the phase and the id of state.json's current goal" "$(cat "$WT/DaemonState.cs")" 'cur.TryGetProperty("id"'
+contains "and its phase" "$(cat "$WT/DaemonState.cs")" 'cur.TryGetProperty("phase"'
+contains "the pips are drawn from the status tick's Apply" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" '_window.SetProgress('
+contains "a new ask takes the parcel" "$(sed -n '/public void Asking/,/^    }/p' "$PH")" '_progress.Take();'
+contains "the parcel opens the last answer, as the tray menu's Last answer does" "$(cat "$WT/TrayContext.cs")" '() => Open(_install.Paths.LastAnswerFile));'
+contains "a click on the parcel is not a click on the pet" "$(cat "$PW")" '_parcel.MouseLeftButtonDown += (_, e) => e.Handled = true;'
+if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$PD" "$PP" "$PDW" "$PH" "$PW"; then fail "the drop or the progress adds a timer or polling loop"; else pass "the drop and the progress add no timer or loop (the tray's status tick does the rest)"; fi
+[[ "$(grep -c 'BeginAnimation(' "$PW")" == 8 ]] && pass "the pet window has no new animation (the pips and the parcel are still; 8 BeginAnimation calls as before)" || fail "the pet window's animation count changed"
+[[ -z "$(git -C "$REPO_ROOT" ls-files -o --exclude-standard windows-tray/FridayTray/Fluent | grep -E '\.(png|jpg|ico|bmp)$')" ]] && pass "no new picture was added for the pips, the parcel or the card (shapes only)" || fail "a new picture was added"
+for w in 'files dropped on the pet, progress pips'; do
   if grep -qF -- "$w" "$REPO_ROOT/docs/USING.md"; then fail "docs/USING.md still says the Windows pet lacks it ('$w')"; else pass "docs/USING.md no longer says '$w'"; fi
 done
 
