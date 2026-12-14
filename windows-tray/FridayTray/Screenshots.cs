@@ -66,6 +66,16 @@ internal static class Screenshots
         var listening = SamplePet(PetPose.Idle);
         listening.SetTalking(true);
         SaveWpf(listening, folder, "pet-listening");
+        // A held approval and the private pose (switches: pet-approvals, pet-etiquette).
+        var held = SamplePet(PetPose.Idle);
+        held.SetHeld(true, PetApprovals.Install);
+        SaveWpf(held, folder, "pet-hold");
+        var approval = new PetApprovalWindow(new PetApproval("r1a2b", "Claude Code", "C:\\work\\demo", "npm install left-pad", "wants to install a package"), 1, _ => { }, _ => { });
+        approval.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen;
+        SaveWpf(approval, folder, "pet-approval");
+        var quiet = SamplePet(PetPose.Idle);
+        quiet.SetPrivate(true, PetEtiquette.Look(baby: false, flip: false));
+        SaveWpf(quiet, folder, "pet-private");
         // The living Cookie (switch: pet-living): a baby, a teen, asleep, mid-walk, and with the scarf.
         SaveWpf(LivingSample("baby"), folder, "pet-baby");
         SaveWpf(LivingSample("teen"), folder, "pet-teen");

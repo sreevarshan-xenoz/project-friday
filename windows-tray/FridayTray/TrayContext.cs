@@ -726,6 +726,7 @@ internal sealed class TrayContext : ApplicationContext
     {
         var agentsDir = _install.Paths.AgentsDir;
         var runs = AgentRuns.Load(agentsDir);
+        _pet.Approvals(runs);
         if (!_agentsInitialized)
         {
             // Runs that ended before the tray started aren't announced again.
