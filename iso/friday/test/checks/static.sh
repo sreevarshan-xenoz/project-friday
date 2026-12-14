@@ -133,8 +133,8 @@ for sheet in walk dance stretch play sleep baby/idle; do
 done
 extra=0
 while IFS= read -r f; do
-  rel="${f#"$WT/Fluent/Pets/cookie/"}"
-  cmp -s "$f" "$REPO_ROOT/packaging/linux/shell/pets/cookie/$rel" || { extra=1; fail "the Windows pet has a picture of its own: $rel (reuse FRIDAY Shell's, add no art)"; }
+  rel="${f#"$WT/Fluent/Pets/"}"
+  cmp -s "$f" "$REPO_ROOT/packaging/linux/shell/pets/$rel" || { extra=1; fail "the Windows pet has a picture of its own: $rel (reuse FRIDAY Shell's, add no art)"; }
 done < <(find "$WT/Fluent/Pets" -type f)
 [[ $extra == 0 ]] && pass "every picture in the Windows pet's folder is a copy of FRIDAY Shell's (no new art)"
 missing=0
@@ -418,6 +418,71 @@ for w in 'the agent badge, other pets'; do
   if grep -qF -- "$w" "$REPO_ROOT/docs/USING.md"; then fail "docs/USING.md still says the Windows pet lacks it ('$w')"; else pass "docs/USING.md no longer says '$w'"; fi
 done
 if grep -qF 'Poke (the Windows pet has no poke yet)' "$REPO_ROOT/docs/USING.md" || grep -qF 'Windows has no Poke yet' "$REPO_ROOT/docs/USING.md"; then fail "docs/USING.md still says the Windows pet has no poke"; else pass "docs/USING.md no longer says the Windows pet has no poke"; fi
+
+echo "the Windows pet is any of FRIDAY's six pets and notices the machine (switch pet-reactions)"
+PCH="$CORE/PetChoice.cs"
+PRE="$CORE/PetReactions.cs"
+CFGQ="$REPO_ROOT/packaging/linux/shell/common/Config.qml"
+contains "Shell's pets are cookie, ferro, iris, bolt, kiri and nox" "$(cat "$CFGQ")" 'readonly property var builtInPets: ["cookie", "ferro", "iris", "bolt", "kiri", "nox"]'
+contains "and so are the Windows pets, in that order" "$(cat "$PCH")" 'Pets = [Cookie, "ferro", "iris", "bolt", "kiri", "nox"]'
+contains "the friday CLI lists the same six" "$(cat "$LNX")" 'pets="cookie ferro iris bolt kiri nox"'
+contains "Shell's Control drawer offers off and then the pets" "$(cat "$REPO_ROOT/packaging/linux/shell/drawers/ControlDrawer.qml")" 'model: ["off"].concat(Config.pets)'
+contains "Settings (Appearance) offers the same row" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" 'foreach (var p in PetChoice.Choices)'
+contains "a pick is kept in friday.env like the palette" "$(cat "$PCH")" 'EnvFile.WithSetting(existing, EnvKey,'
+contains "the pet is picked from the env on every tick (Apply)" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'var species = PetChoice.Pick(env);'
+contains "another pet (or Off) closes and reopens the window with that pet's sheets" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" '_window.Species != species'
+contains "only Cookie lives (Shell: species === \"cookie\")" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'var lively = PetChoice.CanLive(species) && PetLiving.IsOn('
+contains "Shell's living pet is Cookie's alone" "$(cat "$PETQ")" 'lively: lives && Config.petLiving && !custom && species === "cookie"'
+contains "the window reads the sheet from the pet's own folder" "$(cat "$PW")" 'new Uri(PetChoice.Resource(Species, name))'
+contains "the private pose uses the pet's own closed frame" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'PetEtiquette.Look(_life.Baby, _life.FacingLeft, species)'
+contains "Shell's closed frames are cookie 20, ferro 13, bolt 8" "$(cat "$PETQ")" 'closedFrame: ({ cookie: 20, ferro: 13, bolt: 8 })'
+for pair in 'Cookie => 20,' '"ferro" => 13,' '"bolt" => 8,'; do
+  contains "the Windows closed frame table has $pair" "$(cat "$PCH")" "$pair"
+done
+contains "Shell draws every other pet in the plain 160 px cell (the geometry table is Cookie's life sheets only)" "$(cat "$PETQ")" 'readonly property var g: lively ? (geoms[sheet] || std) : std'
+for pet in ferro iris bolt kiri nox; do
+  contains "the tray exe carries $pet's sprites" "$(cat "$WT/FridayTray.csproj")" "<Resource Include=\"Fluent\\Pets\\$pet\\*.png\" />"
+  for sheet in idle think happy; do
+    if cmp -s "$WT/Fluent/Pets/$pet/$sheet.png" "$REPO_ROOT/packaging/linux/shell/pets/$pet/$sheet.png"; then pass "the Windows $pet $sheet sheet is FRIDAY Shell's"; else fail "the Windows $pet $sheet sheet is missing or differs from packaging/linux/shell/pets/$pet/$sheet.png"; fi
+  done
+  [[ "$(find "$WT/Fluent/Pets/$pet" -type f | wc -l)" == 3 ]] && pass "$pet has exactly idle, think and happy (no art of its own)" || fail "$pet's folder has files other than its three sheets"
+done
+# The switch is Linux's, with its default (on unless switched off) and its rules.
+contains "the switch is the Linux one: pet-reactions" "$(cat "$PRE")" 'public const string SwitchName = "pet-reactions";'
+[[ -n "$(grep '^pet-reactions|' "$LNX")" && "$(grep '^pet-reactions|' "$LNX")" != *'Off by default.'* ]] && pass "Linux's catalogue has pet-reactions, on by default (so on Windows it is on unless switched off)" || fail "pet-reactions changed its default on Linux"
+contains "pet-reactions is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("pet-reactions",'
+contains "Quiet preset turns it off, as Linux's list does" "$(cat "$CORE/QuietPreset.cs")" '"pet-reactions",'
+contains "Linux's quiet list has pet-reactions" "$(grep '^FRIDAY_QUIET_OFF=' "$LNX")" 'pet-reactions'
+contains "FRIDAY_FEATURES_OFF wins, and pet-life (Shell's pet.lives) is needed" "$(cat "$PRE")" 'AppSettings.FeatureOn(env, SwitchName) && AppSettings.FeatureOn(env, PetLiving.LifeSwitch)'
+contains "Shell reacts only with the pet's life and the switch" "$(cat "$PETQ")" 'if (!pet.lives || !Config.featureOn("pet-reactions")'
+contains "Shell's cooldown is five minutes" "$(cat "$PETQ")" 'if (now - pet.lastReact < 300000) return;'
+contains "and so is the Windows one" "$(cat "$PRE")" 'Cooldown = TimeSpan.FromMinutes(5)'
+contains "Shell hops (happy) on the charger and stirs (idle) when unplugged" "$(cat "$PETQ")" 'pet.react(UPower.onBattery ? "idle" : "happy")'
+contains "Windows: unplugged is a stir, plugged in a hop" "$(cat "$PRE")" 'return now == true ? PetReaction.Stir : PetReaction.Hop;'
+contains "Shell stirs when the network drops, and does nothing when it comes back" "$(cat "$PETQ")" 'if (!Network.connected) pet.react("idle")'
+contains "Windows: only a drop reacts" "$(cat "$PRE")" 'before && !now ? PetReaction.Stir : PetReaction.None'
+contains "a reaction plays the happy sheet for a hop and the idle sheet for a stir" "$(cat "$PRE")" 'r == PetReaction.Hop ? PetMove.Happy : PetMove.Idle'
+contains "the charger is read from Windows' own event" "$(sed -n '/private void ListenMachine/,/^    }/p' "$PH")" 'SystemEvents.PowerModeChanged += OnPower;'
+contains "the network is read from Windows' own event" "$(sed -n '/private void ListenMachine/,/^    }/p' "$PH")" 'NetworkChange.NetworkAvailabilityChanged += OnNetwork;'
+contains "both are let go again" "$(sed -n '/private void ListenMachine/,/^    }/p' "$PH")" 'NetworkChange.NetworkAvailabilityChanged -= OnNetwork;'
+contains "the events are listened to only while the pet and its switch are on (the tick's Apply)" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'ListenMachine(PetReactions.IsOn(env));'
+contains "closing the pet stops listening" "$(sed -n '/    private void Close()/,/^    }/p' "$PH")" 'ListenMachine(false);'
+contains "a battery level changing is not a reaction (only the charger's own change)" "$(sed -n '/private void OnPower/,/^    }/p' "$PH")" 'if (e.Mode != PowerModes.StatusChange)'
+contains "a reaction is taken through the rules and the cooldown, in one place" "$(sed -n '/private void React(PetReaction reaction)/,/^    }/p' "$PH")" 'if (_reactor.Take(reaction, PetReactions.IsOn(env), may, DateTime.UtcNow)'
+contains "the rules are the pet's own calm (private mode, panic, full screen, locked, sent away, a card, listening, dragging) and more" "$(cat "$PRE")" 'PetLiving.Calm(s, cardOpen, listening, dragging) && !holding && !privatePose && !busy && !egg && motion'
+contains "the host asks them with the open cards, the hold, the drag, the held approval, the private pose and what is playing" "$(sed -n '/private void React(PetReaction reaction)/,/^    }/p' "$PH")" 'PetReactions.May(around, CardOpen, _hold.Active, _window.Dragging, _holding, _privPose, busy, _life.Egg, motion)'
+contains "a reaction that plays draws through the tick's Apply" "$(sed -n '/private void React(PetReaction reaction)/,/^    }/p' "$PH")" 'Apply();'
+contains "a reaction in the plain window is drawn by SetLook, and ends back at the pose" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'a reaction is playing, once'
+contains "a move that plays out reaches the host for every pet" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" '_window.MoveEnded += MoveEnded;'
+contains "the five pets are in --screenshots" "$(cat "$WT/Screenshots.cs")" 'PetChoice.Pets.Where(p => p != PetChoice.Cookie)'
+contains "a reaction is in --screenshots (pet-reaction)" "$(cat "$WT/Screenshots.cs")" '"pet-reaction"'
+if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$PCH" "$PRE"; then fail "the pet choice or the reactions add a timer or polling loop"; else pass "the pet choice and the reactions add no timer or loop (Windows' own events and the tray's status tick do the rest)"; fi
+if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' <(sed -n '/private void ListenMachine/,/private void OnSession/p' "$PH" | grep -v '^ *//' | grep -v '^ *///'); then fail "the host's reaction code adds a timer or loop"; else pass "the host's reaction code adds no timer or loop"; fi
+[[ "$(grep -cE '(NetworkAvailabilityChanged|PowerModeChanged) [+-]=' "$PH")" == 4 ]] && pass "the host subscribes to the two events in one place only (and lets them go there)" || fail "the host touches the power or network events outside ListenMachine"
+if grep -qE 'Ctl\.|_ask\(|_send\(|Process\.Start|HttpClient|WebRequest' <(sed -n '/private void ListenMachine/,/private void OnSession/p' "$PH" | grep -v '^ *//' | grep -v '^ *///'); then fail "a reaction asks, sends or runs something"; else pass "a reaction asks, sends and runs nothing (it only plays a sheet)"; fi
+for w in 'other pets and the Material and Pop looks' 'a charger or network reaction (`pet-reactions`)' 'the charger and network reactions (`pet-reactions`, `pet-eggs`)'; do
+  if grep -qF -- "$w" "$REPO_ROOT/docs/USING.md"; then fail "docs/USING.md still says the Windows pet lacks it ('$w')"; else pass "docs/USING.md no longer says '$w'"; fi
+done
 
 echo "FRIDAY Shell text size goes through Theme"
 for f in desktop/Pet.qml desktop/WallpaperFade.qml components/Aura.qml; do

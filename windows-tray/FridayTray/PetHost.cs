@@ -1,5 +1,6 @@
 using FridayTray.Core;
 using FridayTray.Fluent;
+using System.Net.NetworkInformation;
 using Microsoft.Win32;
 
 namespace FridayTray;
@@ -27,7 +28,11 @@ internal enum PetTalkStart { No, NotSetUp, Go }
 /// status tick's state.json read. With <c>pet-agents</c> (on unless switched off, the Linux default) a badge shows a coding agent that runs or
 /// waits and the pet says when one waits or ends; with <c>pet-speech</c> (the same) and <c>pet-living</c> it speaks the lines the engine
 /// gives within its own budget, in a bubble window that takes no focus and goes with the status tick when its time is up; with
-/// <c>pet-living</c> a right click pokes it (the ring has a Poke line). The lock and monitor events are listened to only while the pet is on screen.
+/// <c>pet-living</c> a right click pokes it (the ring has a Poke line). Which of FRIDAY's six characters it is comes from Settings
+/// (<see cref="PetChoice"/>; Cookie unless another is picked, the sheets are read from that pet's folder, and only Cookie lives). With
+/// <c>pet-reactions</c> (on unless switched off, as on Linux) it notices the machine: a hop when the charger is plugged in, a stir when it
+/// is unplugged or the network drops, from Windows' own events and by the rules of <see cref="PetReactions"/>. The lock, monitor, power and
+/// network events are listened to only while the pet is on screen.
 /// </summary>
 internal sealed class PetHost
 {
@@ -66,6 +71,10 @@ internal sealed class PetHost
     private readonly LivingPet _life = new();
     private PetPose _before = PetPose.Idle;
     private bool _lifeBusy, _actBusy, _away;
+    private readonly PetReactor _reactor = new();
+    private bool _machine, _online;
+    private bool? _onBattery;
+    private PetPose _poseNow = PetPose.Idle;
     private DateTime _wakeAt = DateTime.MinValue, _tickAt = DateTime.MinValue;
 
     /// <param name="ask">Opens the ask box of that kind with the question filled in (when given); the window is the one it is about (zero: the one in front).</param>
@@ -130,6 +139,13 @@ internal sealed class PetHost
             return;
         }
         var env = EnvFile.Load(paths.EnvFile);
+        // Which pet it is (Settings, Appearance); "off" there is the same as the switch off.
+        var species = PetChoice.Pick(env);
+        if (species == PetChoice.Off)
+        {
+            Close();
+            return;
+        }
         var around = Surroundings(env, _state);
         // The private pose (switch: pet-etiquette) keeps the pet on screen, still, in private mode; without it the pet steps aside.
         var privatePose = PetEtiquette.PrivatePose(around, PetEtiquette.IsOn(env, File.Exists(PetEtiquette.FlagFile(paths))));
@@ -152,9 +168,9 @@ internal sealed class PetHost
             line = news.Line;
         }
         _runsFresh = false;
-        var lively = PetLiving.IsOn(env, File.Exists(PetLiving.FlagFile(paths)));
-        // The switch flipped: the window changes size (it keeps its saved place), and a pet that no longer lives is plain.
-        if (_window is not null && _window.Lively != lively)
+        var lively = PetChoice.CanLive(species) && PetLiving.IsOn(env, File.Exists(PetLiving.FlagFile(paths)));
+        // The switch flipped, or another pet was picked: the window changes size or sheets (it keeps its saved place), and a pet that no longer lives is plain.
+        if (_window is not null && (_window.Lively != lively || _window.Species != species))
         {
             Close();
             _life.Reset();
@@ -181,6 +197,8 @@ internal sealed class PetHost
             _state.Private || AppSettings.PrivateModeOn(env), _state.LastCompletedMs, _state.LastOutcome));
         if (!ring)
             CloseCards(menu: false);
+        // The charger and the network, as events, only while the pet is on and the switch is.
+        ListenMachine(PetReactions.IsOn(env));
         if (!visible)
         {
             CloseCards(menu: true);
@@ -199,14 +217,14 @@ internal sealed class PetHost
         if (_window is null)
         {
             Listen(true);
-            _window = new PetWindow(OnClick, OpenMenu, Moved, lively);
+            _window = new PetWindow(OnClick, OpenMenu, Moved, lively, species);
             _window.Pressed += Pressed;
+            _window.MoveEnded += MoveEnded;
             _window.Released += () => EndHold(PetHoldEnd.Release);
             _window.Dropped += OnDropped;
             _window.ParcelClicked += OnParcel;
             if (lively)
             {
-                _window.MoveEnded += MoveEnded;
                 _window.Stroked += Stroked;
                 _window.DragStarted += _life.End;
                 // The pointer arriving under a walking pet stops it where it is.
@@ -238,7 +256,7 @@ internal sealed class PetHost
             _holding = false;
             _life.End();
             _window.SetHeld(false, "");
-            _window.SetPrivate(true, PetEtiquette.Look(_life.Baby, _life.FacingLeft));
+            _window.SetPrivate(true, PetEtiquette.Look(_life.Baby, _life.FacingLeft, species));
             return;
         }
         _window.SetPrivate(false, default);
@@ -253,9 +271,14 @@ internal sealed class PetHost
             if (_approval is { IsClosed: false } open && open.Approval.Key != first.Key)
                 open.Close();
             if (lively)
+            {
                 _window.SetLook(_life.Look());
+            }
             else
+            {
+                _life.End();
                 _window.SetPose(PetPose.Idle);
+            }
             return;
         }
         if (_holding)
@@ -264,10 +287,16 @@ internal sealed class PetHost
             CloseApproval();
             _window.SetHeld(false, "");
         }
+        _poseNow = pose;
         if (lively)
             Live(pose, around);
+        else if (_life.Move != PetMove.None && pose == PetPose.Idle)
+            _window.SetLook(_life.Look());   // a reaction is playing, once
         else
+        {
+            _life.End();
             _window.SetPose(pose);
+        }
     }
 
     private bool CardOpen => _why is { IsClosed: false } || _menu is { IsClosed: false } || _bubble is { IsClosed: false } || _approval is { IsClosed: false } || _dropCard is { IsClosed: false } || _dropBox is { IsClosed: false } || _holding;
@@ -912,6 +941,8 @@ internal sealed class PetHost
 
     private void Close()
     {
+        // The machine's events go even if the window never came up (the pet was hidden all along).
+        ListenMachine(false);
         if (_window is null)
             return;
         Listen(false);
@@ -989,6 +1020,90 @@ internal sealed class PetHost
             SystemEvents.SessionSwitch -= OnSession;
             SystemEvents.DisplaySettingsChanged -= OnDisplay;
         }
+    }
+
+    /// <summary>
+    /// Windows' own events for the charger and the network, listened to only while the pet and its switch are on (no polling):
+    /// what each one was is noted when listening starts, so only a change reacts.
+    /// </summary>
+    private void ListenMachine(bool on)
+    {
+        if (on == _machine)
+            return;
+        _machine = on;
+        if (on)
+        {
+            _onBattery = OnBattery();
+            _online = NetworkInterface.GetIsNetworkAvailable();
+            SystemEvents.PowerModeChanged += OnPower;
+            NetworkChange.NetworkAvailabilityChanged += OnNetwork;
+        }
+        else
+        {
+            SystemEvents.PowerModeChanged -= OnPower;
+            NetworkChange.NetworkAvailabilityChanged -= OnNetwork;
+        }
+    }
+
+    /// <summary>
+    /// Does the machine run on its battery? Null when Windows does not say (a desktop PC has no battery). A test can name a file in
+    /// FRIDAY_PET_POWER_FILE ("battery" or "charger") to stand for the battery in a machine that has none; nothing else reads it.
+    /// </summary>
+    private static bool? OnBattery()
+    {
+        if (Environment.GetEnvironmentVariable("FRIDAY_PET_POWER_FILE") is { Length: > 0 } file)
+        {
+            try { return File.ReadAllText(file).Trim() switch { "battery" => true, "charger" => false, _ => null }; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+        }
+        return System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus switch
+        {
+            System.Windows.Forms.PowerLineStatus.Offline => true,
+            System.Windows.Forms.PowerLineStatus.Online => false,
+            _ => null,
+        };
+    }
+
+    private void OnPower(object? sender, PowerModeChangedEventArgs e)
+    {
+        // A battery level changing is a status change too: only the charger's own change reacts.
+        if (e.Mode != PowerModes.StatusChange)
+            return;
+        var now = OnBattery();
+        _ui.Post(_ =>
+        {
+            var reaction = PetReactions.ForPower(_onBattery, now);
+            _onBattery = now;
+            React(reaction);
+        }, null);
+    }
+
+    private void OnNetwork(object? sender, NetworkAvailabilityEventArgs e)
+    {
+        var up = e.IsAvailable;
+        _ui.Post(_ =>
+        {
+            var reaction = PetReactions.ForNetwork(_online, up);
+            _online = up;
+            React(reaction);
+        }, null);
+    }
+
+    /// <summary>
+    /// The pet noticed the machine. It plays its own sheet once, if the switch is on, the rules allow it now (nothing else is
+    /// playing, no card is open, it is visible, calm and not private) and five minutes have passed since the last one.
+    /// </summary>
+    private void React(PetReaction reaction)
+    {
+        if (_window is null || reaction == PetReaction.None)
+            return;
+        var env = EnvFile.Load(_install.Paths.EnvFile);
+        var around = Surroundings(env, DaemonState.Read(_install.Paths.StateFile));
+        var motion = System.Windows.SystemParameters.ClientAreaAnimation;
+        var busy = _asking || _state.Mode == "working" || _poseNow != PetPose.Idle || _life.Move != PetMove.None;
+        var may = PetReactions.May(around, CardOpen, _hold.Active, _window.Dragging, _holding, _privPose, busy, _life.Egg, motion);
+        if (_reactor.Take(reaction, PetReactions.IsOn(env), may, DateTime.UtcNow) && _life.React(reaction, motion))
+            Apply();
     }
 
     private void OnSession(object? sender, SessionSwitchEventArgs e)

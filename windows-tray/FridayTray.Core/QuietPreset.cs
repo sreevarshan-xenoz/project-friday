@@ -21,6 +21,7 @@ public static class QuietPreset
         "propose-memories",
         "state-sounds",
         "pet-speech",
+        "pet-reactions",
     ];
 
     public static string FlagFile(Paths p) => Path.Combine(p.ConfigDir, SwitchName);
