@@ -6114,13 +6114,26 @@ async fn private_blocks_installs_refuses_a_package_manager_in_the_terminal_witho
         assert!(err.contains("nothing leaves this computer"), "{cmd}: {err}");
         assert!(gate.lock().unwrap().pending.is_none(), "{cmd}: no prompt");
     }
-    // A command that is not a package manager is not touched by the switch.
-    let gate: Arc<Mutex<ConfirmationGate>> = Arc::default();
-    let res = step(&gate, "touch friday-pbi-never-ran").await;
-    assert_eq!(
-        res.error.as_deref(),
-        Some("Confirm to run: touch friday-pbi-never-ran")
-    );
+    // A command that is not a package manager is not touched by the switch,
+    // and nor are builds, runs and read-only queries: they ask as they always
+    // did (the ordinary hard stop), they are not refused.
+    for cmd in [
+        "touch friday-pbi-never-ran",
+        "cargo build",
+        "go build ./...",
+        "yarn build",
+        "npm run build",
+        "pacman -Qs foo",
+        "pip list",
+    ] {
+        let gate: Arc<Mutex<ConfirmationGate>> = Arc::default();
+        let res = step(&gate, cmd).await;
+        assert_eq!(
+            res.error.as_deref(),
+            Some(format!("Confirm to run: {cmd}").as_str()),
+            "{cmd}"
+        );
+    }
     let _ = std::fs::remove_file(&flag);
 }
 
