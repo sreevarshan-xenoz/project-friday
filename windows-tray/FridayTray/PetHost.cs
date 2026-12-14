@@ -15,8 +15,13 @@ internal enum PetTalkStart { No, NotSetUp, Go }
 /// on it also holds the failure mark, opens the why card from it and offers the
 /// right-click ring. With <c>pet-bubble</c> on, a click opens a small typed-ask box and
 /// pressing and holding the pet listens while it is held (the tray's own hold-to-talk,
-/// which also runs the wait: this class has no timer or loop). The lock and monitor events
-/// are listened to only while the pet is on screen.
+/// which also runs the wait: this class has no timer or loop). With <c>pet-living</c> on it
+/// also lives (baby and teen, sleep, walks, play, dance, a scarf): the stage comes from
+/// <c>friday-ctl pet</c>, asked on the same status tick (every half hour, when you are back,
+/// after a good answer or a stroke) and the idle roll from <c>friday-ctl pet act</c> (every 45
+/// seconds while nothing plays), with the rules of <see cref="LivingPet"/>; the walk, the sleep
+/// and the rest stand still while it is hidden, a card or the typed box is open, it listens or
+/// is dragged. The lock and monitor events are listened to only while the pet is on screen.
 /// </summary>
 internal sealed class PetHost
 {
@@ -37,6 +42,10 @@ internal sealed class PetHost
     private DaemonState _state = new("offline", "");
     private bool _asking, _failed, _locked, _listening;
     private DateTime _quietUntil = DateTime.MinValue;
+    private readonly LivingPet _life = new();
+    private PetPose _before = PetPose.Idle;
+    private bool _lifeBusy, _actBusy, _away;
+    private DateTime _wakeAt = DateTime.MinValue, _tickAt = DateTime.MinValue;
 
     /// <param name="ask">Opens the ask box of that kind with the question filled in (when given); the window is the one it is about (zero: the one in front).</param>
     /// <param name="key">The hotkey label of an ask kind, or null.</param>
@@ -79,6 +88,14 @@ internal sealed class PetHost
         var env = EnvFile.Load(paths.EnvFile);
         var around = Surroundings(env, _state);
         var visible = DesktopPet.Visible(around);
+        var lively = PetLiving.IsOn(env, File.Exists(PetLiving.FlagFile(paths)));
+        // The switch flipped: the window changes size (it keeps its saved place), and a pet that no longer lives is plain.
+        if (_window is not null && _window.Lively != lively)
+        {
+            Close();
+            _life.Reset();
+            _wakeAt = _tickAt = DateTime.MinValue;
+        }
         // A held talk ends the moment the pet is hidden or the switch goes (private mode and panic first).
         var bubble = BubbleOn(env);
         if (PetBubble.Blocker(around, bubble) is { } blocked)
@@ -97,15 +114,25 @@ internal sealed class PetHost
         {
             CloseCards(menu: true);
             CloseBubble();
+            _life.End();
             _window?.Conceal();
             return;
         }
         if (_window is null)
         {
             Listen(true);
-            _window = new PetWindow(OnClick, OpenMenu, Moved);
+            _window = new PetWindow(OnClick, OpenMenu, Moved, lively);
             _window.Pressed += Pressed;
             _window.Released += () => EndHold(PetHoldEnd.Release);
+            if (lively)
+            {
+                _window.MoveEnded += MoveEnded;
+                _window.Stroked += Stroked;
+                _window.DragStarted += _life.End;
+                // The pointer arriving under a walking pet stops it where it is.
+                _window.MouseEnter += (_, _) => { if (_life.Move == PetMove.Walk) { _window.StopMoving(); _life.End(); Apply(); } };
+                _tickAt = DateTime.Now + PetLiving.TickEvery;
+            }
         }
         _window.SetMark(_fail.Marked);
         if (!_window.IsVisible)
@@ -113,7 +140,148 @@ internal sealed class PetHost
             Reposition();
             FluentApp.Show(_window);
         }
-        _window.SetPose(pose);
+        if (lively)
+            Live(pose, around);
+        else
+            _window.SetPose(pose);
+    }
+
+    private bool CardOpen => _why is { IsClosed: false } || _menu is { IsClosed: false } || _bubble is { IsClosed: false };
+
+    /// <summary>
+    /// The living pet's part of the status tick: asks how it is every half hour and when you are back, dozes
+    /// off when you have been away ten minutes, takes FRIDAY's pose, rolls the idle tick every 45 seconds while
+    /// nothing plays and draws what the rules say. Nothing here waits: the answers come back through a task.
+    /// </summary>
+    private void Live(PetPose pose, PetSurroundings around)
+    {
+        var now = DateTime.Now;
+        var motion = System.Windows.SystemParameters.ClientAreaAnimation;
+        var working = _asking || _state.Mode == "working";
+        var calm = PetLiving.Calm(around, CardOpen, _hold.Active, _window!.Dragging);
+        if (!_lifeBusy && now >= _wakeAt)
+        {
+            _wakeAt = now + PetLiving.WakeEvery;
+            _ = RunLifeAsync(["wake"]);
+        }
+        // Away ten minutes: it dozes off. Back: it wakes (and stretches), and the engine plays the time forward.
+        var away = Native.IdleMilliseconds() >= PetLiving.AwayAfter.TotalMilliseconds;
+        if (away != _away)
+        {
+            _away = away;
+            if (away)
+                _life.Nap(calm, working);
+            else
+            {
+                _life.Rouse(quiet: false, calm, motion, now);
+                _ = RunLifeAsync(["wake"]);
+            }
+        }
+        // An answer that went well: the cheer, and the engine counts it toward its bond.
+        if (pose == PetPose.Happy && _before != PetPose.Happy)
+            _ = RunLifeAsync(["touch", _life.Plain ? "ask" : "cheer"]);
+        _life.Pose(_before, pose, motion, now);
+        _before = pose;
+        // With animations off nothing plays out, so nothing may wait for a move to end.
+        if (!motion && _life.Move is not (PetMove.None or PetMove.Think))
+            _life.End();
+        if (_life.Move == PetMove.None && motion && calm && now >= _tickAt)
+        {
+            _tickAt = now + PetLiving.TickEvery;
+            if (_life.Tick(now, calm, working) == PetTick.Ask)
+                _ = RunActAsync();
+        }
+        _window.SetLook(_life.Look());
+    }
+
+    /// <summary>The engine's answer (the stage, tricks, scarf and mood), asked a few milliseconds' worth: no model runs.</summary>
+    private async Task RunLifeAsync(string[] args)
+    {
+        if (_lifeBusy)
+            return;
+        _lifeBusy = true;
+        try
+        {
+            var run = await Ctl.RunAsync(_install, ["pet", .. args], TimeSpan.FromSeconds(10));
+            if (!run.Ok || PetLiving.Parse(run.Output) is not { } answer || _window is not { Lively: true })
+                return;
+            var now = DateTime.Now;
+            var motion = System.Windows.SystemParameters.ClientAreaAnimation;
+            _life.Read(answer);
+            _life.Cheer(answer.Cheer, motion, now);
+            _life.Purr(answer.React, motion, now);
+            _life.NapIfDrowsy(now, CalmNow(), _asking || _state.Mode == "working");
+            Apply();
+        }
+        finally
+        {
+            _lifeBusy = false;
+        }
+    }
+
+    /// <summary>What it does next (the engine rolls: a walk only if one is possible now); something else may have started by the time it answers.</summary>
+    private async Task RunActAsync()
+    {
+        if (_actBusy || _window is not { Lively: true } w)
+            return;
+        _actBusy = true;
+        try
+        {
+            var room = Room(w);
+            var can = CanWalk(w, room);
+            var run = await Ctl.RunAsync(_install, can ? ["pet", "act", "walk"] : ["pet", "act"], TimeSpan.FromSeconds(10));
+            if (_window is not { Lively: true } now)
+                return;
+            room = Room(now);
+            _life.Act(run.Ok ? PetLiving.ParseMove(run.Output) : "idle", CalmNow(), System.Windows.SystemParameters.ClientAreaAnimation,
+                _asking || _state.Mode == "working", CanWalk(now, room), now.WalkX, room);
+            Apply();
+        }
+        finally
+        {
+            _actBusy = false;
+        }
+    }
+
+    private bool CanWalk(PetWindow w, double room) =>
+        _life.CanWalk(CalmNow(), System.Windows.SystemParameters.ClientAreaAnimation, _asking || _state.Mode == "working", w.IsMouseOver, w.WalkX, room);
+
+    /// <summary>How far left of its place the pet may walk from here without leaving its screen.</summary>
+    private double Room(PetWindow w)
+    {
+        var (x, y) = w.Rest;
+        return PetLiving.WalkRoom(new PetBox(x, y, DesktopPet.Size, DesktopPet.Size), WorkAreas().Areas);
+    }
+
+    private bool CalmNow() =>
+        PetLiving.Calm(Surroundings(EnvFile.Load(_install.Paths.EnvFile), _state), CardOpen, _hold.Active, _window?.Dragging == true);
+
+    /// <summary>A move that plays once has played out: back to one still frame, and the idle tick starts over.</summary>
+    private void MoveEnded()
+    {
+        _life.End();
+        _tickAt = DateTime.Now + PetLiving.TickEvery;
+        Apply();
+    }
+
+    /// <summary>The pointer travelled over the pet: it wakes (with a stretch if it has learned it) and the engine counts a stroke.</summary>
+    private void Stroked()
+    {
+        if (_window is not { Lively: true } || !CalmNow())
+            return;
+        _life.Rouse(quiet: false, calm: true, System.Windows.SystemParameters.ClientAreaAnimation, DateTime.Now);
+        _ = RunLifeAsync(["touch", "pet"]);
+        Apply();
+    }
+
+    /// <summary>A card, the typed box or a listening has the pet's attention: it wakes quietly and what it was playing stops where it is.</summary>
+    private void HoldStill()
+    {
+        if (_window is not { Lively: true } w)
+            return;
+        w.StopMoving();
+        _life.Rouse(quiet: true, calm: false, System.Windows.SystemParameters.ClientAreaAnimation, DateTime.Now);
+        _life.End();
     }
 
     private PetSurroundings Surroundings(IReadOnlyDictionary<string, string> env, DaemonState state)
@@ -138,7 +306,14 @@ internal sealed class PetHost
     /// </summary>
     private void OnClick()
     {
-        switch (PetBubble.Click(BubbleOn(EnvFile.Load(_install.Paths.EnvFile)), _fail.Marked))
+        var click = PetBubble.Click(BubbleOn(EnvFile.Load(_install.Paths.EnvFile)), _fail.Marked);
+        // A click wakes a sleeping pet (with a stretch, unless a card is about to open).
+        if (_window is { Lively: true })
+        {
+            _life.Rouse(quiet: click != PetClick.Ask, calm: true, System.Windows.SystemParameters.ClientAreaAnimation, DateTime.Now);
+            Apply();
+        }
+        switch (click)
         {
             case PetClick.Why: ToggleWhy(); break;
             case PetClick.Bubble: ToggleBubble(); break;
@@ -161,6 +336,7 @@ internal sealed class PetHost
         }
         var target = Native.GetForegroundWindow();
         CloseCards(menu: true);
+        HoldStill();
         var box = new PetAskWindow(question => _send(question, target));
         _bubble = box;
         _window.Beside(box);
@@ -212,6 +388,7 @@ internal sealed class PetHost
         CloseCards(menu: true);
         CloseBubble();
         _hold.Begin(DateTime.UtcNow);
+        HoldStill();
         _window.SetTalking(true);
         _polls = 0;
         return PetTalkStart.Go;
@@ -275,6 +452,7 @@ internal sealed class PetHost
         }
         CloseCards(menu: true);
         CloseBubble();
+        HoldStill();
         var question = PetRing.Question(_state.LastGoal);
         var card = new PetWhyWindow(() => _ask(AskKind.Plain, question == "" ? null : question, IntPtr.Zero));
         card.Cleared += () =>
@@ -314,6 +492,7 @@ internal sealed class PetHost
         var target = Native.GetForegroundWindow();
         CloseCards(menu: false);
         CloseBubble();
+        HoldStill();
         var menu = new PetMenuWindow(PetRing.Items(ring, _key(AskKind.Screen), _key(AskKind.Selection)), id =>
         {
             switch (id)
@@ -374,7 +553,8 @@ internal sealed class PetHost
         try
         {
             Directory.CreateDirectory(_install.Paths.ConfigDir);
-            File.WriteAllText(DesktopPet.PositionFile(_install.Paths), DesktopPet.FormatPosition(_window.Left, _window.Top));
+            var (rx, ry) = _window.Rest;
+            File.WriteAllText(DesktopPet.PositionFile(_install.Paths), DesktopPet.FormatPosition(rx, ry));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
@@ -384,16 +564,21 @@ internal sealed class PetHost
     {
         if (_window is null)
             return;
-        var saved = at ?? (_window.IsVisible ? (_window.Left, _window.Top) : ReadSaved());
-        // Screens come in pixels, the window in device-independent units.
+        var saved = at ?? (_window.IsVisible ? _window.Rest : ReadSaved());
+        var (areas, primary) = WorkAreas();
+        var box = DesktopPet.Place(saved, areas, primary, _window.Lively ? PetLiving.Margin : DesktopPet.Margin);
+        _window.PlaceRest(box.Left, box.Top);
+    }
+
+    /// <summary>The screens' work areas and the main one's, in device-independent units (screens come in pixels, windows in those).</summary>
+    private static (IReadOnlyList<PetBox> Areas, PetBox Primary) WorkAreas()
+    {
         var scale = System.Windows.Forms.Screen.PrimaryScreen is { } p ? p.Bounds.Width / System.Windows.SystemParameters.PrimaryScreenWidth : 1;
         PetBox Area(System.Windows.Forms.Screen s) =>
             new(s.WorkingArea.Left / scale, s.WorkingArea.Top / scale, s.WorkingArea.Width / scale, s.WorkingArea.Height / scale);
         var areas = System.Windows.Forms.Screen.AllScreens.Select(Area).ToList();
         var primary = System.Windows.Forms.Screen.PrimaryScreen is { } ps ? Area(ps) : areas[0];
-        var box = DesktopPet.Place(saved, areas, primary);
-        _window.Left = box.Left;
-        _window.Top = box.Top;
+        return (areas, primary);
     }
 
     private (double X, double Y)? ReadSaved()

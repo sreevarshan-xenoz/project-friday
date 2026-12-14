@@ -169,6 +169,24 @@ internal static partial class Native
     public static int NotificationState() => SHQueryUserNotificationState(out var state) == 0 ? state : 5;
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct LASTINPUTINFO
+    {
+        public uint cbSize;
+        public uint dwTime;
+    }
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+    /// <summary>How long since the last key or mouse input, in milliseconds; 0 when Windows can't say.</summary>
+    public static long IdleMilliseconds()
+    {
+        var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf<LASTINPUTINFO>() };
+        return GetLastInputInfo(ref info) ? unchecked((uint)Environment.TickCount - info.dwTime) : 0;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     public struct KEYBDINPUT
     {
         public ushort wVk;

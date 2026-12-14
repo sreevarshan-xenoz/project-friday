@@ -434,7 +434,7 @@ internal sealed partial class SettingsWindow : FluentWindow
                 yield return Switch(what, "Switch off if you don't want it.", QuietPreset.IsOn(env, File.Exists(QuietPreset.FlagFile(_install.Paths))), SetQuietPreset);
                 continue;
             }
-            if (name is AppSettings.AgentFirewallStrict or AppSettings.SpendingAllowance or AppSettings.PrivateBlocksInstalls or DesktopPet.SwitchName or PetRing.SwitchName or PetBubble.SwitchName)
+            if (name is AppSettings.AgentFirewallStrict or AppSettings.SpendingAllowance or AppSettings.PrivateBlocksInstalls or DesktopPet.SwitchName or PetRing.SwitchName or PetBubble.SwitchName or PetLiving.SwitchName)
             {
                 var flag = Path.Combine(_install.Paths.ConfigDir, name);
                 yield return Switch(what, "Off unless you turn it on.", File.Exists(flag) && AppSettings.FeatureOn(env, name), on =>

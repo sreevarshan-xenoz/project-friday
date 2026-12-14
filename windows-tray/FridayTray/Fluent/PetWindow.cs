@@ -22,8 +22,12 @@ namespace FridayTray.Fluent;
 /// failure mark, opens the why card), a drag moves it, a right click opens
 /// its menu. With <c>pet-bubble</c> on, a press that is held is reported to
 /// the host (which decides whether it listens); while it listens the pet is
-/// dimmed, wears a small microphone and cannot be dragged. The host decides
-/// what each opens; the window only draws.
+/// dimmed, wears a small microphone and cannot be dragged. With <c>pet-living</c>
+/// on the window is larger (room for the stretch and a walk to the left: the
+/// pet's square sits inside it and the transparent rest passes clicks through)
+/// and draws the sheet and cell the host says (a baby, a teen, a walk, a scarf)
+/// with the same two animations, only while a move plays. The host decides what
+/// each opens and does; the window only draws.
 /// </summary>
 internal sealed class PetWindow : Window
 {
@@ -41,11 +45,42 @@ internal sealed class PetWindow : Window
 
     private readonly Action _click, _menu;
     private readonly Action<double, double> _moved;
-    private readonly System.Windows.Controls.Border _sprite, _mark, _mic;
+    private readonly System.Windows.Controls.Label _sprite;
+    private readonly System.Windows.Controls.Border _mark, _mic;
+    private readonly Canvas _body = new() { Width = DesktopPet.Size, Height = DesktopPet.Size, Focusable = false };
+    private readonly TranslateTransform _walk = new();
+    private readonly Canvas _scarf = LivingScarf();
+    private readonly PetStroke _stroke = new();
     private PetPose? _pose;
+    private PetLook? _look;
     private bool _down, _longDone;
-    private int _press;
+    private int _press, _gen;
     private System.Windows.Point _downAt;
+
+    /// <summary>The window has room for the living pet (switch pet-living): a walk, the stretch, a scarf.</summary>
+    public bool Lively { get; }
+
+    /// <summary>Where the pet's square sits in the window.</summary>
+    private double OffX => Lively ? PetLiving.OffsetX : 0;
+    private double OffY => Lively ? PetLiving.OffsetY : 0;
+
+    /// <summary>How far left of its place the pet is drawn now (a walk, or where one was stopped).</summary>
+    public double WalkX => -_walk.X;
+
+    /// <summary>Where the pet rests (the corner, or where it was dragged): its square's top left, which is what the host remembers.</summary>
+    public (double X, double Y) Rest => (Left + OffX, Top + OffY);
+
+    /// <summary>Is the pet being dragged?</summary>
+    public bool Dragging { get; private set; }
+
+    /// <summary>A move that plays once has played out.</summary>
+    public event Action? MoveEnded;
+
+    /// <summary>The pet was stroked (the pointer travelled over it).</summary>
+    public event Action? Stroked;
+
+    /// <summary>A drag began: the host stops whatever was moving.</summary>
+    public event Action? DragStarted;
 
     /// <summary>The left button went down on the pet; the number says which press it is.</summary>
     public event Action<int>? Pressed;
@@ -56,11 +91,12 @@ internal sealed class PetWindow : Window
     /// <summary>Listening: no drag, dimmed, with the microphone.</summary>
     public bool Talking { get; private set; }
 
-    public PetWindow(Action click, Action menu, Action<double, double> moved)
+    public PetWindow(Action click, Action menu, Action<double, double> moved, bool lively = false)
     {
         _click = click;
         _menu = menu;
         _moved = moved;
+        Lively = lively;
 
         Title = "FRIDAY pet";
         WindowStyle = WindowStyle.None;
@@ -72,9 +108,11 @@ internal sealed class PetWindow : Window
         Topmost = true;
         Focusable = false;
         WindowStartupLocation = WindowStartupLocation.Manual;
-        Width = Height = DesktopPet.Size;
+        Width = lively ? PetLiving.WindowWidth : DesktopPet.Size;
+        Height = lively ? PetLiving.WindowHeight : DesktopPet.Size;
 
-        _sprite = new System.Windows.Controls.Border { Background = _brush, Focusable = false };
+        // A Label (not a Border) so that UI Automation sees the sprite: its name, what it is doing and where it is.
+        _sprite = new System.Windows.Controls.Label { Background = _brush, Focusable = false, Padding = new Thickness(0), Width = DesktopPet.Size, Height = DesktopPet.Size };
         RenderOptions.SetBitmapScalingMode(_sprite, BitmapScalingMode.HighQuality);
         AutomationProperties.SetName(_sprite, "FRIDAY pet");
 
@@ -86,9 +124,6 @@ internal sealed class PetWindow : Window
             Height = 20,
             CornerRadius = new CornerRadius(10),
             Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE0, 0x43, 0x6B)),
-            HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
-            VerticalAlignment = System.Windows.VerticalAlignment.Top,
-            Margin = new Thickness(8),
             Visibility = Visibility.Collapsed,
             Child = new TextBlock
             {
@@ -111,9 +146,6 @@ internal sealed class PetWindow : Window
             Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x11, 0x13, 0x18)),
             BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xD4, 0x2D, 0x51)),
             BorderThickness = new Thickness(2),
-            HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-            VerticalAlignment = System.Windows.VerticalAlignment.Top,
-            Margin = new Thickness(0, 6, 0, 0),
             Visibility = Visibility.Collapsed,
             // The microphone glyph of Segoe MDL2 Assets, a text element so that screen readers and UI Automation see it.
             Child = new TextBlock
@@ -127,7 +159,20 @@ internal sealed class PetWindow : Window
             },
         };
         AutomationProperties.SetName(_mic.Child, PetBubble.ListeningName);
-        Content = new Grid { Children = { _sprite, _mark, _mic } };
+        // The pet's square: the sprite, the scarf over it, the mark and the microphone. A walk moves all of it.
+        Canvas.SetLeft(_mark, 8);
+        Canvas.SetTop(_mark, 8);
+        Canvas.SetLeft(_mic, (DesktopPet.Size - 28) / 2);
+        Canvas.SetTop(_mic, 6);
+        _scarf.Visibility = Visibility.Collapsed;
+        _body.Children.Add(_sprite);
+        _body.Children.Add(_scarf);
+        _body.Children.Add(_mark);
+        _body.Children.Add(_mic);
+        _body.RenderTransform = _walk;
+        Canvas.SetLeft(_body, OffX);
+        Canvas.SetTop(_body, OffY);
+        Content = new Canvas { Width = Width, Height = Height, Children = { _body } };
 
         MouseLeftButtonDown += (_, e) =>
         {
@@ -151,7 +196,11 @@ internal sealed class PetWindow : Window
             }
             _click();
         };
-        MouseLeave += (_, _) => _down = false;
+        MouseLeave += (_, _) =>
+        {
+            _down = false;
+            _stroke.Leave();
+        };
         MouseRightButtonUp += (_, _) => _menu();
     }
 
@@ -178,21 +227,53 @@ internal sealed class PetWindow : Window
     {
         Talking = on;
         _mic.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-        _sprite.Opacity = on ? 0.6 : 1;
+        _sprite.Opacity = on ? 0.6 : _look?.Opacity ?? 1;
     }
 
     private void OnMouseMove(object sender, MouseEventArgs e)
     {
+        if (Lively && !_down && !Talking && _stroke.Move(e.GetPosition(this).X, DateTime.UtcNow))
+            Stroked?.Invoke();
         if (!_down || Talking || e.LeftButton != MouseButtonState.Pressed)
             return;
         var d = e.GetPosition(this) - _downAt;
         if (Math.Abs(d.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(d.Y) < SystemParameters.MinimumVerticalDragDistance)
             return;
-        // A drag, not a click. DragMove returns when the button is let go.
+        // A drag, not a click. DragMove returns when the button is let go. A pet that was walking stops
+        // where it is and that becomes its place (the window moves by what the walk had moved it).
         _down = false;
+        Dragging = true;
+        DragStarted?.Invoke();
+        StopMoving();
+        Left -= WalkX;
+        _walk.X = 0;
         try { DragMove(); }
         catch (InvalidOperationException) { return; }
-        _moved(Left, Top);
+        finally { Dragging = false; }
+        _moved(Rest.X, Rest.Y);
+    }
+
+    /// <summary>Puts the pet's square at (<paramref name="x"/>, <paramref name="y"/>) (the walk's room and the stretch's are around it).</summary>
+    public void PlaceRest(double x, double y)
+    {
+        Left = x - OffX;
+        Top = y - OffY;
+    }
+
+    /// <summary>
+    /// Stops the move that plays, where it is: the sheet goes back to a still frame, and a walk stays where
+    /// it had got to (the pet and its click area are there, and the cards follow).
+    /// </summary>
+    public void StopMoving()
+    {
+        _gen++;
+        var x = _walk.X;
+        _walk.BeginAnimation(TranslateTransform.XProperty, null);
+        _walk.X = x;
+        _brush.BeginAnimation(ImageBrush.ViewboxProperty, null);
+        _brush.Viewbox = Frames[0];
+        _look = null;
+        _pose = null;
     }
 
     /// <summary>
@@ -204,10 +285,13 @@ internal sealed class PetWindow : Window
     {
         var area = SystemParameters.WorkArea;
         card.WindowStartupLocation = WindowStartupLocation.Manual;
-        card.Left = Math.Max(area.Left, Left - card.Width - 4);
+        // The pet's square as drawn now (a walked pet is not at its place), not the window's edge.
+        var petLeft = Left + OffX - WalkX;
+        var petBottom = Top + OffY + DesktopPet.Size;
+        card.Left = Math.Max(area.Left, petLeft - card.Width - 4);
         card.Top = area.Top;
         // Its height is known once it is laid out.
-        card.Loaded += (_, _) => card.Top = Math.Max(area.Top, Math.Min(Top + Height, area.Bottom) - card.ActualHeight);
+        card.Loaded += (_, _) => card.Top = Math.Max(area.Top, Math.Min(petBottom, area.Bottom) - card.ActualHeight);
     }
 
     /// <summary>The failure mark: drawn while <paramref name="on"/>, still (no animation).</summary>
@@ -220,7 +304,7 @@ internal sealed class PetWindow : Window
             return;
         _pose = pose;
         _brush.BeginAnimation(ImageBrush.ViewboxProperty, null);
-        _brush.ImageSource = Sheet(pose);
+        _brush.ImageSource = Sheet(DesktopPet.Sheet(pose));
         _brush.Viewbox = Frames[0];
         // Windows' "show animations" off: still frames only.
         if (pose == PetPose.Idle || !SystemParameters.ClientAreaAnimation)
@@ -243,18 +327,117 @@ internal sealed class PetWindow : Window
     /// <summary>Hides it: the animation stops and the sheet is let go.</summary>
     public void Conceal()
     {
-        _pose = null;
-        _brush.BeginAnimation(ImageBrush.ViewboxProperty, null);
+        StopMoving();
         _brush.ImageSource = null;
         if (IsVisible)
             Hide();
     }
 
-    private static BitmapImage Sheet(PetPose pose)
+    /// <summary>
+    /// Draws what the living pet is doing: the sheet and its cell where it lies against the 160 px square
+    /// (mirrored when it faces left, a baby smaller about its feet), the scarf over the sitting poses, and
+    /// the move as one keyframe animation (a walk also slides the pet). A move that plays once raises
+    /// <see cref="MoveEnded"/> when it has played out. The same look twice draws nothing.
+    /// </summary>
+    public void SetLook(PetLook look)
+    {
+        if (_look == look)
+            return;
+        // A new look stops the last one, a walk where it had got to.
+        var x = _walk.X;
+        _gen++;
+        var gen = _gen;
+        _walk.BeginAnimation(TranslateTransform.XProperty, null);
+        _walk.X = x;
+        _brush.BeginAnimation(ImageBrush.ViewboxProperty, null);
+        _look = look;
+        // What it is doing, for screen readers: the sheet drawn, which way it faces and the scarf.
+        AutomationProperties.SetItemStatus(_sprite, look.Sheet + (look.Flip ? ", facing left" : "") + (look.Scarf ? ", wearing a scarf" : ""));
+        var k = DesktopPet.Size / 160.0;
+        var c = look.Cell;
+        _sprite.Width = c.W * k;
+        _sprite.Height = c.H * k;
+        var left = (look.Flip ? PetLiving.Mirror - c.Ox - c.W : c.Ox) * k;
+        Canvas.SetLeft(_sprite, left);
+        Canvas.SetTop(_sprite, c.Oy * k);
+        var group = new TransformGroup();
+        if (look.Flip)
+            group.Children.Add(new ScaleTransform(-1, 1, c.W * k / 2, 0));
+        if (look.Baby)
+        {
+            var mid = look.Flip ? PetLiving.Mirror - PetLiving.BabyMiddle : PetLiving.BabyMiddle;
+            group.Children.Add(new ScaleTransform(PetLiving.BabyK, PetLiving.BabyK, (mid - (look.Flip ? PetLiving.Mirror - c.Ox - c.W : c.Ox)) * k, (PetLiving.BabyBaseline - c.Oy) * k));
+            group.Children.Add(new TranslateTransform((look.Flip ? PetLiving.BabyShift : -PetLiving.BabyShift) * k, 0));
+        }
+        _sprite.RenderTransform = group;
+        _sprite.Opacity = Talking ? 0.6 : look.Opacity;
+        _brush.ImageSource = Sheet(look.Sheet);
+        _brush.Viewbox = Frames[Math.Clamp(look.Frame, 0, Frames.Length - 1)];
+        _scarf.Visibility = look.Scarf ? Visibility.Visible : Visibility.Collapsed;
+        if (look.Scarf)
+        {
+            Canvas.SetLeft(_scarf, (look.Flip ? PetLiving.ScarfXLeft : PetLiving.ScarfXRight) * k);
+            Canvas.SetTop(_scarf, PetLiving.ScarfY * k);
+            _scarf.RenderTransform = new TransformGroup { Children = { new ScaleTransform(look.Flip ? -1 : 1, 1, PetLiving.ScarfW / 2, 0), new ScaleTransform(k, k) } };
+        }
+        // Windows' "show animations" off: still frames only (and a move that plays once has nothing to wait for).
+        if (!look.Playing || !SystemParameters.ClientAreaAnimation)
+            return;
+        var span = TimeSpan.FromMilliseconds(look.FrameMs * DesktopPet.Frames);
+        var move = new RectAnimationUsingKeyFrames
+        {
+            Duration = span,
+            RepeatBehavior = look.Loop ? RepeatBehavior.Forever : new RepeatBehavior(1),
+            FillBehavior = FillBehavior.Stop,
+        };
+        for (var i = 0; i < Frames.Length; i++)
+            move.KeyFrames.Add(new DiscreteRectKeyFrame(Frames[i], KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(i * look.FrameMs))));
+        // A redraw per frame, not the 60 WPF would otherwise do.
+        Timeline.SetDesiredFrameRate(move, Math.Max(1, (int)Math.Round(1000.0 / look.FrameMs)));
+        if (!look.Loop)
+            move.Completed += (_, _) => { if (gen == _gen) MoveEnded?.Invoke(); };
+        _brush.BeginAnimation(ImageBrush.ViewboxProperty, move);
+        if (look.WalkTo is { } to)
+        {
+            // The walk's own slide: along the pet's own window, as long as the sheet. It ends where it was told.
+            _walk.X = -to;
+            var slide = new DoubleAnimation(x, -to, span) { EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }, FillBehavior = FillBehavior.Stop };
+            Timeline.SetDesiredFrameRate(slide, 30);
+            _walk.BeginAnimation(TranslateTransform.XProperty, slide);
+        }
+    }
+
+    /// <summary>Puts the pet <paramref name="x"/> px left of its place without a move (a walk's end, for a screenshot).</summary>
+    public void SetWalkX(double x) => _walk.X = -x;
+
+    /// <summary>The red scarf: the same drawing as FRIDAY Shell's (desktop/Pet.qml), in its 56 by 34 cell: a tail under a soft band, a darker underside line and a knot.</summary>
+    private static Canvas LivingScarf()
+    {
+        System.Windows.Media.Brush Fill(string hex) => (System.Windows.Media.Brush)new BrushConverter().ConvertFromString(hex)!;
+        System.Windows.Shapes.Path Shape(string data, string? fill, string stroke, double width) => new()
+        {
+            Data = Geometry.Parse(data),
+            Fill = fill is null ? null : Fill(fill),
+            Stroke = Fill(stroke),
+            StrokeThickness = width,
+            StrokeLineJoin = PenLineJoin.Round,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+        };
+        var scarf = new Canvas { Width = PetLiving.ScarfW, Height = PetLiving.ScarfH, Focusable = false };
+        AutomationProperties.SetName(scarf, "A red scarf");
+        scarf.Children.Add(Shape("M8,10 L19,11 L16.5,25 Q11.5,31 7.5,24 L8,10 Z", "#bf2646", "#8e1b34", 0.8));
+        scarf.Children.Add(Shape("M1,3 Q28,15 55,3 L54,7 Q28,23 2,7 L1,3 Z", "#d42d51", "#8e1b34", 0.8));
+        scarf.Children.Add(Shape("M4,7.2 Q28,21.5 52,7.2", null, "#9d2040", 1.4));
+        scarf.Children.Add(Shape("M8.5,8.5 A5.5,4 0 0 1 19.5,8.5 A5.5,4 0 0 1 8.5,8.5 Z", "#e23a5c", "#8e1b34", 0.8));
+        return scarf;
+    }
+
+    private static BitmapImage Sheet(string name)
     {
         var image = new BitmapImage();
         image.BeginInit();
-        image.UriSource = new Uri($"pack://application:,,,/friday-tray;component/Fluent/Pets/cookie/{DesktopPet.Sheet(pose)}.png");
+        image.UriSource = new Uri($"pack://application:,,,/friday-tray;component/Fluent/Pets/cookie/{name}.png");
         image.CacheOption = BitmapCacheOption.OnLoad;
         image.EndInit();
         image.Freeze();

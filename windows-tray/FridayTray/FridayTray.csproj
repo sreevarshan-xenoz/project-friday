@@ -31,8 +31,8 @@
     <Using Include="System.IO" />
   </ItemGroup>
   <ItemGroup>
-    <!-- The desktop pet's sprite sheets (Cookie: idle, think, happy; the same files as FRIDAY Shell's pet), inside the exe so they ship with it. -->
-    <Resource Include="Fluent\Pets\cookie\*.png" />
+    <!-- The desktop pet's sprite sheets (Cookie: idle, think, happy, and for pet-living walk, dance, stretch, play, sleep and baby/idle; the same files as FRIDAY Shell's pet), inside the exe so they ship with it. -->
+    <Resource Include="Fluent\Pets\cookie\**\*.png" />
   </ItemGroup>
   <ItemGroup>
     <!-- WPF-UI is MIT: its notice ships beside the app. -->

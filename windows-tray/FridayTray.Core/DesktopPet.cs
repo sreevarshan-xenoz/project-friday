@@ -75,9 +75,9 @@ public static class DesktopPet
     /// <summary>
     /// Where the pet goes: the saved spot when it is still on a screen (kept
     /// whole inside that screen's work area), else the bottom-right corner of
-    /// the primary one. A monitor that went away takes the saved spot with it.
+    /// the primary one (<paramref name="margin"/> from its right edge: the living pet's is wider). A monitor that went away takes the saved spot with it.
     /// </summary>
-    public static PetBox Place((double X, double Y)? saved, IReadOnlyList<PetBox> workAreas, PetBox primary)
+    public static PetBox Place((double X, double Y)? saved, IReadOnlyList<PetBox> workAreas, PetBox primary, double margin = Margin)
     {
         PetBox Fit(PetBox area, double x, double y) => new(
             Math.Clamp(x, area.Left, Math.Max(area.Left, area.Right - Size)),
@@ -93,7 +93,7 @@ public static class DesktopPet
                     return Fit(area, s.X, s.Y);
             }
         }
-        return Fit(primary, primary.Right - Size - Margin, primary.Bottom - Size - Margin);
+        return Fit(primary, primary.Right - Size - margin, primary.Bottom - Size - Margin);
     }
 
     public static string FormatPosition(double x, double y) =>

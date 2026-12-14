@@ -53,7 +53,7 @@ WT="$REPO_ROOT/windows-tray/FridayTray"
 for sheet in idle think happy; do
   if cmp -s "$WT/Fluent/Pets/cookie/$sheet.png" "$REPO_ROOT/packaging/linux/shell/pets/cookie/$sheet.png"; then pass "the Windows pet's $sheet sheet is FRIDAY Shell's Cookie sheet"; else fail "the Windows pet's $sheet sheet is missing or differs from packaging/linux/shell/pets/cookie/$sheet.png"; fi
 done
-contains "the tray exe carries the pet's sprites (so the MSI ships them)" "$(cat "$WT/FridayTray.csproj")" '<Resource Include="Fluent\Pets\cookie\*.png" />'
+contains "the tray exe carries the pet's sprites (so the MSI ships them)" "$(cat "$WT/FridayTray.csproj")" '<Resource Include="Fluent\Pets\cookie\**\*.png" />'
 contains "the pet window never takes focus" "$(cat "$WT/Fluent/PetWindow.cs")" 'Native.WS_EX_NOACTIVATE'
 contains "the pet window is not activated when shown" "$(cat "$WT/Fluent/PetWindow.cs")" 'ShowActivated = false'
 contains "the pet window has no taskbar entry" "$(cat "$WT/Fluent/PetWindow.cs")" 'ShowInTaskbar = false'
@@ -120,6 +120,89 @@ contains "a talk is not started without the switch, hold-to-talk and voice set u
 contains "the listening pet is in --screenshots" "$(cat "$WT/Screenshots.cs")" '"pet-listening"'
 contains "the typed box is in --screenshots" "$(cat "$WT/Screenshots.cs")" '"pet-bubble"'
 if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$WT/Fluent/PetAskWindow.cs" "$CORE/PetBubble.cs"; then fail "the pet's typed box or hold rules add a timer or polling loop"; else pass "the pet's typed box and hold rules add no timer or loop (the tray's own hold loop does the waiting)"; fi
+
+echo "the Windows pet lives (switch pet-living)"
+LP="$CORE/PetLiving.cs"
+PETQ="$REPO_ROOT/packaging/linux/shell/desktop/Pet.qml"
+contains "the switch is the Linux one: pet-living, off until its flag file exists" "$(cat "$LP")" 'public const string SwitchName = "pet-living";'
+contains "pet-living is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("pet-living",'
+contains "Settings can turn pet-living on (an opt-in switch)" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" 'or PetLiving.SwitchName'
+# Sprites: only FRIDAY Shell's own files, byte for byte, and nothing else in the folder.
+for sheet in walk dance stretch play sleep baby/idle; do
+  if cmp -s "$WT/Fluent/Pets/cookie/$sheet.png" "$REPO_ROOT/packaging/linux/shell/pets/cookie/$sheet.png"; then pass "the Windows pet's $sheet sheet is FRIDAY Shell's Cookie sheet"; else fail "the Windows pet's $sheet sheet is missing or differs from packaging/linux/shell/pets/cookie/$sheet.png"; fi
+done
+extra=0
+while IFS= read -r f; do
+  rel="${f#"$WT/Fluent/Pets/cookie/"}"
+  cmp -s "$f" "$REPO_ROOT/packaging/linux/shell/pets/cookie/$rel" || { extra=1; fail "the Windows pet has a picture of its own: $rel (reuse FRIDAY Shell's, add no art)"; }
+done < <(find "$WT/Fluent/Pets" -type f)
+[[ $extra == 0 ]] && pass "every picture in the Windows pet's folder is a copy of FRIDAY Shell's (no new art)"
+missing=0
+for sheet in $( { sed -n '/public string Sheet =>/,/};/p' "$LP"; grep -E '^        \["' "$LP"; } | grep -oE '"[a-z]+(/[a-z]+)?"' | tr -d '"' | sort -u); do
+  [[ -f "$WT/Fluent/Pets/cookie/$sheet.png" ]] || { missing=1; fail "PetLiving.cs names a sheet that is not embedded: $sheet"; }
+done
+[[ $missing == 0 ]] && pass "every sheet PetLiving.cs names is in the exe's pet folder"
+# The geometry table is Shell's, line for line.
+geoms=$(sed -n '/readonly property var geoms/,/^  })/p' "$PETQ")
+n=0; ok=1
+while IFS= read -r l; do
+  if [[ $l =~ \"([a-z/]+)\":\ \{\ w:\ ([0-9]+),\ h:\ ([0-9]+),\ ox:\ (-?[0-9]+),\ oy:\ (-?[0-9]+)\ \} ]]; then
+    n=$((n+1))
+    want="[\"${BASH_REMATCH[1]}\"] = new(${BASH_REMATCH[2]}, ${BASH_REMATCH[3]}, ${BASH_REMATCH[4]}, ${BASH_REMATCH[5]}),"
+    grep -qF -- "$want" "$LP" || { ok=0; fail "the Windows geometry table lacks Shell's line: $want"; }
+  fi
+done <<<"$geoms"
+[[ $n == 6 && $ok == 1 && "$(grep -cE '^        \["[a-z/]+"\] = new\(' "$LP")" == 6 ]] && pass "the Windows pet's geometry table (6 cells) equals FRIDAY Shell's, line for line" || fail "the Windows geometry table differs from Shell's ($n of Shell's lines read)"
+contains "the plain cell is Shell's 160 px square" "$(cat "$PETQ")" 'readonly property var std: ({ w: 160, h: 160, ox: 0, oy: 0 })'
+contains "so is the Windows one" "$(cat "$LP")" 'Std = new(160, 160, 0, 0)'
+for pair in 'babyClosed: 44@@BabyClosed = 44' 'babyK: 0.72@@BabyK = 0.72' 'walkMax: 130@@WalkMax = 130' '? 186 - 110 : 54@@ScarfXRight = 54, ScarfXLeft = 186 - 110' 'y: hit.y + 88 * pet.k@@ScarfY = 88' 'width: 56 * pet.k@@ScarfW = 56' 'height: 34 * pet.k@@ScarfH = 34' '8.9@@BabyShift = 8.9' '95.7@@BabyMiddle = 95.7' '(pet.flip ? 186 -@@Mirror = 186' 'interval: 45000@@TickEvery = TimeSpan.FromSeconds(45)' 'Date.now() + 1800000@@StayAwake = TimeSpan.FromMinutes(30)' 'interval: 1800000@@WakeEvery = TimeSpan.FromMinutes(30)' 'timeout: 600@@AwayAfter = TimeSpan.FromMinutes(10)' 'h >= 23 || h < 7@@h >= 23 || h < 7' 'pet.mood === "sleepy"@@Mood == "sleepy"' 'path > 260@@_path > 260' 'now - since > 1500@@TotalMilliseconds > 1500' 'now - lastPet > 20000@@TotalMilliseconds > 20000'; do
+  q="${pair%%@@*}"; w="${pair#*@@}"
+  if grep -qF -- "$q" "$PETQ" && grep -qF -- "$w" "$LP"; then pass "Shell and Windows agree: $w"; else fail "Shell ('$q') and Windows ('$w') disagree or lack it"; fi
+done
+# The scarf: the same colours and the same shapes (Shell's cell numbers) as Shell's own drawing.
+for c in $(sed -n '/id: scarfItem/,/^  }/p' "$PETQ" | grep -oE '#[0-9a-f]{6}' | sort -u); do
+  contains "the Windows scarf uses Shell's colour $c" "$(cat "$WT/Fluent/PetWindow.cs")" "$c"
+done
+contains "the Windows scarf's band is Shell's (a smile curve, 4 thick at the ends)" "$(cat "$WT/Fluent/PetWindow.cs")" 'M1,3 Q28,15 55,3 L54,7 Q28,23 2,7 L1,3 Z'
+contains "and its tail" "$(cat "$WT/Fluent/PetWindow.cs")" 'M8,10 L19,11 L16.5,25 Q11.5,31 7.5,24 L8,10 Z'
+contains "and its underside line" "$(cat "$WT/Fluent/PetWindow.cs")" 'M4,7.2 Q28,21.5 52,7.2'
+contains "and its knot" "$(cat "$WT/Fluent/PetWindow.cs")" 'M8.5,8.5 A5.5,4 0 0 1 19.5,8.5 A5.5,4 0 0 1 8.5,8.5 Z'
+for p in 'startX: 8; startY: 10' 'PathLine { x: 19; y: 11 }' 'PathQuad { x: 7.5; y: 24; controlX: 11.5; controlY: 31 }' 'startX: 1; startY: 3' 'PathQuad { x: 55; y: 3; controlX: 28; controlY: 15 }' 'PathQuad { x: 2; y: 7; controlX: 28; controlY: 23 }' 'PathQuad { x: 52; y: 7.2; controlX: 28; controlY: 21.5 }' 'PathArc { x: 19.5; y: 8.5; radiusX: 5.5; radiusY: 4'; do
+  contains "Shell's scarf still has: $p" "$(sed -n '/id: scarfItem/,/^  }/p' "$PETQ")" "$p"
+done
+# The engine's numbers the pet's words and tests rely on.
+for c in 'TEEN_BOND: i32 = 50' 'PLAY_BOND: i32 = 55' 'STRETCH_BOND: i32 = 65' 'DANCE_BOND: i32 = 75' 'SCARF_BOND: i32 = 90'; do
+  contains "the engine still has $c (the Windows pet plays what it is told: tricks are gated there)" "$(cat "$REPO_ROOT/services/mobile/src/pet_life.rs")" "$c"
+done
+# Where it runs: the tray's status tick and friday-ctl, with no timer or loop of its own.
+contains "the living pet rides the same status tick (Apply, from the tray's Refresh)" "$(sed -n '/private void Apply/,/^    }/p' "$WT/PetHost.cs")" 'Live(pose, around)'
+contains "the living pet is told the idle time by Windows, once a tick (GetLastInputInfo), not by a hook" "$(sed -n '/private void Live/,/^    }/p' "$WT/PetHost.cs")" 'Native.IdleMilliseconds()'
+contains "the stage and tricks come from friday-ctl pet (wake, and touch cheer or pet)" "$(cat "$WT/PetHost.cs")" 'RunLifeAsync(["wake"])'
+contains "the idle roll is friday-ctl pet act, with walk only when one is possible now (Shell's rule)" "$(sed -n '/private async Task RunActAsync/,/^    }/p' "$WT/PetHost.cs")" '["pet", "act", "walk"] : ["pet", "act"]'
+contains "Shell asks the same" "$(cat "$PETQ")" 'actCmd.command = ["friday-ctl", "pet", "act"].concat(pet.canWalk ? ["walk"] : []);'
+contains "a good answer is a cheer touch, as in Shell" "$(sed -n '/private void Live/,/^    }/p' "$WT/PetHost.cs")" '"cheer"'
+contains "Shell's good answer is a cheer touch" "$(cat "$PETQ")" 'pet.life(["touch", pet.lively ? "cheer" : "ask"])'
+contains "a stroke is a pet touch, as in Shell" "$(cat "$WT/PetHost.cs")" 'RunLifeAsync(["touch", "pet"])'
+contains "Shell's stroke is a pet touch" "$(cat "$PETQ")" 'pet.life(["touch", "pet"]);'
+if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$LP" "$WT/PetHost.cs" "$WT/Fluent/PetWindow.cs"; then fail "the living pet adds a timer or polling loop (it must ride the tray's status timer)"; else pass "the living pet adds no timer or loop of its own (the status tick, and two animations only while a move plays)"; fi
+[[ "$(grep -c 'BeginAnimation(ImageBrush.ViewboxProperty, move)' "$WT/Fluent/PetWindow.cs")" == 2 ]] && pass "the sprite sheet is stepped by one keyframe animation per drawing path (the old pose and the look)" || fail "the pet's sheet animation count changed"
+# Etiquette: inert in all of these.
+contains "calm is hidden-or-not plus card, listening and drag" "$(cat "$LP")" 'DesktopPet.Visible(s) && !cardOpen && !listening && !dragging'
+contains "the host asks calm with the open cards, the hold and the drag" "$(sed -n '/private void Live/,/^    }/p' "$WT/PetHost.cs")" 'PetLiving.Calm(around, CardOpen, _hold.Active, _window!.Dragging)'
+contains "a hidden pet (private mode, panic, full screen, locked, sent away) stops its move" "$(sed -n '/private void Apply/,/^    }/p' "$WT/PetHost.cs")" '_life.End();'
+[[ "$(grep -c 'HoldStill();' "$WT/PetHost.cs")" == 4 ]] && pass "the typed box, the why card, the ring and a listening each hold the pet still (4 places)" || fail "HoldStill is not called by the box, the card, the ring and the listening"
+contains "a drag stops the move first" "$(cat "$WT/PetHost.cs")" '_window.DragStarted += _life.End;'
+contains "the window stops its move before a drag (the pet never moves while it is dragged)" "$(cat "$WT/Fluent/PetWindow.cs")" 'DragStarted?.Invoke();
+        StopMoving();'
+contains "the pointer arriving stops a walk, as in Shell" "$(cat "$WT/PetHost.cs")" '_window.MouseEnter += (_, _) => { if (_life.Move == PetMove.Walk)'
+contains "the cards follow the walked pet (Beside uses where it is drawn)" "$(sed -n '/public void Beside/,/^    }/p' "$WT/Fluent/PetWindow.cs")" 'var petLeft = Left + OffX - WalkX;'
+contains "reduced motion draws still frames (Windows' animations off)" "$(cat "$WT/Fluent/PetWindow.cs")" '!look.Playing || !SystemParameters.ClientAreaAnimation'
+contains "UI Automation sees the sprite (a Label with its name) and what it is doing (the sheet, which way it faces, the scarf)" "$(cat "$WT/Fluent/PetWindow.cs")" 'AutomationProperties.SetItemStatus(_sprite, look.Sheet'
+contains "the five living pets are in --screenshots" "$(cat "$WT/Screenshots.cs")" '"pet-baby"'
+for name in pet-teen pet-sleep pet-walk pet-scarf; do contains "$name is in --screenshots" "$(cat "$WT/Screenshots.cs")" "\"$name\""; done
+for w in 'Windows has no pet life' 'the living Cookie (baby and teen, sleep, walks)'; do
+  if grep -qF -- "$w" "$REPO_ROOT/docs/USING.md"; then fail "docs/USING.md still says the Windows pet has no life ('$w')"; else pass "docs/USING.md no longer says '$w'"; fi
+done
 
 echo "FRIDAY Shell text size goes through Theme"
 for f in desktop/Pet.qml desktop/WallpaperFade.qml components/Aura.qml; do
