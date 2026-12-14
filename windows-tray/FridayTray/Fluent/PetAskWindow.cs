@@ -18,14 +18,14 @@ internal sealed class PetAskWindow : CardWindow
 {
     private readonly TextBox _input;
 
-    public PetAskWindow(Action<string> send) : base("FRIDAY pet ask", PetBubble.BoxName, 300)
+    public PetAskWindow(Action<string> send, string? placeholder = null) : base("FRIDAY pet ask", PetBubble.BoxName, 300)
     {
         ShowInTaskbar = false;
         Topmost = true;
 
         var hint = new TextBlock
         {
-            Text = PetBubble.Placeholder,
+            Text = placeholder ?? PetBubble.Placeholder,
             FontSize = 14,
             Foreground = R("Faint"),
             VerticalAlignment = VerticalAlignment.Center,

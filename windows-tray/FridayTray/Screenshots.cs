@@ -76,6 +76,16 @@ internal static class Screenshots
         var quiet = SamplePet(PetPose.Idle);
         quiet.SetPrivate(true, PetEtiquette.Look(baby: false, flip: false));
         SaveWpf(quiet, folder, "pet-private");
+        // A drop on the pet staged on its card, and the progress pips and parcel (switches: pet-drop, pet-progress). Nothing is read or asked.
+        var drop = new PetDropWindow(new PetDropItem(PetDropKind.Files, [@"C:\work\notes.txt", @"C:\work\todo.md"], "", ""), (_, _) => { });
+        drop.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen;
+        SaveWpf(drop, folder, "pet-drop");
+        var pips = SamplePet(PetPose.Think);
+        pips.SetProgress(2, "execute", parcel: false);
+        SaveWpf(pips, folder, "pet-pips");
+        var parcel = SamplePet(PetPose.Idle);
+        parcel.SetProgress(0, "", parcel: true);
+        SaveWpf(parcel, folder, "pet-parcel");
         // The living Cookie (switch: pet-living): a baby, a teen, asleep, mid-walk, and with the scarf.
         SaveWpf(LivingSample("baby"), folder, "pet-baby");
         SaveWpf(LivingSample("teen"), folder, "pet-teen");

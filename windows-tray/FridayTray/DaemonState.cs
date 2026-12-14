@@ -5,10 +5,10 @@ namespace FridayTray;
 /// <summary>
 /// A glance at the daemon's state.json for the tray icon and tooltip:
 /// offline (no file), stopped, working on a goal, or ready; and how the last
-/// goal ended (the pet's failure mark reads it).
+/// goal ended (the pet's failure mark reads it), and while one runs its phase and id (the pet's progress pips).
 /// </summary>
 internal sealed record DaemonState(string Mode, string Detail, bool Private = false,
-    double LastCompletedMs = 0, string LastOutcome = "", string LastGoal = "")
+    double LastCompletedMs = 0, string LastOutcome = "", string LastGoal = "", string Phase = "", string GoalId = "")
 {
     public static DaemonState Read(string stateFile)
     {
@@ -29,7 +29,8 @@ internal sealed record DaemonState(string Mode, string Detail, bool Private = fa
             {
                 var phase = cur.TryGetProperty("phase", out var ph) ? ph.GetString() : null;
                 var goal = cur.TryGetProperty("goal", out var g) ? g.GetString() : null;
-                return new("working", $"Working{(phase is null ? "" : " · " + phase)}{(goal is null ? "" : ": " + goal)}", isPrivate, doneMs, outcome, lastGoal);
+                var id = cur.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() ?? "" : "";
+                return new("working", $"Working{(phase is null ? "" : " · " + phase)}{(goal is null ? "" : ": " + goal)}", isPrivate, doneMs, outcome, lastGoal, phase ?? "", id);
             }
             return new("ready", "FRIDAY is ready", isPrivate, doneMs, outcome, lastGoal);
         }

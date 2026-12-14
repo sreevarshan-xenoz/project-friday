@@ -104,7 +104,9 @@ internal sealed class TrayContext : ApplicationContext
         _pet = new PetHost(install, (kind, prefill, target) => _ = AskFromPetAsync(kind, prefill, target),
             kind => _hotkeys.Labels.TryGetValue(kind, out var l) ? l : null,
             (question, target) => _ = AskFromPetAsync(AskKind.Plain, null, target, typed: question),
-            press => _ = PetPressAsync(press));
+            press => _ = PetPressAsync(press),
+            (drop, target) => _ = AskPetDropAsync(drop),
+            () => Open(_install.Paths.LastAnswerFile));
         UpdateStatus();
         WakeChanged();
         _poll.Tick += (_, _) => { UpdateStatus(); _ = RunDueTasksAsync(); CheckAgentRuns(); };
@@ -386,8 +388,23 @@ internal sealed class TrayContext : ApplicationContext
         await AskAsync(kind, prefill: prefill, typed: typed);
     }
 
+    /// <summary>
+    /// A confirmed drop on the pet (switch pet-drop): asked through the typed box's own path, the file as the
+    /// question's @file, the link as its address and text as the quoted context; or the reason it cannot be.
+    /// </summary>
+    private async Task AskPetDropAsync(PetDropBuilt built)
+    {
+        if (built.Ask is not { } ask)
+        {
+            if (built.Refusal is { } why)
+                Notify("FRIDAY", why, ToolTipIcon.Warning);
+            return;
+        }
+        await AskAsync(AskKind.Plain, typed: ask.Question, dropText: ask.Text, dropFile: ask.IsFile);
+    }
+
     /// <param name="typed">A question already typed (into the pet's box): asked through the rest of this path as the ask box's Send would, without opening the box.</param>
-    private async Task AskAsync(AskKind kind, bool pickArea = false, string? prefill = null, string? typed = null)
+    private async Task AskAsync(AskKind kind, bool pickArea = false, string? prefill = null, string? typed = null, string? dropText = null, bool dropFile = false)
     {
         await ReplaceInflightAsync();
         if (_asking)
@@ -485,6 +502,12 @@ internal sealed class TrayContext : ApplicationContext
                     appLine = SourceApp.Line(Native.ProcessNameOf(targetWindow), Native.GetWindowTitle(targetWindow));
             }
 
+            // A text dropped on the pet and confirmed: its own text is the context (never the selection or the clipboard).
+            if (dropText is not null)
+            {
+                context = dropText;
+                preview = "Dropped text";
+            }
             var form = typed is not null ? null : new AskWindow(kind, preview, sensitiveBy, kind switch
             {
                 AskKind.Plain => offered.Select(s => s.Label).Concat(_log.History()).ToList(),
@@ -506,8 +529,14 @@ internal sealed class TrayContext : ApplicationContext
                 return;
             var question = form?.Question ?? typed!;
             var attachedFile = form?.AttachedFilePath;
+            // A dropped file goes in as the question's @file: with mentions off it would only be its name.
+            if (dropFile && !AppSettings.FeatureOn(env, "mentions"))
+            {
+                Notify("FRIDAY", PetDrop.NoMentions, ToolTipIcon.Warning);
+                return;
+            }
             // A suggestion asks about the window in front, with the usual consent.
-            if (kind == AskKind.Plain && attachedFile is null && AppSuggestions.Picked(offered, question) is { } chip)
+            if (kind == AskKind.Plain && attachedFile is null && dropText is null && !dropFile && AppSuggestions.Picked(offered, question) is { } chip)
             {
                 question = chip.Question;
                 kind = AskKind.Screen;
