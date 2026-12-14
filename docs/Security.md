@@ -193,6 +193,13 @@ FRIDAY itself sends nothing.
   (enforcement lands with packaging / installer).
 - Dependencies are pinned (`Cargo.lock`) and audited in CI as the pipeline
   hardens.
+- What leaves the release build: when the maintainer adds the repository
+  secret `VT_API_KEY`, `.github/workflows/virustotal.yml` sends the release's
+  public files (the Windows MSI, the Linux tarball and the Arch package; not
+  the ISO) to VirusTotal and links the reports at the end of the release notes.
+  Those files are already public on the release; nothing else is sent, and
+  without the key nothing is. VirusTotal shares uploaded files with its
+  security partners, which is why only released files go.
 
 ## Status
 
