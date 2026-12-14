@@ -100,8 +100,18 @@ fn dropped_role(role: &str) -> bool {
     DROPPED_ROLES.iter().any(|d| r.contains(d))
 }
 
+/// Same test as `friday_actions::is_password_role`, kept here because that
+/// function lives in the Linux-only accessibility adapter and this module
+/// also builds on Windows (where the control source is added later).
+fn password_role(role: &str) -> bool {
+    let r = role.to_lowercase().replace(['_', '-'], " ");
+    r.split_whitespace()
+        .any(|w| w == "password" || w == "passwordtext")
+        || r.replace(' ', "") == "passwordtext"
+}
+
 fn secret_control(c: &Control) -> bool {
-    friday_actions::is_password_role(&c.role)
+    password_role(&c.role)
         || crate::agent_desktop::secret_node(&serde_json::json!({ "role": c.role, "name": c.name }))
         || {
             let name = c.name.to_lowercase();
