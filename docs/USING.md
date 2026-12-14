@@ -681,7 +681,34 @@ Both ask lines act on the window that was in front when you right-clicked. Openi
 
 Not on the Windows ring yet: Private on/off and Panic (Windows has no private-mode or panic command to run from it), Poke (Windows has no pet life), and the "why" line in the ring (the Linux ring has none either).
 
-Not on Windows yet (Linux has them, each behind its own switch): files dropped on the pet, held approvals, progress pips, the typed-ask bubble and hold-to-talk, the living Cookie (baby and teen, sleep, walks), the agent badge, the private pose and its menu, other pets and the Material and Pop looks. Pet etiquette's Linux-only checks (a call on the microphone, a screen share) are not covered either.
+#### A typed box and hold-to-talk (switch pet-bubble)
+
+Off by default, and the pet itself must be on. Turn it on in Settings (General, Features, the line about the box beside the pet), or create an empty file named `pet-bubble` in `%APPDATA%\friday` (turning the switch off deletes it; it is also off when `pet-bubble` is in `FRIDAY_FEATURES_OFF`). It is the same switch as on Linux, with the same words. With it off a click on the pet opens the usual ask box, exactly as before.
+
+With it on, a click opens a small box beside the pet, inside the work area, with one field, "Ask FRIDAY…". Enter asks what you typed the way the ask box's Send does (the answer arrives as every answer does, and the question goes in your ask history) and closes the box; an empty field sends nothing. Esc, the corner button, a click anywhere else or a click on the pet again closes it and sends nothing. The box takes the keys only while it is open: the pet itself never takes focus. One card at a time: opening the box closes the why card or the ring, and opening either of those closes the box. While the pet holds the failure mark a click still opens the why card first, as on Linux.
+
+Pressing and holding the pet for about 0.4 seconds (without moving) listens, like holding Win+Y: it runs the same `friday-ctl listen hold` as the hold on Win+Y, through the same code (Settings, Voice, "Set up talking", and `hold-to-talk` under Features, must be on). Letting go asks what you said. While it listens the pet is dimmed and wears a small microphone; there is no animation, and it cannot be dragged. The microphone is open only while the button is down. A quick click never listens. If talking is not set up, a press-and-hold only says so, once, and does nothing else; with `hold-to-talk` off the press is a click.
+
+Every way out ends the listening, and all but the release and the 30-second limit throw away what was recorded: nothing is turned into text or asked.
+
+| Ends it | Words |
+|---|---|
+| letting go of the button | asked, as with Win+Y |
+| 30 seconds (`friday-ctl listen hold` stops there too) | asked, as with Win+Y |
+| Esc | thrown away |
+| private mode turned on | thrown away |
+| `panic` | thrown away |
+| turning `pet-bubble` or the pet off, in Settings or by its file | thrown away |
+| the pet hiding (a full-screen app, "Hide for an hour") | thrown away |
+| locking the PC | thrown away |
+| a second press on the pet | thrown away |
+| quitting FRIDAY (the listener is stopped with it) | thrown away |
+
+The tray's own hold loop (the 30 ms one Win+Y's hold runs) watches the button, Esc, the lock and, about every 300 ms, private mode, panic and the switches; the pet adds no timer or loop of its own, and nothing waits while the pet is not pressed. The pet never listens in private mode or after panic: the press then does what it did before. This differs from Linux in one way: on Linux Esc and the other ends also send what was said, here only a release does. There is no wake word and nothing listens without the held button; Win+Y, held, is unchanged.
+
+With `pet-ring` also on nothing changes between the two: Windows has no Poke (no pet life), so the long press talks with the switch on and does nothing with it off, and the ring has no extra line.
+
+Not on Windows yet (Linux has them, each behind its own switch): files dropped on the pet, held approvals, progress pips, the living Cookie (baby and teen, sleep, walks), the agent badge, the private pose and its menu, other pets and the Material and Pop looks. Pet etiquette's Linux-only checks (a call on the microphone, a screen share) are not covered either.
 
 ### How much room FRIDAY takes
 

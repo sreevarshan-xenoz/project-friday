@@ -59,6 +59,13 @@ internal static class Screenshots
         var ring = new PetMenuWindow(PetRing.Items(true, keys[AskKind.Screen], keys[AskKind.Selection]), _ => { });
         ring.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen;
         SaveWpf(ring, folder, "pet-ring");
+        // The typed box and the listening pet (switch: pet-bubble).
+        var bubble = new PetAskWindow(_ => { });
+        bubble.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen;
+        SaveWpf(bubble, folder, "pet-bubble");
+        var listening = SamplePet(PetPose.Idle);
+        listening.SetTalking(true);
+        SaveWpf(listening, folder, "pet-listening");
         return 0;
     }
 

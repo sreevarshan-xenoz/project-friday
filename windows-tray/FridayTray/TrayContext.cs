@@ -102,7 +102,9 @@ internal sealed class TrayContext : ApplicationContext
         }) { IsBackground = true, Name = "FRIDAY open-window listener" }.Start();
         _icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) _ = AskAsync(AskKind.Plain); };
         _pet = new PetHost(install, (kind, prefill, target) => _ = AskFromPetAsync(kind, prefill, target),
-            kind => _hotkeys.Labels.TryGetValue(kind, out var l) ? l : null);
+            kind => _hotkeys.Labels.TryGetValue(kind, out var l) ? l : null,
+            (question, target) => _ = AskFromPetAsync(AskKind.Plain, null, target, typed: question),
+            press => _ = PetPressAsync(press));
         UpdateStatus();
         WakeChanged();
         _poll.Tick += (_, _) => { UpdateStatus(); _ = RunDueTasksAsync(); CheckAgentRuns(); };
@@ -371,7 +373,7 @@ internal sealed class TrayContext : ApplicationContext
     /// that was in front when the menu opened) is brought back first, and "Type it" and a screen
     /// ask use it; the taskbar or this app is no such window.
     /// </summary>
-    private async Task AskFromPetAsync(AskKind kind, string? prefill, IntPtr target)
+    private async Task AskFromPetAsync(AskKind kind, string? prefill, IntPtr target, string? typed = null)
     {
         if (target != IntPtr.Zero
             && !string.Equals(Native.ProcessNameOf(target), "friday-tray", StringComparison.OrdinalIgnoreCase)
@@ -381,10 +383,11 @@ internal sealed class TrayContext : ApplicationContext
             Native.RestoreForeground(target);
             await FocusWait.WaitForForegroundAsync(target, Native.GetForegroundWindow);
         }
-        await AskAsync(kind, prefill: prefill);
+        await AskAsync(kind, prefill: prefill, typed: typed);
     }
 
-    private async Task AskAsync(AskKind kind, bool pickArea = false, string? prefill = null)
+    /// <param name="typed">A question already typed (into the pet's box): asked through the rest of this path as the ask box's Send would, without opening the box.</param>
+    private async Task AskAsync(AskKind kind, bool pickArea = false, string? prefill = null, string? typed = null)
     {
         await ReplaceInflightAsync();
         if (_asking)
@@ -482,7 +485,7 @@ internal sealed class TrayContext : ApplicationContext
                     appLine = SourceApp.Line(Native.ProcessNameOf(targetWindow), Native.GetWindowTitle(targetWindow));
             }
 
-            var form = new AskWindow(kind, preview, sensitiveBy, kind switch
+            var form = typed is not null ? null : new AskWindow(kind, preview, sensitiveBy, kind switch
             {
                 AskKind.Plain => offered.Select(s => s.Label).Concat(_log.History()).ToList(),
                 AskKind.Selection => QuickActions.All(_install.Paths.PromptsFile, selected),
@@ -499,10 +502,10 @@ internal sealed class TrayContext : ApplicationContext
                 Suggested = offered.Select(s => s.Label).ToList(),
                 Initial = prefill ?? "",
             };
-            if (form.ShowDialog() != true)
+            if (form is not null && form.ShowDialog() != true)
                 return;
-            var question = form.Question;
-            var attachedFile = form.AttachedFilePath;
+            var question = form?.Question ?? typed!;
+            var attachedFile = form?.AttachedFilePath;
             // A suggestion asks about the window in front, with the usual consent.
             if (kind == AskKind.Plain && attachedFile is null && AppSuggestions.Picked(offered, question) is { } chip)
             {
@@ -510,7 +513,7 @@ internal sealed class TrayContext : ApplicationContext
                 kind = AskKind.Screen;
             }
             _log.Remember(question);
-            if (attachedFile is null && form.AboutWindow)
+            if (attachedFile is null && form?.AboutWindow == true)
                 kind = AskKind.Screen;
 
             // "Rewrite: …" on selected text: the rewrite replaces the selection.
@@ -799,12 +802,7 @@ internal sealed class TrayContext : ApplicationContext
     /// </summary>
     private async Task AskOrTalkAsync()
     {
-        // The key stops FRIDAY talking at once, tap or hold, and ends a wait
-        // for a spoken follow-up or run/cancel (the key is the answer now).
-        if (Speaking.Enabled(_install.Paths))
-            Ctl.StopSaying(_install);
-        try { if (_listener is { HasExited: false } waiting) waiting.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-        await ReplaceInflightAsync();
+        await StopForTheKeyAsync();
         if (_asking || !Listening.Installed(_install.Paths)
             || !AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "hold-to-talk"))
         {
@@ -818,8 +816,60 @@ internal sealed class TrayContext : ApplicationContext
             return;
         }
         var key = _hotkeys.Labels.TryGetValue(AskKind.Plain, out var l) ? l : "the ask key";
+        await TalkAsync(YHeld, CancellationToken.None, key, () => AskAsync(AskKind.Plain));
+    }
+
+    /// <summary>
+    /// A press on the pet (switch: pet-bubble). After the same hold time as Win+Y's hold, and only
+    /// while the button is still down and the pet allows it, it listens through <see cref="TalkAsync"/>,
+    /// the very path Win+Y's hold uses; the pet ends it on release, Esc, private mode, panic, the
+    /// switch going off, the pet hiding, the lock screen, a second press, the tray quitting and the
+    /// time limit. Only a release (or the time limit, as with Win+Y) asks what was said.
+    /// </summary>
+    private async Task PetPressAsync(int press)
+    {
+        await Task.Delay(PetBubble.HoldTime);
+        if (_asking || !_pet.StillPressed(press))
+            return;
+        await StopForTheKeyAsync();
+        // The press may have ended, or an ask begun, while FRIDAY was stopped.
+        if (_asking)
+            return;
+        switch (_pet.TalkStart(press))
+        {
+            case PetTalkStart.NotSetUp:
+                Notify("FRIDAY", Listening.Problem(3, PetBubble.Key)!, ToolTipIcon.Info);
+                return;
+            case PetTalkStart.Go:
+                try { await TalkAsync(_pet.TalkHeld, _pet.TalkDiscard, PetBubble.Key, onTap: null); }
+                finally { _pet.TalkEnded(); }
+                return;
+        }
+    }
+
+    /// <summary>A talk key stops FRIDAY talking at once, tap or hold, and ends a wait for a spoken follow-up or run/cancel (the key is the answer now).</summary>
+    private async Task StopForTheKeyAsync()
+    {
+        if (Speaking.Enabled(_install.Paths))
+            Ctl.StopSaying(_install);
+        try { if (_listener is { HasExited: false } waiting) waiting.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+        await ReplaceInflightAsync();
+    }
+
+    // The `friday-ctl listen hold` running now, if any (the tray quitting ends it).
+    private System.Diagnostics.Process? _talker;
+
+    /// <summary>
+    /// Listens while <paramref name="held"/> says so (polled every 30 ms), then asks what was said.
+    /// If <paramref name="discard"/> is cancelled the listener is killed and nothing is asked. A tap
+    /// that was over almost at once is <paramref name="onTap"/>. The one place `listen hold` starts.
+    /// </summary>
+    private async Task TalkAsync(Func<bool> held, CancellationToken discard, string key, Func<Task>? onTap)
+    {
         string text;
         int code;
+        if (_asking || !held())
+            return;
         _asking = true;
         try
         {
@@ -841,11 +891,18 @@ internal sealed class TrayContext : ApplicationContext
             using var p = System.Diagnostics.Process.Start(psi);
             if (p is null)
                 return;
+            _talker = p;
             var output = p.StandardOutput.ReadToEndAsync();
             _ = p.StandardError.ReadToEndAsync();
             // friday-ctl stops by itself after 30 s.
-            while (YHeld() && !p.HasExited)
+            while (held() && !p.HasExited && !discard.IsCancellationRequested)
                 await Task.Delay(30);
+            if (discard.IsCancellationRequested)
+            {
+                // Thrown away: nothing is transcribed or asked.
+                try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                return;
+            }
             try { p.StandardInput.Close(); } catch (IOException) { }
             _icon.Text = "FRIDAY: working out what you said…";
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
@@ -867,13 +924,15 @@ internal sealed class TrayContext : ApplicationContext
         }
         finally
         {
+            _talker = null;
             _asking = false;
             UpdateStatus();
         }
         // Let go almost at once: that was a tap after all.
         if (code == 5)
         {
-            await AskAsync(AskKind.Plain);
+            if (onTap is not null)
+                await onTap();
             return;
         }
         if (code != 0 || text.Length == 0)
@@ -1827,6 +1886,8 @@ internal sealed class TrayContext : ApplicationContext
 
     protected override void ExitThreadCore()
     {
+        _pet.Shutdown();
+        try { if (_talker is { HasExited: false } talker) talker.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
         _wake?.Cancel();
         _poll.Stop();
         _hotkeys.Dispose();

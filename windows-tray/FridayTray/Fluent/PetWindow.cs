@@ -20,7 +20,10 @@ namespace FridayTray.Fluent;
 /// frames at 8 a second, only while a move is playing; at rest the pet is one
 /// still frame and nothing redraws. A click asks (or, while it holds the
 /// failure mark, opens the why card), a drag moves it, a right click opens
-/// its menu. The host decides what each opens; the window only draws.
+/// its menu. With <c>pet-bubble</c> on, a press that is held is reported to
+/// the host (which decides whether it listens); while it listens the pet is
+/// dimmed, wears a small microphone and cannot be dragged. The host decides
+/// what each opens; the window only draws.
 /// </summary>
 internal sealed class PetWindow : Window
 {
@@ -38,10 +41,20 @@ internal sealed class PetWindow : Window
 
     private readonly Action _click, _menu;
     private readonly Action<double, double> _moved;
-    private readonly System.Windows.Controls.Border _mark;
+    private readonly System.Windows.Controls.Border _sprite, _mark, _mic;
     private PetPose? _pose;
-    private bool _down;
+    private bool _down, _longDone;
+    private int _press;
     private System.Windows.Point _downAt;
+
+    /// <summary>The left button went down on the pet; the number says which press it is.</summary>
+    public event Action<int>? Pressed;
+
+    /// <summary>The left button came up over the pet.</summary>
+    public event Action? Released;
+
+    /// <summary>Listening: no drag, dimmed, with the microphone.</summary>
+    public bool Talking { get; private set; }
 
     public PetWindow(Action click, Action menu, Action<double, double> moved)
     {
@@ -61,9 +74,9 @@ internal sealed class PetWindow : Window
         WindowStartupLocation = WindowStartupLocation.Manual;
         Width = Height = DesktopPet.Size;
 
-        var sprite = new System.Windows.Controls.Border { Background = _brush, Focusable = false };
-        RenderOptions.SetBitmapScalingMode(sprite, BitmapScalingMode.HighQuality);
-        AutomationProperties.SetName(sprite, "FRIDAY pet");
+        _sprite = new System.Windows.Controls.Border { Background = _brush, Focusable = false };
+        RenderOptions.SetBitmapScalingMode(_sprite, BitmapScalingMode.HighQuality);
+        AutomationProperties.SetName(_sprite, "FRIDAY pet");
 
         // The failure mark (switch: pet-ring): a still "!" on the pet's top-left corner, a shape
         // and not colour alone. A click on it is a click on the pet.
@@ -88,15 +101,54 @@ internal sealed class PetWindow : Window
             },
         };
         AutomationProperties.SetName(_mark, PetRing.MarkName);
-        Content = new Grid { Children = { sprite, _mark } };
 
-        MouseLeftButtonDown += (_, e) => { _down = true; _downAt = e.GetPosition(this); };
+        // The listening look (switch: pet-bubble): a small microphone on the top edge, still.
+        _mic = new System.Windows.Controls.Border
+        {
+            Width = 28,
+            Height = 28,
+            CornerRadius = new CornerRadius(14),
+            Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x11, 0x13, 0x18)),
+            BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xD4, 0x2D, 0x51)),
+            BorderThickness = new Thickness(2),
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+            VerticalAlignment = System.Windows.VerticalAlignment.Top,
+            Margin = new Thickness(0, 6, 0, 0),
+            Visibility = Visibility.Collapsed,
+            // The microphone glyph of Segoe MDL2 Assets, a text element so that screen readers and UI Automation see it.
+            Child = new TextBlock
+            {
+                Text = "\uE720",
+                FontFamily = new System.Windows.Media.FontFamily("Segoe MDL2 Assets"),
+                FontSize = 15,
+                Foreground = Brushes.White,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                VerticalAlignment = System.Windows.VerticalAlignment.Center,
+            },
+        };
+        AutomationProperties.SetName(_mic.Child, PetBubble.ListeningName);
+        Content = new Grid { Children = { _sprite, _mark, _mic } };
+
+        MouseLeftButtonDown += (_, e) =>
+        {
+            _down = true;
+            _longDone = false;
+            _downAt = e.GetPosition(this);
+            Pressed?.Invoke(++_press);
+        };
         MouseMove += OnMouseMove;
         MouseLeftButtonUp += (_, _) =>
         {
+            Released?.Invoke();
             if (!_down)
                 return;
             _down = false;
+            // A press that listened is not a click.
+            if (_longDone)
+            {
+                _longDone = false;
+                return;
+            }
             _click();
         };
         MouseLeave += (_, _) => _down = false;
@@ -112,9 +164,26 @@ internal sealed class PetWindow : Window
             Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE) | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOOLWINDOW);
     }
 
+    /// <summary>Is press number <paramref name="press"/> still down on the pet (not let go, not dragged, the pointer not gone)?</summary>
+    public bool StillPressed(int press) => _down && press == _press && Mouse.LeftButton == MouseButtonState.Pressed;
+
+    /// <summary>Is the left button down now, wherever the pointer is (swapped buttons included)?</summary>
+    public static bool ButtonDown() => Mouse.LeftButton == MouseButtonState.Pressed;
+
+    /// <summary>The press became a long one that talks (or says why it cannot): letting go is not a click.</summary>
+    public void LongPress() => _longDone = true;
+
+    /// <summary>Draws or removes the listening look.</summary>
+    public void SetTalking(bool on)
+    {
+        Talking = on;
+        _mic.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        _sprite.Opacity = on ? 0.6 : 1;
+    }
+
     private void OnMouseMove(object sender, MouseEventArgs e)
     {
-        if (!_down || e.LeftButton != MouseButtonState.Pressed)
+        if (!_down || Talking || e.LeftButton != MouseButtonState.Pressed)
             return;
         var d = e.GetPosition(this) - _downAt;
         if (Math.Abs(d.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(d.Y) < SystemParameters.MinimumVerticalDragDistance)

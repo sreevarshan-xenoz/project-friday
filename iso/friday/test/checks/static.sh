@@ -81,6 +81,46 @@ contains "the why card is in --screenshots" "$(cat "$WT/Screenshots.cs")" '"pet-
 contains "the ring is in --screenshots" "$(cat "$WT/Screenshots.cs")" '"pet-ring"'
 if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$WT/Fluent/PetWhyWindow.cs" "$WT/Fluent/PetMenuWindow.cs" "$CORE/PetRing.cs"; then fail "the pet's cards or rules add a timer or polling loop"; else pass "the pet's cards and rules add no timer or loop"; fi
 
+echo "the Windows pet's typed box and hold-to-talk (switch pet-bubble)"
+contains "the switch is the Linux one: pet-bubble, off until its flag file exists" "$(cat "$CORE/PetBubble.cs")" 'public const string SwitchName = "pet-bubble";'
+contains "pet-bubble is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("pet-bubble",'
+contains "Settings can turn pet-bubble on (an opt-in switch)" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" 'or PetBubble.SwitchName'
+for line in 'Ask FRIDAY…' 'Ask FRIDAY' 'Listening'; do
+  contains "the Windows pet says '$line' as FRIDAY Shell does" "$(cat "$CORE/PetBubble.cs")" "\"$line\""
+  contains "FRIDAY Shell's pet says '$line' too" "$(cat "$REPO_ROOT/packaging/linux/friday-link/PetAskBox.qml")" "\"$line\""
+done
+contains "a long press waits the hold on Win+Y (0.4 s), the pet's Linux press" "$(cat "$CORE/PetBubble.cs")" 'public static TimeSpan HoldTime => Listening.HoldDelay;'
+contains "the hold time is FRIDAY Shell's 400 ms" "$(cat "$REPO_ROOT/packaging/linux/shell/desktop/Pet.qml")" 'interval: pet.bubbleOn ? 400 : 600'
+# The ask routes: a click, a Retry, the ring's two lines and the typed box: five, each a click or an Enter.
+n=$(grep -E '\b_(ask|send)\(' "$WT/PetHost.cs" | grep -vcE '^ *//' || true)
+[[ "$n" == 5 ]] && pass "an ask starts in five places only on the Windows pet, each a click or an Enter: the pet click, Retry, the ring's two lines and the typed box ($n)" || fail "an unexpected ask route in PetHost.cs ($n)"
+contains "Enter asks through the ask box's own path (AskAsync's typed question)" "$(sed -n '/private async Task AskFromPetAsync/,/^    }/p' "$WT/TrayContext.cs")" 'AskAsync(kind, prefill: prefill, typed: typed)'
+contains "an empty box sends nothing" "$(cat "$WT/Fluent/PetAskWindow.cs")" 'PetBubble.Question(_input.Text) is not { } question'
+contains "the box closes on Esc, a click away and the corner button (CardWindow's Esc, Deactivated)" "$(cat "$WT/Fluent/PetAskWindow.cs")" 'Deactivated += (_, _) => { if (!closing) Close(); };'
+contains "the pet's window still never takes focus (the box is its own window)" "$(cat "$WT/Fluent/PetWindow.cs")" 'Native.WS_EX_NOACTIVATE'
+# The listening is Win+Y's: one place starts `friday-ctl listen hold`, and both holds go through it.
+[[ "$(grep -c 'psi.ArgumentList.Add("hold")' "$WT/TrayContext.cs")" == 1 ]] && pass "friday-ctl listen hold starts in one place only (TalkAsync)" || fail "friday-ctl listen hold starts in more than one place"
+contains "Win+Y's hold goes through TalkAsync" "$(sed -n '/private async Task AskOrTalkAsync/,/^    }/p' "$WT/TrayContext.cs")" 'TalkAsync(YHeld,'
+contains "the pet's hold goes through TalkAsync" "$(sed -n '/private async Task PetPressAsync/,/^    }/p' "$WT/TrayContext.cs")" 'TalkAsync(_pet.TalkHeld, _pet.TalkDiscard,'
+contains "a thrown-away talk kills the listener and asks nothing" "$(sed -n '/private async Task TalkAsync/,/^    }/p' "$WT/TrayContext.cs")" 'if (discard.IsCancellationRequested)'
+contains "the pet is told when the tray quits and the listener is killed" "$(sed -n '/protected override void ExitThreadCore/,/^    }/p' "$WT/TrayContext.cs")" '_pet.Shutdown();'
+contains "the listener is killed on quit too" "$(sed -n '/protected override void ExitThreadCore/,/^    }/p' "$WT/TrayContext.cs")" 'talker.Kill(entireProcessTree: true)'
+for end in Release Timeout Escape Private Panic SwitchOff Hidden Locked TrayExit SecondPress; do
+  contains "a talk can end by $end" "$(cat "$CORE/PetBubble.cs")" "$end"
+done
+contains "the pet's hold watches the button and Esc on every turn of the tray's hold loop" "$(sed -n '/public bool TalkHeld/,/^    }/p' "$WT/PetHost.cs")" 'PetWindow.ButtonDown(), (Native.GetAsyncKeyState(0x1B)'
+contains "the hold looks at private mode, panic and the switches while it runs" "$(sed -n '/public bool TalkHeld/,/^    }/p' "$WT/PetHost.cs")" 'PetBubble.Blocker('
+contains "the pet's status tick ends a hold when the pet hides or a switch goes" "$(sed -n '/private void Apply/,/^    }/p' "$WT/PetHost.cs")" 'EndHold(blocked)'
+contains "closing the pet window (switch off, tray) ends a hold" "$(sed -n '/private void Close()/,/^    }/p' "$WT/PetHost.cs")" 'EndHold(PetHoldEnd.SwitchOff)'
+contains "the lock screen hides the pet and so ends a hold (the same Apply)" "$(sed -n '/private void OnSession/,/^    }/p' "$WT/PetHost.cs")" 'Apply()'
+contains "a second press ends a hold" "$(sed -n '/private void Pressed/,/^    }/p' "$WT/PetHost.cs")" 'EndHold(PetHoldEnd.SecondPress)'
+contains "letting go over the pet ends a hold at once" "$(cat "$WT/PetHost.cs")" '_window.Released += () => EndHold(PetHoldEnd.Release);'
+contains "private mode and panic refuse to start a talk" "$(sed -n '/public PetTalkStart TalkStart/,/^    }/p' "$WT/PetHost.cs")" 'PetBubble.Blocker('
+contains "a talk is not started without the switch, hold-to-talk and voice set up (the gate)" "$(sed -n '/public PetTalkStart TalkStart/,/^    }/p' "$WT/PetHost.cs")" 'PetBubble.Gate(bubble, AppSettings.FeatureOn(env, "hold-to-talk"), Listening.Installed('
+contains "the listening pet is in --screenshots" "$(cat "$WT/Screenshots.cs")" '"pet-listening"'
+contains "the typed box is in --screenshots" "$(cat "$WT/Screenshots.cs")" '"pet-bubble"'
+if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$WT/Fluent/PetAskWindow.cs" "$CORE/PetBubble.cs"; then fail "the pet's typed box or hold rules add a timer or polling loop"; else pass "the pet's typed box and hold rules add no timer or loop (the tray's own hold loop does the waiting)"; fi
+
 echo "FRIDAY Shell text size goes through Theme"
 for f in desktop/Pet.qml desktop/WallpaperFade.qml components/Aura.qml; do
   if grep -nE 'duration: *[0-9]+ *[;}]|duration: *[0-9]+$' "$REPO_ROOT/packaging/linux/shell/$f" >/dev/null; then fail "$f has a bare numeric duration (use Theme.fast/medium/slow or N * Theme.speedScale)"; else pass "$f has no bare numeric duration"; fi
