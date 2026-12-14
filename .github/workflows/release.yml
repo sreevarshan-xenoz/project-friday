@@ -431,3 +431,18 @@ jobs:
           new=$(cd pacman-repo && ls friday-git-*.pkg.tar.zst friday-git-*.pkg.tar.zst.sig friday-mobile-*.pkg.tar.zst friday-mobile-*.pkg.tar.zst.sig)
           gh release view pacman --repo "$repo" --json assets -q '.assets[].name' | grep -E '^(friday-git|friday-mobile|pocketdesk)-' | grep -vxF "$new" \
             | while read -r old; do gh release delete-asset pacman "$old" --repo "$repo" -y; done
+
+  # Sends the public MSI, tarball and package to VirusTotal and adds the report
+  # links to the release notes (virustotal.yml). Only after a real publish; it
+  # skips without the VT_API_KEY secret and never fails or delays the release.
+  virustotal:
+    name: VirusTotal scan
+    needs: [version, release]
+    if: always() && needs.version.outputs.publish == 'true' && needs.release.result == 'success'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/virustotal.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+    secrets:
+      VT_API_KEY: ${{ secrets.VT_API_KEY }}

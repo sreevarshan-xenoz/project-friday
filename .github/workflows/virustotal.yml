@@ -1,0 +1,92 @@
+name: VirusTotal
+
+# Sends the public files of a published release (the Windows MSI, the Linux
+# tarball and the Arch package; not the ISO, which is too big for the free
+# API's upload limit) to VirusTotal and writes the links to the reports at the
+# end of the release notes, after the <!-- virustotal --> mark. A second run
+# replaces that part instead of adding another.
+#
+# release.yml calls this after it publishes; run it by hand (Actions, "Run
+# workflow", with the tag) for an older release. It needs the repository
+# secret VT_API_KEY (a VirusTotal account's API key; the free one allows 4
+# requests a minute). Without it the run skips with a notice. It never fails
+# or delays a release: both jobs are continue-on-error and the scan stops
+# after 18 minutes. Only the release's public files leave the runner.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    secrets:
+      VT_API_KEY:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, for example v0.28.0"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Scan on VirusTotal
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 25
+    outputs:
+      report: ${{ steps.scan.outputs.report }}
+    env:
+      VT_API_KEY: ${{ secrets.VT_API_KEY }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Skip without a key
+        if: env.VT_API_KEY == ''
+        run: |
+          echo "::notice::VT_API_KEY is not set, so the release was not sent to VirusTotal"
+          echo "VirusTotal scan skipped: the repository secret VT_API_KEY is not set." >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@v4
+        if: env.VT_API_KEY != ''
+        with:
+          sparse-checkout: .github/scripts
+      - name: Download the public release files
+        if: env.VT_API_KEY != ''
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::not a release tag: $TAG"; exit 1; }
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir vt \
+            --pattern 'FRIDAY-*.msi' --pattern 'friday-linux-x86_64-*.tar.gz' --pattern 'friday-git-*.pkg.tar.zst'
+          ls -l vt
+      - name: Look up, upload and wait
+        id: scan
+        if: env.VT_API_KEY != ''
+        run: python3 .github/scripts/virustotal.py scan vt >>"$GITHUB_OUTPUT"
+
+  notes:
+    name: Add the reports to the release notes
+    needs: scan
+    if: needs.scan.outputs.report != ''
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      REPORT: ${{ needs.scan.outputs.report }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - name: Replace the scan part of the notes
+        run: |
+          printf '%s' "$REPORT" >report.json
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body >body.md
+          python3 .github/scripts/virustotal.py notes body.md report.json >notes.md
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+          { echo "### VirusTotal"; echo; sed -n '/^- /p' notes.md; } >>"$GITHUB_STEP_SUMMARY"
