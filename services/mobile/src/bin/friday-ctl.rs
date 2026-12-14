@@ -1581,100 +1581,85 @@ fn docs(args: &[String]) -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
-/// `friday-ctl show [--exact <name>] <what>`: where that control is in the
-/// focused window, as JSON for `friday show`: `{"found": true, "name", "x",
-/// "y", "width", "height"}` in screen pixels, or `{"found": false, "app",
-/// "controls": [names]}` for the model to pick from, or `{"found": false,
-/// "error"}`.
-#[cfg(target_os = "linux")]
-async fn show(args: &[String]) -> std::process::ExitCode {
-    use friday_actions::{ActionAdapter, ActionRequest, UiAdapter};
-    use friday_mobile::show_me::{self, Control};
-    let say = |v: serde_json::Value| {
-        println!("{v}");
-        std::process::ExitCode::SUCCESS
-    };
-    let (exact, words) = match args {
-        [flag, name, rest @ ..] if flag == "--exact" => (Some(name.as_str()), rest),
-        _ => (None, args),
-    };
-    let question = words.join(" ");
-    let win: serde_json::Value = std::process::Command::new("hyprctl")
-        .args(["activewindow", "-j"])
-        .output()
-        .ok()
-        .and_then(|o| serde_json::from_slice(&o.stdout).ok())
-        .unwrap_or_default();
-    let (Some(pid), Some(wx), Some(wy)) = (
-        win["pid"].as_u64(),
-        win["at"][0].as_i64(),
-        win["at"][1].as_i64(),
-    ) else {
-        return say(
-            serde_json::json!({ "found": false, "error": "no window has focus (Hyprland)" }),
-        );
-    };
-    let ui = UiAdapter::new();
-    // One process can register more than one app (a Qt app loading a GTK
-    // theme plugin does): the first of them with controls to show.
-    let mut found_app = None;
-    let mut controls: Vec<Control> = Vec::new();
-    for app in ui.apps_for_pid(pid as u32).await {
-        let listed = ui
-            .execute(ActionRequest::new(
-                "ui",
-                "controls",
-                serde_json::json!({ "app": app.id }),
-            ))
-            .await;
-        controls = serde_json::from_value(listed.output).unwrap_or_default();
-        if !controls.is_empty() {
-            found_app = Some(app);
-            break;
-        }
-    }
-    let Some(app) = found_app else {
-        return say(serde_json::json!({
-            "found": false,
-            "error": format!("FRIDAY can't see inside {}", win["class"].as_str().unwrap_or("this app")),
-        }));
-    };
-    let found = match exact {
-        Some(name) => show_me::named(name, &controls),
-        None => show_me::pick(&question, &controls),
-    };
-    let Some(control) = found else {
-        let names = show_me::names_for_model(&controls);
-        return say(serde_json::json!({ "found": false, "app": app.name, "controls": names }));
-    };
-    let at = ui
-        .execute(ActionRequest::new(
-            "ui",
-            "locate",
-            serde_json::json!({ "app": app.id, "path": control.path }),
-        ))
-        .await;
-    if !at.success {
-        return say(serde_json::json!({ "found": false, "error": at.error }));
-    }
-    let o = &at.output;
-    say(serde_json::json!({
-        "found": true,
-        "name": control.name,
-        "x": wx + o["x"].as_i64().unwrap_or(0),
-        "y": wy + o["y"].as_i64().unwrap_or(0),
-        "width": o["width"],
-        "height": o["height"],
-    }))
+/// `where`'s arguments: whether `--json` was given, and the words of what to find.
+fn where_args(args: &[String]) -> (bool, String) {
+    let json = args.iter().any(|a| a == "--json");
+    let words: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
+        .filter(|a| *a != "--json")
+        .collect();
+    (json, words.join(" "))
 }
 
-#[cfg(not(target_os = "linux"))]
-async fn show(_args: &[String]) -> std::process::ExitCode {
-    println!(
-        "{}",
-        serde_json::json!({ "found": false, "error": "not on this system yet" })
-    );
-    std::process::ExitCode::SUCCESS
+/// `friday-ctl where [--json] <what>` (also `show`): where that control is in
+/// the window in front, asked of the daemon (`ui.where`: it reads control names
+/// only, asks the model only when the words don't settle it, and the model
+/// answers with an id, never a place). With `--json` the daemon's answer is
+/// printed whole: `{"found": true, "id", "name", "reason", "bounds": {"x", "y",
+/// "width", "height"}}` or `{"found": false, "reason"}`. Exit 0 when found.
+async fn where_cmd(args: &[String]) -> std::process::ExitCode {
+    let (json, query) = where_args(args);
+    if query.trim().is_empty() {
+        eprintln!("usage: friday-ctl where [--json] <what>");
+        return std::process::ExitCode::from(2);
+    }
+    let fail = |reason: &str| {
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({ "found": false, "reason": reason })
+            );
+        } else {
+            eprintln!("{reason}");
+        }
+        std::process::ExitCode::FAILURE
+    };
+    let state_path = std::env::var("FRIDAY_STATE_FILE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| ShellState::default_path());
+    let addr = std::env::var("FRIDAY_CTL_ADDR")
+        .ok()
+        .or_else(|| read_listen(&state_path))
+        .unwrap_or_else(|| "127.0.0.1:18432".to_string());
+    let token = std::env::var("FRIDAY_CTL_TOKEN")
+        .ok()
+        .filter(|t| !t.is_empty())
+        .or_else(|| read_token(&state_path));
+    let Some(token) = token else {
+        return fail("FRIDAY isn't running (try: friday doctor).");
+    };
+    // Pressing the ask key or typing this command is the go-ahead for this one look.
+    let params = serde_json::json!({ "token": token, "query": query, "consent": true });
+    match exchange(
+        &addr,
+        friday_mobile::method::UI_WHERE,
+        params,
+        Duration::from_secs(60),
+        false,
+    )
+    .await
+    {
+        Ok((true, result)) => {
+            if json {
+                println!("{result}");
+            } else {
+                let name = result["name"].as_str().unwrap_or("");
+                match result["reason"].as_str().filter(|r| !r.is_empty()) {
+                    Some(why) => println!("{name}: {why}"),
+                    None => println!("{name}"),
+                }
+            }
+            std::process::ExitCode::SUCCESS
+        }
+        Ok((false, result)) => fail(
+            result["reason"]
+                .as_str()
+                .or_else(|| result["error"].as_str())
+                .unwrap_or("FRIDAY couldn't find that."),
+        ),
+        Err(e) => fail(&e),
+    }
 }
 
 fn say(args: &[String]) -> std::process::ExitCode {
@@ -2070,12 +2055,16 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("local-ai") {
         return local_ai(&raw[1..]);
     }
-    // `docs ... -`, `show ... -` and `browser find -`: the question comes on
+    // `docs ... -`, `show ... -`, `where ... -` and `browser find -`: the question comes on
     // stdin, so it isn't on the command line for every program to read.
     let mut raw = raw;
     let browser_find = raw.first().map(String::as_str) == Some("browser")
         && raw.get(1).map(String::as_str) == Some("find");
-    if (browser_find || matches!(raw.first().map(String::as_str), Some("docs" | "show")))
+    if (browser_find
+        || matches!(
+            raw.first().map(String::as_str),
+            Some("docs" | "show" | "where")
+        ))
         && raw.last().map(String::as_str) == Some("-")
     {
         let mut text = String::new();
@@ -2220,8 +2209,8 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("day") {
         return day(&raw[1..], &friday_intelligence::default_state_dir());
     }
-    if raw.first().map(String::as_str) == Some("show") {
-        return show(&raw[1..]).await;
+    if matches!(raw.first().map(String::as_str), Some("show" | "where")) {
+        return where_cmd(&raw[1..]).await;
     }
     if raw.first().map(String::as_str) == Some("agent-hook") {
         return agent_hook(&raw[1..]);
@@ -7338,6 +7327,24 @@ fn spending_cmd(args: &[String]) -> std::process::ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn where_takes_json_anywhere_and_the_rest_is_the_question() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            super::where_args(&a(&["--json", "output", "devices"])),
+            (true, "output devices".to_string())
+        );
+        assert_eq!(
+            super::where_args(&a(&["where's", "save", "--json"])),
+            (true, "where's save".to_string())
+        );
+        assert_eq!(
+            super::where_args(&a(&["dark mode"])),
+            (false, "dark mode".to_string())
+        );
+        assert_eq!(super::where_args(&a(&[])), (false, String::new()));
+    }
+
     #[test]
     fn host_session_is_the_env_value_else_the_account_sid_else_default() {
         let mut env = std::collections::HashMap::new();
