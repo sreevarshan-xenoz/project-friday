@@ -190,7 +190,7 @@ if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$LP" "$WT/PetHost.cs" "$
 contains "calm is hidden-or-not plus card, listening and drag" "$(cat "$LP")" 'DesktopPet.Visible(s) && !cardOpen && !listening && !dragging'
 contains "the host asks calm with the open cards, the hold and the drag" "$(sed -n '/private void Live/,/^    }/p' "$WT/PetHost.cs")" 'PetLiving.Calm(around, CardOpen, _hold.Active, _window!.Dragging)'
 contains "a hidden pet (private mode, panic, full screen, locked, sent away) stops its move" "$(sed -n '/private void Apply/,/^    }/p' "$WT/PetHost.cs")" '_life.End();'
-[[ "$(grep -c 'HoldStill();' "$WT/PetHost.cs")" == 7 ]] && pass "the typed box, the why card, the ring, a listening, a held approval and its card and a drop's card each hold the pet still (7 places)" || fail "HoldStill is not called by the box, the card, the ring, the listening, a held approval and its card and a drop's card"
+[[ "$(grep -c 'HoldStill();' "$WT/PetHost.cs")" == 8 ]] && pass "the typed box, the why card, the ring, a listening, a held approval and its card, a drop's card and the den each hold the pet still (8 places)" || fail "HoldStill is not called by the box, the card, the ring, the listening, a held approval and its card, a drop's card and the den"
 contains "a drag stops the move first" "$(cat "$WT/PetHost.cs")" '_window.DragStarted += _life.End;'
 contains "the window stops its move before a drag (the pet never moves while it is dragged)" "$(cat "$WT/Fluent/PetWindow.cs")" 'DragStarted?.Invoke();
         StopMoving();'
@@ -336,7 +336,7 @@ contains "a new ask takes the parcel" "$(sed -n '/public void Asking/,/^    }/p'
 contains "the parcel opens the last answer, as the tray menu's Last answer does" "$(cat "$WT/TrayContext.cs")" '() => Open(_install.Paths.LastAnswerFile));'
 contains "a click on the parcel is not a click on the pet" "$(cat "$PW")" '_parcel.MouseLeftButtonDown += (_, e) => e.Handled = true;'
 if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$PD" "$PP" "$PDW" "$PH" "$PW"; then fail "the drop or the progress adds a timer or polling loop"; else pass "the drop and the progress add no timer or loop (the tray's status tick does the rest)"; fi
-[[ "$(grep -c 'BeginAnimation(' "$PW")" == 11 ]] && pass "the pet window's animations are the old 8 and the poke's 3 (clear x, clear y, play one); the pips, the parcel and the badge are still" || fail "the pet window's animation count changed"
+[[ "$(grep -c 'BeginAnimation(' "$PW")" == 14 ]] && pass "the pet window's animations are the old 8, the poke's 3 (clear x, clear y, play one) and the egg's 3 (rock, hatch, let go); the pips, the parcel and the badge are still" || fail "the pet window's animation count changed"
 [[ -z "$(git -C "$REPO_ROOT" ls-files -o --exclude-standard windows-tray/FridayTray/Fluent | grep -E '\.(png|jpg|ico|bmp)$')" ]] && pass "no new picture was added for the pips, the parcel or the card (shapes only)" || fail "a new picture was added"
 for w in 'files dropped on the pet, progress pips'; do
   if grep -qF -- "$w" "$REPO_ROOT/docs/USING.md"; then fail "docs/USING.md still says the Windows pet lacks it ('$w')"; else pass "docs/USING.md no longer says '$w'"; fi
@@ -387,7 +387,7 @@ contains "and so does the Windows ring" "$(cat "$PPK")" 'Hint = "friday-ctl pet 
 # The rules: the agent lines need only pet-agents; the engine's lines need pet-speech; both respect the pet's etiquette.
 contains "an agent line is shown only with pet-agents" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'agentsOn ? line : null'
 contains "the engine's line needs pet-speech" "$(sed -n '/private void Speak(/,/^    }/p' "$PH")" 'if (PetSpeech.IsOn(env))'
-contains "no line from the engine for a pet that is not Cookie or an egg" "$(sed -n '/private async Task RunLifeAsync/,/^    }/p' "$PH")" 'if (!_life.Plain && PetSpeech.Clean(answer.Line) is { } engineLine)'
+contains "a line the engine gives is taken for the pet that is out, whichever it is (an egg gets none from the engine, and the engine's budget is not spent on a line nobody sees)" "$(sed -n '/private async Task RunLifeAsync/,/^    }/p' "$PH")" 'if (PetSpeech.Clean(answer.Line) is { } engineLine)'
 contains "a line is shown only when the pet may speak (private mode, panic, full screen, lock, a card, listening, dragging)" "$(sed -n '/private void Speak(/,/^    }/p' "$PH")" 'PetSpeech.May(around, privatePose, CardOpen || holding, _hold.Active, _window.Dragging)'
 contains "the rule has the pet's own visibility in it (private mode, panic, full screen, locked, sent away)" "$(cat "$PSP")" 'DesktopPet.Visible(s) && !privatePose'
 contains "a line the rules do not allow is dropped, not kept" "$(cat "$PSP")" 'if (!may || PetSpeech.Clean(line) is not { } text)'
@@ -429,9 +429,9 @@ contains "the friday CLI lists the same six" "$(cat "$LNX")" 'pets="cookie ferro
 contains "Shell's Control drawer offers off and then the pets" "$(cat "$REPO_ROOT/packaging/linux/shell/drawers/ControlDrawer.qml")" 'model: ["off"].concat(Config.pets)'
 contains "Settings (Appearance) offers the same row" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" 'foreach (var p in PetChoice.Choices)'
 contains "a pick is kept in friday.env like the palette" "$(cat "$PCH")" 'EnvFile.WithSetting(existing, EnvKey,'
-contains "the pet is picked from the env on every tick (Apply)" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'var species = PetChoice.Pick(env);'
+contains "the pet is picked from the env on every tick (Apply), and the engine's family may decide (PetFamily.Species)" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'var pick = PetChoice.Pick(env);'
 contains "another pet (or Off) closes and reopens the window with that pet's sheets" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" '_window.Species != species'
-contains "only Cookie lives (Shell: species === \"cookie\")" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'var lively = PetChoice.CanLive(species) && PetLiving.IsOn('
+contains "only Cookie lives, and not as an egg (Shell: species === \"cookie\")" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'var lively = engineOn && PetChoice.CanLive(species) && !showEgg;'
 contains "Shell's living pet is Cookie's alone" "$(cat "$PETQ")" 'lively: lives && Config.petLiving && !custom && species === "cookie"'
 contains "the window reads the sheet from the pet's own folder" "$(cat "$PW")" 'new Uri(PetChoice.Resource(Species, name))'
 contains "the private pose uses the pet's own closed frame" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'PetEtiquette.Look(_life.Baby, _life.FacingLeft, species)'
@@ -481,7 +481,7 @@ contains "closing the pet stops listening" "$(sed -n '/    private void Close()/
 contains "a battery level changing is not a reaction (only the charger's own change)" "$(sed -n '/private void OnPower/,/^    }/p' "$PH")" 'if (e.Mode != PowerModes.StatusChange)'
 contains "a reaction is taken through the rules and the cooldown, in one place" "$(sed -n '/private void React(PetReaction reaction)/,/^    }/p' "$PH")" 'if (_reactor.Take(reaction, on, may, DateTime.UtcNow)'
 contains "the rules are the pet's own calm (private mode, panic, full screen, locked, sent away, a card, listening, dragging) and more" "$(cat "$PRE")" 'PetLiving.Calm(s, cardOpen, listening, dragging) && !holding && !privatePose && !busy && !egg && motion'
-contains "the host asks them with the open cards, the hold, the drag, the held approval, the private pose and what is playing" "$(sed -n '/private (bool On, bool May, bool Motion) Reactable()/,/^    }/p' "$PH")" 'PetReactions.May(around, CardOpen, _hold.Active, _window!.Dragging, _holding, _privPose, busy, _life.Egg, motion)'
+contains "the host asks them with the open cards, the hold, the drag, the held approval, the private pose and what is playing" "$(sed -n '/private (bool On, bool May, bool Motion) Reactable()/,/^    }/p' "$PH")" 'PetReactions.May(around, CardOpen, _hold.Active, _window!.Dragging, _holding, _privPose, busy, _eggShown, motion)'
 contains "a return is taken through its own rules in one place and draws through Apply" "$(sed -n '/private void ReactBack()/,/^    }/p' "$PH")" 'if (_reactor.TakeBack(on, may, DateTime.UtcNow) && _life.React(PetReaction.Hop, motion))'
 contains "FRIDAY Material's pet hops on the return too" "$(cat "$REPO_ROOT/packaging/linux/material/quickshell/modules/friday/FridayPet.qml")" 'if (Network.wifi || Network.ethernet) pet.reactBack();'
 contains "a reaction that plays draws through the tick's Apply" "$(sed -n '/private void React(PetReaction reaction)/,/^    }/p' "$PH")" 'Apply();'
@@ -496,6 +496,87 @@ if grep -qE 'Ctl\.|_ask\(|_send\(|Process\.Start|HttpClient|WebRequest' <(sed -n
 for w in 'other pets and the Material and Pop looks' 'a charger or network reaction (`pet-reactions`)' 'the charger and network reactions (`pet-reactions`, `pet-eggs`)'; do
   if grep -qF -- "$w" "$REPO_ROOT/docs/USING.md"; then fail "docs/USING.md still says the Windows pet lacks it ('$w')"; else pass "docs/USING.md no longer says '$w'"; fi
 done
+
+echo "the Windows pet has eggs, hatching and a den (switches pet-life, pet-eggs)"
+PF="$CORE/PetFamily.cs"
+DENW="$WT/Fluent/PetDenWindow.cs"
+PW_EGG="$(sed -n '/_egg = new System.Windows.Controls.Border/,/^        };/p' "$PW")"
+for sw in pet-life pet-eggs; do
+  [[ -n "$(grep "^$sw|" "$LNX")" && "$(grep "^$sw|" "$LNX")" != *'Off by default.'* ]] && pass "Linux's catalogue has $sw, on by default (so on Windows it is on unless switched off)" || fail "$sw changed its default on Linux"
+  contains "$sw is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" "(\"$sw\","
+  contains "Quiet preset turns $sw off, as Linux's list does" "$(cat "$CORE/QuietPreset.cs")" "\"$sw\","
+  contains "Linux's quiet list has $sw" "$(grep '^FRIDAY_QUIET_OFF=' "$LNX")" "$sw"
+done
+contains "the switch is the Linux one: pet-eggs" "$(cat "$PF")" 'public const string EggsSwitch = "pet-eggs";'
+contains "the engine's family wins over Settings' pick, as in Shell" "$(cat "$PF")" 'engineOn && engine is { Off: false } && PetChoice.Pets.Contains(engine.Active) ? engine.Active'
+contains "Shell: the engine's pet when the pet lives, else shell.json's pick" "$(cat "$PETQ")" 'species: custom ? Config.pet : (lives && lifeSpecies !== "" ? lifeSpecies : Config.pet)'
+contains "the host picks the pet through the family on every tick" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'var species = PetFamily.Species(pick, _family, engineOn);'
+# The egg: Shell's drawing and rocking, and no picture of its own.
+contains "Shell's egg is 46 by 60 and fully rounded" "$(sed -n '/An egg until it hatches/,/id: eggShape/p' "$PETQ")" 'radius: 23'
+contains "and the Windows egg is 46 by 60, fully rounded (23)" "$PW_EGG" 'Width = 46,'
+contains "the Windows egg's corners" "$PW_EGG" 'CornerRadius = new CornerRadius(23),'
+contains "Shell's egg is the accent at 0.85" "$(cat "$PETQ")" 'opacity: 0.85'
+contains "and the Windows egg is too" "$PW_EGG" 'Opacity = 0.85,'
+contains "Shell's egg sits 10 px above the pet's foot" "$(cat "$PETQ")" 'bottomMargin: 10'
+contains "and the Windows egg too" "$(cat "$PW")" 'Canvas.SetTop(_eggHost, DesktopPet.Size - 10 - 60);'
+contains "Shell warms the egg's edge over 259200 s (three days), at most 0.7" "$(cat "$PETQ")" 'Math.min(0.7, 1 - (pet.hatchAt - Date.now() / 1000) / 259200)'
+contains "and so does the Windows warmth" "$(cat "$PF")" 'Math.Clamp(1 - (hatchAt - nowUnix) / HatchSeconds, 0, 0.7)'
+contains "and the engine's egg takes three days" "$(cat "$REPO_ROOT/services/mobile/src/pet_life.rs")" 'const HATCH_SECS: i64 = 3 * 86_400;'
+contains "Shell's egg rocks -5, 5, 0 in 90 ms steps" "$(sed -n '/id: eggSway/,/^    }/p' "$PETQ")" 'NumberAnimation { to: -5; duration: 90 * Theme.speedScale }'
+contains "and the Windows egg rocks 5 degrees in 90 ms steps" "$(cat "$PF")" 'public const int RockStepMs = 90, HoldMs = 2500;'
+contains "Shell holds the hatching for 2.5 s" "$(sed -n '/id: hatchBeat/,/^  }/p' "$PETQ")" 'interval: 2500'
+contains "the hatching is one window animation: it rocks, holds, then says done" "$(sed -n '/public void Hatch(Action done)/,/^    }/p' "$PW")" '_eggTilt.BeginAnimation(RotateTransform.AngleProperty, move);'
+contains "an egg rocks when it is clicked, as in Shell (and the click goes on)" "$(sed -n '/private void OnClick/,/^    }/p' "$PH")" '_window?.Wobble();'
+contains "Shell rocks the egg on a click" "$(cat "$PETQ")" 'if (pet.egg) eggSway.start();'
+contains "the egg is not drawn as a sprite (so the rest of the window is still click-through)" "$(sed -n '/public void SetEgg/,/^    }/p' "$PW")" '_sprite.Visibility = on ? Visibility.Collapsed : Visibility.Visible;'
+contains "an egg draws no pose and plays no reaction" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'an egg shows nothing but the egg: no pose, no reaction'
+contains "a reaction waits while the egg shows" "$(sed -n '/private (bool On, bool May, bool Motion) Reactable()/,/^    }/p' "$PH")" '_eggShown'
+contains "the private pose dims the egg" "$(sed -n '/public void SetPrivate/,/^    }/p' "$PW")" '_eggHost.Opacity = 0.55;'
+# The hatching and the first word.
+contains "Shell's debut words" "$(cat "$PETQ")" 'cookie: "…oh. hello.", ferro: "online.", iris: "so bright!", bolt: "ready!", kiri: "mm. hi.", nox: "…too bright."'
+for pair in 'cookie@@"cookie" => "…oh. hello."' 'ferro@@"ferro" => "online."' 'iris@@"iris" => "so bright!"' 'bolt@@"bolt" => "ready!"' 'kiri@@"kiri" => "mm. hi."' 'nox@@"nox" => "…too bright."'; do
+  contains "the Windows pet says ${pair%%@@*}'s first word as Shell does" "$(cat "$PF")" "${pair##*@@}"
+done
+contains "Shell notices a hatching from the engine's answer (hatched is the active pet)" "$(cat "$PETQ")" 'if (j.hatched && j.hatched === j.active)'
+contains "the Windows host notices it from the same answer, once" "$(sed -n '/private async Task RunLifeAsync/,/^    }/p' "$PH")" 'var hatched = _hatch.Observe(answer);'
+contains "a hatching plays only while the pet is on screen and not in its private pose" "$(sed -n '/private async Task RunLifeAsync/,/^    }/p' "$PH")" 'if (hatched is not null && _window.IsVisible && !_privPose)'
+contains "the first word is a bubble through the same quiet rules, never spoken aloud" "$(sed -n '/private void Speak(/,/^    }/p' "$PH")" 'PetFamily.DebutLine(first, PetSpeech.IsOn(env), may)'
+contains "a pet that hides while it hatches gets no first word" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" '_debut = "";'
+if grep -qE 'Ctl\.Say|Speak\(|ReadAloud|\.Say\(' <(sed -n '/private void StartHatch/,/private void ToggleDen/p' "$PH" | grep -v '^ *//' | grep -v '^ *///'); then fail "the hatching speaks aloud"; else pass "the hatching never speaks aloud (it is a bubble)"; fi
+contains "the family is asked on the same two occasions as the living pet (every half hour, back from away)" "$(sed -n '/private void AskFamily/,/^    }/p' "$PH")" 'PetLiving.WakeEvery'
+contains "the engine is the living pet's gate: pet-living and pet-life (no new switch to poll on)" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'var engineOn = PetLiving.IsOn(env, File.Exists(PetLiving.FlagFile(paths)));'
+# The den.
+contains "Shell opens the den with a middle click" "$(cat "$PETQ")" 'if (m.button === Qt.MiddleButton) { pet.toggleDen(); return; }'
+contains "so does the Windows pet" "$(cat "$PW")" 'e.ChangedButton == MouseButton.Middle'
+contains "the host opens the den from it" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" '_window.MiddleClicked += ToggleDen;'
+contains "the den is the engine's: pet den, pet switch and pet egg" "$(cat "$PH" "$PF")" '["pet", "den"]'
+contains "Shell asks pet den" "$(cat "$PETQ")" 'command: ["friday-ctl", "pet", "den"]'
+contains "Shell brings a pet out with pet switch" "$(cat "$PETQ")" '["friday-ctl", "pet", "switch", slot.modelData.species]'
+contains "and the Windows den runs pet switch" "$(cat "$PF")" 'SwitchArgs(string species) => ["pet", "switch", species]'
+contains "Shell's egg buttons are pet egg out|later and turn" "$(cat "$PETQ")" '["friday-ctl", "pet", "egg", slot.modelData.dormant ? "out" : "later", slot.modelData.species]'
+contains "and the Windows egg commands are the same words" "$(cat "$PF")" 'PetEggAct.Out => "out", PetEggAct.Turn => "turn", _ => "later"'
+contains "Shell's den captions" "$(cat "$PETQ")" 'text: slot.modelData.egg ? "egg" : slot.modelData.species + (slot.modelData.active ? " •" : "")'
+contains "and the Windows den's" "$(cat "$PF")" 'e.Egg ? "egg" : e.Species + (e.Active ? " •" : "")'
+contains "Shell's den shows stones" "$(cat "$PETQ")" 'text: slot.modelData.stones + " stones"'
+contains "the den draws each pet from the idle sheet the tray already carries (no art)" "$(cat "$DENW")" 'PetChoice.Resource(species, "idle")'
+contains "a hatched pet that is out cannot be brought out again, an egg cannot be brought out" "$(cat "$PF")" 'CanSwitch(PetDenEntry e) => !e.Egg && !e.Active'
+contains "the den is a card like the others: Esc (CardWindow) and a click elsewhere close it" "$(cat "$DENW")" 'Deactivated += (_, _) => { if (!_closing) Close(); };'
+contains "one card at a time: the den closes the others when it opens" "$(sed -n '/private void ToggleDen/,/^    }/p' "$PH")" 'CloseCards(menu: true);'
+contains "and the ring closes the den" "$(sed -n '/private void OpenMenu/,/^    }/p' "$PH")" 'CloseDen();'
+contains "the den is inert in the private pose, holding an approval and with the engine off" "$(sed -n '/private void ToggleDen/,/^    }/p' "$PH")" 'if (_window is null || _privPose || _holding || !EngineOn('
+contains "a choice is run through the engine and the family asked again on the next status tick" "$(sed -n '/private async Task ChooseAsync/,/^    }/p' "$PH")" '_wakeAt = DateTime.MinValue;'
+contains "the den is in the open cards (a card open stills the pet)" "$(grep 'private bool CardOpen' "$PH")" '_den is { IsClosed: false }'
+contains "the egg is in --screenshots (pet-egg)" "$(cat "$WT/Screenshots.cs")" '"pet-egg"'
+contains "the hatching is in --screenshots (pet-hatch)" "$(cat "$WT/Screenshots.cs")" '"pet-hatch"'
+contains "the den is in --screenshots (pet-den)" "$(cat "$WT/Screenshots.cs")" '"pet-den"'
+# No timer, no loop, no art, no engine poll of its own.
+if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$PF" "$DENW" "$PH" "$PW"; then fail "the egg, the hatching or the den adds a timer or polling loop"; else pass "the egg, the hatching and the den add no timer or loop (the status tick, and one window animation each while one plays)"; fi
+[[ "$(grep -c 'RunLifeAsync(\["wake"\])' "$PH")" == 4 ]] && pass "the engine is asked wake in four places only: every half hour and back from away, for the living pet and for the family (a den choice only sets _wakeAt)" || fail "the number of places that ask the engine wake changed ($(grep -c 'RunLifeAsync(\["wake"\])' "$PH"))"
+[[ -z "$(git -C "$REPO_ROOT" ls-files -o --exclude-standard windows-tray/FridayTray | grep -E '\.(png|jpg|ico|bmp)$')" ]] && pass "no new picture was added for the egg or the den (shapes and the pets' own sheets only)" || fail "a new picture was added for the egg or the den"
+for w in 'Not on Windows yet: eggs, hatching and the den' 'it has no eggs, den or return ritual yet' 'the engine'"'"'s speech bubbles, eggs and the den'; do
+  if grep -qF -- "$w" "$REPO_ROOT/docs/USING.md"; then fail "docs/USING.md still says the Windows pet lacks eggs or a den ('$w')"; else pass "docs/USING.md no longer says '$w'"; fi
+done
+contains "docs/USING.md has the Windows paragraph for eggs, hatching and the den" "$(cat "$REPO_ROOT/docs/USING.md")" '#### Eggs, hatching and the den (switches pet-life, pet-eggs)'
 
 echo "FRIDAY Shell text size goes through Theme"
 for f in desktop/Pet.qml desktop/WallpaperFade.qml components/Aura.qml; do

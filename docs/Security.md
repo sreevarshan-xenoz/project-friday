@@ -188,6 +188,24 @@ FRIDAY itself sends nothing.
   `core/src/telemetry.rs` only sets up local logging. The vendored shells are
   covered in their own row above.
 
+### Show me where and point asks
+
+`friday where` (the `ui.where` command) and `friday ask --point` read the
+names and roles of the controls of the window in front, and only that window,
+from its accessibility tree (UI Automation on Windows): never a screenshot,
+never the values of fields, text boxes, list items or documents, and never a
+password or card field or its name (the name is only compared on this computer,
+to say "that field looks like a password"). Names are cut at 80 characters and
+masked first. A private window (a password manager, a private browser window, a
+bank, your own list) and `friday panic` refuse before any control is read, and
+a point ask in private mode needs a local model. `friday where` answers from
+the control names on this computer when its own words settle the question, and
+sends nothing then; in private mode it still reads the names that way, but only
+a local model may be asked about them. Anything that did go to a model is a
+line in `friday sent` (host and size, never a name). The ring and the anchored
+answer are drawn on this computer from a place the app reported and are never
+sent. Switches: `show-me`, `point-ask`.
+
 ## Supply chain
 
 - Target: plugins are signed; unsigned plugins rejected in release builds

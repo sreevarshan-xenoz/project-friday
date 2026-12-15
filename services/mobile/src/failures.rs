@@ -154,6 +154,7 @@ pub fn plain_screen_error(e: &ContextReadError) -> String {
         }
         ContextReadError::InvalidPayload(_) => format!("Couldn't read the screenshot. {select}"),
         ContextReadError::Provider(raw) => plain_model_error(raw),
+        ContextReadError::Refused(why) => why.clone(),
         ContextReadError::PrivateWindow => {
             "That's a private window, so FRIDAY doesn't read it or take a screenshot. \
              Nothing was sent. Ask without the screen, or select text and ask about it."

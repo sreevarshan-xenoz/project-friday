@@ -53,6 +53,13 @@ internal sealed class PetWindow : Window
     private readonly Canvas _body = new() { Width = DesktopPet.Size, Height = DesktopPet.Size, Focusable = false };
     private readonly TranslateTransform _walk = new(), _shake = new();
     private readonly Canvas _scarf = LivingScarf();
+    // The egg (the family's active pet until it hatches): a label (so that UI Automation sees it) holding the drawn egg, tilted about its foot.
+    private readonly System.Windows.Controls.Label _eggHost;
+    private readonly System.Windows.Controls.Border _egg;
+    private readonly RotateTransform _eggTilt = new(0, 23, 60);
+    private System.Windows.Media.Color _edge;
+    private bool _hatching;
+    private int _eggGen;
     private readonly PetStroke _stroke = new();
     private PetPose? _pose;
     private PetLook? _look;
@@ -105,6 +112,12 @@ internal sealed class PetWindow : Window
 
     /// <summary>Something was dropped on the pet (switch pet-drop): what it holds, and how far right of the pet's left edge the pointer was.</summary>
     public event Action<System.Windows.IDataObject, double>? Dropped;
+
+    /// <summary>The middle button went up on the pet (FRIDAY Shell's gesture for the den).</summary>
+    public event Action? MiddleClicked;
+
+    /// <summary>Is the egg showing (the family's active pet is one, or it is hatching)?</summary>
+    public bool EggShown => _eggHost.Visibility == Visibility.Visible;
 
     /// <summary>Listening: no drag, dimmed, with the microphone.</summary>
     public bool Talking { get; private set; }
@@ -265,8 +278,38 @@ internal sealed class PetWindow : Window
         Canvas.SetLeft(_mic, (DesktopPet.Size - 28) / 2);
         Canvas.SetTop(_mic, 6);
         _scarf.Visibility = Visibility.Collapsed;
+        // The egg, FRIDAY Shell's drawing (desktop/Pet.qml): 46 by 60, fully rounded, the theme's accent at 0.85, a white edge that
+        // warms as the hatching nears, two dim spots; 10 px above the pet's foot, in the middle. No picture: shapes only.
+        _egg = new System.Windows.Controls.Border
+        {
+            Width = 46,
+            Height = 60,
+            CornerRadius = new CornerRadius(23),
+            BorderThickness = new Thickness(2),
+            BorderBrush = System.Windows.Media.Brushes.Transparent,
+            Opacity = 0.85,
+            Child = new Canvas { Focusable = false },
+        };
+        if (System.Windows.Application.Current?.TryFindResource("Ember") is not null)
+            _egg.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty, "Ember");
+        else
+            _egg.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xD4, 0x2D, 0x51));
+        var spot = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x11, 0x13, 0x18));
+        foreach (var (x, y, d) in new[] { (10.0, 14.0, 8.0), (24.0, 30.0, 6.0) })
+        {
+            var dot = new System.Windows.Shapes.Ellipse { Width = d, Height = d, Fill = spot, Opacity = 0.5 };
+            Canvas.SetLeft(dot, x);
+            Canvas.SetTop(dot, y);
+            ((Canvas)_egg.Child).Children.Add(dot);
+        }
+        _eggHost = new System.Windows.Controls.Label { Width = 46, Height = 60, Padding = new Thickness(0), Focusable = false, Visibility = Visibility.Collapsed, Content = _egg, RenderTransform = _eggTilt };
+        AutomationProperties.SetName(_eggHost, "FRIDAY pet");
+        AutomationProperties.SetItemStatus(_eggHost, "egg");
+        Canvas.SetLeft(_eggHost, (DesktopPet.Size - 46) / 2);
+        Canvas.SetTop(_eggHost, DesktopPet.Size - 10 - 60);
         _body.Children.Add(_sprite);
         _body.Children.Add(_scarf);
+        _body.Children.Add(_eggHost);
         _body.Children.Add(_mark);
         _body.Children.Add(_mic);
         _body.Children.Add(_lock);
@@ -317,6 +360,11 @@ internal sealed class PetWindow : Window
             _stroke.Leave();
         };
         MouseRightButtonUp += (_, _) => _menu();
+        MouseUp += (_, e) =>
+        {
+            if (e.ChangedButton == MouseButton.Middle)
+                MiddleClicked?.Invoke();
+        };
     }
 
     /// <summary>Does the pet take a drop now? Only while the host says so: the window is no drop target otherwise.</summary>
@@ -468,6 +516,17 @@ internal sealed class PetWindow : Window
         card.Loaded += (_, _) => card.Top = Math.Max(area.Top, Math.Min(petBottom, area.Bottom) - card.ActualHeight);
     }
 
+    /// <summary>
+    /// Keeps a card that <see cref="Beside"/> put here level with the pet's bottom edge when its height changes after it opened (the den
+    /// fills in when the engine answers), growing upward and staying inside the work area.
+    /// </summary>
+    public void AlignBottom(Window card)
+    {
+        var area = SystemParameters.WorkArea;
+        var petBottom = Top + OffY + DesktopPet.Size;
+        card.Top = Math.Max(area.Top, Math.Min(petBottom, area.Bottom) - card.ActualHeight);
+    }
+
     /// <summary>A small dark badge with one Segoe MDL2 glyph, hidden until asked for (a text element, so that screen readers and UI Automation see it).</summary>
     private static System.Windows.Controls.Border Badge(string glyph, System.Windows.Media.Color edge, double width, double height, CornerRadius corners) => new()
     {
@@ -567,6 +626,7 @@ internal sealed class PetWindow : Window
         if (on)
         {
             Private = true;
+            _eggHost.Opacity = 0.55;
             _lock.Visibility = Visibility.Visible;
             _mic.Visibility = Visibility.Collapsed;
             _envelope.Visibility = Visibility.Collapsed;
@@ -577,6 +637,7 @@ internal sealed class PetWindow : Window
         if (!Private)
             return;
         Private = false;
+        _eggHost.Opacity = 1;
         _lock.Visibility = Visibility.Collapsed;
         StopMoving();
         _sprite.Opacity = 1;
@@ -589,6 +650,83 @@ internal sealed class PetWindow : Window
 
     /// <summary>How far right of the pet's left edge the pointer is (0 to the pet's size), for a card that must open away from a click.</summary>
     public double PointerFromLeft() => Math.Clamp(Mouse.GetPosition(this).X - (OffX - WalkX), 0, DesktopPet.Size);
+
+    /// <summary>
+    /// The egg instead of the pet (the engine's active pet is an egg, or is hatching): the sprite is not drawn, so a click on the
+    /// see-through rest still goes to the window under it. <paramref name="warmth"/> (0 to 0.7) is the white of its edge, still.
+    /// </summary>
+    public void SetEgg(bool on, double warmth)
+    {
+        _eggHost.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        _sprite.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+        if (!on)
+            return;
+        var edge = System.Windows.Media.Color.FromArgb((byte)Math.Round(Math.Clamp(warmth, 0, 1) * 255), 0xFF, 0xFF, 0xFF);
+        if (edge != _edge)
+        {
+            _edge = edge;
+            _egg.BorderBrush = new SolidColorBrush(edge);
+        }
+        AutomationProperties.SetItemStatus(_eggHost, _hatching ? "hatching" : "egg");
+    }
+
+    /// <summary>The egg rocks once (a click on it): three 90 ms steps of 5 degrees about its foot. Not while it hatches, and not with Windows' animations off.</summary>
+    public void Wobble()
+    {
+        if (_hatching || !EggShown || !SystemParameters.ClientAreaAnimation)
+            return;
+        _eggTilt.BeginAnimation(RotateTransform.AngleProperty, Rock(PetFamily.RockStepMs * 3));
+    }
+
+    /// <summary>Is it hatching now (the egg rocks and holds still)?</summary>
+    public bool Hatching => _hatching;
+
+    /// <summary>
+    /// The hatching: the egg rocks, then holds still until 2.5 s are up (FRIDAY Shell's ceremony), and then <paramref name="done"/> runs:
+    /// one WPF animation, no timer. With Windows' animations off there is nothing to wait for and it runs at once (on the dispatcher's next turn).
+    /// </summary>
+    public void Hatch(Action done)
+    {
+        _hatching = true;
+        var gen = ++_eggGen;
+        void Finish()
+        {
+            if (gen != _eggGen)
+                return;
+            _hatching = false;
+            done();
+        }
+        if (!SystemParameters.ClientAreaAnimation)
+        {
+            Dispatcher.BeginInvoke(new Action(Finish));
+            return;
+        }
+        var move = Rock(PetFamily.HoldMs);
+        move.Completed += (_, _) => Finish();
+        _eggTilt.BeginAnimation(RotateTransform.AngleProperty, move);
+    }
+
+    /// <summary>Lets go of a hatching that was cut short (the pet hid, or went): nothing runs when it ends.</summary>
+    public void CancelHatch()
+    {
+        _eggGen++;
+        _hatching = false;
+        _eggTilt.BeginAnimation(RotateTransform.AngleProperty, null);
+        _eggTilt.Angle = 0;
+    }
+
+    private static DoubleAnimationUsingKeyFrames Rock(int totalMs)
+    {
+        var move = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop, Duration = TimeSpan.FromMilliseconds(totalMs) };
+        double[] to = [-PetFamily.RockDegrees, PetFamily.RockDegrees, 0];
+        for (var i = 0; i < to.Length; i++)
+            move.KeyFrames.Add(new LinearDoubleKeyFrame(to[i], KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(PetFamily.RockStepMs * (i + 1)))));
+        // The rest of a long one holds at rest (a key frame at its end keeps the animation that long).
+        if (totalMs > PetFamily.RockStepMs * 3)
+            move.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(totalMs))));
+        Timeline.SetDesiredFrameRate(move, 30);
+        return move;
+    }
 
     /// <summary>The failure mark: drawn while <paramref name="on"/>, still (no animation).</summary>
     public void SetMark(bool on) => _mark.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
@@ -709,6 +847,9 @@ internal sealed class PetWindow : Window
 
     /// <summary>Puts the pet <paramref name="x"/> px left of its place without a move (a walk's end, for a screenshot).</summary>
     public void SetWalkX(double x) => _walk.X = -x;
+
+    /// <summary>Tilts the egg <paramref name="degrees"/> about its foot without a move (a rock's mid-step, for a screenshot).</summary>
+    public void SetEggTilt(double degrees) => _eggTilt.Angle = degrees;
 
     /// <summary>Draws the pet <paramref name="x"/> px to the right of its place without a move (a poke's mid-step, for a screenshot).</summary>
     public void SetPokeOffset(double x) => _shake.X = x;
