@@ -110,6 +110,24 @@ internal static class Screenshots
         var pokeRing = new PetMenuWindow(PetRing.Items(true, keys[AskKind.Screen], keys[AskKind.Selection], pokeOn: true), _ => { });
         pokeRing.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen;
         SaveWpf(pokeRing, folder, "pet-poke-ring");
+        // Eggs, hatching and the den (switches: pet-life, pet-eggs): the egg, the egg rocking and warm just before it hatches, and the den with a family of four. Nothing is asked.
+        var egg = SamplePet(PetPose.Idle, species: "iris");
+        egg.SetEgg(true, PetFamily.Warmth(hatchAt: 1_000_000 + 86_400, nowUnix: 1_000_000));
+        SaveWpf(egg, folder, "pet-egg");
+        var hatch = SamplePet(PetPose.Idle, species: "iris");
+        hatch.SetEgg(true, 0.7);
+        hatch.SetEggTilt(PetFamily.RockDegrees);
+        SaveWpf(hatch, folder, "pet-hatch");
+        var den = new PetDenWindow(_ => { }, (_, _) => { });
+        den.SetEntries(
+        [
+            new("cookie", Egg: false, Active: true, Dormant: false, CanTurn: false, Stones: 7),
+            new("iris", Egg: false, Active: false, Dormant: false, CanTurn: false, Stones: 2),
+            new("kiri", Egg: true, Active: false, Dormant: false, CanTurn: true, Stones: 0),
+            new("nox", Egg: true, Active: false, Dormant: true, CanTurn: false, Stones: 0),
+        ]);
+        den.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterScreen;
+        SaveWpf(den, folder, "pet-den");
         // The living Cookie (switch: pet-living): a baby, a teen, asleep, mid-walk, and with the scarf.
         SaveWpf(LivingSample("baby"), folder, "pet-baby");
         SaveWpf(LivingSample("teen"), folder, "pet-teen");

@@ -32,7 +32,10 @@ internal enum PetTalkStart { No, NotSetUp, Go }
 /// (<see cref="PetChoice"/>; Cookie unless another is picked, the sheets are read from that pet's folder, and only Cookie lives). With
 /// <c>pet-reactions</c> (on unless switched off, as on Linux) it notices the machine: a hop when the charger is plugged in, a stir when it
 /// is unplugged or the network drops, a hop when the network comes back after a drop, from Windows' own events and by the rules of <see cref="PetReactions"/>. The lock, monitor, power and
-/// network events are listened to only while the pet is on screen.
+/// network events are listened to only while the pet is on screen. With <c>pet-living</c> and <c>pet-life</c> on the engine's family decides
+/// which pet it is (<see cref="PetFamily.Species"/>; Settings' pick is used when the engine is off or has not answered): an egg is drawn as an
+/// egg, an egg that hatches rocks and says its first word once, and a middle click opens the den, the family on a shelf. All of it rides the
+/// same status tick and the same <c>friday-ctl pet</c> asks (every half hour and when you are back); the hatching is one window animation.
 /// </summary>
 internal sealed class PetHost
 {
@@ -76,6 +79,13 @@ internal sealed class PetHost
     private bool? _onBattery;
     private PetPose _poseNow = PetPose.Idle;
     private DateTime _wakeAt = DateTime.MinValue, _tickAt = DateTime.MinValue;
+    // The family (switches pet-living and pet-life): what the engine last said, the egg that is hatching, and its first word.
+    private PetLifeAnswer? _family;
+    private readonly PetHatching _hatch = new();
+    private bool _hatching, _eggShown;
+    private int _hatchGen;
+    private string _hatchSpecies = "", _debut = "";
+    private PetDenWindow? _den;
 
     /// <param name="ask">Opens the ask box of that kind with the question filled in (when given); the window is the one it is about (zero: the one in front).</param>
     /// <param name="key">The hotkey label of an ask kind, or null.</param>
@@ -129,23 +139,65 @@ internal sealed class PetHost
             Apply();
     }
 
+    private bool _applying, _applyAgain;
+
+    /// <summary>
+    /// The pet follows the tray's tick and what the engine says. An answer that comes while this is drawing (a window being shown
+    /// lets queued work run) must not draw under it with half-changed state: it asks for one more turn after this one.
+    /// </summary>
     private void Apply()
+    {
+        if (_applying)
+        {
+            _applyAgain = true;
+            return;
+        }
+        _applying = true;
+        try
+        {
+            ApplyOnce();
+            for (var turn = 0; turn < 3 && _applyAgain; turn++)
+            {
+                _applyAgain = false;
+                ApplyOnce();
+            }
+        }
+        finally
+        {
+            _applying = false;
+            _applyAgain = false;
+        }
+    }
+
+    private void ApplyOnce()
     {
         var paths = _install.Paths;
         // Off: one file check per tick, nothing else.
         if (!File.Exists(DesktopPet.FlagFile(paths)))
         {
+            ForgetFamily();
             Close();
             return;
         }
         var env = EnvFile.Load(paths.EnvFile);
-        // Which pet it is (Settings, Appearance); "off" there is the same as the switch off.
-        var species = PetChoice.Pick(env);
-        if (species == PetChoice.Off)
+        // Which pet it is: Settings' pick ("off" there is the same as the switch off), unless the engine's family has one out.
+        var pick = PetChoice.Pick(env);
+        if (pick == PetChoice.Off)
         {
+            ForgetFamily();
             Close();
             return;
         }
+        var engineOn = PetLiving.IsOn(env, File.Exists(PetLiving.FlagFile(paths)));
+        if (!engineOn)
+        {
+            ForgetFamily();
+            CloseDen();
+        }
+        var species = PetFamily.Species(pick, _family, engineOn);
+        // An egg until it hatches (and while it hatches): drawn as an egg, plain and silent, never the living pet.
+        var showEgg = engineOn && (_hatching || (_family is { Egg: true } && _family.Active == species));
+        _eggShown = showEgg;
         var around = Surroundings(env, _state);
         // The private pose (switch: pet-etiquette) keeps the pet on screen, still, in private mode; without it the pet steps aside.
         var privatePose = PetEtiquette.PrivatePose(around, PetEtiquette.IsOn(env, File.Exists(PetEtiquette.FlagFile(paths))));
@@ -168,7 +220,7 @@ internal sealed class PetHost
             line = news.Line;
         }
         _runsFresh = false;
-        var lively = PetChoice.CanLive(species) && PetLiving.IsOn(env, File.Exists(PetLiving.FlagFile(paths)));
+        var lively = engineOn && PetChoice.CanLive(species) && !showEgg;
         // The switch flipped, or another pet was picked: the window changes size or sheets (it keeps its saved place), and a pet that no longer lives is plain.
         if (_window is not null && (_window.Lively != lively || _window.Species != species))
         {
@@ -207,6 +259,14 @@ internal sealed class PetHost
             CloseDrop();
             DropSpeech();
             _engineLine = null;
+            _debut = "";
+            // An egg that was hatching is a hatched pet now; nobody saw it, so there is no first word.
+            if (_hatching)
+            {
+                _hatching = false;
+                _hatchGen++;
+                _window?.CancelHatch();
+            }
             _holding = false;
             _life.End();
             if (_window is not null)
@@ -223,6 +283,7 @@ internal sealed class PetHost
             _window.Released += () => EndHold(PetHoldEnd.Release);
             _window.Dropped += OnDropped;
             _window.ParcelClicked += OnParcel;
+            _window.MiddleClicked += ToggleDen;
             if (lively)
             {
                 _window.Stroked += Stroked;
@@ -233,6 +294,12 @@ internal sealed class PetHost
             }
         }
         _window.SetMark(_fail.Marked);
+        _window.SetEgg(showEgg, _hatching ? 0.7 : PetFamily.Warmth(_family?.HatchAt ?? 0, DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+        if (_hatching && !_window.Hatching)
+        {
+            var gen = _hatchGen;
+            _window.Hatch(() => HatchDone(gen));
+        }
         if (!_window.IsVisible)
         {
             Reposition();
@@ -290,16 +357,24 @@ internal sealed class PetHost
         _poseNow = pose;
         if (lively)
             Live(pose, around);
-        else if (_life.Move != PetMove.None && pose == PetPose.Idle)
-            _window.SetLook(_life.Look());   // a reaction is playing, once
         else
         {
-            _life.End();
-            _window.SetPose(pose);
+            // Another pet or an egg, with the engine on: it is still asked (every half hour, and when you are back).
+            if (engineOn)
+                AskFamily(pose);
+            if (showEgg)
+                _life.End();   // an egg shows nothing but the egg: no pose, no reaction
+            else if (_life.Move != PetMove.None && pose == PetPose.Idle)
+                _window.SetLook(_life.Look());   // a reaction is playing, once
+            else
+            {
+                _life.End();
+                _window.SetPose(pose);
+            }
         }
     }
 
-    private bool CardOpen => _why is { IsClosed: false } || _menu is { IsClosed: false } || _bubble is { IsClosed: false } || _approval is { IsClosed: false } || _dropCard is { IsClosed: false } || _dropBox is { IsClosed: false } || _holding;
+    private bool CardOpen => _why is { IsClosed: false } || _menu is { IsClosed: false } || _bubble is { IsClosed: false } || _approval is { IsClosed: false } || _dropCard is { IsClosed: false } || _dropBox is { IsClosed: false } || _den is { IsClosed: false } || _holding;
 
     /// <summary>
     /// The living pet's part of the status tick: asks how it is every half hour and when you are back, dozes
@@ -356,19 +431,27 @@ internal sealed class PetHost
         try
         {
             var run = await Ctl.RunAsync(_install, ["pet", .. args], TimeSpan.FromSeconds(10));
-            if (!run.Ok || PetLiving.Parse(run.Output) is not { } answer || _window is not { Lively: true })
+            if (!run.Ok || PetLiving.Parse(run.Output) is not { } answer || _window is null)
                 return;
             var now = DateTime.Now;
             var motion = System.Windows.SystemParameters.ClientAreaAnimation;
+            // The family: which pet is out, whether it is an egg, and whether it hatched in this answer (once).
+            _family = answer.Off ? null : answer;
+            var hatched = _hatch.Observe(answer);
             _life.Read(answer);
-            _life.Cheer(answer.Cheer, motion, now);
-            _life.Purr(answer.React, motion, now);
-            _life.NapIfDrowsy(now, CalmNow(), _asking || _state.Mode == "working");
+            if (_window is { Lively: true })
+            {
+                _life.Cheer(answer.Cheer, motion, now);
+                _life.Purr(answer.React, motion, now);
+                _life.NapIfDrowsy(now, CalmNow(), _asking || _state.Mode == "working");
+            }
             // A bubble line the engine gave (only within its own budget): shown by the next Apply if the rules allow it then.
             if (answer.PersistMs > 0)
                 _persistMs = answer.PersistMs;
-            if (!_life.Plain && PetSpeech.Clean(answer.Line) is { } engineLine)
+            if (PetSpeech.Clean(answer.Line) is { } engineLine)
                 _engineLine = engineLine;
+            if (hatched is not null && _window.IsVisible && !_privPose)
+                StartHatch(hatched);
             // The answer to a poke, once.
             if (poke && _window is { } pet)
                 pet.Poke(PetPoke.React(answer.React, motion));
@@ -402,6 +485,122 @@ internal sealed class PetHost
         {
             _actBusy = false;
         }
+    }
+
+    private bool EngineOn(IReadOnlyDictionary<string, string> env) => PetLiving.IsOn(env, File.Exists(PetLiving.FlagFile(_install.Paths)));
+
+    /// <summary>The engine is off or the pet is: what it said about the family is forgotten, and Settings' pick decides again.</summary>
+    private void ForgetFamily()
+    {
+        _family = null;
+        _hatch.Forget();
+        _debut = "";
+        if (_hatching)
+        {
+            _hatching = false;
+            _hatchGen++;
+            _window?.CancelHatch();
+        }
+    }
+
+    /// <summary>
+    /// The part of the status tick for a pet that does not live (an egg, or another pet) with the engine on: the same asks as the
+    /// living one makes (every half hour, and when you are back from ten minutes away, which is when an egg whose time is up hatches),
+    /// and a good answer counts toward its bond (an egg too: that is a moment you are there, and the engine is the one that hatches it). Nothing waits: the answer comes back through a task.
+    /// </summary>
+    private void AskFamily(PetPose pose)
+    {
+        var now = DateTime.Now;
+        if (!_lifeBusy && now >= _wakeAt)
+        {
+            _wakeAt = now + PetLiving.WakeEvery;
+            _ = RunLifeAsync(["wake"]);
+        }
+        var away = Native.IdleMilliseconds() >= PetLiving.AwayAfter.TotalMilliseconds;
+        if (away != _away)
+        {
+            _away = away;
+            if (!away)
+                _ = RunLifeAsync(["wake"]);
+        }
+        if (pose == PetPose.Happy && _before != PetPose.Happy)
+            _ = RunLifeAsync(["touch", "ask"]);
+        _before = pose;
+    }
+
+    /// <summary>
+    /// An egg hatched while you are there: the next <see cref="Apply"/> has the window rock it and hold it still for 2.5 s (its one
+    /// animation, and again on a new window if the pet changes meanwhile), and then the pet is itself and says its first word once
+    /// (<see cref="PetFamily.DebutLine"/>). Nothing here waits, and a second answer about it starts nothing.
+    /// </summary>
+    private void StartHatch(string species)
+    {
+        if (_window is null || _hatching)
+            return;
+        _hatching = true;
+        _hatchSpecies = species;
+        _hatchGen++;
+    }
+
+    private void HatchDone(int gen)
+    {
+        if (gen != _hatchGen || !_hatching)
+            return;
+        _hatching = false;
+        _debut = _hatchSpecies;
+        Apply();
+    }
+
+    /// <summary>A middle click on the pet (FRIDAY Shell's gesture): the den opens, or shuts. Inert in the private pose, while it holds an approval and with the engine off.</summary>
+    private void ToggleDen()
+    {
+        if (_window is null || _privPose || _holding || !EngineOn(EnvFile.Load(_install.Paths.EnvFile)))
+            return;
+        if (_den is { IsClosed: false })
+        {
+            _den.Close();
+            return;
+        }
+        // One card at a time.
+        CloseCards(menu: true);
+        CloseBubble();
+        CloseDrop();
+        CloseApproval();
+        HoldStill();
+        var card = new PetDenWindow(species => _ = ChooseAsync(PetFamily.SwitchArgs(species)), (act, species) => _ = ChooseAsync(PetFamily.EggArgs(act, species)));
+        _den = card;
+        _window.Beside(card);
+        FluentApp.Show(card);
+        card.Activate();
+        _ = ReadDenAsync(card);
+    }
+
+    private void CloseDen()
+    {
+        if (_den is { IsClosed: false })
+            _den.Close();
+    }
+
+    private async Task ReadDenAsync(PetDenWindow card)
+    {
+        var run = await Ctl.RunAsync(_install, ["pet", "den"], TimeSpan.FromSeconds(10));
+        if (!card.IsClosed)
+            card.SetEntries(run.Ok ? PetFamily.ParseDen(run.Output) : []);
+    }
+
+    /// <summary>
+    /// A button on the den: the engine does it (<c>pet switch</c> or <c>pet egg</c>), then the family is asked again on the next status
+    /// tick (so a pet brought out is the pet shown within two seconds) and the den lists it afresh.
+    /// </summary>
+    private async Task ChooseAsync(string[] args)
+    {
+        if (!EngineOn(EnvFile.Load(_install.Paths.EnvFile)))
+            return;
+        await Ctl.RunAsync(_install, args, TimeSpan.FromSeconds(10));
+        _wakeAt = DateTime.MinValue;
+        Apply();
+        if (_den is { IsClosed: false } card)
+            await ReadDenAsync(card);
     }
 
     private bool CanWalk(PetWindow w, double room) =>
@@ -477,6 +676,8 @@ internal sealed class PetHost
             ToggleApproval();
             return;
         }
+        // An egg rocks when it is clicked (and the click goes on as usual).
+        _window?.Wobble();
         var click = PetBubble.Click(BubbleOn(EnvFile.Load(_install.Paths.EnvFile)), _fail.Marked);
         // A click wakes a sleeping pet (with a stretch, unless a card is about to open).
         if (_window is { Lively: true })
@@ -769,6 +970,14 @@ internal sealed class PetHost
             if (PetSpeech.IsOn(env))
                 _speaker.Say(engine, stay, may, now);
         }
+        if (_debut != "")
+        {
+            // The hatchling's first word, once: a bubble like any other (never spoken aloud), dropped when the rules say no.
+            var first = _debut;
+            _debut = "";
+            if (PetFamily.DebutLine(first, PetSpeech.IsOn(env), may) is { } word)
+                _speaker.Say(word, stay, may, now);
+        }
         if (agentLine is not null)
             _speaker.Say(agentLine, stay, may, now);
         _speaker.Update(may, now);
@@ -796,7 +1005,8 @@ internal sealed class PetHost
         if (!_speaker.Dismiss())
             return;
         CloseSpeech();
-        if (_window is { Lively: true } && PetSpeech.IsOn(EnvFile.Load(_install.Paths.EnvFile)))
+        var env = EnvFile.Load(_install.Paths.EnvFile);
+        if (_window is not null && EngineOn(env) && PetSpeech.IsOn(env))
             _ = RunLifeAsync(["touch", "shush"]);
     }
 
@@ -896,6 +1106,7 @@ internal sealed class PetHost
         }
         var target = Native.GetForegroundWindow();
         CloseCards(menu: false);
+        CloseDen();
         CloseBubble();
         CloseDrop();
         HoldStill();
@@ -923,6 +1134,9 @@ internal sealed class PetHost
             _why.Close();
         if (menu && _menu is { IsClosed: false })
             _menu.Close();
+        // The den is one of the cards (one at a time), but the ring's own tick (menu: false) leaves it alone.
+        if (menu)
+            CloseDen();
     }
 
     private void HideForAnHour()
@@ -1124,7 +1338,7 @@ internal sealed class PetHost
         var around = Surroundings(env, DaemonState.Read(_install.Paths.StateFile));
         var motion = System.Windows.SystemParameters.ClientAreaAnimation;
         var busy = _asking || _state.Mode == "working" || _poseNow != PetPose.Idle || _life.Move != PetMove.None;
-        var may = PetReactions.May(around, CardOpen, _hold.Active, _window!.Dragging, _holding, _privPose, busy, _life.Egg, motion);
+        var may = PetReactions.May(around, CardOpen, _hold.Active, _window!.Dragging, _holding, _privPose, busy, _eggShown, motion);
         return (PetReactions.IsOn(env), may, motion);
     }
 
