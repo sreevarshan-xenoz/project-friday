@@ -1046,6 +1046,36 @@ PanelWindow {
   }
   // end of the approval card
 
+  // The song that plays (switch: now-playing). When a track starts or changes
+  // the pet nods once and a small bubble names it ("♪ Title · Artist"), at
+  // most once in five minutes and not in the first five after the shell
+  // starts. It follows the desktop's MPRIS players (services/Media.qml), so it
+  // works for riff and any other player; it is driven by their change signals
+  // (nothing is polled and riff's socket is not read). Never spoken, never sent
+  // anywhere. Silent in private mode (with or without pet-etiquette) and after
+  // panic, while the pet is hidden, away, asleep, an egg, holding an approval,
+  // listening or showing any card or the answer, and with animations off. Two
+  // minutes without input also counts as away (the screen locks at five and
+  // covers the pet, and nobody sees a bubble then): the shell cannot see the
+  // lock itself, so this stands in for it.
+  readonly property string song: Media.playing && Media.player
+    ? [Media.player.trackTitle, Media.player.trackArtist].filter(s => s).join(" \u00b7 ") : ""
+  property double lastSong: Date.now()
+  IdleMonitor { id: songIdle; timeout: 120; enabled: Config.featureOn("now-playing") }
+  // The player sets the title and the artist one after the other: callLater
+  // runs once, after both.
+  onSongChanged: if (pet.song !== "") Qt.callLater(pet.noteSong)
+  function noteSong() {
+    if (pet.song === "" || !Config.featureOn("now-playing") || !Theme.motion) return;
+    if (pet.priv || Friday.privateMode || Friday.panicked || Friday.working || pet.away || pet.asleep || pet.egg
+        || pet.hatchHold || pet.holding || pet.move !== "" || pet.talking || pet.askShown || pet.cardOpen
+        || pet.stageOpen || pet.ringShown || pet.whyShown || pet.denOpen || songIdle.isIdle || Answer.visible || Answer.state === "listening") return;
+    const now = Date.now();
+    if (now - pet.lastSong < 300000) return;
+    pet.lastSong = now;
+    pet.say("\u266a " + (pet.song.length > 44 ? pet.song.slice(0, 43) + "\u2026" : pet.song));
+  }
+
   // A failure's why and the right-click ring (switch: pet-ring). Everything it
   // does is one existing command; its only timer is the press one, running only
   // while the pet is pressed.
