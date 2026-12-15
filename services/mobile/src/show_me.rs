@@ -25,7 +25,7 @@ pub struct Control {
 }
 
 /// Where a control is on the screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bounds {
     pub x: i32,
     pub y: i32,
@@ -496,6 +496,91 @@ impl ControlSource for AtspiControls {
             }
         }
         PointAt::Nothing
+    }
+}
+
+/// A window's controls read from a JSON file, for `tests/e2e/show-me.sh` (the
+/// daemon names the file in `FRIDAY_TEST_CONTROLS`). Debug builds only: a
+/// release build has no such source and ignores the variable. The file is
+/// `{"controls": [{"path", "role", "name", "parent", "bounds": {x, y, width,
+/// height}}], "points": [{"text", "bounds", "secret"}]}`; a point is the control
+/// whose `bounds` hold it.
+#[cfg(debug_assertions)]
+pub struct FileControls(pub std::path::PathBuf);
+
+#[cfg(debug_assertions)]
+#[derive(Deserialize)]
+struct FileControl {
+    #[serde(flatten)]
+    control: Control,
+    bounds: Bounds,
+}
+
+#[cfg(debug_assertions)]
+#[derive(Deserialize)]
+struct FilePoint {
+    text: String,
+    bounds: Bounds,
+    #[serde(default)]
+    secret: bool,
+}
+
+#[cfg(debug_assertions)]
+#[derive(Deserialize)]
+struct FileTree {
+    #[serde(default)]
+    controls: Vec<FileControl>,
+    #[serde(default)]
+    points: Vec<FilePoint>,
+}
+
+#[cfg(debug_assertions)]
+impl FileControls {
+    fn tree(&self) -> Option<FileTree> {
+        serde_json::from_slice(&std::fs::read(&self.0).ok()?).ok()
+    }
+}
+
+#[cfg(debug_assertions)]
+#[async_trait]
+impl ControlSource for FileControls {
+    async fn controls(&self) -> Option<Vec<Control>> {
+        Some(
+            self.tree()?
+                .controls
+                .into_iter()
+                .map(|c| c.control)
+                .collect(),
+        )
+    }
+
+    async fn locate(&self, control: &Control) -> Result<Bounds, String> {
+        self.tree()
+            .and_then(|t| {
+                t.controls
+                    .into_iter()
+                    .find(|c| c.control.path == control.path)
+            })
+            .map(|c| c.bounds)
+            .ok_or_else(|| "that element isn't on screen".to_string())
+    }
+
+    async fn control_at(&self, x: i64, y: i64) -> PointAt {
+        let inside = |b: &Bounds| {
+            (b.x as i64..b.x as i64 + b.width as i64).contains(&x)
+                && (b.y as i64..b.y as i64 + b.height as i64).contains(&y)
+        };
+        match self
+            .tree()
+            .and_then(|t| t.points.into_iter().find(|p| inside(&p.bounds)))
+        {
+            Some(p) if p.secret => PointAt::Secret,
+            Some(p) => PointAt::Found(Pointed {
+                text: p.text,
+                bounds: Some(p.bounds),
+            }),
+            None => PointAt::Nothing,
+        }
     }
 }
 

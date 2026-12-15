@@ -1435,24 +1435,51 @@ fn agents_row(r: &Rig, private: bool) -> LocalBoxFuture<'_, Seen> {
 
 // ---- rows: "show me where" (`ui.where`; the window's control names, from a fake accessibility bus) ----
 
+/// What a password field is called in the fake tree: it must never reach a model.
+const PASSWORD_NAME: &str = "Master passphrase zzpwfield";
+
 /// Controls a model is shown only when the question's own words don't settle
-/// it: one of them carries the canary in its name.
-struct CanaryControls(String);
+/// it: one of them carries the canary in its name. Every read, of the list, of
+/// a place or of a point, is counted, so a refusal can prove nothing was read.
+/// A point at x = `POINT_OK` finds that control; at `POINT_SECRET`, a password field.
+#[derive(Clone)]
+struct CanaryControls {
+    canary: String,
+    reads: Arc<AtomicUsize>,
+}
+
+const POINT_OK: i32 = 10;
+const POINT_SECRET: i32 = 20;
+
+impl CanaryControls {
+    fn new(canary: &str) -> Self {
+        CanaryControls {
+            canary: canary.to_string(),
+            reads: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+}
 
 #[async_trait::async_trait]
 impl friday_mobile::show_me::ControlSource for CanaryControls {
     async fn controls(&self) -> Option<Vec<friday_mobile::show_me::Control>> {
-        let c = |name: &str, path: &str| friday_mobile::show_me::Control {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        let c = |role: &str, name: &str, path: &str| friday_mobile::show_me::Control {
             path: path.into(),
-            role: "Button".into(),
+            role: role.into(),
             name: name.into(),
             parent: "Toolbar".into(),
             app: "app".into(),
         };
         Some(vec![
-            c("Open", "0/1"),
-            c(&format!("Share {}", self.0), "0/2"),
-            c("Dark style", "0/3"),
+            c("Button", "Open", "0/1"),
+            c("Button", &format!("Share {}", self.canary), "0/2"),
+            c("Button", "Dark style", "0/3"),
+            c("PasswordText", PASSWORD_NAME, "0/4"),
         ])
     }
 
@@ -1460,12 +1487,35 @@ impl friday_mobile::show_me::ControlSource for CanaryControls {
         &self,
         _: &friday_mobile::show_me::Control,
     ) -> Result<friday_mobile::show_me::Bounds, String> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
         Ok(friday_mobile::show_me::Bounds {
             x: 1,
             y: 2,
             width: 3,
             height: 4,
         })
+    }
+
+    async fn control_at(&self, x: i64, _y: i64) -> friday_mobile::show_me::PointAt {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        match x as i32 {
+            POINT_OK => friday_mobile::show_me::PointAt::Found(friday_mobile::show_me::Pointed {
+                text: friday_mobile::show_me::pointed_text(
+                    "Button",
+                    &format!("Share {}", self.canary),
+                    Some(("ToolBar", "Main")),
+                    &[],
+                ),
+                bounds: Some(friday_mobile::show_me::Bounds {
+                    x: 1,
+                    y: 2,
+                    width: 3,
+                    height: 4,
+                }),
+            }),
+            POINT_SECRET => friday_mobile::show_me::PointAt::Secret,
+            _ => friday_mobile::show_me::PointAt::Nothing,
+        }
     }
 }
 
@@ -1481,9 +1531,22 @@ impl friday_mobile::context_read::ProviderSeam for PromptSeam {
     }
 }
 
-/// Asks "where's the night theme?" in a window of `class`; `private` is what the
-/// row makes private: the window, private mode (no local model) or panic.
-async fn where_run(r: &Rig, class: &str, mode: bool, panic: bool) -> Seen {
+/// One reader over a window of `class` and the fake tree, with the go-ahead
+/// given (the key press); `mode` is private mode (no local model) and `panic`
+/// is `friday panic`.
+fn show_me_reader(
+    r: &Rig,
+    class: &str,
+    mode: bool,
+    panic: bool,
+) -> (
+    friday_mobile::context_read::ScreenReader<
+        friday_context_collector::FakeCommandRunner,
+        PromptSeam,
+    >,
+    PromptSeam,
+    CanaryControls,
+) {
     use friday_context_collector::{window_command, ContextCollector, FakeCommandRunner};
     r.set_private(mode);
     if panic {
@@ -1494,21 +1557,51 @@ async fn where_run(r: &Rig, class: &str, mode: bool, panic: bool) -> Seen {
     let json = format!(r#"{{"class":"{class}","title":"notes","at":[0,0],"size":[800,600]}}"#);
     let runner = FakeCommandRunner::new().script_stdout(&win.0, &args, json.as_bytes());
     let seam = PromptSeam::default();
+    let controls = CanaryControls::new(&r.canary);
     let reader = friday_mobile::context_read::ScreenReader::new(
         ContextCollector::new(runner),
         seam.clone(),
         "fabric",
     )
-    .with_controls(Arc::new(CanaryControls(r.canary.clone())));
+    .with_controls(Arc::new(controls.clone()));
     reader.consent();
+    (reader, seam, controls)
+}
+
+/// Asks "where's the night theme?" in a window of `class`; `private` is what the
+/// row makes private: the window, private mode (no local model) or panic. A
+/// private window and panic refuse before the tree is read at all; private mode
+/// reads the names on this computer (a name that matches needs no model) and
+/// refuses to ask one.
+async fn where_run(r: &Rig, class: &str, mode: bool, panic: bool) -> Seen {
+    use friday_mobile::show_me;
+    let (reader, seam, controls) = show_me_reader(r, class, mode, panic);
     let (ok, result) = reader.where_result("where's the night theme").await;
     let bodies = seam.0.lock().unwrap().clone();
-    if mode || panic || class == "keepassxc" {
-        assert!(!ok, "refused: {result}");
-        assert!(bodies.is_empty(), "nothing was sent: {bodies:?}");
+    let refused_why = if panic {
+        Some(show_me::PANIC)
+    } else if class == "keepassxc" {
+        Some(show_me::PRIVATE_WINDOW)
+    } else if mode {
+        Some(show_me::PRIVATE_NO_LOCAL)
     } else {
-        assert!(ok, "{result}");
-        assert_eq!(result["name"], "Dark style");
+        None
+    };
+    match refused_why {
+        Some(why) => {
+            assert!(!ok, "refused: {result}");
+            assert_eq!(result["reason"], why, "the plain refusal");
+            assert!(bodies.is_empty(), "nothing was sent: {bodies:?}");
+            if mode && !panic && class != "keepassxc" {
+                assert!(controls.reads() > 0, "the names are read on this computer");
+            } else {
+                assert_eq!(controls.reads(), 0, "nothing was read");
+            }
+        }
+        None => {
+            assert!(ok, "{result}");
+            assert_eq!(result["name"], "Dark style");
+        }
     }
     Seen {
         outputs: vec![result.to_string()],
@@ -1529,6 +1622,185 @@ fn where_mode_row(r: &Rig, private: bool) -> LocalBoxFuture<'_, Seen> {
 
 fn where_panic_row(r: &Rig, private: bool) -> LocalBoxFuture<'_, Seen> {
     Box::pin(async move { where_run(r, "gedit", false, private).await })
+}
+
+// ---- rows: a point ask (`context.read` with a click; `friday ask --point`) ----
+
+/// Clicks the control at `x` in a window of `class` and asks about it. A
+/// private window, private mode without a local model and panic refuse before
+/// the tree is read; a normal window reads the one control and sends it.
+async fn point_run(r: &Rig, class: &str, mode: bool, panic: bool) -> Seen {
+    use friday_context_collector::ScreenRegion;
+    use friday_mobile::context_read::ContextReadError;
+    use friday_mobile::show_me;
+    let (reader, seam, controls) = show_me_reader(r, class, mode, panic);
+    let got = reader
+        .ask_routed(
+            Some("what does this do?"),
+            Some(ScreenRegion::new(POINT_OK, 10, 1, 1)),
+            &|_: &str| {},
+            &|_: String| {},
+        )
+        .await;
+    let bodies = seam.0.lock().unwrap().clone();
+    if panic {
+        assert!(
+            matches!(&got, Err(ContextReadError::Refused(m)) if m == show_me::PANIC),
+            "{got:?}"
+        );
+    } else if mode {
+        assert!(
+            matches!(&got, Err(ContextReadError::Refused(m)) if m == show_me::PRIVATE_NO_LOCAL),
+            "{got:?}"
+        );
+    } else if class == "keepassxc" {
+        assert!(
+            matches!(got, Err(ContextReadError::PrivateWindow)),
+            "{got:?}"
+        );
+    }
+    let outputs = match &got {
+        Ok((answer, _)) => {
+            assert_eq!(bodies.len(), 1, "the one control went to the model");
+            assert!(reader.anchor().is_some(), "and the place is known");
+            vec![answer.clone()]
+        }
+        Err(e) => {
+            assert_eq!(controls.reads(), 0, "nothing was read");
+            assert!(bodies.is_empty(), "nothing was sent: {bodies:?}");
+            // What the daemon tells the person: plain words.
+            vec![friday_mobile::failures::plain_screen_error(e)]
+        }
+    };
+    Seen { outputs, bodies }
+}
+
+fn point_window_row(r: &Rig, private: bool) -> LocalBoxFuture<'_, Seen> {
+    Box::pin(async move {
+        point_run(r, if private { "keepassxc" } else { "gedit" }, false, false).await
+    })
+}
+
+fn point_mode_row(r: &Rig, private: bool) -> LocalBoxFuture<'_, Seen> {
+    Box::pin(async move { point_run(r, "gedit", private, false).await })
+}
+
+fn point_panic_row(r: &Rig, private: bool) -> LocalBoxFuture<'_, Seen> {
+    Box::pin(async move { point_run(r, "gedit", false, private).await })
+}
+
+/// The positive control, in a normal window: nothing is read without the
+/// go-ahead; with it, a password field is never listed, named to the model or
+/// pointed at, and a secret in another name is masked before it goes.
+async fn a_normal_window_reads_masks_and_sends_only_after_consent() {
+    use friday_context_collector::ScreenRegion;
+    use friday_mobile::show_me;
+    let r = rig("show-me-normal");
+
+    // No go-ahead: no read and nothing sent.
+    let (reader, seam, controls) = show_me_reader(&r, "gedit", false, false);
+    reader.revoke();
+    let (ok, result) = reader.where_result("where's the night theme").await;
+    assert!(!ok && result["reason"] == show_me::NOT_OKAYED, "{result}");
+    assert!(reader
+        .ask_routed(
+            None,
+            Some(ScreenRegion::new(POINT_OK, 10, 1, 1)),
+            &|_: &str| {},
+            &|_: String| {}
+        )
+        .await
+        .is_err());
+    assert_eq!(controls.reads(), 0, "nothing was read without the go-ahead");
+    assert!(seam.0.lock().unwrap().is_empty());
+
+    // With it: the model sees the names, not the password field's.
+    let (reader, seam, controls) = show_me_reader(&r, "gedit", false, false);
+    let (ok, result) = reader.where_result("where's the night theme").await;
+    assert!(ok, "{result}");
+    assert!(controls.reads() > 0);
+    let bodies = seam.0.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert!(bodies[0].contains("Dark style"), "{}", bodies[0]);
+    assert!(
+        !bodies[0].contains("zzpwfield") && !bodies[0].contains("Master"),
+        "a password field's name reached the model: {}",
+        bodies[0]
+    );
+
+    // A question that names the password field is answered in words, not asked.
+    let (reader, seam, _) = show_me_reader(&r, "gedit", false, false);
+    let (ok, result) = reader.where_result("where's the master passphrase").await;
+    assert!(!ok && result["reason"] == show_me::PASSWORD, "{result}");
+    assert!(seam.0.lock().unwrap().is_empty());
+
+    // Pointing at a password field sends nothing.
+    let (reader, seam, _) = show_me_reader(&r, "gedit", false, false);
+    let got = reader
+        .ask_routed(
+            Some("what is this?"),
+            Some(ScreenRegion::new(POINT_SECRET, 10, 1, 1)),
+            &|_: &str| {},
+            &|_: String| {},
+        )
+        .await;
+    assert!(got.is_err(), "{got:?}");
+    assert!(seam.0.lock().unwrap().is_empty());
+
+    // A secret in a control name is masked on its way out, by both.
+    let key = format!("sk-{}", "a1B2c3D4e5F6g7H8i9J0k1L2");
+    struct Keyed(String);
+    #[async_trait::async_trait]
+    impl show_me::ControlSource for Keyed {
+        async fn controls(&self) -> Option<Vec<show_me::Control>> {
+            let c = |name: String, path: &str| show_me::Control {
+                path: path.into(),
+                role: "Button".into(),
+                name,
+                parent: "Toolbar".into(),
+                app: "app".into(),
+            };
+            Some(vec![
+                c("Open".into(), "0/1"),
+                c(format!("Use {}", self.0), "0/2"),
+            ])
+        }
+        async fn locate(&self, _: &show_me::Control) -> Result<show_me::Bounds, String> {
+            Ok(show_me::Bounds {
+                x: 1,
+                y: 2,
+                width: 3,
+                height: 4,
+            })
+        }
+        async fn control_at(&self, _: i64, _: i64) -> show_me::PointAt {
+            show_me::PointAt::Found(show_me::Pointed {
+                text: show_me::pointed_text("Button", &format!("Use {}", self.0), None, &[]),
+                bounds: None,
+            })
+        }
+    }
+    let (reader, seam, _) = show_me_reader(&r, "gedit", false, false);
+    let reader = reader.with_controls(Arc::new(Keyed(key.clone())));
+    let _ = reader.where_result("where's the night theme").await;
+    reader.consent();
+    let _ = reader
+        .ask_routed(
+            Some("what is this?"),
+            Some(ScreenRegion::new(POINT_OK, 10, 1, 1)),
+            &|_: &str| {},
+            &|_: String| {},
+        )
+        .await;
+    let bodies = seam.0.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    for b in &bodies {
+        assert!(
+            !b.contains(&key) && b.contains("[secret masked]"),
+            "a secret in a name went out: {b}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&r.root);
 }
 
 // ---- what no row drives, and why ----
@@ -1657,8 +1929,24 @@ async fn a_canary_in_private_mode_reaches_no_subsystem() {
             run: where_panic_row,
             control: &[Sink::Bodies],
         },
+        Row {
+            name: "point-window",
+            run: point_window_row,
+            control: &[Sink::Bodies],
+        },
+        Row {
+            name: "point-mode",
+            run: point_mode_row,
+            control: &[Sink::Bodies],
+        },
+        Row {
+            name: "point-panic",
+            run: point_panic_row,
+            control: &[Sink::Bodies],
+        },
     ];
     for row in &rows {
         check(row).await;
     }
+    a_normal_window_reads_masks_and_sends_only_after_consent().await;
 }
