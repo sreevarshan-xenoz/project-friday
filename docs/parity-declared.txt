@@ -94,8 +94,6 @@ offline-translate not on Windows yet
 owning-mistakes not on Windows yet
 page-watch not on Windows yet
 panic-key not on Windows yet
-pet-eggs not on Windows yet
-pet-life not on Windows yet
 web-fetch-gateway not on Windows yet (the tray has no way to turn an opt-in switch on; the daemon's direct-first fetch is the same on both)
 pet-packs not on Windows yet
 pet-tint not on Windows yet
