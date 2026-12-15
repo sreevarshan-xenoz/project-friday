@@ -1780,7 +1780,8 @@ async fn riff(args: &[String]) -> std::process::ExitCode {
         }
         Some("play") if words.is_empty() => Some(Cmd::Resume),
         Some("play") => music::parse(&format!("play {words}")),
-        Some("queue") if !words.is_empty() => Some(Cmd::Queue(words.clone())),
+        Some("queue") => music::queue_words(rest),
+        Some("skip-to") if !words.is_empty() => Some(Cmd::SkipTo(words.to_lowercase())),
         Some("pause") => Some(Cmd::Pause),
         Some("resume") => Some(Cmd::Resume),
         Some("stop") => Some(Cmd::Stop),
@@ -1801,7 +1802,7 @@ async fn riff(args: &[String]) -> std::process::ExitCode {
     };
     let Some(cmd) = cmd else {
         eprintln!(
-            "usage: friday music play <what>|pause|resume|stop|next|previous|volume up|down|<0-100>|now|queue <what>"
+            "usage: friday music play <what>|pause|resume|stop|next|previous|volume up|down|<0-100>|now|queue [<what>|add <what>|next <what>|remove [<song>]|top <song>|clear]|skip-to <song>"
         );
         return std::process::ExitCode::from(2);
     };
