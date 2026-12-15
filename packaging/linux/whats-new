@@ -2,6 +2,13 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.30.0
+- "Show me where": ask "where's the Export button?" (or point at something and ask) and FRIDAY shows a ring on the right control, on Linux and on Windows. It picks the control from the window's own list of controls, never guesses coordinates, never reads password fields, and refuses after `friday panic` and in private mode (switches `show-me` and `point-ask`, on by default).
+- Safer UI actions: before it clicks, types or presses a key in an app, FRIDAY checks the window did not change since it planned the step, and stops and says so if it did (`stale-plan-guard`, on by default). On Windows, grabbing the mouse or pressing a key yourself while FRIDAY drives an app pauses it (`pause-on-touch`, opt-in).
+- FRIDAY's own clicks in apps now really work on GTK buttons and check boxes (they were being refused), and a disabled button is no longer offered to a plan, on Linux and Windows.
+- Music: the song that plays shows in the bar and the pet nods and names it (`now-playing`); you can ask for the queue, remove or move a song, play one next, or skip to one (`friday music queue ...`); riff control also works on Windows.
+- The Windows desk pet now has the other five pets, pet agents, speech bubbles, drag and drop, eggs, hatching and a den, and reacts when the charger or the network comes back (opt-in switches such as `pet-agents`, `pet-eggs`, `pet-reactions`). On both platforms the pet can lean toward your pointer when you hover over it (`pet-gaze`, opt-in).
+- `friday report` and `friday-ctl check --pass` now include a short hardware section (counts only) for the real-hardware pass.
 ## 0.29.0
 - The desk pet is on Windows too (opt-in, `desktop-pet`): Cookie sits at the corner of your screen, shows a mark when something failed and a card that says why (`pet-ring` adds a right-click ring), takes a typed ask or a held talk (`pet-bubble`), and lives (grows, sleeps, walks, plays: `pet-living`). Linux got the living pet in the Material and Pop looks as well.
 - Hearing: Moonshine is now the default English speech recognition, more accurate than whisper and about three times faster, with whisper as the fallback (set it up once with `friday voice hear setup moonshine`; the Super+Y and Win+Y hold use it).
