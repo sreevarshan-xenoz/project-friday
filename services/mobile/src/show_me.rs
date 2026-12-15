@@ -33,6 +33,15 @@ pub struct Bounds {
     pub height: u32,
 }
 
+/// The window in front and its controls, as the stale-plan guard compares them.
+#[derive(Debug, Clone, Default)]
+pub struct Snapshot {
+    /// The window's app and title; both empty when the source can't tell.
+    pub app: String,
+    pub title: String,
+    pub controls: Vec<Control>,
+}
+
 /// Where the window in front's controls come from (the accessibility bus).
 #[async_trait]
 pub trait ControlSource: Send + Sync {
@@ -42,6 +51,15 @@ pub trait ControlSource: Send + Sync {
 
     /// Where `control` is now, on the screen.
     async fn locate(&self, control: &Control) -> Result<Bounds, String>;
+
+    /// The controls with the window's identity (the stale-plan guard). A
+    /// source that can't name the window leaves it empty.
+    async fn snapshot(&self) -> Option<Snapshot> {
+        Some(Snapshot {
+            controls: self.controls().await?,
+            ..Default::default()
+        })
+    }
 
     /// The control at the screen point `(x, y)` in the window in front (for
     /// `friday ask --point`): as text for the model, and where it is.
@@ -99,6 +117,19 @@ pub fn pointed_text(
         }
     }
     out
+}
+
+/// The control source of this platform: the accessibility bus on Linux, the
+/// windows host's UI Automation on Windows, none elsewhere.
+pub fn default_source() -> Option<std::sync::Arc<dyn ControlSource>> {
+    #[cfg(target_os = "linux")]
+    return Some(std::sync::Arc::new(AtspiControls));
+    #[cfg(windows)]
+    return Some(std::sync::Arc::new(
+        crate::show_me_uia::UiaControls::for_current_session(),
+    ));
+    #[cfg(not(any(target_os = "linux", windows)))]
+    None
 }
 
 /// The most controls one ask looks at (and the most a model is shown).
@@ -180,7 +211,7 @@ pub(crate) fn secret_control(c: &Control) -> bool {
 
 /// A name for the model: one line, secrets masked (before it is cut, so a
 /// cut can't leave half a key), at most [`MAX_NAME`] characters.
-fn clean(text: &str) -> (String, usize) {
+pub(crate) fn clean(text: &str) -> (String, usize) {
     let (masked, n) = friday_goal_execution::mask_secrets(text);
     let one_line = masked.split_whitespace().collect::<Vec<_>>().join(" ");
     (one_line.chars().take(MAX_NAME).collect(), n)
@@ -397,6 +428,22 @@ impl AtspiControls {
 }
 
 #[cfg(target_os = "linux")]
+impl AtspiControls {
+    /// The window in front: its app (class) and title.
+    fn names() -> Option<(String, String)> {
+        let win: serde_json::Value = std::process::Command::new("hyprctl")
+            .args(["activewindow", "-j"])
+            .output()
+            .ok()
+            .and_then(|o| serde_json::from_slice(&o.stdout).ok())?;
+        Some((
+            win["class"].as_str()?.to_string(),
+            win["title"].as_str().unwrap_or("").to_string(),
+        ))
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[async_trait]
 impl ControlSource for AtspiControls {
     async fn controls(&self) -> Option<Vec<Control>> {
@@ -423,6 +470,16 @@ impl ControlSource for AtspiControls {
             }
         }
         None
+    }
+
+    async fn snapshot(&self) -> Option<Snapshot> {
+        let controls = self.controls().await?;
+        let (app, title) = Self::names().unwrap_or_default();
+        Some(Snapshot {
+            app,
+            title,
+            controls,
+        })
     }
 
     async fn locate(&self, control: &Control) -> Result<Bounds, String> {

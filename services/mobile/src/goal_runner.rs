@@ -353,6 +353,28 @@ impl ConfirmationGate {
             .unwrap_or_else(|| crate::features::on("no-inverse-asks"))
     }
 
+    /// Asks about a step the stale-plan guard stopped, with the sentence that
+    /// says why on the card; the person's yes to this exact action runs it.
+    /// Never runs it on its own, whatever the level.
+    pub(crate) fn ask_changed(
+        &mut self,
+        tool: &str,
+        exact_action: &str,
+        sentence: String,
+    ) -> Result<(), ToolResult> {
+        if self.confirm.as_deref().map(str::trim) == Some(exact_action.trim()) {
+            return Ok(());
+        }
+        let stop = crate::stop_detail::for_tool_action(tool, exact_action);
+        self.ask_now(tool, exact_action, Some(sentence), stop, None)
+    }
+
+    pub(crate) fn is_private(&self) -> bool {
+        self.private_mode
+            || std::env::var("FRIDAY_PRIVATE")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    }
+
     pub(crate) fn check_or_record(
         &mut self,
         tool: &str,
@@ -601,9 +623,7 @@ impl ConfirmationGate {
                 (Some(u), None) => Some(u.to_string()),
                 (None, p) => p,
             };
-            let is_private = self.private_mode
-                || std::env::var("FRIDAY_PRIVATE")
-                    .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            let is_private = self.is_private();
             let stop = match (stop, rehearse_preview && !is_private, preview.as_deref()) {
                 (Some(s), true, Some(p))
                     if tool != "filesystem.write"
@@ -3218,15 +3238,17 @@ impl GoalRunner {
         let has_desktop = fabric.is_some() && crate::desktop_tool::enabled();
         let mut desktop_tool: Option<Arc<dyn Tool>> = None;
         if let (Some(f), true) = (&fabric, has_desktop) {
-            let tool: Arc<dyn Tool> =
-                Arc::new(crate::desktop_tool::DesktopControlTool::with_adapter(
+            let tool: Arc<dyn Tool> = Arc::new(
+                crate::desktop_tool::DesktopControlTool::with_adapter(
                     crate::desktop_tool::default_adapter(),
                     crate::model_jobs::for_job(f, "chores"),
                     confirmation_gate.clone(),
                     executive.abort_token(),
                     crate::desktop_tool::audit_dir(),
                     crate::desktop_tool::default_ui(),
-                ));
+                )
+                .with_stale_guard(crate::show_me::default_source()),
+            );
             executive.register_tool(Box::new(crate::music::SharedTool(tool.clone())));
             desktop_tool = Some(tool);
         }

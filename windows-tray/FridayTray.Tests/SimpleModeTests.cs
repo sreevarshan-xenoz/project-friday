@@ -30,6 +30,7 @@ public class SimpleModeTests
             "undo-file-writes",
             "action-check",
             "ui-recovery",
+            "stale-plan-guard",
             "update-rollback",
             "free-tiers",
             "free-tiers-everywhere",

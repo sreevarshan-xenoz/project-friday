@@ -290,6 +290,7 @@ public static class AppSettings
         ("escalation-ladder", "A waiting agent step shows on screen first and reaches your phone two minutes later if you are at the computer; when you are away the phone is asked at once"),
         ("agent-holds-phone", "A coding agent run waiting for your OK asks your phone too (FRIDAY Mobile, with Answer my questions on); the first answer counts"),
         ("task-failure-alerts", "A standing task that fails without an answer (would not start, crashed, ran 10 minutes) still tells you"),
+        ("stale-plan-guard", "Before a click, typed text or key press FRIDAY chose, it checks the window and its controls still look as they did when it chose it; if another window is in front, the control is gone, a dialog appeared or the contents changed, it stops and says so instead of acting, and plans again once (it never does anything the check stops)"),
         ("ui-recovery", "A step that failed isn't tried again; a click that finds nothing names the closest safe control; three failures stop"),
         ("monthly-limit", "A monthly cap on tokens used on paid providers (friday limit); once it is reached they are skipped until next month, free and local ones go on"),
         ("free-tiers", "Public free models you turned on (friday free-tiers) can answer (off: none of them is used)"),
