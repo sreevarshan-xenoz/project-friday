@@ -39,5 +39,8 @@ pub const CAPABILITY_MANIFEST: CapabilityManifest = CapabilityManifest {
         "windows.desktops",
         "windows.findapp",
         "windows.health",
+        "windows.ui_controls",
+        "windows.ui_locate",
+        "windows.ui_at_point",
     ],
 };

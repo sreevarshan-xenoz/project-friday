@@ -43,6 +43,10 @@ public static class Program
             return found is null ? 1 : 0;
         }
 
+        // Places the host reads (UI Automation's rectangles, window bounds) are
+        // physical pixels on every monitor, whatever each one's scaling.
+        Native.SetProcessDpiAwarenessContext(Native.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
         var session = Environment.GetEnvironmentVariable("FRIDAY_SESSION") ?? "default";
         var pipeName = $"friday-windows-{session}";
         var dispatcher = new Dispatcher();

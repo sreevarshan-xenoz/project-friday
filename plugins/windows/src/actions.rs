@@ -25,6 +25,9 @@ pub const ACTIONS: &[&str] = &[
     "desktops",
     "findapp",
     "health",
+    "ui_controls",
+    "ui_locate",
+    "ui_at_point",
 ];
 
 /// Build the capability intent string for an adapter verb.

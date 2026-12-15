@@ -22,6 +22,15 @@ pub enum VoiceProbe {
     NotInstalled,
 }
 
+/// What the music player riff is doing, for the Windows check (Linux's
+/// `friday doctor` has its own line for it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RiffProbe {
+    Off,
+    Running,
+    NotRunning,
+}
+
 /// Inputs gathered from the environment/daemon/filesystem before pure evaluation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckInput {
@@ -34,6 +43,8 @@ pub struct CheckInput {
     pub desktop: DesktopProbe,
     pub voice: VoiceProbe,
     pub state_writable: bool,
+    /// `Some` adds a `riff` row (the Windows check); `None` leaves it out.
+    pub riff: Option<RiffProbe>,
 }
 
 /// One row of `friday-ctl check` output.
@@ -139,7 +150,24 @@ pub fn evaluate(input: &CheckInput) -> Vec<CheckItem> {
         }
     };
 
-    vec![daemon, ai, desktop, voice, state]
+    let mut items = vec![daemon, ai, desktop, voice, state];
+    // riff not running is not a problem: the media keys still work.
+    if let Some(probe) = input.riff {
+        let hint = match probe {
+            RiffProbe::Off => "riff control is off (friday feature riff-control on).",
+            RiffProbe::Running => "riff is running (friday-ctl riff now).",
+            RiffProbe::NotRunning => {
+                "riff isn't running; FRIDAY uses the media keys of the app that is playing until you start it."
+            }
+        };
+        items.push(CheckItem {
+            name: "riff",
+            status: "ok",
+            ok: true,
+            hint: hint.to_string(),
+        });
+    }
+    items
 }
 
 fn evaluate_ai(input: &CheckInput) -> CheckItem {
@@ -274,6 +302,7 @@ mod tests {
             desktop: DesktopProbe::Reachable,
             voice: VoiceProbe::Off,
             state_writable: true,
+            riff: None,
         }
     }
 
@@ -289,6 +318,23 @@ mod tests {
         assert!(text.contains("a key is set: yes (Groq)"), "{text}");
         assert!(text.contains("voice is off"), "{text}");
         assert!(text.contains("state: ok"), "{text}");
+    }
+
+    #[test]
+    fn a_riff_row_is_added_only_when_asked_for_and_never_fails_the_check() {
+        let mut input = base_ok();
+        for (probe, want) in [
+            (RiffProbe::Running, "riff is running"),
+            (RiffProbe::NotRunning, "riff isn't running"),
+            (RiffProbe::Off, "riff control is off"),
+        ] {
+            input.riff = Some(probe);
+            let items = evaluate(&input);
+            assert_eq!(items.len(), 6);
+            assert_eq!(items[5].name, "riff");
+            assert!(items[5].ok && all_ok(&items));
+            assert!(items[5].hint.contains(want), "{}", items[5].hint);
+        }
     }
 
     #[test]

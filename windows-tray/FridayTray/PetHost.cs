@@ -31,7 +31,7 @@ internal enum PetTalkStart { No, NotSetUp, Go }
 /// <c>pet-living</c> a right click pokes it (the ring has a Poke line). Which of FRIDAY's six characters it is comes from Settings
 /// (<see cref="PetChoice"/>; Cookie unless another is picked, the sheets are read from that pet's folder, and only Cookie lives). With
 /// <c>pet-reactions</c> (on unless switched off, as on Linux) it notices the machine: a hop when the charger is plugged in, a stir when it
-/// is unplugged or the network drops, from Windows' own events and by the rules of <see cref="PetReactions"/>. The lock, monitor, power and
+/// is unplugged or the network drops, a hop when the network comes back after a drop, from Windows' own events and by the rules of <see cref="PetReactions"/>. The lock, monitor, power and
 /// network events are listened to only while the pet is on screen.
 /// </summary>
 internal sealed class PetHost
@@ -1035,6 +1035,7 @@ internal sealed class PetHost
         {
             _onBattery = OnBattery();
             _online = NetworkInterface.GetIsNetworkAvailable();
+            _reactor.Forget();
             SystemEvents.PowerModeChanged += OnPower;
             NetworkChange.NetworkAvailabilityChanged += OnNetwork;
         }
@@ -1083,9 +1084,14 @@ internal sealed class PetHost
         var up = e.IsAvailable;
         _ui.Post(_ =>
         {
-            var reaction = PetReactions.ForNetwork(_online, up);
+            var before = _online;
             _online = up;
-            React(reaction);
+            if (before && !up)
+                _reactor.Dropped(DateTime.UtcNow);
+            if (PetReactions.IsReturn(before, up))
+                ReactBack();
+            else
+                React(PetReactions.ForNetwork(before, up));
         }, null);
     }
 
@@ -1097,13 +1103,29 @@ internal sealed class PetHost
     {
         if (_window is null || reaction == PetReaction.None)
             return;
+        var (on, may, motion) = Reactable();
+        if (_reactor.Take(reaction, on, may, DateTime.UtcNow) && _life.React(reaction, motion))
+            Apply();
+    }
+
+    /// <summary>The network came back after a drop the pet saw: a hop by the return's own rules (<see cref="PetReactor.TakeBack"/>).</summary>
+    private void ReactBack()
+    {
+        if (_window is null)
+            return;
+        var (on, may, motion) = Reactable();
+        if (_reactor.TakeBack(on, may, DateTime.UtcNow) && _life.React(PetReaction.Hop, motion))
+            Apply();
+    }
+
+    private (bool On, bool May, bool Motion) Reactable()
+    {
         var env = EnvFile.Load(_install.Paths.EnvFile);
         var around = Surroundings(env, DaemonState.Read(_install.Paths.StateFile));
         var motion = System.Windows.SystemParameters.ClientAreaAnimation;
         var busy = _asking || _state.Mode == "working" || _poseNow != PetPose.Idle || _life.Move != PetMove.None;
-        var may = PetReactions.May(around, CardOpen, _hold.Active, _window.Dragging, _holding, _privPose, busy, _life.Egg, motion);
-        if (_reactor.Take(reaction, PetReactions.IsOn(env), may, DateTime.UtcNow) && _life.React(reaction, motion))
-            Apply();
+        var may = PetReactions.May(around, CardOpen, _hold.Active, _window!.Dragging, _holding, _privPose, busy, _life.Egg, motion);
+        return (PetReactions.IsOn(env), may, motion);
     }
 
     private void OnSession(object? sender, SessionSwitchEventArgs e)

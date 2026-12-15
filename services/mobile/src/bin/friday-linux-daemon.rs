@@ -337,12 +337,19 @@ async fn main() {
     if std::env::var("FRIDAY_SCREEN_TEXT").is_ok_and(|v| matches!(v.trim(), "0" | "false")) {
         screen_reader = screen_reader.check_only();
     }
-    // "Where is ...?" reads the controls of the window in front on the
-    // accessibility bus (Linux; Windows has no source yet).
+    // "Where is ...?" and a point ask read the controls of the window in front:
+    // on the accessibility bus on Linux, through the windows host's UI
+    // Automation on Windows.
     #[cfg(target_os = "linux")]
     {
         screen_reader =
             screen_reader.with_controls(Arc::new(friday_mobile::show_me::AtspiControls));
+    }
+    #[cfg(windows)]
+    {
+        screen_reader = screen_reader.with_controls(Arc::new(
+            friday_mobile::show_me_uia::UiaControls::for_current_session(),
+        ));
     }
     let screen_reader = Arc::new(screen_reader);
     tracing::info!(

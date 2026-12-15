@@ -6904,7 +6904,8 @@ fn free_models_train_cmd_in(
 /// `friday-ctl check [--json]`: checks daemon, AI, desktop/host, voice, and state folder.
 async fn run_check(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::check::{
-        all_ok, evaluate, format_json, format_text, is_dir_writable, CheckInput, VoiceProbe,
+        all_ok, evaluate, format_json, format_text, is_dir_writable, CheckInput, RiffProbe,
+        VoiceProbe,
     };
 
     let mut json = false;
@@ -6985,6 +6986,16 @@ async fn run_check(args: &[String]) -> std::process::ExitCode {
         }
     };
 
+    // Windows has no `friday doctor`, so this check carries the riff line.
+    let riff = if !cfg!(windows) {
+        None
+    } else if !friday_mobile::features::on(friday_mobile::music::SWITCH) {
+        Some(RiffProbe::Off)
+    } else if friday_actions::RiffClient::new().running().await {
+        Some(RiffProbe::Running)
+    } else {
+        Some(RiffProbe::NotRunning)
+    };
     let items = evaluate(&CheckInput {
         windows: cfg!(windows),
         daemon_reachable,
@@ -6995,6 +7006,7 @@ async fn run_check(args: &[String]) -> std::process::ExitCode {
         desktop,
         voice,
         state_writable,
+        riff,
     });
     if json {
         println!("{}", format_json(&items));

@@ -2,17 +2,18 @@
 //!
 //! riff serves a small local control API (newline-delimited JSON, one reply per
 //! request) on a Unix socket: `$RIFF_SOCKET`, else
-//! `$XDG_RUNTIME_DIR/riff/riff.sock`, else `/tmp/riff-<uid>.sock`. This adapter
+//! `$XDG_RUNTIME_DIR/riff/riff.sock`, else `/tmp/riff-<uid>.sock`; on Windows
+//! on the named pipe `\\.\pipe\riff` (`$RIFF_PIPE` names another). This adapter
 //! is its client: one connection per request, a short connect and reply
 //! timeout, a cap on the size of a reply, and riff's error codes turned into
-//! plain words. It never starts riff and talks to nothing but that socket.
+//! plain words. It never starts riff and talks to nothing but that endpoint.
+//! Only the connecting differs by platform; the request line, the capped read
+//! of one reply line and the reading of riff's answer are one platform-neutral
+//! layer (`exchange`) that the Linux tests run against a fake stream.
 //!
 //! The adapter makes no permission decisions. Whether a search or an online
 //! play may run (private mode, `friday panic`, the `riff-control` switch) is
 //! decided by the callers in `friday-mobile` before they call it.
-//!
-//! On Windows riff listens on a named pipe (`\\.\pipe\riff`); the client for it
-//! is not written yet, so every call answers that it isn't supported there.
 //!
 //! Actions (`music.<action>` for goals): `play` {query | track_id, optional
 //! source}, `pause`, `resume`, `stop`, `next`, `previous`, `volume` {delta |
@@ -62,15 +63,12 @@ pub fn risk_of(action: &str) -> Option<Risk> {
     }
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(8);
 /// A reply longer than this is refused (a real one is a few hundred bytes).
-#[cfg_attr(not(unix), allow(dead_code))]
 const MAX_REPLY: usize = 256 * 1024;
 /// riff refuses a request line over 64 KiB; so do we, before sending.
-#[cfg_attr(not(unix), allow(dead_code))]
 const MAX_REQUEST: usize = 64 * 1024;
 /// Most results asked of `search`.
 const SEARCH_LIMIT: u64 = 5;
@@ -80,8 +78,19 @@ const MAX_CHOICES: usize = 3;
 const MAX_LISTED: usize = 5;
 /// The longest queue emptied one song at a time when riff has no `clear`.
 const MAX_ONE_BY_ONE: usize = 10;
-/// Where riff's socket is, by riff's own rules; `None` where there is no
-/// Unix socket (Windows).
+/// riff's pipe on Windows: `$RIFF_PIPE` is a pipe name (`riff-test`) or a whole
+/// pipe path (`\\.\pipe\riff-test`); unset or empty is `\\.\pipe\riff`.
+pub fn pipe_path(env_value: Option<&str>) -> String {
+    const PREFIX: &str = "\\\\.\\pipe\\";
+    match env_value.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) if v.starts_with(PREFIX) => v.to_string(),
+        Some(v) => format!("{PREFIX}{v}"),
+        None => format!("{PREFIX}riff"),
+    }
+}
+
+/// Where riff listens, by riff's own rules: the Unix socket, or on Windows
+/// the named pipe.
 pub fn default_socket() -> Option<PathBuf> {
     #[cfg(unix)]
     {
@@ -96,7 +105,13 @@ pub fn default_socket() -> Option<PathBuf> {
         let uid = unsafe { libc::getuid() };
         Some(PathBuf::from(format!("/tmp/riff-{uid}.sock")))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        Some(PathBuf::from(pipe_path(
+            std::env::var("RIFF_PIPE").ok().as_deref(),
+        )))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         None
     }
@@ -107,8 +122,6 @@ pub fn default_socket() -> Option<PathBuf> {
 pub enum RiffError {
     /// No socket, or nothing listening on it.
     NotRunning,
-    /// This platform's riff endpoint has no client yet (Windows).
-    Unsupported,
     Timeout,
     /// The reply was longer than [`MAX_REPLY`].
     TooLarge,
@@ -140,7 +153,6 @@ impl RiffError {
             RiffError::NotRunning => {
                 "riff isn't running. Start the riff app, then ask again.".to_string()
             }
-            RiffError::Unsupported => "FRIDAY can't control riff on Windows yet.".to_string(),
             RiffError::Timeout => "riff didn't answer in time.".to_string(),
             RiffError::TooLarge => "riff sent an answer too big to read.".to_string(),
             RiffError::Bad(_) => "riff sent an answer FRIDAY couldn't read.".to_string(),
@@ -167,7 +179,85 @@ impl RiffError {
     }
 }
 
-/// A connection-per-request client of riff's control socket.
+/// Windows' "all pipe instances are busy" (ERROR_PIPE_BUSY).
+const ERROR_PIPE_BUSY: i32 = 231;
+
+/// What a failed connect means: nothing there is "riff isn't running", a busy
+/// pipe is a riff that is too slow to take the call.
+fn connect_error(e: &std::io::Error) -> RiffError {
+    if e.raw_os_error() == Some(ERROR_PIPE_BUSY) {
+        return RiffError::Timeout;
+    }
+    match e.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+            RiffError::NotRunning
+        }
+        _ => RiffError::Bad(e.to_string()),
+    }
+}
+
+/// One request as the line riff reads: the JSON, a newline, and no more than
+/// riff accepts.
+fn request_line(req: &Value) -> Result<Vec<u8>, RiffError> {
+    let mut line = serde_json::to_vec(req).map_err(|e| RiffError::Bad(e.to_string()))?;
+    line.push(b'\n');
+    if line.len() > MAX_REQUEST {
+        return Err(RiffError::Bad("request too long".into()));
+    }
+    Ok(line)
+}
+
+/// riff's answer: the value when `ok` is true, else its error code and message.
+fn parse_reply(reply: Value) -> Result<Value, RiffError> {
+    if reply.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Ok(reply);
+    }
+    let err = reply.get("error");
+    let text = |k: &str| {
+        err.and_then(|e| e.get(k))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    Err(RiffError::Riff {
+        code: text("code"),
+        message: text("message"),
+    })
+}
+
+/// Writes the request line to any stream and reads the one reply line back,
+/// capped at [`MAX_REPLY`]. The same on every platform: the Unix socket and the
+/// Windows pipe differ only in how they are connected.
+async fn exchange<S>(stream: &mut S, line: &[u8]) -> Result<Value, RiffError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    stream
+        .write_all(line)
+        .await
+        .map_err(|e| RiffError::Bad(e.to_string()))?;
+    stream
+        .flush()
+        .await
+        .map_err(|e| RiffError::Bad(e.to_string()))?;
+    let mut reader = BufReader::new(stream.take(MAX_REPLY as u64 + 1));
+    let mut buf = Vec::new();
+    reader
+        .read_until(b'\n', &mut buf)
+        .await
+        .map_err(|e| RiffError::Bad(e.to_string()))?;
+    if buf.len() > MAX_REPLY {
+        return Err(RiffError::TooLarge);
+    }
+    if buf.is_empty() {
+        return Err(RiffError::Bad("riff closed the connection".into()));
+    }
+    serde_json::from_slice::<Value>(&buf).map_err(|e| RiffError::Bad(e.to_string()))
+}
+
+/// A connection-per-request client of riff's control endpoint: the Unix
+/// socket, or on Windows the named pipe.
 #[derive(Debug, Clone)]
 pub struct RiffClient {
     path: Option<PathBuf>,
@@ -186,76 +276,51 @@ impl RiffClient {
         }
     }
 
-    /// A client of this socket (tests, and a riff started on another path).
+    /// A client of this socket or pipe (tests, and a riff started on another path).
     pub fn at(path: impl Into<PathBuf>) -> Self {
         Self {
             path: Some(path.into()),
         }
     }
 
-    /// Whether riff's socket is there. Not proof it answers, but it is the
-    /// signal "riff is running" for the instant path and `friday doctor`.
+    /// Whether riff's socket (or pipe) is there. Not proof it answers, but it is
+    /// the signal "riff is running" for the instant path and `friday doctor`.
     pub fn socket_exists(&self) -> bool {
         self.path.as_ref().is_some_and(|p| p.exists())
     }
 
-    /// Sends one request and reads its one reply.
     #[cfg(unix)]
+    async fn connect(path: &std::path::Path) -> std::io::Result<tokio::net::UnixStream> {
+        tokio::net::UnixStream::connect(path).await
+    }
+
+    #[cfg(windows)]
+    async fn connect(
+        path: &std::path::Path,
+    ) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+        tokio::net::windows::named_pipe::ClientOptions::new().open(path)
+    }
+
+    /// Sends one request and reads its one reply.
+    #[cfg(any(unix, windows))]
     pub async fn call(&self, req: &Value, reply_timeout: Duration) -> Result<Value, RiffError> {
-        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
         let path = self.path.as_ref().ok_or(RiffError::NotRunning)?;
-        let mut line = serde_json::to_vec(req).map_err(|e| RiffError::Bad(e.to_string()))?;
-        line.push(b'\n');
-        if line.len() > MAX_REQUEST {
-            return Err(RiffError::Bad("request too long".into()));
-        }
-        let stream = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::UnixStream::connect(path))
+        let line = request_line(req)?;
+        let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, Self::connect(path))
             .await
             .map_err(|_| RiffError::Timeout)?
-            .map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
-                    RiffError::NotRunning
-                }
-                _ => RiffError::Bad(e.to_string()),
-            })?;
-        let (read, mut write) = stream.into_split();
-        let exchange = async {
-            write
-                .write_all(&line)
-                .await
-                .map_err(|e| RiffError::Bad(e.to_string()))?;
-            let mut reader = BufReader::new(read.take(MAX_REPLY as u64 + 1));
-            let mut buf = Vec::new();
-            reader
-                .read_until(b'\n', &mut buf)
-                .await
-                .map_err(|e| RiffError::Bad(e.to_string()))?;
-            if buf.len() > MAX_REPLY {
-                return Err(RiffError::TooLarge);
-            }
-            if buf.is_empty() {
-                return Err(RiffError::Bad("riff closed the connection".into()));
-            }
-            serde_json::from_slice::<Value>(&buf).map_err(|e| RiffError::Bad(e.to_string()))
-        };
-        // The connection closes when `exchange` ends, however it ends.
-        let reply = tokio::time::timeout(reply_timeout, exchange)
+            .map_err(|e| connect_error(&e))?;
+        // The connection closes when `stream` is dropped, however this ends.
+        let reply = tokio::time::timeout(reply_timeout, exchange(&mut stream, &line))
             .await
             .map_err(|_| RiffError::Timeout)??;
-        if reply.get("ok").and_then(Value::as_bool) == Some(true) {
-            return Ok(reply);
-        }
-        let err = reply.get("error");
-        let text = |k: &str| {
-            err.and_then(|e| e.get(k))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string()
-        };
-        Err(RiffError::Riff {
-            code: text("code"),
-            message: text("message"),
-        })
+        parse_reply(reply)
+    }
+
+    /// Neither a Unix socket nor a named pipe here: riff can't be reached.
+    #[cfg(not(any(unix, windows)))]
+    pub async fn call(&self, _req: &Value, _reply_timeout: Duration) -> Result<Value, RiffError> {
+        Err(RiffError::NotRunning)
     }
 
     /// Whether riff answers (a stale socket file does not count).
@@ -265,12 +330,6 @@ impl RiffClient {
                 .await,
             Ok(_) | Err(RiffError::Riff { .. })
         )
-    }
-
-    /// Windows: riff's named pipe has no client here yet.
-    #[cfg(not(unix))]
-    pub async fn call(&self, _req: &Value, _reply_timeout: Duration) -> Result<Value, RiffError> {
-        Err(RiffError::Unsupported)
     }
 }
 
@@ -1685,18 +1744,169 @@ mod tests {
     }
 }
 
-#[cfg(all(test, not(unix)))]
-mod tests_windows {
+/// The platform-neutral layer, run on every platform against a fake stream:
+/// what the Unix socket and the Windows pipe both go through.
+#[cfg(test)]
+mod tests_neutral {
     use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    /// A fake riff on the other end of an in-memory stream: reads one request
+    /// line, hands it back through the join handle, and writes `reply` bytes.
+    fn fake(reply: Vec<u8>) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<String>) {
+        let (client, server) = tokio::io::duplex(1 << 20);
+        let task = tokio::spawn(async move {
+            let (r, mut w) = tokio::io::split(server);
+            let mut line = String::new();
+            BufReader::new(r).read_line(&mut line).await.unwrap();
+            let _ = w.write_all(&reply).await;
+            line
+        });
+        (client, task)
+    }
+
+    #[test]
+    fn the_pipe_path_follows_rifs_rules() {
+        assert_eq!(pipe_path(None), r"\\.\pipe\riff");
+        assert_eq!(pipe_path(Some("")), r"\\.\pipe\riff");
+        assert_eq!(pipe_path(Some("  ")), r"\\.\pipe\riff");
+        assert_eq!(pipe_path(Some("riff-test")), r"\\.\pipe\riff-test");
+        assert_eq!(pipe_path(Some(r"\\.\pipe\other")), r"\\.\pipe\other");
+    }
+
+    #[test]
+    fn a_request_is_one_json_line_within_riffs_limit() {
+        let line = request_line(&json!({"cmd": "pause"})).unwrap();
+        assert_eq!(line, b"{\"cmd\":\"pause\"}\n");
+        let long = json!({"cmd": "play", "track_id": "a".repeat(70_000)});
+        assert!(matches!(request_line(&long), Err(RiffError::Bad(_))));
+    }
+
+    #[test]
+    fn riffs_answer_is_a_value_or_its_error() {
+        let ok = json!({"ok": true, "state": "playing"});
+        assert_eq!(parse_reply(ok.clone()), Ok(ok));
+        let bad = json!({"ok": false, "error": {"code": "no_track", "message": "nothing loaded"}});
+        assert_eq!(
+            parse_reply(bad),
+            Err(RiffError::Riff {
+                code: "no_track".into(),
+                message: "nothing loaded".into()
+            })
+        );
+        // No ok field and no error object is still a refusal, with empty words.
+        assert_eq!(
+            parse_reply(json!({})),
+            Err(RiffError::Riff {
+                code: String::new(),
+                message: String::new()
+            })
+        );
+    }
+
+    #[test]
+    fn a_failed_connect_is_mapped_to_a_plain_reason() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(
+            connect_error(&Error::from(ErrorKind::NotFound)),
+            RiffError::NotRunning
+        );
+        assert_eq!(
+            connect_error(&Error::from(ErrorKind::ConnectionRefused)),
+            RiffError::NotRunning
+        );
+        assert_eq!(
+            connect_error(&Error::from_raw_os_error(ERROR_PIPE_BUSY)),
+            RiffError::Timeout
+        );
+        assert!(matches!(
+            connect_error(&Error::from(ErrorKind::PermissionDenied)),
+            RiffError::Bad(_)
+        ));
+    }
 
     #[tokio::test]
-    async fn windows_says_it_is_not_supported_yet() {
-        let r = RiffAdapter::new()
+    async fn a_request_goes_out_and_one_reply_line_comes_back() {
+        let (mut client, task) = fake(b"{\"ok\":true,\"state\":\"paused\"}\n".to_vec());
+        let line = request_line(&json!({"cmd": "now-playing"})).unwrap();
+        let reply = exchange(&mut client, &line).await.unwrap();
+        assert_eq!(reply["state"], "paused");
+        assert_eq!(task.await.unwrap(), "{\"cmd\":\"now-playing\"}\n");
+    }
+
+    #[tokio::test]
+    async fn only_the_first_reply_line_is_read() {
+        let (mut client, _task) = fake(b"{\"ok\":true,\"n\":1}\n{\"ok\":true,\"n\":2}\n".to_vec());
+        let reply = exchange(&mut client, b"{\"cmd\":\"x\"}\n").await.unwrap();
+        assert_eq!(reply["n"], 1);
+    }
+
+    #[tokio::test]
+    async fn an_oversize_garbled_or_missing_reply_is_refused() {
+        let mut big = vec![b'x'; MAX_REPLY + 10];
+        big.push(b'\n');
+        let (mut c, _t) = fake(big);
+        assert_eq!(exchange(&mut c, b"{}\n").await, Err(RiffError::TooLarge));
+        let (mut c, _t) = fake(b"not json\n".to_vec());
+        assert!(matches!(
+            exchange(&mut c, b"{}\n").await,
+            Err(RiffError::Bad(_))
+        ));
+        let (mut c, _t) = fake(Vec::new());
+        assert_eq!(
+            exchange(&mut c, b"{}\n").await,
+            Err(RiffError::Bad("riff closed the connection".into()))
+        );
+    }
+}
+
+/// The Windows named-pipe client, against a pipe server made in the test (run
+/// by CI on Windows; the Linux build never compiles it).
+#[cfg(all(test, windows))]
+mod tests_windows {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    fn pipe_name(tag: &str) -> String {
+        format!(r"\\.\pipe\friday-riff-test-{}-{tag}", std::process::id())
+    }
+
+    #[tokio::test]
+    async fn the_client_talks_to_a_named_pipe() {
+        let name = pipe_name("talk");
+        let server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&name)
+            .unwrap();
+        let task = tokio::spawn(async move {
+            server.connect().await.unwrap();
+            let (r, mut w) = tokio::io::split(server);
+            let mut line = String::new();
+            BufReader::new(r).read_line(&mut line).await.unwrap();
+            w.write_all(b"{\"ok\":true,\"state\":\"playing\",\"title\":\"T\",\"artist\":\"A\"}\n")
+                .await
+                .unwrap();
+            line
+        });
+        let adapter = RiffAdapter::with_client(RiffClient::at(&name));
+        let r = adapter
+            .execute(ActionRequest::new("music", "now_playing", json!({})))
+            .await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(r.output["say"], "Playing \"T\" by A.");
+        assert_eq!(task.await.unwrap(), "{\"cmd\":\"now-playing\"}\n");
+    }
+
+    #[tokio::test]
+    async fn no_pipe_means_riff_is_not_running() {
+        let a = RiffAdapter::with_client(RiffClient::at(pipe_name("absent")));
+        let r = a
             .execute(ActionRequest::new("music", "pause", json!({})))
             .await;
         assert_eq!(
             r.error.as_deref(),
-            Some("FRIDAY can't control riff on Windows yet.")
+            Some("riff isn't running. Start the riff app, then ask again.")
         );
     }
 }
