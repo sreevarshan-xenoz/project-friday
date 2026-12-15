@@ -24,6 +24,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly System.Windows.Forms.Timer _poll = new() { Interval = 2000 };
     // The desktop pet (switch: desktop-pet); it rides the status timer above.
     private readonly PetHost _pet;
+    private readonly TouchHost _touch;
     private readonly ShowMeHost _showMe;
     private string _mode = "";
     private bool _asking;
@@ -109,6 +110,7 @@ internal sealed class TrayContext : ApplicationContext
             (drop, target) => _ = AskPetDropAsync(drop),
             () => Open(_install.Paths.LastAnswerFile));
         _showMe = new ShowMeHost(install);
+        _touch = new TouchHost(install, text => Notify("FRIDAY", text, ToolTipIcon.Info));
         UpdateStatus();
         WakeChanged();
         _poll.Tick += (_, _) => { UpdateStatus(); _ = RunDueTasksAsync(); CheckAgentRuns(); };
@@ -1574,6 +1576,7 @@ internal sealed class TrayContext : ApplicationContext
         var state = DaemonState.Read(_install.Paths.StateFile);
         _pet.Refresh(state);
         _showMe.Check(state);
+        _touch.Check();
         var text = _wake is null ? state.Detail : "Hey Friday: listening · " + state.Detail;
         _icon.Text = text.Length > 60 ? text[..60] : text;
         if (state.Mode == _mode)
@@ -1954,6 +1957,7 @@ internal sealed class TrayContext : ApplicationContext
     protected override void ExitThreadCore()
     {
         _pet.Shutdown();
+        _touch.Dispose();
         _showMe.Dispose();
         try { if (_talker is { HasExited: false } talker) talker.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
         _wake?.Cancel();

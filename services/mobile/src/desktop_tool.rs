@@ -34,6 +34,35 @@ const RESULT_CHARS: usize = 1500;
 /// The capability the planner routes desktop goals to.
 pub const CAPABILITY: &str = "desktop.control";
 
+/// What a person who grabbed the mouse or keyboard is told (`pause-on-touch`).
+pub const TOOK_OVER: &str =
+    "You took over, so I paused. Say 'continue' and I'll look at the screen again and carry on.";
+
+/// The file in the state folder (beside `state.json`) that exists while a task
+/// FRIDAY runs for the person is driving the UI (`pause-on-touch`): the
+/// Windows tray installs its input hook only while it is there, and takes the
+/// hook away when it goes. It holds the time it was made.
+pub const DRIVING_FILE: &str = "driving";
+
+/// The [`DRIVING_FILE`], removed when this is dropped (a task ends, is
+/// cancelled, or fails).
+struct DrivingMark(PathBuf);
+
+impl DrivingMark {
+    fn start(dir: &std::path::Path) -> Option<Self> {
+        let path = dir.join(DRIVING_FILE);
+        std::fs::create_dir_all(dir).ok()?;
+        std::fs::write(&path, chrono::Utc::now().timestamp().to_string()).ok()?;
+        Some(Self(path))
+    }
+}
+
+impl Drop for DrivingMark {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Whether this machine has a desktop FRIDAY can drive: a Hyprland session on
 /// Linux, or Windows (through FRIDAY's host), and the owner hasn't turned it
 /// off (`FRIDAY_DESKTOP=0`).
@@ -123,6 +152,9 @@ pub struct DesktopControlTool {
     /// Where the window in front and its controls are read for the stale-plan
     /// guard (`stale-plan-guard`); none: the guard is off.
     guard: Option<Arc<dyn crate::show_me::ControlSource>>,
+    /// Set when the person pauses the goal (`task.pause`, or the tray after a
+    /// touch): read between steps while `pause-on-touch` is on.
+    pause: Option<Arc<AtomicBool>>,
     #[cfg(test)]
     features_dir: Option<PathBuf>,
 }
@@ -302,9 +334,30 @@ impl DesktopControlTool {
             ui,
             ask_all: std::env::var("FRIDAY_AUTONOMY").is_ok_and(|v| v.trim() == "ask-all"),
             guard: None,
+            pause: None,
             #[cfg(test)]
             features_dir: None,
         }
+    }
+
+    pub(crate) fn with_pause(mut self, pause: Arc<AtomicBool>) -> Self {
+        self.pause = Some(pause);
+        self
+    }
+
+    /// `pause-on-touch` (opt-in): see [`TOOK_OVER`].
+    fn touch_pause_on(&self) -> bool {
+        #[cfg(test)]
+        if let Some(dir) = &self.features_dir {
+            return crate::features::opt_in_on_dir(dir, "pause-on-touch");
+        }
+        crate::features::opt_in_on("pause-on-touch")
+    }
+
+    fn paused(&self) -> bool {
+        self.pause
+            .as_ref()
+            .is_some_and(|p| p.load(Ordering::SeqCst))
     }
 
     pub(crate) fn with_stale_guard(
@@ -627,6 +680,14 @@ fn window_match_is_fuzzy(list: &str, target: &str) -> bool {
     part && !exact
 }
 
+fn took_over_message(steps: &[String]) -> String {
+    if steps.is_empty() {
+        TOOK_OVER.to_string()
+    } else {
+        format!("{TOOK_OVER}\nSteps taken:\n{}", steps.join("\n"))
+    }
+}
+
 fn stopped_message(steps: &[String]) -> String {
     if steps.is_empty() {
         "Stopped. Nothing was changed.".to_string()
@@ -778,11 +839,18 @@ impl Tool for DesktopControlTool {
         // next ask), and one re-plan per task when a step was stopped.
         let guard = self.stale_guard();
         let mut replanned = false;
+        // `pause-on-touch`: a pause from the person ends the task between
+        // steps; while it drives the UI the `driving` file says so.
+        let touch_pause = self.touch_pause_on();
+        let mut driving: Option<DrivingMark> = None;
         let mut failed: Vec<String> = Vec::new();
         let mut last_failure = String::new();
         for n in 1..=MAX_STEPS {
             if self.abort.load(Ordering::SeqCst) {
                 return ToolResult::error(stopped_message(&steps));
+            }
+            if touch_pause && self.paused() {
+                return ToolResult::error(took_over_message(&steps));
             }
             let prompt = format!(
                 "{}\n\nThe person's request: {goal}{front}\n\nSteps so far:\n{}\n\nYour next reply (JSON only):",
@@ -870,6 +938,10 @@ impl Tool for DesktopControlTool {
                     return ToolResult::error(gave_up_message(&last_failure, &steps));
                 }
                 continue;
+            }
+            // Paused while the model was choosing: nothing it chose is done.
+            if touch_pause && self.paused() {
+                return ToolResult::error(took_over_message(&steps));
             }
             let is_ui = verb.starts_with("ui_");
             let risk = if is_ui {
@@ -989,6 +1061,13 @@ impl Tool for DesktopControlTool {
                 if let Err(err) = gate.check_doubt("desktop", &exact) {
                     return err;
                 }
+            }
+            if touch_pause
+                && driving.is_none()
+                && is_input_verb(verb)
+                && !self.gate.lock().unwrap().scheduled
+            {
+                driving = self.audit_dir.as_deref().and_then(DrivingMark::start);
             }
             // The stale-plan guard: has the screen moved since this step was
             // chosen? Then it is not done (it only ever stops, never acts).
@@ -2774,5 +2853,154 @@ mod tests {
         );
         assert!(!log.contains("Secret plans"), "{log}");
         let _ = std::fs::remove_dir_all(&state);
+    }
+
+    // ---- pause-on-touch ----
+
+    /// A UI that records whether the `driving` file was there when it was
+    /// asked to act, and sets the pause flag after a click (the person grabs
+    /// the mouse once the click is done).
+    struct Touched {
+        state: PathBuf,
+        pause: Arc<AtomicBool>,
+        saw_mark: Mutex<Vec<bool>>,
+        pause_after_click: bool,
+    }
+
+    #[async_trait]
+    impl UiControl for Touched {
+        async fn run(&self, verb: &str, _: Value) -> friday_actions::ActionResult {
+            self.saw_mark
+                .lock()
+                .unwrap()
+                .push(self.state.join(DRIVING_FILE).exists());
+            if verb == "click" && self.pause_after_click {
+                self.pause.store(true, Ordering::SeqCst);
+            }
+            friday_actions::ActionResult::success(json!({}))
+        }
+        async fn resolve_click(&self, _: &Value) -> Result<(String, String), String> {
+            Ok(("0/1".into(), "Save".into()))
+        }
+        fn is_dangerous(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    fn touch_setup(
+        name: &str,
+        switch_on: bool,
+        pause_after_click: bool,
+    ) -> (DesktopControlTool, Arc<Touched>, PathBuf, PathBuf) {
+        let state = temp_dir(&format!("{name}-state"));
+        let cfg = temp_dir(&format!("{name}-cfg"));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&cfg).unwrap();
+        if switch_on {
+            std::fs::write(cfg.join("pause-on-touch"), "").unwrap();
+        }
+        let pause = Arc::new(AtomicBool::new(false));
+        let ui = Arc::new(Touched {
+            state: state.clone(),
+            pause: pause.clone(),
+            saw_mark: Mutex::new(Vec::new()),
+            pause_after_click,
+        });
+        let model = Script::new(&[CLICK_SAVE, CLICK_SAVE, r#"{"done":"Saved."}"#]);
+        let mut t = DesktopControlTool::new(
+            model,
+            DesktopAdapter::with_exec(Arc::new(Stub::default())),
+            Arc::default(),
+            Arc::default(),
+            Some(state.clone()),
+            Some(ui.clone()),
+        )
+        .with_pause(pause);
+        t.features_dir = Some(cfg.clone());
+        (t, ui, state, cfg)
+    }
+
+    #[tokio::test]
+    async fn a_touch_pauses_between_steps_and_the_driving_file_lives_only_while_it_drives() {
+        let (t, ui, state, cfg) = touch_setup("touch-on", true, true);
+        let r = run(&t, "save the file").await;
+        assert!(!r.success);
+        let said = r.error.unwrap();
+        assert!(
+            said.starts_with(
+                "You took over, so I paused. Say 'continue' and I'll look at the screen again and carry on."
+            ),
+            "{said}"
+        );
+        assert!(
+            said.contains("Steps taken:") && said.contains("ui_click"),
+            "{said}"
+        );
+        let seen = ui.saw_mark.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            vec![true],
+            "the second click never ran; the first saw the file"
+        );
+        assert!(
+            !state.join(DRIVING_FILE).exists(),
+            "the file goes with the task"
+        );
+        let _ = std::fs::remove_dir_all(&state);
+        let _ = std::fs::remove_dir_all(&cfg);
+    }
+
+    #[tokio::test]
+    async fn a_pause_before_the_first_step_does_nothing_and_asks_no_model() {
+        let (t, ui, state, cfg) = touch_setup("touch-first", true, false);
+        t.pause.as_ref().unwrap().store(true, Ordering::SeqCst);
+        let r = run(&t, "save the file").await;
+        assert_eq!(r.error.as_deref(), Some(TOOK_OVER));
+        assert!(ui.saw_mark.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&state);
+        let _ = std::fs::remove_dir_all(&cfg);
+    }
+
+    #[tokio::test]
+    async fn with_the_switch_off_there_is_no_file_and_a_pause_does_not_end_the_task() {
+        let (t, ui, state, cfg) = touch_setup("touch-off", false, true);
+        let r = run(&t, "save the file").await;
+        assert!(r.success, "{:?}", r.error);
+        let seen = ui.saw_mark.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            vec![false, false],
+            "both clicks ran, no file was made"
+        );
+        let _ = std::fs::remove_dir_all(&state);
+        let _ = std::fs::remove_dir_all(&cfg);
+    }
+
+    #[tokio::test]
+    async fn a_standing_task_never_makes_the_file() {
+        let (mut t, ui, state, cfg) = touch_setup("touch-scheduled", true, false);
+        t.gate = Arc::new(Mutex::new(ConfirmationGate {
+            scheduled: true,
+            ..Default::default()
+        }));
+        let r = run(&t, "save the file").await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(ui.saw_mark.lock().unwrap().clone(), vec![false, false]);
+        let _ = std::fs::remove_dir_all(&state);
+        let _ = std::fs::remove_dir_all(&cfg);
+    }
+
+    #[tokio::test]
+    async fn looking_alone_never_makes_the_file() {
+        let (mut t, ui, state, cfg) = touch_setup("touch-look", true, false);
+        t.model = Script::new(&[
+            r#"{"action":"ui_find","params":{"app":"gedit","name":"save"}}"#,
+            r#"{"done":"Found it."}"#,
+        ]);
+        let r = run(&t, "find save").await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(ui.saw_mark.lock().unwrap().clone(), vec![false]);
+        let _ = std::fs::remove_dir_all(&state);
+        let _ = std::fs::remove_dir_all(&cfg);
     }
 }

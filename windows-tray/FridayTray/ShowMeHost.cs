@@ -10,8 +10,8 @@ namespace FridayTray;
 /// the control it names; a point ask rings the control it picked. One ring at a time: a new one replaces
 /// the last, and it goes away after six seconds (the one one-shot timer here), when private mode or panic
 /// begins, when the switch is turned off, and when another program's window takes the front (all asked on
-/// the tray's own status tick, <see cref="Check"/>). Esc is not one of them: the tray has no key hook of its
-/// own and adds none for this. Nothing is read or drawn in private mode or after panic.
+/// the tray's own status tick, <see cref="Check"/>). Esc is not one of them: the ring adds no key hook (the
+/// tray's only input hook is pause-on-touch's, installed only while FRIDAY drives an app). Nothing is read or drawn in private mode or after panic.
 /// </summary>
 internal sealed class ShowMeHost : IDisposable
 {

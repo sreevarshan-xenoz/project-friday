@@ -54,6 +54,13 @@ for _ in $(seq 120); do grep -q '"status": *"running"' "$W/state.json" 2>/dev/nu
 if grep -q '"status": *"running"' "$W/state.json" 2>/dev/null; then pass "daemon running"
 else fail "daemon never reported running"; tail -20 "$W/daemon.log"; exit 1; fi
 
+echo "pause"
+# friday-ctl pause pauses the goal in flight (what the Windows tray sends when you grab the mouse
+# while FRIDAY drives an app); with none running it says so and sends nothing.
+if out=$("${offline[@]}" timeout 20 "$CTL_BIN" pause 2>&1); then fail "pause with no goal running succeeded: $out"
+elif grep -q "no goal is running" <<<"$out"; then pass "pause with no goal running says so"
+else fail "pause with no goal running: $out"; fi
+
 echo "ask"
 for q in "Summarise this text: The quick brown fox jumps over the lazy dog." \
          "What does the Rust error E0308 mean?"; do
