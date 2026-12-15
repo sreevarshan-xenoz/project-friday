@@ -2183,7 +2183,7 @@ if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$RWO" "$RWC/ShowMe.cs" "
 [[ "$(grep -c 'Timer' "$RWH" | head -1)" -ge 1 && "$(grep -c 'new() { Interval = ShowMe.RingMs }' "$RWH")" == 1 && "$(grep -cE 'new System\.Windows\.Forms\.Timer|new\(\) \{ Interval' "$RWH")" == 1 ]] && pass "the host has the one timer, the six-second dismissal" || fail "the ring host's timers changed"
 contains "the dismissal timer stops itself (it fires once and nothing repeats)" "$(cat "$RWH")" '_gone.Stop();'
 contains "a ring hides on the tray's own status tick" "$(sed -n '/private void UpdateStatus/,/^    }/p' "$WT/TrayContext.cs")" '_showMe.Check(state);'
-if grep -rqE --include='*.cs' 'SetWindowsHookEx|SetWinEventHook|WH_KEYBOARD|WH_MOUSE' "$WT" "$RWC"; then fail "a global hook was added (the ring uses none)"; else pass "no global keyboard, mouse or window hook anywhere in the tray"; fi
+if grep -rqE --include='*.cs' --exclude='TouchHook.cs' --exclude='Native.cs' 'SetWindowsHookEx|SetWinEventHook|WH_KEYBOARD|WH_MOUSE' "$WT" "$RWC"; then fail "a global hook was added (the ring uses none)"; else pass "no global keyboard, mouse or window hook anywhere in the tray but pause-on-touch's own (TouchHook, installed only while FRIDAY drives)"; fi
 contains "a ring is drawn only with the switch on and no private mode or panic" "$(cat "$RWC/ShowMe.cs")" 'switchOn && !isPrivate && !panicked'
 contains "the host asks the life before it draws anything" "$(sed -n '/public bool Ring(/,/^    }/p' "$RWH")" 'if (!_life.Show('
 contains "private mode, panic, the switch and another program's window put a ring away" "$(cat "$RWC/ShowMe.cs")" 'return RingEvent.ForegroundChanged;'
@@ -2267,6 +2267,18 @@ contains "the guard reads the switch" "$(cat "$DTL")" 'crate::features::on("stal
 contains "the Windows control source gives the guard the window's app and title" "$(cat "$REPO_ROOT/services/mobile/src/show_me_uia.rs")" 'title: reply["title"]'
 contains "the Linux control source names the window from the compositor" "$(cat "$SMR")" 'fn names() -> Option<(String, String)>'
 contains "stale-plan-guard is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("stale-plan-guard",'
+
+echo "pause-on-touch (switch pause-on-touch)"
+contains "pause-on-touch is an opt-in switch in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("pause-on-touch",'
+contains "Settings can turn pause-on-touch on (an opt-in switch)" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" 'or TouchPause.SwitchName'
+contains "the daemon reads pause-on-touch as an opt-in" "$(cat "$DTL")" 'opt_in_on("pause-on-touch")'
+contains "the input hook is installed only when the rule wants it" "$(cat "$WT/TouchHost.cs")" 'if (_rule.WantsHook)'
+HOOKERS=$(grep -l 'SetWindowsHookExW' "$WT"/*.cs | grep -v 'Native.cs\|TouchHook.cs' || true)
+if [[ -n "$HOOKERS" ]]; then fail "something besides TouchHook installs an input hook"; else pass "only TouchHook installs an input hook"; fi
+contains "the hook always passes the event on" "$(cat "$WT/TouchHook.cs")" 'return Native.CallNextHookEx(IntPtr.Zero, code, wParam, lParam);'
+contains "the hook tells injected input from a person's" "$(cat "$WT/TouchHook.cs")" 'Native.LLMHF_INJECTED'
+if grep -q 'VkCode' "$WT/TouchHost.cs" "$CORE/TouchPause.cs"; then fail "the host or the rule reads a key code"; else pass "no key code is read by the host or the rule (the hook reads only whether a key went down and the injected flag)"; fi
+contains "friday-ctl pause pauses the goal in flight" "$(cat "$REPO_ROOT/services/mobile/src/bin/friday-ctl.rs")" 'friday_mobile::method::TASK_PAUSE'
 
 echo "hardware pass"
 HPR="$(sed -n '/^friday_report()/,/^}/p' "$REPO_ROOT/packaging/linux/friday")"

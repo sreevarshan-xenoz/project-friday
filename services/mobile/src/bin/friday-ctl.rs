@@ -24,6 +24,9 @@
 //!   friday-ctl say --setup [linnet]    (download and install the voice, checked
 //!                                      against pinned checksums)
 //!   friday-ctl cancel                  (cancel the goal in flight)
+//!   friday-ctl pause                   (pause the goal in flight; the Windows
+//!                                      tray does this when you grab the mouse
+//!                                      or keyboard while FRIDAY drives the UI)
 //!   friday-ctl agent-hook claude|agy   (Claude Code's / agy's permission hook)
 //!   friday-ctl agent-hooks on|off|status (FRIDAY in your own agent sessions)
 //!   friday-ctl agent-held [--json] (the last 20 steps the agent firewall held)
@@ -4324,8 +4327,8 @@ async fn main() -> std::process::ExitCode {
         )
         .await;
     }
-    if sub == "cancel" {
-        // Cancel the goal the daemon reports as in flight (state.json
+    if sub == "cancel" || sub == "pause" {
+        // Cancel or pause the goal the daemon reports as in flight (state.json
         // `current`); the daemon matches it by run id.
         let Some(task_id) = read_current_goal_id(&state_path) else {
             eprintln!("no goal is running");
@@ -4333,7 +4336,11 @@ async fn main() -> std::process::ExitCode {
         };
         return send_command(
             &addr_str,
-            friday_mobile::method::TASK_CANCEL,
+            if sub == "pause" {
+                friday_mobile::method::TASK_PAUSE
+            } else {
+                friday_mobile::method::TASK_CANCEL
+            },
             serde_json::json!({ "token": cmd_token, "task_id": task_id }),
             Duration::from_secs(10),
             false,

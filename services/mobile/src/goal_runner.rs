@@ -3247,7 +3247,8 @@ impl GoalRunner {
                     crate::desktop_tool::audit_dir(),
                     crate::desktop_tool::default_ui(),
                 )
-                .with_stale_guard(crate::show_me::default_source()),
+                .with_stale_guard(crate::show_me::default_source())
+                .with_pause(executive.pause_token()),
             );
             executive.register_tool(Box::new(crate::music::SharedTool(tool.clone())));
             desktop_tool = Some(tool);
