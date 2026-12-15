@@ -2210,4 +2210,21 @@ contains "friday-ctl check carries a riff line on Windows only" "$(cat "$RFC")" 
 contains "the Windows Features list has riff-control (Settings can turn it off)" "$(cat "$REPO_ROOT/windows-tray/FridayTray.Core/AppSettings.cs")" '("riff-control",'
 if grep -q '^riff-control ' "$REPO_ROOT/docs/parity-declared.txt"; then fail "riff-control is still declared a Windows gap"; else pass "riff-control is no longer a declared Windows gap"; fi
 
+echo "hardware pass"
+HPR="$(sed -n '/^friday_report()/,/^}/p' "$REPO_ROOT/packaging/linux/friday")"
+HPS="$(sed -n '/section "Hardware (counts and versions only)"/,/section "Doctor"/p' <<<"$HPR")"
+contains "friday report has a hardware section before the doctor" "$HPS" 'friday_local_ai_detect'
+contains "it says whether there is a battery" "$HPS" 'battery: '
+contains "it counts displays and gives their scale, not their names" "$HPS" '"displays: \(length), scale'
+contains "it counts audio devices" "$HPS" 'audio: '
+contains "it gives the shell's and the daemon's memory" "$HPS" 'quickshell'
+if grep -qE '\.name|\.serial|\.model|\.make|description' <<<"$HPS"; then fail "the hardware section reads a device's name, make or serial"; else pass "the hardware section reads no device name, make or serial"; fi
+contains "friday-ctl check --pass is the hardware pass block" "$(cat "$RFC")" '"--pass" => {'
+contains "the pass block is not in the JSON the tray reads" "$(cat "$RFC")" 'if json && pass {'
+HPC="$REPO_ROOT/docs/HARDWARE-PASS-2026-12-15.md"
+[[ -f "$HPC" ]] && pass "the current hardware-pass checklist exists" || fail "docs/HARDWARE-PASS-2026-12-15.md is missing"
+contains "the old checklist points to the current one" "$(head -n 3 "$REPO_ROOT/docs/HARDWARE-PASS-2026-11-22.md")" 'Superseded by HARDWARE-PASS-2026-12-15.md'
+contains "the current checklist tells Windows how to send the pass block" "$(cat "$HPC")" 'friday-ctl check --pass'
+contains "and Linux how to send the report" "$(cat "$HPC")" '`friday report`'
+
 finish
