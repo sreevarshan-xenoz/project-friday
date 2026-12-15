@@ -15,8 +15,12 @@ public readonly record struct PetCell(int W, int H, int Ox, int Oy);
 /// </summary>
 public readonly record struct PetLook(string Sheet, PetCell Cell, bool Playing, bool Loop, int Frame, bool Flip, bool Baby, bool Scarf, double Opacity, int FrameMs, double? WalkTo);
 
-/// <summary>What <c>friday-ctl pet</c> says (its stage, tricks, scarf, mood, and a bubble line with how long it stays, which the engine only gives within its budget) and what <c>friday-ctl pet act</c> says (its move).</summary>
-public sealed record PetLifeAnswer(bool Off, string Active, bool Egg, bool HasLife, string Stage, IReadOnlyList<string> Tricks, bool Scarf, string Mood, int Tempo, string Cheer, string React, string Line = "", int PersistMs = 0);
+/// <summary>
+/// What <c>friday-ctl pet</c> says (its stage, tricks, scarf, mood, and a bubble line with how long it stays, which the engine only gives within its budget) and what <c>friday-ctl pet act</c> says (its move).
+/// <paramref name="Active"/> is the family's active pet and <paramref name="Egg"/> says it is still an egg (<paramref name="HatchAt"/>: when, in Unix seconds);
+/// <paramref name="Hatched"/> names the egg that hatched in this very answer (the engine says it once), else "".
+/// </summary>
+public sealed record PetLifeAnswer(bool Off, string Active, bool Egg, bool HasLife, string Stage, IReadOnlyList<string> Tricks, bool Scarf, string Mood, int Tempo, string Cheer, string React, string Line = "", int PersistMs = 0, string Hatched = "", double HatchAt = 0);
 
 /// <summary>The next step of the idle tick: nothing to ask (a breath, or it sleeps), or ask the engine what to do.</summary>
 public enum PetTick { Done, Ask }
@@ -134,19 +138,25 @@ public static class PetLiving
             if (j.ValueKind != JsonValueKind.Object)
                 return null;
             string Str(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
-            var active = Str(j, "active");
+            var active = PetFamily.Canon(Str(j, "active"));
+            var hatched = PetFamily.Canon(Str(j, "hatched"));
             var egg = false;
+            double hatchAt = 0;
             if (j.TryGetProperty("family", out var fam) && fam.ValueKind == JsonValueKind.Array)
             {
                 foreach (var m in fam.EnumerateArray())
                 {
-                    if (Str(m, "species") == active && m.TryGetProperty("egg", out var e) && e.ValueKind == JsonValueKind.True)
+                    if (PetFamily.Canon(Str(m, "species")) != active)
+                        continue;
+                    if (m.TryGetProperty("egg", out var e) && e.ValueKind == JsonValueKind.True)
                         egg = true;
+                    if (m.TryGetProperty("hatch_at", out var h) && h.ValueKind == JsonValueKind.Number && h.TryGetDouble(out var at))
+                        hatchAt = at;
                 }
             }
             var off = j.TryGetProperty("off", out var o) && o.ValueKind == JsonValueKind.True;
             if (!j.TryGetProperty("life", out var life) || life.ValueKind != JsonValueKind.Object)
-                return new PetLifeAnswer(off, active, egg, false, "teen", [], false, "calm", 100, "", "");
+                return new PetLifeAnswer(off, active, egg, false, "teen", [], false, "calm", 100, "", "", Hatched: hatched, HatchAt: hatchAt);
             var tricks = life.TryGetProperty("tricks", out var t) && t.ValueKind == JsonValueKind.Array
                 ? t.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").ToList()
                 : [];
@@ -155,7 +165,8 @@ public static class PetLiving
                 life.TryGetProperty("scarf", out var s) && s.ValueKind == JsonValueKind.True, Str(life, "mood") is { Length: > 0 } mood ? mood : "calm",
                 life.TryGetProperty("tempo", out var tp) && tp.ValueKind == JsonValueKind.Number && tp.TryGetInt32(out var n) && n > 0 ? n : 100,
                 Str(life, "cheer"), Str(life, "react"), Str(life, "line"),
-                life.TryGetProperty("persist_ms", out var pm) && pm.ValueKind == JsonValueKind.Number && pm.TryGetInt32(out var ms) ? ms : 0);
+                life.TryGetProperty("persist_ms", out var pm) && pm.ValueKind == JsonValueKind.Number && pm.TryGetInt32(out var ms) ? ms : 0,
+                hatched, hatchAt);
         }
         catch (JsonException)
         {
