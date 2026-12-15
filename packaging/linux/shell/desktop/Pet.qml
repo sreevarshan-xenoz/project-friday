@@ -105,6 +105,16 @@ import qs.link
 // the hold only says so. With pet-ring also on, the long press talks and the
 // ring has a Poke line. Private mode, panic, a hidden pet and a held approval
 // show no box and never listen. With the switch off nothing changes.
+//
+// A lean toward the pointer (switch: pet-gaze, opt-in). The pets are flat pictures
+// with no separate head, so the "head turn" is the whole picture leaning up to 7
+// degrees about its feet toward the side the pointer is on, eased, and upright again
+// when the pointer leaves (the link's PetGaze is the rule). It uses only the pointer
+// positions the pet's own input region already gets, so it sees the pointer over the
+// pet and nowhere else, and it adds no timer, no poll and no input region. Never
+// while private, asleep, an egg, walking or doing a trick, holding an approval,
+// listening or pressed, a hidden pet, or with animations off. With the switch off
+// nothing changes.
 PanelWindow {
   id: pet
 
@@ -726,6 +736,13 @@ PanelWindow {
     height: pet.size
     anchors { right: parent.right; bottom: parent.bottom; rightMargin: pet.padR + pet.walkX; bottomMargin: pet.padB }
   }
+  // The lean toward the pointer over the pet (switch: pet-gaze): the degrees the
+  // last position under the pointer asked for (0 once it leaves), and the degrees
+  // shown, which are 0 whenever the pet is not sitting still and awake.
+  PetGaze { id: gazeRule }
+  property int gazeTo: 0
+  readonly property int lean: Config.petGaze && Theme.motion && !pet.priv && !pet.away && !pet.egg && !pet.hatchHold && !pet.asleep
+    && !pet.holding && !pet.talking && !tap.pressed && (pet.move === "" || pet.move === "idle" || pet.move === "think" || pet.move === "happy") ? pet.gazeTo : 0
   // The pet's own sheet cell, drawn where it lies against the 160 px square
   // (the square itself for the three first sheets; mirrored about the cat's
   // centre when it faces left).
@@ -761,8 +778,16 @@ PanelWindow {
         xScale: pet.baby ? pet.babyK : 1
         yScale: pet.baby ? pet.babyK : 1
       },
-      Translate { x: pet.baby ? (pet.flip ? 8.9 : -8.9) * pet.k : 0 }
+      Translate { x: pet.baby ? (pet.flip ? 8.9 : -8.9) * pet.k : 0 },
+      // The lean toward the pointer (pet-gaze), about the pet's feet; eased, 0 at rest.
+      Rotation {
+        origin.x: body.width / 2
+        origin.y: (142 - pet.g.oy) * pet.k
+        angle: body.leanShown
+      }
     ]
+    property real leanShown: pet.lean
+    Behavior on leanShown { NumberAnimation { duration: Theme.fast; easing.type: Easing.OutCubic } }
     Image {
       source: pet.sheet === "" ? "" : pet.dir + pet.sheet + ".png"
       width: pet.g.w * pet.k * 8
@@ -2011,6 +2036,7 @@ PanelWindow {
     Window.onActiveChanged: if (!Window.active) pet.stopTalk()
     onPositionChanged: m => {
       if (pressed && Math.abs(m.x - pressX) + Math.abs(m.y - pressY) > 8) moved = true;
+      if (Config.petGaze) pet.gazeTo = gazeRule.lean(m.x, width);
       if (pet.priv) return;
       const now = Date.now();
       if (now - since > 1500) { path = 0; since = now; }
@@ -2024,6 +2050,8 @@ PanelWindow {
       }
     }
     onExited: { lastX = -1; pet.stopTalk(); }
+    // The pointer left the pet: upright again (pet-gaze).
+    onContainsMouseChanged: if (!containsMouse) pet.gazeTo = 0
     onClicked: m => {
       if (pet.priv) { pet.menuOpen = !pet.menuOpen; return; }
       if (pet.holding && m.button === Qt.LeftButton) { pet.toggleCard(m.x); return; }

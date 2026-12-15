@@ -550,6 +550,14 @@ Item {
     }
   }
 
+  // The lean toward the pointer over the pet (switch: pet-gaze, opt-in), as in FRIDAY Shell's pet: the pets are flat
+  // pictures with no separate head, so the whole picture leans up to 7 degrees about its feet toward the side the
+  // pointer is on, eased, upright when it leaves. Only the pointer positions the pet's own input region already
+  // gets: no timer, no poll. 0 whenever the pet is not sitting still and awake, and with animations off.
+  PetGaze { id: gazeRule }
+  property int gazeTo: 0
+  readonly property int lean: FridayFeatures.petGaze && FridayTheme.motion && pet.calm && !pet.egg && !pet.hatchHold && !pet.asleep
+    && !askBox.talking && !tap.pressed && (pet.move === "" || pet.move === "idle" || pet.move === "think" || pet.move === "happy") ? pet.gazeTo : 0
   // The whole sheet, moved under a clip so one frame shows: a step only
   // moves it, so nothing is decoded or redrawn between steps.
   Item {
@@ -593,8 +601,16 @@ Item {
         xScale: pet.baby ? living.babyK : 1
         yScale: pet.baby ? living.babyK : 1
       },
-      Translate { x: pet.baby ? (pet.flip ? 8.9 : -8.9) * pet.k : 0 }
+      Translate { x: pet.baby ? (pet.flip ? 8.9 : -8.9) * pet.k : 0 },
+      // The lean toward the pointer (pet-gaze), about the pet's feet; eased, 0 at rest.
+      Rotation {
+        origin.x: body.width / 2
+        origin.y: (142 - pet.g.oy) * pet.k
+        angle: body.leanShown
+      }
     ]
+    property real leanShown: pet.lean
+    Behavior on leanShown { NumberAnimation { duration: FridayTheme.fast; easing.type: Easing.OutCubic } }
     // At rest: only one still frame of the sheet in use, loaded as a clip of it (the texture is one frame, not the
     // sheet). During a move (and not hidden or idle): the whole sheet for that move, scaled once to the size it is
     // shown at (not kept after).
@@ -924,6 +940,7 @@ Item {
       if (pressed && Math.abs(m.x - pressX) + Math.abs(m.y - pressY) > 8) moved = true;
       // A held press that is dragged off the pet ends the hold (no exit event comes while a button is down).
       if (pressed && (m.x < 0 || m.y < 0 || m.x > width || m.y > height)) askBox.stopTalk();
+      if (FridayFeatures.petGaze) pet.gazeTo = gazeRule.lean(m.x, width);
       const now = Date.now();
       if (now - since > 1500) { path = 0; since = now; }
       if (lastX >= 0) path += Math.abs(m.x - lastX);
@@ -935,6 +952,8 @@ Item {
       }
     }
     onExited: { lastX = -1; askBox.stopTalk(); }
+    // The pointer left the pet: upright again (pet-gaze).
+    onContainsMouseChanged: if (!containsMouse) pet.gazeTo = 0
     onClicked: m => {
       if (pet.priv) { privMenu.toggle(); return; }
       // A question waits: a left click opens its card (nothing is approved by a click).
