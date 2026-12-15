@@ -242,8 +242,7 @@ else fail "the model's prompt did not hold both Apply buttons: $(grep -o 'Contro
 
 echo "what is not offered"
 where_ "where's the disabled action"
-dis=$(jget name <<<"$out")
-if [[ "$dis" == "Disabled action" ]]; then gap "a disabled button is offered by where (found, bounds $(jget bounds <<<"$out")): the adapter does not read the enabled state"
+if [[ $(jget name <<<"$out") == "Disabled action" ]]; then fail "a disabled button is offered by where (found, bounds $(jget bounds <<<"$out"))"
 else pass "the disabled button is not offered ($(jget reason <<<"$out"))"; fi
 where_ "where's the master passphrase"
 # The adapter drops a password field before it is listed, so there is nothing to name: not found.

@@ -30,7 +30,7 @@ truth a test compares the accessibility answer to).
 ## Windows
 
 - `friday-fixture-win/FridayFixture.cs`: WinForms, the full set, C# 5 so the inbox compiler builds it with no SDK (`csc /target:winexe`); `FridayFixture.csproj` builds the same file as `net8.0-windows` (`dotnet build`). Places in `geometry` are screen pixels (DPI aware).
-- Used by `tests/e2e/fixture-windows.ps1`, which runs only inside the Windows test VM, in the desktop session: the real `friday-windows-host` over its pipe (`windows.ui_controls`, `windows.ui_locate`, `windows.ui_at_point`) and real mouse clicks where the host says a control is. Like the Linux script, a known failure of FRIDAY itself (not of the test) prints as a `GAP` line, is counted, and never fails the run. Known gap: the host lists a named, disabled button (`UiWalk.Controls` never reads `IsEnabled`). The host also lists the title bar's `System`, `Minimize`, `Maximize` and `Close`.
+- Used by `tests/e2e/fixture-windows.ps1`, which runs only inside the Windows test VM, in the desktop session: the real `friday-windows-host` over its pipe (`windows.ui_controls`, `windows.ui_locate`, `windows.ui_at_point`) and real mouse clicks where the host says a control is. Like the Linux script, a known failure of FRIDAY itself (not of the test) prints as a `GAP` line, is counted, and never fails the run. The host also lists the title bar's `System`, `Minimize`, `Maximize` and `Close`.
 
 ## Not in CI
 
