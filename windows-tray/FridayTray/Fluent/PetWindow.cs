@@ -63,6 +63,12 @@ internal sealed class PetWindow : Window
     /// <summary>The window has room for the living pet (switch pet-living): a walk, the stretch, a scarf.</summary>
     public bool Lively { get; }
 
+    /// <summary>Which of FRIDAY's pets this window draws (<see cref="PetChoice"/>): the folder its sheets are read from.</summary>
+    public string Species { get; }
+
+    /// <summary>What UI Automation says after the sheet's name: nothing for Cookie, else which pet it is.</summary>
+    private string Another => Species == PetChoice.Cookie ? "" : ", " + Species;
+
     /// <summary>Where the pet's square sits in the window.</summary>
     private double OffX => Lively ? PetLiving.OffsetX : 0;
     private double OffY => Lively ? PetLiving.OffsetY : 0;
@@ -106,12 +112,13 @@ internal sealed class PetWindow : Window
     /// <summary>The private pose (switch pet-etiquette): still, dimmed, eyes shut, with a lock.</summary>
     public bool Private { get; private set; }
 
-    public PetWindow(Action click, Action menu, Action<double, double> moved, bool lively = false)
+    public PetWindow(Action click, Action menu, Action<double, double> moved, bool lively = false, string species = PetChoice.Cookie)
     {
         _click = click;
         _menu = menu;
         _moved = moved;
         Lively = lively;
+        Species = species;
 
         Title = "FRIDAY pet";
         WindowStyle = WindowStyle.None;
@@ -130,6 +137,7 @@ internal sealed class PetWindow : Window
         _sprite = new System.Windows.Controls.Label { Background = _brush, Focusable = false, Padding = new Thickness(0), Width = DesktopPet.Size, Height = DesktopPet.Size };
         RenderOptions.SetBitmapScalingMode(_sprite, BitmapScalingMode.HighQuality);
         AutomationProperties.SetName(_sprite, "FRIDAY pet");
+        AutomationProperties.SetItemStatus(_sprite, DesktopPet.Sheet(PetPose.Idle) + Another);
 
         // The failure mark (switch: pet-ring): a still "!" on the pet's top-left corner, a shape
         // and not colour alone. A click on it is a click on the pet.
@@ -591,8 +599,11 @@ internal sealed class PetWindow : Window
         if (pose == _pose)
             return;
         _pose = pose;
+        _look = null;
         _brush.BeginAnimation(ImageBrush.ViewboxProperty, null);
         _brush.ImageSource = Sheet(DesktopPet.Sheet(pose));
+        // What it is doing, for screen readers and UI Automation: the sheet it plays (and which pet, when it is not Cookie).
+        AutomationProperties.SetItemStatus(_sprite, DesktopPet.Sheet(pose) + Another);
         _brush.Viewbox = Frames[0];
         // Windows' "show animations" off: still frames only.
         if (pose == PetPose.Idle || !SystemParameters.ClientAreaAnimation)
@@ -639,8 +650,9 @@ internal sealed class PetWindow : Window
         _walk.X = x;
         _brush.BeginAnimation(ImageBrush.ViewboxProperty, null);
         _look = look;
-        // What it is doing, for screen readers: the sheet drawn, which way it faces and the scarf.
-        AutomationProperties.SetItemStatus(_sprite, look.Sheet + (look.Flip ? ", facing left" : "") + (look.Scarf ? ", wearing a scarf" : ""));
+        _pose = null;
+        // What it is doing, for screen readers: the sheet drawn, which way it faces and the scarf (and which pet, when it is not Cookie).
+        AutomationProperties.SetItemStatus(_sprite, look.Sheet + (look.Flip ? ", facing left" : "") + (look.Scarf ? ", wearing a scarf" : "") + Another);
         var k = DesktopPet.Size / 160.0;
         var c = look.Cell;
         _sprite.Width = c.W * k;
@@ -724,11 +736,11 @@ internal sealed class PetWindow : Window
         return scarf;
     }
 
-    private static BitmapImage Sheet(string name)
+    private BitmapImage Sheet(string name)
     {
         var image = new BitmapImage();
         image.BeginInit();
-        image.UriSource = new Uri($"pack://application:,,,/friday-tray;component/Fluent/Pets/cookie/{name}.png");
+        image.UriSource = new Uri(PetChoice.Resource(Species, name));
         image.CacheOption = BitmapCacheOption.OnLoad;
         image.EndInit();
         image.Freeze();

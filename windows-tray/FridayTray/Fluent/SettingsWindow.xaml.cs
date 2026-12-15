@@ -514,6 +514,25 @@ internal sealed partial class SettingsWindow : FluentWindow
         }
         yield return colours;
         yield return Note("Windows you open from now on use it; restart the tray for the menu and icon colours.");
+
+        // Which character the desktop pet is (FRIDAY Shell's Control drawer has the same row): off, then the six, Cookie unless picked.
+        yield return Caption("Desktop pet");
+        var petPick = PetChoice.Pick(env);
+        var pets = new WrapPanel { Orientation = Orientation.Horizontal };
+        foreach (var p in PetChoice.Choices)
+        {
+            var pick = Pill(PetChoice.Label(p), primary: p == petPick);
+            pick.Margin = new Thickness(0, 0, 8, 8);
+            var chosen = p;
+            pick.Click += (_, _) =>
+            {
+                ChangeEnv(e => PetChoice.WithPick(e, chosen), restart: false);
+                Show("Appearance", animate: false);
+            };
+            pets.Children.Add(pick);
+        }
+        yield return pets;
+        yield return Note("Which of FRIDAY's pets sits on your desktop: Cookie, Ferro, Iris, Bolt, Kiri or Nox. The pet itself is switched on under General, Features; it changes within a couple of seconds. Only Cookie grows up and lives.");
     }
 
     private IEnumerable<UIElement> Privacy()

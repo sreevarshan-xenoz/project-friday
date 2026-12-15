@@ -193,6 +193,9 @@ public sealed class LivingPet
     /// <summary>The engine says there is no life to show: pet-life off, an egg, or another pet. The pet is then the plain Cookie of the first slice.</summary>
     public bool Plain { get; private set; }
 
+    /// <summary>The engine says the active pet is still an egg (it has no life yet, and does not react).</summary>
+    public bool Egg { get; private set; }
+
     public bool Asleep { get; private set; }
     public bool FacingLeft { get; private set; }
     public PetMove Move { get; private set; }
@@ -209,6 +212,7 @@ public sealed class LivingPet
     public void Read(PetLifeAnswer a)
     {
         Plain = a.Off || a.Egg || (a.Active != "" && a.Active != "cookie");
+        Egg = a.Egg;
         if (Plain)
         {
             Asleep = false;
@@ -231,6 +235,7 @@ public sealed class LivingPet
     public void Reset()
     {
         Plain = false;
+        Egg = false;
         Stage = "teen";
         Tricks = [];
         Scarf = false;
@@ -281,6 +286,18 @@ public sealed class LivingPet
     {
         if (cheer == "dance" && !Plain && !Baby && motion && Move == PetMove.Happy && now - HappyAt < TimeSpan.FromSeconds(1))
             Move = PetMove.Dance;
+    }
+
+    /// <summary>
+    /// The pet noticed the machine (<see cref="PetReactions"/>): its happy sheet or its idle sheet, once, when nothing else is
+    /// playing and animations are on. True when it plays. A sleeping pet does not wake for it, as on Linux.
+    /// </summary>
+    public bool React(PetReaction reaction, bool motion)
+    {
+        if (reaction == PetReaction.None || !motion || Move != PetMove.None)
+            return false;
+        Move = PetReactions.Move(reaction);
+        return true;
     }
 
     /// <summary>A stroke's purr: a little cheer when nothing else is playing.</summary>
