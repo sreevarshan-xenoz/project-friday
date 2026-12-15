@@ -309,7 +309,7 @@ if [[ $(win | "$PY" -I -c 'import json,sys;print(json.load(sys.stdin).get("title
   [[ $rc == 0 && "$(grep '^click ' "$LOG" | tail -n 1)" == "click cancel" ]] && pass "Cancel arrived and closed the dialog" || gap "Cancel did not arrive (rc=$rc)"
 else gap "the dialog did not open (no click arrived)"; fi
 
-echo "the stale-plan guard (project-friday #1017) is not merged yet: its two cases (a dialog opens, the title changes) are skipped"
+echo "the stale-plan guard (#1017, merged): its two cases (a dialog opens, the title changes while the model thinks) are still skipped here: they need a fake model that plans a click and waits, which is more than this script has"
 
 if grep -q "panicked" "$W/daemon.log"; then fail "daemon panicked:"; grep -A1 panicked "$W/daemon.log" | head -4
 else pass "no panics"; fi

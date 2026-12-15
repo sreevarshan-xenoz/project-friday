@@ -6,15 +6,17 @@
 # the mouse. It is NOT run in CI and never on a person's own PC.
 #
 # Expects in $Dir: FridayFixture.cs (tests\fixtures\friday-fixture-win), host\friday-windows-host.exe (a
-# published windows-host with its files). Writes $Dir\result.txt: PASS/FAIL lines and "fixture-windows: ok".
+# published windows-host with its files). Writes $Dir\result.txt: PASS/FAIL/GAP lines and "fixture-windows: ok".
 # The tray's ring (and a stub friday-ctl) are proven by their own scenario; this covers what the daemon's
 # Windows control source reads: windows.ui_controls, windows.ui_locate, windows.ui_at_point.
 param([string]$Dir = 'C:\fixtureproof')
 $ErrorActionPreference = 'Stop'
 $result = "$Dir\result.txt"; $log = "$Dir\fixture.log"
 Remove-Item $result, $log -ErrorAction SilentlyContinue
-$fails = 0
+$fails = 0; $gaps = 0
 function Say($t) { Add-Content -Path $result -Value $t }
+# A known gap in FRIDAY (not a failure of the run): shown and counted, like tests/e2e/fixture-linux.sh.
+function Gap($t) { $script:gaps++; Say "  GAP   $t" }
 function Check($what, $ok) { if (-not $ok) { $script:fails++ }; Say ("{0}  {1}" -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $what) }
 
 Add-Type -TypeDefinition @'
@@ -53,82 +55,95 @@ function Call([string]$intent, $payload) {
 function Clicks() { if (Test-Path $log) { @(Get-Content $log | Where-Object { $_ -like 'click *' }).Count } else { 0 } }
 function LastClick() { @(Get-Content $log | Where-Object { $_ -like 'click *' }) | Select-Object -Last 1 }
 function Controls() { Call 'windows.ui_controls' @{} }
+# One match comes back as a single object, not a list: wrap a call in @( ) before .Count (a lone object has no Count in Windows PowerShell).
 function Named($reply, $name) { @($reply.output.controls | Where-Object { $_.name -eq $name }) }
 function Near($a, $b) { ([Math]::Abs($a - $b) -le 3) }
 
-# ---- the stage: build the fixture with the inbox compiler, start the host and the fixture ----
-foreach ($n in 'FridayFixture', 'friday-windows-host') { Get-Process $n -ErrorAction SilentlyContinue | Stop-Process -Force }
-$csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-& $csc /nologo /target:winexe /out:"$Dir\FridayFixture.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll "$Dir\FridayFixture.cs"
-Check 'the fixture builds with the inbox C# compiler' (Test-Path "$Dir\FridayFixture.exe")
-$env:FRIDAY_SESSION = $session
-$hostProc = Start-Process "$Dir\host\friday-windows-host.exe" -PassThru -WindowStyle Hidden
-$env:FIXTURE_LOG = $log
-$fx = Start-Process "$Dir\FridayFixture.exe" -PassThru
-$geo = $null
-for ($i = 0; $i -lt 100 -and -not $geo; $i++) { Start-Sleep -Milliseconds 300; if (Test-Path $log) { $geo = (Get-Content $log | Where-Object { $_ -like 'geometry *' } | Select-Object -First 1) } }
-Check 'the fixture is up and reported its own layout' ($null -ne $geo)
-$g = ($geo -replace '^geometry ', '') | ConvertFrom-Json
-# Bring it to the front with a real click on its empty background (a script may not ask for the focus).
-Click ($g.save[0] + 480) ($g.save[1] + 330)
+$fx = $null; $hostProc = $null
+try {
+  # ---- the stage: build the fixture with the inbox compiler, start the host and the fixture ----
+  foreach ($n in 'FridayFixture', 'friday-windows-host') { Get-Process $n -ErrorAction SilentlyContinue | Stop-Process -Force }
+  $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+  & $csc /nologo /target:winexe /out:"$Dir\FridayFixture.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll "$Dir\FridayFixture.cs"
+  Check 'the fixture builds with the inbox C# compiler' (Test-Path "$Dir\FridayFixture.exe")
+  $env:FRIDAY_SESSION = $session
+  $hostProc = Start-Process "$Dir\host\friday-windows-host.exe" -PassThru -WindowStyle Hidden
+  $env:FIXTURE_LOG = $log
+  $fx = Start-Process "$Dir\FridayFixture.exe" -PassThru
+  $geo = $null
+  for ($i = 0; $i -lt 100 -and -not $geo; $i++) { Start-Sleep -Milliseconds 300; if (Test-Path $log) { $geo = (Get-Content $log | Where-Object { $_ -like 'geometry *' } | Select-Object -First 1) } }
+  Check 'the fixture is up and reported its own layout' ($null -ne $geo)
+  $g = ($geo -replace '^geometry ', '') | ConvertFrom-Json
+  # Bring it to the front with a real click on its empty background (a script may not ask for the focus).
+  Click ($g.save[0] + 480) ($g.save[1] + 330)
 
-# ---- windows.ui_controls ----
-$c = $null
-for ($i = 0; $i -lt 20 -and -not $c; $i++) { try { $c = Controls } catch { Start-Sleep -Milliseconds 500 } }
-Check 'the host lists the fixture window' ($c.ok -ne $false -and $c.output.title -eq 'FRIDAY Fixture')
-foreach ($n in 'Save', 'Open', 'Export as PDF', 'Dark mode', 'Show dialog', 'Change title') { Check "lists $n" ((Named $c $n).Count -eq 1) }
-Check 'Save is a Button, Dark mode a CheckBox' ((Named $c 'Save')[0].role -match 'Button' -and (Named $c 'Dark mode')[0].role -match 'Check')
-$apply = Named $c 'Apply'
-Check 'Apply is listed twice, each with the panel it sits in' ($apply.Count -eq 2 -and (@($apply.parent) -contains 'Left panel') -and (@($apply.parent) -contains 'Right panel'))
-Check 'the password box is never listed or named' (@($c.output.controls | Where-Object { $_.name -like '*passphrase*' -or $_.role -match 'asswor' }).Count -eq 0)
-Check 'the nameless button is not listed' (@($c.output.controls | Where-Object { [string]::IsNullOrWhiteSpace($_.name) }).Count -eq 0)
-$dis = Named $c 'Disabled action'
-Say ("note  the disabled button is {0}" -f $(if ($dis.Count) { 'listed' } else { 'not listed' }))
-$win = $c.output.window
-$inside = $true
-foreach ($k in $c.output.controls) { if ($k.bounds[0] -lt $win.x -or $k.bounds[1] -lt $win.y -or $k.bounds[0] + $k.bounds[2] -gt $win.x + $win.width -or $k.bounds[1] + $k.bounds[3] -gt $win.y + $win.height) { $inside = $false } }
-Check 'every control lies inside the window' $inside
+  # ---- windows.ui_controls ----
+  $c = $null
+  for ($i = 0; $i -lt 20 -and -not $c; $i++) { try { $c = Controls } catch { Start-Sleep -Milliseconds 500 } }
+  Say ('note  the host listed {0} controls, truncated={1}: {2}' -f @($c.output.controls).Count, $c.output.truncated, ((@($c.output.controls) | ForEach-Object { $_.role + ':' + $_.name }) -join ' | '))
+  if ($c.output.truncated) { Gap 'windows.ui_controls cut the list short on a window of 13 controls (the walk budget ran out before the end)' }
+  Check 'the host lists the fixture window' ($c.ok -ne $false -and $c.output.title -eq 'FRIDAY Fixture')
+  foreach ($n in 'Save', 'Open', 'Export as PDF', 'Dark mode', 'Show dialog', 'Change title') { Check "lists $n" (@(Named $c $n).Count -eq 1) }
+  Check 'Save is a Button, Dark mode a CheckBox' ((Named $c 'Save')[0].role -match 'Button' -and (Named $c 'Dark mode')[0].role -match 'Check')
+  $apply = Named $c 'Apply'
+  Check 'Apply is listed twice, each with the panel it sits in' ($apply.Count -eq 2 -and (@($apply.parent) -contains 'Left panel') -and (@($apply.parent) -contains 'Right panel'))
+  Check 'the password box is never listed or named' (@($c.output.controls | Where-Object { $_.name -like '*passphrase*' -or $_.role -match 'asswor' }).Count -eq 0)
+  Check 'the nameless button is not listed' (@($c.output.controls | Where-Object { [string]::IsNullOrWhiteSpace($_.name) }).Count -eq 0)
+  $dis = @(Named $c 'Disabled action')
+  if ($dis.Count) { Gap 'a disabled button is listed by windows.ui_controls: UiWalk.Controls drops password, offscreen, unnamed and zero-size controls but never looks at IsEnabled, so a control that cannot be clicked is offered' }
+  else { Say 'PASS  the disabled button is not listed' }
+  $edits = @($c.output.controls | Where-Object { $_.role -match 'dit|ext' -and $_.role -notmatch 'utton' })
+  if ($edits.Count) { Gap ('a text field is listed by windows.ui_controls (role ' + $edits[0].role + '): the model is meant never to be offered text fields') }
+  else { Say 'PASS  text fields are not listed' }
+  $win = $c.output.window
+  $inside = $true
+  foreach ($k in $c.output.controls) { if ($k.bounds[0] -lt $win.x -or $k.bounds[1] -lt $win.y -or $k.bounds[0] + $k.bounds[2] -gt $win.x + $win.width -or $k.bounds[1] + $k.bounds[3] -gt $win.y + $win.height) { $inside = $false } }
+  Check 'every control lies inside the window' $inside
 
-# ---- windows.ui_locate: the host's place agrees with where WinForms put the control ----
-$ex = (Named $c 'Export as PDF')[0]
-$l = Call 'windows.ui_locate' @{ id = $ex.id }
-Check 'Export as PDF is located, inside the window, where the fixture says it is' ($l.ok -ne $false -and (Near $l.output.x $g.export[0]) -and (Near $l.output.y $g.export[1]) -and (Near $l.output.width $g.export[2]) -and (Near $l.output.height $g.export[3]))
+  # ---- windows.ui_locate: the host's place agrees with where WinForms put the control ----
+  $ex = (Named $c 'Export as PDF')[0]
+  $l = Call 'windows.ui_locate' @{ id = $ex.id }
+  Check 'Export as PDF is located, inside the window, where the fixture says it is' ($l.ok -ne $false -and (Near $l.output.x $g.export[0]) -and (Near $l.output.y $g.export[1]) -and (Near $l.output.width $g.export[2]) -and (Near $l.output.height $g.export[3]))
 
-# ---- windows.ui_at_point ----
-$m = Mid $g.save
-$p = Call 'windows.ui_at_point' @{ x = $m[0]; y = $m[1]; focused = $false }
-Check 'a point on Save is the Save button' ($p.output.element.name -eq 'Save')
-$m = Mid $g.'master-passphrase'
-$p = Call 'windows.ui_at_point' @{ x = $m[0]; y = $m[1]; focused = $false }
-Check 'a point on the password box is only {secret: true}' ($p.output.secret -eq $true -and -not ($p | ConvertTo-Json -Depth 6 -Compress).Contains('Master'))
+  # ---- windows.ui_at_point ----
+  $m = Mid $g.save
+  $p = Call 'windows.ui_at_point' @{ x = $m[0]; y = $m[1]; focused = $false }
+  Check 'a point on Save is the Save button' ($p.output.element.name -eq 'Save')
+  $m = Mid $g.'master-passphrase'
+  $p = Call 'windows.ui_at_point' @{ x = $m[0]; y = $m[1]; focused = $false }
+  Check 'a point on the password box is only {secret: true}' ($p.output.secret -eq $true -and -not ($p | ConvertTo-Json -Depth 6 -Compress).Contains('Master'))
 
-# ---- a real click where the host says Save is ----
-$s = (Named $c 'Save')[0]
-$l = Call 'windows.ui_locate' @{ id = $s.id }
-$n = Clicks
-Click ($l.output.x + [int]($l.output.width / 2)) ($l.output.y + [int]($l.output.height / 2))
-Check 'a click where the host located Save arrives in the fixture log' ((Clicks) -eq $n + 1 -and (LastClick) -eq 'click save')
+  # ---- a real click where the host says Save is ----
+  $s = (Named $c 'Save')[0]
+  $l = Call 'windows.ui_locate' @{ id = $s.id }
+  $n = Clicks
+  Click ($l.output.x + [int]($l.output.width / 2)) ($l.output.y + [int]($l.output.height / 2))
+  Check 'a click where the host located Save arrives in the fixture log' ((Clicks) -eq $n + 1 -and (LastClick) -eq 'click save')
 
-# ---- the modal dialog: what a stale-plan guard needs to see ----
-$sd = (Named $c 'Show dialog')[0]
-$l = Call 'windows.ui_locate' @{ id = $sd.id }
-Click ($l.output.x + [int]($l.output.width / 2)) ($l.output.y + [int]($l.output.height / 2))
-Start-Sleep -Seconds 1
-$d = Controls
-Check 'with the dialog open the window in front is the dialog, with OK and Cancel and no Save' ($d.output.title -eq 'FRIDAY Fixture dialog' -and (Named $d 'OK').Count -eq 1 -and (Named $d 'Cancel').Count -eq 1 -and (Named $d 'Save').Count -eq 0)
-$cancel = (Named $d 'Cancel')[0]
-$l = Call 'windows.ui_locate' @{ id = $cancel.id }
-Click ($l.output.x + [int]($l.output.width / 2)) ($l.output.y + [int]($l.output.height / 2))
-Start-Sleep -Seconds 1
-Check 'Cancel closes the dialog' ((LastClick) -eq 'click cancel' -and (Controls).output.title -eq 'FRIDAY Fixture')
+  # ---- the modal dialog: what a stale-plan guard needs to see ----
+  $sd = (Named $c 'Show dialog')[0]
+  $l = Call 'windows.ui_locate' @{ id = $sd.id }
+  Click ($l.output.x + [int]($l.output.width / 2)) ($l.output.y + [int]($l.output.height / 2))
+  Start-Sleep -Seconds 1
+  $d = Controls
+  Check 'with the dialog open the window in front is the dialog, with OK and Cancel and no Save' ($d.output.title -eq 'FRIDAY Fixture dialog' -and @(Named $d 'OK').Count -eq 1 -and @(Named $d 'Cancel').Count -eq 1 -and @(Named $d 'Save').Count -eq 0)
+  $cancel = (Named $d 'Cancel')[0]
+  $l = Call 'windows.ui_locate' @{ id = $cancel.id }
+  Click ($l.output.x + [int]($l.output.width / 2)) ($l.output.y + [int]($l.output.height / 2))
+  Start-Sleep -Seconds 1
+  Check 'Cancel closes the dialog' ((LastClick) -eq 'click cancel' -and (Controls).output.title -eq 'FRIDAY Fixture')
 
-# ---- the title change: the window-changed rule ----
-$c = Controls
-$ct = (Named $c 'Change title')[0]
-$l = Call 'windows.ui_locate' @{ id = $ct.id }
-Click ($l.output.x + [int]($l.output.width / 2)) ($l.output.y + [int]($l.output.height / 2))
-Start-Sleep -Seconds 1
-Check 'after Change title the host reports the new title' ((Controls).output.title -eq 'FRIDAY Fixture (renamed)')
+  # ---- the title change: the window-changed rule ----
+  $c = Controls
+  $ct = (Named $c 'Change title')[0]
+  $l = Call 'windows.ui_locate' @{ id = $ct.id }
+  Click ($l.output.x + [int]($l.output.width / 2)) ($l.output.y + [int]($l.output.height / 2))
+  Start-Sleep -Seconds 1
+  Check 'after Change title the host reports the new title' ((Controls).output.title -eq 'FRIDAY Fixture (renamed)')
 
-foreach ($proc in @($fx, $hostProc)) { if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force } }
-if ($fails -eq 0) { Say 'fixture-windows: ok' } else { Say "fixture-windows: $fails failure(s)" }
+} catch {
+  Check ('the run went on to the end (it stopped at: ' + $_.Exception.Message + ')') $false
+} finally {
+  foreach ($proc in @($fx, $hostProc)) { if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force } }
+}
+if ($fails -eq 0) { Say "fixture-windows: ok ($gaps known gap(s) in FRIDAY, see GAP lines)" } else { Say "fixture-windows: $fails failure(s)" }
