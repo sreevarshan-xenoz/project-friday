@@ -7,10 +7,16 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>friday-windows-host</AssemblyName>
     <RootNamespace>WindowsHost</RootNamespace>
+    <!-- UI Automation's managed client (System.Windows.Automation) is part of the
+         WPF framework, which the tray ships beside the host already. -->
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <!-- No planner, memory, AI, or permission logic lives in this service. -->
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- UseWPF drops System.IO from the implicit usings. -->
+    <Using Include="System.IO" />
     <PackageReference Include="System.Drawing.Common" Version="8.0.0" />
     <PackageReference Include="System.Management" Version="8.0.0" />
     <None Include="Manifest.json" CopyToOutputDirectory="PreserveNewest" />
