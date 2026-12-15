@@ -116,7 +116,135 @@ internal static class Screenshots
         SaveWpf(LivingSample("teen", asleep: true), folder, "pet-sleep");
         SaveWpf(LivingSample("teen", walk: true), folder, "pet-walk");
         SaveWpf(LivingSample("teen", scarf: true), folder, "pet-scarf");
+        // The ring round a control with its label, the label flipped below at the top edge, and the answer beside a picked control
+        // (switches: show-me, point-ask). A made-up "Save" button stands in for the app's control; nothing is read, asked or sent.
+        SaveRing(folder, "ring", atTop: false);
+        SaveRing(folder, "ring-label-below", atTop: true);
+        SaveAnchored(folder, "answer-anchored");
         return 0;
+    }
+
+    /// <summary>A stand-in for one control of some app: a small "Save" button drawn in a window that takes no focus, at a physical place.</summary>
+    private static System.Windows.Window SampleControl(PhysicalRect at, double scale)
+    {
+        var w = new System.Windows.Window
+        {
+            Title = "Sample control",
+            WindowStyle = System.Windows.WindowStyle.None,
+            ResizeMode = System.Windows.ResizeMode.NoResize,
+            ShowInTaskbar = false,
+            ShowActivated = false,
+            Topmost = true,
+            Width = at.Width / scale,
+            Height = at.Height / scale,
+            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x2B, 0x2F, 0x3A)),
+            Content = new System.Windows.Controls.TextBlock
+            {
+                Text = "Save",
+                Foreground = System.Windows.Media.Brushes.White,
+                FontSize = 14,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                VerticalAlignment = System.Windows.VerticalAlignment.Center,
+            },
+        };
+        void Put(object? sender, EventArgs e) =>
+            Native.SetWindowPos(new System.Windows.Interop.WindowInteropHelper(w).Handle, Native.HWND_TOPMOST, at.X, at.Y, at.Width, at.Height, Native.SWP_NOACTIVATE);
+        w.SourceInitialized += Put;
+        w.ContentRendered += Put;
+        return w;
+    }
+
+    /// <summary>The first monitor's work area and scale, and where a 110 x 34 DIP control goes on it (a third of the way in, or at the top edge).</summary>
+    private static (MonitorWork Screen, PhysicalRect Control) SampleSpot(bool atTop)
+    {
+        var screen = Native.Monitors()[0];
+        var s = screen.Monitor.Scale;
+        var w = (int)Math.Round(110 * s);
+        var h = (int)Math.Round(34 * s);
+        var x = screen.Work.X + screen.Work.Width / 3;
+        var y = atTop ? screen.Work.Y + (int)Math.Round(4 * s) : screen.Work.Y + screen.Work.Height / 3;
+        return (screen, new PhysicalRect(x, y, w, h));
+    }
+
+    private static void SaveRing(string folder, string name, bool atTop)
+    {
+        System.Windows.Window? control = null;
+        RingOverlayWindow? ring = null;
+        try
+        {
+            var (screen, at) = SampleSpot(atTop);
+            control = SampleControl(at, screen.Monitor.Scale);
+            ring = new RingOverlayWindow("Save", "In the top toolbar, next to Open");
+            var label = ring.LabelSize();
+            var plan = RingLayout.Plan(at, [screen], label.Width, label.Height)!;
+            FluentApp.Show(control);
+            // Still: the ring's pulse would make the picture depend on the moment it was taken.
+            ring.Present(plan, pulse: false);
+            Pump(_firstWpf ? 4000 : 1200);
+            _firstWpf = false;
+            Capture(folder, name, Union(plan.Window, at));
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine($"[screenshots] {name} failed: {e.Message}");
+        }
+        finally
+        {
+            ring?.Close();
+            control?.Close();
+            Pump(200);
+        }
+    }
+
+    private static void SaveAnchored(string folder, string name)
+    {
+        System.Windows.Window? control = null;
+        AnswerWindow? answer = null;
+        try
+        {
+            var (screen, at) = SampleSpot(atTop: false);
+            control = SampleControl(at, screen.Monitor.Scale);
+            answer = new AnswerWindow("What is this button for?", new AskOutcome(true,
+                "**Save** writes the open file to disk. It sits in the toolbar next to Open.", null, false))
+            {
+                Anchor = at,
+            };
+            FluentApp.Show(control);
+            FluentApp.Show(answer);
+            Pump(_firstWpf ? 4000 : 1800);
+            _firstWpf = false;
+            var s = screen.Monitor.Scale;
+            var top = answer.PointToScreen(new System.Windows.Point(0, 0));
+            var card = new PhysicalRect((int)top.X, (int)top.Y, (int)Math.Round(answer.ActualWidth * s), (int)Math.Round(answer.ActualHeight * s));
+            Capture(folder, name, Union(card, at));
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine($"[screenshots] {name} failed: {e.Message}");
+        }
+        finally
+        {
+            answer?.Close();
+            control?.Close();
+            Pump(200);
+        }
+    }
+
+    private static PhysicalRect Union(PhysicalRect a, PhysicalRect b)
+    {
+        var x = Math.Min(a.X, b.X);
+        var y = Math.Min(a.Y, b.Y);
+        return new PhysicalRect(x, y, Math.Max(a.Right, b.Right) - x, Math.Max(a.Bottom, b.Bottom) - y);
+    }
+
+    private static void Capture(string folder, string name, PhysicalRect area)
+    {
+        var b = new Rectangle(area.X, area.Y, area.Width, area.Height);
+        using var bmp = new Bitmap(b.Width, b.Height);
+        using (var g = Graphics.FromImage(bmp))
+            g.CopyFromScreen(b.Location, Point.Empty, b.Size);
+        bmp.Save(Path.Combine(folder, name + ".png"), ImageFormat.Png);
+        Console.WriteLine($"[screenshots] {name}.png {b.Width}x{b.Height}");
     }
 
     /// <summary>The living pet at its default spot, as the engine's answer would make it (nothing is asked here).</summary>

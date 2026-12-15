@@ -58,6 +58,24 @@ public partial class AnswerWindow : Window
     /// <summary>Closed (by the person or the tray); a new ask needs a new window.</summary>
     public bool IsClosed { get; private set; }
 
+    private PhysicalRect? _anchor;
+
+    /// <summary>
+    /// A point ask (switch point-ask): the picked control's place in physical screen pixels. The card then sits next to
+    /// it (below, above when there is no room, inside the work area of the monitor it is on) instead of above the tray.
+    /// Null: as always.
+    /// </summary>
+    public PhysicalRect? Anchor
+    {
+        get => _anchor;
+        set
+        {
+            _anchor = value;
+            if (IsLoaded)
+                Place();
+        }
+    }
+
     private readonly string _question;
     private TextBlock? _stream;
     private bool _closing;
@@ -496,10 +514,29 @@ public partial class AnswerWindow : Window
     /// <summary>Above the tray, in the corner of the work area, growing upward as the answer grows.</summary>
     private void Place()
     {
+        if (_anchor is { } anchor && PlaceBeside(anchor))
+            return;
         // The card sits 16 from the corner; the shadow's margin may hang past it.
         var area = SystemParameters.WorkArea;
         Left = area.Right - ActualWidth + Frame.Margin.Right - 16;
         Top = area.Bottom - ActualHeight + Frame.Margin.Bottom - 16;
+    }
+
+    /// <summary>Beside the picked control, at a physical place (SetWindowPos, so it holds on any monitor and at any scaling). False when there is no window yet or no monitor holds the control.</summary>
+    private bool PlaceBeside(PhysicalRect anchor)
+    {
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero || ActualWidth <= 0)
+            return false;
+        var scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        // The shadow's margin is round the card: it is the card that stands the gap from the control.
+        var margin = Frame.Margin.Left;
+        var card = RingLayout.Card(anchor,
+            (int)Math.Round((ActualWidth - 2 * margin) * scale), (int)Math.Round((ActualHeight - 2 * margin) * scale), Native.Monitors());
+        if (card is not { } c)
+            return false;
+        var m = (int)Math.Round(margin * scale);
+        return Native.SetWindowPos(hwnd, IntPtr.Zero, c.X - m, c.Y - m, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
     }
 
     // ---- building blocks ----

@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using FridayTray.Core;
 
 namespace FridayTray;
 
@@ -155,6 +156,51 @@ internal static partial class Native
     // and whether a full-screen app or a locked screen says it should hide.
     public const int GWL_EXSTYLE = -20;
     public const int WS_EX_NOACTIVATE = 0x08000000, WS_EX_TOOLWINDOW = 0x00000080;
+
+    // The ring (show me where): also a window no click can reach, drawn over any other.
+    public const int WS_EX_TRANSPARENT = 0x00000020, WS_EX_LAYERED = 0x00080000;
+    public static readonly IntPtr HWND_TOPMOST = new(-1);
+    public const uint SWP_NOSIZE = 0x1, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10;
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X, Y;
+    }
+
+    [LibraryImport("user32.dll")]
+    private static partial IntPtr MonitorFromPoint(POINT pt, uint flags);
+
+    [LibraryImport("shcore.dll")]
+    private static partial int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    /// <summary>
+    /// Every monitor as the tray sees it (a Per-Monitor v2 process: physical pixels, negative on a monitor
+    /// left of or above the main one), with its work area and its effective DPI (96 when Windows can't say).
+    /// </summary>
+    public static IReadOnlyList<MonitorWork> Monitors()
+    {
+        var list = new List<MonitorWork>();
+        foreach (var screen in Screen.AllScreens)
+        {
+            var b = screen.Bounds;
+            var w = screen.WorkingArea;
+            uint dpi = 96;
+            var h = MonitorFromPoint(new POINT { X = b.X + b.Width / 2, Y = b.Y + b.Height / 2 }, 2);
+            if (h != IntPtr.Zero && GetDpiForMonitor(h, 0, out var dx, out _) == 0 && dx > 0)
+                dpi = dx;
+            list.Add(new MonitorWork(new MonitorArea(new PhysicalRect(b.X, b.Y, b.Width, b.Height), dpi), new PhysicalRect(w.X, w.Y, w.Width, w.Height)));
+        }
+        return list;
+    }
+
+    /// <summary>Is this window one of the tray's own?</summary>
+    public static bool IsOwn(IntPtr hWnd) =>
+        hWnd != IntPtr.Zero && GetWindowThreadProcessId(hWnd, out var pid) != 0 && pid == (uint)Environment.ProcessId;
 
     [LibraryImport("user32.dll", EntryPoint = "GetWindowLongW")]
     public static partial int GetWindowLong(IntPtr hWnd, int nIndex);
