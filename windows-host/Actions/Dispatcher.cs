@@ -35,6 +35,10 @@ public class Dispatcher
         Register(new DesktopsHandler());
         Register(new FindAppHandler());
         Register(new HealthHandler());
+        var finder = new UIAutomation.ElementFinder();
+        Register(new UiControlsHandler(finder));
+        Register(new UiLocateHandler(finder));
+        Register(new UiAtPointHandler(finder));
     }
 
     private void Register(IActionHandler handler)

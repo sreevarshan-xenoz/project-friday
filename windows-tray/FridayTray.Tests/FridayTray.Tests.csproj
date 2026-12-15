@@ -11,6 +11,14 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The windows host's platform-free UI Automation logic (which controls are listed,
+         what a pointed-at control is told as, what is never read) and the JSON writer
+         it answers with, tested over a fake tree: the host itself is Windows-only. -->
+    <Compile Include="../../windows-host/UIAutomation/UiTree.cs" Link="HostUiTree/UiTree.cs" />
+    <Compile Include="../../windows-host/IPC/BridgeFrame.cs" Link="HostUiTree/BridgeFrame.cs" />
+    <Compile Include="../../windows-host/IPC/FrameCodec.cs" Link="HostUiTree/FrameCodec.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../FridayTray.Core/FridayTray.Core.csproj" />
   </ItemGroup>
 </Project>
