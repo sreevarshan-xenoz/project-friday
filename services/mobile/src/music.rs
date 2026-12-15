@@ -163,7 +163,7 @@ pub async fn run(adapter: &dyn ActionAdapter, env: &Env<'_>, cmd: &Cmd) -> Outco
         .await;
     if !res.success {
         let why = res.error.unwrap_or_else(|| "that didn't work".into());
-        return if why.starts_with("riff isn't running") || why.contains("on Windows yet") {
+        return if why.starts_with("riff isn't running") {
             Outcome::NoRiff(why)
         } else {
             Outcome::Failed(why)
