@@ -60,7 +60,8 @@ pub use terminal::TerminalAdapter;
 #[cfg(target_os = "linux")]
 pub use ui::{
     closest_label, is_password_role, label_is_dangerous, ui_risk_of, validate_path, AppInfo,
-    AtspiBackend, NodeDetails, ResolvedTarget, UiAdapter, UiBackend, UiRisk,
+    AtspiBackend, Neighbour, NodeDetails, PointHit, PointOutcome, ResolvedTarget, UiAdapter,
+    UiBackend, UiRisk,
 };
 pub use web::{urlencode, WebAdapter};
 pub use webagent::{

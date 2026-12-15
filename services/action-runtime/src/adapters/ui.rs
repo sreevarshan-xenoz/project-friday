@@ -42,7 +42,7 @@ pub enum UiRisk {
 /// The static risk class of a UI verb; `None` for unknown verbs.
 pub fn ui_risk_of(action: &str) -> Option<UiRisk> {
     Some(match action {
-        "apps" | "tree" | "find" | "read" | "controls" | "locate" => UiRisk::Read,
+        "apps" | "tree" | "find" | "read" | "controls" | "locate" | "at_point" => UiRisk::Read,
         "type_text" | "click" => UiRisk::Reversible,
         _ => return None,
     })
@@ -280,6 +280,23 @@ pub trait UiBackend: Send + Sync {
         Ok(None)
     }
 
+    /// A node's rectangle relative to its parent (AT-SPI `CoordType::Parent`).
+    /// GTK 4 before 4.2x reported its window coordinates this way too, and
+    /// later ones report real window coordinates, so a GTK 4 node's place is
+    /// found by adding these up, which is right for both. Where a backend has
+    /// no better answer it is the window rectangle.
+    async fn parent_extents(&self, node_id: &str) -> Result<Option<(i32, i32, i32, i32)>, String> {
+        self.window_extents(node_id).await
+    }
+
+    /// A node's rectangle as the toolkit reports it in screen coordinates
+    /// (AT-SPI `CoordType::Screen`); `None` when it has none. Only X11 and
+    /// XWayland toolkits report real ones: a native Wayland client knows its
+    /// place on the screen only through the compositor (see [`choose_space`]).
+    async fn screen_extents(&self, _node_id: &str) -> Result<Option<(i32, i32, i32, i32)>, String> {
+        Ok(None)
+    }
+
     /// An application's process id and toolkit ("GTK 4.18.2"), when known.
     async fn app_process(&self, _app_id: &str) -> (Option<u32>, String) {
         (None, String::new())
@@ -323,6 +340,32 @@ impl AtspiBackend {
                 Ok(conn)
             })
             .await
+    }
+}
+
+impl AtspiBackend {
+    /// A node's rectangle in `coords`; `None` when it has no Component.
+    async fn extents(
+        &self,
+        node_id: &str,
+        coords: atspi::CoordType,
+    ) -> Result<Option<(i32, i32, i32, i32)>, String> {
+        let conn = self.connection().await?;
+        let (bus_name, object_path) = parse_atspi_id(node_id)?;
+        let Ok(proxy) = atspi::proxy::component::ComponentProxy::builder(conn.connection())
+            .destination(bus_name)
+            .and_then(|b| b.path(object_path))
+        else {
+            return Ok(None);
+        };
+        let Ok(proxy) = proxy
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await
+        else {
+            return Ok(None);
+        };
+        Ok(proxy.get_extents(coords).await.ok())
     }
 }
 
@@ -627,22 +670,15 @@ impl UiBackend for AtspiBackend {
     }
 
     async fn window_extents(&self, node_id: &str) -> Result<Option<(i32, i32, i32, i32)>, String> {
-        let conn = self.connection().await?;
-        let (bus_name, object_path) = parse_atspi_id(node_id)?;
-        let Ok(proxy) = atspi::proxy::component::ComponentProxy::builder(conn.connection())
-            .destination(bus_name)
-            .and_then(|b| b.path(object_path))
-        else {
-            return Ok(None);
-        };
-        let Ok(proxy) = proxy
-            .cache_properties(zbus::proxy::CacheProperties::No)
-            .build()
-            .await
-        else {
-            return Ok(None);
-        };
-        Ok(proxy.get_extents(atspi::CoordType::Window).await.ok())
+        self.extents(node_id, atspi::CoordType::Window).await
+    }
+
+    async fn parent_extents(&self, node_id: &str) -> Result<Option<(i32, i32, i32, i32)>, String> {
+        self.extents(node_id, atspi::CoordType::Parent).await
+    }
+
+    async fn screen_extents(&self, node_id: &str) -> Result<Option<(i32, i32, i32, i32)>, String> {
+        self.extents(node_id, atspi::CoordType::Screen).await
     }
 
     async fn app_process(&self, app_id: &str) -> (Option<u32>, String) {
@@ -683,6 +719,8 @@ impl UiBackend for AtspiBackend {
 const MAX_DEPTH: usize = 40;
 /// Most nodes one verb will look at, so a huge or runaway tree stays quick.
 const VISIT_BUDGET: usize = 2500;
+/// Most nodes a hit-test reads the rectangle of (it prunes the rest).
+const HIT_BUDGET: usize = 1500;
 
 /// Roles `controls` lists: what a person clicks to get somewhere.
 const CONTROL_ROLES: &[&str] = &[
@@ -701,6 +739,118 @@ const CONTROL_ROLES: &[&str] = &[
     "SpinButton",
     "Slider",
 ];
+
+/// A rectangle: x, y, width, height.
+type Rect = (i32, i32, i32, i32);
+
+/// A named element next to a picked control, or around it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Neighbour {
+    pub role: String,
+    pub name: String,
+}
+
+/// The control [`UiAdapter::element_at_point`] found, on the screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PointHit {
+    pub role: String,
+    pub name: String,
+    /// x, y, width, height in screen pixels.
+    pub bounds: Rect,
+    /// The nearest named element it sits in.
+    pub parent: Option<Neighbour>,
+    /// Up to six other named elements in the same container.
+    pub siblings: Vec<Neighbour>,
+}
+
+/// What a hit-test came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PointOutcome {
+    Hit(PointHit),
+    /// A password field is what is there: nothing is read or offered instead.
+    Secret,
+    /// No visible control holds the point.
+    Nothing,
+}
+
+/// Which coordinates a window's rectangles are read in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Space {
+    /// The toolkit's own screen coordinates are real, so they are used as
+    /// they are: X11 and XWayland toolkits.
+    Screen,
+    /// The toolkit's window coordinates, moved by where the window starts on
+    /// the screen: native Wayland toolkits (which can't know that place); GTK 4's
+    /// parent-relative rectangles are added up first.
+    Window(i32, i32),
+}
+
+/// How far (in pixels) a toolkit's screen position of a window may be from
+/// the compositor's and still count as the same place.
+const SAME_PLACE: i32 = 2;
+
+fn is_gtk4(toolkit: &str) -> bool {
+    toolkit.to_lowercase().starts_with("gtk 4")
+}
+
+/// Picks the coordinates to trust for one window. `window_screen` is the
+/// window's own place as the toolkit reports it on screen; `origin` is the
+/// compositor's (Hyprland's `at`), when known.
+///  - GTK 4: always window coordinates, added up from the parent-relative ones
+///    (its screen coordinates are not trusted either), moved by `origin`,
+///    else by the toolkit's own non-zero place.
+///  - Others, with `origin`: the toolkit's screen coordinates when its window
+///    sits where the compositor says (real), else window coordinates plus
+///    `origin` (a Wayland client, which reports its place as 0, 0 or its
+///    own offset inside nothing).
+///  - Others, with no `origin`: screen coordinates unless the window says it
+///    is at 0, 0 (then it can't be told apart from a Wayland client).
+fn choose_space(
+    nested: bool,
+    window_screen: Option<(i32, i32)>,
+    origin: Option<(i32, i32)>,
+) -> Space {
+    let place = origin
+        .or(window_screen.filter(|s| *s != (0, 0)))
+        .unwrap_or((0, 0));
+    if nested {
+        return Space::Window(place.0, place.1);
+    }
+    let real = |s: (i32, i32)| match origin {
+        Some(o) => (s.0 - o.0).abs() <= SAME_PLACE && (s.1 - o.1).abs() <= SAME_PLACE,
+        None => s != (0, 0),
+    };
+    match window_screen {
+        Some(s) if real(s) => Space::Screen,
+        _ => Space::Window(place.0, place.1),
+    }
+}
+
+/// The best control seen so far by a hit-test.
+struct Picked {
+    /// A control (a button, a field, anything with an action), not a label or
+    /// a panel: it beats those whatever their size.
+    control: bool,
+    area: i64,
+    rect: Rect,
+    role: String,
+    name: String,
+    secret: bool,
+    parent: Option<Neighbour>,
+    /// The node it sits directly in, and its own id: for its neighbours.
+    container: String,
+    id: String,
+}
+
+/// What a hit-test carries down the tree.
+struct Walk<'a> {
+    nested: bool,
+    space: Space,
+    point: (i32, i32),
+    /// The nearest named element above the node being walked.
+    parent: Option<Neighbour>,
+    best: &'a mut Option<Picked>,
+}
 
 /// UI Adapter implementing the `ActionAdapter` trait for AT-SPI control.
 pub struct UiAdapter {
@@ -733,8 +883,12 @@ impl UiAdapter {
 
     /// Count `n` nodes against this verb's budget; true once it is used up.
     fn spend(&self, n: usize) -> bool {
+        self.spend_to(n, VISIT_BUDGET)
+    }
+
+    fn spend_to(&self, n: usize, budget: usize) -> bool {
         use std::sync::atomic::Ordering;
-        self.visited.fetch_add(n, Ordering::Relaxed) + n > VISIT_BUDGET
+        self.visited.fetch_add(n, Ordering::Relaxed) + n > budget
     }
 
     /// List all accessible applications currently on the bus.
@@ -864,37 +1018,264 @@ impl UiAdapter {
         Ok(())
     }
 
-    /// An element's rectangle in its window. GTK 4 reports each element
-    /// relative to its parent, so its rectangles are added up along the path
-    /// (checked on FRIDAY OS); other toolkits report window coordinates.
-    async fn locate(&self, app_root_id: &str, path: &str) -> Result<Value, String> {
+    /// An element's rectangle on the screen: `{x, y, width, height, toolkit,
+    /// space}`. `origin` is where the window in front starts on the screen,
+    /// from the compositor (`None` when it can't say); see [`choose_space`] for
+    /// which coordinates the answer is built from (`space` says which).
+    async fn locate(
+        &self,
+        app_root_id: &str,
+        path: &str,
+        origin: Option<(i32, i32)>,
+    ) -> Result<Value, String> {
         let indexes = validate_path(path)?;
         let (_, toolkit) = self.backend.app_process(app_root_id).await;
-        let nested = toolkit.starts_with("GTK 4") || toolkit.starts_with("gtk 4");
+        let nested = is_gtk4(&toolkit);
         let mut current = app_root_id.to_string();
-        let (mut x, mut y, mut rect) = (0, 0, None);
+        let mut ids = Vec::with_capacity(indexes.len());
         for (depth, &idx) in indexes.iter().enumerate() {
             let children = self.backend.get_children(&current).await?;
             let child = children.get(idx).ok_or_else(|| {
                 format!("path \"{path}\" invalid at segment {depth}: no child {idx}")
             })?;
             current = child.id.clone();
-            rect = self.backend.window_extents(&current).await?;
-            if nested {
-                if let Some((ex, ey, _, _)) = rect {
-                    x += ex;
-                    y += ey;
-                }
+            ids.push(current.clone());
+        }
+        let window = ids.first().ok_or("that element has no position")?;
+        let space = self.space(window, nested, origin).await;
+        let mut base = (0, 0);
+        let mut rect = None;
+        for (at, id) in ids.iter().enumerate() {
+            // GTK 4 needs every rectangle on the way to add up; the others
+            // only the last one.
+            if !nested && at + 1 < ids.len() {
+                continue;
+            }
+            match self.place(id, base, nested, space).await? {
+                Some((r, next)) => (rect, base) = (Some(r), next),
+                None => rect = None,
             }
         }
-        let (ex, ey, w, h) = rect.ok_or("that element has no position")?;
-        if !nested {
-            (x, y) = (ex, ey);
-        }
+        let (x, y, w, h) = rect.ok_or("that element has no position")?;
         if w <= 0 || h <= 0 {
             return Err("that element isn't on screen".to_string());
         }
-        Ok(json!({ "x": x, "y": y, "width": w, "height": h, "toolkit": toolkit }))
+        let space = if space == Space::Screen {
+            "screen"
+        } else {
+            "window"
+        };
+        Ok(json!({ "x": x, "y": y, "width": w, "height": h, "toolkit": toolkit, "space": space }))
+    }
+
+    /// Which coordinates `window`'s rectangles are read in (see [`choose_space`]).
+    async fn space(&self, window: &str, nested: bool, origin: Option<(i32, i32)>) -> Space {
+        let seen = self
+            .backend
+            .screen_extents(window)
+            .await
+            .ok()
+            .flatten()
+            .map(|(x, y, _, _)| (x, y));
+        choose_space(nested, seen, origin)
+    }
+
+    /// A node's rectangle on the screen and, for GTK 4, the window position
+    /// its children's rectangles are relative to. `base` is the same for the
+    /// node's parent. `None` when the node has no rectangle.
+    async fn place(
+        &self,
+        id: &str,
+        base: (i32, i32),
+        nested: bool,
+        space: Space,
+    ) -> Result<Option<(Rect, (i32, i32))>, String> {
+        Ok(match space {
+            // Real screen coordinates: as they are.
+            Space::Screen => self.backend.screen_extents(id).await?.map(|r| (r, (0, 0))),
+            Space::Window(ox, oy) => {
+                // GTK 4: each rectangle is added to its parent's, from the
+                // parent-relative ones (see `parent_extents`).
+                let rect = if nested {
+                    self.backend.parent_extents(id).await?
+                } else {
+                    self.backend.window_extents(id).await?
+                };
+                rect.map(|(ex, ey, w, h)| {
+                    let (ax, ay) = if nested {
+                        (base.0 + ex, base.1 + ey)
+                    } else {
+                        (ex, ey)
+                    };
+                    ((ax + ox, ay + oy, w, h), (ax, ay))
+                })
+            }
+        })
+    }
+
+    /// The smallest showing control holding the screen point `(px, py)` in the
+    /// window in front (the one the toolkit marks active, else any showing
+    /// one), with the named element it sits in and up to six neighbours. A
+    /// password field that is the smallest thing there is [`PointOutcome::Secret`]:
+    /// nothing is read from it and nothing near it is offered in its place.
+    /// Hidden and zero-size nodes never count. `origin` as for `locate`.
+    pub async fn element_at_point(
+        &self,
+        app_root_id: &str,
+        point: (i32, i32),
+        origin: Option<(i32, i32)>,
+    ) -> Result<PointOutcome, String> {
+        self.visited.store(0, std::sync::atomic::Ordering::Relaxed);
+        let (_, toolkit) = self.backend.app_process(app_root_id).await;
+        let nested = is_gtk4(&toolkit);
+        let windows: Vec<NodeDetails> = self
+            .backend
+            .get_children(app_root_id)
+            .await?
+            .into_iter()
+            .filter(|w| w.is_showing)
+            .collect();
+        let active = |w: &NodeDetails| w.states.iter().any(|s| s.eq_ignore_ascii_case("active"));
+        let front: Vec<&NodeDetails> = if windows.iter().any(active) {
+            windows.iter().filter(|w| active(w)).collect()
+        } else {
+            windows.iter().collect()
+        };
+        let mut best = None;
+        for w in front {
+            let space = self.space(&w.id, nested, origin).await;
+            let Some((_, base)) = self.place(&w.id, (0, 0), nested, space).await? else {
+                continue;
+            };
+            let mut ctx = Walk {
+                nested,
+                space,
+                point,
+                parent: None,
+                best: &mut best,
+            };
+            self.hit_walk(w, base, 1, &mut ctx).await?;
+        }
+        Ok(match best {
+            None => PointOutcome::Nothing,
+            Some(b) if b.secret => PointOutcome::Secret,
+            Some(b) => PointOutcome::Hit(PointHit {
+                siblings: self.neighbours(&b.container, &b.id).await,
+                role: b.role,
+                name: b.name,
+                bounds: b.rect,
+                parent: b.parent,
+            }),
+        })
+    }
+
+    /// Walks the nodes below `node` that may hold the point. A node's
+    /// rectangle is read first (one call) and its details only when it holds
+    /// the point or has no rectangle of its own, so a window with a huge tree
+    /// (a browser) costs the path to the control, not every node.
+    async fn hit_walk(
+        &self,
+        node: &NodeDetails,
+        base: (i32, i32),
+        depth: usize,
+        ctx: &mut Walk<'_>,
+    ) -> Result<(), String> {
+        let (px, py) = ctx.point;
+        for cid in &node.child_ids {
+            if self.spend_to(1, HIT_BUDGET) {
+                return Ok(());
+            }
+            let placed = self
+                .place(cid, base, ctx.nested, ctx.space)
+                .await
+                .unwrap_or(None);
+            let (rect, next) = placed.unwrap_or(((0, 0, 0, 0), base));
+            let (x, y, w, h) = rect;
+            let sized = w > 0 && h > 0;
+            let inside = sized && px >= x && py >= y && px < x + w && py < y + h;
+            if sized && !inside {
+                continue;
+            }
+            let Ok(child) = self.backend.get_node(cid).await else {
+                continue;
+            };
+            if !child.is_showing {
+                continue;
+            }
+            let secret = child.is_password || is_password_role(&child.role);
+            let named = !child.name.trim().is_empty();
+            let area = i64::from(w) * i64::from(h);
+            let control = secret
+                || CONTROL_ROLES.contains(&child.role.as_str())
+                || child.has_action
+                || child.is_editable;
+            // A control beats what is only text or a panel (the label inside a
+            // button is the button); then the smallest wins, and of two the
+            // same size the inner one (seen later).
+            if inside
+                && (control || named)
+                && ctx.best.as_ref().is_none_or(|b| {
+                    (control, std::cmp::Reverse(area)) >= (b.control, std::cmp::Reverse(b.area))
+                })
+            {
+                *ctx.best = Some(Picked {
+                    control,
+                    area,
+                    rect,
+                    role: child.role.clone(),
+                    name: if secret {
+                        String::new()
+                    } else {
+                        child.name.clone()
+                    },
+                    secret,
+                    parent: ctx.parent.clone(),
+                    container: node.id.clone(),
+                    id: child.id.clone(),
+                });
+            }
+            // A node that holds the point, or has no rectangle of its own (a
+            // wrapper), may hold the control; a password field holds nothing.
+            if !secret && depth < MAX_DEPTH && (inside || !sized) {
+                let outer = ctx.parent.clone();
+                if named {
+                    ctx.parent = Some(Neighbour {
+                        role: child.role.clone(),
+                        name: child.name.clone(),
+                    });
+                }
+                Box::pin(self.hit_walk(&child, next, depth + 1, ctx)).await?;
+                ctx.parent = outer;
+            }
+        }
+        Ok(())
+    }
+
+    /// Up to six other named, showing, non-password elements in `container`.
+    async fn neighbours(&self, container: &str, me: &str) -> Vec<Neighbour> {
+        let Ok(parent) = self.backend.get_node(container).await else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for cid in parent.child_ids.iter().filter(|c| *c != me).take(24) {
+            let Ok(c) = self.backend.get_node(cid).await else {
+                continue;
+            };
+            if c.is_showing
+                && !c.name.trim().is_empty()
+                && !c.is_password
+                && !is_password_role(&c.role)
+            {
+                out.push(Neighbour {
+                    role: c.role,
+                    name: c.name,
+                });
+                if out.len() == 6 {
+                    break;
+                }
+            }
+        }
+        out
     }
 
     /// Collect showing elements up to `max_depth` (max 4), capped at 120 nodes.
@@ -1238,6 +1619,12 @@ impl UiAdapter {
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
         };
+        let num = |k: &str| {
+            req.parameters
+                .get(k)
+                .and_then(Value::as_i64)
+                .and_then(|n| i32::try_from(n).ok())
+        };
 
         match req.action.as_str() {
             "apps" => {
@@ -1331,7 +1718,48 @@ impl UiAdapter {
                     Ok(info) => info,
                     Err(e) => return (Err(e), base_risk),
                 };
-                (self.locate(&app_info.id, path).await, base_risk)
+                let origin = match (num("origin_x"), num("origin_y")) {
+                    (Some(x), Some(y)) => Some((x, y)),
+                    _ => None,
+                };
+                (self.locate(&app_info.id, path, origin).await, base_risk)
+            }
+            // The control at a point on the screen: {found, secret, role, name,
+            // bounds, parent, siblings}.
+            "at_point" => {
+                let (Some(app), Some(x), Some(y)) = (p("app"), num("x"), num("y")) else {
+                    return (
+                        Err("name the app and the point (x, y)".to_string()),
+                        base_risk,
+                    );
+                };
+                let app_info = match self.resolve_app(app).await {
+                    Ok(info) => info,
+                    Err(e) => return (Err(e), base_risk),
+                };
+                let origin = match (num("origin_x"), num("origin_y")) {
+                    (Some(ox), Some(oy)) => Some((ox, oy)),
+                    _ => None,
+                };
+                let out = self
+                    .element_at_point(&app_info.id, (x, y), origin)
+                    .await
+                    .map(|o| match o {
+                        PointOutcome::Nothing => json!({ "found": false }),
+                        PointOutcome::Secret => json!({ "found": false, "secret": true }),
+                        PointOutcome::Hit(h) => {
+                            let near = |n: &Neighbour| json!({ "role": n.role, "name": n.name });
+                            json!({
+                                "found": true,
+                                "role": h.role,
+                                "name": h.name,
+                                "bounds": { "x": h.bounds.0, "y": h.bounds.1, "width": h.bounds.2, "height": h.bounds.3 },
+                                "parent": h.parent.as_ref().map(near),
+                                "siblings": h.siblings.iter().map(near).collect::<Vec<_>>(),
+                            })
+                        }
+                    });
+                (out, base_risk)
             }
             "find" => {
                 let app = match p("app") {
@@ -1689,7 +2117,13 @@ mod tests {
         apps: Vec<AppInfo>,
         nodes: Mutex<HashMap<String, FakeNode>>,
         extents: HashMap<String, (i32, i32, i32, i32)>,
+        /// What the toolkit says in screen coordinates (empty: a Wayland client).
+        screen: HashMap<String, (i32, i32, i32, i32)>,
+        /// Relative to the parent; where a node has none, the window one.
+        parent: HashMap<String, (i32, i32, i32, i32)>,
         toolkit: String,
+        /// How many nodes were read in full.
+        reads: std::sync::atomic::AtomicUsize,
     }
 
     impl FakeUiBackend {
@@ -1698,7 +2132,10 @@ mod tests {
                 apps: Vec::new(),
                 nodes: Mutex::new(HashMap::new()),
                 extents: HashMap::new(),
+                screen: HashMap::new(),
+                parent: HashMap::new(),
                 toolkit: String::new(),
+                reads: std::sync::atomic::AtomicUsize::new(0),
             }
         }
 
@@ -1727,11 +2164,30 @@ mod tests {
             Ok(self.extents.get(node_id).copied())
         }
 
+        async fn parent_extents(
+            &self,
+            node_id: &str,
+        ) -> Result<Option<(i32, i32, i32, i32)>, String> {
+            Ok(self
+                .parent
+                .get(node_id)
+                .or_else(|| self.extents.get(node_id))
+                .copied())
+        }
+
+        async fn screen_extents(
+            &self,
+            node_id: &str,
+        ) -> Result<Option<(i32, i32, i32, i32)>, String> {
+            Ok(self.screen.get(node_id).copied())
+        }
+
         async fn app_process(&self, _app_id: &str) -> (Option<u32>, String) {
             (Some(42), self.toolkit.clone())
         }
 
         async fn get_node(&self, node_id: &str) -> Result<NodeDetails, String> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
             let nodes = self.nodes.lock().unwrap();
             let n = nodes
                 .get(node_id)
@@ -2737,5 +3193,296 @@ mod tests {
             assert_eq!(res.output["width"], 131);
             assert_eq!(ui_risk_of("locate"), Some(UiRisk::Read));
         }
+    }
+
+    #[test]
+    fn the_toolkits_screen_coordinates_are_trusted_only_when_real() {
+        let at = |s, o| choose_space(false, s, o);
+        // The compositor says (100, 50) and the toolkit agrees: real.
+        assert_eq!(at(Some((100, 50)), Some((100, 50))), Space::Screen);
+        assert_eq!(at(Some((101, 49)), Some((100, 50))), Space::Screen);
+        // A Wayland client reports 0, 0 (or its own offset): the compositor's place is added.
+        assert_eq!(at(Some((0, 0)), Some((100, 50))), Space::Window(100, 50));
+        assert_eq!(at(None, Some((100, 50))), Space::Window(100, 50));
+        // No compositor to ask: a place other than 0, 0 can only be real.
+        assert_eq!(at(Some((30, 40)), None), Space::Screen);
+        assert_eq!(at(Some((0, 0)), None), Space::Window(0, 0));
+        assert_eq!(at(None, None), Space::Window(0, 0));
+        // GTK 4 is always window coordinates, whatever its screen ones say.
+        assert_eq!(
+            choose_space(true, Some((100, 50)), Some((100, 50))),
+            Space::Window(100, 50)
+        );
+        assert_eq!(
+            choose_space(true, Some((30, 40)), None),
+            Space::Window(30, 40)
+        );
+    }
+
+    /// A window with a toolbar (two buttons), a canvas holding a button that
+    /// overlaps it, a password field, a zero-size button and a hidden one.
+    /// Rectangles are given in the window and turned into what the toolkit
+    /// reports: window coordinates; for GTK 4 before 4.20 ("GTK 4.18") those
+    /// are each relative to its parent, and for GTK 4.20 and later real
+    /// window ones (checked on GTK 4.24 on FRIDAY OS), the parent ones
+    /// being relative in both.
+    fn hit_window(toolkit: &str) -> FakeUiBackend {
+        // (id, name, role, parent, window rect); "hidden" is not showing, "pw" is a password
+        type Row = (&'static str, &'static str, &'static str, &'static str, Rect);
+        let rows: [Row; 10] = [
+            ("frame", "Editor", "Frame", "root", (0, 0, 800, 600)),
+            ("bar", "Toolbar", "ToolBar", "frame", (20, 0, 780, 40)),
+            ("save", "Save", "Button", "bar", (30, 5, 60, 30)),
+            ("savelbl", "Save", "Label", "save", (40, 10, 30, 20)),
+            ("open", "Open", "Button", "bar", (100, 5, 60, 30)),
+            ("canvas", "Canvas", "Panel", "frame", (0, 40, 800, 500)),
+            ("inner", "Inner", "Button", "canvas", (20, 60, 100, 30)),
+            (
+                "pw",
+                "Password",
+                "PasswordText",
+                "canvas",
+                (100, 100, 200, 30),
+            ),
+            ("ghost", "Ghost", "Button", "canvas", (300, 300, 0, 0)),
+            ("hidden", "Hidden", "Button", "canvas", (500, 100, 50, 20)),
+        ];
+        let nested = toolkit.starts_with("GTK 4");
+        let real_window = toolkit.starts_with("GTK 4.2");
+        let mut b = FakeUiBackend::new();
+        b.add_app("Editor", "root");
+        b.toolkit = toolkit.to_string();
+        b.add_node(make_test_node(
+            "root",
+            "Editor",
+            "Application",
+            true,
+            false,
+            false,
+            false,
+            vec!["frame"],
+        ));
+        for (id, name, role, parent, rect) in rows {
+            let (showing, password) = (id != "hidden", id == "pw");
+            let kids: Vec<&str> = rows.iter().filter(|r| r.3 == id).map(|r| r.0).collect();
+            // Only controls have an action: a label or a panel has none.
+            let action = CONTROL_ROLES.contains(&role) || password;
+            let mut node = make_test_node(id, name, role, showing, action, false, password, kids);
+            if id == "frame" {
+                node.states.push("Active".into());
+            }
+            b.add_node(node);
+            let at = rows
+                .iter()
+                .find(|r| r.0 == parent)
+                .map_or((0, 0), |r| (r.4 .0, r.4 .1));
+            let rel = (rect.0 - at.0, rect.1 - at.1, rect.2, rect.3);
+            b.extents
+                .insert(id.into(), if nested && !real_window { rel } else { rect });
+            if nested {
+                b.parent.insert(id.into(), rel);
+            }
+        }
+        b
+    }
+
+    async fn point(b: FakeUiBackend, p: (i32, i32), origin: Option<(i32, i32)>) -> PointOutcome {
+        UiAdapter::with_backend(Arc::new(b))
+            .element_at_point("root", p, origin)
+            .await
+            .unwrap()
+    }
+
+    fn hit(o: PointOutcome) -> PointHit {
+        match o {
+            PointOutcome::Hit(h) => h,
+            other => panic!("expected a control, got {other:?}"),
+        }
+    }
+
+    const WIN: Option<(i32, i32)> = Some((100, 50));
+
+    #[tokio::test]
+    async fn the_smallest_control_at_a_point_is_found_with_its_surroundings() {
+        // GTK 4's nested offsets, and the others' window coordinates, give the same screen place.
+        for toolkit in ["GTK 4.18.2", "GTK 4.24.2", "Qt 6.10.0"] {
+            let h = hit(point(hit_window(toolkit), (100 + 40, 50 + 10), WIN).await);
+            assert_eq!(
+                (h.role.as_str(), h.name.as_str()),
+                ("Button", "Save"),
+                "{toolkit}"
+            );
+            assert_eq!(h.bounds, (130, 55, 60, 30), "{toolkit}");
+            assert_eq!(
+                h.parent.map(|p| p.name),
+                Some("Toolbar".into()),
+                "{toolkit}"
+            );
+            let near: Vec<String> = h.siblings.into_iter().map(|s| s.name).collect();
+            assert_eq!(near, ["Open"], "{toolkit}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_wide_window_is_not_read_node_by_node() {
+        let mut b = hit_window("Qt 6.10.0");
+        // Three hundred links on the canvas, none under the point.
+        let wide: Vec<String> = (0..300).map(|i| format!("w{i}")).collect();
+        for (i, id) in wide.iter().enumerate() {
+            b.add_node(make_test_node(
+                id,
+                "Link",
+                "Link",
+                true,
+                true,
+                false,
+                false,
+                vec![],
+            ));
+            b.extents.insert(id.clone(), (400 + i as i32, 300, 1, 1));
+        }
+        b.nodes
+            .lock()
+            .unwrap()
+            .get_mut("canvas")
+            .unwrap()
+            .children
+            .extend(wide);
+        let b = Arc::new(b);
+        let adapter = UiAdapter::with_backend(b.clone());
+        let o = adapter
+            .element_at_point("root", (100 + 40, 50 + 10), WIN)
+            .await
+            .unwrap();
+        assert_eq!(hit(o).name, "Save");
+        // Not a read per link: only what is on the way to the control and next to it.
+        let reads = b.reads.load(Ordering::SeqCst);
+        assert!(reads < 40, "{reads} nodes were read in full");
+    }
+
+    #[tokio::test]
+    async fn the_label_inside_a_button_is_the_button() {
+        for toolkit in ["GTK 4.18.2", "GTK 4.24.2", "Qt 6.10.0"] {
+            // On the label's own text (smaller than the button).
+            let h = hit(point(hit_window(toolkit), (100 + 50, 50 + 20), WIN).await);
+            assert_eq!(
+                (h.role.as_str(), h.name.as_str()),
+                ("Button", "Save"),
+                "{toolkit}"
+            );
+            assert_eq!(h.bounds, (130, 55, 60, 30), "{toolkit}");
+        }
+    }
+
+    #[tokio::test]
+    async fn overlapping_controls_the_smaller_one_wins() {
+        for toolkit in ["GTK 4.18.2", "GTK 4.24.2", "Qt 6.10.0"] {
+            // Inside both the canvas and the button on it.
+            let h = hit(point(hit_window(toolkit), (100 + 30, 50 + 70), WIN).await);
+            assert_eq!(h.name, "Inner", "{toolkit}");
+            // Inside the canvas only.
+            let h = hit(point(hit_window(toolkit), (100 + 400, 50 + 400), WIN).await);
+            assert_eq!(h.name, "Canvas", "{toolkit}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_password_field_is_never_read_or_swapped_for_what_is_around_it() {
+        for toolkit in ["GTK 4.18.2", "GTK 4.24.2", "Qt 6.10.0"] {
+            let o = point(hit_window(toolkit), (100 + 150, 50 + 115), WIN).await;
+            assert_eq!(o, PointOutcome::Secret, "{toolkit}");
+        }
+    }
+
+    #[tokio::test]
+    async fn hidden_zero_size_and_far_away_nodes_are_not_found() {
+        for toolkit in ["GTK 4.18.2", "GTK 4.24.2", "Qt 6.10.0"] {
+            // Where the zero-size button and the hidden one are: the canvas.
+            let h = hit(point(hit_window(toolkit), (100 + 300, 50 + 300), WIN).await);
+            assert_eq!(h.name, "Canvas", "{toolkit}");
+            let h = hit(point(hit_window(toolkit), (100 + 520, 50 + 110), WIN).await);
+            assert_eq!(h.name, "Canvas", "{toolkit}");
+            // Outside every node.
+            let o = point(hit_window(toolkit), (5000, 5000), WIN).await;
+            assert_eq!(o, PointOutcome::Nothing, "{toolkit}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_toolkit_with_real_screen_coordinates_is_read_as_it_says() {
+        let mut b = hit_window("Qt 6.10.0");
+        // X11: the screen rectangles are the window's plus its place; the
+        // window ones are left out of the way to show they are not used.
+        for (id, w) in std::mem::take(&mut b.extents) {
+            b.screen.insert(id.clone(), (w.0 + 100, w.1 + 50, w.2, w.3));
+            b.extents.insert(id, (w.0 + 7, w.1 + 7, w.2, w.3));
+        }
+        let h = hit(point(b, (100 + 40, 50 + 10), WIN).await);
+        assert_eq!((h.name.as_str(), h.bounds), ("Save", (130, 55, 60, 30)));
+    }
+
+    #[tokio::test]
+    async fn locate_gives_screen_places_and_says_which_coordinates_it_used() {
+        let run = |b: FakeUiBackend, extra: Value| async move {
+            let mut p = json!({ "app": "Editor", "path": "0/0/0" });
+            p.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            UiAdapter::with_backend(Arc::new(b))
+                .execute(ActionRequest::new("ui", "locate", p))
+                .await
+        };
+        // The toolbar's first button: the save button.
+        for toolkit in ["GTK 4.18.2", "GTK 4.24.2", "Qt 6.10.0"] {
+            let res = run(
+                hit_window(toolkit),
+                json!({ "origin_x": 100, "origin_y": 50 }),
+            )
+            .await;
+            assert!(res.success, "{toolkit}: {:?}", res.error);
+            assert_eq!(
+                (res.output["x"].as_i64(), res.output["y"].as_i64()),
+                (Some(130), Some(55)),
+                "{toolkit}"
+            );
+            assert_eq!(res.output["space"], "window");
+        }
+        // Without the compositor's place the window's own coordinates stay.
+        let res = run(hit_window("Qt 6.10.0"), json!({})).await;
+        assert_eq!(res.output["x"], 30);
+        // Real screen coordinates are used and said so.
+        let mut b = hit_window("Qt 6.10.0");
+        for (id, w) in b.extents.clone() {
+            b.screen.insert(id, (w.0 + 100, w.1 + 50, w.2, w.3));
+        }
+        let res = run(b, json!({ "origin_x": 100, "origin_y": 50 })).await;
+        assert_eq!(res.output["x"], 130);
+        assert_eq!(res.output["space"], "screen");
+    }
+
+    #[tokio::test]
+    async fn the_at_point_verb_is_read_only_and_answers_in_json() {
+        assert_eq!(ui_risk_of("at_point"), Some(UiRisk::Read));
+        let adapter = UiAdapter::with_backend(Arc::new(hit_window("Qt 6.10.0")));
+        let ask = |x: i64, y: i64| {
+            ActionRequest::new(
+                "ui",
+                "at_point",
+                json!({ "app": "Editor", "x": x, "y": y, "origin_x": 100, "origin_y": 50 }),
+            )
+        };
+        let res = adapter.execute(ask(140, 60)).await;
+        assert!(res.success, "{:?}", res.error);
+        assert_eq!(res.output["found"], true);
+        assert_eq!(res.output["name"], "Save");
+        assert_eq!(res.output["bounds"]["width"], 60);
+        assert_eq!(res.output["parent"]["name"], "Toolbar");
+        assert_eq!(
+            adapter.execute(ask(5000, 5000)).await.output["found"],
+            false
+        );
+        let secret = adapter.execute(ask(250, 165)).await;
+        assert_eq!(secret.output["secret"], true);
+        assert!(!secret.output.to_string().contains("Password"));
     }
 }
