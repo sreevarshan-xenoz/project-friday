@@ -154,6 +154,7 @@ pub mod sent_log;
 pub mod session;
 pub mod shell_state;
 pub mod show_me;
+pub mod show_me_uia;
 pub mod slow;
 pub mod speech;
 pub mod spending;
