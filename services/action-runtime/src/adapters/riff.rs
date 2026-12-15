@@ -17,8 +17,13 @@
 //!
 //! Actions (`music.<action>` for goals): `play` {query | track_id, optional
 //! source}, `pause`, `resume`, `stop`, `next`, `previous`, `volume` {delta |
-//! level}, `now_playing`, `queue_add` {query | track_id}. Every success carries
-//! a `say` sentence for the person.
+//! level}, `now_playing`, `queue_add` {query | track_id}, and the queue:
+//! `queue_list`, `queue_play_next` {query | track_id}, `queue_remove` {optional
+//! query: the song's words, else the next one}, `queue_move_top` {query},
+//! `queue_clear`, `skip_to` {query}. A song in the queue is named by its words
+//! and is only touched when they match exactly one entry; otherwise the answer
+//! says which ones matched. Every success carries a `say` sentence for the
+//! person.
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -30,7 +35,7 @@ use crate::adapters::ActionAdapter;
 use crate::request::{ActionRequest, ActionResult};
 
 /// Every action this adapter has (the risk table is tested against it).
-pub const VERBS: [&str; 9] = [
+pub const VERBS: [&str; 15] = [
     "play",
     "pause",
     "resume",
@@ -40,13 +45,19 @@ pub const VERBS: [&str; 9] = [
     "volume",
     "now_playing",
     "queue_add",
+    "queue_list",
+    "queue_play_next",
+    "queue_remove",
+    "queue_move_top",
+    "queue_clear",
+    "skip_to",
 ];
 
 /// The risk class of a music action. Everything undoes by doing the opposite;
 /// asking what is playing only looks.
 pub fn risk_of(action: &str) -> Option<Risk> {
     match action {
-        "now_playing" => Some(Risk::Read),
+        "now_playing" | "queue_list" => Some(Risk::Read),
         a if VERBS.contains(&a) => Some(Risk::Reversible),
         _ => None,
     }
@@ -63,6 +74,10 @@ const MAX_REQUEST: usize = 64 * 1024;
 const SEARCH_LIMIT: u64 = 5;
 /// Most choices read out when the match is not clear.
 const MAX_CHOICES: usize = 3;
+/// Most songs read out of the queue.
+const MAX_LISTED: usize = 5;
+/// The longest queue emptied one song at a time when riff has no `clear`.
+const MAX_ONE_BY_ONE: usize = 10;
 /// riff's pipe on Windows: `$RIFF_PIPE` is a pipe name (`riff-test`) or a whole
 /// pipe path (`\\.\pipe\riff-test`); unset or empty is `\\.\pipe\riff`.
 pub fn pipe_path(env_value: Option<&str>) -> String {
@@ -423,6 +438,105 @@ pub fn decide(query: &str, results: &[Track]) -> Decision {
     }
 }
 
+/// One song waiting in riff's queue: its entry id (what `remove` and `move`
+/// take) and the song.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueEntry {
+    pub entry_id: i64,
+    pub track: Track,
+}
+
+impl QueueEntry {
+    fn from_value(v: &Value) -> Option<QueueEntry> {
+        let entry_id = v.get("id")?.as_i64()?;
+        let t = v.get("track").filter(|t| t.is_object());
+        let text = |k: &str| {
+            clip(
+                t.and_then(|t| t.get(k))
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                120,
+            )
+        };
+        Some(QueueEntry {
+            entry_id,
+            track: Track {
+                id: clip(v.get("track_id").and_then(Value::as_str).unwrap_or(""), 600),
+                title: text("title"),
+                artist: text("artist"),
+            },
+        })
+    }
+}
+
+/// The entries of a `queue` reply, in order.
+fn queue_entries(reply: &Value) -> Vec<QueueEntry> {
+    reply
+        .get("entries")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(QueueEntry::from_value).collect())
+        .unwrap_or_default()
+}
+
+/// Which queue entries a person's words name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found {
+    /// Exactly one: its index in the queue.
+    One(usize),
+    /// More than one: their indexes, in queue order.
+    Many(Vec<usize>),
+    None,
+}
+
+/// The words of a title that matter for telling songs apart.
+fn title_words(s: &str) -> Vec<String> {
+    words(s)
+        .into_iter()
+        .filter(|w| !["the", "a", "an", "by", "song", "track"].contains(&w.as_str()))
+        .collect()
+}
+
+/// Finds the entry the words name. A title that is exactly those words wins
+/// (even when other songs have them inside a longer title); otherwise every
+/// word has to be in one entry's title or artist. Never more than one is
+/// acted on: the caller asks which when this says `Many`.
+pub fn find_in_queue(query: &str, entries: &[QueueEntry]) -> Found {
+    let asked = title_words(query);
+    if asked.is_empty() {
+        return Found::None;
+    }
+    let exact: Vec<usize> = (0..entries.len())
+        .filter(|&i| title_words(&entries[i].track.title) == asked)
+        .collect();
+    let hits = if exact.is_empty() {
+        (0..entries.len())
+            .filter(|&i| {
+                let hay = title_words(&format!(
+                    "{} {}",
+                    entries[i].track.title, entries[i].track.artist
+                ));
+                asked.iter().all(|w| hay.contains(w))
+            })
+            .collect()
+    } else {
+        exact
+    };
+    match hits.as_slice() {
+        [] => Found::None,
+        [one] => Found::One(*one),
+        _ => Found::Many(hits),
+    }
+}
+
+fn entry_lines(entries: &[QueueEntry], idx: &[usize]) -> String {
+    idx.iter()
+        .take(MAX_LISTED)
+        .enumerate()
+        .map(|(n, &i)| format!("{}. {}", n + 1, entries[i].track.label()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn mmss(ms: u64) -> String {
     let s = ms / 1000;
     format!("{}:{:02}", s / 60, s % 60)
@@ -467,6 +581,16 @@ fn now_line(r: &Value) -> String {
 
 fn ok_say(say: impl Into<String>) -> ActionResult {
     ActionResult::success(json!({ "say": say.into() }))
+}
+
+/// What to do with the song a search or a choice settled on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Then {
+    Play,
+    /// At the end of the queue.
+    Queue,
+    /// First in the queue.
+    PlayNext,
 }
 
 pub struct RiffAdapter {
@@ -555,8 +679,8 @@ impl RiffAdapter {
     }
 
     /// Finds what the person asked for and either does `then` with the pick
-    /// (`play` or queue it) or answers with the choices.
-    async fn find_and(&self, req: &ActionRequest, queue: bool) -> Result<ActionResult, RiffError> {
+    /// (play it or queue it) or answers with the choices.
+    async fn find_and(&self, req: &ActionRequest, then: Then) -> Result<ActionResult, RiffError> {
         let source = req.parameters.get("source").and_then(Value::as_str);
         let track_id = req.parameters.get("track_id").and_then(Value::as_str);
         let query = req.parameters.get("query").and_then(Value::as_str);
@@ -602,13 +726,20 @@ impl RiffAdapter {
             }
             _ => return Ok(ActionResult::error("say what to play")),
         };
-        if queue {
-            self.cmd(json!({"cmd": "queue", "action": "add", "track_id": pick.id}))
+        if then != Then::Play {
+            let (action, said) = if then == Then::PlayNext {
+                ("play_next", "Will play")
+            } else {
+                ("add", "Added")
+            };
+            self.cmd(json!({"cmd": "queue", "action": action, "track_id": pick.id}))
                 .await?;
-            return Ok(ok_say(format!(
-                "Added {} to the queue.{notice}",
-                pick.label()
-            )));
+            let tail = if then == Then::PlayNext {
+                " next"
+            } else {
+                " to the queue"
+            };
+            return Ok(ok_say(format!("{said} {}{tail}.{notice}", pick.label())));
         }
         let reply = self
             .cmd(json!({"cmd": "play", "track_id": pick.id}))
@@ -663,6 +794,142 @@ impl RiffAdapter {
         )))
     }
 
+    async fn queue(&self) -> Result<Vec<QueueEntry>, RiffError> {
+        let reply = self.cmd(json!({"cmd": "queue", "action": "list"})).await?;
+        Ok(queue_entries(&reply))
+    }
+
+    /// The one entry the words name, or the answer to give instead (nothing
+    /// matches, or several do and the person has to say which).
+    async fn queue_target(
+        &self,
+        query: &str,
+    ) -> Result<Result<(QueueEntry, Vec<QueueEntry>), ActionResult>, RiffError> {
+        let entries = self.queue().await?;
+        Ok(match find_in_queue(query, &entries) {
+            Found::One(i) => Ok((entries[i].clone(), entries)),
+            Found::None => Err(ok_say(format!(
+                "I couldn't find \"{}\" in the queue, so I changed nothing.",
+                clip(query, 80)
+            ))),
+            Found::Many(idx) => Err(ok_say(format!(
+                "More than one song in the queue matches \"{}\", so I changed nothing:\n{}\nSay the whole title.",
+                clip(query, 80),
+                entry_lines(&entries, &idx)
+            ))),
+        })
+    }
+
+    async fn queue_list(&self) -> Result<ActionResult, RiffError> {
+        let entries = self.queue().await?;
+        if entries.is_empty() {
+            return Ok(ok_say("There is nothing queued after this one."));
+        }
+        let all: Vec<usize> = (0..entries.len()).collect();
+        let more = entries.len().saturating_sub(MAX_LISTED);
+        let tail = if more > 0 {
+            format!("\nand {more} more.")
+        } else {
+            String::new()
+        };
+        Ok(ok_say(format!(
+            "Next in the queue:\n{}{tail}",
+            entry_lines(&entries, &all)
+        )))
+    }
+
+    async fn queue_remove(&self, params: &Value) -> Result<ActionResult, RiffError> {
+        let entry = match params.get("query").and_then(Value::as_str) {
+            Some(q) => match self.queue_target(q).await? {
+                Ok((e, _)) => e,
+                Err(answer) => return Ok(answer),
+            },
+            None => match self.queue().await?.into_iter().next() {
+                Some(e) => e,
+                None => return Ok(ok_say("There is nothing queued after this one.")),
+            },
+        };
+        self.cmd(json!({"cmd": "queue", "action": "remove", "entry_id": entry.entry_id}))
+            .await?;
+        Ok(ok_say(format!(
+            "Removed {} from the queue.",
+            entry.track.label()
+        )))
+    }
+
+    async fn queue_move_top(&self, params: &Value) -> Result<ActionResult, RiffError> {
+        let query = params.get("query").and_then(Value::as_str).unwrap_or("");
+        let (entry, entries) = match self.queue_target(query).await? {
+            Ok(found) => found,
+            Err(answer) => return Ok(answer),
+        };
+        if entries.first() == Some(&entry) {
+            return Ok(ok_say(format!(
+                "{} is already first in the queue.",
+                entry.track.label()
+            )));
+        }
+        self.cmd(json!({"cmd": "queue", "action": "move", "entry_id": entry.entry_id, "to": 0}))
+            .await?;
+        Ok(ok_say(format!(
+            "Moved {} to the top of the queue.",
+            entry.track.label()
+        )))
+    }
+
+    /// Starts the queued song the words name: it goes first, then `next`.
+    async fn skip_to(&self, params: &Value) -> Result<ActionResult, RiffError> {
+        let query = params.get("query").and_then(Value::as_str).unwrap_or("");
+        let (entry, entries) = match self.queue_target(query).await? {
+            Ok(found) => found,
+            Err(answer) => return Ok(answer),
+        };
+        if entries.first() != Some(&entry) {
+            self.cmd(
+                json!({"cmd": "queue", "action": "move", "entry_id": entry.entry_id, "to": 0}),
+            )
+            .await?;
+        }
+        let r = self.cmd(json!({"cmd": "next"})).await?;
+        let line = now_line(&r);
+        Ok(ok_say(if line.starts_with("Nothing") {
+            format!("Skipped to {}.", entry.track.label())
+        } else {
+            line
+        }))
+    }
+
+    /// Empties the queue: riff's own `clear` when it has one, else, for a
+    /// short queue, one removal at a time.
+    async fn queue_clear(&self) -> Result<ActionResult, RiffError> {
+        let entries = self.queue().await?;
+        let n = entries.len();
+        if n == 0 {
+            return Ok(ok_say("The queue is already empty."));
+        }
+        let songs = if n == 1 {
+            "1 song".to_string()
+        } else {
+            format!("{n} songs")
+        };
+        match self.cmd(json!({"cmd": "queue", "action": "clear"})).await {
+            Ok(_) => return Ok(ok_say(format!("Cleared the queue ({songs})."))),
+            // An older riff doesn't know `clear`.
+            Err(RiffError::Riff { code, .. }) if code == "invalid_request" => {}
+            Err(e) => return Err(e),
+        }
+        if n > MAX_ONE_BY_ONE {
+            return Ok(ActionResult::error(format!(
+                "This version of riff can't clear a long queue ({songs}) in one go, so I left it alone. Clear it in riff."
+            )));
+        }
+        for e in &entries {
+            self.cmd(json!({"cmd": "queue", "action": "remove", "entry_id": e.entry_id}))
+                .await?;
+        }
+        Ok(ok_say(format!("Cleared the queue ({songs}).")))
+    }
+
     async fn run(&self, req: &ActionRequest) -> Result<ActionResult, RiffError> {
         let p = &req.parameters;
         match req.action.as_str() {
@@ -673,9 +940,10 @@ impl RiffAdapter {
                     let r = self.cmd(json!({"cmd": "play"})).await?;
                     return Ok(ok_say(now_line(&r)));
                 }
-                self.find_and(req, false).await
+                self.find_and(req, Then::Play).await
             }
-            "queue_add" => self.find_and(req, true).await,
+            "queue_add" => self.find_and(req, Then::Queue).await,
+            "queue_play_next" => self.find_and(req, Then::PlayNext).await,
             "resume" => {
                 let r = self.cmd(json!({"cmd": "play"})).await?;
                 Ok(ok_say(now_line(&r)))
@@ -705,6 +973,11 @@ impl RiffAdapter {
                 let r = self.cmd(json!({"cmd": "now-playing"})).await?;
                 Ok(ok_say(now_line(&r)))
             }
+            "queue_list" => self.queue_list().await,
+            "queue_remove" => self.queue_remove(p).await,
+            "queue_move_top" => self.queue_move_top(p).await,
+            "queue_clear" => self.queue_clear().await,
+            "skip_to" => self.skip_to(p).await,
             "volume" => self.volume(p).await,
             other => Ok(ActionResult::error(format!(
                 "the music adapter has no \"{other}\""
@@ -1018,6 +1291,271 @@ mod tests {
         assert_eq!(say(&r), "Added \"Song\" by Band to the queue.");
         assert_eq!(f.cmds(), ["search", "queue"]);
         assert_eq!(f.requests()[1]["action"], "add");
+        assert_eq!(f.requests()[1]["track_id"], "a:9");
+    }
+
+    fn entry(id: i64, title: &str, artist: &str) -> Value {
+        json!({"id": id, "track_id": format!("local:{id}"), "track": {"id": format!("local:{id}"), "title": title, "artist": artist, "album": null, "duration_ms": 1000, "source": "local"}})
+    }
+
+    fn queue_of(list: &[Value]) -> Reply {
+        ok(json!({"entries": list, "repeat": "off", "shuffle": false}))
+    }
+
+    fn three() -> Vec<Value> {
+        vec![
+            entry(11, "So What", "Miles Davis"),
+            entry(12, "Blue in Green", "Miles Davis"),
+            entry(13, "Blue Monday", "New Order"),
+        ]
+    }
+
+    fn qt(title: &str, artist: &str) -> QueueEntry {
+        QueueEntry {
+            entry_id: 0,
+            track: Track {
+                id: String::new(),
+                title: title.into(),
+                artist: artist.into(),
+            },
+        }
+    }
+
+    #[test]
+    fn find_in_queue_acts_on_one_match_and_says_when_it_is_not_one() {
+        let q = [
+            qt("So What", "Miles Davis"),
+            qt("Blue in Green", "Miles Davis"),
+            qt("Blue Monday", "New Order"),
+            qt("Blue", "Joni Mitchell"),
+        ];
+        // The exact title wins over longer titles that contain it.
+        assert_eq!(find_in_queue("blue", &q), Found::One(3));
+        assert_eq!(find_in_queue("so what", &q), Found::One(0));
+        assert_eq!(find_in_queue("the Blue in Green song", &q), Found::One(1));
+        // Words from the artist narrow it too.
+        assert_eq!(find_in_queue("blue monday", &q), Found::One(2));
+        assert_eq!(find_in_queue("blue by new order", &q[..3]), Found::One(2));
+        // Not exact, and more than one has the words: no guess.
+        assert_eq!(find_in_queue("miles", &q), Found::Many(vec![0, 1]));
+        assert_eq!(find_in_queue("blue", &q[..3]), Found::Many(vec![1, 2]));
+        // Nothing, or nothing to look for.
+        assert_eq!(find_in_queue("kind of", &q), Found::None);
+        assert_eq!(find_in_queue("the", &q), Found::None);
+        assert_eq!(find_in_queue("so what", &[]), Found::None);
+        // Two copies of one title are two matches, not a coin toss.
+        let twice = [qt("So What", "A"), qt("So What", "B")];
+        assert_eq!(find_in_queue("so what", &twice), Found::Many(vec![0, 1]));
+    }
+
+    #[tokio::test]
+    async fn the_queue_is_listed_five_at_a_time() {
+        let f = Fake::start(vec![
+            queue_of(&three()),
+            queue_of(&[]),
+            queue_of(
+                &(1..=7)
+                    .map(|i| entry(i, &format!("Song {i}"), "A"))
+                    .collect::<Vec<_>>(),
+            ),
+        ]);
+        let a = f.adapter();
+        let t = say(&act(&a, "queue_list", json!({})).await);
+        assert_eq!(
+            t,
+            "Next in the queue:\n1. \"So What\" by Miles Davis\n2. \"Blue in Green\" by Miles Davis\n3. \"Blue Monday\" by New Order"
+        );
+        assert_eq!(
+            say(&act(&a, "queue_list", json!({})).await),
+            "There is nothing queued after this one."
+        );
+        let t = say(&act(&a, "queue_list", json!({})).await);
+        assert!(t.contains("5. \"Song 5\" by A\nand 2 more."), "{t}");
+        assert!(!t.contains("Song 6"), "{t}");
+        assert_eq!(f.requests()[0], json!({"cmd": "queue", "action": "list"}));
+    }
+
+    #[tokio::test]
+    async fn a_song_is_removed_only_when_the_words_match_one_entry() {
+        let f = Fake::start(vec![
+            queue_of(&three()),
+            queue_of(&three()[1..]),
+            queue_of(&three()),
+            queue_of(&three()),
+            queue_of(&three()),
+            queue_of(&three()[1..]),
+            queue_of(&[]),
+        ]);
+        let a = f.adapter();
+        assert_eq!(
+            say(&act(&a, "queue_remove", json!({"query": "so what"})).await),
+            "Removed \"So What\" by Miles Davis from the queue."
+        );
+        assert_eq!(f.cmds(), ["queue", "queue"]);
+        assert_eq!(
+            f.requests()[1],
+            json!({"cmd": "queue", "action": "remove", "entry_id": 11})
+        );
+        // Two blues: nothing is removed, the person is asked which.
+        let t = say(&act(&a, "queue_remove", json!({"query": "blue"})).await);
+        assert!(t.contains("More than one song"), "{t}");
+        assert!(t.contains("1. \"Blue in Green\""), "{t}");
+        assert!(t.contains("2. \"Blue Monday\""), "{t}");
+        // Not there: nothing is removed.
+        let t = say(&act(&a, "queue_remove", json!({"query": "kind of blue"})).await);
+        assert!(t.contains("couldn't find"), "{t}");
+        // No words: the next one, which is the first entry.
+        let r = say(&act(&a, "queue_remove", json!({})).await);
+        assert_eq!(r, "Removed \"So What\" by Miles Davis from the queue.");
+        let removes: Vec<_> = f
+            .requests()
+            .into_iter()
+            .filter(|r| r["action"] == "remove")
+            .collect();
+        assert_eq!(removes.len(), 2, "only the two certain removals ran");
+        // An empty queue has no next song to remove.
+        let t = say(&act(&a, "queue_remove", json!({})).await);
+        assert_eq!(t, "There is nothing queued after this one.");
+    }
+
+    #[tokio::test]
+    async fn a_song_moves_to_the_top_unless_it_is_already_there() {
+        let f = Fake::start(vec![
+            queue_of(&three()),
+            queue_of(&three()),
+            queue_of(&three()),
+            queue_of(&three()),
+        ]);
+        let a = f.adapter();
+        assert_eq!(
+            say(&act(&a, "queue_move_top", json!({"query": "blue monday"})).await),
+            "Moved \"Blue Monday\" by New Order to the top of the queue."
+        );
+        assert_eq!(
+            f.requests()[1],
+            json!({"cmd": "queue", "action": "move", "entry_id": 13, "to": 0})
+        );
+        assert!(
+            say(&act(&a, "queue_move_top", json!({"query": "so what"})).await)
+                .contains("already first")
+        );
+        assert!(
+            say(&act(&a, "queue_move_top", json!({"query": "miles"})).await)
+                .contains("More than one")
+        );
+        assert_eq!(f.cmds(), ["queue", "queue", "queue", "queue"]);
+        assert_eq!(
+            f.requests()
+                .iter()
+                .filter(|r| r["action"] == "move")
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn skip_to_moves_the_song_first_and_then_goes_next() {
+        let f = Fake::start(vec![
+            queue_of(&three()),
+            ok(json!({"entries": []})),
+            ok(json!({"state": "playing", "title": "Blue Monday", "artist": "New Order"})),
+            queue_of(&three()),
+            ok(json!({"state": "playing", "title": "So What", "artist": "Miles Davis"})),
+        ]);
+        let a = f.adapter();
+        assert_eq!(
+            say(&act(&a, "skip_to", json!({"query": "blue monday"})).await),
+            "Playing \"Blue Monday\" by New Order."
+        );
+        assert_eq!(f.cmds(), ["queue", "queue", "next"]);
+        assert_eq!(f.requests()[1]["to"], 0);
+        // Already first: just next.
+        assert!(say(&act(&a, "skip_to", json!({"query": "so what"})).await)
+            .starts_with("Playing \"So What\""));
+        assert_eq!(f.cmds()[3..], ["queue", "next"]);
+    }
+
+    #[tokio::test]
+    async fn skip_to_an_unknown_or_unclear_song_does_nothing() {
+        let f = Fake::start(vec![queue_of(&three()), queue_of(&three())]);
+        let a = f.adapter();
+        assert!(
+            say(&act(&a, "skip_to", json!({"query": "kind of blue"})).await)
+                .contains("couldn't find")
+        );
+        assert!(say(&act(&a, "skip_to", json!({"query": "blue"})).await).contains("More than one"));
+        assert_eq!(f.cmds(), ["queue", "queue"], "no move and no next");
+    }
+
+    #[tokio::test]
+    async fn clearing_uses_riffs_clear_and_falls_back_for_a_short_queue_only() {
+        // riff has `clear`.
+        let f = Fake::start(vec![queue_of(&three()), queue_of(&[])]);
+        assert_eq!(
+            say(&act(&f.adapter(), "queue_clear", json!({})).await),
+            "Cleared the queue (3 songs)."
+        );
+        assert_eq!(f.cmds(), ["queue", "queue"]);
+        assert_eq!(f.requests()[1]["action"], "clear");
+        // An older riff: one removal at a time.
+        let f = Fake::start(vec![
+            queue_of(&three()[..2]),
+            err("invalid_request", "unknown queue action: clear"),
+            queue_of(&three()[1..2]),
+            queue_of(&[]),
+        ]);
+        assert_eq!(
+            say(&act(&f.adapter(), "queue_clear", json!({})).await),
+            "Cleared the queue (2 songs)."
+        );
+        let acts: Vec<String> = f
+            .requests()
+            .iter()
+            .map(|r| r["action"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(acts, ["list", "clear", "remove", "remove"]);
+        // An older riff and a long queue: left alone, and the person is told.
+        let long: Vec<Value> = (1..=11).map(|i| entry(i, "S", "A")).collect();
+        let f = Fake::start(vec![
+            queue_of(&long),
+            err("invalid_request", "unknown queue action: clear"),
+        ]);
+        let r = act(&f.adapter(), "queue_clear", json!({})).await;
+        assert!(!r.success);
+        assert!(r
+            .error
+            .unwrap()
+            .contains("can't clear a long queue (11 songs)"));
+        assert_eq!(f.cmds(), ["queue", "queue"], "nothing was removed");
+        // Nothing queued.
+        let f = Fake::start(vec![queue_of(&[])]);
+        assert_eq!(
+            say(&act(&f.adapter(), "queue_clear", json!({})).await),
+            "The queue is already empty."
+        );
+        assert_eq!(f.cmds(), ["queue"]);
+        // Another riff error is not taken for "no clear".
+        let f = Fake::start(vec![queue_of(&three()), err("surprise", "odd")]);
+        let r = act(&f.adapter(), "queue_clear", json!({})).await;
+        assert!(!r.success);
+        assert_eq!(f.cmds(), ["queue", "queue"]);
+    }
+
+    #[tokio::test]
+    async fn play_next_searches_and_puts_the_pick_first() {
+        let f = Fake::start(vec![
+            ok(json!({"results": [hit("a:9", "Song", "Band")]})),
+            queue_of(&[]),
+        ]);
+        let r = act(
+            &f.adapter(),
+            "queue_play_next",
+            json!({"query": "song by band"}),
+        )
+        .await;
+        assert_eq!(say(&r), "Will play \"Song\" by Band next.");
+        assert_eq!(f.cmds(), ["search", "queue"]);
+        assert_eq!(f.requests()[1]["action"], "play_next");
         assert_eq!(f.requests()[1]["track_id"], "a:9");
     }
 

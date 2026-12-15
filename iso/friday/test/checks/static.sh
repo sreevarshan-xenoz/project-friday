@@ -2168,6 +2168,24 @@ contains "a point ask rings the control once (switch show-me)" "$CLI_ASK" 'frida
 contains "and hands the pill its place" "$CLI_ASK" 'pill anchor "$x" "$y" "$w" "$h"'
 [[ "$CLI_ASK" == *'^-?[0-9]+$'* ]] && pass "the anchor is checked to be numbers before it reaches the shell" || fail "the anchor is passed on unchecked"
 
+echo "the riff queue by voice and ask (riff-control)"
+MQA="$REPO_ROOT/services/goal-execution/src/music_ask.rs"
+MQR="$REPO_ROOT/services/action-runtime/src/adapters/riff.rs"
+MQM="$REPO_ROOT/services/mobile/src/music.rs"
+MQE="$(sed -n '/^fn queue_edit/,/^}/p' "$MQA")"
+contains "remove needs \"from the queue\"" "$MQE" '"from the queue", "from my queue", "from queue"'
+contains "move needs \"to the top|front of the queue\"" "$MQE" '["of the queue", "of my queue"]'
+contains "clear is only the whole phrase" "$MQE" '"clear the queue",'
+if grep -qE 'strip_prefix\("clear' <<<"$MQE"; then fail "clear takes more words than the exact phrase"; else pass "clear never takes a prefix match"; fi
+contains "this, it and the next song name no title" "$(cat "$MQA")" 'let pronoun = matches!(rest, "this" | "that" | "these" | "those" | "them" | "one");'
+contains "skip to a time or a part of the song is not a title" "$(cat "$MQA")" 'const SEEK_WORDS'
+contains "only one queue match is acted on (the rest is asked which)" "$(cat "$MQR")" 'More than one song in the queue matches'
+contains "an exact title wins over longer ones, never a coin toss between equals" "$(sed -n '/^pub fn find_in_queue/,/^}/p' "$MQR")" '_ => Found::Many(hits),'
+contains "clear tries riff's own clear first and falls back only for a short queue" "$(cat "$MQR")" 'const MAX_ONE_BY_ONE: usize = 10;'
+contains "every answer says what was done" "$(cat "$MQR")" '"Removed {} from the queue."'
+contains "a searched song put next is an online search (private mode refuses it)" "$(cat "$MQM")" 'Cmd::Play(_) | Cmd::Queue(_) | Cmd::QueueNext(_) => true,'
+contains "looking at and editing the queue are not (they work in private mode)" "$(sed -n '/let online = match cmd/,/};/p' "$MQM")" 'Cmd::Pick(_) | Cmd::PickNext(_)'
+contains "the CLI lists the queue with no words" "$(sed -n '/^pub fn queue_words/,/^}/p' "$MQM")" 'None | Some("list" | "show") => Some(Cmd::QueueList),'
 echo "the song that plays, in the bar and on the pet (now-playing)"
 NPP="$REPO_ROOT/packaging/linux/shell/desktop/Pet.qml"
 NPC="$REPO_ROOT/packaging/linux/shell/bar/MediaChip.qml"

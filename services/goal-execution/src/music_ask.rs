@@ -26,13 +26,40 @@ pub enum Cmd {
     VolumeLevel(f64),
     Now,
     Queue(String),
+    /// What is queued after this song.
+    QueueList,
+    /// Take a song out of the queue: the one that matches these words, or
+    /// (`None`) the next one.
+    QueueRemove(Option<String>),
+    /// Move the song that matches these words to the front of the queue.
+    QueueMoveTop(String),
+    /// Search for a song and put it first in the queue.
+    QueueNext(String),
+    /// One of the choices just offered (1 to 3), put first in the queue.
+    PickNext(usize),
+    /// Empty the queue.
+    QueueClear,
+    /// Start the queued song that matches these words now.
+    SkipTo(String),
 }
 
 impl Cmd {
     /// Whether another player can do this when riff can't (a pause or a skip,
-    /// not a search for a song).
+    /// not a search for a song or anything about riff's queue).
     pub fn another_player_can(&self) -> bool {
-        !matches!(self, Cmd::Play(_) | Cmd::Queue(_) | Cmd::Pick(_))
+        !matches!(
+            self,
+            Cmd::Play(_)
+                | Cmd::Queue(_)
+                | Cmd::Pick(_)
+                | Cmd::QueueList
+                | Cmd::QueueRemove(_)
+                | Cmd::QueueMoveTop(_)
+                | Cmd::QueueNext(_)
+                | Cmd::PickNext(_)
+                | Cmd::QueueClear
+                | Cmd::SkipTo(_)
+        )
     }
 }
 
@@ -194,6 +221,9 @@ pub fn parse(text: &str) -> Option<Cmd> {
     ]) {
         return Some(Cmd::Now);
     }
+    if let Some(cmd) = queue_edit(s) {
+        return Some(cmd);
+    }
     if let Some(rest) = s.strip_prefix("queue ") {
         let rest = rest.strip_prefix("up ").unwrap_or(rest);
         return query(rest).map(Cmd::Queue);
@@ -209,8 +239,143 @@ pub fn parse(text: &str) -> Option<Cmd> {
         if let Some(n) = pick_number(rest) {
             return Some(Cmd::Pick(n));
         }
+        if let Some(r) = rest.strip_suffix(" next") {
+            // "play 1 next" is a choice just offered; "play <title> next" a
+            // search. "this", "it" and the like name nothing to look for.
+            if let Some(n) = pick_number(r) {
+                return Some(Cmd::PickNext(n));
+            }
+            let r = r.strip_prefix("me ").unwrap_or(r);
+            return named(r).map(Cmd::QueueNext);
+        }
         let rest = rest.strip_prefix("me ").unwrap_or(rest);
         return query(rest).map(Cmd::Play);
+    }
+    None
+}
+
+/// "the next song" and the like, which name a place in the queue, not a song.
+fn is_next_song(s: &str) -> bool {
+    s.strip_prefix("the next ")
+        .or_else(|| s.strip_prefix("next "))
+        .is_some_and(|r| matches!(r, "song" | "track" | "one" | "tune"))
+}
+
+/// The title or artist words a queue ask names: a plain `query`, but never
+/// "it", "this song" or "the next one", which name nothing to look for.
+fn named(rest: &str) -> Option<String> {
+    let rest = rest.trim();
+    let pronoun = matches!(rest, "this" | "that" | "these" | "those" | "them" | "one");
+    (!pronoun && !is_noun_phrase(rest) && !is_next_song(rest))
+        .then(|| query(rest))
+        .flatten()
+}
+
+/// Words that mean "go to that part of the song", not "go to that song".
+const SEEK_WORDS: [&str; 18] = [
+    "end",
+    "start",
+    "beginning",
+    "chorus",
+    "verse",
+    "bridge",
+    "intro",
+    "outro",
+    "middle",
+    "part",
+    "chapter",
+    "minute",
+    "minutes",
+    "second",
+    "seconds",
+    "hour",
+    "timestamp",
+    "drop",
+];
+
+/// "skip to <title>": a title, not a time ("skip to 2:30") or a part of the
+/// song ("skip to the chorus").
+fn skip_target(rest: &str) -> Option<String> {
+    let rest = rest.strip_suffix(" in the queue").unwrap_or(rest);
+    let seeks = rest
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| SEEK_WORDS.contains(&w));
+    let timed = rest.chars().any(|c| c == ':')
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ':' || c == ' ');
+    (!seeks && !timed).then(|| named(rest)).flatten()
+}
+
+/// What people say to look at or change riff's queue. Strict on purpose: a
+/// wrong guess here changes someone's queue, so each form needs its own
+/// words ("from the queue", "to the top of the queue") and a title is never
+/// "it" or "this". The words after the verb are matched against the queue
+/// itself, and only one match is acted on.
+fn queue_edit(s: &str) -> Option<Cmd> {
+    let one_of = |list: &[&str]| list.contains(&s);
+    if one_of(&[
+        "what's next in the queue",
+        "what is next in the queue",
+        "what's next in my queue",
+        "what is next in my queue",
+        "what's in the queue",
+        "what is in the queue",
+        "what's in my queue",
+        "what is in my queue",
+        "what's queued",
+        "what is queued",
+        "what's up next in the queue",
+        "what song is next",
+        "what track is next",
+        "what's the next song",
+        "what is the next song",
+        "what's the next track",
+        "what is the next track",
+        "show the queue",
+        "show me the queue",
+        "show my queue",
+        "list the queue",
+        "list my queue",
+    ]) {
+        return Some(Cmd::QueueList);
+    }
+    if one_of(&[
+        "clear the queue",
+        "clear my queue",
+        "clear queue",
+        "empty the queue",
+        "empty my queue",
+    ]) {
+        return Some(Cmd::QueueClear);
+    }
+    if one_of(&["remove the next song", "remove the next track"]) {
+        return Some(Cmd::QueueRemove(None));
+    }
+    if let Some(rest) = s.strip_prefix("remove ") {
+        let rest = ["from the queue", "from my queue", "from queue"]
+            .iter()
+            .find_map(|suffix| rest.strip_suffix(suffix))?
+            .trim_end();
+        if is_next_song(rest) {
+            return Some(Cmd::QueueRemove(None));
+        }
+        return named(rest).map(|t| Cmd::QueueRemove(Some(t)));
+    }
+    if let Some(rest) = s.strip_prefix("move ") {
+        let rest = ["of the queue", "of my queue"]
+            .iter()
+            .find_map(|suffix| rest.strip_suffix(suffix))?
+            .trim_end();
+        let rest = ["to the top", "to the front"]
+            .iter()
+            .find_map(|suffix| rest.strip_suffix(suffix))?
+            .trim_end();
+        return named(rest).map(Cmd::QueueMoveTop);
+    }
+    if let Some(rest) = s.strip_prefix("skip to ") {
+        // "skip to the next song" is the plain Next, matched before this.
+        return skip_target(rest).map(Cmd::SkipTo);
     }
     None
 }
@@ -311,6 +476,69 @@ mod tests {
                 "add hello by adele to the queue",
                 Some(Queue("hello by adele".into())),
             ),
+            // The queue: look, take out, move up, put next, clear, skip to.
+            ("what's next in the queue?", Some(QueueList)),
+            ("show me the queue", Some(QueueList)),
+            ("what song is next", Some(QueueList)),
+            ("remove the next song", Some(QueueRemove(None))),
+            (
+                "remove the next song from the queue",
+                Some(QueueRemove(None)),
+            ),
+            (
+                "Remove Blue in Green from the queue.",
+                Some(QueueRemove(Some("blue in green".into()))),
+            ),
+            (
+                "move so what to the top of the queue",
+                Some(QueueMoveTop("so what".into())),
+            ),
+            (
+                "move so what to the front of my queue",
+                Some(QueueMoveTop("so what".into())),
+            ),
+            ("clear the queue", Some(QueueClear)),
+            ("please empty my queue", Some(QueueClear)),
+            (
+                "play hello by adele next",
+                Some(QueueNext("hello by adele".into())),
+            ),
+            (
+                "play me something calm next",
+                Some(QueueNext("something calm".into())),
+            ),
+            ("play 2 next", Some(PickNext(2))),
+            ("play the first one next", Some(PickNext(1))),
+            ("skip to so what", Some(SkipTo("so what".into()))),
+            (
+                "skip to so what in the queue",
+                Some(SkipTo("so what".into())),
+            ),
+            // A false positive here changes a queue: these are all misses.
+            ("what's next", None),
+            ("what's next on my calendar", None),
+            ("clear the queue and the cache", None),
+            ("clear my downloads", None),
+            ("clear", None),
+            ("remove it from the queue", None),
+            ("remove this song from the queue", None),
+            ("remove the song", None),
+            ("remove firefox from the dock", None),
+            ("remove blue in green", None),
+            ("remove from the queue", None),
+            ("move firefox to the top", None),
+            ("move the window to the top of the screen", None),
+            ("move so what to the top", None),
+            ("play this next", None),
+            ("play it next", None),
+            ("play that song next", None),
+            ("play lofi on youtube next", None),
+            ("skip to the chorus", None),
+            ("skip to the end", None),
+            ("skip to 2:30", None),
+            ("skip to minute 3", None),
+            ("skip to it", None),
+            ("skip to the next song", Some(Next)),
             // Not music, or not one plain command.
             ("play lofi on youtube", None),
             ("play chess with me", None),
