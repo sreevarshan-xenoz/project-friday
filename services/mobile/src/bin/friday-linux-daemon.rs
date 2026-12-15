@@ -351,6 +351,12 @@ async fn main() {
             friday_mobile::show_me_uia::UiaControls::for_current_session(),
         ));
     }
+    // End-to-end tests (debug builds only) feed a fixed control list from a file.
+    #[cfg(debug_assertions)]
+    if let Some(file) = std::env::var_os("FRIDAY_TEST_CONTROLS") {
+        screen_reader = screen_reader
+            .with_controls(Arc::new(friday_mobile::show_me::FileControls(file.into())));
+    }
     let screen_reader = Arc::new(screen_reader);
     tracing::info!(
         "[context.read] Screen reader armed (collector=Real, provider={context_label}); no ambient capture"

@@ -451,6 +451,9 @@ pub enum ContextReadError {
     /// The window in front is private (a password manager, a private browser
     /// window, a bank, the person's own list): nothing is read or sent.
     PrivateWindow,
+    /// Stopped before anything was read, for a reason said in plain words
+    /// (`friday panic`, private mode without a local model).
+    Refused(String),
 }
 
 impl std::fmt::Display for ContextReadError {
@@ -462,6 +465,7 @@ impl std::fmt::Display for ContextReadError {
             ContextReadError::EgressBlocked { reason } => write!(f, "egress blocked: {reason}"),
             ContextReadError::Provider(m) => write!(f, "provider error: {m}"),
             ContextReadError::PrivateWindow => write!(f, "the window in front is private"),
+            ContextReadError::Refused(m) => write!(f, "{m}"),
         }
     }
 }
@@ -933,6 +937,20 @@ where
             // Even with `picture`: a few pixels say nothing, the control's
             // text does.
             if r.width <= POINT_SIZE && r.height <= POINT_SIZE && crate::features::on("point-ask") {
+                // `friday panic` and private mode without a local model stop a
+                // point ask before the window's controls are read.
+                let gates = WhereGates::now();
+                if gates.panic || (gates.private && !self.provider.is_private()) {
+                    self.revoke();
+                    return Err(ContextReadError::Refused(
+                        if gates.panic {
+                            show_me::PANIC
+                        } else {
+                            show_me::PRIVATE_NO_LOCAL
+                        }
+                        .into(),
+                    ));
+                }
                 let Ok(CapturedContext::AppInfo {
                     class,
                     title,

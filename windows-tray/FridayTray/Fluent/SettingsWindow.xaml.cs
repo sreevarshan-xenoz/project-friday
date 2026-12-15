@@ -532,7 +532,7 @@ internal sealed partial class SettingsWindow : FluentWindow
             pets.Children.Add(pick);
         }
         yield return pets;
-        yield return Note("Which of FRIDAY's pets sits on your desktop: Cookie, Ferro, Iris, Bolt, Kiri or Nox. The pet itself is switched on under General, Features; it changes within a couple of seconds. Only Cookie grows up and lives.");
+        yield return Note("Which of FRIDAY's pets sits on your desktop: Cookie, Ferro, Iris, Bolt, Kiri or Nox. The pet itself is switched on under General, Features; it changes within a couple of seconds. Only Cookie grows up and lives. With the living pet (pet-living and pet-life on) FRIDAY's family decides which pet you see: middle-click the pet to open the den and bring another out; this pick is used when that is off.");
     }
 
     private IEnumerable<UIElement> Privacy()

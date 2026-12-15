@@ -8,6 +8,9 @@ LLAMACPP_BASE_URL=http://127.0.0.1:<port>/v1). It answers deterministically:
     user's request,
   - a request with an image (a screen ask) gets the question and the image's
     type and size,
+  - "show me where"'s prompt (it asks which control a question names) gets
+    the control called "Dark style" for a question about the night theme,
+    else NONE,
   - the desktop control loop's prompt (it begins "You control the person's")
     gets one scripted action chosen by the request (the volume, the music,
     what is playing, the brightness, the virtual desktops, else listing the
@@ -49,6 +52,13 @@ def reply_for(prompt: str, images: list[str] | None = None) -> str:
     size, so a test can tell the screenshot itself reached the model."""
     if "Investigation Engine" in prompt:
         return '{"requirements":[]}'
+    if "asks where something is in the window" in prompt:
+        # "Show me where" (tests/e2e/show-me.sh): the control named "Dark style"
+        # for a question about the night theme, else none.
+        found = re.search(r'\[(c\d+)\] \w+: "Dark style"', prompt)
+        if found and "night theme" in prompt.split("Question:", 1)[1].splitlines()[0]:
+            return json.dumps({"id": found.group(1), "reason": "the switch for the dark theme"})
+        return '{"id": "NONE", "reason": ""}'
     if "You control the person's" in prompt:
         if "(none yet)" in prompt:
             request = prompt.split("The person's request:", 1)[1].splitlines()[0].lower()
