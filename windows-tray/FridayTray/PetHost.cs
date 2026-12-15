@@ -570,6 +570,8 @@ internal sealed class PetHost
         var card = new PetDenWindow(species => _ = ChooseAsync(PetFamily.SwitchArgs(species)), (act, species) => _ = ChooseAsync(PetFamily.EggArgs(act, species)));
         _den = card;
         _window.Beside(card);
+        // The family fills in when the engine answers and the card grows: its bottom edge stays level with the pet's.
+        card.SizeChanged += (_, _) => _window?.AlignBottom(card);
         FluentApp.Show(card);
         card.Activate();
         _ = ReadDenAsync(card);

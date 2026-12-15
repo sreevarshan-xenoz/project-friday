@@ -516,6 +516,17 @@ internal sealed class PetWindow : Window
         card.Loaded += (_, _) => card.Top = Math.Max(area.Top, Math.Min(petBottom, area.Bottom) - card.ActualHeight);
     }
 
+    /// <summary>
+    /// Keeps a card that <see cref="Beside"/> put here level with the pet's bottom edge when its height changes after it opened (the den
+    /// fills in when the engine answers), growing upward and staying inside the work area.
+    /// </summary>
+    public void AlignBottom(Window card)
+    {
+        var area = SystemParameters.WorkArea;
+        var petBottom = Top + OffY + DesktopPet.Size;
+        card.Top = Math.Max(area.Top, Math.Min(petBottom, area.Bottom) - card.ActualHeight);
+    }
+
     /// <summary>A small dark badge with one Segoe MDL2 glyph, hidden until asked for (a text element, so that screen readers and UI Automation see it).</summary>
     private static System.Windows.Controls.Border Badge(string glyph, System.Windows.Media.Color edge, double width, double height, CornerRadius corners) => new()
     {
