@@ -458,6 +458,11 @@ impl UiBackend for AtspiBackend {
         if let Ok(interfaces) = proxy.get_interfaces().await {
             // GTK4 lists the Action interface on nearly every widget, most of
             // them with no actions: an element can be pressed only if it has one.
+            // (A GTK 4 label's actions are copy and select, a window's is close:
+            // not a press, so they never count.) The list is asked for, not
+            // `nactions()`: atspi-proxies 0.13 reads that property as "Nactions"
+            // (the real name is "NActions"), which GTK 3 answers with "Property
+            // unavailable".
             if interfaces.contains(atspi::Interface::Action) {
                 if let Ok(builder) = atspi::proxy::action::ActionProxy::builder(conn.connection())
                     .destination(bus_name)
@@ -468,7 +473,14 @@ impl UiBackend for AtspiBackend {
                         .build()
                         .await
                     {
-                        has_action = actions.nactions().await.unwrap_or(0) > 0;
+                        has_action = actions.get_actions().await.is_ok_and(|a| !a.is_empty())
+                            && !matches!(
+                                role,
+                                atspi::Role::Label
+                                    | atspi::Role::Frame
+                                    | atspi::Role::Window
+                                    | atspi::Role::Dialog
+                            );
                     }
                 }
             }
@@ -522,7 +534,11 @@ impl UiBackend for AtspiBackend {
             .await
             .map_err(|e| format!("cannot create action proxy: {e}"))?;
 
-        if action_proxy.nactions().await.unwrap_or(0) > 0 {
+        if action_proxy
+            .get_actions()
+            .await
+            .is_ok_and(|a| !a.is_empty())
+        {
             return action_proxy
                 .do_action(0)
                 .await

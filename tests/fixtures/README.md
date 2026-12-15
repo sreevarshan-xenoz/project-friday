@@ -24,7 +24,7 @@ truth a test compares the accessibility answer to).
 ## Linux
 
 - `friday-fixture-gtk/friday_fixture_gtk.py`: GTK 4 (PyGObject), the full set above. App id `org.example.FridayFixture`, accessibility name `friday-fixture`.
-- `friday-fixture-gtk/friday_fixture_gtk3.py`: GTK 3, the buttons only (`org.example.FridayFixture3`, `friday-fixture-3`). It exists because a GTK 4 app exposes no button actions (so FRIDAY refuses to click one, which the test pins) and only a GTK 3 button can prove that a click reaches a real button.
+- `friday-fixture-gtk/friday_fixture_gtk3.py`: GTK 3, the buttons only (`org.example.FridayFixture3`, `friday-fixture-3`). It was written when a GTK 4 app exposed no button actions; GTK 4.2x exposes a `click` action (a label's actions are copy and select, a window's is close, which FRIDAY does not count as a press), so both fixtures are clicked by the script, and the GTK 3 one covers the older toolkit.
 - Used by `tests/e2e/fixture-linux.sh`. Run by hand only inside a private session; the script starts one (headless sway, its own D-Bus and AT-SPI buses) and removes it. Never run a fixture or this script on your own desktop session.
 
 ## Windows
