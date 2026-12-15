@@ -52,6 +52,10 @@ internal sealed class PetWindow : Window
     private readonly System.Windows.Controls.Border[] _dots = new System.Windows.Controls.Border[PetProgress.Pips];
     private readonly Canvas _body = new() { Width = DesktopPet.Size, Height = DesktopPet.Size, Focusable = false };
     private readonly TranslateTransform _walk = new(), _shake = new();
+    // The lean toward the pointer (switch pet-gaze): the sprite and the scarf only, tilted about the pet's feet.
+    private readonly Canvas _leanHost = new() { Width = DesktopPet.Size, Height = DesktopPet.Size, Focusable = false };
+    private readonly RotateTransform _lean = new(0, DesktopPet.Size / 2.0, DesktopPet.Size);
+    private int _leanTo;
     private readonly Canvas _scarf = LivingScarf();
     // The egg (the family's active pet until it hatches): a label (so that UI Automation sees it) holding the drawn egg, tilted about its foot.
     private readonly System.Windows.Controls.Label _eggHost;
@@ -307,8 +311,10 @@ internal sealed class PetWindow : Window
         AutomationProperties.SetItemStatus(_eggHost, "egg");
         Canvas.SetLeft(_eggHost, (DesktopPet.Size - 46) / 2);
         Canvas.SetTop(_eggHost, DesktopPet.Size - 10 - 60);
-        _body.Children.Add(_sprite);
-        _body.Children.Add(_scarf);
+        _leanHost.RenderTransform = _lean;
+        _leanHost.Children.Add(_sprite);
+        _leanHost.Children.Add(_scarf);
+        _body.Children.Add(_leanHost);
         _body.Children.Add(_eggHost);
         _body.Children.Add(_mark);
         _body.Children.Add(_mic);
@@ -337,6 +343,7 @@ internal sealed class PetWindow : Window
             _down = true;
             _longDone = false;
             _downAt = e.GetPosition(this);
+            Lean(0);
             Pressed?.Invoke(++_press);
         };
         MouseMove += OnMouseMove;
@@ -358,6 +365,7 @@ internal sealed class PetWindow : Window
         {
             _down = false;
             _stroke.Leave();
+            Lean(0);
         };
         MouseRightButtonUp += (_, _) => _menu();
         MouseUp += (_, e) =>
@@ -447,12 +455,70 @@ internal sealed class PetWindow : Window
     public void SetTalking(bool on)
     {
         Talking = on;
+        if (on)
+            Lean(0);
         _mic.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         _sprite.Opacity = on ? 0.6 : _look?.Opacity ?? 1;
     }
 
+    /// <summary>The switch pet-gaze is on (the host says so on each status tick); off, the pet never leans.</summary>
+    public bool GazeOn
+    {
+        get => _gazeOn;
+        set
+        {
+            _gazeOn = value;
+            if (!value)
+                Lean(0);
+        }
+    }
+
+    private bool _gazeOn;
+
+    /// <summary>Does the pet sit still facing you? A walk, a trick or sleep does not (a pose, the plain pet's, always does).</summary>
+    private bool Sits => _look is not { } look || PetGaze.Sits(look);
+
+    /// <summary>
+    /// Leans the sprite toward the pointer over the pet, once for each whole degree it changes by, from the mouse messages this window
+    /// already gets (so only over the pet's own pixels): eased by one WPF animation that ends by itself. Upright when it may not lean.
+    /// </summary>
+    private void LeanToward(MouseEventArgs e)
+    {
+        var may = PetGaze.May(GazeOn, SystemParameters.ClientAreaAnimation, Private, EggShown, _envelope.Visibility == Visibility.Visible, Talking, _down, Sits);
+        Lean(may ? PetGaze.Lean(e.GetPosition(this).X - (OffX - WalkX), DesktopPet.Size) : 0);
+    }
+
+    private void Lean(int degrees)
+    {
+        if (degrees == _leanTo)
+            return;
+        _leanTo = degrees;
+        if (!SystemParameters.ClientAreaAnimation)
+        {
+            _lean.BeginAnimation(RotateTransform.AngleProperty, null);
+            _lean.Angle = degrees;
+            return;
+        }
+        var ease = new DoubleAnimation(degrees, TimeSpan.FromMilliseconds(PetGaze.EaseMs))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            FillBehavior = FillBehavior.HoldEnd,
+        };
+        // Done: keep the end value and let the clock go, so nothing holds the window awake.
+        ease.Completed += (_, _) =>
+        {
+            if (_leanTo != degrees)
+                return;
+            _lean.BeginAnimation(RotateTransform.AngleProperty, null);
+            _lean.Angle = degrees;
+        };
+        Timeline.SetDesiredFrameRate(ease, 30);
+        _lean.BeginAnimation(RotateTransform.AngleProperty, ease);
+    }
+
     private void OnMouseMove(object sender, MouseEventArgs e)
     {
+        LeanToward(e);
         if (Lively && !_down && !Talking && _stroke.Move(e.GetPosition(this).X, DateTime.UtcNow))
             Stroked?.Invoke();
         if (!_down || Talking || e.LeftButton != MouseButtonState.Pressed)
@@ -626,6 +692,7 @@ internal sealed class PetWindow : Window
         if (on)
         {
             Private = true;
+            Lean(0);
             _eggHost.Opacity = 0.55;
             _lock.Visibility = Visibility.Visible;
             _mic.Visibility = Visibility.Collapsed;
@@ -661,6 +728,7 @@ internal sealed class PetWindow : Window
         _sprite.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
         if (!on)
             return;
+        Lean(0);
         var edge = System.Windows.Media.Color.FromArgb((byte)Math.Round(Math.Clamp(warmth, 0, 1) * 255), 0xFF, 0xFF, 0xFF);
         if (edge != _edge)
         {
@@ -789,6 +857,8 @@ internal sealed class PetWindow : Window
         _brush.BeginAnimation(ImageBrush.ViewboxProperty, null);
         _look = look;
         _pose = null;
+        if (!PetGaze.Sits(look))
+            Lean(0);
         // What it is doing, for screen readers: the sheet drawn, which way it faces and the scarf (and which pet, when it is not Cookie).
         AutomationProperties.SetItemStatus(_sprite, look.Sheet + (look.Flip ? ", facing left" : "") + (look.Scarf ? ", wearing a scarf" : "") + Another);
         var k = DesktopPet.Size / 160.0;

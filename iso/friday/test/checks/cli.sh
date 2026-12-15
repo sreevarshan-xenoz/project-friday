@@ -6121,6 +6121,14 @@ if [[ -e "$VT/cfg/friday/pet-bubble" ]]; then pass "pet-bubble on writes the fla
 contains "pet-bubble reads on" "$(fvt feature pet-bubble status)" "pet-bubble: on"
 fvt feature pet-bubble off >/dev/null
 if [[ ! -e "$VT/cfg/friday/pet-bubble" ]]; then pass "pet-bubble off removes the flag file"; else fail "pet-bubble off removes the flag file"; fi
+echo "pet-gaze (opt-in: the pet leans toward the pointer over it)"
+contains "pet-gaze starts off" "$(fvt feature pet-gaze status)" "pet-gaze: off"
+contains "pet-gaze is listed off" "$(fvt feature list)" "off  pet-gaze"
+fvt feature pet-gaze on >/dev/null
+if [[ -e "$VT/cfg/friday/pet-gaze" ]]; then pass "pet-gaze on writes the flag file the shell reads"; else fail "pet-gaze on writes the flag file the shell reads"; fi
+contains "pet-gaze reads on" "$(fvt feature pet-gaze status)" "pet-gaze: on"
+fvt feature pet-gaze off >/dev/null
+if [[ ! -e "$VT/cfg/friday/pet-gaze" ]]; then pass "pet-gaze off removes the flag file"; else fail "pet-gaze off removes the flag file"; fi
 echo "web-fetch-gateway (opt-in: the r.jina.ai page reader is only a fallback after a direct fetch failed)"
 contains "web-fetch-gateway starts off" "$(fvt feature web-fetch-gateway status)" "web-fetch-gateway: off"
 contains "web-fetch-gateway is listed off" "$(fvt feature list)" "off  web-fetch-gateway"

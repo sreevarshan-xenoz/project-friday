@@ -126,6 +126,7 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "pet-progress"
             | "pet-ring"
             | "pet-bubble"
+            | "pet-gaze"
             | "web-fetch-gateway"
             | "private-blocks-installs"
     ) {

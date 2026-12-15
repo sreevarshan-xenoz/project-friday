@@ -600,3 +600,18 @@ Step 15: the living pet (pet-living)
   the idle breath still waits for two minutes without input to stop (Material's own rule).
   Still missing from this pet (FRIDAY Shell's has it): pet-agents' coding-agent count badge.
   The pet's tint layer is off on the software renderer (it draws no ShaderEffect: the sprite came up empty).
+
+Step 16: the pet leans toward the pointer over it (pet-gaze)
+  FRIDAY Shell's pet, with pet-gaze on, leans up to 7 degrees toward the side of the pet the pointer is on, while the
+  pointer is over the pet, and eases back upright when it leaves. The pets are flat pictures with no separate head, so
+  it is the whole picture tilting about its feet; it sees the pointer only over the pet's own input region (no global
+  pointer, no compositor query) and adds no timer. Material's pet has the same. FRIDAY's own files (nothing vendored):
+  friday-link/PetGaze.qml         new, the rule only: pointer x over the pet's width to whole degrees (0 in the middle
+                     tenth, 7 from 60% of the half width out). No timer, input, process or file read.
+  friday-link/FridayFeatures.qml  reads pet-gaze's flag file and the switch (off by default; it rides the one re-read
+                     timer it already has).
+  modules/friday/FridayPet.qml   the lean (a Rotation in the body's transform list, about the pet's feet, eased by one
+                     Behavior on a plain property), set from the position event the pet's own area already gets and
+                     put back to 0 when the pointer leaves; 0 whenever the pet is not sitting still and awake (private,
+                     asleep, an egg, a walk or trick, a held approval, listening, pressed) and with animations off.
+                     No new Timer (still eight).

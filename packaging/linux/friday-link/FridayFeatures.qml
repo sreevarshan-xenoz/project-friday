@@ -20,7 +20,9 @@ import Quickshell.Io
 // (~/.config/friday/pet-bubble), read here because the link's PetAskBox needs it
 // in the Material and Pop pets. pet-living is the same kind of switch
 // (~/.config/friday/pet-living), read here because the Material and Pop pets live
-// (baby and teen stages, sleep, walks) as FRIDAY Shell's does.
+// (baby and teen stages, sleep, walks) as FRIDAY Shell's does. pet-gaze is the same kind of switch
+// (~/.config/friday/pet-gaze), read here because the Material and Pop pets lean toward the
+// pointer over them as FRIDAY Shell's does.
 Singleton {
   id: root
 
@@ -47,6 +49,9 @@ Singleton {
 
   property bool petLivingFlag: false
   readonly property bool petLiving: petLivingFlag && on("pet-living")
+
+  property bool petGazeFlag: false
+  readonly property bool petGaze: petGazeFlag && on("pet-gaze")
 
   FileView {
     id: offFile
@@ -128,12 +133,22 @@ Singleton {
     onLoadFailed: root.petLivingFlag = false
   }
 
+  FileView {
+    id: gazeFile
+    path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-gaze"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.petGazeFlag = true
+    onLoadFailed: root.petGazeFlag = false
+  }
+
   // A watch on a file that doesn't exist yet never fires when it appears, and
   // an atomic replace can drop it: re-read now and then.
   Timer {
     interval: 2000
     running: true
     repeat: true
-    onTriggered: { offFile.reload(); etiquetteFile.reload(); dropFile.reload(); approvalsFile.reload(); progressFile.reload(); ringFile.reload(); bubbleFile.reload(); livingFile.reload(); }
+    onTriggered: { offFile.reload(); etiquetteFile.reload(); dropFile.reload(); approvalsFile.reload(); progressFile.reload(); ringFile.reload(); bubbleFile.reload(); livingFile.reload(); gazeFile.reload(); }
   }
 }
