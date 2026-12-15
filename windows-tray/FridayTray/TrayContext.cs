@@ -24,6 +24,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly System.Windows.Forms.Timer _poll = new() { Interval = 2000 };
     // The desktop pet (switch: desktop-pet); it rides the status timer above.
     private readonly PetHost _pet;
+    private readonly ShowMeHost _showMe;
     private string _mode = "";
     private bool _asking;
 
@@ -107,6 +108,7 @@ internal sealed class TrayContext : ApplicationContext
             press => _ = PetPressAsync(press),
             (drop, target) => _ = AskPetDropAsync(drop),
             () => Open(_install.Paths.LastAnswerFile));
+        _showMe = new ShowMeHost(install);
         UpdateStatus();
         WakeChanged();
         _poll.Tick += (_, _) => { UpdateStatus(); _ = RunDueTasksAsync(); CheckAgentRuns(); };
@@ -561,6 +563,13 @@ internal sealed class TrayContext : ApplicationContext
                     RunLocal(question, local);
                 return;
             }
+
+            // "Where's …" / "show me …": a ring round that control in the window in front (switch show-me). When FRIDAY
+            // can't see inside that app or nothing fits, the question goes on and is answered in words, as on Linux.
+            if (kind == AskKind.Plain && attachedFile is null && context is null && dropText is null && !dropFile
+                && ShowMe.Query(question) is { } whereQuery
+                && await _showMe.WhereAsync(whereQuery, targetWindow, said => Notify("FRIDAY", said, ToolTipIcon.Info)))
+                return;
 
             if (kind == AskKind.Screen && targetWindow != IntPtr.Zero)
             {
@@ -1138,12 +1147,18 @@ internal sealed class TrayContext : ApplicationContext
         using var inflight = new CancellationTokenSource();
         _inflight = inflight;
         var ui = SynchronizationContext.Current;
+        // Where the control of a point ask is (its receipt says), and whether it has been ringed already.
+        PhysicalRect? pointAt = null;
+        var ringed = false;
         Action<string>? onLine = kind != AskKind.Screen || ui is null ? null : line =>
         {
             // What left for the model: the card opens with it, before the
             // first word (the capture is done by then).
             if (Asking.ReceiptLine(line) is { } receipt)
             {
+                // A point ask's receipt says where the control is: ring it once, and the card sits next to it.
+                var anchor = ShowMe.AnchorLine(line);
+                pointAt = anchor ?? pointAt;
                 ui.Post(_ =>
                 {
                     if (inflight.IsCancellationRequested)
@@ -1151,9 +1166,18 @@ internal sealed class TrayContext : ApplicationContext
                     // The latest: a screenshot after the text got no answer
                     // replaces what the card said (no word was shown yet).
                     if (answer is null || answer.IsClosed)
-                        answer = NewAnswerWindow(kind, question, "Thinking… · Sent: " + receipt);
+                        answer = NewAnswerWindow(kind, question, "Thinking… · Sent: " + receipt, anchor);
                     else
                         answer.ShowWaiting("Thinking… · Sent: " + receipt);
+                    if (anchor is { } a)
+                    {
+                        answer.Anchor = a;
+                        if (!ringed)
+                        {
+                            ringed = true;
+                            _showMe.Ring(a, null, null);
+                        }
+                    }
                 }, null);
                 return;
             }
@@ -1165,7 +1189,7 @@ internal sealed class TrayContext : ApplicationContext
                 if (inflight.IsCancellationRequested)
                     return;
                 if (answer is null || answer.IsClosed)
-                    answer = NewAnswerWindow(kind, question, "");
+                    answer = NewAnswerWindow(kind, question, "", pointAt);
                 answer.ShowPartial(partial);
                 SpeakSoFar(partial);
             }, null);
@@ -1204,9 +1228,20 @@ internal sealed class TrayContext : ApplicationContext
         _pet.Asking(false, failed: !outcome.Ok);
         _log.Save(question, context, outcome, DateTime.Now, kind == AskKind.Screen && outcome.Ok);
 
+        // A point ask's place, when the receipt was missed: the finished answer carries it too.
+        if (kind == AskKind.Screen && options.Region is not null)
+            pointAt ??= ShowMe.AnchorIn(output);
+        if (pointAt is { } place && !ringed)
+        {
+            ringed = true;
+            _showMe.Ring(place, null, null);
+        }
+
         // A screen ask, or closed while it was on its way: show it now.
         if (answer is null || answer.IsClosed)
-            answer = NewAnswerWindow(kind, question, "");
+            answer = NewAnswerWindow(kind, question, "", pointAt);
+        else if (pointAt is { } at)
+            answer.Anchor = at;
 
         // "Act, then tell me" (Settings, Desktop control): what FRIDAY would
         // have asked about runs now, once, and a balloon says what it did. The
@@ -1462,11 +1497,12 @@ internal sealed class TrayContext : ApplicationContext
     private bool ReceiptOn() =>
         AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "capture-receipt");
 
-    private AnswerWindow NewAnswerWindow(AskKind kind, string question, string waiting)
+    private AnswerWindow NewAnswerWindow(AskKind kind, string question, string waiting, PhysicalRect? anchor = null)
     {
         var env = EnvFile.Load(_install.Paths.EnvFile);
         var form = new AnswerWindow(question, waiting)
         {
+            Anchor = anchor,
             OrbOn = AppSettings.FeatureOn(env, "status-orb"),
             CardsOn = AppSettings.FeatureOn(env, "answer-cards"),
             WrongRetryOn = AppSettings.FeatureOn(env, "wrong-retry-button"),
@@ -1537,6 +1573,7 @@ internal sealed class TrayContext : ApplicationContext
     {
         var state = DaemonState.Read(_install.Paths.StateFile);
         _pet.Refresh(state);
+        _showMe.Check(state);
         var text = _wake is null ? state.Detail : "Hey Friday: listening · " + state.Detail;
         _icon.Text = text.Length > 60 ? text[..60] : text;
         if (state.Mode == _mode)
@@ -1917,6 +1954,7 @@ internal sealed class TrayContext : ApplicationContext
     protected override void ExitThreadCore()
     {
         _pet.Shutdown();
+        _showMe.Dispose();
         try { if (_talker is { HasExited: false } talker) talker.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
         _wake?.Cancel();
         _poll.Stop();

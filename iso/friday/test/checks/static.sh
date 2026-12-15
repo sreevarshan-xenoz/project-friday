@@ -2168,6 +2168,35 @@ contains "a point ask rings the control once (switch show-me)" "$CLI_ASK" 'frida
 contains "and hands the pill its place" "$CLI_ASK" 'pill anchor "$x" "$y" "$w" "$h"'
 [[ "$CLI_ASK" == *'^-?[0-9]+$'* ]] && pass "the anchor is checked to be numbers before it reaches the shell" || fail "the anchor is passed on unchecked"
 
+echo "the Windows ring and the anchored answer (show me where, point at one control)"
+RWO="$WT/Fluent/RingOverlayWindow.cs"
+RWH="$WT/ShowMeHost.cs"
+RWC="$REPO_ROOT/windows-tray/FridayTray.Core"
+contains "Native has the click-through style" "$(cat "$WT/Native.cs")" 'WS_EX_TRANSPARENT = 0x00000020'
+contains "the ring window takes no focus, no click and no taskbar or Alt+Tab entry (all four styles)" "$(cat "$RWO")" '| Native.WS_EX_NOACTIVATE | Native.WS_EX_TOOLWINDOW | Native.WS_EX_TRANSPARENT | Native.WS_EX_LAYERED'
+contains "the ring window is not activated when shown" "$(cat "$RWO")" 'ShowActivated = false'
+contains "the ring window has no taskbar button" "$(cat "$RWO")" 'ShowInTaskbar = false'
+contains "the ring window is on top and transparent" "$(cat "$RWO")" 'AllowsTransparency = true'
+contains "the ring window is put at a physical place (SetWindowPos, so any monitor and scaling)" "$(cat "$RWO")" 'Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, at.X, at.Y, at.Width, at.Height, Native.SWP_NOACTIVATE)'
+contains "the ring pulses only while Windows' animations are on" "$(cat "$RWO")" 'pulse && SystemParameters.ClientAreaAnimation'
+if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$RWO" "$RWC/ShowMe.cs" "$RWC/RingLayout.cs"; then fail "the ring window or its rules add a timer or polling loop"; else pass "the ring window and its rules add no timer or loop (the host's one-shot timer and the tray's status tick do the rest)"; fi
+[[ "$(grep -c 'Timer' "$RWH" | head -1)" -ge 1 && "$(grep -c 'new() { Interval = ShowMe.RingMs }' "$RWH")" == 1 && "$(grep -cE 'new System\.Windows\.Forms\.Timer|new\(\) \{ Interval' "$RWH")" == 1 ]] && pass "the host has the one timer, the six-second dismissal" || fail "the ring host's timers changed"
+contains "the dismissal timer stops itself (it fires once and nothing repeats)" "$(cat "$RWH")" '_gone.Stop();'
+contains "a ring hides on the tray's own status tick" "$(sed -n '/private void UpdateStatus/,/^    }/p' "$WT/TrayContext.cs")" '_showMe.Check(state);'
+if grep -rqE --include='*.cs' 'SetWindowsHookEx|SetWinEventHook|WH_KEYBOARD|WH_MOUSE' "$WT" "$RWC"; then fail "a global hook was added (the ring uses none)"; else pass "no global keyboard, mouse or window hook anywhere in the tray"; fi
+contains "a ring is drawn only with the switch on and no private mode or panic" "$(cat "$RWC/ShowMe.cs")" 'switchOn && !isPrivate && !panicked'
+contains "the host asks the life before it draws anything" "$(sed -n '/public bool Ring(/,/^    }/p' "$RWH")" 'if (!_life.Show('
+contains "private mode, panic, the switch and another program's window put a ring away" "$(cat "$RWC/ShowMe.cs")" 'return RingEvent.ForegroundChanged;'
+contains "FRIDAY's own windows do not put it away" "$(cat "$RWC/ShowMe.cs")" '!w.ForegroundIsOurs'
+contains "the question goes to the daemon on stdin (not on the command line)" "$(cat "$RWH")" '["where", "--json", "-"]'
+contains "a miss that is no refusal goes on as an ordinary question" "$(cat "$RWH")" 'if (ShowMe.FallsThrough(found.Reason))'
+contains "the ask box asks where only for a plain typed question" "$(cat "$WT/TrayContext.cs")" 'kind == AskKind.Plain && attachedFile is null && context is null && dropText is null && !dropFile'
+contains "a point ask's receipt carries the place" "$(cat "$WT/TrayContext.cs")" 'var anchor = ShowMe.AnchorLine(line);'
+contains "an answer with no anchor stays above the tray (the corner code is unchanged)" "$(sed -n '/private void Place()/,/^    }/p' "$WT/Fluent/AnswerWindow.xaml.cs")" 'Left = area.Right - ActualWidth + Frame.Margin.Right - 16;'
+contains "an answer with an anchor goes beside the control" "$(sed -n '/private void Place()/,/^    }/p' "$WT/Fluent/AnswerWindow.xaml.cs")" 'if (_anchor is { } anchor && PlaceBeside(anchor))'
+for shot in 'SaveRing(folder, "ring", atTop: false)' 'SaveRing(folder, "ring-label-below", atTop: true)' 'SaveAnchored(folder, "answer-anchored")'; do
+  contains "the ring and the anchored answer are in --screenshots ($shot)" "$(cat "$WT/Screenshots.cs")" "$shot"
+done
 echo "the riff queue by voice and ask (riff-control)"
 MQA="$REPO_ROOT/services/goal-execution/src/music_ask.rs"
 MQR="$REPO_ROOT/services/action-runtime/src/adapters/riff.rs"
