@@ -49,12 +49,110 @@ public class PetReactionsTests
     }
 
     [Fact]
-    public void The_network_dropping_stirs_and_coming_back_does_nothing_as_on_Linux()
+    public void The_network_dropping_stirs_and_coming_back_is_the_returns_own_rule()
     {
         Assert.Equal(PetReaction.Stir, PetReactions.ForNetwork(before: true, now: false));
         Assert.Equal(PetReaction.None, PetReactions.ForNetwork(before: false, now: true));
         Assert.Equal(PetReaction.None, PetReactions.ForNetwork(true, true));
         Assert.Equal(PetReaction.None, PetReactions.ForNetwork(false, false));
+        Assert.True(PetReactions.IsReturn(before: false, now: true));
+        Assert.False(PetReactions.IsReturn(true, false));
+        Assert.False(PetReactions.IsReturn(true, true));
+        Assert.False(PetReactions.IsReturn(false, false));
+    }
+
+    [Fact]
+    public void A_drop_then_the_return_after_four_seconds_hops_once()
+    {
+        var r = new PetReactor();
+        r.Dropped(T0);
+        Assert.True(r.TakeBack(switchOn: true, may: true, T0.AddSeconds(4)));
+        // The drop is spent: a second return with no new drop does nothing.
+        Assert.False(r.TakeBack(true, true, T0.AddSeconds(10)));
+    }
+
+    [Fact]
+    public void A_return_with_no_drop_seen_does_nothing_at_start_or_after_forgetting()
+    {
+        var r = new PetReactor();
+        Assert.False(r.TakeBack(true, true, T0));
+        r.Dropped(T0);
+        r.Forget();
+        Assert.False(r.TakeBack(true, true, T0.AddSeconds(30)));
+    }
+
+    [Fact]
+    public void A_return_within_three_seconds_of_the_drop_is_a_flapping_link()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(3), PetReactor.Flap);
+        var r = new PetReactor();
+        r.Dropped(T0);
+        Assert.False(r.TakeBack(true, true, T0.AddSeconds(2)));
+        Assert.False(r.TakeBack(true, true, T0.AddSeconds(3) - TimeSpan.FromMilliseconds(1)));
+        // The flap used up nothing: the same drop's return at 3 s hops.
+        Assert.True(r.TakeBack(true, true, T0.AddSeconds(3)));
+    }
+
+    [Fact]
+    public void A_second_return_within_five_minutes_is_dropped_and_the_next_after_five_hops()
+    {
+        var r = new PetReactor();
+        r.Dropped(T0);
+        Assert.True(r.TakeBack(true, true, T0.AddSeconds(4)));
+        r.Dropped(T0.AddSeconds(60));
+        Assert.False(r.TakeBack(true, true, T0.AddSeconds(70)));
+        r.Dropped(T0.AddMinutes(4));
+        Assert.False(r.TakeBack(true, true, T0.AddSeconds(4) + PetReactions.Cooldown - TimeSpan.FromMilliseconds(1)));
+        r.Dropped(T0.AddMinutes(6));
+        Assert.True(r.TakeBack(true, true, T0.AddMinutes(6).AddSeconds(4)));
+    }
+
+    [Fact]
+    public void A_drops_stir_right_before_does_not_block_the_return_and_the_return_does_not_block_a_drop()
+    {
+        var r = new PetReactor();
+        r.Dropped(T0);
+        Assert.True(r.Take(PetReaction.Stir, true, true, T0));
+        Assert.True(r.TakeBack(true, true, T0.AddSeconds(4)));
+        // The shared five minutes is the drop's and the charger's, not the return's.
+        r.Dropped(T0.AddSeconds(20));
+        Assert.False(r.Take(PetReaction.Stir, true, true, T0.AddSeconds(20)));
+        var back = new PetReactor();
+        back.Dropped(T0);
+        Assert.True(back.TakeBack(true, true, T0.AddSeconds(5)));
+        Assert.True(back.Take(PetReaction.Hop, true, true, T0.AddSeconds(6)));
+    }
+
+    [Fact]
+    public void Every_quiet_rule_blocks_the_return_and_does_not_use_up_its_five_minutes()
+    {
+        var quiet = new (string Name, bool On, bool May)[]
+        {
+            ("switch off", false, true),
+            ("pet may not", true, false),
+        };
+        foreach (var (name, on, may) in quiet)
+        {
+            var r = new PetReactor();
+            r.Dropped(T0);
+            Assert.False(r.TakeBack(on, may, T0.AddSeconds(10)), name);
+            // Refused, not kept: it used up nothing, and a later return after a new drop hops at once.
+            r.Dropped(T0.AddSeconds(20));
+            Assert.True(r.TakeBack(true, true, T0.AddSeconds(30)), name);
+        }
+        // The rules themselves (the same May as for every reaction) refuse each case.
+        Assert.False(May(Clear with { Private = true }));
+        Assert.False(May(Clear, privatePose: true));
+        Assert.False(May(Clear with { Panicked = true }));
+        Assert.False(May(Clear with { FullScreen = true }));
+        Assert.False(May(Clear with { Locked = true }));
+        Assert.False(May(Clear, card: true));
+        Assert.False(May(Clear, listening: true));
+        Assert.False(May(Clear, dragging: true));
+        Assert.False(May(Clear, holding: true));
+        Assert.False(May(Clear, egg: true));
+        Assert.False(May(Clear, motion: false));
+        Assert.False(May(Clear, busy: true));
     }
 
     [Fact]
