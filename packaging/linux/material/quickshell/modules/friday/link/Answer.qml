@@ -10,6 +10,9 @@ import Quickshell.Io
 // notification would have had:
 //   qs ipc call answer present <ok> <goal> <answer> <meta> <mode> <served>
 //   (`served` is the provider/model that answered; "" when unknown)
+//   qs ipc call answer anchor <x> <y> <width> <height>
+//   (a point ask: the control it was about, in global pixels; the pill sits
+//   next to it for the next receipt or answer only, see `anchored`)
 // (not `show`: the qs CLI reads that as its own `ipc show`)
 // `friday ask` falls back to a notification when nothing answers that call.
 //
@@ -40,6 +43,22 @@ Singleton {
   // What went to the model with the question, shown while it works
   // ("firefox · the window's text, 2.1k chars"); "" when nothing did.
   property string receipt: ""
+
+  // Where the control a point ask was about is (global pixels; width 0: none).
+  // `anchor` applies to the next `sent`/`show` only, so an ask that has no
+  // place never inherits the last one's: friday sends it again with each.
+  property rect anchorRect: Qt.rect(0, 0, 0, 0)
+  property bool _anchorFresh: false
+  readonly property bool anchored: anchorRect.width > 0 && anchorRect.height > 0
+  function anchor(x, y, width, height) {
+    root.anchorRect = Qt.rect(x, y, Math.max(width, 1), Math.max(height, 1));
+    root._anchorFresh = true;
+  }
+  // Called as an ask starts or ends: a fresh anchor is kept once, a stale one goes.
+  function _useAnchor() {
+    if (root._anchorFresh) root._anchorFresh = false;
+    else root.anchorRect = Qt.rect(0, 0, 0, 0);
+  }
 
   // Memory facts that shaped the last answer.
   property var memories: []
@@ -176,6 +195,8 @@ Singleton {
           root.clearEarlier(true);
         else if (!root._retryPending)
           root.clearEarlier(false);
+        root.anchorRect = Qt.rect(0, 0, 0, 0);
+        root._anchorFresh = false;
         root.state = "working";
         root.goal = Friday.goal;
         root.body = Friday.partial;
@@ -223,6 +244,7 @@ Singleton {
 
   function show(ok, goal, body, meta, mode, served) {
     settle.stop();
+    root._useAnchor();
     root._keepOnDismiss = false;
     const snap = root._retryPending ? root._retrySnapshot : null;
     root._retryPending = false;
@@ -284,6 +306,7 @@ Singleton {
   }
 
   function sent(goal, text) {
+    root._useAnchor();
     root._keepOnDismiss = false;
     if (root._retryPending && root._retrySnapshot && goal && goal !== root._retrySnapshot.displayed.goal)
       root.clearEarlier(true);
@@ -304,6 +327,8 @@ Singleton {
   }
 
   function dismiss() {
+    root.anchorRect = Qt.rect(0, 0, 0, 0);
+    root._anchorFresh = false;
     if (root._keepOnDismiss) {
       root._keepOnDismiss = false;
       root.state = "idle";
@@ -328,6 +353,8 @@ Singleton {
     root.clearEarlier(true);
     root.listenHint = typing === true ? "let go of Super+Shift+Y to type" : "let go of Super+Y to ask";
     settle.stop();
+    root.anchorRect = Qt.rect(0, 0, 0, 0);
+    root._anchorFresh = false;
     root.ok = true;
     root.goal = "";
     root.body = "";
@@ -408,6 +435,7 @@ Singleton {
     target: "answer"
     function present(ok: bool, goal: string, body: string, meta: string, mode: string, served: string): void { root.show(ok, goal, body, meta, mode, served); root.presented(ok, goal, body, meta, mode, served); }
     function dismiss(): void { root.dismiss(); }
+    function anchor(x: int, y: int, width: int, height: int): void { root.anchor(x, y, width, height); }
     function receipt(goal: string, text: string): void { root.sent(goal, text); root.receipted(goal, text); }
     function codeCount(): int { return root.codeBlocks.length; }
     function listening(): void { root.listening(false); }

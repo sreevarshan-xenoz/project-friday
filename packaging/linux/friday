@@ -4320,7 +4320,8 @@ friday_show() {
     return 1
   fi
   bash "$0" shell ipc ring point "$(jq -r .bounds.x <<<"$out")" "$(jq -r .bounds.y <<<"$out")" \
-    "$(jq -r .bounds.width <<<"$out")" "$(jq -r .bounds.height <<<"$out")" "Here: $(jq -r .name <<<"$out")" >/dev/null 2>&1
+    "$(jq -r .bounds.width <<<"$out")" "$(jq -r .bounds.height <<<"$out")" "Here: $(jq -r .name <<<"$out")" \
+    "$(jq -r '.reason // ""' <<<"$out")" >/dev/null 2>&1
 }
 
 # `friday recall [status|on|off]`: "What was that?" — the text of the windows
@@ -10758,6 +10759,21 @@ case "${1:-}" in
     notify() { notify-send -a FRIDAY -- "$@" 2>/dev/null || true; }
     # The look's answer card (friday-link/Answer.qml: FRIDAY Shell's pill, FRIDAY Material's notification); fails when the shell isn't running.
     pill() { command -v quickshell >/dev/null 2>&1 && timeout "${pill_wait:-3}" bash "$0" shell ipc answer "$@" >/dev/null 2>&1; }
+    # A point ask (--point): where the daemon says the control is ({x,y,width,height},
+    # absent when it can't tell). Rings it once (switch show-me) and puts the pill
+    # next to it (the ring has no label: the pill says what it is); the pill uses
+    # an anchor for the next receipt or answer only.
+    point_ringed=false
+    point_mark() {
+      local x y w h
+      IFS=$'\t' read -r x y w h < <(jq -r '[.x, .y, .width, .height] | @tsv' <<<"$1" 2>/dev/null) || return 0
+      [[ "$x" =~ ^-?[0-9]+$ && "$y" =~ ^-?[0-9]+$ && "$w" =~ ^[0-9]+$ && "$h" =~ ^[0-9]+$ ]] || return 0
+      if ! $point_ringed && friday_feature_on show-me && command -v quickshell >/dev/null 2>&1; then
+        point_ringed=true
+        timeout 3 bash "$0" shell ipc ring point "$x" "$y" "$w" "$h" "" "" >/dev/null 2>&1 || true
+      fi
+      ! $use_pill || pill anchor "$x" "$y" "$w" "$h" || true
+    }
     # Looked up while the ask box is open, not before it (each can take a
     # few seconds): the project in front (a terminal's git repo, kept with
     # the answer so "continue building X" finds X's history) and whether
@@ -11293,6 +11309,9 @@ case "${1:-}" in
             && sent=$(grep '^{"receipt"' "$outf" | tail -n 1 | jq -r '.receipt // empty' 2>/dev/null) \
             && [ -n "$sent" ] && [ "$sent" != "$receipt_shown" ]; then
           receipt_shown="$sent"
+          # A point ask's receipt says where the control is.
+          anchor=$(grep '^{"receipt"' "$outf" | tail -n 1 | jq -c '.anchor // empty' 2>/dev/null || true)
+          [ -z "$anchor" ] || point_mark "$anchor"
           if $use_pill; then pill receipt "$goal" "$sent" || true
           elif [ -n "$nid" ]; then notify-send -a FRIDAY -r "$nid" -- "FRIDAY · $goal" "Sent: $sent" 2>/dev/null || true; fi
         fi
@@ -11619,6 +11638,8 @@ $offer"
       # The pill shows the whole answer and its own buttons; a notification
       # only when it isn't there, or for "Start FRIDAY", which only a
       # notification offers.
+      anchor=$(jq -c '.anchor // empty' <<<"$summary_json" 2>/dev/null || true)
+      [ -z "$anchor" ] || point_mark "$anchor"
       if $use_pill && [ "${daemon_down:-false}" != true ] \
         && pill_wait=8 pill present "$ans_ok" "$goal" "$answer" "$meta" "${ask_args[0]:-}" "${served_model:-}"; then
         return 0
@@ -11767,7 +11788,7 @@ $offer"
       [ -n "${region:-}" ] && ctl_args+=(--region "$region")
       $use_picture && ctl_args+=(--picture)
       stream_ctl friday-ctl "${ctl_args[@]}"
-      summary=$(jq -s 'map(select(type == "object" and (has("partial") | not))) | last // {} | {result: .response, error: .error, used: .used}' <<<"$out" 2>/dev/null || echo '{}')
+      summary=$(jq -s 'map(select(type == "object" and (has("partial") | not))) | last // {} | {result: .response, error: .error, used: .used, anchor: .anchor}' <<<"$out" 2>/dev/null || echo '{}')
     else
       nid=""
       # What goes with the question, said before the first word.

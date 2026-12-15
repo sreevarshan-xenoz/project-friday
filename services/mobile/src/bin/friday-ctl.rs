@@ -4852,6 +4852,19 @@ fn context_receipt(msg: &ServerMessage, id: &str) -> Option<String> {
     progress_field(msg, id, "receipt")
 }
 
+/// The line printed for a receipt: `{"receipt": ...}`, with the place of the
+/// control a point ask is about (`"anchor"`) after it when the daemon gave one.
+/// The receipt stays first: `friday` finds the line by its start.
+fn receipt_line(msg: &ServerMessage, receipt: &str) -> String {
+    let receipt = serde_json::Value::String(receipt.to_string());
+    match msg {
+        ServerMessage::Event { payload, .. } if payload["anchor"].is_object() => {
+            format!(r#"{{"receipt":{receipt},"anchor":{}}}"#, payload["anchor"])
+        }
+        _ => format!(r#"{{"receipt":{receipt}}}"#),
+    }
+}
+
 fn progress_field(msg: &ServerMessage, id: &str, field: &str) -> Option<String> {
     match msg {
         ServerMessage::Event { topic, payload }
@@ -4944,10 +4957,9 @@ async fn exchange(
             let decoded = decode_server(&t);
             if let (true, Ok(m)) = (stream, &decoded) {
                 let line = context_progress(m, &want_id)
-                    .map(|partial| serde_json::json!({ "partial": partial }))
+                    .map(|partial| serde_json::json!({ "partial": partial }).to_string())
                     .or_else(|| {
-                        context_receipt(m, &want_id)
-                            .map(|receipt| serde_json::json!({ "receipt": receipt }))
+                        context_receipt(m, &want_id).map(|receipt| receipt_line(m, &receipt))
                     });
                 if let Some(line) = line {
                     let mut out = std::io::stdout().lock();
@@ -7497,6 +7509,23 @@ mod tests {
         );
         assert_eq!(context_progress(&receipt, "c1"), None);
         assert_eq!(context_receipt(&ev("c1"), "c1"), None);
+    }
+
+    #[test]
+    fn a_receipt_line_starts_with_the_receipt_and_may_carry_the_anchor() {
+        let ev = |payload| ServerMessage::Event {
+            topic: "context.progress".to_string(),
+            payload,
+        };
+        let plain = ev(json!({"id": "c1", "receipt": "x"}));
+        assert_eq!(receipt_line(&plain, "x"), r#"{"receipt":"x"}"#);
+        let anchored = ev(
+            json!({"id": "c1", "receipt": "x", "anchor": {"x": 1, "y": 2, "width": 3, "height": 4}}),
+        );
+        let line = receipt_line(&anchored, "x");
+        assert!(line.starts_with(r#"{"receipt":"x","anchor":"#), "{line}");
+        let back: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(back["anchor"]["height"], 4);
     }
 
     #[test]

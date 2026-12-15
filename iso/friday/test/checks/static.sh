@@ -2131,4 +2131,28 @@ if [[ -f "$hooks_conf" ]] && grep -qxF 'HOOKS=(base udev plymouth keyboard autod
 else fail "friday_hooks.conf is missing or its HOOKS line changed"; fi
 bash -n "$hooks_conf" 2>/dev/null && pass "friday_hooks.conf parses" || fail "friday_hooks.conf does not parse"
 
+echo "the ring and the anchored answer (show me where, point at one control)"
+RINGQ="$REPO_ROOT/packaging/linux/friday-link/Ring.qml"
+RINGO="$REPO_ROOT/packaging/linux/shell/ring/RingOverlay.qml"
+PILLQ="$REPO_ROOT/packaging/linux/shell/answer/AnswerPill.qml"
+contains "the ring comes with a reason line" "$(cat "$RINGQ")" 'function point(x: int, y: int, width: int, height: int, label: string, reason: string)'
+contains "a new ring replaces the last (show restarts the one fade)" "$(sed -n '/function show(/,/^  }/p' "$RINGQ")" 'fade.restart();'
+contains "private mode puts the ring away" "$(cat "$RINGQ")" 'function onPrivateModeChanged() { if (Friday.privateMode) root.shown = false; }'
+contains "friday panic puts the ring away" "$(cat "$RINGQ")" 'function onPanickedChanged() { if (Friday.panicked) root.shown = false; }'
+contains "another window taking the focus puts the ring away (after the ask that drew it)" "$(sed -n '/function focusChanged/,/^  }/p' "$RINGQ")" 'Date.now() - root.shownAt > 700'
+contains "the overlay hears the focus change from the compositor's event" "$(cat "$RINGO")" 'event.name === "activewindowv2"'
+[[ "$(grep -c 'Timer {' "$RINGQ")" == 1 && "$(grep -c 'Timer' "$RINGO")" == 0 ]] && pass "the ring has the one fade timer and no other (the overlay has none)" || fail "the ring added a timer"
+if grep -qE 'repeat: *true|triggeredOnStart' "$RINGQ" "$RINGO"; then fail "the ring polls"; else pass "the ring's one timer fires once and nothing repeats"; fi
+contains "the ring overlay lets every click through (an empty mask)" "$(cat "$RINGO")" 'mask: Region {}'
+contains "the ring overlay shows the reason" "$(cat "$RINGO")" 'text: Ring.reason'
+contains "an answer's anchor arrives over IPC" "$(cat "$ANSWER_SVC")" 'function anchor(x: int, y: int, width: int, height: int): void'
+[[ "$(sed -n '/function show(/,/^  }/p' "$ANSWER_SVC")" == *'root._useAnchor();'* && "$(sed -n '/function sent(/,/^  }/p' "$ANSWER_SVC")" == *'root._useAnchor();'* ]] && pass "an anchor is used by the next receipt or answer only" || fail "an anchor can outlive its ask"
+contains "an answer with no anchor stays under the bar" "$(cat "$PILLQ")" ': (Theme.barAtBottom ? parent.height - height : 0)'
+contains "only the card takes input, wherever it sits" "$(cat "$PILLQ")" 'mask: Region { item: card }'
+contains "the pill goes on the screen that holds the control" "$(cat "$PILLQ")" 'readonly property bool onThisScreen: anchored ? anchorHere : Shell.focusedScreen() === modelData.name'
+CLI_ASK=$(sed -n '/^    point_mark() {/,/^    }/p' "$REPO_ROOT/packaging/linux/friday")
+contains "a point ask rings the control once (switch show-me)" "$CLI_ASK" 'friday_feature_on show-me'
+contains "and hands the pill its place" "$CLI_ASK" 'pill anchor "$x" "$y" "$w" "$h"'
+[[ "$CLI_ASK" == *'^-?[0-9]+$'* ]] && pass "the anchor is checked to be numbers before it reaches the shell" || fail "the anchor is passed on unchecked"
+
 finish

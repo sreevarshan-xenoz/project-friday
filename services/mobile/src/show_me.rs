@@ -42,6 +42,63 @@ pub trait ControlSource: Send + Sync {
 
     /// Where `control` is now, on the screen.
     async fn locate(&self, control: &Control) -> Result<Bounds, String>;
+
+    /// The control at the screen point `(x, y)` in the window in front (for
+    /// `friday ask --point`): as text for the model, and where it is.
+    async fn control_at(&self, _x: i64, _y: i64) -> PointAt {
+        PointAt::Nothing
+    }
+}
+
+/// What a hit-test found at a point.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PointAt {
+    Found(Pointed),
+    /// A password field is there: nothing is read, and no other source of
+    /// the window's tree is asked.
+    Secret,
+    /// Nothing, or this source can't hit-test: the reader falls back to the
+    /// other source.
+    Nothing,
+}
+
+/// The control a person pointed at.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pointed {
+    /// [`pointed_text`]: what is sent with the question.
+    pub text: String,
+    /// Where it is on the screen, when the source knows.
+    pub bounds: Option<Bounds>,
+}
+
+/// A pointed-at control as the model is told of it: its own line, the
+/// named element it sits in and up to six neighbours, each a role and a name,
+/// never a value, secrets masked.
+pub fn pointed_text(
+    role: &str,
+    name: &str,
+    parent: Option<(&str, &str)>,
+    siblings: &[(String, String)],
+) -> String {
+    let line = |role: &str, name: &str| {
+        let (name, _) = clean(name);
+        if name.is_empty() {
+            role.to_string()
+        } else {
+            format!("{role}: {name}")
+        }
+    };
+    let mut out = format!("Pointed at: {}", line(role, name));
+    if let Some((role, name)) = parent {
+        out.push_str(&format!("\nInside: {}", line(role, name)));
+    }
+    if !siblings.is_empty() {
+        out.push_str("\nNext to it:");
+        for (role, name) in siblings.iter().take(6) {
+            out.push_str(&format!("\n{}", line(role, name)));
+        }
+    }
+    out
 }
 
 /// The most controls one ask looks at (and the most a model is shown).
@@ -371,11 +428,19 @@ impl ControlSource for AtspiControls {
     async fn locate(&self, control: &Control) -> Result<Bounds, String> {
         use friday_actions::{ActionAdapter, ActionRequest, UiAdapter};
         let (_, wx, wy) = Self::window().ok_or("no window has focus")?;
+        // The place is on the screen already: the adapter adds the window's
+        // own place (Hyprland's) to the toolkit's rectangle, or uses the
+        // toolkit's screen coordinates where they are real.
         let at = UiAdapter::new()
             .execute(ActionRequest::new(
                 "ui",
                 "locate",
-                serde_json::json!({ "app": control.app, "path": control.path }),
+                serde_json::json!({
+                    "app": control.app,
+                    "path": control.path,
+                    "origin_x": wx,
+                    "origin_y": wy,
+                }),
             ))
             .await;
         if !at.success {
@@ -383,11 +448,54 @@ impl ControlSource for AtspiControls {
         }
         let n = |k: &str| at.output[k].as_i64().unwrap_or(0);
         Ok(Bounds {
-            x: (wx + n("x")) as i32,
-            y: (wy + n("y")) as i32,
+            x: n("x") as i32,
+            y: n("y") as i32,
             width: n("width").max(0) as u32,
             height: n("height").max(0) as u32,
         })
+    }
+
+    async fn control_at(&self, x: i64, y: i64) -> PointAt {
+        use friday_actions::{PointOutcome, UiAdapter};
+        let Some((pid, wx, wy)) = Self::window() else {
+            return PointAt::Nothing;
+        };
+        let ui = UiAdapter::new();
+        for app in ui.apps_for_pid(pid).await {
+            let origin = Some((wx as i32, wy as i32));
+            match ui
+                .element_at_point(&app.id, (x as i32, y as i32), origin)
+                .await
+            {
+                Ok(PointOutcome::Hit(h)) => {
+                    let near: Vec<(String, String)> = h
+                        .siblings
+                        .iter()
+                        .map(|n| (n.role.clone(), n.name.clone()))
+                        .collect();
+                    let (bx, by, bw, bh) = h.bounds;
+                    return PointAt::Found(Pointed {
+                        text: pointed_text(
+                            &h.role,
+                            &h.name,
+                            h.parent
+                                .as_ref()
+                                .map(|p| (p.role.as_str(), p.name.as_str())),
+                            &near,
+                        ),
+                        bounds: Some(Bounds {
+                            x: bx,
+                            y: by,
+                            width: bw.max(0) as u32,
+                            height: bh.max(0) as u32,
+                        }),
+                    });
+                }
+                Ok(PointOutcome::Secret) => return PointAt::Secret,
+                _ => {}
+            }
+        }
+        PointAt::Nothing
     }
 }
 
@@ -471,6 +579,31 @@ mod tests {
         );
         assert_eq!(got.secrets.len(), 2, "the password field and the card one");
         assert_eq!(got.listed[0].control.parent, "Toolbar");
+    }
+
+    #[test]
+    fn a_pointed_control_is_told_as_roles_and_names_only() {
+        let near: Vec<(String, String)> = (1..=9)
+            .map(|i| ("Button".to_string(), format!("Item {i}")))
+            .collect();
+        let text = pointed_text("Button", "Save", Some(("ToolBar", "Main")), &near);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "Pointed at: Button: Save");
+        assert_eq!(lines[1], "Inside: ToolBar: Main");
+        assert_eq!(lines[2], "Next to it:");
+        // At most six neighbours.
+        assert_eq!(lines.len(), 3 + 6);
+        assert_eq!(lines[3], "Button: Item 1");
+        // Nothing around it, and no name: just the role.
+        assert_eq!(pointed_text("Slider", "", None, &[]), "Pointed at: Slider");
+        // A secret in a name is masked, and a name is one line.
+        let key = format!("sk-{}", "a1B2c3D4e5F6g7H8i9J0k1L2");
+        let text = pointed_text("Label", &format!("token {key}\nsecond"), None, &[]);
+        assert!(
+            !text.contains(&key) && text.contains("[secret masked]"),
+            "{text}"
+        );
+        assert_eq!(text.lines().count(), 1);
     }
 
     #[test]
