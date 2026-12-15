@@ -97,6 +97,7 @@ pass comes `docs/roadmap/everywhere.md`: one FRIDAY across your devices
 | Idle budget | `bash tests/e2e/idle.sh` (after `cargo build -p friday-mobile --bin friday-linux-daemon`; Linux): the daemon at rest must stay under 0.5% CPU, 10 wakeups a second and 120 MB; CI runs it for 45 s |
 | Core-ask eval | `bash tests/e2e/core-eval.sh` (same build; Linux): 30 fixed selection, page, screen and private asks, pass rate in CI's job summary |
 | End-to-end hotkeys | `bash tests/e2e/hotkeys.sh` (same build; needs lua, jq); Windows: `pwsh tests/e2e/hotkeys.ps1` on an installed MSI |
+| Fixture app (real accessibility) | `bash tests/e2e/fixture-linux.sh [bin-dir]` (same build; Linux; starts its own private headless sway, never your session; needs sway, PyGObject, GTK 4): show me where, point asks and clicks on `tests/fixtures/friday-fixture-gtk`; `tests/e2e/fixture-windows.ps1` runs only inside the Windows test VM (`tests/fixtures/README.md`). Local, not in CI |
 | Desktop/installer checks | `bash iso/friday/test/run-checks.sh` (Arch; deps in the script header) |
 | Arch package | `cd packaging/arch && makepkg -si`; smoke: `bash packaging/arch/check-package.sh <pkg>` |
 | ISO | `CLEAN_WORK=true bash iso/friday/build-iso.sh` (Arch, normal user; builds `friday-git`, then sudo mkarchiso) |
