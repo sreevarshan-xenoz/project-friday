@@ -167,7 +167,7 @@ fn password_role(role: &str) -> bool {
         || r.replace(' ', "") == "passwordtext"
 }
 
-fn secret_control(c: &Control) -> bool {
+pub(crate) fn secret_control(c: &Control) -> bool {
     password_role(&c.role)
         || crate::agent_desktop::secret_node(&serde_json::json!({ "role": c.role, "name": c.name }))
         || {
