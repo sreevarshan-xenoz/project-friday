@@ -54,7 +54,7 @@ Singleton {
   // An opt-in switch (off until `friday feature <name> on` writes its flag
   // file in the config folder) that the shell reads: pet-etiquette (read by the
   // FRIDAY link, in FridayFeatures), pet-approvals, pet-drop, pet-progress,
-  // pet-living, pet-ring and pet-bubble.
+  // pet-living, pet-ring, pet-bubble and pet-gaze.
   readonly property bool petEtiquette: FridayFeatures.petEtiquette
   property bool petApprovalsFlag: false
   readonly property bool petApprovals: petApprovalsFlag && featureOn("pet-approvals")
@@ -68,6 +68,8 @@ Singleton {
   readonly property bool petRing: petRingFlag && featureOn("pet-ring")
   property bool petBubbleFlag: false
   readonly property bool petBubble: petBubbleFlag && featureOn("pet-bubble")
+  property bool petGazeFlag: false
+  readonly property bool petGaze: petGazeFlag && featureOn("pet-gaze")
 
   readonly property var styles: ["aperture", "ember", "lean", "island", "dock", "rail", "keystone", "orbit", "statusline", "glaze", "blade", "taskbar", "neon", "monolith"]
   // A style and palette that go together (Look > Presets, friday shell
@@ -214,12 +216,22 @@ Singleton {
     onLoadFailed: root.petBubbleFlag = false
   }
 
+  FileView {
+    id: gazeFile
+    path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/friday/pet-gaze"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.petGazeFlag = true
+    onLoadFailed: root.petGazeFlag = false
+  }
+
   // A watch on a file that doesn't exist yet never fires when it appears, and
   // an atomic replace (friday shell style …) can drop it: re-read now and then.
   Timer {
     interval: 2000
     running: true
     repeat: true
-    onTriggered: { file.reload(); approvalsFile.reload(); dropFile.reload(); progressFile.reload(); livingFile.reload(); ringFile.reload(); bubbleFile.reload(); }
+    onTriggered: { file.reload(); approvalsFile.reload(); dropFile.reload(); progressFile.reload(); livingFile.reload(); ringFile.reload(); bubbleFile.reload(); gazeFile.reload(); }
   }
 }
