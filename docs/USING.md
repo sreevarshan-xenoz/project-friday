@@ -285,7 +285,7 @@ Everything here is undone by doing the opposite and is listed in `friday actions
 
 Switch: `riff-control` (on by default; Settings, Features, or `friday feature
 riff-control off`). Off, FRIDAY leaves riff alone and music words go to `playerctl`.
-The Windows version of this is not written yet (riff listens on a named pipe there).
+On Windows riff listens on a named pipe (`\\.\pipe\riff`; `RIFF_PIPE` names another, as riff's own `--pipe` does), and FRIDAY talks to it the same way: the same words in a typed or spoken ask or a goal, the same rules, the same `riff-control` switch (Settings, Features). There is no `friday` command there, so the terminal form is `friday-ctl riff play <what>|pause|resume|stop|next|previous|volume up|down|<0-100>|now|queue <what>`, and `friday-ctl check` carries the "riff" line (running, not running, or off) that `friday doctor` has on Linux. With riff not running, a pause, a skip or a resume goes to whichever app is playing, through Windows' own media session, as before. Windows has no instant answers, so a music ask there goes through the goal path, as a typed or spoken goal does. The Windows pet and tray do not show the song that plays yet (their project does not target a Windows SDK version, which the media session needs).
 
 ## Talking to FRIDAY
 

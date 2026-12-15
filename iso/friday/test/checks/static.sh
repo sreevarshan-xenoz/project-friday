@@ -2155,4 +2155,20 @@ contains "a point ask rings the control once (switch show-me)" "$CLI_ASK" 'frida
 contains "and hands the pill its place" "$CLI_ASK" 'pill anchor "$x" "$y" "$w" "$h"'
 [[ "$CLI_ASK" == *'^-?[0-9]+$'* ]] && pass "the anchor is checked to be numbers before it reaches the shell" || fail "the anchor is passed on unchecked"
 
+echo "riff on Windows: the named-pipe client (riff-control)"
+RFR="$REPO_ROOT/services/action-runtime/src/adapters/riff.rs"
+RFC="$REPO_ROOT/services/mobile/src/bin/friday-ctl.rs"
+contains "Windows connects through tokio's named-pipe client" "$(cat "$RFR")" 'tokio::net::windows::named_pipe::ClientOptions::new().open(path)'
+contains "the pipe is riff's own name, \\.\pipe\riff, unless RIFF_PIPE names another" "$(cat "$RFR")" 'None => format!("{PREFIX}riff")'
+contains "RIFF_PIPE is read on Windows" "$(cat "$RFR")" 'std::env::var("RIFF_PIPE")'
+RFX="$(sed -n '/^async fn exchange</,/^}/p' "$RFR")"
+RFL="$(sed -n '/^fn request_line/,/^}/p;/^fn parse_reply/,/^}/p;/^fn connect_error/,/^}/p' "$RFR")"
+if grep -q 'cfg(' <<<"$RFX$RFL"; then fail "the shared request and reply layer has platform code in it"; else pass "the request line, the reply read and riff's answer are one platform-neutral layer"; fi
+[[ "$(grep -c 'cfg(windows)\|cfg(all(test, windows))' "$RFR")" -le 4 ]] && pass "the Windows-only code in the riff client is small (CI is the only Windows Rust check)" || fail "the riff client grew Windows-only code"
+if grep -qE 'adapters::ui|friday_actions::ui|cfg\(target_os = "linux"\)' "$RFR"; then fail "the riff client uses Linux-only code (it also builds on Windows)"; else pass "the riff client uses no Linux-only export"; fi
+contains "the Windows tests run the client against a pipe server made in the test" "$(cat "$RFR")" 'ServerOptions::new()'
+contains "friday-ctl check carries a riff line on Windows only" "$(cat "$RFC")" 'let riff = if !cfg!(windows) {'
+contains "the Windows Features list has riff-control (Settings can turn it off)" "$(cat "$REPO_ROOT/windows-tray/FridayTray.Core/AppSettings.cs")" '("riff-control",'
+if grep -q '^riff-control ' "$REPO_ROOT/docs/parity-declared.txt"; then fail "riff-control is still declared a Windows gap"; else pass "riff-control is no longer a declared Windows gap"; fi
+
 finish
