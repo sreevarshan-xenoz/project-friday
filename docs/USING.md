@@ -464,7 +464,7 @@ can install by name:
 Ask "how is my computer doing", "is my system healthy" or "why is my laptop so slow". FRIDAY looks (read-only) at
 failed services, this boot's errors, disk, memory, load and battery (on Windows: disks, memory, uptime, battery,
 stopped automatic services and this boot's critical errors), says in plain words what is wrong and the one safest
-fix, and never runs a fix unless you ask. `friday doctor` checks FRIDAY itself. `friday-ctl check [--json]` (Windows: Settings → Health & updates, "Check my setup"; switch: `setup-check`) checks whether FRIDAY's daemon, AI, desktop/host, voice, and state folder are ready.
+fix, and never runs a fix unless you ask. `friday doctor` checks FRIDAY itself. `friday-ctl check [--json]` (Windows: Settings → Health & updates, "Check my setup"; switch: `setup-check`) checks whether FRIDAY's daemon, AI, desktop/host, voice, and state folder are ready. `friday-ctl check --pass` adds the version, the system's name and build, RAM, the GPU's make and memory, whether there is a battery and what the FRIDAY programs use in memory: counts and versions only, to paste back after a real-hardware pass (`docs/HARDWARE-PASS-2026-12-15.md`).
 
 ## The first-login tour
 
@@ -838,7 +838,7 @@ The last row, "Ask FRIDAY", is the only one that asks the AI: typing alone sends
 
 FRIDAY OS has its own keymap (Super+K lists it), Super+L locks (with face unlock
 after `friday face setup`, below), and Super+Alt+G switches game mode. `friday doctor`
-checks that everything is running; `friday report` writes a redacted bug report.
+checks that everything is running; `friday report` writes a redacted bug report (versions, hardware as counts and sizes, `friday doctor`, the daemon's state and log).
 FRIDAY OS's default look is the aperture bar: a ring at the top centre whose blades are your workspaces, over chamfered glass cards for answers and drawers. The ring's edge shows what FRIDAY is doing (listening, thinking, acting, waiting for your OK, error, private mode); `friday feature living-aperture off` leaves it showing only the workspaces. `friday shell style` lists the 14 looks and `friday shell style <name>` switches (for example `lean`); `friday theme` (`list`, `set <name>`, `apply`) carries the palette to the terminal, btop and the pickers.
 In the default aperture look, the desktop CPU and memory rings (`friday shell system-widget on`) are drawn as iris blades that open with load, shut at idle and wide open when busy (`friday feature blade-gauges off` for plain rings).
 `friday feature motion off` makes FRIDAY Shell change at once, with no sliding,

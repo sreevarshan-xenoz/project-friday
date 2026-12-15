@@ -2362,9 +2362,10 @@ friday_redact() {
 }
 
 # `friday report [file]`: a plain-text bug report — versions, session,
-# `friday doctor`, which providers are set up (names, never keys), the
-# daemon's state (no questions or answers) and its recent log — redacted,
-# written 0600 for the person to read before sharing.
+# hardware (counts and sizes, no names or ids), `friday doctor`, which
+# providers are set up (names, never keys), the daemon's state (no questions
+# or answers) and its recent log — redacted, written 0600 for the person to
+# read before sharing.
 friday_report() {
   local out="${1:-$HOME/friday-report-$(date +%Y%m%d-%H%M%S).txt}"
   local state="${XDG_STATE_HOME:-$HOME/.local/state}/friday/state.json"
@@ -2386,6 +2387,17 @@ friday_report() {
       command -v quickshell >/dev/null 2>&1 && quickshell --version 2>/dev/null | head -n1
       section "Session"
       echo "desktop: ${XDG_CURRENT_DESKTOP:-unknown}, session: ${XDG_SESSION_TYPE:-unknown}, wayland: $([ -n "${WAYLAND_DISPLAY:-}" ] && echo yes || echo no)"
+      section "Hardware (counts and versions only)"
+      friday_local_ai_detect 2>/dev/null
+      echo "battery: $(compgen -G '/sys/class/power_supply/BAT*' >/dev/null && echo present || echo none)"
+      if command -v hyprctl >/dev/null 2>&1; then
+        hyprctl monitors -j 2>/dev/null | jq -r '"displays: \(length), scale \([.[].scale] | map(tostring) | join(" "))"'
+      elif command -v niri >/dev/null 2>&1; then
+        niri msg --json outputs 2>/dev/null | jq -r '"displays: \(length), scale \([.[] | .logical.scale? // empty] | map(tostring) | join(" "))"'
+      fi
+      echo "audio: $(pactl list short sinks 2>/dev/null | wc -l) outputs, $(pactl list short sources 2>/dev/null | grep -vc '\.monitor') inputs"
+      ps -eo comm=,rss=,pcpu= 2>/dev/null | awk '$1 == "quickshell" || $1 == "Hyprland" || $1 ~ /^friday-linux-da/ {n[$1]++; m[$1]+=$2; c[$1]+=$3}
+        END {for (k in n) printf "%s: %d process, %d MB, average cpu %.1f%% since it started\n", k, n[k], m[k]/1024, c[k]}'
       section "Doctor"
       friday_doctor --quick 2>&1 || true
       section "AI providers (names only)"
