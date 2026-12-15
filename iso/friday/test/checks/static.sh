@@ -2168,6 +2168,32 @@ contains "a point ask rings the control once (switch show-me)" "$CLI_ASK" 'frida
 contains "and hands the pill its place" "$CLI_ASK" 'pill anchor "$x" "$y" "$w" "$h"'
 [[ "$CLI_ASK" == *'^-?[0-9]+$'* ]] && pass "the anchor is checked to be numbers before it reaches the shell" || fail "the anchor is passed on unchecked"
 
+echo "the song that plays, in the bar and on the pet (now-playing)"
+NPP="$REPO_ROOT/packaging/linux/shell/desktop/Pet.qml"
+NPC="$REPO_ROOT/packaging/linux/shell/bar/MediaChip.qml"
+NPM="$REPO_ROOT/packaging/linux/shell/services/Media.qml"
+NPF="$REPO_ROOT/packaging/linux/friday"
+NPR="$(grep '^now-playing|' "$NPF")"
+[[ -n "$NPR" && "$NPR" != *'Off by default.'* ]] && pass "now-playing is in the catalogue, on by default (silent, reads only the desktop's own media titles)" || fail "now-playing is missing from the catalogue or is off by default"
+contains "the quiet preset turns it off (the pet's bubble is something FRIDAY volunteers)" "$(grep '^FRIDAY_QUIET_OFF=' "$NPF")" 'now-playing'
+contains "the bar's song line is the existing media chip, behind the switch" "$(cat "$NPC")" 'visible: player !== null && Config.featureOn("now-playing")'
+contains "the song comes from the desktop's MPRIS service (no socket of riff's)" "$(cat "$NPM")" 'import Quickshell.Services.Mpris'
+contains "the pet's song is the playing player's title and artist" "$(cat "$NPP")" '[Media.player.trackTitle, Media.player.trackArtist].filter(s => s)'
+contains "a change of song is the trigger, run once after title and artist settle (no timer)" "$(cat "$NPP")" 'onSongChanged: if (pet.song !== "") Qt.callLater(pet.noteSong)'
+NPN="$(sed -n '/^  function noteSong() {/,/^  }/p' "$NPP")"
+contains "the reaction needs the switch and animations on" "$NPN" '!Config.featureOn("now-playing") || !Theme.motion'
+for q in 'pet.priv' 'Friday.privateMode' 'Friday.panicked' 'pet.away' 'pet.asleep' 'pet.egg' 'pet.hatchHold' 'pet.holding' 'pet.talking' 'pet.askShown' 'pet.cardOpen' 'pet.stageOpen' 'pet.ringShown' 'pet.whyShown' 'pet.denOpen' 'songIdle.isIdle' 'Answer.visible' 'Answer.state === "listening"'; do
+  contains "the pet stays quiet when $q" "$NPN" "$q"
+done
+contains "two minutes without input is away (the lock screen's stand-in)" "$(cat "$NPP")" 'IdleMonitor { id: songIdle; timeout: 120; enabled: Config.featureOn("now-playing") }'
+contains "at most one in five minutes" "$NPN" 'if (now - pet.lastSong < 300000) return;'
+contains "and none in the first five after the shell starts" "$(cat "$NPP")" 'property double lastSong: Date.now()'
+contains "it is a bubble (say), never spoken" "$NPN" 'pet.say("\u266a "'
+NPS="$(sed -n '/readonly property string song:/,/^  }/p' "$NPP")"
+if grep -qE 'Timer \{|repeat: *true|Process|SocketClient|execDetached' <<<"$NPS"; then fail "the song reaction polls, runs something or opens a socket"; else pass "the song reaction has no timer, process or socket"; fi
+if command -v qmllint >/dev/null 2>&1; then
+  expect "qmllint is clean on the pet and the media chip (now-playing)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$NPP" "$NPC"
+else skip "qmllint (not installed)"; fi
 echo "riff on Windows: the named-pipe client (riff-control)"
 RFR="$REPO_ROOT/services/action-runtime/src/adapters/riff.rs"
 RFC="$REPO_ROOT/services/mobile/src/bin/friday-ctl.rs"
