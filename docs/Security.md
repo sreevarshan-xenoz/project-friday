@@ -194,8 +194,10 @@ FRIDAY itself sends nothing.
 names and roles of the controls of the window in front, and only that window,
 from its accessibility tree (UI Automation on Windows): never a screenshot,
 never the values of fields, text boxes, list items or documents, and never a
-password or card field or its name (the name is only compared on this computer,
-to say "that field looks like a password"). Names are cut at 80 characters and
+password field at all (the real sources drop it before listing, so asking for
+it finds nothing and nothing is sent; a control whose name looks like a key or
+card number is only compared on this computer, to say "that field looks like a
+password or key"). Names are cut at 80 characters and
 masked first. A private window (a password manager, a private browser window, a
 bank, your own list) and `friday panic` refuse before any control is read, and
 a point ask in private mode needs a local model. `friday where` answers from
