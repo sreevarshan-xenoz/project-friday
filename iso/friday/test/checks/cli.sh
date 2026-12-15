@@ -284,9 +284,11 @@ if [[ "\$1" == budget || "\$1" == mute || "\$1" == unmute ]]; then
 fi
 if [[ "\$1" == context ]]; then
   printf 'friday-ctl-context %s\n' "\$*" >> "$LOG"
-  [ -z "\${RECEIPT:-}" ] || { printf '{"receipt":"%s"}\n' "\$RECEIPT"; sleep 1; }
-  [ -z "\${RECEIPT2:-}" ] || { printf '{"receipt":"%s"}\n' "\$RECEIPT2"; sleep 1; }
-  printf '{\n "response": "The error says E0308.\\\\nFix the type."\n}\n'; exit 0
+  # A point ask: where the control is (ANCHOR, a JSON object), in the receipt and the result.
+  anc=''; [ -z "\${ANCHOR:-}" ] || anc=", \"anchor\": \$ANCHOR"
+  [ -z "\${RECEIPT:-}" ] || { printf '{"receipt":"%s"%s}\n' "\$RECEIPT" "\$anc"; sleep 1; }
+  [ -z "\${RECEIPT2:-}" ] || { printf '{"receipt":"%s"%s}\n' "\$RECEIPT2" "\$anc"; sleep 1; }
+  printf '{\n "response": "The error says E0308.\\\\nFix the type."%s\n}\n' "\$anc"; exit 0
 fi
 if [[ "\$*" == *"--confirm"* ]]; then
   printf 'friday-ctl-confirm %s\n' "\$*" >> "$LOG"
@@ -3099,6 +3101,7 @@ if grep -q "^friday-ctl '" "$LOG"; then fail "a found control still asked the AI
 if grep -q "friday-ctl-pick\|should they click first" "$LOG"; then fail "the script still asks the model itself"; else pass "the script never asks the model itself: the daemon's gates do"; fi
 : >"$LOG"; SHOW_REPLY='{"found":true,"id":"c2","name":"Appearance","reason":"it holds the theme","bounds":{"x":30,"y":200,"width":180,"height":40}}' bash "$F" ask "where is dark mode"; sleep 0.3
 contains "a meaning question is the daemon's too: its pick is ringed" "$(cat "$LOG")" "ipc call -- ring point 30 200 180 40 Here: Appearance"
+contains "the ring carries the reason too" "$(cat "$LOG")" "ipc call -- ring point 30 200 180 40 Here: Appearance it holds the theme"
 : >"$LOG"; bash "$F" ask "where is the eiffel tower"; sleep 0.3
 if grep -q "ring show" "$LOG"; then fail "drew a ring for a question about the world"; else pass "an app FRIDAY can't see: no ring"; fi
 contains "and the question is answered in words" "$(cat "$LOG")" "friday-ctl where\\ is\\ the\\ eiffel\\ tower"
@@ -3112,6 +3115,24 @@ bash "$F" feature show-me off >/dev/null
 contains "with show-me off, friday where says so" "$out" "turned off"
 if grep -q "friday-ctl-where" "$LOG"; then fail "asked the daemon with show-me off"; else pass "and asks nothing"; fi
 bash "$F" feature show-me on >/dev/null
+# A point ask: the daemon says where the control is; the control is ringed once
+# and the pill is told before the receipt and again before the answer.
+: >"$LOG"; RECEIPT="Settings · the control you pointed at, 120 chars" ANCHOR='{"x":400,"y":300,"width":80,"height":24}' PICK="what does this do" bash "$F" ask --point; sleep 0.3
+contains "a point ask rings the control it was about" "$(cat "$LOG")" "ipc call -- ring point 400 300 80 24  "
+[[ "$(grep -c 'ring point' "$LOG")" == 1 ]] && pass "and rings it once" || fail "the control was ringed $(grep -c 'ring point' "$LOG") times"
+contains "the pill is told where it is" "$(cat "$LOG")" "ipc call -- answer anchor 400 300 80 24"
+first=$(grep -n 'answer anchor' "$LOG" | head -n 1 | cut -d: -f1); rec=$(grep -n 'answer receipt' "$LOG" | head -n 1 | cut -d: -f1); pres=$(grep -n 'answer present' "$LOG" | head -n 1 | cut -d: -f1)
+[[ -n "$first" && -n "$rec" && -n "$pres" && "$first" -lt "$rec" && "$rec" -lt "$pres" ]] && pass "before the receipt, and the answer follows" || fail "the pill's anchor is out of order (anchor $first, receipt $rec, present $pres)"
+[[ "$(grep -c 'answer anchor' "$LOG")" == 2 ]] && pass "once for the receipt and once for the answer (an anchor serves one only)" || fail "unexpected number of anchors: $(grep -c 'answer anchor' "$LOG")"
+: >"$LOG"; RECEIPT="Settings · the control you pointed at, 120 chars" PICK="what does this do" bash "$F" ask --point; sleep 0.3
+if grep -qE 'ring point|answer anchor' "$LOG"; then fail "a point ask with no place rang or anchored"; else pass "no place known: no ring, no anchor, the pill stays where it is"; fi
+bash "$F" feature show-me off >/dev/null
+: >"$LOG"; RECEIPT="Settings · the control you pointed at, 120 chars" ANCHOR='{"x":400,"y":300,"width":80,"height":24}' PICK="what does this do" bash "$F" ask --point; sleep 0.3
+if grep -q 'ring point' "$LOG"; then fail "rang with show-me off"; else pass "show-me off: no ring"; fi
+contains "but the answer still sits by the control" "$(cat "$LOG")" "answer anchor 400 300 80 24"
+bash "$F" feature show-me on >/dev/null
+: >"$LOG"; ANCHOR='{"x":"a;b","y":300,"width":80,"height":24}' PICK="what does this do" bash "$F" ask --point; sleep 0.3
+if grep -qE 'ring point|answer anchor' "$LOG"; then fail "a place that is not numbers was passed on"; else pass "a place that is not numbers is dropped"; fi
 # A FRIDAY Shell slow to reply (4 s) still gets the answer in its centre pill,
 # never a notification on the right instead.
 printf '#!/bin/bash\n[[ "$*" == *"call -- answer"* ]] && sleep 4\necho "quickshell $*" >>"%s"\n' "$LOG" >"$S/quickshell"

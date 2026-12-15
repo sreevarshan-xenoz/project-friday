@@ -15,17 +15,35 @@ import qs.link
 // follow-up, open the full answer, ask again. It springs a little as it grows
 // and settles quickly as it shrinks. Esc, the close button or a quiet minute
 // (unless the pointer is on it) puts it away.
+// A point ask (`friday ask --point`) gives the answer an anchor, the control
+// it was about: the pill then sits next to that control (below it, above it
+// when there is no room), on the screen that holds it. Without an anchor it
+// is under the bar as always.
 PanelWindow {
   id: win
 
   required property ShellScreen modelData
   screen: modelData
-  visible: (Answer.visible || card.height > 1) && Shell.focusedScreen() === modelData.name
+  // The control a point ask was about, in this screen's own coordinates, and
+  // whether it is on this screen. With an anchor the window covers the screen
+  // (only the card takes input: see the mask) so the card can sit anywhere on it.
+  readonly property bool anchored: Answer.anchored
+  readonly property real ax: Answer.anchorRect.x - modelData.x
+  readonly property real ay: Answer.anchorRect.y - modelData.y
+  readonly property bool anchorHere: anchored && ax + Answer.anchorRect.width > 0 && ay + Answer.anchorRect.height > 0
+                                     && ax < modelData.width && ay < modelData.height
+  readonly property bool onThisScreen: anchored ? anchorHere : Shell.focusedScreen() === modelData.name
+  visible: (Answer.visible || card.height > 1) && onThisScreen
 
-  anchors { top: !Theme.barAtBottom; bottom: Theme.barAtBottom }
+  anchors {
+    top: anchored || !Theme.barAtBottom
+    bottom: anchored || Theme.barAtBottom
+    left: anchored
+    right: anchored
+  }
   margins {
-    top: Theme.barAtBottom ? 0 : Theme.barReach + Theme.gap
-    bottom: Theme.barAtBottom ? Theme.barReach + Theme.gap : 0
+    top: anchored || Theme.barAtBottom ? 0 : Theme.barReach + Theme.gap
+    bottom: anchored || !Theme.barAtBottom ? 0 : Theme.barReach + Theme.gap
   }
   implicitWidth: Math.min(Theme.px(720), modelData.width)
   implicitHeight: Math.round(modelData.height * 0.7)
@@ -68,8 +86,16 @@ PanelWindow {
     id: card
     width: Theme.px(300)
     height: 0
-    anchors.horizontalCenter: parent.horizontalCenter
-    y: Theme.barAtBottom ? parent.height - height : 0
+    // Centred under the bar; with an anchor, centred on the control (kept on
+    // the screen), below it, or above when the card would run off the bottom.
+    x: win.anchored
+       ? Math.max(Theme.px(6), Math.min(win.ax + Answer.anchorRect.width / 2 - width / 2, parent.width - width - Theme.px(6)))
+       : (parent.width - width) / 2
+    readonly property bool above: win.anchored
+      && win.ay + Answer.anchorRect.height + Theme.px(10) + win.targetH > parent.height - Theme.px(6)
+    y: win.anchored
+       ? Math.max(Theme.px(6), above ? win.ay - Theme.px(10) - height : win.ay + Answer.anchorRect.height + Theme.px(10))
+       : (Theme.barAtBottom ? parent.height - height : 0)
     radius: Theme.sharp ? 3 : Math.min(Theme.radius + 6, height / 2)
     // Aperture: the panel is a ChamferShape; this only gives it its size.
     color: Theme.chamfer > 0 ? "transparent" : Theme.glass

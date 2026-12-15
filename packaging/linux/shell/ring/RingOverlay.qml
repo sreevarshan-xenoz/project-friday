@@ -1,13 +1,17 @@
 import QtQuick
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Wayland
 import qs.common
 import qs.components
 import qs.services
 import qs.link
 
-// The "Show me" ring (services/Ring.qml) on this screen, if the spot is on
-// it. The whole layer lets clicks through: the ring only points.
+// The "Show me" ring (link/Ring.qml) on this screen, if the spot is on it,
+// with its label and the one-line reason. The whole layer lets clicks through
+// (the mask is empty): the ring only points, so it goes away by the timer in
+// Ring, by a new ring, private mode, `friday panic`, or another window taking
+// the focus (the compositor's own event, below).
 PanelWindow {
   id: overlay
 
@@ -27,6 +31,12 @@ PanelWindow {
   WlrLayershell.namespace: "friday-ring"
   WlrLayershell.layer: WlrLayer.Overlay
   mask: Region {}
+
+  // The focused window changed: Ring decides whether that puts the ring away.
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) { if (event.name === "activewindowv2") Ring.focusChanged(); }
+  }
 
   Rectangle {
     id: ring
@@ -51,13 +61,18 @@ PanelWindow {
     }
   }
 
-  // The label sits under the ring (above it near the bottom edge).
+  // The label and the reason sit under the ring, label first (above it, the
+  // reason first, near the bottom edge).
+  readonly property real stack: (Ring.label !== "" ? labelBox.height + 6 : 0)
+                                + (Ring.reason !== "" ? reasonBox.height + 6 : 0)
+  readonly property bool above: ring.y + ring.height + stack + 8 > overlay.height
+
   Rectangle {
+    id: labelBox
     visible: Ring.label !== ""
     opacity: ring.opacity
-    readonly property bool above: ring.y + ring.height + height + 8 > overlay.height
     x: Math.max(4, Math.min(ring.x, overlay.width - width - 4))
-    y: above ? ring.y - height - 8 : ring.y + ring.height + 8
+    y: overlay.above ? ring.y - height - 8 : ring.y + ring.height + 8
     width: text.implicitWidth + 20
     height: text.implicitHeight + 10
     radius: Theme.round(height)
@@ -68,6 +83,29 @@ PanelWindow {
       id: text
       anchors.centerIn: parent
       text: Ring.label
+    }
+  }
+
+  // Why this control, in one line.
+  Rectangle {
+    id: reasonBox
+    visible: Ring.reason !== ""
+    opacity: ring.opacity
+    readonly property real taken: Ring.label !== "" ? labelBox.height + 6 : 0
+    x: Math.max(4, Math.min(ring.x, overlay.width - width - 4))
+    y: overlay.above ? ring.y - taken - height - 8 : ring.y + ring.height + 8 + taken
+    width: Math.min(reasonText.implicitWidth + 20, overlay.width - 8)
+    height: reasonText.implicitHeight + 10
+    radius: Theme.round(height)
+    color: Theme.glass
+    border.width: 1
+    border.color: Theme.glassEdge
+    Label {
+      id: reasonText
+      anchors.centerIn: parent
+      width: parent.width - 20
+      maximumLineCount: 1
+      text: Ring.reason
     }
   }
 }
