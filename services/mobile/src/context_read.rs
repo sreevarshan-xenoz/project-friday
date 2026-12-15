@@ -43,7 +43,7 @@ use tokio::sync::broadcast::Sender as BroadcastSender;
 
 use crate::protocol::ServerMessage;
 use crate::shell_state::{self, ContextReadRecord, ShellState};
-use crate::show_me::{self, Bounds, Reply};
+use crate::show_me::{self, Bounds, PointAt, Pointed, Reply};
 use crate::transport::Command;
 
 /// The real reasoning-provider boundary. `send` is the **only** way a captured
@@ -669,6 +669,9 @@ where
     /// The window text the last screen ask sent (in memory only), so the next
     /// "what changed?" about that app sends just the changed lines.
     last_seen: std::sync::Arc<std::sync::Mutex<Option<LastSeen>>>,
+    /// Where the control the last point ask was about is on the screen, for
+    /// the shell to ring it and put the answer next to it (`None`: unknown).
+    anchor: std::sync::Arc<std::sync::Mutex<Option<Bounds>>>,
 }
 
 #[derive(Clone)]
@@ -766,7 +769,14 @@ where
             controls: None,
             text_route: true,
             last_seen: Default::default(),
+            anchor: Default::default(),
         }
+    }
+
+    /// Where the control the last point ask was about is on the screen, when
+    /// the source of the window's tree could say.
+    pub fn anchor(&self) -> Option<Bounds> {
+        *self.anchor.lock().unwrap()
     }
 
     /// Screen text off: the window's words never go to a model; they are
@@ -877,6 +887,7 @@ where
         progress: &(dyn for<'s> Fn(&'s str) + Send + Sync),
         receipt: &(dyn Fn(String) + Send + Sync),
     ) -> Result<(String, ScreenSent), ContextReadError> {
+        *self.anchor.lock().unwrap() = None;
         // Check authorization BEFORE capturing the screen — with no consent,
         // nothing is captured at all.
         {
@@ -918,7 +929,7 @@ where
 
         // A click instead of a drag: the control under it, as text, and
         // nothing else of the screen.
-        if let (Some(r), Some(source)) = (region, self.text.as_ref()) {
+        if let Some(r) = region.filter(|_| self.text.is_some() || self.controls.is_some()) {
             // Even with `picture`: a few pixels say nothing, the control's
             // text does.
             if r.width <= POINT_SIZE && r.height <= POINT_SIZE && crate::features::on("point-ask") {
@@ -949,12 +960,34 @@ where
                     if let Some(w) = geometry {
                         points.push((cx - w.x as i64, cy - w.y as i64));
                     }
-                    let Some(control) = source.control_at(&class, &title, &points).await else {
-                        // A picture of a few pixels says nothing: no send.
-                        self.revoke();
-                        return Err(ContextReadError::Capture(
-                            "couldn't tell which control is there; drag out an area instead".into(),
-                        ));
+                    // The accessibility bus first (it says where the control
+                    // is); the bundled agent-desktop tree when it has nothing.
+                    let mut found = match &self.controls {
+                        Some(c) => c.control_at(cx, cy).await,
+                        None => PointAt::Nothing,
+                    };
+                    if let (PointAt::Nothing, Some(source)) = (&found, &self.text) {
+                        if let Some(text) = source.control_at(&class, &title, &points).await {
+                            found = PointAt::Found(Pointed { text, bounds: None });
+                        }
+                    }
+                    let control = match found {
+                        PointAt::Found(p) => {
+                            *self.anchor.lock().unwrap() = p.bounds;
+                            p.text
+                        }
+                        PointAt::Secret => {
+                            self.revoke();
+                            return Err(secret_on_screen());
+                        }
+                        PointAt::Nothing => {
+                            // A picture of a few pixels says nothing: no send.
+                            self.revoke();
+                            return Err(ContextReadError::Capture(
+                                "couldn't tell which control is there; drag out an area instead"
+                                    .into(),
+                            ));
+                        }
                     };
                     if shows_secret(&control) {
                         self.revoke();
@@ -1770,13 +1803,20 @@ where
             }
             let receipt_out = result_out.clone();
             let receipt_id = task_cmd_id.clone();
+            let receipt_reader = reader.clone();
             let receipt = move |sent: String| {
                 if !crate::features::on("capture-receipt") {
                     return;
                 }
+                let mut payload = serde_json::json!({ "id": receipt_id, "receipt": sent });
+                // A point ask knows where the control is before the first
+                // word: the shell can ring it and anchor the pill at once.
+                if let Some(a) = receipt_reader.anchor() {
+                    payload["anchor"] = serde_json::json!(a);
+                }
                 let _ = receipt_out.send(ServerMessage::Event {
                     topic: "context.progress".to_string(),
-                    payload: serde_json::json!({ "id": receipt_id, "receipt": sent }),
+                    payload,
                 });
             };
             let (ok, result) = if let Some(query) = where_query.as_deref() {
@@ -1814,10 +1854,13 @@ where
                                 ))
                                 .await;
                         }
-                        (
-                            true,
-                            serde_json::json!({ "response": response, "used": [route.used()] }),
-                        )
+                        let mut result =
+                            serde_json::json!({ "response": response, "used": [route.used()] });
+                        // Where the control a point ask was about is, when known.
+                        if let Some(a) = reader.anchor() {
+                            result["anchor"] = serde_json::json!(a);
+                        }
+                        (true, result)
                     }
                     Err(e) => {
                         tracing::warn!("[context.read] {e}");
@@ -2350,6 +2393,7 @@ mod tests {
             controls: None,
             text_route: true,
             last_seen: Default::default(),
+            anchor: Default::default(),
         };
         let second_err = working_reader.read().await.unwrap_err();
         assert!(matches!(second_err, ContextReadError::NotAuthorized { .. }));
@@ -3332,6 +3376,165 @@ mod tests {
             payload.contains("button: Deploy") && !payload.contains("SCREEN_CAPTURE"),
             "{payload}"
         );
+    }
+
+    /// A control source that only hit-tests.
+    struct PointControls(PointAt);
+
+    #[async_trait]
+    impl ControlSource for PointControls {
+        async fn controls(&self) -> Option<Vec<Control>> {
+            None
+        }
+        async fn locate(&self, _: &Control) -> Result<Bounds, String> {
+            Err("unused".into())
+        }
+        async fn control_at(&self, x: i64, y: i64) -> PointAt {
+            // The click's centre, in screen pixels.
+            assert_eq!((x, y), (109, 109));
+            self.0.clone()
+        }
+    }
+
+    const DEPLOY: Bounds = Bounds {
+        x: 90,
+        y: 95,
+        width: 70,
+        height: 28,
+    };
+
+    fn deploy() -> PointAt {
+        PointAt::Found(Pointed {
+            text: "Pointed at: Button: Deploy\nInside: ToolBar: Main".into(),
+            bounds: Some(DEPLOY),
+        })
+    }
+
+    async fn point_ask<C: friday_context_collector::CommandRunner, S: ProviderSeam + Clone>(
+        reader: &ScreenReader<C, S>,
+    ) -> Result<(String, ScreenSent), ContextReadError> {
+        reader.consent();
+        reader
+            .ask_routed(
+                Some("what does this do?"),
+                Some(ScreenRegion::new(105, 105, 8, 8)),
+                &|_| {},
+                &|_| {},
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_point_ask_keeps_where_the_control_is_and_a_later_ask_forgets_it() {
+        let seam = RecordingSeam::default();
+        let reader = ScreenReader::new(collector_with_window(), seam.clone(), "fabric")
+            .with_controls(Arc::new(PointControls(deploy())));
+        assert_eq!(reader.anchor(), None);
+        let (_, sent) = point_ask(&reader).await.unwrap();
+        assert_eq!(sent, ScreenSent::Text { cut: false });
+        assert_eq!(reader.anchor(), Some(DEPLOY));
+        let payload = seam.last().unwrap();
+        assert!(
+            payload.contains("Button: Deploy") && !payload.contains("SCREEN_CAPTURE"),
+            "{payload}"
+        );
+        // An ask that is not about a point (no region) clears it.
+        reader.consent();
+        let _ = reader.ask_routed(Some("hi"), None, &|_| {}, &|_| {}).await;
+        assert_eq!(reader.anchor(), None);
+    }
+
+    #[tokio::test]
+    async fn without_a_place_there_is_no_anchor() {
+        // The agent-desktop tree reads the control but can't say where it is.
+        let reader = ScreenReader::new(collector_with_window(), RecordingSeam::default(), "fabric")
+            .with_controls(Arc::new(PointControls(PointAt::Nothing)))
+            .with_text(Arc::new(PointText));
+        point_ask(&reader).await.unwrap();
+        assert_eq!(reader.anchor(), None);
+        // A source that found it but not where.
+        let found = PointAt::Found(Pointed {
+            text: "Pointed at: Button: Deploy".into(),
+            bounds: None,
+        });
+        let reader = ScreenReader::new(collector_with_window(), RecordingSeam::default(), "fabric")
+            .with_controls(Arc::new(PointControls(found)));
+        point_ask(&reader).await.unwrap();
+        assert_eq!(reader.anchor(), None);
+    }
+
+    #[tokio::test]
+    async fn a_password_field_is_not_swapped_for_the_other_source() {
+        let seam = RecordingSeam::default();
+        let reader = ScreenReader::new(collector_with_window(), seam.clone(), "fabric")
+            .with_controls(Arc::new(PointControls(PointAt::Secret)))
+            // Would read "Deploy" at that point: must not be asked.
+            .with_text(Arc::new(PointText));
+        let err = point_ask(&reader).await.unwrap_err();
+        assert!(
+            matches!(err, ContextReadError::EgressBlocked { .. }),
+            "{err:?}"
+        );
+        assert!(seam.last().is_none(), "nothing was sent");
+        assert_eq!(reader.anchor(), None);
+        assert!(!reader.is_consented());
+    }
+
+    #[tokio::test]
+    async fn the_result_of_a_point_ask_carries_the_anchor_only_when_known() {
+        for (control, anchor) in [
+            (
+                deploy(),
+                Some(serde_json::json!({ "x": 90, "y": 95, "width": 70, "height": 28 })),
+            ),
+            (
+                PointAt::Found(Pointed {
+                    text: "Pointed at: Button: Deploy".into(),
+                    bounds: None,
+                }),
+                None,
+            ),
+        ] {
+            let reader = Arc::new(
+                ScreenReader::new(collector_with_window(), RecordingSeam::default(), "fabric")
+                    .with_controls(Arc::new(PointControls(control))),
+            );
+            let manager = ScreenAskManager::new(reader);
+            let (tx, mut rx) = tokio::sync::broadcast::channel(32);
+            let state_path =
+                std::env::temp_dir().join(format!("state-{}.json", uuid::Uuid::new_v4()));
+            let state = Arc::new(tokio::sync::Mutex::new(ShellState::starting("tok".into())));
+            let cmd = Command {
+                session_id: "s1".into(),
+                id: "point".into(),
+                method: crate::commands::method::CONTEXT_READ.into(),
+                params: serde_json::json!({
+                    "consent": true,
+                    "question": "what does this do?",
+                    "region": { "x": 105, "y": 105, "w": 8, "h": 8 },
+                }),
+            };
+            manager
+                .try_start(&cmd, tx, state, state_path.clone())
+                .await
+                .unwrap();
+            while let Ok(msg) = rx.recv().await {
+                match msg {
+                    // A receipt, when the switch is on, says it too.
+                    ServerMessage::Event { payload, .. } if payload.get("receipt").is_some() => {
+                        assert_eq!(payload.get("anchor").cloned(), anchor);
+                    }
+                    ServerMessage::CommandResult { ok, result, .. } => {
+                        assert!(ok, "{result}");
+                        assert_eq!(result.get("anchor").cloned(), anchor, "{result}");
+                        assert!(result["response"].is_string());
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let _ = std::fs::remove_file(&state_path);
+        }
     }
 
     #[test]
