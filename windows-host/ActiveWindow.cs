@@ -45,12 +45,10 @@ public static class ActiveWindow
         try
         {
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            var h = GetForegroundWindow();
-            if (h == IntPtr.Zero || IsIconic(h))
+            var h = Foreground();
+            if (h == IntPtr.Zero)
                 return 1;
             var cls = Text(h, GetClassName);
-            if (Shell.Contains(cls))
-                return 1;
 
             // The visible frame (without the drop shadow GetWindowRect includes).
             if (DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, out var r, Marshal.SizeOf<RECT>()) != 0
@@ -83,6 +81,23 @@ public static class ActiveWindow
             return 1;
         }
     }
+
+    /// <summary>
+    /// The window in front, or zero when there is none to speak of (the desktop,
+    /// a taskbar, a minimized window): what every read of "the window" starts from.
+    /// </summary>
+    internal static IntPtr Foreground()
+    {
+        var h = GetForegroundWindow();
+        if (h == IntPtr.Zero || IsIconic(h) || Shell.Contains(Text(h, GetClassName)))
+            return IntPtr.Zero;
+        return h;
+    }
+
+    /// <summary>The app of a window as the daemon names it: its process, a Store app's own, else the class.</summary>
+    internal static string AppName(IntPtr h) => ProcessName(h) ?? Text(h, GetClassName);
+
+    internal static string TitleOf(IntPtr h) => Text(h, GetWindowText);
 
     private static string? ProcessName(IntPtr h)
     {
