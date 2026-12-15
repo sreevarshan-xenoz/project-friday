@@ -459,8 +459,19 @@ contains "Shell's cooldown is five minutes" "$(cat "$PETQ")" 'if (now - pet.last
 contains "and so is the Windows one" "$(cat "$PRE")" 'Cooldown = TimeSpan.FromMinutes(5)'
 contains "Shell hops (happy) on the charger and stirs (idle) when unplugged" "$(cat "$PETQ")" 'pet.react(UPower.onBattery ? "idle" : "happy")'
 contains "Windows: unplugged is a stir, plugged in a hop" "$(cat "$PRE")" 'return now == true ? PetReaction.Stir : PetReaction.Hop;'
-contains "Shell stirs when the network drops, and does nothing when it comes back" "$(cat "$PETQ")" 'if (!Network.connected) pet.react("idle")'
-contains "Windows: only a drop reacts" "$(cat "$PRE")" 'before && !now ? PetReaction.Stir : PetReaction.None'
+contains "Shell stirs when the network drops" "$(cat "$PETQ")" 'else { if (pet.lives && Config.featureOn("pet-reactions")) pet.droppedAt = Date.now(); pet.react("idle"); }'
+contains "Shell hops when the network comes back (reactBack)" "$(cat "$PETQ")" 'if (Network.connected) pet.reactBack();'
+RB="$(sed -n '/function reactBack()/,/^  }/p' "$PETQ")"
+contains "the return hops (happy), only after a drop it saw" "$RB" 'if (pet.droppedAt === 0 || now - pet.droppedAt < 3000) return;'
+contains "the return has its own five-minute stamp (lastReactBack), apart from the shared one" "$RB" 'if (now - pet.lastReactBack < 300000) return;'
+if grep -qE 'pet\.lastReact([^B]|$)' <<<"$RB"; then fail "the return touches the shared lastReact"; else pass "the return neither reads nor writes the shared cooldown"; fi
+if grep -qE 'Timer|Qt\.callLater|setTimeout' <<<"$RB"; then fail "the return adds a timer"; else pass "the return adds no timer (events only)"; fi
+contains "the return plays the happy hop and spends the remembered drop" "$RB" 'pet.move = "happy";'
+contains "the return keeps every quiet rule of react()" "$RB" 'if (!pet.lives || !Config.featureOn("pet-reactions") || pet.egg || pet.hatchHold || pet.move !== "" || pet.away || pet.priv) return;'
+contains "Windows: only a drop is a stir, a return is its own rule" "$(cat "$PRE")" 'before && !now ? PetReaction.Stir : PetReaction.None'
+contains "Windows: the return has its own stamp and a three-second flap rule" "$(cat "$PRE")" 'now - dropped < Flap || !switchOn || !may || now - _lastBack < PetReactions.Cooldown'
+contains "Windows: the host notes a drop and reacts to a return" "$(sed -n '/private void OnNetwork/,/^    }/p' "$PH")" 'ReactBack();'
+contains "Windows: starting to listen forgets any drop (starting online is no return)" "$(sed -n '/private void ListenMachine/,/^    }/p' "$PH")" '_reactor.Forget();'
 contains "a reaction plays the happy sheet for a hop and the idle sheet for a stir" "$(cat "$PRE")" 'r == PetReaction.Hop ? PetMove.Happy : PetMove.Idle'
 contains "the charger is read from Windows' own event" "$(sed -n '/private void ListenMachine/,/^    }/p' "$PH")" 'SystemEvents.PowerModeChanged += OnPower;'
 contains "the network is read from Windows' own event" "$(sed -n '/private void ListenMachine/,/^    }/p' "$PH")" 'NetworkChange.NetworkAvailabilityChanged += OnNetwork;'
@@ -468,9 +479,11 @@ contains "both are let go again" "$(sed -n '/private void ListenMachine/,/^    }
 contains "the events are listened to only while the pet and its switch are on (the tick's Apply)" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'ListenMachine(PetReactions.IsOn(env));'
 contains "closing the pet stops listening" "$(sed -n '/    private void Close()/,/^    }/p' "$PH")" 'ListenMachine(false);'
 contains "a battery level changing is not a reaction (only the charger's own change)" "$(sed -n '/private void OnPower/,/^    }/p' "$PH")" 'if (e.Mode != PowerModes.StatusChange)'
-contains "a reaction is taken through the rules and the cooldown, in one place" "$(sed -n '/private void React(PetReaction reaction)/,/^    }/p' "$PH")" 'if (_reactor.Take(reaction, PetReactions.IsOn(env), may, DateTime.UtcNow)'
+contains "a reaction is taken through the rules and the cooldown, in one place" "$(sed -n '/private void React(PetReaction reaction)/,/^    }/p' "$PH")" 'if (_reactor.Take(reaction, on, may, DateTime.UtcNow)'
 contains "the rules are the pet's own calm (private mode, panic, full screen, locked, sent away, a card, listening, dragging) and more" "$(cat "$PRE")" 'PetLiving.Calm(s, cardOpen, listening, dragging) && !holding && !privatePose && !busy && !egg && motion'
-contains "the host asks them with the open cards, the hold, the drag, the held approval, the private pose and what is playing" "$(sed -n '/private void React(PetReaction reaction)/,/^    }/p' "$PH")" 'PetReactions.May(around, CardOpen, _hold.Active, _window.Dragging, _holding, _privPose, busy, _life.Egg, motion)'
+contains "the host asks them with the open cards, the hold, the drag, the held approval, the private pose and what is playing" "$(sed -n '/private (bool On, bool May, bool Motion) Reactable()/,/^    }/p' "$PH")" 'PetReactions.May(around, CardOpen, _hold.Active, _window!.Dragging, _holding, _privPose, busy, _life.Egg, motion)'
+contains "a return is taken through its own rules in one place and draws through Apply" "$(sed -n '/private void ReactBack()/,/^    }/p' "$PH")" 'if (_reactor.TakeBack(on, may, DateTime.UtcNow) && _life.React(PetReaction.Hop, motion))'
+contains "FRIDAY Material's pet hops on the return too" "$(cat "$REPO_ROOT/packaging/linux/material/quickshell/modules/friday/FridayPet.qml")" 'if (Network.wifi || Network.ethernet) pet.reactBack();'
 contains "a reaction that plays draws through the tick's Apply" "$(sed -n '/private void React(PetReaction reaction)/,/^    }/p' "$PH")" 'Apply();'
 contains "a reaction in the plain window is drawn by SetLook, and ends back at the pose" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'a reaction is playing, once'
 contains "a move that plays out reaches the host for every pet" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" '_window.MoveEnded += MoveEnded;'
@@ -2184,5 +2197,81 @@ contains "an answer with an anchor goes beside the control" "$(sed -n '/private 
 for shot in 'SaveRing(folder, "ring", atTop: false)' 'SaveRing(folder, "ring-label-below", atTop: true)' 'SaveAnchored(folder, "answer-anchored")'; do
   contains "the ring and the anchored answer are in --screenshots ($shot)" "$(cat "$WT/Screenshots.cs")" "$shot"
 done
+echo "the riff queue by voice and ask (riff-control)"
+MQA="$REPO_ROOT/services/goal-execution/src/music_ask.rs"
+MQR="$REPO_ROOT/services/action-runtime/src/adapters/riff.rs"
+MQM="$REPO_ROOT/services/mobile/src/music.rs"
+MQE="$(sed -n '/^fn queue_edit/,/^}/p' "$MQA")"
+contains "remove needs \"from the queue\"" "$MQE" '"from the queue", "from my queue", "from queue"'
+contains "move needs \"to the top|front of the queue\"" "$MQE" '["of the queue", "of my queue"]'
+contains "clear is only the whole phrase" "$MQE" '"clear the queue",'
+if grep -qE 'strip_prefix\("clear' <<<"$MQE"; then fail "clear takes more words than the exact phrase"; else pass "clear never takes a prefix match"; fi
+contains "this, it and the next song name no title" "$(cat "$MQA")" 'let pronoun = matches!(rest, "this" | "that" | "these" | "those" | "them" | "one");'
+contains "skip to a time or a part of the song is not a title" "$(cat "$MQA")" 'const SEEK_WORDS'
+contains "only one queue match is acted on (the rest is asked which)" "$(cat "$MQR")" 'More than one song in the queue matches'
+contains "an exact title wins over longer ones, never a coin toss between equals" "$(sed -n '/^pub fn find_in_queue/,/^}/p' "$MQR")" '_ => Found::Many(hits),'
+contains "clear tries riff's own clear first and falls back only for a short queue" "$(cat "$MQR")" 'const MAX_ONE_BY_ONE: usize = 10;'
+contains "every answer says what was done" "$(cat "$MQR")" '"Removed {} from the queue."'
+contains "a searched song put next is an online search (private mode refuses it)" "$(cat "$MQM")" 'Cmd::Play(_) | Cmd::Queue(_) | Cmd::QueueNext(_) => true,'
+contains "looking at and editing the queue are not (they work in private mode)" "$(sed -n '/let online = match cmd/,/};/p' "$MQM")" 'Cmd::Pick(_) | Cmd::PickNext(_)'
+contains "the CLI lists the queue with no words" "$(sed -n '/^pub fn queue_words/,/^}/p' "$MQM")" 'None | Some("list" | "show") => Some(Cmd::QueueList),'
+echo "the song that plays, in the bar and on the pet (now-playing)"
+NPP="$REPO_ROOT/packaging/linux/shell/desktop/Pet.qml"
+NPC="$REPO_ROOT/packaging/linux/shell/bar/MediaChip.qml"
+NPM="$REPO_ROOT/packaging/linux/shell/services/Media.qml"
+NPF="$REPO_ROOT/packaging/linux/friday"
+NPR="$(grep '^now-playing|' "$NPF")"
+[[ -n "$NPR" && "$NPR" != *'Off by default.'* ]] && pass "now-playing is in the catalogue, on by default (silent, reads only the desktop's own media titles)" || fail "now-playing is missing from the catalogue or is off by default"
+contains "the quiet preset turns it off (the pet's bubble is something FRIDAY volunteers)" "$(grep '^FRIDAY_QUIET_OFF=' "$NPF")" 'now-playing'
+contains "the bar's song line is the existing media chip, behind the switch" "$(cat "$NPC")" 'visible: player !== null && Config.featureOn("now-playing")'
+contains "the song comes from the desktop's MPRIS service (no socket of riff's)" "$(cat "$NPM")" 'import Quickshell.Services.Mpris'
+contains "the pet's song is the playing player's title and artist" "$(cat "$NPP")" '[Media.player.trackTitle, Media.player.trackArtist].filter(s => s)'
+contains "a change of song is the trigger, run once after title and artist settle (no timer)" "$(cat "$NPP")" 'onSongChanged: if (pet.song !== "") Qt.callLater(pet.noteSong)'
+NPN="$(sed -n '/^  function noteSong() {/,/^  }/p' "$NPP")"
+contains "the reaction needs the switch and animations on" "$NPN" '!Config.featureOn("now-playing") || !Theme.motion'
+for q in 'pet.priv' 'Friday.privateMode' 'Friday.panicked' 'pet.away' 'pet.asleep' 'pet.egg' 'pet.hatchHold' 'pet.holding' 'pet.talking' 'pet.askShown' 'pet.cardOpen' 'pet.stageOpen' 'pet.ringShown' 'pet.whyShown' 'pet.denOpen' 'songIdle.isIdle' 'Answer.visible' 'Answer.state === "listening"'; do
+  contains "the pet stays quiet when $q" "$NPN" "$q"
+done
+contains "two minutes without input is away (the lock screen's stand-in)" "$(cat "$NPP")" 'IdleMonitor { id: songIdle; timeout: 120; enabled: Config.featureOn("now-playing") }'
+contains "at most one in five minutes" "$NPN" 'if (now - pet.lastSong < 300000) return;'
+contains "and none in the first five after the shell starts" "$(cat "$NPP")" 'property double lastSong: Date.now()'
+contains "it is a bubble (say), never spoken" "$NPN" 'pet.say("\u266a "'
+NPS="$(sed -n '/readonly property string song:/,/^  }/p' "$NPP")"
+if grep -qE 'Timer \{|repeat: *true|Process|SocketClient|execDetached' <<<"$NPS"; then fail "the song reaction polls, runs something or opens a socket"; else pass "the song reaction has no timer, process or socket"; fi
+if command -v qmllint >/dev/null 2>&1; then
+  expect "qmllint is clean on the pet and the media chip (now-playing)" qmllint -I /usr/lib/qt6/qml -I "$REPO_ROOT/packaging/linux/shell" "$NPP" "$NPC"
+else skip "qmllint (not installed)"; fi
+echo "riff on Windows: the named-pipe client (riff-control)"
+RFR="$REPO_ROOT/services/action-runtime/src/adapters/riff.rs"
+RFC="$REPO_ROOT/services/mobile/src/bin/friday-ctl.rs"
+contains "Windows connects through tokio's named-pipe client" "$(cat "$RFR")" 'tokio::net::windows::named_pipe::ClientOptions::new().open(path)'
+contains "the pipe is riff's own name, \\.\pipe\riff, unless RIFF_PIPE names another" "$(cat "$RFR")" 'None => format!("{PREFIX}riff")'
+contains "RIFF_PIPE is read on Windows" "$(cat "$RFR")" 'std::env::var("RIFF_PIPE")'
+RFX="$(sed -n '/^async fn exchange</,/^}/p' "$RFR")"
+RFL="$(sed -n '/^fn request_line/,/^}/p;/^fn parse_reply/,/^}/p;/^fn connect_error/,/^}/p' "$RFR")"
+if grep -q 'cfg(' <<<"$RFX$RFL"; then fail "the shared request and reply layer has platform code in it"; else pass "the request line, the reply read and riff's answer are one platform-neutral layer"; fi
+[[ "$(grep -c 'cfg(windows)\|cfg(all(test, windows))' "$RFR")" -le 4 ]] && pass "the Windows-only code in the riff client is small (CI is the only Windows Rust check)" || fail "the riff client grew Windows-only code"
+if grep -qE 'adapters::ui|friday_actions::ui|cfg\(target_os = "linux"\)' "$RFR"; then fail "the riff client uses Linux-only code (it also builds on Windows)"; else pass "the riff client uses no Linux-only export"; fi
+contains "the Windows tests run the client against a pipe server made in the test" "$(cat "$RFR")" 'ServerOptions::new()'
+contains "friday-ctl check carries a riff line on Windows only" "$(cat "$RFC")" 'let riff = if !cfg!(windows) {'
+contains "the Windows Features list has riff-control (Settings can turn it off)" "$(cat "$REPO_ROOT/windows-tray/FridayTray.Core/AppSettings.cs")" '("riff-control",'
+if grep -q '^riff-control ' "$REPO_ROOT/docs/parity-declared.txt"; then fail "riff-control is still declared a Windows gap"; else pass "riff-control is no longer a declared Windows gap"; fi
+
+echo "hardware pass"
+HPR="$(sed -n '/^friday_report()/,/^}/p' "$REPO_ROOT/packaging/linux/friday")"
+HPS="$(sed -n '/section "Hardware (counts and versions only)"/,/section "Doctor"/p' <<<"$HPR")"
+contains "friday report has a hardware section before the doctor" "$HPS" 'friday_local_ai_detect'
+contains "it says whether there is a battery" "$HPS" 'battery: '
+contains "it counts displays and gives their scale, not their names" "$HPS" '"displays: \(length), scale'
+contains "it counts audio devices" "$HPS" 'audio: '
+contains "it gives the shell's and the daemon's memory" "$HPS" 'quickshell'
+if grep -qE '\.name|\.serial|\.model|\.make|description' <<<"$HPS"; then fail "the hardware section reads a device's name, make or serial"; else pass "the hardware section reads no device name, make or serial"; fi
+contains "friday-ctl check --pass is the hardware pass block" "$(cat "$RFC")" '"--pass" => {'
+contains "the pass block is not in the JSON the tray reads" "$(cat "$RFC")" 'if json && pass {'
+HPC="$REPO_ROOT/docs/HARDWARE-PASS-2026-12-15.md"
+[[ -f "$HPC" ]] && pass "the current hardware-pass checklist exists" || fail "docs/HARDWARE-PASS-2026-12-15.md is missing"
+contains "the old checklist points to the current one" "$(head -n 3 "$REPO_ROOT/docs/HARDWARE-PASS-2026-11-22.md")" 'Superseded by HARDWARE-PASS-2026-12-15.md'
+contains "the current checklist tells Windows how to send the pass block" "$(cat "$HPC")" 'friday-ctl check --pass'
+contains "and Linux how to send the report" "$(cat "$HPC")" '`friday report`'
 
 finish

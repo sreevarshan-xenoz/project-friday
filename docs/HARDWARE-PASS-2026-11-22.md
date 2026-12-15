@@ -1,3 +1,5 @@
+Superseded by HARDWARE-PASS-2026-12-15.md for what to check now; this file keeps the dual-boot prep steps.
+
 # Real-hardware pass (2026-11-22)
 
 What to check on a real PC, in order. Each line says what to do and what

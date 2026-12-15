@@ -46,6 +46,37 @@ fn request(cmd: &Cmd) -> (&'static str, Value) {
         Cmd::VolumeLevel(l) => ("volume", json!({"level": l})),
         Cmd::Now => ("now_playing", json!({})),
         Cmd::Pick(_) => ("play", json!({})),
+        Cmd::PickNext(_) => ("queue_play_next", json!({})),
+        Cmd::QueueNext(q) => ("queue_play_next", json!({"query": q})),
+        Cmd::QueueList => ("queue_list", json!({})),
+        Cmd::QueueRemove(None) => ("queue_remove", json!({})),
+        Cmd::QueueRemove(Some(q)) => ("queue_remove", json!({"query": q})),
+        Cmd::QueueMoveTop(q) => ("queue_move_top", json!({"query": q})),
+        Cmd::QueueClear => ("queue_clear", json!({})),
+        Cmd::SkipTo(q) => ("skip_to", json!({"query": q})),
+    }
+}
+
+/// `friday music queue ...`: no words lists the queue, `<what>` (or `add <what>`)
+/// adds a song, and `next <what>`, `remove [<song>]`, `top <song>` and `clear`
+/// edit it. A song is named by its title or artist words.
+pub fn queue_words(words: &[String]) -> Option<Cmd> {
+    let rest = |from: usize| {
+        words
+            .get(from..)
+            .unwrap_or_default()
+            .join(" ")
+            .to_lowercase()
+    };
+    let arg = |from: usize| Some(rest(from)).filter(|w| !w.trim().is_empty());
+    match words.first().map(String::as_str) {
+        None | Some("list" | "show") => Some(Cmd::QueueList),
+        Some("add") => arg(1).map(Cmd::Queue),
+        Some("next") => arg(1).map(Cmd::QueueNext),
+        Some("remove") => Some(Cmd::QueueRemove(arg(1))),
+        Some("top") => arg(1).map(Cmd::QueueMoveTop),
+        Some("clear") if words.len() == 1 => Some(Cmd::QueueClear),
+        Some(_) => arg(0).map(Cmd::Queue),
     }
 }
 
@@ -124,8 +155,8 @@ pub async fn run(adapter: &dyn ActionAdapter, env: &Env<'_>, cmd: &Cmd) -> Outco
         return Outcome::Off;
     }
     let (verb, mut params) = request(cmd);
-    // A pick plays a track riff itself listed earlier.
-    if let Cmd::Pick(n) = cmd {
+    // A pick plays (or queues first) a track riff itself listed earlier.
+    if let Cmd::Pick(n) | Cmd::PickNext(n) = cmd {
         let offered = read_choices(env);
         let Some(id) = offered
             .get(n - 1)
@@ -142,8 +173,8 @@ pub async fn run(adapter: &dyn ActionAdapter, env: &Env<'_>, cmd: &Cmd) -> Outco
     // Searching, or playing from a source other than the person's own files,
     // is riff reaching the network.
     let online = match cmd {
-        Cmd::Play(_) | Cmd::Queue(_) => true,
-        Cmd::Pick(_) => !params["track_id"]
+        Cmd::Play(_) | Cmd::Queue(_) | Cmd::QueueNext(_) => true,
+        Cmd::Pick(_) | Cmd::PickNext(_) => !params["track_id"]
             .as_str()
             .is_some_and(|id| id.starts_with("local:")),
         _ => false,
@@ -163,7 +194,7 @@ pub async fn run(adapter: &dyn ActionAdapter, env: &Env<'_>, cmd: &Cmd) -> Outco
         .await;
     if !res.success {
         let why = res.error.unwrap_or_else(|| "that didn't work".into());
-        return if why.starts_with("riff isn't running") || why.contains("on Windows yet") {
+        return if why.starts_with("riff isn't running") {
             Outcome::NoRiff(why)
         } else {
             Outcome::Failed(why)
@@ -172,7 +203,10 @@ pub async fn run(adapter: &dyn ActionAdapter, env: &Env<'_>, cmd: &Cmd) -> Outco
     // An unclear match leaves its choices for "play 1"; a play clears them.
     if let Some(c) = res.output.get("choices") {
         write_choices(env, Some(c));
-    } else if matches!(cmd, Cmd::Play(_) | Cmd::Pick(_)) {
+    } else if matches!(
+        cmd,
+        Cmd::Play(_) | Cmd::Pick(_) | Cmd::QueueNext(_) | Cmd::PickNext(_)
+    ) {
         write_choices(env, None);
     }
     Outcome::Said(res.output["say"].as_str().unwrap_or("Done.").to_string())
@@ -248,7 +282,7 @@ impl Tool for MusicTool {
     }
 
     fn description(&self) -> &str {
-        "Plays, pauses, skips and sets the volume of the music in riff (music.control)"
+        "Plays, pauses, skips, sets the volume of and edits the queue of the music in riff (music.control)"
     }
 
     fn capabilities(&self) -> Vec<Capability> {
@@ -375,6 +409,127 @@ mod tests {
         let out = run(&adapter(&riff), &env(&state, &cfg, false), &Cmd::Pause).await;
         assert_eq!(out, Outcome::Said("Paused.".into()));
         assert_eq!(cmds(&seen), ["pause"]);
+    }
+
+    fn queue_reply() -> Value {
+        ok(json!({"entries": [
+            {"id": 7, "track_id": "local:1", "track": {"id": "local:1", "title": "So What", "artist": "Miles Davis"}},
+            {"id": 8, "track_id": "local:2", "track": {"id": "local:2", "title": "Blue in Green", "artist": "Miles Davis"}},
+        ]}))
+    }
+
+    #[tokio::test]
+    async fn the_queue_can_be_edited_in_private_mode_but_a_searched_song_cannot_be_added() {
+        let (state, cfg) = (scratch(), scratch());
+        let riff = scratch();
+        let seen = fake(&riff, vec![queue_reply(), ok(json!({"entries": []}))]);
+        let a = adapter(&riff);
+        let e = env(&state, &cfg, true);
+        assert_eq!(
+            run(&a, &e, &Cmd::QueueRemove(Some("so what".into()))).await,
+            Outcome::Said("Removed \"So What\" by Miles Davis from the queue.".into())
+        );
+        assert_eq!(cmds(&seen), ["queue", "queue"]);
+        // Putting a searched song next reaches the network: refused first.
+        assert!(matches!(
+            run(&a, &e, &Cmd::QueueNext("hello".into())).await,
+            Outcome::Failed(t) if t.starts_with("Private mode is on")
+        ));
+        assert_eq!(cmds(&seen).len(), 2, "nothing more reached riff");
+    }
+
+    #[tokio::test]
+    async fn play_1_next_queues_the_offered_track_first_and_uses_the_choice_up() {
+        let (state, cfg) = (scratch(), scratch());
+        let riff = scratch();
+        std::fs::write(
+            state.join("music-choices.json"),
+            json!({"ts": 1_000_000, "choices": [{"id": "a:1"}, {"id": "a:2"}]}).to_string(),
+        )
+        .unwrap();
+        let seen = fake(&riff, vec![ok(json!({"entries": []}))]);
+        let out = run(
+            &adapter(&riff),
+            &env(&state, &cfg, false),
+            &Cmd::PickNext(2),
+        )
+        .await;
+        assert_eq!(out, Outcome::Said("Will play that track next.".into()));
+        let sent = seen.lock().unwrap().clone();
+        assert_eq!(
+            sent[0],
+            json!({"cmd": "queue", "action": "play_next", "track_id": "a:2"})
+        );
+        assert!(!state.join("music-choices.json").exists());
+        // With none offered, it says so and sends nothing.
+        let out = run(
+            &adapter(&riff),
+            &env(&state, &cfg, false),
+            &Cmd::PickNext(1),
+        )
+        .await;
+        assert!(matches!(out, Outcome::Failed(t) if t.contains("no choices waiting")));
+    }
+
+    #[test]
+    fn the_cli_queue_words_mean_what_the_help_says() {
+        let w = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        assert_eq!(queue_words(&[]), Some(Cmd::QueueList));
+        assert_eq!(queue_words(&w("list")), Some(Cmd::QueueList));
+        // A song title that is not a subcommand is just added, as it always was.
+        assert_eq!(
+            queue_words(&w("Blue in Green")),
+            Some(Cmd::Queue("blue in green".into()))
+        );
+        assert_eq!(
+            queue_words(&w("add Clear")),
+            Some(Cmd::Queue("clear".into()))
+        );
+        assert_eq!(queue_words(&w("add")), None);
+        assert_eq!(
+            queue_words(&w("next so what")),
+            Some(Cmd::QueueNext("so what".into()))
+        );
+        assert_eq!(queue_words(&w("remove")), Some(Cmd::QueueRemove(None)));
+        assert_eq!(
+            queue_words(&w("remove So What")),
+            Some(Cmd::QueueRemove(Some("so what".into())))
+        );
+        assert_eq!(
+            queue_words(&w("top so what")),
+            Some(Cmd::QueueMoveTop("so what".into()))
+        );
+        assert_eq!(queue_words(&w("top")), None);
+        assert_eq!(queue_words(&w("clear")), Some(Cmd::QueueClear));
+        // "clear" with more words is a song to add, never a clear.
+        assert_eq!(
+            queue_words(&w("clear skies")),
+            Some(Cmd::Queue("clear skies".into()))
+        );
+    }
+
+    #[test]
+    fn every_queue_command_is_a_music_verb_with_a_risk_and_only_riff_can_do_it() {
+        let cmds = [
+            Cmd::QueueList,
+            Cmd::QueueRemove(None),
+            Cmd::QueueRemove(Some("x".into())),
+            Cmd::QueueMoveTop("x".into()),
+            Cmd::QueueNext("x".into()),
+            Cmd::PickNext(1),
+            Cmd::QueueClear,
+            Cmd::SkipTo("x".into()),
+        ];
+        for c in cmds {
+            let verb = request(&c).0;
+            assert!(friday_actions::MUSIC_VERBS.contains(&verb), "{verb}");
+            assert!(friday_actions::music_risk_of(verb).is_some(), "{verb}");
+            assert!(!c.another_player_can(), "{c:?}");
+        }
+        assert!(matches!(
+            friday_actions::music_risk_of("queue_list"),
+            Some(DesktopRisk::Read)
+        ));
     }
 
     #[tokio::test]

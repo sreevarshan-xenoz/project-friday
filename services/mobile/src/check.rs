@@ -22,6 +22,15 @@ pub enum VoiceProbe {
     NotInstalled,
 }
 
+/// What the music player riff is doing, for the Windows check (Linux's
+/// `friday doctor` has its own line for it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RiffProbe {
+    Off,
+    Running,
+    NotRunning,
+}
+
 /// Inputs gathered from the environment/daemon/filesystem before pure evaluation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckInput {
@@ -34,6 +43,8 @@ pub struct CheckInput {
     pub desktop: DesktopProbe,
     pub voice: VoiceProbe,
     pub state_writable: bool,
+    /// `Some` adds a `riff` row (the Windows check); `None` leaves it out.
+    pub riff: Option<RiffProbe>,
 }
 
 /// One row of `friday-ctl check` output.
@@ -139,7 +150,24 @@ pub fn evaluate(input: &CheckInput) -> Vec<CheckItem> {
         }
     };
 
-    vec![daemon, ai, desktop, voice, state]
+    let mut items = vec![daemon, ai, desktop, voice, state];
+    // riff not running is not a problem: the media keys still work.
+    if let Some(probe) = input.riff {
+        let hint = match probe {
+            RiffProbe::Off => "riff control is off (friday feature riff-control on).",
+            RiffProbe::Running => "riff is running (friday-ctl riff now).",
+            RiffProbe::NotRunning => {
+                "riff isn't running; FRIDAY uses the media keys of the app that is playing until you start it."
+            }
+        };
+        items.push(CheckItem {
+            name: "riff",
+            status: "ok",
+            ok: true,
+            hint: hint.to_string(),
+        });
+    }
+    items
 }
 
 fn evaluate_ai(input: &CheckInput) -> CheckItem {
@@ -224,6 +252,48 @@ pub fn format_json(items: &[CheckItem]) -> String {
     serde_json::to_string(items).unwrap_or_else(|_| "[]".to_string())
 }
 
+/// The FRIDAY programs whose memory a hardware pass reports.
+const PASS_PROGRAMS: [&str; 4] = [
+    "friday-linux-daemon",
+    "friday-daemon",
+    "friday-tray",
+    "quickshell",
+];
+
+/// Which of `PASS_PROGRAMS` a process is (`friday-tray.exe` on Windows; Linux
+/// cuts a process name to 15 characters, so `friday-linux-da` is the daemon).
+pub fn pass_program(process: &str) -> Option<&'static str> {
+    let n = process.to_lowercase();
+    let n = n.trim_end_matches(".exe");
+    PASS_PROGRAMS
+        .into_iter()
+        .find(|p| *p == n || (n.len() == 15 && p.starts_with(n)))
+}
+
+/// What `friday-ctl check --pass` adds after the check, to paste back from a
+/// real-hardware pass: counts, sizes and versions only. `hardware` is
+/// `local_ai::Hardware::lines()`; `programs` holds each program's name,
+/// process count and memory in MB. No names, ids, paths or addresses.
+pub fn format_pass(
+    version: &str,
+    os: &str,
+    hardware: &str,
+    battery: bool,
+    programs: &[(&str, usize, u64)],
+) -> String {
+    let mut out = format!(
+        "\n== Hardware pass (counts and versions only) ==\nfriday-ctl: {version}\nos: {os}\n{hardware}battery: {}\n",
+        if battery { "present" } else { "none" }
+    );
+    if programs.is_empty() {
+        out.push_str("running: none of the FRIDAY programs\n");
+    }
+    for (name, n, mb) in programs {
+        out.push_str(&format!("{name}: {n} process, {mb} MB\n"));
+    }
+    out
+}
+
 /// Cheap Linux desktop/portal session check from environment variables.
 pub fn linux_desktop_probe(env: &HashMap<String, String>) -> DesktopProbe {
     let has = |k: &str| env.get(k).is_some_and(|v| !v.trim().is_empty());
@@ -274,6 +344,7 @@ mod tests {
             desktop: DesktopProbe::Reachable,
             voice: VoiceProbe::Off,
             state_writable: true,
+            riff: None,
         }
     }
 
@@ -289,6 +360,57 @@ mod tests {
         assert!(text.contains("a key is set: yes (Groq)"), "{text}");
         assert!(text.contains("voice is off"), "{text}");
         assert!(text.contains("state: ok"), "{text}");
+    }
+
+    #[test]
+    fn a_riff_row_is_added_only_when_asked_for_and_never_fails_the_check() {
+        let mut input = base_ok();
+        for (probe, want) in [
+            (RiffProbe::Running, "riff is running"),
+            (RiffProbe::NotRunning, "riff isn't running"),
+            (RiffProbe::Off, "riff control is off"),
+        ] {
+            input.riff = Some(probe);
+            let items = evaluate(&input);
+            assert_eq!(items.len(), 6);
+            assert_eq!(items[5].name, "riff");
+            assert!(items[5].ok && all_ok(&items));
+            assert!(items[5].hint.contains(want), "{}", items[5].hint);
+        }
+    }
+
+    #[test]
+    fn the_pass_block_is_counts_and_versions_and_names_each_friday_program() {
+        let hw = "ram_mb=16000\ngpu=nvidia\ngpu_discrete=yes\nvram_mb=8192\ncpu_threads=16\navx2=yes\ndisk_free_mb=90000\n";
+        let out = format_pass(
+            "0.29.0",
+            "Windows 11 (26100)",
+            hw,
+            true,
+            &[("friday-daemon", 1, 85), ("friday-tray", 1, 140)],
+        );
+        assert!(out.contains("== Hardware pass (counts and versions only) =="));
+        assert!(out.contains("friday-ctl: 0.29.0\nos: Windows 11 (26100)\nram_mb=16000\n"));
+        assert!(out.contains("vram_mb=8192\n"));
+        assert!(out.contains("battery: present\n"));
+        assert!(out.contains("friday-tray: 1 process, 140 MB\n"));
+        let none = format_pass("0.29.0", "Arch Linux", hw, false, &[]);
+        assert!(none.contains("battery: none\n"));
+        assert!(none.contains("running: none of the FRIDAY programs"));
+    }
+
+    #[test]
+    fn only_friday_programs_are_picked_from_the_process_list() {
+        assert_eq!(pass_program("friday-tray.exe"), Some("friday-tray"));
+        assert_eq!(pass_program("Friday-Daemon.EXE"), Some("friday-daemon"));
+        assert_eq!(pass_program("quickshell"), Some("quickshell"));
+        // Linux cuts the name to 15 characters.
+        assert_eq!(pass_program("friday-linux-da"), Some("friday-linux-daemon"));
+        // Something else, or merely alike, is not counted.
+        assert_eq!(pass_program("friday-ctl"), None);
+        assert_eq!(pass_program("firefox"), None);
+        assert_eq!(pass_program("friday-"), None);
+        assert_eq!(pass_program(""), None);
     }
 
     #[test]

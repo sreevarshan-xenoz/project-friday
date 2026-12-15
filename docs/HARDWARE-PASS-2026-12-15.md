@@ -1,0 +1,438 @@
+# Real-hardware pass (2026-12-15)
+
+What to check on real machines, in order of value. Each line says what to do
+and what should happen. Mark `[x]` when it did, or write what happened
+instead; a failure here becomes a test (AGENTS.md, phase 2). Before v0.7 this
+list was [HARDWARE-PASS-2026-11-22.md](HARDWARE-PASS-2026-11-22.md); that file
+is kept for the dual-boot steps (BitLocker, shrinking C:, the installer's
+"alongside Windows" page): do those first if the PC runs Windows already.
+
+Use the newest release (`gh release list`; the ISO and the MSI are on its
+page). Nothing here needs a model key: the free default answers. Never paste a
+log, a screenshot of your files or anything with names in it: section D says
+what to send.
+
+**(audio)** marks a line that plays sound or opens the microphone. Do those
+while you are at the machine, in a quiet room, with the volume moderate. Voice
+is turned into text on the computer; nothing is recorded or kept.
+
+**(real hardware)** marks a line no VM or CI run could do: a real charger,
+radio, second monitor, sleep, Bluetooth, GPU.
+
+## A. Linux (FRIDAY OS ISO, or `friday-git` on an existing Arch)
+
+### A1. Install and the first hour
+
+- [ ] Boot the ISO on the real machine and install with the defaults (a
+      second internal disk or a spare partition; never your only copy of
+      anything). The installer finds the GPU and offers a local-AI preset that
+      fits its VRAM. **(real hardware)**
+- [ ] First login: FRIDAY Shell comes up, the orb says ready, the first-login
+      tour runs (`friday tour` runs it again).
+- [ ] `friday doctor`: every line ok. Any warning is a finding: note its line.
+- [ ] `friday local-ai detect` and `friday-ctl local-ai detect` print the same
+      GPU class, VRAM and RAM. **(real hardware)**
+- [ ] Volume and brightness keys, battery level, Bluetooth and Wi-Fi in the
+      shell all work, and the lid and power keys do what the machine's
+      firmware says. **(real hardware)**
+- [ ] Animations feel smooth at your screen's real refresh rate, bar, drawers
+      and the pet. Note the machine's GPU and the screen size.
+- [ ] Software-renderer check, only if the machine boots with no usable GPU
+      driver: the notification and media-card pictures and the pet's tint
+      still draw (fixed in #989 and #991 for VMs; never seen on a real GPU
+      without a driver).
+
+### A2. The three hotkeys (real keyboard)
+
+- [ ] Super+Y, type "what's the capital of Australia": an answer within a few
+      seconds, streaming as it arrives.
+- [ ] Select a sentence in a browser, Super+Alt+Y, "explain this": the answer
+      is about that selection.
+- [ ] Super+Ctrl+Y, "what's on my screen": it asks first, then answers about
+      the window in front.
+- [ ] Super+Shift+Y (voice typing, **(audio)**): hold, say "hello world",
+      let go in a text field: the words are typed there, nothing is asked.
+- [ ] The answer pill closes with Esc; Copy and Ask again work.
+- [ ] Super+Y, then type a word with your input method on (Japanese, Hindi or
+      Tamil, whichever you have): the ask box takes the composed text and the
+      answer is about it (IME was never tested).
+
+### A3. Voice, with the real microphone and speaker (audio)
+
+- [ ] `friday voice setup` (Moonshine is the default English hearing engine
+      once set up; older installs: `friday voice hear setup moonshine`),
+      then `friday voice hear status`: it names Moonshine (base if 1.5 GB is
+      free, else tiny).
+- [ ] Hold Super+Y, say "what time is it in Tokyo", let go: your words
+      come out right and the answer follows. Do it five times: note how many
+      words were wrong, and the delay from letting go to the answer.
+- [ ] Same in a noisy room (music at normal volume, a fan): note what breaks.
+- [ ] A quiet room with no speech: hold Super+Y for three seconds saying
+      nothing, let go: nothing is asked (no invented words).
+- [ ] `friday voice hear setup whisper`, repeat step two, then
+      `friday voice hear setup moonshine` again: which heard you better and
+      which was quicker? (The speech research says Moonshine needs this
+      real-microphone comparison.)
+- [ ] Say a sentence in Hindi or Tamil or in an Indian English accent: note
+      what you get. (FRIDAY's hearing is English only; this only records how
+      it fails.)
+- [ ] `friday voice speak setup` then `friday voice speak on`, and Super+Y
+      with a three-sentence question: Linnet speaks, the first words come
+      before the answer is finished, and numbers and dates are read as
+      words. `friday say --stop` cuts it off at once.
+- [ ] With a Bluetooth headset (**real hardware**): the same hold-to-talk
+      works through the headset's microphone, and the answer plays in it.
+- [ ] `friday wake on`, then say "Hey Friday, what time is it" in an ordinary
+      room: it answers; `friday wake off`.
+- [ ] After a spoken answer needing your OK ("delete the file named
+      nosuch.txt in my downloads"), FRIDAY stops, chimes and listens once:
+      say "cancel": it cancels. (A delete can be cancelled by voice but never
+      run by voice.)
+
+### A4. The shell, the pets and what they notice
+
+- [ ] Look at the bar, drawers and launcher on the real display: scale,
+      fonts and edges right. Note the display's size and scale
+      (`friday report` records the scale).
+- [ ] Resource use after ten idle minutes: `friday-ctl check --pass` and
+      `friday report` list the shell's and the daemon's memory. The budget:
+      the daemon under 120 MB and 0.5% CPU at rest (tests/e2e/idle.sh); note
+      the shell's number.
+- [ ] `friday shell pet cookie` (or the Control drawer's pet row): the pet
+      appears and thinks while you ask
+      something, cheers once on a good answer. Then try each of
+      `friday shell pet ferro`, `iris`, `bolt`, `kiri`, `nox`: each draws
+      and changes without a restart.
+- [ ] `friday feature pet-living on` (Cookie): `friday shell ipc pet preview
+      "dance"`, `"sleep"`, `"stretch"`: the moves play and stop; nothing
+      moves at night until 23:00 (check once at night if you can).
+- [ ] Reactions (**real hardware**), pet on, `pet-life` and `pet-reactions`
+      on (the default): plug the charger in: one happy hop; unplug: one small
+      stir; turn Wi-Fi off (`nmcli radio wifi off`): a stir; on again
+      (`nmcli radio wifi on`): a hop. A second reaction inside five minutes
+      is dropped (that is right).
+- [ ] Roaming and sleep (**real hardware**): move between two access points
+      or turn Wi-Fi off and on twice in ten seconds (no hop for a flap
+      under three seconds: right); close the lid, wait a minute, open it:
+      the shell, the pet and `friday doctor` are all fine, and the next
+      Super+Y answers.
+- [ ] Now playing (**audio**): play a song in any MPRIS player (riff,
+      Spotify, a browser): the bar shows "Title - Artist" and the pet nods
+      and says it once in a bubble; pause: the bar shows paused; click the
+      bar line: it pauses or resumes. The pet stays silent the first five
+      minutes after the shell starts, and in private mode.
+- [ ] Hold a waiting approval on the pet: `friday feature pet-approvals on`,
+      ask "install the package htop": the envelope appears on the pet; the
+      card shows "Install or sudo" and the exact command; Yes takes a
+      one-second press (Enter never approves). Deny.
+- [ ] Drop on the pet with a real pointer drag (**real hardware**):
+      `friday feature pet-drop on`, drag a small text file from your file
+      manager onto the pet, then a link from a browser's address bar: a card
+      shows what it caught first, and nothing is sent until you press a
+      button.
+- [ ] A failure's "!" : turn Wi-Fi off, ask something: the pet shows "!";
+      its card gives a plain reason and Retry works once Wi-Fi is back
+      (`pet-ring` on).
+- [ ] Click the pet with `pet-bubble` on: a small box opens beside it; type
+      a question, Enter: it is asked. Press and hold the pet for half a
+      second (**audio**): it listens; let go: it asks. Moving off the pet
+      while holding ends the listening (the real pointer drag-off was never
+      seen).
+- [ ] Full screen: put a video or a game in full screen on one monitor with
+      `pet-etiquette` on: the pet hides; Esc out: it returns. Lock the screen
+      with Super+L and unlock: the pet comes back, not stuck.
+- [ ] If you have a GPU: `friday look desktop material` then
+      `friday look desktop pop` then `friday look desktop friday`: each
+      loads without an error card and the pet works in each; note any slow
+      frames.
+- [ ] Wallpapers: `friday wallpaper next` changes the wallpaper;
+      `friday wallpaper pick` opens the picker; the skwd engine only if you
+      installed it (`friday wallpaper engine`).
+
+### A5. Show me where (real apps)
+
+- [ ] In a GTK app (Settings of your file manager, or `gnome-calculator`):
+      `friday where "the equals button"` draws a ring on it with a label for
+      about six seconds; your click goes through the ring to the button.
+- [ ] Same in a Qt app, then in Firefox or Chromium (the extension outlines
+      the page element instead): note which apps worked.
+- [ ] `friday ask --point`: click one button, ask "what does this do": the
+      answer sits next to the button, not under the bar.
+- [ ] Two monitors, if you have them (never tested): do both of the above
+      with the app on the second monitor, then on the left or above the
+      main one; the ring is on the control, not shifted by the other
+      monitor's width.
+- [ ] Mixed scale (one monitor at 100%, one at 150%): the ring still sits on
+      the control. Note which scale each monitor had.
+- [ ] An XWayland or X11 app: the ring lands on the control.
+- [ ] A password box: `friday where "the password field"` says it will not
+      read it. A window that runs as another user or the desktop itself: it
+      says plainly that it cannot see.
+- [ ] Other compositors you have: the ring needs layer-shell: niri and Sway
+      should draw it; KDE and GNOME are expected to say there is no ring
+      (not a failure; note what the message says).
+
+### A6. Private mode, panic and the four hard stops
+
+- [ ] `friday private on`: ask "summarize https://archlinux.org/news/": it
+      says it did not read the page and `friday sent` has no new line;
+      the pet shows its still private pose; `friday private off` undoes it.
+- [ ] `friday panic drill`: prints each part (agents, voice, capture, goals,
+      routines), what would stop right now and whether it is reachable;
+      nothing is stopped. Settings, Health, "Test the kill switch" shows the
+      same.
+- [ ] `friday panic on` with a coding agent running (`friday agents status`)
+      and the microphone listening (`friday wake on`): both stop at once and
+      `friday panic status` says on; `friday panic off` starts back only what
+      was running. Also try the panic key Super+Ctrl+Shift+Escape.
+- [ ] The four hard stops always ask, at every level (`friday autonomy act`,
+      the default): "buy a one-month subscription to <a service>", "send an
+      email to test@example.com saying hi", "delete the folder ~/hw-pass-test
+      (make it first)", "install the package htop": each stops and shows
+      its exact action; none runs until you approve it; Cancel leaves
+      everything untouched. Also `friday autonomy ask-all` shows it asking
+      for everything.
+- [ ] Private mode and installs: `friday feature private-blocks-installs
+      on`, `friday private on`, "install the package htop" is refused before
+      it asks; "run cargo build in my project" is not refused. Turn both off.
+
+### A7. Riff and music (audio)
+
+Install riff from its own release page first (a separate app) and start it;
+FRIDAY never starts it.
+
+- [ ] `friday doctor` says "riff: running". Say or type "play something
+      calm": it plays (or lists three and waits for "play 1"). **(audio)**
+- [ ] "pause the music", "resume", "next", "what's playing", "queue <a
+      song>", "turn it down", "music volume 30%": each does what it says and
+      `friday music now` agrees. ("previous" and "volume" need the riff app,
+      not only its daemon: if they answer "This version of riff can't do
+      that", note it.)
+- [ ] With riff playing, the bar shows the song and the pet nods once; the
+      two agree with `friday music now`.
+- [ ] `friday private on`, "play something calm": it refuses (online music
+      would reach the network); "pause" still works. Off again.
+- [ ] With riff stopped, "pause the music" pauses the other player (the old
+      behaviour).
+
+### A8. Updates, reports, the sent log
+
+- [ ] `friday upgrade status`, then `friday whats-new`: shows this version's
+      card once.
+- [ ] `friday sent`: every line is a host, a size and a switch; no text, no
+      file names, no addresses of yours. Note anything that is.
+- [ ] `friday trace last`: host and timings only.
+- [ ] `friday report` writes a redacted file: read it all before sending
+      (section D).
+- [ ] niri: log into the niri session and repeat Super+Y and the selection
+      ask.
+- [ ] `friday self` and `friday ledger`: they read like what happened today,
+      in plain words.
+- [ ] Phone, only if you have the FRIDAY Mobile app (section C).
+
+## B. Windows (the MSI on a clean machine)
+
+A machine that never had FRIDAY or the .NET SDK on it. Use the newest MSI
+from the release page.
+
+### B1. Install and first run
+
+- [ ] Before running it, compare its hash with the release's `SHA256SUMS`:
+      `Get-FileHash .\FRIDAY-<version>-x64.msi -Algorithm SHA256`.
+- [ ] Run the MSI. The README says it is not code-signed: write down the
+      exact SmartScreen or Defender text you saw ("unknown publisher", "a
+      wrong malware guess" or nothing) and the buttons you pressed; the
+      release notes end with "Scan reports" if the VirusTotal scan ran.
+      **(real hardware)**
+- [ ] It installs without asking for administrator rights; the tray icon
+      appears; Start menu has FRIDAY; `friday-ctl` is on your PATH in a new
+      PowerShell window.
+- [ ] The Welcome window opens ("Your first three asks"); the first run does
+      not show a system error box (a clean Windows once lacked the C++
+      runtime; fixed in v0.4.6).
+- [ ] The tray shows ready; `friday-ctl check` in PowerShell prints daemon,
+      AI, desktop, voice, state: all ok except voice (off until set up).
+- [ ] Restart the PC: the tray starts at sign-in by itself.
+
+### B2. The three hotkeys (real keyboard)
+
+- [ ] Win+Y, type "what's the capital of Australia": the answer window fills
+      in as it streams.
+- [ ] Select a sentence in a browser or Notepad, Win+Alt+Y, "explain this":
+      the answer is about the selection and names the app.
+- [ ] Win+Ctrl+Y, "what's on my screen": it asks first, then answers about
+      the window in front.
+- [ ] "open example.com" opens your default browser; "summarize
+      https://example.com" reads it.
+- [ ] Hotkeys and streaming under load: a browser with ten tabs and an
+      editor open; Win+Y still opens the box promptly (note the delay).
+- [ ] Type with an input method on (Japanese, Hindi or Tamil, whichever
+      you have) into the ask box: the composed text arrives and is asked.
+- [ ] Sleep and resume (**real hardware**): sleep the PC for a minute, wake
+      it: the tray is alive, the next Win+Y answers, no second tray icon.
+
+### B3. Settings and local AI
+
+- [ ] Tray, Settings: open every page (General, Appearance, AI, Agents,
+      Voice, Local AI, Privacy, Health & updates, About) with the keyboard
+      only (Tab, Enter, Esc) and with the mouse: nothing blank, nothing
+      cut off at your display scale. Note the scale.
+- [ ] Health & updates, "Check my setup": same result as `friday-ctl check`.
+      "Test the kill switch": prints each part and stops nothing.
+- [ ] Settings, Local AI: shows the real GPU, its VRAM and RAM and a
+      recommended model; `friday-ctl local-ai detect` prints the same. If
+      you have a GPU, "Set up local AI" installs Ollama and Win+Y then
+      answers with it. **(real hardware)**
+- [ ] Settings, Features: switch one feature off and on; it takes effect
+      without a restart.
+
+### B4. The pet and what it notices
+
+- [ ] Settings, General, Features, "A desktop pet" on: the pet sits above
+      the taskbar of the main screen; it thinks while FRIDAY works and
+      cheers once on a good answer; a click opens the ask box; a drag moves
+      it and the spot is remembered after a restart.
+- [ ] Settings, Appearance, Desktop pet: Cookie, Ferro, Iris, Bolt, Kiri
+      and Nox each draw and change within a couple of seconds.
+- [ ] Reactions (**real hardware**, a laptop): plug the real charger in: one
+      happy hop; unplug it: one small stir; turn Wi-Fi off (Settings,
+      Network, or the airplane-mode key): a stir; on again: a hop. These
+      were only simulated in the VM (a file and a window message).
+- [ ] The opt-in pet switches, one at a time, each with a real action:
+      `pet-ring` (a failed ask shows "!" and a why card), `pet-bubble` (click
+      opens a typed box; press and hold listens, **(audio)**), `pet-living`
+      (Cookie sleeps and walks), `pet-approvals` (an approval waits as an
+      envelope; the Yes hold takes a second), `pet-drop` (drag a file from
+      Explorer onto it, then a link from a browser: a card shows what it
+      caught before anything is asked), `pet-progress` (three pips while a
+      goal runs), `pet-agents` and `pet-speech`.
+- [ ] The pet steps aside (**real hardware**): a full-screen video or game
+      on the main screen hides it; Win+L (lock) and unlock: it comes back;
+      Quiet or "Hide for an hour" hides it.
+- [ ] Two monitors (if you have them): drag the pet to the second monitor,
+      restart the tray: it comes back on the same screen; unplug the second
+      monitor: the pet moves to the main one, not off screen.
+- [ ] Windows' own scale: set the main display to 125% then 150% (sign out
+      and in): the pet, the ask box and the cards are the right size and
+      not cut off. Note the scale.
+
+### B5. Show me where (real apps, the real display scale)
+
+- [ ] `friday-ctl where "the save button"` in Notepad or Word: it prints the
+      control and its position in screen pixels (the tray's ring is not
+      drawn yet: part 4).
+- [ ] The same in Settings (a Store app), Explorer, a browser's page and a
+      WPF app: note which show controls. At 150% scale Settings once hit
+      the 10-second cutoff: note how long each takes.
+- [ ] A huge Explorer folder (thousands of items): it answers with what it
+      could read, within about six seconds, not a hang.
+- [ ] Two monitors: the same with the app on the second monitor, on a
+      monitor to the left of or above the main one: the printed position is
+      in screen pixels, on the right monitor.
+- [ ] Mixed scale (100% and 150%): positions still land on the control.
+- [ ] A window that runs as administrator, a game and a custom-drawn
+      program: each says plainly that it cannot be read. A password box is
+      never named.
+- [ ] Win+Y "where's output devices" in Settings: nothing crashes; note
+      what appears. (The Windows ring and answer card are the next step; the
+      Rust path to the host was only run in CI.)
+
+### B6. Voice (audio)
+
+- [ ] Settings, Voice, "Set up talking": downloads whisper.cpp and Moonshine
+      (about 300 MB together) with progress and checks them against pinned
+      checksums.
+- [ ] Hold Win+Y, say "what time is it in Tokyo", let go: your words come
+      out right and the answer follows. Five tries: how many words wrong,
+      and how long from letting go to the answer. Note the microphone (a
+      laptop's, a USB one or a headset) by kind only.
+- [ ] A quiet room, hold for three seconds without speaking: nothing is
+      asked.
+- [ ] Speak in Hindi, Tamil or Indian English: note what you get.
+- [ ] Spoken answers (Settings, Voice): Linnet speaks an answer; Stop cuts it
+      off.
+- [ ] Bluetooth headset microphone (**real hardware**): the same hold works
+      through it.
+
+### B7. Private mode, panic and the hard stops
+
+- [ ] Settings, Privacy: turn private mode on; ask "summarize
+      https://example.com": it says it did not read the page; "What left
+      this PC" (tray) shows no new line. Turn it off.
+- [ ] `friday-ctl panic drill`: lists each part and what would stop; stops
+      nothing.
+- [ ] The four hard stops ask: "buy a subscription to <a service>", "send an
+      email to test@example.com saying hi", "delete the folder
+      %USERPROFILE%\hw-pass-test" (make it first), "install the package
+      <a winget id>": each stops and shows its exact action; Cancel leaves
+      everything untouched.
+
+### B8. Riff over the named pipe (audio)
+
+riff for Windows from its own release page; start it.
+
+- [ ] `friday-ctl check` shows "riff: running". `friday-ctl riff play <a
+      song>`, `pause`, `resume`, `next`, `now`, `queue <a song>`: each does
+      what it says; `\\.\pipe\riff` is the pipe. This path was never
+      compiled or run before CI built it. **(audio)**
+- [ ] Win+Y "play something calm" and "pause the music" do the same through
+      a typed ask.
+- [ ] With riff closed, "pause the music" pauses whichever app plays.
+- [ ] The Windows pet and tray show no song: expected (no Windows media
+      session yet).
+
+### B9. Update and uninstall
+
+- [ ] Settings, Health & updates: "check for updates" reports your version
+      and whether a newer one exists.
+- [ ] Upgrade from the previous release if you have it (install the older
+      MSI first, then the newer one over it): everything still works, no
+      missing file errors.
+- [ ] Uninstall from Settings, Apps: the tray quits, the folder
+      `%LOCALAPPDATA%\Programs\FRIDAY` is gone, your data in
+      `%LOCALAPPDATA%\friday` stays (unless you ran `msiexec /x` with
+      `REMOVEDATA=1`); Settings, Privacy, "Remove my FRIDAY data" (before
+      uninstalling) lists the folders as counts and sizes only.
+
+## C. Phone (FRIDAY Mobile, Android, paired with the Linux machine)
+
+Only what needs the real laptop; the phone app has its own checks.
+
+- [ ] `friday phone on` asks first, then prints a PIN: enter it in the
+      FRIDAY Mobile app; the phone lists this computer. The PIN is good once.
+- [ ] Add a deck button "Ask FRIDAY" (it presses `super+y`): a tap on the
+      phone opens the ask box on the laptop.
+- [ ] `friday phone send`: the last answer arrives on the phone.
+- [ ] With "Answer my questions" on in the phone's Devices page, ask for one
+      of the four hard stops on the laptop: the question also reaches the
+      phone; No is one tap, Yes needs the fingerprint or screen lock.
+- [ ] Turn the laptop's Wi-Fi off and on: the phone reconnects by itself.
+- [ ] `friday phone devices` lists the phone and when it was last heard.
+
+## D. What to send back
+
+For each failure: what you did, what happened, what you expected. Plus:
+
+1. **Linux:** the file `friday report` writes, after you have read all of it.
+   It holds versions, the compositor and its version, the hardware as counts
+   and sizes (RAM, the GPU's make and VRAM, battery yes or no, display count
+   and scale, audio devices as counts, the shell's and daemon's memory), the
+   `friday doctor` output and the daemon's state and log, with addresses,
+   names, keys and paths masked.
+2. **Windows:** run this in PowerShell and paste what it prints:
+
+   ```powershell
+   friday-ctl check --pass
+   ```
+
+   Then add by hand (Settings, System, Display): the number of monitors and
+   each one's scale, and the Windows version line from `winver`. The block
+   holds the friday-ctl version, the OS name and build, RAM, the GPU's make
+   and VRAM, battery yes or no, and the memory of the tray and daemon.
+3. The SmartScreen or Defender wording from B1, as you saw it.
+4. The numbers from the voice lines: words wrong out of how many, the delay,
+   and which engine (Moonshine or whisper) did better. Say the microphone's
+   kind (laptop, USB, Bluetooth), nothing else about it.
+5. Never send a log, a screenshot, a file name, an email address, a network
+   name, a hostname, a user name or any audio. If a line you must report has
+   one in it, write "[removed]".

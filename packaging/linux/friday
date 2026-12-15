@@ -138,7 +138,7 @@ Autonomous Agent & Cognitive Loop:
   friday ask --json [--web] [--new] <question>  The answer as one JSON object, for scripts
   friday letter <file> [--explain|--remind]  Read a letter or bill here: who from, amount, due date, next step; --remind keeps a reminder
   friday deadlines                 The letter deadlines you asked to be reminded of
-  friday music <play <what>|pause|resume|stop|next|previous|volume up|down|<0-100>|now|queue <what>>
+  friday music <play <what>|pause|resume|stop|next|previous|volume up|down|<0-100>|now|queue [<what>|next <what>|remove [<song>]|top <song>|clear]|skip-to <song>>
                                    Control riff, your music player, by its local socket ("play something calm", "pause the music" work in friday ask too; needs riff running; off: friday feature riff-control off)
   friday brief [--say]             What you missed: agents, standing tasks, today's reminders (local only)
   friday week                      The last seven days in numbers: answers, agent runs, thoughts, AI calls (local only)
@@ -2362,9 +2362,10 @@ friday_redact() {
 }
 
 # `friday report [file]`: a plain-text bug report — versions, session,
-# `friday doctor`, which providers are set up (names, never keys), the
-# daemon's state (no questions or answers) and its recent log — redacted,
-# written 0600 for the person to read before sharing.
+# hardware (counts and sizes, no names or ids), `friday doctor`, which
+# providers are set up (names, never keys), the daemon's state (no questions
+# or answers) and its recent log — redacted, written 0600 for the person to
+# read before sharing.
 friday_report() {
   local out="${1:-$HOME/friday-report-$(date +%Y%m%d-%H%M%S).txt}"
   local state="${XDG_STATE_HOME:-$HOME/.local/state}/friday/state.json"
@@ -2386,6 +2387,17 @@ friday_report() {
       command -v quickshell >/dev/null 2>&1 && quickshell --version 2>/dev/null | head -n1
       section "Session"
       echo "desktop: ${XDG_CURRENT_DESKTOP:-unknown}, session: ${XDG_SESSION_TYPE:-unknown}, wayland: $([ -n "${WAYLAND_DISPLAY:-}" ] && echo yes || echo no)"
+      section "Hardware (counts and versions only)"
+      friday_local_ai_detect 2>/dev/null
+      echo "battery: $(compgen -G '/sys/class/power_supply/BAT*' >/dev/null && echo present || echo none)"
+      if command -v hyprctl >/dev/null 2>&1; then
+        hyprctl monitors -j 2>/dev/null | jq -r '"displays: \(length), scale \([.[].scale] | map(tostring) | join(" "))"'
+      elif command -v niri >/dev/null 2>&1; then
+        niri msg --json outputs 2>/dev/null | jq -r '"displays: \(length), scale \([.[] | .logical.scale? // empty] | map(tostring) | join(" "))"'
+      fi
+      echo "audio: $(pactl list short sinks 2>/dev/null | wc -l) outputs, $(pactl list short sources 2>/dev/null | grep -vc '\.monitor') inputs"
+      ps -eo comm=,rss=,pcpu= 2>/dev/null | awk '$1 == "quickshell" || $1 == "Hyprland" || $1 ~ /^friday-linux-da/ {n[$1]++; m[$1]+=$2; c[$1]+=$3}
+        END {for (k in n) printf "%s: %d process, %d MB, average cpu %.1f%% since it started\n", k, n[k], m[k]/1024, c[k]}'
       section "Doctor"
       friday_doctor --quick 2>&1 || true
       section "AI providers (names only)"
@@ -8518,8 +8530,9 @@ pet-drop|Off by default. What you drop on the desktop pet (a file or several, te
 pet-ring|Off by default. Two things on the desktop pet. After an ask or goal fails, the pet holds a small ! until you click it: a card says in plain words why (what friday fix-it says) with Retry (the answer pill's Ask again) and Close. And a right click opens a small ring beside the pet: What's on screen (friday ask --screen, with its usual consent), Summarise selection (friday ask --selection), Quiet the pet for an hour (friday mute pet --for 1h), Private on or off (friday private on|off) and Panic (friday panic); Esc or a click away closes it, and each line names its command. Poking the pet moves to pressing it for about 0.6 seconds without moving. In private mode the pet's own small menu stays as it is
 pet-progress|Off by default. While a goal runs, three small pips above the desktop pet show the stage FRIDAY reports (thinking, working, checking) and move only when it changes stage; hover them for the phase name. When a goal finishes well, a small parcel appears beside the pet: a click opens the answer. It disappears on a click, on your next ask, or after about a minute. Private mode, panic, a full-screen window and a waiting approval hide both. With it off, nothing changes
 pet-bubble|Off by default. A plain click on the desktop pet opens a small box beside it with one text field (Ask FRIDAY…): type and press Enter to ask (it runs friday ask with your words; the answer comes in the answer pill as usual), Esc or a click away closes it and sends nothing. Pressing and holding the pet for about 0.4 seconds listens (friday hold start) while you keep the button down; letting go sends the words as an ask (friday hold end), exactly like holding Super+Y, and the pet shows a small microphone while it listens; moving off the pet, Esc or losing focus stops it. Needs voice (friday voice setup): without it the hold only says so. With pet-ring also on, the long press talks and the ring gets a Poke line. Private mode, panic, a hidden or full-screen pet and a waiting approval show no box and never listen. With it off, a click opens the usual ask box
-pet-reactions|The desktop pet notices the machine: a happy hop when the charger is plugged in, a small stir when it is unplugged or the network drops (never your content)
+pet-reactions|The desktop pet notices the machine: a happy hop when the charger is plugged in, a small stir when it is unplugged or the network drops, a happy hop when the network comes back (never your content)
 pet-tint|The desktop pet takes a touch of your theme's accent colour, so it matches your setup
+now-playing|The song that plays (riff or any player, read from the desktop's media service) shows in FRIDAY Shell's bar, and the desktop pet nods and names it in a small bubble when a track starts or changes (never spoken, at most once in five minutes; silent in private mode, after panic, while the pet is hidden, asleep, holding an approval or listening, and with animations off); nothing is sent anywhere
 pet-life|The desktop pet lives its own life while you are away: a private little project, a mood that follows how you treat it, one pet at a time (it never reads your content)
 pet-speech|The desktop pet speaks now and then, a few bubbles a day by its mood and how close you are; fewer if you dismiss them
 bar-tools|FRIDAY Shell's bar has small tools: snip a part of the screen, pick a colour (hex copied), mute the microphone
@@ -8775,7 +8788,7 @@ FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-
 # Never a safety or privacy switch, never trust, autonomy or a hard stop. Never the notices that
 # tell you what FRIDAY did unasked or owes you (tell-as-it-happens, promises, continuity-note):
 # acting without telling is not quiet, it is silent.
-FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer decision-cards suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
+FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions now-playing pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer decision-cards suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
 
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
 # What the Features list shows: wallpaper-packs, self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, confidence-gate, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, calendar-google, calendar-microsoft, contacts, reflexes, morning-digest, reflex-proposals, modes, notes-integration, subscription-list, break-nudge, slack-reads, discord-reads, telegram-bridge, pet-etiquette, pet-approvals and first-send-preview, pet-living, pet-drop, recall-meaning, pet-ring, pet-progress, pet-bubble, web-fetch-gateway, private-blocks-installs, suzuha-look also need their own flag file.
@@ -12738,7 +12751,9 @@ In three to five short lines say what you would look at, what you might change (
     ;;
   music)
     # Music in riff, the player, over its local socket: play <what>, pause,
-    # resume, stop, next, previous, volume up|down|<0-100>, now, queue <what>.
+    # resume, stop, next, previous, volume up|down|<0-100>, now, queue (the
+    # list, or <what> to add, next <what>, remove [<song>], top <song>, clear),
+    # skip-to <song>.
     shift
     exec friday-ctl riff "${@:-now}"
     ;;

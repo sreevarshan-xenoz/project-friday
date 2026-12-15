@@ -322,9 +322,12 @@ Item {
   }
   // It notices the machine, not you or your content (switch: pet-reactions):
   // the charger plugged in (a happy hop), unplugged or the network dropped
-  // (a small stir). Events only, never while another move plays, and at most
-  // once in five minutes.
+  // (a small stir), the network back after a drop it saw (a happy hop). Events
+  // only, never while another move plays, and at most once in five minutes
+  // (the return has its own five, so a drop's stir never swallows its hop).
   property double lastReact: 0
+  property double lastReactBack: 0
+  property double droppedAt: 0
   function react(move) {
     if (!pet.lives || !FridayFeatures.on("pet-reactions") || pet.egg || pet.hatchHold || pet.move !== "") return;
     const now = Date.now();
@@ -332,14 +335,29 @@ Item {
     pet.lastReact = now;
     pet.move = move;
   }
+  // The network came back: a hop, only after a drop this pet saw (not at
+  // start, not for a link that flaps within 3 s). A refused return is dropped.
+  function reactBack() {
+    const now = Date.now();
+    if (pet.droppedAt === 0 || now - pet.droppedAt < 3000) return;
+    if (!pet.lives || !FridayFeatures.on("pet-reactions") || pet.egg || pet.hatchHold || pet.move !== "") return;
+    if (now - pet.lastReactBack < 300000) return;
+    pet.lastReactBack = now;
+    pet.droppedAt = 0;
+    pet.move = "happy";
+  }
+  function netChanged() {
+    if (Network.wifi || Network.ethernet) pet.reactBack();
+    else { if (pet.lives && FridayFeatures.on("pet-reactions")) pet.droppedAt = Date.now(); pet.react("idle"); }
+  }
   Connections {
     target: UPower
     function onOnBatteryChanged() { pet.react(UPower.onBattery ? "idle" : "happy"); }
   }
   Connections {
     target: Network
-    function onWifiChanged() { if (!Network.wifi && !Network.ethernet) pet.react("idle"); }
-    function onEthernetChanged() { if (!Network.wifi && !Network.ethernet) pet.react("idle"); }
+    function onWifiChanged() { pet.netChanged(); }
+    function onEthernetChanged() { pet.netChanged(); }
   }
   Timer {
     id: hatchBeat

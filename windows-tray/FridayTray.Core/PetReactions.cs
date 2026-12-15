@@ -6,9 +6,9 @@ public enum PetReaction { None, Hop, Stir }
 /// <summary>
 /// The desktop pet notices the machine (switch: <c>pet-reactions</c>, on unless switched off, the Linux
 /// default; the pet itself is opt-in, and it needs <c>pet-life</c> too, as on Linux): a happy hop when the
-/// charger is plugged in, a small stir when it is unplugged or the network drops. There is no wording and
-/// never your content: only the machine's own two facts. The network coming back changes nothing (Linux
-/// reacts to it dropping only). It reads Windows' own events (<c>SystemEvents.PowerModeChanged</c> and
+/// charger is plugged in, a small stir when it is unplugged or the network drops, and a happy hop when the
+/// network comes back after a drop it saw (its own five minutes, see <see cref="PetReactor.TakeBack"/>). There is no
+/// wording and never your content: only the machine's own facts. It reads Windows' own events (<c>SystemEvents.PowerModeChanged</c> and
 /// <c>NetworkChange.NetworkAvailabilityChanged</c>, which the host listens to only while the pet is on screen),
 /// never a poll. A reaction is the pet's own move, so it waits for any other to end: never while FRIDAY works
 /// or a cheer plays, while a card or the typed box is open, while it listens or is dragged, while it holds an
@@ -38,8 +38,11 @@ public static class PetReactions
         return now == true ? PetReaction.Stir : PetReaction.Hop;
     }
 
-    /// <summary>The network was reachable and is not now: a stir. Coming back, or no change, is nothing.</summary>
+    /// <summary>The network was reachable and is not now: a stir. Coming back, or no change, is nothing here (see <see cref="IsReturn"/>).</summary>
     public static PetReaction ForNetwork(bool before, bool now) => before && !now ? PetReaction.Stir : PetReaction.None;
+
+    /// <summary>The network was not reachable and is now: the return, which has its own rules (<see cref="PetReactor.TakeBack"/>).</summary>
+    public static bool IsReturn(bool before, bool now) => !before && now;
 
     /// <summary>The sheet a reaction plays, once: the happy one for a hop, the idle one for a stir.</summary>
     public static PetMove Move(PetReaction r) => r == PetReaction.Hop ? PetMove.Happy : PetMove.Idle;
@@ -53,10 +56,38 @@ public static class PetReactions
         PetLiving.Calm(s, cardOpen, listening, dragging) && !holding && !privatePose && !busy && !egg && motion;
 }
 
-/// <summary>The one reaction's memory: when the pet last reacted (a reaction that was refused does not count).</summary>
+/// <summary>
+/// The reactions' memory: when the pet last reacted (a reaction that was refused does not count), and, for the network's
+/// return, whether a drop was seen and when the pet last hopped for a return (its own five minutes).
+/// </summary>
 public sealed class PetReactor
 {
+    /// <summary>A return this soon after the drop is a flapping link, not news.</summary>
+    public static readonly TimeSpan Flap = TimeSpan.FromSeconds(3);
+
     private DateTime _last = DateTime.MinValue;
+    private DateTime _lastBack = DateTime.MinValue;
+    private DateTime? _droppedAt;
+
+    /// <summary>The network dropped (seen by the pet, whether or not it could react to it).</summary>
+    public void Dropped(DateTime now) => _droppedAt = now;
+
+    /// <summary>The pet starts listening: no earlier drop is remembered, so starting online (or a drop it never saw) is no return.</summary>
+    public void Forget() => _droppedAt = null;
+
+    /// <summary>
+    /// The network came back: a hop, only when a drop was seen earlier, more than <see cref="Flap"/> ago, the switch is on, the pet
+    /// may and five minutes have passed since the last return's hop (its own stamp: a drop's stir does not use it up). True when it is
+    /// to be shown; that clears the remembered drop. A refused return is dropped, not kept, and uses up nothing.
+    /// </summary>
+    public bool TakeBack(bool switchOn, bool may, DateTime now)
+    {
+        if (_droppedAt is not { } dropped || now - dropped < Flap || !switchOn || !may || now - _lastBack < PetReactions.Cooldown)
+            return false;
+        _lastBack = now;
+        _droppedAt = null;
+        return true;
+    }
 
     /// <summary>Takes the reaction when the switch is on, the pet may (<paramref name="may"/>) and the cooldown is over; true when it is to be shown.</summary>
     public bool Take(PetReaction reaction, bool switchOn, bool may, DateTime now)

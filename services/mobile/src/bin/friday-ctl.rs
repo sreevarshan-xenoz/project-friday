@@ -1780,7 +1780,8 @@ async fn riff(args: &[String]) -> std::process::ExitCode {
         }
         Some("play") if words.is_empty() => Some(Cmd::Resume),
         Some("play") => music::parse(&format!("play {words}")),
-        Some("queue") if !words.is_empty() => Some(Cmd::Queue(words.clone())),
+        Some("queue") => music::queue_words(rest),
+        Some("skip-to") if !words.is_empty() => Some(Cmd::SkipTo(words.to_lowercase())),
         Some("pause") => Some(Cmd::Pause),
         Some("resume") => Some(Cmd::Resume),
         Some("stop") => Some(Cmd::Stop),
@@ -1801,7 +1802,7 @@ async fn riff(args: &[String]) -> std::process::ExitCode {
     };
     let Some(cmd) = cmd else {
         eprintln!(
-            "usage: friday music play <what>|pause|resume|stop|next|previous|volume up|down|<0-100>|now|queue <what>"
+            "usage: friday music play <what>|pause|resume|stop|next|previous|volume up|down|<0-100>|now|queue [<what>|add <what>|next <what>|remove [<song>]|top <song>|clear]|skip-to <song>"
         );
         return std::process::ExitCode::from(2);
     };
@@ -6900,13 +6901,16 @@ fn free_models_train_cmd_in(
     }
 }
 
-/// `friday-ctl check [--json]`: checks daemon, AI, desktop/host, voice, and state folder.
+/// `friday-ctl check [--json|--pass]`: checks daemon, AI, desktop/host, voice, and
+/// state folder; `--pass` adds the counts and versions a hardware pass sends back.
 async fn run_check(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::check::{
-        all_ok, evaluate, format_json, format_text, is_dir_writable, CheckInput, VoiceProbe,
+        all_ok, evaluate, format_json, format_pass, format_text, is_dir_writable, pass_program,
+        CheckInput, RiffProbe, VoiceProbe,
     };
 
     let mut json = false;
+    let mut pass = false;
     let mut addr_override: Option<String> = None;
     let mut token_override: Option<String> = None;
     let mut i = 0;
@@ -6916,8 +6920,12 @@ async fn run_check(args: &[String]) -> std::process::ExitCode {
                 json = true;
                 i += 1;
             }
+            "--pass" => {
+                pass = true;
+                i += 1;
+            }
             "--help" | "-h" => {
-                println!("usage: friday-ctl check [--json]");
+                println!("usage: friday-ctl check [--json|--pass]");
                 return std::process::ExitCode::SUCCESS;
             }
             "--addr" if i + 1 < args.len() => {
@@ -6929,10 +6937,14 @@ async fn run_check(args: &[String]) -> std::process::ExitCode {
                 i += 2;
             }
             _ => {
-                eprintln!("usage: friday-ctl check [--json]");
+                eprintln!("usage: friday-ctl check [--json|--pass]");
                 return std::process::ExitCode::from(2);
             }
         }
+    }
+    if json && pass {
+        eprintln!("usage: friday-ctl check [--json|--pass]");
+        return std::process::ExitCode::from(2);
     }
 
     if !friday_mobile::features::on("setup-check") {
@@ -6984,6 +6996,16 @@ async fn run_check(args: &[String]) -> std::process::ExitCode {
         }
     };
 
+    // Windows has no `friday doctor`, so this check carries the riff line.
+    let riff = if !cfg!(windows) {
+        None
+    } else if !friday_mobile::features::on(friday_mobile::music::SWITCH) {
+        Some(RiffProbe::Off)
+    } else if friday_actions::RiffClient::new().running().await {
+        Some(RiffProbe::Running)
+    } else {
+        Some(RiffProbe::NotRunning)
+    };
     let items = evaluate(&CheckInput {
         windows: cfg!(windows),
         daemon_reachable,
@@ -6994,11 +7016,46 @@ async fn run_check(args: &[String]) -> std::process::ExitCode {
         desktop,
         voice,
         state_writable,
+        riff,
     });
     if json {
         println!("{}", format_json(&items));
     } else {
         println!("{}", format_text(&items));
+    }
+    if pass {
+        let mut sys = sysinfo::System::new();
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        let mut programs: Vec<(&str, usize, u64)> = Vec::new();
+        for p in sys.processes().values() {
+            let Some(name) = pass_program(&p.name().to_string_lossy()) else {
+                continue;
+            };
+            let mb = p.memory() / 1_048_576;
+            match programs.iter_mut().find(|(n, _, _)| *n == name) {
+                Some(row) => {
+                    row.1 += 1;
+                    row.2 += mb;
+                }
+                None => programs.push((name, 1, mb)),
+            }
+        }
+        programs.sort();
+        let os = format!(
+            "{} (kernel {})",
+            sysinfo::System::long_os_version().unwrap_or_else(|| "unknown".to_string()),
+            sysinfo::System::kernel_version().unwrap_or_else(|| "unknown".to_string()),
+        );
+        print!(
+            "{}",
+            format_pass(
+                env!("CARGO_PKG_VERSION"),
+                &os,
+                &friday_mobile::local_ai::detect().lines(),
+                friday_mobile::standing::read_battery().is_some(),
+                &programs,
+            )
+        );
     }
     if all_ok(&items) {
         std::process::ExitCode::SUCCESS

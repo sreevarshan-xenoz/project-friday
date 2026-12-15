@@ -71,7 +71,6 @@ machine-facts not on Windows yet
 mail-integration not on Windows yet (read-only IMAP, local triage, reply drafts and the `friday mail` commands are Linux CLI only; the Rust code is portable but the keychain and the tray UI are not wired)
 material-look Linux only: FRIDAY Material is a Quickshell desktop look, there is no Windows version
 pop-look Linux only: FRIDAY Pop is a Quickshell desktop look, there is no Windows version
-riff-control not on Windows yet (riff listens on a named pipe there and FRIDAY has no client for it yet; the Linux client and actions compile on Windows and say so)
 wallpaper-packs Linux only: the wallpaper pack and Pop wallpaper downloads are `friday` CLI commands for a terminal
 suzuha-look Linux only: suzuha runs on niri, and FRIDAY builds it from upstream with a `friday` CLI command for a terminal; there is no Windows version
 mcp-import not on Windows yet
@@ -158,3 +157,4 @@ wrong-button in the tray list only (no Linux switch row yet)
 slack-reads not on Windows yet (the Slack reads, grants, guard and rate-limit handling are portable Rust, but the `friday chat` wrapper, the hidden token prompt and the keyring (secret-tool) are Linux only)
 discord-reads not on Windows yet (the Discord reads, grants, guard and rate-limit handling are portable Rust, but the `friday chat` wrapper, the hidden token prompt and the keyring (secret-tool) are Linux only)
 recall-meaning not on Windows yet (screen recall itself is Linux only for now)
+now-playing not on Windows yet (the tray cannot read the Windows media session: its project does not target a Windows SDK version; the Linux bar line and pet bubble follow the desktop's MPRIS service)

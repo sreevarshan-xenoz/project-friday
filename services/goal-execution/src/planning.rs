@@ -766,6 +766,16 @@ fn capability_for_description(description: &str) -> Capability {
         return Capability::WriteFile;
     }
 
+    // 6a. Taking a song out of riff's queue ("remove the next song", "remove
+    //     <song> from the queue") is not a file delete. Only the exact queue
+    //     phrases of the music grammar count, never a bare "remove".
+    if matches!(
+        crate::music_ask::parse(&d),
+        Some(crate::music_ask::Cmd::QueueRemove(_))
+    ) {
+        return Capability::Custom("music.control".into());
+    }
+
     // 7. Delete / remove.
     if has_word(&d, "delete") || has_word(&d, "remove") {
         return Capability::DeleteFile;
@@ -1884,6 +1894,13 @@ mod tests {
             "previous song",
             "queue blue in green",
             "set the music volume to 30%",
+            "what's next in the queue",
+            "remove the next song",
+            "remove so what from the queue",
+            "move so what to the top of the queue",
+            "play so what next",
+            "skip to so what",
+            "clear the queue",
         ] {
             assert_eq!(
                 planning.infer_capability(goal, &[]),
@@ -1898,6 +1915,10 @@ mod tests {
             "set the volume to 30",
             "launch spotify",
             "summarize this song review",
+            "what's next",
+            "move firefox to the top",
+            "play this next",
+            "skip to the chorus",
         ] {
             assert_ne!(
                 planning.infer_capability(goal, &[]),
@@ -1905,6 +1926,15 @@ mod tests {
                 "'{goal}' should not be music control"
             );
         }
+        // A bare "remove" is still a delete, and a file named "queue" too.
+        assert_eq!(
+            planning.infer_capability("remove the song", &[]),
+            Capability::DeleteFile
+        );
+        assert_eq!(
+            planning.infer_capability("remove notes.txt from the queue folder", &[]),
+            Capability::DeleteFile
+        );
         // The pause that rode along with a window move still reaches desktop control.
         assert_eq!(
             planning.infer_capability("put firefox on workspace 2 and pause the music", &[]),

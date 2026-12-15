@@ -36,7 +36,7 @@ if [[ "\$1" == riff ]]; then
   if [[ "\$2" == ask ]]; then
     [ -z "\$RIFF_STUB_EXIT3" ] || exit 3
     case "\${*:3}" in
-      pause|next|previous|"what's playing"|louder|"play something calm"|"turn it down") echo "riff did: \${*:3}"; exit 0 ;;
+      pause|next|previous|"what's playing"|louder|"play something calm"|"turn it down"|"what's next in the queue"|"remove the next song"|"clear the queue"|"skip to so what") echo "riff did: \${*:3}"; exit 0 ;;
       *) exit 3 ;;
     esac
   fi
@@ -3713,7 +3713,7 @@ echo "local commands: riff first"
 RS="$W/riff.sock"; rm -f "$RS"
 python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$RS" </dev/null
 [ -S "$RS" ] || fail "the stub riff socket was not made"
-for q in "pause" "next" "previous" "what's playing" "louder" "play something calm" "turn it down"; do
+for q in "pause" "next" "previous" "what's playing" "louder" "play something calm" "turn it down" "what's next in the queue" "remove the next song" "clear the queue" "skip to so what"; do
   RIFF_SOCKET="$RS" asked "$q"
   if grep -qx "riffctl ask $q" "$LOG"; then pass "riff: \"$q\" goes to riff"; else fail "riff: \"$q\" did not go to riff: $(cat "$LOG")"; fi
   if grep -qE "^(playerctl (play|pause|play-pause|next|previous|stop)$|friday-ctl)" "$LOG"; then fail "riff: \"$q\" also ran playerctl or the model"; fi
@@ -3746,6 +3746,11 @@ contains "friday music prints its answer" "$out" "riff verb: pause"
 grep -qx "riffctl now" "$LOG" && pass "friday music alone asks what's playing" || fail "friday music alone: $(cat "$LOG")"
 : >"$LOG"; bash "$F" music play something calm >/dev/null
 grep -qx "riffctl play something calm" "$LOG" && pass "friday music play <words> passes the words" || fail "friday music play: $(cat "$LOG")"
+for qa in "queue" "queue remove so what" "queue top so what" "queue next so what" "queue clear" "skip-to so what"; do
+  : >"$LOG"; bash "$F" music $qa >/dev/null
+  grep -qx "riffctl $qa" "$LOG" && pass "friday music $qa goes to riff as it is" || fail "friday music $qa: $(cat "$LOG")"
+done
+contains "the usage names the queue edits" "$(bash "$F" help 2>&1)" "queue [<what>|next <what>|remove [<song>]|top <song>|clear]|skip-to <song>"
 dk=$(RIFF_SOCKET="$RS" HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor --quick 2>&1 || true)
 contains "doctor says riff is running" "$dk" "riff: running"
 dk=$(HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor --quick 2>&1 || true)
@@ -5824,6 +5829,24 @@ if [[ "$rep" == *FRIDAY-PRIV-CANARY* ]]; then fail "friday report carries a priv
 if [ -n "$canary_state" ]; then printf '%s' "$canary_state" >"$state/state.json"; else rm -f "$state/state.json"; fi
 if [ -e "$S/journalctl.keep" ]; then mv -f "$S/journalctl.keep" "$S/journalctl"; else rm -f "$S/journalctl"; fi
 rm -f "$S/hyprctl" "$W/canary-report.txt"
+# The hardware pass sends the report back: its hardware section is counts and
+# sizes only. A display's name and serial and an audio device's name never get in.
+cat >"$S/hyprctl" <<'HYPR'
+#!/bin/bash
+[ "$1" = monitors ] && echo '[{"name":"HW-CANARY-NAME","serial":"HW-CANARY-SERIAL","scale":1.5}]'
+exit 0
+HYPR
+chmod +x "$S/hyprctl"
+printf '#!/bin/bash\nif [ "$3" = sinks ]; then echo "0 HW-CANARY-AUDIO alsa_output"; else echo "1 HW-CANARY-AUDIO.monitor"; fi\n' >"$S/pactl"; chmod +x "$S/pactl"
+bash "$F" report "$W/hw-report.txt" >/dev/null 2>&1 || true
+rep=$(cat "$W/hw-report.txt" 2>/dev/null)
+contains "the report has a hardware section" "$rep" "== Hardware (counts and versions only) =="
+contains "the report counts RAM and names the GPU class" "$rep" "gpu="
+contains "the report says whether there is a battery" "$rep" "battery: "
+contains "the report counts displays and gives their scale" "$rep" "displays: 1, scale 1.5"
+contains "the report counts audio devices" "$rep" "audio: 1 outputs, 0 inputs"
+if [[ "$rep" == *HW-CANARY* ]]; then fail "the report carries a display or audio device's name or serial"; else pass "the report carries no display or audio device name or serial"; fi
+rm -f "$S/hyprctl" "$S/pactl" "$W/hw-report.txt"
 
 echo "friday check and first-hour"
 cat >"$S/hyprctl" <<'HYPR'
@@ -6204,6 +6227,8 @@ echo "friday quiet preset"
 QP="$W/quiet-preset"; rm -rf "$QP"; mkdir -p "$QP/home" "$QP/cfg/friday" "$QP/state/friday"
 fquiet() { HOME="$QP/home" XDG_CONFIG_HOME="$QP/cfg" XDG_STATE_HOME="$QP/state" bash "$F" "$@"; }
 contains "quiet starts off" "$(fquiet quiet-preset status)" "Quiet preset: off"
+contains "now-playing is on by default (silent, reads only the desktop's media titles)" "$(fquiet feature now-playing status)" "now-playing: on"
+contains "and listed on" "$(fquiet feature list)" "on   now-playing"
 contains "quiet-preset is listed off by default" "$(fquiet feature list)" "off  quiet-preset"
 contains "quiet is in the help" "$(fquiet help 2>&1)" "friday quiet-preset"
 contains "quiet help says trust and hard stops stay" "$(fquiet help 2>&1)" "trust, autonomy and hard stops unchanged"
@@ -6214,6 +6239,7 @@ contains "quiet status says on" "$(fquiet quiet-preset status)" "Quiet preset: o
 contains "quiet-preset feature says on" "$(fquiet feature quiet-preset status)" "quiet-preset: on"
 contains "quiet turns daily-report off" "$(fquiet feature daily-report status)" "daily-report: off"
 contains "quiet turns state-sounds off" "$(fquiet feature state-sounds status)" "state-sounds: off"
+contains "quiet turns now-playing off (the pet's song bubble is volunteered)" "$(fquiet feature now-playing status)" "now-playing: off"
 contains "quiet turns meeting-heads-up off" "$(fquiet feature meeting-heads-up status)" "meeting-heads-up: off"
 contains "quiet leaves panic-key on" "$(fquiet feature panic-key status)" "panic-key: on"
 contains "quiet leaves agent-firewall on" "$(fquiet feature agent-firewall status)" "agent-firewall: on"
@@ -6411,6 +6437,15 @@ else
     && pass "friday-ctl check --json returns expected 5-item array" \
     || fail "friday-ctl check --json shape unexpected: $ck_json"
   case "$ck_json" in *"$fake_ck_key"*|*"$CK"*) fail "friday-ctl check --json leaked key or path" ;; *) pass "friday-ctl check --json leaked no key or path" ;; esac
+
+  ck_pass=$(run_ck --pass 2>&1) || true
+  contains "check --pass adds the hardware pass block" "$ck_pass" "== Hardware pass (counts and versions only) =="
+  contains "the pass block has the version, the RAM and the battery line" "$ck_pass" "friday-ctl: "
+  contains "the pass block counts RAM" "$ck_pass" "ram_mb="
+  contains "the pass block says whether there is a battery" "$ck_pass" "battery: "
+  case "$ck_pass" in *"$fake_ck_key"*|*"$CK"*) fail "friday-ctl check --pass leaked key or path" ;; *) pass "friday-ctl check --pass leaked no key or path" ;; esac
+  run_ck --json --pass >/dev/null 2>&1 && ck_prc=0 || ck_prc=$?
+  [ "$ck_prc" = 2 ] && pass "check --json --pass is refused" || fail "check --json --pass exit was $ck_prc"
 
   printf 'setup-check\n' >"$CK/cfg/friday/features-off"
   ck_off=$(run_ck 2>&1) && ck_orc=0 || ck_orc=$?
