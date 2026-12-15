@@ -3115,6 +3115,11 @@ bash "$F" feature show-me off >/dev/null
 contains "with show-me off, friday where says so" "$out" "turned off"
 if grep -q "friday-ctl-where" "$LOG"; then fail "asked the daemon with show-me off"; else pass "and asks nothing"; fi
 bash "$F" feature show-me on >/dev/null
+# The stale-plan guard only ever stops an action: its switch is on by default and turns off.
+contains "stale-plan-guard: on by default" "$(bash "$F" feature stale-plan-guard status)" "stale-plan-guard: on"
+bash "$F" feature stale-plan-guard off >/dev/null
+contains "stale-plan-guard: listed off when turned off" "$(bash "$F" feature list)" "off  stale-plan-guard"
+bash "$F" feature stale-plan-guard on >/dev/null
 # A point ask: the daemon says where the control is; the control is ringed once
 # and the pill is told before the receipt and again before the answer.
 : >"$LOG"; RECEIPT="Settings · the control you pointed at, 120 chars" ANCHOR='{"x":400,"y":300,"width":80,"height":24}' PICK="what does this do" bash "$F" ask --point; sleep 0.3

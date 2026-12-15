@@ -158,6 +158,7 @@ pub mod show_me_uia;
 pub mod slow;
 pub mod speech;
 pub mod spending;
+pub mod stale_plan;
 pub mod standing;
 pub mod stop_detail;
 pub mod subscriptions;

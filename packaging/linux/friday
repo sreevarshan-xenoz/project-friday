@@ -8387,6 +8387,7 @@ pet-agents|The pet shows when a coding agent run waits for your OK, and says whe
 small-kv-cache|On a computer with under 6 GB of memory, local AI (llama.cpp) keeps its context in 8 bits: about 400 MB less, a slower first answer
 free-tiers-everywhere|Public free models you turned on answer every ask, the screen and selections too (off: only plain typed questions with nothing added)
 free-training-ok|Allow fast keyless free models (Kilo router and stealth models) that may log prompts and train on them; off until you run friday free-models-train yes
+stale-plan-guard|Before a click, typed text or key press FRIDAY chose, it checks the window and its controls still look as they did when it chose it; if another window is in front, the control is gone, a dialog appeared or the contents changed, it stops and says so instead of acting, and plans again once (it never does anything the check stops)
 ui-recovery|A step that failed isn't tried again; a click that finds nothing names the closest safe control; three failures stop
 panic-key|Super+Ctrl+Shift+Escape stops agents, voice, capture and routines at once (friday panic)
 panic-drill|friday panic drill reports what the panic switch would stop and whether each part is reachable, without stopping anything
@@ -8806,7 +8807,7 @@ friday_auto_disable_protected() {
     earned-trust|egress-receipt|forget-everywhere|free-tiers|free-tiers-everywhere|free-training-ok|hard-stop|kill-switch|\
     ledger|log-chain|mask-history|memory-refusals|monthly-limit|offline-proof|panic|\
     panic-key|private-mode|rehearsal|retention|risk-table|screen-secret-check|\
-    sensitive-warn|stale-approvals|standing-reversible|trust|trust-page|typed-confirm|update-rollback|\
+    sensitive-warn|stale-approvals|stale-plan-guard|standing-reversible|trust|trust-page|typed-confirm|update-rollback|\
     upgrade-restore|voice-confirm)
       return 0 ;;
     *) return 1 ;;
