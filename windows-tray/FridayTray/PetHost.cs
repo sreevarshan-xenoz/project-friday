@@ -293,6 +293,8 @@ internal sealed class PetHost
                 _tickAt = DateTime.Now + PetLiving.TickEvery;
             }
         }
+        // The lean toward the pointer over the pet (switch: pet-gaze): the window leans only from its own mouse messages.
+        _window.GazeOn = PetGaze.IsOn(env, File.Exists(PetGaze.FlagFile(paths)));
         _window.SetMark(_fail.Marked);
         _window.SetEgg(showEgg, _hatching ? 0.7 : PetFamily.Warmth(_family?.HatchAt ?? 0, DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
         if (_hatching && !_window.Hatching)

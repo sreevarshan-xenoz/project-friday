@@ -336,7 +336,7 @@ contains "a new ask takes the parcel" "$(sed -n '/public void Asking/,/^    }/p'
 contains "the parcel opens the last answer, as the tray menu's Last answer does" "$(cat "$WT/TrayContext.cs")" '() => Open(_install.Paths.LastAnswerFile));'
 contains "a click on the parcel is not a click on the pet" "$(cat "$PW")" '_parcel.MouseLeftButtonDown += (_, e) => e.Handled = true;'
 if grep -qE 'Timer|Task\.Delay|Thread\.Sleep|while \(' "$PD" "$PP" "$PDW" "$PH" "$PW"; then fail "the drop or the progress adds a timer or polling loop"; else pass "the drop and the progress add no timer or loop (the tray's status tick does the rest)"; fi
-[[ "$(grep -c 'BeginAnimation(' "$PW")" == 14 ]] && pass "the pet window's animations are the old 8, the poke's 3 (clear x, clear y, play one) and the egg's 3 (rock, hatch, let go); the pips, the parcel and the badge are still" || fail "the pet window's animation count changed"
+[[ "$(grep -c 'BeginAnimation(' "$PW")" == 17 ]] && pass "the pet window's animations are the old 8, the poke's 3 (clear x, clear y, play one), the egg's 3 (rock, hatch, let go) and the lean's 3 (set upright with no ease, let the clock go, play the ease); the pips, the parcel and the badge are still" || fail "the pet window's animation count changed"
 [[ -z "$(git -C "$REPO_ROOT" ls-files -o --exclude-standard windows-tray/FridayTray/Fluent | grep -E '\.(png|jpg|ico|bmp)$')" ]] && pass "no new picture was added for the pips, the parcel or the card (shapes only)" || fail "a new picture was added"
 for w in 'files dropped on the pet, progress pips'; do
   if grep -qF -- "$w" "$REPO_ROOT/docs/USING.md"; then fail "docs/USING.md still says the Windows pet lacks it ('$w')"; else pass "docs/USING.md no longer says '$w'"; fi
@@ -2360,6 +2360,42 @@ contains "the hook always passes the event on" "$(cat "$WT/TouchHook.cs")" 'retu
 contains "the hook tells injected input from a person's" "$(cat "$WT/TouchHook.cs")" 'Native.LLMHF_INJECTED'
 if grep -q 'VkCode' "$WT/TouchHost.cs" "$CORE/TouchPause.cs"; then fail "the host or the rule reads a key code"; else pass "no key code is read by the host or the rule (the hook reads only whether a key went down and the injected flag)"; fi
 contains "friday-ctl pause pauses the goal in flight" "$(cat "$REPO_ROOT/services/mobile/src/bin/friday-ctl.rs")" 'friday_mobile::method::TASK_PAUSE'
+
+echo "the pet leans toward the pointer (switch pet-gaze)"
+PGQ="$REPO_ROOT/packaging/linux/friday-link/PetGaze.qml"
+PGP="$CORE/PetGaze.cs"
+for n in shell material pop; do
+  case "$n" in
+    shell) PGF="$REPO_ROOT/packaging/linux/shell/desktop/Pet.qml"; PGON='Config.petGaze' ;;
+    material) PGF="$REPO_ROOT/packaging/linux/material/quickshell/modules/friday/FridayPet.qml"; PGON='FridayFeatures.petGaze' ;;
+    pop) PGF="$REPO_ROOT/packaging/linux/pop/quickshell/modules/friday/FridayPet.qml"; PGON='FridayFeatures.petGaze' ;;
+  esac
+  contains "$n: the pet's lean is the link's PetGaze rule" "$(cat "$PGF")" 'PetGaze { id: gazeRule }'
+  contains "$n: the lean is set only from the pet's own pointer positions (the position event, once the switch is on)" "$(cat "$PGF")" "if ($PGON) pet.gazeTo = gazeRule.lean(m.x, width);"
+  [[ "$(grep -c 'gazeRule.lean(' "$PGF")" == 1 ]] && pass "$n: nothing else asks where the pointer is" || fail "$n: the lean is asked for from more than one place"
+  contains "$n: it goes upright when the pointer leaves" "$(cat "$PGF")" 'onContainsMouseChanged: if (!containsMouse) pet.gazeTo = 0'
+  contains "$n: the lean is a rotation about the pet's feet, eased by one Behavior" "$(cat "$PGF")" 'Behavior on leanShown'
+  contains "$n: it is the switch, animations and a still, awake pet only" "$(sed -n '/readonly property int lean:/,/pet.gazeTo : 0/p' "$PGF")" "$PGON && "
+  if sed -n '/PetGaze { id: gazeRule }/,/id: body/p' "$PGF" | grep -qE 'Timer|Process|FileView|Hyprland|cursorpos|hyprctl'; then fail "$n: the lean has a timer, a process or reads the compositor"; else pass "$n: the lean adds no timer, process, file read or compositor query"; fi
+  if grep -nE '^ *(running|enabled):.*(gaze|lean)' "$PGF" | grep -q .; then fail "$n: something runs on the lean"; else pass "$n: nothing runs on the lean (it is one short ease that ends by itself)"; fi
+done
+if grep -qE 'Timer|Process|FileView|Connections|hoverEnabled|MouseArea|HoverHandler|Hyprland' "$PGQ"; then fail "PetGaze.qml does more than turn a position into degrees"; else pass "PetGaze.qml only turns a position into degrees (no timer, input, process or compositor)"; fi
+contains "pet-gaze is read from its flag file by Shell's Config" "$(cat "$REPO_ROOT/packaging/linux/shell/common/Config.qml")" '/friday/pet-gaze'
+contains "pet-gaze is read from its flag file by the link (Material and Pop)" "$(cat "$REPO_ROOT/packaging/linux/friday-link/FridayFeatures.qml")" '/friday/pet-gaze'
+if command -v node >/dev/null 2>&1; then
+  # The rule, run as written: the function body of PetGaze.qml is plain JavaScript.
+  NOUT=$(sed -n '/^  function lean(x, w) {/,/^  }/p' "$PGQ" | sed '1s/^  function lean/function lean/' | { cat; echo 'const w = 112; const r = [lean(56, w), lean(56 + 5, w), lean(56 + 6.2, w), lean(w, w), lean(0, w), lean(-500, w), lean(500, w), lean(NaN, w), lean(10, 0), lean(84, w)]; console.log(r.join(","));' ; } | node 2>&1)
+  [[ "$NOUT" == "0,0,1,7,-7,-7,7,0,0,6" ]] && pass "PetGaze.qml's rule gives the expected degrees (middle 0, edges 7, halfway out 6, nothing odd 0)" || fail "PetGaze.qml's rule gave '$NOUT'"
+else skip "node (not installed): the lean rule was not run"; fi
+contains "pet-gaze is an opt-in switch in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("pet-gaze",'
+contains "Settings can turn pet-gaze on (an opt-in switch)" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" 'or PetGaze.SwitchName'
+contains "the daemon-less flag is removed by friday feature pet-gaze off (features.rs)" "$(cat "$REPO_ROOT/services/mobile/src/features.rs")" '| "pet-gaze"'
+if grep -v '^ *///' "$PGP" | grep -qE 'GetCursorPos|SetWindowsHookEx|SetWinEventHook|DispatcherTimer|System\.Timers|Thread\.Sleep|Task\.Delay|\bTimer\b'; then fail "PetGaze.cs reads the pointer or waits"; else pass "PetGaze.cs is the rule only (no pointer read, hook or timer)"; fi
+if grep -qE 'GetCursorPos|Mouse\.GetPosition\(null\)|PointToScreen' "$WT/Fluent/PetWindow.cs" "$WT/PetHost.cs"; then fail "the pet reads the global pointer"; else pass "the Windows pet never reads the global pointer (only its own window's mouse messages)"; fi
+contains "the Windows pet leans from its own mouse messages" "$(sed -n '/private void OnMouseMove/,/^    }/p' "$WT/Fluent/PetWindow.cs")" 'LeanToward(e);'
+contains "the Windows lean is upright when the pointer leaves" "$(sed -n '/MouseLeave += /,/};/p' "$WT/Fluent/PetWindow.cs")" 'Lean(0);'
+contains "the Windows lean is one WPF animation that lets its clock go" "$(sed -n '/private void Lean(int degrees)/,/^    }/p' "$WT/Fluent/PetWindow.cs")" 'BeginAnimation(RotateTransform.AngleProperty, null);'
+contains "the host only tells the window whether the switch is on" "$(cat "$WT/PetHost.cs")" '_window.GazeOn = PetGaze.IsOn('
 
 echo "hardware pass"
 HPR="$(sed -n '/^friday_report()/,/^}/p' "$REPO_ROOT/packaging/linux/friday")"
