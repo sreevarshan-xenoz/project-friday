@@ -270,8 +270,26 @@ whichever player `playerctl` lists first. Say, in a typed ask, by voice or as a 
 - "pause the music", "resume", "next", "previous", "stop the music", "turn it down",
   "louder", "music volume 30%", "what's playing", "queue <song>" (or `friday music
   queue <song>`). A plain "volume 30" still sets the computer's sound, as before.
-- `friday music play <what>|pause|resume|stop|next|previous|volume up|down|<0-100>|now|queue <what>`
-  does the same from a terminal; `friday doctor` shows "riff: running" or "not running".
+- The queue: "what's next in the queue" (or "show the queue", "what song is next"),
+  "remove the next song", "remove <song> from the queue", "move <song> to the top of the
+  queue", "play <song> next" (or "play 1 next" for one of the choices just offered),
+  "skip to <song>" and "clear the queue". A song is named by its title (or artist)
+  words and is only moved, removed or skipped to when they match exactly one song in
+  the queue: if two match, FRIDAY lists them and changes nothing, so say the whole
+  title. Each answer says what it did ("Removed "Blue in Green" by Miles Davis from the
+  queue."), and putting a song back is "queue <song>" (or "play <song> next"). "Clear
+  the queue" uses riff's own clear; a riff without one is emptied one song at a time
+  only when it holds ten or fewer, otherwise FRIDAY says it left it alone. The words
+  are strict on purpose: "remove" needs "from the queue", "move" needs "to the top of the
+  queue", and "this", "it" and "the chorus" name no song, so a wrong guess never edits
+  your queue; "play this next" and a bare "move <window> to the top" go on as before.
+  Looking at or editing the queue sends nothing anywhere, so they work in private mode;
+  putting a searched song next searches online, so it is refused there like any search.
+- `friday music play <what>|pause|resume|stop|next|previous|volume up|down|<0-100>|now`
+  does the same from a terminal; `friday music queue` lists the queue, `queue <what>` adds
+  a song, and `queue next <what>`, `queue remove [<song>]`, `queue top <song>`, `queue clear` and
+  `skip-to <song>` edit it (`queue add <what>` for a title that starts with one of those
+  words). `friday doctor` shows "riff: running" or "not running".
 
 One-time setup: install and start riff. FRIDAY never starts it for you; with riff not
 running it says "riff isn't running" for a search, and a pause or a skip goes to

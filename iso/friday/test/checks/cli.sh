@@ -36,7 +36,7 @@ if [[ "\$1" == riff ]]; then
   if [[ "\$2" == ask ]]; then
     [ -z "\$RIFF_STUB_EXIT3" ] || exit 3
     case "\${*:3}" in
-      pause|next|previous|"what's playing"|louder|"play something calm"|"turn it down") echo "riff did: \${*:3}"; exit 0 ;;
+      pause|next|previous|"what's playing"|louder|"play something calm"|"turn it down"|"what's next in the queue"|"remove the next song"|"clear the queue"|"skip to so what") echo "riff did: \${*:3}"; exit 0 ;;
       *) exit 3 ;;
     esac
   fi
@@ -3713,7 +3713,7 @@ echo "local commands: riff first"
 RS="$W/riff.sock"; rm -f "$RS"
 python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$RS" </dev/null
 [ -S "$RS" ] || fail "the stub riff socket was not made"
-for q in "pause" "next" "previous" "what's playing" "louder" "play something calm" "turn it down"; do
+for q in "pause" "next" "previous" "what's playing" "louder" "play something calm" "turn it down" "what's next in the queue" "remove the next song" "clear the queue" "skip to so what"; do
   RIFF_SOCKET="$RS" asked "$q"
   if grep -qx "riffctl ask $q" "$LOG"; then pass "riff: \"$q\" goes to riff"; else fail "riff: \"$q\" did not go to riff: $(cat "$LOG")"; fi
   if grep -qE "^(playerctl (play|pause|play-pause|next|previous|stop)$|friday-ctl)" "$LOG"; then fail "riff: \"$q\" also ran playerctl or the model"; fi
@@ -3746,6 +3746,11 @@ contains "friday music prints its answer" "$out" "riff verb: pause"
 grep -qx "riffctl now" "$LOG" && pass "friday music alone asks what's playing" || fail "friday music alone: $(cat "$LOG")"
 : >"$LOG"; bash "$F" music play something calm >/dev/null
 grep -qx "riffctl play something calm" "$LOG" && pass "friday music play <words> passes the words" || fail "friday music play: $(cat "$LOG")"
+for qa in "queue" "queue remove so what" "queue top so what" "queue next so what" "queue clear" "skip-to so what"; do
+  : >"$LOG"; bash "$F" music $qa >/dev/null
+  grep -qx "riffctl $qa" "$LOG" && pass "friday music $qa goes to riff as it is" || fail "friday music $qa: $(cat "$LOG")"
+done
+contains "the usage names the queue edits" "$(bash "$F" help 2>&1)" "queue [<what>|next <what>|remove [<song>]|top <song>|clear]|skip-to <song>"
 dk=$(RIFF_SOCKET="$RS" HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor --quick 2>&1 || true)
 contains "doctor says riff is running" "$dk" "riff: running"
 dk=$(HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor --quick 2>&1 || true)

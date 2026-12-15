@@ -138,7 +138,7 @@ Autonomous Agent & Cognitive Loop:
   friday ask --json [--web] [--new] <question>  The answer as one JSON object, for scripts
   friday letter <file> [--explain|--remind]  Read a letter or bill here: who from, amount, due date, next step; --remind keeps a reminder
   friday deadlines                 The letter deadlines you asked to be reminded of
-  friday music <play <what>|pause|resume|stop|next|previous|volume up|down|<0-100>|now|queue <what>>
+  friday music <play <what>|pause|resume|stop|next|previous|volume up|down|<0-100>|now|queue [<what>|next <what>|remove [<song>]|top <song>|clear]|skip-to <song>>
                                    Control riff, your music player, by its local socket ("play something calm", "pause the music" work in friday ask too; needs riff running; off: friday feature riff-control off)
   friday brief [--say]             What you missed: agents, standing tasks, today's reminders (local only)
   friday week                      The last seven days in numbers: answers, agent runs, thoughts, AI calls (local only)
@@ -12738,7 +12738,9 @@ In three to five short lines say what you would look at, what you might change (
     ;;
   music)
     # Music in riff, the player, over its local socket: play <what>, pause,
-    # resume, stop, next, previous, volume up|down|<0-100>, now, queue <what>.
+    # resume, stop, next, previous, volume up|down|<0-100>, now, queue (the
+    # list, or <what> to add, next <what>, remove [<song>], top <song>, clear),
+    # skip-to <song>.
     shift
     exec friday-ctl riff "${@:-now}"
     ;;
