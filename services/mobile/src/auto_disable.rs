@@ -66,6 +66,7 @@ pub const PROTECTED_FEATURES: &[&str] = &[
     "screen-secret-check",
     "sensitive-warn",
     "stale-approvals",
+    "stale-plan-guard",
     "standing-reversible",
     "trust",
     "trust-page",

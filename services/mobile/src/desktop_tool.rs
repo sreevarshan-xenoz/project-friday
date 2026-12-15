@@ -120,6 +120,9 @@ pub struct DesktopControlTool {
     /// `friday autonomy ask-all` (FRIDAY_AUTONOMY): every change is asked
     /// about, not only what can't be undone (looking never is).
     ask_all: bool,
+    /// Where the window in front and its controls are read for the stale-plan
+    /// guard (`stale-plan-guard`); none: the guard is off.
+    guard: Option<Arc<dyn crate::show_me::ControlSource>>,
     #[cfg(test)]
     features_dir: Option<PathBuf>,
 }
@@ -298,9 +301,28 @@ impl DesktopControlTool {
             audit_dir,
             ui,
             ask_all: std::env::var("FRIDAY_AUTONOMY").is_ok_and(|v| v.trim() == "ask-all"),
+            guard: None,
             #[cfg(test)]
             features_dir: None,
         }
+    }
+
+    pub(crate) fn with_stale_guard(
+        mut self,
+        source: Option<Arc<dyn crate::show_me::ControlSource>>,
+    ) -> Self {
+        self.guard = source;
+        self
+    }
+
+    /// The control source for the stale-plan guard, when the switch is on.
+    fn stale_guard(&self) -> Option<Arc<dyn crate::show_me::ControlSource>> {
+        let source = self.guard.clone()?;
+        #[cfg(test)]
+        if let Some(dir) = &self.features_dir {
+            return crate::features::on_in_dir(dir, "stale-plan-guard").then_some(source);
+        }
+        crate::features::on("stale-plan-guard").then_some(source)
     }
 
     fn input_while_away_on(&self) -> bool {
@@ -342,6 +364,23 @@ impl DesktopControlTool {
         while !self.abort.load(Ordering::SeqCst) {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
+    }
+
+    /// One line in `actions.jsonl` for a step the stale-plan guard stopped:
+    /// what kind of change, never a window title.
+    fn record_stale(&self, verb: &str, change: &crate::stale_plan::Change) {
+        let Some(dir) = &self.audit_dir else { return };
+        append_audit(
+            dir,
+            &json!({
+                "ts": chrono::Utc::now().to_rfc3339(),
+                "verb": "stale_stop",
+                "tool": "desktop",
+                "action": verb,
+                "why": change.kind(),
+                "ok": false,
+            }),
+        );
     }
 
     /// One line in `actions.jsonl` for an action that ran: when, what, how it
@@ -735,6 +774,10 @@ impl Tool for DesktopControlTool {
         // Steps that failed, exactly as asked: not run again (ui-recovery),
         // and after MAX_FAILS of them the task stops and says why.
         let recovery = crate::features::on("ui-recovery");
+        // The stale-plan guard: read once per task (a switch counts from the
+        // next ask), and one re-plan per task when a step was stopped.
+        let guard = self.stale_guard();
+        let mut replanned = false;
         let mut failed: Vec<String> = Vec::new();
         let mut last_failure = String::new();
         for n in 1..=MAX_STEPS {
@@ -746,10 +789,24 @@ impl Tool for DesktopControlTool {
                 self.guide(),
                 if log.is_empty() { "(none yet)" } else { log.trim_end() }
             );
-            let reply = tokio::select! {
+            // What the screen looks like as the model is asked (read while it
+            // thinks, so it costs no time): a step it chooses is checked
+            // against it just before it runs.
+            let planned = async {
+                match &guard {
+                    Some(g) => crate::stale_plan::Fingerprint::take(g.as_ref()).await,
+                    None => None,
+                }
+            };
+            let (reply, planned) = tokio::select! {
                 _ = self.cancelled() => return ToolResult::error(stopped_message(&steps)),
-                r = tokio::time::timeout(MODEL_TIMEOUT, self.model.complete_json(&prompt)) => match r {
-                    Ok(Ok(r)) => r,
+                (r, planned) = async {
+                    tokio::join!(
+                        tokio::time::timeout(MODEL_TIMEOUT, self.model.complete_json(&prompt)),
+                        planned
+                    )
+                } => match r {
+                    Ok(Ok(r)) => (r, planned),
                     Ok(Err(e)) => {
                 tracing::warn!("couldn't ask the model: {e}");
                 return ToolResult::error(crate::failures::plain_model_error(&e.to_string()));
@@ -931,6 +988,50 @@ impl Tool for DesktopControlTool {
                 gate.doubts.failed = gate.doubts.failed.max(failed.len() as u32);
                 if let Err(err) = gate.check_doubt("desktop", &exact) {
                     return err;
+                }
+            }
+            // The stale-plan guard: has the screen moved since this step was
+            // chosen? Then it is not done (it only ever stops, never acts).
+            if let (Some(g), Some(before), true) = (&guard, &planned, is_input_verb(verb)) {
+                if let Some(now) = crate::stale_plan::Fingerprint::take(g.as_ref()).await {
+                    if self.abort.load(Ordering::SeqCst) {
+                        return ToolResult::error(stopped_message(&steps));
+                    }
+                    let target = crate::stale_plan::Target::from_params(&params);
+                    if let Some(change) = before.moved(&now, &target) {
+                        let doing = crate::stale_plan::doing(verb);
+                        let (private, scheduled, quoted) = {
+                            let gate = self.gate.lock().unwrap();
+                            (gate.is_private(), gate.scheduled, gate.quoted)
+                        };
+                        let sentence = change.sentence(doing, private);
+                        self.record_stale(verb, &change);
+                        match crate::stale_plan::next(self.ask_all || quoted, scheduled, replanned)
+                        {
+                            crate::stale_plan::Next::Ask => {
+                                let exact = exact_action(verb, &params);
+                                let asked = self.gate.lock().unwrap().ask_changed(
+                                    "desktop",
+                                    &exact,
+                                    format!("{sentence} Do it anyway?"),
+                                );
+                                if let Err(err) = asked {
+                                    return err;
+                                }
+                            }
+                            crate::stale_plan::Next::Replan => {
+                                replanned = true;
+                                // No window title goes to the model.
+                                log.push_str(&format!(
+                                    "{n}. {verb} -> not done: {} Nothing was changed. Look at the window again, then choose the next step\n",
+                                    change.sentence(doing, true)
+                                ));
+                                steps.push(format!("- {verb}: stopped, the screen changed"));
+                                continue;
+                            }
+                            crate::stale_plan::Next::Stop => return ToolResult::error(sentence),
+                        }
+                    }
                 }
             }
             let (ok, out) = self.run_verb(verb, params.clone()).await;
@@ -2362,5 +2463,316 @@ mod tests {
             r.output
         );
         assert!(!r.output.contains("Status: checked:"), "{}", r.output);
+    }
+
+    // ---- the stale-plan guard ----
+
+    /// A stand-in for the accessibility bus: the screens it shows, one per
+    /// read (the last one stays), and an optional panic at a read.
+    struct Screens {
+        reads: std::sync::atomic::AtomicUsize,
+        shots: Vec<Option<crate::show_me::Snapshot>>,
+        panic_at: Option<(usize, Arc<AtomicBool>)>,
+    }
+
+    impl Screens {
+        fn new(titles: &[&str]) -> Arc<Self> {
+            Arc::new(Self {
+                reads: Default::default(),
+                shots: titles.iter().map(|t| Some(editor(t))).collect(),
+                panic_at: None,
+            })
+        }
+        fn reads(&self) -> usize {
+            self.reads.load(Ordering::SeqCst)
+        }
+    }
+
+    fn editor(title: &str) -> crate::show_me::Snapshot {
+        let c = |path: &str, name: &str| crate::show_me::Control {
+            path: path.into(),
+            role: "Button".into(),
+            name: name.into(),
+            parent: "Toolbar".into(),
+            app: "gedit".into(),
+        };
+        crate::show_me::Snapshot {
+            app: "gedit".into(),
+            title: title.into(),
+            controls: vec![c("0/1", "Save"), c("0/2", "Open"), c("0/3", "Undo")],
+        }
+    }
+
+    #[async_trait]
+    impl crate::show_me::ControlSource for Screens {
+        async fn controls(&self) -> Option<Vec<crate::show_me::Control>> {
+            None
+        }
+        async fn locate(
+            &self,
+            _: &crate::show_me::Control,
+        ) -> Result<crate::show_me::Bounds, String> {
+            Err("unused".into())
+        }
+        async fn snapshot(&self) -> Option<crate::show_me::Snapshot> {
+            let n = self.reads.fetch_add(1, Ordering::SeqCst);
+            if let Some((at, flag)) = &self.panic_at {
+                if n + 1 == *at {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            }
+            self.shots[n.min(self.shots.len() - 1)].clone()
+        }
+    }
+
+    const CLICK_SAVE: &str = r#"{"action":"ui_click","params":{"app":"gedit","name":"Save"}}"#;
+
+    fn guarded(
+        model: Arc<Script>,
+        ui: Arc<StubUi>,
+        screens: Arc<Screens>,
+        gate: Arc<Mutex<ConfirmationGate>>,
+        abort: Arc<AtomicBool>,
+    ) -> DesktopControlTool {
+        DesktopControlTool::new(
+            model,
+            DesktopAdapter::with_exec(Arc::new(Stub::default())),
+            gate,
+            abort,
+            None,
+            Some(ui),
+        )
+        .with_stale_guard(Some(screens))
+    }
+
+    fn prompts(model: &Script) -> String {
+        model.prompts.lock().unwrap().join("\n----\n")
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_screen_lets_the_click_run() {
+        let model = Script::new(&[CLICK_SAVE, r#"{"done":"Saved."}"#]);
+        let ui = StubUi::new(&[("Save", "0/1")]);
+        let screens = Screens::new(&["notes.txt - Gedit"]);
+        let t = guarded(
+            model,
+            ui.clone(),
+            screens.clone(),
+            Arc::default(),
+            Arc::default(),
+        );
+        let r = run(&t, "save the file").await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(ui.ran().len(), 1);
+        // Read as the model was asked, and once more before the click.
+        assert!(screens.reads() >= 2);
+    }
+
+    #[tokio::test]
+    async fn a_new_window_stops_the_click_and_the_model_plans_again_once() {
+        let model = Script::new(&[CLICK_SAVE, CLICK_SAVE, r#"{"done":"Saved."}"#]);
+        let ui = StubUi::new(&[("Save", "0/1")]);
+        // Planned on the file; a dialog is in front before the click; the
+        // next plan sees the dialog and the click then goes through.
+        let screens = Screens::new(&["notes.txt - Gedit", "Replace file?"]);
+        let t = guarded(
+            model.clone(),
+            ui.clone(),
+            screens,
+            Arc::default(),
+            Arc::default(),
+        );
+        let r = run(&t, "save the file").await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(
+            ui.ran().len(),
+            1,
+            "only the second click ran: {:?}",
+            ui.ran()
+        );
+        let seen = prompts(&model);
+        assert!(seen.contains("not done"), "{seen}");
+        assert!(seen.contains("Nothing was changed"), "{seen}");
+        assert!(
+            !seen.contains("Replace file?") && !seen.contains("notes.txt"),
+            "no window title goes to the model: {seen}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_change_in_one_task_ends_it_with_one_plain_sentence() {
+        let model = Script::new(&[CLICK_SAVE, CLICK_SAVE, r#"{"done":"Saved."}"#]);
+        let ui = StubUi::new(&[("Save", "0/1")]);
+        let screens = Screens::new(&["One", "Two", "Three", "Four"]);
+        let t = guarded(model, ui.clone(), screens, Arc::default(), Arc::default());
+        let r = run(&t, "save the file").await;
+        assert!(!r.success);
+        assert_eq!(
+            r.error.as_deref(),
+            Some("The window changed since I planned this (it was 'Three', now 'Four'), so I stopped before clicking.")
+        );
+        assert!(ui.ran().is_empty(), "nothing was clicked: {:?}", ui.ran());
+    }
+
+    #[tokio::test]
+    async fn a_clock_in_the_title_does_not_stop_a_click() {
+        let model = Script::new(&[CLICK_SAVE, r#"{"done":"Saved."}"#]);
+        let ui = StubUi::new(&[("Save", "0/1")]);
+        let screens = Screens::new(&["Mail 12:03", "Mail 12:04"]);
+        let t = guarded(model, ui.clone(), screens, Arc::default(), Arc::default());
+        let r = run(&t, "save the file").await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(ui.ran().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_looking_step_is_never_stopped() {
+        let model = Script::new(&[
+            r#"{"action":"ui_find","params":{"app":"gedit","name":"save"}}"#,
+            r#"{"done":"Found it."}"#,
+        ]);
+        let ui = StubUi::new(&[("Save", "0/1")]);
+        let screens = Screens::new(&["One", "Two", "Three"]);
+        let t = guarded(model, ui.clone(), screens, Arc::default(), Arc::default());
+        let r = run(&t, "find save").await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(ui.ran().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn where_every_step_asks_a_stopped_step_asks_and_never_runs() {
+        let model = Script::new(&[CLICK_SAVE, r#"{"done":"Saved."}"#]);
+        let ui = StubUi::new(&[("Save", "0/1")]);
+        let screens = Screens::new(&["notes.txt - Gedit", "Replace file?"]);
+        let goal = "save the file";
+        let gate = Arc::new(Mutex::new(ConfirmationGate {
+            // The one yes for the task, already given.
+            confirm: Some(task_action(goal)),
+            ..Default::default()
+        }));
+        let mut t = guarded(model, ui.clone(), screens, gate.clone(), Arc::default());
+        t.ask_all = true;
+        let r = run(&t, goal).await;
+        assert!(!r.success);
+        assert!(r
+            .error
+            .unwrap()
+            .starts_with("Confirm to run: desktop ui_click"));
+        assert!(ui.ran().is_empty());
+        let pending = gate.lock().unwrap().pending.clone().unwrap();
+        let preview = pending.preview.unwrap();
+        assert!(
+            preview.contains("so I stopped before clicking. Do it anyway?"),
+            "{preview}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_standing_task_has_nobody_to_ask_so_it_stops() {
+        let model = Script::new(&[CLICK_SAVE, r#"{"done":"Saved."}"#]);
+        let ui = StubUi::new(&[("Save", "0/1")]);
+        let screens = Screens::new(&["notes.txt - Gedit", "Replace file?"]);
+        let gate = Arc::new(Mutex::new(ConfirmationGate {
+            scheduled: true,
+            ..Default::default()
+        }));
+        let t = guarded(model, ui.clone(), screens, gate, Arc::default());
+        let r = run(&t, "save the file").await;
+        assert!(!r.success);
+        assert!(r.error.unwrap().contains("so I stopped before clicking."));
+        assert!(ui.ran().is_empty());
+    }
+
+    #[tokio::test]
+    async fn private_mode_keeps_titles_out_of_the_sentence() {
+        let model = Script::new(&[CLICK_SAVE]);
+        let ui = StubUi::new(&[("Save", "0/1")]);
+        let screens = Screens::new(&["My bank - Gedit", "Other"]);
+        let gate = Arc::new(Mutex::new(ConfirmationGate {
+            scheduled: true,
+            private_mode: true,
+            ..Default::default()
+        }));
+        let t = guarded(model, ui.clone(), screens, gate, Arc::default());
+        let r = run(&t, "save the file").await;
+        assert_eq!(
+            r.error.as_deref(),
+            Some("The window changed since I planned this, so I stopped before clicking.")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_panic_while_the_screen_is_read_still_wins() {
+        let model = Script::new(&[CLICK_SAVE, r#"{"done":"Saved."}"#]);
+        let ui = StubUi::new(&[("Save", "0/1")]);
+        let abort = Arc::new(AtomicBool::new(false));
+        let mut screens = Screens::new(&["Same"]);
+        // The read just before the click is the second one.
+        Arc::get_mut(&mut screens).unwrap().panic_at = Some((2, abort.clone()));
+        let t = guarded(model, ui.clone(), screens, Arc::default(), abort);
+        let r = run(&t, "save the file").await;
+        assert!(!r.success);
+        assert!(
+            r.error.unwrap().starts_with("Stopped"),
+            "stopped by the panic"
+        );
+        assert!(ui.ran().is_empty(), "nothing was clicked");
+    }
+
+    #[tokio::test]
+    async fn with_the_switch_off_the_screen_is_never_read_and_nothing_changes() {
+        let cfg_dir = temp_dir("stale-off-cfg");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(cfg_dir.join("features-off"), "stale-plan-guard\n").unwrap();
+        let model = Script::new(&[CLICK_SAVE, r#"{"done":"Saved."}"#]);
+        let ui = StubUi::new(&[("Save", "0/1")]);
+        let screens = Screens::new(&["One", "Two"]);
+        let mut t = guarded(
+            model,
+            ui.clone(),
+            screens.clone(),
+            Arc::default(),
+            Arc::default(),
+        );
+        t.features_dir = Some(cfg_dir.clone());
+        let r = run(&t, "save the file").await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(ui.ran().len(), 1, "the click ran as it always did");
+        assert_eq!(screens.reads(), 0, "the guard read nothing");
+        let _ = std::fs::remove_dir_all(&cfg_dir);
+    }
+
+    #[tokio::test]
+    async fn a_source_with_nothing_to_read_leaves_the_guard_off() {
+        let model = Script::new(&[CLICK_SAVE, r#"{"done":"Saved."}"#]);
+        let ui = StubUi::new(&[("Save", "0/1")]);
+        let screens = Arc::new(Screens {
+            reads: Default::default(),
+            shots: vec![None],
+            panic_at: None,
+        });
+        let t = guarded(model, ui.clone(), screens, Arc::default(), Arc::default());
+        let r = run(&t, "save the file").await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(ui.ran().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_stop_is_logged_without_a_window_title() {
+        let state = temp_dir("stale-audit");
+        std::fs::create_dir_all(&state).unwrap();
+        let model = Script::new(&[CLICK_SAVE, r#"{"done":"Saved."}"#]);
+        let ui = StubUi::new(&[("Save", "0/1")]);
+        let screens = Screens::new(&["Secret plans", "Other"]);
+        let mut t = guarded(model, ui, screens, Arc::default(), Arc::default());
+        t.audit_dir = Some(state.clone());
+        let _ = run(&t, "save the file").await;
+        let log = std::fs::read_to_string(state.join("actions.jsonl")).unwrap();
+        assert!(
+            log.contains("stale_stop") && log.contains("window changed"),
+            "{log}"
+        );
+        assert!(!log.contains("Secret plans"), "{log}");
+        let _ = std::fs::remove_dir_all(&state);
     }
 }

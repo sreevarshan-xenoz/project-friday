@@ -2257,6 +2257,17 @@ contains "friday-ctl check carries a riff line on Windows only" "$(cat "$RFC")" 
 contains "the Windows Features list has riff-control (Settings can turn it off)" "$(cat "$REPO_ROOT/windows-tray/FridayTray.Core/AppSettings.cs")" '("riff-control",'
 if grep -q '^riff-control ' "$REPO_ROOT/docs/parity-declared.txt"; then fail "riff-control is still declared a Windows gap"; else pass "riff-control is no longer a declared Windows gap"; fi
 
+echo "the stale-plan guard (switch stale-plan-guard)"
+SPG="$REPO_ROOT/services/mobile/src/stale_plan.rs"
+SMR="$REPO_ROOT/services/mobile/src/show_me.rs"
+DTL="$REPO_ROOT/services/mobile/src/desktop_tool.rs"
+if grep -qE 'friday_actions|cfg\(target_os' "$SPG"; then fail "the guard's rule has platform or Linux-only code in it (it also builds on Windows)"; else pass "the guard's rule is platform-neutral (no friday_actions, no cfg)"; fi
+contains "a step is checked only where an input verb is about to run" "$(cat "$DTL")" 'is_input_verb(verb))'
+contains "the guard reads the switch" "$(cat "$DTL")" 'crate::features::on("stale-plan-guard")'
+contains "the Windows control source gives the guard the window's app and title" "$(cat "$REPO_ROOT/services/mobile/src/show_me_uia.rs")" 'title: reply["title"]'
+contains "the Linux control source names the window from the compositor" "$(cat "$SMR")" 'fn names() -> Option<(String, String)>'
+contains "stale-plan-guard is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("stale-plan-guard",'
+
 echo "hardware pass"
 HPR="$(sed -n '/^friday_report()/,/^}/p' "$REPO_ROOT/packaging/linux/friday")"
 HPS="$(sed -n '/section "Hardware (counts and versions only)"/,/section "Doctor"/p' <<<"$HPR")"

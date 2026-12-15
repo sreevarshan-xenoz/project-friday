@@ -16,7 +16,7 @@ use friday_actions::{ActionAdapter, ActionRequest};
 use serde_json::{json, Value};
 
 use crate::show_me::{
-    pointed_text, secret_control, Bounds, Control, ControlSource, PointAt, Pointed,
+    pointed_text, secret_control, Bounds, Control, ControlSource, PointAt, Pointed, Snapshot,
 };
 
 /// The host's UI Automation reads, over its pipe (or a stand-in in tests).
@@ -161,6 +161,15 @@ pub fn point_from(reply: &Value) -> PointAt {
 impl ControlSource for UiaControls {
     async fn controls(&self) -> Option<Vec<Control>> {
         controls_from(&self.call("ui_controls", json!({})).await.ok()?)
+    }
+
+    async fn snapshot(&self) -> Option<Snapshot> {
+        let reply = self.call("ui_controls", json!({})).await.ok()?;
+        Some(Snapshot {
+            app: reply["app"].as_str().unwrap_or("").to_string(),
+            title: reply["title"].as_str().unwrap_or("").to_string(),
+            controls: controls_from(&reply)?,
+        })
     }
 
     async fn locate(&self, control: &Control) -> Result<Bounds, String> {
