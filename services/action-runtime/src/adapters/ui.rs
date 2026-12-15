@@ -234,6 +234,9 @@ pub struct NodeDetails {
     pub has_action: bool,
     pub is_editable: bool,
     pub is_showing: bool,
+    /// Not greyed out: the toolkit says `Enabled` or `Sensitive`. A disabled
+    /// control can't be clicked, so it is not offered.
+    pub is_enabled: bool,
     pub is_password: bool,
     pub child_ids: Vec<String>,
 }
@@ -451,6 +454,8 @@ impl UiBackend for AtspiBackend {
         let role_name = format!("{role:?}");
         let state_set = proxy.get_state().await.unwrap_or_default();
         let is_showing = state_set.contains(atspi::State::Showing);
+        let is_enabled = state_set.contains(atspi::State::Enabled)
+            || state_set.contains(atspi::State::Sensitive);
         let mut is_editable = state_set.contains(atspi::State::Editable);
         let is_password = role == atspi::Role::PasswordText || is_password_role(&role_name);
 
@@ -458,6 +463,11 @@ impl UiBackend for AtspiBackend {
         if let Ok(interfaces) = proxy.get_interfaces().await {
             // GTK4 lists the Action interface on nearly every widget, most of
             // them with no actions: an element can be pressed only if it has one.
+            // (A GTK 4 label's actions are copy and select, a window's is close:
+            // not a press, so they never count.) The list is asked for, not
+            // `nactions()`: atspi-proxies 0.13 reads that property as "Nactions"
+            // (the real name is "NActions"), which GTK 3 answers with "Property
+            // unavailable".
             if interfaces.contains(atspi::Interface::Action) {
                 if let Ok(builder) = atspi::proxy::action::ActionProxy::builder(conn.connection())
                     .destination(bus_name)
@@ -468,7 +478,14 @@ impl UiBackend for AtspiBackend {
                         .build()
                         .await
                     {
-                        has_action = actions.nactions().await.unwrap_or(0) > 0;
+                        has_action = actions.get_actions().await.is_ok_and(|a| !a.is_empty())
+                            && !matches!(
+                                role,
+                                atspi::Role::Label
+                                    | atspi::Role::Frame
+                                    | atspi::Role::Window
+                                    | atspi::Role::Dialog
+                            );
                     }
                 }
             }
@@ -503,6 +520,7 @@ impl UiBackend for AtspiBackend {
             has_action,
             is_editable,
             is_showing,
+            is_enabled,
             is_password,
             child_ids,
         })
@@ -522,7 +540,11 @@ impl UiBackend for AtspiBackend {
             .await
             .map_err(|e| format!("cannot create action proxy: {e}"))?;
 
-        if action_proxy.nactions().await.unwrap_or(0) > 0 {
+        if action_proxy
+            .get_actions()
+            .await
+            .is_ok_and(|a| !a.is_empty())
+        {
             return action_proxy
                 .do_action(0)
                 .await
@@ -1000,7 +1022,12 @@ impl UiAdapter {
             } else {
                 format!("{current_path}/{i}")
             };
-            if !child.name.trim().is_empty() && CONTROL_ROLES.contains(&child.role.as_str()) {
+            // A disabled control can't be clicked, so a plan is not offered it
+            // (what is inside it is still looked at).
+            if child.is_enabled
+                && !child.name.trim().is_empty()
+                && CONTROL_ROLES.contains(&child.role.as_str())
+            {
                 out.push(json!({
                     "path": child_path,
                     "role": child.role,
@@ -1580,7 +1607,7 @@ impl UiAdapter {
                             ))
                         } else {
                             Err(format!(
-                                "\"{n}\" is on screen in \"{}\", but the app offers no way to press it from here (GTK4 apps don't expose button actions)",
+                                "\"{n}\" is on screen in \"{}\", but the app offers no way to press it from here",
                                 app_info.name
                             ))
                         }
@@ -2107,6 +2134,7 @@ mod tests {
         has_action: bool,
         is_editable: bool,
         is_showing: bool,
+        is_enabled: bool,
         is_password: bool,
         children: Vec<String>,
         text: String,
@@ -2200,6 +2228,7 @@ mod tests {
                 has_action: n.has_action,
                 is_editable: n.is_editable,
                 is_showing: n.is_showing,
+                is_enabled: n.is_enabled,
                 is_password: n.is_password,
                 child_ids: n.children.clone(),
             })
@@ -2255,6 +2284,7 @@ mod tests {
             has_action: action,
             is_editable: editable,
             is_showing: showing,
+            is_enabled: true,
             is_password: password,
             children: children.into_iter().map(String::from).collect(),
             text: String::new(),
@@ -3171,6 +3201,30 @@ mod tests {
         assert_eq!(res.output[1]["path"], "0/0/1");
         // The nearest named element a control sits in (the unnamed tab list is skipped).
         assert_eq!(res.output[1]["parent"], "Volume Control");
+    }
+
+    #[tokio::test]
+    async fn a_disabled_control_is_not_listed() {
+        let b = settings_like("GTK 4.18.2", true);
+        // The Apply button is greyed out.
+        b.nodes.lock().unwrap().get_mut("ok").unwrap().is_enabled = false;
+        let adapter = UiAdapter::with_backend(Arc::new(b));
+        let res = adapter
+            .execute(ActionRequest::new(
+                "ui",
+                "controls",
+                json!({ "app": "Volume Control" }),
+            ))
+            .await;
+        assert!(res.success, "{:?}", res.error);
+        let names: Vec<&str> = res
+            .output
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["Playback", "Output Devices"]);
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""FRIDAY Fixture (GTK 3): the buttons of friday_fixture_gtk.py, for the one
-thing GTK 4 cannot do: GTK 4 apps expose no AT-SPI button actions, so only a
-GTK 3 app can prove that `ui click` reaches a real button. Same ids, same
+"""FRIDAY Fixture (GTK 3): the buttons of friday_fixture_gtk.py, for the older
+toolkit (GTK 3 buttons have an AT-SPI "click" action, and a disabled one lacks
+the Enabled and Sensitive states). Same ids, same
 FIXTURE_LOG ("click <id>" lines), no entries. See tests/fixtures/README.md.
 """
 

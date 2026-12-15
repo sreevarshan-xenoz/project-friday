@@ -9,7 +9,10 @@
 #   - a question the names don't settle asks the model, which is shown the
 #     control names (never a password field's) and answers with an id;
 #   - a label nothing has, and a password field the question names, come back
-#     as found:false with a plain sentence;
+#     as found:false with a plain sentence (this test's source hands over a
+#     password-role control, so it says "looks like a password"; the real AT-SPI
+#     and UI Automation sources drop password fields before listing, so there
+#     the question finds nothing and says "Couldn't find": fixture-linux.sh);
 #   - a point ask answers and carries the `anchor` (where the control is);
 #     pointing at a password field sends nothing;
 #   - a private window, `friday panic`, private mode (no local model) and the

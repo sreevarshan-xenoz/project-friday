@@ -85,7 +85,7 @@ public class HostUiTreeTests
     }
 
     [Fact]
-    public void OffscreenNamelessAndZeroSizeAreSkipped()
+    public void OffscreenNamelessDisabledAndZeroSizeAreSkipped()
     {
         var w = Window();
         var hidden = w.Add(new Node { Role = "Pane", IsOffscreen = true });
@@ -98,7 +98,7 @@ public class HostUiTreeTests
         w.Add(new Node { Role = "Button", Name = "Disabled but named", IsEnabled = false, Bounds = new(110, 90, 40, 24) });
         w.Add(Btn("Kept", 110, 120));
 
-        Assert.Equal(["Disabled but named", "Kept"], Walk(w).Controls.Select(c => c.Name));
+        Assert.Equal(["Kept"], Walk(w).Controls.Select(c => c.Name));
     }
 
     [Fact]
