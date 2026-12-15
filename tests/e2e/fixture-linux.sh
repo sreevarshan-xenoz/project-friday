@@ -107,6 +107,7 @@ W="$FIXTURE_W"; BIN="$FIXTURE_BIN"
 PY=$(command -v python3)
 FAKE="" DAEMON="" FIXTURE="" FIXTURE3="" LAUNCHER_PID="" REGISTRYD_PID=""
 fails=0 gaps=0
+# A known failure of FRIDAY itself (not of the test) goes through gap(): shown, counted, never failing the run.
 gap() { echo "  GAP  $*"; gaps=$((gaps + 1)); }
 pass() { echo "  ok   $*"; }
 fail() { echo "  FAIL $*"; fails=$((fails + 1)); }
@@ -241,8 +242,7 @@ else fail "the model's prompt did not hold both Apply buttons: $(grep -o 'Contro
 
 echo "what is not offered"
 where_ "where's the disabled action"
-dis=$(jget name <<<"$out")
-if [[ "$dis" == "Disabled action" ]]; then gap "a disabled button is offered by where (found, bounds $(jget bounds <<<"$out")): the adapter does not read the enabled state"
+if [[ $(jget name <<<"$out") == "Disabled action" ]]; then fail "a disabled button is offered by where (found, bounds $(jget bounds <<<"$out"))"
 else pass "the disabled button is not offered ($(jget reason <<<"$out"))"; fi
 where_ "where's the master passphrase"
 # The adapter drops a password field before it is listed, so there is nothing to name: not found.
@@ -273,11 +273,20 @@ else fail "point at the password entry: rc=$rc out=$out"; fi
 [[ $(asked) == "$before" ]] && pass "and nothing was sent" || fail "the password entry's point reached the model"
 
 echo "a real click (AT-SPI action)"
-# GTK 4 apps expose no button actions, so FRIDAY refuses to click one: said in words, nothing clicked.
+# A GTK 4 button has a "click" action (GTK 4.2x; older GTK 4 had none, and then FRIDAY says so in words).
 n=$(clicks)
 ui_click friday-fixture "Save"
-if [[ $rc != 0 && "$out" == *"GTK4"* && $(clicks) == "$n" ]]; then pass "a GTK 4 button is refused in words and not clicked (GTK 4 exposes no actions)"
+for _ in $(seq 30); do [[ $(clicks) == "$n" ]] || break; sleep 0.1; done   # GTK 4 runs the action from an idle callback
+if [[ $rc == 0 && $(clicks) == $((n + 1)) && "$(grep '^click ' "$LOG" | tail -n 1)" == "click save" ]]; then pass "a click on a GTK 4 button arrived in the fixture's log (a real AT-SPI action)"
 else fail "ui_click on the GTK 4 fixture: rc=$rc out=${out:0:200}"; fi
+# A label is on screen but has nothing to press: said in words, nothing clicked.
+n=$(clicks)
+ui_click friday-fixture "last:"
+if [[ $rc != 0 && "$out" == *"no way to press"* && $(clicks) == "$n" ]]; then pass "a label is refused in words and not clicked: ${out:0:110}"
+else fail "ui_click on a GTK 4 label: rc=$rc out=${out:0:200}"; fi
+ui_click friday-fixture "Disabled action"
+sleep 0.5
+[[ $(clicks) == "$n" ]] && pass "a click on the GTK 4 disabled button did not arrive" || fail "the GTK 4 disabled button's click arrived"
 # The GTK 3 twin of the fixture, where a button has an AT-SPI action.
 env FIXTURE_LOG="$LOG" GDK_BACKEND=wayland GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0 \
   "$PY" tests/fixtures/friday-fixture-gtk/friday_fixture_gtk3.py >"$W/fixture3.out" 2>&1 &
@@ -287,12 +296,10 @@ for _ in $(seq 100); do
   kill -0 "$FIXTURE3" 2>/dev/null || { echo "the GTK 3 fixture died:"; cat "$W/fixture3.out"; exit 1; }
   sleep 0.2
 done
-# A gap is a known failure of FRIDAY itself, not of the test: shown, counted, never failing the run; it
-# turns into a plain "ok" line by itself once FRIDAY can do it.
 n=$(clicks)
 ui_click friday-fixture-3 "Save"
 if [[ $rc == 0 && $(clicks) == $((n + 1)) && "$(grep '^click ' "$LOG" | tail -n 1)" == "click save" ]]; then pass "a click on Save arrived in the fixture's log (a real AT-SPI action)"
-else gap "ui_click on a GTK 3 button does not arrive (rc=$rc): ${out:0:160}"; fi
+else fail "ui_click on a GTK 3 button does not arrive (rc=$rc): ${out:0:160}"; fi
 n=$(clicks)
 ui_click friday-fixture-3 "Apply"
 [[ $(clicks) == "$n" ]] && pass "Apply (twice in the window) is not clicked: ${out:0:110}" || fail "Apply was clicked though it is in the window twice"
@@ -300,14 +307,14 @@ ui_click friday-fixture-3 "Disabled action"
 [[ $(clicks) == "$n" ]] && pass "a click on the disabled button did not arrive" || fail "the disabled button's click arrived"
 ui_click friday-fixture-3 "Dark mode"
 if [[ $rc == 0 && "$(grep '^click ' "$LOG" | tail -n 1)" == "click dark-mode" ]]; then pass "the check box toggles through AT-SPI"
-else gap "ui_click on the GTK 3 check box does not arrive (rc=$rc)"; fi
+else fail "ui_click on the GTK 3 check box does not arrive (rc=$rc)"; fi
 ui_click friday-fixture-3 "Show dialog"
 for _ in $(seq 30); do [[ $(win | "$PY" -I -c 'import json,sys;print(json.load(sys.stdin).get("title",""))') == "FRIDAY Fixture dialog" ]] && break; sleep 0.1; done
 if [[ $(win | "$PY" -I -c 'import json,sys;print(json.load(sys.stdin).get("title",""))') == "FRIDAY Fixture dialog" ]]; then
   pass "the modal dialog opened and is the window in front"
   ui_click friday-fixture-3 "Cancel"
-  [[ $rc == 0 && "$(grep '^click ' "$LOG" | tail -n 1)" == "click cancel" ]] && pass "Cancel arrived and closed the dialog" || gap "Cancel did not arrive (rc=$rc)"
-else gap "the dialog did not open (no click arrived)"; fi
+  [[ $rc == 0 && "$(grep '^click ' "$LOG" | tail -n 1)" == "click cancel" ]] && pass "Cancel arrived and closed the dialog" || fail "Cancel did not arrive (rc=$rc)"
+else fail "the dialog did not open (no click arrived)"; fi
 
 echo "the stale-plan guard (#1017, merged): its two cases (a dialog opens, the title changes while the model thinks) are still skipped here: they need a fake model that plans a click and waits, which is more than this script has"
 

@@ -100,7 +100,9 @@ public static class UiWalk
     /// The interactive, named, showing controls of <paramref name="window"/> in
     /// reading order: at most <c>MaxControls</c>, never a password field (it and
     /// what is inside it are not even looked at past the check), never what is
-    /// offscreen, disabled-and-nameless or zero-size once clipped to the window.
+    /// offscreen, nameless, disabled (a plan must not offer what cannot be
+    /// clicked; a disabled one's children are still walked) or zero-size once
+    /// clipped to the window.
     /// Each carries the name of the nearest named element it sits in. The walk
     /// stops, and says so (<c>Truncated</c>), when a limit is reached.
     /// </summary>
@@ -139,7 +141,7 @@ public static class UiWalk
                 continue; // and everything inside it
             var role = UiRoles.Listed(node.Role);
             var name = Clean(node.Name);
-            if (role is not null && name.Length > 0)
+            if (role is not null && name.Length > 0 && node.IsEnabled)
             {
                 var bounds = node.Bounds.Intersect(area);
                 if (!bounds.IsEmpty)

@@ -89,9 +89,7 @@ try {
   Check 'Apply is listed twice, each with the panel it sits in' ($apply.Count -eq 2 -and (@($apply.parent) -contains 'Left panel') -and (@($apply.parent) -contains 'Right panel'))
   Check 'the password box is never listed or named' (@($c.output.controls | Where-Object { $_.name -like '*passphrase*' -or $_.role -match 'asswor' }).Count -eq 0)
   Check 'the nameless button is not listed' (@($c.output.controls | Where-Object { [string]::IsNullOrWhiteSpace($_.name) }).Count -eq 0)
-  $dis = @(Named $c 'Disabled action')
-  if ($dis.Count) { Gap 'a disabled button is listed by windows.ui_controls: UiWalk.Controls drops password, offscreen, unnamed and zero-size controls but never looks at IsEnabled, so a control that cannot be clicked is offered' }
-  else { Say 'PASS  the disabled button is not listed' }
+  Check 'the disabled button is not listed' (@(Named $c 'Disabled action').Count -eq 0)
   $edits = @($c.output.controls | Where-Object { $_.role -match 'dit|ext' -and $_.role -notmatch 'utton' })
   if ($edits.Count) { Gap ('a text field is listed by windows.ui_controls (role ' + $edits[0].role + '): the model is meant never to be offered text fields') }
   else { Say 'PASS  text fields are not listed' }
