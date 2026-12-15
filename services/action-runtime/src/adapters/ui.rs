@@ -1607,7 +1607,7 @@ impl UiAdapter {
                             ))
                         } else {
                             Err(format!(
-                                "\"{n}\" is on screen in \"{}\", but the app offers no way to press it from here (GTK4 apps don't expose button actions)",
+                                "\"{n}\" is on screen in \"{}\", but the app offers no way to press it from here",
                                 app_info.name
                             ))
                         }
