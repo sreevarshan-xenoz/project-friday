@@ -6,9 +6,9 @@
 //! "always".
 //!
 //! The service's address and password are in opencode's `service.json`; the
-//! password is used for these requests only and never logged. On unless the
-//! person turned FRIDAY off in their own sessions (`friday agents hooks
-//! off`, `FRIDAY_AGENT_HOOKS=0`).
+//! password is used for these requests only and never logged. Off until the
+//! person turns on `agent-control` (`friday feature agent-control on`):
+//! while it is off the service's file is not even read.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,7 +16,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use serde_json::{json, Value};
 
-use crate::agent_hooks::{decide_session_step, sessions_off_marker};
+use crate::agent_hooks::{decide_session_step, enabled};
 use crate::agent_policy::{Decision, Kind, Step};
 
 /// The step a `permission.asked` event asks about.
@@ -115,7 +115,11 @@ pub async fn follow(base: &str, password: &str, log_dir: &Path) -> Result<(), St
             let Ok(event) = serde_json::from_str::<Value>(data.trim()) else {
                 continue;
             };
-            if event["type"] != "permission.asked" || sessions_off_marker().exists() {
+            if !enabled() {
+                // Turned off while following: let go of the stream.
+                return Ok(());
+            }
+            if event["type"] != "permission.asked" {
                 continue;
             }
             if let Some((session, request, folder, decision)) = handle(&event, log_dir) {
@@ -141,10 +145,12 @@ pub async fn follow(base: &str, password: &str, log_dir: &Path) -> Result<(), St
 /// when the service restarts or appears.
 pub async fn watch(log_dir: PathBuf) {
     loop {
-        let found = service_file().and_then(|f| service(&f));
-        if let (Some((base, password)), true) = (found, crate::agent_hooks::enabled()) {
-            if let Err(e) = follow(&base, &password, &log_dir).await {
-                tracing::debug!("opencode: {e}");
+        // Off (the default): opencode's own files are left unread.
+        if enabled() {
+            if let Some((base, password)) = service_file().and_then(|f| service(&f)) {
+                if let Err(e) = follow(&base, &password, &log_dir).await {
+                    tracing::debug!("opencode: {e}");
+                }
             }
         }
         tokio::time::sleep(Duration::from_secs(30)).await;

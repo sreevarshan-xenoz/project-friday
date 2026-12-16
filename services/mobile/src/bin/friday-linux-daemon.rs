@@ -363,15 +363,17 @@ async fn main() {
     );
 
     // The daemon never writes another tool's settings: the hooks in Claude
-    // Code and agy are added only by the person's `friday agents hooks on`.
+    // Code and agy are added only by the person's `friday feature
+    // agent-control on`.
 
-    // opencode sessions the person started: FRIDAY follows opencode's
-    // service and answers the routine permissions it announces.
-    if friday_mobile::agent_hooks::enabled() {
-        tokio::spawn(friday_mobile::agent_opencode::watch(
-            friday_mobile::agent_runs::runs_dir(),
-        ));
-    }
+    // opencode sessions the person started: with `agent-control` on, FRIDAY
+    // follows opencode's service and answers the routine permissions it
+    // announces. The watcher looks at the switch each time round (every 30
+    // s), so turning it on or off needs no restart, and while it is off it
+    // reads nothing of opencode's.
+    tokio::spawn(friday_mobile::agent_opencode::watch(
+        friday_mobile::agent_runs::runs_dir(),
+    ));
 
     // Standing tasks: run what is due ("every morning ...") as the person's
     // own ask would run: `friday ask` on Linux, the tray on Windows.

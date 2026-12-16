@@ -429,6 +429,12 @@ internal sealed partial class SettingsWindow : FluentWindow
         {
             if (name is SimpleMode.SwitchName or FreeTraining.SwitchName)
                 continue;
+            if (name == AgentControl.SwitchName)
+            {
+                // Writes into your agents' settings, so it asks first and goes through friday-ctl.
+                yield return AgentHooksSwitch();
+                continue;
+            }
             if (name == QuietPreset.SwitchName)
             {
                 yield return Switch(what, "Switch off if you don't want it.", QuietPreset.IsOn(env, File.Exists(QuietPreset.FlagFile(_install.Paths))), SetQuietPreset);
@@ -1657,8 +1663,8 @@ internal sealed partial class SettingsWindow : FluentWindow
 
     private UIElement AgentHooksSwitch()
     {
-        const string title = "Answer routine approvals in my own agent sessions";
-        const string detail = "FRIDAY answers routine permissions in the Claude Code, agy and opencode sessions you start yourself; risky actions still wait for you.";
+        const string title = "Agent control: watch the coding agents I start myself";
+        const string detail = "Off until you turn it on. Then FRIDAY answers routine permissions in the Claude Code, agy and opencode sessions you start yourself (risky actions still wait for you, and the agent firewall is on). Turning it on writes FRIDAY's hook lines into Claude Code's settings and agy's hooks file; turning it off removes only those lines.";
         var toggle = new ToggleSwitch
         {
             IsEnabled = false,
@@ -1671,7 +1677,7 @@ internal sealed partial class SettingsWindow : FluentWindow
         {
             if (_updatingHooks) return;
             var sure = MessageBox.Show(this,
-                "Turning this on adds FRIDAY's entry to Claude Code's settings file and agy's hooks file. Everything else in them stays as it is, and turning it off takes the entry out.\n\nTurn it on?",
+                "Turning this on writes FRIDAY's hook lines into:\n\n  " + Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "settings.json") + "  (Claude Code)\n  " + Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini", "config", "hooks.json") + "  (agy)\n\nFRIDAY also follows opencode's background service (it only reads opencode's files). Everything else in those files stays as it is, and turning it off removes only FRIDAY's own lines.\n\nTurn it on?",
                 "FRIDAY", MessageBoxButton.OKCancel, MessageBoxImage.Question);
             if (sure != MessageBoxResult.OK)
             {
@@ -1691,7 +1697,7 @@ internal sealed partial class SettingsWindow : FluentWindow
         _ = Task.Run(async () =>
         {
             var (ok, output) = await Ctl.RunAsync(_install, ["agent-hooks", "status"], TimeSpan.FromSeconds(5));
-            var isOn = ok && output.Contains("FRIDAY answers routine approvals");
+            var isOn = ok && output.Contains("agent control: on");
             await Dispatcher.InvokeAsync(() =>
             {
                 _updatingHooks = true;
@@ -1718,13 +1724,13 @@ internal sealed partial class SettingsWindow : FluentWindow
         toggle.IsEnabled = false;
         _ = Task.Run(async () =>
         {
-            var (ok, output) = await Ctl.RunAsync(_install, ["agent-hooks", on ? "on" : "off"], TimeSpan.FromSeconds(5));
+            var (ok, output) = await Ctl.RunAsync(_install, on ? ["agent-hooks", "on", "--yes"] : ["agent-hooks", "off"], TimeSpan.FromSeconds(5));
             await Dispatcher.InvokeAsync(() =>
             {
                 toggle.IsEnabled = true;
                 if (ok)
                 {
-                    Said(on ? "Approvals in your own agent sessions turned on." : "Approvals in your own agent sessions turned off.");
+                    Said(on ? "Agent control turned on." : "Agent control turned off: FRIDAY's own hook lines are removed.");
                 }
                 else
                 {

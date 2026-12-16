@@ -28,7 +28,7 @@
 //!                                      tray does this when you grab the mouse
 //!                                      or keyboard while FRIDAY drives the UI)
 //!   friday-ctl agent-hook claude|agy   (Claude Code's / agy's permission hook)
-//!   friday-ctl agent-hooks on|off|status (FRIDAY in your own agent sessions)
+//!   friday-ctl agent-hooks on|off|remove|status (agent-control: FRIDAY in your own agent sessions, opt-in)
 //!   friday-ctl agent-held [--json] (the last 20 steps the agent firewall held)
 //!   friday-ctl context screen          (interactive consent)
 //!   friday-ctl context screen --yes    (consent already collected by the shell panel)
@@ -4479,6 +4479,9 @@ async fn wait_for_goal(
 /// `friday-ctl agent-hook claude`: Claude Code's PermissionRequest hook.
 /// Reads the request on stdin; prints FRIDAY's approval, or nothing to leave
 /// the prompt to the person. Never fails the hook: any problem means "ask".
+/// While `agent-control` is off (the default; also a hook an earlier version
+/// left in the person's settings) it has no opinion at once: nothing is
+/// decided, logged or notified, and no other process is contacted.
 fn agent_hook(args: &[String]) -> std::process::ExitCode {
     use std::io::Read;
     let agent = args.first().map(String::as_str).unwrap_or("");
@@ -4488,9 +4491,15 @@ fn agent_hook(args: &[String]) -> std::process::ExitCode {
         );
         return std::process::ExitCode::from(2u8);
     }
+    if !friday_mobile::agent_hooks::enabled() {
+        // No opinion, without reading stdin: a leftover hook never waits on the agent.
+        if agent == "agy" {
+            println!("{}", serde_json::json!({"decision": "ask"}));
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
     let mut input = String::new();
-    let off = std::io::stdin().read_to_string(&mut input).is_err()
-        || !friday_mobile::agent_hooks::enabled();
+    let off = std::io::stdin().read_to_string(&mut input).is_err();
     let request = serde_json::from_str::<serde_json::Value>(&input).ok();
     let log_dir = friday_mobile::agent_runs::runs_dir();
     match (agent, request) {
@@ -4604,16 +4613,19 @@ fn agent_held(args: &[String]) -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
-/// `friday-ctl agent-hooks on|off|status`: FRIDAY in the person's own agent
-/// sessions: its hooks in Claude Code's and agy's settings, and the opencode
-/// watcher's switch.
+/// `friday-ctl agent-hooks on|off|remove|status|doctor`: `agent-control`, the one
+/// opt-in switch for FRIDAY in the person's own agent sessions. `on` writes
+/// FRIDAY's hooks into Claude Code's and agy's settings and lets the daemon
+/// follow opencode's service; `off` removes only FRIDAY's own lines again
+/// (`remove` does that and leaves the switch alone). `on` says exactly what
+/// it will write, and where, before it writes anything, and needs a yes
+/// (`--yes`, or "y" on stdin).
 fn agent_hooks(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::agent_hooks::*;
     let (Some(claude), Some(agy)) = (claude_settings(), agy_hooks()) else {
         eprintln!("no home folder");
         return std::process::ExitCode::FAILURE;
     };
-    let off_marker = sessions_off_marker();
     let result: Result<(), String> = match args.first().map(String::as_str).unwrap_or("status") {
         "status" => {
             let line = |name: &str, on: bool| {
@@ -4623,10 +4635,32 @@ fn agent_hooks(args: &[String]) -> std::process::ExitCode {
                     println!("{name}: FRIDAY isn't answering approvals in your own sessions.");
                 }
             };
-            line("Claude Code", installed_claude(&claude));
-            line("agy", installed_agy(&agy));
-            line("opencode", !off_marker.exists());
-            println!("Off until you turn them on: friday agents hooks on (and off to remove them)");
+            println!(
+                "agent control: {}",
+                if enabled() { "on" } else { "off (opt-in)" }
+            );
+            line("Claude Code", enabled() && installed_claude(&claude));
+            line("agy", enabled() && installed_agy(&agy));
+            line("opencode", enabled());
+            println!("Off until you turn it on: friday feature agent-control on (and off to remove FRIDAY's lines again)");
+            Ok(())
+        }
+        // The lines `friday doctor` shows, each "ok ..." or "warn ...".
+        "doctor" => {
+            println!(
+                "ok agent control: {}",
+                if enabled() { "on" } else { "off (opt-in)" }
+            );
+            if !enabled() {
+                for (name, there) in [
+                    ("Claude Code", installed_claude(&claude)),
+                    ("agy", installed_agy(&agy)),
+                ] {
+                    if there {
+                        println!("warn old FRIDAY agent hook found in {name}; inert while agent-control is off; remove with `friday agents hooks remove`");
+                    }
+                }
+            }
             Ok(())
         }
         "on" => std::env::current_exe().map_err(|e| e.to_string()).and_then(|ctl| {
@@ -4636,21 +4670,74 @@ fn agent_hooks(args: &[String]) -> std::process::ExitCode {
                     ctl.display()
                 ));
             }
-            install_claude(&claude, &ctl)?;
-            install_agy(&agy, &ctl)?;
-            let _ = std::fs::remove_file(&off_marker);
-            println!("FRIDAY now answers routine approvals in your own Claude Code, agy and opencode sessions (new sessions pick it up).");
-            Ok(())
-        }),
-        "off" => uninstall_claude(&claude).and_then(|_| uninstall_agy(&agy)).and_then(|_| {
-            if let Some(dir) = off_marker.parent() {
-                let _ = std::fs::create_dir_all(dir);
+            println!("Agent control writes this, and nothing else:");
+            println!("  - {}: a PermissionRequest and a PreToolUse hook that run `{} agent-hook ...` (Claude Code)", claude.display(), ctl.display());
+            println!("  - {}: a PreToolUse hook named \"friday\" that runs `{} agent-hook agy` (agy)", agy.display(), ctl.display());
+            println!("  - opencode: nothing is written; FRIDAY follows its background service (the address and password come from its service.json, read only).");
+            println!("Everything else in those files stays as it is. `friday feature agent-control off` removes only FRIDAY's own lines again.");
+            if !args.iter().any(|a| a == "--yes") {
+                use std::io::{IsTerminal, Write};
+                print!("Turn agent control on? [y/N] ");
+                let _ = std::io::stdout().flush();
+                let mut answer = String::new();
+                let read = std::io::stdin().read_line(&mut answer).unwrap_or(0);
+                if read == 0 && !std::io::stdin().is_terminal() {
+                    // Nobody to ask (a closed stdin): not a "no", so don't pretend it was one.
+                    println!();
+                    return Err("needs your yes: run it in a terminal, or use Settings > Agents".into());
+                }
+                if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+                    println!("Nothing was written.");
+                    return Ok(());
+                }
             }
-            std::fs::write(&off_marker, "").map_err(|e| e.to_string())?;
-            println!("FRIDAY no longer answers approvals in your own agent sessions.");
+            install_claude(&claude, &ctl).map_err(|e| format!("{}: {e}", claude.display()))?;
+            if let Err(e) = install_agy(&agy, &ctl) {
+                // Nothing half-installed: take the Claude lines back out, leave the switch off.
+                let undone = match uninstall_claude(&claude) {
+                    Ok(_) => "FRIDAY's lines in the Claude Code settings were taken out again".to_string(),
+                    Err(u) => format!("couldn't take FRIDAY's lines out of {} again ({u}): remove them with `friday agents hooks remove` after fixing the file", claude.display()),
+                };
+                return Err(format!("{}: {e}\nagent control stays off; {undone}.", agy.display()));
+            }
+            set_control(true).map_err(|e| e.to_string())?;
+            println!("agent-control: on. FRIDAY now answers routine approvals in your own Claude Code, agy and opencode sessions (new sessions pick it up).");
             Ok(())
         }),
-        _ => Err("usage: friday-ctl agent-hooks on [--allow-dev-build]|off|status".into()),
+        "off" | "remove" => {
+            let off = args[0] == "off";
+            println!("This removes only FRIDAY's own hook lines, and nothing else:");
+            println!("  - {} (Claude Code)", claude.display());
+            println!("  - {} (agy)", agy.display());
+            if off {
+                println!("and stops FRIDAY following opencode's service.");
+                // First, so FRIDAY goes quiet at once, whatever state the files are in.
+                if let Err(e) = set_control(false) {
+                    eprintln!("couldn't turn agent control off: {e}");
+                    return std::process::ExitCode::FAILURE;
+                }
+                println!("agent-control: off. FRIDAY no longer answers approvals in your own agent sessions.");
+            }
+            // Each file on its own: one that can't be read or written must not stop the other.
+            let mut problems = Vec::new();
+            if let Err(e) = uninstall_claude(&claude) {
+                problems.push(format!("{}: {e}", claude.display()));
+            }
+            if let Err(e) = uninstall_agy(&agy) {
+                problems.push(format!("{}: {e}", agy.display()));
+            }
+            if problems.is_empty() {
+                println!("FRIDAY's agent hooks are removed.");
+                Ok(())
+            } else {
+                Err(format!(
+                    "couldn't remove FRIDAY's lines from:\n  {}\n{}the hook there is inert; remove it with `friday agents hooks remove` after fixing the file",
+                    problems.join("\n  "),
+                    if off { "agent control is off; " } else { "" }
+                ))
+            }
+        }
+        _ => Err("usage: friday-ctl agent-hooks on [--yes] [--allow-dev-build]|off|remove|status|doctor".into()),
     };
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,

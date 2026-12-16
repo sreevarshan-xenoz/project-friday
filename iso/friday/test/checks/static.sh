@@ -2414,4 +2414,37 @@ contains "the old checklist points to the current one" "$(head -n 3 "$REPO_ROOT/
 contains "the current checklist tells Windows how to send the pass block" "$(cat "$HPC")" 'friday-ctl check --pass'
 contains "and Linux how to send the report" "$(cat "$HPC")" '`friday report`'
 
+echo "agent control is opt-in: nothing writes an agent's config outside the one gated function"
+AH="$REPO_ROOT/services/mobile/src/agent_hooks.rs"
+RFC_CTL="$REPO_ROOT/services/mobile/src/bin/friday-ctl.rs"
+# The hooks are written by install_claude / install_agy, and only `friday-ctl agent-hooks on` calls them.
+if grep -rn 'install_claude(\|install_agy(' "$REPO_ROOT/services" "$REPO_ROOT/core" "$REPO_ROOT/planner" --include='*.rs' 2>/dev/null | grep -v '/agent_hooks\.rs:' | grep -v '/friday-ctl\.rs:' | grep -q .; then fail "something other than friday-ctl agent-hooks on writes an agent's settings"; else pass "only friday-ctl agent-hooks on calls install_claude / install_agy"; fi
+[[ "$(grep -c '\binstall_claude(' "$RFC_CTL")" == 1 && "$(grep -c '\binstall_agy(' "$RFC_CTL")" == 1 ]] && pass "friday-ctl calls each installer from one place (the agent-hooks on arm)" || fail "friday-ctl calls an installer from more than one place"
+contains "and that place is the 'on' arm, after the question" "$(sed -n '/^        "on" => std::env::current_exe/,/^        "off" | "remove"/p' "$RFC_CTL")" 'install_claude(&claude, &ctl)'
+contains "the question comes before the write" "$(sed -n '/^        "on" => std::env::current_exe/,/install_claude(&claude/p' "$RFC_CTL")" 'Turn agent control on? [y/N]'
+if grep -q 'install_\|set_control' "$REPO_ROOT/services/mobile/src/bin/friday-linux-daemon.rs"; then fail "the daemon installs hooks or flips agent-control"; else pass "the daemon never installs hooks or flips agent-control"; fi
+# No installer, package script, image file or the Windows tray writes an agent's config or turns the switch on.
+AGENT_WRITERS=$(grep -rIlE 'agent-hooks on|agents hooks on|feature agent-control on|\.claude/settings|\.gemini/config/hooks' "$REPO_ROOT/packaging/arch" "$REPO_ROOT/installer" "$REPO_ROOT/iso/friday" "$REPO_ROOT/windows-tray" --exclude-dir=test --exclude-dir=bin --exclude-dir=obj --exclude-dir='*.Tests' 2>/dev/null || true)
+if [[ -z "$AGENT_WRITERS" ]]; then pass "no installer, package script, ISO file or tray source names an agent's settings file or turns agent-control on"; else fail "these name an agent's settings or turn agent-control on: $AGENT_WRITERS"; fi
+contains "the Windows tray turns it on only from its Settings switch, through friday-ctl, with a yes" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" '["agent-hooks", "on", "--yes"]'
+# What reaches into the person's sessions asks the switch first.
+contains "the master switch is an opt-in flag file" "$(cat "$AH")" 'crate::features::opt_in_on(CONTROL)'
+AHF="$(sed -n '/^fn agent_hook(/,/^}/p' "$RFC_CTL")"
+contains "the hook entry point has no opinion while it is off" "$AHF" 'if !friday_mobile::agent_hooks::enabled() {'
+[[ "$(grep -n 'agent_hooks::enabled()' <<<"$AHF" | head -1 | cut -d: -f1)" -lt "$(grep -n 'read_to_string' <<<"$AHF" | head -1 | cut -d: -f1)" ]] && pass "and it decides that before it reads stdin" || fail "the hook entry point reads stdin before it checks the switch"
+contains "the opencode watcher reads nothing while it is off" "$(sed -n '/^pub async fn watch(/,/^}/p' "$REPO_ROOT/services/mobile/src/agent_opencode.rs")" 'if enabled() {'
+contains "agent-control is in features.rs's opt-in list" "$(cat "$REPO_ROOT/services/mobile/src/features.rs")" '| "agent-control"'
+[[ "$(grep -c 'private-blocks-installs|pause-on-touch|agent-control|' "$REPO_ROOT/packaging/linux/friday")" == 5 ]] && pass "agent-control is in all five opt-in case lists of the friday script" || fail "agent-control is missing from an opt-in case list in the friday script"
+contains "agent-control is an opt-in switch in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("agent-control",'
+contains "the Windows tray shows no own-session prompt without it" "$(cat "$WT/TrayContext.cs")" 'AgentControl.ForDisplay('
+contains "friday doctor says agent control is off (opt-in)" "$(cat "$REPO_ROOT/services/mobile/src/bin/friday-ctl.rs")" '"ok agent control: {}"'
+contains "the shell's Agent control switch asks first (its own confirmation) and then runs agents hooks on --yes" "$(cat "$REPO_ROOT/packaging/linux/shell/settings/AgentsPage.qml")" 'onArgs: ["agents", "hooks", "on", "--yes"]'
+for gf in "$REPO_ROOT/packaging/linux/shell/settings/FeaturesPage.qml" "$REPO_ROOT/packaging/linux/material/quickshell/modules/friday/pages/FridayFeaturesPage.qml"; do
+  contains "$(basename "$gf"): the generic switch for agent-control asks first, then runs with --yes" "$(cat "$gf")" 'modelData.name === "agent-control" ? ["feature", modelData.name, "on", "--yes"]'
+  contains "$(basename "$gf"): and the dialog names the two files" "$(grep 'confirmText: modelData.name === "agent-control"' "$gf")" '~/.claude/settings.json (Claude Code) and ~/.gemini/config/hooks.json (agy)'
+done
+contains "friday-ctl says when nobody can say yes" "$(cat "$RFC_CTL")" 'needs your yes: run it in a terminal, or use Settings > Agents'
+contains "off drops the switch before it touches any file" "$(sed -n '/^        "off" | "remove" => {/,/Each file on its own/p' "$RFC_CTL")" 'set_control(false)'
+contains "USING.md explains agent control" "$(cat "$REPO_ROOT/docs/USING.md")" '**Agent control (off by default).**'
+
 finish
