@@ -7112,7 +7112,7 @@ friday_env_line_private() { # <line>
   [[ "$line" == *=* ]] || return 1
   key="${line%%=*}"; key="${key#"${key%%[![:space:]]*}"}"; key="${key%"${key##*[![:space:]]}"}"
   [ "$key" = FRIDAY_PRIVATE ] || return 1
-  v="${line#*=}"; v="${v#"${v%%[![:space:]]*}"}"
+  v="${line#*=}"; v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
   q="${v:0:1}"
   if [ "$q" = '"' ] || [ "$q" = "'" ]; then v="${v:1}"; v="${v%%"$q"*}"; else v="${v%%#*}"; v="${v%"${v##*[![:space:]]}"}"; fi
   v="${v,,}"
@@ -7134,7 +7134,12 @@ friday_private_mode() {
     done <"$env_file" || return 0
   fi
   [ -e "$state" ] || return 1
-  [ "$(jq -r '.private // false' "$state" 2>/dev/null || true)" = "false" ] && return 1
+  # As the daemon reads it: no flag, null or false is not private, anything
+  # else is ("false" as a string too), and a file that isn't JSON (or is
+  # empty) is private; JSON that isn't an object has no flag, so it isn't.
+  local verdict
+  verdict=$(jq -r 'if type == "object" then ((.private == null) or (.private == false) | not) else false end' "$state" 2>/dev/null) || return 0
+  [ "$verdict" = false ] && return 1
   return 0
 }
 

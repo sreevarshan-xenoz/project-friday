@@ -2115,6 +2115,7 @@ mod tests {
             ("export  FRIDAY_PRIVATE=1", true),
             ("FRIDAY_PRIVATE=\"1", true),
             ("FRIDAY_PRIVATE=\"true\" # c", true),
+            ("FRIDAY_PRIVATE=\"1  ", true),
             ("F R I D A Y_PRIVATE=1", false),
             ("export\tFRIDAY_PRIVATE=1", false),
             ("FRIDAY_PRIVATE=0", false),
@@ -2165,8 +2166,17 @@ mod tests {
         assert!(!private_in(&state, &env));
         std::fs::write(&state, r#"{"private": true}"#).unwrap();
         assert!(private_in(&state, &env));
+        // JSON that isn't an object has no flag: not private (as in the tray and `friday`).
+        std::fs::write(&state, "[1]").unwrap();
+        assert!(!private_in(&state, &env));
         // Exists but cannot be parsed, or is not what it should be: private.
-        for bad in ["{not json", "", r#"{"private": "yes"}"#, "[1]x"] {
+        for bad in [
+            "{not json",
+            "",
+            r#"{"private": "yes"}"#,
+            r#"{"private": "false"}"#,
+            "[1]x",
+        ] {
             std::fs::write(&state, bad).unwrap();
             assert!(private_in(&state, &env), "{bad:?}");
         }

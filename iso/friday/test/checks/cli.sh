@@ -2129,7 +2129,7 @@ if grep -q "alice" "$LOG"; then fail "private mode (friday.env) told a window ti
 rm -f "$PT_ENV"
 # Every form of the friday.env line the daemon reads, in any case, with export, quotes or a comment.
 # (The same table is in find_launch.rs and PrivateModeTests.cs.)
-for line in 'FRIDAY_PRIVATE=1' 'export FRIDAY_PRIVATE=true' 'FRIDAY_PRIVATE="1"' "FRIDAY_PRIVATE='true'" 'FRIDAY_PRIVATE=TRUE # on' '  FRIDAY_PRIVATE = 1' 'FRIDAY_PRIVATE=tRuE' 'export  FRIDAY_PRIVATE=1' 'FRIDAY_PRIVATE="1' 'FRIDAY_PRIVATE="true" # c'; do
+for line in 'FRIDAY_PRIVATE="1  ' 'FRIDAY_PRIVATE=1' 'export FRIDAY_PRIVATE=true' 'FRIDAY_PRIVATE="1"' "FRIDAY_PRIVATE='true'" 'FRIDAY_PRIVATE=TRUE # on' '  FRIDAY_PRIVATE = 1' 'FRIDAY_PRIVATE=tRuE' 'export  FRIDAY_PRIVATE=1' 'FRIDAY_PRIVATE="1' 'FRIDAY_PRIVATE="true" # c'; do
   printf 'OTHER=1\n%s\n' "$line" >"$PT_ENV"
   : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
   if grep -q "alice" "$LOG"; then fail "friday.env line [$line] told a window title"; else pass "friday.env line [$line] is private mode"; fi
@@ -2148,11 +2148,14 @@ else
   skip "an unreadable friday.env is private mode (this user can read any file: run as a normal user)"
 fi
 chmod 600 "$PT_ENV"; rm -f "$PT_ENV"
-for st in '{"private": true}' '{not json'; do
+for st in '{"private": true}' '{"private": "false"}' '{not json' ''; do
   printf '%s' "$st" >"$PT_STATE"
   : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
   if grep -q "alice" "$LOG"; then fail "state $st told a window title"; else pass "state $st: no window title (an unreadable state is private)"; fi
 done
+printf '[1]' >"$PT_STATE"
+: >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+contains "a state that is JSON but not an object has no flag: not private" "$(cat "$LOG")" 'is mail (title: "Inbox - alice@example.com - Mail")'
 printf '{"private": false}' >"$PT_STATE"
 : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
 contains "a state that says not private tells the title" "$(cat "$LOG")" 'is mail (title: "Inbox - alice@example.com - Mail")'

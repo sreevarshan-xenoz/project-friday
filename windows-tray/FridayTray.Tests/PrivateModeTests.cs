@@ -41,6 +41,7 @@ public class PrivateModeTests : IDisposable
     [InlineData("export  FRIDAY_PRIVATE=1", true)]
     [InlineData("FRIDAY_PRIVATE=\"1", true)]
     [InlineData("FRIDAY_PRIVATE=\"true\" # c", true)]
+    [InlineData("FRIDAY_PRIVATE=\"1  ", true)]
     [InlineData("F R I D A Y_PRIVATE=1", false)]
     [InlineData("export\tFRIDAY_PRIVATE=1", false)]
     [InlineData("FRIDAY_PRIVATE=0", false)]
@@ -57,6 +58,7 @@ public class PrivateModeTests : IDisposable
     [Theory]
     [InlineData("{\"private\": true}", true)]
     [InlineData("{\"private\": \"true\"}", true)]
+    [InlineData("{\"private\": \"false\"}", true)]
     [InlineData("{\"private\": 1}", true)]
     [InlineData("{\"private\": false}", false)]
     [InlineData("{\"private\": null}", false)]
@@ -96,13 +98,23 @@ public class PrivateModeTests : IDisposable
         var paths = new Paths(Path.Combine(_dir, "local"), Path.Combine(_dir, "roaming"));
         Directory.CreateDirectory(Path.GetDirectoryName(paths.StateFile)!);
         Directory.CreateDirectory(Path.GetDirectoryName(paths.EnvFile)!);
-        Assert.False(PrivateMode.On(paths));
-        File.WriteAllText(paths.StateFile, "{\"private\": false}");
-        Assert.False(PrivateMode.On(paths));
-        File.WriteAllText(paths.StateFile, "{not json");
-        Assert.True(PrivateMode.On(paths));
-        File.WriteAllText(paths.StateFile, "{\"private\": false}");
-        File.WriteAllText(paths.EnvFile, "export FRIDAY_PRIVATE=true # on\n");
-        Assert.True(PrivateMode.On(paths));
+        // The process's own FRIDAY_PRIVATE would decide it: not for this test.
+        var before = Environment.GetEnvironmentVariable("FRIDAY_PRIVATE");
+        Environment.SetEnvironmentVariable("FRIDAY_PRIVATE", null);
+        try
+        {
+            Assert.False(PrivateMode.On(paths));
+            File.WriteAllText(paths.StateFile, "{\"private\": false}");
+            Assert.False(PrivateMode.On(paths));
+            File.WriteAllText(paths.StateFile, "{not json");
+            Assert.True(PrivateMode.On(paths));
+            File.WriteAllText(paths.StateFile, "{\"private\": false}");
+            File.WriteAllText(paths.EnvFile, "export FRIDAY_PRIVATE=true # on\n");
+            Assert.True(PrivateMode.On(paths));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("FRIDAY_PRIVATE", before);
+        }
     }
 }
