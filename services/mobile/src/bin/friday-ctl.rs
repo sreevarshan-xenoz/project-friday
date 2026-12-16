@@ -1610,9 +1610,12 @@ async fn find_launch_cmd(args: &[String]) -> std::process::ExitCode {
         eprintln!("friday find and launch are turned off (friday feature find-launch on).");
         return std::process::ExitCode::FAILURE;
     }
-    let private =
-        std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-    let ctx = fl::Ctx::system(private, friday_mobile::desktop_tool::audit_dir());
+    // Private mode as the rest of FRIDAY reads it: the environment, friday.env
+    // (where `friday private on` keeps it) and the daemon's state.json.
+    let ctx = fl::Ctx::for_cli(
+        friday_mobile::desktop_tool::audit_dir(),
+        &friday_mobile::features::config_dir(),
+    );
     let adapter = friday_mobile::desktop_tool::default_adapter();
     let result = if args[0] == "find" {
         fl::find(adapter.as_ref(), &ctx, &args[1..].join(" "))

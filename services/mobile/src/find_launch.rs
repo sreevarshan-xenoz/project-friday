@@ -43,34 +43,62 @@ pub enum Key {
     Win(String),
 }
 
-/// A key as the model typed it: `app:<id>` or `win:<id>`, nothing else.
+/// A key as the model typed it: `app:<id>` or `win:<id>`, nothing else, and
+/// only plain tokens. An app id is letters, digits and `. _ + -` (Windows
+/// Start-menu names also `space ( ) & '`): no quote, slash, colon, control
+/// character, `..`, leading dash or edge space. A window id is `0x<hex>` (the
+/// compositor) or `win-<digits>` (the Windows host).
 pub fn parse_key(key: &str) -> Option<Key> {
-    let key = key.trim();
-    let (kind, rest) = key.split_once(':')?;
-    let ok = !rest.is_empty()
-        && rest.chars().count() <= 120
-        && rest == rest.trim()
-        && !rest.chars().any(char::is_control);
-    if !ok {
+    let (kind, rest) = key.trim().split_once(':')?;
+    if rest.is_empty() || rest.chars().count() > 120 {
         return None;
     }
     match kind {
-        "app" => Some(Key::App(rest.to_string())),
-        "win" => Some(Key::Win(rest.to_string())),
+        "app" => {
+            let plain = rest.chars().all(|c| {
+                c.is_alphanumeric()
+                    || matches!(c, ' ' | '.' | '_' | '-' | '+' | '(' | ')' | '&' | '\'')
+            });
+            (plain && rest == rest.trim() && !rest.contains("..") && !rest.starts_with('-'))
+                .then(|| Key::App(rest.to_string()))
+        }
+        "win" => {
+            let hex = rest
+                .strip_prefix("0x")
+                .is_some_and(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_hexdigit()));
+            let num = rest
+                .strip_prefix("win-")
+                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+            (hex || num).then(|| Key::Win(rest.to_string()))
+        }
         _ => None,
     }
 }
 
+/// Text that goes back to the model or the person: no control characters,
+/// secret-like text masked, cut to `max` characters.
+fn clean(text: &str, max: usize) -> String {
+    let plain: String = text.chars().filter(|c| !c.is_control()).collect();
+    friday_goal_execution::mask_secrets(&plain)
+        .0
+        .chars()
+        .take(max)
+        .collect()
+}
+
 /// The sentence `launch` answers with for a key that is not a row.
 pub fn miss(key: &str) -> String {
-    let shown: String = key.chars().filter(|c| !c.is_control()).take(60).collect();
     format!(
-        "Nothing ran: no row has the key {shown}. Launch a key exactly as find returned it, or find again."
+        "Nothing ran: no row has the key {}. Launch a key exactly as find returned it, or find again.",
+        clean(key, 60)
     )
 }
 
-// What is never a row. A word counts when it is, or starts with, one of these.
-const BLOCKED_PREFIXES: [&str; 29] = [
+// What is never a row. A word counts when it is, or starts with, one of
+// these. Over-blocking is intended: a harmless entry that mentions one of
+// these words in its name, id, generic name, keywords or command is left out
+// too, because a missing row costs a search, a wrong one costs a mistake.
+const BLOCKED_PREFIXES: [&str; 38] = [
     "xkill",
     "uninstall",
     "install",
@@ -100,15 +128,59 @@ const BLOCKED_PREFIXES: [&str; 29] = [
     "systemctl",
     "loginctl",
     "doas",
+    "opendoas",
+    "kdesu",
+    "run0",
+    "runuser",
+    "hyprlock",
+    "swaylock",
+    "i3lock",
+    "gtklock",
+    "xscreensaver",
 ];
-const BLOCKED_WORDS: [&str; 4] = ["su", "rm", "dd", "runuser"];
-const BLOCKED_PAIRS: [&str; 4] = ["shut down", "power off", "log out", "sign out"];
+const BLOCKED_WORDS: [&str; 5] = ["su", "rm", "dd", "chroot", "eval"];
+const BLOCKED_PAIRS: [&str; 7] = [
+    "shut down",
+    "power off",
+    "log out",
+    "sign out",
+    "systemd run",
+    "session quit",
+    "switch user",
+];
+/// Package managers and installers: a command that runs one is not a row.
+/// Only the program a command starts counts (a Snap app's path holds `snap`).
+const BLOCKED_PROGRAMS: [&str; 12] = [
+    "pacman", "yay", "paru", "apt", "apt-get", "dnf", "zypper", "snap", "pip", "pip3", "npm",
+    "pnpm",
+];
+const SHELLS: [&str; 7] = ["sh", "bash", "zsh", "dash", "fish", "ksh", "eval"];
 
-/// Whether launching this is safe to offer: its name, id and command (as
-/// words) hold nothing that removes, shuts down, restarts, logs out, locks,
-/// suspends, installs or runs as another user. Anything else is a row.
+/// The text a safety test reads: Unicode-normalised (so full-width `ｓｕｄｏ`
+/// is `sudo`), with zero-width and other format characters dropped (`s<ZWSP>udo`
+/// is `sudo`) and control characters as spaces. Look-alike letters from other
+/// scripts are not caught; that is one more reason the list errs wide.
+fn plain_text(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    text.nfkc()
+        .filter_map(|c| {
+            if c.is_whitespace() || c.is_control() {
+                Some(' ')
+            } else if matches!(c, '\u{00AD}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}')
+            {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect()
+}
+
+/// Whether launching this is safe to offer: its text (as words) holds nothing
+/// that removes, shuts down, restarts, logs out, locks, suspends, mounts,
+/// installs or runs as another user. Anything else is a row.
 pub fn is_safe(text: &str) -> bool {
-    let words = words(text);
+    let words = words(&plain_text(text));
     if words.iter().any(|w| {
         BLOCKED_WORDS.contains(&w.as_str()) || BLOCKED_PREFIXES.iter().any(|p| w.starts_with(p))
     }) {
@@ -118,6 +190,32 @@ pub fn is_safe(text: &str) -> bool {
     !BLOCKED_PAIRS
         .iter()
         .any(|pair| joined.contains(&format!(" {pair} ")))
+}
+
+/// Whether an `Exec` command is safe to offer: its words pass [`is_safe`], it
+/// starts no package manager, and it is not a shell wrapper (`sh -c ...`,
+/// `env X=1 bash -c ...`, `eval ...`), which can run anything.
+pub fn exec_is_safe(exec: &str) -> bool {
+    let text = plain_text(exec);
+    if !is_safe(&text) {
+        return false;
+    }
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    let base = |t: &str| -> String { t.rsplit(['/', '\\']).next().unwrap_or(t).to_lowercase() };
+    // The program: the first word that is not `env` or `VAR=value`.
+    let program = tokens
+        .iter()
+        .find(|t| !t.contains('=') && base(t) != "env")
+        .map(|t| base(t))
+        .unwrap_or_default();
+    if BLOCKED_PROGRAMS.contains(&program.as_str()) {
+        return false;
+    }
+    let shell = tokens.iter().any(|t| SHELLS.contains(&base(t).as_str()));
+    let dash_c = tokens
+        .iter()
+        .any(|t| t.starts_with('-') && !t.starts_with("--") && t.ends_with('c'));
+    !(shell && dash_c)
 }
 
 /// Lower-case letter and digit runs: `Brave-Browser`, `brave browser` and
@@ -155,11 +253,20 @@ const FILLER: [&str; 9] = [
     "start",
 ];
 
+/// The words to look for. Filler is dropped only when other words remain, so
+/// a search for an app called "Open" or "Start" still works.
 fn query_words(query: &str) -> Vec<String> {
-    words(query)
-        .into_iter()
+    let all = words(query);
+    let kept: Vec<String> = all
+        .iter()
         .filter(|w| !FILLER.contains(&w.as_str()))
-        .collect()
+        .cloned()
+        .collect();
+    if kept.is_empty() {
+        all
+    } else {
+        kept
+    }
 }
 
 /// A thing that may become a row, with what the search looks at.
@@ -176,7 +283,7 @@ pub struct Cand {
 }
 
 impl Cand {
-    fn tier(&self, tokens: &[String]) -> Option<(u8, u32)> {
+    fn tier(&self, tokens: &[String]) -> Option<(u8, u8, u32)> {
         // How well a token matches some names: exact word 0, word prefix 1,
         // part of a name 2.
         fn in_names(names: &[String], t: &str) -> Option<u8> {
@@ -200,13 +307,13 @@ impl Cand {
         // id, a window's app) count a step weaker, so "brave browser" prefers
         // Brave Web Browser to Brave Beta whose id is brave-browser-beta.
         let (shown, other) = self.names.split_at(self.names.len().min(1));
-        let extra = self.extra.to_lowercase();
+        let extra = words(&self.extra);
         let (mut worst, mut sum) = (0u8, 0u32);
         for t in tokens {
             let tier = match (in_names(shown, t), in_names(other, t).map(|n| n.max(1))) {
                 (Some(a), Some(b)) => a.min(b),
                 (Some(a), None) | (None, Some(a)) => a,
-                (None, None) if extra.contains(t.as_str()) => 3,
+                (None, None) if extra.iter().any(|w| w.starts_with(t.as_str())) => 3,
                 (None, None)
                     if t.chars().count() >= 3
                         && shown.first().is_some_and(|s| subsequence(t, &squash(s))) =>
@@ -219,7 +326,10 @@ impl Cand {
             worst = worst.max(tier);
             sum += u32::from(tier);
         }
-        Some((worst, sum))
+        // The whole label is what was asked for: before any longer label
+        // that merely contains it ("settings" before "Audio Settings").
+        let full = shown.first().is_some_and(|s| squash(s) == tokens.concat());
+        Some((u8::from(!full), worst, sum))
     }
 }
 
@@ -257,7 +367,8 @@ impl Usage {
             return;
         };
         let _ = std::fs::create_dir_all(dir);
-        let tmp = dir.join(format!("{}.tmp", Self::FILE));
+        // A name of its own, so two launches at once never write one file.
+        let tmp = dir.join(format!("{}.{}.tmp", Self::FILE, uuid::Uuid::new_v4()));
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create(true).truncate(true);
         #[cfg(unix)]
@@ -269,8 +380,8 @@ impl Usage {
             use std::io::Write;
             f.write_all(text.as_bytes())
         });
-        if written.is_ok() {
-            let _ = std::fs::rename(&tmp, dir.join(Self::FILE));
+        if written.is_err() || std::fs::rename(&tmp, dir.join(Self::FILE)).is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 
@@ -309,11 +420,17 @@ pub fn rank(cands: Vec<Cand>, query: &str, usage: &Usage) -> Vec<Row> {
 }
 
 /// The apps in these folders (Linux: the menu's `.desktop` files). An entry
-/// whose name, id or command is not [`is_safe`] is left out.
+/// whose text is not [`is_safe`], whose command is not [`exec_is_safe`], whose
+/// `TryExec` program is missing, or whose id could not be a key, is left out.
 pub fn apps_from_dirs(dirs: &[PathBuf]) -> Vec<Cand> {
     friday_actions::adapters::apps::entries(dirs)
         .into_iter()
-        .filter(|e| is_safe(&format!("{} {} {}", e.name, e.id, e.exec)))
+        .filter(|e| {
+            is_safe(&format!("{} {} {} {}", e.name, e.id, e.generic, e.keywords))
+                && exec_is_safe(&e.exec)
+                && try_exec_present(&e.try_exec)
+                && parse_key(&format!("app:{}", e.id)).is_some()
+        })
         .map(|e| {
             let kind_of = if e.generic.is_empty() {
                 e.categories
@@ -327,7 +444,7 @@ pub fn apps_from_dirs(dirs: &[PathBuf]) -> Vec<Cand> {
             Cand {
                 row: Row {
                     key: format!("app:{}", e.id),
-                    label: e.name.clone(),
+                    label: clean(&e.name, 100),
                     trail: if kind_of.is_empty() {
                         "Applications".into()
                     } else {
@@ -342,6 +459,20 @@ pub fn apps_from_dirs(dirs: &[PathBuf]) -> Vec<Cand> {
             }
         })
         .collect()
+}
+
+/// A `TryExec` names the program that must exist for the entry to work (a path,
+/// or a name on PATH); without one the entry is shown.
+fn try_exec_present(try_exec: &str) -> bool {
+    let t = try_exec.trim();
+    if t.is_empty() {
+        return true;
+    }
+    let path = Path::new(t);
+    if path.is_absolute() {
+        return path.is_file();
+    }
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(t).is_file()))
 }
 
 /// The apps the Windows host found for a query (`find_app`'s `apps`: names).
@@ -376,7 +507,8 @@ pub fn windows_from_list(list: &Value, private: bool) -> Vec<Cand> {
         .flatten()
         .filter_map(|w| {
             let id = w["id"].as_str().filter(|i| !i.is_empty())?;
-            let app = w["app"].as_str().unwrap_or("").trim();
+            let app = clean(w["app"].as_str().unwrap_or(""), 60);
+            let app = app.trim();
             let key = format!("win:{id}");
             parse_key(&key)?;
             if app.is_empty() || !is_safe(app) {
@@ -390,9 +522,9 @@ pub fn windows_from_list(list: &Value, private: bool) -> Vec<Cand> {
             let title = if private {
                 String::new()
             } else {
-                let masked =
-                    friday_goal_execution::mask_secrets(w["title"].as_str().unwrap_or("")).0;
-                masked.trim().chars().take(60).collect::<String>()
+                clean(w["title"].as_str().unwrap_or(""), 60)
+                    .trim()
+                    .to_string()
             };
             Some(Cand {
                 row: Row {
@@ -421,20 +553,18 @@ fn link_windows(cands: &mut [Cand]) {
     let apps: Vec<(Vec<String>, String, bool)> = cands
         .iter()
         .filter(|c| !c.window)
-        .map(|c| {
-            (
-                c.names.iter().map(|n| squash(n)).collect(),
-                c.extra.clone(),
-                c.hosted,
-            )
-        })
+        .map(|c| (c.names.clone(), c.extra.clone(), c.hosted))
         .collect();
     for w in cands.iter_mut().filter(|c| c.window) {
         let own = squash(&w.names[0]);
-        if let Some(app) = apps.iter().find(|(names, _, _)| names.contains(&own)) {
-            w.names.push(app.0.join(" "));
-            w.extra = format!("{} {}", w.extra, app.1);
-            w.hosted |= app.2;
+        let linked = apps
+            .iter()
+            .find(|(names, _, _)| names.iter().any(|n| squash(n) == own));
+        if let Some((names, extra, hosted)) = linked {
+            // As written, so a word of the app's name is still a word.
+            w.names.extend(names.iter().cloned());
+            w.extra = format!("{} {extra}", w.extra);
+            w.hosted |= hosted;
         }
     }
 }
@@ -458,6 +588,58 @@ impl Ctx {
             state,
         }
     }
+}
+
+impl Ctx {
+    /// For a terminal command: private mode is read where the rest of FRIDAY
+    /// reads it (the environment, `friday.env` in `config`, the daemon's
+    /// `state.json` in `state`), since `friday private on` persists it there.
+    pub fn for_cli(state: Option<PathBuf>, config: &Path) -> Self {
+        let private =
+            crate::pet_life::is_private_in(state.as_deref().unwrap_or(Path::new("")), config);
+        Self::system(private, state)
+    }
+}
+
+/// Why `launch_app` or `find_app` must not hand this app to the model while
+/// `find-launch` is on, or `None` when it may: the old verbs are no way round
+/// [`is_safe`]. A name or id that is not safe is refused, and so is a
+/// desktop entry with that id or name whose command is not.
+pub fn app_refusal(ctx: &Ctx, app: &str) -> Option<String> {
+    let said = || {
+        Some(format!(
+            "Not opened: {} is not something FRIDAY opens for you. To open an app, call find, then launch the key of the row you want.",
+            clean(app, 40)
+        ))
+    };
+    if !is_safe(app) {
+        return said();
+    }
+    let all = friday_actions::adapters::apps::entries(ctx.app_dirs.as_deref().unwrap_or(&[]));
+    let blocked = all.iter().any(|e| {
+        (e.id.eq_ignore_ascii_case(app) || e.name.eq_ignore_ascii_case(app))
+            && !(is_safe(&format!("{} {} {} {}", e.name, e.id, e.generic, e.keywords))
+                && exec_is_safe(&e.exec))
+    });
+    if blocked {
+        return said();
+    }
+    None
+}
+
+/// `find_app`'s answer without the apps [`app_refusal`] refuses.
+pub fn filter_find_app(ctx: &Ctx, output: &str) -> String {
+    let Ok(mut v) = serde_json::from_str::<Value>(output) else {
+        return output.to_string();
+    };
+    if let Some(apps) = v["apps"].as_array_mut() {
+        apps.retain(|a| {
+            let name = a.as_str().or_else(|| a["id"].as_str()).unwrap_or("");
+            let shown = a["name"].as_str().unwrap_or(name);
+            app_refusal(ctx, name).is_none() && app_refusal(ctx, shown).is_none()
+        });
+    }
+    v.to_string()
 }
 
 async fn call(adapter: &dyn ActionAdapter, verb: &str, params: Value) -> Result<Value, String> {
@@ -507,7 +689,7 @@ pub fn render_find(rows: &[Row], query: &str) -> String {
     if rows.is_empty() {
         return json!({
             "rows": [],
-            "note": format!("nothing matches \"{}\"; try one or two other words, or say you couldn't find it", query.chars().take(60).collect::<String>())
+            "note": format!("nothing matches \"{}\"; try one or two other words, or say you couldn't find it", clean(query, 60))
         })
         .to_string();
     }
@@ -550,7 +732,9 @@ pub async fn launch(
             if !known {
                 return Err(miss(key));
             }
-            let mut params = json!({ "app": id });
+            // Strict: a desktop id that will not start is reported, never run
+            // as a program of that name.
+            let mut params = json!({ "app": id, "strict": true });
             if background {
                 params["background"] = json!(true);
             }
@@ -900,6 +1084,9 @@ mod tests {
                 host_apps: json!({"apps": ["Brave", "Brave Beta", "Uninstall Brave"]}),
             }
         }
+        fn calls(&self) -> Vec<(String, Value)> {
+            self.calls.lock().unwrap().clone()
+        }
         fn started(&self) -> Vec<(String, Value)> {
             self.calls
                 .lock()
@@ -956,7 +1143,10 @@ mod tests {
         );
         assert_eq!(
             desk.started(),
-            [("launch_app".to_string(), json!({"app": "brave-browser"}))]
+            [(
+                "launch_app".to_string(),
+                json!({"app": "brave-browser", "strict": true})
+            )]
         );
         assert_eq!(Usage::load(&state).get("app:brave-browser"), (1, 10));
 
@@ -974,7 +1164,7 @@ mod tests {
             desk.started().last().unwrap(),
             &(
                 "launch_app".to_string(),
-                json!({"app": "foot", "background": true})
+                json!({"app": "foot", "strict": true, "background": true})
             )
         );
 
@@ -1024,7 +1214,8 @@ mod tests {
         let desk = Desk::new(json!([]));
         let ctx = linux(&menu(), None, false);
         assert!(find(&desk, &ctx, "  ").await.is_err());
-        assert!(find(&desk, &ctx, "open the app").await.is_err());
+        // Filler stays when nothing else is asked: an app called "Open" is found.
+        assert!(find(&desk, &ctx, "open the app").await.unwrap().is_empty());
         let none = find(&desk, &ctx, "spreadsheet").await.unwrap();
         assert!(render_find(&none, "spreadsheet").contains("nothing matches"));
     }
@@ -1032,7 +1223,7 @@ mod tests {
     #[tokio::test]
     async fn on_windows_the_hosts_app_search_is_the_source_and_unsafe_names_are_dropped() {
         let desk =
-            Desk::new(json!([{"app": "brave", "title": "Docs", "state": "Normal", "id": "w1"}]));
+            Desk::new(json!([{"app": "brave", "title": "Docs", "state": "Normal", "id": "win-1"}]));
         let ctx = Ctx {
             app_dirs: None,
             private: false,
@@ -1041,7 +1232,7 @@ mod tests {
         let rows = find(&desk, &ctx, "brave browser").await.unwrap();
         // The open window first; then the host's apps (it matched them itself,
         // so "Brave Beta" stays although "browser" is not in its name).
-        assert_eq!(keys(&rows), ["win:w1", "app:Brave", "app:Brave Beta"]);
+        assert_eq!(keys(&rows), ["win:win-1", "app:Brave", "app:Brave Beta"]);
         assert!(rows.iter().all(|r| !r.label.contains("Uninstall")));
         assert_eq!(
             launch(&desk, &ctx, "app:Brave Beta", false, 1).await,
@@ -1049,12 +1240,350 @@ mod tests {
         );
         assert_eq!(
             desk.started()[0],
-            ("launch_app".to_string(), json!({"app": "Brave Beta"}))
+            (
+                "launch_app".to_string(),
+                json!({"app": "Brave Beta", "strict": true})
+            )
+        );
+        // The host is asked for exactly the name in the key (not the words of
+        // some sentence), and only an exact name it returns is launched.
+        let calls = desk.calls();
+        let asked = calls.iter().rposition(|(v, _)| v == "launch_app").unwrap();
+        assert_eq!(
+            calls[asked - 1],
+            ("find_app".to_string(), json!({"query": "Brave Beta"}))
         );
         assert!(launch(&desk, &ctx, "app:Uninstall Brave", false, 1)
             .await
             .is_err());
         assert!(launch(&desk, &ctx, "app:notepad", false, 1).await.is_err());
         assert_eq!(desk.started().len(), 1);
+    }
+
+    #[test]
+    fn hostile_keys_are_not_keys() {
+        for bad in [
+            "app:a\"b",
+            "app:a'; rm -rf /",
+            "app:a/b",
+            "app:..",
+            "app:a..b",
+            "app:../x",
+            "app:a\\b",
+            "app:-h",
+            "app:a:b",
+            "app: lead",
+            "app:a\nb",
+            "app:a\u{7}b",
+            "app:$(x)",
+            "app:a;b",
+            "app:`x`",
+            "win:0xZZ",
+            "win:0x",
+            "win:0x1\" })",
+            "win:1",
+            "win:win-",
+            "win:win-1a",
+            "win:../0x1",
+            "win:0x1 0x2",
+            "win:\n0x1",
+            "win:w1",
+            "win:0XAA1",
+        ] {
+            assert_eq!(parse_key(bad), None, "{bad:?}");
+        }
+        for good in [
+            "app:brave-browser",
+            "app:org.example.Writer",
+            "app:Brave Beta",
+            "app:Notepad++",
+            "app:Paint (Classic) & Co's",
+            "win:0xaa1",
+            "win:win-12",
+        ] {
+            assert!(parse_key(good).is_some(), "{good:?}");
+        }
+    }
+
+    #[test]
+    fn a_harmless_name_with_a_dangerous_command_is_not_a_row() {
+        let dir = temp("exec");
+        let cases = [
+            ("a1", "Tidy Tool", "sh -c 'rm -rf ~'"),
+            ("a2", "Disk Helper", "dd if=/dev/zero of=/dev/sda"),
+            ("a3", "Disk Maker", "mkfs.ext4 /dev/sda1"),
+            ("a4", "Quick Job", "systemd-run --user foo"),
+            ("a5", "Screen Guard", "hyprlock"),
+            ("a6", "Screen Saver", "swaylock -f"),
+            ("a7", "Updater", "pacman -Syu"),
+            ("a8", "Helper", "env X=1 bash -c 'x'"),
+            ("a9", "Evaluator", "eval x"),
+            ("a10", "Elevated", "run0 foo"),
+            ("a11", "Elevated Two", "kdesu foo"),
+            ("a12", "Leave", "gnome-session-quit --logout"),
+            ("a13", "Pip Thing", "pip install x"),
+            ("a14", "Pkg Thing", "/usr/bin/yay -S x"),
+            ("a15", "Deb Thing", "apt-get upgrade"),
+            ("a16", "Lock Thing", "xscreensaver-command -lock"),
+            ("a17", "Sudo-ish", "ｓｕｄｏ foo"),
+            ("a18", "Zero Width", "s\u{200B}udo foo"),
+            ("a19", "Wrapper", "/bin/zsh -lc 'foo'"),
+        ];
+        for (id, name, exec) in cases {
+            std::fs::write(dir.join(format!("{id}.desktop")), entry(name, "Tool", exec)).unwrap();
+        }
+        // Dangerous in the name or keywords, benign command.
+        std::fs::write(
+            dir.join("b1.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Fine\nExec=fine\nKeywords=sudo;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("b2.desktop"),
+            "[Desktop Entry]\nType=Application\nName=ｓｕｄｏ Helper\nExec=fine\n",
+        )
+        .unwrap();
+        // Harmless ones still pass, including a Snap app (its path holds "snap")
+        // and a Flatpak run.
+        for (id, name, exec) in [
+            ("ok1", "Plain App", "plainapp %U"),
+            (
+                "ok2",
+                "Snap App",
+                "env BAMF_DESKTOP_FILE_HINT=/x.desktop /snap/bin/snapapp",
+            ),
+            (
+                "ok3",
+                "Flat App",
+                "flatpak run --branch=stable org.example.Flat",
+            ),
+            ("ok4", "Env App", "env GDK_BACKEND=wayland envapp"),
+        ] {
+            std::fs::write(dir.join(format!("{id}.desktop")), entry(name, "Tool", exec)).unwrap();
+        }
+        let have: Vec<String> = apps_from_dirs(&[dir])
+            .into_iter()
+            .map(|c| c.row.key)
+            .collect();
+        assert_eq!(
+            have,
+            ["app:ok1", "app:ok2", "app:ok3", "app:ok4"],
+            "only the harmless four may be rows"
+        );
+    }
+
+    #[test]
+    fn look_alike_and_hidden_characters_do_not_hide_a_blocked_word() {
+        for bad in [
+            "ｓｕｄｏ",
+            "ＵＮＩＮＳＴＡＬＬ app",
+            "s\u{200B}udo",
+            "po\u{FEFF}weroff",
+            "shut\u{200D}down",
+            "shut\u{00AD}down",
+            "log\u{2060} out",
+            "sudo\u{0}x",
+        ] {
+            assert!(!is_safe(bad), "{bad:?}");
+        }
+        assert!(is_safe("Café Browser"));
+        assert!(exec_is_safe("brave --new-window %U"));
+        assert!(!exec_is_safe("sh -c 'foo'"));
+        assert!(!exec_is_safe("env A=1 sh -ic foo"));
+        assert!(
+            exec_is_safe("sh /opt/app/run.sh"),
+            "a shell running a script is not -c"
+        );
+    }
+
+    #[test]
+    fn an_entry_whose_tryexec_program_is_missing_is_not_a_row() {
+        let dir = temp("tryexec");
+        let with = |id: &str, try_exec: &str| {
+            std::fs::write(
+                dir.join(format!("{id}.desktop")),
+                format!(
+                    "[Desktop Entry]\nType=Application\nName={id}\nExec=x\nTryExec={try_exec}\n"
+                ),
+            )
+            .unwrap();
+        };
+        with("gone", "/nonexistent/bin/gone");
+        with("gone-name", "friday-no-such-program-xyz");
+        with("there", "/bin/sh");
+        with("there-name", "sh");
+        let have: Vec<String> = apps_from_dirs(&[dir])
+            .into_iter()
+            .map(|c| c.row.key)
+            .collect();
+        assert_eq!(have, ["app:there-name", "app:there"]);
+    }
+
+    #[test]
+    fn a_whole_label_beats_a_longer_one_that_contains_it() {
+        let dir = temp("full");
+        for (id, name, generic) in [
+            ("audio-settings", "Audio Settings", "Settings"),
+            ("settings", "Settings", "Settings"),
+            ("another-terminal", "Another Terminal", "Terminal"),
+            ("terminal", "Terminal", "Terminal"),
+        ] {
+            std::fs::write(dir.join(format!("{id}.desktop")), entry(name, generic, id)).unwrap();
+        }
+        assert_eq!(ranked(&dir, "settings")[0].key, "app:settings");
+        assert_eq!(ranked(&dir, "Terminal")[0].key, "app:terminal");
+        assert_eq!(ranked(&dir, "terminal").len(), 2);
+    }
+
+    #[test]
+    fn a_windows_app_words_stay_words() {
+        // The window of Brave goes by the app's name too, as words: "web" is a
+        // word of "Brave Web Browser", an exact word match, not a part of a
+        // squashed string.
+        let dir = menu();
+        let mut all = apps_from_dirs(std::slice::from_ref(&dir));
+        all.extend(windows_from_list(
+            &json!([{"app": "brave-browser", "title": "Inbox", "workspace": "2", "id": "0xaa1"}]),
+            false,
+        ));
+        link_windows(&mut all);
+        let window = all.iter().find(|c| c.window).unwrap();
+        assert!(
+            window.names.iter().any(|n| n == "Brave Web Browser"),
+            "{:?}",
+            window.names
+        );
+        assert_eq!(window.tier(&["web".to_string()]), Some((1, 1, 1)));
+    }
+
+    #[test]
+    fn an_app_called_open_or_start_is_found_by_that_word() {
+        let dir = temp("filler");
+        std::fs::write(
+            dir.join("open.desktop"),
+            entry("Open", "Launcher", "openapp"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("start.desktop"),
+            entry("Start", "Launcher", "startapp"),
+        )
+        .unwrap();
+        assert_eq!(keys(&ranked(&dir, "open")), ["app:open"]);
+        assert_eq!(keys(&ranked(&dir, "Start")), ["app:start"]);
+        // With other words the filler is still dropped.
+        std::fs::write(
+            dir.join("open-office.desktop"),
+            entry("Open Office", "Office", "oo"),
+        )
+        .unwrap();
+        assert_eq!(
+            keys(&ranked(&dir, "open the office app")),
+            ["app:open-office"]
+        );
+    }
+
+    #[test]
+    fn the_weaker_text_matches_whole_words_by_prefix_not_parts_of_words() {
+        let dir = temp("words");
+        std::fs::write(
+            dir.join("photos.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Photos\nExec=photos\nKeywords=thumbnail;images;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("post.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Post Office\nExec=post\nKeywords=e-mail;mailbox;\n",
+        )
+        .unwrap();
+        assert_eq!(keys(&ranked(&dir, "mail")), ["app:post"]);
+        assert_eq!(keys(&ranked(&dir, "thumb")), ["app:photos"]);
+    }
+
+    #[test]
+    fn the_counter_survives_a_stale_temp_file_and_leaves_none_behind() {
+        let state = temp("tmpname");
+        // Somebody else's (or a crashed run's) file at the old fixed name.
+        std::fs::create_dir(state.join("find-launch.json.tmp")).unwrap();
+        Usage::record(&state, "app:foot", 5);
+        assert_eq!(Usage::load(&state).get("app:foot"), (1, 5));
+        let stray: Vec<_> = std::fs::read_dir(&state)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".tmp") && n != "find-launch.json.tmp")
+            .collect();
+        assert!(stray.is_empty(), "{stray:?}");
+        // A corrupt counter starts over instead of failing.
+        std::fs::write(state.join("find-launch.json"), "{not json").unwrap();
+        Usage::record(&state, "app:foot", 6);
+        assert_eq!(Usage::load(&state).get("app:foot"), (1, 6));
+    }
+
+    #[test]
+    fn what_is_echoed_has_no_control_characters_and_no_secret() {
+        let said = miss("app:x\u{1b}[31m password=hunter2 \n done");
+        assert!(!said.contains('\u{1b}') && !said.contains('\n'));
+        assert!(!said.contains("hunter2"), "{said}");
+        assert!(said.starts_with("Nothing ran: no row has the key"));
+        let none = render_find(&[], "x\u{7}y password=hunter2");
+        assert!(
+            !none.contains("hunter2") && !none.contains('\u{7}'),
+            "{none}"
+        );
+        let rows = windows_from_list(
+            &json!([{"app": "ki\u{1b}tty", "title": "a\u{7}b\nc", "workspace": "1", "id": "0x1"}]),
+            false,
+        );
+        let label = &rank(rows, "kitty", &Usage::default())[0].label;
+        assert_eq!(label, "kitty: abc");
+    }
+
+    #[test]
+    fn the_old_verbs_are_no_way_round_the_safe_list() {
+        let dir = temp("refuse");
+        std::fs::write(
+            dir.join("tidy.desktop"),
+            entry("Tidy Tool", "Tool", "sh -c 'rm -rf ~'"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("fine.desktop"), entry("Fine", "Tool", "fine")).unwrap();
+        let ctx = linux(&dir, None, false);
+        for bad in [
+            "pkexec",
+            "poweroff",
+            "sudo",
+            "systemd-run",
+            "tidy",
+            "Tidy Tool",
+            "shutdown",
+        ] {
+            let said = app_refusal(&ctx, bad).unwrap_or_default();
+            assert!(said.contains("call find, then launch"), "{bad}: {said:?}");
+        }
+        assert_eq!(app_refusal(&ctx, "fine"), None);
+        assert_eq!(
+            app_refusal(&ctx, "btop"),
+            None,
+            "a plain program name is not blocked"
+        );
+        let out = json!({"apps": [{"id": "tidy", "name": "Tidy Tool"}, {"id": "fine", "name": "Fine"}, {"id": "pkexec", "name": "Pkexec"}]});
+        let kept: Value = serde_json::from_str(&filter_find_app(&ctx, &out.to_string())).unwrap();
+        assert_eq!(kept, json!({"apps": [{"id": "fine", "name": "Fine"}]}));
+        let win = json!({"apps": ["Brave", "Uninstall Brave"]});
+        let kept: Value = serde_json::from_str(&filter_find_app(&ctx, &win.to_string())).unwrap();
+        assert_eq!(kept, json!({"apps": ["Brave"]}));
+    }
+
+    #[test]
+    fn a_terminal_reads_private_mode_from_friday_env_and_state() {
+        let (state, config) = (temp("pstate"), temp("pconfig"));
+        assert!(!Ctx::for_cli(Some(state.clone()), &config).private);
+        std::fs::write(config.join("friday.env"), "FRIDAY_PRIVATE=1\n").unwrap();
+        assert!(Ctx::for_cli(Some(state.clone()), &config).private);
+        std::fs::write(config.join("friday.env"), "OTHER=1\n").unwrap();
+        assert!(!Ctx::for_cli(Some(state.clone()), &config).private);
+        std::fs::write(state.join("state.json"), r#"{"private": true}"#).unwrap();
+        assert!(Ctx::for_cli(Some(state), &config).private);
     }
 }
