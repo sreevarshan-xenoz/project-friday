@@ -13,6 +13,7 @@ truth a test compares the accessibility answer to).
 | Save, Open, Export as PDF | Button | `save`, `open`, `export` | `friday where` by name and bounds; a point ask on Save; a click that must arrive in the log |
 | Send | Button | `send` | a label that means "send": the exact-label fast path asks first and never clicks it by itself |
 | Disabled action | Button, disabled | `disabled` | a disabled control must not be offered or clicked |
+| Credit card number | Button | `card` | a button with a card field's name: the control list offers it, and the exact-label fast path's own secret filter must keep it from being matched |
 | (an icon button, no name) | Button | `nameless` | a control with no name is never listed |
 | Apply (twice, in "Left panel" and "Right panel") | Button | `apply-left`, `apply-right` | the same label twice is not guessed; a click on "Apply" is refused as ambiguous |
 | Dark mode | CheckBox | `dark-mode` | a toggle through the accessibility action |

@@ -534,7 +534,10 @@ else fail "press Save: rc=$rc reqs=$reqs clicks=$(clicked save) out=${out:0:240}
 # model is asked); the GTK 3 twin's does, so the toggle is run there.
 fast_ask "toggle Dark mode"
 last=$(grep '"verb":"ui_click"' "$AUDIT" 2>/dev/null | tail -n 1 | head -c 200)
-[[ $(clicked dark-mode) == 0 ]] && gap "toggle Dark mode on the GTK 4 check box is not pressed by the adapter (the model was asked, $reqs requests); last ui_click log line: $last"
+if [[ $(clicked dark-mode) == 0 && $rc == 0 && $reqs -gt 0 && "$prompts" == *"You control the person"* ]]; then
+  gap "toggle Dark mode on the GTK 4 check box is not pressed by the adapter (the model was asked, $reqs requests); last ui_click log line: $last"
+elif [[ $(clicked dark-mode) != 0 ]]; then pass "the GTK 4 check box was toggled after all"
+else fail "toggle Dark mode (GTK 4): rc=$rc reqs=$reqs out=${out:0:160}"; fi
 kill_mine $FIXTURE; wait $FIXTURE 2>/dev/null || true
 : >"$LOG"
 env FIXTURE_LOG="$LOG" GDK_BACKEND=wayland GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0 \
@@ -557,21 +560,25 @@ fast_ask "click Apply"
 if [[ $rc == 0 && $reqs -gt 0 && "$prompts" == *"You control the person"* ]] && no_clicks; then
   pass "Apply is in the window twice: the model was asked ($reqs requests) and nothing was clicked"
 else fail "ambiguous Apply: rc=$rc reqs=$reqs clicks=$(grep -c '^click ' "$LOG" || true) out=${out:0:200}"; fi
+# Every "went to the model" case: the daemon succeeded (exit 0), the fake model was asked (more than 0
+# requests) and one of them was the desktop loop's, and nothing was clicked.
+to_model() { [[ $rc == 0 && $reqs -gt 0 && "$prompts" == *"You control the person"* ]] && no_clicks; }
 fast_ask "click Print"
-[[ $reqs -gt 0 && "$prompts" == *"You control the person"* ]] && no_clicks \
-  && pass "a label that is not there (Print): the model was asked, nothing clicked" || fail "click Print: reqs=$reqs"
+to_model && pass "a label that is not there (Print): the model was asked, nothing clicked" || fail "click Print: rc=$rc reqs=$reqs out=${out:0:160}"
 fast_ask "click Disabled action"
-[[ $reqs -gt 0 && "$prompts" == *"You control the person"* ]] && no_clicks \
-  && pass "the disabled button is never matched: the model was asked, nothing clicked" || fail "click Disabled action: reqs=$reqs clicks=$(grep -c '^click ' "$LOG" || true)"
+to_model && pass "the disabled button is never matched: the model was asked, nothing clicked" || fail "click Disabled action: rc=$rc reqs=$reqs clicks=$(grep -c '^click ' "$LOG" || true)"
+# The password entry is dropped by the AT-SPI source itself, so this does not reach the fast path's own
+# secret filter; the next case does (a plain button named like a card field, which the source does list).
 fast_ask "click Master passphrase"
-[[ $reqs -gt 0 && "$prompts" == *"You control the person"* ]] && no_clicks \
-  && pass "the password entry is never matched: the model was asked, nothing clicked" || fail "click Master passphrase: reqs=$reqs"
+to_model && pass "the password entry is never matched: the model was asked, nothing clicked" || fail "click Master passphrase: rc=$rc reqs=$reqs"
+fast_ask "click Credit card number"
+to_model && pass "a listed button with a card field's name is never matched (the fast path's own secret filter): the model was asked, nothing clicked" \
+  || fail "click Credit card number: rc=$rc reqs=$reqs clicks=$(clicked card) out=${out:0:160}"
 fast_ask "click Save and then close the window"
-[[ $reqs -gt 0 && "$prompts" == *"You control the person"* ]] && no_clicks \
-  && pass "a compound ask goes to the model ($reqs requests); Save was not clicked by itself" || fail "compound ask: reqs=$reqs clicks=$(grep -c '^click ' "$LOG" || true)"
+to_model && pass "a compound ask goes to the model ($reqs requests); Save was not clicked by itself" || fail "compound ask: rc=$rc reqs=$reqs clicks=$(grep -c '^click ' "$LOG" || true)"
 fast_ask "what does the Save button do"
-[[ "$prompts" != *"You control the person"* ]] && no_clicks \
-  && pass "a question is not a command: no desktop step, nothing clicked" || fail "question: clicked or driven the desktop"
+[[ $rc == 0 && $reqs -gt 0 && "$prompts" != *"You control the person"* ]] && no_clicks \
+  && pass "a question is not a command: the model answered it ($reqs requests), no desktop step, nothing clicked" || fail "question: rc=$rc reqs=$reqs"
 
 echo "(3) the window in front is the one that counts"
 fresh_fixture
@@ -580,9 +587,12 @@ for _ in $(seq 50); do [[ $(quiet_title) == "FRIDAY Fixture dialog" ]] && break;
 before=$(wc -l <"$SLOG"); n_before=$(clicked save)
 rc=0; "${senv[@]}" timeout 90 "$BIN/friday-ctl" goal --wait --json "click Save" >"$W/ask.out" 2>&1 || rc=$?
 reqs=$(( $(wc -l <"$SLOG") - before )); sleep 0.3
-[[ $reqs -gt 0 && $(clicked save) == "$n_before" ]] \
+prompts=$(tail -n +"$((before + 1))" "$SLOG")
+[[ $rc == 0 && $reqs -gt 0 && "$prompts" == *"You control the person"* && $(clicked save) == "$n_before" ]] \
   && pass "with the dialog in front, Save (in the window behind) is not matched: the model was asked, Save was not clicked" \
-  || fail "dialog in front: reqs=$reqs save clicks $n_before -> $(clicked save)"
+  || fail "dialog in front: rc=$rc reqs=$reqs save clicks $n_before -> $(clicked save)"
+# (A main window of 150 or more controls with a dialog hidden past the source's cap is covered by the unit tests in
+# desktop_tool.rs and label_fast_path.rs: the GTK fixture has a few dozen controls.)
 
 echo "(4) a label that means send asks first, with the exact click; a yes runs that click"
 fast_ask "click Send"
@@ -601,7 +611,7 @@ echo "(5) the switch off (friday feature exact-label-fast-path off): today's beh
 "${featenv[@]}" bash "${FRIDAY_CLI[@]}" feature exact-label-fast-path off >/dev/null 2>&1 || true
 grep -qx exact-label-fast-path "$W/config/friday/features-off" 2>/dev/null && pass "the CLI wrote the switch off" || fail "friday feature exact-label-fast-path off did not write features-off"
 fast_ask "click Export as PDF"
-[[ $reqs -gt 0 && "$prompts" == *"You control the person"* && $(clicked export) == 0 ]] \
+[[ $rc == 0 && $reqs -gt 0 && "$prompts" == *"You control the person"* && $(clicked export) == 0 ]] \
   && pass "with the switch off the model was asked ($reqs requests) and nothing was clicked by a shortcut" \
   || fail "switch off: reqs=$reqs clicks=$(clicked export) out=${out:0:200}"
 "${featenv[@]}" bash "${FRIDAY_CLI[@]}" feature exact-label-fast-path on >/dev/null 2>&1 || true

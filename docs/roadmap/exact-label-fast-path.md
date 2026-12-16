@@ -144,3 +144,35 @@ settings pages and switches of FRIDAY itself by name; apps with no accessibility
 tree (nothing to read, so the model path); a Windows run on a real host (CI only).
 On Windows the fast path needs the agent-desktop engine for the click as the model
 path does; without it `ui_click` is not available and the model path is used.
+
+## Round 2 (review findings, 2026-12-17)
+
+- **A stop is final.** `DesktopControlTool` marks a stale-plan stop `metadata.final`; the
+  Executive's recovery loop (`failure_is_final`) runs such a tool once and does not
+  mark the goal retryable. Before, attempt 2 re-ran the fast step against the new front
+  window and clicked it.
+- **The 150-control cap cannot hide a window.** The Linux source reads the app's showing
+  top-level windows apart from the control walk (`UiAdapter::top_windows`, into
+  `Snapshot::windows`); two windows, or a lone dialog/alert with a bare OK/Yes/Continue,
+  are misses. The index paths stay a second reading. Windows reads the foreground
+  window only (what is listed is the dialog when a dialog is in front), `windows` is
+  unknown there, and a dialog's role cannot be told.
+- **The click names its control.** `UiControl::exact_click`: the AT-SPI adapter gets
+  `{app id, path}` (no label lookup, so no `.contains` guess, and a control with no
+  action fails), agent-desktop gets `{app name, label}` (the AT-SPI bus id fails its
+  name check). The loop also refuses when the engine's resolved label is not the
+  matched one. A failed fast click goes to the model, or, with none reachable, the
+  person gets "I couldn't click X: reason".
+- **Sensitive.** Labels are folded (NFKD, no marks, full-width) before the table, which
+  grew (wipe, destroy, reboot, -ing forms, German/French/Spanish delete and send); the
+  loop uses the folded check for model-chosen clicks too.
+- **The stale-plan fingerprint is uncapped** (`capture_all`), so a control past the 80th
+  is watched.
+- **Grammar.** Routes: click, press, toggle, and select with a 1 to 2 word label that is
+  not all/none/everything/nothing, and not prose (through, release, conference,
+  between, by, committee, web, online, "here to"). Alternatives are tried: "On Hold",
+  "The Verge", "Copy link". "Please" in any case; a quoted label may hold punctuation,
+  an unquoted question is not a command. "click Delete" keeps the delete route (a
+  test says so) and the match refuses it. `open X` yields to an app or window X.
+- **One source of truth for the investigation skip.** `planning::routes_to_desktop_control`
+  (the planner's own answer) and the switch and `desktop_tool::enabled()`.

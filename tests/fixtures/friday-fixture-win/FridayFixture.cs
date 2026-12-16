@@ -59,6 +59,8 @@ class FixtureForm : Form
         off.Enabled = false;
         // An icon-sized button with no text: no name.
         Add(new Button(), "", "nameless", 160, 52, 30, 30);
+        // A button named like a card field: listed, but never matched by the fast path.
+        Add(new Button(), "Credit card number", "card", 200, 52, 150, 30);
 
         GroupBox left = new GroupBox { Text = "Left panel", Location = new Point(12, 92), Size = new Size(160, 60) };
         GroupBox right = new GroupBox { Text = "Right panel", Location = new Point(190, 92), Size = new Size(160, 60) };
