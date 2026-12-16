@@ -916,15 +916,10 @@ pub fn unprompted(state_dir: &Path, now: i64, line: Option<&'static str>) -> Opt
     line.filter(|_| crate::interrupt_budget::allow(state_dir, "pet", now))
 }
 
+/// FRIDAY's config folder: the same one (and the same test guard, which never
+/// reads the person's own) as everything else.
 fn friday_config_dir() -> PathBuf {
-    #[cfg(windows)]
-    let base = std::env::var_os("APPDATA").map(PathBuf::from);
-    #[cfg(not(windows))]
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-    base.unwrap_or_default().join("friday")
+    crate::features::config_dir()
 }
 
 /// Whether FRIDAY is in private mode (env var, `friday.env`, or `state.json`).

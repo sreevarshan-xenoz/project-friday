@@ -2057,6 +2057,8 @@ contains "an odd app name and title are made plain" "$(cat "$LOG")" 'is evilappl
 MAILWIN='{"class":"mail","title":"Inbox - alice@example.com - Mail"}'
 : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
 contains "outside private mode the window's title is told" "$(cat "$LOG")" 'is mail (title: "Inbox - alice@example.com - Mail")'
+: >"$LOG"; HYPR_WIN="$MAILWIN" FRIDAY_PRIVATE=tRuE bash "$F" ask "close this window"; sleep 0.3
+if grep -q "alice" "$LOG"; then fail "FRIDAY_PRIVATE=tRuE told a window title"; else pass "FRIDAY_PRIVATE=tRuE is private mode (any case of true)"; fi
 : >"$LOG"; HYPR_WIN="$MAILWIN" FRIDAY_PRIVATE=1 bash "$F" ask "close this window"; sleep 0.3
 contains "private mode (FRIDAY_PRIVATE) names the app" "$(cat "$LOG")" 'is mail (title: "")'
 if grep -q "alice" "$LOG"; then fail "private mode (FRIDAY_PRIVATE) told a window title"; else pass "private mode (FRIDAY_PRIVATE) tells no window title"; fi
@@ -2069,12 +2071,13 @@ echo "FRIDAY_PRIVATE=1" >"$PT_ENV"
 if grep -q "alice" "$LOG"; then fail "private mode (friday.env) told a window title"; else pass "private mode (friday.env) tells no window title"; fi
 rm -f "$PT_ENV"
 # Every form of the friday.env line the daemon reads, in any case, with export, quotes or a comment.
-for line in 'export FRIDAY_PRIVATE=true' 'FRIDAY_PRIVATE="1"' "FRIDAY_PRIVATE='true'" 'FRIDAY_PRIVATE=TRUE # on' '  FRIDAY_PRIVATE = 1'; do
+# (The same table is in find_launch.rs and PrivateModeTests.cs.)
+for line in 'FRIDAY_PRIVATE=1' 'export FRIDAY_PRIVATE=true' 'FRIDAY_PRIVATE="1"' "FRIDAY_PRIVATE='true'" 'FRIDAY_PRIVATE=TRUE # on' '  FRIDAY_PRIVATE = 1' 'FRIDAY_PRIVATE=tRuE' 'export  FRIDAY_PRIVATE=1' 'FRIDAY_PRIVATE="1' 'FRIDAY_PRIVATE="true" # c'; do
   printf 'OTHER=1\n%s\n' "$line" >"$PT_ENV"
   : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
   if grep -q "alice" "$LOG"; then fail "friday.env line [$line] told a window title"; else pass "friday.env line [$line] is private mode"; fi
 done
-for line in 'FRIDAY_PRIVATE=0' '# FRIDAY_PRIVATE=1' 'FRIDAY_PRIVATE=1x'; do
+for line in 'F R I D A Y_PRIVATE=1' $'export\tFRIDAY_PRIVATE=1' 'FRIDAY_PRIVATE=0' '# FRIDAY_PRIVATE=1' 'FRIDAY_PRIVATE=1x' 'OTHER=1' 'FRIDAY_PRIVATE='; do
   printf '%s\n' "$line" >"$PT_ENV"
   : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
   contains "friday.env line [$line] is not private mode" "$(cat "$LOG")" 'is mail (title: "Inbox - alice@example.com - Mail")'
@@ -2084,6 +2087,8 @@ printf 'OTHER=1\n' >"$PT_ENV"; chmod 000 "$PT_ENV"
 if [ ! -r "$PT_ENV" ]; then
   : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
   if grep -q "alice" "$LOG"; then fail "an unreadable friday.env told a window title"; else pass "an unreadable friday.env is private mode"; fi
+else
+  skip "an unreadable friday.env is private mode (this user can read any file: run as a normal user)"
 fi
 chmod 600 "$PT_ENV"; rm -f "$PT_ENV"
 for st in '{"private": true}' '{not json'; do

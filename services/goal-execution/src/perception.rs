@@ -313,17 +313,31 @@ mod tests {
         };
         for (hide, shown) in [(true, false), (false, true)] {
             let mut loop_ = SensorLoop::new();
+            // One sensor per kind of event: a mock gives one event a poll.
             loop_.add(Box::new(MockSensor::new(
-                "mock",
-                vec![event(Topic::Screen), event(Topic::WindowFocusChanged)],
+                "screen",
+                vec![event(Topic::Screen)],
+            )));
+            loop_.add(Box::new(MockSensor::new(
+                "focus",
+                vec![event(Topic::WindowFocusChanged)],
             )));
             let mut observer =
                 Observer::new(loop_).hiding_titles_when(std::sync::Arc::new(move || hide));
             let events = observer.poll().await;
             let (state, descriptions) = fold_observation(WorldState::new(), &events);
             let text = format!("{descriptions:?} {}", serde_json::json!(state.variables));
+            assert_eq!(events.len(), 2, "both events still come");
             assert_eq!(text.contains("alice@example.com"), shown, "{text}");
-            assert!(text.contains("mail") || !shown || events.len() == 2);
+            // Only the title goes: the app and what changed stay.
+            assert!(
+                descriptions
+                    .iter()
+                    .any(|d| d.starts_with("screen: mail — focus")),
+                "{text}"
+            );
+            assert_eq!(state.variables["screen"]["process"], "mail", "{text}");
+            assert!(state.variables.contains_key("active_window"), "{text}");
         }
     }
 }

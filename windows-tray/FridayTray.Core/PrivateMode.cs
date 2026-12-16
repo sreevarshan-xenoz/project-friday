@@ -11,6 +11,10 @@ namespace FridayTray.Core;
 /// </summary>
 public static class PrivateMode
 {
+    /// <summary>Private mode as this install has it: its variable, <c>friday.env</c> and <c>state.json</c>.</summary>
+    public static bool On(Paths paths) =>
+        On(Environment.GetEnvironmentVariable("FRIDAY_PRIVATE"), paths.EnvFile, paths.StateFile);
+
     public static bool On(string? environmentValue, string envFile, string stateFile) =>
         IsOn(environmentValue) || EnvFileSaysPrivate(envFile) || StateFileSaysPrivate(stateFile);
 

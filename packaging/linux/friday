@@ -7081,8 +7081,9 @@ friday_env_line_private() { # <line>
   local line="$1" key v q
   line="${line#"${line%%[![:space:]]*}"}"
   [[ "$line" != "export "* ]] || line="${line#export }"
+  line="${line#"${line%%[![:space:]]*}"}"
   [[ "$line" == *=* ]] || return 1
-  key="${line%%=*}"; key="${key//[[:space:]]/}"
+  key="${line%%=*}"; key="${key#"${key%%[![:space:]]*}"}"; key="${key%"${key##*[![:space:]]}"}"
   [ "$key" = FRIDAY_PRIVATE ] || return 1
   v="${line#*=}"; v="${v#"${v%%[![:space:]]*}"}"
   q="${v:0:1}"
@@ -7095,7 +7096,8 @@ friday_env_line_private() { # <line>
 # file. Fails closed: a friday.env or state file that exists but can't be read
 # (or a state flag that isn't false) counts as private.
 friday_private_mode() {
-  case "${FRIDAY_PRIVATE:-}" in 1|true|TRUE|True) return 0 ;; esac
+  case "${FRIDAY_PRIVATE:-}" in 1) return 0 ;; esac
+  [ "${FRIDAY_PRIVATE,,}" != true ] || return 0
   local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env" line
   local state="${FRIDAY_STATE_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/friday/state.json}"
   if [ -e "$env_file" ]; then

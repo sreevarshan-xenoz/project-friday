@@ -2100,6 +2100,33 @@ mod tests {
         }
     }
 
+    /// The same table is in `PrivateModeTests.cs` and `iso/friday/test/checks/cli.sh`:
+    /// a friday.env line reads the same in the daemon, the tray and `friday`.
+    #[test]
+    fn a_friday_env_line_reads_the_same_in_every_part_of_friday() {
+        for (line, on) in [
+            ("FRIDAY_PRIVATE=1", true),
+            ("export FRIDAY_PRIVATE=true", true),
+            ("FRIDAY_PRIVATE=\"1\"", true),
+            ("FRIDAY_PRIVATE='true'", true),
+            ("FRIDAY_PRIVATE=TRUE # on", true),
+            ("  FRIDAY_PRIVATE = 1", true),
+            ("FRIDAY_PRIVATE=tRuE", true),
+            ("export  FRIDAY_PRIVATE=1", true),
+            ("FRIDAY_PRIVATE=\"1", true),
+            ("FRIDAY_PRIVATE=\"true\" # c", true),
+            ("F R I D A Y_PRIVATE=1", false),
+            ("export\tFRIDAY_PRIVATE=1", false),
+            ("FRIDAY_PRIVATE=0", false),
+            ("# FRIDAY_PRIVATE=1", false),
+            ("FRIDAY_PRIVATE=1x", false),
+            ("OTHER=1", false),
+            ("FRIDAY_PRIVATE=", false),
+        ] {
+            assert_eq!(env_line_says_private(line), on, "{line:?}");
+        }
+    }
+
     #[test]
     fn private_now_is_the_flag_the_environment_the_env_file_or_the_state_file() {
         let dir = temp("privatenow");

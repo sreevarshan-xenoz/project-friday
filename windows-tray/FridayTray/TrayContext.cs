@@ -1499,7 +1499,7 @@ internal sealed class TrayContext : ApplicationContext
     }
 
     private bool PrivateModeOn() =>
-        PrivateMode.On(Environment.GetEnvironmentVariable("FRIDAY_PRIVATE"), _install.Paths.EnvFile, _install.Paths.StateFile);
+        PrivateMode.On(_install.Paths);
 
     private bool ReceiptOn() =>
         AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "capture-receipt");

@@ -19,6 +19,7 @@ public class PrivateModeTests : IDisposable
     [InlineData("true", true)]
     [InlineData("TRUE", true)]
     [InlineData("True", true)]
+    [InlineData("tRuE", true)]
     [InlineData("0", false)]
     [InlineData("yes", false)]
     [InlineData("", false)]
@@ -36,6 +37,12 @@ public class PrivateModeTests : IDisposable
     [InlineData("FRIDAY_PRIVATE='true'", true)]
     [InlineData("FRIDAY_PRIVATE=TRUE # on", true)]
     [InlineData("  FRIDAY_PRIVATE = 1", true)]
+    [InlineData("FRIDAY_PRIVATE=tRuE", true)]
+    [InlineData("export  FRIDAY_PRIVATE=1", true)]
+    [InlineData("FRIDAY_PRIVATE=\"1", true)]
+    [InlineData("FRIDAY_PRIVATE=\"true\" # c", true)]
+    [InlineData("F R I D A Y_PRIVATE=1", false)]
+    [InlineData("export\tFRIDAY_PRIVATE=1", false)]
     [InlineData("FRIDAY_PRIVATE=0", false)]
     [InlineData("# FRIDAY_PRIVATE=1", false)]
     [InlineData("FRIDAY_PRIVATE=1x", false)]
@@ -80,5 +87,22 @@ public class PrivateModeTests : IDisposable
         using (new FileStream(Env, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Assert.True(PrivateMode.On(null, Env, State));
         Assert.False(PrivateMode.On(null, Env, State));
+    }
+
+    [Fact]
+    public void An_install_reads_private_mode_from_its_own_files_and_a_corrupt_one_is_private()
+    {
+        // What the ring and the pet ask (through PrivateMode.On(Paths)).
+        var paths = new Paths(Path.Combine(_dir, "local"), Path.Combine(_dir, "roaming"));
+        Directory.CreateDirectory(Path.GetDirectoryName(paths.StateFile)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(paths.EnvFile)!);
+        Assert.False(PrivateMode.On(paths));
+        File.WriteAllText(paths.StateFile, "{\"private\": false}");
+        Assert.False(PrivateMode.On(paths));
+        File.WriteAllText(paths.StateFile, "{not json");
+        Assert.True(PrivateMode.On(paths));
+        File.WriteAllText(paths.StateFile, "{\"private\": false}");
+        File.WriteAllText(paths.EnvFile, "export FRIDAY_PRIVATE=true # on\n");
+        Assert.True(PrivateMode.On(paths));
     }
 }
