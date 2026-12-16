@@ -51,6 +51,8 @@ pub struct Entry {
     pub categories: String,
     /// The `Exec` line as written (for a safety check; never run from here).
     pub exec: String,
+    /// The `TryExec` line: a program that must exist for the entry to work.
+    pub try_exec: String,
 }
 
 fn parse(text: &str) -> Option<Entry> {
@@ -77,6 +79,7 @@ fn parse(text: &str) -> Option<Entry> {
             "Comment" => f.comment = value.trim().to_string(),
             "Categories" => f.categories = value.trim().to_string(),
             "Exec" => f.exec = value.trim().to_string(),
+            "TryExec" => f.try_exec = value.trim().to_string(),
             _ => {}
         }
     }

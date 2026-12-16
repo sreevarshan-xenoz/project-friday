@@ -271,9 +271,7 @@ impl DesktopAdapter {
         match hits.as_slice() {
             [] => Err(format!("no open window matches \"{target}\"")),
             [one] => {
-                if !one.address.starts_with("0x")
-                    || !one.address[2..].chars().all(|c| c.is_ascii_hexdigit())
-                {
+                if !is_address(&one.address) {
                     return Err("the compositor gave an odd window address".into());
                 }
                 Ok((*one).clone())
@@ -294,7 +292,7 @@ impl DesktopAdapter {
     fn by_id(&self, id: &str) -> Result<Window, String> {
         self.windows()?
             .into_iter()
-            .find(|w| w.address == id && w.address.starts_with("0x"))
+            .find(|w| w.address == id && is_address(&w.address))
             .ok_or_else(|| "that window is gone".to_string())
     }
 
@@ -438,7 +436,8 @@ impl DesktopAdapter {
                 let app = p("app").ok_or("name the app to launch")?;
                 let background =
                     req.parameters.get("background").and_then(Value::as_bool) == Some(true);
-                self.launch(app, background)
+                let strict = req.parameters.get("strict").and_then(Value::as_bool) == Some(true);
+                self.launch(app, background, strict)
             }
             "find_app" => {
                 let query =
@@ -553,9 +552,13 @@ impl DesktopAdapter {
 
     /// Launch by desktop-entry id (`firefox`, `org.gnome.Nautilus`) through
     /// `gtk-launch`; failing that, by an executable's bare name.
-    fn launch(&self, app: &str, background: bool) -> Result<Value, String> {
+    ///
+    /// `strict` (the `find`/`launch` path): a desktop id that `gtk-launch`
+    /// will not start is reported, and nothing else is run in its place.
+    fn launch(&self, app: &str, background: bool, strict: bool) -> Result<Value, String> {
         let bare = |a: &str| {
             !a.is_empty()
+                && !a.starts_with('-')
                 && a.chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
         };
@@ -567,7 +570,15 @@ impl DesktopAdapter {
         } else {
             Vec::new()
         };
-        if self.exec.run("gtk-launch", &[app.into()]).is_err() {
+        // `--`: the id is never taken for an option.
+        if self
+            .exec
+            .run("gtk-launch", &["--".into(), app.into()])
+            .is_err()
+        {
+            if strict {
+                return Err(format!("{app} would not start"));
+            }
             self.exec_app(app)?;
         }
         if !background {
@@ -593,6 +604,13 @@ impl DesktopAdapter {
         Ok(json!({"launched": app, "background": true,
             "note": "no window showed up to move; it may open later in front"}))
     }
+}
+
+/// A compositor window address: `0x` and hex digits, nothing else (it goes
+/// into a dispatch command).
+fn is_address(a: &str) -> bool {
+    a.strip_prefix("0x")
+        .is_some_and(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// Where a job's windows wait (a special workspace: not on screen until the
@@ -874,7 +892,11 @@ mod tests {
             if line == "hyprctl -j workspaces" {
                 return Ok(r#"[{"name":"1","windows":1},{"name":"2","windows":2}]"#.into());
             }
-            if program == "gtk-launch" && self.no_entry.contains(&args[0].as_str()) {
+            if program == "gtk-launch"
+                && args
+                    .last()
+                    .is_some_and(|a| self.no_entry.contains(&a.as_str()))
+            {
                 return Err("no such entry".into());
             }
             if line == "systemctl --failed --no-legend --plain" {
@@ -983,7 +1005,7 @@ mod tests {
         // An id that is not in the compositor's list now is refused, with
         // nothing dispatched.
         let before = stub.calls().len();
-        for gone in ["0xdead", "firefox", "0xccc3\" })"] {
+        for gone in ["0xdead", "firefox", "0xccc3\" })", "0x", "0xZZ"] {
             let r = run(&stub, "focus_window", json!({"id": gone})).await;
             assert!(!r.success, "{gone}");
             assert!(r.error.unwrap().contains("gone"));
@@ -1219,7 +1241,7 @@ mod tests {
                 .await
                 .success
         );
-        assert_eq!(stub.last(), "gtk-launch firefox");
+        assert_eq!(stub.last(), "gtk-launch -- firefox");
         assert!(
             run(&stub, "launch_app", json!({"app": "btop"}))
                 .await
@@ -1238,6 +1260,84 @@ mod tests {
             let r = run(&stub, "launch_app", json!({"app": bad})).await;
             assert!(!r.success, "{bad:?} was accepted");
         }
+    }
+
+    /// A compositor that lists a window with an address that is not hex (a
+    /// buggy or hostile one): it must not reach a command.
+    struct OddCompositor(Mutex<Vec<String>>);
+
+    impl Exec for OddCompositor {
+        fn run(&self, program: &str, args: &[String]) -> Result<String, String> {
+            let line = format!("{program} {}", args.join(" "));
+            self.0.lock().unwrap().push(line.clone());
+            if line == "hyprctl -j clients" {
+                return Ok(r#"[{"address":"0x1\" }) hl.dsp.exit({","mapped":true,"class":"x","title":"t","workspace":{"name":"1"}}]"#.into());
+            }
+            Ok("ok".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_window_id_must_be_a_hex_address_even_when_the_compositor_lists_it() {
+        let odd = Arc::new(OddCompositor(Mutex::new(Vec::new())));
+        let r = DesktopAdapter::with_exec(odd.clone())
+            .execute(ActionRequest::new(
+                "desktop",
+                "focus_window",
+                json!({"id": "0x1\" }) hl.dsp.exit({"}),
+            ))
+            .await;
+        assert!(!r.success);
+        assert!(odd
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|c| !c.contains("dispatch")));
+    }
+
+    #[tokio::test]
+    async fn a_strict_launch_never_runs_the_id_as_a_program() {
+        // `gtk-launch` fails for this id (a missing TryExec, an id that is
+        // really a binary): a plain launch falls back to the bare name, a
+        // strict one reports it and runs nothing else.
+        let stub = Stub::new(&["systemd-run"]);
+        let r = run(&stub, "launch_app", json!({"app": "systemd-run"})).await;
+        assert!(r.success);
+        assert_eq!(
+            stub.last(),
+            r#"hyprctl dispatch hl.dsp.exec_cmd("systemd-run")"#
+        );
+        let stub = Stub::new(&["systemd-run"]);
+        let r = run(
+            &stub,
+            "launch_app",
+            json!({"app": "systemd-run", "strict": true}),
+        )
+        .await;
+        assert!(!r.success);
+        assert!(r.error.unwrap().contains("would not start"));
+        assert!(
+            stub.calls().iter().all(|c| !c.contains("dispatch")),
+            "{:?}",
+            stub.calls()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_id_that_looks_like_an_option_is_refused_and_gtk_launch_gets_a_double_dash() {
+        let stub = Stub::new(&[]);
+        for bad in ["-h", "--version", "-"] {
+            let r = run(&stub, "launch_app", json!({"app": bad})).await;
+            assert!(!r.success, "{bad}");
+        }
+        assert!(stub.calls().iter().all(|c| !c.starts_with("gtk-launch")));
+        assert!(
+            run(&stub, "launch_app", json!({"app": "foo-bar"}))
+                .await
+                .success
+        );
+        assert_eq!(stub.last(), "gtk-launch -- foo-bar");
     }
 
     #[tokio::test]
