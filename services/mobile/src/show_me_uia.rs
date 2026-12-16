@@ -16,7 +16,8 @@ use friday_actions::{ActionAdapter, ActionRequest};
 use serde_json::{json, Value};
 
 use crate::show_me::{
-    pointed_text, secret_control, Bounds, Control, ControlSource, PointAt, Pointed, Snapshot,
+    pointed_text_in_mode, secret_control, Bounds, Control, ControlSource, PointAt, Pointed,
+    Snapshot,
 };
 
 /// The host's UI Automation reads, over its pipe (or a stand-in in tests).
@@ -59,6 +60,9 @@ impl UiaControls {
 /// no controls is `None` (that window has no tree to read, or it is elevated).
 pub fn controls_from(reply: &Value) -> Option<Vec<Control>> {
     let app = reply["app"].as_str().unwrap_or("").to_string();
+    // The host names a control's parent by its name only: a parent called
+    // what the window is called is the window.
+    let title = reply["title"].as_str().unwrap_or("").trim().to_string();
     let text = |c: &Value, k: &str| c[k].as_str().unwrap_or("").to_string();
     let controls: Vec<Control> = reply["controls"]
         .as_array()?
@@ -69,7 +73,7 @@ pub fn controls_from(reply: &Value) -> Option<Vec<Control>> {
             role: text(c, "role"),
             name: text(c, "name"),
             parent: text(c, "parent"),
-            parent_window: false,
+            parent_window: !title.is_empty() && text(c, "parent").trim() == title,
             app: app.clone(),
         })
         .collect();
@@ -97,7 +101,8 @@ pub fn bounds_from(reply: &Value) -> Result<Bounds, String> {
 /// (the host says `secret`, or the control reads as one: a card number, a key)
 /// is `Secret`; a reply without a control is `Nothing`. Only roles and names go
 /// on: never a value, and a neighbour that reads as a secret is left out.
-pub fn point_from(reply: &Value) -> PointAt {
+/// In private mode (`private`) the name of a window-role element is left out.
+pub fn point_from(reply: &Value, private: bool) -> PointAt {
     if reply["secret"].as_bool() == Some(true) {
         return PointAt::Secret;
     }
@@ -148,11 +153,12 @@ pub fn point_from(reply: &Value) -> PointAt {
         _ => None,
     };
     PointAt::Found(Pointed {
-        text: pointed_text(
+        text: pointed_text_in_mode(
             &role,
             &name,
             parent.as_ref().map(|(r, n)| (r.as_str(), n.as_str())),
             &near,
+            private,
         ),
         bounds,
     })
@@ -186,7 +192,7 @@ impl ControlSource for UiaControls {
             .call("ui_at_point", json!({ "x": x, "y": y, "focused": false }))
             .await
         {
-            Ok(reply) => point_from(&reply),
+            Ok(reply) => point_from(&reply, crate::find_launch::private_here()),
             Err(_) => PointAt::Nothing,
         }
     }
@@ -298,7 +304,7 @@ mod tests {
 
     #[test]
     fn a_pointed_control_is_roles_and_names_with_its_place() {
-        let PointAt::Found(p) = point_from(&at_point()) else {
+        let PointAt::Found(p) = point_from(&at_point(), false) else {
             panic!("a control")
         };
         assert_eq!(
@@ -320,16 +326,16 @@ mod tests {
     #[test]
     fn a_password_or_card_field_is_secret_with_no_fallback() {
         // The host's own word for a password field: nothing else came with it.
-        assert_eq!(point_from(&json!({"secret": true})), PointAt::Secret);
+        assert_eq!(point_from(&json!({"secret": true}), false), PointAt::Secret);
         // A field that reads as a secret by its name, though the host did not say.
         for (role, name) in [("Edit", "Credit card number"), ("Edit", "CVV")] {
             let reply = json!({"bounds": [0, 0, 9, 9], "element": {"role": role, "name": name}});
-            assert_eq!(point_from(&reply), PointAt::Secret, "{name}");
+            assert_eq!(point_from(&reply, false), PointAt::Secret, "{name}");
         }
         // A name that holds a key is masked, not refused: a button may be asked about.
         let key = format!("sk-{}", "a1B2c3D4e5F6g7H8i9J0k1L2");
         let reply = json!({"bounds": [0, 0, 9, 9], "element": {"role": "Button", "name": format!("Copy {key}")}});
-        let PointAt::Found(p) = point_from(&reply) else {
+        let PointAt::Found(p) = point_from(&reply, false) else {
             panic!("a button may be asked about")
         };
         assert!(
@@ -341,11 +347,11 @@ mod tests {
 
     #[test]
     fn nothing_at_the_point_is_nothing() {
-        assert_eq!(point_from(&json!({})), PointAt::Nothing);
-        assert_eq!(point_from(&json!(null)), PointAt::Nothing);
+        assert_eq!(point_from(&json!({}), false), PointAt::Nothing);
+        assert_eq!(point_from(&json!(null), false), PointAt::Nothing);
         // A control with no usable place is still found, without an anchor.
         let reply = json!({"bounds": [0, 0, 0, 0], "element": {"role": "Button", "name": "Go"}});
-        let PointAt::Found(p) = point_from(&reply) else {
+        let PointAt::Found(p) = point_from(&reply, false) else {
             panic!("found")
         };
         assert_eq!(p.bounds, None);
@@ -403,5 +409,41 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(gone.locate(&c).await, Err("WindowNotFound".to_string()));
+    }
+
+    #[test]
+    fn a_window_pointed_at_has_no_name_in_private_mode() {
+        let reply = json!({
+            "element": {"role": "Window", "name": "Inbox - alice@example.com - Mail"},
+            "parent": {"role": "Window", "name": "Inbox - alice@example.com - Mail"},
+            "siblings": [
+                {"role": "Notification", "name": "New mail from alice"},
+                {"role": "Button", "name": "Reply"}
+            ],
+            "bounds": [10, 10, 100, 40]
+        });
+        let PointAt::Found(shown) = point_from(&reply, false) else {
+            panic!("a control");
+        };
+        assert!(shown.text.contains("alice@example.com"), "{}", shown.text);
+        let PointAt::Found(hidden) = point_from(&reply, true) else {
+            panic!("a control");
+        };
+        assert!(!hidden.text.contains("alice"), "{}", hidden.text);
+        assert!(hidden.text.contains("Button: Reply"), "{}", hidden.text);
+    }
+
+    #[test]
+    fn a_control_sitting_in_the_window_itself_says_so() {
+        let reply = json!({
+            "app": "mail", "title": "Inbox - alice@example.com - Mail",
+            "controls": [
+                {"id": "c1", "role": "Button", "name": "Send", "parent": "Inbox - alice@example.com - Mail"},
+                {"id": "c2", "role": "Button", "name": "Reply", "parent": "Toolbar"}
+            ]
+        });
+        let controls = controls_from(&reply).unwrap();
+        assert!(controls[0].parent_window);
+        assert!(!controls[1].parent_window);
     }
 }

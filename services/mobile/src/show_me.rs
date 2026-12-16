@@ -101,7 +101,25 @@ pub fn pointed_text(
     parent: Option<(&str, &str)>,
     siblings: &[(String, String)],
 ) -> String {
+    pointed_text_in_mode(role, name, parent, siblings, false)
+}
+
+/// [`pointed_text`], which in private mode leaves out the name of every
+/// window-role element (its own line, what it sits in, its neighbours): that
+/// name is a window's title.
+pub fn pointed_text_in_mode(
+    role: &str,
+    name: &str,
+    parent: Option<(&str, &str)>,
+    siblings: &[(String, String)],
+    private: bool,
+) -> String {
     let line = |role: &str, name: &str| {
+        let name = if private && friday_actions::is_window_role(role) {
+            ""
+        } else {
+            name
+        };
         let (name, _) = clean(name);
         if name.is_empty() {
             role.to_string()
@@ -551,13 +569,14 @@ impl ControlSource for AtspiControls {
                         .collect();
                     let (bx, by, bw, bh) = h.bounds;
                     return PointAt::Found(Pointed {
-                        text: pointed_text(
+                        text: pointed_text_in_mode(
                             &h.role,
                             &h.name,
                             h.parent
                                 .as_ref()
                                 .map(|p| (p.role.as_str(), p.name.as_str())),
                             &near,
+                            crate::find_launch::private_here(),
                         ),
                         bounds: Some(Bounds {
                             x: bx,
@@ -852,6 +871,49 @@ mod tests {
             !hidden.contains("alice") && !hidden.contains("Inbox"),
             "{hidden}"
         );
+    }
+
+    #[test]
+    fn a_pointed_at_window_has_no_name_in_private_mode() {
+        let near = vec![
+            ("Dialog".to_string(), "Save changes?".to_string()),
+            (
+                "Notification".to_string(),
+                "New mail from alice".to_string(),
+            ),
+            ("Button".to_string(), "Reply".to_string()),
+        ];
+        let args = |private| {
+            pointed_text_in_mode(
+                "Frame",
+                "Inbox - alice@example.com - Mail",
+                Some(("Window", "Inbox - alice@example.com - Mail")),
+                &near,
+                private,
+            )
+        };
+        let shown = args(false);
+        assert_eq!(
+            shown,
+            pointed_text(
+                "Frame",
+                "Inbox - alice@example.com - Mail",
+                Some(("Window", "Inbox - alice@example.com - Mail")),
+                &near
+            )
+        );
+        assert!(shown.contains("alice@example.com") && shown.contains("Save changes?"));
+        let hidden = args(true);
+        assert!(
+            !hidden.contains("alice") && !hidden.contains("Save changes?"),
+            "{hidden}"
+        );
+        assert!(
+            hidden.starts_with("Pointed at: Frame\nInside: Window\nNext to it:\nDialog\nNotification\nButton: Reply"),
+            "{hidden}"
+        );
+        // A control's own name stays: it is what the person asked about.
+        assert!(pointed_text_in_mode("Button", "Send", None, &[], true).contains("Button: Send"));
     }
 
     #[test]

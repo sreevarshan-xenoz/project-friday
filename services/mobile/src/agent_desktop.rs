@@ -593,14 +593,50 @@ fn ambiguous_windows_message(titles: &[String]) -> String {
     format!("multiple windows found ({formatted}); name the window to use")
 }
 
-/// `error` with no window title in it: the sentences above that list titles
-/// (several windows matched) say so without them. Anything else as it was.
-pub fn without_window_titles(error: &str) -> String {
-    if error.contains("multiple windows ") {
-        "multiple windows are open for that app; window titles are not shown in private mode, so use the app's own controls (ui_find, ui_click)".to_string()
-    } else {
-        error.to_string()
+/// `error` with every one of `titles` taken out wherever it appears in the
+/// text (the longest first, so one that holds another goes whole), each
+/// replaced by "a window". Nothing is guessed from the wording of the error.
+pub fn without_window_titles(error: &str, titles: &[String]) -> String {
+    let mut titles: Vec<&str> = titles
+        .iter()
+        .map(|t| t.trim())
+        .filter(|t| t.chars().count() >= 2)
+        .collect();
+    titles.sort_by_key(|t| std::cmp::Reverse(t.len()));
+    titles.dedup();
+    let mut out = error.to_string();
+    for title in titles {
+        out = out.replace(title, "a window");
     }
+    out
+}
+
+/// The window titles an error envelope carries in its `details`: candidates,
+/// windows and titles lists (strings, or objects with a `title`), and a
+/// `title` of its own, wherever they sit under `details`.
+pub fn window_titles_in_envelope(envelope: &Value) -> Vec<String> {
+    fn walk(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, v) in map {
+                    match (key.as_str(), v) {
+                        ("title" | "window_title", Value::String(s)) => out.push(s.clone()),
+                        ("titles", Value::Array(items)) => {
+                            out.extend(items.iter().filter_map(Value::as_str).map(str::to_string))
+                        }
+                        _ => walk(v, out),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(details) = envelope.get("error").and_then(|e| e.get("details")) {
+        walk(details, &mut out);
+    }
+    out
 }
 
 /// Analyzes candidates from an AMBIGUOUS_TARGET error envelope.
@@ -733,11 +769,54 @@ fn find_on_path(binary_name: &str) -> Option<PathBuf> {
 /// Desktop UI controller backed by the `agent-desktop` CLI.
 pub struct AgentDesktopUi {
     spawn: Arc<dyn Spawn>,
+    /// A test's say on private mode, instead of reading it.
+    #[cfg(test)]
+    force_private: Option<bool>,
 }
 
 impl AgentDesktopUi {
     pub fn new(spawn: Arc<dyn Spawn>) -> Self {
-        Self { spawn }
+        Self {
+            spawn,
+            #[cfg(test)]
+            force_private: None,
+        }
+    }
+
+    /// Whether window titles are kept out of what this returns (private mode).
+    fn hide_titles(&self) -> bool {
+        #[cfg(test)]
+        if let Some(private) = self.force_private {
+            return private;
+        }
+        crate::find_launch::private_here()
+    }
+
+    /// The titles of the windows the CLI lists now, for taking them out of an
+    /// error's text; none when it can't list them.
+    async fn listed_window_titles(&self) -> Vec<String> {
+        let Ok(stdout) = self.run_cli(&["list-windows".to_string()], None).await else {
+            return Vec::new();
+        };
+        let Ok(envelope) = serde_json::from_str::<Value>(&stdout) else {
+            return Vec::new();
+        };
+        envelope
+            .get("data")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|w| w.get("title").and_then(Value::as_str).map(str::to_string))
+            .collect()
+    }
+
+    /// `error` with no window title in it: the titles the envelope itself
+    /// carries (`error.details`), then the ones the CLI lists now, replaced
+    /// wherever they appear in the text.
+    async fn without_titles(&self, envelope: &Value, error: String) -> String {
+        let mut known = window_titles_in_envelope(envelope);
+        known.extend(self.listed_window_titles().await);
+        without_window_titles(&error, &known)
     }
 
     /// Runs a validated command via the spawn seam.
@@ -784,14 +863,24 @@ impl AgentDesktopUi {
                         return Err(parse_error_envelope(&retry_envelope));
                     }
                     Some(WindowAmbiguityResolution::Ambiguous(titles)) => {
-                        return Err(ambiguous_windows_message(&titles));
+                        let said = ambiguous_windows_message(&titles);
+                        return Err(if self.hide_titles() {
+                            without_window_titles(&said, &titles)
+                        } else {
+                            said
+                        });
                     }
                     None => {}
                 }
             }
         }
 
-        Err(parse_error_envelope(&envelope))
+        let said = parse_error_envelope(&envelope);
+        Err(if self.hide_titles() {
+            self.without_titles(&envelope, said).await
+        } else {
+            said
+        })
     }
 
     /// Resolves an optional window title substring to a unique `--window-id`.
@@ -1851,7 +1940,7 @@ impl crate::context_read::ScreenText for AgentDesktopUi {
     async fn control_at(&self, class: &str, title: &str, points: &[(i64, i64)]) -> Option<String> {
         let mut tree = self.front_tree(class, title, &["--include-bounds"]).await?;
         // In private mode a window's name (its title) is not told.
-        if crate::find_launch::private_here() {
+        if self.hide_titles() {
             crate::desktop_tool::hide_window_names(&mut tree);
         }
         control_at(&tree, points)
@@ -1893,7 +1982,7 @@ impl crate::context_read::ScreenText for AgentDesktopUi {
             .ok()?;
         let mut tree = snap.get("data")?.get("tree")?.clone();
         // In private mode a window's name (its title) is not told.
-        if crate::find_launch::private_here() {
+        if self.hide_titles() {
             crate::desktop_tool::hide_window_names(&mut tree);
         }
         let tree = &tree;
@@ -3221,23 +3310,100 @@ mod tests {
     }
 
     #[test]
-    fn an_ambiguous_window_error_can_be_told_without_its_titles() {
-        let said = ambiguous_windows_message(&[
-            "Inbox - alice@example.com - Mail".to_string(),
-            "Other".to_string(),
-        ]);
+    fn titles_are_taken_out_of_an_error_wherever_they_are() {
+        let title = "Inbox - alice@example.com - Mail".to_string();
+        let said = ambiguous_windows_message(&[title.clone(), "Other".to_string()]);
         assert!(said.contains("alice@example.com"), "{said}");
-        let hidden = without_window_titles(&said);
+        let hidden = without_window_titles(&said, &[title.clone(), "Other".to_string()]);
         assert!(
             !hidden.contains("alice") && !hidden.contains("Other"),
             "{hidden}"
         );
+        // Not by the wording: any sentence, and a title that holds another goes whole.
+        let said = format!("no window called '{title}' (or 'Inbox') in mail");
+        let hidden = without_window_titles(&said, &["Inbox".to_string(), title]);
         assert!(
-            without_window_titles("multiple windows match \"x\" (\"A\", \"B\"); say which")
-                .find('A')
-                .is_none()
+            !hidden.contains("alice") && !hidden.contains("Inbox"),
+            "{hidden}"
         );
-        // Anything else is as it was.
-        assert_eq!(without_window_titles("no such control"), "no such control");
+        assert_eq!(
+            without_window_titles("no such control", &[]),
+            "no such control"
+        );
+        assert_eq!(
+            without_window_titles("no such control", &["".to_string()]),
+            "no such control"
+        );
+    }
+
+    #[test]
+    fn the_titles_an_error_envelope_carries_are_found_by_its_shape() {
+        let envelope = json!({"ok": false, "error": {"code": "AMBIGUOUS_TARGET", "message": "m", "details": {
+            "candidates": [{"id": "w1", "title": "One"}, {"id": "w2", "title": "Two"}],
+            "windows": [{"nested": {"title": "Three"}}],
+            "titles": ["Four"],
+            "title": "Five",
+        }}});
+        let mut found = window_titles_in_envelope(&envelope);
+        found.sort();
+        assert_eq!(found, ["Five", "Four", "One", "Three", "Two"]);
+        assert!(window_titles_in_envelope(&json!({"ok": false})).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_error_without_candidates_still_lists_no_title_in_private_mode() {
+        let title = "Inbox - alice@example.com - Mail";
+        for private in [true, false] {
+            let spawn = StubSpawn::new();
+            spawn.push_response(
+                "list-apps",
+                Ok(json!({"ok": false, "error": {"code": "WINDOW_NOT_FOUND",
+                    "message": format!("no window \"{title}\" in app mail")}})
+                .to_string()),
+            );
+            spawn.push_response(
+                "list-windows",
+                Ok(
+                    json!({"ok": true, "data": [{"id": "w1", "app_name": "mail", "title": title}]})
+                        .to_string(),
+                ),
+            );
+            let mut ui = AgentDesktopUi::new(spawn.clone());
+            ui.force_private = Some(private);
+            let res = ui.run("apps", json!({})).await;
+            let said = res.error.unwrap();
+            assert_eq!(
+                said.contains("alice@example.com"),
+                !private,
+                "private={private}: {said}"
+            );
+            assert!(said.contains("WINDOW_NOT_FOUND"), "{said}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ambiguous_target_lists_no_title_in_private_mode() {
+        let title = "Inbox - alice@example.com - Mail";
+        for private in [true, false] {
+            let spawn = StubSpawn::new();
+            spawn.push_response(
+                "list-apps",
+                Ok(json!({"ok": false, "error": {"code": "AMBIGUOUS_TARGET", "message": "two windows",
+                    "details": {"candidates": [
+                        {"id": "w1", "title": title, "is_focused": false},
+                        {"id": "w2", "title": "Other", "is_focused": false}]}}})
+                .to_string()),
+            );
+            let mut ui = AgentDesktopUi::new(spawn);
+            ui.force_private = Some(private);
+            let said = ui.run("apps", json!({})).await.error.unwrap();
+            assert_eq!(
+                said.contains("alice@example.com"),
+                !private,
+                "private={private}: {said}"
+            );
+            assert_eq!(said.contains("Other"), !private, "{said}");
+            assert!(said.contains("multiple windows found"), "{said}");
+        }
     }
 }

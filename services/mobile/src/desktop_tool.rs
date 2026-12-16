@@ -307,6 +307,25 @@ fn front_window_note(instruction: &str) -> Option<(String, String)> {
     .then(|| (app.to_string(), title.to_string()))
 }
 
+/// `text` (an earlier turn's ask, kept in a conversation) with the note of the
+/// window in front taken out of it: its title if it reads as `friday ask`
+/// writes it, else (cut short, say) the whole line. For the history that is
+/// replayed to a model in private mode.
+pub(crate) fn without_front_note(text: &str) -> String {
+    const MARK: &str = "\n[window in front when asked]\n";
+    if front_window_note(text).is_some() {
+        return without_front_title(text);
+    }
+    let Some(at) = text.rfind(MARK) else {
+        return text.to_string();
+    };
+    let line_start = at + MARK.len();
+    let end = text[line_start..]
+        .find('\n')
+        .map_or(text.len(), |i| line_start + i);
+    format!("{}{}", &text[..at], &text[end..])
+}
+
 /// `instruction` with the title of the window `friday ask` named under "[window
 /// in front when asked]" taken out (the title is empty, the app stays). For the
 /// copy of an ask that is sent to a model in private mode; the ask itself is
@@ -618,12 +637,10 @@ pub(crate) fn hide_window_names(value: &mut Value) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(hide_window_names),
         Value::Object(map) => {
-            let window = map.get("role").and_then(Value::as_str).is_some_and(|r| {
-                matches!(
-                    r.to_lowercase().as_str(),
-                    "window" | "frame" | "dialog" | "alert" | "file chooser" | "file_chooser"
-                )
-            });
+            let window = map
+                .get("role")
+                .and_then(Value::as_str)
+                .is_some_and(friday_actions::is_window_role);
             if window && map.get("name").is_some_and(Value::is_string) {
                 map.insert("name".into(), json!(""));
             }
@@ -886,15 +903,7 @@ impl DesktopControlTool {
             };
             (true, clip(&out))
         } else {
-            let error = res.error.unwrap_or_else(|| "failed".into());
-            (
-                false,
-                if private {
-                    crate::agent_desktop::without_window_titles(&error)
-                } else {
-                    error
-                },
-            )
+            (false, res.error.unwrap_or_else(|| "failed".into()))
         }
     }
 
@@ -903,13 +912,12 @@ impl DesktopControlTool {
     /// closed when one cannot be read. A window title is shown to no model
     /// while it is.
     fn private_now(&self) -> bool {
-        // With no state folder of its own it reads the default one, as a
-        // terminal command does (a test never reads the person's own).
+        // The daemon always gives the tool its state folder; one made without
+        // reads no state file (never the person's own by guesswork).
         let state_file = crate::find_launch::state_file_for(
             std::env::var_os("FRIDAY_STATE_FILE"),
             self.audit_dir.clone(),
-        )
-        .or_else(|| (!cfg!(test)).then(crate::shell_state::ShellState::default_path));
+        );
         crate::find_launch::private_now(
             self.gate.lock().unwrap().is_private(),
             state_file.as_deref(),
@@ -1227,11 +1235,6 @@ impl Tool for DesktopControlTool {
                 let ui = self.ui.as_ref().expect("checked above");
                 match ui.resolve_click(&params).await {
                     Err(e) => {
-                        let e = if self.private_now() {
-                            crate::agent_desktop::without_window_titles(&e)
-                        } else {
-                            e
-                        };
                         self.record(verb, &params, false, &goal);
                         log.push_str(&format!("{n}. {verb} -> failed: {e}\n"));
                         steps.push(format!("- {verb}: failed"));
@@ -4013,22 +4016,24 @@ mod tests {
         }
     }
 
-    /// A stand-in for the inside-of-apps adapter that records what it is asked
-    /// and fails the way `agent-desktop` does when two windows match.
-    struct AmbiguousUi {
-        resolved: Mutex<Vec<Value>>,
+    /// A stand-in for the inside-of-apps adapter that records every parameter
+    /// set it is given.
+    struct RecordingUi {
+        asked: Mutex<Vec<(String, Value)>>,
     }
 
-    const AMBIGUOUS: &str = "multiple windows found (\"Inbox - alice@example.com - Mail\", \"Other\"); name the window to use";
-
     #[async_trait]
-    impl UiControl for AmbiguousUi {
-        async fn run(&self, _verb: &str, _params: Value) -> friday_actions::ActionResult {
-            friday_actions::ActionResult::error(AMBIGUOUS)
+    impl UiControl for RecordingUi {
+        async fn run(&self, verb: &str, params: Value) -> friday_actions::ActionResult {
+            self.asked.lock().unwrap().push((verb.to_string(), params));
+            friday_actions::ActionResult::error("no such control")
         }
         async fn resolve_click(&self, params: &Value) -> Result<(String, String), String> {
-            self.resolved.lock().unwrap().push(params.clone());
-            Err(AMBIGUOUS.to_string())
+            self.asked
+                .lock()
+                .unwrap()
+                .push(("resolve_click".into(), params.clone()));
+            Err("no such control".to_string())
         }
         fn is_dangerous(&self, _label: &str) -> bool {
             false
@@ -4036,16 +4041,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_click_never_names_a_window_by_its_title_and_its_errors_list_none_in_private_mode() {
+    async fn no_inside_an_app_step_names_a_window_by_its_title_in_private_mode() {
         for private in [true, false] {
             let dir = temp_dir(&format!("privclick-{private}"));
             let model = Script::new(&[
                 r#"{"action":"ui_click","params":{"app":"mail","name":"Send","window":"Inbox"}}"#,
-                r#"{"action":"ui_tree","params":{"app":"mail"}}"#,
+                r#"{"action":"ui_tree","params":{"app":"mail","window":"Inbox"}}"#,
+                r#"{"action":"ui_find","params":{"app":"mail","name":"Send","title":"Inbox"}}"#,
                 r#"{"done":"Could not."}"#,
             ]);
-            let ui = Arc::new(AmbiguousUi {
-                resolved: Mutex::default(),
+            let ui = Arc::new(RecordingUi {
+                asked: Mutex::default(),
             });
             let gate = Arc::new(Mutex::new(ConfirmationGate {
                 private_mode: private,
@@ -4060,23 +4066,30 @@ mod tests {
                 Some(ui.clone()),
             );
             let r = run(&t, "send the mail").await;
-            let seen = format!("{} {:?} {:?}", prompts(&model), r.output, r.error);
-            let resolved = ui.resolved.lock().unwrap().clone();
-            // The window parameter never reaches the click's resolution, the
-            // steps told back, or the action log, and the error lists no title.
+            assert!(r.error.is_some() || r.success);
+            // What the adapter was asked (the click is resolved first): the window
+            // and title parameters reach it only outside private mode.
+            let asked = ui.asked.lock().unwrap().clone();
             assert_eq!(
-                resolved[0].get("window").is_some(),
-                !private,
-                "{resolved:?}"
+                asked.iter().map(|(v, _)| v.as_str()).collect::<Vec<_>>()[..2],
+                ["resolve_click", "tree"],
+                "{asked:?}"
             );
-            assert_eq!(
-                seen.contains("alice@"),
-                !private,
-                "private={private}: {seen}"
-            );
+            for (verb, params) in &asked {
+                let names_a_window =
+                    params.get("window").is_some() || params.get("title").is_some();
+                assert_eq!(
+                    names_a_window, !private,
+                    "{verb} {params} private={private}"
+                );
+            }
+            // Nor the steps told back to the model, nor the action log.
             let log =
                 std::fs::read_to_string(dir.join(crate::action_log::FILE)).unwrap_or_default();
             assert_eq!(log.contains("Inbox"), !private, "private={private}: {log}");
+            let told = prompts(&model);
+            assert_eq!(told.contains("\"window\":\"Inbox\""), !private, "{told}");
+            assert_eq!(told.contains("\"title\":\"Inbox\""), !private, "{told}");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

@@ -139,6 +139,29 @@ pub fn title_for_model(private: bool, title: &str) -> Option<&str> {
     (!private).then_some(title)
 }
 
+/// Whether an accessibility `role` is a window's own (its name is the
+/// window's title): the one list every place that hides window names uses.
+/// Spelling, case, spaces and underscores don't matter (`file chooser`,
+/// `file_chooser`, `FileChooser`).
+pub fn is_window_role(role: &str) -> bool {
+    let plain: String = role
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_lowercase();
+    matches!(
+        plain.as_str(),
+        "window"
+            | "frame"
+            | "dialog"
+            | "alert"
+            | "filechooser"
+            | "notification"
+            | "titlebar"
+            | "internalframe"
+    )
+}
+
 /// Whether a request asks for private mode (the desktop tool sets it on the
 /// window verbs when private mode is on): then window titles are neither shown
 /// nor matched.
@@ -1591,5 +1614,45 @@ mod tests {
         assert!(is_private_request(&json!({"private": true})));
         assert!(!is_private_request(&json!({"private": "true"})));
         assert!(!is_private_request(&json!({})));
+    }
+
+    #[test]
+    fn every_spelling_of_a_window_role_is_one() {
+        for role in [
+            "window",
+            "Window",
+            "FRAME",
+            "Frame",
+            "dialog",
+            "Dialog",
+            "alert",
+            "Alert",
+            "file chooser",
+            "file_chooser",
+            "filechooser",
+            "FileChooser",
+            "File Chooser",
+            "notification",
+            "Notification",
+            "title bar",
+            "TitleBar",
+            "internal frame",
+        ] {
+            assert!(is_window_role(role), "{role}");
+        }
+        for role in [
+            "button",
+            "push button",
+            "label",
+            "document frame",
+            "document",
+            "panel",
+            "toolbar",
+            "menu item",
+            "",
+            "windowing",
+        ] {
+            assert!(!is_window_role(role), "{role}");
+        }
     }
 }

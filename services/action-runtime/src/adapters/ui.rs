@@ -744,19 +744,6 @@ const VISIT_BUDGET: usize = 2500;
 /// Most nodes a hit-test reads the rectangle of (it prunes the rest).
 const HIT_BUDGET: usize = 1500;
 
-/// Whether `role` is a top-level window's (its name is the window's title).
-fn is_window_role(role: &str) -> bool {
-    let plain: String = role
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect::<String>()
-        .to_lowercase();
-    matches!(
-        plain.as_str(),
-        "window" | "frame" | "dialog" | "alert" | "filechooser" | "notification"
-    )
-}
-
 /// Roles `controls` lists: what a person clicks to get somewhere.
 const CONTROL_ROLES: &[&str] = &[
     "Button",
@@ -1054,7 +1041,10 @@ impl UiAdapter {
             let (below, below_window) = if child.name.trim().is_empty() {
                 (parent, parent_window)
             } else {
-                (child.name.as_str(), is_window_role(&child.role))
+                (
+                    child.name.as_str(),
+                    super::desktop::is_window_role(&child.role),
+                )
             };
             Box::pin(self.collect_controls(
                 &child.id,
