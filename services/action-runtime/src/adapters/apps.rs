@@ -39,18 +39,22 @@ pub fn app_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// What the search looks at in one desktop entry.
-#[derive(Default)]
-struct Fields {
-    name: String,
-    generic: String,
-    keywords: String,
-    comment: String,
-    categories: String,
+/// What the search looks at in one desktop entry (`id` is the file's name
+/// without `.desktop`: what `gtk-launch` takes).
+#[derive(Default, Debug, Clone)]
+pub struct Entry {
+    pub id: String,
+    pub name: String,
+    pub generic: String,
+    pub keywords: String,
+    pub comment: String,
+    pub categories: String,
+    /// The `Exec` line as written (for a safety check; never run from here).
+    pub exec: String,
 }
 
-fn parse(text: &str) -> Option<Fields> {
-    let mut f = Fields::default();
+fn parse(text: &str) -> Option<Entry> {
+    let mut f = Entry::default();
     let (mut in_entry, mut is_app) = (false, false);
     for line in text.lines() {
         let line = line.trim();
@@ -72,6 +76,7 @@ fn parse(text: &str) -> Option<Fields> {
             "Keywords" => f.keywords = value.trim().to_string(),
             "Comment" => f.comment = value.trim().to_string(),
             "Categories" => f.categories = value.trim().to_string(),
+            "Exec" => f.exec = value.trim().to_string(),
             _ => {}
         }
     }
@@ -80,7 +85,7 @@ fn parse(text: &str) -> Option<Fields> {
 
 /// How well one entry matches the words of `query`: a name match counts most,
 /// then the generic name, keywords, categories and the id; 0 is no match.
-fn score(id: &str, f: &Fields, tokens: &[String]) -> u32 {
+fn score(id: &str, f: &Entry, tokens: &[String]) -> u32 {
     let name = f.name.to_lowercase();
     let generic = f.generic.to_lowercase();
     let id = id.to_lowercase();
@@ -104,20 +109,12 @@ fn score(id: &str, f: &Fields, tokens: &[String]) -> u32 {
     total
 }
 
-/// The installed programs that best match `query`, best first, at most `limit`.
-/// A program in more than one folder is listed once (the first folder wins).
-pub fn find_apps(dirs: &[PathBuf], query: &str, limit: usize) -> Vec<AppEntry> {
-    let tokens: Vec<String> = query
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|t| t.len() >= 2 && !matches!(*t, "an" | "the" | "app" | "another" | "new" | "my"))
-        .map(str::to_string)
-        .collect();
-    if tokens.is_empty() {
-        return Vec::new();
-    }
+/// Every program the menu lists in `dirs` (hidden entries and non-programs
+/// left out), in folder order then file name. A program in more than one
+/// folder is listed once (the first folder wins).
+pub fn entries(dirs: &[PathBuf]) -> Vec<Entry> {
     let mut seen = std::collections::HashSet::new();
-    let mut hits: Vec<(u32, AppEntry)> = Vec::new();
+    let mut out = Vec::new();
     for dir in dirs {
         let Ok(read) = std::fs::read_dir(dir) else {
             continue;
@@ -136,23 +133,43 @@ pub fn find_apps(dirs: &[PathBuf], query: &str, limit: usize) -> Vec<AppEntry> {
             if id.is_empty() || !seen.insert(id.clone()) {
                 continue;
             }
-            let Some(fields) = std::fs::read_to_string(&path)
+            let Some(mut entry) = std::fs::read_to_string(&path)
                 .ok()
                 .as_deref()
                 .and_then(parse)
             else {
                 continue;
             };
-            let s = score(&id, &fields, &tokens);
-            if s > 0 {
-                hits.push((
-                    s,
-                    AppEntry {
-                        id,
-                        name: fields.name,
-                    },
-                ));
-            }
+            entry.id = id;
+            out.push(entry);
+        }
+    }
+    out
+}
+
+/// The installed programs that best match `query`, best first, at most `limit`.
+/// A program in more than one folder is listed once (the first folder wins).
+pub fn find_apps(dirs: &[PathBuf], query: &str, limit: usize) -> Vec<AppEntry> {
+    let tokens: Vec<String> = query
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.len() >= 2 && !matches!(*t, "an" | "the" | "app" | "another" | "new" | "my"))
+        .map(str::to_string)
+        .collect();
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    let mut hits: Vec<(u32, AppEntry)> = Vec::new();
+    for entry in entries(dirs) {
+        let s = score(&entry.id, &entry, &tokens);
+        if s > 0 {
+            hits.push((
+                s,
+                AppEntry {
+                    id: entry.id,
+                    name: entry.name,
+                },
+            ));
         }
     }
     hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));

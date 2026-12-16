@@ -289,6 +289,15 @@ impl DesktopAdapter {
         }
     }
 
+    /// The open window with this id (an address from the compositor's own
+    /// list, never one made up: it must be in the list now).
+    fn by_id(&self, id: &str) -> Result<Window, String> {
+        self.windows()?
+            .into_iter()
+            .find(|w| w.address == id && w.address.starts_with("0x"))
+            .ok_or_else(|| "that window is gone".to_string())
+    }
+
     fn dispatch(&self, args: &[&str]) -> Result<String, String> {
         let mut v: Vec<String> = vec!["dispatch".into()];
         v.extend(args.iter().map(|a| a.to_string()));
@@ -310,11 +319,23 @@ impl DesktopAdapter {
                 .filter(|v| !v.is_empty())
         };
         match req.action.as_str() {
-            "windows" => Ok(json!(self
-                .windows()?
-                .iter()
-                .map(|w| json!({"app": w.class, "title": w.title, "workspace": w.workspace}))
-                .collect::<Vec<_>>())),
+            // `ids: true` adds each window's id (its address), which
+            // `focus_window` takes back as `id` (what `find` and `launch` use).
+            "windows" => {
+                let ids = req.parameters.get("ids").and_then(Value::as_bool) == Some(true);
+                Ok(json!(self
+                    .windows()?
+                    .iter()
+                    .map(|w| {
+                        let mut row =
+                            json!({"app": w.class, "title": w.title, "workspace": w.workspace});
+                        if ids {
+                            row["id"] = json!(w.address);
+                        }
+                        row
+                    })
+                    .collect::<Vec<_>>()))
+            }
             "active_window" => {
                 let raw = self
                     .exec
@@ -338,7 +359,10 @@ impl DesktopAdapter {
                     .unwrap_or_default()))
             }
             "focus_window" => {
-                let w = self.pick(p("target").ok_or("name the window to focus")?)?;
+                let w = match p("id") {
+                    Some(id) => self.by_id(id)?,
+                    None => self.pick(p("target").ok_or("name the window to focus")?)?,
+                };
                 self.focus(&w.address)?;
                 Ok(json!({"focused": w.class, "title": w.title}))
             }
@@ -941,6 +965,32 @@ mod tests {
             stub.last(),
             r#"hyprctl dispatch hl.dsp.focus({ window = "address:0xccc3" })"#
         );
+    }
+
+    #[tokio::test]
+    async fn windows_give_their_ids_only_when_asked_and_focus_takes_one_back() {
+        let stub = Stub::new(&[]);
+        let r = run(&stub, "windows", json!({"ids": true})).await;
+        let list = r.output.as_array().unwrap();
+        assert_eq!(list[0]["id"], json!("0xaaa1"));
+        assert_eq!(list[0]["app"], json!("firefox"));
+        let r = run(&stub, "focus_window", json!({"id": "0xccc3"})).await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(
+            stub.last(),
+            r#"hyprctl dispatch hl.dsp.focus({ window = "address:0xccc3" })"#
+        );
+        // An id that is not in the compositor's list now is refused, with
+        // nothing dispatched.
+        let before = stub.calls().len();
+        for gone in ["0xdead", "firefox", "0xccc3\" })"] {
+            let r = run(&stub, "focus_window", json!({"id": gone})).await;
+            assert!(!r.success, "{gone}");
+            assert!(r.error.unwrap().contains("gone"));
+        }
+        assert!(stub.calls()[before..]
+            .iter()
+            .all(|c| c == "hyprctl -j clients"));
     }
 
     #[tokio::test]
