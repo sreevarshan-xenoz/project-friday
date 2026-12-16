@@ -3958,7 +3958,7 @@ impl GoalRunner {
         let hide_titles = self.confirmation_gate.lock().unwrap().is_private()
             || crate::find_launch::private_here();
         let model_goal = if hide_titles {
-            crate::desktop_tool::without_front_title(&goal)
+            crate::desktop_tool::without_front_note(&goal)
         } else {
             goal.clone()
         };

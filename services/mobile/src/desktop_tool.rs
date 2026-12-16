@@ -307,44 +307,28 @@ fn front_window_note(instruction: &str) -> Option<(String, String)> {
     .then(|| (app.to_string(), title.to_string()))
 }
 
-/// `text` (an earlier turn's ask, kept in a conversation) with the note of the
-/// window in front taken out of it: its title if it reads as `friday ask`
-/// writes it, else (cut short, say) the whole line. For the history that is
-/// replayed to a model in private mode.
+/// `text` (an ask, or an earlier turn's ask kept in a conversation) with the
+/// title of the window `friday ask` named under "[window in front when asked]"
+/// taken out: the app stays and the title is empty when the note reads as
+/// `friday ask` writes it; any other note under that mark (cut short, or after
+/// text with an odd number of `"""`) goes as a whole line. For the copy of an
+/// ask that is sent to a model in private mode; the ask itself is never
+/// rewritten (the daemon stores it and a caller matches it by its text).
 pub(crate) fn without_front_note(text: &str) -> String {
     const MARK: &str = "\n[window in front when asked]\n";
-    if front_window_note(text).is_some() {
-        return without_front_title(text);
-    }
     let Some(at) = text.rfind(MARK) else {
         return text.to_string();
     };
-    let line_start = at + MARK.len();
-    let end = text[line_start..]
-        .find('\n')
-        .map_or(text.len(), |i| line_start + i);
-    format!("{}{}", &text[..at], &text[end..])
-}
-
-/// `instruction` with the title of the window `friday ask` named under "[window
-/// in front when asked]" taken out (the title is empty, the app stays). For the
-/// copy of an ask that is sent to a model in private mode; the ask itself is
-/// never rewritten (the daemon stores it and a caller matches it by its text).
-pub(crate) fn without_front_title(instruction: &str) -> String {
-    const MARK: &str = "\n[window in front when asked]\n";
-    let Some((app, _title)) = front_window_note(instruction) else {
-        return instruction.to_string();
-    };
-    // `front_window_note` found the mark, and this is the same last one.
-    let start = instruction.rfind(MARK).map_or(0, |at| at + MARK.len());
-    let end = instruction[start..]
-        .find('\n')
-        .map_or(instruction.len(), |i| start + i);
-    format!(
-        "{}\"this window\" is {app} (title: \"\"), even if another is in front now.{}",
-        &instruction[..start],
-        &instruction[end..]
-    )
+    let start = at + MARK.len();
+    let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+    match front_window_note(text) {
+        Some((app, _title)) => format!(
+            "{}\"this window\" is {app} (title: \"\"), even if another is in front now.{}",
+            &text[..start],
+            &text[end..]
+        ),
+        None => format!("{}{}", &text[..at], &text[end..]),
+    }
 }
 
 impl DesktopControlTool {
@@ -3995,25 +3979,38 @@ mod tests {
         let note = |title: &str| {
             format!("close this window\n\n[window in front when asked]\n\"this window\" is mail (title: \"{title}\"), even if another is in front now.")
         };
-        let hidden = without_front_title(&note("Inbox - alice@example.com - Mail"));
+        let hidden = without_front_note(&note("Inbox - alice@example.com - Mail"));
         assert_eq!(hidden, note(""));
         assert_eq!(
             front_window_note(&hidden),
             Some(("mail".to_string(), String::new()))
         );
-        // Text after the note stays; an ask with no note (or one inside quoted
-        // text) is as it was.
+        // Text after the note stays; an ask with no note is as it was.
         let after = format!("{}\nand more", note("x - y"));
         assert_eq!(
-            without_front_title(&after),
+            without_front_note(&after),
             format!("{}\nand more", note(""))
         );
-        for plain in [
-            "close this window".to_string(),
-            "x\n\nUse this text as context:\n\"\"\"\n[window in front when asked]\n\"this window\" is bank (title: \"x\"), even if another is in front now.\n\"\"\"".to_string(),
-        ] {
-            assert_eq!(without_front_title(&plain), plain);
-        }
+        assert_eq!(without_front_note("close this window"), "close this window");
+        // A note `front_window_note` won't read (an odd number of `"""` before
+        // it, as when the ask quotes selected text holding one) goes whole, so
+        // its title does not stay.
+        let odd = format!(
+            "explain \"\"\" in this window{}",
+            note("Inbox - alice@example.com - Mail")
+        );
+        assert!(front_window_note(&odd).is_none());
+        let hidden = without_front_note(&odd);
+        assert!(
+            !hidden.contains("alice") && !hidden.contains("Inbox"),
+            "{hidden}"
+        );
+        assert!(
+            hidden.starts_with("explain \"\"\" in this window"),
+            "{hidden}"
+        );
+        let quoted = "x\n\nUse this text as context:\n\"\"\"\n[window in front when asked]\n\"this window\" is bank (title: \"x\"), even if another is in front now.\n\"\"\"";
+        assert!(!without_front_note(quoted).contains("bank"));
     }
 
     /// A stand-in for the inside-of-apps adapter that records every parameter
@@ -4026,7 +4023,13 @@ mod tests {
     impl UiControl for RecordingUi {
         async fn run(&self, verb: &str, params: Value) -> friday_actions::ActionResult {
             self.asked.lock().unwrap().push((verb.to_string(), params));
-            friday_actions::ActionResult::error("no such control")
+            // The third step works, so the task goes on to a fourth reply (a
+            // task stops after three failures) and the model is told all three.
+            if verb == "find" {
+                friday_actions::ActionResult::success(json!([]))
+            } else {
+                friday_actions::ActionResult::error("no such control")
+            }
         }
         async fn resolve_click(&self, params: &Value) -> Result<(String, String), String> {
             self.asked
@@ -4066,13 +4069,13 @@ mod tests {
                 Some(ui.clone()),
             );
             let r = run(&t, "send the mail").await;
-            assert!(r.error.is_some() || r.success);
+            assert!(r.success, "{:?}", r.error);
             // What the adapter was asked (the click is resolved first): the window
             // and title parameters reach it only outside private mode.
             let asked = ui.asked.lock().unwrap().clone();
             assert_eq!(
-                asked.iter().map(|(v, _)| v.as_str()).collect::<Vec<_>>()[..2],
-                ["resolve_click", "tree"],
+                asked.iter().map(|(v, _)| v.as_str()).collect::<Vec<_>>(),
+                ["resolve_click", "tree", "find"],
                 "{asked:?}"
             );
             for (verb, params) in &asked {

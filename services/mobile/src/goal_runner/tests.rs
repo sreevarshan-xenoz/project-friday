@@ -6224,3 +6224,61 @@ fn a_turn_recorded_in_private_mode_keeps_no_title() {
     assert!(!ctx.history[0].goal.contains("alice"));
     assert!(ctx.history[0].goal.contains("this window\" is mail"));
 }
+
+/// The whole path: turn 1 is asked (and kept) outside private mode with the
+/// title of the window it named; turn 2 is a runner in private mode that picks
+/// the conversation up. What the model is asked in turn 2 holds no title.
+#[tokio::test]
+async fn a_private_runner_replays_no_window_title_from_an_earlier_turn() {
+    let title = "Inbox - alice@example.com - Mail";
+    let note = format!(
+        "\n\n[window in front when asked]\n\"this window\" is mail (title: \"{title}\"), even if another is in front now."
+    );
+    let dir = std::env::temp_dir().join(format!("friday-private-history-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("conversations.json");
+    let ask = |private: bool, goal: String, path: std::path::PathBuf| async move {
+        let answerer = Arc::new(ScriptedAnswerer {
+            reply: Ok("It means mismatched types.".to_string()),
+            prompts: Mutex::new(Vec::new()),
+        });
+        let bus = EventBus::new();
+        let mut rx = bus.subscribe();
+        GoalRunner::new(bus.clone())
+            .with_answerer(answerer.clone())
+            .with_conversations(path)
+            .with_private_mode(private)
+            .start();
+        drive_goal(
+            &bus,
+            &mut rx,
+            json!({ "goal": goal, "session_id": "sess-h" }),
+        )
+        .await;
+        let prompts = answerer.prompts.lock().unwrap().join("\n");
+        prompts
+    };
+    // Turn 1, outside private mode: the title goes along and is kept as asked.
+    let first = ask(
+        false,
+        format!("What does the Rust error E0308 mean?{note}"),
+        path.clone(),
+    )
+    .await;
+    assert!(first.contains(title), "{first}");
+    assert!(std::fs::read_to_string(&path).unwrap().contains(title));
+    // Turn 2 outside private mode replays it, as before.
+    let plain = ask(false, "And how do I fix it?".into(), path.clone()).await;
+    assert!(plain.contains(title), "{plain}");
+    // Turn 2 in a private runner: the earlier turn is there, its title is not.
+    let hidden = ask(true, "And how do I fix it?".into(), path.clone()).await;
+    assert!(
+        hidden.contains("previous goal: What does the Rust error E0308 mean?"),
+        "{hidden}"
+    );
+    assert!(
+        !hidden.contains("alice") && !hidden.contains("Inbox"),
+        "{hidden}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
