@@ -136,6 +136,14 @@ pub(crate) fn default_ui() -> Option<Arc<dyn UiControl>> {
     }
 }
 
+/// What the exact-label fast path chose: the reply the model would have given,
+/// the window as it was read, and the control it named.
+struct FastStep {
+    reply: String,
+    planned: crate::stale_plan::Fingerprint,
+    hit: crate::label_fast_path::Hit,
+}
+
 pub struct DesktopControlTool {
     model: Arc<dyn LlmStrategyClient>,
     adapter: Arc<dyn ActionAdapter>,
@@ -399,6 +407,63 @@ impl DesktopControlTool {
             return crate::features::on_in_dir(dir, "find-launch");
         }
         crate::features::on("find-launch")
+    }
+
+    /// `exact-label-fast-path`: a short click command that names one control
+    /// of the window in front is done without asking the model.
+    fn fast_path_on(&self) -> bool {
+        #[cfg(test)]
+        if let Some(dir) = &self.features_dir {
+            return crate::features::on_in_dir(dir, crate::label_fast_path::FEATURE);
+        }
+        crate::features::on(crate::label_fast_path::FEATURE)
+    }
+
+    /// The exact-label fast path's pre-step (`docs/roadmap/exact-label-fast-path.md`):
+    /// for an ask that is one short click command, reads the window in front
+    /// (the control source the stale-plan guard uses) and, when exactly one
+    /// enabled control has the label, gives the `ui_click` the model would have
+    /// chosen, and what the screen looked like when it was chosen. Anything else
+    /// (no match, two matches, not a command, nothing to read, the switch off)
+    /// is `None` and the loop asks the model as always. It only chooses: the
+    /// step then goes through every gate of the loop.
+    async fn fast_step(&self, goal: &str) -> Option<FastStep> {
+        let source = self.guard.clone()?;
+        self.ui.as_ref()?;
+        if !crate::label_fast_path::is_command(goal) || !self.fast_path_on() {
+            return None;
+        }
+        let started = std::time::Instant::now();
+        let snapshot = tokio::select! {
+            _ = self.cancelled() => return None,
+            s = source.snapshot() => s?,
+        };
+        let read = started.elapsed();
+        let decision = crate::label_fast_path::decide(goal, &snapshot.controls);
+        // Timings only: nothing the window or the ask says.
+        tracing::info!(
+            "exact-label fast path: window read {} ms, match {} us, {}",
+            read.as_millis(),
+            (started.elapsed() - read).as_micros(),
+            if matches!(decision, crate::label_fast_path::Decision::Hit(_)) {
+                "one control"
+            } else {
+                "no single control, the model decides"
+            }
+        );
+        let crate::label_fast_path::Decision::Hit(hit) = decision else {
+            return None;
+        };
+        if hit.app.is_empty() {
+            return None;
+        }
+        let reply =
+            json!({"action": "ui_click", "params": {"app": hit.app, "name": hit.name}}).to_string();
+        Some(FastStep {
+            reply,
+            planned: crate::stale_plan::Fingerprint::from_snapshot(snapshot),
+            hit,
+        })
     }
 
     /// Only proactive/background runs (`gate.scheduled`: standing tasks,
@@ -960,6 +1025,8 @@ impl Tool for DesktopControlTool {
         let mut driving: Option<DrivingMark> = None;
         let mut failed: Vec<String> = Vec::new();
         let mut last_failure = String::new();
+        // A short click command naming one control is the first step, with no model.
+        let mut fast = self.fast_step(&goal).await;
         for n in 1..=MAX_STEPS {
             if self.abort.load(Ordering::SeqCst) {
                 return ToolResult::error(stopped_message(&steps));
@@ -981,23 +1048,28 @@ impl Tool for DesktopControlTool {
                     None => None,
                 }
             };
-            let (reply, planned) = tokio::select! {
-                _ = self.cancelled() => return ToolResult::error(stopped_message(&steps)),
-                (r, planned) = async {
-                    tokio::join!(
-                        tokio::time::timeout(MODEL_TIMEOUT, self.model.complete_json(&prompt)),
-                        planned
-                    )
-                } => match r {
-                    Ok(Ok(r)) => (r, planned),
-                    Ok(Err(e)) => {
-                tracing::warn!("couldn't ask the model: {e}");
-                return ToolResult::error(crate::failures::plain_model_error(&e.to_string()));
-            }
-                    Err(_) => {
-                        return ToolResult::error("the model took too long to choose the next step")
+            let fast_hit = fast.as_ref().map(|f| f.hit.clone());
+            let (reply, planned) = if let Some(f) = fast.take() {
+                (f.reply, guard.as_ref().map(|_| f.planned))
+            } else {
+                tokio::select! {
+                    _ = self.cancelled() => return ToolResult::error(stopped_message(&steps)),
+                    (r, planned) = async {
+                        tokio::join!(
+                            tokio::time::timeout(MODEL_TIMEOUT, self.model.complete_json(&prompt)),
+                            planned
+                        )
+                    } => match r {
+                        Ok(Ok(r)) => (r, planned),
+                        Ok(Err(e)) => {
+                    tracing::warn!("couldn't ask the model: {e}");
+                    return ToolResult::error(crate::failures::plain_model_error(&e.to_string()));
+                }
+                        Err(_) => {
+                            return ToolResult::error("the model took too long to choose the next step")
+                        }
+                    },
                     }
-                },
             };
             let Some(choice) = first_json(&reply) else {
                 log.push_str(&format!(
@@ -1111,7 +1183,9 @@ impl Tool for DesktopControlTool {
                     Ok((path, label)) => {
                         let app = params.get("app").cloned().unwrap_or(json!(""));
                         params = json!({"app": app, "label": label, "path": path});
-                        if ui.is_dangerous(&label) {
+                        if ui.is_dangerous(&label)
+                            || (fast_hit.is_some() && crate::label_fast_path::sensitive(&label))
+                        {
                             risk = DesktopRisk::Destructive;
                         }
                     }
@@ -1224,6 +1298,12 @@ impl Tool for DesktopControlTool {
                                     return err;
                                 }
                             }
+                            // A command with no model in it is not planned again (a
+                            // model would be asked, in private mode or offline too):
+                            // it stops, and the person can say it again.
+                            crate::stale_plan::Next::Replan if fast_hit.is_some() => {
+                                return ToolResult::error(sentence)
+                            }
                             crate::stale_plan::Next::Replan => {
                                 replanned = true;
                                 // No window title goes to the model.
@@ -1260,6 +1340,11 @@ impl Tool for DesktopControlTool {
                 serde_json::to_string(&params).unwrap_or_default(),
                 if ok { "ok" } else { "failed" }
             ));
+            // The command was one click and it is done: the sentence is the answer.
+            if let (Some(hit), true) = (&fast_hit, ok) {
+                self.gate.lock().unwrap().local_answer = true;
+                return ToolResult::success(crate::label_fast_path::said(hit));
+            }
             if !ok {
                 failed.push(asked);
                 last_failure = out;
@@ -3463,5 +3548,395 @@ mod tests {
         assert_eq!(ui.saw_mark.lock().unwrap().clone(), vec![false]);
         let _ = std::fs::remove_dir_all(&state);
         let _ = std::fs::remove_dir_all(&cfg);
+    }
+
+    // ---- the exact-label fast path (docs/roadmap/exact-label-fast-path.md)
+
+    /// A window with these controls, as `(role, name)`, read from the app "gedit".
+    fn window(controls: &[(&str, &str)]) -> crate::show_me::Snapshot {
+        crate::show_me::Snapshot {
+            app: "gedit".into(),
+            title: "notes.txt - Gedit".into(),
+            controls: controls
+                .iter()
+                .enumerate()
+                .map(|(i, (role, name))| crate::show_me::Control {
+                    path: format!("0/{i}"),
+                    role: role.to_string(),
+                    name: name.to_string(),
+                    parent: "Toolbar".into(),
+                    app: "gedit".into(),
+                })
+                .collect(),
+        }
+    }
+
+    fn screens_of(shots: Vec<crate::show_me::Snapshot>) -> Arc<Screens> {
+        Arc::new(Screens {
+            reads: Default::default(),
+            shots: shots.into_iter().map(Some).collect(),
+            panic_at: None,
+        })
+    }
+
+    fn toolbar() -> Arc<Screens> {
+        screens_of(vec![window(&[
+            ("Button", "Save"),
+            ("Button", "Export as PDF"),
+            ("Button", "Apply"),
+            ("Button", "Apply"),
+            ("Button", "Send"),
+            ("Button", "Share link"),
+            ("CheckBox", "Dark mode"),
+        ])])
+    }
+
+    fn all_buttons() -> Arc<StubUi> {
+        StubUi::new(&[
+            ("Save", "0/0"),
+            ("Export as PDF", "0/1"),
+            ("Send", "0/4"),
+            ("Share link", "0/5"),
+            ("Dark mode", "0/6"),
+        ])
+    }
+
+    #[tokio::test]
+    async fn a_unique_label_is_clicked_with_no_model_and_the_person_is_told() {
+        // A model that has nothing to say: any request to it would fail the ask.
+        let model = Script::new(&[]);
+        let ui = all_buttons();
+        let gate = Arc::new(Mutex::new(ConfirmationGate::default()));
+        let t = guarded(
+            model.clone(),
+            ui.clone(),
+            toolbar(),
+            gate.clone(),
+            Arc::default(),
+        );
+        let r = run(&t, "click Export as PDF").await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(r.output, "Clicked Export as PDF.");
+        assert!(model.prompts.lock().unwrap().is_empty(), "no model request");
+        let ran = ui.ran();
+        assert_eq!(ran.len(), 1);
+        assert_eq!(ran[0].0, "click");
+        assert_eq!(ran[0].1["label"], "Export as PDF");
+        assert_eq!(ran[0].1["path"], "0/1");
+        assert!(
+            gate.lock().unwrap().local_answer,
+            "the runner keeps this sentence as the answer"
+        );
+    }
+
+    #[tokio::test]
+    async fn other_verbs_and_fillers_press_the_same_way() {
+        let ui = all_buttons();
+        let t = guarded(
+            Script::new(&[]),
+            ui.clone(),
+            toolbar(),
+            Arc::default(),
+            Arc::default(),
+        );
+        let r = run(&t, "please press the Save button").await;
+        assert_eq!(r.output, "Clicked Save.");
+        let r = run(&t, "toggle dark mode").await;
+        assert_eq!(r.output, "Toggled Dark mode.");
+        assert_eq!(ui.ran().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_missing_label_or_a_twice_there_one_goes_to_the_model() {
+        for (goal, why) in [
+            ("click Print", "no control has the label"),
+            ("click Apply", "two controls have the label"),
+            ("click Save and then close", "a compound ask"),
+            ("check Dark mode", "check needs the state"),
+        ] {
+            let model = Script::new(&[r#"{"done":"Asked the model."}"#]);
+            let ui = all_buttons();
+            let t = guarded(
+                model.clone(),
+                ui.clone(),
+                toolbar(),
+                Arc::default(),
+                Arc::default(),
+            );
+            let r = run(&t, goal).await;
+            assert!(r.success, "{goal}: {:?}", r.error);
+            assert!(
+                r.output.starts_with("Done: Asked the model."),
+                "{goal} ({why}): {}",
+                r.output
+            );
+            assert_eq!(model.prompts.lock().unwrap().len(), 1, "{goal} ({why})");
+            assert!(ui.ran().is_empty(), "{goal} ({why}): nothing was pressed");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ask_that_is_not_a_command_does_not_even_read_the_screen() {
+        let model = Script::new(&[r#"{"done":"ok"}"#, r#"{"done":"ok"}"#]);
+        let screens = toolbar();
+        // The guard is off for this tool, so any read is the fast path's.
+        let t = DesktopControlTool::new(
+            model,
+            DesktopAdapter::with_exec(Arc::new(Stub::default())),
+            Arc::default(),
+            Arc::default(),
+            None,
+            Some(all_buttons()),
+        )
+        .with_stale_guard(Some(screens.clone()));
+        let cfg = temp_dir("fast-notcmd-cfg");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::write(cfg.join("features-off"), "stale-plan-guard\n").unwrap();
+        let mut t = t;
+        t.features_dir = Some(cfg.clone());
+        run(&t, "put firefox on workspace 2").await;
+        assert_eq!(screens.reads(), 0);
+        run(&t, "click Save").await;
+        assert_eq!(screens.reads(), 1, "one read for a command");
+        let _ = std::fs::remove_dir_all(&cfg);
+    }
+
+    #[tokio::test]
+    async fn ask_all_asks_first_and_then_runs_the_hit_with_no_model() {
+        let ui = all_buttons();
+        let model = Script::new(&[]);
+        let goal = "click Export as PDF";
+        let gate = Arc::new(Mutex::new(ConfirmationGate::default()));
+        let mut t = guarded(
+            model.clone(),
+            ui.clone(),
+            toolbar(),
+            gate.clone(),
+            Arc::default(),
+        );
+        t.ask_all = true;
+        let r = run(&t, goal).await;
+        assert!(!r.success);
+        assert_eq!(
+            r.error.as_deref(),
+            Some(format!("Confirm to run: {}", task_action(goal)).as_str())
+        );
+        assert!(ui.ran().is_empty(), "nothing pressed before the yes");
+        // The yes: the task, and the click runs, still with no model.
+        {
+            let mut g = gate.lock().unwrap();
+            g.pending = None;
+            g.confirm = Some(task_action(goal));
+        }
+        let r = run(&t, goal).await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(r.output, "Clicked Export as PDF.");
+        assert_eq!(ui.ran().len(), 1);
+        assert!(model.prompts.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn text_from_outside_asks_before_a_hit_too() {
+        let ui = all_buttons();
+        let gate = Arc::new(Mutex::new(ConfirmationGate {
+            quoted: true,
+            ..Default::default()
+        }));
+        let t = guarded(
+            Script::new(&[]),
+            ui.clone(),
+            toolbar(),
+            gate,
+            Arc::default(),
+        );
+        let r = run(&t, "click Export as PDF").await;
+        assert!(!r.success);
+        assert!(r.error.unwrap().starts_with("Confirm to run: desktop task"));
+        assert!(ui.ran().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_label_that_means_send_asks_first_with_the_exact_click() {
+        // "Send" is in the loop's table; "Share link" only in the fast path's extra words.
+        for (goal, label, path) in [
+            ("click Send", "Send", "0/4"),
+            ("press Share link", "Share link", "0/5"),
+        ] {
+            let ui = all_buttons();
+            let gate = Arc::new(Mutex::new(ConfirmationGate::default()));
+            let t = guarded(
+                Script::new(&[]),
+                ui.clone(),
+                toolbar(),
+                gate.clone(),
+                Arc::default(),
+            );
+            let r = run(&t, goal).await;
+            assert!(!r.success, "{goal}");
+            let exact =
+                format!(r#"desktop ui_click {{"app":"gedit","label":"{label}","path":"{path}"}}"#);
+            assert_eq!(r.error.unwrap(), format!("Confirm to run: {exact}"));
+            assert!(ui.ran().is_empty(), "{goal}: nothing was pressed");
+            assert_eq!(gate.lock().unwrap().pending.clone().unwrap().action, exact);
+            // After the yes, exactly that click runs and nothing else.
+            {
+                let mut g = gate.lock().unwrap();
+                g.pending = None;
+                g.confirm = Some(exact);
+            }
+            let r = run(&t, goal).await;
+            assert!(r.success, "{goal}: {:?}", r.error);
+            assert_eq!(ui.ran().len(), 1);
+            assert_eq!(ui.ran()[0].1["confirmed"], true);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_stale_plan_guard_stops_a_hit_when_the_window_changed_and_nobody_is_asked() {
+        // Read as the label was matched: the file. Read again before the click: a dialog.
+        let before = window(&[("Button", "Save")]);
+        let mut after = window(&[("Button", "OK"), ("Button", "Cancel")]);
+        after.title = "Replace file?".into();
+        let model = Script::new(&[]);
+        let ui = all_buttons();
+        let t = guarded(
+            model.clone(),
+            ui.clone(),
+            screens_of(vec![before, after]),
+            Arc::default(),
+            Arc::default(),
+        );
+        let r = run(&t, "click Save").await;
+        assert!(!r.success);
+        assert!(
+            r.error
+                .unwrap()
+                .starts_with("The window changed since I planned this"),
+            "stopped with the plain sentence"
+        );
+        assert!(ui.ran().is_empty(), "not pressed");
+        assert!(
+            model.prompts.lock().unwrap().is_empty(),
+            "a command with no model in it is not planned again by one"
+        );
+    }
+
+    #[tokio::test]
+    async fn private_mode_needs_no_model() {
+        let gate = Arc::new(Mutex::new(ConfirmationGate {
+            private_mode: true,
+            ..Default::default()
+        }));
+        let model = Script::new(&[]);
+        let ui = all_buttons();
+        let t = guarded(model.clone(), ui.clone(), toolbar(), gate, Arc::default());
+        let r = run(&t, "click Save").await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(ui.ran().len(), 1);
+        assert!(model.prompts.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_stop_before_the_click_wins() {
+        let ui = all_buttons();
+        let abort = Arc::new(AtomicBool::new(true));
+        let t = guarded(
+            Script::new(&[]),
+            ui.clone(),
+            toolbar(),
+            Arc::default(),
+            abort,
+        );
+        let r = run(&t, "click Save").await;
+        assert!(!r.success);
+        assert!(r.error.unwrap().starts_with("Stopped"));
+        assert!(ui.ran().is_empty());
+    }
+
+    #[tokio::test]
+    async fn with_the_switch_off_it_is_exactly_the_old_loop() {
+        let cfg = temp_dir("fast-off-cfg");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::write(cfg.join("features-off"), "exact-label-fast-path\n").unwrap();
+        let model = Script::new(&[CLICK_SAVE, r#"{"done":"Saved."}"#]);
+        let ui = all_buttons();
+        let mut t = guarded(
+            model.clone(),
+            ui.clone(),
+            toolbar(),
+            Arc::default(),
+            Arc::default(),
+        );
+        t.features_dir = Some(cfg.clone());
+        let r = run(&t, "click Save").await;
+        assert!(r.success, "{:?}", r.error);
+        assert!(r.output.starts_with("Done: Saved."), "{}", r.output);
+        assert_eq!(
+            model.prompts.lock().unwrap().len(),
+            2,
+            "the model chose and finished"
+        );
+        assert_eq!(ui.ran().len(), 1);
+        let _ = std::fs::remove_dir_all(&cfg);
+    }
+
+    #[tokio::test]
+    async fn a_click_that_fails_goes_on_to_the_model() {
+        // The window lists the label but the click adapter cannot resolve it.
+        let ui = StubUi::new(&[]);
+        let model = Script::new(&[r#"{"done":"Couldn't press it."}"#]);
+        let t = guarded(
+            model.clone(),
+            ui.clone(),
+            toolbar(),
+            Arc::default(),
+            Arc::default(),
+        );
+        let r = run(&t, "click Save").await;
+        assert!(r.success, "{:?}", r.error);
+        assert!(
+            r.output.starts_with("Done: Couldn't press it."),
+            "{}",
+            r.output
+        );
+        let seen = prompts(&model);
+        assert!(
+            seen.contains("ui_click") && seen.contains("failed"),
+            "the model is told it failed: {seen}"
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_control_source_the_model_decides_as_before() {
+        let model = Script::new(&[CLICK_SAVE, r#"{"done":"Saved."}"#]);
+        let ui = all_buttons();
+        let t = tool_with_ui(model.clone(), ui.clone(), Arc::default());
+        let r = run(&t, "click Save").await;
+        assert!(r.success, "{:?}", r.error);
+        assert!(r.output.starts_with("Done: Saved."));
+        assert_eq!(model.prompts.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_hit_is_logged_like_any_click() {
+        let dir = temp_dir("fast-audit");
+        let ui = all_buttons();
+        let t = DesktopControlTool::new(
+            Script::new(&[]),
+            DesktopAdapter::with_exec(Arc::new(Stub::default())),
+            Arc::default(),
+            Arc::default(),
+            Some(dir.clone()),
+            Some(ui),
+        )
+        .with_stale_guard(Some(toolbar()));
+        let r = run(&t, "click Save").await;
+        assert!(r.success, "{:?}", r.error);
+        let text = std::fs::read_to_string(dir.join("actions.jsonl")).unwrap();
+        let line: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(line["verb"], "ui_click");
+        assert_eq!(line["risk"], "reversible");
+        assert_eq!(line["ok"], true);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

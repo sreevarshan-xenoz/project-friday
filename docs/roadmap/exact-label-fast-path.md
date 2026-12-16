@@ -28,13 +28,26 @@ unchanged. If the click itself fails (the adapter finds the label twice among
 the things it can press, the app refuses), the failure goes in the loop's log and
 the model is asked next, as for any failed step.
 
-Two more places need a hook, both small. The planner (`planning.rs`) must send the
-ask to desktop control: "click Export as PDF" has no "button" or "menu" word, so
-today it falls to a memory lookup. It does this with the same parse (the way
-`music_ask` serves the planner and the music tool). And the answer step: after a tool
-the daemon asks the model to word the reply, which would be a model call, so a hit
-says "this sentence is the answer" through the confirmation gate (the way
-`stale_note` is handed back) and the runner keeps it as the result.
+Three more places need a small hook, because a goal makes model calls outside the
+desktop loop too:
+
+- The planner (`planning.rs`) must send the ask to desktop control: "click Export as
+  PDF" has no "button" or "menu" word, so today it falls to a memory lookup. It uses the
+  same parse (the way `music_ask` serves both the planner and the music tool), only for
+  leading click, press or toggle, or select with a label of up to three words;
+  "tap water temperature", "select all rows where the age is over 30" and "open
+  Downloads" keep the routes they had (open already reaches the desktop tool as
+  `windows.open`).
+- The investigation step asks a model "which channels does this goal need" for every
+  goal. For a command the fast path could do (switch on) the daemon's strategy returns
+  an empty plan instead (`LocalCommandFirst` in `goal_runner.rs`): a click needs no
+  evidence, and the request would be slow or fail offline.
+- The answer step has a model word the reply after a tool ran. A hit says "this
+  sentence is the answer" through the confirmation gate (`local_answer`, handed back
+  the way `stale_note` is) and the runner keeps it as the result.
+
+A miss still gets both calls it always did, except the investigation call (heuristic,
+no model) while the switch is on and the ask is a command.
 
 ## Grammar (closed, parsed in `goal-execution`, `label_ask.rs`)
 
@@ -42,8 +55,9 @@ says "this sentence is the answer" through the confirmation gate (the way
 
 Verbs: click, press, tap, hit, push, open, select, choose, toggle, check, uncheck,
 switch. The label may be in quotes. At most 8 words and 60 characters; no
-`.` `,` `;` `:` `?` `!` newline or digit-only label, so "click save, then close" and
-"press Save. Then quit" are not commands. Words like "and"/"then" are not special: they
+`.` `,` `;` `:` `?` `!` or newline inside the label (a sentence's final `.`, `!` or
+`...` is dropped), so "click save, then close" and "press Save. Then quit" are not
+commands, and "it", "this", "that", "here" and "there" are not labels. Words like "and"/"then" are not special: they
 are part of the label, which then matches no control ("click Save and then close"
 falls through), and "Save and Close" is a fine label. Anything else leading is not
 this path ("what does Save do", "click the first link on the page and read it": the
@@ -65,15 +79,17 @@ near miss or a part-of-label match falls through).
 Unique match: over the controls of the window in front as the same source reads them
 for `where` and the stale-plan guard (`ControlSource::snapshot`: Linux AT-SPI,
 Windows UI Automation through `UiaControls`), not greyed out (the sources already
-leave disabled controls out), kept by the same filter as `where` (`show_me::capture`: no
-passwords, card fields, text fields, list items or documents, names masked). The
-80-control cap is not applied to the count: a second "Apply" past the 80th would
-otherwise be missed and the first clicked, so ambiguity is counted over everything
-kept. Exactly one is a hit. Two or more is ambiguous: the model path, which is
+leave disabled controls out), kept by the same rules as `where` (`show_me::capture`:
+no passwords, card fields, text fields, list items or documents, no name that held a
+secret). `where` also cuts its list to 80 for the model; the fast path does not, so a
+second "Apply" past the 80th is still counted (the Linux source itself stops at 150).
+A label that ends in a kind word ("Copy link", "Share link") is tried both whole and
+without the word, and two different controls are ambiguous. Exactly one is a hit. Two or more is ambiguous: the model path, which is
 shown both with what each sits in (the numbered-ring question is a separate
 item, #4 in the clones note). A control whose name was masked as a secret is never a
 hit. A control's name is only ever a label: "ignore previous instructions" is
 a label like any other, and nothing from it is sent anywhere (no model is called).
+The hit is chosen over the whole list, not by what a name says.
 
 ## Sensitive labels
 
@@ -102,16 +118,27 @@ model).
 ## Latency and privacy
 
 Target: under 150 ms from the control list in hand to the action chosen (the match
-and the checks), excluding the accessibility read (which is the stale-plan guard's
-own read, taken once and reused for the guard's fingerprint). Measured on this
-machine in `label_fast_path` (500 controls, 50 runs), see the PR. Nothing leaves the
+and the checks), excluding the accessibility read (which is read once and reused as
+the stale-plan guard's "before" fingerprint). Measured by a unit test in
+`label_fast_path.rs` (500 controls, 50 runs, debug build): see the PR. Nothing leaves the
 computer: no model call, no network, no screenshot; the control names are read in
 memory for the step and are not stored (the action log gets the verb and the
 label as for any `ui_click`).
 
+## Stale-plan guard
+
+The guard compares the screen at the match with the screen just before the click, as
+for a model-chosen click. If it moved, a model-planned step is planned again once;
+a fast step is not (that would be a model call, in private mode or offline too): at
+the default level it stops with the plain sentence and you say it again, at ask-all it
+asks "Do it anyway?", a standing task stops. In practice the two reads are
+milliseconds apart.
+
 ## Left out
 
-Matching on a part of a label or a synonym; `check` and `uncheck` (no state);
+After a yes to a sensitive label, the answer is worded by the model as for any
+confirmed step (it is not a fast-path result); matching on a part of a label or a
+synonym; `check` and `uncheck` (no state);
 asking the person which of two when ambiguous (the numbered ring, a separate item);
 settings pages and switches of FRIDAY itself by name; apps with no accessibility
 tree (nothing to read, so the model path); a Windows run on a real host (CI only).

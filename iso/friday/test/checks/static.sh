@@ -2408,6 +2408,16 @@ contains "friday-ctl find and launch check the switch" "$(cat "$REPO_ROOT/servic
 contains "find-launch is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("find-launch",'
 if grep -q '^find-launch ' "$REPO_ROOT/docs/parity-declared.txt"; then fail "find-launch is declared a Windows gap"; else pass "find-launch is on both sides (no declared gap)"; fi
 
+echo "the exact-label fast path (switch exact-label-fast-path)"
+LFP="$REPO_ROOT/services/mobile/src/label_fast_path.rs"
+LFA="$REPO_ROOT/services/goal-execution/src/label_ask.rs"
+if grep -qE 'friday_actions::|cfg\(target_os|Command::new|std::process|tokio::process' "$LFP" "$LFA"; then fail "label_fast_path.rs or label_ask.rs has Linux-only code or starts a process (they also build on Windows)"; else pass "the label match and grammar are platform-neutral and start no process"; fi
+contains "the loop reads the switch" "$(cat "$DTL")" 'crate::label_fast_path::FEATURE'
+contains "the switch is named once, in the module" "$(cat "$LFP")" 'pub const FEATURE: &str = "exact-label-fast-path";'
+contains "a hit is clicked through the loop's own ui_click, not a second path" "$(cat "$DTL")" '"action": "ui_click"'
+contains "exact-label-fast-path is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("exact-label-fast-path",'
+if grep -q '^exact-label-fast-path ' "$REPO_ROOT/docs/parity-declared.txt"; then fail "exact-label-fast-path is declared a Windows gap"; else pass "exact-label-fast-path is on both sides (no declared gap)"; fi
+
 echo "hardware pass"
 HPR="$(sed -n '/^friday_report()/,/^}/p' "$REPO_ROOT/packaging/linux/friday")"
 HPS="$(sed -n '/section "Hardware (counts and versions only)"/,/section "Doctor"/p' <<<"$HPR")"
