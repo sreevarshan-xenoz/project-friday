@@ -23,6 +23,14 @@ DAEMON_BIN="$BIN/friday-linux-daemon"; CTL_BIN="$BIN/friday-ctl"
 PY=$(command -v python3)
 
 W=$(mktemp -d)
+# Nothing may leave the machine from a test: the daemon's AI route through a coding-agent CLI
+# is off, and every such CLI on PATH is a shim that records the call and fails.
+mkdir -p "$W/nobin"
+for agent in opencode agy codex kiro-cli kilo cline claude gemini; do
+  printf '#!/bin/sh\necho "%s $*" >>"%s/agent-calls"\nexit 1\n' "$agent" "$W" >"$W/nobin/$agent"
+  chmod +x "$W/nobin/$agent"
+done
+FL_NOBIN="$W/nobin"
 FAKE="" FAKE2="" DAEMON="" DAEMON2=""
 cleanup() { kill $DAEMON $DAEMON2 $FAKE $FAKE2 2>/dev/null || true; wait 2>/dev/null || true; rm -rf "$W"; }
 trap cleanup EXIT
@@ -98,7 +106,7 @@ start_fake "$W/model-priv.log" "$W/port2"; FAKE2=$FAKE_PID; PORT2=$(cat "$W/port
 # and the shims only; no real UI engine (agent-desktop is not on this PATH).
 base_env() { # <state-dir> <port>
   echo env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY -u all_proxy
-  echo "PATH=$W/bin:/usr/bin:/bin" "FL_W=$W" "HOME=$W/home" "XDG_CONFIG_HOME=$W/config"
+  echo "PATH=$W/bin:$FL_NOBIN:/usr/bin:/bin" "FL_W=$W" "HOME=$W/home" "XDG_CONFIG_HOME=$W/config"
   echo "XDG_DATA_HOME=$W/data" "XDG_DATA_DIRS=$W/share" "XDG_STATE_HOME=$1/xdg-state"
   echo "HYPRLAND_INSTANCE_SIGNATURE=e2e" "FRIDAY_UI_ENGINE=agent-desktop" "FRIDAY_OPENCODE_CLI=off"
   echo "FRIDAY_STATE_FILE=$1/state.json" "FRIDAY_MEMORY_DIR=$1/memory" "FRIDAY_LISTEN=127.0.0.1:0"
@@ -210,6 +218,7 @@ rows=$("${E1[@]}" "$CTL_BIN" find firefox 2>&1)
 [[ "$rows" == *'"label":"firefox"'* && "$rows" != *"My Bank"* ]] && pass "with private mode in friday.env the terminal shows the app only" || fail "private find from a terminal: $rows"
 rm -f "$W/config/friday/friday.env"
 
+[[ ! -s "$W/agent-calls" ]] && pass "no coding-agent CLI (opencode, agy, codex...) was started" || fail "a coding-agent CLI was started: $(head -3 "$W/agent-calls")"
 if grep -qi "panicked" "$W/daemon.log" "$W/daemon-priv.log"; then fail "a daemon panicked"; else pass "no daemon panicked"; fi
 echo
 (( fails == 0 )) && echo "find and launch ok" || { echo "$fails problem(s)"; exit 1; }
