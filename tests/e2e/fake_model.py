@@ -15,6 +15,8 @@ LLAMACPP_BASE_URL=http://127.0.0.1:<port>/v1). It answers deterministically:
     gets one scripted action chosen by the request (the volume, the music,
     what is playing, the brightness, the virtual desktops, else listing the
     windows), and then says it is done,
+  - a desktop control request holding "findlaunch-e2e" (tests/e2e/find-launch.sh)
+    gets `find`, then `launch` with the key it was given (or a wrong key),
   - a desktop control request holding "stale-e2e" (the stale-plan guard's test)
     gets a click on Save in the fixture window, then "done"; with
     FAKE_MODEL_HOLD=<file> the click is answered only while that file exists,
@@ -61,6 +63,34 @@ def wait_for_gate() -> None:
         time.sleep(0.05)
 
 
+def find_launch_reply(prompt: str, request: str) -> str:
+    """The find/launch e2e (tests/e2e/find-launch.sh): `find`, then `launch`
+    with the key the first row gave, as a small model should; or a wrong key,
+    or the keys of entries that must never be rows."""
+    steps = prompt.split("Steps so far:", 1)[1]
+
+    def step(action: str, **params: str) -> str:
+        return json.dumps({"action": action, "params": params})
+
+    if "wrongkey" in request:
+        return '{"done": "Finished."}' if "launch" in steps else step("launch", key="brave")
+    if "shutkey" in request:
+        if "2. launch" in steps:
+            return '{"done": "Finished."}'
+        return step("launch", key="app:uninstall-brave" if "1. launch" in steps else "app:shutdown")
+    if "(none yet)" in steps:
+        query = "brave browser"
+        if "shut" in request:
+            query = "shut down"
+        elif "window" in request:
+            query = "firefox"
+        return step("find", query=query)
+    if "2. " in steps or "shut" in request:
+        return '{"done": "Finished."}'
+    key = re.search(r'"key":"((?:app|win):[^"]+)"', steps)
+    return step("launch", key=key.group(1)) if key else '{"done": "Nothing found."}'
+
+
 def reply_for(prompt: str, images: list[str] | None = None) -> str:
     """The model's reply: no evidence for the investigation; for the answer
     step, an echo of the user's request (the line after "Request:"), so a test
@@ -78,6 +108,8 @@ def reply_for(prompt: str, images: list[str] | None = None) -> str:
         return '{"id": "NONE", "reason": ""}'
     if "You control the person's" in prompt:
         request = prompt.split("The person's request:", 1)[1].splitlines()[0].lower()
+        if "findlaunch-e2e" in request:
+            return find_launch_reply(prompt, request)
         if "stale-e2e" in request:
             # The stale-plan guard's e2e (tests/e2e/fixture-linux.sh): click Save
             # in the fixture, but only once the test lets the first answer go.
