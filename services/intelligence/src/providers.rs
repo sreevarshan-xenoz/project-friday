@@ -21,7 +21,7 @@ use crate::secrets::SecretsVault;
 /// [`crate::secrets::SecretsVault::seed_from_env`] to register production
 /// keys into the vault (so the egress gate can scan for them and nothing
 /// auto-prints them). Mirrors the provider-qual environment matrix.
-pub const PROVIDER_ENV_VARS: [(&str, &str); 21] = [
+pub const PROVIDER_ENV_VARS: [(&str, &str); 22] = [
     ("OMNIROUTE_API_KEY", "omniroute"),
     ("OPENROUTER_API_KEY", "openrouter"),
     ("GROQ_API_KEY", "groq"),
@@ -42,6 +42,7 @@ pub const PROVIDER_ENV_VARS: [(&str, &str); 21] = [
     ("AXFORGE_API_KEY", "axforge"),
     ("EMPERO_API_KEY", "empero"),
     ("FREEINFERENCE_API_KEY", "freeinference"),
+    ("FREEAI_API_KEY", "freeai"),
     ("CUSTOM_API_KEY", "custom"),
 ];
 
@@ -317,7 +318,7 @@ fn public_tier_gate_open() -> bool {
 }
 
 /// The public free tiers a person may turn on (`friday free-tiers`).
-pub const PUBLIC_TIER_PROVIDERS: [&str; 10] = [
+pub const PUBLIC_TIER_PROVIDERS: [&str; 11] = [
     "openrouter",
     "groq",
     "cerebras",
@@ -327,6 +328,7 @@ pub const PUBLIC_TIER_PROVIDERS: [&str; 10] = [
     "nvidia-nim",
     "apisfreellm",
     "freeinference",
+    "freeai",
     "custom",
 ];
 
@@ -368,6 +370,32 @@ fn register_listed_keyless(fabric: &mut InferenceFabric) {
 /// only ever a public tier: registered when listed (`friday free-tiers on
 /// freeinference`), the key is set and the `free-tiers` switch is on.
 pub const FREEINFERENCE_BASE_URL: &str = "https://freeinference.org/v1";
+
+/// FreeAI (freeai.com): an ad-supported free OpenAI-compatible gateway that
+/// routes each request to whichever free provider answers. Some of those may
+/// train on prompts, some are flagged "terms: caution" in its catalogue, and
+/// FreeAI keeps chats until they are deleted. The person's own token
+/// (`FREEAI_API_KEY`, from their FreeAI account) is the only key; FRIDAY only
+/// ever calls this base URL, never FreeAI's website or its ad tags. A public
+/// tier with the guard always on: registered when listed (`friday free-tiers
+/// on freeai`), the token is set and the `free-tiers` switch is on.
+pub const FREEAI_BASE_URL: &str = "https://www.freeai.com/api/v1";
+
+/// The model FreeAI is asked for unless `FREEAI_MODEL` names another one.
+pub const FREEAI_DEFAULT_MODEL: &str = "auto/coding:free";
+
+fn freeai_model() -> String {
+    std::env::var("FREEAI_MODEL")
+        .ok()
+        .map(|m| m.trim().to_string())
+        .filter(|m| {
+            !m.is_empty()
+                && m.len() <= 80
+                && m.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._:/-".contains(c))
+        })
+        .unwrap_or_else(|| FREEAI_DEFAULT_MODEL.to_string())
+}
 
 /// A service the person chose and typed in themselves: any OpenAI-compatible
 /// endpoint (`friday setup-ai --keep-others custom`; a "directory" model, a
@@ -474,6 +502,43 @@ fn register_listed_freeinference(fabric: &mut InferenceFabric) {
             tier: None,
         });
     }
+}
+
+fn register_listed_freeai(fabric: &mut InferenceFabric) {
+    register_listed_freeai_at(fabric, FREEAI_BASE_URL);
+}
+
+/// Register FreeAI when it is listed as a public tier and its token is set:
+/// one model, `auto/coding:free` unless `FREEAI_MODEL` says otherwise.
+fn register_listed_freeai_at(fabric: &mut InferenceFabric, base_url: &str) {
+    if !fabric.public.contains("freeai")
+        || fabric.public_off.contains("freeai")
+        || !feature_on("free-tiers")
+    {
+        return;
+    }
+    let Ok(key) = std::env::var("FREEAI_API_KEY") else {
+        return;
+    };
+    if key.trim().is_empty() {
+        return;
+    }
+    fabric.register_provider(Box::new(OpenAiProvider {
+        name: "freeai".to_string(),
+        base_url: base_url.to_string(),
+        api_key: key.trim().to_string(),
+    }));
+    let id = freeai_model();
+    fabric.register_model(ModelInfo {
+        family: format!("freeai-{id}"),
+        id,
+        provider: "freeai".to_string(),
+        latency_ms: 4_000,
+        reliability: 0.7,
+        capabilities: vec![],
+        max_context: 128_000,
+        tier: None,
+    });
 }
 
 /// The public free tiers the person listed, from `public-providers` in
@@ -851,6 +916,15 @@ async fn http_status_error(provider: &str, res: reqwest::Response) -> String {
     let status = res.status();
     let retry_after = extract_retry_after_header(res.headers());
     let err_body = res.text().await.unwrap_or_default();
+    // FreeAI's free limit (429) or its spent allowance (402): say so in plain
+    // words, keeping the status for the failover and cool-down rules.
+    let err_body = if provider == "freeai" && matches!(status.as_u16(), 402 | 429) {
+        format!(
+            "FreeAI's free limit is reached for now, so FRIDAY tries the next provider. {err_body}"
+        )
+    } else {
+        err_body
+    };
     match retry_after {
         Some(secs) => format!(
             "Provider {provider} returned error status {status} (Retry-After: {secs}s): {err_body}"
@@ -862,6 +936,7 @@ async fn http_status_error(provider: &str, res: reqwest::Response) -> String {
 fn is_quota_or_account_error(err: &str) -> bool {
     let e = err.to_lowercase();
     has_http_status(&e, "429")
+        || has_http_status(&e, "402")
         || has_http_status(&e, "403")
         || e.contains("freeusagelimit")
         || e.contains("free_allowance_used")
@@ -2332,8 +2407,10 @@ impl InferenceFabric {
     /// `free-tiers-everywhere` on (the default) they serve every ask like any
     /// other provider (private mode still keeps everything local); switched
     /// off, the guard: only an ask that opened the gate. A typed-in endpoint
-    /// (`custom`) and apisfreellm.com always have the guard, whatever the
-    /// switch says: nobody vouches for them, so it never sees a screen, a selection or memory.
+    /// (`custom`), apisfreellm.com and FreeAI always have the guard, whatever
+    /// the switch says: nobody vouches for them (FreeAI routes to free
+    /// providers that may train on prompts), so they never see a screen, a
+    /// selection or memory.
     fn fenced(&self, provider: &str) -> bool {
         self.public.contains(provider)
             && public_tier_shut(
@@ -2341,6 +2418,7 @@ impl InferenceFabric {
                 feature_on("free-tiers"),
                 provider == "custom"
                     || provider == "apisfreellm"
+                    || provider == "freeai"
                     || !feature_on("free-tiers-everywhere"),
                 public_tier_gate_open(),
             )
@@ -3750,6 +3828,7 @@ impl InferenceFabric {
         // A keyless public tier the person listed (LAI-6).
         register_listed_keyless(&mut fabric);
         register_listed_freeinference(&mut fabric);
+        register_listed_freeai(&mut fabric);
         register_listed_custom(&mut fabric);
 
         // GitHub Copilot account-auth provider — the subscription seam. Opt-in
@@ -4394,6 +4473,7 @@ fn is_free_provider(name: &str) -> bool {
             | "ovh"
             | "apisfreellm"
             | "freeinference"
+            | "freeai"
             | "custom"
     )
 }
@@ -5392,6 +5472,7 @@ pub fn classify_failure_reason(err: &str) -> &'static str {
     if lower.contains("timed out") || lower.contains("timeout") {
         "timeout"
     } else if lower.contains("429")
+        || has_http_status(&lower, "402")
         || lower.contains("rate limit")
         || lower.contains("quota")
         || lower.contains("free_allowance_used")
@@ -11559,6 +11640,338 @@ mod tests {
         cb.record_error("Provider x returned error status 403 Forbidden");
         assert!(cb.allow_request(), "old behavior needs 3 failures for 403");
         let _ = std::fs::remove_file(&fabric.egress_log_path);
+    }
+
+    /// FreeAI is registered only when listed, on and given a token; the model
+    /// is `auto/coding:free` unless `FREEAI_MODEL` names a sane other one; it
+    /// never counts as the person's own model and is a free provider.
+    #[test]
+    fn freeai_is_registered_only_when_listed_with_a_token() {
+        let _features = features_off_for_test(None);
+        let _g = [EnvVarGuard("FREEAI_API_KEY"), EnvVarGuard("FREEAI_MODEL")];
+        std::env::remove_var("FREEAI_API_KEY");
+        std::env::remove_var("FREEAI_MODEL");
+        let mut fabric = InferenceFabric::new();
+        register_listed_freeai(&mut fabric);
+        assert!(
+            !fabric.providers.contains_key("freeai"),
+            "not listed: off by default"
+        );
+        fabric.public.insert("freeai".to_string());
+        register_listed_freeai(&mut fabric);
+        assert!(!fabric.providers.contains_key("freeai"), "no token");
+        std::env::set_var("FREEAI_API_KEY", "   ");
+        register_listed_freeai(&mut fabric);
+        assert!(!fabric.providers.contains_key("freeai"), "blank token");
+        std::env::set_var("FREEAI_API_KEY", "fa-example-token-123");
+        fabric.public_off.insert("freeai".to_string());
+        register_listed_freeai(&mut fabric);
+        assert!(!fabric.providers.contains_key("freeai"), "turned off");
+        fabric.public_off.clear();
+        register_listed_freeai(&mut fabric);
+        assert!(fabric.providers.contains_key("freeai"));
+        let ids: Vec<_> = fabric
+            .models
+            .iter()
+            .filter(|m| m.provider == "freeai")
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(ids, ["auto/coding:free"], "the default model");
+        assert!(!fabric.automatic.contains("freeai"));
+        assert!(is_free_provider("freeai"));
+        assert!(PUBLIC_TIER_PROVIDERS.contains(&"freeai"));
+        assert!(
+            fabric.user_providers().is_empty(),
+            "a public tier is not the user's own"
+        );
+
+        // The model is editable; an odd one falls back to the default.
+        std::env::set_var("FREEAI_MODEL", " vendor/some-model:free ");
+        let mut f = InferenceFabric::new();
+        f.public.insert("freeai".to_string());
+        register_listed_freeai(&mut f);
+        assert!(f.models.iter().any(|m| m.id == "vendor/some-model:free"));
+        std::env::set_var("FREEAI_MODEL", "bad model!");
+        assert_eq!(freeai_model(), FREEAI_DEFAULT_MODEL);
+
+        // The free-tiers switch off keeps it out.
+        drop(_features);
+        let _off = features_off_for_test(Some("free-tiers"));
+        let mut g = InferenceFabric::new();
+        g.public.insert("freeai".to_string());
+        register_listed_freeai(&mut g);
+        assert!(!g.providers.contains_key("freeai"), "free-tiers off");
+    }
+
+    /// FreeAI always has the guard: even with `free-tiers-everywhere` on (the
+    /// default) a screen ask, a selection or anything that did not open the
+    /// typed-question gate never reaches it; private mode never does either.
+    #[tokio::test]
+    async fn freeai_never_serves_an_ask_that_did_not_open_the_typed_gate() {
+        let _features = features_off_for_test(None);
+        let _g = [EnvVarGuard("FREEAI_API_KEY"), EnvVarGuard("FREEAI_MODEL")];
+        std::env::set_var("FREEAI_API_KEY", "fa-example-token-123");
+        std::env::remove_var("FREEAI_MODEL");
+        let mut fabric = budget_fabric();
+        fabric.public.insert("freeai".to_string());
+        register_listed_freeai(&mut fabric);
+        assert!(
+            fabric.fenced("freeai"),
+            "gate closed, guard switch on by default"
+        );
+        let picks = |f: &InferenceFabric| -> Vec<String> {
+            f.select_for(&RequestRequirements::default())
+                .into_iter()
+                .map(|(m, _)| m.provider)
+                .collect()
+        };
+        // No gate scope at all (a screen ask, a helper, a spawned task).
+        assert!(!picks(&fabric).contains(&"freeai".to_string()));
+        // A gate that stayed closed (anything but a plain typed question).
+        let closed = public_tier_gate(async { picks(&fabric) }).await;
+        assert!(!closed.contains(&"freeai".to_string()));
+        // A task spawned from an opened gate does not carry it.
+        let shared = Arc::new(fabric);
+        let f2 = shared.clone();
+        let spawned = public_tier_gate(async move {
+            open_public_tier_gate();
+            tokio::spawn(async move { picks(&f2) }).await.unwrap()
+        })
+        .await;
+        assert!(!spawned.contains(&"freeai".to_string()));
+        // A plain typed question opened it: now it is a candidate.
+        let picks = |f: &InferenceFabric| -> Vec<String> {
+            f.select_for(&RequestRequirements::default())
+                .into_iter()
+                .map(|(m, _)| m.provider)
+                .collect()
+        };
+        let open = public_tier_gate(async {
+            open_public_tier_gate();
+            picks(&shared)
+        })
+        .await;
+        assert!(open.contains(&"freeai".to_string()));
+        // Private mode: nothing but a local model, even from an opened gate.
+        let mut private = budget_fabric();
+        private.public.insert("freeai".to_string());
+        register_listed_freeai(&mut private);
+        private.set_private_mode(true);
+        let in_private = public_tier_gate(async {
+            open_public_tier_gate();
+            private.select_for(&RequestRequirements::default())
+        })
+        .await;
+        assert!(
+            in_private
+                .iter()
+                .all(|(m, _)| m.capabilities.contains(&ModelCapability::Local)),
+            "private mode keeps FreeAI out"
+        );
+    }
+
+    /// A local stand-in for FreeAI's API: answers each connection with the
+    /// next canned `(status line, body)` and records the whole request.
+    async fn serve_capture(
+        replies: Vec<(&'static str, &'static str)>,
+    ) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            for (status, body) in replies {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut req = Vec::new();
+                let mut buf = [0u8; 8192];
+                loop {
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&req).to_string();
+                    if let Some(head) = text.find("\r\n\r\n") {
+                        let len = text[..head]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if req.len() >= head + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                log.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&req).to_string());
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(reply.as_bytes()).await;
+            }
+        });
+        (format!("http://{addr}/api/v1"), seen)
+    }
+
+    const FREEAI_TEST_TOKEN: &str = "fa-test-token-0123456789";
+    const FREEAI_OK: &str = r#"{"choices":[{"message":{"content":"from freeai"}}]}"#;
+
+    /// A fabric with FreeAI listed (talking to `base`) and one free fallback.
+    fn freeai_fabric(base: &str) -> InferenceFabric {
+        let mut fabric = InferenceFabric::new();
+        fabric.default_mode = RoutingMode::Free;
+        fabric.egress_log_path =
+            std::env::temp_dir().join(format!("friday-freeai-{}.jsonl", uuid::Uuid::new_v4()));
+        fabric.public.insert("freeai".to_string());
+        register_listed_freeai_at(&mut fabric, base);
+        fabric.register_provider(Box::new(ScriptedProvider {
+            name: "opengateway",
+            fail: false,
+        }));
+        let mut fallback = mi("vend/beta:free", "opengateway", 9_000, &[]);
+        fallback.reliability = 0.7;
+        fabric.register_model(fallback);
+        fabric
+    }
+
+    /// A typed ask goes to `/api/v1/chat/completions` with the person's token
+    /// and the chosen model; the sent-log has the call and never the token.
+    #[tokio::test]
+    async fn a_typed_ask_reaches_freeai_with_the_token_and_the_sent_log_keeps_it_out() {
+        let _features = features_off_for_test(None);
+        let _g = [EnvVarGuard("FREEAI_API_KEY"), EnvVarGuard("FREEAI_MODEL")];
+        std::env::set_var("FREEAI_API_KEY", FREEAI_TEST_TOKEN);
+        std::env::remove_var("FREEAI_MODEL");
+        let (base, seen) = serve_capture(vec![("200 OK", FREEAI_OK)]).await;
+        let fabric = freeai_fabric(&base);
+        let answer = public_tier_gate(async {
+            open_public_tier_gate();
+            fabric.complete("what is a mutex?").await
+        })
+        .await
+        .unwrap();
+        assert_eq!(answer, "from freeai");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(
+            seen[0].starts_with("POST /api/v1/chat/completions "),
+            "{}",
+            seen[0].lines().next().unwrap_or_default()
+        );
+        assert!(seen[0]
+            .to_lowercase()
+            .contains(&format!("authorization: bearer {FREEAI_TEST_TOKEN}")));
+        assert!(seen[0].contains(r#""model":"auto/coding:free""#));
+        let sent = std::fs::read_to_string(&fabric.egress_log_path).unwrap();
+        assert!(sent.contains(r#""provider":"freeai""#), "{sent}");
+        assert!(
+            !sent.contains(FREEAI_TEST_TOKEN),
+            "the token is in the sent-log"
+        );
+        assert!(
+            !format!("{:?}", fabric.last_decision()).contains(FREEAI_TEST_TOKEN),
+            "the token is in the routing decision"
+        );
+        let _ = std::fs::remove_file(&fabric.egress_log_path);
+    }
+
+    /// Off by default (not listed, or no token), a screen/selection ask (the
+    /// gate stays closed) and private mode send nothing to FreeAI.
+    #[tokio::test]
+    async fn nothing_reaches_freeai_unless_it_is_on_and_the_ask_is_a_typed_one() {
+        let _features = features_off_for_test(None);
+        let _g = [EnvVarGuard("FREEAI_API_KEY"), EnvVarGuard("FREEAI_MODEL")];
+        std::env::set_var("FREEAI_API_KEY", FREEAI_TEST_TOKEN);
+        let (base, seen) = serve_capture(vec![("200 OK", FREEAI_OK); 4]).await;
+
+        // Not listed: the person never turned it on.
+        let mut unlisted = freeai_fabric(&base);
+        unlisted.public.clear();
+        unlisted.providers.remove("freeai");
+        unlisted.models.retain(|m| m.provider != "freeai");
+        let a = public_tier_gate(async {
+            open_public_tier_gate();
+            unlisted.complete("hi").await
+        })
+        .await
+        .unwrap();
+        assert_eq!(a, "ok", "the fallback answered");
+
+        // Listed, but the ask is a screen or selection ask: the gate stays closed.
+        let fabric = freeai_fabric(&base);
+        let screen = public_tier_gate(async { fabric.complete("what is on my screen?").await })
+            .await
+            .unwrap();
+        assert_eq!(screen, "ok");
+        let outside = fabric
+            .complete("a helper call outside any gate")
+            .await
+            .unwrap();
+        assert_eq!(outside, "ok");
+
+        // Private mode: no cloud model at all, FreeAI included.
+        let mut private = freeai_fabric(&base);
+        private.set_private_mode(true);
+        let denied = public_tier_gate(async {
+            open_public_tier_gate();
+            private.complete("hi").await
+        })
+        .await;
+        assert!(denied.is_err(), "private mode with no local model refuses");
+        assert!(seen.lock().unwrap().is_empty(), "FreeAI received a request");
+        for f in [&unlisted, &fabric, &private] {
+            let _ = std::fs::remove_file(&f.egress_log_path);
+        }
+    }
+
+    /// HTTP 429 and 402 from FreeAI fall through to the next provider, and the
+    /// failure says in plain words what happened.
+    #[tokio::test]
+    async fn a_freeai_limit_falls_through_to_the_next_provider_with_a_plain_sentence() {
+        let _features = features_off_for_test(None);
+        let _g = [EnvVarGuard("FREEAI_API_KEY"), EnvVarGuard("FREEAI_MODEL")];
+        std::env::set_var("FREEAI_API_KEY", FREEAI_TEST_TOKEN);
+        for status in ["429 Too Many Requests", "402 Payment Required"] {
+            let (base, seen) = serve_capture(vec![(status, r#"{"error":"slow down"}"#)]).await;
+            let fabric = freeai_fabric(&base);
+            let answer = public_tier_gate(async {
+                open_public_tier_gate();
+                fabric.complete("hi").await
+            })
+            .await
+            .unwrap();
+            assert_eq!(answer, "ok", "{status}: the next provider answered");
+            assert_eq!(
+                seen.lock().unwrap().len(),
+                1,
+                "{status}: FreeAI was tried first"
+            );
+            let d = fabric.last_decision().expect("decision recorded");
+            assert_eq!(d.failures.len(), 1);
+            assert_eq!(d.failures[0].provider, "freeai");
+            assert!(
+                d.failures[0]
+                    .error
+                    .contains("FreeAI's free limit is reached"),
+                "{}",
+                d.failures[0].error
+            );
+            assert!(is_quota_or_account_error(&d.failures[0].error));
+            assert_eq!(classify_failure_reason(&d.failures[0].error), "rate_limit");
+            assert_eq!(
+                d.served,
+                Some(("opengateway".to_string(), "vend/beta:free".to_string()))
+            );
+            let _ = std::fs::remove_file(&fabric.egress_log_path);
+        }
     }
 }
 
