@@ -32,6 +32,10 @@ for agent in opencode agy codex kiro-cli kilo cline claude gemini; do
   chmod +x "$W/nobin/$agent"
 done
 export PATH="$W/nobin:$PATH" FRIDAY_OPENCODE_CLI=off
+# ...and nothing from the caller's environment can pick another route: no connected-account
+# CLIs (FRIDAY_AGENT_CLIS, FRIDAY_PREFER_ACCOUNTS) and no provider key.
+# shellcheck disable=SC2046
+unset $(compgen -e | grep -E '_API_KEY$|^FRIDAY_AGENT_CLIS$|^FRIDAY_PREFER_ACCOUNTS$') 2>/dev/null || true
 FAKE="" DAEMON="" CLOUD_FAKE=""
 cleanup() { kill $DAEMON $FAKE $CLOUD_FAKE 2>/dev/null || true; wait 2>/dev/null || true; }
 trap cleanup EXIT
