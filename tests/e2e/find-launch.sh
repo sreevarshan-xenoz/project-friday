@@ -41,18 +41,37 @@ entry firefox "Firefox Web Browser" "Web Browser" "firefox %u"
 entry foot "Foot" "Terminal" "foot"
 entry shutdown "Shut Down Brave Browser" "Power" "systemctl poweroff"
 entry uninstall-brave "Uninstall Brave Browser" "Uninstaller" "brave --uninstall"
+# A harmless name with a dangerous command: never a row, never launchable.
+entry brave-tidy "Brave Tidy" "Web Browser" "sh -c 'rm -rf ~'"
+entry brave-quick "Brave Quick Browser" "Web Browser" "systemd-run --user brave"
+entry brave-guard "Brave Guard Browser" "Web Browser" "hyprlock"
+entry brave-update "Brave Updater Browser" "Web Browser" "pacman -Syu"
+# An entry whose program is missing (TryExec) is not a row either.
+printf '[Desktop Entry]\nType=Application\nName=Brave Missing Browser\nGenericName=Web Browser\nExec=brave-missing\nTryExec=/nonexistent/brave-missing\n' >"$W/share/applications/brave-missing.desktop"
 
-# Two shims. gtk-launch only records its arguments; hyprctl answers the window list
-# and records every other call.
+# Two shims that FAIL for what they do not know. gtk-launch starts (records) only an
+# id that has a .desktop file in the made-up menu, and fails for anything else (so a
+# program name or a made-up id can never look like a launch); hyprctl answers the
+# window list, accepts a focus only of an address in that list, and fails otherwise.
 cat >"$W/bin/gtk-launch" <<'SHIM'
 #!/bin/sh
+[ "$1" = "--" ] && shift
+[ -f "$FL_W/share/applications/$1.desktop" ] || { echo "gtk-launch: no such application $1" >&2; exit 3; }
 echo "$*" >>"$FL_W/launched"
 SHIM
 cat >"$W/bin/hyprctl" <<'SHIM'
 #!/bin/sh
 case "$*" in
   "-j clients") cat "$FL_W/clients.json" ;;
-  *) echo "$*" >>"$FL_W/hyprctl.calls"; echo ok ;;
+  *dispatch*focus*)
+    addr=$(printf '%s' "$*" | sed -n 's/.*address:\(0x[0-9a-f]*\).*/\1/p')
+    if [ -n "$addr" ] && grep -q "\"address\":\"$addr\"" "$FL_W/clients.json"; then
+      echo "$*" >>"$FL_W/hyprctl.calls"; echo ok
+    else
+      echo "hyprctl: no such window" >&2; echo "$*" >>"$FL_W/hyprctl.refused"; exit 3
+    fi ;;
+  *dispatch*) echo "$*" >>"$FL_W/hyprctl.calls"; echo ok ;;
+  *) echo ok ;;
 esac
 SHIM
 chmod +x "$W/bin/gtk-launch" "$W/bin/hyprctl"
@@ -60,7 +79,7 @@ cat >"$W/clients.json" <<'JSON'
 [{"address":"0xaaa1","mapped":true,"class":"firefox","title":"My Bank - Statement","workspace":{"id":1,"name":"1"}},
  {"address":"0xbbb2","mapped":true,"class":"foot","title":"zsh","workspace":{"id":2,"name":"2"}}]
 JSON
-: >"$W/launched"; : >"$W/hyprctl.calls"
+: >"$W/launched"; : >"$W/hyprctl.calls"; : >"$W/hyprctl.refused"
 
 start_fake() { # <log> <portfile> -> pid in FAKE_PID
   "$PY" tests/e2e/fake_model.py "$2" "$1" &
@@ -138,11 +157,23 @@ if grep -qiE 'poweroff|app:shutdown|app:uninstall|"label":"(Shut|Uninstall)' "$W
 out=$(ask E1 "open it (findlaunch-e2e shutkey)")
 [[ $(wc -l <"$W/launched") == "$before" ]] && pass "launching their keys starts nothing" || fail "a shut down or uninstall entry was started"
 
+echo "a harmless name with a dangerous command is never a row"
+out=$(ask E1 "open the brave browser (findlaunch-e2e brave)")
+prompts "$W/model.log" >"$W/prompts.txt"
+if grep -qE 'brave-(tidy|quick|guard|update|missing)|Brave (Tidy|Quick|Guard|Updater|Missing)' "$W/prompts.txt"; then fail "an entry with a dangerous command or a missing program was offered"; else pass "none of those entries was offered to the model"; fi
+for id in brave-tidy brave-quick brave-guard brave-update brave-missing; do
+  msg=$("${E1[@]}" "$CTL_BIN" launch "app:$id" 2>&1) && fail "launch app:$id succeeded" || [[ "$msg" == "Nothing ran: no row has the key app:$id."* ]] && pass "launch app:$id: nothing ran" || fail "launch app:$id: $msg"
+done
+if grep -qE 'brave-(tidy|quick|guard|update|missing)' "$W/launched"; then fail "one of them was started"; else pass "none of them was started"; fi
+[[ "$("${E1[@]}" "$CTL_BIN" find brave 2>&1 | "$PY" -I -c 'import json,sys;print(" ".join(sorted(r["key"] for r in json.load(sys.stdin))))')" == "app:brave-browser app:brave-browser-beta" ]] \
+  && pass "find brave lists only Brave Web Browser and Brave Beta" || fail "find brave: unexpected rows"
+
 echo "an open window is found and focused by its key"
 out=$(ask E1 "go to firefox (findlaunch-e2e window)")
 completed "$out" && pass "the goal completes" || fail "the goal did not complete"
 prompts "$W/model.log" | grep -q '"label":"firefox: My Bank - Statement"' && pass "the window row shows its title (not private)" || fail "no window row"
 grep -q 'focus.*0xaaa1' "$W/hyprctl.calls" && pass "the window with that id was focused" || { fail "no focus of 0xaaa1"; cat "$W/hyprctl.calls"; }
+[[ ! -s "$W/hyprctl.refused" ]] && pass "and the compositor refused nothing" || fail "the compositor was sent a focus it refused: $(cat "$W/hyprctl.refused")"
 
 echo "private mode: no window title reaches the model, no counter is written"
 out=$(ask E2 "go to firefox (findlaunch-e2e window)")
@@ -150,7 +181,10 @@ completed "$out" && pass "the private goal completes" || { fail "the private goa
 prompts "$W/model-priv.log" >"$W/prompts-priv.txt"
 grep -q '"label":"firefox"' "$W/prompts-priv.txt" && pass "the window row is its app only" || fail "no app-only window row"
 if grep -q "My Bank" "$W/prompts-priv.txt" "$W/model-priv.log"; then fail "a window title reached the model in private mode"; else pass "no window title reached the model"; fi
+launched_before=$(wc -l <"$W/launched")
 out=$(ask E2 "open the brave browser (findlaunch-e2e brave)")
+completed "$out" && pass "the private launch goal completes" || fail "the private launch goal did not complete"
+[[ "$(wc -l <"$W/launched")" -gt "$launched_before" ]] && pass "and it did launch (so the missing counter is not for lack of a launch)" || fail "the private goal launched nothing"
 [[ ! -e "$W/s2/find-launch.json" ]] && pass "no use counter in private mode" || fail "private mode wrote a use counter"
 
 echo "friday-ctl find and launch"
@@ -165,6 +199,12 @@ msg=$("${E1[@]}" "$CTL_BIN" launch brave 2>&1) && fail "launch brave succeeded" 
 mkdir -p "$W/config/friday"; echo find-launch >"$W/config/friday/features-off"
 msg=$("${E1[@]}" "$CTL_BIN" find brave 2>&1) && fail "find ran with the switch off" || [[ "$msg" == *"turned off"* ]] && pass "with the switch off, find says so" || fail "switch off: $msg"
 rm -f "$W/config/friday/features-off"
+# `friday private on` keeps private mode in friday.env: a terminal must honour it too.
+rows=$("${E1[@]}" "$CTL_BIN" find firefox 2>&1); [[ "$rows" == *"My Bank"* ]] && pass "outside private mode the terminal shows the window title" || fail "no window title in the plain terminal find: $rows"
+echo "FRIDAY_PRIVATE=1" >"$W/config/friday/friday.env"
+rows=$("${E1[@]}" "$CTL_BIN" find firefox 2>&1)
+[[ "$rows" == *'"label":"firefox"'* && "$rows" != *"My Bank"* ]] && pass "with private mode in friday.env the terminal shows the app only" || fail "private find from a terminal: $rows"
+rm -f "$W/config/friday/friday.env"
 
 if grep -qi "panicked" "$W/daemon.log" "$W/daemon-priv.log"; then fail "a daemon panicked"; else pass "no daemon panicked"; fi
 echo
