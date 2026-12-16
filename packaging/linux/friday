@@ -2067,6 +2067,7 @@ friday_doctor() {
     AXFORGE_API_KEY)    api_host=api.axforge.ai ;;
     EMPERO_API_KEY)     api_host=api.empero.org ;;
     FREEINFERENCE_API_KEY) api_host=freeinference.org ;;
+    FREEAI_API_KEY)     api_host=www.freeai.com/api/v1 ;;
     *)                  api_host=opencode.ai ;;
   esac
   if curl -sS -o /dev/null --max-time 6 "https://$api_host/" 2>/dev/null; then
@@ -2444,18 +2445,30 @@ friday_report() {
 friday_setup_ai() {
   # --keep-others: keep the other providers' keys (FRIDAY can fall back to
   # them); --only: this provider's key is the only one. Asked when unset.
-  local keep="" key="" var="" vision=false choice custom_url="" custom_models=""
+  local keep="" key="" var="" vision=false choice custom_url="" custom_models="" yes=false freeai_model=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --keep-others) keep=true; shift ;;
       --only) keep=false; shift ;;
+      --yes) yes=true; shift ;;
       *) break ;;
     esac
   done
   local provider="${1:-}" cf_account=""
   if [ "$provider" = local ]; then shift; friday_setup_local "$@"; return; fi
+  # The same flags may come after the provider, in any order (friday setup-ai
+  # freeai --keep-others --yes); a missed --keep-others would drop the other keys.
+  local flag
+  for flag in "${@:2}"; do
+    case "$flag" in
+      --yes) yes=true ;;
+      --keep-others) keep=true ;;
+      --only) keep=false ;;
+      --*) echo "friday: unknown option $flag (--keep-others, --only, --yes)" >&2; return 1 ;;
+    esac
+  done
   if [ -z "$provider" ]; then
-    command -v gum >/dev/null || { echo "usage: echo KEY | friday setup-ai <opencode|gemini|groq|nvidia-nim|openrouter|cerebras|ollama-cloud|sambanova|cloudflare-workers-ai|empero|runcrate|axforge|local>" >&2; return 1; }
+    command -v gum >/dev/null || { echo "usage: echo KEY | friday setup-ai <opencode|gemini|groq|nvidia-nim|openrouter|cerebras|ollama-cloud|sambanova|cloudflare-workers-ai|empero|runcrate|axforge|freeinference|freeai|custom|local>" >&2; return 1; }
     echo "FRIDAY thinks with a cloud language model. Pick a provider:"
     choice=$(gum choose --cursor="❯ " \
       "Free models: OpenCode Zen, then Kilo or OVHcloud (no key, no sign-in)" \
@@ -2508,6 +2521,18 @@ friday_setup_ai() {
                 echo "FreeInference (Harvard SEAS's MadSys lab): sign up with an email at https://freeinference.org"
                 echo "(no card) and create a key (it starts with hyi-). It logs every prompt for research, so FRIDAY"
                 echo "uses it only as a public free tier: friday free-tiers on freeinference" ;;
+    freeai) var=FREEAI_API_KEY
+                friday_freeai_warning
+                if ! $yes; then
+                  [ -t 0 ] || { echo "friday: add --yes to continue from a script" >&2; return 1; }
+                  read -r -p "I understand. Continue and paste my own FreeAI token? [y/N] " choice
+                  [[ "$choice" =~ ^[yY] ]] || { echo "Left as it was."; return 0; }
+                fi
+                echo "Use the token from your own FreeAI account (Settings > API). FRIDAY never creates one for you."
+                echo "Then turn it on: friday free-tiers on freeai"
+                freeai_model="${FREEAI_MODEL:-}"
+                [[ -z "$freeai_model" || "$freeai_model" =~ ^[A-Za-z0-9._:/-]{1,80}$ ]] \
+                  || { echo "Model ids: letters, digits and . _ : / - only (default auto/coding:free)." >&2; return 1; } ;;
     custom) var=CUSTOM_API_KEY
                 echo "Your own endpoint: any OpenAI-compatible service you picked yourself (a hosted model from a"
                 echo "directory such as uncensoredapi.pages.dev, a gateway, LM Studio on another machine). FRIDAY cannot"
@@ -2523,7 +2548,7 @@ friday_setup_ai() {
                   || { echo "The address must be https://… (or http://127.0.0.1…), with no spaces or login in it." >&2; return 1; }
                 [[ "$custom_models" =~ ^[A-Za-z0-9._:/,\ -]+$ ]] \
                   || { echo "Model ids: letters, digits and . _ : / - only, separated by commas." >&2; return 1; } ;;
-    *) echo "unknown provider '$provider' (opencode, gemini, groq, nvidia-nim, openrouter, cerebras, ollama-cloud, sambanova, cloudflare-workers-ai, empero, runcrate, axforge, freeinference, custom)" >&2; return 1 ;;
+    *) echo "unknown provider '$provider' (opencode, gemini, groq, nvidia-nim, openrouter, cerebras, ollama-cloud, sambanova, cloudflare-workers-ai, empero, runcrate, axforge, freeinference, freeai, custom)" >&2; return 1 ;;
   esac
   if [ -t 0 ]; then
     local hint="paste your key"
@@ -2560,6 +2585,7 @@ friday_setup_ai() {
     $vision && drop="^(#|$var=|FRIDAY_CONTEXT_PROVIDER=)"
   fi
   [ "$provider" != custom ] || drop="${drop%)}|CUSTOM_API_BASE_URL=|CUSTOM_MODELS=)"
+  [ "$provider" != freeai ] || drop="${drop%)}|FREEAI_MODEL=)"
   [ "$provider" != cloudflare-workers-ai ] || drop="${drop%)}|$var=|CLOUDFLARE_ACCOUNT_ID=)"
   (
     umask 077
@@ -2568,6 +2594,7 @@ friday_setup_ai() {
       grep -vE "$drop" "$env_file" 2>/dev/null || true
       [ -z "$key" ] || printf '%s=%s\n' "$var" "$key"
       [ "$provider" != cloudflare-workers-ai ] || printf 'CLOUDFLARE_ACCOUNT_ID=%s\n' "$cf_account"
+      [ -z "$freeai_model" ] || printf 'FREEAI_MODEL=%s\n' "$freeai_model"
       if [ "$provider" = custom ]; then
         printf 'CUSTOM_API_BASE_URL=%s\nCUSTOM_MODELS=%s\n' "$custom_url" "$custom_models"
       fi
@@ -4996,7 +5023,7 @@ friday_sync() {
           # Taken by one start only: a second at the same time finds it gone.
           mv "$pick" "$pick.started" 2>/dev/null || { echo "That job was already started." >&2; return 1; }
           rm -f "$pick.started"
-          exec bash "$0" ask "have $agent $request in \"$folder\"" ;;
+          FRIDAY_UNTYPED=1 exec bash "$0" ask "have $agent $request in \"$folder\"" ;;
         *) echo "Usage: friday sync jobs [start <id> [folder] | drop <id>]" >&2; return 1 ;;
       esac ;;
     *) echo "Usage: friday sync [init | trust <line> | folder <dir> | project <name> on|off | now | hand <machine> <agent> <job> | jobs]" >&2; return 1 ;;
@@ -9156,6 +9183,16 @@ friday_feature() {
   esac
 }
 
+# FreeAI's red warning: shown before its token is accepted (friday setup-ai
+# freeai) and again when it is turned on (friday free-tiers on freeai).
+friday_freeai_warning() {
+  printf '\e[31m%s\e[0m\n' \
+    "FreeAI sends each question to whichever free AI provider answers. Some of those providers may train on what they receive," \
+    "and some are flagged \"terms: caution\" in FreeAI's own list. FreeAI keeps your chats until you delete them, and it is paid for by ads." \
+    "Never send it passwords, keys, private files or anything you would not post publicly." \
+    "FRIDAY sends it only questions you typed: never the screen, a selection, the clipboard, memory or anything in private mode."
+}
+
 # Public free tiers (LAI-6): providers whose free tier may keep or train on
 # what is sent. One listed in public-providers answers like any model, or only
 # plain typed questions with free-tiers-everywhere off (the guard); "!id"
@@ -9164,7 +9201,7 @@ friday_feature() {
 friday_free_tiers() {
   local file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/public-providers"
   local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env"
-  local ids="openrouter groq cerebras sambanova cloudflare-workers-ai gemini nvidia-nim apisfreellm freeinference custom" sub="${1:-list}" id="${2:-}" var state
+  local ids="openrouter groq cerebras sambanova cloudflare-workers-ai gemini nvidia-nim apisfreellm freeinference freeai custom" sub="${1:-list}" id="${2:-}" var state
   case "$sub" in
     list)
       echo "Public free models:"
@@ -9175,6 +9212,7 @@ friday_free_tiers() {
         printf '  %-11s %s\n' "$id" "$state"
       done
       friday_feature_on free-tiers || echo "The free-tiers switch is off: none of them is used (friday feature free-tiers on)."
+      echo "apisfreellm, freeai and custom are always guarded: only a plain typed question goes there."
       if friday_feature_on free-tiers-everywhere; then
         echo "They answer every ask like your other models (private mode still stays on this computer)."
         echo "To keep them to plain typed questions: friday feature free-tiers-everywhere off"
@@ -9201,7 +9239,8 @@ friday_free_tiers() {
     [ "$id" != apisfreellm ] || printf '\e[31m%s\e[0m\n' "apisfreellm.com needs no key and names no operator and no terms; it records each request's IP address and reads every prompt. Never send it anything private."
     [ "$id" != custom ] || printf '\e[31m%s\e[0m\n' "Your own endpoint is a service FRIDAY cannot vouch for: it sees every question you send it, and its operator may keep or sell it. Never send it anything private."
     [ "$id" != freeinference ] || printf '\e[31m%s\e[0m\n' "FreeInference logs every prompt and answer for research and may publish anonymised data from them. Never send it anything private."
-    if [ "$id" = custom ]; then
+    [ "$id" != freeai ] || friday_freeai_warning
+    if [ "$id" = custom ] || [ "$id" = freeai ]; then
       echo "Always guarded: only plain typed questions go there, whatever the free-tiers-everywhere switch says."
     elif friday_feature_on free-tiers-everywhere; then
       echo "It answers every ask, the screen and selections too. To keep it to plain typed questions: friday feature free-tiers-everywhere off"
@@ -11015,7 +11054,7 @@ case "${1:-}" in
           picked=$(awk -F'\t' -v g="$goal" '$1 == g { print $2 "\t" $3; exit }' <<<"$suggestions")
           if [ -n "$picked" ]; then
             rm -rf "$lookups"
-            FRIDAY_SUGGESTED=1 exec bash "$0" ask "$(cut -f1 <<<"$picked")" "$(cut -f2- <<<"$picked")"
+            FRIDAY_SUGGESTED=1 FRIDAY_UNTYPED=1 exec bash "$0" ask "$(cut -f1 <<<"$picked")" "$(cut -f2- <<<"$picked")"
           fi
         fi
         if [ -n "$tell_me" ] && [ "$goal" = "$tell_me" ] && [ -n "$term_pid" ]; then
@@ -11196,7 +11235,7 @@ case "${1:-}" in
     # starts over as that kind of ask, with its own privacy checks.
     # (Not for a retry, a new conversation or a spoken ask: no menu there.)
     if ! $use_screen && ! $use_selection && ! $use_followup && ! $use_web && ! $use_new \
-        && [ -z "$another" ] && [ -z "${FRIDAY_SPOKEN:-}" ] && friday_feature_on which-this && friday_vague_this "$goal"; then
+        && [ -z "$another" ] && [ -z "${FRIDAY_SPOKEN:-}" ] && [ -z "${FRIDAY_UNTYPED:-}" ] && friday_feature_on which-this && friday_vague_this "$goal"; then
       sel=$(timeout 1 wl-paste --primary --no-newline 2>/dev/null | head -c 200 || true)
       pick=$({ [ -z "${sel//[[:space:]]/}" ] || echo "The text I selected"; echo "The window in front"; echo "Just my words"; } \
         | fuzzel --dmenu --prompt="“this” = " --width=50 --lines=3 --placeholder="Which do you mean? (a window or selection goes to your AI provider)") || exit 0
@@ -11865,10 +11904,18 @@ $offer"
       [ "${FRIDAY_STANDING:-}" = 1 ] && ctl_args+=(--scheduled)
       [ -z "$another" ] || ctl_args+=(--thorough --avoid "$another")
       # Typed, with nothing added here: a public free tier may answer (LAI-6).
-      if [ "$request" = "$goal" ] && ! $use_web && [ -z "${FRIDAY_SPOKEN:-}" ] && [ "${FRIDAY_STANDING:-}" != 1 ] \
-          && ! $use_followup && ! $use_selection && [ -z "${context:-}" ] && [ -z "${tab:-}" ]; then
-        ctl_args+=(--typed)
+      # Heard (the wake word, captions), handed over from another device or
+      # suggested by FRIDAY sets FRIDAY_UNTYPED: never marked typed.
+      # A file or link dropped with --about is not typed either. A retry (Ask
+      # again, Try another model) of a question that was not typed stays that
+      # way: the last ask's kind is kept (a hash of its words, never the words).
+      ask_kind=untyped ask_key=$(printf '%s' "$goal" | sha256sum | cut -d' ' -f1)
+      if [ "$request" = "$goal" ] && ! $use_web && [ -z "${FRIDAY_SPOKEN:-}" ] && [ -z "${FRIDAY_UNTYPED:-}" ] && [ "${FRIDAY_STANDING:-}" != 1 ] \
+          && ! $use_followup && ! $use_selection && [ -z "${context:-}" ] && [ -z "${tab:-}" ] && [ -z "$about" ] \
+          && ! { [ -n "$(find "$state_dir/last-ask-kind" -mmin -60 2>/dev/null)" ] && [ "$(cat "$state_dir/last-ask-kind" 2>/dev/null)" = "untyped $ask_key" ]; }; then
+        ctl_args+=(--typed); ask_kind=typed
       fi
+      (umask 077; mkdir -p "$state_dir" && printf '%s %s\n' "$ask_kind" "$ask_key" >"$state_dir/last-ask-kind") 2>/dev/null || true
       # The question (with any selection or page text) goes on stdin, not the
       # command line, where every program could read it (/proc/<pid>/cmdline).
       ctl_args+=(-)

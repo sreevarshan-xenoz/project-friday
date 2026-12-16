@@ -192,6 +192,7 @@ pub fn error_kind(error: &str) -> &'static str {
         || e.contains("free_allowance_used")
         || e.contains("rate limit")
         || e.contains("quota")
+        || crate::providers::is_free_provider_402(&e)
     {
         "free_limit"
     } else {

@@ -183,6 +183,24 @@ then `friday setup-ai --keep-others freeinference` and
 research and may publish anonymised data from them, and it publishes no rate
 limits, so treat it as public too.
 
+FreeAI (freeai.com) is an ad-supported free gateway that sends each question to
+whichever free provider answers (model `auto/coding:free`, or a named free
+model), with no daily cap and up to 100 requests a minute per account. Create
+your own account and copy its token from Settings > API (FRIDAY never makes an
+account or a token for you), then `friday setup-ai --keep-others freeai`: it
+shows its red warning first and asks before it takes the token (`--yes` from a
+script; `FREEAI_MODEL=<id>` picks another model, which is kept in `friday.env`).
+Turn it on with `friday free-tiers on freeai`, which warns again. Some providers
+behind it may train on what they receive, some are flagged "terms: caution" in
+FreeAI's own list, and FreeAI keeps your chats until you delete them, so never
+send it anything private. It has the guard always on, whatever
+`free-tiers-everywhere` says: only a plain typed question goes there, never the
+screen, a selection, the clipboard, memory, a page, a file or anything spoken,
+and nothing in private mode. When FreeAI says its free limit is reached (HTTP
+429 or 402) FRIDAY goes on to the next model. FRIDAY only calls its API address
+(`https://www.freeai.com/api/v1`), never its website or ad tags, and every
+request is in `friday sent`.
+
 Your own endpoint: any OpenAI-compatible service you picked yourself. Directories
 such as uncensoredapi.pages.dev list hosted models (DeepSeek V4.1 Flash, GLM-5.3,
 Inkling 2 Mini, Qwen3.8-27B and others, some with safety training removed) with
