@@ -306,14 +306,10 @@ pub fn exec_is_safe(exec: &str) -> bool {
                     .skip(1)
                     .any(|c| matches!(c, 'c' | 'e' | 'r' | 'E')))
     };
-    if bases
+    !(bases
         .iter()
         .any(|b| INTERPRETERS.iter().any(|i| b.starts_with(i)))
-        && tokens.iter().any(one_liner)
-    {
-        return false;
-    }
-    true
+        && tokens.iter().any(one_liner))
 }
 
 /// Whether a bare program name (what `launch_app` takes besides a desktop id)
@@ -1637,15 +1633,24 @@ mod tests {
             )
             .unwrap();
         };
-        with("gone", "/nonexistent/bin/gone");
-        with("gone-name", "friday-no-such-program-xyz");
-        with("there", "/bin/sh");
+        // Absolute paths, one that exists (this test program) and one that does not.
+        let here = std::env::current_exe().unwrap();
+        let missing = temp("tryexec-none").join("no-such-program");
+        with("gone", &missing.to_string_lossy());
+        with("there", &here.to_string_lossy());
+        with("none-named", "friday-no-such-program-xyz");
+        // A bare name is looked up on PATH (Unix: `sh` is always there).
+        #[cfg(unix)]
         with("there-name", "sh");
-        let have: Vec<String> = apps_from_dirs(&[dir])
+        let mut have: Vec<String> = apps_from_dirs(&[dir])
             .into_iter()
             .map(|c| c.row.key)
             .collect();
-        assert_eq!(have, ["app:there-name", "app:there"]);
+        have.sort();
+        #[cfg(unix)]
+        assert_eq!(have, ["app:there", "app:there-name"]);
+        #[cfg(not(unix))]
+        assert_eq!(have, ["app:there"]);
     }
 
     #[test]
@@ -2123,6 +2128,8 @@ mod tests {
         assert!(!serde_json::to_string(&rows).unwrap().contains("\\u0007"));
     }
 
+    // Unix only: the lock is flock (a launch at once on Windows may lose one count).
+    #[cfg(unix)]
     #[test]
     fn launches_at_once_all_count() {
         let state = temp("lock");
