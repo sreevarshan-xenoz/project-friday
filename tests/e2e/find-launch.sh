@@ -55,7 +55,8 @@ printf '[Desktop Entry]\nType=Application\nName=Brave Missing Browser\nGenericNa
 # window list, accepts a focus only of an address in that list, and fails otherwise.
 cat >"$W/bin/gtk-launch" <<'SHIM'
 #!/bin/sh
-[ "$1" = "--" ] && shift
+[ "$1" = "--" ] || { echo "gtk-launch: the id must come after --" >&2; exit 4; }
+shift
 [ -f "$FL_W/share/applications/$1.desktop" ] || { echo "gtk-launch: no such application $1" >&2; exit 3; }
 echo "$*" >>"$FL_W/launched"
 SHIM
@@ -75,6 +76,9 @@ case "$*" in
 esac
 SHIM
 chmod +x "$W/bin/gtk-launch" "$W/bin/hyprctl"
+# The shim itself must refuse a launch without `--` (so a missing `--` cannot pass silently).
+if FL_W="$W" "$W/bin/gtk-launch" foot 2>/dev/null; then fail "the gtk-launch shim accepted an id without --"; else pass "the gtk-launch shim refuses an id without --"; fi
+[[ ! -s "$W/launched" ]] && pass "and recorded nothing" || fail "the shim recorded a launch without --"
 cat >"$W/clients.json" <<'JSON'
 [{"address":"0xaaa1","mapped":true,"class":"firefox","title":"My Bank - Statement","workspace":{"id":1,"name":"1"}},
  {"address":"0xbbb2","mapped":true,"class":"foot","title":"zsh","workspace":{"id":2,"name":"2"}}]

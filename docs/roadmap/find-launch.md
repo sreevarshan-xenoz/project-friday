@@ -67,30 +67,63 @@ no shell string. A page row (`page:<name>`) is left to a follow-up (below).
    `friday settings <Page>`, which is a new process start the desktop adapter does not
    have. The clean way is a typed adapter verb with a closed page list; a follow-up.
 
+## Threat model
+
+The rows come from the person's OWN `.desktop` files (and the host's own app list on
+Windows). The filter exists so that a model, or a prompt injection in something it read,
+cannot reach a shutdown, uninstall, lock, install or sudo-style entry, and cannot turn the
+old `launch_app` or `find_app` into a way round that. Out of scope, on purpose:
+
+- someone who can already write to the person's applications folder (they can plant any
+  entry or any command, and also do worse directly);
+- unbounded obfuscation: look-alike letters from other scripts (Cyrillic `ѕudo`), a
+  command assembled at run time, a program that is itself a harmless-looking launcher
+  for something dangerous. Only the cheap, general cases below are handled.
+
 ## Excluded on purpose
 
 Anything that removes, shuts down, restarts, logs out, locks, suspends, installs or
-runs as root is not a row. A `.desktop` entry is dropped before ranking when its name,
-id, generic name, keywords or command, read as Unicode-normalised text without
-zero-width characters (so full-width or split-up `sudo` is still `sudo`), holds a word
-that is or starts with `uninstall`, `install`, `remove`, `delete`, `lock`, `reboot`,
-`restart`, `suspend`, `sudo`, `pkexec`, `doas`, `kdesu`, `run0`, `systemctl`,
-`loginctl`, `hyprlock`, `swaylock`, `xkill` and the like, or the pairs `shut down`,
-`power off`, `log out`, `systemd run`; when its command starts a package manager
-(`pacman`, `yay`, `apt`, `dnf`, `pip`, `npm`, `snap`...) or is a shell wrapper
-(`sh -c`, `env X=1 bash -c`, `eval`); or when its `TryExec` program is missing. Over-
-blocking is intended: a harmless entry that mentions one of these words is left out
-too (a missing row costs a search, a wrong one a mistake). Look-alike letters from
-other scripts are not caught. Keys are plain tokens only (`app:` letters, digits and
-`. _ + -`, Windows names also space and `( ) & '`; `win:` is `0x<hex>` or
-`win-<digits>`), so a quote, slash, `..` or control character is never a key.
+runs as root is not a row. The text of an entry (name, id, generic name, keywords,
+command) is read Unicode-normalised, with quote characters removed (`s"u"do` is `sudo`),
+zero-width and other invisible format characters dropped, and control characters as
+spaces. It is dropped before ranking when:
 
-While the switch is on, the old `launch_app` applies the same test to its target (a name
-or a desktop entry with that id or name that is not safe is refused, with a sentence
-that points at `find` then `launch`) and `find_app` leaves such entries out, so the old
-pair is no way round the list. `launch` itself is strict: it never falls back to running
-the id as a program (`gtk-launch` failing is "would not start"), passes `--` before the
-id, and refuses an id that starts with `-`.
+- a word STARTS with `uninstall`, `install`, `remove`, `delete`, `erase`, `wipe`,
+  `trash`, `reset`, `kill`, `lock`, `shutdown`, `poweroff`, `reboot`, `restart`,
+  `logout`, `logoff`, `suspend`, `hibernate`, `halt`, `mkfs`, `shred`, `systemctl`,
+  `loginctl`, `pkexec`, `gksu`, `kdesu`, `doas`, `run0`, `runuser`, `hyprlock`,
+  `swaylock`, `i3lock`, `gtklock`. Over-blocking is intended: `Lockbox` is left out too;
+- a word IS `sudo`, `sudoedit`, `su`, `rm`, `dd`, `chroot`, `eval`, `format` or
+  `xscreensaver` (exact, so `Sudoku`, `ksudoku`, `Blockbench` and `Text Formatter` stay),
+  or the words are `shut down`, `power off`, `log out`, `sign out`, `systemd run`,
+  `session quit`, `switch user`;
+- ANY word of its command is a package manager or a wrapper (`pacman`, `yay`, `paru`,
+  `apt`, `dnf`, `zypper`, `snap`, `pip`, `npm`, `nohup`, `xargs`, `busybox`, `setsid`:
+  so `env -i pacman`, `kitty pacman` and `xterm -e sudo` are caught), or it is a shell
+  wrapper (a shell, including `ash mksh csh tcsh pwsh powershell`, together with `-c`,
+  `-lc`, `-ce`, `-c'cmd'` or `--command`, also behind `env`, a terminal or
+  `flatpak run --command=sh`), or an interpreter one-liner (`python* perl node ruby lua
+  php` with `-c -e -r --eval --command`). A shell or interpreter running a script file,
+  `flatpak run org.app` and a Snap app's `/snap/bin/...` path are fine;
+- its `TryExec` program is missing;
+- its id is not one the launcher accepts (ASCII letters, digits and `. _ - +`, no
+  leading dash): a row the launcher would refuse is no row. On Windows only names of
+  letters, digits, `. _ - +` and spaces are rows. So an app whose name needs `( ) & '` or
+  non-ASCII letters is not a row yet (a follow-up needs the host's launcher to take it).
+
+Keys are plain tokens only (`app:` as above; `win:` is `0x<hex>` or `win-<digits>`), so a
+quote, slash, `..` or control character is never a key.
+
+While the switch is on, the old `launch_app` applies the same test to its target: the
+name is trimmed, a trailing `.desktop` dropped and case ignored (Unicode lower case); it
+is refused when it is a bare package manager, shell or wrapper (`yay`, `sh`, `env`,
+`nohup`...), when its text is not safe, or when ANY desktop entry with that id or name
+(hidden `NoDisplay` ones included, which are never rows) has a command or text that is
+not, with a sentence that points at `find` then `launch`. `find_app` leaves such entries
+out. `launch` itself is strict: it never falls back to running the id as a program
+(`gtk-launch` failing is "would not start"), passes `--` before the id, and refuses an id
+that starts with `-`. The Windows launcher cannot be strict (the host's `open` has no such
+option and may fall back to the shell); that needs host work.
 
 ## Ranking
 
@@ -113,7 +146,12 @@ below), then alphabetical, so the order never flickers.
   second lock. This covers `find` and `launch` only: the loop's other verbs
   (`windows`, `active_window`, the front-window note) still show titles to the model
   in private mode, as before this change (a follow-up). A terminal reads private mode
-  where the rest of FRIDAY does (environment, `friday.env`, `state.json`). Titles are cut to 60 characters and secret-like text in them is masked.
+  where the rest of FRIDAY does (environment, `friday.env` as `FRIDAY_PRIVATE=1`,
+  `export FRIDAY_PRIVATE=true`, quoted or with a trailing comment, and the state file
+  `FRIDAY_STATE_FILE` names, else `state.json`) and fails closed: a file that exists but
+  cannot be read or parsed counts as private. The small race between reading private mode
+  and acting is accepted. Everything echoed (a miss, a label, a trail, a note, an error) has
+  control characters turned into spaces, then secrets masked, then a length cap. Titles are cut to 60 characters and secret-like text in them is masked.
 - Private mode records no use: the counter is not written. Otherwise it is
   `find-launch.json` in the state folder, `{key: {n, last}}` for apps only, local.
 
@@ -156,6 +194,11 @@ On Windows `launch` asks the host's `findapp` for the exact name in the key and 
 only an exact-name result. That search drops one-letter and filler words and returns at
 most 8, so an app whose name is mostly such words (or one of many alike) can miss: a
 real fix needs host work (an exact-name lookup), which is a follow-up.
+
+Follow-ups: look-alike letters from other scripts; the other verbs (`windows`,
+`active_window`, the front-window note) still show titles in private mode; an exact-name
+lookup and a strict launch in the Windows host; names with `( ) & '` or non-ASCII letters
+as rows (needs the launcher to take them); `OnlyShowIn`/`NotShowIn`.
 
 Left out: settings pages and switches by name as rows (above), the `safe` field (above),
 a cache, and any Windows run on a real host.
