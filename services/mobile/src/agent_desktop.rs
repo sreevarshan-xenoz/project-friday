@@ -651,9 +651,13 @@ const DANGEROUS_TARGETS: &[&[&str]] = &[
 
 /// Checks whether a label (case-insensitive, whole-word) contains dangerous terms.
 pub fn label_is_dangerous(label: &str) -> bool {
-    let lower = label.to_lowercase();
-    let cleaned: String = lower
-        .chars()
+    use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+    // Accents and full-width letters folded first, so "D\u{e9}lete" or "\u{ff33}end" is
+    // what it looks like.
+    let cleaned: String = label
+        .nfkd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect();
     let words: Vec<&str> = cleaned.split_whitespace().collect();
@@ -2680,6 +2684,10 @@ mod tests {
     #[test]
     fn is_dangerous_table() {
         assert!(label_is_dangerous("Delete"));
+        // Folded: accents and full-width letters do not hide a word.
+        assert!(label_is_dangerous("D\u{e9}lete"));
+        assert!(label_is_dangerous("Dele\u{301}te"));
+        assert!(label_is_dangerous("\u{ff33}end"));
         assert!(!label_is_dangerous("Undelete"));
         assert!(label_is_dangerous("Send"));
         assert!(!label_is_dangerous("Resend"));

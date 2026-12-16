@@ -33,6 +33,15 @@ pub struct Bounds {
     pub height: u32,
 }
 
+/// A window of the app the controls were read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopWindow {
+    /// The first number of the index paths of the controls in it.
+    pub index: usize,
+    /// Its accessibility role ("Window", "Dialog", "Alert").
+    pub role: String,
+}
+
 /// The window in front and its controls, as the stale-plan guard compares them.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
@@ -40,6 +49,13 @@ pub struct Snapshot {
     pub app: String,
     pub title: String,
     pub controls: Vec<Control>,
+    /// The app's own name, as an inside-of-apps engine that takes names knows it;
+    /// empty when the source can't tell.
+    pub app_name: String,
+    /// Every window the app shows, read apart from the controls so a cap on the
+    /// control list cannot hide one. `None`: the source can't say (Windows reads
+    /// the window in front only).
+    pub windows: Option<Vec<TopWindow>>,
 }
 
 /// Where the window in front's controls come from (the accessibility bus).
@@ -221,6 +237,17 @@ pub(crate) fn clean(text: &str) -> (String, usize) {
 /// without list items, documents, text fields, passwords or card fields, each
 /// with an id for this ask.
 pub fn capture(raw: Vec<Control>) -> Captured {
+    capture_up_to(raw, MAX_CONTROLS)
+}
+
+/// [`capture`] without the cap on how many are kept (the source's own cap
+/// still holds): what a comparison needs, so a control past the eightieth is
+/// watched too.
+pub fn capture_all(raw: Vec<Control>) -> Captured {
+    capture_up_to(raw, usize::MAX)
+}
+
+fn capture_up_to(raw: Vec<Control>, cap: usize) -> Captured {
     let mut out = Captured::default();
     for c in raw {
         if secret_control(&c) {
@@ -230,7 +257,7 @@ pub fn capture(raw: Vec<Control>) -> Captured {
         if dropped_role(&c.role) || c.name.trim().is_empty() {
             continue;
         }
-        if out.listed.len() >= MAX_CONTROLS {
+        if out.listed.len() >= cap {
             break;
         }
         let (name, n1) = clean(&c.name);
@@ -444,9 +471,10 @@ impl AtspiControls {
 }
 
 #[cfg(target_os = "linux")]
-#[async_trait]
-impl ControlSource for AtspiControls {
-    async fn controls(&self) -> Option<Vec<Control>> {
+impl AtspiControls {
+    /// The window in front's app: its controls, its id and name, and the windows
+    /// the app shows (read apart from the controls).
+    async fn read() -> Option<(Vec<Control>, friday_actions::AppInfo, Vec<TopWindow>)> {
         use friday_actions::{ActionAdapter, ActionRequest, UiAdapter};
         let (pid, _, _) = Self::window()?;
         let ui = UiAdapter::new();
@@ -466,19 +494,35 @@ impl ControlSource for AtspiControls {
                 for c in &mut controls {
                     c.app = app.id.clone();
                 }
-                return Some(controls);
+                let windows = ui
+                    .top_windows(&app.id)
+                    .await
+                    .into_iter()
+                    .map(|(index, role)| TopWindow { index, role })
+                    .collect();
+                return Some((controls, app, windows));
             }
         }
         None
     }
+}
+
+#[cfg(target_os = "linux")]
+#[async_trait]
+impl ControlSource for AtspiControls {
+    async fn controls(&self) -> Option<Vec<Control>> {
+        Self::read().await.map(|(controls, _, _)| controls)
+    }
 
     async fn snapshot(&self) -> Option<Snapshot> {
-        let controls = self.controls().await?;
+        let (controls, info, windows) = Self::read().await?;
         let (app, title) = Self::names().unwrap_or_default();
         Some(Snapshot {
             app,
             title,
             controls,
+            app_name: info.name,
+            windows: Some(windows),
         })
     }
 

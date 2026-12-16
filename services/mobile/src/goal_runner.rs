@@ -2889,19 +2889,21 @@ impl GoalRunnerHandle {
 
 /// The model-backed investigation, except for a short click command the
 /// exact-label fast path may do by itself: a click needs no evidence, and asking
-/// a model about it would slow it down and fail offline (`exact-label-fast-path`).
-struct LocalCommandFirst(LlmInvestigationStrategy);
+/// a model about it would slow it down and fail offline. Only for what the
+/// planner itself sends to desktop control (`label_fast_path::skips_investigation`),
+/// and only while the switch is on and a desktop can be driven (`enabled`).
+struct LocalCommandFirst {
+    model: LlmInvestigationStrategy,
+    enabled: Box<dyn Fn() -> bool + Send + Sync>,
+}
 
 #[async_trait]
 impl InvestigationStrategy for LocalCommandFirst {
     async fn investigate(&self, goal: &str) -> InvestigationPlan {
-        let ask = friday_goal_execution::planning::goal_segment(goal);
-        if crate::label_fast_path::is_command(ask)
-            && crate::features::on(crate::label_fast_path::FEATURE)
-        {
+        if crate::label_fast_path::skips_investigation(goal) && (self.enabled)() {
             return InvestigationPlan::default();
         }
-        self.0.investigate(goal).await
+        self.model.investigate(goal).await
     }
 }
 
@@ -2945,9 +2947,15 @@ impl GoalRunner {
 
     /// The model-backed investigation both daemon constructors use.
     fn model_investigation(fabric: &Arc<InferenceFabric>) -> InvestigationEngine {
-        InvestigationEngine::new(Box::new(LocalCommandFirst(LlmInvestigationStrategy::new(
-            Box::new(crate::model_jobs::for_job(fabric, "ask")),
-        ))))
+        InvestigationEngine::new(Box::new(LocalCommandFirst {
+            model: LlmInvestigationStrategy::new(Box::new(crate::model_jobs::for_job(
+                fabric, "ask",
+            ))),
+            enabled: Box::new(|| {
+                crate::features::on(crate::label_fast_path::FEATURE)
+                    && crate::desktop_tool::enabled()
+            }),
+        }))
     }
 
     /// Use `client` for the answer step (tests script it; the daemon's runners

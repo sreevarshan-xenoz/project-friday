@@ -96,6 +96,20 @@ pub(crate) trait UiControl: Send + Sync {
     async fn resolve_click(&self, params: &Value) -> Result<(String, String), String>;
     /// Whether pressing an element with this label could lose or send something.
     fn is_dangerous(&self, label: &str) -> bool;
+    /// The `ui_click` parameters that press exactly the control a control source
+    /// listed, or `None` when this engine cannot be told which one. `app_id` and
+    /// `path` are as the source gave them, `app_name` is the app's own name when it
+    /// knows it. The default names the control by its label in the app's name
+    /// (agent-desktop's way); the loop then checks the engine resolved the very
+    /// label it was given.
+    fn exact_click(&self, app_id: &str, app_name: &str, _path: &str, name: &str) -> Option<Value> {
+        let app = if app_name.is_empty() {
+            app_id
+        } else {
+            app_name
+        };
+        Some(json!({"app": app, "name": name}))
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -112,6 +126,11 @@ impl UiControl for friday_actions::UiAdapter {
     }
     fn is_dangerous(&self, label: &str) -> bool {
         friday_actions::label_is_dangerous(label)
+    }
+    /// By the control's own path: the adapter presses that element or says it
+    /// cannot, and never looks for a label like it.
+    fn exact_click(&self, app_id: &str, _app_name: &str, path: &str, _name: &str) -> Option<Value> {
+        Some(json!({"app": app_id, "path": path}))
     }
 }
 
@@ -439,7 +458,7 @@ impl DesktopControlTool {
             s = source.snapshot() => s?,
         };
         let read = started.elapsed();
-        let decision = crate::label_fast_path::decide(goal, &snapshot.controls);
+        let decision = crate::label_fast_path::decide(goal, &snapshot);
         // Timings only: nothing the window or the ask says.
         tracing::info!(
             "exact-label fast path: window read {} ms, match {} us, {}",
@@ -457,8 +476,20 @@ impl DesktopControlTool {
         if hit.app.is_empty() {
             return None;
         }
-        let reply =
-            json!({"action": "ui_click", "params": {"app": hit.app, "name": hit.name}}).to_string();
+        // "open X": an app or window called X wins (launch or switch to it); the
+        // control is for when there is none.
+        if hit.verb == friday_goal_execution::label_ask::Verb::Open {
+            let rows =
+                crate::find_launch::find(self.adapter.as_ref(), &self.find_ctx(), &hit.name).await;
+            if rows.map_or(true, |r| !r.is_empty()) {
+                return None;
+            }
+        }
+        let params =
+            self.ui
+                .as_ref()?
+                .exact_click(&hit.app, &hit.app_name, &hit.path, &hit.name)?;
+        let reply = json!({"action": "ui_click", "params": params}).to_string();
         Some(FastStep {
             reply,
             planned: crate::stale_plan::Fingerprint::from_snapshot(snapshot),
@@ -732,6 +763,14 @@ pub(crate) fn desktop_verdict(ok: bool, output: &str) -> String {
     } else {
         format!("Done: {output}")
     }
+}
+
+/// A stop on purpose that no second attempt may undo: the Executive's recovery
+/// retries a failed action, and a retry would act on the screen as it is now.
+fn stopped_for_good(sentence: String) -> ToolResult {
+    let mut r = ToolResult::error(sentence);
+    r.metadata = json!({"final": true});
+    r
 }
 
 /// What the person is told when they stopped the task partway.
@@ -1027,6 +1066,9 @@ impl Tool for DesktopControlTool {
         let mut last_failure = String::new();
         // A short click command naming one control is the first step, with no model.
         let mut fast = self.fast_step(&goal).await;
+        // Why the fast step's click did not go through, in a sentence for the
+        // person: told as it is when no model can take it from there.
+        let mut fast_failure: Option<String> = None;
         for n in 1..=MAX_STEPS {
             if self.abort.load(Ordering::SeqCst) {
                 return ToolResult::error(stopped_message(&steps));
@@ -1063,10 +1105,14 @@ impl Tool for DesktopControlTool {
                         Ok(Ok(r)) => (r, planned),
                         Ok(Err(e)) => {
                     tracing::warn!("couldn't ask the model: {e}");
-                    return ToolResult::error(crate::failures::plain_model_error(&e.to_string()));
+                    return ToolResult::error(fast_failure.unwrap_or_else(|| {
+                        crate::failures::plain_model_error(&e.to_string())
+                    }));
                 }
                         Err(_) => {
-                            return ToolResult::error("the model took too long to choose the next step")
+                            return ToolResult::error(fast_failure.unwrap_or_else(|| {
+                                "the model took too long to choose the next step".to_string()
+                            }))
                         }
                     },
                     }
@@ -1168,8 +1214,26 @@ impl Tool for DesktopControlTool {
                 // Find the button first without pressing it: the decision uses
                 // its own label, and the action the person confirms names it.
                 let ui = self.ui.as_ref().expect("checked above");
-                match ui.resolve_click(&params).await {
+                let resolved = ui.resolve_click(&params).await;
+                // The fast path named one control: an engine that settled on another
+                // (a label that merely contains it) presses nothing.
+                let resolved = match (resolved, &fast_hit) {
+                    (Ok((_, label)), Some(h))
+                        if crate::label_fast_path::normalise(&label)
+                            != crate::label_fast_path::normalise(&h.name) =>
+                    {
+                        Err(format!(
+                            "that would have pressed \"{label}\", not \"{}\"",
+                            h.name
+                        ))
+                    }
+                    (r, _) => r,
+                };
+                match resolved {
                     Err(e) => {
+                        if let Some(h) = &fast_hit {
+                            fast_failure = Some(crate::label_fast_path::couldnt(h, &e));
+                        }
                         self.record(verb, &params, false, &goal);
                         log.push_str(&format!("{n}. {verb} -> failed: {e}\n"));
                         steps.push(format!("- {verb}: failed"));
@@ -1184,6 +1248,7 @@ impl Tool for DesktopControlTool {
                         let app = params.get("app").cloned().unwrap_or(json!(""));
                         params = json!({"app": app, "label": label, "path": path});
                         if ui.is_dangerous(&label)
+                            || crate::agent_desktop::label_is_dangerous(&label)
                             || (fast_hit.is_some() && crate::label_fast_path::sensitive(&label))
                         {
                             risk = DesktopRisk::Destructive;
@@ -1302,7 +1367,7 @@ impl Tool for DesktopControlTool {
                             // model would be asked, in private mode or offline too):
                             // it stops, and the person can say it again.
                             crate::stale_plan::Next::Replan if fast_hit.is_some() => {
-                                return ToolResult::error(sentence)
+                                return stopped_for_good(sentence)
                             }
                             crate::stale_plan::Next::Replan => {
                                 replanned = true;
@@ -1314,7 +1379,7 @@ impl Tool for DesktopControlTool {
                                 steps.push(format!("- {verb}: {STOPPED_STEP}"));
                                 continue;
                             }
-                            crate::stale_plan::Next::Stop => return ToolResult::error(sentence),
+                            crate::stale_plan::Next::Stop => return stopped_for_good(sentence),
                         }
                     }
                 }
@@ -1346,6 +1411,9 @@ impl Tool for DesktopControlTool {
                 return ToolResult::success(crate::label_fast_path::said(hit));
             }
             if !ok {
+                if let Some(h) = &fast_hit {
+                    fast_failure = Some(crate::label_fast_path::couldnt(h, &out));
+                }
                 failed.push(asked);
                 last_failure = out;
                 if recovery && failed.len() >= MAX_FAILS {
@@ -3079,6 +3147,7 @@ mod tests {
             app: "gedit".into(),
             title: title.into(),
             controls: vec![c("0/1", "Save"), c("0/2", "Open"), c("0/3", "Undo")],
+            ..Default::default()
         }
     }
 
@@ -3568,6 +3637,7 @@ mod tests {
                     app: "gedit".into(),
                 })
                 .collect(),
+            ..Default::default()
         }
     }
 
@@ -3938,5 +4008,311 @@ mod tests {
         assert_eq!(line["risk"], "reversible");
         assert_eq!(line["ok"], true);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- round 2: retries, the cap, the click's identity, the plain failure
+
+    /// An inside-of-apps engine as one of the two real ones behaves.
+    /// `by_path`: the AT-SPI adapter (a path names one element, which may have no
+    /// action; no label is looked for). Otherwise agent-desktop's way: the app by
+    /// a plain name, the control by its label, exact first and then any label that
+    /// contains it.
+    struct EngineUi {
+        by_path: bool,
+        /// (label, path, has an action)
+        items: Vec<(&'static str, &'static str, bool)>,
+        ran: Mutex<Vec<(String, Value)>>,
+    }
+
+    impl EngineUi {
+        fn new(by_path: bool, items: &[(&'static str, &'static str, bool)]) -> Arc<Self> {
+            Arc::new(Self {
+                by_path,
+                items: items.to_vec(),
+                ran: Mutex::new(Vec::new()),
+            })
+        }
+        fn ran(&self) -> Vec<(String, Value)> {
+            self.ran.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl UiControl for EngineUi {
+        async fn run(&self, verb: &str, params: Value) -> friday_actions::ActionResult {
+            self.ran.lock().unwrap().push((verb.to_string(), params));
+            friday_actions::ActionResult::success(json!({"clicked": true}))
+        }
+        async fn resolve_click(&self, params: &Value) -> Result<(String, String), String> {
+            if self.by_path {
+                if params.get("name").is_some() {
+                    return Err("provide either path or name, not both".into());
+                }
+                let path = params["path"].as_str().ok_or("provide a path")?;
+                let (label, _, acts) = self
+                    .items
+                    .iter()
+                    .find(|(_, p, _)| *p == path)
+                    .ok_or("no element at that path")?;
+                return if *acts {
+                    Ok((path.to_string(), label.to_string()))
+                } else {
+                    Err(format!("element at path \"{path}\" has no action"))
+                };
+            }
+            let app = params["app"].as_str().unwrap_or("");
+            if app.is_empty() || app.chars().any(|c| matches!(c, ':' | '#' | '/')) {
+                return Err(format!(
+                    "invalid app name \"{app}\": contains forbidden characters"
+                ));
+            }
+            let want = params["name"].as_str().unwrap_or("").to_lowercase();
+            let clickable = || self.items.iter().filter(|(_, _, acts)| *acts);
+            let exact = clickable().find(|(l, _, _)| l.to_lowercase() == want);
+            let found =
+                exact.or_else(|| clickable().find(|(l, _, _)| l.to_lowercase().contains(&want)));
+            found
+                .map(|(l, p, _)| (p.to_string(), l.to_string()))
+                .ok_or_else(|| format!("nothing named \"{want}\" to press"))
+        }
+        fn is_dangerous(&self, _: &str) -> bool {
+            false
+        }
+        fn exact_click(
+            &self,
+            app_id: &str,
+            app_name: &str,
+            path: &str,
+            name: &str,
+        ) -> Option<Value> {
+            if self.by_path {
+                Some(json!({"app": app_id, "path": path}))
+            } else {
+                let app = if app_name.is_empty() {
+                    app_id
+                } else {
+                    app_name
+                };
+                Some(json!({"app": app, "name": name}))
+            }
+        }
+    }
+
+    fn tool_on(model: Arc<Script>, ui: Arc<EngineUi>, screens: Arc<Screens>) -> DesktopControlTool {
+        DesktopControlTool::new(
+            model,
+            DesktopAdapter::with_exec(Arc::new(Stub::default())),
+            Arc::default(),
+            Arc::default(),
+            None,
+            Some(ui),
+        )
+        .with_stale_guard(Some(screens))
+    }
+
+    /// The window as the AT-SPI source reports it: controls listed by the app's bus id.
+    fn atspi_window(controls: &[(&str, &str)]) -> crate::show_me::Snapshot {
+        let mut w = window(controls);
+        for c in &mut w.controls {
+            c.app = ":1.42#/org/a11y/atspi/accessible/root".into();
+        }
+        w.app_name = "friday-fixture".into();
+        w
+    }
+
+    #[tokio::test]
+    async fn a_stopped_fast_step_is_final_the_executive_does_not_retry_it() {
+        use friday_goal_execution::{CognitiveBlackboard, Executive, WorldState};
+        // Read at the match: the file. Read before the click, and by any retry: a
+        // dialog that has a Save of its own. A retry would match that Save and press it.
+        let before = window(&[("Button", "Save")]);
+        let mut dialog = window(&[("Button", "Save"), ("Button", "Cancel")]);
+        dialog.title = "Replace file?".into();
+        let ui = all_buttons();
+        let model = Script::new(&[]);
+        let t = guarded(
+            model.clone(),
+            ui.clone(),
+            screens_of(vec![before, dialog]),
+            Arc::default(),
+            Arc::default(),
+        );
+        let workspace = CognitiveBlackboard::new();
+        let mut executive = Executive::new();
+        executive.register_tool(Box::new(t));
+        workspace
+            .set_world_state(WorldState::new().with_tool(Capability::Custom(CAPABILITY.into())));
+        executive.add_goal("click Save", 0.9);
+        let report = executive.cycle(&workspace).await;
+        assert_eq!(report.recovery_attempts, 1, "one attempt, no retry");
+        assert!(ui.ran().is_empty(), "nothing was pressed: {:?}", ui.ran());
+        assert!(model.prompts.lock().unwrap().is_empty());
+        let result = report.result.expect("a result");
+        assert!(!result.success);
+        assert!(
+            result
+                .text
+                .starts_with("The window changed since I planned this"),
+            "{}",
+            result.text
+        );
+    }
+
+    #[tokio::test]
+    async fn both_engines_press_exactly_the_matched_control() {
+        for by_path in [true, false] {
+            let ui = EngineUi::new(
+                by_path,
+                &[("Save", "0/0", true), ("Export Report", "0/1", true)],
+            );
+            let screens = screens_of(vec![atspi_window(&[
+                ("Button", "Save"),
+                ("Button", "Export Report"),
+            ])]);
+            let t = tool_on(Script::new(&[]), ui.clone(), screens);
+            let r = run(&t, "click Save").await;
+            assert!(r.success, "by_path={by_path}: {:?}", r.error);
+            assert_eq!(r.output, "Clicked Save.");
+            let ran = ui.ran();
+            assert_eq!(ran.len(), 1, "by_path={by_path}");
+            assert_eq!(ran[0].1["path"], "0/0");
+            assert_eq!(ran[0].1["label"], "Save");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_control_with_no_action_is_not_swapped_for_a_longer_label() {
+        // "Report" is listed but has nothing to press; "Export Report" is pressable.
+        for by_path in [true, false] {
+            let ui = EngineUi::new(
+                by_path,
+                &[("Report", "0/0", false), ("Export Report", "0/1", true)],
+            );
+            let screens = screens_of(vec![atspi_window(&[
+                ("Button", "Report"),
+                ("Button", "Export Report"),
+            ])]);
+            // No model to take it from there: the person gets the click's own failure.
+            let t = tool_on(Script::new(&[]), ui.clone(), screens);
+            let r = run(&t, "click Report").await;
+            assert!(!r.success, "by_path={by_path}");
+            let said = r.error.unwrap();
+            assert!(
+                said.starts_with("I couldn't click Report"),
+                "by_path={by_path}: {said}"
+            );
+            assert!(
+                ui.ran().is_empty(),
+                "by_path={by_path}: nothing was pressed: {:?}",
+                ui.ran()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_click_with_a_model_gives_the_model_the_failure() {
+        let ui = EngineUi::new(true, &[("Save", "0/0", false)]);
+        let model = Script::new(&[r#"{"done":"Couldn't press Save."}"#]);
+        let t = tool_on(
+            model.clone(),
+            ui.clone(),
+            screens_of(vec![atspi_window(&[("Button", "Save")])]),
+        );
+        let r = run(&t, "click Save").await;
+        assert!(r.success, "{:?}", r.error);
+        assert!(r.output.starts_with("Done: Couldn't press Save."));
+        assert!(prompts(&model).contains("failed"));
+        assert!(
+            !t.gate.lock().unwrap().local_answer,
+            "a failed click is not a local answer"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dialog_hidden_past_the_cap_still_sends_the_ask_to_the_model() {
+        // 150 controls fill the main window (the source's cap), so none of the dialog's
+        // are listed; the windows are read apart and say there are two.
+        let many: Vec<(&str, String)> = (0..150).map(|i| ("Button", format!("Item {i}"))).collect();
+        let mut shot = window(
+            &many
+                .iter()
+                .map(|(r, n)| (*r, n.as_str()))
+                .collect::<Vec<_>>(),
+        );
+        shot.controls[7].name = "Save".into();
+        shot.windows = Some(vec![
+            crate::show_me::TopWindow {
+                index: 0,
+                role: "Window".into(),
+            },
+            crate::show_me::TopWindow {
+                index: 1,
+                role: "Dialog".into(),
+            },
+        ]);
+        let ui = all_buttons();
+        let model = Script::new(&[r#"{"done":"Asked."}"#]);
+        let t = guarded(
+            model.clone(),
+            ui.clone(),
+            screens_of(vec![shot]),
+            Arc::default(),
+            Arc::default(),
+        );
+        let r = run(&t, "click Save").await;
+        assert!(r.success, "{:?}", r.error);
+        assert!(r.output.starts_with("Done: Asked."), "{}", r.output);
+        assert!(ui.ran().is_empty(), "nothing was pressed behind the dialog");
+        assert_eq!(model.prompts.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn open_leaves_an_app_or_window_of_that_name_to_launch() {
+        let base = std::env::temp_dir().join(format!("friday-fast-open-{}", uuid::Uuid::new_v4()));
+        let menu = base.join("menu");
+        std::fs::create_dir_all(&menu).unwrap();
+        // With a program called Settings: the model path (launch) goes first.
+        std::fs::write(
+            menu.join("settings.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Settings\nExec=settings\n",
+        )
+        .unwrap();
+        let model = Script::new(&[r#"{"done":"Launched."}"#]);
+        let ui = all_buttons();
+        let screens = screens_of(vec![window(&[("Button", "Settings")])]);
+        let mut t = guarded(
+            model.clone(),
+            ui.clone(),
+            screens.clone(),
+            Arc::default(),
+            Arc::default(),
+        );
+        t.find_dirs = Some(vec![menu.clone()]);
+        let r = run(&t, "open Settings").await;
+        assert!(r.output.starts_with("Done: Launched."), "{}", r.output);
+        assert!(ui.ran().is_empty(), "the control was not pressed");
+        // With none: the control is the thing to open.
+        let empty = base.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let ui = all_buttons();
+        let mut t = guarded(
+            Script::new(&[]),
+            ui.clone(),
+            screens,
+            Arc::default(),
+            Arc::default(),
+        );
+        t.find_dirs = Some(vec![empty]);
+        let r = run(&t, "open Settings").await;
+        // all_buttons() resolves "Settings" to nothing: the click fails plainly.
+        assert!(
+            r.error
+                .as_deref()
+                .is_some_and(|e| e.starts_with("I couldn't click Settings")),
+            "{:?} {}",
+            r.error,
+            r.output
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

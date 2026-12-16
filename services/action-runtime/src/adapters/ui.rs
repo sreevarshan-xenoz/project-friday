@@ -930,6 +930,23 @@ impl UiAdapter {
         out
     }
 
+    /// The windows the app shows right now: `(index, role)` of each showing child
+    /// of its root, in order. The index is the first number of every control
+    /// path in that app, so a control can be tied to its window. Read apart from
+    /// the control walk, so the 150-control cap and the visit budget cannot hide
+    /// a dialog.
+    pub async fn top_windows(&self, app_id: &str) -> Vec<(usize, String)> {
+        let Ok(children) = self.backend.get_children(app_id).await else {
+            return Vec::new();
+        };
+        children
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.is_showing)
+            .map(|(i, c)| (i, c.role.clone()))
+            .collect()
+    }
+
     /// Resolve an application query string to a unique `AppInfo`.
     async fn resolve_app(&self, app_query: &str) -> Result<AppInfo, String> {
         let q = app_query.trim().to_lowercase();

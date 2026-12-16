@@ -6175,3 +6175,194 @@ async fn private_mode_skips_the_youtube_lookup_and_says_so() {
     assert!(urls[0].contains("results?search_query=lofi"), "{urls:?}");
     assert!(res.output.contains("Private mode is on"), "{}", res.output);
 }
+
+// ---- the exact-label fast path: the investigation step and the answer step
+
+/// A model client that counts how often it was asked.
+struct CountingModel(Mutex<u32>);
+
+#[async_trait]
+impl LlmStrategyClient for CountingModel {
+    async fn complete(&self, _prompt: &str) -> Result<String, String> {
+        *self.0.lock().unwrap() += 1;
+        Ok(r#"{"requirements":[]}"#.to_string())
+    }
+}
+
+fn local_first(
+    asked: &Arc<CountingModel>,
+    enabled: bool,
+) -> (LocalCommandFirst, Arc<CountingModel>) {
+    struct Shared(Arc<CountingModel>);
+    #[async_trait]
+    impl LlmStrategyClient for Shared {
+        async fn complete(&self, prompt: &str) -> Result<String, String> {
+            self.0.complete(prompt).await
+        }
+    }
+    (
+        LocalCommandFirst {
+            model: LlmInvestigationStrategy::new(Box::new(Shared(asked.clone()))),
+            enabled: Box::new(move || enabled),
+        },
+        asked.clone(),
+    )
+}
+
+#[tokio::test]
+async fn the_investigation_model_is_left_out_only_for_a_routed_click_command() {
+    use friday_investigation::InvestigationStrategy;
+    // Routed to desktop control, switch and desktop on: no model, an empty plan.
+    for goal in ["click Export as PDF", "press Save", "toggle Dark mode"] {
+        let asked = Arc::new(CountingModel(Mutex::new(0)));
+        let (s, asked) = local_first(&asked, true);
+        let plan = s.investigate(goal).await;
+        assert!(plan.requirements.is_empty());
+        assert_eq!(*asked.0.lock().unwrap(), 0, "{goal}");
+    }
+    // Not routed there, or the switch or the desktop is off: the model is asked as always.
+    for (goal, enabled) in [
+        ("tap water temperature", true),
+        ("push the changes to github", true),
+        ("open the meeting notes", true),
+        ("select all rows over 30", true),
+        ("click Delete", true),
+        ("click Export as PDF", false),
+    ] {
+        let asked = Arc::new(CountingModel(Mutex::new(0)));
+        let (s, asked) = local_first(&asked, enabled);
+        s.investigate(goal).await;
+        assert_eq!(*asked.0.lock().unwrap(), 1, "{goal} (enabled {enabled})");
+    }
+}
+
+/// A stand-in control source and inside-of-apps engine for the runner-level tests.
+struct OneWindow;
+
+#[async_trait]
+impl crate::show_me::ControlSource for OneWindow {
+    async fn controls(&self) -> Option<Vec<crate::show_me::Control>> {
+        None
+    }
+    async fn locate(&self, _: &crate::show_me::Control) -> Result<crate::show_me::Bounds, String> {
+        Err("unused".into())
+    }
+    async fn snapshot(&self) -> Option<crate::show_me::Snapshot> {
+        let control = |i: usize, name: &str| crate::show_me::Control {
+            path: format!("0/{i}"),
+            role: "Button".into(),
+            name: name.into(),
+            parent: String::new(),
+            app: "gedit".into(),
+        };
+        Some(crate::show_me::Snapshot {
+            app: "gedit".into(),
+            title: "notes - Gedit".into(),
+            controls: vec![control(0, "Save"), control(1, "Report")],
+            ..Default::default()
+        })
+    }
+}
+
+struct PressesSave(Mutex<Vec<String>>);
+
+#[async_trait]
+impl crate::desktop_tool::UiControl for PressesSave {
+    async fn run(&self, _verb: &str, params: serde_json::Value) -> friday_actions::ActionResult {
+        self.0
+            .lock()
+            .unwrap()
+            .push(params["label"].as_str().unwrap_or("").to_string());
+        friday_actions::ActionResult::success(json!({"clicked": true}))
+    }
+    async fn resolve_click(&self, params: &serde_json::Value) -> Result<(String, String), String> {
+        // Only Save can be pressed; "Report" has no action.
+        match params["name"].as_str() {
+            Some("Save") => Ok(("0/0".into(), "Save".into())),
+            other => Err(format!("{other:?} has no action")),
+        }
+    }
+    fn is_dangerous(&self, _: &str) -> bool {
+        false
+    }
+}
+
+/// What the desktop tool's own model says: done.
+struct DesktopSays(Mutex<u32>);
+
+#[async_trait]
+impl LlmStrategyClient for DesktopSays {
+    async fn complete(&self, _prompt: &str) -> Result<String, String> {
+        *self.0.lock().unwrap() += 1;
+        Ok(r#"{"done":"Looked."}"#.to_string())
+    }
+}
+
+/// A hermetic runner with the desktop tool on the stand-ins above; returns the
+/// answer model's prompts, the tool model's call count, the labels pressed and
+/// the goal's result text.
+async fn fast_runner_ask(goal: &str) -> (Vec<String>, u32, Vec<String>, String) {
+    let answerer = Arc::new(ScriptedAnswerer {
+        reply: Ok("The model's words.".to_string()),
+        prompts: Mutex::new(Vec::new()),
+    });
+    let ui = Arc::new(PressesSave(Mutex::new(Vec::new())));
+    let desktop_model = Arc::new(DesktopSays(Mutex::new(0)));
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let runner = GoalRunner::new(bus.clone()).with_answerer(answerer.clone());
+    {
+        let mut exec = runner.executive.lock().await;
+        exec.register_tool(Box::new(
+            crate::desktop_tool::DesktopControlTool::with_adapter(
+                Arc::new(friday_actions::DesktopAdapter::new()),
+                desktop_model.clone(),
+                runner.confirmation_gate.clone(),
+                runner.abort.clone(),
+                None,
+                Some(ui.clone()),
+            )
+            .with_stale_guard(Some(Arc::new(OneWindow))),
+        ));
+    }
+    runner.workspace.set_world_state(
+        WorldState::new().with_tool(Capability::Custom(crate::desktop_tool::CAPABILITY.into())),
+    );
+    runner.start();
+    let (_, done) = drive_goal(&bus, &mut rx, json!({ "goal": goal })).await;
+    let text = done["result"]["text"].as_str().unwrap_or("").to_string();
+    let prompts = answerer.prompts.lock().unwrap().clone();
+    let model_calls = *desktop_model.0.lock().unwrap();
+    let pressed = ui.0.lock().unwrap().clone();
+    (prompts, model_calls, pressed, text)
+}
+
+#[tokio::test]
+async fn a_fast_click_is_answered_without_the_answer_model() {
+    let (prompts, tool_model, pressed, text) = fast_runner_ask("click Save").await;
+    assert_eq!(pressed, ["Save"]);
+    assert_eq!(tool_model, 0, "the desktop model was not asked");
+    assert!(
+        prompts.is_empty(),
+        "the answer model was not asked: {prompts:?}"
+    );
+    assert_eq!(text, "Clicked Save.");
+}
+
+#[tokio::test]
+async fn a_failed_click_and_a_non_fast_ask_still_reach_the_answer_model() {
+    // "Report" is listed but has no action: the click fails, the model takes over.
+    let (prompts, tool_model, pressed, _) = fast_runner_ask("click Report").await;
+    assert!(pressed.is_empty());
+    assert_eq!(tool_model, 1, "the desktop model took over");
+    assert_eq!(
+        prompts.len(),
+        1,
+        "and the answer model wrote the reply: {prompts:?}"
+    );
+    // A label that is not there at all: the same path.
+    let (prompts, tool_model, pressed, _) = fast_runner_ask("click Print").await;
+    assert!(pressed.is_empty());
+    assert_eq!(tool_model, 1);
+    assert_eq!(prompts.len(), 1);
+}

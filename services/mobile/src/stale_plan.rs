@@ -21,7 +21,7 @@
 
 use std::collections::HashSet;
 
-use crate::show_me::{capture, clean, ControlSource, Snapshot};
+use crate::show_me::{capture_all, clean, ControlSource, Snapshot};
 
 /// Roles that change by themselves while nobody touches anything.
 const NOISY_ROLES: &[&str] = &[
@@ -191,7 +191,7 @@ impl Fingerprint {
     }
 
     pub fn from_snapshot(s: Snapshot) -> Fingerprint {
-        let kept = capture(s.controls).listed;
+        let kept = capture_all(s.controls).listed;
         let entries = kept
             .into_iter()
             .map(|l| l.control)
@@ -303,6 +303,7 @@ mod tests {
             app: app.into(),
             title: title.into(),
             controls,
+            ..Default::default()
         })
     }
 
@@ -560,6 +561,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_control_past_the_eightieth_is_watched_too() {
+        let many = |skip: Option<usize>| -> Vec<Control> {
+            (0..120)
+                .filter(|i| Some(*i) != skip)
+                .map(|i| ctl(&format!("0/{i}"), "Button", &format!("Control {i}")))
+                .collect()
+        };
+        let before = fp("app", "t", many(None));
+        // Unchanged: the 101st is where it was, so the step may go on.
+        assert_eq!(
+            before.moved(&fp("app", "t", many(None)), &click("0/100", "Control 100")),
+            None
+        );
+        // Gone: stopped, though it is far past where a list for a model is cut.
+        assert_eq!(
+            before.moved(
+                &fp("app", "t", many(Some(100))),
+                &click("0/100", "Control 100")
+            ),
+            Some(Change::Control)
+        );
+    }
+
     #[tokio::test]
     async fn a_fingerprint_is_taken_from_a_control_source() {
         let src = Fake {
@@ -568,6 +593,7 @@ mod tests {
                 app: "gedit".into(),
                 title: "t".into(),
                 controls: editor(),
+                ..Default::default()
             }),
         };
         let f = Fingerprint::take(&src).await.unwrap();
