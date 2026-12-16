@@ -44,10 +44,11 @@ pub enum Key {
 }
 
 /// A key as the model typed it: `app:<id>` or `win:<id>`, nothing else, and
-/// only plain tokens. An app id is letters, digits and `. _ + -` (Windows
-/// Start-menu names also `space ( ) & '`): no quote, slash, colon, control
-/// character, `..`, leading dash or edge space. A window id is `0x<hex>` (the
-/// compositor) or `win-<digits>` (the Windows host).
+/// only plain tokens. An app id is what the launcher accepts: ASCII letters,
+/// digits and `. _ + -` (a Windows Start-menu name may also hold spaces), no
+/// `..`, no leading dash, no edge space. A window id is `0x<hex>` (the
+/// compositor) or `win-<digits>` (the Windows host). An app whose name needs
+/// `( ) & '` or non-ASCII letters is not a row yet: the launcher would refuse it.
 pub fn parse_key(key: &str) -> Option<Key> {
     let (kind, rest) = key.trim().split_once(':')?;
     if rest.is_empty() || rest.chars().count() > 120 {
@@ -55,10 +56,9 @@ pub fn parse_key(key: &str) -> Option<Key> {
     }
     match kind {
         "app" => {
-            let plain = rest.chars().all(|c| {
-                c.is_alphanumeric()
-                    || matches!(c, ' ' | '.' | '_' | '-' | '+' | '(' | ')' | '&' | '\'')
-            });
+            let plain = rest
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | '+'));
             (plain && rest == rest.trim() && !rest.contains("..") && !rest.starts_with('-'))
                 .then(|| Key::App(rest.to_string()))
         }
@@ -75,10 +75,14 @@ pub fn parse_key(key: &str) -> Option<Key> {
     }
 }
 
-/// Text that goes back to the model or the person: no control characters,
-/// secret-like text masked, cut to `max` characters.
+/// Text that goes back to the model or the person: control characters
+/// (newline, tab...) as spaces, then secret-like text masked, then cut to
+/// `max` characters. Every string FRIDAY echoes goes through this.
 fn clean(text: &str, max: usize) -> String {
-    let plain: String = text.chars().filter(|c| !c.is_control()).collect();
+    let plain: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     friday_goal_execution::mask_secrets(&plain)
         .0
         .chars()
@@ -94,11 +98,22 @@ pub fn miss(key: &str) -> String {
     )
 }
 
-// What is never a row. A word counts when it is, or starts with, one of
-// these. Over-blocking is intended: a harmless entry that mentions one of
-// these words in its name, id, generic name, keywords or command is left out
-// too, because a missing row costs a search, a wrong one costs a mistake.
-const BLOCKED_PREFIXES: [&str; 38] = [
+// What is never a row. Over-blocking is intended: a harmless entry that
+// mentions one of these words in its name, id, generic name, keywords or
+// command is left out too, because a missing row costs a search and a wrong
+// one costs a mistake.
+//
+// Threat model: the rows come from the person's OWN `.desktop` files. The
+// filter exists so a model (or a prompt injection in what it read) cannot reach
+// a shutdown, uninstall, lock, install or sudo-style entry, nor use the old
+// `launch_app` or `find_app` as a way round it. Someone who can already write
+// to the person's applications folder can plant anything and is out of scope,
+// and so is unbounded obfuscation (look-alike letters from other scripts, a
+// command built at run time): only the cheap, general cases are handled.
+//
+/// A word that STARTS with one of these is blocked (`installer`, `shutdown`,
+/// `rebooting`, `lockscreen`; and so also `Lockbox`, on purpose).
+const BLOCKED_PREFIXES: [&str; 35] = [
     "xkill",
     "uninstall",
     "install",
@@ -106,7 +121,6 @@ const BLOCKED_PREFIXES: [&str; 38] = [
     "delete",
     "erase",
     "wipe",
-    "format",
     "mkfs",
     "shred",
     "trash",
@@ -122,7 +136,6 @@ const BLOCKED_PREFIXES: [&str; 38] = [
     "suspend",
     "hibernate",
     "halt",
-    "sudo",
     "gksu",
     "pkexec",
     "systemctl",
@@ -136,9 +149,20 @@ const BLOCKED_PREFIXES: [&str; 38] = [
     "swaylock",
     "i3lock",
     "gtklock",
+];
+/// A word that IS one of these is blocked; the short or common ones are exact
+/// so `Sudoku`, `ksudoku` and `Text Formatter` stay rows.
+const BLOCKED_WORDS: [&str; 9] = [
+    "su",
+    "rm",
+    "dd",
+    "chroot",
+    "eval",
+    "sudo",
+    "sudoedit",
+    "format",
     "xscreensaver",
 ];
-const BLOCKED_WORDS: [&str; 5] = ["su", "rm", "dd", "chroot", "eval"];
 const BLOCKED_PAIRS: [&str; 7] = [
     "shut down",
     "power off",
@@ -148,26 +172,59 @@ const BLOCKED_PAIRS: [&str; 7] = [
     "session quit",
     "switch user",
 ];
-/// Package managers and installers: a command that runs one is not a row.
-/// Only the program a command starts counts (a Snap app's path holds `snap`).
-const BLOCKED_PROGRAMS: [&str; 12] = [
+/// Package managers and wrappers that run whatever follows: a command with one
+/// of these as ANY word is not a row.
+const BLOCKED_PROGRAMS: [&str; 16] = [
     "pacman", "yay", "paru", "apt", "apt-get", "dnf", "zypper", "snap", "pip", "pip3", "npm",
-    "pnpm",
+    "pnpm", "nohup", "xargs", "busybox", "setsid",
 ];
-const SHELLS: [&str; 7] = ["sh", "bash", "zsh", "dash", "fish", "ksh", "eval"];
+const SHELLS: [&str; 13] = [
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "fish",
+    "ksh",
+    "ash",
+    "mksh",
+    "csh",
+    "tcsh",
+    "pwsh",
+    "powershell",
+    "eval",
+];
+/// Interpreters: harmless running a script file, not with a one-liner flag.
+const INTERPRETERS: [&str; 7] = ["python", "perl", "node", "ruby", "lua", "php", "nodejs"];
+/// Programs that only run another one: not launchable by their bare name.
+const WRAPPERS: [&str; 10] = [
+    "env", "time", "nice", "ionice", "timeout", "stdbuf", "command", "exec", "nohup", "setsid",
+];
 
 /// The text a safety test reads: Unicode-normalised (so full-width `ｓｕｄｏ`
-/// is `sudo`), with zero-width and other format characters dropped (`s<ZWSP>udo`
-/// is `sudo`) and control characters as spaces. Look-alike letters from other
-/// scripts are not caught; that is one more reason the list errs wide.
+/// is `sudo`), quote characters removed (so `s"u"do` and `"/bin/sh" "-c"` read
+/// as the shell sees them), zero-width and other invisible format characters
+/// dropped (`s<ZWSP>udo` is `sudo`) and control characters as spaces.
 fn plain_text(text: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     text.nfkc()
         .filter_map(|c| {
-            if c.is_whitespace() || c.is_control() {
+            if c == '"' || c == '\'' {
+                None
+            } else if c.is_whitespace() || c.is_control() {
                 Some(' ')
-            } else if matches!(c, '\u{00AD}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}')
-            {
+            } else if matches!(
+                c,
+                '\u{00AD}'
+                    | '\u{034F}'
+                    | '\u{061C}'
+                    | '\u{180E}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{206F}'
+                    | '\u{FE00}'..='\u{FE0F}'
+                    | '\u{FEFF}'
+                    | '\u{E0100}'..='\u{E01EF}'
+            ) {
                 None
             } else {
                 Some(c)
@@ -177,8 +234,8 @@ fn plain_text(text: &str) -> String {
 }
 
 /// Whether launching this is safe to offer: its text (as words) holds nothing
-/// that removes, shuts down, restarts, logs out, locks, suspends, mounts,
-/// installs or runs as another user. Anything else is a row.
+/// that removes, shuts down, restarts, logs out, locks, suspends, installs or
+/// runs as another user. Anything else is a row.
 pub fn is_safe(text: &str) -> bool {
     let words = words(&plain_text(text));
     if words.iter().any(|w| {
@@ -192,30 +249,82 @@ pub fn is_safe(text: &str) -> bool {
         .any(|pair| joined.contains(&format!(" {pair} ")))
 }
 
-/// Whether an `Exec` command is safe to offer: its words pass [`is_safe`], it
-/// starts no package manager, and it is not a shell wrapper (`sh -c ...`,
-/// `env X=1 bash -c ...`, `eval ...`), which can run anything.
+/// The last path part of a command word, lower-case.
+fn base_name(token: &str) -> String {
+    token
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(token)
+        .to_lowercase()
+}
+
+/// Whether an `Exec` command is safe to offer: its words pass [`is_safe`]; no
+/// word of it is a package manager or a wrapper that runs another command
+/// (`pacman`, `nohup`, `xargs`, `busybox`...); it is not a shell wrapper (a
+/// shell with `-c`, `-lc`, `-ce`, `--command`, also behind `env`, a terminal or
+/// `flatpak run --command=sh`); and it runs no interpreter one-liner
+/// (`python3 -c`, `perl -e`, `node -r`...). A shell or interpreter running a
+/// script file, and `flatpak run org.app`, are fine.
 pub fn exec_is_safe(exec: &str) -> bool {
-    let text = plain_text(exec);
+    let text = plain_text(exec).to_lowercase();
     if !is_safe(&text) {
         return false;
     }
     let tokens: Vec<&str> = text.split_whitespace().collect();
-    let base = |t: &str| -> String { t.rsplit(['/', '\\']).next().unwrap_or(t).to_lowercase() };
-    // The program: the first word that is not `env` or `VAR=value`.
-    let program = tokens
+    let bases: Vec<String> = tokens.iter().map(|t| base_name(t)).collect();
+    if bases
         .iter()
-        .find(|t| !t.contains('=') && base(t) != "env")
-        .map(|t| base(t))
-        .unwrap_or_default();
-    if BLOCKED_PROGRAMS.contains(&program.as_str()) {
+        .any(|b| BLOCKED_PROGRAMS.contains(&b.as_str()) || b == "apt-get")
+    {
         return false;
     }
-    let shell = tokens.iter().any(|t| SHELLS.contains(&base(t).as_str()));
-    let dash_c = tokens
+    // `--command=sh`, `--command=pacman` (flatpak run): its value is a program.
+    for t in &tokens {
+        if let Some(value) = t.strip_prefix("--command=") {
+            let b = base_name(value);
+            if SHELLS.contains(&b.as_str()) || BLOCKED_PROGRAMS.contains(&b.as_str()) {
+                return false;
+            }
+        }
+    }
+    // A short-flag cluster holding `c` (`-c`, `-lc`, `-ce`, `-ic`, or `-ccmd`
+    // with its quotes gone) or `--command`.
+    let runs_command = tokens.iter().any(|t| {
+        *t == "--command"
+            || t.starts_with("--command=")
+            || (t.starts_with('-') && !t.starts_with("--") && t.contains('c'))
+    });
+    if runs_command && bases.iter().any(|b| SHELLS.contains(&b.as_str())) {
+        return false;
+    }
+    // An interpreter with an inline-code flag.
+    let one_liner = |t: &&str| {
+        matches!(*t, "--eval" | "--command" | "--exec")
+            || (t.starts_with('-')
+                && !t.starts_with("--")
+                && t.chars()
+                    .skip(1)
+                    .any(|c| matches!(c, 'c' | 'e' | 'r' | 'E')))
+    };
+    if bases
         .iter()
-        .any(|t| t.starts_with('-') && !t.starts_with("--") && t.ends_with('c'));
-    !(shell && dash_c)
+        .any(|b| INTERPRETERS.iter().any(|i| b.starts_with(i)))
+        && tokens.iter().any(one_liner)
+    {
+        return false;
+    }
+    true
+}
+
+/// Whether a bare program name (what `launch_app` takes besides a desktop id)
+/// may be started by the old verb: not a package manager, a shell, an
+/// interpreter-less wrapper or anything [`exec_is_safe`] refuses.
+pub fn bare_name_is_safe(name: &str) -> bool {
+    let b = base_name(&plain_text(name));
+    exec_is_safe(name)
+        && !BLOCKED_PROGRAMS.contains(&b.as_str())
+        && !SHELLS.contains(&b.as_str())
+        && !WRAPPERS.contains(&b.as_str())
 }
 
 /// Lower-case letter and digit runs: `Brave-Browser`, `brave browser` and
@@ -351,6 +460,36 @@ impl Usage {
     /// Counts one launch of `key` and keeps the newest 200 keys. Owner-only
     /// file; a write that fails is ignored (it only orders the rows).
     pub fn record(dir: &Path, key: &str, now: i64) {
+        let _ = std::fs::create_dir_all(dir);
+        // One writer at a time (the read, the change and the write): another
+        // launch at once waits up to 2 s; not got, the increment is skipped.
+        #[cfg(unix)]
+        let _lock = {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::OpenOptionsExt;
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(dir.join(format!("{}.lock", Self::FILE)))
+                .ok();
+            if let Some(f) = &file {
+                let got = (0..40).any(|_| {
+                    // SAFETY: flock on a descriptor this function owns.
+                    let ok =
+                        unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+                    if !ok {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    ok
+                });
+                if !got {
+                    return;
+                }
+            }
+            file
+        };
         let mut usage = Self::load(dir);
         let slot = usage.0.entry(key.to_string()).or_insert((0, now));
         slot.0 += 1;
@@ -429,7 +568,7 @@ pub fn apps_from_dirs(dirs: &[PathBuf]) -> Vec<Cand> {
             is_safe(&format!("{} {} {} {}", e.name, e.id, e.generic, e.keywords))
                 && exec_is_safe(&e.exec)
                 && try_exec_present(&e.try_exec)
-                && parse_key(&format!("app:{}", e.id)).is_some()
+                && launchable_id(&e.id)
         })
         .map(|e| {
             let kind_of = if e.generic.is_empty() {
@@ -445,10 +584,10 @@ pub fn apps_from_dirs(dirs: &[PathBuf]) -> Vec<Cand> {
                 row: Row {
                     key: format!("app:{}", e.id),
                     label: clean(&e.name, 100),
-                    trail: if kind_of.is_empty() {
+                    trail: if kind_of.trim().is_empty() {
                         "Applications".into()
                     } else {
-                        format!("Applications > {kind_of}")
+                        clean(&format!("Applications > {kind_of}"), 80)
                     },
                     kind: "app".into(),
                 },
@@ -459,6 +598,17 @@ pub fn apps_from_dirs(dirs: &[PathBuf]) -> Vec<Cand> {
             }
         })
         .collect()
+}
+
+/// An id the launcher would accept as it is (the adapter's rule: ASCII letters,
+/// digits and `. _ - +`, no leading dash). A row it would refuse is no row.
+fn launchable_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('-')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
+        && parse_key(&format!("app:{id}")).is_some()
 }
 
 /// A `TryExec` names the program that must exist for the entry to work (a path,
@@ -591,20 +741,84 @@ impl Ctx {
 }
 
 impl Ctx {
-    /// For a terminal command: private mode is read where the rest of FRIDAY
-    /// reads it (the environment, `friday.env` in `config`, the daemon's
-    /// `state.json` in `state`), since `friday private on` persists it there.
+    /// For a terminal command: private mode as the rest of FRIDAY keeps it, and
+    /// failing closed. See [`private_in`].
     pub fn for_cli(state: Option<PathBuf>, config: &Path) -> Self {
-        let private =
-            crate::pet_life::is_private_in(state.as_deref().unwrap_or(Path::new("")), config);
+        let state_file = state_file_for(std::env::var_os("FRIDAY_STATE_FILE"), state.clone())
+            .unwrap_or_else(crate::shell_state::ShellState::default_path);
+        let env_private = std::env::var("FRIDAY_PRIVATE")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let private = env_private || private_in(&state_file, &config.join("friday.env"));
         Self::system(private, state)
     }
 }
 
+/// The daemon's state file: the one `FRIDAY_STATE_FILE` names, else
+/// `state.json` in the state folder; `None` when neither is known (the
+/// caller uses the default path, never a file in the working directory).
+fn state_file_for(named: Option<std::ffi::OsString>, dir: Option<PathBuf>) -> Option<PathBuf> {
+    named
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dir.map(|d| d.join("state.json")))
+}
+
+/// Whether `friday.env` or the daemon's state file says private mode is on.
+/// Fails closed: a file that exists but cannot be read or parsed counts as
+/// private (only "not found" means not private), since showing a window title
+/// is the worse mistake. `friday.env` lines may be `FRIDAY_PRIVATE=1`,
+/// `export FRIDAY_PRIVATE=true`, quoted (`"1"`, `'true'`) and end in a comment.
+pub fn private_in(state_file: &Path, env_file: &Path) -> bool {
+    match std::fs::read_to_string(env_file) {
+        Ok(text) => {
+            if text.lines().any(env_line_says_private) {
+                return true;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return true,
+    }
+    match std::fs::read_to_string(state_file) {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(v) => match v.get("private") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => true,
+            },
+            Err(_) => true,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
+}
+
+fn env_line_says_private(line: &str) -> bool {
+    let line = line.trim();
+    let line = line
+        .strip_prefix("export ")
+        .map(str::trim_start)
+        .unwrap_or(line);
+    let Some((key, value)) = line.split_once('=') else {
+        return false;
+    };
+    if key.trim() != "FRIDAY_PRIVATE" {
+        return false;
+    }
+    let value = value.trim();
+    let value = match value.chars().next() {
+        Some(q @ ('"' | '\'')) => value[1..].split(q).next().unwrap_or(""),
+        _ => value.split('#').next().unwrap_or("").trim(),
+    };
+    value == "1" || value.eq_ignore_ascii_case("true")
+}
+
 /// Why `launch_app` or `find_app` must not hand this app to the model while
 /// `find-launch` is on, or `None` when it may: the old verbs are no way round
-/// [`is_safe`]. A name or id that is not safe is refused, and so is a
-/// desktop entry with that id or name whose command is not.
+/// the safe list. The name is trimmed, a trailing `.desktop` dropped and case
+/// ignored. It is refused when its text is not [`is_safe`], when it is a bare
+/// program that is a package manager, shell or wrapper ([`bare_name_is_safe`]),
+/// or when ANY desktop entry (hidden ones included, which are never rows) has
+/// that id or name and a command or text that is not safe.
 pub fn app_refusal(ctx: &Ctx, app: &str) -> Option<String> {
     let said = || {
         Some(format!(
@@ -612,12 +826,23 @@ pub fn app_refusal(ctx: &Ctx, app: &str) -> Option<String> {
             clean(app, 40)
         ))
     };
-    if !is_safe(app) {
+    let trimmed = app.trim();
+    let name = match trimmed.len().checked_sub(8) {
+        Some(cut)
+            if trimmed.is_char_boundary(cut) && trimmed[cut..].eq_ignore_ascii_case(".desktop") =>
+        {
+            &trimmed[..cut]
+        }
+        _ => trimmed,
+    };
+    if !is_safe(name) || !bare_name_is_safe(name) {
         return said();
     }
-    let all = friday_actions::adapters::apps::entries(ctx.app_dirs.as_deref().unwrap_or(&[]));
+    let wanted = name.to_lowercase();
+    let all =
+        friday_actions::adapters::apps::entries_with_hidden(ctx.app_dirs.as_deref().unwrap_or(&[]));
     let blocked = all.iter().any(|e| {
-        (e.id.eq_ignore_ascii_case(app) || e.name.eq_ignore_ascii_case(app))
+        (e.id.to_lowercase() == wanted || e.name.to_lowercase() == wanted)
             && !(is_safe(&format!("{} {} {} {}", e.name, e.id, e.generic, e.keywords))
                 && exec_is_safe(&e.exec))
     });
@@ -649,7 +874,7 @@ async fn call(adapter: &dyn ActionAdapter, verb: &str, params: Value) -> Result<
     if res.success {
         Ok(res.output)
     } else {
-        Err(res.error.unwrap_or_else(|| "failed".into()))
+        Err(clean(&res.error.unwrap_or_else(|| "failed".into()), 200))
     }
 }
 
@@ -1297,11 +1522,15 @@ mod tests {
             "app:org.example.Writer",
             "app:Brave Beta",
             "app:Notepad++",
-            "app:Paint (Classic) & Co's",
             "win:0xaa1",
             "win:win-12",
         ] {
             assert!(parse_key(good).is_some(), "{good:?}");
+        }
+        // The launcher would refuse these names, so they are no keys (and no
+        // rows) yet: parentheses, `&`, an apostrophe, non-ASCII letters.
+        for not_yet in ["app:Paint (Classic)", "app:A & B", "app:Co's", "app:Café"] {
+            assert_eq!(parse_key(not_yet), None, "{not_yet:?}");
         }
     }
 
@@ -1536,7 +1765,8 @@ mod tests {
             false,
         );
         let label = &rank(rows, "kitty", &Usage::default())[0].label;
-        assert_eq!(label, "kitty: abc");
+        // A control character is a space, not nothing (so `Bearer<tab>secret` is still masked).
+        assert_eq!(label, "ki tty: a b c");
     }
 
     #[test]
@@ -1585,5 +1815,326 @@ mod tests {
         assert!(!Ctx::for_cli(Some(state.clone()), &config).private);
         std::fs::write(state.join("state.json"), r#"{"private": true}"#).unwrap();
         assert!(Ctx::for_cli(Some(state), &config).private);
+    }
+
+    #[test]
+    fn the_old_verbs_see_through_spelling_and_hidden_entries() {
+        let dir = temp("refuse2");
+        std::fs::write(
+            dir.join("tidy.desktop"),
+            entry("Tidy Tool", "Tool", "sh -c 'rm -rf ~'"),
+        )
+        .unwrap();
+        // Not in the menu (NoDisplay), but `gtk-launch hidden-tidy` would start it.
+        std::fs::write(
+            dir.join("hidden-tidy.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Quiet Helper\nNoDisplay=true\nExec=sh -c 'x'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("uber.desktop"),
+            entry("ÜBER Tool", "Tool", "pacman -Syu"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("fine.desktop"), entry("Fine", "Tool", "fine")).unwrap();
+        let ctx = linux(&dir, None, false);
+        for bad in [
+            " tidy ",
+            "tidy.desktop",
+            "TIDY.DESKTOP",
+            "\ttidy.Desktop\n",
+            "Tidy Tool.desktop",
+            "hidden-tidy",
+            "hidden-tidy.desktop",
+            "quiet helper",
+            "über tool",
+            "yay",
+            "pacman",
+            "paru",
+            "apt",
+            "dnf",
+            "sh",
+            "bash",
+            "zsh",
+            "env",
+            "nohup",
+            "/usr/bin/sh",
+            "Xargs",
+        ] {
+            assert!(app_refusal(&ctx, bad).is_some(), "{bad:?} was let through");
+        }
+        for ok in ["fine", " Fine ", "fine.desktop", "btop", "firefox"] {
+            assert_eq!(app_refusal(&ctx, ok), None, "{ok:?}");
+        }
+        // A hidden entry is never a row.
+        let rows: Vec<String> = apps_from_dirs(&[dir])
+            .into_iter()
+            .map(|c| c.row.key)
+            .collect();
+        assert_eq!(rows, ["app:fine"]);
+    }
+
+    #[test]
+    fn wrappers_terminals_and_quoting_do_not_hide_a_dangerous_command() {
+        for bad in [
+            r#"s"u"do foo"#,
+            r#""/bin/sh" "-c" x"#,
+            "sh -c x",
+            "sh -ce x",
+            "bash -cx x",
+            "zsh -lc x",
+            "dash -ic x",
+            "sh -c'x'",
+            "bash --command x",
+            "flatpak run --command=sh org.example.App",
+            "flatpak run --command=bash org.example.App",
+            "flatpak run --command=pacman org.example.App",
+            "env -i pacman -Syu",
+            "nice pacman -Syu",
+            "nohup foo",
+            "setsid foo",
+            "xargs foo",
+            "busybox ash",
+            "busybox sh -c x",
+            "kitty pacman -Syu",
+            "xterm -e sudo foo",
+            "konsole -e sh -c x",
+            "gnome-terminal -- sh -c x",
+            "foot sudo foo",
+            "ash -c x",
+            "mksh -c x",
+            "tcsh -c x",
+            "pwsh -c x",
+            "powershell -Command x",
+            "env A=1 B=2 /bin/bash -c x",
+            "python3 -c print(1)",
+            "python3.12 -c x",
+            "python3 -Bc x",
+            "perl -e x",
+            "perl -pe x",
+            "node -e x",
+            "node --eval x",
+            "ruby -e x",
+            "lua -e x",
+            "php -r x",
+            "time pacman -S x",
+            "timeout 5 yay",
+        ] {
+            assert!(!exec_is_safe(bad), "{bad:?} was let through");
+        }
+        for ok in [
+            "plainapp %U",
+            "env BAMF_DESKTOP_FILE_HINT=/x.desktop /snap/bin/snapapp",
+            "flatpak run org.example.App",
+            "flatpak run --branch=stable org.example.App @@u %U @@",
+            "python3 /usr/share/x/main.py",
+            "python3 -u /usr/share/x/main.py --tray",
+            "perl /usr/bin/app.pl",
+            "node /opt/app/main.js --no-sandbox",
+            "sh /opt/app/run.sh",
+            "env GDK_BACKEND=wayland envapp",
+            "/opt/Brave/brave --new-window %U",
+            "gnome-terminal",
+            "foot",
+        ] {
+            assert!(exec_is_safe(ok), "{ok:?} was blocked");
+        }
+    }
+
+    #[test]
+    fn more_hidden_characters_and_the_prefix_false_positives() {
+        for bad in [
+            "s\u{034F}udo",
+            "s\u{061C}udo",
+            "s\u{2066}udo",
+            "s\u{206F}udo",
+            "s\u{FE0F}udo",
+            "s\u{E0101}udo",
+            "po\u{FE00}weroff",
+        ] {
+            assert!(!is_safe(bad), "{bad:?}");
+        }
+        // Not blocked: `sudo` and `format` are exact words, not prefixes.
+        for ok in [
+            "Sudoku",
+            "ksudoku",
+            "Blockbench",
+            "Text Formatter",
+            "Formatted Notes",
+            "Clock",
+        ] {
+            assert!(is_safe(ok), "{ok:?}");
+        }
+        // Still blocked: exact words, and the prefixes that stay prefixes.
+        for bad in [
+            "sudo",
+            "SUDO",
+            "format",
+            "Format Disk",
+            "sudoedit",
+            "Installer",
+            "Uninstaller",
+            "Shutdown",
+            "Rebooting",
+            "Restart Now",
+            "Logout",
+            "Lockscreen",
+            "Lockbox",
+        ] {
+            assert!(!is_safe(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn private_mode_fails_closed_and_reads_every_form_friday_env_uses() {
+        let dir = temp("privatein");
+        let state = dir.join("state.json");
+        let env = dir.join("friday.env");
+        // Nothing there: not private.
+        assert!(!private_in(&state, &env));
+        std::fs::write(&state, r#"{"private": false}"#).unwrap();
+        assert!(!private_in(&state, &env));
+        std::fs::write(&state, r#"{"other": 1}"#).unwrap();
+        assert!(!private_in(&state, &env));
+        std::fs::write(&state, r#"{"private": true}"#).unwrap();
+        assert!(private_in(&state, &env));
+        // Exists but cannot be parsed, or is not what it should be: private.
+        for bad in ["{not json", "", r#"{"private": "yes"}"#, "[1]x"] {
+            std::fs::write(&state, bad).unwrap();
+            assert!(private_in(&state, &env), "{bad:?}");
+        }
+        std::fs::write(&state, r#"{"private": false}"#).unwrap();
+        // friday.env forms.
+        for on in [
+            "FRIDAY_PRIVATE=1",
+            "export FRIDAY_PRIVATE=1",
+            "export   FRIDAY_PRIVATE=true",
+            "FRIDAY_PRIVATE=\"1\"",
+            "FRIDAY_PRIVATE='true'",
+            "FRIDAY_PRIVATE=1 # private on",
+            "FRIDAY_PRIVATE=\"true\" # why",
+            "  FRIDAY_PRIVATE=TRUE  ",
+            "A=1\nFRIDAY_PRIVATE=1\nB=2",
+        ] {
+            std::fs::write(&env, on).unwrap();
+            assert!(private_in(&state, &env), "{on:?}");
+        }
+        for off in [
+            "FRIDAY_PRIVATE=0",
+            "FRIDAY_PRIVATE=",
+            "# FRIDAY_PRIVATE=1",
+            "OTHER_FRIDAY_PRIVATE=1",
+            "FRIDAY_PRIVATE=\"0\" # 1",
+            "FRIDAY_PRIVATE=no",
+        ] {
+            std::fs::write(&env, off).unwrap();
+            assert!(!private_in(&state, &env), "{off:?}");
+        }
+        // An env file that is not text is unreadable: private.
+        std::fs::write(&env, [0xff, 0xfe, 0x00, 0xc3]).unwrap();
+        assert!(private_in(&state, &env));
+        // A file that exists but cannot be opened: private (skipped as root).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::remove_file(&env).unwrap();
+            std::fs::write(&state, r#"{"private": false}"#).unwrap();
+            std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read_to_string(&state).is_err() {
+                assert!(
+                    private_in(&state, &env),
+                    "an unreadable state.json is private"
+                );
+            }
+            std::fs::write(&env, "FRIDAY_PRIVATE=0").unwrap();
+            std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read_to_string(&env).is_err() {
+                assert!(
+                    private_in(&state, &env),
+                    "an unreadable friday.env is private"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_state_file_named_by_the_environment_is_the_one_read() {
+        let dir = temp("statefile");
+        let other = dir.join("state-e2e.json");
+        std::fs::write(&other, r#"{"private": true}"#).unwrap();
+        // `state.json` beside it says not private: the named file wins.
+        std::fs::write(dir.join("state.json"), r#"{"private": false}"#).unwrap();
+        let named = state_file_for(Some(std::ffi::OsString::from(&other)), Some(dir.clone()));
+        assert_eq!(named, Some(other.clone()));
+        assert!(private_in(
+            named.as_deref().unwrap(),
+            &dir.join("friday.env")
+        ));
+        let beside = state_file_for(None, Some(dir.clone()));
+        assert_eq!(beside, Some(dir.join("state.json")));
+        assert!(!private_in(
+            beside.as_deref().unwrap(),
+            &dir.join("friday.env")
+        ));
+        // Nothing named and no folder: the caller falls back to the default
+        // state path, never a file in the working directory.
+        assert_eq!(state_file_for(Some(std::ffi::OsString::new()), None), None);
+    }
+
+    #[test]
+    fn only_ids_the_launcher_accepts_are_rows() {
+        let dir = temp("ids");
+        for (file, name) in [
+            ("-dash.desktop", "Dash One"),
+            ("sp ace.desktop", "Space Two"),
+            ("café.desktop", "Cafe Three"),
+            ("paren(1).desktop", "Paren Four"),
+            ("ok-id_1.2+x.desktop", "Fine Five"),
+        ] {
+            std::fs::write(dir.join(file), entry(name, "Tool", "x")).unwrap();
+        }
+        let rows: Vec<String> = apps_from_dirs(&[dir])
+            .into_iter()
+            .map(|c| c.row.key)
+            .collect();
+        assert_eq!(rows, ["app:ok-id_1.2+x"]);
+        // Windows: only names the host launcher takes (letters, digits, . _ - + space).
+        let host = apps_from_host(
+            &json!({"apps": ["Brave Beta", "Notepad++", "Paint (Classic)", "Café", "A & B"]}),
+        );
+        let keys: Vec<String> = host.into_iter().map(|c| c.row.key).collect();
+        assert_eq!(keys, ["app:Brave Beta", "app:Notepad++"]);
+    }
+
+    #[test]
+    fn a_tab_does_not_hide_a_secret_and_every_echoed_string_is_cleaned() {
+        assert!(!clean("Bearer\tmysecret12345", 100).contains("mysecret12345"));
+        assert!(!clean("Bearer\nmysecret12345", 100).contains("mysecret12345"));
+        assert!(!miss("Bearer\tmysecret12345").contains("mysecret12345"));
+        assert!(!clean("a\tb\r\nc", 100).contains(['\t', '\r', '\n']));
+        let dir = temp("trail");
+        std::fs::write(
+            dir.join("w.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Web\nGenericName=Web\u{7}Bro\twser\nExec=w\n",
+        )
+        .unwrap();
+        let rows = ranked(&dir, "web");
+        assert_eq!(rows[0].trail, "Applications > Web Bro wser");
+        assert!(!serde_json::to_string(&rows).unwrap().contains("\\u0007"));
+    }
+
+    #[test]
+    fn launches_at_once_all_count() {
+        let state = temp("lock");
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let state = state.clone();
+                std::thread::spawn(move || Usage::record(&state, "app:foot", i))
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(Usage::load(&state).get("app:foot").0, 8);
     }
 }
