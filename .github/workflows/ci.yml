@@ -64,6 +64,7 @@ jobs:
           cargo build -p friday-mobile --bin friday-linux-daemon --bin friday-ctl
           bash tests/e2e/ask.sh
           bash tests/e2e/show-me.sh
+          bash tests/e2e/find-launch.sh
           bash tests/e2e/conversation.sh
           bash tests/e2e/injection.sh
           bash tests/e2e/day-two.sh

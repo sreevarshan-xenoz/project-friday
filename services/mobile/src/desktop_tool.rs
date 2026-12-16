@@ -75,7 +75,7 @@ pub fn enabled() -> bool {
 }
 
 /// The adapter for this platform's windows, apps and media.
-pub(crate) fn default_adapter() -> Arc<dyn ActionAdapter> {
+pub fn default_adapter() -> Arc<dyn ActionAdapter> {
     #[cfg(windows)]
     {
         Arc::new(crate::desktop_windows::WindowsDesktop::for_current_session())
@@ -157,6 +157,9 @@ pub struct DesktopControlTool {
     pause: Option<Arc<AtomicBool>>,
     #[cfg(test)]
     features_dir: Option<PathBuf>,
+    /// The folders `find` reads `.desktop` files from, instead of the real ones.
+    #[cfg(test)]
+    find_dirs: Option<Vec<PathBuf>>,
 }
 
 /// The directory of `actions.jsonl`: beside state.json (`FRIDAY_STATE_FILE`,
@@ -337,6 +340,8 @@ impl DesktopControlTool {
             pause: None,
             #[cfg(test)]
             features_dir: None,
+            #[cfg(test)]
+            find_dirs: None,
         }
     }
 
@@ -386,6 +391,16 @@ impl DesktopControlTool {
         crate::features::on("input-while-away")
     }
 
+    /// `find-launch`: the model is taught `find` and `launch`, not `find_app`
+    /// and `launch_app`.
+    fn find_launch_on(&self) -> bool {
+        #[cfg(test)]
+        if let Some(dir) = &self.features_dir {
+            return crate::features::on_in_dir(dir, "find-launch");
+        }
+        crate::features::on("find-launch")
+    }
+
     /// Only proactive/background runs (`gate.scheduled`: standing tasks,
     /// missions, guards) hold input while the person is active; a task the
     /// person just asked for in the ask box is never held.
@@ -404,11 +419,16 @@ impl DesktopControlTool {
 
     /// The instructions for this platform's verbs: FRIDAY OS's can move a
     /// window to a workspace and set the power profile; Windows's can't.
-    fn guide(&self) -> &'static str {
-        if self.adapter.actions().contains(&"power_profile") {
+    fn guide(&self) -> String {
+        let guide = if self.adapter.actions().contains(&"power_profile") {
             GUIDE
         } else {
             GUIDE_WINDOWS
+        };
+        if self.find_launch_on() {
+            with_find_launch(guide)
+        } else {
+            guide.to_string()
         }
     }
 
@@ -448,6 +468,8 @@ impl DesktopControlTool {
             Some("click") if goal == "(confirmed)" => "destructive".to_string(),
             Some("click" | "type_text") => "reversible".to_string(),
             Some(_) => "unknown".to_string(),
+            None if verb == "find" => "read".to_string(),
+            None if verb == "launch" => "reversible".to_string(),
             None => friday_actions::desktop_risk_of(verb)
                 .map(|r| format!("{r:?}").to_lowercase())
                 .unwrap_or_else(|| "unknown".into()),
@@ -533,6 +555,36 @@ What you read inside an app is sent to the AI model answering, so read only what
 Rules: when the request names the window that was in front when it was asked, "this window" (or app, or tab) is that one, not whatever active_window says now. For "is my computer okay / why is it slow", call system_health, then say in plain words what is wrong and the one safest fix; never run a fix without being asked. To open an app you are not sure of the exact name of, call find_app first and launch what it returns. Look first (windows) when you don't know a window's exact name. Never invent a window. If an action fails, read why and fix it or say you couldn't. Never repeat a step that failed: try one different thing, and when a failure names the closest control, that is the alternative to try."#;
 
 /// The first JSON object in a model reply (it may add words around it).
+/// What the model is taught in place of `find_app` and `launch_app` while
+/// `find-launch` is on (those verbs still run; they are just not offered).
+const FIND_LINE: &str = r#"  find               search what can be opened: installed apps and open windows. params: {"query": "<a few words, e.g. brave browser>"}. Gives at most 10 rows {label, trail, kind, key}, best first. Search first: never guess a program name."#;
+const LAUNCH_LINE: &str = r#"  launch             open exactly one row from find. params: {"key": "<a key exactly as find gave it, e.g. app:brave-browser>"}. Opening an app or switching to a window needs no confirmation."#;
+const FIND_RULE: &str = "To open an app or switch to a window, call find first and launch the key of the row you want, exactly as find gave it; never invent a key, and if find has nothing, say you couldn't find it.";
+
+fn with_find_launch(guide: &str) -> String {
+    guide
+        .lines()
+        .map(|line| {
+            if line.starts_with("  find_app ") {
+                FIND_LINE.to_string()
+            } else if line.starts_with("  launch_app ") {
+                // The Linux line also says when to add "background".
+                let background = line
+                    .find("   (add \"background\"")
+                    .map(|i| &line[i..])
+                    .unwrap_or("");
+                format!("{LAUNCH_LINE}{background}")
+            } else {
+                line.replace(
+                    "To open an app you are not sure of the exact name of, call find_app first and launch what it returns.",
+                    FIND_RULE,
+                )
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn first_json(reply: &str) -> Option<Value> {
     let start = reply.find('{')?;
     serde_json::Deserializer::from_str(&reply[start..])
@@ -704,6 +756,17 @@ impl DesktopControlTool {
         if let Some(reason) = self.input_hold_reason(verb) {
             return (false, reason.to_string());
         }
+        if matches!(verb, "find" | "launch") {
+            return self.find_launch(verb, &params).await;
+        }
+        // While find-launch is on the old pair is no way round its safe list.
+        let old_pair = self.find_launch_on() && matches!(verb, "launch_app" | "find_app");
+        if old_pair && verb == "launch_app" {
+            let app = params.get("app").and_then(Value::as_str).unwrap_or("");
+            if let Some(why) = crate::find_launch::app_refusal(&self.find_ctx(), app) {
+                return (false, why);
+            }
+        }
         let res = if let Some(ui_verb) = verb.strip_prefix("ui_") {
             match &self.ui {
                 Some(ui) if is_ui_verb(ui_verb) => ui.run(ui_verb, params).await,
@@ -717,9 +780,50 @@ impl DesktopControlTool {
                 .await
         };
         if res.success {
-            (true, clip(&res.output.to_string()))
+            let out = res.output.to_string();
+            let out = if old_pair && verb == "find_app" {
+                crate::find_launch::filter_find_app(&self.find_ctx(), &out)
+            } else {
+                out
+            };
+            (true, clip(&out))
         } else {
             (false, res.error.unwrap_or_else(|| "failed".into()))
+        }
+    }
+
+    /// What `find` and `launch` read: this platform's app sources, private mode
+    /// from the gate, the state folder for the use counter.
+    fn find_ctx(&self) -> crate::find_launch::Ctx {
+        let private = self.gate.lock().unwrap().is_private();
+        #[allow(unused_mut)]
+        let mut ctx = crate::find_launch::Ctx::system(private, self.audit_dir.clone());
+        #[cfg(test)]
+        if let Some(dirs) = &self.find_dirs {
+            ctx.app_dirs = Some(dirs.clone());
+        }
+        ctx
+    }
+
+    /// `find` and `launch` (switch `find-launch`): see [`crate::find_launch`].
+    /// Private mode shows no window titles and writes no use counter.
+    async fn find_launch(&self, verb: &str, params: &Value) -> (bool, String) {
+        use crate::find_launch as fl;
+        let ctx = self.find_ctx();
+        let text = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("").trim();
+        let adapter = self.adapter.as_ref();
+        if verb == "find" {
+            let query = text("query");
+            return match fl::find(adapter, &ctx, query).await {
+                Ok(rows) => (true, fl::render_find(&rows, query)),
+                Err(e) => (false, e),
+            };
+        }
+        let background = params.get("background").and_then(Value::as_bool) == Some(true);
+        let now = chrono::Local::now().timestamp();
+        match fl::launch(adapter, &ctx, text("key"), background, now).await {
+            Ok(said) => (true, said),
+            Err(e) => (false, e),
         }
     }
 
@@ -844,6 +948,8 @@ impl Tool for DesktopControlTool {
         // Steps that failed, exactly as asked: not run again (ui-recovery),
         // and after MAX_FAILS of them the task stops and says why.
         let recovery = crate::features::on("ui-recovery");
+        // Read once per task, like the guard: a switch counts from the next ask.
+        let find_launch = self.find_launch_on();
         // The stale-plan guard: read once per task (a switch counts from the
         // next ask), and one re-plan per task when a step was stopped.
         let guard = self.stale_guard();
@@ -967,6 +1073,10 @@ impl Tool for DesktopControlTool {
                 } else {
                     None
                 }
+            } else if find_launch && verb == "find" {
+                Some(DesktopRisk::Read)
+            } else if find_launch && verb == "launch" {
+                Some(DesktopRisk::Reversible)
             } else {
                 friday_actions::desktop_risk_of(verb)
             };
@@ -1038,9 +1148,10 @@ impl Tool for DesktopControlTool {
                     return err;
                 }
             }
-            if verb == "launch_app" {
+            if matches!(verb, "launch_app" | "launch") {
                 let app = params
                     .get("app")
+                    .or_else(|| params.get("key"))
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .trim()
@@ -1054,7 +1165,7 @@ impl Tool for DesktopControlTool {
                 launched.push(app);
             }
             // A job's windows wait out of sight only while its switch is on.
-            if verb == "launch_app" && !crate::features::on("job-workspace") {
+            if matches!(verb, "launch_app" | "launch") && !crate::features::on("job-workspace") {
                 if let Some(o) = params.as_object_mut() {
                     o.remove("background");
                 }
@@ -1424,6 +1535,295 @@ mod tests {
         assert_eq!(launches, 1, "{:?}", stub.calls());
         let prompts = model.prompts.lock().unwrap();
         assert!(prompts[2].contains("already started"), "{}", prompts[2]);
+    }
+
+    /// A menu of two made-up programs in a temp folder, and a tool whose
+    /// `find` reads it (never the person's own menu or switches).
+    fn find_tool(
+        model: Arc<Script>,
+        stub: Arc<Stub>,
+        gate: Arc<Mutex<ConfirmationGate>>,
+        features_off: &str,
+    ) -> (DesktopControlTool, PathBuf) {
+        let base = std::env::temp_dir().join(format!("friday-find-loop-{}", uuid::Uuid::new_v4()));
+        let menu = base.join("menu");
+        std::fs::create_dir_all(&menu).unwrap();
+        std::fs::write(
+            menu.join("brave-browser.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Brave Web Browser\nGenericName=Web Browser\nExec=brave %U\n",
+        )
+        .unwrap();
+        std::fs::write(
+            menu.join("poweroff.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Power Off Brave\nExec=systemctl poweroff\n",
+        )
+        .unwrap();
+        let cfg = base.join("config");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::write(cfg.join("features-off"), features_off).unwrap();
+        let mut t = DesktopControlTool::new(
+            model,
+            DesktopAdapter::with_exec(stub),
+            gate,
+            Arc::default(),
+            Some(base.join("state")),
+            None,
+        );
+        t.features_dir = Some(cfg);
+        t.find_dirs = Some(vec![menu]);
+        (t, base)
+    }
+
+    #[tokio::test]
+    async fn find_then_launch_opens_exactly_the_row_found() {
+        let model = Script::new(&[
+            r#"{"action":"find","params":{"query":"Brave-Browser"}}"#,
+            r#"{"action":"launch","params":{"key":"app:brave-browser"}}"#,
+            r#"{"done":"Opened Brave."}"#,
+        ]);
+        let stub = Arc::new(Stub::default());
+        let (t, base) = find_tool(model.clone(), stub.clone(), Arc::default(), "");
+        let r = run(&t, "open the brave browser").await;
+        assert!(r.success, "{:?}", r.error);
+        let launches: Vec<String> = stub
+            .calls()
+            .into_iter()
+            .filter(|c| c.starts_with("gtk-launch"))
+            .collect();
+        assert_eq!(launches, ["gtk-launch -- brave-browser"]);
+        let prompts = model.prompts.lock().unwrap();
+        // The model was taught the two tools, not the old pair.
+        assert!(prompts[0].contains("\n  find  "), "{}", prompts[0]);
+        assert!(prompts[0].contains("\n  launch  "), "{}", prompts[0]);
+        assert!(!prompts[0].contains("find_app"), "{}", prompts[0]);
+        assert!(!prompts[0].contains("launch_app"), "{}", prompts[0]);
+        // What it was shown: the row and its key, and nothing that powers off.
+        assert!(
+            prompts[1].contains(r#""key":"app:brave-browser""#),
+            "{}",
+            prompts[1]
+        );
+        assert!(!prompts[1].contains("Power Off") && !prompts[1].contains("poweroff"));
+        assert!(prompts[2].contains("-> ok: ok"), "{}", prompts[2]);
+        // The use counter was written, and the audit says read then reversible.
+        assert!(base.join("state/find-launch.json").exists());
+        let log = std::fs::read_to_string(base.join("state/actions.jsonl")).unwrap_or_default();
+        assert!(
+            log.contains(r#""risk":"read""#) && log.contains(r#""risk":"reversible""#),
+            "{log}"
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn launch_focuses_a_window_by_the_key_find_gave() {
+        let model = Script::new(&[
+            r#"{"action":"find","params":{"query":"foot"}}"#,
+            r#"{"action":"launch","params":{"key":"win:0xbbb2"}}"#,
+            r#"{"action":"launch","params":{"key":"win:0xdead"}}"#,
+            r#"{"done":"ok"}"#,
+        ]);
+        let stub = Arc::new(Stub::default());
+        let (t, base) = find_tool(model.clone(), stub.clone(), Arc::default(), "");
+        let r = run(&t, "go to the foot window").await;
+        assert!(r.success, "{:?}", r.error);
+        let calls = stub.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.contains("focus") && c.contains("address:0xbbb2")),
+            "{calls:?}"
+        );
+        assert!(calls.iter().all(|c| !c.contains("0xdead")), "{calls:?}");
+        let prompts = model.prompts.lock().unwrap();
+        assert!(
+            prompts[1].contains(r#""key":"win:0xbbb2""#),
+            "{}",
+            prompts[1]
+        );
+        assert!(
+            prompts[3].contains("Nothing ran: no row has the key win:0xdead"),
+            "{}",
+            prompts[3]
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn launch_app_is_no_way_round_the_safe_list_while_the_switch_is_on() {
+        for bad in ["pkexec", "poweroff", "sudo", "poweroff-brave"] {
+            let step = format!(r#"{{"action":"launch_app","params":{{"app":"{bad}"}}}}"#);
+            // On: refused with a sentence that points at find, and nothing runs.
+            let model = Script::new(&[&step, r#"{"done":"ok"}"#]);
+            let stub = Arc::new(Stub::default());
+            let (t, base) = find_tool(model.clone(), stub.clone(), Arc::default(), "");
+            let r = run(&t, "open it").await;
+            assert!(r.success, "{bad}: {:?}", r.error);
+            assert!(
+                stub.calls()
+                    .iter()
+                    .all(|c| !c.starts_with("gtk-launch") && !c.contains("exec")),
+                "{bad}: {:?}",
+                stub.calls()
+            );
+            {
+                let prompts = model.prompts.lock().unwrap();
+                assert!(
+                    prompts[1].contains("call find, then launch"),
+                    "{bad}: {}",
+                    prompts[1]
+                );
+            }
+            let _ = std::fs::remove_dir_all(base);
+            // Off: the old verb is as it was.
+            let model = Script::new(&[&step, r#"{"done":"ok"}"#]);
+            let stub = Arc::new(Stub::default());
+            let (t, base) = find_tool(model, stub.clone(), Arc::default(), "find-launch\n");
+            let r = run(&t, "open it").await;
+            assert!(r.success, "{bad}: {:?}", r.error);
+            assert!(
+                stub.calls()
+                    .iter()
+                    .any(|c| c == &format!("gtk-launch -- {bad}")),
+                "{bad}: {:?}",
+                stub.calls()
+            );
+            let _ = std::fs::remove_dir_all(base);
+        }
+        // A plain program name still opens while it is on.
+        let model = Script::new(&[
+            r#"{"action":"launch_app","params":{"app":"btop"}}"#,
+            r#"{"done":"ok"}"#,
+        ]);
+        let stub = Arc::new(Stub::default());
+        let (t, base) = find_tool(model, stub.clone(), Arc::default(), "");
+        assert!(run(&t, "open btop").await.success);
+        assert!(stub.calls().iter().any(|c| c == "gtk-launch -- btop"));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn a_made_up_key_or_a_program_name_runs_nothing_and_is_told_how_to_proceed() {
+        let model = Script::new(&[
+            r#"{"action":"launch","params":{"key":"brave"}}"#,
+            r#"{"action":"launch","params":{"key":"app:poweroff"}}"#,
+            r#"{"done":"I could not open it."}"#,
+        ]);
+        let stub = Arc::new(Stub::default());
+        let (t, base) = find_tool(model.clone(), stub.clone(), Arc::default(), "");
+        let r = run(&t, "open brave").await;
+        assert!(r.success, "{:?}", r.error);
+        assert!(
+            stub.calls()
+                .iter()
+                .all(|c| !c.starts_with("gtk-launch") && !c.contains("exec")),
+            "{:?}",
+            stub.calls()
+        );
+        let prompts = model.prompts.lock().unwrap();
+        for i in 1..=2 {
+            assert!(
+                prompts[i].contains("Nothing ran: no row has the key"),
+                "{}",
+                prompts[i]
+            );
+        }
+        assert!(prompts[1].contains("Launch a key exactly as find returned it, or find again."));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn text_from_outside_makes_launch_ask_first_and_nothing_starts() {
+        let model = Script::new(&[
+            r#"{"action":"launch","params":{"key":"app:brave-browser"}}"#,
+            r#"{"done":"ok"}"#,
+        ]);
+        let stub = Arc::new(Stub::default());
+        let gate = Arc::new(Mutex::new(ConfirmationGate {
+            quoted: true,
+            ..Default::default()
+        }));
+        let (t, base) = find_tool(model, stub.clone(), gate.clone(), "");
+        let r = run(&t, "open it").await;
+        assert!(!r.success);
+        assert!(r.error.unwrap().starts_with("Confirm to run: desktop task"));
+        assert!(stub.calls().iter().all(|c| !c.starts_with("gtk-launch")));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn private_mode_shows_no_window_title_and_leaves_no_counter() {
+        let model = Script::new(&[
+            r#"{"action":"find","params":{"query":"firefox"}}"#,
+            r#"{"action":"launch","params":{"key":"app:brave-browser"}}"#,
+            r#"{"done":"ok"}"#,
+        ]);
+        let stub = Arc::new(Stub::default());
+        let gate = Arc::new(Mutex::new(ConfirmationGate {
+            private_mode: true,
+            ..Default::default()
+        }));
+        let (t, base) = find_tool(model.clone(), stub, gate, "");
+        let r = run(&t, "go to firefox").await;
+        assert!(r.success, "{:?}", r.error);
+        let prompts = model.prompts.lock().unwrap();
+        assert!(
+            prompts[1].contains(r#""label":"firefox""#),
+            "{}",
+            prompts[1]
+        );
+        assert!(!prompts[1].contains("Docs"), "{}", prompts[1]);
+        assert!(!base.join("state/find-launch.json").exists());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn with_the_switch_off_the_old_verbs_are_taught_and_find_is_not_an_action() {
+        let model = Script::new(&[
+            r#"{"action":"find","params":{"query":"brave"}}"#,
+            r#"{"done":"ok"}"#,
+        ]);
+        let (t, base) = find_tool(
+            model.clone(),
+            Arc::new(Stub::default()),
+            Arc::default(),
+            "find-launch\n",
+        );
+        let r = run(&t, "open brave").await;
+        assert!(r.success, "{:?}", r.error);
+        let prompts = model.prompts.lock().unwrap();
+        assert!(prompts[0].contains("find_app") && prompts[0].contains("launch_app"));
+        assert!(prompts[1].contains("find: not an action"), "{}", prompts[1]);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// While `find-launch` is on, each guide teaches its adapter's verbs with
+    /// `find` and `launch` in place of `find_app` and `launch_app`.
+    #[test]
+    fn the_find_launch_guides_swap_the_pair_and_keep_everything_else() {
+        fn offered(guide: &str) -> Vec<String> {
+            let mut v: Vec<String> = guide
+                .lines()
+                .skip_while(|l| !l.starts_with("Actions:"))
+                .skip(1)
+                .take_while(|l| !l.trim().is_empty())
+                .filter_map(|l| l.split_whitespace().next().map(str::to_string))
+                .collect();
+            v.sort();
+            v
+        }
+        for guide in [GUIDE, GUIDE_WINDOWS] {
+            let swapped = with_find_launch(guide);
+            let mut expected = offered(guide);
+            expected.retain(|v| v != "find_app" && v != "launch_app");
+            expected.extend(["find".to_string(), "launch".to_string()]);
+            expected.sort();
+            assert_eq!(offered(&swapped), expected);
+            assert!(!swapped.contains("find_app") && !swapped.contains("launch_app"));
+            assert!(swapped.contains(FIND_RULE));
+        }
+        // The Linux line keeps its note on background work.
+        assert!(with_find_launch(GUIDE).contains(r#"{"key": "<a key exactly as find gave it, e.g. app:brave-browser>"}. Opening an app or switching to a window needs no confirmation.   (add "background": true"#));
     }
 
     #[test]

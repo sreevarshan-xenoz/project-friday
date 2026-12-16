@@ -142,20 +142,41 @@ impl WindowsDesktop {
                 .filter(|v| !v.is_empty())
         };
         match req.action.as_str() {
-            "windows" => Ok(json!(self
-                .windows()
-                .await?
-                .iter()
-                .map(|w| json!({"app": w.app, "title": w.title, "state": w.state}))
-                .collect::<Vec<_>>())),
+            // `ids: true` adds each window's id, which `focus_window` takes
+            // back as `id` (what `find` and `launch` use).
+            "windows" => {
+                let ids = req.parameters.get("ids").and_then(Value::as_bool) == Some(true);
+                Ok(json!(self
+                    .windows()
+                    .await?
+                    .iter()
+                    .map(|w| {
+                        let mut row = json!({"app": w.app, "title": w.title, "state": w.state});
+                        if ids {
+                            row["id"] = json!(w.id);
+                        }
+                        row
+                    })
+                    .collect::<Vec<_>>()))
+            }
             "active_window" => {
                 let w = window_from(&self.call("foreground", json!({})).await?);
                 Ok(json!({"app": w.app, "title": w.title}))
             }
             "focus_window" => {
-                let w = self
-                    .pick(p("target").ok_or("name the window to focus")?)
-                    .await?;
+                let w = match p("id") {
+                    // An id from the host's own list now, never a made-up one.
+                    Some(id) => self
+                        .windows()
+                        .await?
+                        .into_iter()
+                        .find(|w| w.id == id)
+                        .ok_or("that window is gone")?,
+                    None => {
+                        self.pick(p("target").ok_or("name the window to focus")?)
+                            .await?
+                    }
+                };
                 self.call("focus", json!({ "window_id": w.id })).await?;
                 Ok(json!({"focused": w.app, "title": w.title}))
             }
@@ -427,6 +448,27 @@ mod tests {
         assert_eq!(list.len(), 3);
         assert_eq!(list[0]["app"], "notepad");
         assert!(!r.output.to_string().contains("Program Manager"));
+    }
+
+    #[tokio::test]
+    async fn windows_give_their_ids_only_when_asked_and_focus_takes_one_back() {
+        let host = Host::new(sample());
+        let r = run(&host, "windows", json!({"ids": true})).await;
+        assert_eq!(r.output[0]["id"], "w1");
+        assert!(run(&host, "windows", json!({})).await.output[0]
+            .get("id")
+            .is_none());
+        let r = run(&host, "focus_window", json!({"id": "w3"})).await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(
+            host.calls().last().unwrap(),
+            &("focus".to_string(), json!({"window_id": "w3"}))
+        );
+        // An id the host's list does not hold now (or the shell's own) is refused.
+        for gone in ["w9", "w4", "w5"] {
+            let r = run(&host, "focus_window", json!({ "id": gone })).await;
+            assert!(!r.success, "{gone}");
+        }
     }
 
     #[tokio::test]

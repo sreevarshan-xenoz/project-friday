@@ -24,6 +24,18 @@ fi
 PY=$(command -v python3 || command -v python)
 
 W=$(mktemp -d)
+# Nothing may leave the machine from a test: the daemon's AI route through a coding-agent CLI
+# is off, and every such CLI on PATH is a shim that records the call and fails.
+mkdir -p "$W/nobin"
+for agent in opencode agy codex kiro-cli kilo cline claude gemini; do
+  printf '#!/bin/sh\necho "%s $*" >>"%s/agent-calls"\nexit 1\n' "$agent" "$W" >"$W/nobin/$agent"
+  chmod +x "$W/nobin/$agent"
+done
+export PATH="$W/nobin:$PATH" FRIDAY_OPENCODE_CLI=off
+# ...and nothing from the caller's environment can pick another route: no connected-account
+# CLIs (FRIDAY_AGENT_CLIS, FRIDAY_PREFER_ACCOUNTS) and no provider key.
+# shellcheck disable=SC2046
+unset $(compgen -e | grep -E '_API_KEY$|^FRIDAY_AGENT_CLIS$|^FRIDAY_PREFER_ACCOUNTS$') 2>/dev/null || true
 FAKE="" DAEMON="" CLOUD_FAKE=""
 cleanup() { kill $DAEMON $FAKE $CLOUD_FAKE 2>/dev/null || true; wait 2>/dev/null || true; }
 trap cleanup EXIT
@@ -468,6 +480,7 @@ kill $DAEMON 2>/dev/null; wait $DAEMON 2>/dev/null || true
 rm -f "$W/state.json"
 down=(env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY -u all_proxy
   HTTPS_PROXY=http://127.0.0.1:9 NO_PROXY=127.0.0.1,localhost
+  HOME="$W/home" XDG_CONFIG_HOME="$W/config"   # never the person's own settings or state
   FRIDAY_STATE_FILE="$W/state.json" FRIDAY_MEMORY_DIR="$W/memory2" FRIDAY_LISTEN=127.0.0.1:0
   LLAMACPP_ENABLED=1 LLAMACPP_BASE_URL="http://127.0.0.1:9/v1")
 "${down[@]}" "$DAEMON_BIN" >"$W/daemon-down.log" 2>&1 &
@@ -484,5 +497,6 @@ print(last.get("outcome", ""), "|", last.get("error") or "")' <<<"$out")
 if [[ "$error" == "failed | "*"reach"* && "$error" != *"HTTP request failed"* ]]; then pass "fails plainly: ${error#failed | }"
 else fail "expected a plain failure about reaching the AI provider, got: $error"; fi
 
+[[ ! -s "$W/agent-calls" ]] && pass "no coding-agent CLI (opencode, agy, codex...) was started" || fail "a coding-agent CLI was started: $(head -3 "$W/agent-calls")"
 if (( fails > 0 )); then echo "e2e ask: $fails failure(s) (logs in $W)"; exit 1; fi
 echo "e2e ask: ok"
