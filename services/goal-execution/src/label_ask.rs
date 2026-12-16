@@ -33,15 +33,17 @@ pub enum Verb {
 pub struct Ask {
     pub verb: Verb,
     pub label: String,
-    /// The label with the kind word still on it ("Copy link" for "press Copy
-    /// link"), when one was taken off: a control may be called exactly that, so
-    /// both are tried.
-    pub with_kind: Option<String>,
+    /// The other readings of the same words, tried too: with the kind word still
+    /// on ("Copy link" for "press Copy link"), with the "on", "the" or "a" still
+    /// on ("On Hold" for "click On Hold"). A control may be called exactly that.
+    pub alts: Vec<String>,
     /// Whether the planner sends this ask to desktop control by itself: it
-    /// leads with click, press or toggle, or with select and a label of at most
-    /// three words. The others ("open Downloads", "tap water temperature",
-    /// "push the changes to github") keep the routes they already had and
-    /// reach the desktop tool only where they went before.
+    /// leads with click, press or toggle, or with select and a label of one or
+    /// two words that is not "all" or "none", and the label does not read like
+    /// prose ("press release summary", "click through rate"). The others ("open
+    /// Downloads", "tap water temperature", "push the changes to github") keep
+    /// the routes they already had and reach the desktop tool only where they
+    /// went before.
     pub routes: bool,
 }
 
@@ -99,6 +101,49 @@ fn unquote(label: &str) -> &str {
     l
 }
 
+/// Words that make an ask read like a sentence about something else ("press
+/// release summary", "click through rate", "select committee report", "toggle
+/// between dark and light"): not routed by the planner.
+const PROSE: [&str; 8] = [
+    "through",
+    "release",
+    "conference",
+    "between",
+    "by",
+    "committee",
+    "web",
+    "online",
+];
+
+fn reads_like_prose(label: &str) -> bool {
+    let lower = label.to_lowercase();
+    lower.contains("here to") || lower.split_whitespace().any(|w| PROSE.contains(&w))
+}
+
+/// `s` without `suffix` (any case), when it ends with it.
+fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    let at = s.len().checked_sub(suffix.len())?;
+    (s.is_char_boundary(at) && s[at..].eq_ignore_ascii_case(suffix)).then(|| &s[..at])
+}
+
+/// `label` without a trailing kind word ("Save button" gives "Save"), when
+/// something is left; else as it is.
+fn without_kind(label: &str) -> String {
+    let words: Vec<&str> = label.split_whitespace().collect();
+    let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    let kind_len = match lower.as_slice() {
+        [.., a, b] if a == "menu" && b == "item" => 2,
+        [.., a, b] if a == "check" && b == "box" => 2,
+        [.., last] if KIND_WORDS.contains(&last.as_str()) => 1,
+        _ => 0,
+    };
+    if kind_len > 0 && words.len() > kind_len {
+        words[..words.len() - kind_len].join(" ")
+    } else {
+        label.to_string()
+    }
+}
+
 /// The command in `text`, or `None` when it is not exactly one short click
 /// command (a question, a longer instruction, a label that is too long).
 pub fn parse(text: &str) -> Option<Ask> {
@@ -117,66 +162,82 @@ pub fn parse(text: &str) -> Option<Ask> {
         }
         break;
     }
-    // Politeness at the end too ("click Save please").
-    let s = s
-        .strip_suffix(" please")
-        .or_else(|| s.strip_suffix(", please"))
+    // Politeness at the end too ("click Save please", "click Save Please").
+    let s = strip_suffix_ci(s, ", please")
+        .or_else(|| strip_suffix_ci(s, " please"))
         .unwrap_or(s)
         .trim();
     let (first, rest) = s.split_once(char::is_whitespace)?;
     let first = first.to_lowercase();
     let verb = verb_of(&first)?;
-    let mut rest = rest.trim();
-    // "click on the Save button"; a word left alone is the label ("press A").
-    if let Some(r) = strip_words(rest, "on").filter(|r| !r.is_empty()) {
-        rest = r;
+    let rest = rest.trim();
+    // "click on the Save button": the "on" and the article are dropped, but a
+    // label may start with them ("On Hold", "The Verge"), so the reading with
+    // them is tried too. A word left alone is the label ("press A").
+    let mut readings: Vec<&str> = vec![rest];
+    let off = strip_words(rest, "on").filter(|r| !r.is_empty());
+    if let Some(r) = off {
+        readings.push(r);
     }
-    for article in ["the", "a", "an"] {
-        if let Some(r) = strip_words(rest, article).filter(|r| !r.is_empty()) {
-            rest = r;
-            break;
+    for base in [Some(rest), off].into_iter().flatten() {
+        for article in ["the", "a", "an"] {
+            if let Some(r) = strip_words(base, article).filter(|r| !r.is_empty()) {
+                if !readings.contains(&r) {
+                    readings.push(r);
+                }
+                break;
+            }
         }
     }
-    let mut label = unquote(rest).to_string();
-    // The kind of control, after the label: "Save button", "Dark mode toggle".
-    // Only when something is left: "click button" has the label "button".
-    let lower = label.to_lowercase();
-    let words: Vec<&str> = lower.split_whitespace().collect();
-    let kind_len = match words.as_slice() {
-        [.., "menu", "item"] | [.., "check", "box"] => 2,
-        [.., last] if KIND_WORDS.contains(last) => 1,
-        _ => 0,
-    };
-    let mut with_kind = None;
-    if kind_len > 0 && words.len() > kind_len {
-        let keep: Vec<&str> = label.split_whitespace().collect();
-        with_kind = Some(keep.join(" "));
-        label = keep[..keep.len() - kind_len].join(" ");
-        label = unquote(&label).to_string();
+    // The fullest stripping is the label; every other reading is an alternative.
+    let stripped = *readings.last().expect("one reading");
+    let quoted =
+        unquote(stripped) != stripped || unquote(&without_kind(stripped)) != without_kind(stripped);
+    let label = unquote(&without_kind(stripped)).to_string();
+    let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut alts: Vec<String> = Vec::new();
+    for r in &readings {
+        for form in [
+            unquote(r).to_string(),
+            unquote(&without_kind(r)).to_string(),
+        ] {
+            let form = form.split_whitespace().collect::<Vec<_>>().join(" ");
+            if form != label && !alts.contains(&form) && !form.is_empty() {
+                alts.push(form);
+            }
+        }
     }
     let count = label.split_whitespace().count();
     if count == 0
         || count > MAX_WORDS
         || label.chars().count() > MAX_CHARS
-        || label.contains(['.', ',', ';', ':', '?', '!', '\n', '"'])
+        || label.contains(['\n', '"'])
+        // A dot inside a label ("v2.0", "file.txt") is a name for the model, and
+        // a comma or a question is a sentence, not a command: unless it is quoted.
+        || (!quoted && label.contains(['.', ',', ';', ':', '?', '!']))
         || matches!(
             label.to_lowercase().as_str(),
             "it" | "this" | "that" | "here" | "there" | "the" | "on"
         )
     {
-        // A dot inside a label ("v2.0", "file.txt") is a name for the model, and a
-        // comma or a question is a sentence, not a command.
         return None;
     }
-    let routes = match first.as_str() {
-        "click" | "press" | "toggle" => true,
-        "select" => count <= 3,
-        _ => false,
-    };
+    let routes = !reads_like_prose(&label)
+        && match first.as_str() {
+            "click" | "press" | "toggle" => true,
+            "select" => {
+                count <= 2
+                    && !matches!(
+                        label.to_lowercase().as_str(),
+                        "all" | "none" | "everything" | "nothing"
+                    )
+            }
+            _ => false,
+        };
     Some(Ask {
         verb,
-        label: label.split_whitespace().collect::<Vec<_>>().join(" "),
-        with_kind,
+        label,
+        alts,
         routes,
     })
 }
@@ -370,5 +431,73 @@ mod tests {
             assert_eq!(parse(t), None, "{t:?}");
         }
         assert_eq!(p("press A"), Some((Verb::Click, "A".into())));
+    }
+
+    #[test]
+    fn please_in_any_case() {
+        let save = Some((Verb::Click, "Save".to_string()));
+        assert_eq!(p("click Save Please"), save);
+        assert_eq!(p("click Save PLEASE"), save);
+        assert_eq!(p("click Save, Please"), save);
+    }
+
+    #[test]
+    fn a_label_that_starts_with_on_the_or_a_is_tried_as_typed_too() {
+        let a = parse("click On Hold").unwrap();
+        assert_eq!(a.label, "Hold");
+        assert!(a.alts.contains(&"On Hold".to_string()), "{:?}", a.alts);
+        let a = parse("click The Verge").unwrap();
+        assert!(a.alts.contains(&"The Verge".to_string()), "{:?}", a.alts);
+        let a = parse("click on the Save button").unwrap();
+        assert_eq!(a.label, "Save");
+        assert!(a.alts.contains(&"Save button".to_string()));
+        assert!(a.alts.contains(&"on the Save button".to_string()));
+    }
+
+    #[test]
+    fn a_quoted_label_may_hold_punctuation() {
+        assert_eq!(p("click \"v2.0\""), Some((Verb::Click, "v2.0".into())));
+        assert_eq!(
+            p("click \"Yes, continue\""),
+            Some((Verb::Click, "Yes, continue".into()))
+        );
+        assert_eq!(p("click \"10:30\""), Some((Verb::Click, "10:30".into())));
+        assert_eq!(
+            p("press the \"Really?\" button"),
+            Some((Verb::Click, "Really?".into()))
+        );
+        // Not quoted, or a question around it: not a command.
+        assert_eq!(parse("click Yes, continue"), None);
+        assert_eq!(parse("Can you click Save?"), None);
+        assert_eq!(parse("click \"Save\"?"), None);
+    }
+
+    #[test]
+    fn prose_and_whole_selections_are_not_routed() {
+        let routes = |t: &str| parse(t).map(|a| a.routes);
+        for t in [
+            "press release summary",
+            "press conference notes",
+            "click through rate",
+            "select committee report",
+            "select poems by Frost",
+            "toggle between dark and light",
+            "click here to continue",
+            "select all",
+            "select none",
+            "select everything",
+            "select the three best options",
+            "click research online",
+        ] {
+            assert_ne!(routes(t), Some(true), "{t}");
+        }
+        for t in [
+            "click Save",
+            "select Settings",
+            "select Dark mode",
+            "toggle Dark mode",
+        ] {
+            assert_eq!(routes(t), Some(true), "{t}");
+        }
     }
 }
