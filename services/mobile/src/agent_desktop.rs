@@ -593,21 +593,55 @@ fn ambiguous_windows_message(titles: &[String]) -> String {
     format!("multiple windows found ({formatted}); name the window to use")
 }
 
-/// `error` with every one of `titles` taken out wherever it appears in the
-/// text (the longest first, so one that holds another goes whole), each
-/// replaced by "a window". Nothing is guessed from the wording of the error.
+/// The shortest window title worth taking out of an error: shorter ones
+/// ("do", "is", "ed") would eat parts of ordinary words, and say little.
+const MIN_TITLE_CHARS: usize = 4;
+/// A title shorter than this is taken out only as a whole word.
+const WHOLE_WORD_BELOW: usize = 8;
+
+/// `error` with every one of `titles` taken out wherever it appears, each
+/// match replaced by "a window". One pass over the original text: the longest
+/// titles are placed first, the matches never overlap, and a replacement is
+/// never searched again. A title under [`MIN_TITLE_CHARS`] is not taken out,
+/// and one under [`WHOLE_WORD_BELOW`] only where it stands as a whole word.
+/// Nothing is guessed from the wording of the error.
 pub fn without_window_titles(error: &str, titles: &[String]) -> String {
     let mut titles: Vec<&str> = titles
         .iter()
         .map(|t| t.trim())
-        .filter(|t| t.chars().count() >= 2)
+        .filter(|t| t.chars().count() >= MIN_TITLE_CHARS)
         .collect();
     titles.sort_by_key(|t| std::cmp::Reverse(t.len()));
     titles.dedup();
-    let mut out = error.to_string();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut taken: Vec<(usize, usize)> = Vec::new();
     for title in titles {
-        out = out.replace(title, "a window");
+        let whole = title.chars().count() < WHOLE_WORD_BELOW;
+        for (start, found) in error.match_indices(title) {
+            let end = start + found.len();
+            if whole {
+                let before = error[..start].chars().next_back();
+                let after = error[end..].chars().next();
+                let first = title.chars().next().is_some_and(word);
+                let last = title.chars().next_back().is_some_and(word);
+                if (first && before.is_some_and(word)) || (last && after.is_some_and(word)) {
+                    continue;
+                }
+            }
+            if taken.iter().all(|&(s, e)| end <= s || start >= e) {
+                taken.push((start, end));
+            }
+        }
     }
+    taken.sort_unstable();
+    let mut out = String::with_capacity(error.len());
+    let mut at = 0;
+    for (start, end) in taken {
+        out.push_str(&error[at..start]);
+        out.push_str("a window");
+        at = end;
+    }
+    out.push_str(&error[at..]);
     out
 }
 
@@ -766,6 +800,16 @@ fn find_on_path(binary_name: &str) -> Option<PathBuf> {
     None
 }
 
+/// How long listing the windows (to know their titles for an error) may take.
+const LISTING_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Why a command's envelope was an error: what it said and the window titles
+/// the envelopes involved carried.
+struct EnvelopeFailure {
+    said: String,
+    titles: Vec<String>,
+}
+
 /// Desktop UI controller backed by the `agent-desktop` CLI.
 pub struct AgentDesktopUi {
     spawn: Arc<dyn Spawn>,
@@ -793,9 +837,13 @@ impl AgentDesktopUi {
     }
 
     /// The titles of the windows the CLI lists now, for taking them out of an
-    /// error's text; none when it can't list them.
+    /// error's text; none when it can't list them in [`LISTING_TIMEOUT`].
     async fn listed_window_titles(&self) -> Vec<String> {
-        let Ok(stdout) = self.run_cli(&["list-windows".to_string()], None).await else {
+        let args = ["list-windows".to_string()];
+        if validate_command(&args).is_err() {
+            return Vec::new();
+        }
+        let Ok(stdout) = self.spawn.run(&args, None, LISTING_TIMEOUT).await else {
             return Vec::new();
         };
         let Ok(envelope) = serde_json::from_str::<Value>(&stdout) else {
@@ -810,13 +858,19 @@ impl AgentDesktopUi {
             .collect()
     }
 
-    /// `error` with no window title in it: the titles the envelope itself
-    /// carries (`error.details`), then the ones the CLI lists now, replaced
-    /// wherever they appear in the text.
-    async fn without_titles(&self, envelope: &Value, error: String) -> String {
-        let mut known = window_titles_in_envelope(envelope);
-        known.extend(self.listed_window_titles().await);
-        without_window_titles(&error, &known)
+    /// The one way an error leaves [`Self::run_cli_envelope`]: in private mode
+    /// with no window title in it. The titles the failing envelopes carried
+    /// are used; only when there are none (and the failing command was not
+    /// the listing itself) are the windows listed, briefly, to know them.
+    async fn finish_err(&self, args: &[String], failure: EnvelopeFailure) -> String {
+        if !self.hide_titles() {
+            return failure.said;
+        }
+        let mut titles = failure.titles;
+        if titles.is_empty() && args.first().map(String::as_str) != Some("list-windows") {
+            titles = self.listed_window_titles().await;
+        }
+        without_window_titles(&failure.said, &titles)
     }
 
     /// Runs a validated command via the spawn seam.
@@ -826,15 +880,31 @@ impl AgentDesktopUi {
     }
 
     /// Runs a command, parses the JSON envelope, and automatically retries once
-    /// if AMBIGUOUS_TARGET identifies a single focused window.
+    /// if AMBIGUOUS_TARGET identifies a single focused window. Every error
+    /// goes out through [`Self::finish_err`].
     async fn run_cli_envelope(
         &self,
         args: &[String],
         stdin: Option<&str>,
     ) -> Result<Value, String> {
-        let stdout = self.run_cli(args, stdin).await?;
+        match self.envelope_attempt(args, stdin).await {
+            Ok(envelope) => Ok(envelope),
+            Err(failure) => Err(self.finish_err(args, failure).await),
+        }
+    }
+
+    async fn envelope_attempt(
+        &self,
+        args: &[String],
+        stdin: Option<&str>,
+    ) -> Result<Value, EnvelopeFailure> {
+        let plain = |said: String| EnvelopeFailure {
+            said,
+            titles: Vec::new(),
+        };
+        let stdout = self.run_cli(args, stdin).await.map_err(plain)?;
         let envelope: Value = serde_json::from_str(&stdout)
-            .map_err(|e| format!("invalid JSON envelope from agent-desktop: {e}"))?;
+            .map_err(|e| plain(format!("invalid JSON envelope from agent-desktop: {e}")))?;
 
         if envelope.get("ok").and_then(Value::as_bool) == Some(true) {
             return Ok(envelope);
@@ -854,20 +924,24 @@ impl AgentDesktopUi {
                     Some(WindowAmbiguityResolution::Focused(wid)) => {
                         let mut retry_args = args.to_vec();
                         retry_args.push(format!("--window-id={wid}"));
-                        let retry_stdout = self.run_cli(&retry_args, stdin).await?;
+                        let retry_stdout = self.run_cli(&retry_args, stdin).await.map_err(plain)?;
                         let retry_envelope: Value = serde_json::from_str(&retry_stdout)
-                            .map_err(|e| format!("invalid JSON envelope on retry: {e}"))?;
+                            .map_err(|e| plain(format!("invalid JSON envelope on retry: {e}")))?;
                         if retry_envelope.get("ok").and_then(Value::as_bool) == Some(true) {
                             return Ok(retry_envelope);
                         }
-                        return Err(parse_error_envelope(&retry_envelope));
+                        // The candidates' titles and the retry's own.
+                        let mut titles = window_titles_in_envelope(&envelope);
+                        titles.extend(window_titles_in_envelope(&retry_envelope));
+                        return Err(EnvelopeFailure {
+                            said: parse_error_envelope(&retry_envelope),
+                            titles,
+                        });
                     }
                     Some(WindowAmbiguityResolution::Ambiguous(titles)) => {
-                        let said = ambiguous_windows_message(&titles);
-                        return Err(if self.hide_titles() {
-                            without_window_titles(&said, &titles)
-                        } else {
-                            said
+                        return Err(EnvelopeFailure {
+                            said: ambiguous_windows_message(&titles),
+                            titles,
                         });
                     }
                     None => {}
@@ -875,11 +949,9 @@ impl AgentDesktopUi {
             }
         }
 
-        let said = parse_error_envelope(&envelope);
-        Err(if self.hide_titles() {
-            self.without_titles(&envelope, said).await
-        } else {
-            said
+        Err(EnvelopeFailure {
+            said: parse_error_envelope(&envelope),
+            titles: window_titles_in_envelope(&envelope),
         })
     }
 
@@ -925,10 +997,19 @@ impl AgentDesktopUi {
                     )
                 })
                 .collect();
-            return Err(format!(
+            let said = format!(
                 "multiple windows match \"{window_substring}\" ({}); say which",
                 titles.join(", ")
-            ));
+            );
+            return Err(if self.hide_titles() {
+                let known: Vec<String> = matching
+                    .iter()
+                    .filter_map(|w| w.get("title").and_then(Value::as_str).map(str::to_string))
+                    .collect();
+                without_window_titles(&said, &known)
+            } else {
+                said
+            });
         }
 
         let id = matching[0]
@@ -2034,6 +2115,7 @@ mod tests {
     #[derive(Default)]
     struct StubSpawn {
         calls: Mutex<Vec<(Vec<String>, Option<String>)>>,
+        timeouts: Mutex<Vec<(String, Duration)>>,
         canned: Mutex<HashMap<String, Vec<Result<String, String>>>>,
     }
 
@@ -2081,8 +2163,12 @@ mod tests {
             &self,
             args: &[String],
             stdin: Option<&str>,
-            _timeout: Duration,
+            timeout: Duration,
         ) -> Result<String, String> {
+            self.timeouts
+                .lock()
+                .unwrap()
+                .push((args.first().cloned().unwrap_or_default(), timeout));
             self.calls
                 .lock()
                 .unwrap()
@@ -3334,6 +3420,174 @@ mod tests {
             without_window_titles("no such control", &["".to_string()]),
             "no such control"
         );
+    }
+
+    #[test]
+    fn taking_titles_out_is_one_pass_and_leaves_words_alone() {
+        let t = |s: &str| s.to_string();
+        // A replacement is never searched again, however short a title is.
+        assert_eq!(
+            without_window_titles("the Inbox window is gone", &[t("Inbox"), t("window")]),
+            "the a window a window is gone"
+        );
+        // Under four characters is not taken out (it would eat words).
+        let said = "the window is disabled and failed to load";
+        assert_eq!(
+            without_window_titles(said, &[t("do"), t("is"), t("ed"), t("a w")]),
+            said
+        );
+        // Under eight, only as a whole word: not in "Mailbox" or "emailed".
+        assert_eq!(
+            without_window_titles("Mailbox of Mail: emailed", &[t("Mail")]),
+            "Mailbox of a window: emailed"
+        );
+        // A title inside another goes with the longer; overlapping ones don't
+        // double-replace; the same title twice is two matches.
+        assert_eq!(
+            without_window_titles(
+                "Inbox - alice - Mail and Mail again",
+                &[t("Mail"), t("Inbox - alice - Mail")]
+            ),
+            "a window and a window again"
+        );
+        assert_eq!(
+            without_window_titles(
+                "one two three four",
+                &[t("one two three"), t("two three four")]
+            ),
+            "one a window"
+        );
+        // No title in it: as it was.
+        assert_eq!(
+            without_window_titles("no such control", &[t("Inbox - alice")]),
+            "no such control"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_retry_after_an_ambiguous_target_lists_no_title_in_private_mode() {
+        let title = "Inbox - alice@example.com - Mail";
+        for private in [true, false] {
+            let spawn = StubSpawn::new();
+            // Two windows match; one is focused, so the command is run again for it.
+            spawn.push_response(
+                "list-apps",
+                Ok(
+                    json!({"ok": false, "error": {"code": "AMBIGUOUS_TARGET", "message": "two",
+                    "details": {"candidates": [
+                        {"id": "w1", "title": title, "is_focused": true},
+                        {"id": "w2", "title": "Other window", "is_focused": false}]}}})
+                    .to_string(),
+                ),
+            );
+            // ...and that fails, naming the window by its title.
+            spawn.push_response(
+                "list-apps",
+                Ok(json!({"ok": false, "error": {"code": "WINDOW_NOT_FOUND",
+                    "message": format!("window \"{title}\" has no such control")}})
+                .to_string()),
+            );
+            let mut ui = AgentDesktopUi::new(spawn.clone());
+            ui.force_private = Some(private);
+            let said = ui.run("apps", json!({})).await.error.unwrap();
+            assert_eq!(
+                said.contains("alice@example.com"),
+                !private,
+                "private={private}: {said}"
+            );
+            assert!(said.contains("WINDOW_NOT_FOUND"), "{said}");
+            // The retry ran, and the titles the envelopes carried were enough.
+            let listed = spawn
+                .calls()
+                .iter()
+                .filter(|(a, _)| a.first().map(String::as_str) == Some("list-windows"))
+                .count();
+            assert_eq!(listed, 0, "no listing was needed");
+        }
+    }
+
+    #[tokio::test]
+    async fn windows_are_listed_for_their_titles_only_when_needed_and_briefly() {
+        let title = "Inbox - alice@example.com - Mail";
+        let listed = |spawn: &StubSpawn| {
+            spawn
+                .timeouts
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(c, _)| c == "list-windows")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        // An error that names no title of its own: one short listing finds them.
+        let spawn = StubSpawn::new();
+        spawn.push_response(
+            "list-apps",
+            Ok(
+                json!({"ok": false, "error": {"code": "ERROR", "message": format!("no {title}")}})
+                    .to_string(),
+            ),
+        );
+        spawn.push_response(
+            "list-windows",
+            Ok(json!({"ok": true, "data": [{"id": "w1", "title": title}]}).to_string()),
+        );
+        let mut ui = AgentDesktopUi::new(spawn.clone());
+        ui.force_private = Some(true);
+        let said = ui.run("apps", json!({})).await.error.unwrap();
+        assert!(!said.contains("alice"), "{said}");
+        assert_eq!(
+            listed(&spawn),
+            [("list-windows".to_string(), LISTING_TIMEOUT)]
+        );
+        assert!(LISTING_TIMEOUT <= Duration::from_secs(3));
+        // It can't list in time: the error stays as it was, without a panic.
+        let spawn = StubSpawn::new();
+        spawn.push_response(
+            "list-apps",
+            Ok(
+                json!({"ok": false, "error": {"code": "ERROR", "message": "plain failure"}})
+                    .to_string(),
+            ),
+        );
+        spawn.push_response("list-windows", Err("timed out".into()));
+        let mut ui = AgentDesktopUi::new(spawn.clone());
+        ui.force_private = Some(true);
+        assert_eq!(
+            ui.run("apps", json!({})).await.error.unwrap(),
+            "ERROR: plain failure"
+        );
+        // The envelope carried the titles itself: nothing is listed.
+        let spawn = StubSpawn::new();
+        spawn.push_response(
+            "list-apps",
+            Ok(
+                json!({"ok": false, "error": {"code": "ERROR", "message": format!("no {title}"),
+                "details": {"titles": [title]}}})
+                .to_string(),
+            ),
+        );
+        let mut ui = AgentDesktopUi::new(spawn.clone());
+        ui.force_private = Some(true);
+        let said = ui.run("apps", json!({})).await.error.unwrap();
+        assert!(!said.contains("alice"), "{said}");
+        assert!(listed(&spawn).is_empty());
+        // The failing command is the listing itself: it is not run again.
+        let spawn = StubSpawn::new();
+        spawn.push_response(
+            "list-windows",
+            Ok(
+                json!({"ok": false, "error": {"code": "ERROR", "message": "agent down"}})
+                    .to_string(),
+            ),
+        );
+        let mut ui = AgentDesktopUi::new(spawn.clone());
+        ui.force_private = Some(true);
+        let res = ui
+            .run("tree", json!({"app": "mail", "window": "Inbox"}))
+            .await;
+        assert_eq!(res.error.unwrap(), "ERROR: agent down");
+        assert_eq!(listed(&spawn).len(), 1, "only the failing command itself");
     }
 
     #[test]
