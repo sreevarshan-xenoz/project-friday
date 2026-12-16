@@ -53,6 +53,8 @@ pub struct Entry {
     pub exec: String,
     /// The `TryExec` line: a program that must exist for the entry to work.
     pub try_exec: String,
+    /// `NoDisplay` or `Hidden`: not in the menu (a safety check still reads it).
+    pub hidden: bool,
 }
 
 fn parse(text: &str) -> Option<Entry> {
@@ -72,7 +74,7 @@ fn parse(text: &str) -> Option<Entry> {
         };
         match key.trim() {
             "Type" => is_app = value.trim() == "Application",
-            "NoDisplay" | "Hidden" if value.trim() == "true" => return None,
+            "NoDisplay" | "Hidden" if value.trim() == "true" => f.hidden = true,
             "Name" => f.name = value.trim().to_string(),
             "GenericName" => f.generic = value.trim().to_string(),
             "Keywords" => f.keywords = value.trim().to_string(),
@@ -116,6 +118,14 @@ fn score(id: &str, f: &Entry, tokens: &[String]) -> u32 {
 /// left out), in folder order then file name. A program in more than one
 /// folder is listed once (the first folder wins).
 pub fn entries(dirs: &[PathBuf]) -> Vec<Entry> {
+    let mut all = entries_with_hidden(dirs);
+    all.retain(|e| !e.hidden);
+    all
+}
+
+/// [`entries`] and the hidden ones too (`NoDisplay`, `Hidden`): for a check
+/// that must know every program a name could start. They are never shown.
+pub fn entries_with_hidden(dirs: &[PathBuf]) -> Vec<Entry> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for dir in dirs {
@@ -248,6 +258,17 @@ mod tests {
                 id: "foot".into(),
                 name: "Foot".into()
             }]
+        );
+    }
+
+    #[test]
+    fn hidden_entries_are_read_only_when_asked_for() {
+        let dir = menu(&[("foot.desktop", FOOT), ("footserver.desktop", HIDDEN)]);
+        let ids = |v: Vec<Entry>| v.into_iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(ids(entries(std::slice::from_ref(&dir))), ["foot"]);
+        assert_eq!(
+            ids(entries_with_hidden(std::slice::from_ref(&dir))),
+            ["foot", "footserver"]
         );
     }
 
