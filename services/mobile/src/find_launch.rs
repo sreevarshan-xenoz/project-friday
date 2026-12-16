@@ -714,13 +714,9 @@ pub fn windows_from_list(list: &Value, private: bool) -> Vec<Cand> {
                 (_, Some(state)) if !state.is_empty() => state.to_lowercase(),
                 _ => "open".to_string(),
             };
-            let title = if private {
-                String::new()
-            } else {
-                clean(w["title"].as_str().unwrap_or(""), 60)
-                    .trim()
-                    .to_string()
-            };
+            let title = friday_actions::title_for_model(private, w["title"].as_str().unwrap_or(""))
+                .map(|t| clean(t, 60).trim().to_string())
+                .unwrap_or_default();
             Some(Cand {
                 row: Row {
                     key,
@@ -787,21 +783,34 @@ impl Ctx {
 
 impl Ctx {
     /// For a terminal command: private mode as the rest of FRIDAY keeps it, and
-    /// failing closed. See [`private_in`].
+    /// failing closed. See [`private_now`].
     pub fn for_cli(state: Option<PathBuf>, config: &Path) -> Self {
         let state_file = state_file_for(std::env::var_os("FRIDAY_STATE_FILE"), state.clone())
             .unwrap_or_else(crate::shell_state::ShellState::default_path);
-        let env_private = std::env::var("FRIDAY_PRIVATE")
-            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        let private = env_private || private_in(&state_file, &config.join("friday.env"));
-        Self::system(private, state)
+        Self::system(private_now(false, Some(&state_file), config), state)
     }
+}
+
+/// Whether private mode is on, failing closed: `runner_private` (the daemon's
+/// own flag), `FRIDAY_PRIVATE`, `friday.env` in `config`, or `state_file`
+/// (none: not read). Everything that decides whether a window title may be
+/// shown asks this. See [`private_in`].
+pub fn private_now(runner_private: bool, state_file: Option<&Path>, config: &Path) -> bool {
+    let env_private =
+        std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    runner_private
+        || env_private
+        || env_file_says_private(&config.join("friday.env"))
+        || state_file.is_some_and(state_file_says_private)
 }
 
 /// The daemon's state file: the one `FRIDAY_STATE_FILE` names, else
 /// `state.json` in the state folder; `None` when neither is known (the
 /// caller uses the default path, never a file in the working directory).
-fn state_file_for(named: Option<std::ffi::OsString>, dir: Option<PathBuf>) -> Option<PathBuf> {
+pub(crate) fn state_file_for(
+    named: Option<std::ffi::OsString>,
+    dir: Option<PathBuf>,
+) -> Option<PathBuf> {
     named
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -814,15 +823,25 @@ fn state_file_for(named: Option<std::ffi::OsString>, dir: Option<PathBuf>) -> Op
 /// is the worse mistake. `friday.env` lines may be `FRIDAY_PRIVATE=1`,
 /// `export FRIDAY_PRIVATE=true`, quoted (`"1"`, `'true'`) and end in a comment.
 pub fn private_in(state_file: &Path, env_file: &Path) -> bool {
+    env_file_says_private(env_file) || state_file_says_private(state_file)
+}
+
+/// [`private_now`] as things stand on this computer: the daemon's own state
+/// file and FRIDAY's config folder. For code with no flag of its own.
+pub fn private_here() -> bool {
+    let state = crate::desktop_tool::audit_dir();
+    let state_file = state_file_for(std::env::var_os("FRIDAY_STATE_FILE"), state);
+    private_now(false, state_file.as_deref(), &crate::features::config_dir())
+}
+
+fn env_file_says_private(env_file: &Path) -> bool {
     match std::fs::read_to_string(env_file) {
-        Ok(text) => {
-            if text.lines().any(env_line_says_private) {
-                return true;
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return true,
+        Ok(text) => text.lines().any(env_line_says_private),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
+}
+
+fn state_file_says_private(state_file: &Path) -> bool {
     match std::fs::read_to_string(state_file) {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
             Ok(v) => match v.get("private") {
@@ -832,8 +851,7 @@ pub fn private_in(state_file: &Path, env_file: &Path) -> bool {
             },
             Err(_) => true,
         },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
 }
 
@@ -2080,6 +2098,31 @@ mod tests {
         ] {
             assert!(!is_safe(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn private_now_is_the_flag_the_environment_the_env_file_or_the_state_file() {
+        let dir = temp("privatenow");
+        let (state, config) = (dir.join("state.json"), dir.join("config"));
+        std::fs::create_dir_all(&config).unwrap();
+        // Nothing says so, or no state file is named: not private.
+        assert!(!private_now(false, Some(&state), &config));
+        assert!(!private_now(false, None, &config));
+        // The runner's own flag.
+        assert!(private_now(true, None, &config));
+        // The env file, and the state file (which fails closed).
+        std::fs::write(config.join("friday.env"), "FRIDAY_PRIVATE=1\n").unwrap();
+        assert!(private_now(false, None, &config));
+        std::fs::remove_file(config.join("friday.env")).unwrap();
+        std::fs::write(&state, r#"{"private": true}"#).unwrap();
+        assert!(private_now(false, Some(&state), &config));
+        std::fs::write(&state, "{not json").unwrap();
+        assert!(private_now(false, Some(&state), &config));
+        assert!(
+            !private_now(false, None, &config),
+            "no file named: not read"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

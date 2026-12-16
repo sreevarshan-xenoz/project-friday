@@ -44,6 +44,7 @@ pub use adapters::{
     AtspiBackend, Neighbour, NodeDetails, PointHit, PointOutcome, ResolvedTarget, UiAdapter,
     UiBackend, UiRisk,
 };
+pub use adapters::{is_private_request, title_for_model, with_title};
 pub use audit::{AuditEngine, AuditEntry};
 pub use egress::{EgressDecision, EgressDenyReason, EgressPolicy};
 pub use kernel::{
