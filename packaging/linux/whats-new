@@ -2,6 +2,8 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.30.1
+- Fix: when the stale-plan guard stopped a click and asked "Do it anyway?" (at the ask-all level or with quoted text), a retry could still run the click without your yes. A waiting question now stays a question, and it no longer re-plans or counts the stopped step as done.
 ## 0.30.0
 - "Show me where": ask "where's the Export button?" (or point at something and ask) and FRIDAY shows a ring on the right control, on Linux and on Windows. It picks the control from the window's own list of controls, never guesses coordinates, never reads password fields, and refuses after `friday panic` and in private mode (switches `show-me` and `point-ask`, on by default).
 - Safer UI actions: before it clicks, types or presses a key in an app, FRIDAY checks the window did not change since it planned the step, and stops and says so if it did (`stale-plan-guard`, on by default). On Windows, grabbing the mouse or pressing a key yourself while FRIDAY drives an app pauses it (`pause-on-touch`, opt-in).
