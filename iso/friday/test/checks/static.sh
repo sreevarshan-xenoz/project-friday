@@ -2468,4 +2468,15 @@ contains "friday-ctl says when nobody can say yes" "$(cat "$RFC_CTL")" 'needs yo
 contains "off drops the switch before it touches any file" "$(sed -n '/^        "off" | "remove" => {/,/Each file on its own/p' "$RFC_CTL")" 'set_control(false)'
 contains "USING.md explains agent control" "$(cat "$REPO_ROOT/docs/USING.md")" '**Agent control (off by default).**'
 
+echo "every e2e script that starts a daemon is hermetic (tests/e2e/hermetic.sh)"
+# A test must never reach a real model or read real agent config: the shim folder, the off switch
+# for the coding-agent CLI route and the end check come from one sourced helper.
+[[ -f "$REPO_ROOT/tests/e2e/hermetic.sh" ]] && pass "tests/e2e/hermetic.sh exists" || fail "tests/e2e/hermetic.sh is missing"
+for e2e in $(grep -l 'friday-linux-daemon' "$REPO_ROOT"/tests/e2e/*.sh); do
+  [[ "$(basename "$e2e")" == hermetic.sh ]] && continue
+  if grep -q '^source tests/e2e/hermetic.sh$' "$e2e" && grep -q '^hermetic_setup "\$W"$' "$e2e" && grep -q 'hermetic_check' "$e2e"; then
+    pass "$(basename "$e2e") sources hermetic.sh, sets it up and checks it at the end"
+  else fail "$(basename "$e2e") starts the daemon but is not hermetic (source tests/e2e/hermetic.sh; hermetic_setup \"\$W\"; hermetic_check)"; fi
+done
+
 finish

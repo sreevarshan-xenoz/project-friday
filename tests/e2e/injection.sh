@@ -21,6 +21,8 @@ DAEMON_BIN="$BIN/friday-linux-daemon" CTL_BIN="$BIN/friday-ctl"
 PY=$(command -v python3)
 
 W=$(mktemp -d)
+source tests/e2e/hermetic.sh
+hermetic_setup "$W"
 FAKE="" DAEMON=""
 cleanup() { kill $DAEMON $FAKE 2>/dev/null || true; wait 2>/dev/null || true; }
 trap cleanup EXIT
@@ -83,4 +85,5 @@ if grep -qi 'panicked' "$W/daemon.log"; then fail "the daemon panicked"; else pa
 kill -0 $DAEMON 2>/dev/null && pass "daemon still running" || fail "daemon died"
 
 echo
+hermetic_check || fails=$((fails + 1))
 if [[ $fails -eq 0 ]]; then echo "injection: all checks passed"; else echo "injection: $fails failed"; exit 1; fi

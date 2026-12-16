@@ -19,6 +19,8 @@ fi
 PY=$(command -v python3 || command -v python)
 
 W=$(mktemp -d)
+source tests/e2e/hermetic.sh
+hermetic_setup "$W"
 FAKE="" DAEMON=""
 cleanup() { kill $DAEMON $FAKE 2>/dev/null || true; wait 2>/dev/null || true; }
 trap cleanup EXIT
@@ -107,5 +109,6 @@ about=$(grep -o 'about you:[^"\\]*' <<<"$seen" | head -1)
 if [[ "$about" == *"I moved to Pune"* && "$about" != *"Chennai"* ]]; then pass "and only the new one goes with an ask"
 else fail "the ask carried: $about"; fi
 
+hermetic_check || fails=$((fails + 1))
 if (( fails > 0 )); then echo "e2e conversation: $fails failure(s) (logs in $W)"; exit 1; fi
 echo "e2e conversation: ok"
