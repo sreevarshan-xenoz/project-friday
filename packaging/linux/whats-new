@@ -2,6 +2,8 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.31.0
+- Coding agents are opt-in: FRIDAY does nothing about the Claude Code, agy and opencode sessions you start yourself until you turn on agent control (`friday feature agent-control on`, or Settings, Agents). It first says what it will write where and asks; turning it off removes only FRIDAY's own lines. An old FRIDAY hook left by an earlier version does nothing while it is off (`friday doctor` notes it, `friday agents hooks remove` clears it). Agents you ask FRIDAY to run work without it. The agent firewall is part of agent control.
 ## 0.30.1
 - Fix: when the stale-plan guard stopped a click and asked "Do it anyway?" (at the ask-all level or with quoted text), a retry could still run the click without your yes. A waiting question now stays a question, and it no longer re-plans or counts the stopped step as done.
 ## 0.30.0
