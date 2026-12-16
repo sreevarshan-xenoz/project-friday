@@ -34,6 +34,8 @@ done
 A="$REPO/iso/friday/airootfs"
 
 W=$(mktemp -d)
+source tests/e2e/hermetic.sh
+hermetic_setup "$W"
 FAKE="" DAEMON=""
 cleanup() { kill $DAEMON $FAKE 2>/dev/null || true; wait 2>/dev/null || true; }
 trap cleanup EXIT
@@ -259,5 +261,6 @@ else fail "the window's words never reached the model"; fi
 if [[ -s "$W/grim.log" ]]; then fail "a screenshot was taken although the window had words:"; sed 's/^/       /' "$W/grim.log"
 else pass "no screenshot was taken"; fi
 
+hermetic_check || fails=$((fails + 1))
 if (( fails > 0 )); then echo "e2e hotkeys: $fails failure(s) (logs in $W)"; exit 1; fi
 echo "e2e hotkeys: ok"

@@ -104,6 +104,8 @@ fi
 # ---------------------------------------------------------------- the inner half
 # Runs inside the private session bus, with only the private environment.
 W="$FIXTURE_W"; BIN="$FIXTURE_BIN"
+source tests/e2e/hermetic.sh
+hermetic_setup "$W"
 PY=$(command -v python3)
 FAKE="" FAKE2="" DAEMON="" FIXTURE="" FIXTURE3="" LAUNCHER_PID="" REGISTRYD_PID=""
 fails=0 gaps=0
@@ -496,5 +498,6 @@ stale_asks dialog "" "The window changed since I planned this, so I stopped befo
 
 if grep -q "panicked" "$W/daemon.log"; then fail "daemon panicked:"; grep -A1 panicked "$W/daemon.log" | head -4
 else pass "no panics"; fi
+hermetic_check || fails=$((fails + 1))
 if (( fails > 0 )); then echo "e2e fixture-linux: $fails failure(s)"; tail -n 5 "$W/daemon.log"; tail -n 5 "$W/fixture.out"; exit 1; fi
 echo "e2e fixture-linux: ok ($gaps known gap(s) in FRIDAY, see GAP lines)"

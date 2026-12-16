@@ -22,6 +22,8 @@ DAEMON_BIN="$BIN/friday-linux-daemon" CTL_BIN="$BIN/friday-ctl"
 PY=$(command -v python3)
 
 W=$(mktemp -d)
+source tests/e2e/hermetic.sh
+hermetic_setup "$W"
 FAKE="" DAEMON="" DAEMON2=""
 cleanup() { kill $DAEMON $DAEMON2 $FAKE 2>/dev/null || true; wait 2>/dev/null || true; chmod -R u+w "$W" 2>/dev/null || true; }
 trap cleanup EXIT
@@ -160,4 +162,5 @@ rss=$(awk '/VmRSS/ {print int($2/1024)}' /proc/$DAEMON/status 2>/dev/null || ech
 alive $DAEMON "(d)" "$W/daemon.log"
 
 echo
+hermetic_check || fails=$((fails + 1))
 if [[ $fails -eq 0 ]]; then echo "chaos: all checks passed"; else echo "chaos: $fails failed"; exit 1; fi
