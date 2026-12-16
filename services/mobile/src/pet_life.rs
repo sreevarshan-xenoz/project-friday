@@ -928,27 +928,10 @@ fn friday_config_dir() -> PathBuf {
 }
 
 /// Whether FRIDAY is in private mode (env var, `friday.env`, or `state.json`).
+/// Fails closed, as find-launch does: a file that exists but can't be read or
+/// understood counts as private.
 pub fn is_private_in(state_dir: &Path, config_dir: &Path) -> bool {
-    if std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
-        return true;
-    }
-    if let Ok(env) = std::fs::read_to_string(config_dir.join("friday.env")) {
-        for line in env.lines() {
-            if let Some((k, v)) = line.split_once('=') {
-                if k.trim() == "FRIDAY_PRIVATE" {
-                    let v = v.trim().trim_matches('"');
-                    if v == "1" || v.eq_ignore_ascii_case("true") {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    std::fs::read_to_string(state_dir.join("state.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| v.get("private").and_then(|p| p.as_bool()))
-        .unwrap_or(false)
+    crate::find_launch::private_now(false, Some(&state_dir.join("state.json")), config_dir)
 }
 
 /// Whether the pet may be shown on the phone: switches on and not private.
@@ -1510,6 +1493,11 @@ mod tests {
         assert!(is_private_in(&state, &cfg));
         std::fs::write(state.join("state.json"), r#"{"private":false}"#).unwrap();
         assert!(!is_private_in(&state, &cfg));
+        // A state file that can't be understood is private (it fails closed).
+        for bad in ["{not json", "", r#"{"private":"false"}"#] {
+            std::fs::write(state.join("state.json"), bad).unwrap();
+            assert!(is_private_in(&state, &cfg), "{bad:?}");
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 

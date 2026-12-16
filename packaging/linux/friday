@@ -7074,14 +7074,36 @@ friday_dictations() { # [list | copy [n] | clear]
   esac
 }
 
+# Whether a friday.env line turns private mode on, as the daemon reads one:
+# FRIDAY_PRIVATE=1 or =true in any case, with `export`, quotes or a trailing
+# comment.
+friday_env_line_private() { # <line>
+  local line="$1" key v q
+  line="${line#"${line%%[![:space:]]*}"}"
+  [[ "$line" != "export "* ]] || line="${line#export }"
+  [[ "$line" == *=* ]] || return 1
+  key="${line%%=*}"; key="${key//[[:space:]]/}"
+  [ "$key" = FRIDAY_PRIVATE ] || return 1
+  v="${line#*=}"; v="${v#"${v%%[![:space:]]*}"}"
+  q="${v:0:1}"
+  if [ "$q" = '"' ] || [ "$q" = "'" ]; then v="${v:1}"; v="${v%%"$q"*}"; else v="${v%%#*}"; v="${v%"${v##*[![:space:]]}"}"; fi
+  v="${v,,}"
+  [ "$v" = 1 ] || [ "$v" = true ]
+}
+
 # Whether private mode is on: FRIDAY_PRIVATE, friday.env or the daemon's state
-# file. Fails closed: a state file that exists but can't be read (or has a
-# private flag that isn't false) counts as private.
+# file. Fails closed: a friday.env or state file that exists but can't be read
+# (or a state flag that isn't false) counts as private.
 friday_private_mode() {
   case "${FRIDAY_PRIVATE:-}" in 1|true|TRUE|True) return 0 ;; esac
-  local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env"
+  local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env" line
   local state="${FRIDAY_STATE_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/friday/state.json}"
-  { [ -r "$env_file" ] && grep -qE '^FRIDAY_PRIVATE=(1|true)' "$env_file" 2>/dev/null; } && return 0
+  if [ -e "$env_file" ]; then
+    [ -r "$env_file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+      ! friday_env_line_private "$line" || return 0
+    done <"$env_file" || return 0
+  fi
   [ -e "$state" ] || return 1
   [ "$(jq -r '.private // false' "$state" 2>/dev/null || true)" = "false" ] && return 1
   return 0
@@ -11275,7 +11297,7 @@ case "${1:-}" in
     elif [ -n "$context" ]; then
       request=$(printf '%s\n\nUse this text as context:\n"""\n%s\n"""' "$goal" "$context")
       [ -z "${app_context:-}" ] || request="$request"$'\n'"$app_context"
-    elif ! $use_screen && { [ -s "${XDG_STATE_HOME:-$HOME/.local/state}/friday/recall.jsonl" ] \
+    elif ! $use_screen && ! friday_private_mode && { [ -s "${XDG_STATE_HOME:-$HOME/.local/state}/friday/recall.jsonl" ] \
           || compgen -G "${XDG_STATE_HOME:-$HOME/.local/state}/friday/recall/*.jsonl" >/dev/null; } && [ -z "$local_answer" ] \
         && systemctl --user is-active --quiet friday-recall.service 2>/dev/null \
         && [[ "${goal,,}" =~ ^(what\ was\ (that|the|it)|what\ did\ i\ (just\ )?(see|read)|where\ did\ i\ (see|read)|earlier|i\ (just\ )?saw)[[:space:][:punct:]] ]] \

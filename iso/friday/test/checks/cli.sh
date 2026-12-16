@@ -2068,6 +2068,24 @@ echo "FRIDAY_PRIVATE=1" >"$PT_ENV"
 : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
 if grep -q "alice" "$LOG"; then fail "private mode (friday.env) told a window title"; else pass "private mode (friday.env) tells no window title"; fi
 rm -f "$PT_ENV"
+# Every form of the friday.env line the daemon reads, in any case, with export, quotes or a comment.
+for line in 'export FRIDAY_PRIVATE=true' 'FRIDAY_PRIVATE="1"' "FRIDAY_PRIVATE='true'" 'FRIDAY_PRIVATE=TRUE # on' '  FRIDAY_PRIVATE = 1'; do
+  printf 'OTHER=1\n%s\n' "$line" >"$PT_ENV"
+  : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+  if grep -q "alice" "$LOG"; then fail "friday.env line [$line] told a window title"; else pass "friday.env line [$line] is private mode"; fi
+done
+for line in 'FRIDAY_PRIVATE=0' '# FRIDAY_PRIVATE=1' 'FRIDAY_PRIVATE=1x'; do
+  printf '%s\n' "$line" >"$PT_ENV"
+  : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+  contains "friday.env line [$line] is not private mode" "$(cat "$LOG")" 'is mail (title: "Inbox - alice@example.com - Mail")'
+done
+# A friday.env that exists but can't be read is private (not as root: it can read anything).
+printf 'OTHER=1\n' >"$PT_ENV"; chmod 000 "$PT_ENV"
+if [ ! -r "$PT_ENV" ]; then
+  : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+  if grep -q "alice" "$LOG"; then fail "an unreadable friday.env told a window title"; else pass "an unreadable friday.env is private mode"; fi
+fi
+chmod 600 "$PT_ENV"; rm -f "$PT_ENV"
 for st in '{"private": true}' '{not json'; do
   printf '%s' "$st" >"$PT_STATE"
   : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
@@ -3038,6 +3056,9 @@ contains "what was that: the kept text is searched" "$(cat "$LOG")" "friday-ctl-
 contains "and goes with the question (no local model: to the provider)" "$(cat "$LOG")" "text that was on my screen"
 : >"$LOG"; RECALL_REPLY="[x]" bash "$F" ask "what is rust"; sleep 0.3
 if grep -q "friday-ctl-recall" "$LOG"; then fail "an ordinary question searched recall"; else pass "an ordinary question doesn't search recall"; fi
+: >"$LOG"; FRIDAY_PRIVATE=1 RECALL_REPLY=$'[kitty — Inbox - alice@example.com - Mail (5 min ago)]\nerror' bash "$F" ask "what was that error I saw?"; sleep 0.3
+if grep -q "friday-ctl-recall" "$LOG"; then fail "private mode searched recall (its lines name windows by title)"; else pass "private mode attaches no recalled screen text"; fi
+if grep -q "alice" "$LOG"; then fail "private mode told a recalled window title"; else pass "and no recalled window title was told"; fi
 # Only the hourly files (no single recall.jsonl): still searched.
 mv "$rf" "$W/recall.saved"; mkdir -p "${rf%.jsonl}"; echo '{"ts":1}' >"${rf%.jsonl}/0.jsonl"
 : >"$LOG"; RECALL_REPLY="[kitty]" bash "$F" ask "what was that error I saw?"; sleep 0.3

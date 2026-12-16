@@ -1,0 +1,84 @@
+using FridayTray.Core;
+using Xunit;
+
+public class PrivateModeTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "friday-private-" + Guid.NewGuid().ToString("N"));
+    private string Env => Path.Combine(_dir, "friday.env");
+    private string State => Path.Combine(_dir, "state.json");
+
+    public PrivateModeTests() => Directory.CreateDirectory(_dir);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, true); } catch (IOException) { }
+    }
+
+    [Theory]
+    [InlineData("1", true)]
+    [InlineData("true", true)]
+    [InlineData("TRUE", true)]
+    [InlineData("True", true)]
+    [InlineData("0", false)]
+    [InlineData("yes", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void The_variable_is_one_or_true_in_any_case(string? value, bool expected)
+    {
+        Assert.Equal(expected, PrivateMode.On(value, Env, State));
+    }
+
+    [Theory]
+    [InlineData("FRIDAY_PRIVATE=1", true)]
+    [InlineData("FRIDAY_PRIVATE=true", true)]
+    [InlineData("export FRIDAY_PRIVATE=true", true)]
+    [InlineData("FRIDAY_PRIVATE=\"1\"", true)]
+    [InlineData("FRIDAY_PRIVATE='true'", true)]
+    [InlineData("FRIDAY_PRIVATE=TRUE # on", true)]
+    [InlineData("  FRIDAY_PRIVATE = 1", true)]
+    [InlineData("FRIDAY_PRIVATE=0", false)]
+    [InlineData("# FRIDAY_PRIVATE=1", false)]
+    [InlineData("FRIDAY_PRIVATE=1x", false)]
+    [InlineData("OTHER_PRIVATE=1", false)]
+    [InlineData("FRIDAY_PRIVATE=", false)]
+    public void The_env_file_is_read_in_every_form_the_daemon_reads(string line, bool expected)
+    {
+        File.WriteAllText(Env, "OTHER=1\r\n" + line + "\r\n");
+        Assert.Equal(expected, PrivateMode.On(null, Env, State));
+    }
+
+    [Theory]
+    [InlineData("{\"private\": true}", true)]
+    [InlineData("{\"private\": \"true\"}", true)]
+    [InlineData("{\"private\": 1}", true)]
+    [InlineData("{\"private\": false}", false)]
+    [InlineData("{\"private\": null}", false)]
+    [InlineData("{\"status\": \"running\"}", false)]
+    [InlineData("{not json", true)]
+    [InlineData("", true)]
+    [InlineData("[1]", false)]
+    public void The_state_file_fails_closed_when_it_cannot_be_understood(string json, bool expected)
+    {
+        File.WriteAllText(State, json);
+        Assert.Equal(expected, PrivateMode.On(null, Env, State));
+    }
+
+    [Fact]
+    public void Missing_files_mean_not_private()
+    {
+        Assert.False(PrivateMode.On(null, Env, State));
+    }
+
+    [Fact]
+    public void A_file_that_exists_but_cannot_be_read_is_private()
+    {
+        File.WriteAllText(Env, "OTHER=1\n");
+        File.WriteAllText(State, "{\"private\": false}");
+        // Held open for exclusive use: the read fails (as for a locked or mid-write file).
+        using (new FileStream(State, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.True(PrivateMode.On(null, Env, State));
+        using (new FileStream(Env, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.True(PrivateMode.On(null, Env, State));
+        Assert.False(PrivateMode.On(null, Env, State));
+    }
+}
