@@ -2397,6 +2397,17 @@ contains "the Windows lean is upright when the pointer leaves" "$(sed -n '/Mouse
 contains "the Windows lean is one WPF animation that lets its clock go" "$(sed -n '/private void Lean(int degrees)/,/^    }/p' "$WT/Fluent/PetWindow.cs")" 'BeginAnimation(RotateTransform.AngleProperty, null);'
 contains "the host only tells the window whether the switch is on" "$(cat "$WT/PetHost.cs")" '_window.GazeOn = PetGaze.IsOn('
 
+echo "find and launch (switch find-launch)"
+FLM="$REPO_ROOT/services/mobile/src/find_launch.rs"
+if grep -qE 'friday_actions::(DesktopAdapter|UiAdapter|desktop_risk_of)|cfg\(target_os' "$FLM"; then fail "find_launch.rs has Linux-only code in it (it also builds on Windows)"; else pass "find_launch.rs is platform-neutral (no Linux-only exports, no cfg(target_os))"; fi
+if grep -qE 'Command::new|std::process|tokio::process|"sh"|"bash"' "$FLM"; then fail "find_launch.rs starts a process itself"; else pass "find_launch.rs starts no process: launch goes through the desktop adapter"; fi
+contains "launch starts an app only through the adapter's launch_app" "$(cat "$FLM")" '"launch_app"'
+contains "launch focuses a window only through the adapter's focus_window" "$(cat "$FLM")" '"focus_window"'
+contains "the loop reads the switch" "$(cat "$DTL")" 'crate::features::on("find-launch")'
+contains "friday-ctl find and launch check the switch" "$(cat "$REPO_ROOT/services/mobile/src/bin/friday-ctl.rs")" 'features::on("find-launch")'
+contains "find-launch is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("find-launch",'
+if grep -q '^find-launch ' "$REPO_ROOT/docs/parity-declared.txt"; then fail "find-launch is declared a Windows gap"; else pass "find-launch is on both sides (no declared gap)"; fi
+
 echo "hardware pass"
 HPR="$(sed -n '/^friday_report()/,/^}/p' "$REPO_ROOT/packaging/linux/friday")"
 HPS="$(sed -n '/section "Hardware (counts and versions only)"/,/section "Doctor"/p' <<<"$HPR")"

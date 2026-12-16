@@ -82,9 +82,11 @@ window is not here at all (`close_window` still asks).
 
 All words of the query must match (any case, any separator: `brave-browser`,
 `Brave Browser` and `bravebrowser` are the same query). A row's tier is its worst word:
-exact word, word prefix, substring of the name or id, a match in the generic name,
+exact word, word prefix, substring of the name, a match in the generic name,
 keywords or categories, then a letters-in-order match for words of 3 or more letters
-("ffox" finds Firefox). Within a tier: a window before an app (an app already open
+("ffox" finds Firefox). The label (what the person sees) counts a step more than the
+id: the e2e showed "brave browser" putting Brave Beta (id `brave-browser-beta`) before
+Brave Web Browser when the id counted equally. Within a tier: a window before an app (an app already open
 is the window), then the apps and rows used most and most recently (a local counter,
 below), then alphabetical, so the order never flickers.
 
@@ -101,8 +103,14 @@ below), then alphabetical, so the order never flickers.
 ## Cost
 
 No new process and no timer (zero-poll). Each call lists the app folders and reads the
-`.desktop` files it finds: measured numbers are at the end of this note. There is no
-cache; one is added only if the measurement says the cold read is too slow.
+`.desktop` files it finds. Measured on this machine (debug build, read-only listing of
+the system app folder: 70 entries; the app, window and key work is the part after the
+process starts): `friday-ctl find web browser` took 13 to 14 ms warm end to end (the first
+run 32 ms, cold page cache), of which about 12 ms is the process starting (`friday-ctl
+--help` alone: 12 ms). So the index itself is about 2 ms: far under the 50 ms target, and
+no cache was built. With several hundred entries (Flatpak, Wine) it grows linearly; a
+cache keyed on the folders' modification times is the first thing to add if that is ever
+over 50 ms.
 
 ## The switch: `find-launch`
 
@@ -118,6 +126,17 @@ the hard stops, the action log) is the loop's own. Off: the two verbs are not ta
 prints `ok` or the same sentence. They are for a person's terminal and for a coding
 agent that wants to open something; they take no gate beyond the switch because the
 person typed them.
+
+## What was built, and what was left out
+
+Built: the module `services/mobile/src/find_launch.rs` (rank, key parse, safe filter,
+the miss sentence, the 10-row cap, the apps and windows sources, the counter), the two
+verbs in the desktop loop (taught in place of `find_app` and `launch_app` while the
+switch is on; the loop's own gates apply: risk class read and reversible, ask-all and
+quoted text ask once, the action log, the one-launch-per-request guard), `friday find`
+and `friday launch` (through `friday-ctl`), the switch, and `tests/e2e/find-launch.sh`.
+Left out: settings pages and switches by name as rows (above), the `safe` field (above),
+a cache, and any Windows run on a real host.
 
 ## Windows
 
