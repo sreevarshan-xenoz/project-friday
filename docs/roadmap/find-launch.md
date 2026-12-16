@@ -70,13 +70,27 @@ no shell string. A page row (`page:<name>`) is left to a follow-up (below).
 ## Excluded on purpose
 
 Anything that removes, shuts down, restarts, logs out, locks, suspends, installs or
-runs as root is not a row: a `.desktop` entry whose name, id or `Exec` words include
-`uninstall`, `remove`, `delete`, `install`, `shut down`, `poweroff`, `reboot`,
-`restart`, `log out`, `sign out`, `lock`, `suspend`, `hibernate`, `sudo`, `pkexec`,
-`systemctl`, `loginctl` and the like (whole words, or a word starting with one) is
-dropped before ranking, so it is in no `find` and no `launch` can reach it. The four
-hard stops stay as they are; this just keeps them out of reach of a search. Closing a
-window is not here at all (`close_window` still asks).
+runs as root is not a row. A `.desktop` entry is dropped before ranking when its name,
+id, generic name, keywords or command, read as Unicode-normalised text without
+zero-width characters (so full-width or split-up `sudo` is still `sudo`), holds a word
+that is or starts with `uninstall`, `install`, `remove`, `delete`, `lock`, `reboot`,
+`restart`, `suspend`, `sudo`, `pkexec`, `doas`, `kdesu`, `run0`, `systemctl`,
+`loginctl`, `hyprlock`, `swaylock`, `xkill` and the like, or the pairs `shut down`,
+`power off`, `log out`, `systemd run`; when its command starts a package manager
+(`pacman`, `yay`, `apt`, `dnf`, `pip`, `npm`, `snap`...) or is a shell wrapper
+(`sh -c`, `env X=1 bash -c`, `eval`); or when its `TryExec` program is missing. Over-
+blocking is intended: a harmless entry that mentions one of these words is left out
+too (a missing row costs a search, a wrong one a mistake). Look-alike letters from
+other scripts are not caught. Keys are plain tokens only (`app:` letters, digits and
+`. _ + -`, Windows names also space and `( ) & '`; `win:` is `0x<hex>` or
+`win-<digits>`), so a quote, slash, `..` or control character is never a key.
+
+While the switch is on, the old `launch_app` applies the same test to its target (a name
+or a desktop entry with that id or name that is not safe is refused, with a sentence
+that points at `find` then `launch`) and `find_app` leaves such entries out, so the old
+pair is no way round the list. `launch` itself is strict: it never falls back to running
+the id as a program (`gtk-launch` failing is "would not start"), passes `--` before the
+id, and refuses an id that starts with `-`.
 
 ## Ranking
 
@@ -96,7 +110,10 @@ below), then alphabetical, so the order never flickers.
   the rows that come back to the model the person already uses for that ask.
 - Window titles are content. In private mode a window row is the app only
   (no title); private mode already keeps the ask on a local model, so this is a
-  second lock. Titles are cut to 60 characters and secret-like text in them is masked.
+  second lock. This covers `find` and `launch` only: the loop's other verbs
+  (`windows`, `active_window`, the front-window note) still show titles to the model
+  in private mode, as before this change (a follow-up). A terminal reads private mode
+  where the rest of FRIDAY does (environment, `friday.env`, `state.json`). Titles are cut to 60 characters and secret-like text in them is masked.
 - Private mode records no use: the counter is not written. Otherwise it is
   `find-launch.json` in the state folder, `{key: {n, last}}` for apps only, local.
 
@@ -135,6 +152,11 @@ verbs in the desktop loop (taught in place of `find_app` and `launch_app` while 
 switch is on; the loop's own gates apply: risk class read and reversible, ask-all and
 quoted text ask once, the action log, the one-launch-per-request guard), `friday find`
 and `friday launch` (through `friday-ctl`), the switch, and `tests/e2e/find-launch.sh`.
+On Windows `launch` asks the host's `findapp` for the exact name in the key and accepts
+only an exact-name result. That search drops one-letter and filler words and returns at
+most 8, so an app whose name is mostly such words (or one of many alike) can miss: a
+real fix needs host work (an exact-name lookup), which is a follow-up.
+
 Left out: settings pages and switches by name as rows (above), the `safe` field (above),
 a cache, and any Windows run on a real host.
 
