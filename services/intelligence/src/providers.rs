@@ -922,6 +922,9 @@ async fn http_status_error(provider: &str, res: reqwest::Response) -> String {
         format!(
             "FreeAI's free limit is reached for now, so FRIDAY tries the next provider. {err_body}"
         )
+    } else if provider == "freeai" && status.is_redirection() {
+        "FreeAI sent a redirect. FRIDAY does not follow it, so your question went nowhere else."
+            .to_string()
     } else {
         err_body
     };
@@ -933,10 +936,22 @@ async fn http_status_error(provider: &str, res: reqwest::Response) -> String {
     }
 }
 
+/// An HTTP 402 from a free provider is its spent allowance, a limit like a
+/// 429. From a paid or own-key provider it is a billing problem and keeps its
+/// old handling. The provider is the name in "Provider <name> returned ...".
+pub(crate) fn is_free_provider_402(err: &str) -> bool {
+    let e = err.to_lowercase();
+    has_http_status(&e, "402")
+        && e.split("provider ")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .is_some_and(is_free_provider)
+}
+
 fn is_quota_or_account_error(err: &str) -> bool {
     let e = err.to_lowercase();
     has_http_status(&e, "429")
-        || has_http_status(&e, "402")
+        || is_free_provider_402(&e)
         || has_http_status(&e, "403")
         || e.contains("freeusagelimit")
         || e.contains("free_allowance_used")
@@ -1326,6 +1341,19 @@ pub fn http_client() -> reqwest::Client {
 }
 
 impl OpenAiProvider {
+    /// The HTTP client. FreeAI's never follows a redirect: a 307/308 would
+    /// send the question on to another address (or over plain http).
+    fn client(&self) -> reqwest::Client {
+        if self.name == "freeai" {
+            http_client_builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        } else {
+            http_client()
+        }
+    }
+
     /// POST one chat completion (headers, body); a non-2xx status is an error.
     /// The chat request's body. `json`: the answer must be one JSON object;
     /// a local engine (llama.cpp, Ollama) is then held to it by a grammar,
@@ -1443,7 +1471,7 @@ impl OpenAiProvider {
         stream: bool,
         json: bool,
     ) -> Result<reqwest::Response, String> {
-        let client = http_client();
+        let client = self.client();
         let (url, headers, body) = self.chat_request(api_key, model_id, prompt, stream, json)?;
 
         let res = client
@@ -1619,7 +1647,7 @@ impl Provider for OpenAiProvider {
     }
 
     async fn check_health(&self) -> bool {
-        let client = http_client();
+        let client = self.client();
         let url = format!("{}/models", self.base_url.trim_end_matches('/'));
         let res = client
             .get(&url)
@@ -1638,7 +1666,7 @@ impl Provider for OpenAiProvider {
         prompt: &str,
         _require_json: bool,
     ) -> Result<ProviderResponse, String> {
-        let client = http_client();
+        let client = self.client();
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
 
         let mut headers = reqwest::header::HeaderMap::new();
@@ -3829,6 +3857,14 @@ impl InferenceFabric {
         register_listed_keyless(&mut fabric);
         register_listed_freeinference(&mut fabric);
         register_listed_freeai(&mut fabric);
+        // The person's FreeAI token is a secret like any provider key: a
+        // prompt that contains it is blocked, and the egress gate is attached
+        // even when it is the only key.
+        if let Ok(key) = std::env::var("FREEAI_API_KEY") {
+            if !key.trim().is_empty() {
+                security_vault.store("provider", "freeai", key.trim().to_string());
+            }
+        }
         register_listed_custom(&mut fabric);
 
         // GitHub Copilot account-auth provider — the subscription seam. Opt-in
@@ -5472,7 +5508,7 @@ pub fn classify_failure_reason(err: &str) -> &'static str {
     if lower.contains("timed out") || lower.contains("timeout") {
         "timeout"
     } else if lower.contains("429")
-        || has_http_status(&lower, "402")
+        || is_free_provider_402(&lower)
         || lower.contains("rate limit")
         || lower.contains("quota")
         || lower.contains("free_allowance_used")
@@ -11695,8 +11731,8 @@ mod tests {
         assert_eq!(freeai_model(), FREEAI_DEFAULT_MODEL);
 
         // The free-tiers switch off keeps it out.
-        drop(_features);
-        let _off = features_off_for_test(Some("free-tiers"));
+        // (the guard still holds the lock and puts the variable back on drop)
+        std::env::set_var("FRIDAY_FEATURES_OFF", "free-tiers");
         let mut g = InferenceFabric::new();
         g.public.insert("freeai".to_string());
         register_listed_freeai(&mut g);
@@ -11972,6 +12008,111 @@ mod tests {
             );
             let _ = std::fs::remove_file(&fabric.egress_log_path);
         }
+    }
+
+    /// A 402 is a spent allowance (a limit) only for a free provider; a paid
+    /// or own-key provider's 402 is billing and is handled as before.
+    #[test]
+    fn a_402_is_a_limit_only_for_free_providers() {
+        let paid = "Provider ollama-cloud returned error status 402 Payment Required: billing";
+        assert!(!is_quota_or_account_error(paid));
+        assert_eq!(classify_failure_reason(paid), "error");
+        assert_eq!(crate::egress::error_kind(paid), "other");
+        let mut cb = CircuitBreaker::new(30);
+        cb.record_error(paid);
+        assert!(
+            cb.allow_request(),
+            "one billing error does not open the circuit"
+        );
+
+        for free in ["freeai", "groq"] {
+            let e = format!("Provider {free} returned error status 402 Payment Required: x");
+            assert!(is_quota_or_account_error(&e), "{free}");
+            assert_eq!(classify_failure_reason(&e), "rate_limit");
+            assert_eq!(crate::egress::error_kind(&e), "free_limit");
+        }
+        // The same words from a 429 stay a limit for everyone, as before.
+        let e = "Provider freeai returned error status 429 Too Many Requests: x";
+        assert_eq!(crate::egress::error_kind(e), "free_limit");
+    }
+
+    /// FreeAI's token is in the egress vault, through the real builder: a
+    /// prompt that holds it is blocked, even when it is the only key set, and
+    /// FreeAI is neither public nor registered unless the person listed it.
+    #[test]
+    fn the_freeai_token_is_in_the_egress_vault_and_the_tier_is_off_unless_listed() {
+        let _lock = super::test_env_lock();
+        let xdg = std::env::temp_dir().join(format!("friday-xdg-{}", uuid::Uuid::new_v4()));
+        let cfg = xdg.join("friday");
+        std::fs::create_dir_all(&cfg).unwrap();
+        let mut _g = vec![
+            RestoreEnv::set("XDG_CONFIG_HOME", Some(xdg.as_os_str())),
+            RestoreEnv::set("APPDATA", Some(xdg.as_os_str())),
+            RestoreEnv::set("FRIDAY_FEATURES_OFF", None),
+            RestoreEnv::set("FRIDAY_PRIVATE", None),
+            RestoreEnv::set("FRIDAY_OPENCODE_CLI", Some(std::ffi::OsStr::new("off"))),
+        ];
+        // No other key at all: FreeAI is the only secret.
+        for (var, _) in PROVIDER_ENV_VARS {
+            _g.push(RestoreEnv::set(var, None));
+        }
+        _g.push(RestoreEnv::set(
+            "FREEAI_API_KEY",
+            Some(std::ffi::OsStr::new(FREEAI_TEST_TOKEN)),
+        ));
+
+        let fabric = default_from_env_isolated();
+        assert!(!fabric.public.contains("freeai"), "not public until listed");
+        assert!(!fabric.providers.contains_key("freeai"), "off by default");
+        let gate = fabric.egress.as_ref().expect("an egress gate is attached");
+        let leak = format!("my token is {FREEAI_TEST_TOKEN}, use it");
+        assert!(gate.process("opencode", &leak).is_err(), "blocked");
+        assert!(
+            gate.process("freeai", &leak).is_err(),
+            "blocked for FreeAI too"
+        );
+        assert!(gate.process("opencode", "what is a mutex?").is_ok());
+
+        // Listed by the person: it is registered, public and fenced.
+        std::fs::write(cfg.join("public-providers"), "freeai\n").unwrap();
+        let listed = default_from_env_isolated();
+        assert!(listed.public.contains("freeai"));
+        assert!(listed.providers.contains_key("freeai"));
+        assert!(listed.fenced("freeai"));
+        assert!(!listed.user_providers().contains(&"freeai".to_string()));
+        let _ = std::fs::remove_dir_all(&xdg);
+    }
+
+    /// FreeAI's client never follows a redirect: the question is not sent to
+    /// the address a 307 names, and the failure says so in plain words.
+    #[tokio::test]
+    async fn a_freeai_redirect_is_not_followed() {
+        let _features = features_off_for_test(None);
+        let _g = [EnvVarGuard("FREEAI_API_KEY"), EnvVarGuard("FREEAI_MODEL")];
+        std::env::set_var("FREEAI_API_KEY", FREEAI_TEST_TOKEN);
+        let (elsewhere, elsewhere_seen) = serve_capture(vec![("200 OK", FREEAI_OK)]).await;
+        let redirect = format!("307 Temporary Redirect\r\nLocation: {elsewhere}/chat/completions");
+        let (base, seen) = serve_capture(vec![(Box::leak(redirect.into_boxed_str()), "")]).await;
+        let fabric = freeai_fabric(&base);
+        let answer = public_tier_gate(async {
+            open_public_tier_gate();
+            fabric.complete("hi").await
+        })
+        .await
+        .unwrap();
+        assert_eq!(answer, "ok", "the next provider answered");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(
+            elsewhere_seen.lock().unwrap().is_empty(),
+            "the redirect target received the question"
+        );
+        let d = fabric.last_decision().expect("decision recorded");
+        assert!(
+            d.failures[0].error.contains("does not follow"),
+            "{}",
+            d.failures[0].error
+        );
+        let _ = std::fs::remove_file(&fabric.egress_log_path);
     }
 }
 
