@@ -583,6 +583,26 @@ pub enum WindowAmbiguityResolution {
     Ambiguous(Vec<String>),
 }
 
+/// What an ambiguous target says: the candidates' titles, to say which.
+fn ambiguous_windows_message(titles: &[String]) -> String {
+    let formatted = titles
+        .iter()
+        .map(|t| format!("\"{t}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("multiple windows found ({formatted}); name the window to use")
+}
+
+/// `error` with no window title in it: the sentences above that list titles
+/// (several windows matched) say so without them. Anything else as it was.
+pub fn without_window_titles(error: &str) -> String {
+    if error.contains("multiple windows ") {
+        "multiple windows are open for that app; window titles are not shown in private mode, so use the app's own controls (ui_find, ui_click)".to_string()
+    } else {
+        error.to_string()
+    }
+}
+
 /// Analyzes candidates from an AMBIGUOUS_TARGET error envelope.
 pub fn resolve_window_ambiguity(details: &Value) -> Option<WindowAmbiguityResolution> {
     let candidates = details.get("candidates")?.as_array()?;
@@ -764,14 +784,7 @@ impl AgentDesktopUi {
                         return Err(parse_error_envelope(&retry_envelope));
                     }
                     Some(WindowAmbiguityResolution::Ambiguous(titles)) => {
-                        let formatted = titles
-                            .iter()
-                            .map(|t| format!("\"{t}\""))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        return Err(format!(
-                            "multiple windows found ({formatted}); name the window to use"
-                        ));
+                        return Err(ambiguous_windows_message(&titles));
                     }
                     None => {}
                 }
@@ -1836,7 +1849,11 @@ impl crate::context_read::ScreenText for AgentDesktopUi {
     }
 
     async fn control_at(&self, class: &str, title: &str, points: &[(i64, i64)]) -> Option<String> {
-        let tree = self.front_tree(class, title, &["--include-bounds"]).await?;
+        let mut tree = self.front_tree(class, title, &["--include-bounds"]).await?;
+        // In private mode a window's name (its title) is not told.
+        if crate::find_launch::private_here() {
+            crate::desktop_tool::hide_window_names(&mut tree);
+        }
         control_at(&tree, points)
     }
 
@@ -1874,7 +1891,12 @@ impl crate::context_read::ScreenText for AgentDesktopUi {
             )
             .await
             .ok()?;
-        let tree = snap.get("data")?.get("tree")?;
+        let mut tree = snap.get("data")?.get("tree")?.clone();
+        // In private mode a window's name (its title) is not told.
+        if crate::find_launch::private_here() {
+            crate::desktop_tool::hide_window_names(&mut tree);
+        }
+        let tree = &tree;
         // Short is returned too: it is checked for secrets before a
         // screenshot of the window goes instead.
         let mut text = tree_text(tree, MAX_SCREEN_TEXT);
@@ -3169,5 +3191,53 @@ mod tests {
             .calls()
             .iter()
             .any(|c| c.0.first().map(String::as_str) == Some("set-value")));
+    }
+
+    #[test]
+    fn a_window_s_name_is_not_in_what_a_screen_or_point_ask_reads_in_private_mode() {
+        let b = |x: i64, y: i64, w: i64, h: i64| serde_json::json!({"x": x, "y": y, "width": w, "height": h});
+        let title = "Inbox - alice@example.com - Mail";
+        let tree = serde_json::json!({
+            "role": "window", "name": title, "bounds": b(0, 0, 800, 600), "children": [
+                { "role": "button", "name": "Reply", "bounds": b(10, 10, 80, 20) }
+            ]
+        });
+        // As it is: the title is in the words and is what the control is inside.
+        assert!(tree_text(&tree, 1000).contains("alice"));
+        assert!(control_at(&tree, &[(20, 15)]).unwrap().contains("alice"));
+        // With the window names taken out (what private mode does): neither.
+        let mut hidden = tree.clone();
+        crate::desktop_tool::hide_window_names(&mut hidden);
+        let text = tree_text(&hidden, 1000);
+        assert!(
+            !text.contains("alice") && text.contains("button: Reply"),
+            "{text}"
+        );
+        let pointed = control_at(&hidden, &[(20, 15)]).unwrap();
+        assert!(
+            !pointed.contains("alice") && pointed.contains("Reply"),
+            "{pointed}"
+        );
+    }
+
+    #[test]
+    fn an_ambiguous_window_error_can_be_told_without_its_titles() {
+        let said = ambiguous_windows_message(&[
+            "Inbox - alice@example.com - Mail".to_string(),
+            "Other".to_string(),
+        ]);
+        assert!(said.contains("alice@example.com"), "{said}");
+        let hidden = without_window_titles(&said);
+        assert!(
+            !hidden.contains("alice") && !hidden.contains("Other"),
+            "{hidden}"
+        );
+        assert!(
+            without_window_titles("multiple windows match \"x\" (\"A\", \"B\"); say which")
+                .find('A')
+                .is_none()
+        );
+        // Anything else is as it was.
+        assert_eq!(without_window_titles("no such control"), "no such control");
     }
 }

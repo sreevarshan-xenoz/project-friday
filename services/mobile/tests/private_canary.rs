@@ -1473,6 +1473,7 @@ impl friday_mobile::show_me::ControlSource for CanaryControls {
             role: role.into(),
             name: name.into(),
             parent: "Toolbar".into(),
+            parent_window: false,
             app: "app".into(),
         };
         Some(vec![
@@ -1758,6 +1759,7 @@ async fn a_normal_window_reads_masks_and_sends_only_after_consent() {
                 role: "Button".into(),
                 name,
                 parent: "Toolbar".into(),
+                parent_window: false,
                 app: "app".into(),
             };
             Some(vec![

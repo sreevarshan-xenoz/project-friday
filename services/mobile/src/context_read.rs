@@ -1024,6 +1024,7 @@ where
                         let (shown, masked) = friday_goal_execution::mask_secrets(&title);
                         let shown = shown.replace(['\n', '\r'], " ");
                         let window = window_name(&class, &shown, gates.private);
+                        let masked = if gates.private { 0 } else { masked };
                         let intro = format!(
                             "The person pointed at one control in the window they are looking at \
                              ({window}) and asks about it. The control, what it sits in and \
@@ -1312,7 +1313,8 @@ where
         let (title, masked_title) = friday_goal_execution::mask_secrets(&title);
         let title = title.replace(['\n', '\r'], " ");
         // In private mode the window is its app only: no title is told.
-        let window = window_name(&class, &title, crate::find_launch::private_here());
+        let private = crate::find_launch::private_here();
+        let window = window_name(&class, &title, private);
         let mut intro = format!(
             "The person asked about the window they are looking at ({window}). \
              Its text, read from the app's accessibility tree, follows between the lines."
@@ -1322,7 +1324,9 @@ where
         // kept and compared is the masked text, and never a window showing a
         // secret or one whose text was cut.
         let mut words = words;
-        let mut masked_before = masked_title;
+        // Only what is sent is counted: a title that private mode leaves out
+        // is not.
+        let mut masked_before = if private { 0 } else { masked_title };
         if crate::features::on("screen-what-changed") {
             let (masked, n) = friday_goal_execution::mask_secrets(&words);
             let keep = !*secret && !cut;
@@ -4271,6 +4275,7 @@ mod tests {
             role: role.into(),
             name: name.into(),
             parent: parent.into(),
+            parent_window: false,
             app: "app".into(),
         }
     }

@@ -19,6 +19,9 @@ pub struct Control {
     /// The nearest named element it sits in (a toolbar, a page).
     #[serde(default)]
     pub parent: String,
+    /// `parent` is a window's own name (its title).
+    #[serde(default)]
+    pub parent_window: bool,
     /// The app it was listed from, filled in by the [`ControlSource`], not by the verb.
     #[serde(default)]
     pub app: String,
@@ -366,7 +369,8 @@ pub fn prompt(
             l.control.role,
             quote(&l.control.name)
         ));
-        if !l.control.parent.is_empty() {
+        // A window's own name is its title: not told in private mode.
+        if !l.control.parent.is_empty() && !(private && l.control.parent_window) {
             text.push_str(&format!(" (in \"{}\")", quote(&l.control.parent)));
         }
         text.push('\n');
@@ -666,6 +670,7 @@ mod tests {
             role: role.into(),
             name: name.into(),
             parent: parent.into(),
+            parent_window: false,
             app: "app".into(),
         }
     }
@@ -846,6 +851,24 @@ mod tests {
         assert!(
             !hidden.contains("alice") && !hidden.contains("Inbox"),
             "{hidden}"
+        );
+    }
+
+    #[test]
+    fn in_private_mode_a_window_s_own_name_is_not_what_a_control_sits_in() {
+        let mut in_window = ctl("Button", "Send", "Inbox - alice@example.com - Mail");
+        in_window.parent_window = true;
+        let seen = capture(vec![in_window, ctl("Button", "Reply", "Toolbar")]);
+        let (shown, _) = prompt("mail", "t", false, "where is send", &seen.listed);
+        assert!(
+            shown.contains("(in \"Inbox - alice@example.com - Mail\")"),
+            "{shown}"
+        );
+        let (hidden, _) = prompt("mail", "t", true, "where is send", &seen.listed);
+        assert!(!hidden.contains("alice"), "{hidden}");
+        assert!(
+            hidden.contains("(in \"Toolbar\")"),
+            "an ordinary container stays: {hidden}"
         );
     }
 

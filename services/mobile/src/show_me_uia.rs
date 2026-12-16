@@ -69,6 +69,7 @@ pub fn controls_from(reply: &Value) -> Option<Vec<Control>> {
             role: text(c, "role"),
             name: text(c, "name"),
             parent: text(c, "parent"),
+            parent_window: false,
             app: app.clone(),
         })
         .collect();

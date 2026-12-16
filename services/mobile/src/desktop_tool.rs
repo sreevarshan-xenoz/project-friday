@@ -307,6 +307,27 @@ fn front_window_note(instruction: &str) -> Option<(String, String)> {
     .then(|| (app.to_string(), title.to_string()))
 }
 
+/// `instruction` with the title of the window `friday ask` named under "[window
+/// in front when asked]" taken out (the title is empty, the app stays). For the
+/// copy of an ask that is sent to a model in private mode; the ask itself is
+/// never rewritten (the daemon stores it and a caller matches it by its text).
+pub(crate) fn without_front_title(instruction: &str) -> String {
+    const MARK: &str = "\n[window in front when asked]\n";
+    let Some((app, _title)) = front_window_note(instruction) else {
+        return instruction.to_string();
+    };
+    // `front_window_note` found the mark, and this is the same last one.
+    let start = instruction.rfind(MARK).map_or(0, |at| at + MARK.len());
+    let end = instruction[start..]
+        .find('\n')
+        .map_or(instruction.len(), |i| start + i);
+    format!(
+        "{}\"this window\" is {app} (title: \"\"), even if another is in front now.{}",
+        &instruction[..start],
+        &instruction[end..]
+    )
+}
+
 impl DesktopControlTool {
     #[cfg(test)]
     pub(crate) fn new(
@@ -593,12 +614,15 @@ const FIND_RULE: &str = "To open an app or switch to a window, call find first a
 
 /// Takes the name out of every window, frame and dialog in what was read
 /// inside an app (those names are window titles).
-fn hide_window_names(value: &mut Value) {
+pub(crate) fn hide_window_names(value: &mut Value) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(hide_window_names),
         Value::Object(map) => {
             let window = map.get("role").and_then(Value::as_str).is_some_and(|r| {
-                matches!(r.to_lowercase().as_str(), "window" | "frame" | "dialog")
+                matches!(
+                    r.to_lowercase().as_str(),
+                    "window" | "frame" | "dialog" | "alert" | "file chooser" | "file_chooser"
+                )
             });
             if window && map.get("name").is_some_and(Value::is_string) {
                 map.insert("name".into(), json!(""));
@@ -862,7 +886,15 @@ impl DesktopControlTool {
             };
             (true, clip(&out))
         } else {
-            (false, res.error.unwrap_or_else(|| "failed".into()))
+            let error = res.error.unwrap_or_else(|| "failed".into());
+            (
+                false,
+                if private {
+                    crate::agent_desktop::without_window_titles(&error)
+                } else {
+                    error
+                },
+            )
         }
     }
 
@@ -871,10 +903,13 @@ impl DesktopControlTool {
     /// closed when one cannot be read. A window title is shown to no model
     /// while it is.
     fn private_now(&self) -> bool {
+        // With no state folder of its own it reads the default one, as a
+        // terminal command does (a test never reads the person's own).
         let state_file = crate::find_launch::state_file_for(
             std::env::var_os("FRIDAY_STATE_FILE"),
             self.audit_dir.clone(),
-        );
+        )
+        .or_else(|| (!cfg!(test)).then(crate::shell_state::ShellState::default_path));
         crate::find_launch::private_now(
             self.gate.lock().unwrap().is_private(),
             state_file.as_deref(),
@@ -1124,6 +1159,15 @@ impl Tool for DesktopControlTool {
                 .filter(Value::is_object)
                 .unwrap_or(json!({}));
             let mut params = params;
+            // In private mode a window is not named by its title: those
+            // parameters are dropped before anything reads, runs or writes
+            // them (the click is resolved, the step logged and told back).
+            if self.private_now() {
+                if let Some(o) = params.as_object_mut() {
+                    o.remove("window");
+                    o.remove("title");
+                }
+            }
             let asked = format!(
                 "{verb} {}",
                 serde_json::to_string(&params).unwrap_or_default()
@@ -1183,6 +1227,11 @@ impl Tool for DesktopControlTool {
                 let ui = self.ui.as_ref().expect("checked above");
                 match ui.resolve_click(&params).await {
                     Err(e) => {
+                        let e = if self.private_now() {
+                            crate::agent_desktop::without_window_titles(&e)
+                        } else {
+                            e
+                        };
                         self.record(verb, &params, false, &goal);
                         log.push_str(&format!("{n}. {verb} -> failed: {e}\n"));
                         steps.push(format!("- {verb}: failed"));
@@ -3074,6 +3123,7 @@ mod tests {
             role: "Button".into(),
             name: name.into(),
             parent: "Toolbar".into(),
+            parent_window: false,
             app: "gedit".into(),
         };
         crate::show_me::Snapshot {
@@ -3935,5 +3985,99 @@ mod tests {
         );
         let said = run(&t, "save the file").await.error.unwrap();
         assert!(said.contains(MAIL), "{said}");
+    }
+
+    #[test]
+    fn the_title_of_the_window_in_front_can_be_taken_out_of_an_ask() {
+        let note = |title: &str| {
+            format!("close this window\n\n[window in front when asked]\n\"this window\" is mail (title: \"{title}\"), even if another is in front now.")
+        };
+        let hidden = without_front_title(&note("Inbox - alice@example.com - Mail"));
+        assert_eq!(hidden, note(""));
+        assert_eq!(
+            front_window_note(&hidden),
+            Some(("mail".to_string(), String::new()))
+        );
+        // Text after the note stays; an ask with no note (or one inside quoted
+        // text) is as it was.
+        let after = format!("{}\nand more", note("x - y"));
+        assert_eq!(
+            without_front_title(&after),
+            format!("{}\nand more", note(""))
+        );
+        for plain in [
+            "close this window".to_string(),
+            "x\n\nUse this text as context:\n\"\"\"\n[window in front when asked]\n\"this window\" is bank (title: \"x\"), even if another is in front now.\n\"\"\"".to_string(),
+        ] {
+            assert_eq!(without_front_title(&plain), plain);
+        }
+    }
+
+    /// A stand-in for the inside-of-apps adapter that records what it is asked
+    /// and fails the way `agent-desktop` does when two windows match.
+    struct AmbiguousUi {
+        resolved: Mutex<Vec<Value>>,
+    }
+
+    const AMBIGUOUS: &str = "multiple windows found (\"Inbox - alice@example.com - Mail\", \"Other\"); name the window to use";
+
+    #[async_trait]
+    impl UiControl for AmbiguousUi {
+        async fn run(&self, _verb: &str, _params: Value) -> friday_actions::ActionResult {
+            friday_actions::ActionResult::error(AMBIGUOUS)
+        }
+        async fn resolve_click(&self, params: &Value) -> Result<(String, String), String> {
+            self.resolved.lock().unwrap().push(params.clone());
+            Err(AMBIGUOUS.to_string())
+        }
+        fn is_dangerous(&self, _label: &str) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn a_click_never_names_a_window_by_its_title_and_its_errors_list_none_in_private_mode() {
+        for private in [true, false] {
+            let dir = temp_dir(&format!("privclick-{private}"));
+            let model = Script::new(&[
+                r#"{"action":"ui_click","params":{"app":"mail","name":"Send","window":"Inbox"}}"#,
+                r#"{"action":"ui_tree","params":{"app":"mail"}}"#,
+                r#"{"done":"Could not."}"#,
+            ]);
+            let ui = Arc::new(AmbiguousUi {
+                resolved: Mutex::default(),
+            });
+            let gate = Arc::new(Mutex::new(ConfirmationGate {
+                private_mode: private,
+                ..Default::default()
+            }));
+            let t = DesktopControlTool::new(
+                model.clone(),
+                DesktopAdapter::with_exec(Arc::new(MailStub::default())),
+                gate,
+                Arc::default(),
+                Some(dir.clone()),
+                Some(ui.clone()),
+            );
+            let r = run(&t, "send the mail").await;
+            let seen = format!("{} {:?} {:?}", prompts(&model), r.output, r.error);
+            let resolved = ui.resolved.lock().unwrap().clone();
+            // The window parameter never reaches the click's resolution, the
+            // steps told back, or the action log, and the error lists no title.
+            assert_eq!(
+                resolved[0].get("window").is_some(),
+                !private,
+                "{resolved:?}"
+            );
+            assert_eq!(
+                seen.contains("alice@"),
+                !private,
+                "private={private}: {seen}"
+            );
+            let log =
+                std::fs::read_to_string(dir.join(crate::action_log::FILE)).unwrap_or_default();
+            assert_eq!(log.contains("Inbox"), !private, "private={private}: {log}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
