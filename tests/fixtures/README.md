@@ -25,7 +25,7 @@ truth a test compares the accessibility answer to).
 
 - `friday-fixture-gtk/friday_fixture_gtk.py`: GTK 4 (PyGObject), the full set above. App id `org.example.FridayFixture`, accessibility name `friday-fixture`.
 - `friday-fixture-gtk/friday_fixture_gtk3.py`: GTK 3, the buttons only (`org.example.FridayFixture3`, `friday-fixture-3`). It was written when a GTK 4 app exposed no button actions; GTK 4.2x exposes a `click` action (a label's actions are copy and select, a window's is close, which FRIDAY does not count as a press), so both fixtures are clicked by the script, and the GTK 3 one covers the older toolkit.
-- Used by `tests/e2e/fixture-linux.sh`. Run by hand only inside a private session; the script starts one (headless sway, its own D-Bus and AT-SPI buses) and removes it. Never run a fixture or this script on your own desktop session.
+- Used by `tests/e2e/fixture-linux.sh`, which also runs the stale-plan guard for real: the fake model (`tests/e2e/fake_model.py`, a request holding `stale-e2e`, held until `FAKE_MODEL_HOLD` exists) chooses a click on Save, and while it "thinks" the script presses "Show dialog", "Change title" or "Open" through AT-SPI; at the default level, at `ask-all` and in private mode. Run by hand only inside a private session; the script starts one (headless sway, its own D-Bus and AT-SPI buses) and removes it. Never run a fixture or this script on your own desktop session.
 
 ## Windows
 

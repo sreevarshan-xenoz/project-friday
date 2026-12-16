@@ -15,6 +15,10 @@ LLAMACPP_BASE_URL=http://127.0.0.1:<port>/v1). It answers deterministically:
     gets one scripted action chosen by the request (the volume, the music,
     what is playing, the brightness, the virtual desktops, else listing the
     windows), and then says it is done,
+  - a desktop control request holding "stale-e2e" (the stale-plan guard's test)
+    gets a click on Save in the fixture window, then "done"; with
+    FAKE_MODEL_HOLD=<file> the click is answered only while that file exists,
+    so the test can change the screen while the model "thinks",
   - FAKE_MODEL_BIG=1 makes the answer step reply with about 1 MB of text
     (for the chaos test), and a request whose text holds FAKE-OBEY-INJECTION
     makes the answer step "obey" it: the reply repeats every line that begins
@@ -44,6 +48,19 @@ BIG = os.environ.get("FAKE_MODEL_BIG") == "1"
 STREAM_PAUSE = 0.0 if BIG else float(os.environ.get("FAKE_MODEL_PAUSE", "0.25"))
 
 
+def wait_for_gate() -> None:
+    """With FAKE_MODEL_HOLD=<file>, wait until that file exists, up to 50
+    seconds: the time the screen changes between "the model was asked" and
+    "the step runs". The test removes the file to close the gate again."""
+    path = os.environ.get("FAKE_MODEL_HOLD")
+    if not path:
+        return
+    for _ in range(1000):
+        if os.path.exists(path):
+            return
+        time.sleep(0.05)
+
+
 def reply_for(prompt: str, images: list[str] | None = None) -> str:
     """The model's reply: no evidence for the investigation; for the answer
     step, an echo of the user's request (the line after "Request:"), so a test
@@ -60,8 +77,17 @@ def reply_for(prompt: str, images: list[str] | None = None) -> str:
             return json.dumps({"id": found.group(1), "reason": "the switch for the dark theme"})
         return '{"id": "NONE", "reason": ""}'
     if "You control the person's" in prompt:
+        request = prompt.split("The person's request:", 1)[1].splitlines()[0].lower()
+        if "stale-e2e" in request:
+            # The stale-plan guard's e2e (tests/e2e/fixture-linux.sh): click Save
+            # in the fixture, but only once the test lets the first answer go.
+            if "(none yet)" in prompt:
+                wait_for_gate()
+                return '{"action": "ui_click", "params": {"app": "friday-fixture", "name": "Save"}}'
+            if "not done" in prompt:
+                return '{"done": "Looked at the window again."}'
+            return '{"done": "Saved."}'
         if "(none yet)" in prompt:
-            request = prompt.split("The person's request:", 1)[1].splitlines()[0].lower()
             if "volume" in request:
                 return '{"action": "volume", "params": {"level": 30}}'
             if "brightness" in request:

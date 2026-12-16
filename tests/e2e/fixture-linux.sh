@@ -105,7 +105,7 @@ fi
 # Runs inside the private session bus, with only the private environment.
 W="$FIXTURE_W"; BIN="$FIXTURE_BIN"
 PY=$(command -v python3)
-FAKE="" DAEMON="" FIXTURE="" FIXTURE3="" LAUNCHER_PID="" REGISTRYD_PID=""
+FAKE="" FAKE2="" DAEMON="" FIXTURE="" FIXTURE3="" LAUNCHER_PID="" REGISTRYD_PID=""
 fails=0 gaps=0
 # A known failure of FRIDAY itself (not of the test) goes through gap(): shown, counted, never failing the run.
 gap() { echo "  GAP  $*"; gaps=$((gaps + 1)); }
@@ -115,9 +115,14 @@ fail() { echo "  FAIL $*"; fails=$((fails + 1)); }
 # The one question FRIDAY asks of the window system, answered from sway's tree.
 cat >"$W/bin/hyprctl" <<'SHIM'
 #!/usr/bin/env python3
-import json, subprocess, sys
+import json, os, subprocess, sys
 if "activewindow" not in sys.argv:
     sys.exit(1)
+# One line per question FRIDAY asks, so a test can tell when it has read the window (the stale-plan
+# cases); the test's own questions say FIXTURE_NO_LOG.
+if not os.environ.get("FIXTURE_NO_LOG"):
+    with open(os.environ["FIXTURE_W"] + "/hyprctl.calls", "a") as calls:
+        calls.write("activewindow\n")
 tree = json.loads(subprocess.check_output(["swaymsg", "-t", "get_tree"]))
 def focused(n):
     for c in n.get("nodes", []) + n.get("floating_nodes", []):
@@ -137,7 +142,7 @@ chmod +x "$W/bin/hyprctl"
 export PATH="$W/bin:$PATH"
 
 kill_mine() { for p in "$@"; do [[ -n "$p" ]] && kill "$p" 2>/dev/null || true; done; }
-trap 'kill_mine $DAEMON $FAKE $FIXTURE $FIXTURE3 $REGISTRYD_PID $LAUNCHER_PID' EXIT
+trap 'kill_mine $DAEMON $FAKE $FAKE2 $FIXTURE $FIXTURE3 $REGISTRYD_PID $LAUNCHER_PID' EXIT
 
 # The AT-SPI bus and its registry, started by hand (not by D-Bus activation: the bus
 # there is dbus-broker's, which asks systemd for the registry and there is none).
@@ -316,7 +321,178 @@ if [[ $(win | "$PY" -I -c 'import json,sys;print(json.load(sys.stdin).get("title
   [[ $rc == 0 && "$(grep '^click ' "$LOG" | tail -n 1)" == "click cancel" ]] && pass "Cancel arrived and closed the dialog" || fail "Cancel did not arrive (rc=$rc)"
 else fail "the dialog did not open (no click arrived)"; fi
 
-echo "the stale-plan guard (#1017, merged): its two cases (a dialog opens, the title changes while the model thinks) are still skipped here: they need a fake model that plans a click and waits, which is more than this script has"
+# ---------------------------------------------------------------- the stale-plan guard
+# The model chooses a click on Save; while it "thinks" (the fake model holds its answer until this script
+# lets it go) the screen changes for real: the fixture's own button opens a dialog, renames the window or
+# changes a label, pressed through AT-SPI. The guard (#1017) read the window when the model was asked and
+# reads it again just before the click. The daemon is the real one, on the real AT-SPI engine; each ask
+# gets a fresh fixture window and a daemon with the level and mode the case needs.
+echo "the stale-plan guard (#1017): the screen changes while the model is choosing the click"
+kill_mine $FIXTURE3; FIXTURE3=""
+HOLD="$W/hold"; SLOG="$W/stale-model.log"; CALLS="$W/hyprctl.calls"; AUDIT="$W/actions.jsonl"; : >"$SLOG"
+FAKE_MODEL_HOLD="$HOLD" "$PY" tests/e2e/fake_model.py "$W/stale-port" "$SLOG" &
+FAKE2=$!
+for _ in $(seq 300); do [[ -s "$W/stale-port" ]] && break; kill -0 "$FAKE2" 2>/dev/null || break; sleep 0.1; done
+[[ -s "$W/stale-port" ]] || { echo "the stale-plan fake model never gave a port" >&2; exit 1; }
+SPORT=$(cat "$W/stale-port")
+GOAL="click the save button in friday-fixture (stale-e2e)"
+TASK="desktop task $GOAL"   # what one yes covers when every step asks (ask-all)
+quiet_title() { FIXTURE_NO_LOG=1 hyprctl -j activewindow | "$PY" -I -c 'import json,sys;print(json.load(sys.stdin).get("title",""))'; }
+
+# A fresh daemon on this section's fake model: stale_daemon <name> [VAR=value ...] (the level and mode are
+# the daemon's own environment). Its asks and the fixture's clicks go through senv.
+stale_daemon() {
+  local name=$1; shift
+  kill_mine $DAEMON; wait $DAEMON 2>/dev/null || true
+  rm -f "$W/state-$name.json"
+  senv=(env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY -u all_proxy
+    HOME="$W/home" XDG_CONFIG_HOME="$W/config" XDG_STATE_HOME="$W/xdg/state"
+    XDG_CACHE_HOME="$W/xdg/cache" XDG_DATA_HOME="$W/xdg/data"
+    FRIDAY_STATE_FILE="$W/state-$name.json" FRIDAY_MEMORY_DIR="$W/memory-$name" FRIDAY_LISTEN=127.0.0.1:0
+    LLAMACPP_ENABLED=1 LLAMACPP_BASE_URL="http://127.0.0.1:$SPORT/v1"
+    HYPRLAND_INSTANCE_SIGNATURE=fixture FRIDAY_UI_ENGINE=atspi FRIDAY_OPENCODE_CLI=off "$@")
+  "${senv[@]}" "$BIN/friday-linux-daemon" >"$W/daemon-$name.log" 2>&1 &
+  DAEMON=$!
+  for _ in $(seq 120); do grep -q '"status": *"running"' "$W/state-$name.json" 2>/dev/null && break; sleep 0.5; done
+  grep -q '"status": *"running"' "$W/state-$name.json" 2>/dev/null || { fail "the $name daemon never reported running"; tail -20 "$W/daemon-$name.log"; exit 1; }
+}
+
+# A new fixture window (and an empty log), so a case starts from the same screen.
+fresh_fixture() {
+  kill_mine $FIXTURE; wait $FIXTURE 2>/dev/null || true
+  : >"$LOG"
+  env FIXTURE_LOG="$LOG" GDK_BACKEND=wayland GSK_RENDERER=cairo GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0 \
+    "$PY" tests/fixtures/friday-fixture-gtk/friday_fixture_gtk.py >"$W/fixture.out" 2>&1 &
+  FIXTURE=$!
+  for _ in $(seq 150); do
+    [[ $(quiet_title) == "FRIDAY Fixture" ]] && grep -q '^geometry ' "$LOG" && return 0
+    kill -0 "$FIXTURE" 2>/dev/null || { echo "the fixture died:"; cat "$W/fixture.out"; exit 1; }
+    sleep 0.2
+  done
+  fail "no fresh fixture window"; exit 1
+}
+
+# Presses one of the fixture's own controls through AT-SPI (the same real path the model's click takes).
+fixture_click() { # <label>
+  printf '{"name":"fx","goal":"fixture","steps":[{"verb":"ui_click","params":{"app":"friday-fixture","label":"%s"}}]}' "$1" >"$RT/fx.json"
+  "${senv[@]}" timeout 60 "$BIN/friday-ctl" routine run fx >/dev/null 2>&1 || true
+}
+
+# One ask of the daemon: stale_case <none|dialog|title|harmless> [confirm]. The model is asked to click
+# Save; once the guard has read the window as it is then, the screen changes as <change> says, and only
+# then the model's answer is let go. Sets rc, out (the last JSON line), prompts (what the model was asked
+# during this ask), saves (clicks on Save that reached the fixture) and stops (stale_stop lines added).
+stale_case() {
+  local change=$1 confirm=${2:-} lines asks stops_before opts=(--wait --json)
+  fresh_fixture
+  rm -f "$HOLD"; : >"$CALLS"
+  lines=$(wc -l <"$SLOG"); asks=$(grep -c "You control the person" "$SLOG" || true)
+  stops_before=$(grep -c stale_stop "$AUDIT" 2>/dev/null || true)
+  [[ -n "$confirm" ]] && opts+=(--confirm "$confirm")
+  "${senv[@]}" timeout 90 "$BIN/friday-ctl" goal "${opts[@]}" "$GOAL" >"$W/ask.out" 2>&1 &
+  local ask=$!
+  for _ in $(seq 200); do [[ $(grep -c "You control the person" "$SLOG" || true) -gt $asks ]] && break; sleep 0.1; done
+  # The window is read as the model is asked (the fingerprint to compare with): wait for that read.
+  for _ in $(seq 100); do [[ $(wc -l <"$CALLS") -ge 2 ]] && break; sleep 0.1; done
+  case $change in
+    dialog) fixture_click "Show dialog"
+      for _ in $(seq 50); do [[ $(quiet_title) == "FRIDAY Fixture dialog" ]] && break; sleep 0.1; done ;;
+    title) fixture_click "Change title"
+      for _ in $(seq 50); do [[ $(quiet_title) == "FRIDAY Fixture (renamed)" ]] && break; sleep 0.1; done ;;
+    harmless) fixture_click "Open"
+      for _ in $(seq 50); do grep -q "^click open" "$LOG" && break; sleep 0.1; done ;;
+  esac
+  : >"$HOLD"
+  rc=0; wait "$ask" || rc=$?
+  out=$(tail -n 1 "$W/ask.out")
+  prompts=$(tail -n +"$((lines + 1))" "$SLOG")
+  sleep 0.3   # a click is an idle callback in GTK: let it land before counting
+  saves=$(grep -c '^click save' "$LOG" || true)
+  stops=$(( $(grep -c stale_stop "$AUDIT" 2>/dev/null || true) - stops_before ))
+  # the shown answer: the result, or the card's text
+  said="$(jget result <<<"$out") $(jget error <<<"$out") $(jget needs_confirmation <<<"$out")"
+}
+asked_n() { grep -c "You control the person" <<<"$prompts" || true; }
+
+# The plain default level: a stopped step plans once more from the new state.
+stale_daemon default
+echo "(a) nothing changes: the click goes through"
+stale_case none
+if [[ $rc == 0 && $saves == 1 && $stops == 0 && $(asked_n) == 2 ]]; then
+  pass "the click on Save arrived in the fixture's log (baseline equals fresh), nothing was stopped"
+else fail "no change: rc=$rc saves=$saves stops=$stops asks=$(asked_n) out=${out:0:200}"; fi
+
+echo "(d) a harmless change (a label's text) does not stop the click"
+stale_case harmless
+if [[ $rc == 0 && $saves == 1 && $stops == 0 && "$(grep '^click ' "$LOG" | head -n 1)" == "click open" ]]; then
+  pass "a label changed to 'last: open' while the model chose; the click on Save still arrived"
+else fail "harmless change: rc=$rc saves=$saves stops=$stops log=$(grep '^click ' "$LOG" | tr '\n' ',') out=${out:0:200}"; fi
+
+# A change that matters, at the default level: not clicked, the model is told "not done, look again" (no
+# title in it), and plans once more; the answer says the step was stopped.
+stale_changed() { # <dialog|title> <what the person sees>
+  stale_case "$1"
+  if [[ $rc == 0 && $saves == 0 && $stops == 1 && $(asked_n) == 2 ]]; then
+    pass "$2: the click on Save did not arrive, one stop was logged, the model was asked a second time"
+  else fail "$2: rc=$rc saves=$saves stops=$stops asks=$(asked_n) out=${out:0:200}"; fi
+  # The fake model's answer only echoes the request: what the answer is written from is the last prompt.
+  last=$(tail -n 1 <<<"$prompts")
+  if [[ "$last" == *"ui_click: stopped, the screen changed"* && "$last" != *"ran ok"* ]]; then
+    pass "$2: the answer is written from 'stopped, the screen changed', not from a step that 'ran ok'"
+  else fail "$2: what the answer was written from: $(grep -o 'What FRIDAY did.*' <<<"$last" | head -c 300)"; fi
+  second=$(grep "You control the person" <<<"$prompts" | tail -n 1)
+  if [[ "$second" == *"not done: The window changed since I planned this, so I stopped before clicking. Nothing was changed. Look at the window again"* ]]; then
+    pass "$2: the second model call got one plain sentence: not done, look again"
+  else fail "$2: the second prompt: $(grep -o '1\. ui_click[^"]*' <<<"$second" | head -c 300)"; fi
+  if [[ "$prompts" == *"Fixture dialog"* || "$prompts" == *"renamed"* ]]; then fail "$2: a window title went to the model"
+  else pass "$2: no window title went to the model"; fi
+}
+echo "(b) a dialog opens while the model chooses"
+stale_changed dialog "a dialog opened"
+echo "(c) the window's title changes while the model chooses"
+stale_changed title "the title changed"
+
+echo "(e) the switch off (friday feature stale-plan-guard off): the click runs after a dialog opened"
+FRIDAY_CLI=("$REPO/packaging/linux/friday")
+featenv=(env HOME="$W/home" XDG_CONFIG_HOME="$W/config" XDG_STATE_HOME="$W/xdg/state" XDG_DATA_HOME="$W/xdg/data")
+"${featenv[@]}" bash "${FRIDAY_CLI[@]}" feature stale-plan-guard off >/dev/null 2>&1 || true
+grep -qx stale-plan-guard "$W/config/friday/features-off" 2>/dev/null && pass "the CLI wrote the switch off" || fail "friday feature stale-plan-guard off did not write features-off"
+stale_case dialog
+if [[ $rc == 0 && $saves == 1 && $stops == 0 && $(asked_n) == 2 ]]; then
+  pass "with the guard off, the click on Save arrived though a dialog was in front (today's behaviour without the guard)"
+else fail "switch off: rc=$rc saves=$saves stops=$stops asks=$(asked_n) out=${out:0:200}"; fi
+"${featenv[@]}" bash "${FRIDAY_CLI[@]}" feature stale-plan-guard on >/dev/null 2>&1 || true
+grep -qx stale-plan-guard "$W/config/friday/features-off" 2>/dev/null && fail "the switch did not come back on" || pass "the CLI switched it on again"
+
+# Where every step asks (ask-all), a stopped step asks through the card and never runs: one yes covers the
+# task (round 1), then the change happens while the model chooses again (round 2).
+stale_asks() { # <dialog|title> <title now> <expected sentence> [private]
+  stale_case none
+  if [[ $rc == 3 && "$said" == *"$TASK"* && $saves == 0 ]]; then pass "ask-all: the task asks first (exit 3), nothing clicked"
+  else fail "ask-all round 1: rc=$rc saves=$saves out=${out:0:240}"; fi
+  stale_case "$1" "$TASK"
+  if [[ $rc == 3 && $saves == 0 && $stops == 1 && $(asked_n) == 1 && "$said" == *"$3 Do it anyway?"* ]]; then
+    pass "ask-all, $1: the click did not arrive; the card asks: $3 Do it anyway?"
+  else fail "ask-all, $1: rc=$rc saves=$saves stops=$stops asks=$(asked_n) said=${said:0:360}"; fi
+  [[ "$prompts" == *"not done"* ]] && fail "ask-all: the model was told to plan again instead of the person being asked" \
+    || pass "ask-all: the model was not asked to plan again"
+  if [[ -n "${4:-}" ]]; then
+    [[ "$said" != *"it was '"* && "$prompts$said" != *"Fixture dialog"* && "$prompts$said" != *"renamed"* ]] \
+      && pass "private: no window title in the sentence or in anything sent to the model" \
+      || fail "private: a title leaked: ${said:0:300}"
+  fi
+}
+stale_daemon askall FRIDAY_AUTONOMY=ask-all
+echo "(b) at ask-all: a dialog opens"
+stale_asks dialog "" "The window changed since I planned this (it was 'FRIDAY Fixture', now 'FRIDAY Fixture dialog'), so I stopped before clicking."
+echo "(c) at ask-all: the title changes"
+stale_asks title "" "The window changed since I planned this (it was 'FRIDAY Fixture', now 'FRIDAY Fixture (renamed)'), so I stopped before clicking."
+
+echo "(f) private mode: no title in the sentence, nothing sent beyond 'not done, look again'"
+stale_daemon private FRIDAY_PRIVATE=1
+stale_changed dialog "private, a dialog opened"
+stale_daemon privateask FRIDAY_PRIVATE=1 FRIDAY_AUTONOMY=ask-all
+stale_asks dialog "" "The window changed since I planned this, so I stopped before clicking." private
 
 if grep -q "panicked" "$W/daemon.log"; then fail "daemon panicked:"; grep -A1 panicked "$W/daemon.log" | head -4
 else pass "no panics"; fi
