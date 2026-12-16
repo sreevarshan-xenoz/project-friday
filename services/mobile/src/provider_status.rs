@@ -50,6 +50,7 @@ pub fn display_name(id: &str) -> String {
         "ovh" => "OVHcloud",
         "apisfreellm" => "apisfreellm.com",
         "freeinference" => "FreeInference",
+        "freeai" => "FreeAI",
         "custom" => "Your own endpoint",
         "llamacpp" | "ollama" => "Local model",
         "gemini" => "Google Gemini",
