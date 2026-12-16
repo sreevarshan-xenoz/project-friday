@@ -936,16 +936,24 @@ async fn http_status_error(provider: &str, res: reqwest::Response) -> String {
     }
 }
 
-/// An HTTP 402 from a free provider is its spent allowance, a limit like a
-/// 429. From a paid or own-key provider it is a billing problem and keeps its
-/// old handling. The provider is the name in "Provider <name> returned ...".
+/// An HTTP 402 from a free provider (a public tier included) is its spent
+/// allowance, a limit like a 429. From a paid or own-key provider it is a
+/// billing problem and keeps its old handling. The status is read only where
+/// `http_status_error` writes it: "Provider <name> returned error status 402",
+/// so a 500 whose text mentions 402, or prose about a provider, never counts.
 pub(crate) fn is_free_provider_402(err: &str) -> bool {
+    const SHAPE: &str = " returned error status ";
     let e = err.to_lowercase();
-    has_http_status(&e, "402")
-        && e.split("provider ")
-            .nth(1)
-            .and_then(|rest| rest.split_whitespace().next())
-            .is_some_and(is_free_provider)
+    e.match_indices("provider ").any(|(at, key)| {
+        let rest = &e[at + key.len()..];
+        let Some((name, tail)) = rest.split_once(SHAPE) else {
+            return false;
+        };
+        let code = tail.split(|c: char| !c.is_ascii_digit()).next();
+        !name.contains(' ')
+            && code == Some("402")
+            && (is_free_provider(name) || PUBLIC_TIER_PROVIDERS.contains(&name))
+    })
 }
 
 fn is_quota_or_account_error(err: &str) -> bool {
@@ -11862,11 +11870,18 @@ mod tests {
 
     /// A fabric with FreeAI listed (talking to `base`) and one free fallback.
     fn freeai_fabric(base: &str) -> InferenceFabric {
+        freeai_fabric_listed(base, true)
+    }
+
+    /// The same, with FreeAI in the person's list of public tiers or not.
+    fn freeai_fabric_listed(base: &str, listed: bool) -> InferenceFabric {
         let mut fabric = InferenceFabric::new();
         fabric.default_mode = RoutingMode::Free;
         fabric.egress_log_path =
             std::env::temp_dir().join(format!("friday-freeai-{}.jsonl", uuid::Uuid::new_v4()));
-        fabric.public.insert("freeai".to_string());
+        if listed {
+            fabric.public.insert("freeai".to_string());
+        }
         register_listed_freeai_at(&mut fabric, base);
         fabric.register_provider(Box::new(ScriptedProvider {
             name: "opengateway",
@@ -11928,11 +11943,9 @@ mod tests {
         std::env::set_var("FREEAI_API_KEY", FREEAI_TEST_TOKEN);
         let (base, seen) = serve_capture(vec![("200 OK", FREEAI_OK); 4]).await;
 
-        // Not listed: the person never turned it on.
-        let mut unlisted = freeai_fabric(&base);
-        unlisted.public.clear();
-        unlisted.providers.remove("freeai");
-        unlisted.models.retain(|m| m.provider != "freeai");
+        // Not listed: the person never turned it on, so it is never registered.
+        let unlisted = freeai_fabric_listed(&base, false);
+        assert!(!unlisted.providers.contains_key("freeai"));
         let a = public_tier_gate(async {
             open_public_tier_gate();
             unlisted.complete("hi").await
@@ -12030,6 +12043,25 @@ mod tests {
             assert!(is_quota_or_account_error(&e), "{free}");
             assert_eq!(classify_failure_reason(&e), "rate_limit");
             assert_eq!(crate::egress::error_kind(&e), "free_limit");
+        }
+        // Every public tier counts, cerebras included.
+        let cerebras = "Provider cerebras returned error status 402 Payment Required: x";
+        assert!(is_free_provider_402(cerebras));
+        assert_eq!(crate::egress::error_kind(cerebras), "free_limit");
+        for id in PUBLIC_TIER_PROVIDERS {
+            let e = format!("Provider {id} returned error status 402 Payment Required: x");
+            assert!(is_free_provider_402(&e), "{id}");
+        }
+        // Only the status where it is written counts: a 500 that mentions 402
+        // in its text, or prose about a provider, is not a limit.
+        for not in [
+            "Provider freeai returned error status 500 Internal Server Error: port 402 unreachable",
+            "Provider opencode returned error status 400 Bad Request: line 402",
+            "402 Payment Required from upstream provider groq",
+        ] {
+            assert!(!is_free_provider_402(not), "{not}");
+            assert!(!is_quota_or_account_error(not), "{not}");
+            assert_eq!(crate::egress::error_kind(not), "other", "{not}");
         }
         // The same words from a 429 stay a limit for everyone, as before.
         let e = "Provider freeai returned error status 429 Too Many Requests: x";
