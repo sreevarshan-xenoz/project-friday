@@ -2437,6 +2437,12 @@ contains "agent-control is an opt-in switch in the Windows Features list" "$(cat
 contains "the Windows tray shows no own-session prompt without it" "$(cat "$WT/TrayContext.cs")" 'AgentControl.ForDisplay('
 contains "friday doctor says agent control is off (opt-in)" "$(cat "$REPO_ROOT/services/mobile/src/bin/friday-ctl.rs")" '"ok agent control: {}"'
 contains "the shell's Agent control switch asks first (its own confirmation) and then runs agents hooks on --yes" "$(cat "$REPO_ROOT/packaging/linux/shell/settings/AgentsPage.qml")" 'onArgs: ["agents", "hooks", "on", "--yes"]'
+for gf in "$REPO_ROOT/packaging/linux/shell/settings/FeaturesPage.qml" "$REPO_ROOT/packaging/linux/material/quickshell/modules/friday/pages/FridayFeaturesPage.qml"; do
+  contains "$(basename "$gf"): the generic switch for agent-control asks first, then runs with --yes" "$(cat "$gf")" 'modelData.name === "agent-control" ? ["feature", modelData.name, "on", "--yes"]'
+  contains "$(basename "$gf"): and the dialog names the two files" "$(grep 'confirmText: modelData.name === "agent-control"' "$gf")" '~/.claude/settings.json (Claude Code) and ~/.gemini/config/hooks.json (agy)'
+done
+contains "friday-ctl says when nobody can say yes" "$(cat "$RFC_CTL")" 'needs your yes: run it in a terminal, or use Settings > Agents'
+contains "off drops the switch before it touches any file" "$(sed -n '/^        "off" | "remove" => {/,/Each file on its own/p' "$RFC_CTL")" 'set_control(false)'
 contains "USING.md explains agent control" "$(cat "$REPO_ROOT/docs/USING.md")" '**Agent control (off by default).**'
 
 finish

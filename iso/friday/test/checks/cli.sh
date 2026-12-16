@@ -6163,11 +6163,11 @@ if [ ! -x "$REAL_CTL" ]; then skip "agent-control with the real friday-ctl (buil
   printf '{"theme":"dark"}\n' >"$AC/home/.claude/settings.json"
   fac() { env -u FRIDAY_STATE_FILE HOME="$AC/home" XDG_CONFIG_HOME="$AC/cfg" XDG_STATE_HOME="$AC/state" PATH="$AC/bin:$PATH" bash "$F" "$@"; }
   contains "status says off with nothing written" "$(fac feature agent-control status)" "agent-control: off"
-  out=$(fac feature agent-control on --allow-dev-build </dev/null 2>&1)
+  out=$(fac feature agent-control on --allow-dev-build </dev/null 2>&1) && fail "on with a closed stdin and no --yes succeeded" || pass "on with a closed stdin and no --yes exits non-zero"
   contains "on says what it will write and where before it writes" "$out" "Agent control writes this, and nothing else:"
   contains "and names Claude Code's settings file" "$out" "$AC/home/.claude/settings.json"
   contains "and agy's hooks file" "$out" "$AC/home/.gemini/config/hooks.json"
-  contains "without a yes nothing is written" "$out" "Nothing was written."
+  contains "and says it needs a yes instead of a silent no" "$out" "needs your yes: run it in a terminal, or use Settings > Agents"
   if [[ "$(cat "$AC/home/.claude/settings.json")" == '{"theme":"dark"}' && ! -e "$AC/home/.gemini" && ! -e "$AC/cfg/friday/agent-control" ]]; then pass "declined: no settings changed, no flag, no agy folder"; else fail "declined: something was written"; fi
   out=$(echo y | fac feature agent-control on --allow-dev-build 2>&1)
   contains "a yes turns it on" "$out" "agent-control: on"

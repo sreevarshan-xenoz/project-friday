@@ -140,15 +140,129 @@ fn off_by_default_nothing_is_written_and_a_leftover_hook_is_inert() {
 #[test]
 fn nothing_is_written_until_the_person_says_yes() {
     let home = Home::new("ask");
-    let (ok, out, _) = home.ctl(&["agent-hooks", "on", "--allow-dev-build"], "");
-    assert!(ok);
+    // Nobody to ask (a closed stdin, as a GUI's): a clear refusal, not a silent "no".
+    let (ok, out, err) = home.ctl(&["agent-hooks", "on", "--allow-dev-build"], "");
+    assert!(!ok);
     assert!(out.contains("Agent control writes this, and nothing else:"));
     assert!(out.contains(".claude/settings.json") && out.contains(".gemini/config/hooks.json"));
-    assert!(out.contains("Nothing was written."), "{out}");
+    assert!(
+        err.contains("needs your yes: run it in a terminal, or use Settings > Agents"),
+        "{err}"
+    );
     assert!(home.tree().is_empty(), "{:?}", home.tree());
+    // An answer that is not a yes: nothing written, and it says so.
     let (ok, out, _) = home.ctl(&["agent-hooks", "on", "--allow-dev-build"], "n\n");
     assert!(ok && out.contains("Nothing was written."));
     assert!(home.tree().is_empty());
+    // Any case of yes counts.
+    let (ok, _, err) = home.ctl(&["agent-hooks", "on", "--allow-dev-build"], "YES\n");
+    assert!(ok, "{err}");
+    assert!(home.flag().is_file() && home.claude().is_file());
+}
+
+#[test]
+fn off_drops_the_switch_first_and_a_broken_file_does_not_keep_it_on() {
+    let home = Home::new("off-broken");
+    put(&home.claude(), r#"{"theme":"dark"}"#);
+    let (ok, _, err) = home.ctl(&["agent-hooks", "on", "--yes", "--allow-dev-build"], "");
+    assert!(ok, "{err}");
+    assert!(home.flag().is_file());
+    // The person's Claude Code settings now has a comment: not valid JSON.
+    put(&home.claude(), "{ // mine\n \"theme\": \"dark\", }\n");
+    let (ok, out, err) = home.ctl(&["agent-hooks", "off"], "");
+    assert!(!ok, "the removal problem is the exit code");
+    assert!(!home.flag().exists(), "the switch is off whatever the file");
+    assert!(out.contains("agent-control: off"), "{out}");
+    assert!(err.contains(".claude/settings.json"), "{err}");
+    assert!(
+        err.contains("agent control is off; the hook there is inert; remove it with `friday agents hooks remove` after fixing the file"),
+        "{err}"
+    );
+    // agy's file was still cleaned, and the broken one was left exactly as it was.
+    assert!(!std::fs::read_to_string(home.agy())
+        .unwrap()
+        .contains("friday"));
+    assert!(std::fs::read_to_string(home.claude())
+        .unwrap()
+        .contains("// mine"));
+    // The hooks are inert.
+    let (_, out, _) = home.ctl(&["agent-hook", "claude-pre"], RISKY);
+    assert_eq!(out, "");
+}
+
+#[test]
+fn on_rolls_claude_back_when_agy_cannot_be_written() {
+    let home = Home::new("on-half");
+    let theirs = r#"{"theme":"dark"}"#;
+    put(&home.claude(), theirs);
+    put(&home.agy(), "not json at all");
+    let (ok, _, err) = home.ctl(&["agent-hooks", "on", "--yes", "--allow-dev-build"], "");
+    assert!(!ok);
+    assert!(err.contains(".gemini/config/hooks.json"), "{err}");
+    assert!(err.contains("agent control stays off"), "{err}");
+    assert!(!home.flag().exists(), "no switch");
+    let after: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(home.claude()).unwrap()).unwrap();
+    assert_eq!(
+        after,
+        serde_json::from_str::<serde_json::Value>(theirs).unwrap(),
+        "Claude's change was taken back"
+    );
+}
+
+#[test]
+fn a_leftover_hook_never_waits_on_an_open_stdin() {
+    let home = Home::new("stdin");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_friday-ctl"))
+        .args(["agent-hook", "agy"])
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .env("HOME", &home.0)
+        .env("XDG_CONFIG_HOME", home.0.join(".config"))
+        .env("XDG_STATE_HOME", home.0.join(".local/state"))
+        .stdin(Stdio::piped()) // held open: never written, never closed
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break Some(s);
+        }
+        if start.elapsed() > std::time::Duration::from_secs(5) {
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let finished = status.is_some();
+    if !finished {
+        let _ = child.kill();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(finished, "it waited for stdin");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        r#"{"decision":"ask"}"#
+    );
+}
+
+#[test]
+fn a_leftover_pre_tool_hook_alone_is_found_by_doctor_and_removed() {
+    let home = Home::new("pre-only");
+    put(
+        &home.claude(),
+        r#"{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"\"/usr/bin/friday-ctl\" agent-hook claude-pre"}]}]}}"#,
+    );
+    let (_, doc, _) = home.ctl(&["agent-hooks", "doctor"], "");
+    assert!(
+        doc.contains("old FRIDAY agent hook found in Claude Code"),
+        "{doc}"
+    );
+    let (ok, _, err) = home.ctl(&["agent-hooks", "remove"], "");
+    assert!(ok, "{err}");
+    let (_, doc, _) = home.ctl(&["agent-hooks", "doctor"], "");
+    assert!(!doc.contains("old FRIDAY"), "{doc}");
 }
 
 #[test]

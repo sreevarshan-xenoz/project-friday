@@ -553,14 +553,18 @@ pub fn uninstall_claude(settings: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Whether FRIDAY's hook is in Claude Code's settings.
+/// Whether any of FRIDAY's hooks is in Claude Code's settings.
 pub fn installed_claude(settings: &Path) -> bool {
     std::fs::read(settings)
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|d| d.pointer("/hooks/PermissionRequest").cloned())
-        .and_then(|l| l.as_array().cloned())
-        .is_some_and(|l| l.iter().any(is_ours))
+        .is_some_and(|d| {
+            CLAUDE_EVENTS.iter().any(|(event, _)| {
+                d.pointer(&format!("/hooks/{event}"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|l| l.iter().any(is_ours))
+            })
+        })
 }
 
 fn write(path: &Path, doc: &Value) -> Result<(), String> {
