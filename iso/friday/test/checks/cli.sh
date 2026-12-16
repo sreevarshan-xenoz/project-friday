@@ -6145,6 +6145,47 @@ if [[ -e "$VT/cfg/friday/private-blocks-installs" ]]; then pass "private-blocks-
 contains "private-blocks-installs reads on" "$(fvt feature private-blocks-installs status)" "private-blocks-installs: on"
 fvt feature private-blocks-installs off >/dev/null
 if [[ ! -e "$VT/cfg/friday/private-blocks-installs" ]]; then pass "private-blocks-installs off removes the flag file"; else fail "private-blocks-installs off removes the flag file"; fi
+echo "agent-control (opt-in: FRIDAY in the agents you start yourself; hooks are written only when it is turned on)"
+contains "agent-control starts off" "$(fvt feature agent-control status)" "agent-control: off"
+contains "agent-control is listed off" "$(fvt feature list)" "off  agent-control"
+contains "the agent firewall is still the on-by-default switch inside it" "$(fvt feature agent-firewall status)" "agent-firewall: on"
+: >"$LOG.argv"; fvt feature agent-control on --yes >/dev/null 2>&1
+contains "feature agent-control on goes through friday-ctl agent-hooks (which says what it writes, and asks)" "$(cat "$LOG.argv")" "agent-hooks on --yes"
+: >"$LOG.argv"; fvt agents hooks on >/dev/null 2>&1
+contains "friday agents hooks on is the same path" "$(cat "$LOG.argv")" "agent-hooks on"
+: >"$LOG.argv"; fvt feature agent-control off >/dev/null 2>&1
+contains "feature agent-control off goes through friday-ctl agent-hooks off" "$(cat "$LOG.argv")" "agent-hooks off"
+: >"$LOG.argv"; fvt agents hooks remove >/dev/null 2>&1
+contains "friday agents hooks remove reaches friday-ctl" "$(cat "$LOG.argv")" "agent-hooks remove"
+if [ ! -x "$REAL_CTL" ]; then skip "agent-control with the real friday-ctl (build it: cargo build -p friday-mobile --bin friday-ctl)"; else
+  AC="$W/agent-control"; rm -rf "$AC"; mkdir -p "$AC/bin" "$AC/home/.claude" "$AC/cfg" "$AC/state"
+  ln -s "$REAL_CTL" "$AC/bin/friday-ctl"
+  printf '{"theme":"dark"}\n' >"$AC/home/.claude/settings.json"
+  fac() { env -u FRIDAY_STATE_FILE HOME="$AC/home" XDG_CONFIG_HOME="$AC/cfg" XDG_STATE_HOME="$AC/state" PATH="$AC/bin:$PATH" bash "$F" "$@"; }
+  contains "status says off with nothing written" "$(fac feature agent-control status)" "agent-control: off"
+  out=$(fac feature agent-control on --allow-dev-build </dev/null 2>&1)
+  contains "on says what it will write and where before it writes" "$out" "Agent control writes this, and nothing else:"
+  contains "and names Claude Code's settings file" "$out" "$AC/home/.claude/settings.json"
+  contains "and agy's hooks file" "$out" "$AC/home/.gemini/config/hooks.json"
+  contains "without a yes nothing is written" "$out" "Nothing was written."
+  if [[ "$(cat "$AC/home/.claude/settings.json")" == '{"theme":"dark"}' && ! -e "$AC/home/.gemini" && ! -e "$AC/cfg/friday/agent-control" ]]; then pass "declined: no settings changed, no flag, no agy folder"; else fail "declined: something was written"; fi
+  out=$(echo y | fac feature agent-control on --allow-dev-build 2>&1)
+  contains "a yes turns it on" "$out" "agent-control: on"
+  contains "the hook is in Claude Code's settings, next to the person's own" "$(jq -r '.theme + " " + (.hooks.PreToolUse[0].hooks[0].command | test("agent-hook claude-pre") | tostring)' "$AC/home/.claude/settings.json")" "dark true"
+  contains "agy has its hook" "$(jq -r 'keys | join(",")' "$AC/home/.gemini/config/hooks.json")" "friday"
+  contains "the flag file is what status reads" "$(fac feature agent-control status)" "agent-control: on"
+  out=$(fac feature agent-control off 2>&1)
+  contains "off says what it removes" "$out" "removes only FRIDAY's own hook lines"
+  if [[ "$(jq -c . "$AC/home/.claude/settings.json")" == '{"theme":"dark"}' && ! -e "$AC/cfg/friday/agent-control" ]]; then pass "off removes only FRIDAY's lines and the flag"; else fail "off left something of FRIDAY's, or took the person's"; fi
+  contains "off reads off" "$(fac feature agent-control status)" "agent-control: off"
+  # An old hook left behind is inert, and doctor says so.
+  echo y | fac feature agent-control on --allow-dev-build >/dev/null 2>&1; rm -f "$AC/cfg/friday/agent-control"
+  contains "a leftover hook: the entry point has no opinion" "$(printf '%s' '{"cwd":"/tmp","permission_mode":"bypassPermissions","tool_name":"Bash","tool_input":{"command":"rm -rf ~"}}' | env HOME="$AC/home" XDG_CONFIG_HOME="$AC/cfg" XDG_STATE_HOME="$AC/state" "$REAL_CTL" agent-hook claude-pre | wc -c | tr -d ' ')" "0"
+  contains "doctor notes the old hook and how to remove it" "$(HOME="$AC/home" XDG_CONFIG_HOME="$AC/cfg" XDG_STATE_HOME="$AC/state" "$REAL_CTL" agent-hooks doctor)" "old FRIDAY agent hook found in Claude Code; inert while agent-control is off; remove with \`friday agents hooks remove\`"
+  ac_doctor=$(fac doctor --quick </dev/null 2>&1 || true)
+  contains "friday doctor says agent control: off (opt-in)" "$ac_doctor" "agent control: off (opt-in)"
+  contains "friday doctor notes the old hook and the command that removes it" "$ac_doctor" "old FRIDAY agent hook found in Claude Code; inert while agent-control is off; remove with \`friday agents hooks remove\`"
+fi
 printf '#!/bin/bash\necho "systemd-run $*" >> %q\nexit 0\n' "$LOG" >"$S/systemd-run"; chmod +x "$S/systemd-run"
 : >"$LOG.argv"; : >"$LOG"
 out=$(fvt mute pet --for 1h 2>&1); rc=$?

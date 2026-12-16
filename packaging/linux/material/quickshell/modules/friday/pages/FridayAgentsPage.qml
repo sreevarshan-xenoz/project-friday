@@ -51,8 +51,18 @@ ContentPage {
     title: "Agent firewall"
 
     FridayToggle {
+      title: "Agent control (off until you turn it on)"
+      detail: "FRIDAY does nothing about the coding agents you start yourself until you turn this on. Then it answers routine permissions in your own Claude Code, agy and opencode sessions (risky steps still wait for you), and the agent firewall is part of it."
+      confirmText: "Turning this on writes FRIDAY's hook lines into ~/.claude/settings.json (Claude Code) and ~/.gemini/config/hooks.json (agy), and FRIDAY follows opencode's background service (its files are only read). Everything else in those files stays as it is, and turning it off removes only FRIDAY's own lines."
+      showResult: true
+      statusArgs: ["agents", "hooks", "status"]
+      onArgs: ["agents", "hooks", "on", "--yes"]
+      offArgs: ["agents", "hooks", "off"]
+      isOn: out => out.indexOf("agent control: on") !== -1
+    }
+    FridayToggle {
       title: "Agent firewall"
-      detail: "A coding agent running on its own still stops for you before something FRIDAY never runs, or anything that reads or sends your keys and passwords."
+      detail: "Part of agent control (it matters only while that is on). A coding agent running on its own still stops for you before something FRIDAY never runs, or anything that reads or sends your keys and passwords."
       statusArgs: ["feature", "agent-firewall", "status"]
       onArgs: ["feature", "agent-firewall", "on"]
       offArgs: ["feature", "agent-firewall", "off"]
@@ -65,16 +75,6 @@ ContentPage {
       onArgs: ["feature", "agent-firewall-strict", "on"]
       offArgs: ["feature", "agent-firewall-strict", "off"]
       onText: "agent-firewall-strict: on"
-    }
-    FridayToggle {
-      title: "Answer routine approvals in my own agent sessions"
-      detail: "FRIDAY answers routine permissions in the Claude Code, agy and opencode sessions you start yourself; risky steps still wait for you."
-      confirmText: "Turning this on adds FRIDAY's entry to Claude Code's settings file and agy's hooks file. Everything else in them stays as it is, and turning it off takes the entry out."
-      showResult: true
-      statusArgs: ["agents", "hooks", "status"]
-      onArgs: ["agents", "hooks", "on"]
-      offArgs: ["agents", "hooks", "off"]
-      isOn: out => out.indexOf("Claude Code: FRIDAY answers") !== -1 || out.indexOf("agy: FRIDAY answers") !== -1
     }
   }
 

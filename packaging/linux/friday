@@ -2119,6 +2119,16 @@ friday_doctor() {
   esac
 
   echo
+  echo "Coding agents"
+  local ac_line
+  while IFS= read -r ac_line; do
+    case "$ac_line" in
+      "ok "*) ok "${ac_line#ok }" ;;
+      "warn "*) warn "${ac_line#warn }" "it does nothing while the switch is off" ;;
+    esac
+  done < <(friday-ctl agent-hooks doctor 2>/dev/null || true)
+
+  echo
   echo "Desktop"
   # What reads and presses things inside apps: agent-desktop when a 1.x copy is
   # installed (the package's, or FRIDAY_AGENT_DESKTOP), else FRIDAY's own reader.
@@ -8043,8 +8053,10 @@ friday_agents() {
       echo "Told run $id: $cmd."
       ;;
     hooks)
-      # Your own Claude Code sessions: FRIDAY approves the routine steps there
-      # too. Off until you run `hooks on` (--allow-dev-build for a dev build).
+      # Your own agent sessions (agent-control, the same as `friday feature
+      # agent-control on|off`): off until you turn it on. `remove` takes
+      # FRIDAY's own hook lines out of your agents' settings and nothing else
+      # (--allow-dev-build for a dev build).
       friday-ctl agent-hooks "${id:-status}" "${@:3}"
       ;;
     held)
@@ -8603,7 +8615,8 @@ workspace-overview|Super+Tab shows every workspace with its windows; drag a wind
 wallpaper-accent|A new wallpaper brings its own accent colour to FRIDAY Shell and the window borders (the background stays dark)
 skwd-wall|Allow the optional skwd-wall wallpaper engine (friday wallpaper engine skwd|swaybg, friday wallpaper pick; swaybg stays the default)
 screen-corners|The screen's corners are rounded, so the desktop and full-screen windows meet the edge in a curve
-agent-firewall|A coding agent running on its own still stops for you before something FRIDAY never runs, or your keys and passwords (friday agents allow lets a held step through)
+agent-control|Off by default. FRIDAY does nothing about the coding agents you start yourself (Claude Code, agy, opencode): no hook is written into their settings, no stream followed, no prompt, badge or notification. Turning it on (friday feature agent-control on) first says what it will write where (FRIDAY's hook lines in ~/.claude/settings.json and ~/.gemini/config/hooks.json; opencode's files are only read) and asks; turning it off removes only FRIDAY's own lines again. Agents you ask FRIDAY to run (friday agents run) work without it and always ask per step
+agent-firewall|Only while agent-control is on (on inside it): a coding agent running on its own still stops for you before something FRIDAY never runs, or your keys and passwords (friday agents allow lets a held step through)
 agent-firewall-strict|Stricter agent firewall: also holds sudo, a script run from the internet, login files and agents' own settings (off until you turn it on)
 notes-integration|Obsidian vaults (a folder of Markdown notes): friday notes vault add <folder>, friday notes search|show|links|tags, and friday notes new to add one NEW note after a card and your yes, with friday undo. Reads need a grant from you (friday notes grant read <vault>); folders starting with a dot and the private folders you name are never read; FRIDAY never changes or adds to a note that is there. No Notion yet (off until you turn it on)
 telegram-bridge|An owner-only Telegram bot you make yourself: friday chat telegram connect (its token goes in your keyring) and pair (a code shown here). From that one chat you can ask FRIDAY, get the daily report and say panic; approving a held step from the chat is a separate switch (friday chat telegram approvals on, off by default). Any other chat is ignored; forwarded messages are never acted on; nothing is sent as you. It stops in private mode and after panic (off until you turn it on)
@@ -8794,11 +8807,11 @@ FRIDAY_SIMPLE_OFF="mcp-tools mcp-tools-on-demand mcp-import question-card agent-
 FRIDAY_QUIET_OFF="desktop-pet phone-pet pet-speech pet-reactions now-playing pet-eggs pet-life pet-tint meeting-heads-up wish-list downloads-tidy getting-to-know wrap-up-question daily-report boot-regression routine-offer decision-cards suggestions starter-chips explain-error-chip app-bundles propose-memories whats-new state-sounds shell-sounds wallpaper-fade motion bar-resources desktop-widgets"
 
 friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null; }
-# What the Features list shows: wallpaper-packs, self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, confidence-gate, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, calendar-google, calendar-microsoft, contacts, reflexes, morning-digest, reflex-proposals, modes, notes-integration, subscription-list, break-nudge, slack-reads, discord-reads, telegram-bridge, pet-etiquette, pet-approvals and first-send-preview, pet-living, pet-drop, recall-meaning, pet-ring, pet-progress, pet-bubble, pet-gaze, web-fetch-gateway, private-blocks-installs, pause-on-touch, suzuha-look also need their own flag file.
+# What the Features list shows: wallpaper-packs, self-fix, power-profile, plain-language, thinking-filler, voice-progress-notes, ai-companion, simple-mode, quiet-preset, secure-boot, free-training-ok, agent-firewall-strict, spending-allowance, confidence-gate, mail-integration, wake-prefilter, meeting-speakers, forge-integration, calendar-write, calendar-google, calendar-microsoft, contacts, reflexes, morning-digest, reflex-proposals, modes, notes-integration, subscription-list, break-nudge, slack-reads, discord-reads, telegram-bridge, pet-etiquette, pet-approvals and first-send-preview, pet-living, pet-drop, recall-meaning, pet-ring, pet-progress, pet-bubble, pet-gaze, web-fetch-gateway, private-blocks-installs, pause-on-touch, agent-control, suzuha-look also need their own flag file.
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
-    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|pet-gaze|web-fetch-gateway|private-blocks-installs|pause-on-touch|first-send-preview|wallpaper-packs|suzuha-look) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
+    self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|pet-gaze|web-fetch-gateway|private-blocks-installs|pause-on-touch|agent-control|first-send-preview|wallpaper-packs|suzuha-look) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
 }
@@ -8852,7 +8865,7 @@ friday_auto_disable_notices() {
         (( runs >= 5 && failed * 5 >= runs * 3 )) || continue
         (( prev_failed > prev_runs )) && prev_failed=$prev_runs
         (( prev_runs == 0 || prev_failed * 5 < prev_runs )) || continue
-        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|pet-gaze|web-fetch-gateway|private-blocks-installs|pause-on-touch|first-send-preview|wallpaper-packs|suzuha-look) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
+        case "$feat" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|pet-gaze|web-fetch-gateway|private-blocks-installs|pause-on-touch|agent-control|first-send-preview|wallpaper-packs|suzuha-look) rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$feat" ;; esac
         mkdir -p "$(dirname "$off_file")"
         ( umask 077
           [ ! -s "$off_file" ] || [ -z "$(tail -c1 "$off_file")" ] || printf '\n' >>"$off_file"
@@ -8885,18 +8898,18 @@ friday_feature_set() {
   cfg="${XDG_CONFIG_HOME:-$HOME/.config}/friday"
   case "$state" in
     on)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|pet-gaze|web-fetch-gateway|private-blocks-installs|pause-on-touch|first-send-preview|wallpaper-packs|suzuha-look) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|pet-gaze|web-fetch-gateway|private-blocks-installs|pause-on-touch|agent-control|first-send-preview|wallpaper-packs|suzuha-look) mkdir -p "$cfg"; : >"$cfg/$name" ;; esac
       [ ! -f "$f" ] || { grep -vxF -- "$name" "$f" >"$f.$$" || true; mv -f "$f.$$" "$f"; } ;;
     off)
       case "$name" in
-        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|pet-gaze|web-fetch-gateway|private-blocks-installs|pause-on-touch|first-send-preview|wallpaper-packs|suzuha-look)
+        self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|pet-gaze|web-fetch-gateway|private-blocks-installs|pause-on-touch|agent-control|first-send-preview|wallpaper-packs|suzuha-look)
           rm -f "$cfg/$name" ;;
         *)
           mkdir -p "$(dirname "$f")"
           if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
       esac ;;
     disabled)
-      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|pet-gaze|web-fetch-gateway|private-blocks-installs|pause-on-touch|first-send-preview|wallpaper-packs|suzuha-look) rm -f "$cfg/$name" ;; esac
+      case "$name" in self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|pet-gaze|web-fetch-gateway|private-blocks-installs|pause-on-touch|agent-control|first-send-preview|wallpaper-packs|suzuha-look) rm -f "$cfg/$name" ;; esac
       mkdir -p "$(dirname "$f")"
       if friday_feature_on "$name"; then echo "$name" >>"$f"; fi ;;
   esac
@@ -9108,6 +9121,11 @@ friday_feature() {
             friday_simple on >/dev/null
           elif [ "$name" = quiet-preset ]; then
             friday_quiet on >/dev/null
+          elif [ "$name" = agent-control ]; then
+            # The one moment FRIDAY's hooks go into your agents' settings: it
+            # says what it will write where, and asks, before it writes.
+            friday-ctl agent-hooks on "${@:3}"
+            return
           else
             friday_feature_set "$name" on
             friday_auto_disable_mark_reenabled "$name"
@@ -9118,6 +9136,10 @@ friday_feature() {
             friday_simple off >/dev/null
           elif [ "$name" = quiet-preset ]; then
             friday_quiet off >/dev/null
+          elif [ "$name" = agent-control ]; then
+            # Takes out only FRIDAY's own hook lines, and says which.
+            friday-ctl agent-hooks off
+            return
           else
             friday_feature_set "$name" disabled
           fi
