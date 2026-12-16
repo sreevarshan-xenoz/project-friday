@@ -788,6 +788,27 @@ contains "it warns that FRIDAY cannot vouch for it" "$out" "cannot vouch for"
 contains "its guard is always on" "$out" "Always guarded"
 contains "and is listed on" "$(bash "$F" free-tiers list)" "custom"
 sed -i '/^CUSTOM_/d' "$HOME/.config/friday/friday.env"
+# FreeAI: opt-in, its red warning comes before the token is accepted, typed asks only.
+out=$(bash "$F" free-tiers on freeai --yes 2>&1 || true)
+contains "freeai wants its token first" "$out" "setup-ai --keep-others freeai"
+out=$(echo "fa-placeholder-token" | bash "$F" setup-ai --keep-others freeai 2>&1 || true)
+contains "freeai's warning is shown before the token" "$out" "may train on what they receive"
+contains "it names the cautioned providers and the stored chats" "$out" "terms: caution"
+contains "and a script must say --yes" "$out" "add --yes"
+if grep -q '^FREEAI_API_KEY=' "$HOME/.config/friday/friday.env"; then fail "the token was saved without the go-ahead"; else pass "and no token was saved without the go-ahead"; fi
+out=$(echo "fa-placeholder-token" | FREEAI_MODEL="bad model!" bash "$F" setup-ai --keep-others --yes freeai 2>&1 || true)
+contains "a model with odd characters is refused" "$out" "letters, digits"
+echo "fa-placeholder-token" | FREEAI_MODEL="vendor/some-model:free" bash "$F" setup-ai --keep-others --yes freeai >/dev/null 2>&1 || true
+contains "with --yes the token is saved" "$(cat "$HOME/.config/friday/friday.env")" "FREEAI_API_KEY=fa-placeholder-token"
+contains "and the chosen model" "$(cat "$HOME/.config/friday/friday.env")" "FREEAI_MODEL=vendor/some-model:free"
+[ "$(stat -c %a "$HOME/.config/friday/friday.env")" = 600 ] && pass "and the file is only yours" || fail "friday.env is not 0600"
+if grep -q '^freeai$' "$HOME/.config/friday/public-providers" 2>/dev/null; then fail "freeai was on before the person turned it on"; else pass "freeai is off until turned on"; fi
+out=$(bash "$F" free-tiers on freeai --yes 2>&1)
+contains "turning freeai on warns again, in red" "$out" "terms: caution"
+contains "its guard is always on" "$out" "Always guarded"
+contains "and it is listed on" "$(bash "$F" free-tiers list)" "freeai"
+sed -i '/^FREEAI_/d' "$HOME/.config/friday/friday.env"
+sed -i '/^!*freeai$/d' "$HOME/.config/friday/public-providers"
 export XDG_STATE_HOME="$HOME/.local/state"
 out=$(bash "$F" quiet on 2>&1); contains "quiet turns on" "$out" "Quiet: on"
 contains "and its flag is the file" "$(ls "$XDG_STATE_HOME/friday")" "quiet"
