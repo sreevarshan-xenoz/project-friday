@@ -90,7 +90,9 @@ Item {
         title: modelData.what
         detail: "friday feature " + modelData.name + " on|off"
         statusArgs: ["feature", modelData.name, "status"]
-        onArgs: ["feature", modelData.name, "on"]
+        // agent-control writes into other tools' settings: it asks first, then runs with --yes.
+        onArgs: modelData.name === "agent-control" ? ["feature", modelData.name, "on", "--yes"] : ["feature", modelData.name, "on"]
+        confirmText: modelData.name === "agent-control" ? "Turning this on writes FRIDAY's hook lines into ~/.claude/settings.json (Claude Code) and ~/.gemini/config/hooks.json (agy), and FRIDAY follows opencode's background service (its files are only read). Everything else in those files stays as it is, and turning it off removes only FRIDAY's own lines." : ""
         offArgs: ["feature", modelData.name, "off"]
         onText: modelData.name + ": on"
         // The list above already says which are on, and what was set since.
