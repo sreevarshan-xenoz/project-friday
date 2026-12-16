@@ -69,6 +69,7 @@ class Fixture(Gtk.Application):  # type: ignore[misc]
         self.button("Save", "save", bar)
         self.button("Open", "open", bar)
         self.button("Export as PDF", "export", bar)
+        self.button("Send", "send", bar)
         root.append(bar)
 
         odd = Gtk.Box(spacing=8)

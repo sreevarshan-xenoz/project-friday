@@ -53,6 +53,7 @@ class FixtureForm : Form
         Add(new Button(), "Save", "save", 12, 12, 100, 30);
         Add(new Button(), "Open", "open", 120, 12, 100, 30);
         Add(new Button(), "Export as PDF", "export", 228, 12, 120, 30);
+        Add(new Button(), "Send", "send", 356, 12, 100, 30);
 
         Button off = Add(new Button(), "Disabled action", "disabled", 12, 52, 140, 30);
         off.Enabled = false;
