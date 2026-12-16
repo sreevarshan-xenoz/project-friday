@@ -177,32 +177,44 @@ pub struct Cand {
 
 impl Cand {
     fn tier(&self, tokens: &[String]) -> Option<(u8, u32)> {
-        let name_words: Vec<Vec<String>> = self.names.iter().map(|n| words(n)).collect();
-        let squashed: Vec<String> = self.names.iter().map(|n| squash(n)).collect();
+        // How well a token matches some names: exact word 0, word prefix 1,
+        // part of a name 2.
+        fn in_names(names: &[String], t: &str) -> Option<u8> {
+            let squashed: Vec<String> = names.iter().map(|n| squash(n)).collect();
+            let name_words: Vec<Vec<String>> = names.iter().map(|n| words(n)).collect();
+            if name_words.iter().any(|ws| ws.iter().any(|w| w == t))
+                || squashed.iter().any(|s| s == t)
+            {
+                Some(0)
+            } else if name_words.iter().flatten().any(|w| w.starts_with(t))
+                || squashed.iter().any(|s| s.starts_with(t))
+            {
+                Some(1)
+            } else if squashed.iter().any(|s| s.contains(t)) {
+                Some(2)
+            } else {
+                None
+            }
+        }
+        // The first name is what the person sees (the label); the rest (the
+        // id, a window's app) count a step weaker, so "brave browser" prefers
+        // Brave Web Browser to Brave Beta whose id is brave-browser-beta.
+        let (shown, other) = self.names.split_at(self.names.len().min(1));
         let extra = self.extra.to_lowercase();
         let (mut worst, mut sum) = (0u8, 0u32);
         for t in tokens {
-            let exact = name_words.iter().any(|ws| ws.contains(t)) || squashed.contains(t);
-            let tier = if exact {
-                0
-            } else if name_words
-                .iter()
-                .flatten()
-                .any(|w| w.starts_with(t.as_str()))
-                || squashed.iter().any(|s| s.starts_with(t.as_str()))
-            {
-                1
-            } else if squashed.iter().any(|s| s.contains(t.as_str())) {
-                2
-            } else if extra.contains(t.as_str()) {
-                3
-            } else if t.chars().count() >= 3 && squashed.first().is_some_and(|s| subsequence(t, s))
-            {
-                4
-            } else if self.hosted {
-                3
-            } else {
-                return None;
+            let tier = match (in_names(shown, t), in_names(other, t).map(|n| n.max(1))) {
+                (Some(a), Some(b)) => a.min(b),
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) if extra.contains(t.as_str()) => 3,
+                (None, None)
+                    if t.chars().count() >= 3
+                        && shown.first().is_some_and(|s| subsequence(t, &squash(s))) =>
+                {
+                    4
+                }
+                (None, None) if self.hosted => 3,
+                (None, None) => return None,
             };
             worst = worst.max(tier);
             sum += u32::from(tier);
@@ -676,6 +688,25 @@ mod tests {
         );
         assert!(ranked(&dir, "spreadsheet").is_empty());
         assert!(ranked(&dir, "the open app").is_empty());
+    }
+
+    #[test]
+    fn the_label_counts_more_than_the_id() {
+        // Brave Beta's id is brave-browser-beta: it matches "brave browser" by
+        // its id alone, so Brave Web Browser (by its label) comes first.
+        let dir = temp("label");
+        std::fs::write(
+            dir.join("brave-browser-beta.desktop"),
+            entry("Brave Beta", "Web Browser", "brave-beta"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("brave-browser.desktop"),
+            entry("Brave Web Browser", "Web Browser", "brave"),
+        )
+        .unwrap();
+        let rows = ranked(&dir, "brave browser");
+        assert_eq!(keys(&rows), ["app:brave-browser", "app:brave-browser-beta"]);
     }
 
     #[test]
