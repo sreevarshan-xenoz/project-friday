@@ -16,9 +16,17 @@ public static class AgentControl
 
     public static string FlagFile(Paths p) => Path.Combine(p.ConfigDir, SwitchName);
 
-    /// <summary>Off until its flag file exists, and off whenever the switch is in the off list.</summary>
-    public static bool IsOn(IReadOnlyDictionary<string, string> env, bool flagExists) =>
-        flagExists && AppSettings.FeatureOn(env, SwitchName);
+    /// <summary>
+    /// Off until its flag file exists, and off whenever the switch is in the off list: the
+    /// <c>features-off</c> file in the config folder (<paramref name="featuresOffFile"/> is its text) or
+    /// <c>FRIDAY_FEATURES_OFF</c>, as the daemon reads them.
+    /// </summary>
+    public static bool IsOn(IReadOnlyDictionary<string, string> env, bool flagExists, string featuresOffFile = "") =>
+        flagExists
+        && AppSettings.FeatureOn(env, SwitchName)
+        && !featuresOffFile.Split('\n').Any(l => l.Trim() == SwitchName);
+
+    public static string FeaturesOffFile(Paths p) => Path.Combine(p.ConfigDir, "features-off");
 
     /// <summary>The runs to show prompts, badges and notifications for: without agent control, none of those held in your own sessions.</summary>
     public static IReadOnlyList<AgentRun> ForDisplay(IReadOnlyList<AgentRun> runs, bool controlOn) =>

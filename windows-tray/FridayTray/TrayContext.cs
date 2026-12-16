@@ -768,7 +768,10 @@ internal sealed class TrayContext : ApplicationContext
         // Without agent control (off by default) a step held in a session you started yourself shows nothing.
         var runs = AgentControl.ForDisplay(
             AgentRuns.Load(agentsDir),
-            AgentControl.IsOn(EnvFile.Load(_install.Paths.EnvFile), File.Exists(AgentControl.FlagFile(_install.Paths))));
+            AgentControl.IsOn(
+                EnvFile.Load(_install.Paths.EnvFile),
+                File.Exists(AgentControl.FlagFile(_install.Paths)),
+                File.Exists(AgentControl.FeaturesOffFile(_install.Paths)) ? File.ReadAllText(AgentControl.FeaturesOffFile(_install.Paths)) : ""));
         _pet.Approvals(runs);
         if (!_agentsInitialized)
         {

@@ -23,6 +23,18 @@ public class AgentControlTests
     }
 
     [Fact]
+    public void A_flag_file_with_the_name_in_the_features_off_file_is_off_like_the_daemon_reads_it()
+    {
+        var none = new Dictionary<string, string>();
+        Assert.True(AgentControl.IsOn(none, flagExists: true, featuresOffFile: "pet-gaze\r\nother\r\n"));
+        Assert.False(AgentControl.IsOn(none, flagExists: true, featuresOffFile: "pet-gaze\r\nagent-control\r\n"));
+        Assert.False(AgentControl.IsOn(none, flagExists: true, featuresOffFile: "agent-control"));
+        Assert.False(AgentControl.IsOn(none, flagExists: false, featuresOffFile: ""));
+        var paths = new Paths(Path.Combine("C:", "L"), Path.Combine("C:", "A"));
+        Assert.Equal(Path.Combine(paths.ConfigDir, "features-off"), AgentControl.FeaturesOffFile(paths));
+    }
+
+    [Fact]
     public void Without_agent_control_a_step_in_your_own_session_shows_no_prompt_or_badge()
     {
         var own = Run("r1", AgentControl.OwnSessionRequest);
