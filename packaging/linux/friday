@@ -2456,8 +2456,10 @@ friday_setup_ai() {
   done
   local provider="${1:-}" cf_account=""
   if [ "$provider" = local ]; then shift; friday_setup_local "$@"; return; fi
+  # --yes may also come after the provider (friday setup-ai freeai --yes).
+  [ "${2:-}" != --yes ] || yes=true
   if [ -z "$provider" ]; then
-    command -v gum >/dev/null || { echo "usage: echo KEY | friday setup-ai <opencode|gemini|groq|nvidia-nim|openrouter|cerebras|ollama-cloud|sambanova|cloudflare-workers-ai|empero|runcrate|axforge|local>" >&2; return 1; }
+    command -v gum >/dev/null || { echo "usage: echo KEY | friday setup-ai <opencode|gemini|groq|nvidia-nim|openrouter|cerebras|ollama-cloud|sambanova|cloudflare-workers-ai|empero|runcrate|axforge|freeinference|freeai|custom|local>" >&2; return 1; }
     echo "FRIDAY thinks with a cloud language model. Pick a provider:"
     choice=$(gum choose --cursor="❯ " \
       "Free models: OpenCode Zen, then Kilo or OVHcloud (no key, no sign-in)" \
@@ -5012,7 +5014,7 @@ friday_sync() {
           # Taken by one start only: a second at the same time finds it gone.
           mv "$pick" "$pick.started" 2>/dev/null || { echo "That job was already started." >&2; return 1; }
           rm -f "$pick.started"
-          exec bash "$0" ask "have $agent $request in \"$folder\"" ;;
+          FRIDAY_UNTYPED=1 exec bash "$0" ask "have $agent $request in \"$folder\"" ;;
         *) echo "Usage: friday sync jobs [start <id> [folder] | drop <id>]" >&2; return 1 ;;
       esac ;;
     *) echo "Usage: friday sync [init | trust <line> | folder <dir> | project <name> on|off | now | hand <machine> <agent> <job> | jobs]" >&2; return 1 ;;
@@ -11042,7 +11044,7 @@ case "${1:-}" in
           picked=$(awk -F'\t' -v g="$goal" '$1 == g { print $2 "\t" $3; exit }' <<<"$suggestions")
           if [ -n "$picked" ]; then
             rm -rf "$lookups"
-            FRIDAY_SUGGESTED=1 exec bash "$0" ask "$(cut -f1 <<<"$picked")" "$(cut -f2- <<<"$picked")"
+            FRIDAY_SUGGESTED=1 FRIDAY_UNTYPED=1 exec bash "$0" ask "$(cut -f1 <<<"$picked")" "$(cut -f2- <<<"$picked")"
           fi
         fi
         if [ -n "$tell_me" ] && [ "$goal" = "$tell_me" ] && [ -n "$term_pid" ]; then
@@ -11892,7 +11894,9 @@ $offer"
       [ "${FRIDAY_STANDING:-}" = 1 ] && ctl_args+=(--scheduled)
       [ -z "$another" ] || ctl_args+=(--thorough --avoid "$another")
       # Typed, with nothing added here: a public free tier may answer (LAI-6).
-      if [ "$request" = "$goal" ] && ! $use_web && [ -z "${FRIDAY_SPOKEN:-}" ] && [ "${FRIDAY_STANDING:-}" != 1 ] \
+      # Heard (the wake word, captions), handed over from another device or
+      # suggested by FRIDAY sets FRIDAY_UNTYPED: never marked typed.
+      if [ "$request" = "$goal" ] && ! $use_web && [ -z "${FRIDAY_SPOKEN:-}" ] && [ -z "${FRIDAY_UNTYPED:-}" ] && [ "${FRIDAY_STANDING:-}" != 1 ] \
           && ! $use_followup && ! $use_selection && [ -z "${context:-}" ] && [ -z "${tab:-}" ]; then
         ctl_args+=(--typed)
       fi

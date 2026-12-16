@@ -737,6 +737,10 @@ if [[ -z "$dups" ]]; then pass "each switch is listed once"; else fail "switches
 contains "a plain typed question is marked typed" "$(cat "$LOG")" "friday-ctl-typed"
 : >"$LOG"; FRIDAY_STANDING=1 bash "$F" ask "what is a monad"; sleep 0.3
 if grep -q "friday-ctl-typed" "$LOG"; then fail "a standing task was marked typed"; else pass "a standing task is not marked typed"; fi
+: >"$LOG"; FRIDAY_UNTYPED=1 bash "$F" ask "what is a monad"; sleep 0.3
+if grep -q "friday-ctl-typed" "$LOG"; then fail "a heard or handed-over question (FRIDAY_UNTYPED) was marked typed"; else pass "a heard or handed-over question is not marked typed"; fi
+: >"$LOG"; FRIDAY_SPOKEN=1 bash "$F" ask "what is a monad"; sleep 0.3
+if grep -q "friday-ctl-typed" "$LOG"; then fail "a spoken question was marked typed"; else pass "a spoken question is not marked typed"; fi
 refuse "a free tier needs its key first" bash "$F" free-tiers on groq --yes
 refuse "an unknown free tier is refused" bash "$F" free-tiers on nosuch --yes
 refuse "off with no name is refused" bash "$F" free-tiers off
@@ -800,9 +804,12 @@ contains "freeai's warning is shown before the token" "$out" "may train on what 
 contains "it names the cautioned providers and the stored chats" "$out" "terms: caution"
 contains "and a script must say --yes" "$out" "add --yes"
 if grep -q '^FREEAI_API_KEY=' "$HOME/.config/friday/friday.env"; then fail "the token was saved without the go-ahead"; else pass "and no token was saved without the go-ahead"; fi
-out=$(echo "fa-placeholder-token" | FREEAI_MODEL="bad model!" bash "$F" setup-ai --keep-others --yes freeai 2>&1 || true)
-contains "a model with odd characters is refused" "$out" "letters, digits"
-echo "fa-placeholder-token" | FREEAI_MODEL="vendor/some-model:free" bash "$F" setup-ai --keep-others --yes freeai >/dev/null 2>&1 || true
+for bad_model in "bad model!" $'good\nFREEAI_API_KEY=evil' "m\"x" 'm$(id)' 'm`id`'; do
+  out=$(echo "fa-placeholder-token" | FREEAI_MODEL="$bad_model" bash "$F" setup-ai --keep-others --yes freeai 2>&1 || true)
+  contains "a model with odd characters is refused" "$out" "letters, digits"
+done
+if grep -q '^FREEAI_' "$HOME/.config/friday/friday.env"; then fail "a refused model left something in friday.env"; else pass "and nothing was written for it"; fi
+echo "fa-placeholder-token" | FREEAI_MODEL="vendor/some-model:free" bash "$F" setup-ai --keep-others freeai --yes >/dev/null 2>&1 || true
 contains "with --yes the token is saved" "$(cat "$HOME/.config/friday/friday.env")" "FREEAI_API_KEY=fa-placeholder-token"
 contains "and the chosen model" "$(cat "$HOME/.config/friday/friday.env")" "FREEAI_MODEL=vendor/some-model:free"
 [ "$(stat -c %a "$HOME/.config/friday/friday.env")" = 600 ] && pass "and the file is only yours" || fail "friday.env is not 0600"
@@ -810,7 +817,10 @@ if grep -q '^freeai$' "$HOME/.config/friday/public-providers" 2>/dev/null; then 
 out=$(bash "$F" free-tiers on freeai --yes 2>&1)
 contains "turning freeai on warns again, in red" "$out" "terms: caution"
 contains "its guard is always on" "$out" "Always guarded"
-contains "and it is listed on" "$(bash "$F" free-tiers list)" "freeai"
+contains "and it is listed on" "$(bash "$F" free-tiers list)" "freeai      on"
+bash "$F" free-tiers off freeai >/dev/null
+contains "off keeps it listed as public, off" "$(cat "$HOME/.config/friday/public-providers")" "!freeai"
+contains "and the list says off" "$(bash "$F" free-tiers list)" "freeai      off"
 sed -i '/^FREEAI_/d' "$HOME/.config/friday/friday.env"
 sed -i '/^!*freeai$/d' "$HOME/.config/friday/public-providers"
 export XDG_STATE_HOME="$HOME/.local/state"

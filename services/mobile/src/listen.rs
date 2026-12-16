@@ -1303,13 +1303,21 @@ fn read_frames(mut cmd: std::process::Command) -> std::io::Result<impl Iterator<
     }))
 }
 
-fn friday(args: &[&str]) {
-    let _ = std::process::Command::new("friday")
-        .args(args)
+/// The `friday` command with `args`. What this module hands on was heard,
+/// never typed: FRIDAY_UNTYPED keeps `friday ask` from marking it typed, so a
+/// public free tier (switch `free-tiers`) never receives it.
+fn friday_command(args: &[&str]) -> std::process::Command {
+    let mut cmd = std::process::Command::new("friday");
+    cmd.args(args)
+        .env("FRIDAY_UNTYPED", "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+        .stderr(std::process::Stdio::null());
+    cmd
+}
+
+fn friday(args: &[&str]) {
+    let _ = friday_command(args).status();
 }
 
 /// Live captions: every spoken piece of what the computer plays (or, with
@@ -1721,6 +1729,15 @@ pub fn notes_file(now: chrono::DateTime<chrono::Local>) -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_heard_is_asked_as_untyped_text() {
+        let cmd = friday_command(&["ask", "what time is it"]);
+        let untyped = cmd
+            .get_envs()
+            .any(|(k, v)| k == "FRIDAY_UNTYPED" && v == Some(std::ffi::OsStr::new("1")));
+        assert!(untyped, "the wake/caption ask must not be marked typed");
+    }
 
     #[test]
     fn a_recording_is_read_back_even_with_an_unfinished_header() {
