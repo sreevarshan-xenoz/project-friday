@@ -2420,7 +2420,7 @@ RFC_CTL="$REPO_ROOT/services/mobile/src/bin/friday-ctl.rs"
 # The hooks are written by install_claude / install_agy, and only `friday-ctl agent-hooks on` calls them.
 if grep -rn 'install_claude(\|install_agy(' "$REPO_ROOT/services" "$REPO_ROOT/core" "$REPO_ROOT/planner" --include='*.rs' 2>/dev/null | grep -v '/agent_hooks\.rs:' | grep -v '/friday-ctl\.rs:' | grep -q .; then fail "something other than friday-ctl agent-hooks on writes an agent's settings"; else pass "only friday-ctl agent-hooks on calls install_claude / install_agy"; fi
 [[ "$(grep -c '\binstall_claude(' "$RFC_CTL")" == 1 && "$(grep -c '\binstall_agy(' "$RFC_CTL")" == 1 ]] && pass "friday-ctl calls each installer from one place (the agent-hooks on arm)" || fail "friday-ctl calls an installer from more than one place"
-contains "and that place is the 'on' arm, after the question" "$(sed -n '/^        "on" => std::env::current_exe/,/^        "off" | "remove"/p' "$RFC_CTL")" 'install_claude(&claude, &ctl)?;'
+contains "and that place is the 'on' arm, after the question" "$(sed -n '/^        "on" => std::env::current_exe/,/^        "off" | "remove"/p' "$RFC_CTL")" 'install_claude(&claude, &ctl)'
 contains "the question comes before the write" "$(sed -n '/^        "on" => std::env::current_exe/,/install_claude(&claude/p' "$RFC_CTL")" 'Turn agent control on? [y/N]'
 if grep -q 'install_\|set_control' "$REPO_ROOT/services/mobile/src/bin/friday-linux-daemon.rs"; then fail "the daemon installs hooks or flips agent-control"; else pass "the daemon never installs hooks or flips agent-control"; fi
 # No installer, package script, image file or the Windows tray writes an agent's config or turns the switch on.
@@ -2429,7 +2429,9 @@ if [[ -z "$AGENT_WRITERS" ]]; then pass "no installer, package script, ISO file 
 contains "the Windows tray turns it on only from its Settings switch, through friday-ctl, with a yes" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" '["agent-hooks", "on", "--yes"]'
 # What reaches into the person's sessions asks the switch first.
 contains "the master switch is an opt-in flag file" "$(cat "$AH")" 'crate::features::opt_in_on(CONTROL)'
-contains "the hook entry point has no opinion while it is off" "$(sed -n '/^fn agent_hook(/,/^}/p' "$RFC_CTL")" '|| !friday_mobile::agent_hooks::enabled();'
+AHF="$(sed -n '/^fn agent_hook(/,/^}/p' "$RFC_CTL")"
+contains "the hook entry point has no opinion while it is off" "$AHF" 'if !friday_mobile::agent_hooks::enabled() {'
+[[ "$(grep -n 'agent_hooks::enabled()' <<<"$AHF" | head -1 | cut -d: -f1)" -lt "$(grep -n 'read_to_string' <<<"$AHF" | head -1 | cut -d: -f1)" ]] && pass "and it decides that before it reads stdin" || fail "the hook entry point reads stdin before it checks the switch"
 contains "the opencode watcher reads nothing while it is off" "$(sed -n '/^pub async fn watch(/,/^}/p' "$REPO_ROOT/services/mobile/src/agent_opencode.rs")" 'if enabled() {'
 contains "agent-control is in features.rs's opt-in list" "$(cat "$REPO_ROOT/services/mobile/src/features.rs")" '| "agent-control"'
 [[ "$(grep -c 'private-blocks-installs|pause-on-touch|agent-control|' "$REPO_ROOT/packaging/linux/friday")" == 5 ]] && pass "agent-control is in all five opt-in case lists of the friday script" || fail "agent-control is missing from an opt-in case list in the friday script"
