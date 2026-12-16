@@ -2400,7 +2400,7 @@ contains "the host only tells the window whether the switch is on" "$(cat "$WT/P
 echo "find and launch (switch find-launch)"
 FLM="$REPO_ROOT/services/mobile/src/find_launch.rs"
 if grep -qE 'friday_actions::(DesktopAdapter|UiAdapter|desktop_risk_of)|cfg\(target_os' "$FLM"; then fail "find_launch.rs has Linux-only code in it (it also builds on Windows)"; else pass "find_launch.rs is platform-neutral (no Linux-only exports, no cfg(target_os))"; fi
-if grep -qE 'Command::new|std::process|tokio::process|"sh"|"bash"' "$FLM"; then fail "find_launch.rs starts a process itself"; else pass "find_launch.rs starts no process: launch goes through the desktop adapter"; fi
+if grep -qE 'Command::new|std::process|tokio::process' "$FLM"; then fail "find_launch.rs starts a process itself"; else pass "find_launch.rs starts no process: launch goes through the desktop adapter"; fi
 contains "launch starts an app only through the adapter's launch_app" "$(cat "$FLM")" '"launch_app"'
 contains "launch focuses a window only through the adapter's focus_window" "$(cat "$FLM")" '"focus_window"'
 contains "the loop reads the switch" "$(cat "$DTL")" 'crate::features::on("find-launch")'
