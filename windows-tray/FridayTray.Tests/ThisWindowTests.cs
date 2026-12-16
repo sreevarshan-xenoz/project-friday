@@ -12,6 +12,15 @@ public class ThisWindowTests
     }
 
     [Fact]
+    public void In_private_mode_the_block_names_the_app_and_no_title()
+    {
+        var block = ThisWindow.Block("mail", "Inbox - alice@example.com - Mail", isPrivate: true)!;
+        Assert.Equal("\n\n[window in front when asked]\n\"this window\" is mail (title: \"\"), even if another is in front now.", block);
+        Assert.DoesNotContain("alice", block);
+        Assert.Contains("Inbox - alice@example.com - Mail", ThisWindow.Block("mail", "Inbox - alice@example.com - Mail", isPrivate: false));
+    }
+
+    [Fact]
     public void The_block_is_in_the_shape_the_daemon_reads_and_cant_be_broken_out_of()
     {
         Assert.Equal("\n\n[window in front when asked]\n\"this window\" is notepad (title: \"notes.txt - Notepad\"), even if another is in front now.",
