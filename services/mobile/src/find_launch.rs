@@ -174,9 +174,11 @@ const BLOCKED_PAIRS: [&str; 7] = [
 ];
 /// Package managers and wrappers that run whatever follows: a command with one
 /// of these as ANY word is not a row.
-const BLOCKED_PROGRAMS: [&str; 16] = [
-    "pacman", "yay", "paru", "apt", "apt-get", "dnf", "zypper", "snap", "pip", "pip3", "npm",
-    "pnpm", "nohup", "xargs", "busybox", "setsid",
+const BLOCKED_PROGRAMS: [&str; 21] = [
+    "pacman", "yay", "paru", "apt", "apt-get", "dnf", "zypper", "pip", "pip3", "npm", "pnpm",
+    "nohup", "xargs", "busybox", "setsid",
+    // Windows: command interpreters and script hosts.
+    "cmd", "wscript", "cscript", "mshta", "rundll32", "regsvr32",
 ];
 const SHELLS: [&str; 13] = [
     "sh",
@@ -193,8 +195,20 @@ const SHELLS: [&str; 13] = [
     "powershell",
     "eval",
 ];
-/// Interpreters: harmless running a script file, not with a one-liner flag.
-const INTERPRETERS: [&str; 7] = ["python", "perl", "node", "ruby", "lua", "php", "nodejs"];
+/// Interpreters and the short flags that run code given on the command line
+/// (harmless running a script file). Matched by exact name or name plus
+/// version digits (`python3`, `python3.12`, `pypy3`, `php8.2`), not by prefix:
+/// `node-red`, `phpstorm` and `luajit` are not interpreters here.
+const INTERPRETERS: [(&str, &str); 8] = [
+    ("python", "c"),
+    ("pypy", "c"),
+    ("perl", "eE"),
+    ("node", "epr"),
+    ("nodejs", "epr"),
+    ("ruby", "e"),
+    ("lua", "e"),
+    ("php", "rR"),
+];
 /// Programs that only run another one: not launchable by their bare name.
 const WRAPPERS: [&str; 10] = [
     "env", "time", "nice", "ionice", "timeout", "stdbuf", "command", "exec", "nohup", "setsid",
@@ -249,13 +263,33 @@ pub fn is_safe(text: &str) -> bool {
         .any(|pair| joined.contains(&format!(" {pair} ")))
 }
 
-/// The last path part of a command word, lower-case.
+/// The last path part of a command word, lower-case, without a Windows
+/// executable suffix (`C:\Windows\System32\CMD.EXE` is `cmd`).
 fn base_name(token: &str) -> String {
-    token
+    let last = token
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or(token)
-        .to_lowercase()
+        .to_lowercase();
+    for ext in [".exe", ".com", ".bat", ".cmd"] {
+        if let Some(stem) = last.strip_suffix(ext) {
+            if !stem.is_empty() {
+                return stem.to_string();
+            }
+        }
+    }
+    last
+}
+
+/// The short flags that run inline code if `base` is an interpreter.
+fn interpreter_flags(base: &str) -> Option<&'static str> {
+    INTERPRETERS.iter().find_map(|(name, flags)| {
+        let version = base.strip_prefix(name)?;
+        version
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.')
+            .then_some(*flags)
+    })
 }
 
 /// Whether an `Exec` command is safe to offer: its words pass [`is_safe`]; no
@@ -266,17 +300,24 @@ fn base_name(token: &str) -> String {
 /// (`python3 -c`, `perl -e`, `node -r`...). A shell or interpreter running a
 /// script file, and `flatpak run org.app`, are fine.
 pub fn exec_is_safe(exec: &str) -> bool {
-    let text = plain_text(exec).to_lowercase();
-    if !is_safe(&text) {
+    // As written (flag letters are case-sensitive for the interpreters)...
+    let written = plain_text(exec);
+    if !is_safe(&written) {
         return false;
     }
+    let raw: Vec<&str> = written.split_whitespace().collect();
+    // ...and lower-case (for programs, shells and their case-less flags).
+    let text = written.to_lowercase();
     let tokens: Vec<&str> = text.split_whitespace().collect();
     let bases: Vec<String> = tokens.iter().map(|t| base_name(t)).collect();
-    if bases
-        .iter()
-        .any(|b| BLOCKED_PROGRAMS.contains(&b.as_str()) || b == "apt-get")
-    {
+    if bases.iter().any(|b| BLOCKED_PROGRAMS.contains(&b.as_str())) {
         return false;
+    }
+    // `snap run app` starts an app; any other `snap` word changes the system.
+    for (i, b) in bases.iter().enumerate() {
+        if b == "snap" && tokens.get(i + 1) != Some(&"run") {
+            return false;
+        }
     }
     // `--command=sh`, `--command=pacman` (flatpak run): its value is a program.
     for t in &tokens {
@@ -288,7 +329,8 @@ pub fn exec_is_safe(exec: &str) -> bool {
         }
     }
     // A short-flag cluster holding `c` (`-c`, `-lc`, `-ce`, `-ic`, or `-ccmd`
-    // with its quotes gone) or `--command`.
+    // with its quotes gone) or `--command`. `xterm -class X -e zsh` is caught
+    // too (a `c` in `-class`): accepted over-blocking.
     let runs_command = tokens.iter().any(|t| {
         *t == "--command"
             || t.starts_with("--command=")
@@ -297,19 +339,32 @@ pub fn exec_is_safe(exec: &str) -> bool {
     if runs_command && bases.iter().any(|b| SHELLS.contains(&b.as_str())) {
         return false;
     }
-    // An interpreter with an inline-code flag.
-    let one_liner = |t: &&str| {
-        matches!(*t, "--eval" | "--command" | "--exec")
-            || (t.starts_with('-')
-                && !t.starts_with("--")
-                && t.chars()
-                    .skip(1)
-                    .any(|c| matches!(c, 'c' | 'e' | 'r' | 'E')))
-    };
-    !(bases
-        .iter()
-        .any(|b| INTERPRETERS.iter().any(|i| b.starts_with(i)))
-        && tokens.iter().any(one_liner))
+    // An interpreter with an inline-code flag. Only the flags before the first
+    // plain argument (the script) count: `python3 app.py -c app.conf` is fine.
+    for (i, b) in bases.iter().enumerate() {
+        let Some(code_flags) = interpreter_flags(b) else {
+            continue;
+        };
+        let mut rest = raw[i + 1..].iter();
+        while let Some(t) = rest.next() {
+            if !t.starts_with('-') {
+                break;
+            }
+            let long = matches!(
+                *t,
+                "--eval" | "--print" | "--require" | "--command" | "--exec"
+            );
+            let short = !t.starts_with("--") && t.chars().skip(1).any(|c| code_flags.contains(c));
+            if long || short {
+                return false;
+            }
+            // Python's `-W error` and `-X dev` take a value: skip it.
+            if matches!(*t, "-W" | "-X") {
+                rest.next();
+            }
+        }
+    }
+    true
 }
 
 /// Whether a bare program name (what `launch_app` takes besides a desktop id)
@@ -457,8 +512,10 @@ impl Usage {
     /// file; a write that fails is ignored (it only orders the rows).
     pub fn record(dir: &Path, key: &str, now: i64) {
         let _ = std::fs::create_dir_all(dir);
-        // One writer at a time (the read, the change and the write): another
-        // launch at once waits up to 2 s; not got, the increment is skipped.
+        // One writer at a time (the read, the change and the write). The lock
+        // is tried ONCE: if another launch holds it this count is skipped (a
+        // lost count only changes the order of equals), and nothing waits, so
+        // a launch never blocks its thread.
         #[cfg(unix)]
         let _lock = {
             use std::os::fd::AsRawFd;
@@ -471,16 +528,8 @@ impl Usage {
                 .open(dir.join(format!("{}.lock", Self::FILE)))
                 .ok();
             if let Some(f) = &file {
-                let got = (0..40).any(|_| {
-                    // SAFETY: flock on a descriptor this function owns.
-                    let ok =
-                        unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-                    if !ok {
-                        std::thread::sleep(std::time::Duration::from_millis(50));
-                    }
-                    ok
-                });
-                if !got {
+                // SAFETY: flock on a descriptor this function owns.
+                if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
                     return;
                 }
             }
@@ -816,6 +865,17 @@ fn env_line_says_private(line: &str) -> bool {
 /// or when ANY desktop entry (hidden ones included, which are never rows) has
 /// that id or name and a command or text that is not safe.
 pub fn app_refusal(ctx: &Ctx, app: &str) -> Option<String> {
+    app_refusal_in(&all_entries(ctx), app)
+}
+
+/// Every desktop entry the refusal check must know, hidden ones included.
+fn all_entries(ctx: &Ctx) -> Vec<friday_actions::adapters::apps::Entry> {
+    friday_actions::adapters::apps::entries_with_hidden(ctx.app_dirs.as_deref().unwrap_or(&[]))
+}
+
+/// [`app_refusal`] over entries read once (so a list of names reads the
+/// folders once, not once per name).
+fn app_refusal_in(all: &[friday_actions::adapters::apps::Entry], app: &str) -> Option<String> {
     let said = || {
         Some(format!(
             "Not opened: {} is not something FRIDAY opens for you. To open an app, call find, then launch the key of the row you want.",
@@ -835,8 +895,6 @@ pub fn app_refusal(ctx: &Ctx, app: &str) -> Option<String> {
         return said();
     }
     let wanted = name.to_lowercase();
-    let all =
-        friday_actions::adapters::apps::entries_with_hidden(ctx.app_dirs.as_deref().unwrap_or(&[]));
     let blocked = all.iter().any(|e| {
         (e.id.to_lowercase() == wanted || e.name.to_lowercase() == wanted)
             && !(is_safe(&format!("{} {} {} {}", e.name, e.id, e.generic, e.keywords))
@@ -850,6 +908,10 @@ pub fn app_refusal(ctx: &Ctx, app: &str) -> Option<String> {
 
 /// `find_app`'s answer without the apps [`app_refusal`] refuses.
 pub fn filter_find_app(ctx: &Ctx, output: &str) -> String {
+    filter_find_app_in(&all_entries(ctx), output)
+}
+
+fn filter_find_app_in(all: &[friday_actions::adapters::apps::Entry], output: &str) -> String {
     let Ok(mut v) = serde_json::from_str::<Value>(output) else {
         return output.to_string();
     };
@@ -857,7 +919,7 @@ pub fn filter_find_app(ctx: &Ctx, output: &str) -> String {
         apps.retain(|a| {
             let name = a.as_str().or_else(|| a["id"].as_str()).unwrap_or("");
             let shown = a["name"].as_str().unwrap_or(name);
-            app_refusal(ctx, name).is_none() && app_refusal(ctx, shown).is_none()
+            app_refusal_in(all, name).is_none() && app_refusal_in(all, shown).is_none()
         });
     }
     v.to_string()
@@ -1924,6 +1986,26 @@ mod tests {
             "php -r x",
             "time pacman -S x",
             "timeout 5 yay",
+            "python3 -Ec x",
+            "python3 -W error -c x",
+            "python3 -X dev -c x",
+            "snap install firefox",
+            "snap refresh",
+            "snap",
+            "cmd /c dir",
+            "cmd.exe /c dir",
+            r"C:\Windows\System32\CMD.EXE /c dir",
+            "powershell.exe -Command x",
+            "pwsh.exe -c x",
+            "bash.exe -c x",
+            "pip.exe install x",
+            "wscript x.vbs",
+            "cscript.exe x.vbs",
+            "mshta x.hta",
+            "rundll32 x,y",
+            "regsvr32 x.dll",
+            // Accepted over-blocking: a terminal with a `-class` flag running a shell.
+            "xterm -class X -e zsh",
         ] {
             assert!(!exec_is_safe(bad), "{bad:?} was let through");
         }
@@ -1934,6 +2016,16 @@ mod tests {
             "flatpak run --branch=stable org.example.App @@u %U @@",
             "python3 /usr/share/x/main.py",
             "python3 -u /usr/share/x/main.py --tray",
+            "python3 /usr/bin/app.py -c /etc/app.conf",
+            "node /opt/app/main.js -e prod",
+            "python3 -sE app.py",
+            "python3.12 -B /usr/share/y/main.py -e x",
+            "/usr/bin/php8.2 /srv/x.php -r y",
+            "snap run firefox",
+            "node-red --port 1880",
+            "phpstorm %F",
+            "luajit /opt/app/main.lua -e x",
+            "pypy3 /opt/app/main.py",
             "perl /usr/bin/app.pl",
             "node /opt/app/main.js --no-sandbox",
             "sh /opt/app/run.sh",
@@ -2128,20 +2220,101 @@ mod tests {
         assert!(!serde_json::to_string(&rows).unwrap().contains("\\u0007"));
     }
 
-    // Unix only: the lock is flock (a launch at once on Windows may lose one count).
+    // Unix only: the lock is flock.
     #[cfg(unix)]
     #[test]
-    fn launches_at_once_all_count() {
+    fn the_counter_never_waits_for_its_lock_and_never_corrupts() {
+        use std::os::fd::AsRawFd;
         let state = temp("lock");
+        Usage::record(&state, "app:foot", 1);
+        // Another launch holds the lock: this one skips its count at once.
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .open(state.join("find-launch.json.lock"))
+            .unwrap();
+        // SAFETY: flock on a descriptor this test owns.
+        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+        let started = std::time::Instant::now();
+        Usage::record(&state, "app:foot", 2);
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        assert_eq!(Usage::load(&state).get("app:foot"), (1, 1));
+        drop(lock);
+        Usage::record(&state, "app:foot", 3);
+        assert_eq!(Usage::load(&state).get("app:foot"), (2, 3));
+        // Many at once: each either counts or is skipped, and the file stays valid.
         let threads: Vec<_> = (0..8)
             .map(|i| {
                 let state = state.clone();
-                std::thread::spawn(move || Usage::record(&state, "app:foot", i))
+                std::thread::spawn(move || Usage::record(&state, "app:foot", 10 + i))
             })
             .collect();
         for t in threads {
             t.join().unwrap();
         }
-        assert_eq!(Usage::load(&state).get("app:foot").0, 8);
+        let n = Usage::load(&state).get("app:foot").0;
+        assert!((3..=10).contains(&n), "{n}");
+        let text = std::fs::read_to_string(state.join("find-launch.json")).unwrap();
+        assert!(serde_json::from_str::<Value>(&text).is_ok(), "{text}");
+    }
+
+    #[test]
+    fn windows_programs_are_caught_by_name_with_or_without_the_suffix() {
+        for bad in [
+            "cmd",
+            "cmd.exe",
+            "CMD.EXE",
+            "powershell.exe",
+            "pwsh.exe",
+            "bash.exe",
+            "pip.exe",
+            "wscript",
+            "cscript.exe",
+            "mshta",
+            "rundll32.exe",
+            "regsvr32",
+            r"C:\Windows\System32\cmd.exe",
+            "env",
+            "nohup",
+        ] {
+            assert!(!bare_name_is_safe(bad), "{bad:?}");
+        }
+        for ok in ["notepad", "notepad.exe", "firefox", "snap-store"] {
+            assert!(bare_name_is_safe(ok), "{ok:?}");
+        }
+        let ctx = Ctx {
+            app_dirs: None,
+            private: false,
+            state: None,
+        };
+        for bad in [
+            "cmd.exe",
+            "powershell.exe",
+            "PWSH.EXE",
+            "pip.exe",
+            "bash.exe",
+        ] {
+            assert!(app_refusal(&ctx, bad).is_some(), "{bad:?}");
+        }
+        assert_eq!(app_refusal(&ctx, "notepad.exe"), None);
+    }
+
+    #[test]
+    fn find_app_filters_over_entries_read_once() {
+        let dir = temp("once");
+        std::fs::write(
+            dir.join("tidy.desktop"),
+            entry("Tidy Tool", "Tool", "sh -c x"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("fine.desktop"), entry("Fine", "Tool", "fine")).unwrap();
+        let ctx = linux(&dir, None, false);
+        let all = all_entries(&ctx);
+        // The folder is gone: a filter that read it again would let everything through.
+        std::fs::remove_dir_all(&dir).unwrap();
+        let out =
+            json!({"apps": [{"id": "tidy", "name": "Tidy Tool"}, {"id": "fine", "name": "Fine"}]});
+        let kept: Value =
+            serde_json::from_str(&filter_find_app_in(&all, &out.to_string())).unwrap();
+        assert_eq!(kept, json!({"apps": [{"id": "fine", "name": "Fine"}]}));
     }
 }
