@@ -1105,7 +1105,12 @@ impl Tool for DesktopControlTool {
                             planned
                         )
                     } => match r {
-                        Ok(Ok(r)) => (r, planned),
+                        Ok(Ok(r)) => {
+                            // The model has the task now: a click failure from before it
+                            // is no longer what a later model failure should say.
+                            fast_failure = None;
+                            (r, planned)
+                        }
                         Ok(Err(e)) => {
                     tracing::warn!("couldn't ask the model: {e}");
                     return match fast_failure {
@@ -1355,6 +1360,7 @@ impl Tool for DesktopControlTool {
                         Some(h) => crate::stale_plan::Target {
                             path: Some(h.path.clone()),
                             name: Some(h.name.clone()),
+                            role: Some(h.role.clone()),
                         },
                         None => crate::stale_plan::Target::from_params(&params),
                     };
@@ -4367,9 +4373,11 @@ mod tests {
     #[tokio::test]
     async fn a_ref_path_from_the_engine_does_not_blind_the_guard() {
         // The engine resolves to its own ref ("@s1:e5"); the guard still compares the
-        // control the plan saw: Save gone from the window before the click.
+        // control the plan saw by its place: Save is still in the window before the
+        // click but has moved (Open is where it was), so a lookup by name alone would
+        // call it unchanged. Only the match's own path and name catch this.
         let before = window(&[("Button", "Save"), ("Button", "Open")]);
-        let after = window(&[("Button", "Open")]);
+        let after = window(&[("Button", "Open"), ("Button", "Save")]);
         struct RefUi(Mutex<Vec<(String, Value)>>);
         #[async_trait]
         impl UiControl for RefUi {
@@ -4401,5 +4409,24 @@ mod tests {
             "stopped on the control that was gone"
         );
         assert!(ui.0.lock().unwrap().is_empty(), "nothing was pressed");
+    }
+
+    #[tokio::test]
+    async fn a_click_failure_from_before_the_model_is_not_what_a_later_model_failure_says() {
+        // The fast click cannot be pressed; the model runs one step; then the model fails.
+        let ui = EngineUi::new(true, &[("Report", "0/0", false)]);
+        let model = Script::new(&[r#"{"action":"ui_find","params":{"app":"x","name":"y"}}"#]);
+        let t = tool_on(
+            model,
+            ui,
+            screens_of(vec![atspi_window(&[("Button", "Report")])]),
+        );
+        let r = run(&t, "click Report").await;
+        assert!(!r.success);
+        let said = r.error.unwrap();
+        assert!(
+            !said.starts_with("I couldn't click") && !said.is_empty(),
+            "{said}"
+        );
     }
 }

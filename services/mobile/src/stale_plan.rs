@@ -93,6 +93,9 @@ impl Entry {
 pub struct Target {
     pub path: Option<String>,
     pub name: Option<String>,
+    /// The control's role, when the step knows it (the fast path does): a name
+    /// found twice is told apart by it.
+    pub role: Option<String>,
 }
 
 impl Target {
@@ -108,6 +111,7 @@ impl Target {
         Target {
             path: text("path"),
             name: text("name").or_else(|| text("label")),
+            role: None,
         }
     }
 }
@@ -287,11 +291,22 @@ impl Fingerprint {
             .filter(|p| self.entries.iter().any(|e| &e.path == *p));
         let planned = match by_path {
             Some(p) => self.entries.iter().find(|e| &e.path == p),
-            None => target.name.as_deref().map(name_key).and_then(|n| {
-                (!n.is_empty())
-                    .then(|| self.entries.iter().find(|e| e.name == n))
-                    .flatten()
-            }),
+            // By name only when that picks one control: two with the name (or one of
+            // another role) cannot say which the step meant, so it is not watched.
+            None => target
+                .name
+                .as_deref()
+                .map(name_key)
+                .filter(|n| !n.is_empty())
+                .and_then(|n| {
+                    let role = target.role.as_deref().map(str::to_lowercase);
+                    let mut same = self
+                        .entries
+                        .iter()
+                        .filter(|e| e.name == n && role.as_ref().is_none_or(|r| &e.role == r));
+                    let one = same.next()?;
+                    same.next().is_none().then_some(one)
+                }),
         };
         // It was not in what the plan saw: nothing to compare.
         let Some(planned) = planned else { return false };
@@ -344,6 +359,7 @@ mod tests {
         Target {
             path: Some(path.into()),
             name: Some(name.into()),
+            role: None,
         }
     }
 
@@ -420,6 +436,7 @@ mod tests {
         let named = Target {
             path: None,
             name: Some("Save".into()),
+            role: None,
         };
         let mut no_save = editor();
         no_save.remove(2);
@@ -554,7 +571,8 @@ mod tests {
             t,
             Target {
                 path: None,
-                name: Some("Search".into())
+                name: Some("Search".into()),
+                role: None,
             }
         );
         assert_eq!(
@@ -589,6 +607,7 @@ mod tests {
         let target = Target {
             path: Some("@s1:e5".into()),
             name: Some("Save".into()),
+            role: None,
         };
         assert_eq!(before.moved(&fp("app", "t", editor()), &target), None);
         let without_save: Vec<Control> =
@@ -600,12 +619,43 @@ mod tests {
     }
 
     #[test]
+    fn a_name_found_twice_is_not_guessed_when_the_path_is_not_in_the_plan() {
+        let ref_target = |role: Option<&str>| Target {
+            path: Some("@s1:e5".into()),
+            name: Some("Save".into()),
+            role: role.map(str::to_string),
+        };
+        // Two controls with the name: the second one vanishes. Which one the step
+        // meant is unknown, so nothing is claimed (no false "unchanged" by the first).
+        let two = || vec![ctl("0/1", "MenuItem", "Save"), ctl("0/2", "Button", "Save")];
+        let before = fp("app", "t", two());
+        let one_gone = fp("app", "t", vec![ctl("0/1", "MenuItem", "Save")]);
+        assert_eq!(before.moved(&one_gone, &ref_target(None)), None);
+        // With the role known, the right one is watched: the Button goes, stopped;
+        // the MenuItem closing does not stop a click on the Button.
+        assert_eq!(
+            before.moved(&one_gone, &ref_target(Some("Button"))),
+            Some(Change::Control)
+        );
+        let menu_closed = fp("app", "t", vec![ctl("0/2", "Button", "Save")]);
+        assert_eq!(
+            before.moved(&menu_closed, &ref_target(Some("Button"))),
+            None
+        );
+        // A name that is only on a control of another role is not watched.
+        let only_menu = fp("app", "t", vec![ctl("0/1", "MenuItem", "Save")]);
+        let gone = fp("app", "t", vec![]);
+        assert_eq!(only_menu.moved(&gone, &ref_target(Some("Button"))), None);
+    }
+
+    #[test]
     fn a_digits_only_control_is_watched() {
         let mk = |label: &str| vec![ctl("0/5", "Button", label), ctl("0/6", "Button", "Other")];
         let before = fp("app", "t", mk("10:30"));
         let target = Target {
             path: Some("0/5".into()),
             name: Some("10:30".into()),
+            role: None,
         };
         assert_eq!(before.moved(&fp("app", "t", mk("10:30")), &target), None);
         assert_eq!(
