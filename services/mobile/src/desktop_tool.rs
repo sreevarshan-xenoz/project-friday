@@ -1666,12 +1666,14 @@ mod tests {
                 "{bad}: {:?}",
                 stub.calls()
             );
-            let prompts = model.prompts.lock().unwrap();
-            assert!(
-                prompts[1].contains("call find, then launch"),
-                "{bad}: {}",
-                prompts[1]
-            );
+            {
+                let prompts = model.prompts.lock().unwrap();
+                assert!(
+                    prompts[1].contains("call find, then launch"),
+                    "{bad}: {}",
+                    prompts[1]
+                );
+            }
             let _ = std::fs::remove_dir_all(base);
             // Off: the old verb is as it was.
             let model = Script::new(&[&step, r#"{"done":"ok"}"#]);
