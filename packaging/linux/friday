@@ -58,6 +58,9 @@ Autonomous Agent & Cognitive Loop:
   friday where <what>              Ring that control in the window in front ("where's …"
                                    and "show me …" in the ask box do the same; friday show
                                    works too; switch show-me)
+  friday find <words...>           List what can be opened (apps, open windows) as JSON
+                                   rows, best first, each with a key; switch find-launch
+  friday launch <key>              Open the one row whose key find gave (nothing else runs)
   friday wrong [reason|--list]     The last answer was wrong: keep a repro (no question or
                                    answer text) to turn into a test
   friday shell-hook [zsh|bash]     Lines for your shell's rc file: Super+Y explains a failed
@@ -8574,6 +8577,7 @@ spoken-length|Spoken answers say two, six or all sentences (friday voice speak l
 dictation-history|The last 20 voice-typed texts stay on this computer, to get one back (friday dictations)
 tree-trim|A window's text leaves out what the app marks hidden, collapsed menus' items, repeated controls and icon glyphs, so asks are smaller
 point-ask|friday ask --point: click one control and ask about it; only it, what it sits in and its neighbours go, as text
+find-launch|friday find <words> lists what can be opened (installed apps and open windows) as ranked rows with a key, and friday launch <key> opens exactly that row; the desktop model is taught these two instead of guessing program names. Nothing that removes, shuts down, locks, installs or runs as root is ever a row, and private mode shows no window titles
 show-me|friday where <what>: FRIDAY rings that control in the window in front; only control names and what they sit in are read (never values, text fields, passwords or private windows), and the model is asked only when the words don't settle it
 retention|Finished agent runs, the agent hooks log and wrong-answer reports go after 30 days (friday-ctl retention shows every rule)
 screen-quote|An answer about a window ends with the exact line it relied on (From the screen: ...), checked against what was sent
@@ -12170,6 +12174,13 @@ $offer"
         fi ;;
       *) echo "Usage: friday watch [region|until <command>|gone <title words>|<url> [--every 6h]|list|stop [id]]" >&2; exit 2 ;;
     esac
+    ;;
+  find|launch)
+    # The model's two tools, for a person or a script: one ranked list of what
+    # can be opened, and a launcher that takes a key exactly as find gave it.
+    friday_feature_on find-launch || { echo "friday find and launch are turned off (friday feature find-launch on)." >&2; exit 1; }
+    [ -n "${2:-}" ] || { echo "Usage: friday find <words...>   (rows as JSON)   |   friday launch <key>" >&2; exit 2; }
+    exec friday-ctl "$@"
     ;;
   where|show)
     shift

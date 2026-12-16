@@ -69,6 +69,7 @@ pub mod export;
 pub mod failures;
 pub mod features;
 pub mod file_undo;
+pub mod find_launch;
 #[cfg(target_os = "linux")]
 pub mod first_hour;
 pub mod first_send;

@@ -13,6 +13,8 @@ _friday() {
     'wake:Say "hey Friday" to ask, hands free (status|on|off)'
     'where:Ring a control in the window in front'
     'show:Same as where'
+    'find:List what can be opened (apps, open windows) as JSON rows with a key'
+    'launch:Open the one row whose key find gave'
     'recall:Keep window text for 3 hours to ask what was that (status|on|off)'
     'shell-hook:Lines for your shell rc so Super+Y can explain a failed command (zsh|bash)'
     'clips:Keep the last 200 texts you copy; pick pastes one (status|on|off|pick)'

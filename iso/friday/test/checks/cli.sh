@@ -214,6 +214,10 @@ if [[ "\$1" == browser && "\$2" == find ]]; then
   [ -n "\${PAGE_PRIVATE:-}" ] && { echo '{"error":"no tab FRIDAY may read"}'; exit 1; }
   echo '{"found":false}'; exit 1
 fi
+if [[ "\$1" == find || "\$1" == launch ]]; then
+  printf 'friday-ctl-findlaunch %s\n' "\$*" >> "$LOG"
+  echo '[]'; exit 0
+fi
 if [[ "\$1" == where || "\$1" == show ]]; then
   printf 'friday-ctl-where %s\n' "\$*" >> "$LOG"
   none='{"found":false,"reason":"FRIDAY cannot see controls inside Settings (its accessibility tree is not available)."}'
@@ -3141,6 +3145,18 @@ contains "stale-plan-guard: on by default" "$(bash "$F" feature stale-plan-guard
 bash "$F" feature stale-plan-guard off >/dev/null
 contains "stale-plan-guard: listed off when turned off" "$(bash "$F" feature list)" "off  stale-plan-guard"
 bash "$F" feature stale-plan-guard on >/dev/null
+# find and launch: the model's two tools from a terminal; on by default, off says so.
+contains "find-launch: on by default" "$(bash "$F" feature find-launch status)" "find-launch: on"
+: >"$LOG"; bash "$F" find brave browser >/dev/null; bash "$F" launch app:brave-browser >/dev/null
+contains "friday find hands the words to friday-ctl" "$(cat "$LOG")" "friday-ctl-findlaunch find brave browser"
+contains "friday launch hands the key to friday-ctl" "$(cat "$LOG")" "friday-ctl-findlaunch launch app:brave-browser"
+contains "friday find with no words says how to use it" "$(bash "$F" find 2>&1 || true)" "Usage: friday find"
+bash "$F" feature find-launch off >/dev/null
+contains "find-launch: listed off when turned off" "$(bash "$F" feature list)" "off  find-launch"
+: >"$LOG"; out=$(bash "$F" find brave 2>&1) || true
+contains "with find-launch off, friday find says so" "$out" "turned off"
+if grep -q "friday-ctl-findlaunch" "$LOG"; then fail "ran friday-ctl with find-launch off"; else pass "and runs nothing"; fi
+bash "$F" feature find-launch on >/dev/null
 # A point ask: the daemon says where the control is; the control is ringed once
 # and the pill is told before the receipt and again before the answer.
 : >"$LOG"; RECEIPT="Settings · the control you pointed at, 120 chars" ANCHOR='{"x":400,"y":300,"width":80,"height":24}' PICK="what does this do" bash "$F" ask --point; sleep 0.3

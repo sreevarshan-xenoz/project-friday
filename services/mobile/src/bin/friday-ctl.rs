@@ -1601,6 +1601,43 @@ fn where_args(args: &[String]) -> (bool, String) {
 /// answers with an id, never a place). With `--json` the daemon's answer is
 /// printed whole: `{"found": true, "id", "name", "reason", "bounds": {"x", "y",
 /// "width", "height"}}` or `{"found": false, "reason"}`. Exit 0 when found.
+/// `friday-ctl find <words...>` prints the rows as JSON; `friday-ctl launch <key>`
+/// runs one and prints `ok`, or says why nothing ran (exit 1). The same two
+/// tools the desktop loop teaches the model (switch `find-launch`).
+async fn find_launch_cmd(args: &[String]) -> std::process::ExitCode {
+    use friday_mobile::find_launch as fl;
+    if !friday_mobile::features::on("find-launch") {
+        eprintln!("friday find and launch are turned off (friday feature find-launch on).");
+        return std::process::ExitCode::FAILURE;
+    }
+    // Private mode as the rest of FRIDAY reads it: the environment, friday.env
+    // (where `friday private on` keeps it) and the daemon's state.json.
+    let ctx = fl::Ctx::for_cli(
+        friday_mobile::desktop_tool::audit_dir(),
+        &friday_mobile::features::config_dir(),
+    );
+    let adapter = friday_mobile::desktop_tool::default_adapter();
+    let result = if args[0] == "find" {
+        fl::find(adapter.as_ref(), &ctx, &args[1..].join(" "))
+            .await
+            .map(|rows| serde_json::to_string(&rows).unwrap_or_default())
+    } else {
+        let key = args.get(1).map(String::as_str).unwrap_or("");
+        let now = chrono::Local::now().timestamp();
+        fl::launch(adapter.as_ref(), &ctx, key, false, now).await
+    };
+    match result {
+        Ok(out) => {
+            println!("{out}");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(said) => {
+            eprintln!("{said}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
 async fn where_cmd(args: &[String]) -> std::process::ExitCode {
     let (json, query) = where_args(args);
     if query.trim().is_empty() {
@@ -2215,6 +2252,9 @@ async fn main() -> std::process::ExitCode {
     }
     if matches!(raw.first().map(String::as_str), Some("show" | "where")) {
         return where_cmd(&raw[1..]).await;
+    }
+    if matches!(raw.first().map(String::as_str), Some("find" | "launch")) {
+        return find_launch_cmd(&raw).await;
     }
     if raw.first().map(String::as_str) == Some("agent-hook") {
         return agent_hook(&raw[1..]);
