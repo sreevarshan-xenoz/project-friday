@@ -13,7 +13,9 @@
 #     part of the title focuses nothing; the app does; and actions.jsonl does not
 #     name the window the model asked for.
 # (The ask text here carries the title as an old client would write it; `friday ask` and the
-# tray leave it out in private mode, which iso/friday/test/checks/cli.sh and the tray tests prove.)
+# tray leave it out in private mode, which iso/friday/test/checks/cli.sh and the tray tests prove.
+# The daemon leaves it out of the copy it sends to models and keeps the ask as it was, so
+# `friday-ctl goal --wait` still finds its goal.)
 # The stale-plan sentence needs a window FRIDAY can read the controls of: its
 # private-mode test is a Rust unit test (desktop_tool.rs), not here.
 # No real app is started and no real compositor is read.
@@ -133,6 +135,10 @@ for l in open(sys.argv[1], encoding="utf-8"):
         print(p)' "$W/model-priv.log" >"$W/prompts-priv.txt"
 grep -q "Steps so far:" "$W/prompts-priv.txt" && pass "the desktop loop was asked" || fail "the desktop loop was never asked"
 if grep -q "My Bank" "$W/prompts-priv.txt"; then fail "a window title reached the desktop loop in private mode"; else pass "no window title reached a desktop loop request"; fi
+# The ask text carries the title as an old client would write it: the copy every model gets
+# (the investigation, the planner, the answer) has none, though the ask itself is as it was sent.
+if grep -q "My Bank" "$W/model-priv.log"; then fail "a window title reached some model request in private mode"; else pass "no window title reached any model request"; fi
+grep -q "My Bank" "$W/model.log" && pass "(outside private mode the ask's own title does go along)" || fail "the non-private ask lost its title"
 grep -q '{"app":"firefox","id":"0xaaa1","workspace":"1"}' "$W/prompts-priv.txt" && pass "windows lists apps, workspaces and ids" || fail "windows did not list apps and ids"
 grep -q '{"app":"firefox"}' "$W/prompts-priv.txt" && pass "active_window gives the app" || fail "active_window did not give the app"
 grep -q 'app firefox\.' "$W/prompts-priv.txt" && pass "the front-window note is the app only" || fail "the front-window note is not the app only"
