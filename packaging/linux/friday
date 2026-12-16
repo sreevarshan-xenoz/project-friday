@@ -2456,8 +2456,17 @@ friday_setup_ai() {
   done
   local provider="${1:-}" cf_account=""
   if [ "$provider" = local ]; then shift; friday_setup_local "$@"; return; fi
-  # --yes may also come after the provider (friday setup-ai freeai --yes).
-  [ "${2:-}" != --yes ] || yes=true
+  # The same flags may come after the provider, in any order (friday setup-ai
+  # freeai --keep-others --yes); a missed --keep-others would drop the other keys.
+  local flag
+  for flag in "${@:2}"; do
+    case "$flag" in
+      --yes) yes=true ;;
+      --keep-others) keep=true ;;
+      --only) keep=false ;;
+      --*) echo "friday: unknown option $flag (--keep-others, --only, --yes)" >&2; return 1 ;;
+    esac
+  done
   if [ -z "$provider" ]; then
     command -v gum >/dev/null || { echo "usage: echo KEY | friday setup-ai <opencode|gemini|groq|nvidia-nim|openrouter|cerebras|ollama-cloud|sambanova|cloudflare-workers-ai|empero|runcrate|axforge|freeinference|freeai|custom|local>" >&2; return 1; }
     echo "FRIDAY thinks with a cloud language model. Pick a provider:"
@@ -11225,7 +11234,7 @@ case "${1:-}" in
     # starts over as that kind of ask, with its own privacy checks.
     # (Not for a retry, a new conversation or a spoken ask: no menu there.)
     if ! $use_screen && ! $use_selection && ! $use_followup && ! $use_web && ! $use_new \
-        && [ -z "$another" ] && [ -z "${FRIDAY_SPOKEN:-}" ] && friday_feature_on which-this && friday_vague_this "$goal"; then
+        && [ -z "$another" ] && [ -z "${FRIDAY_SPOKEN:-}" ] && [ -z "${FRIDAY_UNTYPED:-}" ] && friday_feature_on which-this && friday_vague_this "$goal"; then
       sel=$(timeout 1 wl-paste --primary --no-newline 2>/dev/null | head -c 200 || true)
       pick=$({ [ -z "${sel//[[:space:]]/}" ] || echo "The text I selected"; echo "The window in front"; echo "Just my words"; } \
         | fuzzel --dmenu --prompt="“this” = " --width=50 --lines=3 --placeholder="Which do you mean? (a window or selection goes to your AI provider)") || exit 0
@@ -11896,10 +11905,16 @@ $offer"
       # Typed, with nothing added here: a public free tier may answer (LAI-6).
       # Heard (the wake word, captions), handed over from another device or
       # suggested by FRIDAY sets FRIDAY_UNTYPED: never marked typed.
+      # A file or link dropped with --about is not typed either. A retry (Ask
+      # again, Try another model) of a question that was not typed stays that
+      # way: the last ask's kind is kept (a hash of its words, never the words).
+      ask_kind=untyped ask_key=$(printf '%s' "$goal" | sha256sum | cut -d' ' -f1)
       if [ "$request" = "$goal" ] && ! $use_web && [ -z "${FRIDAY_SPOKEN:-}" ] && [ -z "${FRIDAY_UNTYPED:-}" ] && [ "${FRIDAY_STANDING:-}" != 1 ] \
-          && ! $use_followup && ! $use_selection && [ -z "${context:-}" ] && [ -z "${tab:-}" ]; then
-        ctl_args+=(--typed)
+          && ! $use_followup && ! $use_selection && [ -z "${context:-}" ] && [ -z "${tab:-}" ] && [ -z "$about" ] \
+          && ! { [ -n "$(find "$state_dir/last-ask-kind" -mmin -60 2>/dev/null)" ] && [ "$(cat "$state_dir/last-ask-kind" 2>/dev/null)" = "untyped $ask_key" ]; }; then
+        ctl_args+=(--typed); ask_kind=typed
       fi
+      (umask 077; mkdir -p "$state_dir" && printf '%s %s\n' "$ask_kind" "$ask_key" >"$state_dir/last-ask-kind") 2>/dev/null || true
       # The question (with any selection or page text) goes on stdin, not the
       # command line, where every program could read it (/proc/<pid>/cmdline).
       ctl_args+=(-)

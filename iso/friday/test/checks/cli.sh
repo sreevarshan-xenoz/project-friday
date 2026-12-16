@@ -547,6 +547,9 @@ contains "and then sends the file" "$(cat "$LOG")" "let x: u32"
 if grep -q "^friday-ctl" "$LOG"; then fail "an empty box asked about the file"; else pass "an empty question asks nothing"; fi
 : >"$LOG"; bash "$F" ask --about "https://example.com/page" "what is on this page"; sleep 0.3
 contains "--about a link puts the address in the question, for FRIDAY's page reader" "$(cat "$LOG")" "what is on this page https://example.com/page"
+if grep -q "friday-ctl-typed" "$LOG"; then fail "a dropped link was marked typed"; else pass "a dropped link is not marked typed (a free tier never gets it)"; fi
+: >"$LOG"; bash "$F" ask --about "https://example.com/page" "what is on this page"; sleep 0.3
+if grep -q "friday-ctl-typed" "$LOG"; then fail "retrying a dropped link was marked typed"; else pass "and retrying it stays untyped"; fi
 printf 'x\n' >"$W/mention/a\"b.txt"
 : >"$LOG"; bash "$F" ask --about "$W/mention/a\"b.txt" "what is this"; sleep 0.3
 if grep -q "^friday-ctl" "$LOG"; then fail "--about took a file name with a quote in it"; else pass "--about refuses a file name with a quote in it"; fi
@@ -741,6 +744,19 @@ if grep -q "friday-ctl-typed" "$LOG"; then fail "a standing task was marked type
 if grep -q "friday-ctl-typed" "$LOG"; then fail "a heard or handed-over question (FRIDAY_UNTYPED) was marked typed"; else pass "a heard or handed-over question is not marked typed"; fi
 : >"$LOG"; FRIDAY_SPOKEN=1 bash "$F" ask "what is a monad"; sleep 0.3
 if grep -q "friday-ctl-typed" "$LOG"; then fail "a spoken question was marked typed"; else pass "a spoken question is not marked typed"; fi
+# A retry (the pill's Ask again, Try another model) of a heard question stays untyped; of a typed one, typed.
+: >"$LOG"; FRIDAY_UNTYPED=1 bash "$F" ask "what is a retry"; sleep 0.3
+: >"$LOG"; bash "$F" ask "what is a retry"; sleep 0.3
+if grep -q "friday-ctl-typed" "$LOG"; then fail "Ask again on a heard question was marked typed"; else pass "Ask again on a heard question stays untyped"; fi
+: >"$LOG"; bash "$F" ask --another opencode/x "what is a retry"; sleep 0.3
+if grep -q "friday-ctl-typed" "$LOG"; then fail "Try another model on a heard question was marked typed"; else pass "Try another model on a heard question stays untyped"; fi
+: >"$LOG"; bash "$F" ask "what is a typed retry"; sleep 0.3
+contains "a typed question is typed" "$(cat "$LOG")" "friday-ctl-typed"
+: >"$LOG"; bash "$F" ask "what is a typed retry"; sleep 0.3
+contains "Ask again on a typed question stays typed" "$(cat "$LOG")" "friday-ctl-typed"
+: >"$LOG"; bash "$F" ask --another opencode/x "what is a typed retry"; sleep 0.3
+contains "Try another model on a typed question stays typed" "$(cat "$LOG")" "friday-ctl-typed"
+if [ -n "$(grep -rl "what is a retry" "$HOME/.local/state/friday/last-ask-kind" 2>/dev/null)" ]; then fail "the last ask's words were kept"; else pass "only a hash of the last ask is kept, not its words"; fi
 refuse "a free tier needs its key first" bash "$F" free-tiers on groq --yes
 refuse "an unknown free tier is refused" bash "$F" free-tiers on nosuch --yes
 refuse "off with no name is refused" bash "$F" free-tiers off
@@ -809,6 +825,14 @@ for bad_model in "bad model!" $'good\nFREEAI_API_KEY=evil' "m\"x" 'm$(id)' 'm`id
   contains "a model with odd characters is refused" "$out" "letters, digits"
 done
 if grep -q '^FREEAI_' "$HOME/.config/friday/friday.env"; then fail "a refused model left something in friday.env"; else pass "and nothing was written for it"; fi
+echo "GROQ_API_KEY=other-key-to-keep" >>"$HOME/.config/friday/friday.env"
+for order in "--keep-others --yes" "--yes --keep-others"; do
+  echo "fa-placeholder-token" | FREEAI_MODEL="vendor/some-model:free" bash "$F" setup-ai freeai $order >/dev/null 2>&1 || true
+  contains "setup-ai freeai $order saves the token" "$(cat "$HOME/.config/friday/friday.env")" "FREEAI_API_KEY=fa-placeholder-token"
+  contains "and keeps the other saved key" "$(cat "$HOME/.config/friday/friday.env")" "GROQ_API_KEY=other-key-to-keep"
+done
+out=$(echo "fa-placeholder-token" | bash "$F" setup-ai freeai --yes --nosuch 2>&1 || true)
+contains "an unknown option is refused" "$out" "unknown option --nosuch"
 echo "fa-placeholder-token" | FREEAI_MODEL="vendor/some-model:free" bash "$F" setup-ai --keep-others freeai --yes >/dev/null 2>&1 || true
 contains "with --yes the token is saved" "$(cat "$HOME/.config/friday/friday.env")" "FREEAI_API_KEY=fa-placeholder-token"
 contains "and the chosen model" "$(cat "$HOME/.config/friday/friday.env")" "FREEAI_MODEL=vendor/some-model:free"
@@ -821,7 +845,7 @@ contains "and it is listed on" "$(bash "$F" free-tiers list)" "freeai      on"
 bash "$F" free-tiers off freeai >/dev/null
 contains "off keeps it listed as public, off" "$(cat "$HOME/.config/friday/public-providers")" "!freeai"
 contains "and the list says off" "$(bash "$F" free-tiers list)" "freeai      off"
-sed -i '/^FREEAI_/d' "$HOME/.config/friday/friday.env"
+sed -i '/^FREEAI_/d; /^GROQ_API_KEY=other-key-to-keep$/d' "$HOME/.config/friday/friday.env"
 sed -i '/^!*freeai$/d' "$HOME/.config/friday/public-providers"
 export XDG_STATE_HOME="$HOME/.local/state"
 out=$(bash "$F" quiet on 2>&1); contains "quiet turns on" "$out" "Quiet: on"
@@ -1830,6 +1854,8 @@ contains "\"the text I selected\" sends the selection" "$(cat "$LOG")" "selected
 contains "\"the window in front\" asks about the screen" "$(cat "$LOG")" "context screen"
 : >"$LOG"; PICK="The window in front" bash "$F" ask --another opencode/x "explain this"; sleep 0.3
 if grep -q "“this” = " "$LOG"; then fail "a retry with another model asked which this"; else pass "a retry with another model asks nothing"; fi
+: >"$LOG"; FRIDAY_UNTYPED=1 PICK="The window in front" bash "$F" ask "explain this"; sleep 0.3
+if grep -q "“this” = " "$LOG"; then fail "a heard question asked which this"; else pass "a heard \"explain this\" asks nothing"; fi
 bash "$F" feature which-this off >/dev/null
 : >"$LOG"; PICK="" bash "$F" ask "explain this"; sleep 0.3
 if grep -q "“this” = " "$LOG"; then fail "which-this off still asked"; else pass "which-this off asks nothing"; fi

@@ -1703,12 +1703,24 @@ fn tell(kind: &str, text: &str) {
         let _ = out.flush();
     }
     #[cfg(not(windows))]
-    match kind {
-        "note" => {
+    match tell_command(kind, text) {
+        None => {
             crate::notify::send(&["-a", "FRIDAY", "-t", "4000", "--"], "FRIDAY", text);
         }
-        "followup" => friday(&["ask", "--follow-up", text]),
-        _ => friday(&["ask", text]),
+        Some(mut cmd) => {
+            let _ = cmd.status();
+        }
+    }
+}
+
+/// The `friday ask` that hands on what was heard (`None`: a note is only
+/// shown). Built here, and only here, so the test sees what `tell` runs.
+#[cfg(not(windows))]
+fn tell_command(kind: &str, text: &str) -> Option<std::process::Command> {
+    match kind {
+        "note" => None,
+        "followup" => Some(friday_command(&["ask", "--follow-up", text])),
+        _ => Some(friday_command(&["ask", text])),
     }
 }
 
@@ -1730,13 +1742,29 @@ pub fn notes_file(now: chrono::DateTime<chrono::Local>) -> std::path::PathBuf {
 mod tests {
     use super::*;
 
+    #[cfg(not(windows))]
     #[test]
-    fn what_was_heard_is_asked_as_untyped_text() {
-        let cmd = friday_command(&["ask", "what time is it"]);
-        let untyped = cmd
-            .get_envs()
-            .any(|(k, v)| k == "FRIDAY_UNTYPED" && v == Some(std::ffi::OsStr::new("1")));
-        assert!(untyped, "the wake/caption ask must not be marked typed");
+    fn what_tell_hands_on_is_asked_as_untyped_text() {
+        assert!(tell_command("note", "a note").is_none());
+        for (kind, args) in [
+            ("ask", vec!["ask", "what time is it"]),
+            ("followup", vec!["ask", "--follow-up", "and tomorrow?"]),
+        ] {
+            let text = args.last().unwrap();
+            let cmd = tell_command(kind, text).expect("an ask");
+            let untyped = cmd
+                .get_envs()
+                .any(|(k, v)| k == "FRIDAY_UNTYPED" && v == Some(std::ffi::OsStr::new("1")));
+            assert!(
+                untyped,
+                "{kind}: the wake/caption ask must not be marked typed"
+            );
+            let got: Vec<_> = cmd
+                .get_args()
+                .map(|a| a.to_string_lossy().to_string())
+                .collect();
+            assert_eq!(got, args, "{kind}");
+        }
     }
 
     #[test]
