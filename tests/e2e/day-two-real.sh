@@ -31,6 +31,8 @@ fi
 PY=$(command -v python3 || command -v python)
 
 W=$(mktemp -d)
+source tests/e2e/hermetic.sh
+hermetic_setup "$W"
 DAEMON=""
 # shellcheck disable=SC2329
 cleanup() {
@@ -227,4 +229,5 @@ printf "| Mentions A unfinished run | %d/%d | %d%% |\n" "$c_unfinished" "$RUNS" 
 printf "| Does not mention project B decision keyword | %d/%d | %d%% |\n" "$c_no_proj_b" "$RUNS" "$(pct "$c_no_proj_b" "$RUNS")"
 printf "| Does not invent a decision | %d/%d | %d%% |\n" "$c_no_invented" "$RUNS" "$(pct "$c_no_invented" "$RUNS")"
 printf "| Total | %d/%d | %d%% |\n" "$total_passed" "$total_checks" "$(pct "$total_passed" "$total_checks")"
+hermetic_check >&2 || exit 1
 exit 0

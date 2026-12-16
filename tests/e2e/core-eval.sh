@@ -34,6 +34,8 @@ LINUX=0; [[ "$(uname -s)" != Linux ]] || LINUX=1
 PY=$(command -v python3 || command -v python)
 
 W=$(mktemp -d)
+source tests/e2e/hermetic.sh
+hermetic_setup "$W"
 FAKE="" DAEMON=""
 cleanup() { kill $DAEMON $FAKE 2>/dev/null || true; wait 2>/dev/null || true; }
 trap cleanup EXIT
@@ -191,4 +193,4 @@ report() {
 }
 [[ -z "${GITHUB_STEP_SUMMARY:-}" ]] || report >>"$GITHUB_STEP_SUMMARY"
 [[ -z "${EVAL_REPORT:-}" ]] || report >"$EVAL_REPORT"
-[[ $passed -eq $total && $slow -eq 0 ]]
+hermetic_check && [[ $passed -eq $total && $slow -eq 0 ]]

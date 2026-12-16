@@ -26,6 +26,8 @@ fi
 PY=$(command -v python3 || command -v python)
 
 W=$(mktemp -d)
+source tests/e2e/hermetic.sh
+hermetic_setup "$W"
 FAKE="" DAEMON=""
 cleanup() { kill $DAEMON $FAKE 2>/dev/null || true; wait 2>/dev/null || true; }
 trap cleanup EXIT
@@ -256,5 +258,6 @@ else
   pass "no panics"
 fi
 
+hermetic_check || fails=$((fails + 1))
 if (( fails > 0 )); then echo "e2e day-two: $fails failure(s) (logs in $W)"; exit 1; fi
 echo "e2e day-two: ok"

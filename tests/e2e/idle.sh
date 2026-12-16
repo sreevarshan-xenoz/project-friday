@@ -20,6 +20,8 @@ SECS="${IDLE_SECS:-30}"
 CPU_MAX="${IDLE_CPU_MAX:-0.5}" WAKE_MAX="${IDLE_WAKE_MAX:-10}" RSS_MAX="${IDLE_RSS_MAX:-120}"
 
 W=$(mktemp -d)
+source tests/e2e/hermetic.sh
+hermetic_setup "$W"
 DAEMON=""
 cleanup() { [[ -z "$DAEMON" ]] || kill "$DAEMON" 2>/dev/null || true; wait 2>/dev/null || true; rm -rf "$W"; }
 trap cleanup EXIT
@@ -53,4 +55,5 @@ fails=0
 awk -v v="$cpu" -v m="$CPU_MAX" 'BEGIN {exit !(v <= m)}' || { echo "  FAIL cpu over budget"; fails=$((fails + 1)); }
 awk -v v="$wake" -v m="$WAKE_MAX" 'BEGIN {exit !(v <= m)}' || { echo "  FAIL wakeups over budget"; fails=$((fails + 1)); }
 (( rss <= RSS_MAX )) || { echo "  FAIL memory over budget"; fails=$((fails + 1)); }
+hermetic_check || fails=$((fails + 1))
 (( fails == 0 )) && echo "idle budget ok" || exit 1
