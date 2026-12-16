@@ -631,6 +631,9 @@ fn gave_up_message(last: &str, steps: &[String]) -> String {
     )
 }
 
+/// What the steps list says of a step the stale-plan guard stopped.
+const STOPPED_STEP: &str = "stopped, the screen changed";
+
 fn desktop_done_status(
     steps: &[String],
     failed: &[String],
@@ -799,6 +802,12 @@ impl Tool for DesktopControlTool {
     }
 
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
+        // A step already asked about is waiting for the person's yes. The Executive retries a failed
+        // action, and a retry must not plan again: from the changed screen nothing would look changed
+        // (the stale-plan guard compares with what the model was shown), and it would run the step.
+        if let Some(waiting) = self.gate.lock().unwrap().pending.as_ref() {
+            return ToolResult::error(format!("Confirm to run: {}", waiting.action));
+        }
         let goal = friday_goal_execution::planning::goal_segment(&action.instruction)
             .trim()
             .to_string();
@@ -895,8 +904,14 @@ impl Tool for DesktopControlTool {
                 if !steps.is_empty() {
                     out.push_str(&format!("\nSteps taken:\n{}", steps.join("\n")));
                 }
+                // A step the guard stopped did not run: it is not a step that "ran ok".
+                let ran: Vec<String> = steps
+                    .iter()
+                    .filter(|s| !s.ends_with(STOPPED_STEP))
+                    .cloned()
+                    .collect();
                 if let Some(status) = desktop_done_status(
-                    &steps,
+                    &ran,
                     &failed,
                     &last_failure,
                     crate::evidence_labels::enabled(),
@@ -1105,7 +1120,7 @@ impl Tool for DesktopControlTool {
                                     "{n}. {verb} -> not done: {} Nothing was changed. Look at the window again, then choose the next step\n",
                                     change.sentence(doing, true)
                                 ));
-                                steps.push(format!("- {verb}: stopped, the screen changed"));
+                                steps.push(format!("- {verb}: {STOPPED_STEP}"));
                                 continue;
                             }
                             crate::stale_plan::Next::Stop => return ToolResult::error(sentence),
@@ -2744,6 +2759,52 @@ mod tests {
             preview.contains("so I stopped before clicking. Do it anyway?"),
             "{preview}"
         );
+    }
+
+    /// The Executive retries an action that failed, and a card waiting for the person's yes is a
+    /// failure to it. A retry used to plan again from the changed screen, find nothing changed
+    /// against that, and click without the yes.
+    #[tokio::test]
+    async fn a_retry_while_the_card_waits_never_clicks_and_never_asks_the_model() {
+        let model = Script::new(&[CLICK_SAVE, CLICK_SAVE, r#"{"done":"Saved."}"#]);
+        let ui = StubUi::new(&[("Save", "0/1")]);
+        let screens = Screens::new(&["notes.txt - Gedit", "Replace file?"]);
+        let goal = "save the file";
+        let gate = Arc::new(Mutex::new(ConfirmationGate {
+            confirm: Some(task_action(goal)),
+            ..Default::default()
+        }));
+        let mut t = guarded(model.clone(), ui.clone(), screens, gate, Arc::default());
+        t.ask_all = true;
+        let first = run(&t, goal).await;
+        assert!(!first.success);
+        let again = run(&t, goal).await;
+        assert!(!again.success);
+        assert_eq!(first.error, again.error, "the same card, not a new plan");
+        assert!(ui.ran().is_empty(), "nothing was clicked: {:?}", ui.ran());
+        assert_eq!(
+            model.prompts.lock().unwrap().len(),
+            1,
+            "the model was not asked again"
+        );
+    }
+
+    /// A step the guard stopped did not run, so the answer's status must not say it "ran ok".
+    #[tokio::test]
+    async fn a_stopped_step_is_not_counted_as_run_in_the_status() {
+        let model = Script::new(&[CLICK_SAVE, r#"{"done":"Looked again."}"#]);
+        let ui = StubUi::new(&[("Save", "0/1")]);
+        let screens = Screens::new(&["notes.txt - Gedit", "Replace file?"]);
+        let t = guarded(model, ui.clone(), screens, Arc::default(), Arc::default());
+        let r = run(&t, "save the file").await;
+        assert!(r.success, "{:?}", r.error);
+        let said = r.output;
+        assert!(
+            said.contains("ui_click: stopped, the screen changed"),
+            "{said}"
+        );
+        assert!(!said.contains("ran ok"), "{said}");
+        assert!(ui.ran().is_empty());
     }
 
     #[tokio::test]
