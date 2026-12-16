@@ -98,13 +98,21 @@ spaces. It is dropped before ranking when:
   or the words are `shut down`, `power off`, `log out`, `sign out`, `systemd run`,
   `session quit`, `switch user`;
 - ANY word of its command is a package manager or a wrapper (`pacman`, `yay`, `paru`,
-  `apt`, `dnf`, `zypper`, `snap`, `pip`, `npm`, `nohup`, `xargs`, `busybox`, `setsid`:
-  so `env -i pacman`, `kitty pacman` and `xterm -e sudo` are caught), or it is a shell
-  wrapper (a shell, including `ash mksh csh tcsh pwsh powershell`, together with `-c`,
-  `-lc`, `-ce`, `-c'cmd'` or `--command`, also behind `env`, a terminal or
-  `flatpak run --command=sh`), or an interpreter one-liner (`python* perl node ruby lua
-  php` with `-c -e -r --eval --command`). A shell or interpreter running a script file,
-  `flatpak run org.app` and a Snap app's `/snap/bin/...` path are fine;
+  `apt`, `dnf`, `zypper`, `pip`, `npm`, `nohup`, `xargs`, `busybox`, `setsid`, and on
+  Windows `cmd`, `wscript`, `cscript`, `mshta`, `rundll32`, `regsvr32`; a trailing
+  `.exe`/`.com`/`.bat`/`.cmd` and the folder are ignored: so `env -i pacman`,
+  `kitty pacman`, `xterm -e sudo` and `C:\Windows\System32\CMD.EXE` are caught;
+  `snap` is allowed only as `snap run <app>`), or it is a shell wrapper (a shell,
+  including `ash mksh csh tcsh pwsh powershell`, together with `-c`, `-lc`, `-ce`,
+  `-c'cmd'` or `--command`, also behind `env`, a terminal or
+  `flatpak run --command=sh`), or an interpreter one-liner: `python`, `pypy`, `perl`,
+  `node`, `ruby`, `lua`, `php` (exact name or name plus version digits, so `node-red`,
+  `phpstorm` and `luajit` are not interpreters) with that language's inline-code flag
+  (`python -c`, `perl -e`, `node -e/-p/-r/--eval`, `php -r`...) BEFORE the first plain
+  argument. A shell or interpreter running a script file (`python3 app.py -c app.conf`,
+  `node main.js -e prod`, `python3 -sE app.py`), `flatpak run org.app` and a Snap app's
+  `/snap/bin/...` path are fine. Accepted over-blocking: a terminal run with a flag
+  holding a `c` and a shell (`xterm -class X -e zsh`) is left out;
 - its `TryExec` program is missing;
 - its id is not one the launcher accepts (ASCII letters, digits and `. _ - +`, no
   leading dash): a row the launcher would refuse is no row. On Windows only names of
@@ -150,7 +158,8 @@ below), then alphabetical, so the order never flickers.
   `export FRIDAY_PRIVATE=true`, quoted or with a trailing comment, and the state file
   `FRIDAY_STATE_FILE` names, else `state.json`) and fails closed: a file that exists but
   cannot be read or parsed counts as private. The small race between reading private mode
-  and acting is accepted. Everything echoed (a miss, a label, a trail, a note, an error) has
+  and acting is accepted. The use counter's lock is tried once, never waited for: a launch
+  that finds it busy skips its count, so a launch never blocks its thread. Everything echoed (a miss, a label, a trail, a note, an error) has
   control characters turned into spaces, then secrets masked, then a length cap. Titles are cut to 60 characters and secret-like text in them is masked.
 - Private mode records no use: the counter is not written. Otherwise it is
   `find-launch.json` in the state folder, `{key: {n, last}}` for apps only, local.

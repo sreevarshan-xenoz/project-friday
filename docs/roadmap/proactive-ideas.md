@@ -728,3 +728,26 @@ Single-source ideas: 108; ideas with 3+ votes: 96; with 6+ votes: 36.
 Total vote attributions across all clusters: 723 (an idea proposed by 7 sources adds 7). Raw ideas as printed by the sources add up to roughly 650 distinct lines (54+61+50+60+60+63+50+48+69+50+58+75), which collapsed into 252 canonical ideas; unusual three-per-source items are included in those counts.
 
 Caveats: votes are my clustering judgment (a source counts once per cluster; some sources appear in two nearby clusters when they proposed two variants); sizes are majority or midpoint; status reflects file headers and keyword greps in the repo as of 2026-12-09 and was not tested by running anything. Three planning documents (`proactive.md`, `integrations.md`, `integrations-2.md`) were read from their branches, not from `dev`.
+
+---
+
+# I. Addendum 2026-12-16: what Newrunio PAI adds (three small ideas)
+
+Source: the public product page and launch thread of Newrunio PAI 1.5, a closed
+commercial floating agent for Windows and macOS (Linux "coming soon"), read in a
+browser with no sign-in and nothing installed. Its model quality, on-device and
+privacy claims are unverified. It offers help in small cards when you pause,
+shows why, and runs nothing until you approve: the same direction as this
+note. FRIDAY already has quiet hours, the speak budget, etiquette, learned quiet
+hours, boundaries, `friday why`, the ring with its anchor, trust levels with the
+four hard stops and private mode, so only three things are new:
+
+| # | Idea | What it means for FRIDAY | Size |
+|---|---|---|---|
+| I1 | **Put an offer next to the thing it is about** | A proactive offer is drawn beside the exact paragraph, table or field it concerns, using the anchor and ring that "show me where" already has; an offer about the whole page waits by the pet. | S to M |
+| I2 | **Quiet by design, one click to mute** | No offer for a finished task or a loading screen. An offer is never triggered by instructions found inside a page or a file (an injected "tell the user to run X" gets no card). Every offer carries "pause 30 minutes", "not in this app" and "not on this site", checked against the boundaries FRIDAY already keeps so they are not a second system. | S |
+| I3 | **Offer on a pause, never while typing** | An offer is considered only when activity stops (the idle event the shell already listens to), never during typing, so it costs nothing at rest and never interrupts. Event-driven, no polling. | S |
+
+Not taking: inline typing suggestions in any app (needs global keystroke
+observation, against the privacy posture), one-click document or slide
+generation, and cloud storage of screen context.

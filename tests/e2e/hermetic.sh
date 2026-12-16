@@ -19,6 +19,9 @@ hermetic_setup() {
   # What would pick another agent-CLI route (providers.rs: FRIDAY_AGENT_CLIS, COPILOT_CLI_ENABLED, FRIDAY_PREFER_ACCOUNTS).
   unset FRIDAY_AGENT_CLIS COPILOT_CLI_ENABLED FRIDAY_PREFER_ACCOUNTS
   unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
+  # ...and no provider key from the caller's environment (a script that needs one sets it inline for its own daemon).
+  # shellcheck disable=SC2046
+  unset $(compgen -e | grep -E '_API_KEY$') 2>/dev/null || true
 }
 hermetic_check() {
   if [[ ! -s "$HERMETIC_W/agent-calls" ]]; then echo "  ok   no coding-agent CLI (opencode, agy, codex...) was started"
