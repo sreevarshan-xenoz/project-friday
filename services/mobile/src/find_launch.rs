@@ -571,13 +571,7 @@ mod tests {
     use std::sync::Mutex;
 
     fn temp(tag: &str) -> PathBuf {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        static N: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "friday-find-{tag}-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
+        let dir = std::env::temp_dir().join(format!("friday-find-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -712,7 +706,7 @@ mod tests {
     #[test]
     fn what_removes_shuts_down_locks_installs_or_runs_as_root_is_never_a_row() {
         let dir = menu();
-        let all = apps_from_dirs(&[dir.clone()]);
+        let all = apps_from_dirs(std::slice::from_ref(&dir));
         let rows = rank(all.clone(), "brave", &Usage::default());
         assert!(rows.iter().all(|r| !r.label.contains("Remove")), "{rows:?}");
         for q in [
@@ -773,7 +767,7 @@ mod tests {
             ]),
             false,
         );
-        let mut all = apps_from_dirs(&[dir.clone()]);
+        let mut all = apps_from_dirs(std::slice::from_ref(&dir));
         all.extend(windows);
         let rows = rank(all.clone(), "brave browser", &Usage::default());
         assert_eq!(rows[0].key, "win:0xaa1");
@@ -788,7 +782,11 @@ mod tests {
         // Two apps match "browser" by their generic name only: alphabetical,
         // until one is used more.
         let state = temp("use");
-        let plain = rank(apps_from_dirs(&[dir.clone()]), "browser", &Usage::default());
+        let plain = rank(
+            apps_from_dirs(std::slice::from_ref(&dir)),
+            "browser",
+            &Usage::default(),
+        );
         assert_eq!(
             keys(&plain),
             ["app:brave-browser", "app:brave-beta", "app:firefox"]
