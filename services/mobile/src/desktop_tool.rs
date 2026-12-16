@@ -528,6 +528,17 @@ impl DesktopControlTool {
         }
     }
 
+    /// A stop on purpose that is the end of the goal: no second attempt may undo
+    /// it (the Executive retries a failed action, and a retry would act on the
+    /// screen as it is now) and no model words the reply (the runner ends the goal
+    /// as failed with this sentence).
+    fn halt(&self, sentence: String) -> ToolResult {
+        self.gate.lock().unwrap().stopped = Some(sentence.clone());
+        let mut r = ToolResult::error(sentence);
+        r.metadata = json!({"final": true});
+        r
+    }
+
     /// Resolves when the goal is cancelled.
     async fn cancelled(&self) {
         while !self.abort.load(Ordering::SeqCst) {
@@ -763,14 +774,6 @@ pub(crate) fn desktop_verdict(ok: bool, output: &str) -> String {
     } else {
         format!("Done: {output}")
     }
-}
-
-/// A stop on purpose that no second attempt may undo: the Executive's recovery
-/// retries a failed action, and a retry would act on the screen as it is now.
-fn stopped_for_good(sentence: String) -> ToolResult {
-    let mut r = ToolResult::error(sentence);
-    r.metadata = json!({"final": true});
-    r
 }
 
 /// What the person is told when they stopped the task partway.
@@ -1105,14 +1108,20 @@ impl Tool for DesktopControlTool {
                         Ok(Ok(r)) => (r, planned),
                         Ok(Err(e)) => {
                     tracing::warn!("couldn't ask the model: {e}");
-                    return ToolResult::error(fast_failure.unwrap_or_else(|| {
-                        crate::failures::plain_model_error(&e.to_string())
-                    }));
+                    return match fast_failure {
+                        Some(said) => self.halt(said),
+                        None => ToolResult::error(crate::failures::plain_model_error(
+                            &e.to_string(),
+                        )),
+                    };
                 }
                         Err(_) => {
-                            return ToolResult::error(fast_failure.unwrap_or_else(|| {
-                                "the model took too long to choose the next step".to_string()
-                            }))
+                            return match fast_failure {
+                                Some(said) => self.halt(said),
+                                None => ToolResult::error(
+                                    "the model took too long to choose the next step",
+                                ),
+                            }
                         }
                     },
                     }
@@ -1341,7 +1350,14 @@ impl Tool for DesktopControlTool {
                     if self.abort.load(Ordering::SeqCst) {
                         return ToolResult::error(stopped_message(&steps));
                     }
-                    let target = crate::stale_plan::Target::from_params(&params);
+                    // The control the plan saw, not the engine's ref for it (params now hold that).
+                    let target = match &fast_hit {
+                        Some(h) => crate::stale_plan::Target {
+                            path: Some(h.path.clone()),
+                            name: Some(h.name.clone()),
+                        },
+                        None => crate::stale_plan::Target::from_params(&params),
+                    };
                     if let Some(change) = before.moved(&now, &target) {
                         let doing = crate::stale_plan::doing(verb);
                         let (private, scheduled, quoted) = {
@@ -1367,7 +1383,7 @@ impl Tool for DesktopControlTool {
                             // model would be asked, in private mode or offline too):
                             // it stops, and the person can say it again.
                             crate::stale_plan::Next::Replan if fast_hit.is_some() => {
-                                return stopped_for_good(sentence)
+                                return self.halt(sentence)
                             }
                             crate::stale_plan::Next::Replan => {
                                 replanned = true;
@@ -1379,7 +1395,7 @@ impl Tool for DesktopControlTool {
                                 steps.push(format!("- {verb}: {STOPPED_STEP}"));
                                 continue;
                             }
-                            crate::stale_plan::Next::Stop => return stopped_for_good(sentence),
+                            crate::stale_plan::Next::Stop => return self.halt(sentence),
                         }
                     }
                 }
@@ -4314,5 +4330,76 @@ mod tests {
             r.output
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn a_failed_fast_click_with_no_model_is_final_for_the_executive_too() {
+        use friday_goal_execution::{CognitiveBlackboard, Executive, WorldState};
+        let ui = EngineUi::new(true, &[("Report", "0/0", false)]);
+        let gate: Arc<Mutex<ConfirmationGate>> = Arc::default();
+        let t = DesktopControlTool::new(
+            Script::new(&[]),
+            DesktopAdapter::with_exec(Arc::new(Stub::default())),
+            gate.clone(),
+            Arc::default(),
+            None,
+            Some(ui.clone()),
+        )
+        .with_stale_guard(Some(screens_of(vec![atspi_window(&[(
+            "Button", "Report",
+        )])])));
+        let workspace = CognitiveBlackboard::new();
+        let mut executive = Executive::new();
+        executive.register_tool(Box::new(t));
+        workspace
+            .set_world_state(WorldState::new().with_tool(Capability::Custom(CAPABILITY.into())));
+        executive.add_goal("click Report", 0.9);
+        let report = executive.cycle(&workspace).await;
+        assert_eq!(
+            report.recovery_attempts, 1,
+            "one attempt, no retry on another window"
+        );
+        let text = report.result.unwrap().text;
+        assert!(text.starts_with("I couldn't click Report"), "{text}");
+        assert_eq!(gate.lock().unwrap().stopped.as_deref(), Some(text.as_str()));
+    }
+
+    #[tokio::test]
+    async fn a_ref_path_from_the_engine_does_not_blind_the_guard() {
+        // The engine resolves to its own ref ("@s1:e5"); the guard still compares the
+        // control the plan saw: Save gone from the window before the click.
+        let before = window(&[("Button", "Save"), ("Button", "Open")]);
+        let after = window(&[("Button", "Open")]);
+        struct RefUi(Mutex<Vec<(String, Value)>>);
+        #[async_trait]
+        impl UiControl for RefUi {
+            async fn run(&self, verb: &str, params: Value) -> friday_actions::ActionResult {
+                self.0.lock().unwrap().push((verb.to_string(), params));
+                friday_actions::ActionResult::success(json!({}))
+            }
+            async fn resolve_click(&self, _: &Value) -> Result<(String, String), String> {
+                Ok(("@s1:e5".into(), "Save".into()))
+            }
+            fn is_dangerous(&self, _: &str) -> bool {
+                false
+            }
+        }
+        let ui = Arc::new(RefUi(Mutex::new(Vec::new())));
+        let t = DesktopControlTool::new(
+            Script::new(&[]),
+            DesktopAdapter::with_exec(Arc::new(Stub::default())),
+            Arc::default(),
+            Arc::default(),
+            None,
+            Some(ui.clone()),
+        )
+        .with_stale_guard(Some(screens_of(vec![before, after])));
+        let r = run(&t, "click Save").await;
+        assert!(!r.success);
+        assert!(
+            r.error.unwrap().contains("control I meant to use is gone"),
+            "stopped on the control that was gone"
+        );
+        assert!(ui.0.lock().unwrap().is_empty(), "nothing was pressed");
     }
 }

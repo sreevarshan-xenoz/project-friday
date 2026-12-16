@@ -59,6 +59,22 @@ fn plain(text: &str) -> String {
         .join(" ")
 }
 
+/// A control's name as compared: its letters, or, when it has none ("10:30",
+/// "2026"), its letters and digits, so such a control is still watched.
+fn name_key(text: &str) -> String {
+    let letters = plain(text);
+    if !letters.is_empty() {
+        return letters;
+    }
+    text.to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Entry {
     path: String,
@@ -200,7 +216,7 @@ impl Fingerprint {
                 !NOISY_ROLES.iter().any(|n| role.contains(n))
             })
             .filter_map(|c| {
-                let name = plain(&c.name);
+                let name = name_key(&c.name);
                 (!name.is_empty()).then(|| Entry {
                     path: c.path,
                     role: c.role.to_lowercase(),
@@ -263,17 +279,23 @@ impl Fingerprint {
     /// The control the step names was listed when it was planned and is no
     /// longer there (at that path, when a path was given), or is another now.
     fn target_changed(&self, now: &Fingerprint, target: &Target) -> bool {
-        let planned = match (&target.path, &target.name) {
-            (Some(p), _) => self.entries.iter().find(|e| &e.path == p),
-            (None, Some(n)) => {
-                let n = plain(n);
-                self.entries.iter().find(|e| e.name == n)
-            }
-            (None, None) => None,
+        // By its place when that place was in the plan's list, else by its name: an
+        // engine that works by refs ("@s1:e5") names a place the list never had.
+        let by_path = target
+            .path
+            .as_ref()
+            .filter(|p| self.entries.iter().any(|e| &e.path == *p));
+        let planned = match by_path {
+            Some(p) => self.entries.iter().find(|e| &e.path == p),
+            None => target.name.as_deref().map(name_key).and_then(|n| {
+                (!n.is_empty())
+                    .then(|| self.entries.iter().find(|e| e.name == n))
+                    .flatten()
+            }),
         };
         // It was not in what the plan saw: nothing to compare.
         let Some(planned) = planned else { return false };
-        let still = match &target.path {
+        let still = match by_path {
             Some(p) => now.entries.iter().find(|e| &e.path == p),
             None => now.entries.iter().find(|e| e.same_control(planned)),
         };
@@ -559,6 +581,37 @@ mod tests {
             self.reads.fetch_add(1, Ordering::SeqCst);
             self.shot.clone()
         }
+    }
+
+    #[test]
+    fn a_target_named_by_an_engine_ref_is_still_watched_by_its_name() {
+        let before = fp("app", "t", editor());
+        let target = Target {
+            path: Some("@s1:e5".into()),
+            name: Some("Save".into()),
+        };
+        assert_eq!(before.moved(&fp("app", "t", editor()), &target), None);
+        let without_save: Vec<Control> =
+            editor().into_iter().filter(|c| c.name != "Save").collect();
+        assert_eq!(
+            before.moved(&fp("app", "t", without_save), &target),
+            Some(Change::Control)
+        );
+    }
+
+    #[test]
+    fn a_digits_only_control_is_watched() {
+        let mk = |label: &str| vec![ctl("0/5", "Button", label), ctl("0/6", "Button", "Other")];
+        let before = fp("app", "t", mk("10:30"));
+        let target = Target {
+            path: Some("0/5".into()),
+            name: Some("10:30".into()),
+        };
+        assert_eq!(before.moved(&fp("app", "t", mk("10:30")), &target), None);
+        assert_eq!(
+            before.moved(&fp("app", "t", mk("11:00")), &target),
+            Some(Change::Control)
+        );
     }
 
     #[test]

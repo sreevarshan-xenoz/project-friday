@@ -6366,3 +6366,98 @@ async fn a_failed_click_and_a_non_fast_ask_still_reach_the_answer_model() {
     assert_eq!(tool_model, 1);
     assert_eq!(prompts.len(), 1);
 }
+
+/// Two reads of the window: the file when the control was matched, a dialog before the click.
+struct ChangesAfterTheMatch(std::sync::atomic::AtomicUsize);
+
+#[async_trait]
+impl crate::show_me::ControlSource for ChangesAfterTheMatch {
+    async fn controls(&self) -> Option<Vec<crate::show_me::Control>> {
+        None
+    }
+    async fn locate(&self, _: &crate::show_me::Control) -> Result<crate::show_me::Bounds, String> {
+        Err("unused".into())
+    }
+    async fn snapshot(&self) -> Option<crate::show_me::Snapshot> {
+        let n = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let (title, names): (&str, &[&str]) = if n == 0 {
+            ("notes - Gedit", &["Save"])
+        } else {
+            ("Replace file?", &["Save", "Cancel"])
+        };
+        Some(crate::show_me::Snapshot {
+            app: "gedit".into(),
+            title: title.into(),
+            controls: names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| crate::show_me::Control {
+                    path: format!("0/{i}"),
+                    role: "Button".into(),
+                    name: (*name).into(),
+                    parent: String::new(),
+                    app: "gedit".into(),
+                })
+                .collect(),
+            ..Default::default()
+        })
+    }
+}
+
+/// "click Save" when the window changes after the match: (the terminal event's
+/// kind, its payload, the answer model's prompts, what was pressed).
+async fn stale_fast_ask(
+    answer: Result<String, String>,
+) -> (String, serde_json::Value, Vec<String>, Vec<String>) {
+    let answerer = Arc::new(ScriptedAnswerer {
+        reply: answer,
+        prompts: Mutex::new(Vec::new()),
+    });
+    let ui = Arc::new(PressesSave(Mutex::new(Vec::new())));
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let runner = GoalRunner::new(bus.clone()).with_answerer(answerer.clone());
+    {
+        let mut exec = runner.executive.lock().await;
+        exec.register_tool(Box::new(
+            crate::desktop_tool::DesktopControlTool::with_adapter(
+                Arc::new(friday_actions::DesktopAdapter::new()),
+                Arc::new(DesktopSays(Mutex::new(0))),
+                runner.confirmation_gate.clone(),
+                runner.abort.clone(),
+                None,
+                Some(ui.clone()),
+            )
+            .with_stale_guard(Some(Arc::new(ChangesAfterTheMatch(Default::default())))),
+        ));
+    }
+    runner.workspace.set_world_state(
+        WorldState::new().with_tool(Capability::Custom(crate::desktop_tool::CAPABILITY.into())),
+    );
+    runner.start();
+    let (_, terminal) = drive_goal_event(&bus, &mut rx, json!({ "goal": "click Save" })).await;
+    let prompts = answerer.prompts.lock().unwrap().clone();
+    let pressed = ui.0.lock().unwrap().clone();
+    (terminal.kind, terminal.payload, prompts, pressed)
+}
+
+#[tokio::test]
+async fn a_stop_on_purpose_ends_the_goal_failed_with_its_own_sentence_online_and_offline() {
+    for (label, answer) in [
+        ("online", Ok("The model's words.".to_string())),
+        ("offline", Err("connection refused".to_string())),
+    ] {
+        let (kind, payload, prompts, pressed) = stale_fast_ask(answer).await;
+        assert_eq!(kind, "goal.failed", "{label}: {payload}");
+        let error = payload["error"].as_str().unwrap_or("");
+        assert!(
+            error.starts_with("The window changed since I planned this"),
+            "{label}: {error}"
+        );
+        assert!(
+            prompts.is_empty(),
+            "{label}: the answer model was not asked: {prompts:?}"
+        );
+        assert!(pressed.is_empty(), "{label}: nothing was pressed");
+    }
+}

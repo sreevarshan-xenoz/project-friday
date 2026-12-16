@@ -176,3 +176,24 @@ path does; without it `ui_click` is not available and the model path is used.
   test says so) and the match refuses it. `open X` yields to an app or window X.
 - **One source of truth for the investigation skip.** `planning::routes_to_desktop_control`
   (the planner's own answer) and the switch and `desktop_tool::enabled()`.
+
+## Round 3 (second review, 2026-12-17)
+
+- **A final stop ends the goal as failed with its own sentence.** `DesktopControlTool::halt`
+  marks the result `metadata.final` (no retry) and sets `ConfirmationGate::stopped`;
+  `GoalRunner` then skips the answer model, publishes `goal.failed` with that sentence
+  (online or offline), and writes no lesson. The generic `Next::Stop` arm and a fast click
+  that failed with no model to take over use the same path (the latter used to be
+  retryable against a new front window).
+- **The guard watches the control the plan saw.** For a fast hit the guard's target is the
+  match's own path and name, not the engine's ref in `params`; `target_changed` falls
+  back to the name when the path is not in the plan's list. Controls with no letters
+  ("10:30", "2026") are compared by their digits too.
+- **UiAdapter presses a path only if the label still fits.** A click with `path` and
+  `label` re-reads the control at the path and refuses ("that control changed") unless the
+  name still matches, confirmed or not, so a card for "Send" cannot press "Delete account".
+- **Windows has no `InDialog` check:** the host reads the foreground window and gives
+  no role, so a bare OK/Yes/Continue in a foreground dialog is pressed there; USING.md
+  says so. Left as it is: the unicode fold for `ui.rs`'s own dangerous-label table (the
+  loop folds before it; direct `UiAdapter` callers such as routines do not), the
+  `del` word (a Spanish "del" asks, the safe side), `find` in `open X` not being cancelled.
