@@ -100,6 +100,7 @@ pub mod intent;
 pub use intent::*;
 pub mod trace;
 pub use trace::*;
+pub mod label_ask;
 pub mod music_ask;
 pub mod planning;
 pub use planning::*;

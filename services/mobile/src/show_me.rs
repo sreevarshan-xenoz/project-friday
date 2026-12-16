@@ -183,7 +183,7 @@ pub struct Captured {
 /// Roles whose name can be content, or whose value is typed: never listed.
 const DROPPED_ROLES: &[&str] = &["listitem", "document", "text", "entry", "edit", "password"];
 
-fn dropped_role(role: &str) -> bool {
+pub(crate) fn dropped_role(role: &str) -> bool {
     let r = role.to_lowercase().replace([' ', '_', '-'], "");
     DROPPED_ROLES.iter().any(|d| r.contains(d))
 }

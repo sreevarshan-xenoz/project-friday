@@ -88,6 +88,7 @@ pub mod import;
 pub mod interrupt_budget;
 pub mod jsonl;
 pub mod know;
+pub mod label_fast_path;
 pub mod ledger;
 pub mod lessons;
 pub mod letter;

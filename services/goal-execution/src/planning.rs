@@ -837,6 +837,13 @@ fn capability_for_description(description: &str) -> Capability {
         return Capability::Custom("music.control".into());
     }
 
+    // 9b0. A short click command that names a control by its label ("click
+    //      Export as PDF", "toggle Dark mode"): the desktop tool presses it
+    //      itself when exactly one control has that label.
+    if crate::label_ask::parse(&d).is_some_and(|a| a.routes) {
+        return Capability::Custom("desktop.control".into());
+    }
+
     // 9b. Control the desktop: windows, workspaces, volume, brightness, media
     //     and the power profile (FRIDAY OS). Only an instruction ("put it on
     //     workspace 2", "pause the music"), never a question about them.
@@ -1829,6 +1836,10 @@ mod tests {
             "press the play button",
             "type hello into the search field",
             "select the second tab",
+            "click Export as PDF",
+            "press Save",
+            "toggle Dark mode",
+            "select Settings",
             "switch to performance mode",
             "in nautilus, press the Search Everywhere switch",
             "in the settings app, turn on the dark mode switch",
