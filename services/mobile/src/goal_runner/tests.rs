@@ -3033,7 +3033,7 @@ async fn remember_goal_writes_fact_and_later_goal_recalls_it() {
 fn compose_goal_with_context_embeds_prior_turn_only_when_present() {
     let fresh = SessionContext::new();
     assert_eq!(
-        compose_goal_with_context("Read the file foo.txt", &fresh, &[]),
+        compose_goal_with_context("Read the file foo.txt", &fresh, &[], false),
         "Read the file foo.txt"
     );
 
@@ -3043,7 +3043,7 @@ fn compose_goal_with_context_embeds_prior_turn_only_when_present() {
         "List the files in this project",
         "src/main.rs, src/lib.rs".into(),
     );
-    let composed = compose_goal_with_context("Show me the second file", &prior, &[]);
+    let composed = compose_goal_with_context("Show me the second file", &prior, &[], false);
     assert!(composed.starts_with("Show me the second file"));
     assert!(composed.contains("[session context]"));
     assert!(composed.contains("previous goal: List the files in this project"));
@@ -3052,7 +3052,7 @@ fn compose_goal_with_context_embeds_prior_turn_only_when_present() {
     // The memory block appears even on a session's first turn — memory
     // spans sessions, so there is nothing to anchor to but the recall.
     let recalled = vec!["goal: My main project is FRIDAY\nresult: acknowledged".to_string()];
-    let composed = compose_goal_with_context("What was that project?", &fresh, &recalled);
+    let composed = compose_goal_with_context("What was that project?", &fresh, &recalled, false);
     assert!(composed.contains("[memory]"));
     assert!(composed.contains("goal: My main project is FRIDAY"));
 
@@ -3064,7 +3064,7 @@ fn compose_goal_with_context_embeds_prior_turn_only_when_present() {
         );
     }
     assert_eq!(big.history.len(), MAX_TURNS, "older turns drop off");
-    let composed = compose_goal_with_context("next", &big, &[]);
+    let composed = compose_goal_with_context("next", &big, &[], false);
     assert!(
         composed.len() < MAX_TURNS * MAX_CONTEXT_CHARS * 3 + MAX_EARLIER * (EARLIER_CHARS + 4) * 4,
         "composed context stays bounded: {}",
@@ -3099,7 +3099,7 @@ fn a_long_conversation_is_compacted_into_short_lines() {
         .earlier
         .iter()
         .all(|l| l.chars().count() <= EARLIER_CHARS + 1 && !l.contains("[session")));
-    let composed = compose_goal_with_context("and the next step?", &c, &[]);
+    let composed = compose_goal_with_context("and the next step?", &c, &[], false);
     assert!(composed.contains("[earlier in this conversation]\n- question 1 about"));
     assert!(composed.find("[earlier").unwrap() < composed.find("[session context]").unwrap());
     assert!(
@@ -6174,4 +6174,53 @@ async fn private_mode_skips_the_youtube_lookup_and_says_so() {
     assert_eq!(urls.len(), 1);
     assert!(urls[0].contains("results?search_query=lofi"), "{urls:?}");
     assert!(res.output.contains("Private mode is on"), "{}", res.output);
+}
+
+#[test]
+fn private_mode_replays_no_window_title_from_the_conversation() {
+    let title = "Inbox - alice@example.com - Mail";
+    let note = format!(
+        "\n\n[window in front when asked]\n\"this window\" is mail (title: \"{title}\"), even if another is in front now."
+    );
+    // Turn 1 was asked outside private mode, with the window's title in it.
+    let mut ctx = SessionContext::new();
+    ctx.record(&format!("close this window{note}"), "Closed it.".into());
+    // The kept turn is as it was asked (a caller matches it by its text).
+    assert!(ctx.history[0].goal.contains(title));
+    // Turn 2, with private mode on now: the title is not replayed.
+    let shown = compose_goal_with_context("and the other one?", &ctx, &[], false);
+    assert!(shown.contains(title), "{shown}");
+    let hidden = compose_goal_with_context("and the other one?", &ctx, &[], true);
+    assert!(
+        !hidden.contains("alice") && !hidden.contains("Inbox"),
+        "{hidden}"
+    );
+    assert!(
+        hidden.contains("previous goal: close this window"),
+        "{hidden}"
+    );
+    assert!(hidden.contains("previous result: Closed it."), "{hidden}");
+    // An ask long enough that the kept copy was cut in the middle of the
+    // title: the note goes whole.
+    let long = format!("{} close this window{note}", "word ".repeat(70));
+    let mut cut = SessionContext::new();
+    cut.record(&long, "ok".into());
+    assert!(!cut.history[0]
+        .goal
+        .ends_with(", even if another is in front now."));
+    let hidden = compose_goal_with_context("next", &cut, &[], true);
+    assert!(
+        !hidden.contains("Inbox") && !hidden.contains("alice"),
+        "{hidden}"
+    );
+}
+
+#[test]
+fn a_turn_recorded_in_private_mode_keeps_no_title() {
+    let note = "\n\n[window in front when asked]\n\"this window\" is mail (title: \"Inbox - alice@example.com - Mail\"), even if another is in front now.";
+    let asked = crate::desktop_tool::without_front_note(&format!("close this window{note}"));
+    let mut ctx = SessionContext::new();
+    ctx.record(&asked, "ok".into());
+    assert!(!ctx.history[0].goal.contains("alice"));
+    assert!(ctx.history[0].goal.contains("this window\" is mail"));
 }

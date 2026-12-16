@@ -2275,7 +2275,12 @@ fn now_ms() -> u64 {
 /// keyword scan can still be influenced by echoed words — accepted for the
 /// heuristic fallback, irrelevant to the LLM-backed path that powers the
 /// daemon.
-fn compose_goal_with_context(goal: &str, prior: &SessionContext, recalled: &[String]) -> String {
+fn compose_goal_with_context(
+    goal: &str,
+    prior: &SessionContext,
+    recalled: &[String],
+    hide_titles: bool,
+) -> String {
     let mut out = String::with_capacity(goal.len() + 640);
     out.push_str(goal);
     if !prior.earlier.is_empty() {
@@ -2289,7 +2294,14 @@ fn compose_goal_with_context(goal: &str, prior: &SessionContext, recalled: &[Str
         out.push_str("\n\n[session context]");
         for t in &prior.history {
             out.push_str("\nprevious goal: ");
-            out.push_str(&truncate(&t.goal, MAX_CONTEXT_CHARS));
+            // An earlier ask may carry the title of the window it named; in
+            // private mode that is not replayed (cut before it is shortened).
+            let asked = if hide_titles {
+                crate::desktop_tool::without_front_note(&t.goal)
+            } else {
+                t.goal.clone()
+            };
+            out.push_str(&truncate(&asked, MAX_CONTEXT_CHARS));
             if !t.result.is_empty() {
                 out.push_str("\nprevious result: ");
                 out.push_str(&truncate(&t.result, MAX_CONTEXT_CHARS));
@@ -3943,14 +3955,14 @@ impl GoalRunner {
         // In private mode the copy of the ask that models get has no title of
         // the window the ask named; `goal` itself stays as it was asked (it is
         // stored and matched by its text).
-        let model_goal = if self.confirmation_gate.lock().unwrap().is_private()
-            || crate::find_launch::private_here()
-        {
+        let hide_titles = self.confirmation_gate.lock().unwrap().is_private()
+            || crate::find_launch::private_here();
+        let model_goal = if hide_titles {
             crate::desktop_tool::without_front_title(&goal)
         } else {
             goal.clone()
         };
-        let composed = compose_goal_with_context(&model_goal, &prior, &recalled);
+        let composed = compose_goal_with_context(&model_goal, &prior, &recalled, hide_titles);
         let goal_start = std::time::Instant::now();
         if !self.private_mode {
             crate::timings::record_stage(&id, "context", ctx_start.elapsed().as_millis() as u64);
@@ -4403,7 +4415,16 @@ impl GoalRunner {
                         .map(|r| truncate(&r.text, MAX_CONTEXT_CHARS))
                         .unwrap_or_default()
                 };
-                ctx.record(&goal, result);
+                // Private mode keeps the title of the window the ask named out
+                // of the conversation it is replayed from.
+                let asked = if self.confirmation_gate.lock().unwrap().is_private()
+                    || crate::find_launch::private_here()
+                {
+                    crate::desktop_tool::without_front_note(&goal)
+                } else {
+                    goal.clone()
+                };
+                ctx.record(&asked, result);
             }
         }
         evict_lru(&self.sessions, MAX_SESSIONS);
