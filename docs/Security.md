@@ -160,7 +160,8 @@ FRIDAY itself sends nothing.
   inside an app (window names left out), and the action log does not write down
   which window a step named. Screen recall is not attached to an ask, and a
   title that an older client wrote into the ask is taken out of the copy sent to
-  models (the ask itself stays as it was). Every part reads private mode the
+  models (the ask itself stays as it was), and a conversation's earlier turns
+  replay no such title either. Every part reads private mode the
   same way and fails closed: a `friday.env` or state file that exists but can't
   be read counts as private.
 - **Anything, in private mode**: answers come from a local model, no web
