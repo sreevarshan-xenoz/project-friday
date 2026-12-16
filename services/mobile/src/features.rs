@@ -129,6 +129,7 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "pet-gaze"
             | "web-fetch-gateway"
             | "private-blocks-installs"
+            | "agent-control"
     ) {
         let _ = std::fs::remove_file(config_dir.join(name));
     }

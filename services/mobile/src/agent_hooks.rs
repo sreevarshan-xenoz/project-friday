@@ -11,12 +11,18 @@
 //! high-risk steps for the person even when Claude Code runs on its own
 //! (bypass or auto modes skip the permission prompt, and so the first hook).
 //!
-//! `friday-ctl agent-hooks on|off` adds or removes FRIDAY's entry in Claude
-//! Code's settings (`~/.claude/settings.json`), leaving everything else in
-//! that file as it was. It is off until the person runs `on`: the daemon and
-//! the installers never touch another tool's settings. `on` refuses a
-//! `friday-ctl` inside a cargo `target/` folder (a dev build), since the hook
-//! must point to a stable installed path ([`dev_build`]).
+//! Everything FRIDAY does about the person's own agent sessions is behind one
+//! opt-in switch, `agent-control` (`friday feature agent-control on`, the
+//! same as `friday-ctl agent-hooks on`). While it is off (the default) FRIDAY
+//! writes nothing to any agent's settings, follows no agent service, and a
+//! hook an earlier version left behind returns at once with no opinion and no
+//! log ([`enabled`]). `friday-ctl agent-hooks on` adds FRIDAY's entry to Claude
+//! Code's settings (`~/.claude/settings.json`) and agy's hooks, leaving
+//! everything else in those files as it was, and `off` removes only FRIDAY's
+//! lines again. The daemon and the installers never touch another tool's
+//! settings. `on` refuses a `friday-ctl` inside a cargo `target/` folder (a
+//! dev build), since the hook must point to a stable installed path
+//! ([`dev_build`]).
 
 use std::path::{Path, PathBuf};
 
@@ -24,10 +30,27 @@ use serde_json::{json, Value};
 
 use crate::agent_policy::{self, Decision, Kind};
 
-/// Whether FRIDAY answers in the person's own sessions, once the hooks are
-/// installed (`friday agents hooks on`): on unless `FRIDAY_AGENT_HOOKS=0`.
+/// The master switch: FRIDAY acts in the person's own agent sessions only
+/// while this opt-in flag file exists (`friday feature agent-control on`).
+pub const CONTROL: &str = "agent-control";
+
+/// Whether FRIDAY answers in the person's own sessions: `agent-control` is on
+/// (off by default) and `FRIDAY_AGENT_HOOKS` is not `0`. Everything that
+/// reaches into those sessions (the hook entry points, the opencode watcher)
+/// asks this first.
 pub fn enabled() -> bool {
     std::env::var("FRIDAY_AGENT_HOOKS").map_or(true, |v| v != "0")
+        && crate::features::opt_in_on(CONTROL)
+}
+
+/// Turns `agent-control` on or off (the flag file and `features-off`).
+pub fn set_control(on: bool) -> std::io::Result<()> {
+    let dir = crate::features::config_dir();
+    if on {
+        crate::features::enable_in(&dir, CONTROL)
+    } else {
+        crate::features::disable_in(&dir, CONTROL)
+    }
 }
 
 fn home() -> Option<PathBuf> {
@@ -697,13 +720,6 @@ pub fn wait_for_person(
     allowed
 }
 
-/// The file whose presence means the person turned FRIDAY off in their own
-/// sessions; the opencode watcher checks it (Claude Code and agy lose their
-/// hooks instead).
-pub fn sessions_off_marker() -> PathBuf {
-    crate::agent_runs::runs_dir().join("sessions-off")
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -1068,6 +1084,18 @@ mod tests {
         assert!(too_broad(&home.join(".ssh")));
         assert!(too_broad(&home.join(".config").join("app")));
         assert!(!too_broad(&home.join("code").join("site")));
+    }
+
+    #[test]
+    fn agent_control_is_off_until_turned_on_and_off_again() {
+        // The test config folder is private to this test process.
+        let _ = set_control(false);
+        assert!(!enabled(), "off by default, without a flag file");
+        set_control(true).unwrap();
+        assert!(enabled());
+        set_control(false).unwrap();
+        assert!(!enabled());
+        let _ = std::fs::remove_dir_all(crate::features::config_dir());
     }
 
     #[test]

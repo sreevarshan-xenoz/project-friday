@@ -54,6 +54,19 @@ for _ in $(seq 120); do grep -q '"status": *"running"' "$W/state.json" 2>/dev/nu
 if grep -q '"status": *"running"' "$W/state.json" 2>/dev/null; then pass "daemon running"
 else fail "daemon never reported running"; tail -20 "$W/daemon.log"; exit 1; fi
 
+echo "agent control is off by default"
+# The daemon ran with a fresh home: it wrote nothing for any coding agent, and a hook an
+# earlier version left behind has no opinion, logs nothing and creates nothing.
+for f in .claude .gemini .config/opencode .codex; do
+  [[ ! -e "$W/home/$f" ]] && pass "the daemon left no $f in the home folder" || fail "the daemon created $f"
+done
+risky='{"cwd":"/tmp","permission_mode":"bypassPermissions","tool_name":"Bash","tool_input":{"command":"rm -rf ~"}}'
+got=$("${offline[@]}" timeout 20 "$CTL_BIN" agent-hook claude-pre <<<"$risky") && [[ -z "$got" ]] \
+  && pass "a leftover hook (claude-pre) has no opinion while agent-control is off" || fail "a leftover hook answered: $got"
+got=$("${offline[@]}" timeout 20 "$CTL_BIN" agent-hook agy <<<"$risky") && [[ "$got" == '{"decision":"ask"}' ]] \
+  && pass "a leftover agy hook says ask (agy decides as without FRIDAY)" || fail "a leftover agy hook answered: $got"
+if find "$W/home" -name hooks.jsonl 2>/dev/null | grep -q .; then fail "a leftover hook logged"; else pass "a leftover hook logged nothing"; fi
+
 echo "pause"
 # friday-ctl pause pauses the goal in flight (what the Windows tray sends when you grab the mouse
 # while FRIDAY drives an app); with none running it says so and sends nothing.
