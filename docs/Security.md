@@ -154,6 +154,20 @@ FRIDAY itself sends nothing.
   well-known key shapes are replaced with `[secret masked]` in the question,
   memory lines, tool output and search words (`services/goal-execution/src/mask.rs`).
   It is pattern-based: a secret written as plain prose is not caught.
+- **Window titles, in private mode**: a window title is content, and private
+  mode never shows one to a model (even a local one): FRIDAY tells it the app
+  name only, in the desktop steps, the window "this window" meant, the page in
+  front, the selected text's source, a screen or point ask and what is read
+  inside an app (window names left out), and the action log does not write down
+  which window a step named. Screen recall is not attached to an ask, and a
+  title that an older client wrote into the ask is taken out of the copy sent to
+  models (the ask itself stays as it was), and a conversation's earlier turns
+  replay no such title either. A title is taken out of an accessibility
+  tool's error text wherever it appears, except a title of fewer than four
+  characters (it would eat ordinary words), and one under eight only as a
+  whole word. Every part reads private mode the
+  same way and fails closed: a `friday.env` or state file that exists but can't
+  be read counts as private.
 - **Anything, in private mode**: answers come from a local model, no web
   search, page read, research or page watch is made, no coding agent is started,
   and mail text stays on this computer. A goal's own steps follow the same rule:

@@ -108,9 +108,10 @@ public static class BrowserLink
     /// <summary>
     /// The page text to send instead of a screenshot, from `friday-ctl browser
     /// tab`'s answer, or null: no text, or a tab that isn't the one in the
-    /// window in front (a private window the extension can't see).
+    /// window in front (a private window the extension can't see). In private
+    /// mode the page's title is left out.
     /// </summary>
-    public static string? PageContext(string ctlOutput, string windowTitle)
+    public static string? PageContext(string ctlOutput, string windowTitle, bool isPrivate = false)
     {
         try
         {
@@ -126,7 +127,7 @@ public static class BrowserLink
             if (text.Length == 0 || title.Length == 0 || !front)
                 return null;
             var sel = Get("selection");
-            return $"The page in front (read from the browser when asked):\nTitle: {title}\nAddress: {Get("url")}\n"
+            return $"The page in front (read from the browser when asked):\n{(isPrivate ? "" : $"Title: {title}\n")}Address: {Get("url")}\n"
                 + (sel.Length > 0 ? $"Selected: {sel}\n" : "") + $"Text:\n{text}";
         }
         catch (JsonException)

@@ -308,6 +308,7 @@ mod tests {
             role: role.into(),
             name: name.into(),
             parent: String::new(),
+            parent_window: false,
             app: "fixture".into(),
         }
     }

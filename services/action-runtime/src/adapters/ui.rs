@@ -1017,6 +1017,7 @@ impl UiAdapter {
         node_id: &str,
         current_path: &str,
         parent: &str,
+        parent_window: bool,
         depth: usize,
         out: &mut Vec<Value>,
     ) -> Result<(), String> {
@@ -1050,14 +1051,27 @@ impl UiAdapter {
                     "role": child.role,
                     "name": child.name,
                     "parent": parent,
+                    // The parent is a window's own name (its title).
+                    "parent_window": parent_window,
                 }));
             }
-            let below = if child.name.trim().is_empty() {
-                parent
+            let (below, below_window) = if child.name.trim().is_empty() {
+                (parent, parent_window)
             } else {
-                child.name.as_str()
+                (
+                    child.name.as_str(),
+                    super::desktop::is_window_role(&child.role),
+                )
             };
-            Box::pin(self.collect_controls(&child.id, &child_path, below, depth + 1, out)).await?;
+            Box::pin(self.collect_controls(
+                &child.id,
+                &child_path,
+                below,
+                below_window,
+                depth + 1,
+                out,
+            ))
+            .await?;
         }
         Ok(())
     }
@@ -1743,7 +1757,7 @@ impl UiAdapter {
                 };
                 let mut out = Vec::new();
                 if let Err(e) = self
-                    .collect_controls(&app_info.id, "", "", 1, &mut out)
+                    .collect_controls(&app_info.id, "", "", false, 1, &mut out)
                     .await
                 {
                     return (Err(e), base_risk);
@@ -3292,6 +3306,54 @@ mod tests {
         assert_eq!(res.output[1]["path"], "0/0/1");
         // The nearest named element a control sits in (the unnamed tab list is skipped).
         assert_eq!(res.output[1]["parent"], "Volume Control");
+        // That parent is the window's own name (its title).
+        assert_eq!(res.output[1]["parent_window"], true);
+    }
+
+    #[tokio::test]
+    async fn a_control_says_when_what_it_sits_in_is_a_window_s_name() {
+        let mut b = FakeUiBackend::new();
+        b.add_app("Mail", "root");
+        let node = |id, name, role, children| {
+            make_test_node(id, name, role, true, true, false, false, children)
+        };
+        b.add_node(node("root", "Mail", "Application", vec!["frame"]));
+        b.add_node(node(
+            "frame",
+            "Inbox - alice@example.com - Mail",
+            "Frame",
+            vec!["bar", "send"],
+        ));
+        b.add_node(node("bar", "Toolbar", "ToolBar", vec!["reply"]));
+        b.add_node(node("reply", "Reply", "Button", vec![]));
+        b.add_node(node("send", "Send", "Button", vec![]));
+        let adapter = UiAdapter::with_backend(Arc::new(b));
+        let res = adapter
+            .execute(ActionRequest::new(
+                "ui",
+                "controls",
+                json!({ "app": "Mail" }),
+            ))
+            .await;
+        assert!(res.success, "{:?}", res.error);
+        let by_name = |n: &str| {
+            res.output
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["name"] == n)
+                .unwrap()
+                .clone()
+        };
+        // In the toolbar: an ordinary container's name.
+        assert_eq!(by_name("Reply")["parent"], "Toolbar");
+        assert_eq!(by_name("Reply")["parent_window"], false);
+        // Straight in the window: the window's title.
+        assert_eq!(
+            by_name("Send")["parent"],
+            "Inbox - alice@example.com - Mail"
+        );
+        assert_eq!(by_name("Send")["parent_window"], true);
     }
 
     #[tokio::test]

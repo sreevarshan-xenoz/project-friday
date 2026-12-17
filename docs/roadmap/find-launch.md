@@ -151,9 +151,12 @@ below), then alphabetical, so the order never flickers.
   the rows that come back to the model the person already uses for that ask.
 - Window titles are content. In private mode a window row is the app only
   (no title); private mode already keeps the ask on a local model, so this is a
-  second lock. This covers `find` and `launch` only: the loop's other verbs
-  (`windows`, `active_window`, the front-window note) still show titles to the model
-  in private mode, as before this change (a follow-up). A terminal reads private mode
+  second lock. Since the private-window-titles change this is true everywhere, not for
+  `find` and `launch` only: the loop's `windows`, `active_window`, `focus_window` and
+  `close_window` give apps and ids and match no title, the front-window note, the
+  screen and point asks, the browser page's title and the selection's source line
+  leave titles out, and the action log does not write which window a step named. A
+  terminal reads private mode
   where the rest of FRIDAY does (environment, `friday.env` as `FRIDAY_PRIVATE=1`,
   `export FRIDAY_PRIVATE=true`, quoted or with a trailing comment, and the state file
   `FRIDAY_STATE_FILE` names, else `state.json`) and fails closed: a file that exists but
@@ -204,8 +207,7 @@ only an exact-name result. That search drops one-letter and filler words and ret
 most 8, so an app whose name is mostly such words (or one of many alike) can miss: a
 real fix needs host work (an exact-name lookup), which is a follow-up.
 
-Follow-ups: look-alike letters from other scripts; the other verbs (`windows`,
-`active_window`, the front-window note) still show titles in private mode; an exact-name
+Follow-ups: look-alike letters from other scripts; an exact-name
 lookup and a strict launch in the Windows host; names with `( ) & '` or non-ASCII letters
 as rows (needs the launcher to take them); `OnlyShowIn`/`NotShowIn`.
 

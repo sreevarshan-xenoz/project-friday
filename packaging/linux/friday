@@ -7101,6 +7101,48 @@ friday_dictations() { # [list | copy [n] | clear]
   esac
 }
 
+# Whether a friday.env line turns private mode on, as the daemon reads one:
+# FRIDAY_PRIVATE=1 or =true in any case, with `export`, quotes or a trailing
+# comment.
+friday_env_line_private() { # <line>
+  local line="$1" key v q
+  line="${line#"${line%%[![:space:]]*}"}"
+  [[ "$line" != "export "* ]] || line="${line#export }"
+  line="${line#"${line%%[![:space:]]*}"}"
+  [[ "$line" == *=* ]] || return 1
+  key="${line%%=*}"; key="${key#"${key%%[![:space:]]*}"}"; key="${key%"${key##*[![:space:]]}"}"
+  [ "$key" = FRIDAY_PRIVATE ] || return 1
+  v="${line#*=}"; v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+  q="${v:0:1}"
+  if [ "$q" = '"' ] || [ "$q" = "'" ]; then v="${v:1}"; v="${v%%"$q"*}"; else v="${v%%#*}"; v="${v%"${v##*[![:space:]]}"}"; fi
+  v="${v,,}"
+  [ "$v" = 1 ] || [ "$v" = true ]
+}
+
+# Whether private mode is on: FRIDAY_PRIVATE, friday.env or the daemon's state
+# file. Fails closed: a friday.env or state file that exists but can't be read
+# (or a state flag that isn't false) counts as private.
+friday_private_mode() {
+  case "${FRIDAY_PRIVATE:-}" in 1) return 0 ;; esac
+  [ "${FRIDAY_PRIVATE,,}" != true ] || return 0
+  local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env" line
+  local state="${FRIDAY_STATE_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/friday/state.json}"
+  if [ -e "$env_file" ]; then
+    [ -r "$env_file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+      ! friday_env_line_private "$line" || return 0
+    done <"$env_file" || return 0
+  fi
+  [ -e "$state" ] || return 1
+  # As the daemon reads it: no flag, null or false is not private, anything
+  # else is ("false" as a string too), and a file that isn't JSON (or is
+  # empty) is private; JSON that isn't an object has no flag, so it isn't.
+  local verdict
+  verdict=$(jq -r 'if type == "object" then ((.private == null) or (.private == false) | not) else false end' "$state" 2>/dev/null) || return 0
+  [ "$verdict" = false ] && return 1
+  return 0
+}
+
 friday_private_window() { # [window JSON, else the one in front now]
   command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
   local win="${1:-}" hay pat own="${XDG_CONFIG_HOME:-$HOME/.config}/friday/private-windows" drop never
@@ -7354,6 +7396,8 @@ friday_app_context() {
   cls=$(jq -r '.class // empty' <<<"$win" 2>/dev/null) || return 0
   [ -n "$cls" ] || return 0
   title=$(jq -r '.title // empty' <<<"$win" 2>/dev/null | tr -d '"\n' | cut -c1-120)
+  # In private mode a window is its app only: no title is told.
+  ! friday_private_mode || title=""
   if [ -n "$title" ]; then
     printf 'The text came from the app "%s" (window title: "%s").' "$cls" "$title"
   else
@@ -11300,7 +11344,7 @@ case "${1:-}" in
     elif [ -n "$context" ]; then
       request=$(printf '%s\n\nUse this text as context:\n"""\n%s\n"""' "$goal" "$context")
       [ -z "${app_context:-}" ] || request="$request"$'\n'"$app_context"
-    elif ! $use_screen && { [ -s "${XDG_STATE_HOME:-$HOME/.local/state}/friday/recall.jsonl" ] \
+    elif ! $use_screen && ! friday_private_mode && { [ -s "${XDG_STATE_HOME:-$HOME/.local/state}/friday/recall.jsonl" ] \
           || compgen -G "${XDG_STATE_HOME:-$HOME/.local/state}/friday/recall/*.jsonl" >/dev/null; } && [ -z "$local_answer" ] \
         && systemctl --user is-active --quiet friday-recall.service 2>/dev/null \
         && [[ "${goal,,}" =~ ^(what\ was\ (that|the|it)|what\ did\ i\ (just\ )?(see|read)|where\ did\ i\ (see|read)|earlier|i\ (just\ )?saw)[[:space:][:punct:]] ]] \
@@ -11342,6 +11386,8 @@ case "${1:-}" in
       # plain characters only, no quotes or line breaks.
       fw_class=$(jq -r '.class // empty' <<<"$front_win" 2>/dev/null | tr -cd 'A-Za-z0-9._-' | cut -c1-60 || true)
       fw_title=$(jq -r '.title // empty' <<<"$front_win" 2>/dev/null | tr -d '"\n\r' | tr -d '[:cntrl:]' | cut -c1-120 || true)
+      # In private mode a window is its app only: no title is told.
+      ! friday_private_mode || fw_title=""
       if [ -n "$fw_class" ] && [ -z "$(friday_private_window "$front_win")" ]; then
         request=$(printf '%s\n\n[window in front when asked]\n"this window" is %s (title: "%s"), even if another is in front now.' "$request" "$fw_class" "$fw_title")
       fi
@@ -11857,7 +11903,8 @@ $offer"
     if $use_screen && [ -z "${region:-}" ] && ! $use_picture && [[ "$(friday_app_class)" =~ firefox|chromium|chrome|brave|librewolf|zen|vivaldi|edge ]] \
         && tab=$(timeout 8 friday-ctl browser tab 2>/dev/null) && [ -n "$(jq -r '.text // empty' <<<"$tab" 2>/dev/null)" ] \
         && friday_tab_in_front "$tab"; then
-      request=$(jq -r --arg q "$goal" '"\($q)\n\n[page]\nThe page in front (read from the browser when asked):\nTitle: \(.title)\nAddress: \(.url)\n" + (if (.selection // "") != "" then "Selected: \(.selection)\n" else "" end) + "Text:\n\"\"\"\n\(.text)\n\"\"\""' <<<"$tab")
+      priv_page=false; ! friday_private_mode || priv_page=true
+      request=$(jq -r --arg q "$goal" --argjson private "$priv_page" '"\($q)\n\n[page]\nThe page in front (read from the browser when asked):\n" + (if $private then "" else "Title: \(.title)\n" end) + "Address: \(.url)\n" + (if (.selection // "") != "" then "Selected: \(.selection)\n" else "" end) + "Text:\n\"\"\"\n\(.text)\n\"\"\""' <<<"$tab")
       use_screen=false
     fi
     if $use_screen; then

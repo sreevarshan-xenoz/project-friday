@@ -119,25 +119,14 @@ pub fn file(state_dir: &Path) -> PathBuf {
     state_dir.join(FILE_NAME)
 }
 
-/// Whether private mode is active from env, `state.json`, or `friday.env`.
+/// Whether private mode is active from env, `state.json`, or `friday.env`
+/// (failing closed: a file that exists but can't be read counts as private).
 pub fn is_private_mode(state_dir: &Path) -> bool {
-    if std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
-        return true;
-    }
-    let state_path = state_dir.join("state.json");
-    if std::fs::read_to_string(&state_path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| v["private"].as_bool())
-        .unwrap_or(false)
-    {
-        return true;
-    }
-    let env_file = crate::features::config_dir().join("friday.env");
-    std::fs::read_to_string(env_file).is_ok_and(|t| {
-        t.lines()
-            .any(|l| matches!(l.trim(), "FRIDAY_PRIVATE=1" | "FRIDAY_PRIVATE=true"))
-    })
+    crate::find_launch::private_now(
+        false,
+        Some(&state_dir.join("state.json")),
+        &crate::features::config_dir(),
+    )
 }
 
 /// Whether quiet mode or the interruption budget says to stay quiet right now
@@ -1623,5 +1612,18 @@ mod tests {
         assert!(!file(&state).exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn private_mode_fails_closed_on_a_state_file_it_cannot_read() {
+        let d = tmp("privclosed");
+        assert!(!is_private_mode(&d), "no state file: not private");
+        std::fs::write(d.join("state.json"), r#"{"private": false}"#).unwrap();
+        assert!(!is_private_mode(&d));
+        std::fs::write(d.join("state.json"), r#"{"private": true}"#).unwrap();
+        assert!(is_private_mode(&d));
+        std::fs::write(d.join("state.json"), "{not json").unwrap();
+        assert!(is_private_mode(&d), "an unreadable state is private");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

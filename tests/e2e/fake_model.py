@@ -17,6 +17,9 @@ LLAMACPP_BASE_URL=http://127.0.0.1:<port>/v1). It answers deterministically:
     windows), and then says it is done,
   - a desktop control request holding "findlaunch-e2e" (tests/e2e/find-launch.sh)
     gets `find`, then `launch` with the key it was given (or a wrong key),
+  - a desktop control request holding "privtitles-e2e" (tests/e2e/private-titles.sh)
+    gets `windows`, `active_window`, a focus by a part of a window title, a focus
+    by the app, then "done",
   - a desktop control request holding "stale-e2e" (the stale-plan guard's test)
     gets a click on Save in the fixture window, then "done"; with
     FAKE_MODEL_HOLD=<file> the click is answered only while that file exists,
@@ -91,6 +94,24 @@ def find_launch_reply(prompt: str, request: str) -> str:
     return step("launch", key=key.group(1)) if key else '{"done": "Nothing found."}'
 
 
+def private_titles_reply(prompt: str) -> str:
+    """The private-titles e2e (tests/e2e/private-titles.sh): list the windows,
+    ask for the one in front, try to focus a window by a part of its title,
+    then focus it by its app."""
+    steps = prompt.split("Steps so far:", 1)[1]
+    done = len(re.findall(r"^\d+\. ", steps, re.M))
+    script = [
+        ("windows", {}),
+        ("active_window", {}),
+        ("focus_window", {"target": "Statement"}),
+        ("focus_window", {"target": "firefox"}),
+    ]
+    if done < len(script):
+        action, params = script[done]
+        return json.dumps({"action": action, "params": params})
+    return '{"done": "Finished."}'
+
+
 def reply_for(prompt: str, images: list[str] | None = None) -> str:
     """The model's reply: no evidence for the investigation; for the answer
     step, an echo of the user's request (the line after "Request:"), so a test
@@ -110,6 +131,8 @@ def reply_for(prompt: str, images: list[str] | None = None) -> str:
         request = prompt.split("The person's request:", 1)[1].splitlines()[0].lower()
         if "findlaunch-e2e" in request:
             return find_launch_reply(prompt, request)
+        if "privtitles-e2e" in request:
+            return private_titles_reply(prompt)
         if "stale-e2e" in request:
             # The stale-plan guard's e2e (tests/e2e/fixture-linux.sh): click Save
             # in the fixture, but only once the test lets the first answer go.

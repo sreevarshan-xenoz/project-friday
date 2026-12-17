@@ -75,6 +75,9 @@ fn world(file: &str) -> World {
         std::fs::create_dir_all(&base).unwrap();
         std::env::set_var("HOME", &base);
         std::env::set_var("XDG_CONFIG_HOME", base.join("config"));
+        // Windows keeps its config and state in these: the same folders (never the person's own).
+        std::env::set_var("APPDATA", base.join("config"));
+        std::env::set_var("LOCALAPPDATA", base.join("state"));
         std::env::set_var("XDG_STATE_HOME", base.join("state"));
         std::env::set_var("XDG_RUNTIME_DIR", &base);
         std::env::remove_var("FRIDAY_AUTONOMY");
