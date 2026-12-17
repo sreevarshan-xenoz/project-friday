@@ -2275,7 +2275,9 @@ friday_doctor() {
   if ! $quick; then
     echo
     echo "A real ask (its answer pill shows in the shell for a moment)"
-    if ! (exec 3<>"/dev/tcp/$host/$port") 2>/dev/null; then
+    if $panicked && ! $svc_active; then
+      ok "skipped: panic is on, so no ask is sent (friday panic off)"
+    elif ! (exec 3<>"/dev/tcp/$host/$port") 2>/dev/null; then
       warn "skipped: the daemon isn't listening" "fix the daemon above first"
     else
       local out err outcome served secs

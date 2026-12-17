@@ -4194,8 +4194,13 @@ done
 if grep -qE '^(CPUWeight|IOWeight|MemoryHigh|OOMScoreAdjust|Nice)=' "$U"; then fail "the daemon unit limits its own children (asks, speech, agents run in its group)"; else pass "the daemon unit leaves its foreground children unthrottled"; fi
 out=$(PATH="$PB:$PATH" bash "$F" ask "hello" 2>&1) && fail "an ask went ahead while stopped" || contains "an ask says FRIDAY is stopped" "$out" "panic switch"
 # L-12: while stopped on purpose, doctor says so and does not call it a failure (no "restart the daemon").
-out=$(STUB_INACTIVE=1 PATH="$PB:$PATH" bash "$F" doctor --quick 2>&1 || true)
+rc=0; out=$(env -u HYPRLAND_INSTANCE_SIGNATURE STUB_INACTIVE=1 PATH="$PB:$PATH" bash "$F" doctor --quick 2>&1) || rc=$?
 contains "doctor says panic is on" "$out" "panic is on (friday panic off"
+[ "$rc" -eq 0 ] && pass "and doctor exits 0 while panic is on" || fail "doctor exited $rc while panic is on: $(grep '✗' <<<"$out" | head -n 3)"
+if sed -n '/^Daemon/,/^$/p' <<<"$out" | grep -q '✗'; then fail "a failure mark under Daemon while panic is on"; else pass "and no failure mark under Daemon"; fi
+out_full=$(env -u HYPRLAND_INSTANCE_SIGNATURE STUB_INACTIVE=1 PATH="$PB:$PATH" bash "$F" doctor 2>&1 || true)
+if [[ "$out_full" == *"fix the daemon above first"* ]]; then fail "full doctor says to fix the daemon while panic is on"; else pass "full doctor does not ask to fix the daemon while panic is on"; fi
+contains "and says the real ask was skipped because panic is on" "$out_full" "skipped: panic is on"
 if [[ "$out" == *"state.json reports: stopped"* || "$out" == *"nothing listening"* || "$out" == *"friday daemon restart"* || "$out" == *"friday daemon start"* ]]; then fail "doctor called the panic stop a failure: $out"; else pass "and gives no restart advice while panic is on"; fi
 # The stopped card is one card: a second ask replaces it, and panic off replaces it with "back" (same id).
 : >"$LOG"; NOTIFY_ID=77 PATH="$PB:$PATH" bash "$F" ask "hello" >/dev/null 2>&1 || true
