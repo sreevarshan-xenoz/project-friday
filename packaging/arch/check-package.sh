@@ -83,6 +83,19 @@ if grep -qE '^usr/share/friday/pop/.*\.(png|jpe?g|webp)$' <<<"$files" && grep -E
   bad "FRIDAY Pop packages a picture it should not"
 else ok "FRIDAY Pop packages no picture (three small patterns only)"; fi
 
+# The install hooks: a removal stops the daemon and the shell and switches the units off, then
+# removes what FRIDAY OS's installer wrote that no package owns; an install restarts a left-over
+# daemon. (They run inside pacman; here the script in the package is only read.)
+hooks=$(bsdtar -xOf "$pkg" .INSTALL 2>/dev/null || true)
+for want in '^pre_remove\(\)' '^post_remove\(\)' 'systemctl --user stop' 'friday shell stop' \
+  'systemctl --global disable' 'default\.target\.wants/friday-linux-daemon\.service' \
+  '/etc/sysctl\.d/99-friday-sysctl\.conf' '/etc/sysctl\.d/90-friday-file-watchers\.conf' \
+  '/etc/ssh/sshd_config\.d/10-friday\.conf' '/usr/share/plymouth/themes/friday' '/usr/share/friday/dots-hyprland' \
+  'reset-failed friday-linux-daemon'; do
+  grep -qE -- "$want" <<<"$hooks" && ok "install hook: $want" || bad "the install script lacks $want"
+done
+bash -n <(printf '%s\n' "$hooks") && ok "the install script parses" || bad "the install script does not parse"
+
 if command -v namcap >/dev/null; then
   echo "namcap"
   # Errors only; warnings (e.g. dependency hints) are informational.
@@ -111,6 +124,8 @@ else
 fi
 
 echo "daemon"
+# --version prints and exits: it must not start a daemon.
+[[ "$(timeout 5 friday-linux-daemon --version 2>&1)" == "friday-linux-daemon "* ]] && ok "friday-linux-daemon --version prints" || bad "friday-linux-daemon --version did not print and exit"
 # The daemon writes its state as it stops: wait for it before removing that.
 tmp=$(mktemp -d); trap 'kill "$dpid" 2>/dev/null && wait "$dpid" 2>/dev/null; rm -rf "$tmp"' EXIT
 export XDG_STATE_HOME="$tmp/state" HOME="$tmp" FRIDAY_LISTEN=127.0.0.1:0
