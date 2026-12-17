@@ -1410,6 +1410,11 @@ impl Tool for DesktopControlTool {
                 let exact = exact_action(verb, &params);
                 let preview = if verb == "close_window" && crate::features::on("action-check") {
                     Some(desktop_close_window_preview(&params))
+                } else if verb == "ui_click" {
+                    // The exact action carries the app's bus id; say it in words too.
+                    params["label"]
+                        .as_str()
+                        .map(|label| format!("Click \"{label}\"."))
                 } else {
                     None
                 };
@@ -2834,9 +2839,18 @@ mod tests {
             r#"Confirm to run: desktop ui_click {"app":"files","label":"Delete","path":"0/2"}"#
         );
         assert!(ui.ran().is_empty(), "nothing was pressed");
+        let pending = gate.lock().unwrap().pending.clone().unwrap();
         assert_eq!(
-            gate.lock().unwrap().pending.clone().unwrap().action,
+            pending.action,
             r#"desktop ui_click {"app":"files","label":"Delete","path":"0/2"}"#
+        );
+        assert!(
+            pending
+                .preview
+                .as_deref()
+                .is_some_and(|p| p.starts_with("Click \"Delete\".")),
+            "{:?}",
+            pending.preview
         );
     }
 

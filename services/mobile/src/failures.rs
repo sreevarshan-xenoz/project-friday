@@ -112,8 +112,9 @@ pub fn plain_model_error(raw: &str) -> String {
         "network is unreachable",
         "connection reset",
     ]) {
-        return "Couldn't reach your AI provider. Check your internet connection \
-                (or that your local model server is running)."
+        return "Couldn't reach your AI provider. If you are online, free providers may be \
+                resting or busy (wait a minute; `friday providers` shows which). Otherwise \
+                check your internet connection or that your local model server is running."
             .to_string();
     }
     let short: String = raw.chars().take(160).collect();
@@ -309,6 +310,8 @@ mod tests {
         let remote = "HTTP request failed: error sending request for url \
             (https://api.example.com/v1/chat/completions): dns error: failed to lookup address";
         assert!(plain_model_error(remote).starts_with("Couldn't reach your AI provider"));
+        // Online with every free provider resting looks the same: it says so.
+        assert!(plain_model_error(remote).contains("may be resting"));
         assert!(plain_model_error("request timed out: no answer for 15s")
             .contains("didn't answer in time"));
         assert!(plain_model_error("No eligible providers for this request.")

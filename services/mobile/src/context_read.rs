@@ -1486,7 +1486,12 @@ where
         if !go_ahead {
             return Err(show_me::NOT_OKAYED.into());
         }
-        let Some((class, title)) = self.window_in_front() else {
+        // No window has the keyboard (focus is on a panel or the answer card):
+        // the desktop answers with an empty window, which is not an app.
+        let Some((class, title)) = self
+            .window_in_front()
+            .filter(|(c, t)| !(c.is_empty() && t.is_empty()))
+        else {
             return Err(show_me::NO_WINDOW.into());
         };
         if crate::recall::private(&class, &title, &crate::recall::own_list()) {
@@ -4684,6 +4689,20 @@ mod tests {
                 .show_where("where's the master passphrase", OPEN)
                 .await,
             Err(show_me::PASSWORD.to_string())
+        );
+        assert!(model.prompts().is_empty());
+    }
+
+    #[tokio::test]
+    async fn with_no_window_in_front_it_says_so_not_that_the_tree_is_missing() {
+        let model = Scripted::says("never");
+        let controls = FakeControls::of(editor());
+        let reader = ScreenReader::new(collector_for("", ""), model.clone(), "fabric")
+            .with_controls(Arc::new(controls));
+        reader.consent();
+        assert_eq!(
+            reader.show_where("where is save", OPEN).await,
+            Err(show_me::NO_WINDOW.to_string())
         );
         assert!(model.prompts().is_empty());
     }
