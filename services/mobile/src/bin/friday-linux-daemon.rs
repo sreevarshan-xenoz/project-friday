@@ -98,8 +98,25 @@ fn render(state: &ShellState) -> serde_json::Value {
     friday_mobile::shell_state::render(state)
 }
 
+/// What `--version`, `-V`, `--help` or `-h` print: the daemon starts for nothing else.
+fn info_for(arg: Option<&str>) -> Option<String> {
+    match arg? {
+        "--version" | "-V" => Some(format!("friday-linux-daemon {}", env!("CARGO_PKG_VERSION"))),
+        "--help" | "-h" => Some(
+            "friday-linux-daemon: the FRIDAY background service (run by systemd as a user unit; \
+             friday daemon start|stop|restart|logs, friday doctor). It takes no options."
+                .to_string(),
+        ),
+        _ => None,
+    }
+}
+
 #[tokio::main]
 async fn main() {
+    if let Some(text) = info_for(std::env::args().nth(1).as_deref()) {
+        println!("{text}");
+        return;
+    }
     friday_core::init_telemetry();
     // Keys kept in the keyring (`friday secrets keychain`), before anything reads them.
     friday_mobile::secrets::resolve_env();
@@ -759,6 +776,21 @@ async fn wait_for_stop(flag: &Arc<AtomicBool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_and_help_print_and_nothing_else_does() {
+        assert!(info_for(Some("--version"))
+            .unwrap()
+            .starts_with("friday-linux-daemon "));
+        assert_eq!(info_for(Some("-V")), info_for(Some("--version")));
+        assert!(info_for(Some("--help"))
+            .unwrap()
+            .contains("takes no options"));
+        assert_eq!(info_for(Some("-h")), info_for(Some("--help")));
+        // No argument (how systemd runs it) and anything else: start as before.
+        assert_eq!(info_for(None), None);
+        assert_eq!(info_for(Some("--listen")), None);
+    }
 
     #[test]
     fn the_watchdog_reports_in_four_times_a_limit() {
