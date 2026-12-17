@@ -31,7 +31,7 @@ if (-not $Version) {
 $sha = (Get-FileHash -Algorithm SHA256 $Msi).Hash
 $dir = Join-Path $OutDir ("p\ProjectFRIDAY\FRIDAY\$Version")
 New-Item -ItemType Directory -Force $dir | Out-Null
-$schema = '1.6.0'
+$schema = '1.28.0'
 
 @"
 # yaml-language-server: `$schema=https://aka.ms/winget-manifest.version.$schema.schema.json
@@ -75,7 +75,7 @@ PublisherUrl: https://github.com/sreevarshan-xenoz/project-friday
 PackageName: FRIDAY
 PackageUrl: https://github.com/sreevarshan-xenoz/project-friday
 License: AGPL-3.0-only
-LicenseUrl: https://github.com/sreevarshan-xenoz/project-friday/blob/dev/LICENSE
+LicenseUrl: https://github.com/sreevarshan-xenoz/project-friday/blob/v$Version/LICENSE
 ShortDescription: Press a key, ask about what's on screen or selected, get an answer.
 Description: |-
   FRIDAY is a desktop assistant. Press Win+Y to ask anything, Win+Alt+Y to ask about the
