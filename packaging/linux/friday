@@ -2269,7 +2269,7 @@ friday_doctor() {
   # (skipped with --quick, or when the daemon isn't listening).
   if ! $quick; then
     echo
-    echo "A real ask"
+    echo "A real ask (its answer pill shows in the shell for a moment)"
     if ! (exec 3<>"/dev/tcp/$host/$port") 2>/dev/null; then
       warn "skipped: the daemon isn't listening" "fix the daemon above first"
     else

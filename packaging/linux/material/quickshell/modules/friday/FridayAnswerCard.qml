@@ -355,7 +355,7 @@ PanelWindow {
       StyledText {
         Layout.fillWidth: true
         visible: win.answering
-        text: card.followUpOpen ? "Enter asks · Esc closes" : "Esc closes"
+        text: card.followUpOpen ? "Enter asks · Esc closes" : "Click, then Esc closes"
         color: win.fgMuted
         font.pixelSize: Appearance.font.pixelSize.smallest
       }

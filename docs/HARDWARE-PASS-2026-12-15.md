@@ -52,7 +52,8 @@ radio, second monitor, sleep, Bluetooth, GPU.
       the window in front.
 - [ ] Super+Shift+Y (voice typing, **(audio)**): hold, say "hello world",
       let go in a text field: the words are typed there, nothing is asked.
-- [ ] The answer pill closes with Esc; Copy and Ask again work.
+- [ ] The answer pill closes with Esc after one click on the card (it never
+      takes the keyboard from your app by itself); Copy and Ask again work.
 - [ ] Super+Y, then type a word with your input method on (Japanese, Hindi or
       Tamil, whichever you have): the ask box takes the composed text and the
       answer is about it (IME was never tested).

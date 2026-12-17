@@ -56,7 +56,7 @@ the pill shows ribbons of light that flow like a voice (slow while listening, qu
 - **Follow up** asks about that answer; **Ask again** repeats the question the
   same way; **Try another model** asks a different model to answer with more care.
 - **That was wrong** keeps a note of how it was asked and answered (no text) and offers **Try a better model** (`friday feature wrong-retry-button off` turns that follow-up button off).
-- **Full answer** opens it in a terminal. Esc or a quiet minute puts it away.
+- **Full answer** opens it in a terminal. Esc (after one click on the card: the pill never takes the keyboard from the app you are typing in, so Esc reaches it only once you have clicked it) or a quiet minute puts it away.
 - In the aperture bar the top capsule also types the answer's first sentence in once, slanted, and fades it after a few seconds (never in private mode or for a private answer, secrets masked); click it for the full answer. `friday feature reply-line off` turns it off.
 
 Questions asked within 15 minutes of each other are one conversation: FRIDAY
