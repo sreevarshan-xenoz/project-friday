@@ -511,6 +511,9 @@ cat >>/mnt/etc/pacman.conf <<'PACMAN'
 SigLevel = Required DatabaseRequired
 Server = https://github.com/sreevarshan-xenoz/project-friday/releases/download/pacman
 PACMAN
+# Fetch the repos' databases now, while the installer is online: until the first -Sy every
+# pacman command warns that the friday database does not exist. A miss changes nothing.
+arch-chroot /mnt timeout 120 pacman -Sy --noconfirm >/dev/null 2>&1 || true
 mkdir -p /mnt/usr/bin
 ln -sf friday /mnt/usr/bin/friday-os
 
