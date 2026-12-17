@@ -195,6 +195,13 @@ FRIDAY itself sends nothing.
   removal contacts no mirror and is not blocked.
 - **Your voice**: audio is turned into text on this computer.
 - **The words, in the log**: `friday sent` records counts, kinds and hosts only.
+- **A typed question goes as typed.** What a public free tier gets is the
+  question exactly as typed, including anything you type or paste into it
+  yourself; a `[docs]` block written by hand is your own words, not FRIDAY's.
+  Only the `friday` command marks an ask as typed, and never for a selection,
+  the clipboard, a page, the screen, memory or spoken text. The daemon
+  re-checks the shape of the one block the command may add (public
+  documentation) and closes the gate on anything else.
 - **Bug reports**: `friday report` writes a redacted file (home folder, login
   name and computer name masked) that you read and share yourself.
 - **Telemetry**: none found. A search of the Rust, C#, QML and shell sources for

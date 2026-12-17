@@ -5589,6 +5589,15 @@ fn may_use_public_tiers_in(
 
 /// The headers of the excerpts the `friday` command adds: public text only.
 const PUBLIC_DOC_HEADERS: [&str; 4] = ["[Arch wiki: ", "[FRIDAY guide: ", "[tldr: ", "[man "];
+/// A whole header line: one bracket pair, opening with a public kind.
+fn is_public_doc_header(line: &str) -> bool {
+    PUBLIC_DOC_HEADERS.iter().any(|h| line.starts_with(h))
+        && line
+            .strip_prefix('[')
+            .and_then(|l| l.strip_suffix(']'))
+            .is_some_and(|inner| !inner.contains(['[', ']']))
+}
+
 /// What never belongs in a block that may go to a public tier.
 const PRIVATE_BLOCK_MARKS: [&str; 8] = [
     "[File:",
@@ -5633,8 +5642,7 @@ fn without_public_docs(goal: &str) -> Option<String> {
             if *l == "\"\"\"" {
                 return false;
             }
-            !l.starts_with('[')
-                || (PUBLIC_DOC_HEADERS.iter().any(|h| l.starts_with(h)) && l.ends_with(']'))
+            !l.starts_with('[') || is_public_doc_header(l)
         });
     (framed && public).then(|| words.to_string())
 }

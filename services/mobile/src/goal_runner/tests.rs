@@ -431,6 +431,10 @@ fn public_docs_added_to_a_typed_question_keep_the_gate_open_and_nothing_else_doe
         // a header that is not a public one, or not a whole header line
         docs_block(q, "[Arch wiki: Pacman]\nx\n[Unit]\nDescription=x"),
         docs_block(q, "[Arch wiki: Pacman] and then some\nx"),
+        docs_block(q, "[Arch wiki: Pacman] [changes]\nx"),
+        docs_block(q, "[Arch wiki: Pacman]\nx\n\n[man ls] [workspace]\ny"),
+        docs_block(q, "[man ls]]\nx"),
+        docs_block(q, "[Arch wiki: a [b]\nx"),
         docs_block(q, "[Wiki: Pacman]\nx"),
         // text before the first header
         docs_block(q, "plain text first\n[Arch wiki: Pacman]\nx"),
