@@ -126,24 +126,34 @@ internal sealed class TrayContext : ApplicationContext
         else
             _daemon.Start();
 
-        if (_askForAdmin        if (_askForAdministrator && !Elevation.Enabled())
+        if (_askForAdministrator && !Elevation.Enabled())
             AskForAdministrator();
-        else if (HotkeyChords.Taken(EnvFile.Load(install.Paths.EnvFile), _hotkeys.Labels) is { Count: > 0 } taken
-            && AppSettings.FeatureOn(EnvFile.Load(install.Paths.EnvFile), HotkeyChords.Feature))
-        {
-            // Click the balloon: Settings opens on Shortcuts, where a new key can be picked.
-            void Open(object? s, EventArgs e) { _icon.BalloonTipClicked -= Open; OpenSettings("Shortcuts"); }
-            _icon.BalloonTipClicked += Open;
-            Notify("FRIDAY", HotkeyChords.TakenMessage(taken[0].Wanted) + " (click here).", ToolTipIcon.Warning);
-        }
-        else if (!_hotkeys.Labels.ContainsKey(AskKind.Plain))
-            Notify("FRIDAY", "Another program owns FRIDAY's hotkeys. Click the tray icon to ask.", ToolTipIcon.Warning);
-        else if (Welcome.Pending(install.Paths))
-            ShowWelcome();
         else
-            Notify("FRIDAY is running", $"Press {_hotkeys.Labels[AskKind.Plain]} to ask anything.", ToolTipIcon.Info);
+        {
+            var taken = AppSettings.FeatureOn(EnvFile.Load(install.Paths.EnvFile), HotkeyChords.Feature)
+                ? HotkeyChords.Taken(EnvFile.Load(install.Paths.EnvFile), _hotkeys.Labels) : [];
+            var (notice, welcome) = Welcome.AtStart(taken.Count > 0, _hotkeys.Labels.ContainsKey(AskKind.Plain), Welcome.Pending(install.Paths));
+            switch (notice)
+            {
+                case Welcome.Notice.KeyTaken:
+                    // Click the balloon: Settings opens on Shortcuts, where a new key can be picked.
+                    void Open(object? s, EventArgs e) { _icon.BalloonTipClicked -= Open; OpenSettings("Shortcuts"); }
+                    _icon.BalloonTipClicked += Open;
+                    Notify("FRIDAY", HotkeyChords.TakenMessage(taken[0].Wanted) + " (click here).", ToolTipIcon.Warning);
+                    break;
+                case Welcome.Notice.NoHotkeys:
+                    Notify("FRIDAY", "Another program owns FRIDAY's hotkeys. Click the tray icon to ask.", ToolTipIcon.Warning);
+                    break;
+                case Welcome.Notice.Running:
+                    Notify("FRIDAY is running", $"Press {_hotkeys.Labels[AskKind.Plain]} to ask anything.", ToolTipIcon.Info);
+                    break;
+            }
+            // Even with a key taken: the welcome shows the key that is in use.
+            if (welcome)
+                ShowWelcome();
+        }
 
-ateAsync();
+        _ = TellAboutUpdateAsync();
         if (!_stoppedByPanic)
             _ = CheckUpdateAsync(stateBefore);
     }
