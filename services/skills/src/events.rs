@@ -74,6 +74,26 @@ impl SkillEventSink for LoggingSink {
             SkillEvent::Error { skill_id, error } => {
                 tracing::warn!(skill_id, error, "skill.error");
             }
+            // The goal is the person's words: it is never logged.
+            SkillEvent::Activated { skill_id, goal } => {
+                tracing::info!(
+                    skill_id,
+                    goal_chars = goal.chars().count(),
+                    "skill.activated"
+                );
+            }
+            SkillEvent::Compounded {
+                skill_id,
+                goal,
+                evidence_ids,
+            } => {
+                tracing::info!(
+                    skill_id,
+                    goal_chars = goal.chars().count(),
+                    evidence = evidence_ids.len(),
+                    "skill.compounded"
+                );
+            }
             _ => tracing::info!(?event, "skill lifecycle"),
         }
     }

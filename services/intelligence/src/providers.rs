@@ -7288,6 +7288,7 @@ impl InferenceFabric {
                         provider.name(),
                         e
                     );
+                    note_if_tools_only(provider.name(), &model.id, &e);
                     {
                         let mut guard = self.health_scores.lock().unwrap();
                         if let Some(score) = guard.get_mut(provider.name()) {
