@@ -2685,6 +2685,86 @@ async fn unconfirmed_terminal_goal_publishes_goal_failed_with_needs_confirmation
     assert_eq!(terminal.payload["error"], "Confirm to run: git status");
 }
 
+/// "Delete the folder X" reaches the delete ask (it used to end in "no plan
+/// executed") and, until a yes, nothing is deleted.
+#[tokio::test]
+async fn deleting_a_folder_asks_and_deletes_nothing_without_a_yes() {
+    let dir = std::env::temp_dir().join(format!("friday-del-ask-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("keep.txt"), "mine").unwrap();
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let runner = GoalRunner::new(bus.clone());
+    runner.start();
+
+    let goal = format!("delete the folder {}", dir.display());
+    let (_started, terminal) = drive_goal_event(&bus, &mut rx, json!({ "goal": goal })).await;
+
+    assert_eq!(terminal.kind, "goal.failed");
+    let nc = &terminal.payload["needs_confirmation"];
+    assert_eq!(nc["tool"], "terminal", "{:?}", terminal.payload);
+    assert!(
+        nc["action"]
+            .as_str()
+            .unwrap_or("")
+            .contains("friday-del-ask"),
+        "the card shows the exact action: {nc}"
+    );
+    #[cfg(unix)]
+    assert_eq!(nc["stop"]["kind"], "delete", "{nc}");
+    assert!(
+        dir.join("keep.txt").is_file(),
+        "nothing is deleted before a yes"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn deleting_without_a_full_path_says_what_to_say_and_deletes_nothing() {
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let runner = GoalRunner::new(bus.clone());
+    runner.start();
+
+    let (_started, terminal) = drive_goal_event(
+        &bus,
+        &mut rx,
+        json!({ "goal": "delete the file named a.txt in my notes folder" }),
+    )
+    .await;
+
+    assert_eq!(terminal.kind, "goal.failed");
+    let error = terminal.payload["error"].as_str().unwrap_or("");
+    assert!(error.contains("full path"), "{error}");
+    assert!(terminal.payload["needs_confirmation"].is_null());
+}
+
+#[test]
+fn delete_command_names_one_existing_path_and_refuses_the_rest() {
+    let dir = std::env::temp_dir().join(format!("friday-del-cmd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shown = dir.display().to_string();
+    let cmd = delete_command(&format!("remove the directory {shown}.")).unwrap();
+    assert!(cmd.contains(&shown), "{cmd}");
+    assert!(delete_command(&format!("delete {shown} and {shown}"))
+        .unwrap_err()
+        .contains("one file or folder"));
+    assert!(delete_command("delete the folder old-stuff")
+        .unwrap_err()
+        .contains("full path"));
+    assert!(delete_command(&format!("delete {shown}/nope"))
+        .unwrap_err()
+        .contains("isn't there"));
+    #[cfg(unix)]
+    {
+        assert_eq!(cmd, format!("rm -r -- {shown}"));
+        assert!(delete_command("delete the folder /")
+            .unwrap_err()
+            .contains("won't delete"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn hard_stop_goal_includes_masked_structured_stop_in_needs_confirmation() {
     let bus = EventBus::new();

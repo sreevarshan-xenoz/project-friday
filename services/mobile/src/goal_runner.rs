@@ -741,11 +741,20 @@ impl Tool for TerminalCommandTool {
     }
 
     fn capabilities(&self) -> Vec<Capability> {
-        vec![Capability::ExecuteCommand]
+        vec![Capability::ExecuteCommand, Capability::DeleteFile]
     }
 
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
-        let exact = command_from_instruction(&action.instruction);
+        // "Delete the folder ~/x" becomes the delete command; it then goes
+        // through the same hard stop as any `rm`: it asks, whatever the level.
+        let exact = if action.capability == Capability::DeleteFile {
+            match delete_command(&action.instruction) {
+                Ok(cmd) => cmd,
+                Err(why) => return ToolResult::error(why),
+            }
+        } else {
+            command_from_instruction(&action.instruction)
+        };
         // With `private-blocks-installs` on, a package manager is not started
         // in private mode or after panic, and nothing is asked about it.
         if let Some(prog) = crate::autonomy::package_manager_started(&exact) {
@@ -1754,6 +1763,68 @@ pub(crate) fn command_from_instruction(instruction: &str) -> String {
         }
     }
     trimmed.to_string()
+}
+
+/// The shell command that deletes the one file or folder a "delete ..." goal
+/// names by its full path (`/…`, `~/…`, `C:\…`). A name without a path, the
+/// home folder, a drive root or something that isn't there is refused with
+/// what to say instead, so a guess never reaches the confirmation card.
+pub(crate) fn delete_command(instruction: &str) -> Result<String, String> {
+    let line = friday_goal_execution::planning::goal_segment(instruction);
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_default();
+    let mut paths = Vec::new();
+    for tok in line.split_whitespace() {
+        let t = tok
+            .trim_matches(|c: char| {
+                matches!(c, '"' | '\'' | '`' | '(' | ')' | ',' | ';' | '?' | '!')
+            })
+            .trim_end_matches('.');
+        if let Some(rest) = t.strip_prefix("~/") {
+            paths.push(std::path::Path::new(&home).join(rest));
+        } else if std::path::Path::new(t).is_absolute() {
+            paths.push(std::path::PathBuf::from(t));
+        }
+    }
+    let path = match paths.as_slice() {
+        [one] => one,
+        [] => {
+            return Err(
+                "Tell me the full path of what to delete (for example ~/old-folder), \
+                 and I will ask before I delete it."
+                    .into(),
+            )
+        }
+        _ => return Err("Name one file or folder at a time, with its full path.".into()),
+    };
+    let shown = path.display().to_string();
+    if path.parent().is_none() || (!home.is_empty() && shown.trim_end_matches(['/', '\\']) == home)
+    {
+        return Err("I won't delete a whole drive or your home folder.".into());
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Err(format!(
+            "{shown} isn't there, so there is nothing to delete."
+        ));
+    };
+    if shown.contains(['\'', '"', '\n']) {
+        return Err("I can't delete a path with a quote or a line break in it.".into());
+    }
+    Ok(if cfg!(windows) {
+        if meta.is_dir() {
+            format!("rmdir /s /q \"{shown}\"")
+        } else {
+            format!("del /f /q \"{shown}\"")
+        }
+    } else if shown
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_./@%+=:,-".contains(c))
+    {
+        format!("rm -r -- {shown}")
+    } else {
+        format!("rm -r -- '{shown}'")
+    })
 }
 
 /// The desktop application a `windows.open` goal names, resolved to an
@@ -3412,6 +3483,7 @@ impl GoalRunner {
             .with_tool(Capability::WriteFile)
             .with_tool(Capability::ListDirectory)
             .with_tool(Capability::ExecuteCommand)
+            .with_tool(Capability::DeleteFile)
             .with_tool(Capability::Custom("web.search".into()))
             .with_tool(Capability::Custom("web.fetch".into()))
             .with_tool(Capability::Custom("git.status".into()))
