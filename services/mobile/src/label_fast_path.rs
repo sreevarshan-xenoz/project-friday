@@ -373,6 +373,7 @@ mod tests {
             app_name: "FridayFixture".into(),
             title: "FRIDAY Fixture".into(),
             controls: crate::show_me_uia::controls_from(&reply).unwrap(),
+            pid: 0,
             windows: None,
         }
     }

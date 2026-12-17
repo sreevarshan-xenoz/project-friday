@@ -1610,7 +1610,8 @@ impl UiControl for AgentDesktopUi {
     }
 
     /// The listed app that is the window's process, else the one the source's name
-    /// picks (Windows names an app by its program, as the source does).
+    /// picks (Windows names an app by its program, as the source does). The click is
+    /// made by name, so a name two listed apps share is not an answer.
     async fn engine_app(&self, name: &str, pid: u32) -> Option<String> {
         let listed = self
             .run_cli_envelope(&["list-apps".to_string()], None)
@@ -1618,18 +1619,18 @@ impl UiControl for AgentDesktopUi {
             .ok()?;
         let apps = listed.get("data")?.get("apps")?.as_array()?;
         let name_of = |a: &Value| a.get("name").and_then(Value::as_str).map(str::to_string);
+        let names: Vec<String> = apps.iter().filter_map(name_of).collect();
         let own: Vec<String> = apps
             .iter()
             .filter(|a| pid != 0 && a.get("pid").and_then(Value::as_u64) == Some(u64::from(pid)))
             .filter_map(name_of)
             .collect();
-        match own.as_slice() {
-            [one] => return Some(one.clone()),
-            [] => {}
-            several => return several.iter().find(|n| *n == name).cloned(),
-        }
-        let names: Vec<String> = apps.iter().filter_map(name_of).collect();
-        pick_app(&names, name)
+        let found = match own.as_slice() {
+            [one] => Some(one.clone()),
+            [] => pick_app(&names, name),
+            several => several.iter().find(|n| *n == name).cloned(),
+        }?;
+        (names.iter().filter(|n| **n == found).count() == 1).then_some(found)
     }
 
     async fn resolve_click(&self, params: &Value) -> Result<(String, String), String> {
@@ -2366,6 +2367,9 @@ mod tests {
         let two = json!([{"name": "a", "pid": 5}, {"name": "b", "pid": 5}]);
         assert_eq!(ask(two.clone(), "b", 5).await.as_deref(), Some("b"));
         assert_eq!(ask(two, "c", 5).await, None);
+        // Two listed apps share the name, only one has the process: the click is by name, so no answer.
+        let twin = json!([{"name": "python3.14", "pid": 4242}, {"name": "python3.14", "pid": 9}]);
+        assert_eq!(ask(twin, "friday-fixture", 4242).await, None);
         let win = json!([{"name": "Notepad.exe"}]);
         assert_eq!(ask(win, "notepad", 0).await.as_deref(), Some("Notepad.exe"));
     }

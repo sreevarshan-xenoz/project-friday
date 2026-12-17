@@ -4183,6 +4183,8 @@ mod tests {
         /// By-name engine only: the one app name it knows (the program's), as
         /// agent-desktop lists "python3.14" for an app the toolkit calls "friday-fixture".
         known_app: Option<&'static str>,
+        /// The (name, pid) `engine_app` was asked about.
+        asked: Mutex<Vec<(String, u32)>>,
         ran: Mutex<Vec<(String, Value)>>,
     }
 
@@ -4192,6 +4194,7 @@ mod tests {
                 by_path,
                 items: items.to_vec(),
                 known_app: None,
+                asked: Mutex::new(Vec::new()),
                 ran: Mutex::new(Vec::new()),
             })
         }
@@ -4200,6 +4203,7 @@ mod tests {
                 by_path,
                 items: vec![("Save", "0/0", true)],
                 known_app: Some(app),
+                asked: Mutex::new(Vec::new()),
                 ran: Mutex::new(Vec::new()),
             })
         }
@@ -4256,7 +4260,8 @@ mod tests {
         fn is_dangerous(&self, _: &str) -> bool {
             false
         }
-        async fn engine_app(&self, name: &str, _pid: u32) -> Option<String> {
+        async fn engine_app(&self, name: &str, pid: u32) -> Option<String> {
+            self.asked.lock().unwrap().push((name.to_string(), pid));
             match self.known_app {
                 Some(known) => Some(known.to_string()),
                 None => Some(name.to_string()),
@@ -4368,7 +4373,9 @@ mod tests {
     async fn the_fast_step_names_the_app_as_the_engine_does() {
         // The source reads "friday-fixture"; the engine only knows "python3.14".
         let ui = EngineUi::knowing(false, "python3.14");
-        let screens = screens_of(vec![atspi_window(&[("Button", "Save")])]);
+        let mut window = atspi_window(&[("Button", "Save")]);
+        window.pid = 4242;
+        let screens = screens_of(vec![window]);
         let t = tool_on(Script::new(&[]), ui.clone(), screens);
         let r = run(&t, "click Save").await;
         assert!(r.success, "{:?}", r.error);
@@ -4376,6 +4383,11 @@ mod tests {
         let ran = ui.ran();
         assert_eq!(ran.len(), 1);
         assert_eq!(ran[0].1["app"], "python3.14");
+        // The step asked the engine about the snapshot's own name and process.
+        assert_eq!(
+            *ui.asked.lock().unwrap(),
+            vec![("friday-fixture".to_string(), 4242)]
+        );
     }
 
     #[tokio::test]
