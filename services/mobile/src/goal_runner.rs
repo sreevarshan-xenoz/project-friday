@@ -4678,6 +4678,7 @@ impl GoalRunner {
                     ledger_recall_for(&composed).is_some(),
                     &report,
                     web_response.as_ref(),
+                    self.private_mode,
                 ) {
                     friday_intelligence::open_public_tier_gate();
                 }
@@ -5503,6 +5504,7 @@ fn ledger_recall_for(request: &str) -> Option<String> {
         .flatten()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn should_open_public_tier_gate(
     opts: &AskOptions,
     goal: &str,
@@ -5511,9 +5513,10 @@ fn should_open_public_tier_gate(
     has_recall: bool,
     report: &ExecutiveReport,
     web_response: Option<&SearchResponse>,
+    private_mode: bool,
 ) -> bool {
     !has_recall
-        && may_use_public_tiers(opts, goal, composed, masked)
+        && may_use_public_tiers(opts, goal, composed, masked, private_mode)
         && answer_prompt(composed, report, web_response)
             == answer_prompt(composed, &ExecutiveReport::default(), None)
 }
@@ -5521,45 +5524,91 @@ fn should_open_public_tier_gate(
 /// Whether this ask may use the public free tiers the person turned on
 /// (LAI-6): only a question the host marked as typed, with nothing added to
 /// it here either (no earlier turns, memory, about-me line or timeline), no
-/// secret masked out of it, and private mode off. (The `free-tiers` and
-/// `free-tiers-everywhere` switches are the fabric's to check.)
-fn may_use_public_tiers(opts: &AskOptions, goal: &str, composed: &str, masked: usize) -> bool {
+/// secret masked out of it, and private mode off (the runner's own flag or
+/// `FRIDAY_PRIVATE`). (The `free-tiers` and `free-tiers-everywhere` switches
+/// are the fabric's to check.)
+fn may_use_public_tiers(
+    opts: &AskOptions,
+    goal: &str,
+    composed: &str,
+    masked: usize,
+    private_mode: bool,
+) -> bool {
+    let env_private =
+        std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    may_use_public_tiers_in(opts, goal, composed, masked, private_mode || env_private)
+}
+
+/// [`may_use_public_tiers`] with private mode already decided.
+fn may_use_public_tiers_in(
+    opts: &AskOptions,
+    goal: &str,
+    composed: &str,
+    masked: usize,
+    private: bool,
+) -> bool {
     let Some(words) = without_public_docs(goal) else {
         return false;
     };
     opts.typed
         && !opts.scheduled
         && masked == 0
+        && !private
         && composed == goal
         && !carries_quoted_text(goal)
         && !words.contains("\n\n[")
-        && !std::env::var("FRIDAY_PRIVATE")
-            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
+/// The headers of the excerpts the `friday` command adds: public text only.
+const PUBLIC_DOC_HEADERS: [&str; 4] = ["[Arch wiki: ", "[FRIDAY guide: ", "[tldr: ", "[man "];
+/// What never belongs in a block that may go to a public tier.
+const PRIVATE_BLOCK_MARKS: [&str; 8] = [
+    "[File:",
+    "[memory",
+    "[this computer",
+    "[app instructions",
+    "[window in front",
+    "[page",
+    "[recall",
+    "[earlier in this conversation",
+];
+
 /// A typed ask without the `[docs]` block the `friday` command adds when
-/// documentation on this computer fits the question: those excerpts are the
-/// Arch wiki, tldr and man pages and FRIDAY's own guide, public text, so they
-/// do not make the question private. `None` when the block holds anything
-/// else (an excerpt from the person's own files, or another block).
+/// documentation on this computer fits the question, or `None` when that
+/// block is anything but exactly what the command adds. The block must be the
+/// last thing in the ask: `[docs]`, its one-line intro, then `"""`, excerpts
+/// and a closing `"""`, where every line that starts with `[` is the header of
+/// an Arch wiki, FRIDAY guide, tldr or man excerpt (public text). An excerpt
+/// from the person's own files, any other block, a stray `"""` or text after
+/// the end closes the gate. Cost: a public excerpt with an INI-style `[Unit]`
+/// line closes it too.
 fn without_public_docs(goal: &str) -> Option<String> {
     let goal = goal.replace("\r\n", "\n");
-    let Some((words, docs)) = goal.split_once("\n\n[docs]\n") else {
+    let Some(at) = goal.find("\n\n[docs]\n") else {
         return Some(goal);
     };
-    let mut before = "";
-    for line in docs.lines() {
-        if line.starts_with('[')
-            && (before.is_empty() || before == "\"\"\"")
-            && !["[Arch wiki: ", "[FRIDAY guide: ", "[tldr: ", "[man "]
-                .iter()
-                .any(|p| line.starts_with(p))
-        {
-            return None;
-        }
-        before = line;
+    let (words, docs) = (&goal[..at], goal[at + 2..].trim_end());
+    if PRIVATE_BLOCK_MARKS.iter().any(|m| docs.contains(m)) {
+        return None;
     }
-    Some(words.to_string())
+    let lines: Vec<&str> = docs.lines().collect();
+    let [head, intro, open, body @ .., close] = lines.as_slice() else {
+        return None;
+    };
+    let framed = *head == "[docs]"
+        && intro.starts_with("These excerpts from documentation on this computer")
+        && !intro.starts_with('[')
+        && *open == "\"\"\""
+        && *close == "\"\"\"";
+    let public = body.first().is_some_and(|l| l.starts_with('['))
+        && body.iter().all(|l| {
+            if *l == "\"\"\"" {
+                return false;
+            }
+            !l.starts_with('[')
+                || (PUBLIC_DOC_HEADERS.iter().any(|h| l.starts_with(h)) && l.ends_with(']'))
+        });
+    (framed && public).then(|| words.to_string())
 }
 
 /// Whether this ask may hedge the first answer (switch `hedged-first-answer`):

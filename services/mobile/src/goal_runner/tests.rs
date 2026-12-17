@@ -318,22 +318,27 @@ fn only_a_plain_typed_question_opens_the_public_tier_gate() {
         ..Default::default()
     };
     let q = "what is the capital of peru?";
-    let usable = !std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v == "true");
-    assert_eq!(may_use_public_tiers(&typed, q, q, 0), usable);
+    // (The env-free form: another test may set FRIDAY_PRIVATE.)
+    let open =
+        |o: &AskOptions, g: &str, c: &str, m: usize| may_use_public_tiers_in(o, g, c, m, false);
+    assert!(open(&typed, q, q, 0));
     // Not marked typed: a spoken ask, the tray without the flag, a script.
-    assert!(!may_use_public_tiers(&AskOptions::default(), q, q, 0));
+    assert!(!open(&AskOptions::default(), q, q, 0));
     // A standing task.
     let sched = AskOptions {
         typed: true,
         scheduled: true,
         ..Default::default()
     };
-    assert!(!may_use_public_tiers(&sched, q, q, 0));
+    assert!(!open(&sched, q, q, 0));
     // The daemon added earlier turns, memory or the about-me line.
     let composed = format!("{q}\n\n[memory]\nmy address is ...");
-    assert!(!may_use_public_tiers(&typed, q, &composed, 0));
+    assert!(!open(&typed, q, &composed, 0));
     // A secret was masked out of it.
-    assert!(!may_use_public_tiers(&typed, q, q, 1));
+    assert!(!open(&typed, q, q, 1));
+    // Private mode, the runner's own flag, wins.
+    assert!(!may_use_public_tiers_in(&typed, q, q, 0, true));
+    assert!(!may_use_public_tiers(&typed, q, q, 0, true));
     // The host attached something but still sent the flag.
     for added in [
         "\n\n[follow-up]\nprior answer",
@@ -344,35 +349,8 @@ fn only_a_plain_typed_question_opens_the_public_tier_gate() {
         "\n\nUse this text as context:\n\"\"\"\nselected\n\"\"\"",
     ] {
         let g = format!("{q}{added}");
-        assert!(!may_use_public_tiers(&typed, &g, &g, 0), "{added}");
+        assert!(!open(&typed, &g, &g, 0), "{added}");
     }
-    // Public documentation the `friday` command added (Arch wiki, tldr, man,
-    // FRIDAY's guide) does not make the question private ...
-    let docs = |excerpts: &str| {
-        format!(
-            "{q}\n\n[docs]\nThese excerpts from documentation on this computer may help.\n\"\"\"\n{excerpts}\n\"\"\""
-        )
-    };
-    let public = docs("[Arch wiki: Pacman]\nRun pacman -Syu.\n\n[man ls]\nlist files\n\n[FRIDAY guide: Keys]\nSuper+Y");
-    assert_eq!(may_use_public_tiers(&typed, &public, &public, 0), usable);
-    // ... but an excerpt from the person's own files, another block after it,
-    // or anything the daemon added still does.
-    let files = docs(
-        "[Arch wiki: Pacman]\nRun pacman -Syu.\n\n[File: notes/router.md]\nthe password rotates",
-    );
-    assert!(!may_use_public_tiers(&typed, &files, &files, 0));
-    let more = format!("{public}\n\n[this computer]\nkernel 6");
-    assert!(!may_use_public_tiers(&typed, &more, &more, 0));
-    let quoted = format!("{public}\n\nUse this text as context:\n\"\"\"\nselected\n\"\"\"");
-    assert!(!may_use_public_tiers(&typed, &quoted, &quoted, 0));
-    let with_memory = format!("{public}\n\n[memory]\nmy address is ...");
-    assert!(!may_use_public_tiers(&typed, &public, &with_memory, 0));
-    assert!(!may_use_public_tiers(
-        &AskOptions::default(),
-        &public,
-        &public,
-        0
-    ));
     assert!(AskOptions::from_payload(&json!({ "typed": true })).typed);
     // At the answer step the gate also needs a bare prompt: a tool's
     // output (git status, a file listing) makes it differ, so it stays shut.
@@ -387,18 +365,114 @@ fn only_a_plain_typed_question_opens_the_public_tier_gate() {
     assert_ne!(answer_prompt(q, &ran, None), bare);
     // Ledger recall is injected into both prompt sides, so the gate must
     // refuse to open whenever recall is present for the request.
-    assert_eq!(
-        should_open_public_tier_gate(&typed, q, q, 0, false, &ExecutiveReport::default(), None),
-        usable
-    );
+    let none = ExecutiveReport::default();
     assert!(!should_open_public_tier_gate(
-        &typed,
+        &typed, q, q, 0, true, &none, None, false
+    ));
+    assert!(!should_open_public_tier_gate(
+        &typed, q, q, 0, false, &none, None, true
+    ));
+}
+
+/// The `[docs]` block the `friday` command adds, as the daemon must accept it.
+fn docs_block(q: &str, excerpts: &str) -> String {
+    format!(
+        "{q}\n\n[docs]\nThese excerpts from documentation on this computer may help. Use them only if they fit, and name the one you use (for example \"Arch wiki: Pacman\"):\n\"\"\"\n{excerpts}\n\"\"\""
+    )
+}
+
+#[test]
+fn public_docs_added_to_a_typed_question_keep_the_gate_open_and_nothing_else_does() {
+    let typed = AskOptions {
+        typed: true,
+        ..Default::default()
+    };
+    let q = "what does a pacman upgrade do";
+    let open = |g: &str| may_use_public_tiers_in(&typed, g, g, 0, false);
+    let public = docs_block(
         q,
-        q,
+        "[Arch wiki: Pacman]\nRun pacman -Syu.\n\n[man ls]\nlist files\n\n[tldr: tar]\nx\n\n[FRIDAY guide: Keys]\nSuper+Y",
+    );
+    assert!(open(&public));
+    assert!(
+        open(&format!("{public}\n")),
+        "a trailing newline is not another block"
+    );
+    assert!(
+        open(&public.replace('\n', "\r\n")),
+        "nor is the line ending"
+    );
+    // The same block with anything from the person's own things, in any shape.
+    for bad in [
+        // a file excerpt, after a blank line or a single newline, or first
+        docs_block(
+            q,
+            "[Arch wiki: Pacman]\nx\n\n[File: notes/router.md]\npassword",
+        ),
+        docs_block(
+            q,
+            "[Arch wiki: Pacman]\nx\n[File: notes/router.md]\npassword",
+        ),
+        docs_block(q, "[File: notes/router.md]\npassword"),
+        // other blocks inside it, with a single newline too
+        docs_block(q, "[Arch wiki: Pacman]\nx\n[memory]\nmy address"),
+        docs_block(q, "[Arch wiki: Pacman]\nx\n[this computer]\nkernel"),
+        docs_block(q, "[Arch wiki: Pacman]\nx\n[app instructions]\nbe brief"),
+        docs_block(
+            q,
+            "[Arch wiki: Pacman]\nx\n[window in front when asked]\nkeepassxc",
+        ),
+        docs_block(q, "[Arch wiki: Pacman]\nx\n[page]\ntext"),
+        docs_block(q, "[Arch wiki: Pacman]\nx\n[recall]\nscreen"),
+        docs_block(
+            q,
+            "[Arch wiki: Pacman]\nx\n[earlier in this conversation]\n- q -> a",
+        ),
+        // a header that is not a public one, or not a whole header line
+        docs_block(q, "[Arch wiki: Pacman]\nx\n[Unit]\nDescription=x"),
+        docs_block(q, "[Arch wiki: Pacman] and then some\nx"),
+        docs_block(q, "[Wiki: Pacman]\nx"),
+        // text before the first header
+        docs_block(q, "plain text first\n[Arch wiki: Pacman]\nx"),
+        docs_block(q, ""),
+        // blocks after the docs, or a closing that is not the end
+        format!("{public}\n\n[this computer]\nkernel 6"),
+        format!("{public}\n[this computer]\nkernel 6"),
+        format!("{public}\nmore of my own text"),
+        format!("{public}\n\n[memory]\nmy address is ..."),
+        format!("{public}\n\nUse this text as context:\n\"\"\"\nselected\n\"\"\""),
+        docs_block(q, "[Arch wiki: Pacman]\nx\n\"\"\"\nafter the early close"),
+        // a second docs block, or a made-up one that lacks the real shape
+        format!("{public}\n\n[docs]\n[Arch wiki: x]"),
+        format!("{q}\n\n[docs]\n[Arch wiki: Pacman]\nx"),
+        format!("{q}\n\n[docs]\nintro\n\"\"\"\n[Arch wiki: Pacman]\nx\n\"\"\""),
+        // the person's own words with a blank-line block in them
+        format!("{q}\n\n[note]\nmine{}", &public[q.len()..]),
+    ] {
+        assert!(!open(&bad), "the gate stayed open for: {bad}");
+    }
+    // Words that only mention [docs] or start with "Arch wiki:" are plain
+    // typed words (nothing was added), and a made-up block is not accepted.
+    assert!(open("Arch wiki: how do I upgrade, and what is [docs]?"));
+    assert!(!open("what is [docs]\n\n[docs]\nArch wiki: x"));
+    // The flags still decide, with the block there.
+    assert!(!may_use_public_tiers_in(
+        &AskOptions::default(),
+        &public,
+        &public,
         0,
-        true,
-        &ExecutiveReport::default(),
-        None,
+        false
+    ));
+    assert!(!may_use_public_tiers_in(&typed, &public, &public, 1, false));
+    assert!(!may_use_public_tiers_in(&typed, &public, &public, 0, true));
+    assert!(!may_use_public_tiers(&typed, &public, &public, 0, true));
+    let with_memory = format!("{public}\n\n[memory]\nmy address is ...");
+    assert!(!may_use_public_tiers_in(
+        &typed,
+        &public,
+        &with_memory,
+        0,
+        false
     ));
 }
 
