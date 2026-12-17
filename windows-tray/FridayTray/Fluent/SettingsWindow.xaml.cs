@@ -2033,7 +2033,8 @@ internal sealed partial class SettingsWindow : FluentWindow
         var label = new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center };
         label.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeNav");
         content.Children.Add(label);
-        var b = new Button
+        // NamedButton: the icon glyph inside is a private-use character a screen reader reads as "?"; the name below is what is announced.
+        var b = new NamedButton
         {
             Content = content,
             Height = 36,
