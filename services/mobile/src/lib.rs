@@ -80,6 +80,7 @@ pub mod forge_guard;
 pub mod forge_run;
 pub mod forget;
 pub mod goal_runner;
+pub mod hard_switches;
 #[cfg(test)]
 mod hardstop_matrix;
 pub mod hear;

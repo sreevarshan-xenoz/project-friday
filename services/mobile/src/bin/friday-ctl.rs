@@ -1858,9 +1858,35 @@ async fn riff(args: &[String]) -> std::process::ExitCode {
     }
 }
 
+/// `friday-ctl help`: the commands people use most (there are many more).
+const HELP: &str = "friday-ctl: talk to FRIDAY's daemon from a terminal.
+
+  goal <words>             ask or give a task (--json, --web, --wait)
+  cancel                   cancel the goal in flight
+  where <words>            show where a control is on screen
+  check [--json|--pass]    is everything working (--pass: counts and versions for a hardware pass)
+  report                   versions, system and process counts for a bug report (no questions or answers)
+  panic [on|off|status|drill]  stop everything until off (drill: what it would stop)
+  private [on|off|status]  private mode (Windows; on Linux: friday private)
+  providers                how each AI provider is doing
+  say <words> | listen     speak, or listen
+  agents, memory, backup, undo-file, local-ai, system-info  more; see docs/USING.md
+  --version, help          this text";
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    match raw.first().map(String::as_str) {
+        Some("--version" | "-V" | "version") => {
+            println!("friday-ctl {}", env!("CARGO_PKG_VERSION"));
+            return std::process::ExitCode::SUCCESS;
+        }
+        Some("help" | "--help" | "-h") => {
+            println!("{HELP}");
+            return std::process::ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
     // `friday-ctl egress-note ...`: one line in `friday sent` for a download the
     // shell made (host, size, switch; never a name or content).
     if raw.first().map(String::as_str) == Some("egress-note") {
@@ -4148,14 +4174,26 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("check") {
         return run_check(&raw[1..]).await;
     }
+    if raw.first().map(String::as_str) == Some("report") {
+        print_pass();
+        return std::process::ExitCode::SUCCESS;
+    }
     if raw.first().map(String::as_str) == Some("panic") {
         return match raw.get(1).map(String::as_str) {
             Some("drill") => run_panic_drill(&raw[2..]).await,
+            Some(w @ ("on" | "off" | "status")) if cfg!(windows) => run_panic_switch(w).await,
+            _ if cfg!(windows) => {
+                eprintln!("usage: friday-ctl panic [on|off|status|drill [--json]]");
+                std::process::ExitCode::from(2)
+            }
             _ => {
-                eprintln!("usage: friday-ctl panic drill [--json]");
+                eprintln!("usage: friday-ctl panic drill [--json] (friday panic on|off|status stops and starts FRIDAY here)");
                 std::process::ExitCode::from(2)
             }
         };
+    }
+    if raw.first().map(String::as_str) == Some("private") {
+        return run_private_switch(raw.get(1).map(String::as_str).unwrap_or("status"));
     }
 
     // Resolve the daemon address + token, in precedence order: explicit CLI
@@ -4660,6 +4698,15 @@ fn agent_held(args: &[String]) -> std::process::ExitCode {
 /// (`remove` does that and leaves the switch alone). `on` says exactly what
 /// it will write, and where, before it writes anything, and needs a yes
 /// (`--yes`, or "y" on stdin).
+/// Where the agent-control switch is on this computer.
+fn agent_control_switch() -> &'static str {
+    if cfg!(windows) {
+        "Settings, Agents, Agent control"
+    } else {
+        "friday feature agent-control on"
+    }
+}
+
 fn agent_hooks(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::agent_hooks::*;
     let (Some(claude), Some(agy)) = (claude_settings(), agy_hooks()) else {
@@ -4682,7 +4729,7 @@ fn agent_hooks(args: &[String]) -> std::process::ExitCode {
             line("Claude Code", enabled() && installed_claude(&claude));
             line("agy", enabled() && installed_agy(&agy));
             line("opencode", enabled());
-            println!("Off until you turn it on: friday feature agent-control on (and off to remove FRIDAY's lines again)");
+            println!("Off until you turn it on: {} (and off to remove FRIDAY's lines again)", agent_control_switch());
             Ok(())
         }
         // The lines `friday doctor` shows, each "ok ..." or "warn ...".
@@ -4697,7 +4744,10 @@ fn agent_hooks(args: &[String]) -> std::process::ExitCode {
                     ("agy", installed_agy(&agy)),
                 ] {
                     if there {
-                        println!("warn old FRIDAY agent hook found in {name}; inert while agent-control is off; remove with `friday agents hooks remove`");
+                        println!(
+                            "warn old FRIDAY agent hook found in {name}; inert while agent-control is off; remove with `{}`",
+                            if cfg!(windows) { "friday-ctl agent-hooks remove" } else { "friday agents hooks remove" }
+                        );
                     }
                 }
             }
@@ -4714,7 +4764,7 @@ fn agent_hooks(args: &[String]) -> std::process::ExitCode {
             println!("  - {}: a PermissionRequest and a PreToolUse hook that run `{} agent-hook ...` (Claude Code)", claude.display(), ctl.display());
             println!("  - {}: a PreToolUse hook named \"friday\" that runs `{} agent-hook agy` (agy)", agy.display(), ctl.display());
             println!("  - opencode: nothing is written; FRIDAY follows its background service (the address and password come from its service.json, read only).");
-            println!("Everything else in those files stays as it is. `friday feature agent-control off` removes only FRIDAY's own lines again.");
+            println!("Everything else in those files stays as it is. Turning it off ({}) removes only FRIDAY's own lines again.", agent_control_switch());
             if !args.iter().any(|a| a == "--yes") {
                 use std::io::{IsTerminal, Write};
                 print!("Turn agent control on? [y/N] ");
@@ -7087,8 +7137,8 @@ fn free_models_train_cmd_in(
 /// state folder; `--pass` adds the counts and versions a hardware pass sends back.
 async fn run_check(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::check::{
-        all_ok, evaluate, format_json, format_pass, format_text, is_dir_writable, CheckInput,
-        RiffProbe, VoiceProbe,
+        all_ok, evaluate, format_json, format_text, is_dir_writable, CheckInput, RiffProbe,
+        VoiceProbe,
     };
 
     let mut json = false;
@@ -7206,6 +7256,20 @@ async fn run_check(args: &[String]) -> std::process::ExitCode {
         println!("{}", format_text(&items));
     }
     if pass {
+        print_pass();
+    }
+    if all_ok(&items) {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::from(1)
+    }
+}
+
+/// The hardware-pass section of `check --pass` (and all of `friday-ctl report`):
+/// versions, system and process counts, never a question, answer or name.
+fn print_pass() {
+    use friday_mobile::check::format_pass;
+    {
         let mut sys = sysinfo::System::new();
         sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
         // thread_kind() is Some for a Linux thread, which shares its process's memory.
@@ -7231,11 +7295,6 @@ async fn run_check(args: &[String]) -> std::process::ExitCode {
                 &programs,
             )
         );
-    }
-    if all_ok(&items) {
-        std::process::ExitCode::SUCCESS
-    } else {
-        std::process::ExitCode::from(1)
     }
 }
 
@@ -7401,6 +7460,100 @@ async fn probe_daemon(
         Ok(Ok((false, _))) => (false, Some("daemon refused system.info".to_string())),
         Ok(Err(_)) => (false, Some("daemon did not answer".to_string())),
         Err(_) => (false, Some("daemon timed out".to_string())),
+    }
+}
+
+/// `friday-ctl panic on|off|status` (Windows; the `friday` command does this on
+/// Linux): the marker everything checks, the goal in flight cancelled and any
+/// speech stopped. The tray stops the daemon while the marker is there and
+/// starts it again when it goes (the drill's "daemon: would stop").
+async fn run_panic_switch(which: &str) -> std::process::ExitCode {
+    use friday_mobile::hard_switches::{panic_end, panic_on, panic_start};
+    let state_path = resolved_state_path();
+    let state_dir = state_path.parent().unwrap_or(std::path::Path::new("."));
+    let said = match which {
+        "on" => {
+            // Best effort: the goal in flight, then the marker, then speech.
+            if let (Some(id), Some(addr), Some(token)) = (
+                read_current_goal_id(&state_path),
+                read_listen(&state_path),
+                read_token(&state_path),
+            ) {
+                let _ = exchange(
+                    &addr,
+                    friday_mobile::method::TASK_CANCEL,
+                    serde_json::json!({ "token": token, "task_id": id }),
+                    Duration::from_secs(5),
+                    false,
+                )
+                .await;
+            }
+            friday_mobile::speech::stop_running();
+            panic_start(state_dir, &friday_mobile::features::config_dir()).map(|_| {
+                "FRIDAY is stopped: agents, standing tasks, voice and reflexes, until: friday-ctl panic off (the tray stops the daemon within a couple of seconds)"
+            })
+        }
+        "off" => panic_end(state_dir).map(|was| {
+            if was {
+                "FRIDAY is back on (the tray starts the daemon again). Reflexes stay off until you turn them on."
+            } else {
+                "FRIDAY isn't stopped."
+            }
+        }),
+        _ => Ok(if panic_on(state_dir) {
+            "Stopped by the panic switch (turn back on: friday-ctl panic off)"
+        } else {
+            "Not stopped (stop everything: friday-ctl panic on)"
+        }),
+    };
+    match said {
+        Ok(text) => {
+            println!("{text}");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("friday-ctl: couldn't change the panic switch: {e}");
+            std::process::ExitCode::from(1)
+        }
+    }
+}
+
+/// `friday-ctl private on|off|status` (Windows; `friday private` does this on
+/// Linux, and sets up a local model too): the `FRIDAY_PRIVATE` line in
+/// `friday.env`, which the daemon, the tray and `friday` all read.
+fn run_private_switch(which: &str) -> std::process::ExitCode {
+    if !cfg!(windows) {
+        eprintln!(
+            "usage: friday private [status|on [model]|off] (friday-ctl private is for Windows)"
+        );
+        return std::process::ExitCode::from(2);
+    }
+    let config = friday_mobile::features::config_dir();
+    let state = resolved_state_path();
+    let on = || friday_mobile::find_launch::private_in(&state, &config.join("friday.env"));
+    let said = match which {
+        "on" | "off" => friday_mobile::hard_switches::set_private(&config, which == "on").map(|()| {
+            if which == "on" {
+                "Private mode is on: nothing leaves this PC to a hosted model. Restart FRIDAY (tray menu) so the daemon picks it up; the tray already follows it."
+            } else {
+                "Private mode is off. Restart FRIDAY (tray menu) so the daemon picks it up."
+            }
+        }),
+        "status" => Ok(if on() { "Private mode: on" } else { "Private mode: off" }),
+        _ => {
+            eprintln!("usage: friday-ctl private [status|on|off]");
+            return std::process::ExitCode::from(2);
+        }
+    };
+    match said {
+        Ok(text) => {
+            println!("{text}");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("friday-ctl: couldn't change private mode: {e}");
+            std::process::ExitCode::from(1)
+        }
     }
 }
 

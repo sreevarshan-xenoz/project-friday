@@ -356,6 +356,15 @@ public static class AppSettings
     public static bool PrivateModeOn(IReadOnlyDictionary<string, string> env) =>
         env.TryGetValue(Private, out var v) && (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>friday.env with private mode on (FRIDAY_PRIVATE=1) or off (the line removed); what `friday-ctl private on|off` writes too.</summary>
+    public static string WithPrivate(string existing, bool on)
+    {
+        // A hand-written `export FRIDAY_PRIVATE=true` goes too, or "off" would not be off.
+        var kept = string.Join('\n', existing.Split('\n').Where(l =>
+            !(l.Trim().StartsWith("export ", StringComparison.Ordinal) && l.Trim()[7..].Split('=', 2)[0].Trim() == Private)));
+        return EnvFile.WithSetting(kept, Private, on ? "1" : null);
+    }
+
     public static bool ExtensionAutoinstallOn(IReadOnlyDictionary<string, string> env) =>
         FeatureOn(env, "extension-autoinstall");
 

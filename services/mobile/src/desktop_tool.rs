@@ -483,16 +483,22 @@ impl DesktopControlTool {
         };
         let read = started.elapsed();
         let decision = crate::label_fast_path::decide(goal, &snapshot);
-        // Timings only: nothing the window or the ask says.
+        // Timings and counts only: nothing the window or the ask says. A miss says
+        // which kind (a word, or how many controls had the label), how many controls
+        // were read, and whether the window in front is FRIDAY's own (the ask box).
+        let outcome = match &decision {
+            crate::label_fast_path::Decision::Hit(_) => "one control".to_string(),
+            crate::label_fast_path::Decision::Miss(m) => {
+                format!("no single control ({m:?}), the model decides")
+            }
+        };
         tracing::info!(
-            "exact-label fast path: window read {} ms, match {} us, {}",
+            "exact-label fast path: window read {} ms, match {} us, {} controls read, own window {}, {}",
             read.as_millis(),
             (started.elapsed() - read).as_micros(),
-            if matches!(decision, crate::label_fast_path::Decision::Hit(_)) {
-                "one control"
-            } else {
-                "no single control, the model decides"
-            }
+            snapshot.controls.len(),
+            snapshot.app.to_lowercase().starts_with("friday"),
+            outcome
         );
         let crate::label_fast_path::Decision::Hit(hit) = decision else {
             return None;
