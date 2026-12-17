@@ -2,6 +2,13 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.32.0
+- A click you name exactly needs no AI: "click Export as PDF", "press Save", "toggle Dark mode" or "select Settings" is done on the spot when exactly one enabled control in the window in front has that name, even offline and in private mode. Anything unclear, with two matches, or sensitive (send, pay, delete, install...) still asks or goes to the model as before (`exact-label-fast-path`, on by default).
+- Opening apps and windows is smarter and safer: FRIDAY searches one list of what you can open (installed apps and open windows) and opens exactly that, never a guessed program name, and never offers shutdown, uninstall, lock or install entries (`find-launch`, on by default).
+- Private mode no longer shows any window title to an AI: only the app name, for the window list, the window in front, screen and point asks, error messages, the action log, conversation history and the Windows tray. Reading private mode now also fails closed when a settings file cannot be read.
+- Optional free AI: FreeAI (freeai.com) can be added as one more free tier with your own token (`friday setup-ai freeai`, then `friday free-tiers on freeai`). It is off by default, warns in red first, only ever gets questions you typed (never the screen, a selection, spoken text or anything in private mode) and never follows redirects.
+- Fixes: a question you spoke could be treated as typed and reach a public free AI tier; a retry of a stopped click could click the new window; a stopped step now ends with its own sentence instead of an AI answer; `ui click` on a path re-checks the control name before pressing it.
+- The winget manifests now use the current schema and a release-tagged licence link.
 ## 0.31.0
 - Coding agents are opt-in: FRIDAY does nothing about the Claude Code, agy and opencode sessions you start yourself until you turn on agent control (`friday feature agent-control on`, or Settings, Agents). It first says what it will write where and asks; turning it off removes only FRIDAY's own lines. An old FRIDAY hook left by an earlier version does nothing while it is off (`friday doctor` notes it, `friday agents hooks remove` clears it). Agents you ask FRIDAY to run work without it. The agent firewall is part of agent control.
 ## 0.30.1
