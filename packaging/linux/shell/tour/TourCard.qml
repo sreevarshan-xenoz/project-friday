@@ -15,7 +15,8 @@ PanelWindow {
 
   required property ShellScreen modelData
   screen: modelData
-  visible: Tour.active && Shell.focusedScreen() === modelData.name
+  // Not over an open drawer: it covered the bottom of the Control drawer.
+  visible: Tour.active && Shell.focusedScreen() === modelData.name && Shell.drawer === ""
 
   anchors { bottom: true }
   margins.bottom: Theme.barAtBottom ? Theme.barReach + Theme.gap * 3 : Theme.gap * 4

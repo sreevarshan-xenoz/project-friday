@@ -5813,6 +5813,24 @@ refuse "nor a word the command uses" bash "$F" shell pet add "$W/packs/status"
 contains "remove takes it out" "$(bash "$F" shell pet remove blob)" "Removed blob."
 contains "and the pet goes back to Cookie" "$(jq -r .pet "$HOME/.config/friday/shell.json")" "cookie"
 refuse "a removed pet can't be picked" bash "$F" shell pet blob
+# With the living pet on, a pick goes through the engine: a hatched pet comes out,
+# one that has not hatched is said plainly and the pick is not saved as if it worked.
+mkdir -p "$W/petctl"
+cat >"$W/petctl/friday-ctl" <<'STUB'
+#!/bin/bash
+if [[ "$1 $2" == "pet switch" ]]; then
+  if [[ "$3" == cookie ]]; then echo '{"ok":true,"active":"cookie"}'; else echo '{"ok":false,"active":"cookie"}'; fi
+fi
+STUB
+chmod +x "$W/petctl/friday-ctl"
+out=$(PATH="$W/petctl:$PATH" bash "$F" shell pet ferro 2>&1 </dev/null) && fail "a pet that has not hatched was picked" || contains "a pet that has not hatched says so" "$out" "ferro has not hatched yet, so FRIDAY keeps the pet it has"
+contains "and the pick is not saved" "$(jq -r '.pet // "none"' "$HOME/.config/friday/shell.json")" "cookie"
+contains "a hatched pet is picked through the engine" "$(PATH="$W/petctl:$PATH" bash "$F" shell pet cookie 2>&1 </dev/null)" "Pet: cookie."
+bash "$F" feature pet-life off >/dev/null 2>&1
+contains "with pet-life off the pick is saved for the plain pet" "$(PATH="$W/petctl:$PATH" bash "$F" shell pet ferro 2>&1 </dev/null)" "Pet: ferro."
+contains "and shell.json has it" "$(jq -r .pet "$HOME/.config/friday/shell.json")" "ferro"
+bash "$F" feature pet-life on >/dev/null 2>&1
+bash "$F" shell pet cookie >/dev/null 2>&1 || true
 unset FRIDAY_SHELL_DIR
 
 echo "doctor"

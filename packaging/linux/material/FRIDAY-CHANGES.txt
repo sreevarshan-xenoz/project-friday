@@ -447,7 +447,7 @@ Step 10: the pet stages a drop (pet-drop), and has a private pose
   friday-link/FridayFeatures.qml   reads pet-drop's flag file and the switch, as it does for pet-etiquette.
   modules/friday/FridayPet.qml   the drop area, `dropBlocked`, the card (anchored left of the pet, in the den's
                      slot of the input region, so ScreenCorners.qml needed no new line), and the private
-                     pose (pet-etiquette on, as in FRIDAY Shell): dimmed, eyes closed (the sheet's closed
+                     pose (private mode, with or without pet-etiquette, as in FRIDAY Shell): dimmed, eyes closed (the sheet's closed
                      frame), a small lock; no move, no bubble, no life event, no ask; a click does nothing.
   modules/friday/FridayPetWindow.qml   (the fallback window) takes keys only while the card is open.
   Not in this pet yet (FRIDAY Shell's has them): the living pet (baby, sleep, walks), the failure card and
@@ -488,7 +488,7 @@ Step 12: the pet's private menu and its progress pips and parcel (pet-progress)
   pet has both now, the same words and the same commands. All FRIDAY's own files (nothing vendored):
   friday-link/PetPrivateMenu.qml   new, the two lines (`friday private off`, `friday panic`), run by a click
                      and nothing else; no timer, no file read, no key route; shown only while the pet is in
-                     its private pose (pet-etiquette on, as in FRIDAY Shell) and not after panic.
+                     its private pose (private mode, as in FRIDAY Shell) and not after panic.
   friday-link/PetProgress.qml      new, the three pips from the phase the link's Friday singleton already
                      reads from state.json (thinking: observe, attend, investigate; working: plan, simulate,
                      execute; checking: verify, reflect, consolidate, learn), the tooltip, and the parcel

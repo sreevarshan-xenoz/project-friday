@@ -270,6 +270,34 @@ pub fn pass_program(process: &str) -> Option<&'static str> {
         .find(|p| *p == n || (n.len() == 15 && p.starts_with(n)))
 }
 
+/// One row per FRIDAY program from a process list of (name, is a thread of
+/// another process, resident bytes). On Linux the list holds every thread as
+/// well as every process and a thread shares its process's memory, so threads
+/// are left out: each process is counted, and its memory added, once.
+pub fn pass_rows(
+    procs: impl IntoIterator<Item = (String, bool, u64)>,
+) -> Vec<(&'static str, usize, u64)> {
+    let mut rows: Vec<(&'static str, usize, u64)> = Vec::new();
+    for (name, is_thread, bytes) in procs {
+        if is_thread {
+            continue;
+        }
+        let Some(program) = pass_program(&name) else {
+            continue;
+        };
+        let mb = bytes / 1_048_576;
+        match rows.iter_mut().find(|(n, _, _)| *n == program) {
+            Some(row) => {
+                row.1 += 1;
+                row.2 += mb;
+            }
+            None => rows.push((program, 1, mb)),
+        }
+    }
+    rows.sort();
+    rows
+}
+
 /// What `friday-ctl check --pass` adds after the check, to paste back from a
 /// real-hardware pass: counts, sizes and versions only. `hardware` is
 /// `local_ai::Hardware::lines()`; `programs` holds each program's name,
@@ -377,6 +405,33 @@ mod tests {
             assert!(items[5].ok && all_ok(&items));
             assert!(items[5].hint.contains(want), "{}", items[5].hint);
         }
+    }
+
+    #[test]
+    fn the_pass_rows_count_each_process_once_and_never_its_threads() {
+        // What Linux lists for one shell: the process and four threads that
+        // share its memory (about 860 MB), plus a daemon and one thread.
+        let mb = 1_048_576u64;
+        let rows = pass_rows([
+            ("quickshell".to_string(), false, 860 * mb),
+            ("quickshell".to_string(), true, 860 * mb),
+            ("quickshell".to_string(), true, 860 * mb),
+            ("QDBusConnection".to_string(), true, 860 * mb),
+            ("quickshell".to_string(), true, 860 * mb),
+            ("friday-linux-da".to_string(), false, 49 * mb),
+            ("friday-linux-da".to_string(), true, 49 * mb),
+            ("firefox".to_string(), false, 500 * mb),
+        ]);
+        assert_eq!(
+            rows,
+            vec![("friday-linux-daemon", 1, 49), ("quickshell", 1, 860)]
+        );
+        // Two real processes of one program are two rows' worth, summed.
+        let two = pass_rows([
+            ("friday-tray.exe".to_string(), false, 10 * mb),
+            ("friday-tray.exe".to_string(), false, 20 * mb),
+        ]);
+        assert_eq!(two, vec![("friday-tray", 2, 30)]);
     }
 
     #[test]
