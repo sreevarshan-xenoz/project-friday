@@ -222,7 +222,27 @@ earlier turns), switch on the guard: `friday feature free-tiers-everywhere off`
 `friday feature free-tiers off` stops using all of them. Excerpts from public
 documentation that FRIDAY adds to a typed question (the Arch wiki, man and tldr
 pages, FRIDAY's own guide) do not make it private; an excerpt from your own
-files does.
+files does. The check is strict and closes the gate when in doubt: the
+documentation block must be the last thing in the ask, in the exact shape the
+`friday` command adds it, and every line in it that starts with `[` must be the
+header of one of those four kinds of excerpt. So a public excerpt that happens
+to hold an INI-style `[Unit]` line closes the gate for that ask (it is then
+answered by your other models). Private mode, whether set by the switch or in
+the environment, always closes it.
+
+**Delete by its full path.** "Delete the folder ~/old-stuff" stops and asks,
+showing the exact command, and nothing is deleted before your yes. It takes only
+a sentence where one full path is the thing to delete: `delete`, `remove` or
+`erase`, optionally "the file/folder/directory" and "please"/"now", then the
+path (`/…`, `~/…` or `C:\…`; quote it if it has spaces). "Delete a.txt in /tmp",
+"delete the log files from ~/x" or two paths are refused, with a sentence asking
+for the one full path, because FRIDAY will not turn them into a delete of the
+folder. It also refuses a path with `.` or `..` in it, a wildcard, a quote or
+another special character, one that is not there, a drive or file system root,
+the system folders (`/etc`, `/usr`, `C:\Windows`, `C:\Users`, ...), your home
+folder and every folder above it (also when a link leads there). A link is
+removed alone, never what it points at. The refusal ends the ask; it is not
+retried.
 
 By default, FRIDAY only uses named `:free` models on Kilo and never sends asks
 to Kilo's `kilo-auto/free` router or unnamed stealth models. If you do not mind
