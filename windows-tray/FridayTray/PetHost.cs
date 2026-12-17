@@ -59,6 +59,7 @@ internal sealed class PetHost
     private int _persistMs;
     private readonly Action<PetDropBuilt, IntPtr> _dropAsk;
     private readonly Action _openLast;
+    private readonly Action _quit;
     private PetDropWindow? _dropCard;
     private PetAskWindow? _dropBox;
     private PetApprovalWindow? _approval;
@@ -94,8 +95,9 @@ internal sealed class PetHost
     /// <param name="dropAsk">Asks what a confirmed drop became, through the same path as the typed box (or says why it cannot).</param>
     /// <param name="openLast">Opens the last answer (the result parcel's click).</param>
     public PetHost(Install install, Action<AskKind, string?, IntPtr> ask, Func<AskKind, string?> key, Action<string, IntPtr> send, Action<int> press,
-        Action<PetDropBuilt, IntPtr> dropAsk, Action openLast)
+        Action<PetDropBuilt, IntPtr> dropAsk, Action openLast, Action quit)
     {
+        _quit = quit;
         _dropAsk = dropAsk;
         _openLast = openLast;
         _install = install;
@@ -277,7 +279,18 @@ internal sealed class PetHost
         if (_window is null)
         {
             Listen(true);
-            _window = new PetWindow(OnClick, OpenMenu, Moved, lively, species);
+            var made = new PetWindow(OnClick, OpenMenu, Moved, lively, species);
+            _window = made;
+            // Closed by anyone but this class (the installer asking FRIDAY to close before
+            // an upgrade or uninstall): FRIDAY quits too, instead of calling Show on a
+            // closed window every tick until it is killed.
+            made.Closed += (_, _) =>
+            {
+                if (!ReferenceEquals(_window, made))
+                    return;
+                _window = null;
+                _quit();
+            };
             _window.Pressed += Pressed;
             _window.MoveEnded += MoveEnded;
             _window.Released += () => EndHold(PetHoldEnd.Release);
@@ -1175,8 +1188,9 @@ internal sealed class PetHost
         _engineLine = null;
         _progress.Reset();
         _holding = _privPose = false;
-        _window.Close();
+        var closing = _window;
         _window = null;
+        closing.Close();
     }
 
     /// <summary>Where it was dragged: kept whole on its screen, and remembered.</summary>
