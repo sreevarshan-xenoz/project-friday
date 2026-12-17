@@ -13105,6 +13105,18 @@ In three to five short lines say what you would look at, what you might change (
           exit 0
         fi
         case " $pets off " in *" $2 "*) ;; *) echo "Usage: friday shell pet [${pets// /|}|off|status|add <folder>|remove <name>]" >&2; exit 2 ;; esac
+        # With the living pet on (pet-life, the default) the pet you see is the one
+        # the engine has out, and a pet only comes out once it has hatched: so a
+        # pick of one of FRIDAY's six goes through the engine, which also saves it
+        # in shell.json, and one that has not hatched says so and changes nothing.
+        if [[ " cookie ferro iris bolt kiri nox " == *" $2 "* ]] && friday_feature_on pet-life && command -v friday-ctl >/dev/null 2>&1; then
+          r=$(timeout 5 friday-ctl pet switch "$2" 2>/dev/null </dev/null || true)
+          if [ "$(jq -r '.ok // empty' <<<"$r" 2>/dev/null)" = true ]; then echo "Pet: $2."; exit 0; fi
+          if [ -n "$(jq -r '.active // empty' <<<"$r" 2>/dev/null || true)" ]; then
+            echo "$2 has not hatched yet, so FRIDAY keeps the pet it has (new pets come as eggs). To see any of the six now: friday feature pet-life off" >&2
+            exit 1
+          fi
+        fi
         mkdir -p "$(dirname "$conf")"; tmp=$(mktemp "$conf.XXXXXX")
         jq --arg v "$2" '.pet = $v' "$conf" >"$tmp" 2>/dev/null || jq -n --arg v "$2" '{pet: $v}' >"$tmp"
         mv -f "$tmp" "$conf"; echo "Pet: $2."

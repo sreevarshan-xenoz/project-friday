@@ -495,6 +495,13 @@ PanelWindow {
       onStreamFinished: { try { pet.applyLife(JSON.parse(text)); } catch (e) {} }
     }
   }
+  // The pick changed (`friday-ctl pet switch`, the den, `friday shell pet`: each
+  // saves it in shell.json, which the shell already watches): ask the engine
+  // now, so the pet on screen follows at once and not at the next half hour.
+  Connections {
+    target: Config
+    function onPetChanged() { pet.life(["wake"]); }
+  }
   // On start, then every half hour (it plays missing time forward only
   // after you were away; otherwise nothing changes).
   Timer {

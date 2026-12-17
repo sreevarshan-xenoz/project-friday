@@ -107,7 +107,12 @@ radio, second monitor, sleep, Bluetooth, GPU.
       appears and thinks while you ask
       something, cheers once on a good answer. Then try each of
       `friday shell pet ferro`, `iris`, `bolt`, `kiri`, `nox`: each draws
-      and changes without a restart.
+      and changes without a restart. With `pet-life` on (the default) only a
+      pet that has hatched can be picked (a new install has Cookie, and the
+      others come as eggs); for any other the command says so and nothing
+      changes. To see all six, `friday feature pet-life off` first.
+      `friday-ctl pet switch <name>` on a hatched one changes the pet on
+      screen at once.
 - [ ] `friday feature pet-living on` (Cookie): `friday shell ipc pet preview
       "dance"`, `"sleep"`, `"stretch"`: the moves play and stop; nothing
       moves at night until 23:00 (check once at night if you can).

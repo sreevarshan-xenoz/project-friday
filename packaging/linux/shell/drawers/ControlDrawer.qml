@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Bluetooth
+import Quickshell.Io
 import Quickshell.Services.Mpris
 import qs.common
 import qs.components
@@ -17,6 +18,8 @@ FocusScope {
   implicitWidth: 380
   implicitHeight: column.implicitHeight
 
+  // What `friday shell pet` said when the pick did not take (a pet that has not hatched).
+  property string petNote: ""
   readonly property var adapter: Bluetooth.defaultAdapter
   readonly property var player: Mpris.players.values.find(p => p.isPlaying) || Mpris.players.values[0] || null
 
@@ -221,9 +224,23 @@ FocusScope {
               text: modelData.charAt(0).toUpperCase() + modelData.slice(1)
               primary: Config.pet === modelData
               implicitHeight: 28
-              onClicked: Config.set("pet", modelData)
+              // Through the CLI: with the living pet on, only a pet that has
+              // hatched comes out, and it says so when this one has not.
+              onClicked: { root.petNote = ""; petCmd.command = ["friday", "shell", "pet", modelData]; petCmd.running = true; }
             }
           }
+        }
+        Label {
+          Layout.fillWidth: true
+          visible: root.petNote !== ""
+          text: root.petNote
+          wrapMode: Text.Wrap
+          font.pixelSize: Theme.fontS
+          color: Theme.faint
+        }
+        Process {
+          id: petCmd
+          stderr: StdioCollector { onStreamFinished: root.petNote = text.trim() }
         }
         // The bar's switches: lit when on, a click flips one.
         Label { Layout.topMargin: 4; text: "Bar"; font.pixelSize: Theme.fontS; color: Theme.faint }

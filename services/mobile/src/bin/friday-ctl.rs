@@ -5324,6 +5324,47 @@ fn dirs_config_pet() -> Option<String> {
         .map(|p| friday_mobile::pet_life::canon(p).to_string())
 }
 
+/// Write `"pet": <species>` into shell.json, keeping every other key. Nothing
+/// is written when the file is not valid JSON (the CLI's own `jq` writes would
+/// not touch it either) or on Windows, where the pick is Settings'.
+fn set_pet_in(conf: &std::path::Path, species: &str) {
+    let mut v: serde_json::Value = match std::fs::read_to_string(conf) {
+        Ok(t) => match serde_json::from_str(&t) {
+            Ok(v) => v,
+            Err(_) => return,
+        },
+        Err(_) => serde_json::json!({}),
+    };
+    let Some(obj) = v.as_object_mut() else {
+        return;
+    };
+    if obj.get("pet").and_then(|p| p.as_str()) == Some(species) {
+        return;
+    }
+    obj.insert("pet".into(), species.into());
+    if let Some(dir) = conf.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = conf.with_extension("json.tmp");
+    let body = serde_json::to_string_pretty(&v).unwrap_or_default() + "\n";
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(&tmp, conf);
+    }
+}
+
+fn set_config_pet(species: &str) {
+    if cfg!(windows) {
+        return;
+    }
+    let Some(base) = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config")))
+    else {
+        return;
+    };
+    set_pet_in(&base.join("friday/shell.json"), species);
+}
+
 fn pet(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::pet_life as life;
     if !friday_mobile::features::on("pet-life") {
@@ -5384,6 +5425,13 @@ fn pet(args: &[String]) -> std::process::ExitCode {
             .get(1)
             .is_some_and(|s| life::switch(&mut family, s, now));
         let _ = life::save_family(&dir, &family);
+        // The shell watches shell.json, so this is also how a running shell
+        // notices at once, and how the Control drawer shows the pet it has.
+        if ok {
+            if let Some(s) = args.get(1) {
+                set_config_pet(s);
+            }
+        }
         println!("{{\"ok\":{ok},\"active\":\"{}\"}}", family.active);
         return std::process::ExitCode::SUCCESS;
     }
@@ -7523,6 +7571,39 @@ fn spending_cmd(args: &[String]) -> std::process::ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pet_switch_writes_the_pick_into_shell_json_and_keeps_the_rest() {
+        let d = std::env::temp_dir().join(format!("friday-petpick-{}", uuid::Uuid::new_v4()));
+        let conf = d.join("friday/shell.json");
+        // No file yet: it is made with just the pick.
+        super::set_pet_in(&conf, "ferro");
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&conf).unwrap()).unwrap();
+        assert_eq!(v, serde_json::json!({ "pet": "ferro" }));
+        // Other keys stay; the pick changes.
+        std::fs::write(&conf, r#"{"palette":"core","pet":"cookie","dock":true}"#).unwrap();
+        super::set_pet_in(&conf, "iris");
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&conf).unwrap()).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "palette": "core", "pet": "iris", "dock": true })
+        );
+        // The same pick again does not rewrite the file (a running shell reloads on every write).
+        let before = std::fs::metadata(&conf).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        super::set_pet_in(&conf, "iris");
+        assert_eq!(
+            std::fs::metadata(&conf).unwrap().modified().unwrap(),
+            before
+        );
+        // A file that is not JSON is left alone.
+        std::fs::write(&conf, "{ not json").unwrap();
+        super::set_pet_in(&conf, "nox");
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), "{ not json");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn where_takes_json_anywhere_and_the_rest_is_the_question() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
