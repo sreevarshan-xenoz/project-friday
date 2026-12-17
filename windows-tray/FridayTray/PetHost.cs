@@ -246,7 +246,7 @@ internal sealed class PetHost
         // The failure mark follows state.json's last goal (switch: pet-ring); the Linux pet's rules.
         var ring = PetRing.IsOn(env, File.Exists(PetRing.FlagFile(paths)));
         _fail.Update(new PetFailInput(ring, _state.Mode != "offline", _asking || _state.Mode == "working",
-            _state.Private || AppSettings.PrivateModeOn(env), _state.LastCompletedMs, _state.LastOutcome));
+            PrivateMode.On(_install.Paths), _state.LastCompletedMs, _state.LastOutcome));
         if (!ring)
             CloseCards(menu: false);
         // The charger and the network, as events, only while the pet is on and the switch is.
@@ -656,7 +656,7 @@ internal sealed class PetHost
         var screen = Native.NotificationState();
         return new PetSurroundings(
             DesktopPet.IsOn(env, File.Exists(DesktopPet.FlagFile(paths))),
-            state.Private || AppSettings.PrivateModeOn(env),
+            PrivateMode.On(paths),
             File.Exists(DesktopPet.PanicFile(paths)),
             DesktopPet.FullScreen(screen),
             _locked || DesktopPet.Locked(screen),
