@@ -2269,7 +2269,7 @@ friday_doctor() {
   # (skipped with --quick, or when the daemon isn't listening).
   if ! $quick; then
     echo
-    echo "A real ask"
+    echo "A real ask (its answer pill shows in the shell for a moment)"
     if ! (exec 3<>"/dev/tcp/$host/$port") 2>/dev/null; then
       warn "skipped: the daemon isn't listening" "fix the daemon above first"
     else
@@ -8611,7 +8611,7 @@ presence|FRIDAY knows coarsely what you are doing (the app in front, on a call, 
 input-while-away|Pointer clicks and key presses wait until you step away so FRIDAY never types or clicks while you are active
 etiquette|The desktop pet steps aside while an app reads a video stream (a screen share, a camera) and during do-not-disturb, and comes back without a word
 pet-eggs|The pet may gift you another egg after weeks of good care (off: you keep the pets you have)
-pet-etiquette|Off by default. The desktop pet steps further aside: it hides and stops all its timers while a window is full screen on its monitor (Hyprland) or a call app (Zoom, Teams, Discord, Slack, Signal, Telegram, Skype, Webex) listens on your microphone, and in private mode it shows a still, sleeping pose with a lock, refuses drops and asks nothing, and writes nothing to its journal (its menu offers only Private off and Panic)
+pet-etiquette|Off by default. The desktop pet steps further aside: it hides and stops all its timers while a window is full screen on its monitor (Hyprland) or a call app (Zoom, Teams, Discord, Slack, Signal, Telegram, Skype, Webex) listens on your microphone. (In private mode the pet always shows a still, sleeping pose with a lock, refuses drops, asks nothing, writes nothing to its journal and offers only Private off and Panic, with this switch on or off.)
 pet-approvals|Off by default. While FRIDAY waits for your OK on an action, the desktop pet stops and holds a small envelope; a click on it opens a card with the exact action as FRIDAY gave it (nothing summed up), what kind of action it is (Spend, Send as you, Delete or overwrite, Install or sudo, or Asks first) and one button, Deny, which says no (Esc or a click away closes the card and decides nothing). The pet cannot approve: Run is still the notification's button, your phone or a typed yes, and the pet offers no voice answer and no always-allow. The card closes by itself when the question is answered elsewhere, runs out, or you turn on private mode or panic
 pet-living|Off by default, Cookie only. The desktop pet grows up and lives: it starts as a baby and becomes the teen it is today once its bond and a finished project say so (a few days of use); it sleeps at night (23:00 to 07:00), when you are away, or when tired, and stretches when it wakes; it learns to play with a spark, then to stretch, then to dance as the bond grows, and wears a small red scarf at a high bond; now and then (a capped few an hour) it plays or dances, and about every half hour or less often it walks a short way along the bottom of its window and sits. It never walks while FRIDAY works, under the pointer, in full screen or in private mode, and with reduced motion it only shows still frames (it never reads your content)
 pet-drop|Off by default. What you drop on the desktop pet (a file or several, text, or a web link) is not read or sent: the pet shows a small card with exactly what it caught (the file names, the first 80 characters of the text, or the link's host and path) and the things it can do with it (Summarise, Explain, Ask…, and What is this? for a file); only a click on one of those asks FRIDAY, through the same command you would type. Cancel, Esc or a click away drops it. Private mode, the panic switch and a full-screen window refuse a drop. With it off, a file dropped on the pet is asked about at once, as before
@@ -13105,6 +13105,18 @@ In three to five short lines say what you would look at, what you might change (
           exit 0
         fi
         case " $pets off " in *" $2 "*) ;; *) echo "Usage: friday shell pet [${pets// /|}|off|status|add <folder>|remove <name>]" >&2; exit 2 ;; esac
+        # With the living pet on (pet-life, the default) the pet you see is the one
+        # the engine has out, and a pet only comes out once it has hatched: so a
+        # pick of one of FRIDAY's six goes through the engine, which also saves it
+        # in shell.json, and one that has not hatched says so and changes nothing.
+        if [[ " cookie ferro iris bolt kiri nox " == *" $2 "* ]] && friday_feature_on pet-life && command -v friday-ctl >/dev/null 2>&1; then
+          r=$(timeout 5 friday-ctl pet switch "$2" 2>/dev/null </dev/null || true)
+          if [ "$(jq -r '.ok // empty' <<<"$r" 2>/dev/null)" = true ]; then echo "Pet: $2."; exit 0; fi
+          if [ -n "$(jq -r '.active // empty' <<<"$r" 2>/dev/null || true)" ]; then
+            echo "$2 has not hatched yet, so FRIDAY keeps the pet it has (new pets come as eggs). To see any of the six now: friday feature pet-life off" >&2
+            exit 1
+          fi
+        fi
         mkdir -p "$(dirname "$conf")"; tmp=$(mktemp "$conf.XXXXXX")
         jq --arg v "$2" '.pet = $v' "$conf" >"$tmp" 2>/dev/null || jq -n --arg v "$2" '{pet: $v}' >"$tmp"
         mv -f "$tmp" "$conf"; echo "Pet: $2."

@@ -52,7 +52,8 @@ radio, second monitor, sleep, Bluetooth, GPU.
       the window in front.
 - [ ] Super+Shift+Y (voice typing, **(audio)**): hold, say "hello world",
       let go in a text field: the words are typed there, nothing is asked.
-- [ ] The answer pill closes with Esc; Copy and Ask again work.
+- [ ] The answer pill closes with Esc after one click on the card (it never
+      takes the keyboard from your app by itself); Copy and Ask again work.
 - [ ] Super+Y, then type a word with your input method on (Japanese, Hindi or
       Tamil, whichever you have): the ask box takes the composed text and the
       answer is about it (IME was never tested).
@@ -95,14 +96,24 @@ radio, second monitor, sleep, Bluetooth, GPU.
       fonts and edges right. Note the display's size and scale
       (`friday report` records the scale).
 - [ ] Resource use after ten idle minutes: `friday-ctl check --pass` and
-      `friday report` list the shell's and the daemon's memory. The budget:
-      the daemon under 120 MB and 0.5% CPU at rest (tests/e2e/idle.sh); note
-      the shell's number.
+      `friday report` list the shell's and the daemon's memory, one line per
+      program ("quickshell: 1 process, 860 MB": the resident memory of the
+      process, counted once). The budget: the daemon under 120 MB and 0.5%
+      CPU at rest (tests/e2e/idle.sh). Note the shell's number, then run the
+      same command again after an hour of normal use and note that one too
+      (the VM, with no GPU, went from 600 MB at 5 minutes to 1,030 MB at 80;
+      send both numbers, the time between and whether the machine has a GPU,
+      so we can tell software-rendering buffers from a real leak).
 - [ ] `friday shell pet cookie` (or the Control drawer's pet row): the pet
       appears and thinks while you ask
       something, cheers once on a good answer. Then try each of
       `friday shell pet ferro`, `iris`, `bolt`, `kiri`, `nox`: each draws
-      and changes without a restart.
+      and changes without a restart. With `pet-life` on (the default) only a
+      pet that has hatched can be picked (a new install has Cookie, and the
+      others come as eggs); for any other the command says so and nothing
+      changes. To see all six, `friday feature pet-life off` first.
+      `friday-ctl pet switch <name>` on a hatched one changes the pet on
+      screen at once.
 - [ ] `friday feature pet-living on` (Cookie): `friday shell ipc pet preview
       "dance"`, `"sleep"`, `"stretch"`: the moves play and stop; nothing
       moves at night until 23:00 (check once at night if you can).

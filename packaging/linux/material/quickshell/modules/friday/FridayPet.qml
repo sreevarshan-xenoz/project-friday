@@ -39,8 +39,8 @@ import qs.modules.friday.link
 // the pet is asked about at once. With it on a drop (files, text or a web link) only stages:
 // nothing is read or sent, and the link's PetDropCard (the card, the same wording and the
 // same `friday ask` calls as FRIDAY Shell's) shows what it caught and waits for a click.
-// Private mode, panic and a pet that steps aside refuse a drop. Private mode (with
-// pet-etiquette on, as there) shows a still, dimmed pose with its eyes closed and a small
+// Private mode, panic and a pet that steps aside refuse a drop. Private mode (with or
+// without pet-etiquette, as in FRIDAY Shell) shows a still, dimmed pose with its eyes closed and a small
 // lock: no moves, no bubbles, no life events, no asks.
 // Approvals (switch: pet-approvals, opt-in), as in FRIDAY Shell's pet. While FRIDAY waits for your OK
 // on a hard stop (spending money, sending as you, deleting or overwriting, installing or sudo) the pet
@@ -51,7 +51,7 @@ import qs.modules.friday.link
 // pet that steps aside hide it. FRIDAY's own notification card for the same question (Run, Cancel) is
 // the first thing you see; the envelope is only a second way in, and answering in either one empties the
 // file, so the other goes. The notification is not changed.
-// Private menu (private mode with pet-etiquette on, as in FRIDAY Shell's pet): a click on the inert pet opens
+// Private menu (private mode, as in FRIDAY Shell's pet): a click on the inert pet opens
 // the link's PetPrivateMenu, two lines, Private off (`friday private off`) and Panic (`friday panic`); nothing runs
 // until a line is clicked. It is not shown after panic or while the pet steps aside.
 // Progress (switch: pet-progress, opt-in), as in FRIDAY Shell's pet: while a goal runs, the link's PetProgress shows
@@ -159,10 +159,10 @@ Item {
   // back) and while a fullscreen window is up. Hidden, it draws and ticks nothing.
   readonly property bool present: !Etiquette.hidden && !pet.fullscreen
   visible: pet.present
-  // Private mode (pet-etiquette on, as in FRIDAY Shell): a still, dimmed pose with its eyes
+  // Private mode (as in FRIDAY Shell, with or without pet-etiquette): a still, dimmed pose with its eyes
   // closed (the sheet's closed frame where it has one) and a small lock. It stops every move
   // and timer (they run only while calm), says nothing, writes no life event, asks nothing.
-  readonly property bool priv: FridayFeatures.petEtiquette && Friday.privateMode
+  readonly property bool priv: Friday.privateMode
   readonly property var closedFrame: ({ cookie: 20, ferro: 13, bolt: 8 })
   readonly property int stillFrame: pet.baby && (pet.asleep || pet.priv) ? living.babyClosed : pet.priv ? (pet.closedFrame[pet.species] || 0) : 0
   property bool refused: false
