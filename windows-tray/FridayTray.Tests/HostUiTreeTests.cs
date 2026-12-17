@@ -21,6 +21,7 @@ public class HostUiTreeTests
         public int Asked { get; private set; }
         public IEnumerable<IUiNode> Children() { Asked++; return _kids; }
         public bool Same(IUiNode other) => ReferenceEquals(this, other);
+        public bool ChildrenCut { get; init; }
 
         public Node Add(Node kid)
         {
@@ -57,6 +58,27 @@ public class HostUiTreeTests
         Assert.Equal(
             [("c1", "Button", "Save", "Main"), ("c2", "Button", "Open", "Main"), ("c3", "CheckBox", "Dark mode", "")],
             got.Controls.Select(c => (c.Id, c.Role, c.Name, c.Parent)));
+    }
+
+    [Fact]
+    public void AListThatTheAppsTreeGaveWayInIsCalledTruncatedAndUnsettledNotPresentedAsWhole()
+    {
+        // The VM pass: the first reads of a cold app returned 8 of 14 controls with no flag.
+        var w = Window();
+        var bar = w.Add(new Node { Role = "ToolBar", Name = "Main", Bounds = new(100, 50, 800, 40), ChildrenCut = true });
+        bar.Add(Btn("Save"));
+
+        var got = Walk(w);
+        Assert.Single(got.Controls);
+        Assert.True(got.Truncated);
+        Assert.True(got.Unsettled);
+
+        var whole = Window();
+        whole.Add(Btn("Save"));
+        var ok = Walk(whole);
+        Assert.False(ok.Truncated);
+        Assert.False(ok.Unsettled);
+        Assert.True(Serde.ToElement(UiReply.Controls("a", "t", whole.Bounds, got)).GetProperty("truncated").GetBoolean());
     }
 
     [Fact]
