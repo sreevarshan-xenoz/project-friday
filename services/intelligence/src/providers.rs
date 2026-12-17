@@ -4904,6 +4904,29 @@ pub fn empero_static_models() -> Vec<ModelInfo> {
         .collect()
 }
 
+/// Models a gateway refused with "requires a non-empty 'tools' array": they
+/// cannot answer chat, so they sit out for a day instead of failing every ask.
+static TOOLS_ONLY_MODELS: std::sync::LazyLock<Mutex<HashMap<String, Instant>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+const TOOLS_ONLY_REST: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+fn note_if_tools_only(provider: &str, model: &str, err: &str) {
+    if err.to_ascii_lowercase().contains("non-empty 'tools' array") {
+        TOOLS_ONLY_MODELS
+            .lock()
+            .unwrap()
+            .insert(format!("{provider}/{model}"), Instant::now());
+    }
+}
+
+fn is_resting_tools_only(provider: &str, model: &str) -> bool {
+    TOOLS_ONLY_MODELS
+        .lock()
+        .unwrap()
+        .get(&format!("{provider}/{model}"))
+        .is_some_and(|since| since.elapsed() < TOOLS_ONLY_REST)
+}
+
 /// Like [`kilo_free_models`], but when `allow_training` is true, allows
 /// `kilo-auto/free` (placed first) and `stealth/…` free models as well.
 pub fn kilo_free_models_for(catalog: &serde_json::Value, allow_training: bool) -> Vec<ModelInfo> {
@@ -5009,6 +5032,12 @@ pub fn kilo_free_models_for(catalog: &serde_json::Value, allow_training: bool) -
         .iter()
         .filter(|m| m.get("type").and_then(|v| v.as_str()).unwrap_or("chat") == "chat")
         .filter(|m| is_free(m))
+        .filter(|m| {
+            // Tool-call-only models answer plain chat with a 400.
+            !m.get("id")
+                .and_then(|v| v.as_str())
+                .is_some_and(|id| id.to_ascii_lowercase().contains("toolcall"))
+        })
         .collect();
     let mut out = Vec::new();
     if allow_training {
@@ -5945,6 +5974,7 @@ impl InferenceFabric {
             model.id,
             err
         );
+        note_if_tools_only(provider_name, &model.id, err);
 
         let (health_before, health_after) = {
             let mut guard = self.health_scores.lock().unwrap();
@@ -6035,6 +6065,7 @@ impl InferenceFabric {
         let candidates: Vec<_> = candidates
             .into_iter()
             .filter(|(m, _)| !is_training_class_model(&m.id) || free_training_choice().allowed())
+            .filter(|(m, p)| !is_resting_tools_only(p.name(), &m.id))
             .collect();
         if !fast_fail_chain_on() || candidates.is_empty() {
             return candidates;
@@ -7257,6 +7288,7 @@ impl InferenceFabric {
                         provider.name(),
                         e
                     );
+                    note_if_tools_only(provider.name(), &model.id, &e);
                     {
                         let mut guard = self.health_scores.lock().unwrap();
                         if let Some(score) = guard.get_mut(provider.name()) {
@@ -8649,6 +8681,95 @@ mod tests {
         assert_eq!(
             fabric.last_served(),
             Some(("opengateway".to_string(), "vend/beta:free".to_string()))
+        );
+    }
+
+    #[test]
+    fn kilo_catalog_leaves_out_tool_call_only_models() {
+        let mut catalog = kilo_catalog();
+        catalog["data"].as_array_mut().unwrap().insert(
+            0,
+            serde_json::json!({
+                "id": "scaledown/toolcall-fast:free",
+                "type": "chat",
+                "pricing": {"prompt": "0", "completion": "0"},
+                "architecture": {"input_modalities": ["text"]},
+                "context_length": 128000
+            }),
+        );
+        for allow_training in [false, true] {
+            let models = kilo_free_models_for(&catalog, allow_training);
+            assert!(!models.is_empty());
+            assert!(
+                models.iter().all(|m| !m.id.contains("toolcall")),
+                "a tool-call-only model is no chat candidate: {models:?}"
+            );
+        }
+    }
+
+    /// Answers chat, except a model whose id says toolcall: the gateway's 400.
+    struct ToolsOnlyGateway {
+        toolcall_calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Provider for ToolsOnlyGateway {
+        fn name(&self) -> &str {
+            "kilo"
+        }
+        async fn complete(
+            &self,
+            model_id: &str,
+            _prompt: &str,
+            _require_json: bool,
+        ) -> Result<String, String> {
+            if model_id.contains("toolcall") {
+                self.toolcall_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err("400 \"The toolcall model requires a non-empty 'tools' array\"".to_string())
+            } else {
+                Ok("chat answer".to_string())
+            }
+        }
+        async fn check_health(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn a_model_the_gateway_says_needs_tools_sits_out_the_day() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut fabric = InferenceFabric::new();
+        fabric.default_mode = RoutingMode::Free;
+        fabric.register_provider(Box::new(ToolsOnlyGateway {
+            toolcall_calls: calls.clone(),
+        }));
+        let model = |id: &str, latency_ms: u64| ModelInfo {
+            id: id.to_string(),
+            family: id.to_string(),
+            provider: "kilo".to_string(),
+            latency_ms,
+            reliability: 1.0,
+            capabilities: vec![],
+            max_context: 4096,
+            tier: None,
+        };
+        // The tool-call model ranks first, as it did on the VM.
+        fabric.register_model(model("scaledown/toolcall-demote-test:free", 1));
+        fabric.register_model(model("vend/chat-demote-test:free", 50));
+
+        // First ask: one wasted request, then the chat model answers.
+        assert_eq!(fabric.complete("hi").await.unwrap(), "chat answer");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // From then on it is never sent a chat ask again, so it cannot be the
+        // only candidate left either.
+        for _ in 0..3 {
+            assert_eq!(fabric.complete("hi again").await.unwrap(), "chat answer");
+        }
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the model that needs tools was tried again"
         );
     }
 

@@ -85,6 +85,17 @@ impl LlmInvestigationStrategy {
     }
 }
 
+/// What the log may say about a goal: its length and a short stable hash, never
+/// the text (the goal is the whole context-augmented prompt: earlier turns,
+/// memory, answers, doc excerpts).
+fn goal_tag(goal: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in goal.bytes() {
+        hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{} chars #{:08x}", goal.chars().count(), hash >> 32)
+}
+
 /// The result of turning a model response into a plan.
 enum ParseOutcome {
     Plan(InvestigationPlan),
@@ -99,7 +110,8 @@ impl InvestigationStrategy for LlmInvestigationStrategy {
             Ok(text) => text,
             Err(e) => {
                 tracing::warn!(
-                    "[Investigation Strategy] strategy=llm → heuristic / reason=model_error / goal=\"{goal}\" / error={e}"
+                    "[Investigation Strategy] strategy=llm → heuristic / reason=model_error / goal=({}) / error={e}",
+                    goal_tag(goal)
                 );
                 return self.fallback.investigate(goal).await;
             }
@@ -112,14 +124,16 @@ impl InvestigationStrategy for LlmInvestigationStrategy {
         ) {
             ParseOutcome::Plan(plan) => {
                 tracing::info!(
-                    "[Investigation Strategy] strategy=llm / requirements={} / goal=\"{goal}\"",
-                    plan.requirements.len()
+                    "[Investigation Strategy] strategy=llm / requirements={} / goal=({})",
+                    plan.requirements.len(),
+                    goal_tag(goal)
                 );
                 plan
             }
             ParseOutcome::Fallback(reason) => {
                 tracing::warn!(
-                    "[Investigation Strategy] strategy=llm → heuristic / reason={reason} / goal=\"{goal}\""
+                    "[Investigation Strategy] strategy=llm → heuristic / reason={reason} / goal=({})",
+                    goal_tag(goal)
                 );
                 self.fallback.investigate(goal).await
             }
@@ -315,6 +329,55 @@ mod tests {
         );
         assert_eq!(plan.requirements[0].confidence, 0.95);
         assert_eq!(plan.requirements[1].rationale, "repo status");
+    }
+
+    /// Collects what the subscriber writes, so a test can read the log.
+    #[derive(Clone, Default)]
+    struct LogBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
+        type Writer = LogBuf;
+        fn make_writer(&'a self) -> LogBuf {
+            self.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_log_never_holds_the_goal_text() {
+        let buf = LogBuf::default();
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(buf.clone())
+                .with_max_level(tracing::Level::INFO)
+                .finish(),
+        );
+        let goal = "[earlier] what is MARKER-7731 -> secret answer\nSearch the web for MARKER-7731";
+        for client in [
+            MockLlmClient::ok(r#"{"requirements":[]}"#),
+            MockLlmClient::ok("not json"),
+            MockLlmClient::err("provider unavailable"),
+        ] {
+            strategy(client).investigate(goal).await;
+        }
+        let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        assert!(log.contains("[Investigation Strategy]"), "logged: {log}");
+        assert!(log.contains("strategy=llm"), "strategy name: {log}");
+        assert!(log.contains("chars #"), "length and hash: {log}");
+        assert!(!log.contains("MARKER-7731"), "the goal text leaked: {log}");
+        assert!(
+            !log.contains("secret answer"),
+            "the goal text leaked: {log}"
+        );
     }
 
     #[tokio::test]

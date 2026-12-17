@@ -741,11 +741,27 @@ impl Tool for TerminalCommandTool {
     }
 
     fn capabilities(&self) -> Vec<Capability> {
-        vec![Capability::ExecuteCommand]
+        vec![Capability::ExecuteCommand, Capability::DeleteFile]
     }
 
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
-        let exact = command_from_instruction(&action.instruction);
+        // "Delete the folder ~/x" becomes the delete command; it then goes
+        // through the same hard stop as any `rm`: it asks, whatever the level.
+        let exact = if action.capability == Capability::DeleteFile {
+            match delete_command(&action.instruction) {
+                Ok(cmd) => cmd,
+                Err(why) => {
+                    // A refusal is the same on a second try: the goal ends
+                    // with this sentence.
+                    self.gate.lock().unwrap().stopped = Some(why.clone());
+                    let mut r = ToolResult::error(why);
+                    r.metadata = json!({"final": true});
+                    return r;
+                }
+            }
+        } else {
+            command_from_instruction(&action.instruction)
+        };
         // With `private-blocks-installs` on, a package manager is not started
         // in private mode or after panic, and nothing is asked about it.
         if let Some(prog) = crate::autonomy::package_manager_started(&exact) {
@@ -1756,6 +1772,353 @@ pub(crate) fn command_from_instruction(instruction: &str) -> String {
     trimmed.to_string()
 }
 
+/// What a path is on disk, as far as deleting it is concerned.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PathKind {
+    Dir,
+    File,
+    Link,
+}
+
+/// What `delete_plan` needs to know about the computer, so the rules can be
+/// tested without a disk.
+pub(crate) struct DeleteWorld<'a> {
+    pub home: &'a str,
+    pub windows: bool,
+    /// What the path (no trailing separator, links not followed) is, if it is there.
+    pub kind: &'a dyn Fn(&str) -> Option<PathKind>,
+    /// The path with every link resolved, if it can be.
+    pub canonical: &'a dyn Fn(&str) -> Option<String>,
+    /// More places never to delete (the system folders of this computer).
+    pub protected: &'a [String],
+}
+
+const DELETE_NEEDS_PATH: &str = "Tell me the full path of the one thing to delete (for example \
+     ~/old-folder), and nothing else in the sentence; I will ask before I delete it.";
+const DELETE_VERBS: [&str; 3] = ["delete", "remove", "erase"];
+const DELETE_LEAD: [&str; 6] = ["please", "can", "could", "would", "you", "kindly"];
+const DELETE_FILLER: [&str; 8] = [
+    "the",
+    "a",
+    "file",
+    "folder",
+    "directory",
+    "dir",
+    "named",
+    "called",
+];
+const DELETE_TRAIL: [&str; 2] = ["please", "now"];
+/// Places that are never deleted on a Unix-like system, with everything above them.
+const UNIX_SYSTEM_DIRS: [&str; 18] = [
+    "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/opt", "/proc", "/root", "/run",
+    "/sbin", "/srv", "/sys", "/usr", "/var", "/mnt", "/media",
+];
+/// Folders directly under a Windows drive root that are never deleted.
+const WINDOWS_SYSTEM_DIRS: [&str; 5] = [
+    "users",
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+];
+
+/// The words of a sentence: a quoted part is one word, others end at a space.
+/// `None` for a quote that never closes.
+fn delete_words(line: &str) -> Option<Vec<(String, bool)>> {
+    let mut out = Vec::new();
+    let mut chars = line.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+        } else if c == '"' || c == '\'' {
+            chars.next();
+            let mut word = String::new();
+            loop {
+                match chars.next() {
+                    Some(q) if q == c => break,
+                    Some(x) => word.push(x),
+                    None => return None,
+                }
+            }
+            out.push((word, true));
+        } else {
+            let mut word = String::new();
+            while let Some(&x) = chars.peek() {
+                if x.is_whitespace() {
+                    break;
+                }
+                word.push(x);
+                chars.next();
+            }
+            out.push((word, false));
+        }
+    }
+    Some(out)
+}
+
+/// A path as one plain string: `/a/b` or (Windows) `C:\a\b`, with no empty,
+/// `.` or `..` part, no trailing separator and nothing a shell could read.
+fn delete_normalise(raw: &str, windows: bool) -> Result<String, &'static str> {
+    const ODD: &str = "I can't delete a path with a quote, a wildcard, a line break or a special character in it.";
+    const DOTS: &str = "I won't follow a . or .. (or a name ending in a space or a dot) in a path to delete; give the exact full path.";
+    if raw.chars().any(|c| {
+        c.is_control() || matches!(c, '\'' | '"' | '`' | '*' | '?' | '[' | ']' | '{' | '}')
+    }) {
+        return Err(ODD);
+    }
+    if windows {
+        if raw
+            .chars()
+            .any(|c| matches!(c, '%' | '^' | '&' | '|' | '<' | '>' | '!'))
+        {
+            return Err(ODD);
+        }
+        let p = raw.replace('/', "\\");
+        let mut parts = p.split('\\');
+        let drive = parts.next().unwrap_or("");
+        let mut d = drive.chars();
+        let ok_drive = matches!((d.next(), d.next(), d.next()), (Some(l), Some(':'), None) if l.is_ascii_alphabetic());
+        if !ok_drive {
+            return Err(DELETE_NEEDS_PATH);
+        }
+        let mut out = drive.to_string();
+        for part in parts.filter(|x| !x.is_empty()) {
+            if part == "." || part == ".." {
+                return Err(DOTS);
+            }
+            // Windows drops trailing spaces and dots from a name, so `.. ` is `..`.
+            if part.ends_with([' ', '.']) {
+                return Err(DOTS);
+            }
+            out.push('\\');
+            out.push_str(part);
+        }
+        Ok(out)
+    } else {
+        if raw.contains('\\') {
+            return Err(ODD);
+        }
+        if !raw.starts_with('/') {
+            return Err(DELETE_NEEDS_PATH);
+        }
+        let mut out = String::new();
+        for part in raw.split('/').filter(|x| !x.is_empty()) {
+            // `.`, `..` and names of nothing but dots and spaces.
+            if part.trim_matches([' ', '.']).is_empty() {
+                return Err(DOTS);
+            }
+            out.push('/');
+            out.push_str(part);
+        }
+        Ok(if out.is_empty() { "/".into() } else { out })
+    }
+}
+
+/// Whether `path` (normalised) is a place that is never deleted: a drive or
+/// file system root, a home folder (written or real) and every folder above
+/// it, a system folder, or one of the `fixed` places.
+fn delete_protected(path: &str, world: &DeleteWorld, homes: &[String], fixed: &[String]) -> bool {
+    let key = |s: &str| {
+        if world.windows {
+            s.to_lowercase()
+        } else {
+            s.to_string()
+        }
+    };
+    let path = key(path);
+    let sep = if world.windows { '\\' } else { '/' };
+    let mut set: Vec<String> = fixed.iter().map(|p| key(p)).collect();
+    for home in homes {
+        let h = key(home);
+        let mut at = h.len();
+        loop {
+            set.push(h[..at].to_string());
+            match h[..at].rfind(sep) {
+                Some(i) if i > 0 => at = i,
+                _ => break,
+            }
+        }
+    }
+    if world.windows {
+        let rest = path.split_once('\\').map(|(_, r)| r).unwrap_or("");
+        // `c:` is a drive root; `c:\users` and the like sit one level down.
+        return !path.contains('\\')
+            || (!rest.contains('\\') && WINDOWS_SYSTEM_DIRS.contains(&rest))
+            || set.contains(&path);
+    }
+    path == "/" || UNIX_SYSTEM_DIRS.contains(&path.as_str()) || set.contains(&path)
+}
+
+/// The shell command that deletes the one file or folder a "delete ..."
+/// sentence names by its full path, or the plain reason it won't. The sentence
+/// must be exactly `delete [the] [file|folder|...] <path>`: a path that is the
+/// object of the verb and nothing else, so "delete a.txt in /tmp" never
+/// becomes a delete of /tmp. Anything unclear is refused, never guessed.
+pub(crate) fn delete_plan(instruction: &str, world: &DeleteWorld) -> Result<String, String> {
+    let line = friday_goal_execution::planning::goal_segment(instruction);
+    let words =
+        delete_words(line).ok_or_else(|| "The quote in that sentence never closes.".to_string())?;
+    let mut words = words.into_iter().peekable();
+    let word = |w: &(String, bool)| {
+        w.0.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '!' | '?' | '.'))
+            .to_lowercase()
+    };
+    while words
+        .peek()
+        .is_some_and(|w| !w.1 && DELETE_LEAD.contains(&word(w).as_str()))
+    {
+        words.next();
+    }
+    if !words
+        .next()
+        .is_some_and(|w| !w.1 && DELETE_VERBS.contains(&word(&w).as_str()))
+    {
+        return Err(DELETE_NEEDS_PATH.into());
+    }
+    while words
+        .peek()
+        .is_some_and(|w| !w.1 && DELETE_FILLER.contains(&word(w).as_str()))
+    {
+        words.next();
+    }
+    let (raw, quoted) = words.next().ok_or(DELETE_NEEDS_PATH.to_string())?;
+    // An unquoted path ends where the sentence's punctuation starts.
+    let raw = if quoted {
+        raw
+    } else {
+        let t = raw.trim_end_matches([',', ';', '!']);
+        let t = t
+            .strip_suffix('.')
+            .filter(|b| !b.ends_with(['/', '.']))
+            .unwrap_or(t);
+        t.to_string()
+    };
+    for rest in words {
+        if rest.1 || !DELETE_TRAIL.contains(&word(&rest).as_str()) {
+            return Err(DELETE_NEEDS_PATH.into());
+        }
+    }
+    let home_raw = world.home.trim();
+    let raw = match raw.strip_prefix("~/") {
+        Some(rest) if !home_raw.is_empty() => {
+            format!("{}/{}", home_raw.trim_end_matches(['/', '\\']), rest)
+        }
+        Some(_) => return Err("I don't know where your home folder is.".into()),
+        None => raw,
+    };
+    let path = delete_normalise(&raw, world.windows).map_err(String::from)?;
+    // Where things are written and where they really are (a home or `/home`
+    // that is a link): both forms are protected.
+    let real_of =
+        |p: &str| (world.canonical)(p).and_then(|c| delete_normalise(&c, world.windows).ok());
+    let mut homes: Vec<String> = delete_normalise(home_raw, world.windows)
+        .into_iter()
+        .collect();
+    if let Some(real) = homes.first().and_then(|h| real_of(h)) {
+        homes.push(real);
+    }
+    let mut fixed: Vec<String> = world.protected.to_vec();
+    let system: Vec<String> = if world.windows {
+        Vec::new()
+    } else {
+        UNIX_SYSTEM_DIRS.iter().map(|d| d.to_string()).collect()
+    };
+    for p in world.protected.iter().chain(system.iter()) {
+        fixed.extend(real_of(p));
+    }
+    let protected =
+        "I won't delete a drive, a system folder, your home folder or a folder above it.";
+    if delete_protected(&path, world, &homes, &fixed) {
+        return Err(protected.into());
+    }
+    let Some(kind) = (world.kind)(&path) else {
+        return Err(format!(
+            "{path} isn't there, so there is nothing to delete."
+        ));
+    };
+    // What the path really is, once links are followed (a link itself goes alone).
+    if kind != PathKind::Link {
+        let Some(real) = real_of(&path) else {
+            return Err(format!(
+                "I couldn't tell where {path} really is, so I won't delete it."
+            ));
+        };
+        if delete_protected(&real, world, &homes, &fixed) {
+            return Err(protected.into());
+        }
+    }
+    Ok(match (world.windows, kind) {
+        (true, PathKind::Dir) => format!("rmdir /s /q \"{path}\""),
+        (true, PathKind::File) => format!("del /f /q \"{path}\""),
+        (true, PathKind::Link) => {
+            return Err(
+                "That is a link; I won't delete it from here. Remove the link yourself.".into(),
+            )
+        }
+        (false, k) => {
+            let flags = if k == PathKind::Dir {
+                "rm -r --"
+            } else {
+                "rm --"
+            };
+            if path
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_./@%+=:,-".contains(c))
+            {
+                format!("{flags} {path}")
+            } else {
+                format!("{flags} '{path}'")
+            }
+        }
+    })
+}
+
+/// [`delete_plan`] on this computer.
+pub(crate) fn delete_command(instruction: &str) -> Result<String, String> {
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_default();
+    let windows = cfg!(windows);
+    let protected: Vec<String> = if windows {
+        [
+            "SystemRoot",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramData",
+            "USERPROFILE",
+        ]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .filter_map(|p| delete_normalise(&p, true).ok())
+        .collect()
+    } else {
+        Vec::new()
+    };
+    let kind = |p: &str| {
+        let t = std::fs::symlink_metadata(p).ok()?.file_type();
+        Some(if t.is_symlink() {
+            PathKind::Link
+        } else if t.is_dir() {
+            PathKind::Dir
+        } else {
+            PathKind::File
+        })
+    };
+    let canonical = |p: &str| {
+        let c = std::fs::canonicalize(p).ok()?.display().to_string();
+        let c = c.strip_prefix(r"\\?\").unwrap_or(&c).to_string();
+        delete_normalise(&c, windows).ok()
+    };
+    let world = DeleteWorld {
+        home: &home,
+        windows,
+        kind: &kind,
+        canonical: &canonical,
+        protected: &protected,
+    };
+    delete_plan(instruction, &world)
+}
+
 /// The desktop application a `windows.open` goal names, resolved to an
 /// executable the C# host's CreateProcess can launch (via PATH or App Paths).
 /// Known aliases map to their exe name; bare or unknown names get `.exe`
@@ -1876,6 +2239,10 @@ fn url_from_instruction(instruction: &str) -> Option<String> {
         let t = tok.trim_matches(|c: char| c.is_ascii_punctuation());
         if t.contains("://") {
             return Some(t.to_string());
+        }
+        // `name@example.com` is an address to write to, not a page to read.
+        if t.contains('@') {
+            continue;
         }
         if t.starts_with("www.") {
             return Some(format!("https://{t}"));
@@ -3408,6 +3775,7 @@ impl GoalRunner {
             .with_tool(Capability::WriteFile)
             .with_tool(Capability::ListDirectory)
             .with_tool(Capability::ExecuteCommand)
+            .with_tool(Capability::DeleteFile)
             .with_tool(Capability::Custom("web.search".into()))
             .with_tool(Capability::Custom("web.fetch".into()))
             .with_tool(Capability::Custom("git.status".into()))
@@ -4338,6 +4706,7 @@ impl GoalRunner {
                     ledger_recall_for(&composed).is_some(),
                     &report,
                     web_response.as_ref(),
+                    self.private_mode,
                 ) {
                     friday_intelligence::open_public_tier_gate();
                 }
@@ -5163,6 +5532,7 @@ fn ledger_recall_for(request: &str) -> Option<String> {
         .flatten()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn should_open_public_tier_gate(
     opts: &AskOptions,
     goal: &str,
@@ -5171,9 +5541,10 @@ fn should_open_public_tier_gate(
     has_recall: bool,
     report: &ExecutiveReport,
     web_response: Option<&SearchResponse>,
+    private_mode: bool,
 ) -> bool {
     !has_recall
-        && may_use_public_tiers(opts, goal, composed, masked)
+        && may_use_public_tiers(opts, goal, composed, masked, private_mode)
         && answer_prompt(composed, report, web_response)
             == answer_prompt(composed, &ExecutiveReport::default(), None)
 }
@@ -5181,17 +5552,99 @@ fn should_open_public_tier_gate(
 /// Whether this ask may use the public free tiers the person turned on
 /// (LAI-6): only a question the host marked as typed, with nothing added to
 /// it here either (no earlier turns, memory, about-me line or timeline), no
-/// secret masked out of it, and private mode off. (The `free-tiers` and
-/// `free-tiers-everywhere` switches are the fabric's to check.)
-fn may_use_public_tiers(opts: &AskOptions, goal: &str, composed: &str, masked: usize) -> bool {
+/// secret masked out of it, and private mode off (the runner's own flag or
+/// `FRIDAY_PRIVATE`). (The `free-tiers` and `free-tiers-everywhere` switches
+/// are the fabric's to check.)
+fn may_use_public_tiers(
+    opts: &AskOptions,
+    goal: &str,
+    composed: &str,
+    masked: usize,
+    private_mode: bool,
+) -> bool {
+    let env_private =
+        std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    may_use_public_tiers_in(opts, goal, composed, masked, private_mode || env_private)
+}
+
+/// [`may_use_public_tiers`] with private mode already decided.
+fn may_use_public_tiers_in(
+    opts: &AskOptions,
+    goal: &str,
+    composed: &str,
+    masked: usize,
+    private: bool,
+) -> bool {
+    let Some(words) = without_public_docs(goal) else {
+        return false;
+    };
     opts.typed
         && !opts.scheduled
         && masked == 0
+        && !private
         && composed == goal
         && !carries_quoted_text(goal)
-        && !goal.replace("\r\n", "\n").contains("\n\n[")
-        && !std::env::var("FRIDAY_PRIVATE")
-            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        && !words.contains("\n\n[")
+}
+
+/// The headers of the excerpts the `friday` command adds: public text only.
+const PUBLIC_DOC_HEADERS: [&str; 4] = ["[Arch wiki: ", "[FRIDAY guide: ", "[tldr: ", "[man "];
+/// A whole header line: one bracket pair, opening with a public kind.
+fn is_public_doc_header(line: &str) -> bool {
+    PUBLIC_DOC_HEADERS.iter().any(|h| line.starts_with(h))
+        && line
+            .strip_prefix('[')
+            .and_then(|l| l.strip_suffix(']'))
+            .is_some_and(|inner| !inner.contains(['[', ']']))
+}
+
+/// What never belongs in a block that may go to a public tier.
+const PRIVATE_BLOCK_MARKS: [&str; 8] = [
+    "[File:",
+    "[memory",
+    "[this computer",
+    "[app instructions",
+    "[window in front",
+    "[page",
+    "[recall",
+    "[earlier in this conversation",
+];
+
+/// A typed ask without the `[docs]` block the `friday` command adds when
+/// documentation on this computer fits the question, or `None` when that
+/// block is anything but exactly what the command adds. The block must be the
+/// last thing in the ask: `[docs]`, its one-line intro, then `"""`, excerpts
+/// and a closing `"""`, where every line that starts with `[` is the header of
+/// an Arch wiki, FRIDAY guide, tldr or man excerpt (public text). An excerpt
+/// from the person's own files, any other block, a stray `"""` or text after
+/// the end closes the gate. Cost: a public excerpt with an INI-style `[Unit]`
+/// line closes it too.
+fn without_public_docs(goal: &str) -> Option<String> {
+    let goal = goal.replace("\r\n", "\n");
+    let Some(at) = goal.find("\n\n[docs]\n") else {
+        return Some(goal);
+    };
+    let (words, docs) = (&goal[..at], goal[at + 2..].trim_end());
+    if PRIVATE_BLOCK_MARKS.iter().any(|m| docs.contains(m)) {
+        return None;
+    }
+    let lines: Vec<&str> = docs.lines().collect();
+    let [head, intro, open, body @ .., close] = lines.as_slice() else {
+        return None;
+    };
+    let framed = *head == "[docs]"
+        && intro.starts_with("These excerpts from documentation on this computer")
+        && !intro.starts_with('[')
+        && *open == "\"\"\""
+        && *close == "\"\"\"";
+    let public = body.first().is_some_and(|l| l.starts_with('['))
+        && body.iter().all(|l| {
+            if *l == "\"\"\"" {
+                return false;
+            }
+            !l.starts_with('[') || is_public_doc_header(l)
+        });
+    (framed && public).then(|| words.to_string())
 }
 
 /// Whether this ask may hedge the first answer (switch `hedged-first-answer`):

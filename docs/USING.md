@@ -219,7 +219,30 @@ To keep them to questions you typed with nothing added (not the screen, a
 selection, the clipboard, a file, a page, your memory, the about-me line or
 earlier turns), switch on the guard: `friday feature free-tiers-everywhere off`
 (Settings → Features). Private mode still keeps every ask on this computer.
-`friday feature free-tiers off` stops using all of them.
+`friday feature free-tiers off` stops using all of them. Excerpts from public
+documentation that FRIDAY adds to a typed question (the Arch wiki, man and tldr
+pages, FRIDAY's own guide) do not make it private; an excerpt from your own
+files does. The check is strict and closes the gate when in doubt: the
+documentation block must be the last thing in the ask, in the exact shape the
+`friday` command adds it, and every line in it that starts with `[` must be the
+header of one of those four kinds of excerpt. So a public excerpt that happens
+to hold an INI-style `[Unit]` line closes the gate for that ask (it is then
+answered by your other models). Private mode, whether set by the switch or in
+the environment, always closes it.
+
+**Delete by its full path.** "Delete the folder ~/old-stuff" stops and asks,
+showing the exact command, and nothing is deleted before your yes. It takes only
+a sentence where one full path is the thing to delete: `delete`, `remove` or
+`erase`, optionally "the file/folder/directory" and "please"/"now", then the
+path (`/…`, `~/…` or `C:\…`; quote it if it has spaces). "Delete a.txt in /tmp",
+"delete the log files from ~/x" or two paths are refused, with a sentence asking
+for the one full path, because FRIDAY will not turn them into a delete of the
+folder. It also refuses a path with `.` or `..` in it, a wildcard, a quote or
+another special character, one that is not there, a drive or file system root,
+the system folders (`/etc`, `/usr`, `C:\Windows`, `C:\Users`, ...), your home
+folder and every folder above it (also when a link leads there). A link is
+removed alone, never what it points at. The refusal ends the ask; it is not
+retried.
 
 By default, FRIDAY only uses named `:free` models on Kilo and never sends asks
 to Kilo's `kilo-auto/free` router or unnamed stealth models. If you do not mind
@@ -912,7 +935,7 @@ The last row, "Ask FRIDAY", is the only one that asks the AI: typing alone sends
 
 FRIDAY OS has its own keymap (Super+K lists it), Super+L locks (with face unlock
 after `friday face setup`, below), and Super+Alt+G switches game mode. `friday doctor`
-checks that everything is running; `friday report` writes a redacted bug report (versions, hardware as counts and sizes, `friday doctor`, the daemon's state and log).
+checks that everything is running; `friday report` writes a redacted bug report (versions, hardware as counts and sizes, `friday doctor`, the daemon's state and its log, from which any line that carried your words is cut).
 FRIDAY OS's default look is the aperture bar: a ring at the top centre whose blades are your workspaces, over chamfered glass cards for answers and drawers. The ring's edge shows what FRIDAY is doing (listening, thinking, acting, waiting for your OK, error, private mode); `friday feature living-aperture off` leaves it showing only the workspaces. `friday shell style` lists the 14 looks and `friday shell style <name>` switches (for example `lean`); `friday theme` (`list`, `set <name>`, `apply`) carries the palette to the terminal, btop and the pickers.
 In the default aperture look, the desktop CPU and memory rings (`friday shell system-widget on`) are drawn as iris blades that open with load, shut at idle and wide open when busy (`friday feature blade-gauges off` for plain rings).
 `friday feature motion off` makes FRIDAY Shell change at once, with no sliding,

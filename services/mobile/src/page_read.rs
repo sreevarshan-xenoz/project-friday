@@ -298,9 +298,11 @@ impl DefaultPageReader {
     }
 }
 
+/// The host (and port) of a URL: never its user-info (`name@` or `name:password@`).
 pub(crate) fn host(url: &str) -> &str {
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
-    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    authority.rsplit_once('@').map_or(authority, |(_, h)| h)
 }
 
 /// Whether a host (with or without a port) is this computer or the local
@@ -501,6 +503,8 @@ mod tests {
         assert!(cap(&long).ends_with("[the rest of the page was cut]"));
         assert_eq!(host("https://example.com/a?b"), "example.com");
         assert_eq!(host("http://127.0.0.1:8080"), "127.0.0.1:8080");
+        assert_eq!(host("https://name:secret@example.com/a"), "example.com");
+        assert_eq!(host("https://test@example.com/"), "example.com");
     }
 
     #[test]
