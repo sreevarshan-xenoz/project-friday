@@ -930,6 +930,23 @@ impl UiAdapter {
         out
     }
 
+    /// The windows the app shows right now: `(index, role)` of each showing child
+    /// of its root, in order. The index is the first number of every control
+    /// path in that app, so a control can be tied to its window. Read apart from
+    /// the control walk, so the 150-control cap and the visit budget cannot hide
+    /// a dialog.
+    pub async fn top_windows(&self, app_id: &str) -> Vec<(usize, String)> {
+        let Ok(children) = self.backend.get_children(app_id).await else {
+            return Vec::new();
+        };
+        children
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.is_showing)
+            .map(|(i, c)| (i, c.role.clone()))
+            .collect()
+    }
+
     /// Resolve an application query string to a unique `AppInfo`.
     async fn resolve_app(&self, app_query: &str) -> Result<AppInfo, String> {
         let q = app_query.trim().to_lowercase();
@@ -1878,6 +1895,26 @@ impl UiAdapter {
                     Ok(t) => t,
                     Err(e) => return (Err(e), base_risk),
                 };
+
+                // A path with the label it was chosen (or confirmed) for: the screen may
+                // have changed since, so the same index path can be another control
+                // ("Send" now "Delete account"). It is pressed only if it still is that
+                // one, whether or not it was confirmed.
+                if let (Some(_), Some(wanted)) = (p("path"), p("label")) {
+                    let same = |a: &str, b: &str| {
+                        a.to_lowercase().split_whitespace().collect::<Vec<_>>()
+                            == b.to_lowercase().split_whitespace().collect::<Vec<_>>()
+                    };
+                    if !same(wanted, &resolved.label) {
+                        return (
+                            Err(format!(
+                                "that control changed: it was \"{wanted}\" and is now \"{}\"; nothing was pressed",
+                                resolved.label
+                            )),
+                            base_risk,
+                        );
+                    }
+                }
 
                 let actual_risk = if label_is_dangerous(&resolved.label) {
                     UiRisk::Destructive
@@ -2920,6 +2957,60 @@ mod tests {
         assert!(res_path.success);
         assert!(b2_flag.load(Ordering::SeqCst));
         assert_eq!(res_path.metadata["risk"], "reversible");
+    }
+
+    /// After a confirmation card the screen may have changed: the same path is
+    /// another control. A click that names its label presses only that control.
+    #[tokio::test]
+    async fn test_click_by_path_with_a_label_refuses_a_control_that_changed() {
+        let mut backend = FakeUiBackend::new();
+        backend.add_app("ClickApp", "root");
+        // The control at path "0" is now "Delete account"; the card was for "Send".
+        let b1 = make_test_node(
+            "b1",
+            "Delete account",
+            "button",
+            true,
+            true,
+            false,
+            false,
+            vec![],
+        );
+        let flag = b1.action_invoked.clone();
+        backend.add_node(b1);
+        backend.add_node(make_test_node(
+            "root",
+            "Root",
+            "application",
+            true,
+            false,
+            false,
+            false,
+            vec!["b1"],
+        ));
+        let adapter = UiAdapter::with_backend(Arc::new(backend));
+        for confirmed in [false, true] {
+            let res = adapter
+                .execute(ActionRequest::new(
+                    "ui",
+                    "click",
+                    json!({"app": "ClickApp", "path": "0", "label": "Send", "confirmed": confirmed}),
+                ))
+                .await;
+            assert!(!res.success, "confirmed={confirmed}");
+            assert!(res.error.unwrap().contains("that control changed"));
+            assert!(!flag.load(Ordering::SeqCst), "nothing was pressed");
+        }
+        // Still the same control (case and spacing aside): it goes through its own checks.
+        let res = adapter
+            .execute(ActionRequest::new(
+                "ui",
+                "click",
+                json!({"app": "ClickApp", "path": "0", "label": "delete  Account"}),
+            ))
+            .await;
+        assert!(!res.success);
+        assert!(res.error.unwrap().contains("needs confirmation first"));
     }
 
     #[tokio::test]

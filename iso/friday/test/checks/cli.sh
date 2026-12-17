@@ -3257,6 +3257,11 @@ contains "find-launch: listed off when turned off" "$(bash "$F" feature list)" "
 contains "with find-launch off, friday find says so" "$out" "turned off"
 if grep -q "friday-ctl-findlaunch" "$LOG"; then fail "ran friday-ctl with find-launch off"; else pass "and runs nothing"; fi
 bash "$F" feature find-launch on >/dev/null
+# The exact-label fast path: a short click command with no model; on by default, turns off.
+contains "exact-label-fast-path: on by default" "$(bash "$F" feature exact-label-fast-path status)" "exact-label-fast-path: on"
+bash "$F" feature exact-label-fast-path off >/dev/null
+contains "exact-label-fast-path: listed off when turned off" "$(bash "$F" feature list)" "off  exact-label-fast-path"
+bash "$F" feature exact-label-fast-path on >/dev/null
 # A point ask: the daemon says where the control is; the control is ringed once
 # and the pill is told before the receipt and again before the answer.
 : >"$LOG"; RECEIPT="Settings · the control you pointed at, 120 chars" ANCHOR='{"x":400,"y":300,"width":80,"height":24}' PICK="what does this do" bash "$F" ask --point; sleep 0.3

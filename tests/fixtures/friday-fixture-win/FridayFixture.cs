@@ -53,11 +53,14 @@ class FixtureForm : Form
         Add(new Button(), "Save", "save", 12, 12, 100, 30);
         Add(new Button(), "Open", "open", 120, 12, 100, 30);
         Add(new Button(), "Export as PDF", "export", 228, 12, 120, 30);
+        Add(new Button(), "Send", "send", 356, 12, 100, 30);
 
         Button off = Add(new Button(), "Disabled action", "disabled", 12, 52, 140, 30);
         off.Enabled = false;
         // An icon-sized button with no text: no name.
         Add(new Button(), "", "nameless", 160, 52, 30, 30);
+        // A button named like a card field: listed, but never matched by the fast path.
+        Add(new Button(), "Credit card number", "card", 200, 52, 150, 30);
 
         GroupBox left = new GroupBox { Text = "Left panel", Location = new Point(12, 92), Size = new Size(160, 60) };
         GroupBox right = new GroupBox { Text = "Right panel", Location = new Point(190, 92), Size = new Size(160, 60) };

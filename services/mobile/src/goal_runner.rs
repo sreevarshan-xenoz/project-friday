@@ -49,7 +49,10 @@ use friday_goal_execution::{
     WebSearchProvider, WorldState, JINA_READER_PREFIX,
 };
 use friday_intelligence::InferenceFabric;
-use friday_investigation::{InvestigationEngine, LlmStrategyClient};
+use friday_investigation::{
+    InvestigationEngine, InvestigationPlan, InvestigationStrategy, LlmInvestigationStrategy,
+    LlmStrategyClient,
+};
 #[cfg(any(windows, target_os = "linux", test))]
 use friday_sensors::SensorLoop;
 #[cfg(windows)]
@@ -104,6 +107,14 @@ pub(crate) struct ConfirmationGate {
     /// The card for a first request to a new provider host that was held
     /// (`first-send-preview`); it ends the goal like any other card.
     pub(crate) first_send_pending: Option<crate::shell_state::NeedConfirmation>,
+    /// The tool did what was asked and its result is already the plain
+    /// sentence for the person (the exact-label fast path): no model words
+    /// the answer. Cleared at the start of each goal and taken after the cycle.
+    pub(crate) local_answer: bool,
+    /// The tool stopped on purpose and this sentence is the end of the goal
+    /// (the screen changed under a click, a fast click failed with no model to
+    /// take over): the goal fails with it, and no model words the reply.
+    pub(crate) stopped: Option<String>,
 }
 
 /// A yes older than this does not run what was asked (30 minutes).
@@ -2892,6 +2903,26 @@ impl GoalRunnerHandle {
     }
 }
 
+/// The model-backed investigation, except for a short click command the
+/// exact-label fast path may do by itself: a click needs no evidence, and asking
+/// a model about it would slow it down and fail offline. Only for what the
+/// planner itself sends to desktop control (`label_fast_path::skips_investigation`),
+/// and only while the switch is on and a desktop can be driven (`enabled`).
+struct LocalCommandFirst {
+    model: LlmInvestigationStrategy,
+    enabled: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+#[async_trait]
+impl InvestigationStrategy for LocalCommandFirst {
+    async fn investigate(&self, goal: &str) -> InvestigationPlan {
+        if crate::label_fast_path::skips_investigation(goal) && (self.enabled)() {
+            return InvestigationPlan::default();
+        }
+        self.model.investigate(goal).await
+    }
+}
+
 impl GoalRunner {
     /// The assistant loop with the deterministic heuristic investigation
     /// strategy — hermetic (no model calls), used by tests.
@@ -2920,7 +2951,7 @@ impl GoalRunner {
         // so `run_goal` can read the fabric's routing decision afterwards.
         Self::with_investigation_engine(
             bus,
-            InvestigationEngine::llm(Box::new(crate::model_jobs::for_job(&fabric, "ask"))),
+            Self::model_investigation(&fabric),
             Some(fabric),
             None,
             None,
@@ -2928,6 +2959,19 @@ impl GoalRunner {
             None,
             None,
         )
+    }
+
+    /// The model-backed investigation both daemon constructors use.
+    fn model_investigation(fabric: &Arc<InferenceFabric>) -> InvestigationEngine {
+        InvestigationEngine::new(Box::new(LocalCommandFirst {
+            model: LlmInvestigationStrategy::new(Box::new(crate::model_jobs::for_job(
+                fabric, "ask",
+            ))),
+            enabled: Box::new(|| {
+                crate::features::on(crate::label_fast_path::FEATURE)
+                    && crate::desktop_tool::enabled()
+            }),
+        }))
     }
 
     /// Use `client` for the answer step (tests script it; the daemon's runners
@@ -3064,7 +3108,7 @@ impl GoalRunner {
     ) -> Self {
         Self::with_investigation_engine(
             bus,
-            InvestigationEngine::llm(Box::new(crate::model_jobs::for_job(&fabric, "ask"))),
+            Self::model_investigation(&fabric),
             Some(fabric),
             None,
             Some(journal),
@@ -3763,6 +3807,8 @@ impl GoalRunner {
             g.quoted = carries_quoted_text(&goal);
             g.scheduled = opts.scheduled;
             g.doubts = crate::confidence::Doubts::default();
+            g.local_answer = false;
+            g.stopped = None;
         }
         let egress_path = self
             .fabric
@@ -4157,7 +4203,7 @@ impl GoalRunner {
         if opts.scheduled && token_limit_error.is_none() {
             token_limit_error = crate::standing::look_tokens().err();
         }
-        let (pending_confirmation, stale_note) = {
+        let (pending_confirmation, stale_note, local_answer, stopped) = {
             let mut gate = self.confirmation_gate.lock().unwrap();
             gate.confirm = None;
             gate.quoted = false;
@@ -4166,6 +4212,8 @@ impl GoalRunner {
                     .take()
                     .or_else(|| gate.first_send_pending.take()),
                 gate.stale_note.take(),
+                std::mem::take(&mut gate.local_answer),
+                gate.stopped.take(),
             )
         };
 
@@ -4253,7 +4301,12 @@ impl GoalRunner {
         // completion. If the model fails, the cycle's own result stands when
         // it is a real result (a command ran, files were listed); when it is
         // nothing to show (an empty memory lookup), the goal fails with why.
-        let mut answer_failure: Option<String> = token_limit_error.clone();
+        // A stop on purpose ends the goal as failed with the tool's own sentence.
+        let mut answer_failure: Option<String> = token_limit_error.clone().or_else(|| {
+            stopped
+                .clone()
+                .filter(|_| !report.cancelled && !report.paused && pending_confirmation.is_none())
+        });
         let mut answered_by_model = false;
         if pending_confirmation.is_none()
             && token_limit_error.is_none()
@@ -4261,6 +4314,9 @@ impl GoalRunner {
             && !report.cancelled
             && !report.paused
             && !report.recoverable
+            && stopped.is_none()
+            // The tool's own sentence is the answer: no model is asked.
+            && !(local_answer && report.result.as_ref().is_some_and(|r| r.success))
         {
             if let Some(answerer) = &self.answerer {
                 // A cancel that lands while the model is writing stops the wait: the goal
@@ -4432,7 +4488,8 @@ impl GoalRunner {
         // closes one. Errors from the provider or web search aren't about
         // the goal. Private mode leaves nothing on disk.
         if let (Some(path), false, false, None, Some(r)) = (
-            &self.lessons,
+            // A stop on purpose is not about the goal: no lesson either way.
+            self.lessons.as_ref().filter(|_| stopped.is_none()),
             report.cancelled,
             report.paused,
             &pending_confirmation,

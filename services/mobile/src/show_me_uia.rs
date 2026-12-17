@@ -172,10 +172,16 @@ impl ControlSource for UiaControls {
 
     async fn snapshot(&self) -> Option<Snapshot> {
         let reply = self.call("ui_controls", json!({})).await.ok()?;
+        // The host reads the window in front only, so the list is that window's
+        // (a dialog in front is what is listed) and there is no cap-hidden window
+        // to count: `windows` stays unknown. The app's name is what it calls it.
+        let app = reply["app"].as_str().unwrap_or("").to_string();
         Some(Snapshot {
-            app: reply["app"].as_str().unwrap_or("").to_string(),
+            app_name: app.clone(),
+            app,
             title: reply["title"].as_str().unwrap_or("").to_string(),
             controls: controls_from(&reply)?,
+            windows: None,
         })
     }
 

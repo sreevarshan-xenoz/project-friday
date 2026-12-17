@@ -21,7 +21,7 @@
 
 use std::collections::HashSet;
 
-use crate::show_me::{capture, clean, ControlSource, Snapshot};
+use crate::show_me::{capture_all, clean, ControlSource, Snapshot};
 
 /// Roles that change by themselves while nobody touches anything.
 const NOISY_ROLES: &[&str] = &[
@@ -59,6 +59,22 @@ fn plain(text: &str) -> String {
         .join(" ")
 }
 
+/// A control's name as compared: its letters, or, when it has none ("10:30",
+/// "2026"), its letters and digits, so such a control is still watched.
+fn name_key(text: &str) -> String {
+    let letters = plain(text);
+    if !letters.is_empty() {
+        return letters;
+    }
+    text.to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Entry {
     path: String,
@@ -77,6 +93,9 @@ impl Entry {
 pub struct Target {
     pub path: Option<String>,
     pub name: Option<String>,
+    /// The control's role, when the step knows it (the fast path does): a name
+    /// found twice is told apart by it.
+    pub role: Option<String>,
 }
 
 impl Target {
@@ -92,6 +111,7 @@ impl Target {
         Target {
             path: text("path"),
             name: text("name").or_else(|| text("label")),
+            role: None,
         }
     }
 }
@@ -191,7 +211,7 @@ impl Fingerprint {
     }
 
     pub fn from_snapshot(s: Snapshot) -> Fingerprint {
-        let kept = capture(s.controls).listed;
+        let kept = capture_all(s.controls).listed;
         let entries = kept
             .into_iter()
             .map(|l| l.control)
@@ -200,7 +220,7 @@ impl Fingerprint {
                 !NOISY_ROLES.iter().any(|n| role.contains(n))
             })
             .filter_map(|c| {
-                let name = plain(&c.name);
+                let name = name_key(&c.name);
                 (!name.is_empty()).then(|| Entry {
                     path: c.path,
                     role: c.role.to_lowercase(),
@@ -263,17 +283,34 @@ impl Fingerprint {
     /// The control the step names was listed when it was planned and is no
     /// longer there (at that path, when a path was given), or is another now.
     fn target_changed(&self, now: &Fingerprint, target: &Target) -> bool {
-        let planned = match (&target.path, &target.name) {
-            (Some(p), _) => self.entries.iter().find(|e| &e.path == p),
-            (None, Some(n)) => {
-                let n = plain(n);
-                self.entries.iter().find(|e| e.name == n)
-            }
-            (None, None) => None,
+        // By its place when that place was in the plan's list, else by its name: an
+        // engine that works by refs ("@s1:e5") names a place the list never had.
+        let by_path = target
+            .path
+            .as_ref()
+            .filter(|p| self.entries.iter().any(|e| &e.path == *p));
+        let planned = match by_path {
+            Some(p) => self.entries.iter().find(|e| &e.path == p),
+            // By name only when that picks one control: two with the name (or one of
+            // another role) cannot say which the step meant, so it is not watched.
+            None => target
+                .name
+                .as_deref()
+                .map(name_key)
+                .filter(|n| !n.is_empty())
+                .and_then(|n| {
+                    let role = target.role.as_deref().map(str::to_lowercase);
+                    let mut same = self
+                        .entries
+                        .iter()
+                        .filter(|e| e.name == n && role.as_ref().is_none_or(|r| &e.role == r));
+                    let one = same.next()?;
+                    same.next().is_none().then_some(one)
+                }),
         };
         // It was not in what the plan saw: nothing to compare.
         let Some(planned) = planned else { return false };
-        let still = match &target.path {
+        let still = match by_path {
             Some(p) => now.entries.iter().find(|e| &e.path == p),
             None => now.entries.iter().find(|e| e.same_control(planned)),
         };
@@ -304,6 +341,7 @@ mod tests {
             app: app.into(),
             title: title.into(),
             controls,
+            ..Default::default()
         })
     }
 
@@ -322,6 +360,7 @@ mod tests {
         Target {
             path: Some(path.into()),
             name: Some(name.into()),
+            role: None,
         }
     }
 
@@ -398,6 +437,7 @@ mod tests {
         let named = Target {
             path: None,
             name: Some("Save".into()),
+            role: None,
         };
         let mut no_save = editor();
         no_save.remove(2);
@@ -532,7 +572,8 @@ mod tests {
             t,
             Target {
                 path: None,
-                name: Some("Search".into())
+                name: Some("Search".into()),
+                role: None,
             }
         );
         assert_eq!(
@@ -561,6 +602,93 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_target_named_by_an_engine_ref_is_still_watched_by_its_name() {
+        let before = fp("app", "t", editor());
+        let target = Target {
+            path: Some("@s1:e5".into()),
+            name: Some("Save".into()),
+            role: None,
+        };
+        assert_eq!(before.moved(&fp("app", "t", editor()), &target), None);
+        let without_save: Vec<Control> =
+            editor().into_iter().filter(|c| c.name != "Save").collect();
+        assert_eq!(
+            before.moved(&fp("app", "t", without_save), &target),
+            Some(Change::Control)
+        );
+    }
+
+    #[test]
+    fn a_name_found_twice_is_not_guessed_when_the_path_is_not_in_the_plan() {
+        let ref_target = |role: Option<&str>| Target {
+            path: Some("@s1:e5".into()),
+            name: Some("Save".into()),
+            role: role.map(str::to_string),
+        };
+        // Two controls with the name: the second one vanishes. Which one the step
+        // meant is unknown, so nothing is claimed (no false "unchanged" by the first).
+        let two = || vec![ctl("0/1", "MenuItem", "Save"), ctl("0/2", "Button", "Save")];
+        let before = fp("app", "t", two());
+        let one_gone = fp("app", "t", vec![ctl("0/1", "MenuItem", "Save")]);
+        assert_eq!(before.moved(&one_gone, &ref_target(None)), None);
+        // With the role known, the right one is watched: the Button goes, stopped;
+        // the MenuItem closing does not stop a click on the Button.
+        assert_eq!(
+            before.moved(&one_gone, &ref_target(Some("Button"))),
+            Some(Change::Control)
+        );
+        let menu_closed = fp("app", "t", vec![ctl("0/2", "Button", "Save")]);
+        assert_eq!(
+            before.moved(&menu_closed, &ref_target(Some("Button"))),
+            None
+        );
+        // A name that is only on a control of another role is not watched.
+        let only_menu = fp("app", "t", vec![ctl("0/1", "MenuItem", "Save")]);
+        let gone = fp("app", "t", vec![]);
+        assert_eq!(only_menu.moved(&gone, &ref_target(Some("Button"))), None);
+    }
+
+    #[test]
+    fn a_digits_only_control_is_watched() {
+        let mk = |label: &str| vec![ctl("0/5", "Button", label), ctl("0/6", "Button", "Other")];
+        let before = fp("app", "t", mk("10:30"));
+        let target = Target {
+            path: Some("0/5".into()),
+            name: Some("10:30".into()),
+            role: None,
+        };
+        assert_eq!(before.moved(&fp("app", "t", mk("10:30")), &target), None);
+        assert_eq!(
+            before.moved(&fp("app", "t", mk("11:00")), &target),
+            Some(Change::Control)
+        );
+    }
+
+    #[test]
+    fn a_control_past_the_eightieth_is_watched_too() {
+        let many = |skip: Option<usize>| -> Vec<Control> {
+            (0..120)
+                .filter(|i| Some(*i) != skip)
+                .map(|i| ctl(&format!("0/{i}"), "Button", &format!("Control {i}")))
+                .collect()
+        };
+        let before = fp("app", "t", many(None));
+        // Unchanged: the 101st is where it was, so the step may go on.
+        assert_eq!(
+            before.moved(&fp("app", "t", many(None)), &click("0/100", "Control 100")),
+            None
+        );
+        // Gone: stopped, though it is far past where a list for a model is cut.
+        assert_eq!(
+            before.moved(
+                &fp("app", "t", many(Some(100))),
+                &click("0/100", "Control 100")
+            ),
+            Some(Change::Control)
+        );
+    }
+
     #[tokio::test]
     async fn a_fingerprint_is_taken_from_a_control_source() {
         let src = Fake {
@@ -569,6 +697,7 @@ mod tests {
                 app: "gedit".into(),
                 title: "t".into(),
                 controls: editor(),
+                ..Default::default()
             }),
         };
         let f = Fingerprint::take(&src).await.unwrap();

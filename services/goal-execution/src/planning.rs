@@ -670,6 +670,13 @@ impl Planning {
     }
 }
 
+/// Whether the planner sends this goal to desktop control. The one answer for
+/// everything that needs to know (the daemon's investigation step asks it too),
+/// so what is routed there and what is treated as a desktop command cannot drift.
+pub fn routes_to_desktop_control(description: &str) -> bool {
+    capability_for_description(description) == Capability::Custom("desktop.control".into())
+}
+
 /// Intent classification for a goal description, in priority order. The first
 /// intent to match wins; the classifier never falls through to a shell-command
 /// default, so an ambiguous or unclassified goal degrades to read-only memory
@@ -835,6 +842,13 @@ fn capability_for_description(description: &str) -> Capability {
     //     and goes on to desktop control as before.
     if crate::music_ask::parse(&d).is_some() {
         return Capability::Custom("music.control".into());
+    }
+
+    // 9b0. A short click command that names a control by its label ("click
+    //      Export as PDF", "toggle Dark mode"): the desktop tool presses it
+    //      itself when exactly one control has that label.
+    if crate::label_ask::parse(&d).is_some_and(|a| a.routes) {
+        return Capability::Custom("desktop.control".into());
     }
 
     // 9b. Control the desktop: windows, workspaces, volume, brightness, media
@@ -1829,6 +1843,10 @@ mod tests {
             "press the play button",
             "type hello into the search field",
             "select the second tab",
+            "click Export as PDF",
+            "press Save",
+            "toggle Dark mode",
+            "select Settings",
             "switch to performance mode",
             "in nautilus, press the Search Everywhere switch",
             "in the settings app, turn on the dark mode switch",
@@ -1865,6 +1883,15 @@ mod tests {
             "what is a network switch",
             "change the desktop wallpaper",
             "open the desktop folder",
+            "press release summary",
+            "press conference notes",
+            "click through rate",
+            "select committee report",
+            "select poems by Frost",
+            "toggle between dark and light",
+            "click here to continue",
+            "select all",
+            "select none",
         ] {
             assert_ne!(
                 planning.infer_capability(goal, &[]),
@@ -1872,6 +1899,22 @@ mod tests {
                 "'{goal}' should not be desktop control"
             );
         }
+    }
+
+    /// "click Delete" and "press Remove" keep going to the delete route (it
+    /// asks), ahead of the exact-label fast path: the safer of the two.
+    #[test]
+    fn click_delete_keeps_the_delete_route() {
+        let planning = Planning::new();
+        for goal in ["click Delete", "press Remove", "click the Delete button"] {
+            assert_eq!(
+                planning.infer_capability(goal, &[]),
+                Capability::DeleteFile,
+                "{goal}"
+            );
+            assert!(!routes_to_desktop_control(goal), "{goal}");
+        }
+        assert!(routes_to_desktop_control("click Export as PDF"));
     }
 
     /// One plain music command goes to the music tool (riff), which hands a

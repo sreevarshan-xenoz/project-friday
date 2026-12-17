@@ -1004,7 +1004,11 @@ impl Executive {
             report.recovery_attempts = attempt;
 
             let structural = gr.tool.is_empty();
-            if structural || gr.success() || attempt > max_retries {
+            // A tool can say its failure is final: it stopped on purpose (the
+            // screen changed under a click) and a second attempt would act on
+            // the screen as it is now, not as the person meant.
+            let final_failure = failure_is_final(&gr);
+            if structural || final_failure || gr.success() || attempt > max_retries {
                 current = Some(gr);
                 break;
             }
@@ -1050,7 +1054,11 @@ impl Executive {
 
         let gr = current.expect("one attempt always ran");
         report.recovered = report.recovery_attempts > 1 && gr.success();
-        report.recoverable = !stopped && !gr.tool.is_empty() && !gr.success() && max_retries > 0;
+        report.recoverable = !stopped
+            && !gr.tool.is_empty()
+            && !gr.success()
+            && !failure_is_final(&gr)
+            && max_retries > 0;
         if report.recoverable {
             report.failed_reason = Some(
                 gr.execution_result
@@ -1263,6 +1271,14 @@ impl Default for Executive {
             observer: None,
         }
     }
+}
+
+/// Whether the tool said its failure is final (`metadata.final`): a second
+/// attempt must not run.
+fn failure_is_final(gr: &GoalReport) -> bool {
+    gr.execution_result
+        .as_ref()
+        .is_some_and(|r| r.metadata.get("final").and_then(|v| v.as_bool()) == Some(true))
 }
 
 #[cfg(test)]
@@ -2033,6 +2049,44 @@ mod tests {
             "the executive narrated the re-observation: {:?}",
             workspace.get_thoughts()
         );
+    }
+
+    /// A tool can say its failure is final (it stopped on purpose): the recovery
+    /// loop then runs it once, and the goal is not marked retryable.
+    #[tokio::test]
+    async fn a_final_failure_is_not_retried() {
+        struct Final(Arc<Mutex<u32>>);
+        #[async_trait]
+        impl Tool for Final {
+            fn name(&self) -> &str {
+                "final"
+            }
+            fn description(&self) -> &str {
+                "stops on purpose"
+            }
+            fn capabilities(&self) -> Vec<Capability> {
+                vec![Capability::Custom("windows.open".into())]
+            }
+            async fn execute(&self, _a: &Action, _c: &ExecutionContext) -> ToolResult {
+                *self.0.lock().unwrap() += 1;
+                let mut r = ToolResult::error("the screen changed, so I stopped");
+                r.metadata = serde_json::json!({ "final": true });
+                r
+            }
+        }
+        let runs = Arc::new(Mutex::new(0));
+        let workspace = CognitiveBlackboard::new();
+        let mut executive = Executive::new();
+        executive.register_tool(Box::new(Final(runs.clone())));
+        workspace.set_world_state(
+            WorldState::new().with_tool(Capability::Custom("windows.open".into())),
+        );
+        executive.add_goal("Open notepad", 0.9);
+        let report = executive.cycle(&workspace).await;
+        assert_eq!(*runs.lock().unwrap(), 1, "one attempt, no retry");
+        assert_eq!(report.recovery_attempts, 1);
+        assert!(!report.recoverable);
+        assert!(!report.result.as_ref().unwrap().success);
     }
 
     /// S5-B (kernel level): a tool that fails every attempt — the recovery loop
