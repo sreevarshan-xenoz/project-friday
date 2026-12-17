@@ -346,6 +346,33 @@ fn only_a_plain_typed_question_opens_the_public_tier_gate() {
         let g = format!("{q}{added}");
         assert!(!may_use_public_tiers(&typed, &g, &g, 0), "{added}");
     }
+    // Public documentation the `friday` command added (Arch wiki, tldr, man,
+    // FRIDAY's guide) does not make the question private ...
+    let docs = |excerpts: &str| {
+        format!(
+            "{q}\n\n[docs]\nThese excerpts from documentation on this computer may help.\n\"\"\"\n{excerpts}\n\"\"\""
+        )
+    };
+    let public = docs("[Arch wiki: Pacman]\nRun pacman -Syu.\n\n[man ls]\nlist files\n\n[FRIDAY guide: Keys]\nSuper+Y");
+    assert_eq!(may_use_public_tiers(&typed, &public, &public, 0), usable);
+    // ... but an excerpt from the person's own files, another block after it,
+    // or anything the daemon added still does.
+    let files = docs(
+        "[Arch wiki: Pacman]\nRun pacman -Syu.\n\n[File: notes/router.md]\nthe password rotates",
+    );
+    assert!(!may_use_public_tiers(&typed, &files, &files, 0));
+    let more = format!("{public}\n\n[this computer]\nkernel 6");
+    assert!(!may_use_public_tiers(&typed, &more, &more, 0));
+    let quoted = format!("{public}\n\nUse this text as context:\n\"\"\"\nselected\n\"\"\"");
+    assert!(!may_use_public_tiers(&typed, &quoted, &quoted, 0));
+    let with_memory = format!("{public}\n\n[memory]\nmy address is ...");
+    assert!(!may_use_public_tiers(&typed, &public, &with_memory, 0));
+    assert!(!may_use_public_tiers(
+        &AskOptions::default(),
+        &public,
+        &public,
+        0
+    ));
     assert!(AskOptions::from_payload(&json!({ "typed": true })).typed);
     // At the answer step the gate also needs a bare prompt: a tool's
     // output (git status, a file listing) makes it differ, so it stays shut.

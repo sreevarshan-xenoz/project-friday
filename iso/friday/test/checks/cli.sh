@@ -794,6 +794,8 @@ bash "$F" free-tiers off cloudflare-workers-ai >/dev/null
 contains "and cloudflare-workers-ai off is listed off" "$(bash "$F" free-tiers list)" "cloudflare-workers-ai off"
 out=$(bash "$F" free-tiers on apisfreellm --yes 2>&1)
 contains "apisfreellm needs no key and says it records IPs and prompts" "$out" "records each request's IP address"
+contains "and its guard is always on, whatever free-tiers-everywhere says" "$out" "Always guarded"
+if [[ "$out" == *"It answers every ask"* ]]; then fail "apisfreellm was said to answer every ask"; else pass "it is not said to answer the screen and selections"; fi
 contains "and is listed on" "$(bash "$F" free-tiers list)" "apisfreellm on"
 out=$(bash "$F" free-tiers on freeinference --yes 2>&1 || true)
 contains "freeinference wants its key first" "$out" "setup-ai --keep-others freeinference"
@@ -3213,6 +3215,13 @@ contains "with how to use it" "$(cat "$LOG")" "name the one you use"
 if grep -q "These excerpts" "$LOG"; then fail "added docs when none fit"; else pass "nothing fits: the question goes as it is"; fi
 : >"$LOG"; DOCS_REPLY="[x]" PRIMARY="some text" PICK="explain" bash "$F" ask --selection; sleep 0.3
 if grep -q "friday-ctl-docs" "$LOG"; then fail "looked in the docs for a selection"; else pass "a selection isn't looked up in the docs"; fi
+# Public documentation (wiki, tldr, man, FRIDAY's guide) does not make a typed
+# question private, so a free tier may still answer it; an excerpt from the
+# person's own files does.
+: >"$LOG"; DOCS_REPLY=$'[Arch wiki: Pacman]\nTo upgrade the system, run pacman -Syu.' bash "$F" ask "what does a pacman upgrade do"; sleep 0.3
+contains "a typed question with public docs added is still typed" "$(cat "$LOG")" "friday-ctl-typed"
+: >"$LOG"; DOCS_REPLY=$'[File: notes/router.md]\nThe router admin password rotates every quarter.' bash "$F" ask "how often does the router password rotate"; sleep 0.3
+if grep -q "friday-ctl-typed" "$LOG"; then fail "a question with excerpts from the person's files was marked typed"; else pass "a question with excerpts from the person's own files is not typed"; fi
 echo "show me"
 # A fake FRIDAY Shell: quickshell records the ring it's asked to draw.
 mkdir -p "$W/fakeshell"; : >"$W/fakeshell/shell.qml"

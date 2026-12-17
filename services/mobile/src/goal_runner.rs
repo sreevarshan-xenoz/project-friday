@@ -5260,14 +5260,42 @@ fn should_open_public_tier_gate(
 /// secret masked out of it, and private mode off. (The `free-tiers` and
 /// `free-tiers-everywhere` switches are the fabric's to check.)
 fn may_use_public_tiers(opts: &AskOptions, goal: &str, composed: &str, masked: usize) -> bool {
+    let Some(words) = without_public_docs(goal) else {
+        return false;
+    };
     opts.typed
         && !opts.scheduled
         && masked == 0
         && composed == goal
         && !carries_quoted_text(goal)
-        && !goal.replace("\r\n", "\n").contains("\n\n[")
+        && !words.contains("\n\n[")
         && !std::env::var("FRIDAY_PRIVATE")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+/// A typed ask without the `[docs]` block the `friday` command adds when
+/// documentation on this computer fits the question: those excerpts are the
+/// Arch wiki, tldr and man pages and FRIDAY's own guide, public text, so they
+/// do not make the question private. `None` when the block holds anything
+/// else (an excerpt from the person's own files, or another block).
+fn without_public_docs(goal: &str) -> Option<String> {
+    let goal = goal.replace("\r\n", "\n");
+    let Some((words, docs)) = goal.split_once("\n\n[docs]\n") else {
+        return Some(goal);
+    };
+    let mut before = "";
+    for line in docs.lines() {
+        if line.starts_with('[')
+            && (before.is_empty() || before == "\"\"\"")
+            && !["[Arch wiki: ", "[FRIDAY guide: ", "[tldr: ", "[man "]
+                .iter()
+                .any(|p| line.starts_with(p))
+        {
+            return None;
+        }
+        before = line;
+    }
+    Some(words.to_string())
 }
 
 /// Whether this ask may hedge the first answer (switch `hedged-first-answer`):

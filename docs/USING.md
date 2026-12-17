@@ -219,7 +219,10 @@ To keep them to questions you typed with nothing added (not the screen, a
 selection, the clipboard, a file, a page, your memory, the about-me line or
 earlier turns), switch on the guard: `friday feature free-tiers-everywhere off`
 (Settings → Features). Private mode still keeps every ask on this computer.
-`friday feature free-tiers off` stops using all of them.
+`friday feature free-tiers off` stops using all of them. Excerpts from public
+documentation that FRIDAY adds to a typed question (the Arch wiki, man and tldr
+pages, FRIDAY's own guide) do not make it private; an excerpt from your own
+files does.
 
 By default, FRIDAY only uses named `:free` models on Kilo and never sends asks
 to Kilo's `kilo-auto/free` router or unnamed stealth models. If you do not mind
