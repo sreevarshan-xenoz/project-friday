@@ -37,6 +37,8 @@ public interface IUiNode
     /// <summary>The children in order, read as they are asked for (a parent with thousands of them is not read whole).</summary>
     IEnumerable<IUiNode> Children();
     bool Same(IUiNode other);
+    /// <summary>True once <see cref="Children"/> was read to its end and stopped early because the app dropped an element (its tree was not ready or changed under the read).</summary>
+    bool ChildrenCut => false;
 }
 
 /// <summary>How much of a window's tree one ask may read.</summary>
@@ -45,7 +47,8 @@ public sealed record UiLimits(int MaxControls = 150, int MaxVisited = 2500, int 
 /// <summary>A control kept for one ask, with the id the daemon refers to it by.</summary>
 public sealed record ListedControl(string Id, string Role, string Name, string Parent, UiRect Bounds, IUiNode Node);
 
-public sealed record ControlList(List<ListedControl> Controls, bool Truncated);
+/// <param name="Unsettled">The list is short because the app's tree gave way mid-read (not because a limit was reached): a read a moment later may be whole. It is reported as <c>truncated</c> too.</param>
+public sealed record ControlList(List<ListedControl> Controls, bool Truncated, bool Unsettled = false);
 
 public sealed record Neighbour(string Role, string Name);
 
@@ -110,6 +113,7 @@ public static class UiWalk
     {
         var kept = new List<ListedControl>();
         var truncated = false;
+        var unsettled = false;
         var visited = 0;
         var area = window.Bounds;
         // Depth first, in reading order, one node at a time: the clock and the
@@ -119,11 +123,11 @@ public static class UiWalk
         // an app's tree can take seconds (its accessibility starts up on it),
         // and a budget spent before anything was read would return nothing.
         long? started = null;
-        var frames = new Stack<(IEnumerator<IUiNode> Next, string Parent, int Depth)>();
-        frames.Push((window.Children().GetEnumerator(), "", 1));
+        var frames = new Stack<(IEnumerator<IUiNode> Next, string Parent, int Depth, IUiNode Owner)>();
+        frames.Push((window.Children().GetEnumerator(), "", 1, window));
         while (frames.Count > 0)
         {
-            var (next, parent, depth) = frames.Peek();
+            var (next, parent, depth, owner) = frames.Peek();
             if (cancel.IsCancellationRequested || visited >= limits.MaxVisited || (started is { } t0 && elapsedMs() - t0 > limits.BudgetMs))
             {
                 truncated = true;
@@ -132,6 +136,7 @@ public static class UiWalk
             if (!next.MoveNext())
             {
                 frames.Pop();
+                unsettled |= owner.ChildrenCut;
                 continue;
             }
             var node = next.Current;
@@ -155,9 +160,9 @@ public static class UiWalk
                 }
             }
             if (depth < limits.MaxDepth)
-                frames.Push((node.Children().GetEnumerator(), name.Length > 0 ? name : parent, depth + 1));
+                frames.Push((node.Children().GetEnumerator(), name.Length > 0 ? name : parent, depth + 1, node));
         }
-        return new ControlList(kept, truncated);
+        return new ControlList(kept, truncated || unsettled, unsettled);
     }
 
     /// <summary>
