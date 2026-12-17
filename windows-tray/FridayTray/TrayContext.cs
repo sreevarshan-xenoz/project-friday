@@ -503,7 +503,7 @@ internal sealed class TrayContext : ApplicationContext
                 preview = preview.Length > 60 ? preview[..60] : preview;
                 // Read now, while the window the text came from is still in front.
                 if (SourceApp.Enabled(_install.Paths))
-                    appLine = SourceApp.Line(Native.ProcessNameOf(targetWindow), Native.GetWindowTitle(targetWindow));
+                    appLine = SourceApp.Line(Native.ProcessNameOf(targetWindow), Native.GetWindowTitle(targetWindow), PrivateModeOn());
             }
 
             // A text dropped on the pet and confirmed: its own text is the context (never the selection or the clipboard).
@@ -585,7 +585,7 @@ internal sealed class TrayContext : ApplicationContext
                     string.Equals(Path.GetFileNameWithoutExtension(b.Exe), Native.ProcessNameOf(targetWindow), StringComparison.OrdinalIgnoreCase)))
             {
                 var tab = await Ctl.RunAsync(_install, ["browser", "tab"], TimeSpan.FromSeconds(8));
-                if (tab.Ok && BrowserLink.PageContext(tab.Output, Native.GetWindowTitle(targetWindow) ?? "") is { } page)
+                if (tab.Ok && BrowserLink.PageContext(tab.Output, Native.GetWindowTitle(targetWindow) ?? "", PrivateModeOn()) is { } page)
                 {
                     kind = AskKind.Plain;
                     context = page;
@@ -646,7 +646,7 @@ internal sealed class TrayContext : ApplicationContext
                 && SourceApp.Enabled(_install.Paths)
                 && AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "this-window")
                 && PrivateWindows.Match(_install.Paths, keyApp, keyTitle) is null
-                && ThisWindow.Block(keyApp, keyTitle) is { } frozen)
+                && ThisWindow.Block(keyApp, keyTitle, PrivateModeOn()) is { } frozen)
                 request += frozen;
             if (kind != AskKind.Screen && !frontPrivate && AppSettings.FeatureOn(env, "app-instructions")
                 && AppInstructions.For(_install.Paths.AppInstructionsFile, frontApp) is { } rule)
@@ -1499,8 +1499,7 @@ internal sealed class TrayContext : ApplicationContext
     }
 
     private bool PrivateModeOn() =>
-        AppSettings.PrivateModeOn(EnvFile.Load(_install.Paths.EnvFile))
-        || DaemonState.Read(_install.Paths.StateFile).Private;
+        PrivateMode.On(_install.Paths);
 
     private bool ReceiptOn() =>
         AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "capture-receipt");

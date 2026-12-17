@@ -38,6 +38,18 @@ public class BrowserLinkTests
     }
 
     [Fact]
+    public void In_private_mode_the_page_has_no_title()
+    {
+        var tab = """{"title":"Inbox - alice@example.com - Mail","url":"https://example.com/mail","selection":"","text":"Hello"}""";
+        var window = "Inbox - alice@example.com - Mail - Google Chrome";
+        var shown = BrowserLink.PageContext(tab, window, isPrivate: true)!;
+        Assert.DoesNotContain("alice", shown);
+        Assert.DoesNotContain("Title:", shown);
+        Assert.Contains("Address: https://example.com/mail", shown);
+        Assert.Contains("Title: Inbox - alice@example.com - Mail\n", BrowserLink.PageContext(tab, window));
+    }
+
+    [Fact]
     public void The_page_goes_only_when_it_is_the_tab_in_front()
     {
         var tab = """{"title":"Rust book","url":"https://example.com/book","selection":"","text":"Ownership rules"}""";

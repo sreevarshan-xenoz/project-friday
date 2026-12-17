@@ -2275,7 +2275,12 @@ fn now_ms() -> u64 {
 /// keyword scan can still be influenced by echoed words — accepted for the
 /// heuristic fallback, irrelevant to the LLM-backed path that powers the
 /// daemon.
-fn compose_goal_with_context(goal: &str, prior: &SessionContext, recalled: &[String]) -> String {
+fn compose_goal_with_context(
+    goal: &str,
+    prior: &SessionContext,
+    recalled: &[String],
+    hide_titles: bool,
+) -> String {
     let mut out = String::with_capacity(goal.len() + 640);
     out.push_str(goal);
     if !prior.earlier.is_empty() {
@@ -2289,7 +2294,14 @@ fn compose_goal_with_context(goal: &str, prior: &SessionContext, recalled: &[Str
         out.push_str("\n\n[session context]");
         for t in &prior.history {
             out.push_str("\nprevious goal: ");
-            out.push_str(&truncate(&t.goal, MAX_CONTEXT_CHARS));
+            // An earlier ask may carry the title of the window it named; in
+            // private mode that is not replayed (cut before it is shortened).
+            let asked = if hide_titles {
+                crate::desktop_tool::without_front_note(&t.goal)
+            } else {
+                t.goal.clone()
+            };
+            out.push_str(&truncate(&asked, MAX_CONTEXT_CHARS));
             if !t.result.is_empty() {
                 out.push_str("\nprevious result: ");
                 out.push_str(&truncate(&t.result, MAX_CONTEXT_CHARS));
@@ -3454,7 +3466,7 @@ impl GoalRunner {
         if let Some(mic) = voice.sensor() {
             loop_.add(Box::new(mic));
         }
-        Some(Observer::new(loop_))
+        Some(Observer::new(loop_).hiding_titles_when(Arc::new(crate::find_launch::private_here)))
     }
 
     /// Linux: the same seam over Hyprland (screen + focus via `hyprctl`/`grim`),
@@ -3484,7 +3496,7 @@ impl GoalRunner {
         if let Some(mic) = voice.sensor() {
             loop_.add(Box::new(mic));
         }
-        Some(Observer::new(loop_))
+        Some(Observer::new(loop_).hiding_titles_when(Arc::new(crate::find_launch::private_here)))
     }
 
     #[cfg(not(any(windows, target_os = "linux")))]
@@ -3940,7 +3952,17 @@ impl GoalRunner {
         if let Some(about) = crate::about::context_line() {
             recalled.insert(0, about);
         }
-        let composed = compose_goal_with_context(&goal, &prior, &recalled);
+        // In private mode the copy of the ask that models get has no title of
+        // the window the ask named; `goal` itself stays as it was asked (it is
+        // stored and matched by its text).
+        let hide_titles = self.confirmation_gate.lock().unwrap().is_private()
+            || crate::find_launch::private_here();
+        let model_goal = if hide_titles {
+            crate::desktop_tool::without_front_note(&goal)
+        } else {
+            goal.clone()
+        };
+        let composed = compose_goal_with_context(&model_goal, &prior, &recalled, hide_titles);
         let goal_start = std::time::Instant::now();
         if !self.private_mode {
             crate::timings::record_stage(&id, "context", ctx_start.elapsed().as_millis() as u64);
@@ -4075,14 +4097,14 @@ impl GoalRunner {
                     && crate::mcp_servers::catalog_chars(&tools)
                         > crate::mcp_servers::FULL_CATALOG_CHARS
                 {
-                    let prompt = crate::mcp_servers::choose_prompt(&goal, &tools);
+                    let prompt = crate::mcp_servers::choose_prompt(&model_goal, &tools);
                     let reply = mcp_ask(answerer.as_ref(), &prompt).await;
                     offered = crate::mcp_servers::parse_choice(&reply, &tools)
                         .into_iter()
                         .collect();
                 }
                 if !offered.is_empty() {
-                    let prompt = crate::mcp_servers::pick_prompt(&goal, &offered);
+                    let prompt = crate::mcp_servers::pick_prompt(&model_goal, &offered);
                     let reply = mcp_ask(answerer.as_ref(), &prompt).await;
                     pick = crate::mcp_servers::parse_pick(&reply, &offered);
                 }
@@ -4393,7 +4415,16 @@ impl GoalRunner {
                         .map(|r| truncate(&r.text, MAX_CONTEXT_CHARS))
                         .unwrap_or_default()
                 };
-                ctx.record(&goal, result);
+                // Private mode keeps the title of the window the ask named out
+                // of the conversation it is replayed from.
+                let asked = if self.confirmation_gate.lock().unwrap().is_private()
+                    || crate::find_launch::private_here()
+                {
+                    crate::desktop_tool::without_front_note(&goal)
+                } else {
+                    goal.clone()
+                };
+                ctx.record(&asked, result);
             }
         }
         evict_lru(&self.sessions, MAX_SESSIONS);

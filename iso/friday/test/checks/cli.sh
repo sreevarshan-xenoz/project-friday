@@ -2109,6 +2109,67 @@ if grep -q "KeePassXC" "$LOG"; then fail "a private window was named"; else pass
 if grep -q "window in front when asked" "$LOG"; then fail "\"this application\" named the window"; else pass "\"this application\" isn't \"this app\""; fi
 : >"$LOG"; HYPR_WIN='{"class":"evil\" app\nlaunch","title":"a \"b\"\rc"}' bash "$F" ask "close this window"; sleep 0.3
 contains "an odd app name and title are made plain" "$(cat "$LOG")" 'is evilapplaunch (title: "a bc")'
+# Private mode: a window is its app only, in every way it can be on (the
+# variable, friday.env, the daemon's state file), and unreadable state counts as on.
+MAILWIN='{"class":"mail","title":"Inbox - alice@example.com - Mail"}'
+: >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+contains "outside private mode the window's title is told" "$(cat "$LOG")" 'is mail (title: "Inbox - alice@example.com - Mail")'
+: >"$LOG"; HYPR_WIN="$MAILWIN" FRIDAY_PRIVATE=tRuE bash "$F" ask "close this window"; sleep 0.3
+if grep -q "alice" "$LOG"; then fail "FRIDAY_PRIVATE=tRuE told a window title"; else pass "FRIDAY_PRIVATE=tRuE is private mode (any case of true)"; fi
+: >"$LOG"; HYPR_WIN="$MAILWIN" FRIDAY_PRIVATE=1 bash "$F" ask "close this window"; sleep 0.3
+contains "private mode (FRIDAY_PRIVATE) names the app" "$(cat "$LOG")" 'is mail (title: "")'
+if grep -q "alice" "$LOG"; then fail "private mode (FRIDAY_PRIVATE) told a window title"; else pass "private mode (FRIDAY_PRIVATE) tells no window title"; fi
+mkdir -p "$HOME/.config/friday" "$HOME/.local/state/friday"
+PT_ENV="$HOME/.config/friday/friday.env"; PT_STATE="$HOME/.local/state/friday/state.json"
+[ ! -e "$PT_ENV" ] || mv "$PT_ENV" "$W/pt-friday.env"
+[ ! -e "$PT_STATE" ] || mv "$PT_STATE" "$W/pt-state.json"
+echo "FRIDAY_PRIVATE=1" >"$PT_ENV"
+: >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+if grep -q "alice" "$LOG"; then fail "private mode (friday.env) told a window title"; else pass "private mode (friday.env) tells no window title"; fi
+rm -f "$PT_ENV"
+# Every form of the friday.env line the daemon reads, in any case, with export, quotes or a comment.
+# (The same table is in find_launch.rs and PrivateModeTests.cs.)
+for line in 'FRIDAY_PRIVATE="1  ' 'FRIDAY_PRIVATE=1' 'export FRIDAY_PRIVATE=true' 'FRIDAY_PRIVATE="1"' "FRIDAY_PRIVATE='true'" 'FRIDAY_PRIVATE=TRUE # on' '  FRIDAY_PRIVATE = 1' 'FRIDAY_PRIVATE=tRuE' 'export  FRIDAY_PRIVATE=1' 'FRIDAY_PRIVATE="1' 'FRIDAY_PRIVATE="true" # c'; do
+  printf 'OTHER=1\n%s\n' "$line" >"$PT_ENV"
+  : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+  if grep -q "alice" "$LOG"; then fail "friday.env line [$line] told a window title"; else pass "friday.env line [$line] is private mode"; fi
+done
+for line in 'F R I D A Y_PRIVATE=1' $'export\tFRIDAY_PRIVATE=1' 'FRIDAY_PRIVATE=0' '# FRIDAY_PRIVATE=1' 'FRIDAY_PRIVATE=1x' 'OTHER=1' 'FRIDAY_PRIVATE='; do
+  printf '%s\n' "$line" >"$PT_ENV"
+  : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+  contains "friday.env line [$line] is not private mode" "$(cat "$LOG")" 'is mail (title: "Inbox - alice@example.com - Mail")'
+done
+# A friday.env that exists but can't be read is private (not as root: it can read anything).
+printf 'OTHER=1\n' >"$PT_ENV"; chmod 000 "$PT_ENV"
+if [ ! -r "$PT_ENV" ]; then
+  : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+  if grep -q "alice" "$LOG"; then fail "an unreadable friday.env told a window title"; else pass "an unreadable friday.env is private mode"; fi
+else
+  skip "an unreadable friday.env is private mode (this user can read any file: run as a normal user)"
+fi
+chmod 600 "$PT_ENV"; rm -f "$PT_ENV"
+for st in '{"private": true}' '{"private": "false"}' '{not json' ''; do
+  printf '%s' "$st" >"$PT_STATE"
+  : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+  if grep -q "alice" "$LOG"; then fail "state $st told a window title"; else pass "state $st: no window title (an unreadable state is private)"; fi
+done
+printf '[1]' >"$PT_STATE"
+: >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+contains "a state that is JSON but not an object has no flag: not private" "$(cat "$LOG")" 'is mail (title: "Inbox - alice@example.com - Mail")'
+printf '{"private": false}' >"$PT_STATE"
+: >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+contains "a state that says not private tells the title" "$(cat "$LOG")" 'is mail (title: "Inbox - alice@example.com - Mail")'
+rm -f "$PT_STATE"
+# The app a selection came from: its title too.
+printf '#!/bin/bash\n[[ "$*" == "activewindow -j" ]] && printf %%s %q\n' "$MAILWIN" >"$S/hyprctl"; chmod +x "$S/hyprctl"
+: >"$LOG"; FRIDAY_PRIVATE=1 PRIMARY="some text" PICK="explain" bash "$F" ask --selection; sleep 0.3
+contains "in private mode a selection names its app" "$(cat "$LOG")" 'The text came from the app "mail".'
+if grep -q "alice" "$LOG"; then fail "private mode told a selection's window title"; else pass "private mode tells no title for a selection"; fi
+: >"$LOG"; PRIMARY="some text" PICK="explain" bash "$F" ask --selection; sleep 0.3
+contains "outside private mode a selection names its window title" "$(cat "$LOG")" 'window title: "Inbox - alice@example.com - Mail"'
+[ ! -e "$W/pt-friday.env" ] || mv "$W/pt-friday.env" "$PT_ENV"
+[ ! -e "$W/pt-state.json" ] || mv "$W/pt-state.json" "$PT_STATE"
+printf '#!/bin/bash\n[[ "$*" == "activewindow -j" ]] && printf %%s "$HYPR_WIN"\nexit 0\n' >"$S/hyprctl"; chmod +x "$S/hyprctl"
 out=$(bash "$F" app-instructions set kitty "answer with commands only")
 contains "an app's instruction is kept" "$out" "In kitty, FRIDAY will: answer with commands only"
 contains "and listed" "$(bash "$F" app-instructions list)" "kitty: answer with commands only"
@@ -3060,6 +3121,9 @@ contains "what was that: the kept text is searched" "$(cat "$LOG")" "friday-ctl-
 contains "and goes with the question (no local model: to the provider)" "$(cat "$LOG")" "text that was on my screen"
 : >"$LOG"; RECALL_REPLY="[x]" bash "$F" ask "what is rust"; sleep 0.3
 if grep -q "friday-ctl-recall" "$LOG"; then fail "an ordinary question searched recall"; else pass "an ordinary question doesn't search recall"; fi
+: >"$LOG"; FRIDAY_PRIVATE=1 RECALL_REPLY=$'[kitty — Inbox - alice@example.com - Mail (5 min ago)]\nerror' bash "$F" ask "what was that error I saw?"; sleep 0.3
+if grep -q "friday-ctl-recall" "$LOG"; then fail "private mode searched recall (its lines name windows by title)"; else pass "private mode attaches no recalled screen text"; fi
+if grep -q "alice" "$LOG"; then fail "private mode told a recalled window title"; else pass "and no recalled window title was told"; fi
 # Only the hourly files (no single recall.jsonl): still searched.
 mv "$rf" "$W/recall.saved"; mkdir -p "${rf%.jsonl}"; echo '{"ts":1}' >"${rf%.jsonl}/0.jsonl"
 : >"$LOG"; RECALL_REPLY="[kitty]" bash "$F" ask "what was that error I saw?"; sleep 0.3
@@ -3396,6 +3460,10 @@ if grep -q "context screen" "$LOG"; then fail "took a screenshot though the exte
 contains "with its address" "$(cat "$LOG")" "Address: https://example.com/book"
 contains "and its text" "$(cat "$LOG")" "Ownership rules"
 contains "the page is marked as quoted material (it can't pick the tool)" "$(cat "$LOG")" "[page]"
+contains "the page has its title" "$(cat "$LOG")" "Title: Rust book"
+: >"$LOG"; FRIDAY_PRIVATE=1 PATH="$W/bt-bin:$PATH" bash "$F" ask --screen "summarize this page"; sleep 0.3
+contains "in private mode the page still has its address" "$(cat "$LOG")" "Address: https://example.com/book"
+if grep -q "Title: Rust book" "$LOG"; then fail "private mode told the page's title"; else pass "private mode tells no page title"; fi
 : >"$LOG"; bash "$F" ask --screen "summarize this page"; sleep 0.3
 contains "without the extension it's a screenshot as before" "$(cat "$LOG")" "context screen"
 contains "the saved answer says the screen went once and wasn't kept" "$(cat "$state/last-answer.md")" "> (with what was on your screen, sent this once; not kept)"

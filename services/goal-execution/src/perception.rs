@@ -32,13 +32,29 @@ use friday_sensors::SensorLoop;
 /// observation, no attention item — every existing cycle is untouched.
 pub struct Observer {
     sensors: SensorLoop,
+    /// Asked on every poll: when it says so (private mode), window titles are
+    /// taken out of what the sensors saw, so none reaches the world state, an
+    /// attention item or a model.
+    hide_titles: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl Observer {
     /// Wrap a sensor loop. The loop is reused as-is (existing sensors, the
     /// same `SensorLoop` type) — nothing is rebuilt.
     pub fn new(sensors: SensorLoop) -> Self {
-        Self { sensors }
+        Self {
+            sensors,
+            hide_titles: None,
+        }
+    }
+
+    /// Leave window titles out of what is observed while `hide` says so.
+    pub fn hiding_titles_when(
+        mut self,
+        hide: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        self.hide_titles = Some(hide);
+        self
     }
 
     /// How many sensors this observer polls (audit/debug).
@@ -50,7 +66,15 @@ impl Observer {
     /// fired this cycle — the sensors deduplicate against their own last
     /// observation, so the adapter never invents events.
     pub async fn poll(&mut self) -> Vec<WorkspaceEvent> {
-        self.sensors.poll_all_events().await
+        let mut events = self.sensors.poll_all_events().await;
+        if self.hide_titles.as_ref().is_some_and(|hide| hide()) {
+            for event in &mut events {
+                if let Some(payload) = event.payload.as_object_mut() {
+                    payload.remove("title");
+                }
+            }
+        }
+        events
     }
 }
 
@@ -277,5 +301,43 @@ mod tests {
 
         // The sensor is exhausted — the adapter reports nothing, never invents.
         assert!(observer.poll().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn titles_are_left_out_of_what_is_observed_while_asked_to() {
+        let event = |topic| {
+            WorkspaceEvent::new(
+                topic,
+                serde_json::json!({ "title": "Inbox - alice@example.com - Mail", "process": "mail", "change": "focus" }),
+            )
+        };
+        for (hide, shown) in [(true, false), (false, true)] {
+            let mut loop_ = SensorLoop::new();
+            // One sensor per kind of event: a mock gives one event a poll.
+            loop_.add(Box::new(MockSensor::new(
+                "screen",
+                vec![event(Topic::Screen)],
+            )));
+            loop_.add(Box::new(MockSensor::new(
+                "focus",
+                vec![event(Topic::WindowFocusChanged)],
+            )));
+            let mut observer =
+                Observer::new(loop_).hiding_titles_when(std::sync::Arc::new(move || hide));
+            let events = observer.poll().await;
+            let (state, descriptions) = fold_observation(WorldState::new(), &events);
+            let text = format!("{descriptions:?} {}", serde_json::json!(state.variables));
+            assert_eq!(events.len(), 2, "both events still come");
+            assert_eq!(text.contains("alice@example.com"), shown, "{text}");
+            // Only the title goes: the app and what changed stay.
+            assert!(
+                descriptions
+                    .iter()
+                    .any(|d| d.starts_with("screen: mail — focus")),
+                "{text}"
+            );
+            assert_eq!(state.variables["screen"]["process"], "mail", "{text}");
+            assert!(state.variables.contains_key("active_window"), "{text}");
+        }
     }
 }
