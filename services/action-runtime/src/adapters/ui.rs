@@ -217,6 +217,21 @@ pub fn is_password_role(role: &str) -> bool {
         || r.split_whitespace().any(|w| w == "password")
 }
 
+/// Why a control with no action is not pressed. A GTK 4 check box or switch
+/// offers no action on the accessibility bus and nothing else here can press it
+/// safely, so the person is told to click it themselves.
+fn no_action_reason(role: &str, path: &str) -> String {
+    let role = role.to_lowercase();
+    if ["check", "toggle", "switch", "radio"]
+        .iter()
+        .any(|w| role.contains(w))
+    {
+        "I can't press this kind of box from here; click it yourself".to_string()
+    } else {
+        format!("element at path \"{path}\" has no action")
+    }
+}
+
 /// Information about an accessible application on the bus.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppInfo {
@@ -1589,7 +1604,7 @@ impl UiAdapter {
                     return Err("cannot interact with password field".to_string());
                 }
                 if !node.has_action {
-                    return Err(format!("element at path \"{p}\" has no action"));
+                    return Err(no_action_reason(&node.role, p));
                 }
                 Ok(ResolvedTarget {
                     path: p.to_string(),
@@ -2145,6 +2160,19 @@ impl ActionAdapter for UiAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_box_with_no_action_says_to_click_it_yourself() {
+        for role in ["CheckBox", "ToggleButton", "Switch", "RadioButton"] {
+            let said = no_action_reason(role, "0/0/3");
+            assert!(said.contains("click it yourself"), "{role}: {said}");
+            assert!(!said.contains("0/0/3"), "{said}");
+        }
+        assert_eq!(
+            no_action_reason("Label", "0/1"),
+            "element at path \"0/1\" has no action"
+        );
+    }
 
     #[test]
     fn a_failed_click_names_the_closest_safe_control() {
