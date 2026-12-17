@@ -197,3 +197,14 @@ path does; without it `ui_click` is not available and the model path is used.
   says so. Left as it is: the unicode fold for `ui.rs`'s own dangerous-label table (the
   loop folds before it; direct `UiAdapter` callers such as routines do not), the
   `del` word (a Spanish "del" asks, the safe side), `find` in `open X` not being cancelled.
+
+## v0.32.1 (test-pass fixes)
+
+- **The engine's name for the app.** The AT-SPI name of an app is not always what agent-desktop (the
+  default engine) calls it: it lists a Python app as `python3.14`, not the toolkit's `friday-fixture`
+  ("APP_NOT_FOUND"). The snapshot now carries the window's process (`Snapshot::pid`), and
+  `UiControl::engine_app` asks the engine for the name it knows: agent-desktop picks the listed app with
+  that process, else the one the source's own name picks (Windows: the program). Not found is a miss and the
+  model decides, as before. `tests/e2e/fixture-linux.sh` runs the fast path a second time on the default engine.
+- **A GTK 4 check box has no press action** on the accessibility bus and no other safe route exists, so a
+  toggle of one says "I can't press this kind of box from here; click it yourself" (the e2e keeps its GAP line).

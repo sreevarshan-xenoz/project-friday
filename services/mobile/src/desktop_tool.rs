@@ -96,6 +96,13 @@ pub(crate) trait UiControl: Send + Sync {
     async fn resolve_click(&self, params: &Value) -> Result<(String, String), String>;
     /// Whether pressing an element with this label could lose or send something.
     fn is_dangerous(&self, label: &str) -> bool;
+    /// The name this engine knows the app by, given the name the control source
+    /// read (`name`) and the window's process (`pid`, 0 when unknown); `None` when
+    /// the engine can't find the app. An engine that names apps by their program
+    /// ("python3.14") does not know the toolkit's name for the app ("friday-fixture").
+    async fn engine_app(&self, name: &str, _pid: u32) -> Option<String> {
+        Some(name.to_string())
+    }
     /// The `ui_click` parameters that press exactly the control a control source
     /// listed, or `None` when this engine cannot be told which one. `app_id` and
     /// `path` are as the source gave them, `app_name` is the app's own name when it
@@ -509,10 +516,10 @@ impl DesktopControlTool {
                 return None;
             }
         }
-        let params =
-            self.ui
-                .as_ref()?
-                .exact_click(&hit.app, &hit.app_name, &hit.path, &hit.name)?;
+        let ui = self.ui.as_ref()?;
+        // A name the engine can't find is a miss: the model decides, as before.
+        let engine_app = ui.engine_app(&hit.app_name, hit.pid).await?;
+        let params = ui.exact_click(&hit.app, &engine_app, &hit.path, &hit.name)?;
         let reply = json!({"action": "ui_click", "params": params}).to_string();
         Some(FastStep {
             reply,
@@ -4167,6 +4174,9 @@ mod tests {
         by_path: bool,
         /// (label, path, has an action)
         items: Vec<(&'static str, &'static str, bool)>,
+        /// By-name engine only: the one app name it knows (the program's), as
+        /// agent-desktop lists "python3.14" for an app the toolkit calls "friday-fixture".
+        known_app: Option<&'static str>,
         ran: Mutex<Vec<(String, Value)>>,
     }
 
@@ -4175,6 +4185,15 @@ mod tests {
             Arc::new(Self {
                 by_path,
                 items: items.to_vec(),
+                known_app: None,
+                ran: Mutex::new(Vec::new()),
+            })
+        }
+        fn knowing(by_path: bool, app: &'static str) -> Arc<Self> {
+            Arc::new(Self {
+                by_path,
+                items: vec![("Save", "0/0", true)],
+                known_app: Some(app),
                 ran: Mutex::new(Vec::new()),
             })
         }
@@ -4207,6 +4226,13 @@ mod tests {
                 };
             }
             let app = params["app"].as_str().unwrap_or("");
+            if let Some(known) = self.known_app {
+                if app != known {
+                    return Err(format!(
+                        "APP_NOT_FOUND: No running application matches \"{app}\"."
+                    ));
+                }
+            }
             if app.is_empty() || app.chars().any(|c| matches!(c, ':' | '#' | '/')) {
                 return Err(format!(
                     "invalid app name \"{app}\": contains forbidden characters"
@@ -4223,6 +4249,12 @@ mod tests {
         }
         fn is_dangerous(&self, _: &str) -> bool {
             false
+        }
+        async fn engine_app(&self, name: &str, _pid: u32) -> Option<String> {
+            match self.known_app {
+                Some(known) => Some(known.to_string()),
+                None => Some(name.to_string()),
+            }
         }
         fn exact_click(
             &self,
@@ -4324,6 +4356,20 @@ mod tests {
             assert_eq!(ran[0].1["path"], "0/0");
             assert_eq!(ran[0].1["label"], "Save");
         }
+    }
+
+    #[tokio::test]
+    async fn the_fast_step_names_the_app_as_the_engine_does() {
+        // The source reads "friday-fixture"; the engine only knows "python3.14".
+        let ui = EngineUi::knowing(false, "python3.14");
+        let screens = screens_of(vec![atspi_window(&[("Button", "Save")])]);
+        let t = tool_on(Script::new(&[]), ui.clone(), screens);
+        let r = run(&t, "click Save").await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(r.output, "Clicked Save.");
+        let ran = ui.ran();
+        assert_eq!(ran.len(), 1);
+        assert_eq!(ran[0].1["app"], "python3.14");
     }
 
     #[tokio::test]

@@ -55,6 +55,10 @@ pub struct Snapshot {
     /// The app's own name, as an inside-of-apps engine that takes names knows it;
     /// empty when the source can't tell.
     pub app_name: String,
+    /// The window's process (0 when the source can't tell): an engine that names
+    /// apps by their program ("python3.14") finds the app by it, since the
+    /// toolkit's own name for the app ("friday-fixture") is not that.
+    pub pid: u32,
     /// Every window the app shows, read apart from the controls so a cap on the
     /// control list cannot hide one. `None`: the source can't say (Windows reads
     /// the window in front only).
@@ -511,7 +515,7 @@ impl AtspiControls {
 impl AtspiControls {
     /// The window in front's app: its controls, its id and name, and the windows
     /// the app shows (read apart from the controls).
-    async fn read() -> Option<(Vec<Control>, friday_actions::AppInfo, Vec<TopWindow>)> {
+    async fn read() -> Option<(Vec<Control>, friday_actions::AppInfo, Vec<TopWindow>, u32)> {
         use friday_actions::{ActionAdapter, ActionRequest, UiAdapter};
         let (pid, _, _) = Self::window()?;
         let ui = UiAdapter::new();
@@ -537,7 +541,7 @@ impl AtspiControls {
                     .into_iter()
                     .map(|(index, role)| TopWindow { index, role })
                     .collect();
-                return Some((controls, app, windows));
+                return Some((controls, app, windows, pid));
             }
         }
         None
@@ -548,17 +552,18 @@ impl AtspiControls {
 #[async_trait]
 impl ControlSource for AtspiControls {
     async fn controls(&self) -> Option<Vec<Control>> {
-        Self::read().await.map(|(controls, _, _)| controls)
+        Self::read().await.map(|(controls, ..)| controls)
     }
 
     async fn snapshot(&self) -> Option<Snapshot> {
-        let (controls, info, windows) = Self::read().await?;
+        let (controls, info, windows, pid) = Self::read().await?;
         let (app, title) = Self::names().unwrap_or_default();
         Some(Snapshot {
             app,
             title,
             controls,
             app_name: info.name,
+            pid,
             windows: Some(windows),
         })
     }

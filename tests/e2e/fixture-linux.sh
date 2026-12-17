@@ -536,6 +536,10 @@ fast_ask "toggle Dark mode"
 last=$(grep '"verb":"ui_click"' "$AUDIT" 2>/dev/null | tail -n 1 | head -c 200)
 if [[ $(clicked dark-mode) == 0 && $rc == 0 && $reqs -gt 0 && "$prompts" == *"You control the person"* ]]; then
   gap "toggle Dark mode on the GTK 4 check box is not pressed by the adapter (the model was asked, $reqs requests); last ui_click log line: $last"
+  # No safe way to press it exists, so the failure must say so plainly (the model sees it and passes it on).
+  [[ "$prompts" == *"I can't press this kind of box from here; click it yourself"* ]] \
+    && pass "the failed click says so in words: click it yourself" \
+    || fail "the GTK 4 check box failure does not say 'click it yourself': ${prompts:0:300}"
 elif [[ $(clicked dark-mode) != 0 ]]; then pass "the GTK 4 check box was toggled after all"
 else fail "toggle Dark mode (GTK 4): rc=$rc reqs=$reqs out=${out:0:160}"; fi
 kill_mine $FIXTURE; wait $FIXTURE 2>/dev/null || true
@@ -633,9 +637,22 @@ fast_ask "click Export as PDF"
 if [[ $rc == 0 && $(clicked export) == 1 && "$(jget result <<<"$out")" == "Clicked Export as PDF." ]]; then
   pass "private mode, the model's address closed: the click arrived and the answer is 'Clicked Export as PDF.' (${ms} ms)"
 else fail "private offline: rc=$rc clicks=$(clicked export) out=${out:0:240}"; fi
+echo "(8) the default engine (agent-desktop lists this app as its program, python, not as the toolkit's friday-fixture)"
+AD=""; [[ -x /usr/lib/friday/agent-desktop ]] && AD=/usr/lib/friday/agent-desktop || AD=$(command -v agent-desktop || true)
+if [[ -z "$AD" ]]; then echo "  (skipped: no agent-desktop binary here)"
+else
+  # FRIDAY_UI_ENGINE empty: no choice made, so the default engine (agent-desktop, as installed) is used.
+  stale_daemon fastad FRIDAY_UI_ENGINE= FRIDAY_AGENT_DESKTOP="$AD"
+  grep -q "engine: AgentDesktop" "$W/daemon-fastad.log" && pass "the daemon runs on agent-desktop" || fail "the default engine is not agent-desktop: $(grep 'inside-app control engine' "$W/daemon-fastad.log" | tail -n 1)"
+  fast_ask "click Export as PDF"
+  if [[ $rc == 0 && $reqs == 0 && $(clicked export) == 1 && "$(jget result <<<"$out")" == "Clicked Export as PDF." ]]; then
+    pass "agent-desktop pressed Export as PDF with no model request (the app is named as that engine lists it)"
+  else fail "default engine: click Export as PDF: rc=$rc reqs=$reqs clicks=$(clicked export) out=${out:0:240}"; fi
+  if grep -q "APP_NOT_FOUND" "$W/daemon-fastad.log" "$W/ask.out" 2>/dev/null; then fail "the engine did not know the app's name (APP_NOT_FOUND)"; fi
+fi
 [[ -n "$FAST_MS" ]] && echo "  fast path latency: the whole ask, friday-ctl start to answer, ${FAST_MS} ms (the match itself is measured by cargo test -p friday-mobile label_fast_path)"
-for d in fast fastaskall fastoffline; do
-  if grep -q "panicked" "$W/daemon-$d.log"; then fail "the $d daemon panicked:"; grep -A1 panicked "$W/daemon-$d.log" | head -4; fi
+for d in fast fastaskall fastoffline fastad; do
+  if grep -q "panicked" "$W/daemon-$d.log" 2>/dev/null; then fail "the $d daemon panicked:"; grep -A1 panicked "$W/daemon-$d.log" | head -4; fi
 done
 
 if grep -q "panicked" "$W/daemon.log"; then fail "daemon panicked:"; grep -A1 panicked "$W/daemon.log" | head -4

@@ -1609,6 +1609,29 @@ impl UiControl for AgentDesktopUi {
         }
     }
 
+    /// The listed app that is the window's process, else the one the source's name
+    /// picks (Windows names an app by its program, as the source does).
+    async fn engine_app(&self, name: &str, pid: u32) -> Option<String> {
+        let listed = self
+            .run_cli_envelope(&["list-apps".to_string()], None)
+            .await
+            .ok()?;
+        let apps = listed.get("data")?.get("apps")?.as_array()?;
+        let name_of = |a: &Value| a.get("name").and_then(Value::as_str).map(str::to_string);
+        let own: Vec<String> = apps
+            .iter()
+            .filter(|a| pid != 0 && a.get("pid").and_then(Value::as_u64) == Some(u64::from(pid)))
+            .filter_map(name_of)
+            .collect();
+        match own.as_slice() {
+            [one] => return Some(one.clone()),
+            [] => {}
+            several => return several.iter().find(|n| *n == name).cloned(),
+        }
+        let names: Vec<String> = apps.iter().filter_map(name_of).collect();
+        pick_app(&names, name)
+    }
+
     async fn resolve_click(&self, params: &Value) -> Result<(String, String), String> {
         let app = params
             .get("app")
@@ -2316,6 +2339,35 @@ mod tests {
             choose_engine(Some("agent-desktop"), false, true),
             Engine::None
         );
+    }
+
+    #[tokio::test]
+    async fn the_engine_finds_the_app_by_its_process_not_the_toolkit_name() {
+        let apps = |list: Value| json!({"ok": true, "data": {"apps": list}}).to_string();
+        let ask = |list: Value, name: &'static str, pid: u32| async move {
+            let stub = StubSpawn::new();
+            stub.push_response("list-apps", Ok(apps(list)));
+            AgentDesktopUi::new(stub).engine_app(name, pid).await
+        };
+        let python = json!([{"name": "python3.14", "pid": 4242}, {"name": "foot", "pid": 7}]);
+        // The toolkit calls the app "friday-fixture"; the engine lists the process.
+        assert_eq!(
+            ask(python.clone(), "friday-fixture", 4242).await.as_deref(),
+            Some("python3.14")
+        );
+        // No pid: the source's name, when the engine lists it (Windows: the program).
+        assert_eq!(
+            ask(python.clone(), "foot", 0).await.as_deref(),
+            Some("foot")
+        );
+        assert_eq!(ask(python.clone(), "friday-fixture", 0).await, None);
+        assert_eq!(ask(python, "friday-fixture", 99).await, None);
+        // Two apps in one process: the one with the source's name, else none.
+        let two = json!([{"name": "a", "pid": 5}, {"name": "b", "pid": 5}]);
+        assert_eq!(ask(two.clone(), "b", 5).await.as_deref(), Some("b"));
+        assert_eq!(ask(two, "c", 5).await, None);
+        let win = json!([{"name": "Notepad.exe"}]);
+        assert_eq!(ask(win, "notepad", 0).await.as_deref(), Some("Notepad.exe"));
     }
 
     #[tokio::test]

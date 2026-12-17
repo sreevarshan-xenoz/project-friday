@@ -181,6 +181,7 @@ impl ControlSource for UiaControls {
             app,
             title: reply["title"].as_str().unwrap_or("").to_string(),
             controls: controls_from(&reply)?,
+            pid: 0,
             windows: None,
         })
     }
