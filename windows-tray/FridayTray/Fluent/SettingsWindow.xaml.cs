@@ -350,10 +350,10 @@ internal sealed partial class SettingsWindow : FluentWindow
     private async Task CheckForUpdatesAsync()
     {
         Said("Checking for a newer FRIDAY…");
-        var r = await Updater.NewerAsync();
+        var (r, reached) = await Updater.CheckAsync();
         if (r is null)
         {
-            Said($"You have the newest FRIDAY ({Version()}), or GitHub couldn't be reached.");
+            Said(Updates.NothingNewer(reached, Version()));
             return;
         }
         if (MessageBox.Show(this, $"FRIDAY {r.Version} is out (you have {Version()}). Download and install it now?\n\nFRIDAY closes while the installer runs and starts again when it finishes.",

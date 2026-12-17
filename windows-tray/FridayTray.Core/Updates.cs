@@ -80,6 +80,11 @@ vSpfZge9Uiz7oJrnZ35a/mstGcgqB1nmEdvVo8VJRrs2sTi9/Kzm559PFA==
         }
     }
 
+    /// <summary>What "Check for updates" says when there is nothing newer to offer: up to date, or why it could not tell.</summary>
+    public static string NothingNewer(bool reached, string version) => reached
+        ? $"You have the newest FRIDAY ({version})."
+        : $"Couldn't check for a newer FRIDAY (GitHub couldn't be reached, or its answer wasn't one FRIDAY reads). You have {version}.";
+
     /// <summary>True when <paramref name="latest"/> is a higher x.y.z than <paramref name="current"/>.</summary>
     public static bool Newer(string latest, string current) =>
         System.Version.TryParse(latest.Split('-')[0], out var l)
