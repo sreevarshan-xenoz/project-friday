@@ -2766,30 +2766,305 @@ async fn deleting_without_a_full_path_says_what_to_say_and_deletes_nothing() {
     assert!(terminal.payload["needs_confirmation"].is_null());
 }
 
+/// A made-up computer for `delete_plan`: no disk is touched.
+fn delete_in(
+    windows: bool,
+    home: &str,
+    things: &[(&str, PathKind)],
+    real: &[(&str, &str)],
+    sentence: &str,
+) -> Result<String, String> {
+    let fold = |s: &str| {
+        if windows {
+            s.to_lowercase()
+        } else {
+            s.to_string()
+        }
+    };
+    let kind = |p: &str| {
+        things
+            .iter()
+            .find(|(t, _)| fold(t) == fold(p))
+            .map(|(_, k)| *k)
+    };
+    let canonical = |p: &str| {
+        real.iter()
+            .find(|(t, _)| fold(t) == fold(p))
+            .map(|(_, r)| r.to_string())
+    };
+    let protected: Vec<String> = if windows {
+        vec!["C:\\Windows".into(), "C:\\Program Files".into()]
+    } else {
+        Vec::new()
+    };
+    delete_plan(
+        sentence,
+        &DeleteWorld {
+            home,
+            windows,
+            kind: &kind,
+            canonical: &canonical,
+            protected: &protected,
+        },
+    )
+}
+
+fn unix_delete(sentence: &str) -> Result<String, String> {
+    use PathKind::{Dir, File, Link};
+    delete_in(
+        false,
+        "/home/alice",
+        &[
+            ("/home/alice", Dir),
+            ("/home/alice/foo", Dir),
+            ("/home/alice/notes", Dir),
+            ("/home/alice/notes/keep.txt", File),
+            ("/tmp", Dir),
+            ("/tmp/a.txt", File),
+            ("/tmp/link", Link),
+            ("/tmp/old stuff", Dir),
+            ("/tmp/a;b", Dir),
+            ("/tmp/日本語", Dir),
+            ("/tmp/viahome", Dir),
+            ("/etc", Dir),
+            ("/home", Dir),
+            ("/usr", Dir),
+            ("/bin", Dir),
+            ("/root", Dir),
+        ],
+        &[("/tmp/viahome", "/home/alice")],
+        sentence,
+    )
+}
+
+fn windows_delete(sentence: &str) -> Result<String, String> {
+    use PathKind::{Dir, File, Link};
+    delete_in(
+        true,
+        "C:\\Users\\Alice",
+        &[
+            ("C:\\Users\\Alice", Dir),
+            ("C:\\Users\\Alice\\old", Dir),
+            ("C:\\Users\\Alice\\a.txt", File),
+            ("C:\\Users\\Alice\\lnk", Link),
+            ("C:\\Users", Dir),
+            ("C:\\Windows", Dir),
+            ("D:\\Windows", Dir),
+            ("C:\\a&b", Dir),
+        ],
+        &[],
+        sentence,
+    )
+}
+
 #[test]
-fn delete_command_names_one_existing_path_and_refuses_the_rest() {
-    let dir = std::env::temp_dir().join(format!("friday-del-cmd-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let shown = dir.display().to_string();
-    let cmd = delete_command(&format!("remove the directory {shown}.")).unwrap();
-    assert!(cmd.contains(&shown), "{cmd}");
-    assert!(delete_command(&format!("delete {shown} and {shown}"))
-        .unwrap_err()
-        .contains("one file or folder"));
-    assert!(delete_command("delete the folder old-stuff")
-        .unwrap_err()
-        .contains("full path"));
-    assert!(delete_command(&format!("delete {shown}/nope"))
+fn delete_names_the_one_thing_asked_and_deletes_it_by_its_kind() {
+    assert_eq!(
+        unix_delete("delete ~/foo").unwrap(),
+        "rm -r -- /home/alice/foo"
+    );
+    assert_eq!(
+        unix_delete("Please delete the folder named ~/foo/ now.").unwrap(),
+        "rm -r -- /home/alice/foo"
+    );
+    assert_eq!(
+        unix_delete("could you remove the directory /home/alice/foo, please").unwrap(),
+        "rm -r -- /home/alice/foo"
+    );
+    // A file never gets -r.
+    assert_eq!(
+        unix_delete("erase the file /tmp/a.txt").unwrap(),
+        "rm -- /tmp/a.txt"
+    );
+    // Unicode and a path with spaces or `;` stay one word, quoted for the shell.
+    assert_eq!(
+        unix_delete("delete /tmp/日本語").unwrap(),
+        "rm -r -- /tmp/日本語"
+    );
+    assert_eq!(
+        unix_delete(r#"delete "/tmp/old stuff""#).unwrap(),
+        "rm -r -- '/tmp/old stuff'"
+    );
+    assert_eq!(
+        unix_delete("delete '/tmp/old stuff'").unwrap(),
+        "rm -r -- '/tmp/old stuff'"
+    );
+    assert_eq!(
+        unix_delete(r#"delete "/tmp/a;b""#).unwrap(),
+        "rm -r -- '/tmp/a;b'"
+    );
+}
+
+#[test]
+fn delete_never_follows_dots_and_never_touches_the_protected_places() {
+    for s in [
+        "delete ~/foo/../",
+        "delete ~/foo/..",
+        "delete ~/../",
+        "delete ~/..",
+        "delete /..",
+        "delete /etc/.",
+        "delete ~/.",
+        "delete /tmp/./a.txt",
+        "delete /tmp/日本語/../",
+    ] {
+        let e = unix_delete(s).unwrap_err();
+        assert!(
+            e.contains("never follow") || e.contains("won't follow"),
+            "{s}: {e}"
+        );
+    }
+    for s in [
+        "delete /",
+        "delete //",
+        "delete ~/",
+        "delete /home/alice",
+        "delete /home/alice/",
+        "delete /home",
+        "delete /etc",
+        "delete /usr/",
+        "delete /bin",
+        "delete /root",
+        "delete the folder /home/alice.",
+    ] {
+        let e = unix_delete(s).unwrap_err();
+        assert!(e.contains("won't delete a drive"), "{s}: {e}");
+    }
+    // A link into the home folder: what it really is counts.
+    let e = unix_delete("delete /tmp/viahome").unwrap_err();
+    assert!(e.contains("won't delete a drive"), "{e}");
+}
+
+#[test]
+fn delete_wants_the_path_as_the_object_and_nothing_else_in_the_sentence() {
+    for s in [
+        "delete a.txt in /tmp",
+        "delete keep.txt in ~/notes",
+        "delete the file keep.txt from ~/notes",
+        "delete the log files from ~/foo",
+        "delete all files in /tmp",
+        "delete every old file inside ~/foo",
+        "delete /tmp/a.txt and /tmp/link",
+        "delete ~/foo then ~/notes",
+        "delete ~/foo and keep.txt",
+        "delete ~/foo ~/notes",
+        "delete /tmp/a\\ b",
+        "delete the folder old-stuff",
+        "delete it",
+        "remove",
+        "rename ~/foo",
+        "delete",
+    ] {
+        let e = unix_delete(s).unwrap_err();
+        assert!(e.contains("full path of the one thing"), "{s}: {e}");
+    }
+}
+
+#[test]
+fn delete_of_a_link_removes_the_link_alone_and_missing_or_odd_paths_are_refused() {
+    // A trailing slash must not reach through the link to what it points at.
+    for s in [
+        "delete /tmp/link",
+        "delete /tmp/link/",
+        "delete /tmp/link//",
+    ] {
+        assert_eq!(unix_delete(s).unwrap(), "rm -- /tmp/link", "{s}");
+    }
+    assert!(unix_delete("delete /tmp/nope")
         .unwrap_err()
         .contains("isn't there"));
-    #[cfg(unix)]
-    {
-        assert_eq!(cmd, format!("rm -r -- {shown}"));
-        assert!(delete_command("delete the folder /")
-            .unwrap_err()
-            .contains("won't delete"));
+    for s in [
+        "delete /tmp/*",
+        "delete /tmp/a?",
+        "delete /tmp/[ab]",
+        "delete /tmp/{a,b}",
+        "delete \"/tmp/it's\"",
+        "delete '/tmp/say \"hi\"'",
+        "delete /tmp/`id`",
+        "delete \"/tmp/a\nb\"",
+        "delete \"/tmp/a\rb\"",
+        "delete \"/tmp/a\\b\"",
+    ] {
+        let e = unix_delete(s).unwrap_err();
+        assert!(e.contains("special character"), "{s}: {e}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(unix_delete("delete \"/tmp/old stuff")
+        .unwrap_err()
+        .contains("never closes"));
+}
+
+#[test]
+fn delete_on_windows_compares_without_case_and_with_either_slash() {
+    assert_eq!(
+        windows_delete(r"delete C:\Users\Alice\old").unwrap(),
+        "rmdir /s /q \"C:\\Users\\Alice\\old\""
+    );
+    assert_eq!(
+        windows_delete("delete c:/users/alice/old/").unwrap(),
+        "rmdir /s /q \"c:\\users\\alice\\old\""
+    );
+    assert_eq!(
+        windows_delete("delete ~/old").unwrap(),
+        "rmdir /s /q \"C:\\Users\\Alice\\old\""
+    );
+    assert_eq!(
+        windows_delete(r"delete the file C:\Users\Alice\a.txt").unwrap(),
+        "del /f /q \"C:\\Users\\Alice\\a.txt\""
+    );
+    for s in [
+        r"delete C:\",
+        "delete c:/",
+        r"delete C:\Users",
+        r"delete c:\users\alice",
+        "delete C:/USERS/ALICE/",
+        r"delete D:\Windows",
+        r"delete C:\Windows",
+        r"delete c:\windows\",
+        "delete ~/",
+    ] {
+        let e = windows_delete(s).unwrap_err();
+        assert!(e.contains("won't delete a drive"), "{s}: {e}");
+    }
+    for s in [
+        r#"delete "C:\Users\Alice\100%""#,
+        r"delete C:\a&b",
+        r#"delete "C:\x^y""#,
+        r#"delete "C:\x|y""#,
+        r#"delete "C:\x>y""#,
+        "delete \"C:\\x\ry\"",
+    ] {
+        let e = windows_delete(s).unwrap_err();
+        assert!(e.contains("special character"), "{s}: {e}");
+    }
+    assert!(windows_delete(r"delete C:\Users\Alice\..\Bob")
+        .unwrap_err()
+        .contains("won't follow"));
+    assert!(windows_delete(r"delete C:\Users\Alice\lnk")
+        .unwrap_err()
+        .contains("link"));
+    assert!(windows_delete(r"delete \\server\share\x")
+        .unwrap_err()
+        .contains("full path"));
+}
+
+/// A refusal is the same on a second try, so it ends the goal with its sentence.
+#[tokio::test]
+async fn a_refused_delete_is_final_and_ends_the_goal_with_its_sentence() {
+    let gate: Arc<Mutex<ConfirmationGate>> = Arc::default();
+    let tool = TerminalCommandTool {
+        adapter: TerminalAdapter::new(),
+        gate: gate.clone(),
+        private: Arc::default(),
+    };
+    let action = Action::single("delete a.txt in /tmp", Capability::DeleteFile, "g1");
+    let res = tool
+        .execute(&action, &ExecutionContext::for_goal("g1"))
+        .await;
+    assert!(!res.success);
+    assert_eq!(res.metadata["final"], true, "{res:?}");
+    let said = res.error.unwrap();
+    assert!(said.contains("full path of the one thing"), "{said}");
+    assert_eq!(gate.lock().unwrap().stopped.as_deref(), Some(said.as_str()));
 }
 
 #[tokio::test]

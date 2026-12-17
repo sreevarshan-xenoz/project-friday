@@ -1094,6 +1094,15 @@ fn delete_command_lines(
             }
             true
         }
+        // cmd.exe's delete commands: their switches are `/s /q /f`, not targets.
+        "del" | "erase" => {
+            for a in rest {
+                if !a.starts_with('-') && !(a.starts_with('/') && a.len() == 2) {
+                    targets.push(a.clone());
+                }
+            }
+            true
+        }
         "dd" => {
             for a in rest {
                 if let Some(p) = a.strip_prefix("of=") {
@@ -1500,6 +1509,21 @@ mod tests {
         let del = for_command("rm -rf build", None).unwrap();
         assert_eq!(del.kind, StopKind::Delete);
         assert!(del.details.contains(&"Path: build".to_string()));
+        // cmd.exe's delete commands are Delete cards too; /s /q /f are switches, not paths.
+        for cmd in [
+            "del /f /q C:/data/old.txt",
+            "rmdir /s /q C:/data/old",
+            "erase /q C:/data/old.txt",
+        ] {
+            let w = for_command(cmd, None).unwrap();
+            assert_eq!(w.kind, StopKind::Delete, "{cmd}");
+        }
+        let w = for_command("del /f /q C:/data/old.txt", None).unwrap();
+        assert!(
+            w.details.contains(&"Path: C:/data/old.txt".to_string()),
+            "{:?}",
+            w.details
+        );
 
         let inst = for_command("sudo pacman -S jq", None).unwrap();
         assert_eq!(inst.kind, StopKind::Install);

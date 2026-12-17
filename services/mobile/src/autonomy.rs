@@ -611,8 +611,8 @@ fn command_stop(cmd: &str) -> Option<&'static str> {
         let named = match prog {
             "sudo" | "su" | "doas" | "pkexec" | "run0" => Some("it runs as another user"),
             p if is_package_manager(p) => Some("it installs software"),
-            "rm" | "rmdir" | "shred" | "unlink" | "mv" | "cp" | "dd" | "truncate" | "tee"
-            | "sed" | "ln" => Some("it can delete or overwrite files"),
+            "rm" | "rmdir" | "del" | "erase" | "shred" | "unlink" | "mv" | "cp" | "dd"
+            | "truncate" | "tee" | "sed" | "ln" => Some("it can delete or overwrite files"),
             "mail" | "sendmail" | "msmtp" | "mutt" | "swaks" | "scp" | "rsync" | "ssh" | "curl"
             | "wget" | "gh" => Some("it sends something as you"),
             _ => None,
@@ -1220,6 +1220,21 @@ mod tests {
             "pwd && ls",
         ] {
             assert_eq!(command_stop(cmd), None, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn windows_delete_commands_are_named_as_deleting() {
+        for cmd in [
+            "del /f /q \"C:\\x\\a.txt\"",
+            "rmdir /s /q C:/x",
+            "erase C:/x/a.txt",
+        ] {
+            assert_eq!(
+                command_stop(cmd),
+                Some("it can delete or overwrite files"),
+                "{cmd}"
+            );
         }
     }
 

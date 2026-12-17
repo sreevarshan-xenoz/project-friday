@@ -750,7 +750,14 @@ impl Tool for TerminalCommandTool {
         let exact = if action.capability == Capability::DeleteFile {
             match delete_command(&action.instruction) {
                 Ok(cmd) => cmd,
-                Err(why) => return ToolResult::error(why),
+                Err(why) => {
+                    // A refusal is the same on a second try: the goal ends
+                    // with this sentence.
+                    self.gate.lock().unwrap().stopped = Some(why.clone());
+                    let mut r = ToolResult::error(why);
+                    r.metadata = json!({"final": true});
+                    return r;
+                }
             }
         } else {
             command_from_instruction(&action.instruction)
@@ -1765,66 +1772,323 @@ pub(crate) fn command_from_instruction(instruction: &str) -> String {
     trimmed.to_string()
 }
 
-/// The shell command that deletes the one file or folder a "delete ..." goal
-/// names by its full path (`/…`, `~/…`, `C:\…`). A name without a path, the
-/// home folder, a drive root or something that isn't there is refused with
-/// what to say instead, so a guess never reaches the confirmation card.
-pub(crate) fn delete_command(instruction: &str) -> Result<String, String> {
+/// What a path is on disk, as far as deleting it is concerned.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PathKind {
+    Dir,
+    File,
+    Link,
+}
+
+/// What `delete_plan` needs to know about the computer, so the rules can be
+/// tested without a disk.
+pub(crate) struct DeleteWorld<'a> {
+    pub home: &'a str,
+    pub windows: bool,
+    /// What the path (no trailing separator, links not followed) is, if it is there.
+    pub kind: &'a dyn Fn(&str) -> Option<PathKind>,
+    /// The path with every link resolved, if it can be.
+    pub canonical: &'a dyn Fn(&str) -> Option<String>,
+    /// More places never to delete (the system folders of this computer).
+    pub protected: &'a [String],
+}
+
+const DELETE_NEEDS_PATH: &str = "Tell me the full path of the one thing to delete (for example \
+     ~/old-folder), and nothing else in the sentence; I will ask before I delete it.";
+const DELETE_VERBS: [&str; 3] = ["delete", "remove", "erase"];
+const DELETE_LEAD: [&str; 6] = ["please", "can", "could", "would", "you", "kindly"];
+const DELETE_FILLER: [&str; 8] = [
+    "the",
+    "a",
+    "file",
+    "folder",
+    "directory",
+    "dir",
+    "named",
+    "called",
+];
+const DELETE_TRAIL: [&str; 2] = ["please", "now"];
+/// Places that are never deleted on a Unix-like system, with everything above them.
+const UNIX_SYSTEM_DIRS: [&str; 18] = [
+    "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/opt", "/proc", "/root", "/run",
+    "/sbin", "/srv", "/sys", "/usr", "/var", "/mnt", "/media",
+];
+/// Folders directly under a Windows drive root that are never deleted.
+const WINDOWS_SYSTEM_DIRS: [&str; 5] = [
+    "users",
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+];
+
+/// The words of a sentence: a quoted part is one word, others end at a space.
+/// `None` for a quote that never closes.
+fn delete_words(line: &str) -> Option<Vec<(String, bool)>> {
+    let mut out = Vec::new();
+    let mut chars = line.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+        } else if c == '"' || c == '\'' {
+            chars.next();
+            let mut word = String::new();
+            loop {
+                match chars.next() {
+                    Some(q) if q == c => break,
+                    Some(x) => word.push(x),
+                    None => return None,
+                }
+            }
+            out.push((word, true));
+        } else {
+            let mut word = String::new();
+            while let Some(&x) = chars.peek() {
+                if x.is_whitespace() {
+                    break;
+                }
+                word.push(x);
+                chars.next();
+            }
+            out.push((word, false));
+        }
+    }
+    Some(out)
+}
+
+/// A path as one plain string: `/a/b` or (Windows) `C:\a\b`, with no empty,
+/// `.` or `..` part, no trailing separator and nothing a shell could read.
+fn delete_normalise(raw: &str, windows: bool) -> Result<String, &'static str> {
+    const ODD: &str = "I can't delete a path with a quote, a wildcard, a line break or a special character in it.";
+    if raw.chars().any(|c| {
+        c.is_control() || matches!(c, '\'' | '"' | '`' | '*' | '?' | '[' | ']' | '{' | '}')
+    }) {
+        return Err(ODD);
+    }
+    if windows {
+        if raw
+            .chars()
+            .any(|c| matches!(c, '%' | '^' | '&' | '|' | '<' | '>' | '!'))
+        {
+            return Err(ODD);
+        }
+        let p = raw.replace('/', "\\");
+        let mut parts = p.split('\\');
+        let drive = parts.next().unwrap_or("");
+        let mut d = drive.chars();
+        let ok_drive = matches!((d.next(), d.next(), d.next()), (Some(l), Some(':'), None) if l.is_ascii_alphabetic());
+        if !ok_drive {
+            return Err(DELETE_NEEDS_PATH);
+        }
+        let mut out = drive.to_string();
+        for part in parts.filter(|x| !x.is_empty()) {
+            if part == "." || part == ".." {
+                return Err("I won't follow a . or .. in a path to delete; give the full path.");
+            }
+            out.push('\\');
+            out.push_str(part);
+        }
+        Ok(out)
+    } else {
+        if raw.contains('\\') {
+            return Err(ODD);
+        }
+        if !raw.starts_with('/') {
+            return Err(DELETE_NEEDS_PATH);
+        }
+        let mut out = String::new();
+        for part in raw.split('/').filter(|x| !x.is_empty()) {
+            if part == "." || part == ".." {
+                return Err("I won't follow a . or .. in a path to delete; give the full path.");
+            }
+            out.push('/');
+            out.push_str(part);
+        }
+        Ok(if out.is_empty() { "/".into() } else { out })
+    }
+}
+
+/// Whether `path` (normalised) is a place that is never deleted: a drive or
+/// file system root, the home folder and every folder above it, or a system folder.
+fn delete_protected(path: &str, world: &DeleteWorld, home: &Option<String>) -> bool {
+    let key = |s: &str| {
+        if world.windows {
+            s.to_lowercase()
+        } else {
+            s.to_string()
+        }
+    };
+    let path = key(path);
+    let sep = if world.windows { '\\' } else { '/' };
+    let mut set: Vec<String> = world.protected.iter().map(|p| key(p)).collect();
+    if let Some(home) = home {
+        let h = key(home);
+        let mut at = h.len();
+        loop {
+            set.push(h[..at].to_string());
+            match h[..at].rfind(sep) {
+                Some(i) if i > 0 => at = i,
+                _ => break,
+            }
+        }
+    }
+    if world.windows {
+        let rest = path.split_once('\\').map(|(_, r)| r).unwrap_or("");
+        // `c:` is a drive root; `c:\users` and the like sit one level down.
+        return !path.contains('\\')
+            || (!rest.contains('\\') && WINDOWS_SYSTEM_DIRS.contains(&rest))
+            || set.contains(&path);
+    }
+    path == "/" || UNIX_SYSTEM_DIRS.contains(&path.as_str()) || set.contains(&path)
+}
+
+/// The shell command that deletes the one file or folder a "delete ..."
+/// sentence names by its full path, or the plain reason it won't. The sentence
+/// must be exactly `delete [the] [file|folder|...] <path>`: a path that is the
+/// object of the verb and nothing else, so "delete a.txt in /tmp" never
+/// becomes a delete of /tmp. Anything unclear is refused, never guessed.
+pub(crate) fn delete_plan(instruction: &str, world: &DeleteWorld) -> Result<String, String> {
     let line = friday_goal_execution::planning::goal_segment(instruction);
+    let words =
+        delete_words(line).ok_or_else(|| "The quote in that sentence never closes.".to_string())?;
+    let mut words = words.into_iter().peekable();
+    let word = |w: &(String, bool)| {
+        w.0.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '!' | '?' | '.'))
+            .to_lowercase()
+    };
+    while words
+        .peek()
+        .is_some_and(|w| !w.1 && DELETE_LEAD.contains(&word(w).as_str()))
+    {
+        words.next();
+    }
+    if !words
+        .next()
+        .is_some_and(|w| !w.1 && DELETE_VERBS.contains(&word(&w).as_str()))
+    {
+        return Err(DELETE_NEEDS_PATH.into());
+    }
+    while words
+        .peek()
+        .is_some_and(|w| !w.1 && DELETE_FILLER.contains(&word(w).as_str()))
+    {
+        words.next();
+    }
+    let (raw, quoted) = words.next().ok_or(DELETE_NEEDS_PATH.to_string())?;
+    // An unquoted path ends where the sentence's punctuation starts.
+    let raw = if quoted {
+        raw
+    } else {
+        let t = raw.trim_end_matches([',', ';', '!']);
+        let t = t
+            .strip_suffix('.')
+            .filter(|b| !b.ends_with(['/', '.']))
+            .unwrap_or(t);
+        t.to_string()
+    };
+    for rest in words {
+        if rest.1 || !DELETE_TRAIL.contains(&word(&rest).as_str()) {
+            return Err(DELETE_NEEDS_PATH.into());
+        }
+    }
+    let home_raw = world.home.trim();
+    let raw = match raw.strip_prefix("~/") {
+        Some(rest) if !home_raw.is_empty() => {
+            format!("{}/{}", home_raw.trim_end_matches(['/', '\\']), rest)
+        }
+        Some(_) => return Err("I don't know where your home folder is.".into()),
+        None => raw,
+    };
+    let path = delete_normalise(&raw, world.windows).map_err(String::from)?;
+    let home = delete_normalise(home_raw, world.windows).ok();
+    let protected =
+        "I won't delete a drive, a system folder, your home folder or a folder above it.";
+    if delete_protected(&path, world, &home) {
+        return Err(protected.into());
+    }
+    let Some(kind) = (world.kind)(&path) else {
+        return Err(format!(
+            "{path} isn't there, so there is nothing to delete."
+        ));
+    };
+    // What the path really is, once links are followed (a link itself goes alone).
+    if kind != PathKind::Link {
+        if let Some(real) = (world.canonical)(&path) {
+            if delete_protected(&real, world, &home) {
+                return Err(protected.into());
+            }
+        }
+    }
+    Ok(match (world.windows, kind) {
+        (true, PathKind::Dir) => format!("rmdir /s /q \"{path}\""),
+        (true, PathKind::File) => format!("del /f /q \"{path}\""),
+        (true, PathKind::Link) => {
+            return Err(
+                "That is a link; I won't delete it from here. Remove the link yourself.".into(),
+            )
+        }
+        (false, k) => {
+            let flags = if k == PathKind::Dir {
+                "rm -r --"
+            } else {
+                "rm --"
+            };
+            if path
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_./@%+=:,-".contains(c))
+            {
+                format!("{flags} {path}")
+            } else {
+                format!("{flags} '{path}'")
+            }
+        }
+    })
+}
+
+/// [`delete_plan`] on this computer.
+pub(crate) fn delete_command(instruction: &str) -> Result<String, String> {
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .unwrap_or_default();
-    let mut paths = Vec::new();
-    for tok in line.split_whitespace() {
-        let t = tok
-            .trim_matches(|c: char| {
-                matches!(c, '"' | '\'' | '`' | '(' | ')' | ',' | ';' | '?' | '!')
-            })
-            .trim_end_matches('.');
-        if let Some(rest) = t.strip_prefix("~/") {
-            paths.push(std::path::Path::new(&home).join(rest));
-        } else if std::path::Path::new(t).is_absolute() {
-            paths.push(std::path::PathBuf::from(t));
-        }
-    }
-    let path = match paths.as_slice() {
-        [one] => one,
-        [] => {
-            return Err(
-                "Tell me the full path of what to delete (for example ~/old-folder), \
-                 and I will ask before I delete it."
-                    .into(),
-            )
-        }
-        _ => return Err("Name one file or folder at a time, with its full path.".into()),
-    };
-    let shown = path.display().to_string();
-    if path.parent().is_none() || (!home.is_empty() && shown.trim_end_matches(['/', '\\']) == home)
-    {
-        return Err("I won't delete a whole drive or your home folder.".into());
-    }
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return Err(format!(
-            "{shown} isn't there, so there is nothing to delete."
-        ));
-    };
-    if shown.contains(['\'', '"', '\n']) {
-        return Err("I can't delete a path with a quote or a line break in it.".into());
-    }
-    Ok(if cfg!(windows) {
-        if meta.is_dir() {
-            format!("rmdir /s /q \"{shown}\"")
-        } else {
-            format!("del /f /q \"{shown}\"")
-        }
-    } else if shown
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "_./@%+=:,-".contains(c))
-    {
-        format!("rm -r -- {shown}")
+    let windows = cfg!(windows);
+    let protected: Vec<String> = if windows {
+        [
+            "SystemRoot",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramData",
+            "USERPROFILE",
+        ]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .filter_map(|p| delete_normalise(&p, true).ok())
+        .collect()
     } else {
-        format!("rm -r -- '{shown}'")
-    })
+        Vec::new()
+    };
+    let kind = |p: &str| {
+        let t = std::fs::symlink_metadata(p).ok()?.file_type();
+        Some(if t.is_symlink() {
+            PathKind::Link
+        } else if t.is_dir() {
+            PathKind::Dir
+        } else {
+            PathKind::File
+        })
+    };
+    let canonical = |p: &str| {
+        let c = std::fs::canonicalize(p).ok()?.display().to_string();
+        let c = c.strip_prefix(r"\\?\").unwrap_or(&c).to_string();
+        delete_normalise(&c, windows).ok()
+    };
+    let world = DeleteWorld {
+        home: &home,
+        windows,
+        kind: &kind,
+        canonical: &canonical,
+        protected: &protected,
+    };
+    delete_plan(instruction, &world)
 }
 
 /// The desktop application a `windows.open` goal names, resolved to an
