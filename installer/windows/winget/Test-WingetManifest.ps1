@@ -22,3 +22,5 @@ if ($lines.Count -eq 0 -or $other.Count -gt 0 -or $out -match 'Manifest validati
     throw "winget validate failed ($code)"
 }
 Write-Host "winget validate: only the schema header warning (this runner's winget is older than the schema); accepted"
+# winget's own non-zero exit code would otherwise become the exit code of the CI step
+$global:LASTEXITCODE = 0
