@@ -784,7 +784,7 @@ fn capability_for_description(description: &str) -> Capability {
     }
 
     // 7. Delete / remove.
-    if has_word(&d, "delete") || has_word(&d, "remove") {
+    if has_word(&d, "delete") || has_word(&d, "remove") || has_word(&d, "erase") {
         return Capability::DeleteFile;
     }
 
@@ -1466,6 +1466,12 @@ pub fn names_youtube(d: &str) -> bool {
 /// suffix? `has_web_context` is about *tone* ("research", "docs"); this is
 /// about an actual address the browser can navigate to.
 fn is_url_intent(d: &str) -> bool {
+    // An e-mail address (`name@example.com`) is not an address to browse to.
+    let d = &d
+        .split_whitespace()
+        .filter(|t| t.contains("://") || !t.contains('@'))
+        .collect::<Vec<_>>()
+        .join(" ");
     has_word(d, "http")
         || has_word(d, "https")
         || has_word(d, "www")
@@ -1501,6 +1507,14 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn an_email_address_is_not_a_url_to_open() {
+        assert!(!is_url_intent("open a mail to test@example.com"));
+        assert!(is_url_intent("open example.com"));
+        assert!(is_url_intent("open https://user@example.com/a"));
+        assert!(is_url_intent("mail test@example.com about www.example.org"));
     }
 
     #[test]
@@ -1903,6 +1917,22 @@ mod tests {
 
     /// "click Delete" and "press Remove" keep going to the delete route (it
     /// asks), ahead of the exact-label fast path: the safer of the two.
+    #[test]
+    fn erase_takes_the_delete_route_like_delete_and_remove() {
+        let planning = Planning::new();
+        for goal in [
+            "erase the file /tmp/a.txt",
+            "delete the folder ~/x",
+            "remove ~/x",
+        ] {
+            assert_eq!(
+                planning.infer_capability(goal, &[]),
+                Capability::DeleteFile,
+                "{goal}"
+            );
+        }
+    }
+
     #[test]
     fn click_delete_keeps_the_delete_route() {
         let planning = Planning::new();

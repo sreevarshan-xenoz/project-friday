@@ -794,6 +794,8 @@ bash "$F" free-tiers off cloudflare-workers-ai >/dev/null
 contains "and cloudflare-workers-ai off is listed off" "$(bash "$F" free-tiers list)" "cloudflare-workers-ai off"
 out=$(bash "$F" free-tiers on apisfreellm --yes 2>&1)
 contains "apisfreellm needs no key and says it records IPs and prompts" "$out" "records each request's IP address"
+contains "and its guard is always on, whatever free-tiers-everywhere says" "$out" "Always guarded"
+if [[ "$out" == *"It answers every ask"* ]]; then fail "apisfreellm was said to answer every ask"; else pass "it is not said to answer the screen and selections"; fi
 contains "and is listed on" "$(bash "$F" free-tiers list)" "apisfreellm on"
 out=$(bash "$F" free-tiers on freeinference --yes 2>&1 || true)
 contains "freeinference wants its key first" "$out" "setup-ai --keep-others freeinference"
@@ -3213,6 +3215,13 @@ contains "with how to use it" "$(cat "$LOG")" "name the one you use"
 if grep -q "These excerpts" "$LOG"; then fail "added docs when none fit"; else pass "nothing fits: the question goes as it is"; fi
 : >"$LOG"; DOCS_REPLY="[x]" PRIMARY="some text" PICK="explain" bash "$F" ask --selection; sleep 0.3
 if grep -q "friday-ctl-docs" "$LOG"; then fail "looked in the docs for a selection"; else pass "a selection isn't looked up in the docs"; fi
+# Public documentation (wiki, tldr, man, FRIDAY's guide) does not make a typed
+# question private, so a free tier may still answer it; an excerpt from the
+# person's own files does.
+: >"$LOG"; DOCS_REPLY=$'[Arch wiki: Pacman]\nTo upgrade the system, run pacman -Syu.' bash "$F" ask "what does a pacman upgrade do"; sleep 0.3
+contains "a typed question with public docs added is still typed" "$(cat "$LOG")" "friday-ctl-typed"
+: >"$LOG"; DOCS_REPLY=$'[File: notes/router.md]\nThe router admin password rotates every quarter.' bash "$F" ask "how often does the router password rotate"; sleep 0.3
+if grep -q "friday-ctl-typed" "$LOG"; then fail "a question with excerpts from the person's files was marked typed"; else pass "a question with excerpts from the person's own files is not typed"; fi
 echo "show me"
 # A fake FRIDAY Shell: quickshell records the ring it's asked to draw.
 mkdir -p "$W/fakeshell"; : >"$W/fakeshell/shell.qml"
@@ -5906,7 +5915,7 @@ printf '{"status":"running","last_goal":{"goal":"my private question","result":"
 printf 'OPENCODE_API_KEY=s3cretvalue123456\nFRIDAY_AGENT_CLIS=agy\n' >"$HOME/.config/friday/friday.env"
 cat >"$S/journalctl" <<STUBLOG
 #!/bin/bash
-cat <<'LOG'
+cat <<'LOG' | sed 's/^/2026-01-01T00:00:00+0000 box friday-linux-daemon[1]: 2026-01-01T00:00:00.000000Z  INFO t: /'
 daemon: provider error: Authorization: Bearer abcdefabcdef1234567890
 daemon: request api_key=sk-live-0123456789abcdefXYZ failed
 daemon: github token ghp_abcdefghijklmnopqrstuvwxyz0123456789 in env
@@ -5990,10 +5999,28 @@ canary_state=$(cat "$state/state.json" 2>/dev/null || true)
 printf '{"status":"running","current":{"goal":"FRIDAY-PRIV-CANARY question","outcome":"running"},"last_goal":{"goal":"FRIDAY-PRIV-CANARY question","result":"FRIDAY-PRIV-CANARY answer","outcome":"completed","served_by":{"provider":"kilo","model":"m","ms":900}}}' >"$state/state.json"
 bash "$F" wrong "Made something up" >/dev/null 2>&1 || true
 [ ! -e "$S/journalctl" ] || cp -p "$S/journalctl" "$S/journalctl.keep"
-printf '#!/bin/bash\necho "daemon: FRIDAY-REPORT-CONTROL line"\n' >"$S/journalctl"; chmod +x "$S/journalctl"
+# A daemon log as an older daemon wrote it: a goal whose text is the whole
+# context-augmented prompt, over several lines (asked words, earlier answers),
+# each line with a journal prefix of its own.
+cat >"$S/journalctl" <<'JLOG'
+#!/bin/bash
+J='2026-01-01T00:00:00+0000 box friday-linux-daemon[1]:'
+echo "$J 2026-01-01T00:00:00.000000Z  INFO t: daemon: FRIDAY-REPORT-CONTROL line"
+echo "$J 2026-01-01T00:00:01.000000Z  INFO friday_investigation::llm: [Investigation Strategy] strategy=llm / requirements=1 / goal=\"what is FRIDAY-ASKED-WORDS"
+echo "$J [earlier in this conversation]"
+echo "$J - FRIDAY-ASKED-WORDS -> FRIDAY-ANSWER-WORDS"
+echo "$J previous goal: FRIDAY-ASKED-WORDS\""
+echo "$J 2026-01-01T00:00:01.500000Z  INFO friday_skills::events: Activated { skill_id: \"s\", goal: \"FRIDAY-ASKED-WORDS in Debug form\" } skill lifecycle"
+echo "$J 2026-01-01T00:00:02.000000Z  INFO t: next line"
+echo '2026-01-01T00:00:03+0000 box systemd[1]: Started friday-linux-daemon.service'
+JLOG
+chmod +x "$S/journalctl"
 bash "$F" report "$W/canary-report.txt" >/dev/null 2>&1 || true
 rep=$(cat "$W/canary-report.txt" 2>/dev/null)
 contains "control: the report includes what the daemon log says" "$rep" "FRIDAY-REPORT-CONTROL"
+contains "the report keeps the log lines that carry no text" "$rep" "strategy=llm / requirements=1"
+contains "and systemd's own lines" "$rep" "Started friday-linux-daemon.service"
+if [[ "$rep" == *FRIDAY-ASKED-WORDS* || "$rep" == *FRIDAY-ANSWER-WORDS* ]]; then fail "friday report carries asked words or an answer from the daemon log"; else pass "friday report cuts the asked words and answers out of the daemon log"; fi
 if [[ "$rep" == *FRIDAY-PRIV-CANARY* ]]; then fail "friday report carries a private window's canary"; else pass "friday report carries nothing of a private window"; fi
 if [ -n "$canary_state" ]; then printf '%s' "$canary_state" >"$state/state.json"; else rm -f "$state/state.json"; fi
 if [ -e "$S/journalctl.keep" ]; then mv -f "$S/journalctl.keep" "$S/journalctl"; else rm -f "$S/journalctl"; fi

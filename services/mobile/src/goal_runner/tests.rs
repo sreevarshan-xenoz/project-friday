@@ -318,22 +318,27 @@ fn only_a_plain_typed_question_opens_the_public_tier_gate() {
         ..Default::default()
     };
     let q = "what is the capital of peru?";
-    let usable = !std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v == "true");
-    assert_eq!(may_use_public_tiers(&typed, q, q, 0), usable);
+    // (The env-free form: another test may set FRIDAY_PRIVATE.)
+    let open =
+        |o: &AskOptions, g: &str, c: &str, m: usize| may_use_public_tiers_in(o, g, c, m, false);
+    assert!(open(&typed, q, q, 0));
     // Not marked typed: a spoken ask, the tray without the flag, a script.
-    assert!(!may_use_public_tiers(&AskOptions::default(), q, q, 0));
+    assert!(!open(&AskOptions::default(), q, q, 0));
     // A standing task.
     let sched = AskOptions {
         typed: true,
         scheduled: true,
         ..Default::default()
     };
-    assert!(!may_use_public_tiers(&sched, q, q, 0));
+    assert!(!open(&sched, q, q, 0));
     // The daemon added earlier turns, memory or the about-me line.
     let composed = format!("{q}\n\n[memory]\nmy address is ...");
-    assert!(!may_use_public_tiers(&typed, q, &composed, 0));
+    assert!(!open(&typed, q, &composed, 0));
     // A secret was masked out of it.
-    assert!(!may_use_public_tiers(&typed, q, q, 1));
+    assert!(!open(&typed, q, q, 1));
+    // Private mode, the runner's own flag, wins.
+    assert!(!may_use_public_tiers_in(&typed, q, q, 0, true));
+    assert!(!may_use_public_tiers(&typed, q, q, 0, true));
     // The host attached something but still sent the flag.
     for added in [
         "\n\n[follow-up]\nprior answer",
@@ -344,7 +349,7 @@ fn only_a_plain_typed_question_opens_the_public_tier_gate() {
         "\n\nUse this text as context:\n\"\"\"\nselected\n\"\"\"",
     ] {
         let g = format!("{q}{added}");
-        assert!(!may_use_public_tiers(&typed, &g, &g, 0), "{added}");
+        assert!(!open(&typed, &g, &g, 0), "{added}");
     }
     assert!(AskOptions::from_payload(&json!({ "typed": true })).typed);
     // At the answer step the gate also needs a bare prompt: a tool's
@@ -360,18 +365,118 @@ fn only_a_plain_typed_question_opens_the_public_tier_gate() {
     assert_ne!(answer_prompt(q, &ran, None), bare);
     // Ledger recall is injected into both prompt sides, so the gate must
     // refuse to open whenever recall is present for the request.
-    assert_eq!(
-        should_open_public_tier_gate(&typed, q, q, 0, false, &ExecutiveReport::default(), None),
-        usable
-    );
+    let none = ExecutiveReport::default();
     assert!(!should_open_public_tier_gate(
-        &typed,
+        &typed, q, q, 0, true, &none, None, false
+    ));
+    assert!(!should_open_public_tier_gate(
+        &typed, q, q, 0, false, &none, None, true
+    ));
+}
+
+/// The `[docs]` block the `friday` command adds, as the daemon must accept it.
+fn docs_block(q: &str, excerpts: &str) -> String {
+    format!(
+        "{q}\n\n[docs]\nThese excerpts from documentation on this computer may help. Use them only if they fit, and name the one you use (for example \"Arch wiki: Pacman\"):\n\"\"\"\n{excerpts}\n\"\"\""
+    )
+}
+
+#[test]
+fn public_docs_added_to_a_typed_question_keep_the_gate_open_and_nothing_else_does() {
+    let typed = AskOptions {
+        typed: true,
+        ..Default::default()
+    };
+    let q = "what does a pacman upgrade do";
+    let open = |g: &str| may_use_public_tiers_in(&typed, g, g, 0, false);
+    let public = docs_block(
         q,
-        q,
+        "[Arch wiki: Pacman]\nRun pacman -Syu.\n\n[man ls]\nlist files\n\n[tldr: tar]\nx\n\n[FRIDAY guide: Keys]\nSuper+Y",
+    );
+    assert!(open(&public));
+    assert!(
+        open(&format!("{public}\n")),
+        "a trailing newline is not another block"
+    );
+    assert!(
+        open(&public.replace('\n', "\r\n")),
+        "nor is the line ending"
+    );
+    // The same block with anything from the person's own things, in any shape.
+    for bad in [
+        // a file excerpt, after a blank line or a single newline, or first
+        docs_block(
+            q,
+            "[Arch wiki: Pacman]\nx\n\n[File: notes/router.md]\npassword",
+        ),
+        docs_block(
+            q,
+            "[Arch wiki: Pacman]\nx\n[File: notes/router.md]\npassword",
+        ),
+        docs_block(q, "[File: notes/router.md]\npassword"),
+        // other blocks inside it, with a single newline too
+        docs_block(q, "[Arch wiki: Pacman]\nx\n[memory]\nmy address"),
+        docs_block(q, "[Arch wiki: Pacman]\nx\n[this computer]\nkernel"),
+        docs_block(q, "[Arch wiki: Pacman]\nx\n[app instructions]\nbe brief"),
+        docs_block(
+            q,
+            "[Arch wiki: Pacman]\nx\n[window in front when asked]\nkeepassxc",
+        ),
+        docs_block(q, "[Arch wiki: Pacman]\nx\n[page]\ntext"),
+        docs_block(q, "[Arch wiki: Pacman]\nx\n[recall]\nscreen"),
+        docs_block(
+            q,
+            "[Arch wiki: Pacman]\nx\n[earlier in this conversation]\n- q -> a",
+        ),
+        // a header that is not a public one, or not a whole header line
+        docs_block(q, "[Arch wiki: Pacman]\nx\n[Unit]\nDescription=x"),
+        docs_block(q, "[Arch wiki: Pacman] and then some\nx"),
+        docs_block(q, "[Arch wiki: Pacman] [changes]\nx"),
+        docs_block(q, "[Arch wiki: Pacman]\nx\n\n[man ls] [workspace]\ny"),
+        docs_block(q, "[man ls]]\nx"),
+        docs_block(q, "[Arch wiki: a [b]\nx"),
+        docs_block(q, "[Wiki: Pacman]\nx"),
+        // text before the first header
+        docs_block(q, "plain text first\n[Arch wiki: Pacman]\nx"),
+        docs_block(q, ""),
+        // blocks after the docs, or a closing that is not the end
+        format!("{public}\n\n[this computer]\nkernel 6"),
+        format!("{public}\n[this computer]\nkernel 6"),
+        format!("{public}\nmore of my own text"),
+        format!("{public}\n\n[memory]\nmy address is ..."),
+        format!("{public}\n\nUse this text as context:\n\"\"\"\nselected\n\"\"\""),
+        docs_block(q, "[Arch wiki: Pacman]\nx\n\"\"\"\nafter the early close"),
+        // a second docs block, or a made-up one that lacks the real shape
+        format!("{public}\n\n[docs]\n[Arch wiki: x]"),
+        format!("{q}\n\n[docs]\n[Arch wiki: Pacman]\nx"),
+        format!("{q}\n\n[docs]\nintro\n\"\"\"\n[Arch wiki: Pacman]\nx\n\"\"\""),
+        // the person's own words with a blank-line block in them
+        format!("{q}\n\n[note]\nmine{}", &public[q.len()..]),
+    ] {
+        assert!(!open(&bad), "the gate stayed open for: {bad}");
+    }
+    // Words that only mention [docs] or start with "Arch wiki:" are plain
+    // typed words (nothing was added), and a made-up block is not accepted.
+    assert!(open("Arch wiki: how do I upgrade, and what is [docs]?"));
+    assert!(!open("what is [docs]\n\n[docs]\nArch wiki: x"));
+    // The flags still decide, with the block there.
+    assert!(!may_use_public_tiers_in(
+        &AskOptions::default(),
+        &public,
+        &public,
         0,
-        true,
-        &ExecutiveReport::default(),
-        None,
+        false
+    ));
+    assert!(!may_use_public_tiers_in(&typed, &public, &public, 1, false));
+    assert!(!may_use_public_tiers_in(&typed, &public, &public, 0, true));
+    assert!(!may_use_public_tiers(&typed, &public, &public, 0, true));
+    let with_memory = format!("{public}\n\n[memory]\nmy address is ...");
+    assert!(!may_use_public_tiers_in(
+        &typed,
+        &public,
+        &with_memory,
+        0,
+        false
     ));
 }
 
@@ -2685,6 +2790,467 @@ async fn unconfirmed_terminal_goal_publishes_goal_failed_with_needs_confirmation
     assert_eq!(terminal.payload["error"], "Confirm to run: git status");
 }
 
+/// "Delete the folder X" reaches the delete ask (it used to end in "no plan
+/// executed") and, until a yes, nothing is deleted.
+#[tokio::test]
+async fn deleting_a_folder_asks_and_deletes_nothing_without_a_yes() {
+    let dir = std::env::temp_dir().join(format!("friday-del-ask-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("keep.txt"), "mine").unwrap();
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let runner = GoalRunner::new(bus.clone());
+    runner.start();
+
+    let goal = format!("delete the folder {}", dir.display());
+    let (_started, terminal) = drive_goal_event(&bus, &mut rx, json!({ "goal": goal })).await;
+
+    assert_eq!(terminal.kind, "goal.failed");
+    let nc = &terminal.payload["needs_confirmation"];
+    assert_eq!(nc["tool"], "terminal", "{:?}", terminal.payload);
+    assert!(
+        nc["action"]
+            .as_str()
+            .unwrap_or("")
+            .contains("friday-del-ask"),
+        "the card shows the exact action: {nc}"
+    );
+    #[cfg(unix)]
+    assert_eq!(nc["stop"]["kind"], "delete", "{nc}");
+    assert!(
+        dir.join("keep.txt").is_file(),
+        "nothing is deleted before a yes"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn deleting_without_a_full_path_says_what_to_say_and_deletes_nothing() {
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let runner = GoalRunner::new(bus.clone());
+    runner.start();
+
+    let (_started, terminal) = drive_goal_event(
+        &bus,
+        &mut rx,
+        json!({ "goal": "delete the file named a.txt in my notes folder" }),
+    )
+    .await;
+
+    assert_eq!(terminal.kind, "goal.failed");
+    let error = terminal.payload["error"].as_str().unwrap_or("");
+    assert!(error.contains("full path"), "{error}");
+    assert!(terminal.payload["needs_confirmation"].is_null());
+}
+
+/// A made-up computer for `delete_plan`: no disk is touched.
+fn delete_in(
+    windows: bool,
+    home: &str,
+    things: &[(&str, PathKind)],
+    real: &[(&str, &str)],
+    sentence: &str,
+) -> Result<String, String> {
+    let fold = |s: &str| {
+        if windows {
+            s.to_lowercase()
+        } else {
+            s.to_string()
+        }
+    };
+    let kind = |p: &str| {
+        things
+            .iter()
+            .find(|(t, _)| fold(t) == fold(p))
+            .map(|(_, k)| *k)
+    };
+    // Every path is its own real path unless said otherwise; "" means it can't be resolved.
+    let canonical = |p: &str| match real.iter().find(|(t, _)| fold(t) == fold(p)) {
+        Some((_, "")) => None,
+        Some((_, r)) => Some(r.to_string()),
+        None => Some(p.to_string()),
+    };
+    let protected: Vec<String> = if windows {
+        vec!["C:\\Windows".into(), "C:\\Program Files".into()]
+    } else {
+        Vec::new()
+    };
+    delete_plan(
+        sentence,
+        &DeleteWorld {
+            home,
+            windows,
+            kind: &kind,
+            canonical: &canonical,
+            protected: &protected,
+        },
+    )
+}
+
+fn unix_delete(sentence: &str) -> Result<String, String> {
+    use PathKind::{Dir, File, Link};
+    delete_in(
+        false,
+        "/home/alice",
+        &[
+            ("/home/alice", Dir),
+            ("/home/alice/foo", Dir),
+            ("/home/alice/notes", Dir),
+            ("/home/alice/notes/keep.txt", File),
+            ("/tmp", Dir),
+            ("/tmp/a.txt", File),
+            ("/tmp/link", Link),
+            ("/tmp/old stuff", Dir),
+            ("/tmp/a;b", Dir),
+            ("/tmp/日本語", Dir),
+            ("/tmp/viahome", Dir),
+            ("/etc", Dir),
+            ("/home", Dir),
+            ("/usr", Dir),
+            ("/bin", Dir),
+            ("/root", Dir),
+        ],
+        &[("/tmp/viahome", "/home/alice")],
+        sentence,
+    )
+}
+
+fn windows_delete(sentence: &str) -> Result<String, String> {
+    use PathKind::{Dir, File, Link};
+    delete_in(
+        true,
+        "C:\\Users\\Alice",
+        &[
+            ("C:\\Users\\Alice", Dir),
+            ("C:\\Users\\Alice\\old", Dir),
+            ("C:\\Users\\Alice\\a.txt", File),
+            ("C:\\Users\\Alice\\lnk", Link),
+            ("C:\\Users", Dir),
+            ("C:\\Windows", Dir),
+            ("D:\\Windows", Dir),
+            ("C:\\a&b", Dir),
+        ],
+        &[],
+        sentence,
+    )
+}
+
+#[test]
+fn delete_names_the_one_thing_asked_and_deletes_it_by_its_kind() {
+    assert_eq!(
+        unix_delete("delete ~/foo").unwrap(),
+        "rm -r -- /home/alice/foo"
+    );
+    assert_eq!(
+        unix_delete("Please delete the folder named ~/foo/ now.").unwrap(),
+        "rm -r -- /home/alice/foo"
+    );
+    assert_eq!(
+        unix_delete("could you remove the directory /home/alice/foo, please").unwrap(),
+        "rm -r -- /home/alice/foo"
+    );
+    // A file never gets -r.
+    assert_eq!(
+        unix_delete("erase the file /tmp/a.txt").unwrap(),
+        "rm -- /tmp/a.txt"
+    );
+    // Unicode and a path with spaces or `;` stay one word, quoted for the shell.
+    assert_eq!(
+        unix_delete("delete /tmp/日本語").unwrap(),
+        "rm -r -- /tmp/日本語"
+    );
+    assert_eq!(
+        unix_delete(r#"delete "/tmp/old stuff""#).unwrap(),
+        "rm -r -- '/tmp/old stuff'"
+    );
+    assert_eq!(
+        unix_delete("delete '/tmp/old stuff'").unwrap(),
+        "rm -r -- '/tmp/old stuff'"
+    );
+    assert_eq!(
+        unix_delete(r#"delete "/tmp/a;b""#).unwrap(),
+        "rm -r -- '/tmp/a;b'"
+    );
+}
+
+#[test]
+fn delete_never_follows_dots_and_never_touches_the_protected_places() {
+    for s in [
+        "delete ~/foo/../",
+        "delete ~/foo/..",
+        "delete ~/../",
+        "delete ~/..",
+        "delete /..",
+        "delete /etc/.",
+        "delete ~/.",
+        "delete /tmp/./a.txt",
+        "delete /tmp/日本語/../",
+    ] {
+        let e = unix_delete(s).unwrap_err();
+        assert!(
+            e.contains("never follow") || e.contains("won't follow"),
+            "{s}: {e}"
+        );
+    }
+    for s in [
+        "delete /",
+        "delete //",
+        "delete ~/",
+        "delete /home/alice",
+        "delete /home/alice/",
+        "delete /home",
+        "delete /etc",
+        "delete /usr/",
+        "delete /bin",
+        "delete /root",
+        "delete the folder /home/alice.",
+    ] {
+        let e = unix_delete(s).unwrap_err();
+        assert!(e.contains("won't delete a drive"), "{s}: {e}");
+    }
+    // A link into the home folder: what it really is counts.
+    let e = unix_delete("delete /tmp/viahome").unwrap_err();
+    assert!(e.contains("won't delete a drive"), "{e}");
+}
+
+#[test]
+fn delete_wants_the_path_as_the_object_and_nothing_else_in_the_sentence() {
+    for s in [
+        "delete a.txt in /tmp",
+        "delete keep.txt in ~/notes",
+        "delete the file keep.txt from ~/notes",
+        "delete the log files from ~/foo",
+        "delete all files in /tmp",
+        "delete every old file inside ~/foo",
+        "delete /tmp/a.txt and /tmp/link",
+        "delete ~/foo then ~/notes",
+        "delete ~/foo and keep.txt",
+        "delete ~/foo ~/notes",
+        "delete /tmp/a\\ b",
+        "delete the folder old-stuff",
+        "delete it",
+        "remove",
+        "rename ~/foo",
+        "delete",
+    ] {
+        let e = unix_delete(s).unwrap_err();
+        assert!(e.contains("full path of the one thing"), "{s}: {e}");
+    }
+}
+
+#[test]
+fn delete_of_a_link_removes_the_link_alone_and_missing_or_odd_paths_are_refused() {
+    // A trailing slash must not reach through the link to what it points at.
+    for s in [
+        "delete /tmp/link",
+        "delete /tmp/link/",
+        "delete /tmp/link//",
+    ] {
+        assert_eq!(unix_delete(s).unwrap(), "rm -- /tmp/link", "{s}");
+    }
+    assert!(unix_delete("delete /tmp/nope")
+        .unwrap_err()
+        .contains("isn't there"));
+    for s in [
+        "delete /tmp/*",
+        "delete /tmp/a?",
+        "delete /tmp/[ab]",
+        "delete /tmp/{a,b}",
+        "delete \"/tmp/it's\"",
+        "delete '/tmp/say \"hi\"'",
+        "delete /tmp/`id`",
+        "delete \"/tmp/a\nb\"",
+        "delete \"/tmp/a\rb\"",
+        "delete \"/tmp/a\\b\"",
+    ] {
+        let e = unix_delete(s).unwrap_err();
+        assert!(e.contains("special character"), "{s}: {e}");
+    }
+    assert!(unix_delete("delete \"/tmp/old stuff")
+        .unwrap_err()
+        .contains("never closes"));
+}
+
+#[test]
+fn delete_on_windows_compares_without_case_and_with_either_slash() {
+    assert_eq!(
+        windows_delete(r"delete C:\Users\Alice\old").unwrap(),
+        "rmdir /s /q \"C:\\Users\\Alice\\old\""
+    );
+    assert_eq!(
+        windows_delete("delete c:/users/alice/old/").unwrap(),
+        "rmdir /s /q \"c:\\users\\alice\\old\""
+    );
+    assert_eq!(
+        windows_delete("delete ~/old").unwrap(),
+        "rmdir /s /q \"C:\\Users\\Alice\\old\""
+    );
+    assert_eq!(
+        windows_delete(r"delete the file C:\Users\Alice\a.txt").unwrap(),
+        "del /f /q \"C:\\Users\\Alice\\a.txt\""
+    );
+    for s in [
+        r"delete C:\",
+        "delete c:/",
+        r"delete C:\Users",
+        r"delete c:\users\alice",
+        "delete C:/USERS/ALICE/",
+        r"delete D:\Windows",
+        r"delete C:\Windows",
+        r"delete c:\windows\",
+        "delete ~/",
+    ] {
+        let e = windows_delete(s).unwrap_err();
+        assert!(e.contains("won't delete a drive"), "{s}: {e}");
+    }
+    for s in [
+        r#"delete "C:\Users\Alice\100%""#,
+        r"delete C:\a&b",
+        r#"delete "C:\x^y""#,
+        r#"delete "C:\x|y""#,
+        r#"delete "C:\x>y""#,
+        "delete \"C:\\x\ry\"",
+    ] {
+        let e = windows_delete(s).unwrap_err();
+        assert!(e.contains("special character"), "{s}: {e}");
+    }
+    assert!(windows_delete(r"delete C:\Users\Alice\..\Bob")
+        .unwrap_err()
+        .contains("won't follow"));
+    assert!(windows_delete(r"delete C:\Users\Alice\lnk")
+        .unwrap_err()
+        .contains("link"));
+    assert!(windows_delete(r"delete \\server\share\x")
+        .unwrap_err()
+        .contains("full path"));
+}
+
+#[test]
+fn a_home_or_system_folder_that_is_a_link_is_protected_by_its_real_path_too() {
+    use PathKind::Dir;
+    let things = [
+        ("/home/alice", Dir),
+        ("/data", Dir),
+        ("/data/home", Dir),
+        ("/data/home/alice", Dir),
+        ("/data/home/alice/foo", Dir),
+        ("/usr/bin", Dir),
+    ];
+    // $HOME is written /home/alice but really lives at /data/home/alice.
+    let real = [("/home/alice", "/data/home/alice"), ("/bin", "/usr/bin")];
+    let del = |s: &str| delete_in(false, "/home/alice", &things, &real, s);
+    for s in [
+        "delete /data/home/alice",
+        "delete /data/home/alice/",
+        "delete /data/home",
+        "delete /data",
+        "delete /home/alice",
+        "delete /usr/bin",
+    ] {
+        let e = del(s).unwrap_err();
+        assert!(e.contains("won't delete a drive"), "{s}: {e}");
+    }
+    assert_eq!(
+        del("delete /data/home/alice/foo").unwrap(),
+        "rm -r -- /data/home/alice/foo"
+    );
+    // The same for a Windows profile that is a junction onto another drive.
+    let wthings = [
+        ("C:\\Users\\Alice", Dir),
+        ("D:\\Profiles", Dir),
+        ("D:\\Profiles\\Alice", Dir),
+    ];
+    let wreal = [("C:\\Users\\Alice", "D:\\Profiles\\Alice")];
+    for s in [
+        r"delete D:\Profiles\Alice",
+        r"delete d:/profiles",
+        r"delete C:\Users\Alice",
+    ] {
+        let e = delete_in(true, "C:\\Users\\Alice", &wthings, &wreal, s).unwrap_err();
+        assert!(e.contains("won't delete a drive"), "{s}: {e}");
+    }
+}
+
+#[test]
+fn delete_refuses_names_windows_would_trim_and_paths_it_cannot_resolve() {
+    for s in [
+        "delete \"C:\\Users\\Alice\\old\\.. \"",
+        "delete \"C:\\Users\\Alice\\old\\. \"",
+        "delete \"C:\\Windows \"",
+        "delete \"C:\\Program Files.\"",
+        "delete \"C:\\Users\\Alice\\old. \"",
+    ] {
+        let e = windows_delete(s).unwrap_err();
+        assert!(e.contains("won't follow"), "{s}: {e}");
+    }
+    for s in [
+        "delete \"/tmp/. \"",
+        "delete \"/tmp/ \"",
+        "delete /tmp/...",
+        "delete \"/tmp/.. /x\"",
+    ] {
+        let e = unix_delete(s).unwrap_err();
+        assert!(e.contains("won't follow"), "{s}: {e}");
+    }
+    // It is there, but where it really is cannot be told: refused, not skipped.
+    let e = delete_in(
+        false,
+        "/home/alice",
+        &[("/tmp/a.txt", PathKind::File)],
+        &[("/tmp/a.txt", "")],
+        "delete /tmp/a.txt",
+    )
+    .unwrap_err();
+    assert!(e.contains("couldn't tell where"), "{e}");
+}
+
+/// "erase" is a delete word for the planner too, so the ask reaches the card.
+#[tokio::test]
+async fn erasing_a_file_asks_and_deletes_nothing_without_a_yes() {
+    let dir = std::env::temp_dir().join(format!("friday-erase-ask-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("keep.txt");
+    std::fs::write(&file, "mine").unwrap();
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let runner = GoalRunner::new(bus.clone());
+    runner.start();
+
+    let goal = format!("erase the file {}", file.display());
+    let (_started, terminal) = drive_goal_event(&bus, &mut rx, json!({ "goal": goal })).await;
+
+    assert_eq!(terminal.kind, "goal.failed");
+    let nc = &terminal.payload["needs_confirmation"];
+    assert_eq!(nc["tool"], "terminal", "{:?}", terminal.payload);
+    assert!(
+        nc["action"].as_str().unwrap_or("").contains("keep.txt"),
+        "{nc}"
+    );
+    assert!(file.is_file(), "nothing is deleted before a yes");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A refusal is the same on a second try, so it ends the goal with its sentence.
+#[tokio::test]
+async fn a_refused_delete_is_final_and_ends_the_goal_with_its_sentence() {
+    let gate: Arc<Mutex<ConfirmationGate>> = Arc::default();
+    let tool = TerminalCommandTool {
+        adapter: TerminalAdapter::new(),
+        gate: gate.clone(),
+        private: Arc::default(),
+    };
+    let action = Action::single("delete a.txt in /tmp", Capability::DeleteFile, "g1");
+    let res = tool
+        .execute(&action, &ExecutionContext::for_goal("g1"))
+        .await;
+    assert!(!res.success);
+    assert_eq!(res.metadata["final"], true, "{res:?}");
+    let said = res.error.unwrap();
+    assert!(said.contains("full path of the one thing"), "{said}");
+    assert_eq!(gate.lock().unwrap().stopped.as_deref(), Some(said.as_str()));
+}
+
 #[tokio::test]
 async fn hard_stop_goal_includes_masked_structured_stop_in_needs_confirmation() {
     let bus = EventBus::new();
@@ -4709,6 +5275,36 @@ async fn a_question_about_a_page_reads_it() {
     assert!(
         opener.reads.lock().unwrap().is_empty(),
         "opening a page isn't reading it"
+    );
+}
+
+/// An e-mail address in a question is an address to write to, not a page to
+/// fetch (and its domain is not sent anything).
+#[tokio::test]
+async fn an_email_address_in_a_question_is_not_fetched_as_a_page() {
+    assert_eq!(
+        url_from_instruction("send an email to test@example.com"),
+        None
+    );
+    assert_eq!(url_from_instruction("write to (test@example.com)."), None);
+    assert_eq!(
+        url_from_instruction("see example.com, then mail test@example.org").as_deref(),
+        Some("https://example.com")
+    );
+    let reader = Arc::new(FakePageReader {
+        result: Err("unused".into()),
+        reads: Default::default(),
+    });
+    ask_about_a_page(
+        "send an email to test@example.com saying hi",
+        reader.clone(),
+        false,
+    )
+    .await;
+    assert!(
+        reader.reads.lock().unwrap().is_empty(),
+        "an address was fetched: {:?}",
+        reader.reads.lock().unwrap()
     );
 }
 

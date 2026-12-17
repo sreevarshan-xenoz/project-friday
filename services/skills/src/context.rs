@@ -67,7 +67,7 @@ impl SkillContextSource for SkillRegistry {
         // score so a goal's "Minecraft 0.96 / Server 0.61" decision can be
         // audited. Scores live in the trace, not in the LLM-visible summaries.
         tracing::info!(
-            goal = %goal,
+            goal_chars = goal.chars().count(),
             ranked = ?ranked
                 .iter()
                 .map(|r| (r.skill.id().to_string(), r.score))

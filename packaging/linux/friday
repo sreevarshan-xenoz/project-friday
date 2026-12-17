@@ -2431,8 +2431,18 @@ friday_report() {
       fi
       section "Answers marked wrong (no question or answer text)"
       cat "${XDG_STATE_HOME:-$HOME/.local/state}/friday/repros/"*.json 2>/dev/null || echo "none"
-      section "Daemon log (last 300 lines)"
-      journalctl --user -u friday-linux-daemon -n 300 --no-pager -o short-iso 2>/dev/null || echo "journalctl not available"
+      section "Daemon log (last 300 lines, lines that carried text cut)"
+      # Older daemons logged the whole prompt of a goal (earlier answers, memory)
+      # over many lines, and the journal gives each of them its own prefix: keep
+      # only the lines that start a log event (the daemon's own timestamp, or
+      # systemd) and cut a goal="..." tail, so none of that text goes in a report.
+      if daemon_log=$(journalctl --user -u friday-linux-daemon -n 300 --no-pager -o short-iso 2>/dev/null); then
+        printf '%s\n' "$daemon_log" \
+          | grep -E '^-- |\]: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z +[A-Z]+ |^[^ ]+ [^ ]+ systemd\[' \
+          | sed -E 's/ goal(=| = |: )[^ ]*.*$/ goal=<cut>/'
+      else
+        echo "journalctl not available"
+      fi
     } | friday_redact >"$out"
   )
   echo "Wrote $out"
@@ -9284,7 +9294,7 @@ friday_free_tiers() {
     [ "$id" != custom ] || printf '\e[31m%s\e[0m\n' "Your own endpoint is a service FRIDAY cannot vouch for: it sees every question you send it, and its operator may keep or sell it. Never send it anything private."
     [ "$id" != freeinference ] || printf '\e[31m%s\e[0m\n' "FreeInference logs every prompt and answer for research and may publish anonymised data from them. Never send it anything private."
     [ "$id" != freeai ] || friday_freeai_warning
-    if [ "$id" = custom ] || [ "$id" = freeai ]; then
+    if [ "$id" = custom ] || [ "$id" = freeai ] || [ "$id" = apisfreellm ]; then
       echo "Always guarded: only plain typed questions go there, whatever the free-tiers-everywhere switch says."
     elif friday_feature_on free-tiers-everywhere; then
       echo "It answers every ask, the screen and selections too. To keep it to plain typed questions: friday feature free-tiers-everywhere off"
@@ -11336,6 +11346,7 @@ case "${1:-}" in
     fi
 
     request="$goal"
+    docs_request=""
     if $use_followup; then
       request=$(printf '%s\n\n[follow-up]\nThis follows up on my previous question and your answer:\n"""\n%s\n"""' "$goal" "$context")
     elif [[ "$goal" == "Rewrite: "* ]] && $use_selection && [ "$source_label" = Selected ]; then
@@ -11366,7 +11377,13 @@ case "${1:-}" in
       # A typed question: documentation on this computer that fits it well
       # (Arch wiki, tldr, man pages; friday-ctl docs prints nothing otherwise).
       docs=$(timeout 2 friday-ctl docs -- - <<<"$goal" 2>/dev/null || true)
-      [ -z "$docs" ] || request=$(printf '%s\n\n[docs]\nThese excerpts from documentation on this computer may help. Use them only if they fit, and name the one you use (for example "Arch wiki: Pacman"):\n"""\n%s\n"""' "$goal" "$docs")
+      if [ -n "$docs" ]; then
+        request=$(printf '%s\n\n[docs]\nThese excerpts from documentation on this computer may help. Use them only if they fit, and name the one you use (for example "Arch wiki: Pacman"):\n"""\n%s\n"""' "$goal" "$docs")
+        # The Arch wiki, tldr and man pages and FRIDAY's own guide are public
+        # text, so they do not make a typed question private; an excerpt from
+        # the person's own files ("[File: ...]") does.
+        grep -q '^\[File: ' <<<"$docs" || docs_request=$request
+      fi
     fi
     # How-to, error and "why doesn't …" questions: what this computer runs
     # (distro, kernel, desktop, the installed version of a package the
@@ -11950,14 +11967,15 @@ $offer"
       # A standing task on its own (the daemon runs it with FRIDAY_STANDING=1).
       [ "${FRIDAY_STANDING:-}" = 1 ] && ctl_args+=(--scheduled)
       [ -z "$another" ] || ctl_args+=(--thorough --avoid "$another")
-      # Typed, with nothing added here: a public free tier may answer (LAI-6).
+      # Typed, with nothing added here (public documentation excerpts aside):
+      # a public free tier may answer (LAI-6).
       # Heard (the wake word, captions), handed over from another device or
       # suggested by FRIDAY sets FRIDAY_UNTYPED: never marked typed.
       # A file or link dropped with --about is not typed either. A retry (Ask
       # again, Try another model) of a question that was not typed stays that
       # way: the last ask's kind is kept (a hash of its words, never the words).
       ask_kind=untyped ask_key=$(printf '%s' "$goal" | sha256sum | cut -d' ' -f1)
-      if [ "$request" = "$goal" ] && ! $use_web && [ -z "${FRIDAY_SPOKEN:-}" ] && [ -z "${FRIDAY_UNTYPED:-}" ] && [ "${FRIDAY_STANDING:-}" != 1 ] \
+      if { [ "$request" = "$goal" ] || { [ -n "$docs_request" ] && [ "$request" = "$docs_request" ]; }; } && ! $use_web && [ -z "${FRIDAY_SPOKEN:-}" ] && [ -z "${FRIDAY_UNTYPED:-}" ] && [ "${FRIDAY_STANDING:-}" != 1 ] \
           && ! $use_followup && ! $use_selection && [ -z "${context:-}" ] && [ -z "${tab:-}" ] && [ -z "$about" ] \
           && ! { [ -n "$(find "$state_dir/last-ask-kind" -mmin -60 2>/dev/null)" ] && [ "$(cat "$state_dir/last-ask-kind" 2>/dev/null)" = "untyped $ask_key" ]; }; then
         ctl_args+=(--typed); ask_kind=typed

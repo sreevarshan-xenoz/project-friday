@@ -1086,9 +1086,18 @@ fn delete_command_lines(
 ) -> Option<Vec<String>> {
     let mut targets: Vec<String> = Vec::new();
     let is_delete = match prog {
-        "rm" | "rmdir" | "shred" | "unlink" | "mv" | "cp" | "truncate" | "ln" => {
+        "rm" | "shred" | "unlink" | "mv" | "cp" | "truncate" | "ln" => {
             for a in rest {
                 if !a.starts_with('-') {
+                    targets.push(a.clone());
+                }
+            }
+            true
+        }
+        // cmd.exe's delete commands: their switches are `/s /q /f`, not targets.
+        "del" | "erase" | "rmdir" => {
+            for a in rest {
+                if !a.starts_with('-') && !(a.starts_with('/') && a.len() == 2) {
                     targets.push(a.clone());
                 }
             }
@@ -1500,6 +1509,27 @@ mod tests {
         let del = for_command("rm -rf build", None).unwrap();
         assert_eq!(del.kind, StopKind::Delete);
         assert!(del.details.contains(&"Path: build".to_string()));
+        // cmd.exe's delete commands are Delete cards too; /s /q /f are switches, not paths.
+        for cmd in [
+            "del /f /q C:/data/old.txt",
+            "rmdir /s /q C:/data/old",
+            "erase /q C:/data/old.txt",
+        ] {
+            let w = for_command(cmd, None).unwrap();
+            assert_eq!(w.kind, StopKind::Delete, "{cmd}");
+        }
+        for (cmd, path) in [
+            ("del /f /q C:/data/old.txt", "C:/data/old.txt"),
+            ("rmdir /s /q C:/data/old", "C:/data/old"),
+            ("erase /q C:/data/old.txt", "C:/data/old.txt"),
+        ] {
+            let w = for_command(cmd, None).unwrap();
+            assert!(
+                w.details.contains(&format!("Path: {path}")),
+                "{cmd}: {:?}",
+                w.details
+            );
+        }
 
         let inst = for_command("sudo pacman -S jq", None).unwrap();
         assert_eq!(inst.kind, StopKind::Install);
