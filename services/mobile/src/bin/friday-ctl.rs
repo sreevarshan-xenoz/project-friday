@@ -7039,8 +7039,8 @@ fn free_models_train_cmd_in(
 /// state folder; `--pass` adds the counts and versions a hardware pass sends back.
 async fn run_check(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::check::{
-        all_ok, evaluate, format_json, format_pass, format_text, is_dir_writable, pass_program,
-        CheckInput, RiffProbe, VoiceProbe,
+        all_ok, evaluate, format_json, format_pass, format_text, is_dir_writable, CheckInput,
+        RiffProbe, VoiceProbe,
     };
 
     let mut json = false;
@@ -7160,21 +7160,14 @@ async fn run_check(args: &[String]) -> std::process::ExitCode {
     if pass {
         let mut sys = sysinfo::System::new();
         sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-        let mut programs: Vec<(&str, usize, u64)> = Vec::new();
-        for p in sys.processes().values() {
-            let Some(name) = pass_program(&p.name().to_string_lossy()) else {
-                continue;
-            };
-            let mb = p.memory() / 1_048_576;
-            match programs.iter_mut().find(|(n, _, _)| *n == name) {
-                Some(row) => {
-                    row.1 += 1;
-                    row.2 += mb;
-                }
-                None => programs.push((name, 1, mb)),
-            }
-        }
-        programs.sort();
+        // thread_kind() is Some for a Linux thread, which shares its process's memory.
+        let programs = friday_mobile::check::pass_rows(sys.processes().values().map(|p| {
+            (
+                p.name().to_string_lossy().to_string(),
+                p.thread_kind().is_some(),
+                p.memory(),
+            )
+        }));
         let os = format!(
             "{} (kernel {})",
             sysinfo::System::long_os_version().unwrap_or_else(|| "unknown".to_string()),
