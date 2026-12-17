@@ -5888,7 +5888,7 @@ printf '{"status":"running","last_goal":{"goal":"my private question","result":"
 printf 'OPENCODE_API_KEY=s3cretvalue123456\nFRIDAY_AGENT_CLIS=agy\n' >"$HOME/.config/friday/friday.env"
 cat >"$S/journalctl" <<STUBLOG
 #!/bin/bash
-cat <<'LOG'
+cat <<'LOG' | sed 's/^/2026-01-01T00:00:00+0000 box friday-linux-daemon[1]: 2026-01-01T00:00:00.000000Z  INFO t: /'
 daemon: provider error: Authorization: Bearer abcdefabcdef1234567890
 daemon: request api_key=sk-live-0123456789abcdefXYZ failed
 daemon: github token ghp_abcdefghijklmnopqrstuvwxyz0123456789 in env
@@ -5972,10 +5972,27 @@ canary_state=$(cat "$state/state.json" 2>/dev/null || true)
 printf '{"status":"running","current":{"goal":"FRIDAY-PRIV-CANARY question","outcome":"running"},"last_goal":{"goal":"FRIDAY-PRIV-CANARY question","result":"FRIDAY-PRIV-CANARY answer","outcome":"completed","served_by":{"provider":"kilo","model":"m","ms":900}}}' >"$state/state.json"
 bash "$F" wrong "Made something up" >/dev/null 2>&1 || true
 [ ! -e "$S/journalctl" ] || cp -p "$S/journalctl" "$S/journalctl.keep"
-printf '#!/bin/bash\necho "daemon: FRIDAY-REPORT-CONTROL line"\n' >"$S/journalctl"; chmod +x "$S/journalctl"
+# A daemon log as an older daemon wrote it: a goal whose text is the whole
+# context-augmented prompt, over several lines (asked words, earlier answers),
+# each line with a journal prefix of its own.
+cat >"$S/journalctl" <<'JLOG'
+#!/bin/bash
+J='2026-01-01T00:00:00+0000 box friday-linux-daemon[1]:'
+echo "$J 2026-01-01T00:00:00.000000Z  INFO t: daemon: FRIDAY-REPORT-CONTROL line"
+echo "$J 2026-01-01T00:00:01.000000Z  INFO friday_investigation::llm: [Investigation Strategy] strategy=llm / requirements=1 / goal=\"what is FRIDAY-ASKED-WORDS"
+echo "$J [earlier in this conversation]"
+echo "$J - FRIDAY-ASKED-WORDS -> FRIDAY-ANSWER-WORDS"
+echo "$J previous goal: FRIDAY-ASKED-WORDS\""
+echo "$J 2026-01-01T00:00:02.000000Z  INFO t: next line"
+echo '2026-01-01T00:00:03+0000 box systemd[1]: Started friday-linux-daemon.service'
+JLOG
+chmod +x "$S/journalctl"
 bash "$F" report "$W/canary-report.txt" >/dev/null 2>&1 || true
 rep=$(cat "$W/canary-report.txt" 2>/dev/null)
 contains "control: the report includes what the daemon log says" "$rep" "FRIDAY-REPORT-CONTROL"
+contains "the report keeps the log lines that carry no text" "$rep" "strategy=llm / requirements=1"
+contains "and systemd's own lines" "$rep" "Started friday-linux-daemon.service"
+if [[ "$rep" == *FRIDAY-ASKED-WORDS* || "$rep" == *FRIDAY-ANSWER-WORDS* ]]; then fail "friday report carries asked words or an answer from the daemon log"; else pass "friday report cuts the asked words and answers out of the daemon log"; fi
 if [[ "$rep" == *FRIDAY-PRIV-CANARY* ]]; then fail "friday report carries a private window's canary"; else pass "friday report carries nothing of a private window"; fi
 if [ -n "$canary_state" ]; then printf '%s' "$canary_state" >"$state/state.json"; else rm -f "$state/state.json"; fi
 if [ -e "$S/journalctl.keep" ]; then mv -f "$S/journalctl.keep" "$S/journalctl"; else rm -f "$S/journalctl"; fi

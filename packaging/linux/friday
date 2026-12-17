@@ -2431,8 +2431,18 @@ friday_report() {
       fi
       section "Answers marked wrong (no question or answer text)"
       cat "${XDG_STATE_HOME:-$HOME/.local/state}/friday/repros/"*.json 2>/dev/null || echo "none"
-      section "Daemon log (last 300 lines)"
-      journalctl --user -u friday-linux-daemon -n 300 --no-pager -o short-iso 2>/dev/null || echo "journalctl not available"
+      section "Daemon log (last 300 lines, lines that carried text cut)"
+      # Older daemons logged the whole prompt of a goal (earlier answers, memory)
+      # over many lines, and the journal gives each of them its own prefix: keep
+      # only the lines that start a log event (the daemon's own timestamp, or
+      # systemd) and cut a goal="..." tail, so none of that text goes in a report.
+      if daemon_log=$(journalctl --user -u friday-linux-daemon -n 300 --no-pager -o short-iso 2>/dev/null); then
+        printf '%s\n' "$daemon_log" \
+          | grep -E '^-- |\]: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z +[A-Z]+ |^[^ ]+ [^ ]+ systemd\[' \
+          | sed -E 's/ goal=".*$/ goal=<cut>/'
+      else
+        echo "journalctl not available"
+      fi
     } | friday_redact >"$out"
   )
   echo "Wrote $out"

@@ -910,7 +910,7 @@ The last row, "Ask FRIDAY", is the only one that asks the AI: typing alone sends
 
 FRIDAY OS has its own keymap (Super+K lists it), Super+L locks (with face unlock
 after `friday face setup`, below), and Super+Alt+G switches game mode. `friday doctor`
-checks that everything is running; `friday report` writes a redacted bug report (versions, hardware as counts and sizes, `friday doctor`, the daemon's state and log).
+checks that everything is running; `friday report` writes a redacted bug report (versions, hardware as counts and sizes, `friday doctor`, the daemon's state and its log, from which any line that carried your words is cut).
 FRIDAY OS's default look is the aperture bar: a ring at the top centre whose blades are your workspaces, over chamfered glass cards for answers and drawers. The ring's edge shows what FRIDAY is doing (listening, thinking, acting, waiting for your OK, error, private mode); `friday feature living-aperture off` leaves it showing only the workspaces. `friday shell style` lists the 14 looks and `friday shell style <name>` switches (for example `lean`); `friday theme` (`list`, `set <name>`, `apply`) carries the palette to the terminal, btop and the pickers.
 In the default aperture look, the desktop CPU and memory rings (`friday shell system-widget on`) are drawn as iris blades that open with load, shut at idle and wide open when busy (`friday feature blade-gauges off` for plain rings).
 `friday feature motion off` makes FRIDAY Shell change at once, with no sliding,
