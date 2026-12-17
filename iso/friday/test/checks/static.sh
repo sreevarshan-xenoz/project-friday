@@ -1142,6 +1142,10 @@ if grep -q '^SigLevel = Required DatabaseRequired$' "$AIROOTFS/root/installer" \
    && grep -q 'pacman-key --lsign-key' "$AIROOTFS/root/installer"; then
   pass "installed systems require FRIDAY's signature on updates"
 else fail "the installer's [friday] repo doesn't require signatures"; fi
+# L-17: the database is fetched at install, so the first pacman command does not warn that it is missing.
+grep -qE '^arch-chroot /mnt timeout [0-9]+ pacman -Sy ' "$AIROOTFS/root/installer" \
+  && pass "the installer syncs the [friday] database (no missing-database warning at first use)" \
+  || fail "the installer never syncs the [friday] database"
 key="$REPO_ROOT/packaging/arch/friday-signing-key.asc"
 if need gpg && [[ -f "$key" ]]; then
   shown=$(gpg --batch --with-colons --show-keys "$key" 2>/dev/null | awk -F: '/^fpr/{print $10; exit}')
@@ -1161,6 +1165,10 @@ else fail "installer takes its hostname default from bash's \$HOSTNAME"; fi
 if grep -rqsE "^[[:space:]]*alias[[:space:]]+friday=" "$AIROOTFS/etc/skel"; then
   fail "etc/skel aliases friday, which shadows the friday CLI"
 else pass "etc/skel leaves the friday command alone"; fi
+# L-19: no agent's config goes into a new home (agents are opt-in; agent-control is off by default).
+skel_agents=$(find "$AIROOTFS/etc/skel" \( -path '*/.config/opencode*' -o -path '*/.claude*' -o -path '*/.gemini*' -o -path '*/.codex*' -o -path '*/.config/kilo*' -o -path '*/.config/cline*' \) 2>/dev/null | head -n 3)
+if [[ -z "$skel_agents" ]]; then pass "etc/skel ships no coding agent's config"
+else fail "etc/skel ships an agent config: $skel_agents"; fi
 
 echo "scripts are stored executable in git"
 for f in packaging/linux/friday iso/friday/airootfs/root/configurator iso/friday/airootfs/root/installer; do

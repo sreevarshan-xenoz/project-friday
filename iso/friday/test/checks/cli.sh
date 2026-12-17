@@ -4202,8 +4202,29 @@ for want in 'WatchdogSec=120'; do
 done
 if grep -qE '^(CPUWeight|IOWeight|MemoryHigh|OOMScoreAdjust|Nice)=' "$U"; then fail "the daemon unit limits its own children (asks, speech, agents run in its group)"; else pass "the daemon unit leaves its foreground children unthrottled"; fi
 out=$(PATH="$PB:$PATH" bash "$F" ask "hello" 2>&1) && fail "an ask went ahead while stopped" || contains "an ask says FRIDAY is stopped" "$out" "panic switch"
+# L-12: while stopped on purpose, doctor says so and does not call it a failure (no "restart the daemon").
+rc=0; out=$(env -u HYPRLAND_INSTANCE_SIGNATURE STUB_INACTIVE=1 PATH="$PB:$PATH" bash "$F" doctor --quick 2>&1) || rc=$?
+contains "doctor says panic is on" "$out" "panic is on (friday panic off"
+[ "$rc" -eq 0 ] && pass "and doctor exits 0 while panic is on" || fail "doctor exited $rc while panic is on: $(grep '✗' <<<"$out" | head -n 3)"
+if sed -n '/^Daemon/,/^$/p' <<<"$out" | grep -q '✗'; then fail "a failure mark under Daemon while panic is on"; else pass "and no failure mark under Daemon"; fi
+out_full=$(env -u HYPRLAND_INSTANCE_SIGNATURE STUB_INACTIVE=1 PATH="$PB:$PATH" bash "$F" doctor 2>&1 || true)
+if [[ "$out_full" == *"fix the daemon above first"* ]]; then fail "full doctor says to fix the daemon while panic is on"; else pass "full doctor does not ask to fix the daemon while panic is on"; fi
+contains "and says the real ask was skipped because panic is on" "$out_full" "skipped: panic is on"
+if [[ "$out" == *"state.json reports: stopped"* || "$out" == *"nothing listening"* || "$out" == *"friday daemon restart"* || "$out" == *"friday daemon start"* ]]; then fail "doctor called the panic stop a failure: $out"; else pass "and gives no restart advice while panic is on"; fi
+# The stopped card is one card: a second ask replaces it, and panic off replaces it with "back" (same id).
+: >"$LOG"; NOTIFY_ID=77 PATH="$PB:$PATH" bash "$F" ask "hello" >/dev/null 2>&1 || true
+NOTIFY_ID=77 PATH="$PB:$PATH" bash "$F" ask "hello" >/dev/null 2>&1 || true
+contains "a second ask replaces the stopped card" "$(grep -c -- '-r 77 .*FRIDAY is stopped' "$LOG")" "1"
 : >"$LOG"; pn off >/dev/null
 contains "panic off starts again what ran" "$(cat "$LOG")" "systemctl --user start friday-linux-daemon"
+contains "and the stopped card is replaced by the back card" "$(cat "$LOG")" "-r 77 -- FRIDAY is back"
+[ ! -e "$HOME/.local/state/friday/panic-notice" ] && pass "and its id is forgotten" || fail "panic-notice stayed"
+# An ask in flight when panic hits ends with a plain sentence, not nothing.
+mkdir -p "$W/inflight"
+printf '#!/bin/bash\n: >%q\nexit 1\n' "$PF" >"$W/inflight/friday-ctl"; chmod +x "$W/inflight/friday-ctl"
+out=$(PATH="$W/inflight:$PATH" bash "$F" ask "hello" 2>&1 || true)
+contains "an ask running when panic hits says FRIDAY is stopped (panic)" "$(cat "$LOG")$out" "FRIDAY is stopped (panic)"
+rm -f "$PF" "$HOME/.local/state/friday/panic-notice"
 [ ! -e "$PF" ] && pass "and the marker goes" || fail "the marker stayed"
 [ -e "$HOME/.local/state/friday/reflexes-stopped" ] && pass "but the reflexes stay stopped after panic off" || fail "panic off turned the reflexes back on"
 rm -f "$HOME/.local/state/friday/reflexes-stopped"
@@ -4975,6 +4996,16 @@ chmod 600 "$envf"
 # A fake 16 GB machine: the Balanced preset (8 GB) gets gemma3:4b.
 hw16="$W/hw16"; mkdir -p "$hw16/proc"
 printf 'MemTotal:       16777216 kB\n' >"$hw16/proc/meminfo"
+# L-20: a step that fails stops private mode, says which, and leaves it off (never half on).
+for step in pacman systemctl ollama; do
+  mkdir -p "$W/pfail-$step"
+  printf '#!/bin/bash\necho "%s $*" >>%q\nexit 1\n' "$step" "$LOG" >"$W/pfail-$step/$step"; chmod +x "$W/pfail-$step/$step"
+  out=$(PATH="$W/pfail-$step:$PATH" FRIDAY_HW_ROOT="$hw16" bash "$F" private on 2>&1) && fail "private on went on though $step failed"
+  contains "private on says it is NOT on when $step fails" "$out" "Private mode is NOT on"
+  if grep -q '^FRIDAY_PRIVATE=' "$envf"; then fail "private on left FRIDAY_PRIVATE in friday.env after $step failed"; else pass "and writes nothing to friday.env ($step)"; fi
+done
+contains "the step that failed is named (pull)" "$out" "downloading gemma3:4b failed"
+: >"$LOG"
 out=$(FRIDAY_HW_ROOT="$hw16" bash "$F" private on 2>&1)
 contains "explains answers stay on computer" "$out" "Answers stay on this computer"
 contains "explains slower than cloud" "$out" "Slower than cloud models"

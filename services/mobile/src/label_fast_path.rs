@@ -21,6 +21,8 @@ pub struct Hit {
     pub app: String,
     /// The app's own name, when the source knows it (empty when not).
     pub app_name: String,
+    /// The window's process, when the source knows it (0 when not).
+    pub pid: u32,
     /// The control's own name, as listed.
     pub name: String,
     /// Where the control is, as the control source gave it: exactly this control.
@@ -244,6 +246,7 @@ pub fn decide(ask: &str, snapshot: &Snapshot) -> Decision {
             verb: parsed.verb,
             app: one.app.clone(),
             app_name: snapshot.app_name.clone(),
+            pid: snapshot.pid,
             name: one.name.trim().to_string(),
             path: one.path.clone(),
             role: one.role.clone(),
@@ -286,6 +289,7 @@ mod tests {
             verb,
             app: "a".into(),
             app_name: "a".into(),
+            pid: 0,
             name: name.into(),
             path: "0/1".into(),
             role: "Button".into(),
@@ -369,6 +373,7 @@ mod tests {
             app_name: "FridayFixture".into(),
             title: "FRIDAY Fixture".into(),
             controls: crate::show_me_uia::controls_from(&reply).unwrap(),
+            pid: 0,
             windows: None,
         }
     }
