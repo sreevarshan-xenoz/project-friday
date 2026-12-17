@@ -6010,6 +6010,7 @@ echo "$J 2026-01-01T00:00:01.000000Z  INFO friday_investigation::llm: [Investiga
 echo "$J [earlier in this conversation]"
 echo "$J - FRIDAY-ASKED-WORDS -> FRIDAY-ANSWER-WORDS"
 echo "$J previous goal: FRIDAY-ASKED-WORDS\""
+echo "$J 2026-01-01T00:00:01.500000Z  INFO friday_skills::events: Activated { skill_id: \"s\", goal: \"FRIDAY-ASKED-WORDS in Debug form\" } skill lifecycle"
 echo "$J 2026-01-01T00:00:02.000000Z  INFO t: next line"
 echo '2026-01-01T00:00:03+0000 box systemd[1]: Started friday-linux-daemon.service'
 JLOG
