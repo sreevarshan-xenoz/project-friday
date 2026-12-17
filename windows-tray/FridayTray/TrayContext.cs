@@ -113,16 +113,20 @@ internal sealed class TrayContext : ApplicationContext
         _touch = new TouchHost(install, text => Notify("FRIDAY", text, ToolTipIcon.Info));
         UpdateStatus();
         WakeChanged();
-        _poll.Tick += (_, _) => { UpdateStatus(); _ = RunDueTasksAsync(); CheckAgentRuns(); };
+        _poll.Tick += (_, _) => { UpdateStatus(); ApplyPanic(); _ = RunDueTasksAsync(); CheckAgentRuns(); };
         _poll.Start();
 
         _host.Start();
         LocalAiChanged();
         // Before the daemon starts: its first write must count as "since this start".
         var stateBefore = File.Exists(install.Paths.StateFile) ? File.GetLastWriteTimeUtc(install.Paths.StateFile) : DateTime.MinValue;
-        _daemon.Start();
+        // Panic stays on across a restart: the daemon waits until it is turned off.
+        if (PanicSwitch.On(install.Paths))
+            _stoppedByPanic = true;
+        else
+            _daemon.Start();
 
-        if (_askForAdministrator && !Elevation.Enabled())
+        if (_askForAdmin        if (_askForAdministrator && !Elevation.Enabled())
             AskForAdministrator();
         else if (HotkeyChords.Taken(EnvFile.Load(install.Paths.EnvFile), _hotkeys.Labels) is { Count: > 0 } taken
             && AppSettings.FeatureOn(EnvFile.Load(install.Paths.EnvFile), HotkeyChords.Feature))
@@ -139,8 +143,9 @@ internal sealed class TrayContext : ApplicationContext
         else
             Notify("FRIDAY is running", $"Press {_hotkeys.Labels[AskKind.Plain]} to ask anything.", ToolTipIcon.Info);
 
-        _ = TellAboutUpdateAsync();
-        _ = CheckUpdateAsync(stateBefore);
+ateAsync();
+        if (!_stoppedByPanic)
+            _ = CheckUpdateAsync(stateBefore);
     }
 
     /// <summary>After an update: the new version's daemon has <see cref="Rollback.Grace"/>
@@ -291,6 +296,9 @@ internal sealed class TrayContext : ApplicationContext
             new("Forget saved data…", SymbolRegular.Delete24, ForgetSavedData),
             new("Name the app when asking about a selection", SymbolRegular.AppGeneric24, ToggleAppContext, Checked: SourceApp.Enabled(paths)),
             new("Read a window's text for screen asks", SymbolRegular.DocumentText24, ToggleScreenText, Checked: ScreenTextOn()),
+            null,
+            new("Private mode", SymbolRegular.LockClosed24, TogglePrivate, Checked: PrivateMode.On(paths)),
+            new("Stop everything (panic)", SymbolRegular.HandRight24, TogglePanic, Checked: PanicSwitch.On(paths)),
             null,
             new("Welcome…", SymbolRegular.HandWave24, ShowWelcome),
             new("Settings…", SymbolRegular.Settings24, () => OpenSettings()),
@@ -1692,6 +1700,51 @@ internal sealed class TrayContext : ApplicationContext
         WriteScreenText(turnOn);
         _daemon.Restart();
         Notify("FRIDAY", turnOn ? "Screen asks send a window's text when the app offers it." : "Screen asks send one screenshot.", ToolTipIcon.Info);
+    }
+
+    private bool _stoppedByPanic;
+
+    /// <summary>
+    /// While the panic marker is there the daemon stays stopped (it runs the agents and
+    /// standing tasks), and it starts again once the marker is gone.
+    /// </summary>
+    private void ApplyPanic()
+    {
+        switch (PanicSwitch.Decide(PanicSwitch.On(_install.Paths), _daemon.Running, _stoppedByPanic))
+        {
+            case PanicSwitch.Step.StopDaemon:
+                _daemon.Stop();
+                _stoppedByPanic = true;
+                Notify("FRIDAY is stopped", "Agents, standing tasks, voice and reflexes are off until you turn panic off in the tray menu.", ToolTipIcon.Warning);
+                break;
+            case PanicSwitch.Step.StartDaemon:
+                _stoppedByPanic = false;
+                _daemon.Start();
+                Notify("FRIDAY is back", "What was running is running again.", ToolTipIcon.Info);
+                break;
+        }
+    }
+
+    /// <summary>Panic on or off, the way `friday-ctl panic` does it (it cancels what is running first).</summary>
+    private async void TogglePanic()
+    {
+        var on = !PanicSwitch.On(_install.Paths);
+        var (_, said) = await Ctl.RunAsync(_install, ["panic", on ? "on" : "off"], TimeSpan.FromSeconds(20));
+        if (!on)
+            Notify("FRIDAY", said.Trim(), ToolTipIcon.Info);
+        ApplyPanic();
+    }
+
+    /// <summary>Private mode on or off: the FRIDAY_PRIVATE line, then the daemon starts again so it follows.</summary>
+    private void TogglePrivate()
+    {
+        var turnOn = !PrivateMode.On(_install.Paths);
+        var path = _install.Paths.EnvFile;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, AppSettings.WithPrivate(File.Exists(path) ? File.ReadAllText(path) : "", turnOn));
+        if (!_stoppedByPanic)
+            _daemon.Restart();
+        Notify("FRIDAY", turnOn ? "Private mode is on: answers stay on this PC." : "Private mode is off.", ToolTipIcon.Info);
     }
 
     private bool _askForAdministrator;
