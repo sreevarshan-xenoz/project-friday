@@ -1988,18 +1988,21 @@ friday_doctor() {
   echo "FRIDAY doctor"
   echo
   echo "Daemon"
-  local svc_active=false
+  local svc_active=false panicked=false
+  [ -e "$(friday_panic_file)" ] && panicked=true
   if systemctl --user is-active --quiet friday-linux-daemon 2>/dev/null; then
     svc_active=true
     ok "friday-linux-daemon service is active"
   else
-    if [ -e "$(friday_panic_file)" ]; then
-      warn "FRIDAY is stopped by the panic switch" "friday panic off (or Super+Ctrl+Shift+Escape)"
+    if $panicked; then
+      ok "panic is on (friday panic off, or Super+Ctrl+Shift+Escape): FRIDAY is stopped on purpose"
     else
       bad "friday-linux-daemon service is not active" "friday daemon start; then: friday daemon logs"; can_fix daemon
     fi
   fi
-  if [ -r "$state" ]; then
+  if $panicked && ! $svc_active; then
+    :  # stopped on purpose: the daemon's state and port are not checked
+  elif [ -r "$state" ]; then
     local status
     status=$(jq -r '.status // "unknown"' "$state" 2>/dev/null || echo "unreadable")
     if [ "$status" = "running" ] && ! $svc_active; then
@@ -2021,7 +2024,9 @@ friday_doctor() {
   listen=$(jq -r '.listen // empty' "$state" 2>/dev/null || true)
   listen="${listen:-127.0.0.1:18432}"
   host="${listen%:*}" port="${listen##*:}"
-  if (exec 3<>"/dev/tcp/$host/$port") 2>/dev/null; then
+  if $panicked && ! $svc_active; then
+    :
+  elif (exec 3<>"/dev/tcp/$host/$port") 2>/dev/null; then
     ok "listening on $listen"
   else
     bad "nothing listening on $listen" "friday daemon logs"; can_fix daemon
@@ -2112,7 +2117,7 @@ friday_doctor() {
   if [ -f /usr/share/doc/arch-wiki/text/arch-wiki.txt.gz ]; then ok "Arch wiki (arch-wiki-lite)"
   else warn "no offline Arch wiki" "sudo pacman -S arch-wiki-lite"; fi
   if [ -d "$tldr_pages/tldr-pages/pages.en" ] || [ -d "$tldr_pages/tldr-pages/pages" ] || [ -d "$tldr_pages/tldr-master/pages" ]; then ok "tldr pages"
-  elif command -v tldr >/dev/null 2>&1; then warn "tldr pages not fetched yet" "tldr --update (once, while online)"
+  elif command -v tldr >/dev/null 2>&1; then ok "tldr pages: not fetched yet (tldr --update, once, while online, when you want command help offline)"
   else warn "no tldr pages" "sudo pacman -S tealdeer, then tldr --update"; fi
   # The last safe upgrade (friday upgrade), when it didn't go cleanly.
   local up_last="${FRIDAY_UPGRADE_STATE:-/var/lib/friday/upgrade}/last.json" up_out
@@ -6148,6 +6153,17 @@ friday_whats_new() {
 # there, after a restart too) until `friday panic off`, which starts again
 # what was running. Super+Ctrl+Shift+Escape toggles it.
 friday_panic_file() { echo "${XDG_STATE_HOME:-$HOME/.local/state}/friday/panic"; }
+# The "FRIDAY is stopped" card, one at a time: its id is kept, so a second one (an ask
+# while stopped) replaces it and `panic off` turns it into "FRIDAY is back".
+friday_panic_notice() { # <notify-send options> -- <title> <body>
+  local idf nid
+  idf="$(dirname "$(friday_panic_file)")/panic-notice"
+  nid=$(cat "$idf" 2>/dev/null || true)
+  [[ "$nid" =~ ^[0-9]+$ ]] || nid=""
+  nid=$(notify-send -a FRIDAY -p ${nid:+-r "$nid"} "$@" 2>/dev/null || true)
+  mkdir -p "$(dirname "$idf")"
+  if [[ "$nid" =~ ^[0-9]+$ ]]; then printf '%s\n' "$nid" >"$idf"; else rm -f "$idf"; fi
+}
 # Lists every target of `friday panic` as pipe-separated lines:
 #   kind|mech|arg|summary|ok|why
 # Shared by `friday panic on/off` (acts on the mechanisms) and
@@ -6327,7 +6343,7 @@ friday_panic_drill() {
   printf '%s\n' "the kill switch would reach everything it should"
 }
 friday_panic() {
-  local f u was=() back=() units=() ctls=() pkills=() kind mech arg _rest
+  local f u was=() back=() units=() ctls=() pkills=() kind mech arg _rest nid
   f=$(friday_panic_file)
   case "${1:-status}" in
     toggle)
@@ -6362,8 +6378,8 @@ friday_panic() {
       for arg in "${pkills[@]}"; do
         pkill -u "$(id -u)" -f "$arg" 2>/dev/null || true
       done
-      notify-send -a FRIDAY -u critical -- "FRIDAY is stopped" \
-        "Agents, standing tasks, voice, screen recall, clips and captions are off, and stay off until you turn FRIDAY back on: Super+Ctrl+Shift+Escape or friday panic off" 2>/dev/null || true
+      friday_panic_notice -u critical -- "FRIDAY is stopped" \
+        "Agents, standing tasks, voice, screen recall, clips and captions are off, and stay off until you turn FRIDAY back on: Super+Ctrl+Shift+Escape or friday panic off"
       echo "FRIDAY is stopped: agents, standing tasks, voice, screen recall, clips and captions, until: friday panic off" ;;
     off)
       [ -e "$f" ] || { echo "FRIDAY isn't stopped."; return 0; }
@@ -6375,7 +6391,11 @@ friday_panic() {
       for u in "${back[@]}"; do
         [[ " ${units[*]} " == *" $u "* ]] && systemctl --user start "$u" 2>/dev/null || true
       done
-      notify-send -a FRIDAY -- "FRIDAY is back" "What was running before is running again." 2>/dev/null || true
+      # The "stopped" card is replaced by this one, not left on screen.
+      nid=$(cat "$(dirname "$f")/panic-notice" 2>/dev/null || true)
+      rm -f "$(dirname "$f")/panic-notice"
+      [[ "$nid" =~ ^[0-9]+$ ]] || nid=""
+      notify-send -a FRIDAY ${nid:+-r "$nid"} -- "FRIDAY is back" "What was running before is running again." 2>/dev/null || true
       echo "FRIDAY is back on.${back[*]:+ Started again: ${back[*]}}" ;;
     status)
       if [ -e "$f" ]; then echo "Stopped by the panic switch (turn back on: friday panic off)"; else echo "Not stopped (stop everything: friday panic on, or Super+Ctrl+Shift+Escape)"; fi ;;
@@ -10653,7 +10673,7 @@ friday_private() {
       local vision=1
       echo "Answers stay on this computer — nothing leaves this machine."
       echo "Slower than cloud models and uses your computer's CPU or GPU."
-      echo "Downloads a model sized to this computer's memory (see: friday local-ai presets)."
+      echo "Installs Ollama (needs sudo and the network) and downloads a model sized to this computer's memory (see: friday local-ai presets)."
       if [ -z "$model" ]; then
         # The Balanced preset: half the memory (friday local-ai presets).
         local ram_mb
@@ -10670,8 +10690,11 @@ friday_private() {
           *) vision=0 ;;
         esac
       fi
-      sudo pacman -S --needed --noconfirm ollama
-      sudo systemctl enable --now ollama
+      # Each step must work, or private mode stays as it was (never half on).
+      sudo pacman -S --needed --noconfirm ollama \
+        || { echo "Private mode is NOT on: installing Ollama failed (sudo pacman -S ollama)." >&2; return 1; }
+      sudo systemctl enable --now ollama \
+        || { echo "Private mode is NOT on: starting Ollama failed (sudo systemctl enable --now ollama)." >&2; return 1; }
       local i=0
       while [ "$i" -lt 20 ]; do
         if curl -s -f -o /dev/null "http://127.0.0.1:11434/" 2>/dev/null; then
@@ -10681,10 +10704,12 @@ friday_private() {
         i=$((i + 1))
       done
       if ! curl -s -f -o /dev/null "http://127.0.0.1:11434/" 2>/dev/null; then
-        echo "Timed out waiting for Ollama at http://127.0.0.1:11434" >&2
+        echo "Private mode is NOT on: timed out waiting for Ollama at http://127.0.0.1:11434" >&2
         return 1
       fi
-      ollama pull "$model" && friday_egress_note ollama registry.ollama.ai - "setup command"
+      ollama pull "$model" \
+        || { echo "Private mode is NOT on: downloading $model failed (check the network, then: ollama pull $model)." >&2; return 1; }
+      friday_egress_note ollama registry.ollama.ai - "setup command"
       local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env"
       mkdir -p "$(dirname "$env_file")"
       (
@@ -10790,7 +10815,7 @@ case "${1:-}" in
     ;;
   ask)
     if [ -e "$(friday_panic_file)" ]; then
-      notify-send -a FRIDAY -- "FRIDAY is stopped" "The panic switch is on. Turn FRIDAY back on: Super+Ctrl+Shift+Escape or friday panic off" 2>/dev/null || true
+      friday_panic_notice -- "FRIDAY is stopped" "The panic switch is on. Turn FRIDAY back on: Super+Ctrl+Shift+Escape or friday panic off"
       echo "FRIDAY is stopped by the panic switch (friday panic off)" >&2; exit 1
     fi
     # Desktop entry point (SUPER+Y): prompt, run the goal, report the outcome
@@ -11462,7 +11487,7 @@ case "${1:-}" in
 
     show_answer() {
       ask_lookups
-      local ans_ok="$1" summary_json="$2" raw_out="$3"
+      local ans_ok="$1" summary_json="$2" raw_out="$3" panic_now
       local answer title details preview urgency actions meta=""
       local local_only=false
       if $ans_ok; then friday_cue done; else friday_cue failed; fi
@@ -11477,7 +11502,11 @@ case "${1:-}" in
         # Plain-language messages for the failures people actually hit; the raw
         # error stays in the saved answer for debugging.
         details="$answer"
-        case "$answer$raw_out" in
+        # A panic during the ask ends it, with no answer to show.
+        panic_now=""; [ ! -e "$(friday_panic_file)" ] || panic_now=panic
+        case "$panic_now$answer$raw_out" in
+          panic*)
+            answer="FRIDAY is stopped (panic). Turn it back on: friday panic off"; details="" ;;
           *FreeUsageLimitError*)
             answer="OpenCode Zen's free limit is used up for now. Try again later, or add your own key: friday setup-ai" ;;
           # friday-ctl's own errors only: a provider's "Connection refused"

@@ -185,7 +185,10 @@ radio, second monitor, sleep, Bluetooth, GPU.
 
 ### A6. Private mode, panic and the four hard stops
 
-- [ ] `friday private on`: ask "summarize https://archlinux.org/news/": it
+- [ ] `friday private on` (this step installs Ollama through sudo pacman and
+      downloads a model of several GB: it needs the network and asks for your
+      password; if any step fails it says "Private mode is NOT on" and leaves
+      it off): ask "summarize https://archlinux.org/news/": it
       says it did not read the page and `friday sent` has no new line;
       the pet shows its still private pose; `friday private off` undoes it.
 - [ ] `friday panic drill`: prints each part (agents, voice, capture, goals,
