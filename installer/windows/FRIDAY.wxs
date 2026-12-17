@@ -23,7 +23,8 @@
   and it starts the tray when an interactive install finishes, if the
   "Start FRIDAY now" box on the last page is ticked,
     - closes the tray (and with it the daemon and host) before an upgrade
-      or uninstall replaces its files.
+      or uninstall replaces its files, starts it again after a silent
+      upgrade, and removes the install folder on uninstall if it is empty.
   User data in %LOCALAPPDATA%\friday and %APPDATA%\friday is kept on
   uninstall unless REMOVEDATA=1 is passed (never deleted on upgrade).
 
@@ -182,9 +183,31 @@
                   Execute="deferred"
                   Impersonate="yes"
                   Return="ignore" />
+    <!-- A real uninstall leaves no empty install folder behind: `rd` without /s
+         removes a folder only when it is empty, so nothing of anyone's is lost. -->
+    <SetProperty Id="RemoveEmptyFolders"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /s /c &quot;rd &quot;[INSTALLFOLDER]&quot; 2&gt;nul &amp; rd &quot;[ProgramsDir]&quot; 2&gt;nul&quot;"
+                 Sequence="execute" Before="RemoveEmptyFolders"
+                 Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    <CustomAction Id="RemoveEmptyFolders"
+                  BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                  DllEntry="WixQuietExec"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+
+    <!-- A silent upgrade (winget, msiexec /qn) closed the tray: start it again, as
+         the first install does. An upgrade with progress or a wizard is the tray's
+         own update script or the person, who start it themselves. -->
+    <CustomAction Id="RestartTray" Directory="INSTALLFOLDER" ExeCommand="&quot;[INSTALLFOLDER]friday-tray.exe&quot;"
+                  Return="asyncNoWait" Impersonate="yes" />
     <InstallExecuteSequence>
       <Custom Action="RemoveUserData" After="RemoveFiles"
               Condition="REMOVEDATA = &quot;1&quot; AND REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="RemoveEmptyFolders" After="RemoveFolders"
+              Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="RestartTray" After="InstallFinalize"
+              Condition="WIX_UPGRADE_DETECTED AND UILevel = 2 AND NOT REMOVE" />
     </InstallExecuteSequence>
   </Package>
 </Wix>

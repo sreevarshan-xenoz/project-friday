@@ -375,6 +375,12 @@ from the release page.
       this PC" (tray) shows no new line. Turn it off.
 - [ ] `friday-ctl panic drill`: lists each part and what would stop; stops
       nothing.
+- [ ] `friday-ctl panic on` (or the tray menu's "Stop everything (panic)"):
+      the goal in flight is cancelled and the daemon is gone from Task
+      Manager within a couple of seconds; Win+Y says FRIDAY is stopped.
+      `friday-ctl panic off` (or the menu again): the daemon comes back.
+      `friday-ctl private on|off|status` and the tray menu's "Private mode"
+      agree with Settings, Privacy.
 - [ ] The four hard stops ask: "buy a subscription to <a service>", "send an
       email to test@example.com saying hi", "delete the folder
       %USERPROFILE%\hw-pass-test" (make it first), "install the package

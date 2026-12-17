@@ -345,6 +345,67 @@ mod tests {
         }
     }
 
+    /// The windows host's `ui_controls` reply for the fixture window as the daemon reads
+    /// it (ids "c1".., roles as the host names them, the title-bar buttons, a parent
+    /// called what the window is called): the exact-label fast path must hit on it.
+    fn windows_snapshot() -> Snapshot {
+        let c = |id: &str, role: &str, name: &str, parent: &str| serde_json::json!({"id": id, "role": role, "name": name, "parent": parent, "bounds": [110, 80, 40, 24]});
+        let reply = serde_json::json!({
+            "app": "FridayFixture", "title": "FRIDAY Fixture",
+            "window": {"x": 100, "y": 50, "width": 800, "height": 600},
+            "controls": [
+                c("c1", "MenuItem", "System", "FRIDAY Fixture"),
+                c("c2", "Button", "Minimize", "Title bar"),
+                c("c3", "Button", "Close", "Title bar"),
+                c("c4", "Button", "Save", "FRIDAY Fixture"),
+                c("c5", "Button", "Open", "FRIDAY Fixture"),
+                c("c6", "Button", "Export as PDF", "FRIDAY Fixture"),
+                c("c7", "Button", "Send", "FRIDAY Fixture"),
+                c("c8", "CheckBox", "Dark mode", "FRIDAY Fixture"),
+                c("c9", "Button", "Apply", "Left panel"),
+                c("c10", "Button", "Apply", "Right panel"),
+                c("c11", "Button", "Credit card number", "FRIDAY Fixture")
+            ],
+            "truncated": false
+        });
+        Snapshot {
+            app: "FridayFixture".into(),
+            app_name: "FridayFixture".into(),
+            title: "FRIDAY Fixture".into(),
+            controls: crate::show_me_uia::controls_from(&reply).unwrap(),
+            windows: None,
+        }
+    }
+
+    #[test]
+    fn a_windows_listing_reaches_one_control_like_any_other() {
+        // The VM pass saw 6 of 6 misses on Windows; this reply shape is not the cause.
+        let snap = windows_snapshot();
+        for (ask, name) in [
+            ("click Export as PDF", "Export as PDF"),
+            ("toggle Dark mode", "Dark mode"),
+            ("click Send", "Send"),
+            ("press Save", "Save"),
+        ] {
+            match decide(ask, &snap) {
+                Decision::Hit(h) => {
+                    assert_eq!(h.name, name);
+                    assert_eq!(h.app, "FridayFixture");
+                }
+                Decision::Miss(m) => panic!("{ask}: {m:?}"),
+            }
+        }
+        assert_eq!(
+            decide("click Apply", &snap),
+            Decision::Miss(Miss::Ambiguous(2))
+        );
+        // A card-number named button and a window with no such label go the model's way.
+        assert_eq!(
+            decide("click Credit card number", &snap),
+            Decision::Miss(Miss::Nothing)
+        );
+    }
+
     #[test]
     fn the_verbs_and_fillers_all_reach_one_control() {
         assert_eq!(hit("click Export as PDF").as_deref(), Some("Export as PDF"));

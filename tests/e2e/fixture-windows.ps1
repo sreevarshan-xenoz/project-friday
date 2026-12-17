@@ -78,8 +78,14 @@ try {
   Click ($g.save[0] + 480) ($g.save[1] + 330)
 
   # ---- windows.ui_controls ----
+  # A host that just started may answer {"ok":false} or a partial list (flagged truncated) on its first reads:
+  # read again, bounded, until a whole one (the host retries a little itself; this covers the cold VM).
   $c = $null
-  for ($i = 0; $i -lt 20 -and -not $c; $i++) { try { $c = Controls } catch { Start-Sleep -Milliseconds 500 } }
+  for ($i = 0; $i -lt 20; $i++) {
+    try { $c = Controls } catch { $c = $null }
+    if ($c -and $c.ok -ne $false -and -not $c.output.truncated -and @(Named $c 'Export as PDF').Count -eq 1) { break }
+    Start-Sleep -Milliseconds 500
+  }
   Say ('note  the host listed {0} controls, truncated={1}: {2}' -f @($c.output.controls).Count, $c.output.truncated, ((@($c.output.controls) | ForEach-Object { $_.role + ':' + $_.name }) -join ' | '))
   if ($c.output.truncated) { Gap 'windows.ui_controls cut the list short on a window of 13 controls (the walk budget ran out before the end)' }
   Check 'the host lists the fixture window' ($c.ok -ne $false -and $c.output.title -eq 'FRIDAY Fixture')
