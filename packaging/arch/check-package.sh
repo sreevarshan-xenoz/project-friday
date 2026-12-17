@@ -83,17 +83,20 @@ if grep -qE '^usr/share/friday/pop/.*\.(png|jpe?g|webp)$' <<<"$files" && grep -E
   bad "FRIDAY Pop packages a picture it should not"
 else ok "FRIDAY Pop packages no picture (three small patterns only)"; fi
 
-# The install hooks: a removal stops the daemon and the shell and switches the units off, then
-# removes what FRIDAY OS's installer wrote that no package owns; an install restarts a left-over
-# daemon. (They run inside pacman; here the script in the package is only read.)
+# The install hooks: a removal only stops the daemon and the shell (it deletes nothing and leaves the
+# enable link, because a package that replaces this one runs the same hooks) and says what the FRIDAY OS
+# installer wrote that stays; an install or upgrade clears a failed daemon. (They run inside pacman; here
+# the script in the package is only read.)
 hooks=$(bsdtar -xOf "$pkg" .INSTALL 2>/dev/null || true)
-for want in '^pre_remove\(\)' '^post_remove\(\)' 'systemctl --user stop' 'friday shell stop' \
-  'systemctl --global disable' 'default\.target\.wants/friday-linux-daemon\.service' \
-  '/etc/sysctl\.d/99-friday-sysctl\.conf' '/etc/sysctl\.d/90-friday-file-watchers\.conf' \
-  '/etc/ssh/sshd_config\.d/10-friday\.conf' '/usr/share/plymouth/themes/friday' '/usr/share/friday/dots-hyprland' \
-  'reset-failed friday-linux-daemon'; do
+for want in '^pre_remove\(\)' '^post_remove\(\)' '^post_upgrade\(\)' 'systemctl --user stop' 'friday shell stop' \
+  'reset-failed friday-linux-daemon' '_friday_revive keep' '_friday_revive restart' 'timeout -k 5 30' '\[ -S "/run/user/\$uid/bus" \]' \
+  '/etc/sysctl\.d/99-friday-sysctl\.conf' '/etc/ssh/sshd_config\.d/10-friday\.conf' '/usr/share/plymouth/themes/friday' '/usr/share/friday/dots-hyprland'; do
   grep -qE -- "$want" <<<"$hooks" && ok "install hook: $want" || bad "the install script lacks $want"
 done
+# Nothing is deleted or disabled by the hooks.
+if grep -qE '(^|[^_a-z])(rm|rmdir|unlink)( |$)|systemctl --global|(^|[ ;])systemctl (--user )?disable' <<<"$hooks"; then
+  bad "the install script deletes or disables something (it must not: package replacement runs it too)"
+else ok "the install script deletes nothing and disables nothing"; fi
 bash -n <(printf '%s\n' "$hooks") && ok "the install script parses" || bad "the install script does not parse"
 
 if command -v namcap >/dev/null; then
