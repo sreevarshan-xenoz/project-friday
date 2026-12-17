@@ -4712,6 +4712,36 @@ async fn a_question_about_a_page_reads_it() {
     );
 }
 
+/// An e-mail address in a question is an address to write to, not a page to
+/// fetch (and its domain is not sent anything).
+#[tokio::test]
+async fn an_email_address_in_a_question_is_not_fetched_as_a_page() {
+    assert_eq!(
+        url_from_instruction("send an email to test@example.com"),
+        None
+    );
+    assert_eq!(url_from_instruction("write to (test@example.com)."), None);
+    assert_eq!(
+        url_from_instruction("see example.com, then mail test@example.org").as_deref(),
+        Some("https://example.com")
+    );
+    let reader = Arc::new(FakePageReader {
+        result: Err("unused".into()),
+        reads: Default::default(),
+    });
+    ask_about_a_page(
+        "send an email to test@example.com saying hi",
+        reader.clone(),
+        false,
+    )
+    .await;
+    assert!(
+        reader.reads.lock().unwrap().is_empty(),
+        "an address was fetched: {:?}",
+        reader.reads.lock().unwrap()
+    );
+}
+
 /// S4: the instruction parsers resolve friendly names / addresses the way
 /// the host contract expects.
 #[test]

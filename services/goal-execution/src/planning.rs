@@ -1466,6 +1466,12 @@ pub fn names_youtube(d: &str) -> bool {
 /// suffix? `has_web_context` is about *tone* ("research", "docs"); this is
 /// about an actual address the browser can navigate to.
 fn is_url_intent(d: &str) -> bool {
+    // An e-mail address (`name@example.com`) is not an address to browse to.
+    let d = &d
+        .split_whitespace()
+        .filter(|t| t.contains("://") || !t.contains('@'))
+        .collect::<Vec<_>>()
+        .join(" ");
     has_word(d, "http")
         || has_word(d, "https")
         || has_word(d, "www")
@@ -1501,6 +1507,14 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn an_email_address_is_not_a_url_to_open() {
+        assert!(!is_url_intent("open a mail to test@example.com"));
+        assert!(is_url_intent("open example.com"));
+        assert!(is_url_intent("open https://user@example.com/a"));
+        assert!(is_url_intent("mail test@example.com about www.example.org"));
     }
 
     #[test]

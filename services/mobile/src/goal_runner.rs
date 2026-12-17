@@ -1877,6 +1877,10 @@ fn url_from_instruction(instruction: &str) -> Option<String> {
         if t.contains("://") {
             return Some(t.to_string());
         }
+        // `name@example.com` is an address to write to, not a page to read.
+        if t.contains('@') {
+            continue;
+        }
         if t.starts_with("www.") {
             return Some(format!("https://{t}"));
         }
