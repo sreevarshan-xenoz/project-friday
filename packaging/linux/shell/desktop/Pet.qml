@@ -32,8 +32,9 @@ import qs.link
 // Etiquette (switch: pet-etiquette, opt-in). While a window is full screen on
 // its monitor it hides, takes no input and stops every timer (it asks
 // Hyprland's workspace once, on the event, never by polling). In private mode
-// it is inert: a still sleeping pose with a small lock, no drops, no asks, no
-// journal writes, and a click opens a menu with only Private off and Panic.
+// (with or without that switch: private mode always wins) it is inert: a still
+// sleeping pose with a small lock, no drops, no asks, no journal writes, and a
+// click opens a menu with only Private off and Panic.
 //
 // Held approvals (switch: pet-approvals, opt-in). While FRIDAY waits for your
 // OK (the file `confirm-pending`, written by `friday` when it asks), the pet
@@ -211,13 +212,14 @@ PanelWindow {
   // How big the baby is drawn, against the teen (see body's transform).
   readonly property real babyK: 0.72
 
-  // Etiquette (pet-etiquette): full screen on this monitor hides it; private
-  // mode makes it inert. Both stop its timers.
+  // Etiquette (pet-etiquette, opt-in): full screen on this monitor and a call
+  // hide it. Private mode makes it inert whatever that switch says (a still
+  // pose, its timers stopped): private mode always wins.
   readonly property bool etiquette: Config.petEtiquette
   readonly property HyprlandMonitor hmon: Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE") ? Hyprland.monitorFor(modelData) : null
   readonly property bool fullscreen: etiquette && hmon !== null && hmon.activeWorkspace !== null && hmon.activeWorkspace.hasFullscreen
   readonly property bool away: etiquette && (fullscreen || Etiquette.hidden)
-  readonly property bool priv: etiquette && Friday.privateMode
+  readonly property bool priv: Friday.privateMode
   // A frame with the eyes closed, for the pets whose sheet has one.
   readonly property var closedFrame: ({ cookie: 20, ferro: 13, bolt: 8 })
   property bool refused: false
