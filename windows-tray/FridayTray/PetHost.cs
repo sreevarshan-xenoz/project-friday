@@ -95,7 +95,7 @@ internal sealed class PetHost
     /// <param name="dropAsk">Asks what a confirmed drop became, through the same path as the typed box (or says why it cannot).</param>
     /// <param name="openLast">Opens the last answer (the result parcel's click).</param>
     public PetHost(Install install, Action<AskKind, string?, IntPtr> ask, Func<AskKind, string?> key, Action<string, IntPtr> send, Action<int> press,
-        Action<PetDropBuilt, IntPtr> dropAsk, Action openLast, Action quit)
+        Action<PetDropBuilt, IntPtr> dropAsk, Action quit, Action openLast)
     {
         _quit = quit;
         _dropAsk = dropAsk;

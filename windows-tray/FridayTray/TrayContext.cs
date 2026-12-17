@@ -108,8 +108,8 @@ internal sealed class TrayContext : ApplicationContext
             (question, target) => _ = AskFromPetAsync(AskKind.Plain, null, target, typed: question),
             press => _ = PetPressAsync(press),
             (drop, target) => _ = AskPetDropAsync(drop),
-            () => Open(_install.Paths.LastAnswerFile),
-            ExitThread);
+            ExitThread,
+            () => Open(_install.Paths.LastAnswerFile));
         _showMe = new ShowMeHost(install);
         _touch = new TouchHost(install, text => Notify("FRIDAY", text, ToolTipIcon.Info));
         UpdateStatus();
