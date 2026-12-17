@@ -1086,7 +1086,7 @@ fn delete_command_lines(
 ) -> Option<Vec<String>> {
     let mut targets: Vec<String> = Vec::new();
     let is_delete = match prog {
-        "rm" | "rmdir" | "shred" | "unlink" | "mv" | "cp" | "truncate" | "ln" => {
+        "rm" | "shred" | "unlink" | "mv" | "cp" | "truncate" | "ln" => {
             for a in rest {
                 if !a.starts_with('-') {
                     targets.push(a.clone());
@@ -1095,7 +1095,7 @@ fn delete_command_lines(
             true
         }
         // cmd.exe's delete commands: their switches are `/s /q /f`, not targets.
-        "del" | "erase" => {
+        "del" | "erase" | "rmdir" => {
             for a in rest {
                 if !a.starts_with('-') && !(a.starts_with('/') && a.len() == 2) {
                     targets.push(a.clone());
@@ -1518,12 +1518,18 @@ mod tests {
             let w = for_command(cmd, None).unwrap();
             assert_eq!(w.kind, StopKind::Delete, "{cmd}");
         }
-        let w = for_command("del /f /q C:/data/old.txt", None).unwrap();
-        assert!(
-            w.details.contains(&"Path: C:/data/old.txt".to_string()),
-            "{:?}",
-            w.details
-        );
+        for (cmd, path) in [
+            ("del /f /q C:/data/old.txt", "C:/data/old.txt"),
+            ("rmdir /s /q C:/data/old", "C:/data/old"),
+            ("erase /q C:/data/old.txt", "C:/data/old.txt"),
+        ] {
+            let w = for_command(cmd, None).unwrap();
+            assert!(
+                w.details.contains(&format!("Path: {path}")),
+                "{cmd}: {:?}",
+                w.details
+            );
+        }
 
         let inst = for_command("sudo pacman -S jq", None).unwrap();
         assert_eq!(inst.kind, StopKind::Install);

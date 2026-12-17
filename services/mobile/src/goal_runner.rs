@@ -1860,6 +1860,7 @@ fn delete_words(line: &str) -> Option<Vec<(String, bool)>> {
 /// `.` or `..` part, no trailing separator and nothing a shell could read.
 fn delete_normalise(raw: &str, windows: bool) -> Result<String, &'static str> {
     const ODD: &str = "I can't delete a path with a quote, a wildcard, a line break or a special character in it.";
+    const DOTS: &str = "I won't follow a . or .. (or a name ending in a space or a dot) in a path to delete; give the exact full path.";
     if raw.chars().any(|c| {
         c.is_control() || matches!(c, '\'' | '"' | '`' | '*' | '?' | '[' | ']' | '{' | '}')
     }) {
@@ -1883,7 +1884,11 @@ fn delete_normalise(raw: &str, windows: bool) -> Result<String, &'static str> {
         let mut out = drive.to_string();
         for part in parts.filter(|x| !x.is_empty()) {
             if part == "." || part == ".." {
-                return Err("I won't follow a . or .. in a path to delete; give the full path.");
+                return Err(DOTS);
+            }
+            // Windows drops trailing spaces and dots from a name, so `.. ` is `..`.
+            if part.ends_with([' ', '.']) {
+                return Err(DOTS);
             }
             out.push('\\');
             out.push_str(part);
@@ -1898,8 +1903,9 @@ fn delete_normalise(raw: &str, windows: bool) -> Result<String, &'static str> {
         }
         let mut out = String::new();
         for part in raw.split('/').filter(|x| !x.is_empty()) {
-            if part == "." || part == ".." {
-                return Err("I won't follow a . or .. in a path to delete; give the full path.");
+            // `.`, `..` and names of nothing but dots and spaces.
+            if part.trim_matches([' ', '.']).is_empty() {
+                return Err(DOTS);
             }
             out.push('/');
             out.push_str(part);
@@ -1909,8 +1915,9 @@ fn delete_normalise(raw: &str, windows: bool) -> Result<String, &'static str> {
 }
 
 /// Whether `path` (normalised) is a place that is never deleted: a drive or
-/// file system root, the home folder and every folder above it, or a system folder.
-fn delete_protected(path: &str, world: &DeleteWorld, home: &Option<String>) -> bool {
+/// file system root, a home folder (written or real) and every folder above
+/// it, a system folder, or one of the `fixed` places.
+fn delete_protected(path: &str, world: &DeleteWorld, homes: &[String], fixed: &[String]) -> bool {
     let key = |s: &str| {
         if world.windows {
             s.to_lowercase()
@@ -1920,8 +1927,8 @@ fn delete_protected(path: &str, world: &DeleteWorld, home: &Option<String>) -> b
     };
     let path = key(path);
     let sep = if world.windows { '\\' } else { '/' };
-    let mut set: Vec<String> = world.protected.iter().map(|p| key(p)).collect();
-    if let Some(home) = home {
+    let mut set: Vec<String> = fixed.iter().map(|p| key(p)).collect();
+    for home in homes {
         let h = key(home);
         let mut at = h.len();
         loop {
@@ -2000,10 +2007,28 @@ pub(crate) fn delete_plan(instruction: &str, world: &DeleteWorld) -> Result<Stri
         None => raw,
     };
     let path = delete_normalise(&raw, world.windows).map_err(String::from)?;
-    let home = delete_normalise(home_raw, world.windows).ok();
+    // Where things are written and where they really are (a home or `/home`
+    // that is a link): both forms are protected.
+    let real_of =
+        |p: &str| (world.canonical)(p).and_then(|c| delete_normalise(&c, world.windows).ok());
+    let mut homes: Vec<String> = delete_normalise(home_raw, world.windows)
+        .into_iter()
+        .collect();
+    if let Some(real) = homes.first().and_then(|h| real_of(h)) {
+        homes.push(real);
+    }
+    let mut fixed: Vec<String> = world.protected.to_vec();
+    let system: Vec<String> = if world.windows {
+        Vec::new()
+    } else {
+        UNIX_SYSTEM_DIRS.iter().map(|d| d.to_string()).collect()
+    };
+    for p in world.protected.iter().chain(system.iter()) {
+        fixed.extend(real_of(p));
+    }
     let protected =
         "I won't delete a drive, a system folder, your home folder or a folder above it.";
-    if delete_protected(&path, world, &home) {
+    if delete_protected(&path, world, &homes, &fixed) {
         return Err(protected.into());
     }
     let Some(kind) = (world.kind)(&path) else {
@@ -2013,10 +2038,13 @@ pub(crate) fn delete_plan(instruction: &str, world: &DeleteWorld) -> Result<Stri
     };
     // What the path really is, once links are followed (a link itself goes alone).
     if kind != PathKind::Link {
-        if let Some(real) = (world.canonical)(&path) {
-            if delete_protected(&real, world, &home) {
-                return Err(protected.into());
-            }
+        let Some(real) = real_of(&path) else {
+            return Err(format!(
+                "I couldn't tell where {path} really is, so I won't delete it."
+            ));
+        };
+        if delete_protected(&real, world, &homes, &fixed) {
+            return Err(protected.into());
         }
     }
     Ok(match (world.windows, kind) {

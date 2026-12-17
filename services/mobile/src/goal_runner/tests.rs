@@ -2861,10 +2861,11 @@ fn delete_in(
             .find(|(t, _)| fold(t) == fold(p))
             .map(|(_, k)| *k)
     };
-    let canonical = |p: &str| {
-        real.iter()
-            .find(|(t, _)| fold(t) == fold(p))
-            .map(|(_, r)| r.to_string())
+    // Every path is its own real path unless said otherwise; "" means it can't be resolved.
+    let canonical = |p: &str| match real.iter().find(|(t, _)| fold(t) == fold(p)) {
+        Some((_, "")) => None,
+        Some((_, r)) => Some(r.to_string()),
+        None => Some(p.to_string()),
     };
     let protected: Vec<String> = if windows {
         vec!["C:\\Windows".into(), "C:\\Program Files".into()]
@@ -3119,6 +3120,111 @@ fn delete_on_windows_compares_without_case_and_with_either_slash() {
     assert!(windows_delete(r"delete \\server\share\x")
         .unwrap_err()
         .contains("full path"));
+}
+
+#[test]
+fn a_home_or_system_folder_that_is_a_link_is_protected_by_its_real_path_too() {
+    use PathKind::Dir;
+    let things = [
+        ("/home/alice", Dir),
+        ("/data", Dir),
+        ("/data/home", Dir),
+        ("/data/home/alice", Dir),
+        ("/data/home/alice/foo", Dir),
+        ("/usr/bin", Dir),
+    ];
+    // $HOME is written /home/alice but really lives at /data/home/alice.
+    let real = [("/home/alice", "/data/home/alice"), ("/bin", "/usr/bin")];
+    let del = |s: &str| delete_in(false, "/home/alice", &things, &real, s);
+    for s in [
+        "delete /data/home/alice",
+        "delete /data/home/alice/",
+        "delete /data/home",
+        "delete /data",
+        "delete /home/alice",
+        "delete /usr/bin",
+    ] {
+        let e = del(s).unwrap_err();
+        assert!(e.contains("won't delete a drive"), "{s}: {e}");
+    }
+    assert_eq!(
+        del("delete /data/home/alice/foo").unwrap(),
+        "rm -r -- /data/home/alice/foo"
+    );
+    // The same for a Windows profile that is a junction onto another drive.
+    let wthings = [
+        ("C:\\Users\\Alice", Dir),
+        ("D:\\Profiles", Dir),
+        ("D:\\Profiles\\Alice", Dir),
+    ];
+    let wreal = [("C:\\Users\\Alice", "D:\\Profiles\\Alice")];
+    for s in [
+        r"delete D:\Profiles\Alice",
+        r"delete d:/profiles",
+        r"delete C:\Users\Alice",
+    ] {
+        let e = delete_in(true, "C:\\Users\\Alice", &wthings, &wreal, s).unwrap_err();
+        assert!(e.contains("won't delete a drive"), "{s}: {e}");
+    }
+}
+
+#[test]
+fn delete_refuses_names_windows_would_trim_and_paths_it_cannot_resolve() {
+    for s in [
+        "delete \"C:\\Users\\Alice\\old\\.. \"",
+        "delete \"C:\\Users\\Alice\\old\\. \"",
+        "delete \"C:\\Windows \"",
+        "delete \"C:\\Program Files.\"",
+        "delete \"C:\\Users\\Alice\\old. \"",
+    ] {
+        let e = windows_delete(s).unwrap_err();
+        assert!(e.contains("won't follow"), "{s}: {e}");
+    }
+    for s in [
+        "delete \"/tmp/. \"",
+        "delete \"/tmp/ \"",
+        "delete /tmp/...",
+        "delete \"/tmp/.. /x\"",
+    ] {
+        let e = unix_delete(s).unwrap_err();
+        assert!(e.contains("won't follow"), "{s}: {e}");
+    }
+    // It is there, but where it really is cannot be told: refused, not skipped.
+    let e = delete_in(
+        false,
+        "/home/alice",
+        &[("/tmp/a.txt", PathKind::File)],
+        &[("/tmp/a.txt", "")],
+        "delete /tmp/a.txt",
+    )
+    .unwrap_err();
+    assert!(e.contains("couldn't tell where"), "{e}");
+}
+
+/// "erase" is a delete word for the planner too, so the ask reaches the card.
+#[tokio::test]
+async fn erasing_a_file_asks_and_deletes_nothing_without_a_yes() {
+    let dir = std::env::temp_dir().join(format!("friday-erase-ask-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("keep.txt");
+    std::fs::write(&file, "mine").unwrap();
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let runner = GoalRunner::new(bus.clone());
+    runner.start();
+
+    let goal = format!("erase the file {}", file.display());
+    let (_started, terminal) = drive_goal_event(&bus, &mut rx, json!({ "goal": goal })).await;
+
+    assert_eq!(terminal.kind, "goal.failed");
+    let nc = &terminal.payload["needs_confirmation"];
+    assert_eq!(nc["tool"], "terminal", "{:?}", terminal.payload);
+    assert!(
+        nc["action"].as_str().unwrap_or("").contains("keep.txt"),
+        "{nc}"
+    );
+    assert!(file.is_file(), "nothing is deleted before a yes");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A refusal is the same on a second try, so it ends the goal with its sentence.

@@ -784,7 +784,7 @@ fn capability_for_description(description: &str) -> Capability {
     }
 
     // 7. Delete / remove.
-    if has_word(&d, "delete") || has_word(&d, "remove") {
+    if has_word(&d, "delete") || has_word(&d, "remove") || has_word(&d, "erase") {
         return Capability::DeleteFile;
     }
 
@@ -1917,6 +1917,22 @@ mod tests {
 
     /// "click Delete" and "press Remove" keep going to the delete route (it
     /// asks), ahead of the exact-label fast path: the safer of the two.
+    #[test]
+    fn erase_takes_the_delete_route_like_delete_and_remove() {
+        let planning = Planning::new();
+        for goal in [
+            "erase the file /tmp/a.txt",
+            "delete the folder ~/x",
+            "remove ~/x",
+        ] {
+            assert_eq!(
+                planning.infer_capability(goal, &[]),
+                Capability::DeleteFile,
+                "{goal}"
+            );
+        }
+    }
+
     #[test]
     fn click_delete_keeps_the_delete_route() {
         let planning = Planning::new();
