@@ -468,8 +468,7 @@ jobs:
           $dir = Get-ChildItem installer/windows/winget/manifests -Recurse -Filter ProjectFRIDAY.FRIDAY.yaml | Select-Object -First 1 | ForEach-Object DirectoryName
           if ((Get-ChildItem $dir -Filter *.yaml).Count -ne 3) { throw "expected 3 manifest files in $dir" }
           if (Get-Command winget -ErrorAction SilentlyContinue) {
-            winget validate --manifest $dir
-            if ($LASTEXITCODE -ne 0) { throw "winget validate failed" }
+            installer/windows/winget/Test-WingetManifest.ps1 -Dir $dir
           } else {
             Write-Host "winget is not on this runner; manifests generated but not validated"
           }
