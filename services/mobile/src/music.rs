@@ -304,7 +304,8 @@ impl MusicTool {
         }
     }
 
-    #[cfg(test)]
+    /// Only the fake-socket tests (Unix) use it: nowhere else it would be dead code.
+    #[cfg(all(test, unix))]
     fn with_dirs(mut self, state: std::path::PathBuf, config: std::path::PathBuf) -> Self {
         self.dirs = Some((state, config));
         self
