@@ -88,6 +88,28 @@ pass comes `docs/roadmap/everywhere.md`: one FRIDAY across your devices
 - **No build output in git:** ISOs, `target/`, `bin/`, `obj/`, packages, MSIs,
   `airootfs/opt/friday/repo/`.
 
+## Instant by Design
+
+Permanent architecture rules (owner, 2026-12-18):
+
+1. Zero unnecessary LLM calls.
+2. Zero unnecessary blocking.
+3. Zero unnecessary polling.
+4. Zero unnecessary process creation.
+5. Zero unnecessary context collection.
+6. Zero obsolete execution.
+7. Zero fake progress.
+
+Interpret these as engineering requirements to eliminate avoidable work, not
+absolute prohibitions against justified operations. Any necessary exception
+must be documented and measurable (for a poll, a line with its reason in
+`tests/zero-poll-allow.txt` is the pattern). These rules apply to the entire
+FRIDAY project, including future skills, organs, agents, providers and
+platform integrations. How they shape FRIDAY Live: `docs/roadmap/friday-live.md`.
+
+React immediately. Think selectively. Execute responsibly. Verify honestly.
+Stop promptly. Rest efficiently.
+
 ## Commands
 
 | What | Command |
