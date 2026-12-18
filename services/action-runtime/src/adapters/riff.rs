@@ -593,23 +593,30 @@ fn is_local_source(source: &str) -> bool {
 }
 
 /// What riff's `now-playing` (or `previous`) answer says about the network.
-/// `audible`: its state is anything but stopped, paused or idle (playing,
-/// buffering, loading, resolving...), so sound is playing or about to. `online`:
-/// a song is loaded, or audible, and its source is not `local` (a missing or
-/// odd source counts as online). A missing title or state hides nothing.
+/// `audible`: its state is anything but stopped, paused, idle or empty
+/// (playing, buffering, loading, resolving, none given...), so sound is playing
+/// or about to. `online`: something could be loaded and its source is not
+/// exactly `local` (missing, null, not a string or any other name all count as
+/// online). Only a stopped, idle or empty riff with no title and no source is
+/// "nothing loaded"; a paused song with fields missing is not.
 struct Loaded {
     audible: bool,
     online: bool,
 }
 
 fn loaded(r: &Value) -> Loaded {
-    let text = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("");
-    let audible = !matches!(text("state"), "stopped" | "paused" | "idle" | "empty");
-    let something =
-        audible || !text("title").is_empty() || r.get("source").is_some_and(|s| !s.is_null());
+    let state = r.get("state").and_then(Value::as_str).unwrap_or("");
+    let blank = |k: &str| match r.get(k) {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => s.is_empty(),
+        Some(_) => false,
+    };
+    let nothing =
+        matches!(state, "stopped" | "idle" | "empty") && blank("title") && blank("source");
+    let source = r.get("source").and_then(Value::as_str).unwrap_or("");
     Loaded {
-        audible,
-        online: something && !is_local_source(text("source")),
+        audible: !matches!(state, "stopped" | "paused" | "idle" | "empty"),
+        online: !nothing && !is_local_source(source),
     }
 }
 
@@ -1508,6 +1515,45 @@ mod tests {
             assert!(r.success, "{label}: {:?} {:?}", r.error, f.cmds());
             assert_eq!(f.cmds(), ["now-playing", "volume"], "{label}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_paused_song_with_fields_missing_is_online_for_resume() {
+        for (label, now) in [
+            ("paused, nothing else", json!({"state": "paused"})),
+            (
+                "paused, odd fields",
+                json!({"state": "paused", "title": 7, "source": null}),
+            ),
+            (
+                "paused, source 7",
+                json!({"state": "paused", "title": "X", "source": 7}),
+            ),
+            ("buffering, no source", json!({"state": "buffering"})),
+        ] {
+            let f = Fake::start(vec![ok(now)]);
+            let r = act(&f.adapter(), "resume", local_only()).await;
+            assert!(!r.success, "{label}");
+            assert!(
+                f.cmds().iter().all(|c| c != "play"),
+                "{label}: play was sent"
+            );
+        }
+        // A paused local song resumes; nothing loaded sends no stop.
+        let f = Fake::start(vec![
+            ok(json!({"state": "paused", "title": "So What", "source": "local"})),
+            ok(json!({"state": "playing", "title": "So What", "source": "local"})),
+        ]);
+        say(&act(&f.adapter(), "resume", local_only()).await);
+        assert_eq!(f.cmds(), ["now-playing", "play"]);
+        let f = Fake::start(vec![ok(json!({"state": "stopped"})), ok(json!({}))]);
+        say(&act(
+            &f.adapter(),
+            "volume",
+            json!({"local_only": true, "level": 0.5}),
+        )
+        .await);
+        assert_eq!(f.cmds(), ["now-playing", "volume"]);
     }
 
     #[tokio::test]
