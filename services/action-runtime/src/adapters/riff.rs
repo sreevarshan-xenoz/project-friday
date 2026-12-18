@@ -343,6 +343,20 @@ pub struct Track {
     pub id: String,
     pub title: String,
     pub artist: String,
+    /// One of the person's own files: a `local:` id, and, where riff also
+    /// names a source, that source is `local` too (a `local:` id from another
+    /// source is online). With only the id to go on, the id decides.
+    pub local: bool,
+}
+
+/// Whether a `local:` track id, with whatever sources riff named for it, is the
+/// person's own file. A source that is present must be exactly `local`.
+fn is_local_track(id: &str, sources: &[Option<&Value>]) -> bool {
+    id.starts_with("local:")
+        && sources
+            .iter()
+            .flatten()
+            .all(|s| s.is_null() || s.as_str().is_some_and(is_local_source))
 }
 
 impl Track {
@@ -352,10 +366,12 @@ impl Track {
         if id.is_empty() || id.len() > 600 {
             return None;
         }
+        let local = is_local_track(&id, &[v.get("source")]);
         Some(Track {
             id,
             title: text("title"),
             artist: text("artist"),
+            local,
         })
     }
 
@@ -462,12 +478,15 @@ impl QueueEntry {
                 120,
             )
         };
+        let id = clip(v.get("track_id").and_then(Value::as_str).unwrap_or(""), 600);
+        let local = is_local_track(&id, &[v.get("source"), t.and_then(|t| t.get("source"))]);
         Some(QueueEntry {
             entry_id,
             track: Track {
-                id: clip(v.get("track_id").and_then(Value::as_str).unwrap_or(""), 600),
+                id,
                 title: text("title"),
                 artist: text("artist"),
+                local,
             },
         })
     }
@@ -750,6 +769,7 @@ impl RiffAdapter {
                     id: id.to_string(),
                     title: String::new(),
                     artist: String::new(),
+                    local: id.starts_with("local:"),
                 },
                 String::new(),
             ),
@@ -771,7 +791,7 @@ impl RiffAdapter {
                             .collect();
                         let choices: Vec<Value> = list
                             .iter()
-                            .map(|t| json!({"id": t.id, "title": t.title, "artist": t.artist}))
+                            .map(|t| json!({"id": t.id, "title": t.title, "artist": t.artist, "local": t.local}))
                             .collect();
                         return Ok(ActionResult::success(json!({
                             "say": format!(
@@ -786,7 +806,7 @@ impl RiffAdapter {
             }
             _ => return Ok(ActionResult::error("say what to play")),
         };
-        if !pick.id.starts_with("local:") {
+        if !pick.local {
             if let Some(why) = self.refusal_now() {
                 return Ok(ActionResult::error(why));
             }
@@ -1028,9 +1048,15 @@ impl RiffAdapter {
                 let all_local = entries.is_some_and(|a| {
                     a.iter().all(|e| {
                         e.get("id").is_some_and(Value::is_i64)
-                            && e.get("track_id")
-                                .and_then(Value::as_str)
-                                .is_some_and(|t| t.starts_with("local:"))
+                            && e.get("track_id").and_then(Value::as_str).is_some_and(|t| {
+                                is_local_track(
+                                    t,
+                                    &[
+                                        e.get("source"),
+                                        e.get("track").and_then(|t| t.get("source")),
+                                    ],
+                                )
+                            })
                     })
                 });
                 if !all_local || (entries.is_some_and(Vec::is_empty) && online) {
@@ -1658,6 +1684,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_local_id_from_another_source_is_online() {
+        let from = |source: Value| {
+            let mut e = entry(11, "So What", "Miles Davis");
+            e["track"]["source"] = source;
+            ok(json!({"entries": [e]}))
+        };
+        for (label, source, refused) in [
+            ("radio", json!("radio"), true),
+            ("not a string", json!(7), true),
+            ("local", json!("local"), false),
+            ("null (id only)", Value::Null, false),
+        ] {
+            let f = Fake::start(vec![
+                playing("So What", "local"),
+                from(source),
+                ok(json!({"state": "playing", "title": "A", "source": "local"})),
+            ]);
+            let r = act(&f.adapter(), "next", local_only()).await;
+            assert_eq!(!r.success, refused, "{label}");
+        }
+        // The id alone, with no source anywhere, still counts as local.
+        let mut bare = entry(11, "So What", "Miles Davis");
+        bare["track"].as_object_mut().unwrap().remove("source");
+        let f = Fake::start(vec![
+            playing("So What", "local"),
+            ok(json!({"entries": [bare]})),
+            ok(json!({"state": "playing", "title": "A", "source": "local"})),
+        ]);
+        assert!(act(&f.adapter(), "next", local_only()).await.success);
+    }
+
+    #[tokio::test]
+    async fn a_search_hit_with_a_local_id_and_a_remote_source_is_not_played_in_private_mode() {
+        let hit = |source: &str| {
+            ok(
+                json!({"results": [{"id": "local:file:///a.mp3", "title": "Blue in Green", "artist": "Miles", "source": source}]}),
+            )
+        };
+        // Looked at on the way in, and closed by the time a song is picked.
+        let refusing = |f: &Fake| {
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            f.adapter().with_recheck(move || {
+                (calls.fetch_add(1, Ordering::SeqCst) > 0).then(|| "closed".to_string())
+            })
+        };
+        let f = Fake::start(vec![hit("radio")]);
+        let r = act(&refusing(&f), "play", json!({"query": "blue in green"})).await;
+        assert!(!r.success);
+        assert_eq!(f.cmds(), ["search"], "no play was sent");
+        // The same id from the local source is the person's own file: no recheck, it plays.
+        let f = Fake::start(vec![
+            hit("local"),
+            ok(json!({"state": "playing", "title": "Blue in Green", "source": "local"})),
+        ]);
+        assert!(
+            act(&refusing(&f), "play", json!({"query": "blue in green"}))
+                .await
+                .success
+        );
+        assert_eq!(f.cmds(), ["search", "play"]);
+    }
+
+    #[tokio::test]
     async fn next_in_private_mode_plays_a_queue_of_your_own_files() {
         let f = Fake::start(vec![
             playing("So What", "local"),
@@ -1757,6 +1846,7 @@ mod tests {
                 id: String::new(),
                 title: title.into(),
                 artist: artist.into(),
+                local: false,
             },
         }
     }
@@ -2161,6 +2251,7 @@ mod tests {
             id: id.into(),
             title: title.into(),
             artist: artist.into(),
+            local: false,
         };
         let two = [t("1", "Hello", "Adele"), t("2", "Hello Goodbye", "Beatles")];
         assert!(matches!(decide("hello by adele", &two), Decision::Play(x) if x.id == "1"));

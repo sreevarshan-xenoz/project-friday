@@ -186,14 +186,17 @@ pub async fn run(adapter: &dyn ActionAdapter, env: &Env<'_>, cmd: &Cmd) -> Outco
         return Outcome::Off;
     }
     let (verb, mut params) = request(cmd);
+    let mut pick_local = false;
     // A pick plays (or queues first) a track riff itself listed earlier.
     if let Cmd::Pick(n) | Cmd::PickNext(n) = cmd {
         let offered = read_choices(env);
-        let Some(id) = offered
-            .get(n - 1)
-            .and_then(|c| c.get("id"))
-            .and_then(Value::as_str)
-        else {
+        let choice = offered.get(n - 1);
+        // A choice riff said is not local (whatever its id) is online.
+        pick_local = choice
+            .and_then(|c| c.get("local"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let Some(id) = choice.and_then(|c| c.get("id")).and_then(Value::as_str) else {
             return Outcome::Failed(
                 "There are no choices waiting. Say what to play, like \"play something calm\"."
                     .into(),
@@ -205,9 +208,12 @@ pub async fn run(adapter: &dyn ActionAdapter, env: &Env<'_>, cmd: &Cmd) -> Outco
     // is riff reaching the network.
     let online = match cmd {
         Cmd::Play(_) | Cmd::Queue(_) | Cmd::QueueNext(_) => true,
-        Cmd::Pick(_) | Cmd::PickNext(_) => !params["track_id"]
-            .as_str()
-            .is_some_and(|id| id.starts_with("local:")),
+        Cmd::Pick(_) | Cmd::PickNext(_) => {
+            !(pick_local
+                && params["track_id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("local:")))
+        }
         _ => false,
     };
     let refusal = crate::goal_runner::outbound_refusal_in(
@@ -879,6 +885,22 @@ mod tests {
             "{out:?}"
         );
         assert_eq!(*seen.lock().unwrap(), ["search"], "no play went out");
+    }
+
+    #[tokio::test]
+    async fn a_pick_that_riff_said_is_not_local_is_online_whatever_its_id() {
+        let (state, cfg) = (scratch(), scratch());
+        std::fs::write(
+            state.join("music-choices.json"),
+            json!({"ts": 1_000_000, "choices": [{"id": "local:file:///a.wav", "local": false}]})
+                .to_string(),
+        )
+        .unwrap();
+        let riff = scratch();
+        let seen = fake(&riff, vec![]);
+        let out = run(&adapter(&riff), &env(&state, &cfg, true), &Cmd::Pick(1)).await;
+        assert!(matches!(out, Outcome::Failed(_)), "{out:?}");
+        assert!(cmds(&seen).is_empty(), "nothing reached riff");
     }
 
     #[tokio::test]
