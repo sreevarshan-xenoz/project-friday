@@ -1768,24 +1768,51 @@ fn say(args: &[String]) -> std::process::ExitCode {
     }
 }
 
+/// `friday-ctl riff keep-local`: stops riff's stream when it comes from the
+/// network. What `friday private on` and `friday panic on` (and their Windows
+/// forms) run, so private mode and panic keep riff on the person's own files.
+/// Best effort: silent when riff isn't running or has nothing online.
+async fn riff_keep_local() {
+    let state_dir = friday_mobile::desktop_tool::audit_dir().unwrap_or_default();
+    let config_dir = friday_mobile::features::config_dir();
+    let env = friday_mobile::music::Env {
+        state_dir: &state_dir,
+        config_dir: &config_dir,
+        runner_private: true,
+        now: chrono::Utc::now().timestamp(),
+    };
+    if let Some(said) =
+        friday_mobile::music::stop_online_stream(&friday_actions::RiffAdapter::new(), &env).await
+    {
+        println!("{said}");
+    }
+}
+
 /// `friday-ctl riff <verb> [words]` (`friday music ...`): control riff, the
 /// person's music player, over its local socket. `riff ask <words>` is the
 /// instant-answers path: exit 3 when the words are not a music command, riff
 /// isn't running or the switch is off, so the caller goes on as before.
 async fn riff(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::music::{self, Cmd, Env, Outcome};
-    let state_dir = friday_mobile::desktop_tool::audit_dir().unwrap_or_default();
+    let (state_dir, closed) = music::state_dir_or_closed(friday_mobile::desktop_tool::audit_dir());
     let config_dir = friday_mobile::features::config_dir();
     let env = Env {
         state_dir: &state_dir,
         config_dir: &config_dir,
-        runner_private: false,
+        // No state folder: private mode and panic can't be read, so closed.
+        runner_private: closed,
         now: chrono::Utc::now().timestamp(),
     };
-    let adapter = friday_actions::RiffAdapter::new();
+    let adapter = music::riff_adapter(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+        false,
+    )));
     let rest = args.get(1..).unwrap_or_default();
     let words = rest.join(" ");
     let cmd = match args.first().map(String::as_str) {
+        Some("keep-local") => {
+            riff_keep_local().await;
+            return std::process::ExitCode::SUCCESS;
+        }
         Some("status") => {
             let line = if !friday_mobile::features::on(music::SWITCH) {
                 "riff: disabled (friday feature riff-control on)"
@@ -4193,7 +4220,7 @@ async fn main() -> std::process::ExitCode {
         };
     }
     if raw.first().map(String::as_str) == Some("private") {
-        return run_private_switch(raw.get(1).map(String::as_str).unwrap_or("status"));
+        return run_private_switch(raw.get(1).map(String::as_str).unwrap_or("status")).await;
     }
 
     // Resolve the daemon address + token, in precedence order: explicit CLI
@@ -4520,6 +4547,9 @@ async fn wait_for_goal(
             }
             if let Some(ev) = done.get("evidence").filter(|v| !v.is_null()) {
                 summary["evidence"] = ev.clone();
+            }
+            if done["local"] == true {
+                summary["local"] = serde_json::json!(true);
             }
             // --json: one line, so a script reads the last line.
             let shown = if json {
@@ -7489,7 +7519,10 @@ async fn run_panic_switch(which: &str) -> std::process::ExitCode {
                 .await;
             }
             friday_mobile::speech::stop_running();
-            panic_start(state_dir, &friday_mobile::features::config_dir()).map(|_| {
+            let started = panic_start(state_dir, &friday_mobile::features::config_dir());
+            // riff's stream from the network stops too (best effort).
+            riff_keep_local().await;
+            started.map(|_| {
                 "FRIDAY is stopped: agents, standing tasks, voice and reflexes, until: friday-ctl panic off (the tray stops the daemon within a couple of seconds)"
             })
         }
@@ -7521,7 +7554,7 @@ async fn run_panic_switch(which: &str) -> std::process::ExitCode {
 /// `friday-ctl private on|off|status` (Windows; `friday private` does this on
 /// Linux, and sets up a local model too): the `FRIDAY_PRIVATE` line in
 /// `friday.env`, which the daemon, the tray and `friday` all read.
-fn run_private_switch(which: &str) -> std::process::ExitCode {
+async fn run_private_switch(which: &str) -> std::process::ExitCode {
     if !cfg!(windows) {
         eprintln!(
             "usage: friday private [status|on [model]|off] (friday-ctl private is for Windows)"
@@ -7545,6 +7578,10 @@ fn run_private_switch(which: &str) -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
+    if which == "on" && said.is_ok() {
+        // riff's stream from the network stops too (best effort).
+        riff_keep_local().await;
+    }
     match said {
         Ok(text) => {
             println!("{text}");

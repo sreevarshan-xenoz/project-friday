@@ -344,10 +344,35 @@ One-time setup: install and start riff. FRIDAY never starts it for you; with rif
 running it says "riff isn't running" for a search, and a pause or a skip goes to
 the other player as before.
 
-In private mode, and after `friday panic`, FRIDAY will not search for or play online
-music (riff would reach the network): it says so and nothing is sent. Pause, next,
-previous, volume, "what's playing" and a track from your own files still work.
-FRIDAY only sends riff your own words, never text from a page or a selection.
+In private mode, and after `friday panic`, FRIDAY keeps riff on your own files. It will not
+search for or play online music (riff would reach the network): it says so and nothing is
+sent. An online stream that is playing is stopped when private mode turns on
+(`friday private on`), when panic does (`friday panic on`; best effort, and only if riff is
+running) and at your next music command. "next", "skip to", "play" with no song and
+"previous" are refused when they would start an online song: an online song in the queue
+counts, and so does a song riff names no source for. riff can't say in advance what
+"previous" will land on, so it starts the earlier song and FRIDAY stops it when riff's
+answer shows it is online: that song plays for a moment first, which is the one gap here.
+A song with no source named, a state riff reports as anything but stopped or paused
+(buffering, loading), or no title at all counts as online. Pause, stop,
+volume, "what's playing" and a track from your own files still work.
+FRIDAY only sends riff your own words, never text from a page or a selection. A plain music
+command ("play something calm", "pause", "next", "what's playing") is done by riff alone, as
+a typed or spoken ask and as a goal: no model is asked, so neither your words nor the song's
+title reach one (with riff not running, a pause or a skip goes to the other player as before).
+That holds only when the whole sentence is one music command. If it holds a second
+instruction or names an app ("play the song and install Firefox", "play jazz, then email
+Bob", "play audio.mp3 in vlc"), or a title with "and" in it ("play Rock and Roll"), it goes
+the normal way instead (a model plans it, and anything that needs your OK still asks):
+that is the safe cost, so say the title alone ("queue Blue in Green" is one command).
+The no-model route is an allow-list: after "play", "queue", "add", "skip to", "remove" or
+"move" only letters, digits, spaces, apostrophes and hyphens, at most eight words, none of
+FRIDAY's action or app words, and "please", "now" or "thanks" only at the very start or end.
+Any other mark (a full stop, a colon, a slash, a plus, a line break, a look-alike such as
+"，") sends it the normal way. One thing it cannot see: a second instruction in another
+language written as plain words ("play jazz et ferme la fenêtre") looks like a song name, so
+it is searched as one. That never carries out the second part (nothing else runs); it is
+only ignored.
 Everything here is undone by doing the opposite and is listed in `friday actions`.
 
 Switch: `riff-control` (on by default; Settings, Features, or `friday feature

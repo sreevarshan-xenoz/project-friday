@@ -29,7 +29,8 @@ public sealed record AskOutcome(
     NeedsConfirmation? Confirmation = null,
     ServedByInfo? ServedBy = null,
     int Masked = 0,
-    IReadOnlyList<string>? Used = null)
+    IReadOnlyList<string>? Used = null,
+    bool Local = false)
 {
     public NeedsConfirmation? NeedsConfirmation => Confirmation;
 }
@@ -124,9 +125,15 @@ public static partial class Asking
 
     public const int MaxFollowUpContextChars = 6000;
 
-    /// <summary>The request for a follow-up: the question, with the answer it follows.</summary>
-    public static string BuildFollowUp(string question, string previousAnswer)
+    /// <summary>
+    /// The request for a follow-up: the question, with the answer it follows. An answer that was
+    /// made on this computer (a song riff named, say) is never put in the request: the question
+    /// goes alone, so nothing of that answer reaches a model.
+    /// </summary>
+    public static string BuildFollowUp(string question, string previousAnswer, bool previousWasLocal = false)
     {
+        if (previousWasLocal)
+            return question;
         var prev = previousAnswer.Length > MaxFollowUpContextChars ? previousAnswer[..MaxFollowUpContextChars] : previousAnswer;
         return $"{question}\n\n[follow-up]\nThis follows up on my previous question and your answer:\n\"\"\"\n{prev}\n\"\"\"";
     }
@@ -350,6 +357,7 @@ public static partial class Asking
         string? result, error;
         ServedByInfo? servedBy = null;
         int masked = 0;
+        var local = false;
         // What went into the answer besides the question: what the tray sent,
         // then what the daemon added (its "used" list).
         var used = new List<string>();
@@ -375,6 +383,7 @@ public static partial class Asking
             {
                 if (last.TryGetProperty("masked", out var mk) && mk.TryGetInt32(out var mc))
                     masked = mc;
+                local = last.TryGetProperty("local", out var lc) && lc.ValueKind == JsonValueKind.True;
                 if (last.TryGetProperty("used", out var us) && us.ValueKind == JsonValueKind.Array)
                     used.AddRange(us.EnumerateArray()
                         .Where(u => u.ValueKind == JsonValueKind.String)
@@ -392,7 +401,7 @@ public static partial class Asking
         }
 
         if (exitOk)
-            return new AskOutcome(true, string.IsNullOrEmpty(result) ? $"Done: {question}" : result, null, false, Confirmation: null, ServedBy: servedBy, Masked: masked, Used: used);
+            return new AskOutcome(true, string.IsNullOrEmpty(result) ? $"Done: {question}" : result, null, false, Confirmation: null, ServedBy: servedBy, Masked: masked, Used: used, Local: local);
 
         var raw = string.IsNullOrEmpty(error) ? output.Trim() : error;
         var all = raw + output;

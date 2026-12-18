@@ -547,7 +547,12 @@ internal sealed partial class SettingsWindow : FluentWindow
             "Private mode",
             "Nothing leaves this PC to a hosted AI model, and no window title is told to any model. Needs a local model to answer (Local AI). Turning it on or off restarts FRIDAY.",
             PrivateMode.On(_install.Paths),
-            on => ChangeEnv(env => AppSettings.WithPrivate(env, on)));
+            on =>
+            {
+                ChangeEnv(env => AppSettings.WithPrivate(env, on));
+                // After the file is written: friday-ctl reads it as it starts.
+                Ctl.KeepRiffLocal(_install, on);
+            });
         yield return Switch(
             "Stop everything (panic)",
             "Stops what FRIDAY does on its own: the goal in flight, agents, standing tasks, voice and reflexes, until you turn it off. The same switch is in the tray menu.",

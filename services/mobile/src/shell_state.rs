@@ -85,6 +85,10 @@ pub struct GoalState {
     /// Plain-English stage and proof label for this goal (`evidence-labels`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<String>,
+    /// A tool answered by itself and no model was asked (a music command in
+    /// riff, an exact-label click): the answer log marks it as kept here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<bool>,
 }
 
 /// Details of the provider and model that served the answer.
@@ -314,6 +318,7 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
                     used: None,
                     sent: None,
                     evidence: None,
+                    local: None,
                 });
             }
         }
@@ -397,6 +402,9 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
                 }
                 if let Some(ev_lbl) = ev.payload.get("evidence").and_then(|v| v.as_str()) {
                     cur.evidence = Some(ev_lbl.to_string());
+                }
+                if ev.payload.get("local").and_then(|v| v.as_bool()) == Some(true) {
+                    cur.local = Some(true);
                 }
             }
             if matches!(kind, "goal.completed" | "goal.failed" | "goal.cancelled") {

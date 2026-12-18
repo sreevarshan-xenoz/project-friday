@@ -77,6 +77,12 @@ event payload and `last_goal` in `state.json` carry an optional `served_by` obje
 
 Absent when unknown (heuristic answer, local action). Never includes keys or URLs with secrets.
 
+### `local` answer (optional)
+
+A `goal.completed` payload and `last_goal` in `state.json` carry `"local": true` when a tool
+answered by itself and no model was asked (a music command done by riff, an exact-label click).
+Absent otherwise. The answer log marks such an answer as kept on this computer.
+
 ### `masked` secret count (optional)
 
 When one or more secrets (private keys, bearer tokens, passwords in connection strings,

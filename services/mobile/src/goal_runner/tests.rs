@@ -6800,6 +6800,7 @@ fn local_first(
         LocalCommandFirst {
             model: LlmInvestigationStrategy::new(Box::new(Shared(asked.clone()))),
             enabled: Box::new(move || enabled),
+            music_on: Box::new(move || enabled),
         },
         asked.clone(),
     )
@@ -6830,6 +6831,187 @@ async fn the_investigation_model_is_left_out_only_for_a_routed_click_command() {
         s.investigate(goal).await;
         assert_eq!(*asked.0.lock().unwrap(), 1, "{goal} (enabled {enabled})");
     }
+}
+
+#[tokio::test]
+async fn the_investigation_model_is_left_out_for_a_plain_music_command() {
+    use friday_investigation::InvestigationStrategy;
+    // One plain music command (what riff does with the person's own words): no
+    // model sees it, with the switch on.
+    for goal in [
+        "play something calm",
+        "pause the music",
+        "next song",
+        "what's playing",
+        "queue so what",
+    ] {
+        let asked = Arc::new(CountingModel(Mutex::new(0)));
+        let (s, asked) = local_first(&asked, true);
+        assert!(s.investigate(goal).await.requirements.is_empty());
+        assert_eq!(*asked.0.lock().unwrap(), 0, "{goal}");
+    }
+    // Switched off, or not one music command: the model is asked as always.
+    for (goal, on) in [
+        ("pause the music", false),
+        ("pause the music and open firefox", true),
+        ("play the song and install firefox", true),
+        ("play jazz and email Bob", true),
+        ("play audio.mp3 in vlc", true),
+        ("what is the capital of France", true),
+    ] {
+        let asked = Arc::new(CountingModel(Mutex::new(0)));
+        let (s, asked) = local_first(&asked, on);
+        s.investigate(goal).await;
+        assert_eq!(*asked.0.lock().unwrap(), 1, "{goal} (on {on})");
+    }
+}
+
+/// A riff that answers every command with the same sentence about one song.
+struct SaysTheSong;
+
+#[async_trait]
+impl friday_actions::ActionAdapter for SaysTheSong {
+    fn tool(&self) -> &str {
+        "music"
+    }
+    fn actions(&self) -> Vec<&str> {
+        vec![]
+    }
+    async fn execute(&self, _: friday_actions::ActionRequest) -> friday_actions::ActionResult {
+        friday_actions::ActionResult::success(
+            json!({"say": "Playing \"Zebra Anthem\" by Quux from local."}),
+        )
+    }
+}
+
+/// What a runner that has been started kept, and what went out.
+struct GoalKept {
+    sessions: Arc<Mutex<HashMap<String, SessionContext>>>,
+    /// The folder the memory journal, lessons and timeline were kept in.
+    dir: std::path::PathBuf,
+    searches: Arc<FakeWebSearcher>,
+}
+
+impl GoalKept {
+    /// Every file kept in the runner's folder, as one text.
+    fn everything(&self) -> String {
+        let mut all = String::new();
+        let mut stack = vec![self.dir.clone()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if let Ok(text) = std::fs::read_to_string(&p) {
+                    all.push_str(&text);
+                }
+            }
+        }
+        all
+    }
+}
+
+/// Runs the goals one after another in one conversation on a runner with
+/// memory, lessons and a timeline, a web searcher that counts, and a music tool
+/// that is `SaysTheSong`; returns the answer model's prompts, each goal's
+/// result text and what the runner kept.
+async fn music_goals(goals: &[&str]) -> (Vec<String>, Vec<String>, GoalKept) {
+    let answerer = Arc::new(ScriptedAnswerer {
+        reply: Ok("The model's words.".to_string()),
+        prompts: Mutex::new(Vec::new()),
+    });
+    let dir = std::env::temp_dir().join(format!(
+        "friday-music-goals-{}-{}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let searches = Arc::new(FakeWebSearcher {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        results: Err("no network in tests".into()),
+    });
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let journal = MemoryJournal::open(dir.join("episodes.jsonl")).unwrap();
+    let runner = GoalRunner::with_memory(bus.clone(), journal)
+        .with_answerer(answerer.clone())
+        .with_lessons(dir.join("lessons.jsonl"))
+        .with_timeline(dir.clone())
+        .with_web_searcher(searches.clone());
+    {
+        let mut exec = runner.executive.lock().await;
+        exec.register_tool(Box::new(
+            crate::music::MusicTool::new(
+                Arc::new(SaysTheSong),
+                None,
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                None,
+            )
+            .with_gate(runner.confirmation_gate.clone()),
+        ));
+    }
+    runner.workspace.set_world_state(
+        WorldState::new().with_tool(Capability::Custom(crate::music::CAPABILITY.into())),
+    );
+    let kept = GoalKept {
+        sessions: runner.sessions.clone(),
+        dir,
+        searches,
+    };
+    runner.start();
+    let mut texts = Vec::new();
+    for goal in goals {
+        let (_, done) =
+            drive_goal(&bus, &mut rx, json!({"goal": goal, "session_id": "music"})).await;
+        assert_eq!(done["local"], true, "{goal}: the answer is marked local");
+        texts.push(done["result"]["text"].as_str().unwrap_or("").to_string());
+    }
+    let prompts = answerer.prompts.lock().unwrap().clone();
+    (prompts, texts, kept)
+}
+
+#[tokio::test]
+async fn a_plain_music_command_is_answered_by_riff_with_no_model_request() {
+    let (prompts, texts, _) = music_goals(&["what's playing", "pause the music"]).await;
+    assert!(
+        prompts.is_empty(),
+        "no model was asked about the music: {prompts:?}"
+    );
+    assert_eq!(texts, ["Playing \"Zebra Anthem\" by Quux from local."; 2]);
+}
+
+#[tokio::test]
+async fn a_music_command_sends_no_web_search_even_when_its_words_look_like_news() {
+    // Not vacuous: the same words are a live-web question when asked as one.
+    assert!(crate::web_search::wants_live("queue weather report"));
+    let (prompts, _, kept) = music_goals(&["queue weather report", "next song"]).await;
+    assert!(prompts.is_empty(), "{prompts:?}");
+    assert_eq!(
+        kept.searches
+            .calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no web search was made for a music command"
+    );
+}
+
+#[tokio::test]
+async fn the_song_title_is_kept_nowhere_a_later_model_prompt_could_replay_it() {
+    let (_, _, kept) = music_goals(&["what's playing", "next song"]).await;
+    // The conversation a follow-up is composed from.
+    let ctx = kept.sessions.lock().unwrap().get("music").cloned().unwrap();
+    let composed = compose_goal_with_context("and what else?", &ctx, &[], false);
+    assert!(
+        !composed.contains("Zebra") && !composed.contains("Quux"),
+        "{composed}"
+    );
+    // The memory journal, the lessons and the timeline files.
+    let files = kept.everything();
+    assert!(!files.is_empty(), "something was kept to look in");
+    assert!(
+        !files.contains("Zebra") && !files.contains("Quux"),
+        "a stored file holds the title"
+    );
 }
 
 /// A stand-in control source and inside-of-apps engine for the runner-level tests.
