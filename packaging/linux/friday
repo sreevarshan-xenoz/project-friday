@@ -6338,6 +6338,7 @@ friday_panic_targets() {
     "clips" "unit" "friday-clips" "$s_clips" "$sys_ok" "$sys_why" \
     "watches" "ctl" "watch stop" "$s_watch" "$ctl_ok" "$ctl_why" \
     "meeting audio" "ctl" "meeting-speakers purge" "" "$ctl_ok" "$ctl_why" \
+    "riff stream" "ctl" "riff keep-local" "" "$ctl_ok" "$ctl_why" \
     "phone link" "check" "" "$s_phone" "$phone_ok" "$phone_why"
 }
 friday_panic_drill() {
@@ -8516,7 +8517,7 @@ natural-turns|Voice waits a moment when a sentence trails off and keeps speaking
 hotkey-recovery|friday doctor says which FRIDAY ask key is missing and friday binds repair shows the line to add; on Windows Settings lets you pick another key when one is taken
 key-check|friday doctor says when another bind has one of FRIDAY's keys
 instant-answers|Arithmetic and unit conversions, the time and date, media keys (play, pause, next) and screen brightness worked out here at once
-riff-control|FRIDAY controls riff, your music player, over its own local socket (friday music play <what>, pause, next, volume, now; or just ask: play something calm, pause the music, what's playing); it only acts when you ask and riff is running; private mode and friday panic refuse searching or playing online music (pause, next and local files still work); off: FRIDAY leaves riff alone and the media keys go to whichever player playerctl lists first
+riff-control|FRIDAY controls riff, your music player, over its own local socket (friday music play <what>, pause, next, volume, now; or just ask: play something calm, pause the music, what's playing); it only acts when you ask and riff is running; private mode and friday panic keep riff on your own files: they refuse searching or playing online music and stop an online stream (pause, volume and your own files still work; next, previous and resume only for your own files); off: FRIDAY leaves riff alone and the media keys go to whichever player playerctl lists first
 motion|FRIDAY Shell's animations: the answer card, drawers and the pulsing orb (off: everything changes at once)
 living-aperture|The aperture bar's ring edge shows what FRIDAY is doing (listening, thinking, acting, waiting for your OK, error, private mode); off: the ring only shows workspaces
 card-unfold|In the aperture style the answer card and drawers unfold from the ring at the top centre in a short scale and fade (off: they keep their plain motion)
@@ -10737,6 +10738,8 @@ friday_private() {
         chmod 0600 "$env_file.tmp"
         mv -f "$env_file.tmp" "$env_file"
       )
+      # riff keeps to your own files now: a stream from the network is stopped.
+      friday-ctl riff keep-local 2>/dev/null || true
       systemctl --user restart friday-linux-daemon 2>/dev/null || true
       echo "Private mode is on: $model on this computer."
       ;;

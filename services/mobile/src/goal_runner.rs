@@ -3275,15 +3275,21 @@ impl GoalRunnerHandle {
 /// a model about it would slow it down and fail offline. Only for what the
 /// planner itself sends to desktop control (`label_fast_path::skips_investigation`),
 /// and only while the switch is on and a desktop can be driven (`enabled`).
+/// The same for a plain music command, which riff does with the person's own
+/// words (`music_on`): no model sees them.
 struct LocalCommandFirst {
     model: LlmInvestigationStrategy,
     enabled: Box<dyn Fn() -> bool + Send + Sync>,
+    music_on: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 #[async_trait]
 impl InvestigationStrategy for LocalCommandFirst {
     async fn investigate(&self, goal: &str) -> InvestigationPlan {
         if crate::label_fast_path::skips_investigation(goal) && (self.enabled)() {
+            return InvestigationPlan::default();
+        }
+        if friday_goal_execution::planning::routes_to_music_control(goal) && (self.music_on)() {
             return InvestigationPlan::default();
         }
         self.model.investigate(goal).await
@@ -3338,6 +3344,7 @@ impl GoalRunner {
                 crate::features::on(crate::label_fast_path::FEATURE)
                     && crate::desktop_tool::enabled()
             }),
+            music_on: Box::new(|| crate::features::on(crate::music::SWITCH)),
         }))
     }
 
@@ -3682,12 +3689,15 @@ impl GoalRunner {
         // a hermetic runner never talks to a socket.
         let has_music = fabric.is_some() && !cfg!(test);
         if has_music {
-            executive.register_tool(Box::new(crate::music::MusicTool::new(
-                Arc::new(friday_actions::RiffAdapter::new()),
-                desktop_tool,
-                remember_private.clone(),
-                crate::desktop_tool::audit_dir(),
-            )));
+            executive.register_tool(Box::new(
+                crate::music::MusicTool::new(
+                    Arc::new(friday_actions::RiffAdapter::new()),
+                    desktop_tool,
+                    remember_private.clone(),
+                    crate::desktop_tool::audit_dir(),
+                )
+                .with_gate(confirmation_gate.clone()),
+            ));
         }
         if let Some(adapter) = windows {
             if !has_desktop {
@@ -4833,6 +4843,12 @@ impl GoalRunner {
                     "paused by human".to_string()
                 } else if let Some(nc) = &pending_confirmation {
                     format!("needs confirmation: {}", nc.action)
+                } else if local_answer
+                    && friday_goal_execution::planning::routes_to_music_control(&goal)
+                {
+                    // riff's sentence names the song: it is not kept where a
+                    // later model prompt would replay it.
+                    "(done by riff, on this computer)".to_string()
                 } else {
                     report
                         .result

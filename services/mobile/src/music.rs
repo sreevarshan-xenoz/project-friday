@@ -17,7 +17,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use friday_actions::{ActionAdapter, ActionRequest, DesktopRisk};
+use friday_actions::{ActionAdapter, ActionRequest, DesktopRisk, RiffAdapter};
 pub use friday_goal_execution::music_ask::{parse, Cmd};
 use friday_goal_execution::{Action, Capability, ExecutionContext, Tool, ToolResult};
 use serde_json::{json, Value};
@@ -179,15 +179,19 @@ pub async fn run(adapter: &dyn ActionAdapter, env: &Env<'_>, cmd: &Cmd) -> Outco
             .is_some_and(|id| id.starts_with("local:")),
         _ => false,
     };
-    if online {
-        if let Some(why) = crate::goal_runner::outbound_refusal_in(
-            "search for music online",
-            env.runner_private,
-            env.state_dir,
-            env.config_dir,
-        ) {
+    let refusal = crate::goal_runner::outbound_refusal_in(
+        "search for music online",
+        env.runner_private,
+        env.state_dir,
+        env.config_dir,
+    );
+    if let Some(why) = refusal {
+        if online {
             return Outcome::Failed(why);
         }
+        // Everything else may run, but riff is kept on the person's own files:
+        // an online stream is stopped and nothing online is started.
+        params["local_only"] = json!(true);
     }
     let res = adapter
         .execute(ActionRequest::new("music", verb, params))
@@ -212,6 +216,20 @@ pub async fn run(adapter: &dyn ActionAdapter, env: &Env<'_>, cmd: &Cmd) -> Outco
     Outcome::Said(res.output["say"].as_str().unwrap_or("Done.").to_string())
 }
 
+/// For the moment private mode or panic turns on: stops riff's stream when it
+/// comes from the network. The sentence to say when it did, `None` when there
+/// was nothing to stop, riff isn't there or the switch is off (best effort: it
+/// never gets in the way of the switch that called it).
+pub async fn stop_online_stream(adapter: &RiffAdapter, env: &Env<'_>) -> Option<String> {
+    if !crate::features::on_in_dir(env.config_dir, SWITCH) {
+        return None;
+    }
+    match adapter.stop_online().await {
+        Ok(true) => Some("Stopped riff's online stream: music stays on this computer.".into()),
+        _ => None,
+    }
+}
+
 /// The risk class of a command, for the action log.
 fn risk_of(cmd: &Cmd) -> DesktopRisk {
     friday_actions::music_risk_of(request(cmd).0).unwrap_or(DesktopRisk::Reversible)
@@ -225,6 +243,9 @@ pub struct MusicTool {
     fallback: Option<Arc<dyn Tool>>,
     private: Arc<AtomicBool>,
     audit_dir: Option<std::path::PathBuf>,
+    /// The goal runner's gate: riff's own sentence is the whole answer, so no
+    /// model is asked to word it (it would be sent the song's title).
+    gate: Option<Arc<std::sync::Mutex<crate::goal_runner::ConfirmationGate>>>,
 }
 
 impl MusicTool {
@@ -239,7 +260,16 @@ impl MusicTool {
             fallback,
             private,
             audit_dir,
+            gate: None,
         }
+    }
+
+    pub(crate) fn with_gate(
+        mut self,
+        gate: Arc<std::sync::Mutex<crate::goal_runner::ConfirmationGate>>,
+    ) -> Self {
+        self.gate = Some(gate);
+        self
     }
 
     fn record(&self, cmd: &Cmd, ok: bool) {
@@ -306,11 +336,21 @@ impl Tool for MusicTool {
             match run(self.adapter.as_ref(), &env, cmd).await {
                 Outcome::Said(t) => {
                     self.record(cmd, true);
+                    if let Some(gate) = &self.gate {
+                        gate.lock().unwrap().local_answer = true;
+                    }
                     return ToolResult::success(t);
                 }
                 Outcome::Failed(t) => {
                     self.record(cmd, false);
-                    return ToolResult::error(t);
+                    let mut r = ToolResult::error(t.clone());
+                    if let Some(gate) = &self.gate {
+                        // The refusal is the end of the goal: no retry, and no
+                        // model words it.
+                        gate.lock().unwrap().stopped = Some(t);
+                        r.metadata = json!({"final": true});
+                    }
+                    return r;
                 }
                 other @ (Outcome::NoRiff(_) | Outcome::Off) => {
                     if !cmd.another_player_can() {
@@ -411,6 +451,11 @@ mod tests {
         assert_eq!(cmds(&seen), ["pause"]);
     }
 
+    /// What riff says while one of the person's own files plays.
+    fn local_now() -> Value {
+        ok(json!({"state": "playing", "title": "A", "artist": "B", "source": "local"}))
+    }
+
     fn queue_reply() -> Value {
         ok(json!({"entries": [
             {"id": 7, "track_id": "local:1", "track": {"id": "local:1", "title": "So What", "artist": "Miles Davis"}},
@@ -422,20 +467,23 @@ mod tests {
     async fn the_queue_can_be_edited_in_private_mode_but_a_searched_song_cannot_be_added() {
         let (state, cfg) = (scratch(), scratch());
         let riff = scratch();
-        let seen = fake(&riff, vec![queue_reply(), ok(json!({"entries": []}))]);
+        let seen = fake(
+            &riff,
+            vec![local_now(), queue_reply(), ok(json!({"entries": []}))],
+        );
         let a = adapter(&riff);
         let e = env(&state, &cfg, true);
         assert_eq!(
             run(&a, &e, &Cmd::QueueRemove(Some("so what".into()))).await,
             Outcome::Said("Removed \"So What\" by Miles Davis from the queue.".into())
         );
-        assert_eq!(cmds(&seen), ["queue", "queue"]);
+        assert_eq!(cmds(&seen), ["now-playing", "queue", "queue"]);
         // Putting a searched song next reaches the network: refused first.
         assert!(matches!(
             run(&a, &e, &Cmd::QueueNext("hello".into())).await,
             Outcome::Failed(t) if t.starts_with("Private mode is on")
         ));
-        assert_eq!(cmds(&seen).len(), 2, "nothing more reached riff");
+        assert_eq!(cmds(&seen).len(), 3, "nothing more reached riff");
     }
 
     #[tokio::test]
@@ -552,7 +600,10 @@ mod tests {
             &riff,
             vec![
                 ok(json!({})),
-                ok(json!({"state": "playing", "title": "B", "artist": "Y"})),
+                local_now(),
+                ok(json!({"entries": []})),
+                ok(json!({"state": "playing", "title": "B", "artist": "Y", "source": "local"})),
+                local_now(),
                 ok(json!({"volume": 0.5})),
                 ok(json!({"volume": 0.4})),
             ],
@@ -666,10 +717,7 @@ mod tests {
         )
         .unwrap();
         let riff = scratch();
-        let seen = fake(
-            &riff,
-            vec![ok(json!({"state": "playing", "title": "A", "artist": "B"}))],
-        );
+        let seen = fake(&riff, vec![local_now(), local_now()]);
         let a = adapter(&riff);
         let e = env(&state, &cfg, true);
         assert!(matches!(
@@ -677,7 +725,61 @@ mod tests {
             Outcome::Failed(_)
         ));
         assert!(matches!(run(&a, &e, &Cmd::Pick(2)).await, Outcome::Said(_)));
-        assert_eq!(cmds(&seen), ["play"]);
+        assert_eq!(cmds(&seen), ["now-playing", "play"]);
+    }
+
+    #[tokio::test]
+    async fn private_mode_and_panic_keep_riff_on_your_own_files() {
+        let online_queue = ok(json!({"entries": [
+            {"id": 1, "track_id": "local:1", "track": {"id": "local:1", "title": "So What"}},
+            {"id": 2, "track_id": "ccmixter:9", "track": {"id": "ccmixter:9", "title": "CC Track"}},
+        ]}));
+        for panic in [false, true] {
+            let (state, cfg) = (scratch(), scratch());
+            if panic {
+                std::fs::write(state.join("panic"), "").unwrap();
+            }
+            let riff = scratch();
+            let seen = fake(
+                &riff,
+                vec![
+                    ok(json!({"state": "playing", "title": "ICY FM", "source": "radio"})),
+                    ok(json!({})),
+                    online_queue.clone(),
+                ],
+            );
+            // The stream is stopped, and the next song, which is online, is not played.
+            let out = run(&adapter(&riff), &env(&state, &cfg, !panic), &Cmd::Next).await;
+            assert!(matches!(out, Outcome::Failed(_)), "{out:?}");
+            assert_eq!(
+                cmds(&seen),
+                ["now-playing", "stop", "queue"],
+                "panic {panic}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_moment_private_mode_or_panic_turns_on_the_online_stream_stops() {
+        let (state, cfg) = (scratch(), scratch());
+        let riff = scratch();
+        let seen = fake(
+            &riff,
+            vec![
+                ok(json!({"state": "playing", "title": "ICY FM", "source": "radio"})),
+                ok(json!({})),
+                ok(json!({"state": "playing", "title": "So What", "source": "local"})),
+            ],
+        );
+        let a = RiffAdapter::with_client(RiffClient::at(riff.join("riff.sock")));
+        let e = env(&state, &cfg, true);
+        assert!(stop_online_stream(&a, &e).await.is_some());
+        assert_eq!(cmds(&seen), ["now-playing", "stop"]);
+        // Your own file keeps playing; with the switch off riff is not touched.
+        assert!(stop_online_stream(&a, &e).await.is_none());
+        std::fs::write(cfg.join("features-off"), "riff-control\n").unwrap();
+        assert!(stop_online_stream(&a, &e).await.is_none());
+        assert_eq!(cmds(&seen), ["now-playing", "stop", "now-playing"]);
     }
 
     #[tokio::test]

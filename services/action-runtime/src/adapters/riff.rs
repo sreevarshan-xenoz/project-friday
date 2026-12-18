@@ -13,7 +13,12 @@
 //!
 //! The adapter makes no permission decisions. Whether a search or an online
 //! play may run (private mode, `friday panic`, the `riff-control` switch) is
-//! decided by the callers in `friday-mobile` before they call it.
+//! decided by the callers in `friday-mobile` before they call it. When they
+//! say `local_only` (private mode or panic is on) it does the part only it can
+//! see: it stops a stream that comes from the network and refuses a `resume`,
+//! `next`, `previous` or `skip_to` that would start one. A song is local when
+//! riff names its source `local` (now playing) or its track id starts with
+//! `local:` (the queue); anything else, or nothing, counts as online.
 //!
 //! Actions (`music.<action>` for goals): `play` {query | track_id, optional
 //! source}, `pause`, `resume`, `stop`, `next`, `previous`, `volume` {delta |
@@ -169,8 +174,7 @@ impl RiffError {
                     format!("riff has no source ready for that: {}", clip(message, 120))
                 }
                 "invalid_target" => {
-                    "riff won't play that: it only plays files in the folders you added in riff."
-                        .to_string()
+                    "riff won't play that: it isn't a song riff can play.".to_string()
                 }
                 "unseekable" => "That can't be skipped through.".to_string(),
                 _ => format!("riff said: {}", clip(message, 120)),
@@ -583,6 +587,11 @@ fn ok_say(say: impl Into<String>) -> ActionResult {
     ActionResult::success(json!({ "say": say.into() }))
 }
 
+/// Whether riff's own name for a source is the person's own files.
+fn is_local_source(source: &str) -> bool {
+    source == "local"
+}
+
 /// What to do with the song a search or a choice settled on.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Then {
@@ -930,7 +939,82 @@ impl RiffAdapter {
         Ok(ok_say(format!("Cleared the queue ({songs}).")))
     }
 
+    /// Keeps riff local while private mode or panic is on: an online stream
+    /// that is playing is stopped, and for the verbs that would start a song
+    /// the answer is the reason to refuse when that song is not local. Returns
+    /// whether it stopped a stream and the refusal, if any. Fails closed: a
+    /// loaded song riff gives no source for, or a queue entry with no track
+    /// id, counts as online.
+    async fn keep_local(&self, action: &str) -> Result<(bool, Option<String>), RiffError> {
+        let now = self.cmd(json!({"cmd": "now-playing"})).await?;
+        let text = |k: &str| now.get(k).and_then(Value::as_str).unwrap_or("");
+        let online = !text("title").is_empty() && !is_local_source(text("source"));
+        let stopped = online && text("state") == "playing";
+        if stopped {
+            self.cmd(json!({"cmd": "stop"})).await?;
+        }
+        let refuse = |what: &str| {
+            Some(format!(
+                "I didn't, because that would play {what} and FRIDAY is keeping music on this computer (private mode or the panic switch is on). Your own files still play."
+            ))
+        };
+        let refusal = match action {
+            "resume" | "previous" if online => refuse("an online song"),
+            "next" | "skip_to" => {
+                let entries = self.queue().await?;
+                let online_queue = entries.iter().any(|e| !e.track.id.starts_with("local:"));
+                if online_queue || (entries.is_empty() && online) {
+                    refuse("an online song from the queue")
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        Ok((stopped, refusal))
+    }
+
     async fn run(&self, req: &ActionRequest) -> Result<ActionResult, RiffError> {
+        let local_only = req.parameters.get("local_only") == Some(&json!(true));
+        if !local_only || matches!(req.action.as_str(), "pause" | "stop") {
+            return self.run_verb(req, local_only).await;
+        }
+        // A play with no target resumes; one with a target is a search or a
+        // pick the callers already judged.
+        let resumes = req.action == "play"
+            && req.parameters.get("query").is_none()
+            && req.parameters.get("track_id").is_none();
+        let action = if resumes {
+            "resume"
+        } else {
+            req.action.as_str()
+        };
+        let (stopped, refusal) = self.keep_local(action).await?;
+        if let Some(why) = refusal {
+            return Ok(ActionResult::error(why));
+        }
+        let mut result = self.run_verb(req, true).await?;
+        if stopped {
+            if let Some(say) = result.output.get("say").and_then(Value::as_str) {
+                result.output["say"] = json!(format!(
+                    "Stopped the online stream: FRIDAY keeps music on this computer now. {say}"
+                ));
+            }
+        }
+        Ok(result)
+    }
+
+    /// Stops a stream from the network, for the moment private mode or panic
+    /// turns on. True when it stopped one.
+    pub async fn stop_online(&self) -> Result<bool, RiffError> {
+        Ok(self.keep_local("stop").await?.0)
+    }
+
+    async fn run_verb(
+        &self,
+        req: &ActionRequest,
+        local_only: bool,
+    ) -> Result<ActionResult, RiffError> {
         let p = &req.parameters;
         match req.action.as_str() {
             "play" => {
@@ -967,6 +1051,15 @@ impl RiffAdapter {
             }
             "previous" => {
                 let r = self.cmd(json!({"cmd": "previous"})).await?;
+                // The song before is not known until riff answers: an online
+                // one is stopped at once.
+                let text = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("");
+                if local_only && !text("title").is_empty() && !is_local_source(text("source")) {
+                    self.cmd(json!({"cmd": "stop"})).await?;
+                    return Ok(ActionResult::error(
+                        "That went back to an online song, so I stopped it: FRIDAY is keeping music on this computer (private mode or the panic switch is on).",
+                    ));
+                }
                 Ok(ok_say(now_line(&r)))
             }
             "now_playing" => {
@@ -1279,6 +1372,147 @@ mod tests {
             f.cmds(),
             ["pause", "next", "previous", "stop", "now-playing"]
         );
+    }
+
+    fn local_only() -> Value {
+        json!({"local_only": true})
+    }
+
+    fn playing(title: &str, source: &str) -> Reply {
+        ok(json!({"state": "playing", "title": title, "artist": "A", "source": source}))
+    }
+
+    fn online_entry() -> Value {
+        json!({"id": 21, "track_id": "ccmixter:9", "track": {"id": "ccmixter:9", "title": "CC Track", "artist": "CC", "source": "ccmixter"}})
+    }
+
+    #[tokio::test]
+    async fn a_command_in_private_mode_first_stops_a_stream_from_the_network() {
+        let f = Fake::start(vec![
+            playing("ICY FM", "radio"),
+            ok(json!({})),
+            ok(json!({"state": "stopped", "title": "ICY FM", "source": "radio"})),
+        ]);
+        let said = say(&act(&f.adapter(), "now_playing", local_only()).await);
+        assert_eq!(f.cmds(), ["now-playing", "stop", "now-playing"]);
+        assert!(said.starts_with("Stopped the online stream"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_song_with_no_source_is_treated_as_online() {
+        let f = Fake::start(vec![
+            ok(json!({"state": "playing", "title": "Mystery"})),
+            ok(json!({})),
+            ok(json!({})),
+        ]);
+        say(&act(
+            &f.adapter(),
+            "volume",
+            json!({"local_only": true, "level": 0.5}),
+        )
+        .await);
+        assert_eq!(f.cmds()[..2], ["now-playing", "stop"]);
+    }
+
+    #[tokio::test]
+    async fn your_own_file_keeps_playing_in_private_mode() {
+        let f = Fake::start(vec![playing("So What", "local"), queue_of(&three())]);
+        say(&act(&f.adapter(), "queue_list", local_only()).await);
+        assert_eq!(f.cmds(), ["now-playing", "queue"]);
+    }
+
+    #[tokio::test]
+    async fn pause_and_stop_go_straight_to_riff_in_private_mode() {
+        let f = Fake::start(vec![ok(json!({})), ok(json!({}))]);
+        let a = f.adapter();
+        assert_eq!(say(&act(&a, "pause", local_only()).await), "Paused.");
+        assert_eq!(say(&act(&a, "stop", local_only()).await), "Stopped.");
+        assert_eq!(f.cmds(), ["pause", "stop"]);
+    }
+
+    #[tokio::test]
+    async fn next_in_private_mode_is_refused_when_an_online_song_is_queued() {
+        let mut list = three();
+        list.push(online_entry());
+        let f = Fake::start(vec![playing("So What", "local"), queue_of(&list)]);
+        let r = act(&f.adapter(), "next", local_only()).await;
+        assert!(!r.success);
+        assert!(r.error.unwrap().contains("would play an online song"));
+        assert_eq!(f.cmds(), ["now-playing", "queue"], "next was never sent");
+        // The same for a skip to a song in a queue that holds one.
+        let f = Fake::start(vec![playing("So What", "local"), queue_of(&list)]);
+        let r = act(
+            &f.adapter(),
+            "skip_to",
+            json!({"local_only": true, "query": "blue monday"}),
+        )
+        .await;
+        assert!(!r.success);
+        assert_eq!(f.cmds(), ["now-playing", "queue"]);
+    }
+
+    #[tokio::test]
+    async fn next_in_private_mode_plays_a_queue_of_your_own_files() {
+        let f = Fake::start(vec![
+            playing("So What", "local"),
+            queue_of(&three()),
+            ok(json!({"state": "playing", "title": "Blue in Green", "source": "local"})),
+        ]);
+        let said = say(&act(&f.adapter(), "next", local_only()).await);
+        assert_eq!(f.cmds(), ["now-playing", "queue", "next"]);
+        assert_eq!(said, "Playing \"Blue in Green\" from local.");
+    }
+
+    #[tokio::test]
+    async fn next_and_resume_after_the_stream_was_stopped_do_not_restart_it() {
+        // An empty queue and an online song loaded: next could fetch more online.
+        let f = Fake::start(vec![
+            playing("ICY FM", "radio"),
+            ok(json!({})),
+            queue_of(&[]),
+        ]);
+        let r = act(&f.adapter(), "next", local_only()).await;
+        assert!(!r.success);
+        assert_eq!(f.cmds(), ["now-playing", "stop", "queue"]);
+        // Resume (a play with no target) of the stopped online song.
+        let f = Fake::start(vec![ok(
+            json!({"state": "stopped", "title": "ICY FM", "source": "radio"}),
+        )]);
+        let r = act(&f.adapter(), "play", local_only()).await;
+        assert!(!r.success);
+        assert_eq!(f.cmds(), ["now-playing"], "no play was sent");
+        // A local song loaded resumes as usual.
+        let f = Fake::start(vec![
+            ok(json!({"state": "paused", "title": "So What", "source": "local"})),
+            ok(json!({"state": "playing", "title": "So What", "source": "local"})),
+        ]);
+        say(&act(&f.adapter(), "resume", local_only()).await);
+        assert_eq!(f.cmds(), ["now-playing", "play"]);
+    }
+
+    #[tokio::test]
+    async fn previous_that_lands_on_an_online_song_is_stopped_at_once() {
+        let f = Fake::start(vec![
+            playing("So What", "local"),
+            ok(json!({"state": "playing", "title": "CC Track", "source": "ccmixter"})),
+            ok(json!({})),
+        ]);
+        let r = act(&f.adapter(), "previous", local_only()).await;
+        assert!(!r.success);
+        assert_eq!(f.cmds(), ["now-playing", "previous", "stop"]);
+    }
+
+    #[tokio::test]
+    async fn stopping_the_online_stream_for_a_switch_is_best_effort() {
+        let f = Fake::start(vec![playing("ICY FM", "radio"), ok(json!({}))]);
+        assert!(f.adapter().stop_online().await.unwrap());
+        assert_eq!(f.cmds(), ["now-playing", "stop"]);
+        // Your own file is left alone; riff not running is an error the callers drop.
+        let f = Fake::start(vec![playing("So What", "local")]);
+        assert!(!f.adapter().stop_online().await.unwrap());
+        assert_eq!(f.cmds(), ["now-playing"]);
+        let none = RiffAdapter::with_client(RiffClient::at("/nonexistent/riff.sock"));
+        assert!(none.stop_online().await.is_err());
     }
 
     #[tokio::test]
@@ -1615,6 +1849,13 @@ mod tests {
                 "unknown_source",
                 "nope",
                 "riff has no source named that (nope).",
+            ),
+            // The app and the daemon do not share one rule for which files
+            // play, so the message promises none (no "only your folders").
+            (
+                "invalid_target",
+                "x",
+                "riff won't play that: it isn't a song riff can play.",
             ),
             ("surprise", "odd\u{7}thing", "riff said: oddthing"),
         ];

@@ -677,6 +677,13 @@ pub fn routes_to_desktop_control(description: &str) -> bool {
     capability_for_description(description) == Capability::Custom("desktop.control".into())
 }
 
+/// Whether the planner sends this goal to the music tool (riff): one plain
+/// music command. The daemon's investigation step asks it too, so a plain
+/// music command needs no model.
+pub fn routes_to_music_control(description: &str) -> bool {
+    capability_for_description(description) == Capability::Custom("music.control".into())
+}
+
 /// Intent classification for a goal description, in priority order. The first
 /// intent to match wins; the classifier never falls through to a shell-command
 /// default, so an ambiguous or unclassified goal degrades to read-only memory
