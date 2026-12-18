@@ -58,6 +58,9 @@ pub fn state_dir_or_closed(found: Option<std::path::PathBuf>) -> (std::path::Pat
     }
 }
 
+/// What riff's `no_track` answer is turned into: it is up, with nothing loaded.
+const NOTHING_PLAYING: &str = "Nothing is playing.";
+
 /// Said when FRIDAY can't tell whether private mode or panic is on.
 const NO_STATE_FOLDER: &str =
     "FRIDAY can't find its state folder, so it didn't search for music online; nothing leaves this computer.";
@@ -415,9 +418,20 @@ impl Tool for MusicTool {
                     return ToolResult::success(t);
                 }
                 Outcome::Failed(t) => {
-                    self.record(cmd, false);
-                    // The refusal is the end of the goal.
-                    return self.final_error(t);
+                    // riff is up with nothing loaded: a pause, a skip or a volume
+                    // change is for whichever other player has something (what
+                    // `friday-ctl riff ask` does too).
+                    if t == NOTHING_PLAYING
+                        && cmd.another_player_can()
+                        && *cmd != Cmd::Now
+                        && self.fallback.is_some()
+                    {
+                        said_why = Some(t);
+                    } else {
+                        self.record(cmd, false);
+                        // The refusal is the end of the goal.
+                        return self.final_error(t);
+                    }
                 }
                 other @ (Outcome::NoRiff(_) | Outcome::Off) => {
                     // With the switch off, everything goes the old way, as
@@ -1102,5 +1116,60 @@ mod tests {
             !std::path::Path::new("music-choices.json").exists(),
             "nothing was written in the current folder"
         );
+    }
+
+    /// A riff that answers every request with "no track".
+    fn nothing_loaded(dir: &Path) {
+        let listener = tokio::net::UnixListener::bind(dir.join("riff.sock")).unwrap();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = listener.accept().await {
+                let (r, mut w) = s.into_split();
+                let mut line = String::new();
+                if BufReader::new(r).read_line(&mut line).await.unwrap_or(0) == 0 {
+                    continue;
+                }
+                let reply =
+                    json!({"ok": false, "error": {"code": "no_track", "message": "nothing"}});
+                let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn a_riff_with_nothing_loaded_leaves_a_pause_to_the_other_player() {
+        let (state, cfg) = (scratch(), scratch());
+        let riff = scratch();
+        nothing_loaded(&riff);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let tool = MusicTool::new(
+            Arc::new(adapter(&riff)),
+            Some(Arc::new(Fallback(calls.clone()))),
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )
+        .with_dirs(state.clone(), cfg.clone());
+        for ask in ["pause the music", "next song", "previous song"] {
+            let (a, c) = goal(ask);
+            assert_eq!(tool.execute(&a, &c).await.output, "desktop did it", "{ask}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        // "What's playing" is riff's to answer; with no fallback the sentence is final.
+        let (a, c) = goal("what's playing");
+        let r = tool.execute(&a, &c).await;
+        assert!(
+            !r.success && r.error.as_deref() == Some("Nothing is playing."),
+            "{r:?}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        let alone = MusicTool::new(
+            Arc::new(adapter(&riff)),
+            None,
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )
+        .with_dirs(state, cfg);
+        let (a, c) = goal("pause the music");
+        let r = alone.execute(&a, &c).await;
+        assert!(!r.success && r.metadata["final"] == true, "{r:?}");
     }
 }
