@@ -117,4 +117,11 @@ public class PrivateModeTests : IDisposable
             Environment.SetEnvironmentVariable("FRIDAY_PRIVATE", before);
         }
     }
+
+    [Fact]
+    public void Turning_private_mode_on_also_asks_friday_ctl_to_keep_riff_local()
+    {
+        Assert.Equal(["riff", "keep-local"], PrivateMode.KeepRiffLocalArgs(true)!);
+        Assert.Null(PrivateMode.KeepRiffLocalArgs(false));
+    }
 }

@@ -11,6 +11,12 @@ namespace FridayTray.Core;
 /// </summary>
 public static class PrivateMode
 {
+    /// <summary>
+    /// What turning private mode on also asks of <c>friday-ctl</c>: riff, the music player, stops a
+    /// stream from the network (best effort). Null when private mode is turned off.
+    /// </summary>
+    public static string[]? KeepRiffLocalArgs(bool turningOn) => turningOn ? ["riff", "keep-local"] : null;
+
     /// <summary>Private mode as this install has it: its variable, <c>friday.env</c> and <c>state.json</c>.</summary>
     public static bool On(Paths paths) =>
         On(Environment.GetEnvironmentVariable("FRIDAY_PRIVATE"), paths.EnvFile, paths.StateFile);
