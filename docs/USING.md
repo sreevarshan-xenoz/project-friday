@@ -365,6 +365,14 @@ instruction or names an app ("play the song and install Firefox", "play jazz, th
 Bob", "play audio.mp3 in vlc"), or a title with "and" in it ("play Rock and Roll"), it goes
 the normal way instead (a model plans it, and anything that needs your OK still asks):
 that is the safe cost, so say the title alone ("queue Blue in Green" is one command).
+The no-model route is an allow-list: after "play", "queue", "add", "skip to", "remove" or
+"move" only letters, digits, spaces, apostrophes and hyphens, at most eight words, none of
+FRIDAY's action or app words, and "please", "now" or "thanks" only at the very start or end.
+Any other mark (a full stop, a colon, a slash, a plus, a line break, a look-alike such as
+"，") sends it the normal way. One thing it cannot see: a second instruction in another
+language written as plain words ("play jazz et ferme la fenêtre") looks like a song name, so
+it is searched as one. That never carries out the second part (nothing else runs); it is
+only ignored.
 Everything here is undone by doing the opposite and is listed in `friday actions`.
 
 Switch: `riff-control` (on by default; Settings, Features, or `friday feature
