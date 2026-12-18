@@ -1345,7 +1345,7 @@ internal sealed class TrayContext : ApplicationContext
         await RunAgainAsync(() =>
         {
             _log.Remember(heard);
-            return RunRequestAsync(AskKind.Plain, heard, null, Asking.BuildFollowUp(heard, said),
+            return RunRequestAsync(AskKind.Plain, heard, null, Asking.BuildFollowUp(heard, said, LastAnswerWasLocal()),
                 confirm: null, answer: null, new AskOptions(Spoken: true));
         });
     }
@@ -1436,6 +1436,13 @@ internal sealed class TrayContext : ApplicationContext
         }
     }
 
+    /// <summary>The last answer was made on this computer: its follow-up does not carry it to a model.</summary>
+    private bool LastAnswerWasLocal()
+    {
+        try { return AnswerLog.IsLocal(File.ReadAllText(_install.Paths.LastAnswerFile)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     private Task FollowUpAsync(string previousAnswer) => RunAgainAsync(async () =>
     {
         string question;
@@ -1445,7 +1452,7 @@ internal sealed class TrayContext : ApplicationContext
             return;
         question = form.Question;
         _log.Remember(question);
-        await RunRequestAsync(AskKind.Plain, question, null, Asking.BuildFollowUp(question, previousAnswer),
+        await RunRequestAsync(AskKind.Plain, question, null, Asking.BuildFollowUp(question, previousAnswer, LastAnswerWasLocal()),
             confirm: null, answer: null, new AskOptions());
     });
 
@@ -2019,7 +2026,7 @@ internal sealed class TrayContext : ApplicationContext
         return RunAgainAsync(() =>
         {
             _log.Remember(question);
-            return RunRequestAsync(AskKind.Plain, question, null, Asking.BuildFollowUp(question, last),
+            return RunRequestAsync(AskKind.Plain, question, null, Asking.BuildFollowUp(question, last, AnswerLog.IsLocal(last)),
                 confirm: null, answer: null, new AskOptions());
         });
     }

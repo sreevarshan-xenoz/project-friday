@@ -211,6 +211,21 @@ public class ProviderMappingTests
     }
 
     [Fact]
+    public void A_follow_up_to_a_local_answer_carries_none_of_it_to_a_model()
+    {
+        var when = new DateTime(2026, 12, 18, 9, 30, 0);
+        var local = Asking.Interpret(AskKind.Plain, "what's playing", 0,
+            "{\"outcome\":\"completed\",\"result\":\"Playing Zebra Anthem.\",\"local\":true}");
+        var saved = AnswerLog.Render("what's playing", null, local, when);
+        Assert.True(AnswerLog.IsLocal(saved));
+        Assert.Equal("who made it?", Asking.BuildFollowUp("who made it?", saved, AnswerLog.IsLocal(saved)));
+        // An answer from a model is carried as before; the mark far down in an answer's own text is not a header.
+        var model = AnswerLog.Render("hi", null, new AskOutcome(true, "x\n\n\n\n\n\n\n\n\n" + AnswerLog.LocalMark, null, false), when);
+        Assert.False(AnswerLog.IsLocal(model));
+        Assert.Contains("[follow-up]", Asking.BuildFollowUp("and?", model, AnswerLog.IsLocal(model)));
+    }
+
+    [Fact]
     public void Asking_interpret_says_what_the_answer_used()
     {
         var output = """

@@ -36,13 +36,20 @@ public sealed class AnswerLog
         File.WriteAllLines(_paths.HistoryFile, lines.Take(50));
     }
 
+    /// <summary>The line a local answer carries in its header, as <c>friday</c> on Linux writes it.</summary>
+    public const string LocalMark = "_On this computer · nothing was sent_";
+
+    /// <summary>Whether a saved answer says in its header (the first lines, not its own text) that it was made on this computer.</summary>
+    public static bool IsLocal(string savedAnswer) =>
+        savedAnswer.Split('\n').Take(8).Any(l => l.Trim() == LocalMark);
+
     public static string Render(string question, string? context, AskOutcome outcome, DateTime when, bool screen = false)
     {
         var sb = new System.Text.StringBuilder();
         sb.Append($"# {question}\n\n_{when:yyyy-MM-dd HH:mm}_\n\n");
         // Kept on this computer: the timeline never sends such an answer to a cloud model.
         if (outcome.Local)
-            sb.Append("_On this computer · nothing was sent_\n\n");
+            sb.Append(LocalMark).Append("\n\n");
         // That there was text, never the text itself (a selection can be
         // anything: a message, a password manager's page).
         if (!string.IsNullOrWhiteSpace(context))

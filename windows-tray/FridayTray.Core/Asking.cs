@@ -125,9 +125,15 @@ public static partial class Asking
 
     public const int MaxFollowUpContextChars = 6000;
 
-    /// <summary>The request for a follow-up: the question, with the answer it follows.</summary>
-    public static string BuildFollowUp(string question, string previousAnswer)
+    /// <summary>
+    /// The request for a follow-up: the question, with the answer it follows. An answer that was
+    /// made on this computer (a song riff named, say) is never put in the request: the question
+    /// goes alone, so nothing of that answer reaches a model.
+    /// </summary>
+    public static string BuildFollowUp(string question, string previousAnswer, bool previousWasLocal = false)
     {
+        if (previousWasLocal)
+            return question;
         var prev = previousAnswer.Length > MaxFollowUpContextChars ? previousAnswer[..MaxFollowUpContextChars] : previousAnswer;
         return $"{question}\n\n[follow-up]\nThis follows up on my previous question and your answer:\n\"\"\"\n{prev}\n\"\"\"";
     }
