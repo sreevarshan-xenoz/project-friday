@@ -4547,6 +4547,9 @@ async fn wait_for_goal(
             if let Some(ev) = done.get("evidence").filter(|v| !v.is_null()) {
                 summary["evidence"] = ev.clone();
             }
+            if done["local"] == true {
+                summary["local"] = serde_json::json!(true);
+            }
             // --json: one line, so a script reads the last line.
             let shown = if json {
                 summary.to_string()

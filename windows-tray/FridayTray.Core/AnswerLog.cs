@@ -40,6 +40,9 @@ public sealed class AnswerLog
     {
         var sb = new System.Text.StringBuilder();
         sb.Append($"# {question}\n\n_{when:yyyy-MM-dd HH:mm}_\n\n");
+        // Kept on this computer: the timeline never sends such an answer to a cloud model.
+        if (outcome.Local)
+            sb.Append("_On this computer · nothing was sent_\n\n");
         // That there was text, never the text itself (a selection can be
         // anything: a message, a password manager's page).
         if (!string.IsNullOrWhiteSpace(context))

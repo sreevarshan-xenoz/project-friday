@@ -198,6 +198,19 @@ public class ProviderMappingTests
     }
 
     [Fact]
+    public void A_local_answer_is_marked_in_the_answer_log_so_no_cloud_prompt_replays_it()
+    {
+        var when = new DateTime(2026, 12, 18, 9, 30, 0);
+        var local = Asking.Interpret(AskKind.Plain, "what's playing", 0,
+            "{\"outcome\":\"completed\",\"result\":\"Playing a song.\",\"local\":true}");
+        Assert.True(local.Local);
+        Assert.Contains("_On this computer · nothing was sent_", AnswerLog.Render("what's playing", null, local, when));
+        var model = Asking.Interpret(AskKind.Plain, "hi", 0, "{\"outcome\":\"completed\",\"result\":\"x\"}");
+        Assert.False(model.Local);
+        Assert.DoesNotContain("nothing was sent", AnswerLog.Render("hi", null, model, when));
+    }
+
+    [Fact]
     public void Asking_interpret_says_what_the_answer_used()
     {
         var output = """

@@ -4146,17 +4146,25 @@ impl GoalRunner {
         confirm: Option<String>,
         opts: AskOptions,
     ) {
+        // A plain music command is done by riff with the person's own words:
+        // no web search, MCP tool, page read or lesson goes with it, so
+        // nothing about it leaves this computer or is kept for a model later
+        // ("play news" is a song, not a question about the news).
+        let local_music = crate::features::on(crate::music::SWITCH)
+            && friday_goal_execution::planning::routes_to_music_control(&goal);
         // "How is the weather in Chennai?" needs the web even unasked; never
         // in private mode, where nothing leaves for a search.
-        let live_web = !opts.web
+        let live_web = !local_music
+            && !opts.web
             && !(opts.scheduled && crate::standing::consent_active("web-search"))
             && crate::features::on("live-web")
             && !std::env::var("FRIDAY_PRIVATE")
                 .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             && crate::web_search::wants_live(friday_goal_execution::planning::goal_segment(&goal));
-        let web = opts.web
-            || (opts.scheduled && crate::standing::consent_active("web-search"))
-            || live_web;
+        let web = !local_music
+            && (opts.web
+                || (opts.scheduled && crate::standing::consent_active("web-search"))
+                || live_web);
         // Lengths only: the question and any selected text (which can hold a
         // password or token) never go to the log.
         let asked = friday_goal_execution::planning::goal_segment(&goal)
@@ -4498,6 +4506,7 @@ impl GoalRunner {
         let mut mcp_response: Option<SearchResponse> = None;
         let mut mcp_note: Option<String> = None;
         if token_limit_error.is_none()
+            && !local_music
             && crate::features::on("mcp-tools")
             && !self.sends_nothing()
             && crate::mcp_servers::has_servers_on()
@@ -4632,9 +4641,10 @@ impl GoalRunner {
         // the person's browser instead (the browser tool). Private mode
         // reads nothing.
         let mut page_note: Option<String> = None;
-        let page_url = (token_limit_error.is_none() && !web && !opens_a_page(&goal))
-            .then(|| url_from_instruction(friday_goal_execution::planning::goal_segment(&goal)))
-            .flatten();
+        let page_url =
+            (token_limit_error.is_none() && !local_music && !web && !opens_a_page(&goal))
+                .then(|| url_from_instruction(friday_goal_execution::planning::goal_segment(&goal)))
+                .flatten();
         let page_asked = page_url.is_some();
         if let Some(url) = page_url {
             if self.sends_nothing() {
@@ -4874,7 +4884,9 @@ impl GoalRunner {
         // the goal. Private mode leaves nothing on disk.
         if let (Some(path), false, false, None, Some(r)) = (
             // A stop on purpose is not about the goal: no lesson either way.
-            self.lessons.as_ref().filter(|_| stopped.is_none()),
+            self.lessons
+                .as_ref()
+                .filter(|_| stopped.is_none() && !local_music),
             report.cancelled,
             report.paused,
             &pending_confirmation,
@@ -5069,6 +5081,11 @@ impl GoalRunner {
             );
             payload["session_id"] = json!(session_id);
             payload["session_turn"] = json!(next_turn);
+            // The tool's own sentence is the whole answer and no model was
+            // asked: the answer log marks it as kept on this computer.
+            if local_answer && report.result.as_ref().is_some_and(|r| r.success) {
+                payload["local"] = json!(true);
+            }
             if answered_by_model && used.is_empty() && unchecked {
                 used.push(USED_NOTHING.to_string());
             }
