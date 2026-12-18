@@ -3691,7 +3691,7 @@ impl GoalRunner {
         if has_music {
             executive.register_tool(Box::new(
                 crate::music::MusicTool::new(
-                    Arc::new(friday_actions::RiffAdapter::new()),
+                    Arc::new(crate::music::riff_adapter(remember_private.clone())),
                     desktop_tool,
                     remember_private.clone(),
                     crate::desktop_tool::audit_dir(),

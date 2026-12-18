@@ -1802,7 +1802,9 @@ async fn riff(args: &[String]) -> std::process::ExitCode {
         runner_private: false,
         now: chrono::Utc::now().timestamp(),
     };
-    let adapter = friday_actions::RiffAdapter::new();
+    let adapter = music::riff_adapter(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+        false,
+    )));
     let rest = args.get(1..).unwrap_or_default();
     let words = rest.join(" ");
     let cmd = match args.first().map(String::as_str) {

@@ -28,6 +28,27 @@ pub const SWITCH: &str = "riff-control";
 /// The capability the planner routes music asks to.
 pub const CAPABILITY: &str = "music.control";
 
+/// The riff adapter the daemon and `friday-ctl` use: it looks at private mode
+/// and the panic marker again right before it plays or queues an online song,
+/// because a search can take seconds. No state folder counts as closed.
+pub fn riff_adapter(runner_private: Arc<AtomicBool>) -> RiffAdapter {
+    RiffAdapter::new().with_recheck(move || {
+        let Some(state_dir) = crate::desktop_tool::audit_dir() else {
+            return Some(NO_STATE_FOLDER.into());
+        };
+        crate::goal_runner::outbound_refusal_in(
+            "search for music online",
+            runner_private.load(std::sync::atomic::Ordering::SeqCst),
+            &state_dir,
+            &crate::features::config_dir(),
+        )
+    })
+}
+
+/// Said when FRIDAY can't tell whether private mode or panic is on.
+const NO_STATE_FOLDER: &str =
+    "FRIDAY can't find its state folder, so it didn't search for music online; nothing leaves this computer.";
+
 /// How long "play 1" still means the choices just offered.
 const CHOICES_TTL_SECS: i64 = 600;
 
@@ -780,6 +801,50 @@ mod tests {
         std::fs::write(cfg.join("features-off"), "riff-control\n").unwrap();
         assert!(stop_online_stream(&a, &e).await.is_none());
         assert_eq!(cmds(&seen), ["now-playing", "stop", "now-playing"]);
+    }
+
+    #[tokio::test]
+    async fn a_switch_turned_on_during_the_search_stops_the_play_that_follows() {
+        let (state, cfg) = (scratch(), scratch());
+        let riff = scratch();
+        // A riff whose search is slow enough for the person to press panic.
+        let listener = tokio::net::UnixListener::bind(riff.join("riff.sock")).unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (seen2, marker) = (seen.clone(), state.join("panic"));
+        tokio::spawn(async move {
+            while let Ok((s, _)) = listener.accept().await {
+                let (r, mut w) = s.into_split();
+                let mut line = String::new();
+                if BufReader::new(r).read_line(&mut line).await.unwrap_or(0) == 0 {
+                    continue;
+                }
+                let req: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                let cmd = req["cmd"].as_str().unwrap_or("?").to_string();
+                if cmd == "search" {
+                    std::fs::write(&marker, "").unwrap();
+                }
+                seen2.lock().unwrap().push(cmd);
+                let reply = ok(
+                    json!({"results": [{"id": "audius:1", "title": "Blue in Green", "artist": "Miles Davis"}]}),
+                );
+                let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
+            }
+        });
+        let (s2, c2) = (state.clone(), cfg.clone());
+        let a = adapter(&riff).with_recheck(move || {
+            crate::goal_runner::outbound_refusal_in("search for music online", false, &s2, &c2)
+        });
+        let out = run(
+            &a,
+            &env(&state, &cfg, false),
+            &Cmd::Play("blue in green".into()),
+        )
+        .await;
+        assert!(
+            matches!(&out, Outcome::Failed(t) if t.contains("panic switch")),
+            "{out:?}"
+        );
+        assert_eq!(*seen.lock().unwrap(), ["search"], "no play went out");
     }
 
     #[tokio::test]

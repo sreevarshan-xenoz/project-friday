@@ -623,8 +623,13 @@ enum Then {
     PlayNext,
 }
 
+/// Asked again right before something online is sent: the sentence to refuse
+/// with when private mode or panic has turned on since the caller looked.
+type Recheck = std::sync::Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
 pub struct RiffAdapter {
     client: RiffClient,
+    recheck: Option<Recheck>,
 }
 
 impl Default for RiffAdapter {
@@ -639,7 +644,25 @@ impl RiffAdapter {
     }
 
     pub fn with_client(client: RiffClient) -> Self {
-        Self { client }
+        Self {
+            client,
+            recheck: None,
+        }
+    }
+
+    /// Looks at private mode and panic again (`recheck`) before it plays or
+    /// queues a song that is not local: a search can take seconds, and a switch
+    /// may have been turned on meanwhile.
+    pub fn with_recheck(
+        mut self,
+        recheck: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.recheck = Some(std::sync::Arc::new(recheck));
+        self
+    }
+
+    fn refusal_now(&self) -> Option<String> {
+        self.recheck.as_ref().and_then(|f| f())
     }
 
     async fn cmd(&self, req: Value) -> Result<Value, RiffError> {
@@ -756,6 +779,11 @@ impl RiffAdapter {
             }
             _ => return Ok(ActionResult::error("say what to play")),
         };
+        if !pick.id.starts_with("local:") {
+            if let Some(why) = self.refusal_now() {
+                return Ok(ActionResult::error(why));
+            }
+        }
         if then != Then::Play {
             let (action, said) = if then == Then::PlayNext {
                 ("play_next", "Will play")
@@ -1010,7 +1038,9 @@ impl RiffAdapter {
     }
 
     async fn run(&self, req: &ActionRequest) -> Result<ActionResult, RiffError> {
-        let local_only = req.parameters.get("local_only") == Some(&json!(true));
+        // Private mode or panic may have turned on since the caller looked.
+        let local_only =
+            req.parameters.get("local_only") == Some(&json!(true)) || self.refusal_now().is_some();
         if !local_only || matches!(req.action.as_str(), "pause" | "stop") {
             return self.run_verb(req, local_only).await;
         }
