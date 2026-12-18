@@ -1,6 +1,12 @@
-# FRIDAY Live: roadmap v4 (Core Stabilization → Instant → Live)
+# FRIDAY Live: roadmap v4 (LOCKED) (Core Stabilization → Instant → Live)
 
-**Status: DRAFT v4 for owner approval: NOT LOCKED, nothing implemented.** v4 is the final
+**Status: LOCKED by the owner on 2026-12-19 (v4, commit `adc3e99a` plus the acceptance
+conditions in §27a). Nothing is implemented.** Locking the roadmap does not authorize
+enabling any unfinished feature or bypassing gate G0: implementation starts only after
+the v0.32.1 VM re-pass and the real-hardware test phase, in the approved dependency
+order (§12), and the 22 / 15 / 17.5 / 40-day figures stay provisional estimates. No v5,
+no further architecture research and no reopening of an approved decision without new
+release-blocking evidence. v4 is the final
 targeted consolidation of v3 (local commit `5889f7ee`): no new research, no new
 architecture. After v4 the roadmap stops growing unless new evidence shows a
 release-blocking problem. Nothing here starts before the test phase ends: the v0.32.1 VM
@@ -878,6 +884,33 @@ best effort.
 
 **Still open:** none. No new authority, privacy, safety or product tradeoff came up that
 the approved decisions do not settle. Building still waits for the test phase (G0).
+
+## 27a. Implementation acceptance conditions (owner, at lock)
+
+These belong to the already approved tasks. They are not new scope and need no further
+roadmap revision; each is an acceptance test or a documented property of the task.
+
+1. **K2/K4, control saturation:** saturation of the critical control queue must never
+   silently prevent cancellation or an emergency control: a refused or dropped control is
+   reported to its sender, and the independent out-of-process panic mechanism is preserved
+   unchanged.
+2. **K10, private-mode setup failure:** if setup fails, prohibited cloud egress stays
+   blocked until the user explicitly authorizes returning to non-private operation; the
+   failure is reported honestly. Already-transmitted data is never implied to be recalled.
+3. **K8, approval binding:** enforce request, authority, target, generation and session
+   binding. An issued approval id alone is not proof of human consent; the actual
+   same-user trust boundary (other local processes of the same user, token holders) is
+   preserved and documented, not overstated.
+4. **K5/K6, cancellation:** cancellation acknowledgement, termination and resource release
+   are three distinct states and are reported as such. Cancelled terminal work cannot
+   continue through unmanaged child processes. Exclusive ownership (desktop) is never
+   released early: not while obsolete work can still act.
+5. **K11, results by id:** bounded result retention; truthful dispositions for expired,
+   evicted and after-restart requests; retrieval only by authorized recipients. A user-only
+   (0600) `state.json` file is not session-isolated access and is not documented as such.
+
+Unchanged: every release gate, safety restriction, regression test, hardware
+qualification and the Instant by Design rules.
 
 ## 28. Not verified here
 
