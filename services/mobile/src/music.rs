@@ -267,6 +267,8 @@ pub struct MusicTool {
     /// The goal runner's gate: riff's own sentence is the whole answer, so no
     /// model is asked to word it (it would be sent the song's title).
     gate: Option<Arc<std::sync::Mutex<crate::goal_runner::ConfirmationGate>>>,
+    /// The state and config folders to use instead of the person's own (tests).
+    dirs: Option<(std::path::PathBuf, std::path::PathBuf)>,
 }
 
 impl MusicTool {
@@ -282,7 +284,25 @@ impl MusicTool {
             private,
             audit_dir,
             gate: None,
+            dirs: None,
         }
+    }
+
+    #[cfg(test)]
+    fn with_dirs(mut self, state: std::path::PathBuf, config: std::path::PathBuf) -> Self {
+        self.dirs = Some((state, config));
+        self
+    }
+
+    /// A failure that ends the goal: the Executive does not retry it (riff
+    /// would be asked the same again) and no model words it.
+    fn final_error(&self, sentence: String) -> ToolResult {
+        let mut r = ToolResult::error(sentence.clone());
+        if let Some(gate) = &self.gate {
+            gate.lock().unwrap().stopped = Some(sentence);
+        }
+        r.metadata = json!({"final": true});
+        r
     }
 
     pub(crate) fn with_gate(
@@ -346,8 +366,13 @@ impl Tool for MusicTool {
         let parsed = parse(goal);
         let mut said_why = None;
         if let Some(cmd) = &parsed {
-            let state_dir = crate::desktop_tool::audit_dir().unwrap_or_default();
-            let config_dir = crate::features::config_dir();
+            let (state_dir, config_dir) = match &self.dirs {
+                Some((s, c)) => (s.clone(), c.clone()),
+                None => (
+                    crate::desktop_tool::audit_dir().unwrap_or_default(),
+                    crate::features::config_dir(),
+                ),
+            };
             let env = Env {
                 state_dir: &state_dir,
                 config_dir: &config_dir,
@@ -364,18 +389,17 @@ impl Tool for MusicTool {
                 }
                 Outcome::Failed(t) => {
                     self.record(cmd, false);
-                    let mut r = ToolResult::error(t.clone());
-                    if let Some(gate) = &self.gate {
-                        // The refusal is the end of the goal: no retry, and no
-                        // model words it.
-                        gate.lock().unwrap().stopped = Some(t);
-                        r.metadata = json!({"final": true});
-                    }
-                    return r;
+                    // The refusal is the end of the goal.
+                    return self.final_error(t);
                 }
                 other @ (Outcome::NoRiff(_) | Outcome::Off) => {
-                    if !cmd.another_player_can() {
-                        return ToolResult::error(other.text());
+                    // With the switch off, everything goes the old way, as
+                    // when riff is not running for a pause or a skip; a
+                    // search or a queue edit with riff not running is riff's
+                    // alone, so it says so, once.
+                    let off = matches!(other, Outcome::Off);
+                    if !off && !cmd.another_player_can() {
+                        return self.final_error(other.text());
                     }
                     said_why = Some(other.text());
                 }
@@ -383,7 +407,7 @@ impl Tool for MusicTool {
         }
         match &self.fallback {
             Some(tool) => tool.execute(action, ctx).await,
-            None => ToolResult::error(said_why.unwrap_or_else(|| {
+            None => self.final_error(said_why.unwrap_or_else(|| {
                 "I couldn't tell what to do with the music. Try \"pause\", \"next\" or \"play something calm\".".into()
             })),
         }
@@ -922,5 +946,68 @@ mod tests {
         let (a, c) = goal("pause the music");
         assert_eq!(gone.execute(&a, &c).await.output, "desktop did it");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn with_the_switch_off_every_music_ask_goes_the_old_way() {
+        let (state, cfg) = (scratch(), scratch());
+        std::fs::write(cfg.join("features-off"), "riff-control\n").unwrap();
+        let riff = scratch();
+        let seen = fake(&riff, vec![]);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let tool = MusicTool::new(
+            Arc::new(adapter(&riff)),
+            Some(Arc::new(Fallback(calls.clone()))),
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )
+        .with_dirs(state.clone(), cfg.clone());
+        for ask in [
+            "play something calm",
+            "queue so what",
+            "skip to so what",
+            "remove so what from the queue",
+            "pause the music",
+        ] {
+            let (a, c) = goal(ask);
+            let r = tool.execute(&a, &c).await;
+            assert_eq!(r.output, "desktop did it", "{ask}: {r:?}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        assert!(cmds(&seen).is_empty(), "riff was never asked");
+        // With nothing to fall back to, the one sentence is final.
+        let alone = MusicTool::new(
+            Arc::new(adapter(&riff)),
+            None,
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )
+        .with_dirs(state, cfg);
+        let (a, c) = goal("play something calm");
+        let r = alone.execute(&a, &c).await;
+        assert!(!r.success && r.metadata["final"] == true, "{r:?}");
+        assert!(r.error.unwrap().contains("switched off"));
+    }
+
+    #[tokio::test]
+    async fn riff_not_running_ends_a_search_at_once_and_is_not_retried() {
+        let (state, cfg) = (scratch(), scratch());
+        let gate = Arc::new(std::sync::Mutex::new(
+            crate::goal_runner::ConfirmationGate::default(),
+        ));
+        let tool = MusicTool::new(
+            Arc::new(adapter(&scratch())),
+            None,
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )
+        .with_gate(gate.clone())
+        .with_dirs(state, cfg);
+        let (a, c) = goal("play something calm");
+        let r = tool.execute(&a, &c).await;
+        assert!(!r.success);
+        assert_eq!(r.metadata["final"], true, "the Executive does not retry it");
+        let stopped = gate.lock().unwrap().stopped.clone();
+        assert!(stopped.is_some_and(|s| s.starts_with("riff isn't running")));
     }
 }
