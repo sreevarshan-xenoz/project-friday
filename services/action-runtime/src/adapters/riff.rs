@@ -985,9 +985,20 @@ impl RiffAdapter {
         let refusal = match action {
             "resume" | "previous" if online => refuse("an online song"),
             "next" | "skip_to" => {
-                let entries = self.queue().await?;
-                let online_queue = entries.iter().any(|e| !e.track.id.starts_with("local:"));
-                if online_queue || (entries.is_empty() && online) {
+                let reply = self.cmd(json!({"cmd": "queue", "action": "list"})).await?;
+                // Fail closed on any shape that is not a plain list of local
+                // entries: no `entries` array, or an entry with no integer id
+                // or no `local:` track id, counts as online.
+                let entries = reply.get("entries").and_then(Value::as_array);
+                let all_local = entries.is_some_and(|a| {
+                    a.iter().all(|e| {
+                        e.get("id").is_some_and(Value::is_i64)
+                            && e.get("track_id")
+                                .and_then(Value::as_str)
+                                .is_some_and(|t| t.starts_with("local:"))
+                    })
+                });
+                if !all_local || (entries.is_some_and(Vec::is_empty) && online) {
                     refuse("an online song from the queue")
                 } else {
                     None
@@ -1540,6 +1551,34 @@ mod tests {
         .await;
         assert!(!r.success);
         assert_eq!(f.cmds(), ["now-playing", "queue"]);
+    }
+
+    #[tokio::test]
+    async fn a_queue_reply_that_is_not_a_plain_list_of_local_entries_refuses_next() {
+        let odd = [
+            (
+                "another key",
+                json!({"queue": [entry(11, "So What", "Miles Davis")]}),
+            ),
+            ("null entries", json!({"entries": null})),
+            ("no entries", json!({})),
+            (
+                "string id",
+                json!({"entries": [{"id": "7", "track_id": "local:1"}]}),
+            ),
+            ("no id", json!({"entries": [{"track_id": "local:1"}]})),
+            ("no track id", json!({"entries": [{"id": 7}]})),
+            (
+                "online entry",
+                json!({"entries": [entry(11, "So What", "Miles Davis"), online_entry()]}),
+            ),
+        ];
+        for (label, reply) in odd {
+            let f = Fake::start(vec![playing("So What", "local"), ok(reply)]);
+            let r = act(&f.adapter(), "next", local_only()).await;
+            assert!(!r.success, "{label}");
+            assert_eq!(f.cmds(), ["now-playing", "queue"], "{label}: next was sent");
+        }
     }
 
     #[tokio::test]
