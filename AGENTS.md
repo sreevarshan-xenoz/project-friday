@@ -107,6 +107,15 @@ must be documented and measurable (for a poll, a line with its reason in
 FRIDAY project, including future skills, organs, agents, providers and
 platform integrations. How they shape FRIDAY Live: `docs/roadmap/friday-live.md`.
 
+They bind new and changed code now; there is no repo-wide rewrite. Existing
+defects in architecture-critical paths (command admission, cancellation,
+authorisation, execution, verification, privacy) are not grandfathered: they
+are repaired when work touches those paths. Other existing violations go in
+the technical-debt register in `docs/roadmap/friday-live.md`, each with a
+reason, a measurable cost, its scope and a review condition. Two correctness
+rules go with them: every accepted command gets a disposition, and an
+uncertain external effect is never retried on its own.
+
 React immediately. Think selectively. Execute responsibly. Verify honestly.
 Stop promptly. Rest efficiently.
 
