@@ -549,8 +549,9 @@ internal sealed partial class SettingsWindow : FluentWindow
             PrivateMode.On(_install.Paths),
             on =>
             {
-                Ctl.KeepRiffLocal(_install, on);
                 ChangeEnv(env => AppSettings.WithPrivate(env, on));
+                // After the file is written: friday-ctl reads it as it starts.
+                Ctl.KeepRiffLocal(_install, on);
             });
         yield return Switch(
             "Stop everything (panic)",

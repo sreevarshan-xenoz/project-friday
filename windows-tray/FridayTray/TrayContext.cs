@@ -1760,9 +1760,9 @@ internal sealed class TrayContext : ApplicationContext
         var path = _install.Paths.EnvFile;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, AppSettings.WithPrivate(File.Exists(path) ? File.ReadAllText(path) : "", turnOn));
-        Ctl.KeepRiffLocal(_install, turnOn);
         if (!_stoppedByPanic)
             _daemon.Restart();
+        Ctl.KeepRiffLocal(_install, turnOn);
         Notify("FRIDAY", turnOn ? "Private mode is on: answers stay on this PC." : "Private mode is off.", ToolTipIcon.Info);
     }
 

@@ -22,7 +22,8 @@ internal readonly record struct CtlResult(bool Ok, string Output, int ExitCode)
 
 /// <summary>Runs friday-ctl and collects everything it prints.</summary>
 internal static class Ctl
-{    /// <summary>
+{
+    /// <summary>
     /// Private mode was just turned on by a toggle that writes <c>friday.env</c> itself: riff's stream
     /// from the network stops too. Fire and forget with a short timeout; it never holds up the toggle.
     /// </summary>
