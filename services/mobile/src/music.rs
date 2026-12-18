@@ -33,9 +33,10 @@ pub const CAPABILITY: &str = "music.control";
 /// because a search can take seconds. No state folder counts as closed.
 pub fn riff_adapter(runner_private: Arc<AtomicBool>) -> RiffAdapter {
     RiffAdapter::new().with_recheck(move || {
-        let Some(state_dir) = crate::desktop_tool::audit_dir() else {
+        let (state_dir, closed) = state_dir_or_closed(crate::desktop_tool::audit_dir());
+        if closed {
             return Some(NO_STATE_FOLDER.into());
-        };
+        }
         crate::goal_runner::outbound_refusal_in(
             "search for music online",
             runner_private.load(std::sync::atomic::Ordering::SeqCst),
@@ -47,11 +48,13 @@ pub fn riff_adapter(runner_private: Arc<AtomicBool>) -> RiffAdapter {
 
 /// The state folder, or, with none to be found, a folder that is not there and
 /// `true`: private mode and panic can't be read, so everything is treated as
-/// closed (nothing online), never as the folder the program was started in.
+/// closed (nothing online), never as the folder the program was started in. An
+/// empty path is none too: it is that folder (`FRIDAY_STATE_FILE=state.json`
+/// has the parent "").
 pub fn state_dir_or_closed(found: Option<std::path::PathBuf>) -> (std::path::PathBuf, bool) {
     match found {
-        Some(dir) => (dir, false),
-        None => (std::path::PathBuf::new(), true),
+        Some(dir) if !dir.as_os_str().is_empty() => (dir, false),
+        _ => (std::path::PathBuf::new(), true),
     }
 }
 
@@ -149,6 +152,10 @@ fn choices_file(state_dir: &Path) -> std::path::PathBuf {
 }
 
 fn read_choices(env: &Env<'_>) -> Vec<Value> {
+    // No state folder: nothing is kept, so nothing is read from the current folder.
+    if env.state_dir.as_os_str().is_empty() {
+        return Vec::new();
+    }
     let Ok(text) = std::fs::read_to_string(choices_file(env.state_dir)) else {
         return Vec::new();
     };
@@ -167,6 +174,9 @@ fn read_choices(env: &Env<'_>) -> Vec<Value> {
 }
 
 fn write_choices(env: &Env<'_>, choices: Option<&Value>) {
+    if env.state_dir.as_os_str().is_empty() {
+        return;
+    }
     let path = choices_file(env.state_dir);
     match choices {
         Some(c) => {
@@ -1070,5 +1080,27 @@ mod tests {
             Outcome::Said(_)
         ));
         assert_eq!(cmds(&seen), ["now-playing", "volume"]);
+    }
+
+    #[test]
+    fn an_empty_state_path_is_closed_and_keeps_no_choices_in_the_current_folder() {
+        assert_eq!(
+            state_dir_or_closed(Some(std::path::PathBuf::new())),
+            (std::path::PathBuf::new(), true)
+        );
+        // `FRIDAY_STATE_FILE=state.json` has the parent "".
+        let parent = std::path::Path::new("state.json")
+            .parent()
+            .map(|p| p.to_path_buf());
+        assert!(state_dir_or_closed(parent).1);
+        let cfg = scratch();
+        let here = std::path::PathBuf::new();
+        let e = env(&here, &cfg, true);
+        write_choices(&e, Some(&json!([{"id": "a:1"}])));
+        assert!(read_choices(&e).is_empty());
+        assert!(
+            !std::path::Path::new("music-choices.json").exists(),
+            "nothing was written in the current folder"
+        );
     }
 }
