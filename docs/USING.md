@@ -351,7 +351,10 @@ sent. An online stream that is playing is stopped when private mode turns on
 running) and at your next music command. "next", "skip to", "play" with no song and
 "previous" are refused when they would start an online song: an online song in the queue
 counts, and so does a song riff names no source for. riff can't say in advance what
-"previous" will land on, so an online one is stopped as soon as it does. Pause, stop,
+"previous" will land on, so it starts the earlier song and FRIDAY stops it when riff's
+answer shows it is online: that song plays for a moment first, which is the one gap here.
+A song with no source named, a state riff reports as anything but stopped or paused
+(buffering, loading), or no title at all counts as online. Pause, stop,
 volume, "what's playing" and a track from your own files still work.
 FRIDAY only sends riff your own words, never text from a page or a selection. A plain music
 command ("play something calm", "pause", "next", "what's playing") is done by riff alone, as

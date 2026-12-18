@@ -592,6 +592,27 @@ fn is_local_source(source: &str) -> bool {
     source == "local"
 }
 
+/// What riff's `now-playing` (or `previous`) answer says about the network.
+/// `audible`: its state is anything but stopped, paused or idle (playing,
+/// buffering, loading, resolving...), so sound is playing or about to. `online`:
+/// a song is loaded, or audible, and its source is not `local` (a missing or
+/// odd source counts as online). A missing title or state hides nothing.
+struct Loaded {
+    audible: bool,
+    online: bool,
+}
+
+fn loaded(r: &Value) -> Loaded {
+    let text = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("");
+    let audible = !matches!(text("state"), "stopped" | "paused" | "idle" | "empty");
+    let something =
+        audible || !text("title").is_empty() || r.get("source").is_some_and(|s| !s.is_null());
+    Loaded {
+        audible,
+        online: something && !is_local_source(text("source")),
+    }
+}
+
 /// What to do with the song a search or a choice settled on.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Then {
@@ -946,10 +967,13 @@ impl RiffAdapter {
     /// loaded song riff gives no source for, or a queue entry with no track
     /// id, counts as online.
     async fn keep_local(&self, action: &str) -> Result<(bool, Option<String>), RiffError> {
-        let now = self.cmd(json!({"cmd": "now-playing"})).await?;
-        let text = |k: &str| now.get(k).and_then(Value::as_str).unwrap_or("");
-        let online = !text("title").is_empty() && !is_local_source(text("source"));
-        let stopped = online && text("state") == "playing";
+        // Nothing loaded is not an error here.
+        let now = match self.cmd(json!({"cmd": "now-playing"})).await {
+            Err(RiffError::Riff { code, .. }) if code == "no_track" => json!({"state": "stopped"}),
+            other => other?,
+        };
+        let Loaded { audible, online } = loaded(&now);
+        let stopped = online && audible;
         if stopped {
             self.cmd(json!({"cmd": "stop"})).await?;
         }
@@ -1053,8 +1077,7 @@ impl RiffAdapter {
                 let r = self.cmd(json!({"cmd": "previous"})).await?;
                 // The song before is not known until riff answers: an online
                 // one is stopped at once.
-                let text = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("");
-                if local_only && !text("title").is_empty() && !is_local_source(text("source")) {
+                if local_only && loaded(&r).online {
                     self.cmd(json!({"cmd": "stop"})).await?;
                     return Ok(ActionResult::error(
                         "That went back to an online song, so I stopped it: FRIDAY is keeping music on this computer (private mode or the panic switch is on).",
@@ -1396,6 +1419,74 @@ mod tests {
         let said = say(&act(&f.adapter(), "now_playing", local_only()).await);
         assert_eq!(f.cmds(), ["now-playing", "stop", "now-playing"]);
         assert!(said.starts_with("Stopped the online stream"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn an_online_stream_is_stopped_whatever_its_title_or_state() {
+        for now in [
+            json!({"state": "playing", "source": "radio"}),
+            json!({"state": "playing", "title": "", "source": "radio"}),
+            json!({"state": "buffering", "title": "ICY FM", "source": "radio"}),
+            json!({"state": "loading", "source": "ytdlp"}),
+            json!({"state": "playing", "title": 7}),
+            json!({"title": "No state at all", "source": "radio"}),
+        ] {
+            let f = Fake::start(vec![ok(now.clone()), ok(json!({})), ok(json!({}))]);
+            say(&act(
+                &f.adapter(),
+                "volume",
+                json!({"local_only": true, "level": 0.5}),
+            )
+            .await);
+            assert_eq!(f.cmds()[..2], ["now-playing", "stop"], "{now}");
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_loaded_or_a_paused_local_song_sends_no_stop() {
+        let none = || err("no_track", "nothing");
+        for (label, now) in [
+            (
+                "stopped",
+                ok(json!({"state": "stopped", "title": null, "source": null})),
+            ),
+            ("idle", ok(json!({"state": "idle"}))),
+            (
+                "paused local",
+                ok(json!({"state": "paused", "title": "So What", "source": "local"})),
+            ),
+            ("no track", none()),
+        ] {
+            let f = Fake::start(vec![now, ok(json!({}))]);
+            let r = act(
+                &f.adapter(),
+                "volume",
+                json!({"local_only": true, "level": 0.5}),
+            )
+            .await;
+            assert!(r.success, "{label}: {:?} {:?}", r.error, f.cmds());
+            assert_eq!(f.cmds(), ["now-playing", "volume"], "{label}");
+        }
+    }
+
+    #[tokio::test]
+    async fn resume_is_refused_for_a_stopped_online_song_with_no_title() {
+        let f = Fake::start(vec![ok(json!({"state": "stopped", "source": "radio"}))]);
+        let r = act(&f.adapter(), "resume", local_only()).await;
+        assert!(!r.success);
+        assert_eq!(f.cmds(), ["now-playing"]);
+    }
+
+    #[tokio::test]
+    async fn previous_onto_an_online_song_is_stopped_even_with_no_title() {
+        let f = Fake::start(vec![
+            playing("So What", "local"),
+            ok(json!({"state": "playing", "source": "ccmixter"})),
+            ok(json!({})),
+        ]);
+        let r = act(&f.adapter(), "previous", local_only()).await;
+        assert!(!r.success);
+        assert_eq!(f.cmds(), ["now-playing", "previous", "stop"]);
     }
 
     #[tokio::test]
