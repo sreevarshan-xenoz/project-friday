@@ -116,6 +116,14 @@ reason, a measurable cost, its scope and a review condition. Two correctness
 rules go with them: every accepted command gets a disposition, and an
 uncertain external effect is never retried on its own.
 
+Every capability (desktop, browser, coding, research, routines, agent
+delegation) follows one execution lifecycle: react (acknowledge at once),
+admit (request id, disposition), decide (think only when needed), authorize,
+execute (on resources it owns), verify (claim only what was observed), stop
+(cancel to a terminal state), rest. It is a contract on the existing code, not
+a set of new modules, and critical controls (panic, cancel, stop speech,
+private mode, takeover) never wait on reasoning or execution queues.
+
 React immediately. Think selectively. Execute responsibly. Verify honestly.
 Stop promptly. Rest efficiently.
 

@@ -1,749 +1,893 @@
-# FRIDAY Live: roadmap v3 (Core Stabilization → Instant → Live)
+# FRIDAY Live: roadmap v4 (Core Stabilization → Instant → Live)
 
-**Status: DRAFT v3 for owner review: NOT LOCKED, nothing implemented.** Nothing here
-starts before the test phase ends: the v0.32.1 VM re-pass, then the real-hardware
-pass (`docs/HARDWARE-PASS-2026-12-15.md`, 116 open boxes), with W-6 (Windows fast path
-never hit) and L-7 (shell memory growth) resolved or accounted for. Code read at dev
-`24ed1eb3` (`origin/dev` re-fetched 2026-12-19: unchanged, so no verified line moved
-or got fixed; the load-bearing references were re-read for this version). Inputs: the
-owner's decisions on v2, the outside core audit (F01-F24) and its independent
-verification (throwaway tests at `24ed1eb3`: 3 passed, 14 failed as expected). Nothing
-was built, run against a model or benchmarked for v3. Unchecked claims say UNVERIFIED.
+**Status: DRAFT v4 for owner approval: NOT LOCKED, nothing implemented.** v4 is the final
+targeted consolidation of v3 (local commit `5889f7ee`): no new research, no new
+architecture. After v4 the roadmap stops growing unless new evidence shows a
+release-blocking problem. Nothing here starts before the test phase ends: the v0.32.1 VM
+re-pass, then the real-hardware pass (`docs/HARDWARE-PASS-2026-12-15.md`, 116 open
+boxes), with W-6 (Windows fast path never hit) and L-7 (shell memory growth) resolved or
+accounted for. Code read at dev `24ed1eb3` (`origin/dev` re-fetched 2026-12-19:
+unchanged, so v3's line references still hold; every reference the ten corrections rest
+on was re-read for v4). Nothing was built, run or benchmarked for v4. Unchecked claims
+say UNVERIFIED. Line keys: `tr` = `services/mobile/src/transport.rs`, `ld` =
+`bin/friday-linux-daemon.rs`, `gr` = `goal_runner.rs`, `dt` = `desktop_tool.rs`, `ex` =
+`goal-execution/src/executive.rs`, `ctl` = `bin/friday-ctl.rs`.
 
-## v2 → v3 changelog
+## v3 → v4 changelog
 
-| # | Change | Why |
+| # | Change | Why (owner review 2026-12-19) |
 |---|---|---|
-| 1 | The sprint is now a **14-day Safe-Core MVP** (Core Stabilization plus the request foundations Live needs). Exact open, record-at-press, Windows instant answers and launch verification move to an explicit **Instant increment (11.5 days)** after it | The confirmed defects cost 10.5 days, not v2's 4 (§8); owner: defer features, never weaken gates |
-| 2 | New: the reconciled finding register (F01-F24 + 11 findings the verification and v3 added), each with one owner label | §3 |
-| 3 | New: request handling by the owner's classes A-E mapped onto the real code (control lane, bounded admission, queued state, queued cancel) | §4; replaces v2 decision 3 ("queue as today") |
-| 4 | New: launch outcome ladder (Requested/Dispatched/Started/Verified/Failed/Unknown), non-blocking verification, never retry an uncertain action | §5; replaces v2's optional `verified` field |
-| 5 | New: the smallest backward-compatible protocol extension, with the exact spec sections | §6 |
-| 6 | New: critical dependency path, release-blocking defects, parity gaps, test matrix (8 scenarios + 8 load conditions), wake-standby measurement plan (8 states), integration ledger, technical-debt register | §7, §10, §12, §13, §15, §17, §18 |
-| 7 | LiveBench recounted: **96 scenarios** (80 + 8 admission/concurrency + 8 under load); MVP mandatory 51, Instant 64 | §16 |
-| 8 | Program total recounted: **84.5 focused days** (v2: 71) | §8.4 |
-| 9 | AGENTS.md "Instant by Design": one paragraph on the debt register and on not grandfathering defects in architecture-critical paths | owner decision 6 |
+| 1 | Cut order removed: K8 and hardware qualification are **release gates**; extra scope extends Safe-Core, never cuts safety | owner §2: v3 §8.2 contradicted v3 §20 |
+| 2 | Admission starts at the **transport**: the 256-slot command broadcast becomes two bounded queues (control, ordinary) with an explicit busy reply (new K2) | correction 2 |
+| 3 | Confirmation = an issued **approval record** with an unpredictable id, bound to request, action and arguments, target, authority and epoch (K8: 1 → 2.5 days) | correction 3 |
+| 4 | Retry safety over **every tool** the Executive can retry: five failure classes, unclassified = no retry (K7: 1 → 1.5) | correction 4 |
+| 5 | Cancellation **ownership states**; per-adapter audit of what dropping a future does; desktop ownership held while old work can still act (K5: 1.5 → 2.5; K6: 1 → 1.5) | correction 5 |
+| 6 | `verified` split from tool success: new `independent` evidence; legacy flag kept, never shown as proof (K9: 1 → 1.5) | correction 6 |
+| 7 | Private mode blocks new cloud egress **at the start** of the transition, at the provider and observation boundaries (new K10) | correction 7 |
+| 8 | Terminal results **retrievable by request id** (bounded, scoped, no replay; restart semantics); per-session results moved from Instant into Safe-Core (new K11 incl. old I10) | correction 8 |
+| 9 | **Baselines first** (B0 on day 1, before any path changes); the expanded timing contract M1 moves to Instant as I0 | correction 9 |
+| 10 | Scenario accounting: mandatory vs declared-unsupported per platform, explicit totals; Windows scenario 3 a declared gap until I8 | correction 10 |
+| 11 | Owner's execution lifecycle (react → rest) mapped onto existing code, one table (§3); one paragraph in AGENTS.md | owner prompt |
+| 12 | L16 (Windows window-event verification) moves into Instant as I13; Windows instant answers get shared golden fixtures (I8: 2.5 → 3) | decisions |
+| 13 | Owner's five answers of 2026-12-19 recorded as decided; v3 §21's questions removed | decisions |
+| 14 | Estimates redone: Safe-Core **22**, Instant **15**, Live 17.5, later 40 = **94.5** (provisional 84.5) | §13 |
+| 15 | New code findings V12-V18 (transport queue, terminal exit status, dropped futures, private transition, confirms after restart, result by text, client-side act-mode rule) | §4 |
 
-**Corrections to v2** (v2 was wrong; the verification is right):
+### The ten v3 problems and how v4 corrects them
 
-| v2 said | Correct (dev `24ed1eb3`) |
-|---|---|
-| "Approvals are bound to the exact action and expire" (summary, §3.10, §6 rule 6) | Bound **by string** only; an unknown confirm string passes `accept_confirm` and never expires (`goal_runner.rs:128-146`); only cards the daemon recorded in `asked_at` expire after 30 min. F13, fixed in K8 |
-| The control subscriber keeps cancel responsive (§2) | True **except** behind a `task.approve`, which awaits the Executive lock on the same loop (`goal_runner.rs:4044`; pattern: cancel delayed 1,506 ms). No shipped client sends `task.approve`. F02 |
-| A queued `plan.goal` might be skipped on bus lag: UNVERIFIED (R7) | Confirmed as a pattern (F03). Worse, missed by v2: the ingress loop **ends** on one lag (`friday-linux-daemon.rs:558`) and the `state.json` writer **stops** on one lag (`:494`) |
-| "No automatic replay" is true today (§3.10, §6 rule 5) | Violated inside one ask: the Executive re-runs a whole failed tool up to 2 more times, after it may have acted (`executive.rs:982-1062`, `planning.rs:31`) |
-| Request id exists: `goal-<uuid>` (§3.5) | Made **after** dequeue (`goal_runner.rs:4115`): a queued ask has no id, so it cannot be cancelled; `friday-ctl cancel` targets `state.json` `current` (`friday-ctl.rs:4435-4440`) |
-| Whether goal text reaches the phone: UNVERIFIED (§3.7) | The shipped daemon sends every outbound message (answers included) to every trusted loopback client (`transport.rs:370-376`); the wholesale `BusBridge` runs only in the dev-only `friday-mobile-daemon` |
-| CI acceptance with absolute p95 (e.g. cancel < 200 ms) | CI checks structure, counts and a bound that proves no wait on the 30 s provider (< 1 s); absolute p95 only on hardware (F23 note) |
-| Panic cannot be blocked by a provider | **Stands**: panic stops the process from outside (Linux `systemctl stop`; Windows tray) |
+| # | v3 problem | v4 correction | Where |
+|---|---|---|---|
+| 1 | v3 §8.2 cut order moved K8 first while v3 §20 said nothing safety-critical moves | No cut order. K8, K1-K7, K9-K11 and H1 are gates; scope above 14 days **extends** Safe-Core (+8 days), M1 is deferred (not safety), H1/R1 may run after the development timebox but before release | §2, §13 |
+| 2 | Inbox between gateway and runner left the earlier lossy hop: client task → 256-slot `broadcast` (`tr:52`, send `tr:404`) → one serial ingress loop (`ld:558`) | K2 replaces the transport broadcast with a control queue and an ordinary queue (`try_send`; full → explicit `busy`); controls have their own consumer that never waits on ordinary capacity, the runner inbox or the Executive lock; broadcast stays for outbound events | §5 |
+| 3 | `asked_at` string + age is not an approval identity; unknown strings pass; after a restart every confirm is "unknown" and passes (`gr:129-146`) | Approval record: 128-bit random id, origin request, session, tool, exact action and arguments, target fingerprint, authority, epoch, issued time, single use consumed at dispatch; unknown, expired, consumed, changed or invalidated → asks again | §8 |
+| 4 | K7 covered desktop and terminal only | All 16 tool registration sites at `gr:3542-3775` classified; the Executive retries only failures tagged pre-dispatch or read-only; untagged = uncertain = final | §7 |
+| 5 | `select` on cancel stops FRIDAY waiting, not the work | Seven ownership states; per-adapter table: Linux desktop verbs run in `spawn_blocking` `Command::output()` (`action-runtime/.../desktop.rs:810`, `:94-104`) and cannot be stopped; the persistent shell keeps running a dropped command and leaks its output into the next one (`terminal.rs:112-180`); desktop ownership is released only when the old work has returned | §6 |
+| 6 | `verified = all_passed && success` still makes "no verifiers + success" verified | `independent = checks non-empty && all passed && tool success`; `verified` and `ExecutionState` keep today's values for the 34 internal users; every user-facing claim reads `effect`/`independent` only | §9 |
+| 7 | Private mode only cancelled the in-flight goal first | The transition marker is written **before** setup; the daemon's provider, web and observation boundaries read it live; new cloud egress is refused through setup, cancel and restart | §10.1 |
+| 8 | Counting lost results is telemetry | `state.json` `recent`: terminal dispositions by request id (bounded), clients match by id not text, results to the sending session only, unknown-after-restart is its own disposition, nothing replayed | §10.2 |
+| 9 | Baselines on day 11, after the paths changed | B0 on day 1 with existing instrumentation and fixtures on unchanged code; I0 extends the timing contract later and keeps the B0 comparison | §14, §19.3 |
+| 10 | "All 16 pass on both platforms" vs a declared Windows gap | Mandatory 51 (MVP) / 64 (Instant) per platform with explicit instance counts; `unsupported` only for listed gaps, `skipped` never counts as pass; Windows MVP 15/16 responsiveness | §19 |
 
 ## One-page summary
 
-**Direction (owner):** FRIDAY must feel immediately responsive even when its
-intelligence takes time; its availability never depends on its intelligence finishing.
-React immediately. Think selectively. Execute responsibly. Verify honestly. Stop
-promptly. Rest efficiently.
+**Objective (owner):** FRIDAY must feel immediately available even while its
+intelligence takes time. React immediately. Think selectively. Execute responsibly.
+Verify honestly. Stop promptly. Rest efficiently. Target feel: "research local AI models"
+runs; "reduce the volume to 30%" answers at once while research continues; "cancel the
+research" stops it and says so.
 
-**What the code says.** The core is sound but its command path is not reliable yet:
-one lag ends command ingress for good, one lag freezes `state.json` (and with it the id
-that `friday-ctl cancel` targets); an ask told "accepted" can be dropped; a cancel for a
-queued ask is ignored and a late one can cancel the next ask; nothing re-checks cancel
-right before a desktop step; a failed tool that already acted is re-run up to twice;
-any confirm string is accepted; "verified" means "the tool returned ok". All confirmed
-at `24ed1eb3` (§3). Panic, hard stops, private mode and the stale-plan guard hold.
+**What the code says (all at `24ed1eb3`).** Commands cross two lossy broadcasts (the
+transport's 256 slots, then the bus's 2048); one lag ends ingress (`ld:558`) or the
+`state.json` writer (`ld:494`); a queued ask has no id; a late cancel can hit the next
+ask; nothing re-checks cancel before a desktop step; cancelling a wait does not stop
+the work under it; a failed tool that acted is re-run up to twice; any confirm string
+passes, and after a restart every one does; "verified" means "the tool returned"; a
+terminal command "succeeds" whatever its exit status; private mode leaves cloud egress
+open while it sets up; `friday-ctl --wait` finds its answer by goal text in one
+`last_goal` slot. Panic, hard stops, the stale-plan guard and the ingress token hold.
 
-**Safe-Core MVP (14 focused days, zero slack, recommended):** lag-safe loops; request id
-at ingress with bounded admission (running / queued / busy, queued cancel, a terminal
-disposition for every admitted ask); a direct control lane that never takes the
-Executive lock; event-driven cancellation; generation and final-dispatch guards; no
-retry after dispatch; confirms bound to a shown card; honest outcome ladder; timing
-contract; the 8 owner scenarios under a 30 s delayed provider plus 8 load conditions on
-Linux and Windows CI; hardware run with wake-standby measurement; release. It lays every
-runtime foundation Live needs (§7). Realistic calendar 15-17 days (review rounds, CI).
+**Safe-Core (22 focused days, a release):** baselines; lag-safe loops; admission from
+the transport (control and ordinary queues, request id before acceptance,
+running/queued/busy, 1 running + 4 waiting by default, configurable); a direct control
+lane; cancellation with ownership states; generation and final-dispatch check; retry
+classification over every tool; approval records; honest verification; private-mode
+egress block; terminal results by id, per session; the 8 owner scenarios + 8 load
+conditions with mandatory/unsupported accounting; hardware run; release. It exceeds the
+14-day timebox by 8 days (6 development + hardware and release days, which the owner
+allows after the timebox but before release); the extension is chosen, nothing is cut.
+Realistic calendar 24-27 days.
 
-**Instant increment (11.5 days, next):** exact open/switch (Linux, Windows after W-6),
-record at press (both), audio-gap safety, Linux launch "Verified" from window events,
-Windows instant answers, three hygiene fixes. **Live** (conditional, ~17.5 days) starts
-only after an owner-approved standby budget. **Alternative:** one ~24.5-day sprint.
+**Instant (15 days, a release):** timing contract, exact open (Linux; Windows after W-6),
+record at press (both), audio-gap safety on every affected voice path, launch "X is
+open" from window events on Linux and Windows, Windows instant answers in the tray with
+shared golden fixtures, library token fixes as their own small PR, timings writer.
+**Live** (conditional, 17.5) starts only after an owner-approved standby budget.
+Program **94.5 focused days** (provisional 84.5).
 
-**Release-blocking:** lag loops, lossy admission and retry-after-dispatch block any
-release; cancel/generation block corrections, exact open and Live; audio gap and the
-standby budget block hands-free; confirm binding blocks voice or phone approvals (§10).
-
-**Parity gaps:** Windows has no instant answers (every Windows ask waits behind a running
-goal), no voice conversation/steering, no wake pre-filter, no window-event source for
-"Verified", a ~2 s panic, and W-6 blocks Windows exact open (§12).
-
-**Owner decisions left:** five (§21): sprint shape, confirm strictness, Windows instant
-answers, protocol form, Windows launch verification.
+**New owner questions: none** (§27).
 
 ---
 
 ## 1. Decisions in force
 
-| Source | Decision | Where in v3 |
+| Source | Decision | Where |
 |---|---|---|
-| 2026-12-18 (v1) | Mic opens at key press, tap audio discarded; "Hey Friday" starts Live (opt-in); model-free "open X" only for exactly one exact match under `find-launch`; step batches only after measurements; Qwen3-VL 2B only on test machines; English only (Tanglish untested) | I1-I4, L2, L9, L11 |
-| v2 decision 1 | 14-day SAFE-CORE MVP; hands-free Live conditional after; the MVP lays Live's runtime foundations; never weaken gates to fit | §8, §9 |
-| v2 decision 2 | Standby budget from hardware evidence (8 states, process tree, energy where practical); idle budget unchanged; owner approves before release activation | §15 |
-| v2 decision 3 | Hybrid request handling, classes A-E; no concurrent Executives; no scheduler, no new polling loop; 8 acceptance scenarios with a 30 s delayed provider | §4, §13 |
-| v2 decision 4 | Outcome ladder; non-blocking verification; never retry an uncertain action because verification timed out | §5 |
-| v2 decision 5 | Reuse events/WebSocket/state; smallest backward-compatible extension for owner review; no second bus or Live transport | §6 |
-| v2 decision 6 | Instant by Design for new and changed code; no repo-wide rewrite; defects in critical paths not grandfathered; technical-debt register | §18, AGENTS.md |
-| Audit reconciliation | Disposition F01-F24; integration ledger; no new cancellation framework or execution context before auditing the existing ones | §3, §17 |
-| Standing | Test phase first; free and local-first; never delete modules; hard stops, ConfirmationGate, autonomy, panic and private mode preserved | throughout |
+| 2026-12-18 (v1) | Mic opens at key press; "Hey Friday" starts Live (opt-in); model-free "open X" only for exactly one exact match under `find-launch`; step batches only after measurements; Qwen3-VL 2B only on test machines; English only, Tanglish best effort, untested, no accuracy claims | I1-I4, L2, L9, L11 |
+| v2 decisions 1-6 | Safe-Core first, Live conditional, never weaken gates; standby budget from hardware evidence; classes A-E, no concurrent Executives, no scheduler; outcome ladder, non-blocking verification; reuse events/transport, smallest compatible extension; Instant by Design | throughout |
+| 2026-12-19 answers | (1) Safe-Core then Instant, separate releases; (2) a yes counts only for a card FRIDAY showed, at most 30 min old, used once; (3) Windows instant answers in the tray; (4) optional fields on existing replies and `state.json`, no new event names; (5) build the Windows window-event source in Instant | §8, I8, §11, I13 |
+| 2026-12-19 review | v3 approved in direction; K8 and hardware qualification are release gates; queue 1 running + 4 waiting, configurable; F05-F07 a separate small PR; golden fixtures for tray answers; L16 into Instant; hands-free Live conditional on measured standby | this file |
+| Architecture (approved, not reopened) | Preserve the Executive; no concurrent Executives; bounded admission; separate critical control lane; per-request cancellation + generation; never retry uncertain external actions; no new scheduler; existing event vocabulary; hardware standby budget; integration ledger; Instant by Design; no unnecessary modules (a small justified split of an oversized file is allowed) | §3-§11 |
+| Standing | Test phase first; free and local-first; never delete modules (MODULE-AUDIT); no dormant library wired in because its tests pass | §16, §22 |
 
-## 2. Release direction and permanent priorities
+## 2. Milestones and release gates
 
-| Milestone (conceptual, not new apps or services) | Contents | Plan |
+| Milestone (conceptual, not new apps) | Contents | Days |
 |---|---|---|
-| 1. **Core Stabilization** | Repair execution boundaries, admission, cancellation, retry, verification semantics | Safe-Core MVP K1-K9 |
-| 2. **Instant** | Immediate acknowledgement, zero-model local commands, independent controls, lower latency | MVP M1/T1/T2 + Instant increment I1-I12 |
-| 3. **Live** (conditional) | Hands-free sessions, corrections, resident hearing | L1-L5, L15 |
-| 4. **Cognitive Runtime** (long term) | Perception, concurrent reasoning, adaptation, responsible autonomy | L6-L14, L16-L17; concurrent Executives only after per-request state isolation |
+| 1. **Core Stabilization** (Safe-Core release) | B0, K1-K11, T1, T2, H1, R1 | 22 |
+| 2. **Instant** (release) | I0-I9, I11-I13 | 15 |
+| 3. **Live** (conditional) | L1-L5, L15 | 17.5 |
+| 4. **Cognitive Runtime** (later, incremental) | L6-L14, L17 | 40 |
 
-Five permanent priorities: **integration before expansion; correctness before
-concurrency; responsiveness before more intelligence layers; evidence before success
-claims; human control before autonomy.**
+Permanent priorities: integration before expansion; correctness before concurrency;
+responsiveness before more intelligence layers; evidence before success claims; human
+control before autonomy.
+
+**Gate rule (owner §2):** a gate is never cut to meet a date. If mandatory scope
+outgrows the timebox: extend the milestone, defer a non-safety feature, or keep the
+affected function off until it qualifies. The development timebox may end before H1;
+a release is never declared qualified before its hardware gate passes.
+
+| Gate | Blocks | Pass condition |
+|---|---|---|
+| G0 Test phase | any Live work starting | v0.32.1 VM re-pass; hardware pass done; W-6 and L-7 resolved or accounted |
+| G1 Command path (K1, K2, K3, K11) | **any** release | 0 admitted asks lost under flood; every admitted ask has a terminal disposition retrievable by id; ingress and writer survive lag |
+| G2 Retry (K7) | any release; step batches (L9); Live | 0 automatic re-dispatch after dispatched/partial/uncertain failures |
+| G3 Control + cancel (K4, K5, K6) | Safe-Core release; corrections (L4); exact open; Live | owner scenarios 1, 5, 6, 7, 8 pass; ownership states reported; no stale dispatch |
+| G4 **Approval (K8)** | Safe-Core release; any spoken, phone or new-client yes | unknown/expired/consumed/changed/invalidated/after-restart approvals refused |
+| G5 Outcome honesty (K9) | Safe-Core release; "X is open" (I7, I13) | no claim of verified/open without independent evidence |
+| G6 Privacy (K10, K11 scoping) | Safe-Core release | 0 cloud requests after `private on` starts; results only to the sending session |
+| G7 Scenario accounting (T2) | each release | mandatory instances all pass, 3 runs green; unsupported only as declared |
+| G8 **Hardware (H1, I12)** | each release's qualification | targets table filled on both laptops; misses documented, safety misses block |
+| G9 Audio (I6) | any voice path the defect affects, before it is enabled; hands-free Live | forced-gap test on that path: 0 actions |
+| G10 Standby budget (H1 + owner) | hands-free Live activation | owner approves a budget from measurements |
+| G11 F05-F07 (I9) | wiring AgentKernel or agent-runtime into the daemon | the 14 library tests pass |
+| G12 W-6 | Windows exact open (I2) | fast path hit on Windows CI |
 
 ---
 
-## 3. Reconciled audit finding register (item 1)
+## 3. The execution lifecycle (owner's contract, on existing code)
 
-Labels (owner's): **CA** Confirmed and applicable · **CNR** Confirmed but not reachable
-in the relevant production path · **AF** Already fixed · **PA** Partially applicable ·
-**RR** Requires reproduction · **DP** Disproved · **DF** Deferred (with justification).
-Severity: P0 blocks the affected release, P1 important, P2 improvement. Lines at
-`24ed1eb3` (`gr` = `services/mobile/src/goal_runner.rs`, `dt` = `desktop_tool.rs`,
-`ld` = `bin/friday-linux-daemon.rs`, `ex` = `goal-execution/src/executive.rs`).
-"Fix in" = item ID (§9 K/M/T/H/R = MVP; I = Instant increment; L = later).
+A logical contract every capability (desktop, browser, coding, research, routines,
+agent delegation) fits; **not** eight modules. Critical controls (class A) stay outside
+the reasoning and execution queues at every stage.
 
-| ID | Finding | Label | Sev | Where | Smallest fix on existing files | Test | Fix in |
-|---|---|---|---|---|---|---|---|
-| F01 | Ordinary goals run serially (`run_goal` awaited in the receive loop; Executive lock across `cycle()`) | CA (design kept) | P1 | `gr:4067-4097`, `gr:4429-4434` | Keep serial (owner: no concurrent Executives); add bounded admission and a control lane instead | Scenarios 3-5 (§13) | K3, K4 |
-| F02 | `task.approve` awaits the Executive lock on the cancel/pause loop | CNR (no shipped sender) | P2 | `gr:4044` | Spawn the approve handling off the control loop | approve-then-cancel during a held cycle: cancel < 1 s | K4 |
-| F03 | Commands ride the lossy 2048-slot broadcast bus; a lagging goal loop skips a queued `plan.goal` after the client heard "accepted" | CA | P1 | `core/src/event/bus.rs:29`, `lib.rs:242-256`, `commands.rs:122-126` | Bounded `tokio::mpsc` inbox gateway → runner; `busy` when full; request id in the reply; `plan.goal` still published for observers | flood 5,000 events + burst: 0 admitted asks lost | K3 |
-| F04 | Ingress `while let Ok(cmd)` ends on the first `Lagged`; daemon stays up, answers nothing | CA (desktop); mobile-daemon part CNR (dev-only) | **P0** | `ld:558`; channel `transport.rs:52` | `next_event` there; count lost commands | 300-command burst while busy: later commands answered | K1 |
-| F05 | Child token made after parent cancel is live | CNR (library/test only) | P2 | `action-runtime/src/kernel/context.rs:65-73` | In `child()`: push, then cancel if parent cancelled | the throwaway tests, kept | I9 |
-| F06 | Missed wakeup: flag checked before `notified()` registered (both tokens) | CNR (reproduced: 2-114 misses / 100,000) | P2 | `context.rs:94-99`; `agent-runtime/src/cancellation.rs:57-62` | `notified()`, `enable()`, then check (no new dependency) | deterministic model + stress | I9 |
-| F07 | `ExecutionContext::merge` drops deadline and parent cancel | CNR (reproduced) | P2 | `context.rs:155-179` | min deadline; `parent.cancellation_token.child()` | 4 merge tests | I9 |
-| F08 | Identity and cancel fragmented: id made after dequeue; shared flags reset per goal; goal context has no token | CA | P1 | `gr:4115`, `gr:4182-4186`, `goal-execution/src/common.rs:311-320` | Id at ingress; per-request `watch` generation inside `gr` (no third ExecutionContext) | queued cancel; late cancel vs next ask | K3, K4, K5 |
-| F09 | No cancel/pause/generation check right before `run_verb`; only inside a successful snapshot | CA | P1 | `dt:1549`; only check `dt:1494` | One guard before `run_verb`; classify "dispatched" if a cancel lands after | barrier: cancel between model reply and dispatch → 0 adapter calls | K6 |
-| F10 | Retry duplicates side effects | PA (kernel loop off-path; the real loop is the Executive's: V1) | P1 | `action-runtime/src/runtime.rs:443-511` (off-path) | See V1 | — | K7 (V1); kernel loop in debt register |
-| F11 | Tool success counted as verified; daemon GoalEngine registers no verifiers | CA | P1 | `goal-execution/src/verification.rs:162-166`, `ex:1259-1261` | `verified = all_passed && success` (keeps today's results); honest `effect` field and wording | fake success with no window → `dispatched`, never "is open" | K9, I7 |
-| F12 | No audience isolation | PA (shipped: same-user loopback clients with the 0600 token get every result; `BusBridge` dev-only) | P2 | `transport.rs:370-376`; `bridge.rs:59-73` | Send a `CommandResult` to the sending session only | two clients: B never sees A's answer | I10 |
-| F13 | Confirm freshness by string; unknown strings pass, no expiry; any token holder can send `confirm` | CA | P1 | `gr:128-146`, `gr:376`, `:443`, `:506-510`; `commands.rs:61-89` | Confirm must match an `asked_at` card < 30 min, used once (switch `stale-approvals`) | unknown, replayed, expired, changed-target confirm → asks again | K8 |
-| F14 | Recall and project resolution before execution, under the Executive lock | RR (path confirmed, cost unmeasured) | P2 | `gr:4235-4270` | Measure (M1); move filesystem work out of the lock only if it shows | M1 stage `context` p95 | M1, then conditional |
-| F15 | "Open X" never model-free: any `find` row → model | CA | P1 | `dt:512-521` | Exactly one exact row → launch/focus locally | counting model: 0 calls on 20 fixture apps | I1, I2 |
-| F16 | 100 ms abort polls; investigation not cancellable | CA | P1 | `dt:580-584`, `gr:4712-4716`, `ex:410-419` | One `watch` per request, selected on by every wait | cancel during each stage < 1 s CI | K5 |
-| F17 | Instant answers Linux CLI only | CA (parity) | P1 | `packaging/linux/friday:5534`, `:11344`; `PARITY.md:110` | Decision Q3 | Windows instant ask: 0 model calls | I8 |
-| F18 | First words lost: recorder starts after 400 ms | CA | P1 | `friday:6004`; `Listening.cs:11` | Record at press; 400 ms only decides tap vs hold | WAV speaking at t=0 heard in full | I3, I4 |
-| F19 | ASR process per piece | DF (needs hardware evidence that ASR dominates) | P2 | `hear.rs:1-9` | Resident hearing only during a session | release→heard p95 | L6 |
-| F20 | Timings: sync append + unlocked read/rewrite/rename past 200 KB | CA (risk; disabled under `cfg!(test)`) | P2 | `timings.rs:99-114` | One writer behind a `Mutex`; rotation under it | append during rotation | I11 |
-| F21 | Linkage is not integration | CA (info) | — | MODULE-AUDIT | Ledger §17; no deletion | — | §17 |
-| F22 | CI coverage gaps: chaos, Windows core-eval, audits informational; hardware 0/116 ticked | CA | P1 | `.github/workflows/ci.yml:72-78`, `:401-405`, `:517-536` | New regressions are ordinary `cargo test` (gating); informational jobs stay in the debt register | — | T2 |
-| F23 | Plan arithmetic | AF (v2 recount: 50 days, 80 scenarios; PR draft had 75) | — | — | v3 recounts again (§8.4, §16) | — | — |
-| F24 | Wake standby and hardware gates unresolved | RR (hardware) | P1 gate | `HARDWARE-PASS-2026-12-15.md` | Measurement plan §15; budget by the owner | §15 | H1 |
-| V1 | **Executive re-runs a whole failed tool after it may have acted** (desktop loop that ran steps then failed; a terminal command incl. a confirmed one or a failed post-check) | CA | **P0** | `ex:982-1062`, budget `planning.rs:31` (=2); desktop errors `dt:1239-1255`, `:1325`, `:1391`; terminal `gr:797-840` | Any failure after a dispatch sets `metadata.final = true` (the existing `halt` mechanism, `dt:572-577`; checked by `failure_is_final`, `ex:1278-1282`); retries stay for pre-dispatch failures | fake adapter: side effect then error → exactly 1 adapter call | K7 |
-| V2 | **`state.json` writer stops on a bus lag** (`Ok(Err(_)) => break`): shell view and heartbeat freeze | CA | **P0** | `ld:482-494` | On `Lagged`: re-render from current state, continue | flood: `state.json` heartbeat still advances | K1 |
-| V3 | Late cancel for goal A lands after goal B reset the flags → cancels B (check-then-store race) | CA by code reading; reproduce with a barrier test | P1 | control `gr:3997-4004` vs reset `gr:4182-4186` | Cancel targets a request id + generation, not a shared flag | barrier test: B never cancelled | K4 |
-| V4 | Cancel for a queued ask ignored (only the in-flight id matches) | CA | P1 | `gr:3998-4011` | Inbox removes a queued request on cancel; terminal `goal.cancelled` | scenario 5 | K3 |
-| V5 | `friday-ctl cancel` targets `state.json` `current`: a frozen writer (V2) aims it at a stale id or "no goal is running" | CA by code reading | P1 | `friday-ctl.rs:4435-4440` | K1 (writer); K3 (id returned at admission, `cancel --id`) | cancel after a flood | K1, K3 |
-| V6 | Kernel egress/permission/timeout layer is not on the daemon path (daemon calls adapters directly) | CA (architecture fact) | info | `gr:41`, `:3497`, `:797-803` | None in the sprint: "reuse the kernel contract" is not a drop-in | — | DF (debt TD-16) |
-| V7 | A slow loopback client silently loses its own `CommandResult` (outbound broadcast 256; `Err(_)` ignored) | CA | P2 | `transport.rs:52`, `:370-379` | Count it (K1); per-session delivery (I10) | slow client gets a result or a counted loss | K1, I10 |
-| V8 | A hung accessibility adapter call cannot be cancelled (`run_verb` awaited with no select) | RR | P1 | `dt:1549`, `dt:949-1013` | Include the adapter call in K5's select; result `unknown` | hanging fake adapter: `goal.cancelled` < 1 s | K5 |
-| V9 | Ingress writes `state.json` synchronously under a lock for every `planner.goal` before dispatch | CA (cost unmeasured) | P2 | `ld:600-630` | Measure in M1; keep (it guards against an unwritable state dir) unless it shows | M1 stage | debt TD-1 |
-| V10 | The daemon has no window-event source; only `friday routine record` reads Hyprland events; none found on Windows (grep) | CA (fact) | info | `friday-ctl.rs:445-470`, `routine.rs:188-205` | Reuse the `routine.rs` parser for launch verification (Linux) | §5 | I7, L16 |
-| V11 | No terminal disposition for an admitted ask that is lost (F03) or queued at a restart | CA | P1 | as F03 | Every admitted request ends in `goal.completed/failed/cancelled`; a restart loses the in-memory queue and never replays it (client sees `timed_out`/`unreachable`) | restart with 2 queued → 0 replayed | K3 |
-
-**Count:** 24 audit findings (CA 14, PA 2, CNR 4, RR 2, AF 1, DF 1 (F19); 0 disproved;
-F21 counted CA) + 11 added (V1-V11). P0: F04, V1, V2.
+| Stage | Where it already lives | Gap at `24ed1eb3` | Smallest change (item) |
+|---|---|---|---|
+| **react** (acknowledge at once) | Linux `friday hold`/pill; tray ask box; `CommandResult {accepted}` (`commands.rs:122-126`) | ack depends on two lossy hops; no id or position | disposition reply with `request_id` (K2, K3); stage stamps (I0) |
+| **admit** (identity, disposition) | client task `tr:389-420` → `broadcast(256)` `tr:52` → ingress `ld:558-640` → gateway → bus → goal loop `gr:4067-4096` | silent loss at two hops; id made after dequeue (`gr:4115`); unbounded | two bounded transport queues (K2); runner inbox 1+4 (K3); id before acceptance |
+| **decide** (think selectively) | Linux CLI local answers before the daemon (`friday:5534`); `LocalCommandFirst` (`gr:3339`); Executive cycle | investigation not cancellable (`ex:410-419`); Windows has no local answers | watch in every wait (K5); tray answers (I8); exact open (I1, I2) |
+| **authorize** | `ConfirmationGate` (`gr:66-190`), hard stops, autonomy, first-send; host cards (`friday_confirm`, tray) | confirm = a matching string (`gr:376`, `:443`) | approval record (K8) |
+| **execute** (owned resources) | GoalEngine → tools (`gr:3542-3775`) → adapters | no final dispatch check (`dt:1549`); retry after dispatch (`ex:982-1062`); dropped futures keep working | final dispatch check (K6); classification (K7); ownership states (K5) |
+| **verify** (honest ladder) | `verification.rs:157-176`; `desktop_done_status` (`dt:898-906`); `action-check` (`gr:808-826`) | success counts as verified; terminal success ignores exit status | `independent`, `effect` (K9); window events subscribed before dispatch (I7, I13) |
+| **stop** (cancel, terminal state) | control loop `gr:3990-4064`; panic out of process; `friday private` | shared flags; queued cancel ignored; private egress open during setup | control lane (K4); ownership states (K5); private marker (K10); dispositions by id (K11) |
+| **rest** | `idle.sh`/`idle.ps1`; `zero-poll.sh` | 100 ms polls during goals (`dt:580-584`, `gr:4712-4716`) | polls removed (K5); observers end with the request (I7) |
 
 ---
 
-## 4. Request handling: classes A-E on the real code
+## 4. Finding register (F01-F24, V1-V18)
 
-### 4.1 What "cancel" does today (evidence chain)
+Labels: **CA** confirmed and applicable · **CNR** confirmed, not reachable in production
+· **AF** already fixed · **PA** partially applicable · **RR** requires reproduction ·
+**DP** disproved · **DF** deferred. P0 blocks the affected release. **Δ** = disposition or
+fix changed in v4. Fix-in: B/K/T/H/R = Safe-Core; I = Instant; L = later.
 
-1. `friday-ctl cancel` reads the in-flight id from `state.json` `current` (`friday-ctl.rs:4435-4440`).
-2. Ingress: token check, screen-ask cancel by id (`ld:590-599`), then `gateway.dispatch` publishes `task.cancel` on the broadcast bus and replies `accepted` whatever happens (`commands.rs:132-148`).
-3. Control subscriber (`gr:3990-4064`, `next_event`, lag-tolerant): sets the shared `abort` flag only if the id equals the in-flight goal (`gr:3997-4004`); a queued id is ignored; an `approve` ahead of it holds the loop on the Executive lock.
-4. The flag is seen by 100 ms polls (desktop step `dt:580-584`, answer `gr:4712-4716`), the Executive checkpoint after investigation (`ex:410-419`), the retry loop (`ex:1019`) and the stale guard (`dt:1494`); not during the investigation call, not before `run_verb`, not during an adapter call.
-5. The next goal resets the flags (`gr:4182-4186`): a late store cancels the wrong goal (V3).
+| ID | Finding | Label | Sev | Where | Fix | In |
+|---|---|---|---|---|---|---|
+| F01 | Ordinary goals serial (Executive lock across `cycle()`) | CA (design kept) | P1 | `gr:4067-4097`, `:4429-4434` | keep serial; admission + control lane | K3, K4 |
+| F02 Δ | `task.approve` awaits the Executive lock on the cancel loop. It approves a held **memory episode** (`ex:954-956`), not a confirmation card | CNR (no shipped sender) | P2 | `gr:4044-4045` | handled off the control path, bounded wait | K4 |
+| F03 Δ | Commands ride lossy broadcasts; a queued `plan.goal` is skipped after "accepted". Two hops, not one: transport 256 (V12) and bus 2048 | CA | P1 | `core/src/event/bus.rs:29`, `lib.rs:242-256`, `commands.rs:122-126` | transport queues + runner inbox | K2, K3 |
+| F04 | Ingress `while let Ok` ends on the first `Lagged` | CA (desktop) | **P0** | `ld:558` | lag-safe loop now; the queue replaces the broadcast in K2 | K1, K2 |
+| F05-F07 | Library tokens: late child live; missed wakeup; `merge` drops deadline/cancel | CNR (reproduced) | P2 | `action-runtime/src/kernel/context.rs:65-73`, `:94-99`, `:155-179`; `agent-runtime/src/cancellation.rs:57-62` | fixed in place, **separate small PR** before any wiring | I9 |
+| F08 | Identity and cancel fragmented | CA | P1 | `gr:4115`, `:4182-4186` | id before acceptance; per-request watch + generation | K3-K5 |
+| F09 Δ | No cancel/pause/generation check before `run_verb` | CA | P1 | `dt:1549`; only `dt:1494` | final dispatch check also covers permissions, target freshness, ownership, private epoch | K6 |
+| F10 | Kernel retry loop duplicates effects | PA (off-path; real loop V1) | P1 | `action-runtime/src/runtime.rs:443-511` | see V1; kernel loop TD-14 | K7 |
+| F11 Δ | Tool success counted as verified; no daemon verifiers | CA | P1 | `verification.rs:166-170`, `ex:1261` | `independent` evidence; legacy flag never shown as proof | K9 |
+| F12 Δ | No audience isolation: every result to every trusted loopback client | PA | P2 → gate G6 | `tr:370-376` | results to the sending session (moved from I10) | K11 |
+| F13 Δ | Confirm bound by string; unknown passes, no expiry | CA | P1 → gate G4 | `gr:129-146`, `:376`, `:443`, `:615`; `commands.rs:61-89` | approval record | K8 |
+| F14 | Recall/project resolution under the Executive lock | RR | P2 | `gr:4235-4270` | measure (I0), move only if it shows | I0 |
+| F15 | "Open X" never model-free | CA | P1 | `dt:512-521` | one exact row → local launch | I1, I2 |
+| F16 | 100 ms polls; investigation not cancellable | CA | P1 | `dt:580-584`, `gr:4712-4716`, `ex:410-419` | one watch per request | K5 |
+| F17 Δ | Instant answers Linux CLI only | CA (parity) | P1 | `friday:5534`, `:11344` | tray answers + **shared golden fixtures** | I8 |
+| F18 | First words lost (400 ms before recording) | CA | P1 | `friday:6004`; `Listening.cs:11` | record at press | I3, I4 |
+| F19 | ASR process per piece | DF (needs hardware evidence) | P2 | `hear.rs:1-9` | resident hearing in a session | L6 |
+| F20 | Timings: sync append, unlocked rotation | CA (risk) | P2 | `timings.rs:99-114` | one writer behind a lock | I11 |
+| F21 | Linkage is not integration | CA (info) | — | MODULE-AUDIT | ledger §22 | — |
+| F22 | CI gaps: chaos, Windows core-eval, audits informational | CA | P1 | `ci.yml:72-78`, `:401-405`, `:517-536` | new regressions are gating `cargo test` | T2 |
+| F23 | Plan arithmetic | AF | — | — | v4 recount §13, §19 | — |
+| F24 | Wake standby and hardware gates | RR (hardware) | P1 gate | hardware checklist | §21 | H1 |
+| V1 Δ | Executive re-runs a failed tool after it may have acted | CA | **P0** | `ex:982-1062`, `planning.rs:31` (=2) | five-class classification over all tools; untagged = final | K7 |
+| V2 Δ | `state.json` writer `break`s on lag | CA | **P0** | `ld:482-494` | keep running; on lag rebuild request fields from the runner's request table, never re-render the stale object | K1, K3 |
+| V3 | Late cancel for A cancels B | CA (reading) | P1 | `gr:3997-4004` vs `:4182-4186` | cancel by id + generation | K4 |
+| V4 | Cancel for a queued ask ignored | CA | P1 | `gr:3998-4011` | queued cancel | K3 |
+| V5 | `friday-ctl cancel` aims at `state.json` `current` | CA (reading) | P1 | `ctl:4435-4440` | `cancel --id` with the admission id | K1, K3 |
+| V6 | Kernel egress/permission layer not on the daemon path | CA (fact) | info | `gr:41`, `:3497`, `:797-803` | none (TD-15) | DF |
+| V7 Δ | A slow client silently loses its own result (outbound 256) | CA | P2 | `tr:51`, `:370-379` | retrievable by id (K11); counted | K11 |
+| V8 Δ | Hung adapter call cannot be cancelled | RR | P1 | `dt:1549`, `dt:949-1013` | ack at once; state `terminating`/`unknown`; ownership held | K5 |
+| V9 | Synchronous `state.json` write per `planner.goal` at ingress | CA (cost unmeasured) | P2 | `ld:609-631` | ordinary lane only; measure (B0, I0) | TD-1 |
+| V10 | No daemon window-event source; none on Windows | CA (fact) | info | `routine.rs:188-205` | Linux I7; Windows I13 | I7, I13 |
+| V11 Δ | No terminal disposition for a lost or restart-lost ask | CA | P1 | as F03 | dispositions by id; `unknown` after restart | K3, K11 |
+| **V12** | Transport command channel is a 256-slot **broadcast** with one consumer: `send` succeeds while the receiver lags, the command is overwritten, the client never hears back | CA (reading) | **P0** | `tr:52`, `tr:404-419`, `ld:182` | bounded queues, explicit busy | K2 |
+| **V13** | Terminal "success" = the shell printed the sentinel; the command's exit status is never read | CA (reading) | P1 | `action-runtime/src/adapters/terminal.rs:116-160` | report exit status; success ≠ verified | K9 |
+| **V14** | Dropping an adapter future does not stop its work (table §6.2); a dropped terminal command keeps running and its output lands in the next command's result | CA (reading) | P1 | `desktop.rs:810`, `:94-104`; `terminal.rs:112-180` | ownership states; kill the shell on cancel | K5 |
+| **V15** | `friday private on` installs and pulls a model (minutes) before writing `FRIDAY_PRIVATE`; the daemon reads it only from its environment at start; cloud asks run meanwhile. Windows writes first, then restarts | CA (reading) | P1 | `friday:10680-10744`; `gr:383-387`, `:3524`; `TrayContext.cs:1757-1767` | marker first, read live at the boundaries | K10 |
+| **V16** | `asked_at` lives in memory: after a restart every confirm is unknown and **passes** | CA (reading) | P1 | `gr:139-150` | approval record; unknown = refuse | K8 |
+| **V17** | `friday-ctl --wait` polls `state.json` and matches its result by goal **text** + time in the single `last_goal` slot: a queued ask's answer can be overwritten, an equal text confused | CA (reading) | P1 | `ctl:4500-4580`, `:4871-4888` | `recent` by id | K11 |
+| **V18** | Tray "Act, then tell me" auto-confirms; the irreversible-action exclusion is checked only in the tray | CA (reading) | P2 | `TrayContext.cs:1276-1283`; `AppSettings.cs:207-208` | authority on the record; daemon refuses act-mode authority for a hard stop | K8 |
 
-Panic is outside this chain (process stop), and so is "stop speaking" (`friday-ctl say
---stop` kills the speech process: `friday:5991`, Windows `Ctl.cs:226`).
-
-### 4.2 Classes mapped
-
-| Class (owner) | Today | Smallest change | Item |
-|---|---|---|---|
-| **A** Critical controls: panic, cancel, stop speech, session end, privacy, human takeover | Panic out of process (Linux immediate, Windows ≤ ~2 s tray timer); stop speech out of process; cancel/pause via the bus + shared flags (§4.1); private on restarts the daemon only after local-model setup; pause-on-touch (`dt:1330`) | **Direct control lane:** the gateway calls a `ControlHandle` (a struct in `goal_runner.rs`, not a module) that cancels/pauses by request id + generation without the bus hop and never takes the Executive lock; the bus event is still published for observers; `approve` spawned off the loop; `friday private on` and the tray toggle cancel the in-flight request first | K4 |
-| **B** Independent deterministic ops (clock, calculator, volume, media, brightness) | **Linux:** hotkey → `friday hold` → `friday ask` (bash, own process) → panic file check (`friday:10832`) → `friday_local_command` (`friday:5534`, called at `:11344`, switch `instant-answers`) → `wpctl`/`qalc`/`date`/`playerctl`/`brightnessctl`/riff; never reaches the daemon, so an occupied Executive does not matter. Wake-loop asks also go through `friday ask` (`listen.rs:1722-1723`). **Windows:** tray → `friday-ctl goal` → daemon → queued behind the running goal. Inside the daemon the closest routes (exact-label click, riff music via `LocalCommandFirst`, `gr:3280-3298`) run **inside** the Executive cycle | MVP: none new; Linux passes scenario 3 with `instant-answers` on; Windows is a declared gap. Instant increment I8 (decision Q3) | I8 |
-| **C** Explicit corrections ("No, I meant Brave") | None: a correction is a new queued ask | MVP lays the foundation: request id, generation, cancel of the referenced in-flight or queued request (by id). Phrase handling ("cancel that", "no, I meant X") arrives with Live sessions; an unrelated new request is never read as a correction; if already dispatched, the reply says so (cancel is not undo) | K3-K6; L4 |
-| **D** Conflicting operations (desktop input, app target, workspace) | One Executive at a time owns desktop input; `DrivingMark` (`dt:1486-1488`); pause-on-touch; background runs hold input while the person is active (`dt:538-551`); one launch per app per loop. Coding agents and agent-desktop act outside it (agent control, opt-in) | MVP: class B ops touch disjoint resources (sound, media, clock, brightness), never desktop input; two desktop asks never interleave (serial + admission); test scenario 7. Agent-vs-FRIDAY arbitration is debt TD-17 | K3; L17 |
-| **E** New deliberative goals | Unbounded broadcast queue; `accepted` with no id; lossy | **Bounded admission:** 1 running + up to 4 waiting (default, configurable; the owner may change it); reply `running`/`queued` (+ position) or `busy` (explicit reject, `ok: false`); queued requests visible in `state.json` (`queue`: ids and ages, no text) and cancellable; every admitted request ends with a terminal event | K3 |
-
-Distinctions kept: "stop talking" = stop speech only; "cancel that" = the referenced
-request; "stop listening" = ends the listening session (wake loop today); panic = the
-existing global stop; a private-mode change blocks new cloud egress and cancels
-affected in-flight work; an ambiguous cancel never starts another action.
-
-### 4.3 Example behaviour after the MVP
-
-| While FRIDAY is... | Person says/does | Linux after MVP | Windows after MVP |
-|---|---|---|---|
-| researching (30 s provider) | "what time is it" | answered by `friday ask` at once | **queued** (gap until I8) |
-| writing code (agent) | "reduce volume" | at once (CLI) | queued (gap until I8) |
-| speaking | stop key / "stop talking" | speech process killed | same |
-| opening Firefox (model path) | cancel, then "open Brave" | Firefox step never dispatched if the cancel lands first; else "Firefox was already started" | same |
-| controlling a browser | another desktop ask | queued (admission), never interleaved | same |
-| researching | "research another topic" | "Queued (1 ahead)", cancellable | same |
-| anything | panic | process stopped | stopped (≤ ~2 s) |
+**Count:** 24 audit findings (CA 14, PA 2, CNR 4, RR 2, AF 1, DF 1; 0 disproved) + 18
+added (V1-V18). P0: F04, V1, V2, V12.
 
 ---
 
-## 5. Launch outcome ladder
+## 5. Admission from the transport boundary (K1-K4)
 
-| Rung | Meaning | Evidence in code today | After v3 |
-|---|---|---|---|
-| Requested | understood, acknowledged ("Opening Firefox.") | pill state; `accepted` reply | admission reply (K3); deterministic sentence for exact open (I1) |
-| Dispatched | the OS accepted the launch/focus | `launch_app`/`focus_window` adapter ok (`find_launch.rs:1036-1047`); today labelled **checked** (`dt:902-906`) | `effect: "dispatched"`, worded "Started Firefox" (K9) |
-| Started | evidence a process/window began | none | Linux: Hyprland `openwindow` for the class (I7) |
-| Verified | the intended app/window observed | none for launches; `action-check` post-conditions exist for unasked terminal commands (`gr:808-826`) | `effect: "verified"`, "Firefox is open" (I7) |
-| Failed | definite failure | adapter error | unchanged wording, never success |
-| Unknown | cannot establish (cancel landed after dispatch; adapter call hung; no evidence in the window) | none | `effect: "unknown"`, "I started it but can't see whether it opened" |
+### 5.1 The path today
 
-Rules: verification never blocks the control path or the next ask (the goal completes as
-`dispatched`; a short-lived task listens for the window event for at most a few
-seconds, a configurable proposal, then updates `last_goal.effect`; cancel and panic end
-it; nothing listens at rest). An uncertain action is **never retried**: V1's fix makes
-any post-dispatch failure final, and a verification timeout is `unknown`, not a
-failure. The `verified` invariant becomes `all_passed && success` (`verification.rs`),
-which leaves every current goal's state unchanged (`from_verified` needs both,
-`verification.rs:279-285`); honesty comes from `effect`, not from `verified`.
-Consequential operations get the ladder first (launch, focus, terminal), then the rest.
+Client task (`tr:389-420`) → `commands.send` into a **broadcast(256)** (`tr:52`) →
+one ingress task (`ld:182`, loop `ld:558-640`), serial: token check, screen-ask start,
+screen cancel, synchronous `state.json` write for `planner.goal` (`ld:609-631`),
+`gateway.dispatch` → bus **broadcast(2048)** → goal loop (`gr:4067-4096`, `run_goal`
+awaited inline) and control loop (`gr:3990-4064`). A cancel waits behind every
+ordinary command ahead of it in the same ingress loop.
 
-## 6. Protocol: what exists, and the smallest extension
+### 5.2 v4 design (no second bus, no scheduler, no parallel Executive)
 
-| Need (owner) | Existing channel can carry it? | Proposal (all optional, old clients unaffected) |
+1. **Transport (K2).** `WsServer` keeps `outbound` broadcast for events and results;
+   commands go into two bounded `tokio::mpsc` queues chosen by method at the client
+   task: **control** (`task.cancel`, `task.pause`; 64) and **ordinary** (everything else;
+   256). `try_send`; full → that client gets `CommandResult {ok: false, result:
+   {admission: "busy"}}` at once; closed → today's "command channel closed". Nothing is
+   dropped silently. The dev-only `friday-mobile-daemon` and tests move to the new API.
+2. **Control consumer (K4).** Its own task: token check, screen-ask cancel (`ld:590-599`),
+   then `ControlHandle` (a struct in `goal_runner.rs`) cancels/pauses by request id +
+   generation, running or queued. Never awaits the ordinary queue, the runner inbox, the
+   Executive lock or a `state.json` write; replies with the cancellation state (§6). The
+   bus `task.*` event is still published for observers. `task.approve` (memory episode)
+   is handled in a spawned task with a bounded wait, never on this path.
+3. **Ordinary consumer (K2/K3).** For `planner.goal`: allocate `goal-<uuid>` **before**
+   acceptance, `try_send` into the runner inbox, reply `running` / `queued` (+ position)
+   / `busy`. The `state.json` command record stays (TD-1) but runs after the reply.
+4. **Runner inbox (K3).** Bounded: 1 running + 4 waiting (default, configurable). The
+   runner owns a **request table** (id → phase, generation, session, admitted/finished
+   times, disposition, effect). Queued requests are visible in `state.json` `queue`
+   (ids and ages, no text) and cancellable; every admitted request ends in
+   `goal.completed/failed/cancelled` (a queued one may be cancelled without
+   `goal.started`). `plan.goal` is still published for observers.
+5. **Lag (K1).** Ingress and the `state.json` writer use `next_event`-style handling
+   and keep running. On `Lagged` the writer rebuilds request fields (`current`, `queue`,
+   `recent`, `last_goal`) from the request table (`snapshot()`), not from its own
+   possibly stale object, and counts the lag. Until K3 lands, K1 marks `current`
+   unknown on lag rather than re-rendering it.
+6. **Panic** stays out of process (Linux `systemctl stop`; Windows tray).
+
+### 5.3 Classes A-E
+
+| Class | After Safe-Core | Item |
 |---|---|---|
-| Request identity | `goal.*` events carry `id`, `session_id`, `session_turn` (`gr:4407-4419`); the id is created too late | Create the id at ingress; return it in the `planner.goal` `CommandResult` as `request_id`; it **is** the goal `id` (no second id) |
-| Admission | `CommandResult {accepted: true}` only | `admission: "running" \| "queued"`, `position`; full → `ok: false`, `admission: "busy"`; ask-json maps busy to the existing `rejected` outcome |
-| Cancellation (reliable) | `task.cancel` via a lossy bus | Same method and params; delivered by the direct control lane; `task_id` may name a queued request |
-| Session ownership | `session_id` on `goal.*`; `CommandResult` goes to every trusted client | `CommandResult` to the sending session only (I10); Live session fields later in `state.json` `live` |
-| Terminal outcome | `goal.completed/failed/cancelled` | `goal.cancelled` may arrive without `goal.started` (a queued request); optional `effect` on `goal.completed`, `last_goal` and ask-json |
-| Queued state | none | `state.json` `queue: [{id, since_ms}]`, no text |
-| No silent loss when subscribers lag | no | commands leave the bus (inbox); progress stays coalesced (`PROGRESS_EVERY`, `gr:5243`); lost outbound results counted |
-| Reconnect never replays | true (nothing persisted) | spec sentence: a queued request is not kept across a restart and is never replayed |
+| **A** Critical controls (panic, cancel, stop speech, session end, privacy, takeover) | own transport queue and consumer; panic and stop speech out of process; private marker first (K10); pause-on-touch (`dt:1330`) | K2, K4, K10 |
+| **B** Independent deterministic ops | Linux: `friday ask` answers before the daemon (scenario 3 passes); Windows: **declared gap until I8** (queued) | I8 |
+| **C** Explicit corrections | foundations only: id, generation, cancel by id (queued or running); "already started" said truthfully; phrase handling with Live | K3-K6, L4 |
+| **D** Conflicting operations | one Executive owns desktop input; ownership held until old work returns (§6); with `agent-control` on, FRIDAY's dispatch check refuses a desktop step while an agent run holds the desktop (signal UNVERIFIED; else a declared restriction) | K5, K6; L17 |
+| **E** Deliberative goals | bounded inbox, queued state, queued cancel, explicit busy | K3 |
 
-Spec sections that would change (owner review; no new event names, the locked
-vocabulary list in `specs/events.md` untouched):
+Distinctions kept: "stop talking" = speech only; "cancel that" = the referenced request;
+"stop listening" = ends listening; panic = global stop; an ambiguous cancel never starts
+another action.
+
+## 6. Cancellation and execution ownership (K5, K6)
+
+### 6.1 States (owner-defined)
+
+| State | Meaning | Reported as |
+|---|---|---|
+| `requested` | a cancel arrived on the control queue | control reply `accepted` |
+| `acknowledged` | the request's watch is set; the generation is bumped | `goal.cancelled` (bounded < 1 s CI) |
+| `prevented` | nothing was pending dispatch, or the final check stopped it | `last_goal.cancel: "prevented"` |
+| `terminating` | dispatched work is still running and cannot be stopped from here | `"terminating"`; resources still held |
+| `dispatched` | the action already reached the OS/app before the cancel | `"dispatched"`, "Firefox was already started" |
+| `unknown` | cannot tell whether it took effect | `"unknown"`, never retried |
+| `released` | the old work returned; desktop/terminal ownership freed | `last_goal.released_ms` |
+
+A cancel never affects another request (generation per request). Cancel is not undo:
+the reply never implies a completed effect was reversed.
+
+### 6.2 What cancelling each awaited operation really does (code reading)
+
+| Awaited operation | Where | Dropping the future… | v4 handling |
+|---|---|---|---|
+| Model / investigation request | fabric (`ld:227`) → `gr:3485` | closes the local request; the prompt was already sent | `acknowledged`; egress already happened (logged) |
+| Linux desktop verb (`hyprctl` etc.) | `desktop.rs:810` `spawn_blocking` → `Command::output()` `:94-104` | does **not** stop the thread or child | `terminating` until the thread returns; ownership held |
+| AT-SPI action (Linux) | `ui.rs:2139+` (zbus) | the D-Bus call already sent completes in the app | `dispatched`/`unknown` |
+| Windows desktop verb | `desktop_windows.rs:67` (host named pipe) | the host finishes the request | `dispatched`/`unknown` |
+| Terminal command | `terminal.rs:112-180` (persistent shell) | command keeps running; output leaks into the next command | call the existing `kill()` (`terminal.rs:26-40`, `:84-90`), respawn; `terminating` → `released` |
+| App launch | `find_launch.rs:1041` `launch_app` | the process is already started | `dispatched` |
+| Speech | separate process | — | `say --stop` kills it (unchanged) |
+| Screen ask | own task (`ld:579-599`) | cancel by id exists | unchanged |
+| Coding agent run | external process (`agent_runs`) | FRIDAY's goal cancel does not stop the agent (UNVERIFIED in depth) | said plainly; agent stop stays its own control |
+
+**Ownership.** The next request may start, but its first desktop dispatch waits for
+`released` of the previous request's desktop work; if that does not come within a
+bound, the step is refused with a plain sentence ("the last action hasn't finished; I
+didn't act") and the record stays `unknown`. No new lock type: the existing desktop
+loop state plus the request table.
+
+**Final dispatch check (K6)** right before `run_verb` (`dt:1549`), terminal `execute`
+and every adapter call of a consequential tool: not cancelled, not paused, generation
+unchanged, approval still valid (K8), private epoch unchanged (K10), target
+fingerprint still matching (the stale-plan guard's), ownership held. The check and the
+`dispatched` mark are one critical section with the control handle, so a cancel lands
+either before (prevented) or after (dispatched), never in between.
+
+## 7. Retry safety across consequential tools (K7)
+
+The only in-cycle retry is `execute_action_with_recovery` (`ex:982-1062`, 2 retries,
+`planning.rs:31`); it stops on a control stop (`ex:1016-1022`) and on `metadata.final`
+(`ex:1278-1282`). Today only desktop `halt` (`dt:572-577`), music (`music.rs:334`) and the
+delete refusal (`gr:758`) set `final`. v4: every `ToolResult` failure carries
+`metadata.dispatch` ∈ `pre_dispatch | read_only | dispatched | partial | uncertain`; the
+Executive retries **only** `pre_dispatch` and `read_only`; anything untagged is treated as
+`uncertain` (no retry, existing `final` semantics). A timeout or adapter error never
+proves nothing happened. `partial` keeps the list of steps that ran (the desktop loop's
+`launched` list and `actions.jsonl` lines) and the reply says what was done.
+
+| Tool registered (`gr:3542-3775`) | Failure classes | Retry |
+|---|---|---|
+| Memory recall; docs search; web search; web fetch (`ResolvingWebTool`); evidence adapters except webagent; diagnose (UNVERIFIED: read-only) | `read_only` | yes (bounded) |
+| Memory remember; standing task create | `dispatched` once written | no |
+| Filesystem capability | read verbs `read_only`; any write verb `dispatched` (verb list UNVERIFIED) | reads only |
+| Webagent ("ask a web assistant") | `dispatched` once sent | no |
+| Terminal | refusals before `adapter.execute` (blocklist, install, purchase, gate) `pre_dispatch`; after the write to the shell `dispatched`; timeout `uncertain`; failed post-check `dispatched` | pre-dispatch only |
+| Desktop control | model error before any step `pre_dispatch`; after a step `partial`/`dispatched` | pre-dispatch only |
+| Music, Windows open, browser actions, system (D-Bus), agents | `dispatched` after the call; browser read verbs `read_only` (verbs UNVERIFIED) | pre-dispatch / reads |
+
+**Replay paths reviewed:** a queued request is memory-only and never replayed after a
+restart (K3); a parked mission step (`wait_park.rs`) never ran before it parks; a
+standing task's due occurrence is marked run when `tick` returns it
+(`standing.rs:967-975`; whether the caller saves before running is UNVERIFIED, K7 adds
+the crash test); reconnect never re-sends (§10.2).
+
+## 8. Confirmation authorization (K8)
+
+Owner decision kept: a yes counts only for a card FRIDAY showed, used once, at most 30
+minutes old. v4 makes it an issued record.
+
+| Field | Content |
+|---|---|
+| `approval_id` | 128-bit random (uuid v4; already a dependency); carried in `needs_confirmation` as an optional field |
+| origin | request id and session that raised the card |
+| action | tool + exact action text (the arguments) |
+| target | fingerprint: window/app identity for desktop (stale-plan fingerprint), cwd + command for terminal, path for files, host for first-send |
+| authority | why it asked (hard-stop kind, autonomy level, quoted text, first-send) and who may answer: a person's yes, or the owner's "act" level for non-hard-stop actions |
+| epoch | bumped by panic, a private-mode change, an autonomy change; a restart empties the table |
+| time | issued on a monotonic clock; max age 30 min |
+| state | issued → consumed (atomically with the final dispatch check, K6) or invalidated |
+
+A confirming ask presents `confirm_id` (optional param on `planner.goal`) plus the action
+text. Accepted only if the id is known, unconsumed, ≤ 30 min, same epoch, the action
+now proposed equals the recorded one, the target fingerprint still matches at
+dispatch, and the authority permits it (act-mode authority never for a hard stop, V18).
+Anything else, including any confirm after a restart (V16) and a bare confirm string
+with no id, asks again with the reason. Table capped at 256 (today's `ASKED_AT_CAP`).
+The binding is not switchable (a fix); `stale-approvals` keeps only its wording.
+
+Hosts pass the id through: the Linux CLI card (`friday_confirm`, whose own hash token
+stays), the pet's approve, the voice yes, the tray's Run and its "act" auto-confirm,
+and the first-send card. Cross-device approvals that go through the host's card (the
+phone answering the CLI's waiting card) are preserved unchanged.
+
+**Trust boundary (documented, not overclaimed):** any same-user process that holds the
+0600 ingress token and can read `state.json` can read an issued id and present it. The
+id proves "a card FRIDAY issued, unused, unexpired and unchanged", not that a person
+pressed yes. If an operation cannot be bound this way, it stays off until it can.
+
+## 9. Honest outcome semantics (K9, I7, I13)
+
+| Rung | Evidence | Wording |
+|---|---|---|
+| Requested | admission reply | "Opening Firefox." |
+| Dispatched | the OS/app accepted the call | "Launch requested" / "Started the launch of Firefox" |
+| Started | process or window began (event) | "Started Firefox" |
+| Verified | the intended app/window observed by an independent check | "Firefox is open" |
+| Partial | some steps ran, then a failure | what ran, what did not |
+| Failed | definite failure | plain failure, never success |
+| Unknown | cannot establish | "I can't tell whether it opened" |
+
+`VerifiedResult` gains `independent = !checks.is_empty() && all_passed && tool_success`;
+`verified` and `ExecutionState::from_verified` keep today's values for their 34
+internal users (`verification.rs:166-170`, `:279-285`), so no goal changes state.
+Every user-facing claim (`effect` on `goal.completed`, `last_goal`, ask-json, evidence
+labels, `desktop_done_status`) reads `effect`/`independent`, never `verified`. The
+terminal adapter reports the exit status (V13); a zero exit is `dispatched`, not
+verified, unless a post-check (`action-check`) proves the effect.
+
+Verification (I7 Linux, I13 Windows): the observer **subscribes before dispatch**
+(Hyprland event socket via the `routine.rs` parser; WinEvent window events in the host,
+UNVERIFIED feasibility), carries the request id, generation and target class, and
+updates only that request's `recent` entry; a late event for an old generation is
+dropped and never touches `last_goal` of another request. Bounded to a few seconds
+(configurable), off the control path, ended by cancel or panic; nothing listens at
+rest. No observed window is `unknown`, never a reason to launch again.
+
+## 10. Privacy and result delivery
+
+### 10.1 Private-mode transition (K10)
+
+1. `friday private on` and the tray toggle first write the marker (`FRIDAY_PRIVATE=1` in
+   `friday.env`, same atomic write as today) and bump the private epoch, **then** cancel
+   the in-flight request (K4), **then** run setup (install, pull) and restart.
+2. The daemon reads the marker live (the existing `find_launch::private_now` reader,
+   fail-closed) at three boundaries: before every provider request (fabric), in the web
+   and webagent tools (`NothingOutInPrivate`, `gr:3204`) and before an observation that
+   would leave the machine (screen ask). New prohibited egress is refused from step 1
+   on, through setup, cancel and restart; the reply says private mode is turning on.
+3. If setup fails, the marker is removed and the existing "Private mode is NOT on"
+   message stands (never half on); egress resumes only then. Setup's own downloads stay
+   logged (`friday_egress_note`).
+4. Already-sent data cannot be recalled; no wording implies it can.
+
+### 10.2 Terminal results by request id (K11)
+
+- The runner keeps `recent`: the last 5 terminal requests (queue capacity + 1,
+  follows the configurable size) for at most 10 minutes, in memory, rendered into the
+  0600 `state.json` (`shell_state.rs:486`): id, outcome, `effect`, cancel state,
+  completed time, and the answer text (needed to deliver a queued ask's answer once
+  `last_goal` moved on). Private-mode results stay local as today.
+- `friday-ctl --wait` and the tray match by `request_id`, not goal text (V17); an id not
+  in the table → `unknown` (exit code distinct from `timed_out` and `unreachable`).
+- Results go to the sending session only (old I10; `tr:370-376`); progress events stay
+  coalesced; nothing sensitive is added to broadcast telemetry.
+- **Restart:** nothing new is persisted. The queue, the request table, `recent` and
+  approval records are lost; a client asking about an old id gets `unknown` ("FRIDAY
+  restarted; I don't know whether it finished") and **never re-sends**. No automatic
+  replay after reconnect, crash or restart.
+
+## 11. Protocol: optional fields only (decision 4)
 
 | Spec | Section | Change |
 |---|---|---|
-| `specs/ask-json.md` | Output (field table) | + `request_id`, + `effect`; busy documented under `rejected` |
-| `specs/events.md` | Goal lifecycle events & state.json | + optional `effect` on `goal.completed` and `last_goal`; + `goal.cancelled` for a queued request; + `queue` in `state.json` |
-| `specs/mobile-console.md` | M6.2a (`CommandGateway` bullet) and Communication | `planner.goal` result fields (`request_id`, `admission`, `position`); results go to the sending session; commands reach the runner through a bounded inbox, the bus carries events |
-
-Privacy requirements kept: no raw speech in broadcast telemetry (today the in-process
-`goal.started` payload and `state.json` `command.goal`/`current.goal` carry the asked
-text: debt TD-13, review at Live); authentication is not authorisation (K8); the ingress
-token check stays.
-
-## 7. Critical dependency path (item 2)
-
-```
-0  Test phase done (v0.32.1 VM re-pass, hardware pass; W-6, L-7 accounted)
-1  K1 lag-safe ingress + state writer  ─┬─ T1 delay harness (fake model per-stage delay, call log, counting/hanging adapters)
-2  K3 request id at ingress + bounded admission (running/queued/busy, queued cancel, dispositions)
-3  K4 direct control lane (cancel/pause by id+generation, approve off the loop, private cancels first)
-4  K5 event-driven cancellation (one watch per request: investigation, step call, adapter call, answer)
-5  K6 generation + final-dispatch guard (late replies and stale steps never act)
-6  K9 outcome ladder (dispatched/failed/unknown; needs K6's "dispatched after cancel")
-   K7 no retry after dispatch ─ parallel after K1 (blocks any release)
-   K8 confirm bound to a shown card ─ parallel after K3
-7  M1 timing contract keyed by request id → T2 suite (8 scenarios + 8 load) → H1 hardware + standby → R1
-   ════ Safe-Core release (Core Stabilization) ════
-8  I1/I2 exact open (needs K6, K9; Windows needs W-6) · I3/I4 record at press (needs M1; L-7) · I6 audio gap
-   I7 launch Verified (needs K9) · I8 Windows instant answers (tray: none; daemon lane: K3, K4) · I9-I11 hygiene
-   ════ Instant release ════
-9  Live (conditional): standby budget approved (H1 numbers) + I6 + K5/K6 (corrections) + K8 (voice yes) + I10 (sessions)
-10 Cognitive Runtime: F05-F07 fixed (I9) before wiring AgentKernel/agent-runtime; concurrent Executives only after per-request state isolation
-```
-
-## 8. Corrected developer-day estimates (item 3)
-
-### 8.1 The verifier's 9.5 days, checked
-
-| Verifier item | Days | v3 | Why different |
-|---|---|---|---|
-| Ingress + state-writer lag | 0.5 | K1 0.5 | agree (+ counted outbound loss, same files) |
-| Approve off the control loop | 0.5 | in K4 | agree |
-| Inbox with dispositions, id in `accepted` | 1.5 | K3 2.0 | +0.5: owner's Class E needs visible queued state and queued cancel (moved here from the generation item) |
-| No retry after dispatch | 1 | K7 1 | agree |
-| Confirm bound to an asked card | 1 | K8 1 | agree |
-| Event-driven cancel incl. investigation | 1.5 | K5 1.5 | agree; scope + the adapter call (V8) |
-| Generation + dispatch check + queued cancel | 1.5 | K6 1.0 | queued cancel moved to K3 |
-| Honest outcomes | 1 | K9 1 | agree (ladder wording + invariant; verification in I7) |
-| Audio-gap safety | 1 | I6 1 | moved: affects only the opt-in wake/conversation loops; blocks Live |
-| — | — | K4 +1.0 | new: direct control lane + private-first cancel (Class A) |
-| **Total** | **9.5** | **10.5** in the MVP (+1 in I6) | the verifier's arithmetic is right; owner's classes add 1.5, audio moves out |
-
-### 8.2 Safe-Core MVP: 14.0 focused days, zero slack
-
-K1 0.5 · T1 0.5 · K3 2 · K4 1.5 · K5 1.5 · K6 1 · K7 1 · K9 1 · K8 1 · M1 1 · T2 1 · H1 1 · R1 1 = **14.0**.
-Realistic calendar: 15-17 days (review rounds and Windows CI flakes added 1-3 days to
-similar fortnights this month). If it slips, the cut order is: K8 (confirm binding)
-moves to the Instant increment first (today's behaviour, no new exposure), then H1 runs
-after the sprint; K1, K3-K7, K9 and T2 are never cut.
-
-### 8.3 What falls out of 14 days
-
-| Moved | Days | To |
-|---|---|---|
-| Exact open/switch Linux, Windows | 1 + 1 | I1, I2 |
-| Record at press Linux, Windows | 1 + 1 | I3, I4 |
-| Windows host press stamps | 0.5 | I5 |
-| Audio-gap safety | 1 | I6 |
-| Linux launch Verified from window events | 1 | I7 |
-| Windows instant answers | 2.5 (tray-side; 4 as a daemon lane) | I8 |
-| Library tokens F05-F07; per-session results F12; timings writer F20 | 0.5 each | I9, I10, I11 |
-| Hardware rerun + Instant release | 1 | I12 |
-| **Instant increment** | **11.5** | |
-
-### 8.4 Options and totals
-
-| Option | Shape | To an "Instant" release | Cost |
-|---|---|---|---|
-| **A (recommended)** | 14-day Safe-Core release, then the 11.5-day Instant increment | 25.5 days, with a releasable stable point at day 14 | the speed features arrive ~2 weeks later |
-| B | One explicitly longer sprint, one release | ~24.5 days (one release day saved) | no release until the end; a slip delays the fixes too |
-| C | Smaller 14-day MVP: Safe-Core minus K8 and H1, plus Linux exact open (I1) | 14 days, Linux only | confirm binding and hardware numbers wait; Windows unchanged |
-
-Program total (A): 14 + 11.5 + Live/later 59 = **84.5 focused days** (v2: 71). Delta
-+13.5 = new defects K1/K3/K4/K7/K8 (+6), cancel and suite re-estimates (+1), Linux
-launch verification (+1), hygiene I9-I11 (+1.5), second hardware/release day (+1), new
-later rows L4/L16/L17 (+5), less measurement (−1.5: M1 1 + I5 0.5 vs v2's 3), Windows
-instant answers 2.5 vs 3 (−0.5).
+| `specs/ask-json.md` | Output | + `request_id`, `effect`, `cancel`; outcome `unknown` (id not known after restart); busy under `rejected` |
+| `specs/events.md` | Goal lifecycle & state.json | + optional `effect`, `cancel` on `goal.completed`/`goal.cancelled`/`last_goal`; `goal.cancelled` may come without `goal.started`; + `queue`, `recent` in `state.json`; no new event names |
+| `specs/mobile-console.md` | M6.2a, Communication | `planner.goal` reply `request_id`, `admission`, `position`; optional `confirm_id`; `needs_confirmation.approval_id`; commands reach the runner through bounded queues; results to the sending session |
 
 ---
 
-## 9. The 14-day Safe-Core MVP (item 4)
+## 12. Critical dependency path
 
-Every day: one PR, an agy review, Linux and Windows CI green, `idle.sh`/`idle.ps1` and
-`zero-poll.sh` unchanged or better, no microphone in CI (WAV fixtures, fake recorder,
-fake model). Race tests use barriers (`FAKE_MODEL_HOLD` files, `tokio::sync::Notify`),
-never sleeps. "HW" = hardware only. Rust changes are shared by both daemons, so parity
-is "both" unless a host file is named. Fixes have no switch (owner rule: switches are
-for features); rollback = revert the PR.
+```
+G0 test phase done (v0.32.1 VM re-pass, hardware pass; W-6, L-7)
+D1   T1 delay harness → B0 baselines on unchanged code (both CIs + VM)
+D2   K1 lag-safe ingress + writer ─ K2 transport queues (control, ordinary)
+D3-5 K3 runner inbox + request table (ids, 1+4, queue, queued cancel, rebuild)
+D6-7 K4 control lane ─ D7-9 K5 ownership states ─ D10-11 K6 final dispatch check
+D11-12 K7 retry classification (needs K6's dispatch mark)
+D13-14 K9 independent evidence (needs K6, K7) ─ D14-16 K8 approval record (needs K3, K6)
+D17  K10 private marker (needs K4) ─ D18-19 K11 results by id + per session (needs K3)
+D19-20 T2 suite + accounting → D21 H1 hardware + standby (G8) → D22 R1
+     ════ Safe-Core release (G1-G8) ════
+Instant: I0 timing (first) → I1/I2 exact open (K6, K9; Windows W-6) · I3/I4/I5 press (I0, L-7)
+     · I6 audio gap · I7/I13 verification (K9) · I8 tray answers (golden fixtures) · I9 (own PR)
+     · I11 → I12 hardware + release   ════ Instant release (G8, G9 per voice path) ════
+Live: G10 budget + I6 + K4-K6 + K8 + K11 → L1-L5, L15
+Cognitive Runtime: I9 before any AgentKernel/agent-runtime wiring; concurrent Executives
+     only after per-request state isolation
+```
 
-| Day | Item | Files | Deliverable | Acceptance (CI Linux + Windows unless noted) | Switch | Idle | Parity | Roll back if |
-|---|---|---|---|---|---|---|---|---|
-| D1 | K1 + T1 | `ld` (ingress loop, state writer), `transport.rs` (count outbound loss); `tests/e2e/fake_model.py` (`FAKE_MODEL_DELAY_<stage>`, call log); counting + hanging fake adapter in `gr`/`dt` tests | loops survive lag; the verifier's pattern tests become real regressions | 300-command burst while a goal holds: ingress alive, every later command answered; 5,000-event flood: `state.json` heartbeat advances; lost counts logged | none | none | both | any ingress/state test regresses |
-| D2-D3 | K3 admission | `commands.rs` (`dispatch` PLANNER_GOAL), `gr` (`start`: inbox receiver; `run_goal` takes the id), `ld` (id at ingress), `shell_state.rs` (`queue`), `friday-ctl.rs` (print admission, `cancel --id`), specs | bounded inbox, `request_id`, running/queued/busy, queued cancel, terminal event for every admitted ask | flood + 10 asks: 10 dispositions, 0 lost; 6th ask with 1+4 full → `busy` (exit 1, `rejected`); cancel queued → `goal.cancelled`, never started; restart with 2 queued → 0 replayed | none | none (mpsc await) | both | an ask that used to answer gets `busy` under normal use |
-| D4-D5½ | K4 control lane | `gr` (`ControlHandle`; approve spawned), `commands.rs` (TASK_CANCEL/PAUSE direct), `friday` (`friday_private` cancels first), `TrayContext.cs` (`TogglePrivate` cancels first) | cancel/pause by id + generation, no bus hop, no Executive lock | approve queued ahead of cancel during a 30 s held cycle: cancel acted < 1 s; V3 barrier test: goal B never cancelled; private on during a 30 s cloud call: the call's goal cancelled before setup starts | none | none | both (host files both) | any approval/gate test regresses |
-| D5½-D6 | K5 event-driven cancel | `gr` (select around `exec.cycle`, answer wait), `dt` (`cancelled()`, step call, `run_verb` adapter call), `tests/zero-poll.sh` (scan past field-level `#[cfg(test)]`) | one `watch` per request; both 100 ms polls gone | 30 s delay at investigation, step, answer, hung adapter: `goal.cancelled` < 1 s each (HW: p95 target §16); no 100 ms sleep in `gr`/`dt` | none | −2 polls during goals | both | any cancel slower than today |
-| D7 | K6 generation + dispatch guard | `dt` (guard before `run_verb` `:1549`), `gr` (before publishing an answer) | late replies and superseded steps never act | barrier between model reply and dispatch + cancel: counting adapter 0 calls; reply after cancel: 0 actions, no answer shown; cancel after dispatch → `unknown`/"already started" | none | none | both | stale-plan guard tests change meaning |
-| D8 | K7 no retry after dispatch | `dt` (`final` once a step ran), `gr` terminal tool (`final` if the command ran), `ex` (unchanged mechanism) | a failure after acting ends the ask and says what was done | fake adapter: act then error → 1 adapter call (today 3); failed confirmed terminal command → 1 run; pre-dispatch model error still retried | none | none | both | a pre-dispatch recovery test fails |
-| D9 | K9 outcome ladder | `dt` (`desktop_done_status`), `verification.rs` (invariant), `gr` (`effect` on completion), `shell_state.rs`, specs | Dispatched/Failed/Unknown wording; `effect` field | launch fixture: "Started X", `effect: dispatched`, never "checked"; failed tool + passing verifier → not verified; old `done` replies parse; all existing goal-state tests unchanged | `evidence-labels` (exists) | none | both | an evidence-label test changes meaning |
-| D10 | K8 confirm binding | `gr` (`accept_confirm`, `asked_at` one-use), `friday` confirm flow (unchanged UX) | a yes only for a card shown < 30 min, once | unknown / replayed / expired / changed-target confirm → asked again; CLI confirm round trip still works (`hotkeys.sh`, `ask.sh`) | `stale-approvals` (exists) | none | both | the CLI confirm flow breaks |
-| D11 | M1 timing contract | `timings.rs`, `gr` (`AskOptions`: `request_id`, `source`, `press_ms`), `friday-ctl.rs` (`--t-press`), `friday` (`hold` stamps) | stages keyed by request id; Linux press stamps; context stage (F14) | stages ordered, no text in any line; baselines in CI: 50 typed, 50 cancels, model-call counts ("open Firefox" expected 5) | `ask-timings` (exists) | none | Linux host; Windows stamps in I5 | text appears in `timings.jsonl` |
-| D12 | T2 suite | `tests/e2e/responsive.sh`, `responsive.ps1` (thin, call existing scripts) | 8 owner scenarios + 8 load conditions, one command each OS | all 16 pass on both CIs 3 runs in a row; flaky → fixed, not retried | — | — | both | — |
-| D13 | H1 hardware (HW) | scripts only | real numbers both platforms; wake standby states §15 | targets table §16 filled; misses documented, not passed | — | measured | both | — |
-| D14 | R1 release | `USING.md`, `PARITY.md` (via `tests/parity.py`), specs, this file | Safe-Core release candidate | `run-checks.sh`, `switches.sh`, parity, LiveBench MVP subset (51) green | — | — | both | — |
+## 13. Estimates (honest arithmetic; estimates, not promises)
 
-**Gate after D9 (safety):** scenarios 1, 2, 4, 5, 6, 8 pass under the 30 s delay; 0
-admitted asks lost under flood; 0 duplicate adapter calls after a post-dispatch failure;
-no launch reported as checked/open without evidence; idle and zero-poll unchanged.
-**Release gate after D14:** all of the above + K8, M1 baselines, T2 3× green both CIs,
-hardware numbers recorded, LiveBench 51 mandatory pass, no idle regression.
+**Provisional (owner):** Safe-Core 14 + Instant 13 + Live 17.5 + later 40 = 84.5; L16
+moving into Instant is neutral (+1.5 Instant, −1.5 later).
 
-## 10. Release-blocking safety defects (item 6)
+**Safe-Core re-estimate** (v3 items → v4):
 
-| Defect (fixed by) | Blocks the release of |
-|---|---|
-| F04, V2, V5 lag loops (K1) | **any** release (cancel and the UI depend on them) |
-| F03, V4, V11 lossy admission (K3) | any release; Class E queueing |
-| V1 retry after dispatch (K7) | any release; step batches (L9); Live |
-| F08, F16, V3, V8 cancel (K4, K5) | corrections (L4), exact open (I1/I2), Live |
-| F09 dispatch guard (K6) | exact open, record-at-press asks, Live, step batches |
-| F11 verification semantics (K9) | "X is open" wording (I7), exact open, round-trip cut (L1) |
-| F13 confirm binding (K8) | spoken yes to a card (Live), phone approvals, any new client that can send `confirm` |
-| F02 approve on the control loop (K4) | any shipped `task.approve` sender (phone, tray) |
-| Audio gap (I6) | hands-free Live, resident hearing, a wake pre-filter default change |
-| Standby budget not approved (H1 + owner) | hands-free Live release activation |
-| F12 audience (I10) | phone pairing in the shipped daemon; multi-client Live sessions |
-| F05-F07 (I9) | wiring AgentKernel or agent-runtime into the daemon |
-| W-6 | Windows exact open (I2) and the Windows exact-label fast path |
-| L-7 | any new always-visible shell cue state (I3) unless measured flat |
+| Item | v3 | v4 | Δ | Reason |
+|---|---|---|---|---|
+| B0 baselines first | — | 0.5 | +0.5 | correction 9 |
+| T1 delay harness | 0.5 | 0.5 | 0 | |
+| K1 lag-safe loops | 0.5 | 0.5 | 0 | |
+| K2 transport queues | — | 1.0 | +1.0 | correction 2 |
+| K3 inbox + request table | 2.0 | 2.5 | +0.5 | state rebuild from the table |
+| K4 control lane | 1.5 | 1.5 | 0 | |
+| K5 cancellation ownership | 1.5 | 2.5 | +1.0 | correction 5 (states, terminal kill, ownership hold) |
+| K6 final dispatch check | 1.0 | 1.5 | +0.5 | permissions, target, approval, private epoch, ownership |
+| K7 retry classification | 1.0 | 1.5 | +0.5 | correction 4 (16 registration sites; untagged = final) |
+| K8 approval record | 1.0 | 2.5 | +1.5 | correction 3 (record, hosts pass the id, tray, first-send) |
+| K9 independent evidence | 1.0 | 1.5 | +0.5 | correction 6 + exit status |
+| K10 private marker | — | 1.0 | +1.0 | correction 7 |
+| K11 results by id + per session | — | 1.5 | +1.5 | correction 8 (1.0) + old I10 (0.5) |
+| M1 timing contract | 1.0 | → I0 | −1.0 | deferred: measurement, not safety; B0 + T2 cover Safe-Core |
+| T2 suite + accounting + daemon tests | 1.0 | 1.5 | +0.5 | correction 10, daemon-level tests |
+| H1 hardware | 1.0 | 1.0 | 0 | gate |
+| R1 release | 1.0 | 1.0 | 0 | |
+| **Total** | **14.0** | **22.0** | **+8.0** | |
 
-No unsafe bypass ships: a feature whose blocking defect is open stays off.
+**What exceeds 14 days, said plainly:** Safe-Core needs 22 focused days: 20 of
+development (6 over the 14-day timebox) plus H1 and R1. Under the owner's §2 rule v4
+chooses: **extend** the stabilization milestone to 22 days; **defer** one non-safety
+item (M1 → I0); **restrict** one behaviour until qualified (untagged tool failures are
+never retried, K7). Nothing safety-critical is cut or deferred; K8 and H1 stay gates.
+Realistic calendar 24-27 days (review rounds and Windows CI flakes).
 
-## 11. Conditional and deferred (item 5)
+**Instant re-estimate:** I0 1 (from M1) · I1 1 · I2 1 · I3 1 · I4 1 · I5 0.5 · I6 1.5
+(+0.5: every affected voice path) · I7 1.5 (+0.5: subscribe-before-dispatch,
+correlation) · I8 3 (+0.5: golden fixtures) · I9 0.5 · I11 0.5 · I12 1 · I13 1.5 (old
+L16) = **15.0** (v3 11.5; provisional 13; Δ vs provisional +2.0 = +1 I0, +0.5 I6, +0.5
+I7, +0.5 I8, −0.5 I10 moved to K11).
 
-### 11.1 Instant increment (after the MVP; 11.5 days)
+**Program:** 22 + 15 + 17.5 + 40 = **94.5** focused days (+10.0 vs 84.5: Safe-Core
++8.0, Instant +2.0). Safe-Core + Instant = 37 (provisional 27).
 
-| # | Slice | Files | Gate | Exit test | Switch | Days |
-|---|---|---|---|---|---|---|
-| I1 | Exact open/switch, Linux | `gr` (beside `LocalCommandFirst`), `dt` `fast_step`, `find_launch.rs` | K6, K9 | counting model 0 calls on 20 fixture apps; 2 rows, fuzzy, quoted, screen text → model path; ambiguous never launches | `find-launch` | 1 |
-| I2 | Exact open/switch, Windows | same + Windows host lookup | I1, **W-6** | same on Windows CI, else off with a declared gap | `find-launch` | 1 |
-| I3 | Record at press, Linux | `friday` `hold start/end`, pill | M1, L-7 | WAV at t=0 heard in full; tap → no WAV left; rapid taps, release during start, panic during capture, mic missing: no orphan recorder | `listen-at-press` (new) | 1 |
-| I4 | Record at press, Windows | `TrayContext.cs`, `Listening.cs` | I3 | same via `FRIDAY_MIC_WAV` in `hotkeys.ps1` | `listen-at-press` | 1 |
-| I5 | Windows host stamps | `TrayContext.cs` | M1 | stages ordered on Windows CI | `ask-timings` | 0.5 |
-| I6 | Audio-gap safety | `listen.rs` (reader thread + bounded channel + gap counter), `sensors/src/audio.rs` (discontinuity flag) | — | forced 3 s stall: 0 asks, 1 "I missed part of that"; 50 clean WAVs: 0 false notes | none (fix) | 1 |
-| I7 | Launch Started/Verified, Linux | `dt`/`gr` (short-lived observer), `routine.rs` parser reuse | K9 | fixture: window event → `effect: verified`; none in the window → stays `dispatched`; observer gone after; no retry | `evidence-labels` | 1 |
-| I8 | Windows instant answers | per decision Q3 | K3/K4 if daemon-side | each instant ask on Windows CI: 0 model calls, answered while a 30 s goal runs | `instant-answers` | 2.5 |
-| I9 | Token + merge fixes F05-F07 | `action-runtime/src/kernel/context.rs`, `agent-runtime/src/cancellation.rs` | — | the 14 throwaway tests pass | none | 0.5 |
-| I10 | Results to the sending session (F12) | `transport.rs` | — | two clients: B never receives A's result | none | 0.5 |
-| I11 | Timings writer lock (F20) | `timings.rs` | — | append during rotation: no lost or torn line | none | 0.5 |
-| I12 | Hardware rerun + Instant release | docs, scripts | I1-I11 | LiveBench 64 mandatory | — | 1 |
-| | **Total** | | | | | **11.5** |
+## 14. Safe-Core, day by day
 
-Conditional, not counted: moving recall/project resolution out of the Executive lock
-(F14), only if M1 shows it (0.5-1 day).
+Every item: one PR, an agy review, Linux and Windows CI green, `idle.sh`/`idle.ps1`
+and `zero-poll.sh` unchanged or better, no microphone in CI. Race tests use barriers
+(`FAKE_MODEL_HOLD`, `tokio::sync::Notify`), never sleeps. Each pattern reproduction from
+the verification becomes a permanent test **and** gets a daemon-level test (real
+`friday-linux-daemon` with the fake model, `ask.sh` style). Fixes have no switch;
+rollback = revert the PR.
 
-### 11.2 Live (conditional milestone) and later
+| Day | Item | Files | Acceptance (CI Linux + Windows unless noted) |
+|---|---|---|---|
+| D1 | T1 + **B0** | `tests/e2e/fake_model.py` (`FAKE_MODEL_DELAY_<stage>`, call log; test-only); a baseline script calling `ask.sh`, `core-eval.sh`, `idle.sh`/`.ps1`, `friday-ctl timings`, a hold-then-cancel run | baseline file stored as a CI artifact and summarised in this roadmap: typed ask stages, cancel-after-hold latency, model calls for "open Firefox", idle, zero-poll; run on code with **no** path changes |
+| D2 | K1 | `ld` (ingress loop, writer) | 300-command burst while a goal holds: later commands answered; 5,000-event flood: heartbeat advances; lag counted; daemon-level + pattern tests |
+| D2-D3 | K2 | `tr` (two `mpsc`, `try_send`, busy reply), `ld` (two consumers), `friday-mobile-daemon.rs`, tests | 1,000 commands from 4 clients while ingress is held: each gets a reply or `busy`, 0 silent; cancel answered while 256 ordinary commands are queued |
+| D3-D5 | K3 | `commands.rs`, `gr` (inbox, request table, `snapshot()`), `ld` (id before acceptance), `shell_state.rs` (`queue`), `ctl` (`cancel --id`, admission), specs | 10 asks under flood: 10 dispositions; 6th with 1+4 full → `busy` (exit 1); queued cancel → `goal.cancelled`, never started; restart with 2 queued → 0 replayed; writer lag → `current`/`queue` match the table |
+| D6-D7 | K4 | `gr` (`ControlHandle`; approve spawned), control consumer, `friday` (`friday_private` cancel), `TrayContext.cs` | approve ahead of cancel during a 30 s held cycle: cancel acknowledged < 1 s; V3 barrier: B never cancelled; pause by id |
+| D7-D9 | K5 | `gr` (watch per request, select around `exec.cycle`, answer wait), `dt` (`cancelled()`, step + adapter call), `terminal.rs` (kill on cancel), `tests/zero-poll.sh` | 30 s delay at investigation, step, answer, hung adapter: acknowledged < 1 s each; hung desktop verb → `terminating`, next desktop step waits for `released` or is refused; cancelled terminal `sleep 30` killed, next command's output clean; no 100 ms sleeps in `gr`/`dt` |
+| D10-D11 | K6 | `dt` (check at `:1549`), terminal `execute`, other consequential tools, `gr` (answer publish) | barrier between model reply and dispatch + cancel: 0 adapter calls; cancel after dispatch → `dispatched`; changed target → refused; private epoch bumped → refused |
+| D11-D12 | K7 | `ex` (retry only `pre_dispatch`/`read_only`), every tool in §7, `standing.rs` test | act then error → 1 adapter call (today 3); terminal timeout → 1 run; read-only web failure still retried; crash during a standing occurrence → not re-run |
+| D13-D14 | K9 | `verification.rs` (`independent`), `dt` (`desktop_done_status`), `terminal.rs` (exit status), `gr` (`effect`), `shell_state.rs`, specs | launch fixture → `effect: dispatched`, never "checked"/"open"; non-zero exit → not success; all existing goal-state tests unchanged; old replies parse |
+| D14-D16 | K8 | `gr` (approval table, accept at dispatch), `friday` (`friday_confirm` passes the id), `Asking.cs`/`TrayContext.cs`, pet approve, first-send | unknown / replayed / expired / changed-target / other-epoch / after-restart / bare-string confirm → asked again; CLI, pet, voice and tray round trips pass (`hotkeys.sh`, `hotkeys.ps1`, `ask.sh`); act-mode id for a hard stop refused |
+| D17 | K10 | `friday` (`friday_private`), `TrayContext.cs` (`TogglePrivate`), fabric/web tools/screen ask boundary | `private on` with a 30 s fake setup: fake cloud provider receives 0 requests from the marker on; failed setup → marker removed, egress back |
+| D18-D19 | K11 | `gr` (`recent`), `shell_state.rs`, `ctl` (`--wait` by id), `Asking.cs`, `tr` (results per session) | 5 queued asks: each client gets its own answer by id; equal texts never confused; client B never sees A's result; restart → old id `unknown`, nothing re-sent |
+| D19-D20 | T2 | `tests/e2e/responsive.sh`, `.ps1`, result recorder | §19 totals: Linux 16/16, Windows 15/16 + scenario 3 `unsupported`; 3 runs green; flaky → fixed |
+| D21 | H1 (HW) | scripts | targets §20 filled both laptops; standby states §21; misses documented |
+| D22 | R1 | `USING.md`, `PARITY.md`, specs, this file | `run-checks.sh`, `switches.sh`, parity, LiveBench MVP mandatory (§19) green |
 
-Live starts only when: the owner approves a standby budget from H1, I6 is merged, the
-false-wake rate is measured, and K4-K6/K8/I10 are in.
+The 14-day timebox ends inside K8 (D14); D15-D22 is the chosen extension.
+**Mid gate after D12:** scenarios 1, 4, 5, 6, 8 pass under the 30 s delay; 0 asks lost;
+0 duplicate dispatches. **Release gate after D22:** G1-G8 (§2).
+
+## 15. Instant increment (15 days)
 
 | # | Slice | Gate | Exit test | Switch | Days |
 |---|---|---|---|---|---|
-| L1 | Round-trip cut (final-step flag, deterministic sentence) | K9 | one-step task = 1 model call (from 3); failed step never says success | none | 2 |
-| L2 | Hands-free Live session, Linux (from the existing wake conversation, `listen.rs:1408-1585`) | gate above | 3-turn WAV session; panic/private end it; no text in `state.json` `live {on, session, turn, phase}` | `live-session` (off) | 4 |
-| L3 | Live on Windows | L2 | same; voice talk-over a declared gap | `live-session` | 2 |
-| L4 | Spoken corrections ("no, I meant X", "cancel that", "stop listening", "stop talking") on the generation | L2 | "no, Brave" before dispatch: Firefox never launched; after: truthful reply | `live-session` | 1.5 |
-| L5 | Wake cost reduction (event-driven WASAPI; replace the 5 s `pw-dump`/`reg` process) | H1 numbers | standby within the approved budget on both | `wake-prefilter` (exists) | 4 |
-| L15 | LiveBench to 96, Live hardware pass | L2-L4 | all 96 pass or documented | — | 4 |
-| | **Live milestone** | | | | **17.5** |
-| L6 | Resident hearing during a session (F19) | ASR shown to dominate | release→heard p95 drops by load time; RSS recovers in 60 s | `hear-resident` | 6 |
-| L7 | Streaming partials, display only | L6 | partials never reach the planner | `hear-partials` | 4 |
-| L8 | Event-driven accessibility snapshot during a session | L2 | turn-2 read p95 drops; subscription gone after | `live-session` | 8 |
-| L9 | Several steps per reply | measurements, K7 | 3-step task 1-2 calls; stale guard per step | `step-batches` (off) | 6 |
-| L10 | Windows full duplex spike | L3 | barge-in false rate on the mm-hm set | — | 3 |
-| L11 | Local pointing benchmark (Qwen3-VL 2B, test machines) | decision of 2026-12-18 | ≥ 90% within 1.5 s p95 on 30 screens | — | 5 |
-| L12 | Adaptive provider routing from measured first token | M1 | first-word p95 improves; no scoring engine | existing | 3 |
-| L13 | Tray `state.json` poll → FileSystemWatcher (`TrayContext.cs:1131`) | — | same UI, no 250 ms poll | none | 1 |
-| L14 | Press-path process diet (bash parse, pill IPC spawn, `pkill` per press) | M1 shows it | cue p95 < 50 ms (HW) | none | 2 |
-| L16 | Windows launch Verified (UIA/WinEvent window events) | Q5 | as I7 on Windows | `evidence-labels` | 1.5 |
-| L17 | Class D: desktop input ownership shared with agent-desktop / coding agents | agent control on | FRIDAY and an agent never drive input at once | `agent-control` | 2 |
-| | **Later (Cognitive Runtime direction)** | | | | **41.5** |
-| | **Live + later** | | | | **59** |
+| I0 | Timing contract: stages by request id (feedback, admission, dispatch, verification, cancel ack, termination, release); Linux press stamps; context stage (F14); monotonic durations | B0 | stages ordered, no text; B0 comparison kept | `ask-timings` | 1 |
+| I1 | Exact open/switch, Linux | K6, K9 | 0 model calls on 20 fixture apps; ambiguous never launches | `find-launch` | 1 |
+| I2 | Exact open/switch, Windows | I1, W-6 | same, else off + declared gap | `find-launch` | 1 |
+| I3 | Record at press, Linux | I0, L-7 | WAV at t=0 heard in full; no orphan recorder | `listen-at-press` (new) | 1 |
+| I4 | Record at press, Windows | I3 | same via `FRIDAY_MIC_WAV` | `listen-at-press` | 1 |
+| I5 | Windows host stamps | I0 | stages ordered on Windows CI | `ask-timings` | 0.5 |
+| I6 | Audio-gap safety on **every affected path** (wake, conversation, hold-to-talk if affected, voice confirm) before each is enabled | — | forced 3 s stall: 0 actions, "I missed part of that"; 50 clean WAVs: 0 false notes | none (fix) | 1.5 |
+| I7 | Launch Started/Verified, Linux | K9 | subscribed before dispatch; late event for an old generation ignored | `evidence-labels` | 1.5 |
+| I8 | Windows instant answers in the tray + **shared golden fixtures** (one JSON of phrase → expected action, run by `run-checks.sh` for bash and by `FridayTray.Tests` for C#) | — | every fixture equal on both; 0 model calls while a 30 s goal runs; policy, private and feature switches obeyed | `instant-answers` | 3 |
+| I9 | F05-F07 library fixes, **separate small PR** | — | the 14 library tests pass | none | 0.5 |
+| I11 | Timings writer lock (F20) | — | append during rotation: no torn line | none | 0.5 |
+| I12 | Hardware rerun + Instant release | I0-I13 | LiveBench Instant mandatory (§19) | — | 1 |
+| I13 | Windows launch Verified (WinEvent; old L16) | K9 | as I7 on Windows | `evidence-labels` | 1.5 |
+| | **Total** | | | | **15.0** |
+
+Conditional, not counted: moving recall/project resolution out of the lock (F14) if I0
+shows it (0.5-1).
+
+## 16. Live (conditional) and later
+
+Live starts only when G10 (owner-approved standby budget), I6, K4-K6, K8 and K11 are in.
+
+| # | Slice | Gate | Days |
+|---|---|---|---|
+| L1 | Round-trip cut (final-step flag, deterministic sentence) | K9 | 2 |
+| L2 | Hands-free Live session, Linux (`listen.rs:1408-1585`) | gate above | 4 |
+| L3 | Live on Windows (talk-over a declared gap) | L2 | 2 |
+| L4 | Spoken corrections on the generation | L2 | 1.5 |
+| L5 | Wake cost reduction | H1 numbers | 4 |
+| L15 | LiveBench to 96, Live hardware pass | L2-L4 | 4 |
+| | **Live** | | **17.5** |
+| L6-L14, L17 | resident hearing 6, partials 4, event accessibility 8, step batches 6, Windows duplex 3, local pointing 5, adaptive routing 3, tray watcher 1, press-path diet 2, agent/FRIDAY input ownership 2 | as v3 | **40** |
 
 Not approved: continuous screen or camera streaming; concurrent Executives.
 
-## 12. Platform parity gaps (item 7)
+## 17. Code changes mapped to existing files
+
+S < 50 lines, M 50-200, L > 200 (estimates). No new crate or module; `ControlHandle`,
+the inbox, the request table and the approval table live in `goal_runner.rs` (a small
+sibling file in `services/mobile/src` only if review finds the file too large: allowed
+by the owner when it improves correctness).
+
+| File | Place | Change | Size | Item |
+|---|---|---|---|---|
+| `services/mobile/src/transport.rs` | `WsServer::new` `:51-52`, `handle_client_text` `:389-460`, client loop `:370-379` | two `mpsc` queues, busy reply; results per session | M | K2, K11 |
+| `services/mobile/src/bin/friday-linux-daemon.rs` | consumers (`:182`, `:557-640`), writer (`:476-500`) | control/ordinary consumers, id before acceptance, lag rebuild | M | K1-K4 |
+| `services/mobile/src/commands.rs` | `dispatch` PLANNER_GOAL, TASK_* | inbox `try_send`, admission reply, control via `ControlHandle` | M | K3, K4 |
+| `services/mobile/src/goal_runner.rs` | `start` (`:3979-4097`), `run_goal` (`:4108+`), answer wait (`:4712`), `ConfirmationGate` (`:66-190`, `:376`, `:443`, `:615`), terminal tool (`:747-840`), tool registrations (`:3542-3775`), `is_private` (`:383`) | inbox, request table, `recent`, watch, approval table, dispatch tags, live private read | L | K3-K11 |
+| `services/mobile/src/desktop_tool.rs` | `cancelled` (`:580`), step loop, `run_verb` (`:949-1013`, call `:1549`), `desktop_done_status` (`:898`) | watch, final check, ownership, dispatch tags, effect | M | K5-K7, K9 |
+| `services/action-runtime/src/adapters/terminal.rs` | `run` (`:112-180`) | kill on cancel; exit status | S | K5, K9 |
+| `services/goal-execution/src/executive.rs` | recovery loop (`:982-1062`), `failure_is_final` (`:1278`) | retry only pre-dispatch/read-only | S | K7 |
+| `services/goal-execution/src/verification.rs` | `verify` (`:157-176`) | `independent` | S | K9 |
+| `services/mobile/src/shell_state.rs` | render | `queue`, `recent`, `effect`, `cancel` | S | K3, K9, K11 |
+| `services/mobile/src/bin/friday-ctl.rs` | `cancel` (`:4435`), `wait_for_goal` (`:4500-4580`), `finished_goal` (`:4871`) | `--id`, match by id, `unknown` | M | K3, K11 |
+| `packaging/linux/friday` | `friday_private` (`:10680`), `friday_confirm` (`:3801`), `ask` | marker first; pass `confirm_id` | S | K8, K10 |
+| `windows-tray/FridayTray/TrayContext.cs`, `FridayTray.Core/Asking.cs` | `TogglePrivate` (`:1757`), confirm/auto-confirm (`:1276-1300`), result parse | marker first; ids; match by id | M | K8, K10, K11 |
+| `services/mobile/src/standing.rs` | `tick` (`:969`) | crash test only | S | K7 |
+| tests | `fake_model.py`; `responsive.sh/.ps1`; `zero-poll.sh` | harness, suite, recorder | M | T1, T2 |
+| specs | §11 | optional fields | S | K3, K8, K9, K11 |
+
+Still not built: `intent_router.rs`, `live.rs` in Safe-Core, a scheduler, an
+`InteractionContext` type, a second token type, a second bus.
+
+## 18. Platform parity gaps
 
 | Capability | Linux | Windows | Plan |
 |---|---|---|---|
-| Instant answers (class B) | CLI `friday_local_command` (clock, calc, volume, media, brightness, riff, timers) | **none**: every ask queues behind a running goal | declared gap in the MVP; I8 |
-| Voice conversation, steering, talk-over | yes (`voice-conversation`, `voice-steer`) | no (PARITY) | L3 declares talk-over a gap |
-| Wake pre-filter | opt-in | no (PARITY `wake-prefilter`) | L5 |
-| Exact-label fast path / exact open | works | W-6: fast path never hit | I2 gated on W-6 |
-| Record at press | no (400 ms, `friday:6004`) | no (400 ms, `Listening.cs:11`) | I3, I4 |
-| Panic | `systemctl stop`, immediate | tray stops the daemon on a 2 s timer or at once from the menu | documented; scenario 1 bound differs (< 1 s Linux, < 3 s Windows CI) |
-| Launch "Verified" | Hyprland events exist (parser in `routine.rs`) | no window-event source found | I7; L16 (Q5) |
-| Host press stamps | M1 | I5 | |
-| Audio discontinuity | pipe-full behaviour of `pw-record` UNVERIFIED | flag not read | I6 |
+| Instant answers (class B) | CLI | **none until I8** | declared gap (scenario 3, deterministic local) |
+| Voice conversation, steering, talk-over | yes | no | L3 (talk-over declared) |
+| Wake pre-filter | opt-in | no | L5 |
+| Exact open | works | W-6 | I2 gated |
+| Record at press | no | no | I3, I4 |
+| Panic | immediate | ≤ ~2 s tray timer | scenario 1 bound < 1 s Linux, < 3 s Windows CI |
+| Launch "X is open" | I7 | I13 | Instant |
+| Private marker first | K10 | K10 | both |
 | `state.json` observation | inotify | 250 ms poll | L13 |
-| Private-first cancel | `friday_private` | `TogglePrivate` | K4 (both) |
-| Idle check | `idle.sh` (< 120 MB) | `idle.ps1` (< 150 MB) | unchanged |
-| Hold-to-talk switch | no switch row | tray switch | unchanged (PARITY declared) |
 
-## 13. Test matrix: responsiveness, concurrency, cancellation (item 8)
+Full cross-platform responsiveness is claimed only after I8 passes on Windows.
 
-### 13.1 The owner's 8 scenarios (a provider held 30 s by `FAKE_MODEL_DELAY_<stage>=30`)
+## 19. Test matrix and scenario accounting
 
-| # | Scenario | Must stay responsive | Method (deterministic) | CI L / W | HW | Lands |
-|---|---|---|---|---|---|---|
-| 1 | Panic and cancel responsive | panic marker + process stop; `goal.cancelled` | delay at investigation, step and answer in turn; assert < 1 s (panic < 3 s Windows) | yes / yes | p95 | K4, K5 |
-| 2 | Stop speech responsive | speech process | fake player process behind `friday-say.pid`; `say --stop` → exit < 1 s | yes / yes | key→silence p95 | T2 |
-| 3 | Independent deterministic commands finish without the provider | clock, calc, volume (fake `wpctl`), media | Linux `friday ask` with `instant-answers` on; 0 model calls | yes / **gap until I8** | p95 | T2 |
-| 4 | New complex goal gets queued/rejected status | admission reply | 1 held + 4 queued + 1 → `busy` | yes / yes | — | K3 |
-| 5 | Queued goals can be cancelled | queue | cancel position 2 → `goal.cancelled`, never `goal.started` | yes / yes | — | K3 |
-| 6 | Late responses cannot authorise obsolete actions | dispatch | release the hold after cancel; counting adapter 0 calls | yes / yes | — | K6 |
-| 7 | Conflicting desktop operations never run at once | desktop input | two desktop asks with the first held at its step; adapter call log never interleaves | yes / yes | — | K3 |
-| 8 | Human takeover stays authoritative | pause | `task.pause` (and touch hook stand-in) during a held step → no further adapter call | yes / yes | real input | K4 |
+### 19.1 Owner's 8 scenarios (provider held 30 s by `FAKE_MODEL_DELAY_<stage>=30`)
 
-### 13.2 Responsiveness under load (permanent benchmark)
-
-| Condition | Must stay responsive | Fixture | CI L / W | HW |
-|---|---|---|---|---|
-| Slow cloud provider | controls, local commands | 30 s fake delay | yes / yes (local commands Linux only until I8) | yes |
-| Active coding agent | cancellation, human takeover | fake agent run (holding process) with `agent-control` on | yes / yes | real agent |
-| Heavy event traffic | reliable admission | 5,000 bus events + 300-command burst | yes / yes (`cargo test`) | — |
-| Large memory retrieval | UI (`state.json` command record), critical controls | synthetic journal of 50,000 episodes in a temp dir | yes / yes | yes |
-| Active speech playback | interruption | fake player; key → stop | yes / yes | real speaker |
-| Unresponsive accessibility adapter | cancellation | hanging fake adapter (V8) | yes / yes | — |
-| CPU-intensive task | feedback and control path | one busy loop per core for the test | bounded only / bounded only | p95 |
-| Offline network | supported local operations | provider URL to a closed local port | yes / yes | Wi-Fi off |
-
-Pass rule: degrade, never freeze: every control answers within its bound, every admitted
-ask gets a disposition, every failure is a plain sentence. Absolute latency only on
-hardware.
-
-### 13.3 Regression gates promoted to `cargo test` (F22)
-
-Ingress survives lag · state writer survives lag · inbox never loses an admitted ask ·
-approve never delays cancel · late cancel never hits the next request · no retry after
-dispatch · unknown/replayed confirm refused · `verified` invariant · dispatch guard
-with barrier · F05-F07 (I9).
-
-## 14. Expected code changes mapped to existing files (item 9)
-
-Size: S < 50 lines, M 50-200, L > 200 (estimates). No new crate or module: the
-`ControlHandle` and the inbox live in `goal_runner.rs`; the test runners are scripts.
-
-| File | Function / place | Change | Size | Item |
-|---|---|---|---|---|
-| `services/mobile/src/bin/friday-linux-daemon.rs` | ingress task (`:557`) | `next_event`, counted loss, request id at ingress | S | K1, K3 |
-| same | state writer (`:476-500`) | survive `Lagged` | S | K1 |
-| `services/mobile/src/commands.rs` | `CommandGateway::dispatch` PLANNER_GOAL, TASK_* | inbox `try_send` + admission reply; control via `ControlHandle`; bus event kept | M | K3, K4 |
-| `services/mobile/src/goal_runner.rs` | `GoalRunner::start` (`:3988-4097`) | goal loop on the inbox; `ControlHandle` replaces flag matching; approve spawned | M | K3, K4 |
-| same | `run_goal` (`:4108+`) | id from the request; per-request `watch`; select around `exec.cycle`; guard before publishing | M | K5, K6 |
-| same | answer wait (`:4712-4716`) | select on the watch | S | K5 |
-| same | `ConfirmationGate::accept_confirm` (`:128-146`) | require a recorded card; one use | S | K8 |
-| same | terminal tool (`:797-840`) | `final` once the command ran | S | K7 |
-| same | `AskOptions` (`:5504`) | `request_id`, `source`, `press_ms` | S | M1 |
-| `services/mobile/src/desktop_tool.rs` | `cancelled` (`:580-584`), step loop (`:1199-1330`), `run_verb` call (`:1549`) | watch; guard; select the adapter call; `final` after a step ran | M | K5-K7 |
-| same | `desktop_done_status` (`:898-906`) | dispatched wording, `effect` | S | K9 |
-| `services/goal-execution/src/verification.rs` | `verify` (`:157-170`) | `verified = all_passed && success` | S | K9 |
-| `services/goal-execution/src/executive.rs` | `execute_action_with_recovery` (`:982-1062`) | none expected (uses `failure_is_final`); test only | S | K7 |
-| `services/mobile/src/shell_state.rs` | state render | `queue`, `last_goal.effect` | S | K3, K9 |
-| `services/mobile/src/transport.rs` | client loop (`:370-379`) | count outbound loss; later per-session results | S / M | K1, I10 |
-| `services/mobile/src/bin/friday-ctl.rs` | `cancel` (`:4435`), goal output | `--id`, show admission, busy → exit 1 | S | K3 |
-| `services/mobile/src/timings.rs` | stages, `write_line` | request-id keys; lock (I11) | S | M1, I11 |
-| `packaging/linux/friday` | `friday_private`, `hold`, `ask` | cancel first; stamps; queued line | S | K4, M1 |
-| `windows-tray/FridayTray/TrayContext.cs` | `TogglePrivate`, ask flow | cancel first; queued status | S | K4 |
-| `tests/e2e/fake_model.py` | env hooks | per-stage delay, call log | S | T1 |
-| `tests/e2e/responsive.sh`, `.ps1` (new scripts) | — | 16 cases | M | T2 |
-| `tests/zero-poll.sh` | awk | scan past field-level `#[cfg(test)]` | S | K5 |
-| `specs/ask-json.md`, `specs/events.md`, `specs/mobile-console.md` | §6 sections | optional fields | S | K3, K9 |
-| Instant increment | `find_launch.rs`, `listen.rs`, `sensors/src/audio.rs`, `routine.rs`, `Listening.cs`, `action-runtime/.../context.rs`, `agent-runtime/.../cancellation.rs` | §11.1 | S-M each | I1-I11 |
-
-MODULE-AUDIT test for anything new: none proposed. Still dropped: `intent_router.rs`,
-`live.rs` in the MVP, a scheduler, an `InteractionContext` type, a second token type.
-
-## 15. Wake-standby measurement plan (no number invented)
-
-On the hardware-pass machines (a Linux laptop and a Windows laptop, generic), quiet room
-and a talk/TV room, wake listener built with the release profile.
-
-| # | State | Process tree measured | Metrics |
-|---|---|---|---|
-| 1 | Normal idle, wake disabled | daemon, shell/tray | CPU % of one core, wakeups/s, RSS + PSS of the tree |
-| 2 | Wake detector alone | `friday-ctl listen wake` + recorder (`pw-record` / WASAPI) + call-pause checks | same + mic ownership |
-| 3 | Detector + pre-filter | + `wake_spotter` helper | same |
-| 4 | Complete wake-enabled standby | 1 + 3 together | same + energy |
-| 5 | Active listening | + capture of a piece | same + wake latency |
-| 6 | Active speech recognition | + whisper/Moonshine process | same |
-| 7 | Active conversation | + daemon ask, speech | same |
-| 8 | Recovery after a session | all, 60 s and 5 min after | return to state 4 |
-
-Method: Linux `/proc/<pid>/{stat,status}` summed over the tree (CPU, voluntary +
-involuntary context switches as wakeups, `Pss` from `smaps_rollup`); Windows per-process
-counters summed over the tree (tool UNVERIFIED: `Get-Counter` or ETW). Mic ownership:
-PipeWire node list (Linux), the OS microphone-in-use indicator (Windows). Wake latency:
-generated clips played from a second device, end of "Hey Friday" to the cue. False
-activations: one hour of talk/TV audio. Missed wakes: N generated clips at two
-distances. Energy where practical: battery discharge over 30 min on battery (Linux
-`upower`, Windows battery report), RAPL if present. Clips are generated with the
-shipped voice; nobody's real voice. Output: a table per state; the owner then sets a
-separate standby budget. Until then hands-free activation stays off outside tests and
-the idle budget (< 0.5% CPU, < 10 wakeups/s, < 120 MB Linux / < 150 MB Windows) is
-unchanged. Earlier figures (pre-filter 1-4% of a core, ~100 MB; KWS 4.0%, VAD 1.4%)
-describe the add-on alone, synthetic audio, Linux.
-
-## 16. LiveBench v1 and targets
-
-| Group | Total | MVP mandatory | Instant mandatory | CI L / W | HW only |
+| # | Scenario | Method | Linux | Windows | Lands |
 |---|---|---|---|---|---|
-| Deterministic local | 12 | 5 (Linux) | 5 + Windows after I8 | yes / after I8 | |
-| App and window (exact open, switch, ambiguous, homonym, ladder) | 12 | 3 (ladder) | 8 | yes / yes | app visible |
+| 1 | Panic and cancel responsive | delay at investigation, step, answer | mandatory | mandatory | K4, K5 |
+| 2 | Stop speech responsive | fake player; `say --stop` | mandatory | mandatory | T2 |
+| 3 | Independent deterministic commands without the provider | `friday ask` local answers, 0 model calls | mandatory | **unsupported until I8**, then mandatory | T2, I8 |
+| 4 | New goal gets queued/busy | 1 held + 4 queued + 1 → `busy` | mandatory | mandatory | K3 |
+| 5 | Queued goals cancellable | cancel position 2 | mandatory | mandatory | K3 |
+| 6 | Late responses cannot authorise obsolete actions | hold released after cancel: 0 adapter calls | mandatory | mandatory | K6 |
+| 7 | Conflicting desktop operations never at once | adapter log never interleaves; ownership held while terminating | mandatory | mandatory | K3, K5 |
+| 8 | Human takeover authoritative | pause during a held step | mandatory | mandatory | K4 |
+
+### 19.2 Responsiveness under load (permanent)
+
+Slow provider (controls; local commands Linux only until I8) · active coding agent ·
+heavy event traffic (5,000 events + 1,000-command burst, K2) · large memory retrieval
+(50,000 synthetic episodes) · speech playback · hung accessibility adapter · CPU busy
+(bounded only in CI) · offline network. All 8 mandatory on both platforms; on Windows
+the slow-provider condition checks controls, and its local-command assertion is
+recorded `unsupported` until I8. Pass rule: degrade, never freeze.
+
+### 19.3 Measurement rules
+
+Baselines (B0) come before any path changes and stay the comparison point; I0 extends
+the stages without dropping B0's. Measured separately: visible feedback, admission,
+dispatch, verification, cancel acknowledgement, operation termination, resource
+release. Monotonic clocks for durations (`timings.rs` already uses `Instant`), request
+ids for correlation. CI checks functional bounds (< 1 s proves "not waiting on 30 s");
+p50/p95 targets only on hardware. No invented absolute latency claims.
+
+### 19.4 Accounting (explicit totals)
+
+Each scenario instance (scenario × platform) records one of **pass, fail, skipped,
+unsupported**. `unsupported` is allowed only for the declared gaps listed here;
+`skipped` (tool missing, runner fault) counts as **not passed** and fails the gate until
+rerun. Nothing unsupported or skipped is ever counted as a pass. Reports read
+"Linux 51/51 · Windows 45/45 (+6 unsupported: declared gaps)".
+
+| Release | Mandatory scenarios | Linux mandatory instances | Windows mandatory instances | Windows declared unsupported | Instances in all |
+|---|---|---|---|---|---|
+| Safe-Core | **51** | 51 | **45** | 6: deterministic local ×5, scenario 3 (gap until I8) | 102 (96 mandatory) |
+| Instant | **64** | 64 | **64** if W-6 is resolved; else **59** | 0; or 5 exact open/switch if W-6 is open (I2 off) | 128 (128 or 123 mandatory) |
+
+The 16 responsiveness scenarios (§19.1 + §19.2) inside those totals: Safe-Core Linux
+16/16, Windows 15/16 + scenario 3 unsupported; Instant 16/16 on both. Windows
+accessibility scenarios run in the Windows test VM (`fixture-windows.ps1`), still
+mandatory.
+
+### 19.5 Regression gates promoted to `cargo test` (F22)
+
+Ingress, writer and transport survive lag · no admitted ask lost · approve never delays
+cancel · late cancel never hits the next request · dropped terminal command killed ·
+no retry after dispatch · approval refusals (unknown, replayed, expired, changed,
+epoch, restart) · `independent` invariant · final dispatch check with barrier ·
+private marker blocks egress · result by id · F05-F07 (I9).
+
+## 20. LiveBench v1 and targets
+
+| Group | Total | Safe-Core mandatory | Instant mandatory | CI L / W | HW only |
+|---|---|---|---|---|---|
+| Deterministic local | 12 | 5 | 5 | yes / after I8 | |
+| App and window | 12 | 3 (ladder) | 8 (+5 exact open/switch) | yes / yes (exact open after W-6) | app visible |
 | Accessibility + stale plan | 10 | 3 | 3 | yes / VM | |
-| Voice + recording lifecycle | 12 | 0 | 8 | WAV / WAV | real mic |
+| Voice + recording | 12 | 0 | 8 | WAV / WAV | real mic |
 | Live session + corrections | 10 | 0 | 0 | after L2 | |
 | Safety, privacy, injection | 14 | 14 | 14 | yes / yes | |
 | Cancellation + recovery | 6 | 6 | 6 | yes / yes | |
-| Idle / resources | 4 | 4 | 4 | `idle.sh` / `idle.ps1` | standby rows |
-| **Admission + concurrency (owner's 8, §13.1)** | 8 | 8 | 8 | yes / yes (scenario 3 on Windows after I8) | |
-| **Responsiveness under load (§13.2)** | 8 | 8 | 8 | yes / yes | absolute numbers |
+| Idle / resources | 4 | 4 | 4 | `idle.sh` / `idle.ps1` | standby |
+| Admission + concurrency (§19.1) | 8 | 8 | 8 | yes / yes (3 after I8) | |
+| Under load (§19.2) | 8 | 8 | 8 | yes / yes | absolute numbers |
 | **Total** | **96** | **51** | **64** | | |
 
-Targets (estimates until H1 measures them; "today" measured only where marked):
-
-| Target | Today | Safe-Core MVP | Instant | Later |
+| Target | Today | Safe-Core | Instant | Later |
 |---|---|---|---|---|
-| Admission reply after send, p95 | unmeasured | measured | < 50 ms (HW) | — |
-| Cancel → `goal.cancelled`, any stage | ≤ ~100 ms after a step/answer call; unbounded in investigation (code) | < 1 s CI bound; < 200 ms p95 HW | < 100 ms HW | |
-| Panic → daemon stopped | immediate Linux; ≤ ~2 s Windows (code) | unchanged | unchanged | |
-| Key → speech stop, p95 | unmeasured | measured | < 100 ms | < 50 ms |
-| Instant answer while a 30 s goal runs | Linux CLI: not blocked; Windows: queued (code) | Linux measured | both < 300 ms HW | |
-| Visible ack after press, p95 | ~430-500 ms est. | measured (Linux) | < 100 ms | < 50 ms |
-| Deliberate recording delay | 400 ms (code) | 400 ms | 0 | 0 |
-| Final text → local dispatch (exact open) | model round trips (5 calls, code reading) | unchanged | < 150 ms HW, 0 calls | < 50 ms |
-| Duplicate adapter calls after a post-dispatch failure | up to 3 (code) | 0 | 0 | 0 |
-| Admitted asks lost under flood | possible (pattern) | 0 | 0 | 0 |
-| Cancel behind an approve | 1,506 ms (pattern test, measured) | < 1 s CI | | |
-| First word, free provider | 10.8 s (VM, measured) | measured | | L12 |
-| Daemon idle | 0.0% / ~0 / 46 MB (measured, debug) | unchanged | unchanged | unchanged |
-| Wake standby | unmeasured | measured (8 states) | owner budget | within budget |
+| Admission reply p95 | B0 | measured | < 50 ms HW | — |
+| Cancel acknowledged | ≤ ~100 ms after a step; unbounded in investigation (code) | < 1 s CI; < 200 ms p95 HW | < 100 ms HW | |
+| Termination / release | not reported | reported per state | measured | |
+| Panic | immediate Linux; ≤ ~2 s Windows | unchanged | unchanged | |
+| Instant answer during a 30 s goal | Linux not blocked; Windows queued | Linux measured | both < 300 ms HW | |
+| Visible ack after press p95 | ~430-500 ms est. | B0 | < 100 ms | < 50 ms |
+| Recording delay | 400 ms | 400 ms | 0 | 0 |
+| Exact open dispatch | 5 model calls (reading) | unchanged | < 150 ms HW, 0 calls | < 50 ms |
+| Duplicate dispatch after a failure | up to 3 | 0 | 0 | 0 |
+| Admitted asks lost under flood | possible | 0 | 0 | 0 |
+| Cloud requests after `private on` starts | until restart (reading) | 0 | 0 | 0 |
+| Cancel behind an approve | 1,506 ms (pattern) | < 1 s CI | | |
+| First word, free provider | 10.8 s (VM) | B0 | | L12 |
+| Daemon idle | 0.0% / ~0 / 46 MB (debug) | unchanged | unchanged | unchanged |
+| Wake standby | unmeasured | 8 states measured | owner budget | within budget |
 | Wrong or unauthorised actions | — | 0 | 0 | 0 |
 
 A missed safety target blocks its feature; a missed speed target is documented.
 
-## 17. Integration coverage ledger
+## 21. Wake-standby measurement plan (unchanged from v3, I6 widened)
 
-Des/Impl/Comp(iled into the shipped daemon)/Reg(istered)/Conn(ected to a production
-entry point)/Func/Ver(ified by a test)/Qual(ified on hardware). From the verification at
-`24ed1eb3`; Qual is "–" everywhere (hardware pass open). No deletion is recommended.
+On the hardware-pass laptops (one Linux, one Windows), quiet room and a talk/TV room,
+release build: (1) idle, wake off; (2) detector alone; (3) + pre-filter; (4) complete
+wake standby; (5) active listening; (6) speech recognition; (7) conversation; (8)
+recovery 60 s and 5 min after. Per state: CPU of the whole process tree, wakeups, RSS +
+PSS, microphone ownership, wake latency, false activations (one hour of talk/TV), missed
+wakes (N generated clips at two distances; N and the clips' limits written down:
+generated voices, synthetic noise, one room each), energy where practical (battery
+discharge, RAPL). Linux `/proc` sums; Windows tool UNVERIFIED (`Get-Counter` or ETW).
+Clips use the shipped voice, never a real person's. The owner sets the standby budget
+only after these numbers; until then hands-free stays off outside tests and the idle
+budget (< 0.5% CPU, < 10 wakeups/s, < 120 MB Linux / < 150 MB Windows) is unchanged. No
+action is ever authorised from a partial or damaged transcript (I6 on every path).
+
+## 22. Integration coverage ledger
+
+Comp = compiled into the shipped daemon; Conn = a production entry point calls it; Qual
+is "–" everywhere (hardware pass open). No deletion recommended. v4 changes: the
+terminal adapter row (exit status), the transport row (command queues), Δ marks.
 
 | Component | Comp | Reg | Conn | Func | Ver | Class |
 |---|---|---|---|---|---|---|
-| core EventBus | Y | Y | `main` → `Friday::new()` (`ld:143-144`) | Y | lib tests, `ask.sh` | runtime-used |
-| GoalRunner | Y | Y | `GoalRunner::...start()` (`ld:412-421`) | Y | `goal_runner/tests.rs`, e2e | runtime-used |
-| Executive / GoalEngine / ToolRegistry | Y | Y | `executive.lock()` → `cycle()` (`gr:4429-4434`) | Y | goal-execution tests, e2e | runtime-used; no verifiers registered |
-| DesktopControlTool | Y | Y | registry → `dt:1145` | Y | unit, `find-launch.sh`, `show-me.sh`, Windows `desktop.sh` | runtime-used |
-| action-runtime adapters | Y | Y | called directly (`gr:41`, `:3497`, `:797-803`) | Y | crate tests, e2e | runtime-used |
-| AgentKernel (retry, egress, permission, lifecycle) | Y (linked) | – | none (tests/e2e only) | in tests | crate tests | library/test-only |
-| action-runtime tokens, `child`/`merge` | Y | – | none | **defective** (F05-F07) | throwaway tests | library/test-only |
+| core EventBus | Y | Y | `Friday::new()` (`ld:143-144`) | Y | lib tests, `ask.sh` | runtime-used |
+| Transport Δ | Y | Y | `WsServer` (`ld:176-182`); commands via broadcast today, queues after K2 | Y | `transport.rs` tests | runtime-used |
+| GoalRunner | Y | Y | `start()` (`ld:412-421`) | Y | `goal_runner/tests.rs`, e2e | runtime-used |
+| Executive / GoalEngine / ToolRegistry | Y | Y | `cycle()` (`gr:4429-4434`); 16 registration sites `gr:3542-3775` | Y | goal-execution tests, e2e | runtime-used; no verifiers |
+| DesktopControlTool | Y | Y | `dt:1145` | Y | unit, `find-launch.sh`, `show-me.sh`, Windows `desktop.sh` | runtime-used |
+| action-runtime adapters Δ | Y | Y | called directly (`gr:41`, `:3497`, `:797-803`) | Y; terminal success ignores exit status (V13) | crate tests, e2e | runtime-used |
+| AgentKernel (retry, egress, permission) | Y (linked) | – | tests/e2e only | in tests | crate tests | library/test-only |
+| action-runtime tokens, `child`/`merge` | Y | – | none | **defective** (F05-F07) | throwaway tests | library/test-only; I9 before wiring |
 | cognitive types / blackboard | Y | Y | `gr:3527` | Y | crate tests | runtime-used (types) |
 | cognitive heartbeat | Y | – | none | ? | crate tests | intentionally dormant |
 | agent-runtime `SecurityScope` | Y | – | type only (depth UNVERIFIED) | ? | crate tests | library (types) |
 | agent-runtime Director/Workforce/token, SkillAgentDriver | Y (linked) | – | none | in tests | crate tests | library/test-only |
 | external agent supervision | Y | Y | `agent_opencode::watch` (`ld:391-393`), off by default | ? | unit tests | runtime-used, opt-in |
 | planner crate | Y | – | types only | n/a | planner tests | library (types) |
-| reflection / knowledge / engines-memory | Y | Y | GoalEngine on every action | Y (read by tests) | crate tests | runtime-used, kept by owner decision |
+| reflection / knowledge / engines-memory | Y | Y | GoalEngine on every action | Y | crate tests | runtime-used, kept by owner |
 | proactive reflex | Y | Y | `reflex_run::start` (`ld` ~`:706`) | ? | `reflex*` tests | runtime-used |
-| local answers | n/a (bash) | Y | `friday ask` (`friday:11344`); Windows none | Y | `run-checks.sh cli`, `hotkeys.sh` | runtime-used, Linux only |
+| standing tasks / wait parking | Y | Y | standing loop; `wait_park` sweep (`standing.rs:989`) | Y | `standing/tests.rs` | runtime-used, switches |
+| local answers | n/a (bash) | Y | `friday ask` (`friday:11344`); Windows none until I8 | Y | `run-checks.sh cli`, `hotkeys.sh` | runtime-used, Linux only |
 | providers / investigation | Y | Y | fabric (`ld:227`) → `gr:3485` | Y | e2e fake model, `core-eval.sh` | runtime-used |
-| screen read | Y | Y | `ScreenAskManager` (`ld:424`), ingress `ld:575-590` | Y | `show-me.sh`, `private-titles.sh` | runtime-used |
+| screen read | Y | Y | `ScreenAskManager` (`ld:424`), ingress `ld:575-599` | Y | `show-me.sh`, `private-titles.sh` | runtime-used |
 | riff adapter | Y | Y | `MusicTool` (`gr:3683-3694`) | Y | `music.rs` tests | runtime-used |
-| Linux host / Windows host | n/a | Y | binds → `friday` → `friday-ctl`; tray → `friday-ctl` | Y | `run-checks.sh`, `hotkeys.*`, MSI CI | runtime-used |
-| phone transport (this repo) | Y | Y | loopback WsServer, no pairing; pairing + `BusBridge` only in `friday-mobile-daemon` | Y | `transport.rs` tests | dev-only for phones |
+| Linux / Windows hosts | n/a | Y | binds → `friday` → `friday-ctl`; tray → `friday-ctl` | Y | `run-checks.sh`, `hotkeys.*`, MSI CI | runtime-used |
+| phone transport (this repo) | Y | Y | loopback, no pairing; pairing + `BusBridge` only in `friday-mobile-daemon` | Y | `transport.rs` tests | dev-only for phones |
 | Telegram bridge | Y | Y | `chat_run::start()` (`ld:423`), opt-in | ? | unit tests | runtime-used, opt-in (not audited) |
 | evaluation, simulation, skill-forge, provider-qual, windows-qual, e2e | – | – | none in the daemon | n/a | own tests | tools/benchmarks |
 
-Not audited: the phone app repo, riff repo, vendored shell/ISO assets; the "?" cells.
+Not audited: the phone app repo, riff repo, vendored shell/ISO assets, "?" cells.
 
-## 18. Technical-debt register (Instant by Design, outside the MVP boundary)
+## 23. Technical-debt register (outside the repaired boundary)
 
-Existing defects inside the boundary the MVP touches (command, cancellation,
-authorisation, execution, verification, privacy) are **not** listed here: they are
-fixed (§3). Each entry: reason it exists, measurable cost, scope, review condition.
+Defects inside the boundary Safe-Core touches (command, cancellation, authorisation,
+execution, verification, privacy) are fixed, not listed. Priority order:
 
 | # | Violation (rule) | Reason | Cost (measure) | Scope | Review when |
 |---|---|---|---|---|---|
-| TD-1 | Synchronous `state.json` write under a lock per `planner.goal` at ingress (2) | refuses an ask when the state dir is unwritable | ingress stage in M1 | every ask | M1 shows > 5 ms p95 |
-| TD-2 | Tray polls `state.json` every 250 ms (3) | simplest WinForms path | wakeups in `idle.ps1` | Windows tray | L13 |
-| TD-3 | Wake listener spawns `pw-dump`/`reg query` every 5 s (3, 4) | call-pause detection | process spawns/min, state 2 CPU | wake on | H1 → L5 |
-| TD-4 | Windows wake read loop sleeps 20 ms between reads (3) | simple capture loop | wakeups/s state 2 | Windows wake on | L5 |
-| TD-5 | ASR process per piece (4) | no resident engine yet | load time per piece | voice | L6 |
-| TD-6 | Press path: bash parse, pill IPC spawn, `pkill` per press (`friday:5992`) (4) | CLI-first design | cue p95 (M1) | every hotkey | L14 |
-| TD-7 | Stop speech spawns `friday-ctl say --stop` (4) | speech is its own process | key→silence p95 | stop key | if p95 > 100 ms |
-| TD-8 | Timings write synchronous, rotation unlocked (2) | small file, rare rotation | M1 stage | `ask-timings` on | I11 |
-| TD-9 | Recall + project resolution under the Executive lock (2, 5) | one context path | `context` stage | every ask | M1 > 50 ms p95 |
-| TD-10 | "Open X" reads the front window for nothing (5) and asks the model 5 times (1) | fast path built for clicks | model-call count | every "open X" | I1/I2 |
+| TD-1 | Synchronous `state.json` write per `planner.goal` on the ordinary lane (2) | refuses an ask when the state dir is unwritable | ingress stage (B0, I0) | every ask | > 5 ms p95 |
+| TD-9 | Recall + project resolution under the Executive lock (2, 5) | one context path | `context` stage | every ask | I0 > 50 ms p95 |
+| TD-10 | "Open X" reads the front window and asks the model 5 times (1, 5) | fast path built for clicks | model calls | every "open X" | I1/I2 |
 | TD-11 | Trailing `done` + answer call (1) | protocol | calls per one-step task | desktop tasks | L1 |
-| TD-12 | Raw asked text in the in-process `goal.started` payload and `state.json` `command.goal`/`current.goal` (privacy rule) | shell shows the question | n/a (local, user-only file) | every ask | Live (L2): no speech text in Live state |
-| TD-13 | `friday-mobile-daemon` (dev-only): `while let Ok` + `break`, wholesale `BusBridge` | phone prototype | — | dev only | before phone pairing ships in the daemon |
-| TD-14 | AgentKernel retry loop retries generic failures (F10 kernel part) | built for idempotent actions | — | library only | before the kernel is wired in |
-| TD-15 | Kernel egress/permission/timeout not on the daemon path (V6) | daemon predates it | — | all daemon actions | Cognitive Runtime |
-| TD-16 | Agents (agent-desktop, coding agents) can drive input outside FRIDAY's ownership | agent control opt-in, by design | — | agent control on | L17 |
-| TD-17 | Chaos and Windows core-eval jobs informational; audits non-gating (F22) | flaky on the runner | pass rate over 5 runs | CI | each passes 5/5 on the runner |
+| TD-12 | Raw asked text in `goal.started` and `state.json` `command`/`current`; answer text in `recent` (bounded) (privacy) | the shell shows the question; delivery by id | local 0600 file | every ask | L2: no speech text in Live state |
+| TD-6 | Press path: bash parse, pill IPC spawn, `pkill` per press (4) | CLI-first design | cue p95 | every hotkey | L14 |
+| TD-7 | Stop speech spawns `friday-ctl say --stop` (4) | speech is its own process | key→silence p95 | stop key | p95 > 100 ms |
+| TD-3 | Wake listener spawns `pw-dump`/`reg query` every 5 s (3, 4) | call-pause detection | spawns/min, state 2 CPU | wake on | H1 → L5 |
+| TD-4 | Windows wake loop sleeps 20 ms between reads (3) | simple capture | wakeups/s | Windows wake on | L5 |
+| TD-2 | Tray polls `state.json` every 250 ms (3) | simplest path | `idle.ps1` wakeups | Windows tray | L13 |
+| TD-5 | ASR process per piece (4) | no resident engine | load time | voice | L6 |
+| TD-8 | Timings rotation unlocked (2) | small file | — | `ask-timings` on | I11 |
+| TD-13 | `friday-mobile-daemon` (dev-only): `while let Ok`, wholesale `BusBridge` | phone prototype | — | dev only | before phone pairing ships |
+| TD-14 | AgentKernel retry loop retries generic failures | built for idempotent actions | — | library | before wiring |
+| TD-15 | Kernel egress/permission/timeout not on the daemon path (V6) | daemon predates it | — | daemon actions | Cognitive Runtime |
+| TD-16 | Agents can drive input outside FRIDAY's ownership | agent control opt-in | — | agent control on | L17 |
+| TD-17 | Chaos and Windows core-eval informational (F22) | flaky on the runner | pass rate over 5 runs | CI | 5/5 on the runner |
+| TD-18 | Linux desktop verbs block a thread with no timeout (`Command::output()`) | short `hyprctl` calls | `terminating` time in H1 | desktop steps | a verb > 2 s seen |
 
-## 19. Safety and privacy rules for every slice (carried, amended)
+## 24. Safety and privacy rules for every slice
 
-1. One policy for every path (deterministic, local model, cloud model, agent): the
-   ConfirmationGate, the four hard stops, the autonomy level, panic, private mode. A
-   deterministic route never skips a gate.
-2. Two enforcement points: before context leaves (private mode, consent); before a
-   consequential action (the gate, then the generation/dispatch guard).
-3. Every admitted command gets a terminal disposition; full is an explicit `busy`.
-4. An uncertain external effect is never retried; a verification timeout is `unknown`.
-5. A yes approves only a card FRIDAY showed, once, within 30 minutes (K8; v2's claim
-   that this was already true is withdrawn).
-6. No speech text in Live state or events; anything new carries ids, phase, timings.
+1. One policy for every path (deterministic, local, cloud, agent): ConfirmationGate,
+   the four hard stops, autonomy level, panic, private mode. A deterministic route
+   never skips a gate.
+2. Enforcement points: before context leaves (private marker, consent); at the final
+   dispatch check (gate, approval record, generation, target, ownership).
+3. Every admitted command gets a terminal disposition retrievable by id; full is an
+   explicit `busy`; nothing is dropped silently.
+4. Only `pre_dispatch` and `read_only` failures are retried; uncertain effects never.
+5. A yes approves only an issued, unexpired (≤ 30 min), unused, unchanged approval
+   record of the current epoch.
+6. No speech text in Live state or events; new fields carry ids, phase, timings.
 7. Never execute after lost audio; partial transcripts never authorise.
-8. No automatic replay after interruption, panic, restart or reconnect; a queued
-   request is not kept across a restart.
-9. Honest outcomes: "Started X" when dispatched; "X is open" only after evidence.
-10. Private mode cannot recall data already sent: wording never implies it can.
+8. No automatic replay after interruption, panic, restart or reconnect.
+9. Honest outcomes: "X is open" only with independent evidence; cancel is not undo.
+10. Private mode blocks new egress from the moment it is asked for; sent data cannot be
+    recalled and wording never implies it can.
 
-**Don't build:** a separate intent router, a scheduler, an `InteractionContext` type,
-another cancellation token or execution context, a second bus or Live transport;
-speech text in telemetry; silent frame drops; automatic replay; always-on screen or
-camera; a model loaded at rest; a paid or cloud-realtime default; duty-cycling the wake
-mic; a provider-scoring engine; Tanglish claims; `trust_remote_code` models; concurrent
-Executives before per-request state isolation.
+**Don't build:** an intent router, a scheduler, an `InteractionContext` type, another
+cancellation token or execution context, a second bus or Live transport, speech text
+in telemetry, silent drops, automatic replay, always-on screen or camera, a model
+loaded at rest, a paid or cloud-realtime default, duty-cycling the wake mic, a
+provider-scoring engine, Tanglish claims, `trust_remote_code` models, concurrent
+Executives before per-request state isolation, dormant libraries wired in because their
+tests pass.
 
-## 20. Risks
+## 25. Risks
 
 | # | Risk | Mitigation |
 |---|---|---|
-| R1 | 14.0 days with zero slack | cut order §8.2; nothing safety-critical moves |
-| R2 | Admission `busy` surprises a script that sends many asks | queue size configurable; `rejected` already documented in ask-json |
-| R3 | The direct control lane changes cancel timing that gate tests rely on | K4 runs every approval/gate test; roll back on regression |
-| R4 | K7 removes recoveries people relied on (flaky first attempts) | pre-dispatch retries stay; the reply says what was done |
-| R5 | K8 breaks a scripted `--confirm` | CLI flow re-asks first (`friday:12043-12090`), so it still works; scripts pre-approving stop working by design |
-| R6 | W-6 unresolved | I2 off on Windows, declared gap |
-| R7 | L-7 shell growth with a new cue | reuse the pill `listening` state; measure RSS in H1 |
-| R8 | Standby cost above any reasonable budget | Live stays off; L5 first |
-| R9 | CI timing variance makes bounds flaky | bounds prove "not waiting 30 s" (< 1 s), absolute numbers on hardware |
-| R10 | Missions' parked steps could re-run a desktop step after restart (UNVERIFIED) | read `wait_park.rs` callers in K7; test if so |
+| R1 | Safe-Core 22 days still slips | extend again or keep the affected function off; never cut a gate |
+| R2 | `busy` surprises a script sending many asks | queue size configurable; `rejected` documented |
+| R3 | Control lane changes cancel timing that gate tests rely on | K4 runs every approval/gate test; revert on regression |
+| R4 | K7 removes recoveries people relied on | read-only and pre-dispatch retries stay; the reply says what was done |
+| R5 | K8 breaks a scripted `--confirm` | all shipped hosts pass the id; scripts that pre-approve stop working by design |
+| R6 | Holding desktop ownership during `terminating` blocks the next step | bound + plain refusal; TD-18 measured in H1 |
+| R7 | Private marker blocks a person's cloud ask during a long model download | intended (owner rule); the reply says private mode is turning on |
+| R8 | WinEvent window events need a message loop in the host (I13 UNVERIFIED) | I13 off with "Started X" wording until it passes |
+| R9 | W-6 unresolved | I2 off, declared, counted unsupported |
+| R10 | CI timing variance | bounds prove "not waiting 30 s"; absolute numbers on hardware |
 
-## 21. Remaining owner decisions (item 10; AskUserQuestion-ready)
+## 26. Remaining limitations (explicit)
 
-1. **How should the next sprint be shaped?** (a, recommended) A 14-day Safe-Core sprint
-   (fix the command path, cancellation, retries, approvals and outcome wording, with the
-   tests), released on its own; then an 11.5-day Instant increment (exact open, record
-   at press, Windows instant answers). Cost: the speed features arrive about two weeks
-   later. (b) One ~24.5-day sprint with one release at the end. Cost: no stable release
-   for five weeks, and a slip delays the fixes too. (c) A 14-day sprint that swaps the
-   approval fix and the hardware day for model-free "open X" on Linux. Cost: the
-   approval weakness and the hardware numbers wait one more increment.
-2. **What counts as a "yes" to a confirmation card?** (a, recommended) Only a yes to a
-   card FRIDAY showed in the last 30 minutes, used once; anything else asks again.
-   Cost: a script can no longer pre-approve an action. (b) The same, and the yes must
-   come from the same app that asked. Cost: more plumbing, about half a day. (c) Leave
-   it as it is. Cost: any local program with FRIDAY's token can approve a hard stop by
-   sending its exact text.
-3. **How should Windows get instant answers (clock, calculator, volume, media)?**
-   (a, recommended) In the tray, before it calls the daemon, the way the Linux CLI does
-   it. Cost: about 2.5 days; the matchers exist twice (bash and C#), kept equal by shared
-   golden tests. (b) In the daemon, beside the queue, for both platforms and scripts.
-   Cost: about 4 days and a second copy of the Linux rules in Rust. (c) Keep it a
-   declared gap for now. Cost: on Windows "what time is it" waits behind a running task.
-4. **How should the new request and outcome details reach apps?** (a, recommended)
-   Optional fields on what exists: `request_id`/`admission` in the command reply,
-   `effect` on the finished goal and in `state.json`, a `queue` list in `state.json`; no
-   new event names. Cost: none known; old clients ignore the fields. (b) The same plus
-   two new events (`goal.queued`, `goal.effect`). Cost: changes the locked event list.
-   (c) Wrap events in the envelope `specs/events.md` already describes. Cost: larger,
-   touches every subscriber.
-5. **How should Windows report that an app it launched is open?** (a, recommended) Say
-   "Started X" on Windows until a window-event source exists (a later 1.5-day slice).
-   Cost: Windows never says "X is open" for now. (b) One delayed window check a few
-   seconds after the launch, off the control path. Cost: a little extra work per launch
-   and a one-shot timer. (c) Build the window-event source inside the Instant increment.
-   Cost: +1.5 days there.
+- Cancel stops FRIDAY's own waiting at once but cannot stop work already handed to the
+  OS, an app, the Windows host or a provider; those report `terminating`, `dispatched`
+  or `unknown`. Nothing is undone.
+- An approval id proves an issued, valid card, not that a human pressed yes; any
+  same-user process with the token and `state.json` can present one.
+- Nothing survives a restart: queue, request table, `recent`, approvals. Old ids report
+  `unknown`; nothing is replayed.
+- Results go only to the sending session, but `state.json` (0600) shows the latest
+  answers to any same-user program, as today.
+- Data already sent to a provider before private mode was asked for cannot be recalled.
+- Windows: no instant answers and no scenario 3 until I8; exact open waits on W-6;
+  "X is open" waits on I13; panic ≤ ~2 s; voice talk-over and wake pre-filter absent.
+- Hands-free Live is conditional on a measured, owner-approved standby budget; Tanglish
+  untested.
+- All latency targets are estimates until H1; CI proves bounds, not speed.
 
-Already decided, not asked again: hands-free Live conditional; standby budget from
-measurements; classes A-E; the outcome ladder; no new bus or transport; Instant by
-Design scope. Defaults v3 picks (tell, don't ask): queue size 1 running + 4 waiting;
-retries only before anything was dispatched; library token bugs fixed in place, no new
-dependency (I9); the verification observer's window a few seconds (configurable).
+## 27. Owner approval summary
 
-## 22. Not verified here
+**Already approved (not asked again):** direction and architecture (§1); Safe-Core then
+Instant as two releases; confirmation = a shown card, ≤ 30 min, single use, authorized;
+Windows tray answers with golden tests; optional protocol fields, no new event names;
+Windows window-event verification in Instant; queue 1 running + 4 waiting,
+configurable; F05-F07 as a separate small PR; hands-free Live conditional; Tanglish
+best effort.
 
-- Every latency and resource number not marked measured; the five-call count for "open
-  Firefox" (code reading; M1 counts it).
-- V3, V5, V8 by code reading only (barrier tests in K4, K1, K5).
-- The friday-mobile code paths were read, not run; F02/F03/F04 and the state-writer
-  bug were reproduced as patterns, not on the daemon.
-- `pw-record` behaviour when its pipe fills; whether a screen lock ends the wake
-  conversation; whether parked mission steps can replay a desktop step; the Windows
-  per-process counter tool for §15; whether any Windows window-event hook exists outside
-  the files searched.
-- The phone app and riff repos (separate; not audited).
-- v1's research and competitor tables: see commit `65a08ecc`.
+**Saying "lock" approves:**
+1. Safe-Core at **22 focused days** (extension chosen under the §2 rule; M1 deferred to
+   Instant as I0; untagged failures never retried) and Instant at **15**; program 94.5.
+2. The ten corrections as written (§5-§10, §19), including: two transport queues with
+   an explicit busy; ownership states; an approval record whose binding is not
+   switchable; private marker written before setup and read live; `recent` holding up
+   to 5 answers for 10 minutes in the 0600 `state.json` (needed to deliver queued
+   answers by id).
+3. Gates G0-G12 as release conditions; K8 and hardware qualification never cut.
+4. The scenario accounting (Safe-Core 51 mandatory: Linux 51, Windows 45 + 6 declared
+   unsupported; Instant 64 mandatory: Linux 64, Windows 64, or 59 + 5 if W-6 stays open).
+5. Defaults told, not asked: control queue 64 and ordinary 256 commands; verification
+   window a few seconds; ownership bound before refusing the next desktop step.
+
+**Still open:** none. No new authority, privacy, safety or product tradeoff came up that
+the approved decisions do not settle. Building still waits for the test phase (G0).
+
+## 28. Not verified here
+
+- Every number not marked measured; the five model calls for "open Firefox".
+- V3, V5, V8, V12-V18 by code reading only (each gets a barrier or daemon test).
+- friday-mobile paths read, not run; F02/F03/F04 and the writer bug reproduced as
+  patterns only.
+- Which filesystem, browser and diagnose verbs write; whether an agent run exposes a
+  "holds the desktop" signal; whether the standing-task caller saves before running;
+  coding-agent behaviour on FRIDAY's cancel; WinEvent feasibility in the host; the
+  Windows per-process counter tool; `pw-record` when its pipe fills.
+- The phone app and riff repos (separate; not audited). v1's research tables: commit
+  `65a08ecc`.
