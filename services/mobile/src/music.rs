@@ -45,6 +45,16 @@ pub fn riff_adapter(runner_private: Arc<AtomicBool>) -> RiffAdapter {
     })
 }
 
+/// The state folder, or, with none to be found, a folder that is not there and
+/// `true`: private mode and panic can't be read, so everything is treated as
+/// closed (nothing online), never as the folder the program was started in.
+pub fn state_dir_or_closed(found: Option<std::path::PathBuf>) -> (std::path::PathBuf, bool) {
+    match found {
+        Some(dir) => (dir, false),
+        None => (std::path::PathBuf::new(), true),
+    }
+}
+
 /// Said when FRIDAY can't tell whether private mode or panic is on.
 const NO_STATE_FOLDER: &str =
     "FRIDAY can't find its state folder, so it didn't search for music online; nothing leaves this computer.";
@@ -366,17 +376,17 @@ impl Tool for MusicTool {
         let parsed = parse(goal);
         let mut said_why = None;
         if let Some(cmd) = &parsed {
-            let (state_dir, config_dir) = match &self.dirs {
-                Some((s, c)) => (s.clone(), c.clone()),
-                None => (
-                    crate::desktop_tool::audit_dir().unwrap_or_default(),
-                    crate::features::config_dir(),
-                ),
+            let (state_dir, config_dir, closed) = match &self.dirs {
+                Some((s, c)) => (s.clone(), c.clone(), false),
+                None => {
+                    let (s, closed) = state_dir_or_closed(crate::desktop_tool::audit_dir());
+                    (s, crate::features::config_dir(), closed)
+                }
             };
             let env = Env {
                 state_dir: &state_dir,
                 config_dir: &config_dir,
-                runner_private: self.private.load(std::sync::atomic::Ordering::SeqCst),
+                runner_private: closed || self.private.load(std::sync::atomic::Ordering::SeqCst),
                 now: chrono::Utc::now().timestamp(),
             };
             match run(self.adapter.as_ref(), &env, cmd).await {
@@ -1009,5 +1019,33 @@ mod tests {
         assert_eq!(r.metadata["final"], true, "the Executive does not retry it");
         let stopped = gate.lock().unwrap().stopped.clone();
         assert!(stopped.is_some_and(|s| s.starts_with("riff isn't running")));
+    }
+
+    #[test]
+    fn no_state_folder_counts_as_closed_not_as_the_current_folder() {
+        assert_eq!(
+            state_dir_or_closed(Some("/s".into())),
+            (std::path::PathBuf::from("/s"), false)
+        );
+        assert_eq!(state_dir_or_closed(None), (std::path::PathBuf::new(), true));
+    }
+
+    #[tokio::test]
+    async fn closed_means_nothing_online_and_riff_kept_local() {
+        // What the tool does with `closed`: the same as private mode.
+        let (state, cfg) = (scratch(), scratch());
+        let riff = scratch();
+        let seen = fake(&riff, vec![local_now(), ok(json!({}))]);
+        let a = adapter(&riff);
+        let e = env(&state, &cfg, true);
+        assert!(matches!(
+            run(&a, &e, &Cmd::Play("anything".into())).await,
+            Outcome::Failed(_)
+        ));
+        assert!(matches!(
+            run(&a, &e, &Cmd::VolumeLevel(0.5)).await,
+            Outcome::Said(_)
+        ));
+        assert_eq!(cmds(&seen), ["now-playing", "volume"]);
     }
 }

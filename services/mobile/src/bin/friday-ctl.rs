@@ -1794,12 +1794,13 @@ async fn riff_keep_local() {
 /// isn't running or the switch is off, so the caller goes on as before.
 async fn riff(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::music::{self, Cmd, Env, Outcome};
-    let state_dir = friday_mobile::desktop_tool::audit_dir().unwrap_or_default();
+    let (state_dir, closed) = music::state_dir_or_closed(friday_mobile::desktop_tool::audit_dir());
     let config_dir = friday_mobile::features::config_dir();
     let env = Env {
         state_dir: &state_dir,
         config_dir: &config_dir,
-        runner_private: false,
+        // No state folder: private mode and panic can't be read, so closed.
+        runner_private: closed,
         now: chrono::Utc::now().timestamp(),
     };
     let adapter = music::riff_adapter(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
