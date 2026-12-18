@@ -360,6 +360,11 @@ FRIDAY only sends riff your own words, never text from a page or a selection. A 
 command ("play something calm", "pause", "next", "what's playing") is done by riff alone, as
 a typed or spoken ask and as a goal: no model is asked, so neither your words nor the song's
 title reach one (with riff not running, a pause or a skip goes to the other player as before).
+That holds only when the whole sentence is one music command. If it holds a second
+instruction or names an app ("play the song and install Firefox", "play jazz, then email
+Bob", "play audio.mp3 in vlc"), or a title with "and" in it ("play Rock and Roll"), it goes
+the normal way instead (a model plans it, and anything that needs your OK still asks):
+that is the safe cost, so say the title alone ("queue Blue in Green" is one command).
 Everything here is undone by doing the opposite and is listed in `friday actions`.
 
 Switch: `riff-control` (on by default; Settings, Features, or `friday feature

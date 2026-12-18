@@ -6854,6 +6854,9 @@ async fn the_investigation_model_is_left_out_for_a_plain_music_command() {
     for (goal, on) in [
         ("pause the music", false),
         ("pause the music and open firefox", true),
+        ("play the song and install firefox", true),
+        ("play jazz and email Bob", true),
+        ("play audio.mp3 in vlc", true),
         ("what is the capital of France", true),
     ] {
         let asked = Arc::new(CountingModel(Mutex::new(0)));

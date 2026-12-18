@@ -110,10 +110,36 @@ const NOT_MUSIC: [&str; 12] = [
     "episode", "trailer", "spotify",
 ];
 
+/// Whether the words hold a second clause (`,` `;` `&`, a new line) once a
+/// greeting is off the front: one music command is the whole sentence.
+fn has_second_clause(text: &str) -> bool {
+    let mut t = text.trim().to_lowercase();
+    'again: loop {
+        for greeting in ["hey friday", "friday", "please"] {
+            if let Some(rest) = t.strip_prefix(greeting) {
+                t = rest.trim_start_matches([',', ' ']).to_string();
+                continue 'again;
+            }
+        }
+        break;
+    }
+    t.trim_end_matches(['?', '.', '!', ' '])
+        .contains([',', ';', '&', '\n'])
+}
+
 /// The words as a riff command, or `None` when they are not about music or
 /// not one plain command (a longer instruction goes to the model instead).
+/// Only the whole sentence being one command counts: a second clause, another
+/// action or an app to play in sends it to the model, which is also where a
+/// title with "and" in it ("Rock and Roll") goes: the safe cost.
 pub fn parse(text: &str) -> Option<Cmd> {
     let s = norm(text);
+    let names_a_song = ["play ", "queue ", "add ", "skip to ", "remove ", "move "]
+        .iter()
+        .any(|p| s.starts_with(p));
+    if names_a_song && has_second_clause(text) {
+        return None;
+    }
     let s = s.as_str();
     let one_of = |list: &[&str]| list.contains(&s);
 
@@ -417,18 +443,64 @@ fn pick_number(s: &str) -> Option<usize> {
     }
 }
 
-/// The words to search for, unless the ask is about something other than music.
+/// Words that join a second instruction to the first, or name another action
+/// or the app to play in. Any of them in the words after "play" means it is
+/// not one plain music command.
+const NOT_ONE_COMMAND: [&str; 36] = [
+    "and", "then", "also", "after", "before", "while", "plus", "with", "using", "via", "open",
+    "launch", "install", "buy", "order", "email", "mail", "send", "delete", "remove", "erase",
+    "search", "check", "download", "run", "call", "text", "message", "post", "vlc", "mpv",
+    "firefox", "chrome", "chromium", "brave", "kodi",
+];
+
+/// The words to search for, unless the ask is about something other than music
+/// or is more than one command.
 fn query(rest: &str) -> Option<String> {
     let rest = rest.trim();
     let blocked = rest
         .split(|c: char| !c.is_alphanumeric())
-        .any(|w| NOT_MUSIC.contains(&w));
+        .any(|w| NOT_MUSIC.contains(&w) || NOT_ONE_COMMAND.contains(&w));
     (!rest.is_empty() && !blocked && rest.len() <= 200).then(|| rest.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_sentence_that_is_one_music_command_is_taken() {
+        // A second clause, another action or an app to play in: the model's
+        // path, with whatever asks first on it (a title with "and" goes there too).
+        for ask in [
+            "play the song and install firefox",
+            "play jazz and email Bob",
+            "play something and buy tickets",
+            "play the music and open firefox",
+            "play something calm and check the weather",
+            "play audio.mp3 in vlc",
+            "play jazz, then pause",
+            "play jazz; delete the folder",
+            "play jazz & open firefox",
+            "queue Blue in Green and send a mail",
+            "skip to So What and then quit",
+            "play something with vlc",
+            "play Rock and Roll",
+        ] {
+            assert_eq!(parse(ask), None, "{ask}");
+        }
+        // One command is still one command, a greeting's comma included.
+        assert_eq!(
+            parse("hey friday, play something calm"),
+            Some(Cmd::Play("something calm".into()))
+        );
+        assert_eq!(
+            parse("queue Blue in Green"),
+            Some(Cmd::Queue("blue in green".into()))
+        );
+        assert_eq!(parse("pause, please"), Some(Cmd::Pause));
+        assert_eq!(parse("next"), Some(Cmd::Next));
+        assert_eq!(parse("what's playing"), Some(Cmd::Now));
+    }
 
     #[test]
     fn what_people_say_becomes_a_riff_command() {

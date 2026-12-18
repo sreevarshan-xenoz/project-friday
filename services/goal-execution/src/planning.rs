@@ -1954,6 +1954,33 @@ mod tests {
         assert!(routes_to_desktop_control("click Export as PDF"));
     }
 
+    /// The no-model music route is for a sentence that is one music command:
+    /// a second clause or another action goes the normal way, never to riff.
+    #[test]
+    fn a_music_sentence_with_a_second_instruction_is_not_routed_to_riff() {
+        let music = Capability::Custom("music.control".into());
+        for goal in [
+            "play the song and install firefox",
+            "play jazz and email Bob",
+            "play something and buy tickets",
+            "play the music and open firefox",
+            "play something calm and check the weather",
+            "play audio.mp3 in vlc",
+        ] {
+            assert_ne!(capability_for_description(goal), music, "{goal}");
+            assert!(!routes_to_music_control(goal), "{goal}");
+        }
+        for goal in [
+            "play something calm",
+            "pause",
+            "next",
+            "what's playing",
+            "queue Blue in Green",
+        ] {
+            assert!(routes_to_music_control(goal), "{goal}");
+        }
+    }
+
     /// One plain music command goes to the music tool (riff), which hands a
     /// pause or a skip to desktop control when riff isn't running; a longer
     /// instruction, a video or a game does not.
