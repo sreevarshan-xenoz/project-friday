@@ -606,6 +606,9 @@ fn ok_say(say: impl Into<String>) -> ActionResult {
     ActionResult::success(json!({ "say": say.into() }))
 }
 
+/// Said when a `next` or a skip would play an online song from the queue.
+const LOCAL_ONLY_REFUSAL: &str = "I didn't, because that would play an online song from the queue and FRIDAY is keeping music on this computer (private mode or the panic switch is on). Your own files still play.";
+
 /// Whether riff's own name for a source is the person's own files.
 fn is_local_source(source: &str) -> bool {
     source == "local"
@@ -636,6 +639,48 @@ fn loaded(r: &Value) -> Loaded {
     Loaded {
         audible: !matches!(state, "stopped" | "paused" | "idle" | "empty"),
         online: !nothing && !is_local_source(source),
+    }
+}
+
+/// Whether a raw `queue list` reply is a plain list of the person's own files:
+/// an `entries` array in which every entry has an integer `id` and a `local:`
+/// track id that no named source contradicts. Anything else is not.
+fn queue_reply_all_local(reply: &Value) -> bool {
+    reply
+        .get("entries")
+        .and_then(Value::as_array)
+        .is_some_and(|a| {
+            a.iter().all(|e| {
+                e.get("id").is_some_and(Value::is_i64)
+                    && e.get("track_id").and_then(Value::as_str).is_some_and(|t| {
+                        is_local_track(
+                            t,
+                            &[
+                                e.get("source"),
+                                e.get("track").and_then(|t| t.get("source")),
+                            ],
+                        )
+                    })
+            })
+        })
+}
+
+/// The one entry the words name in `entries`, or the answer to give instead.
+fn target_in(
+    query: &str,
+    entries: Vec<QueueEntry>,
+) -> Result<(QueueEntry, Vec<QueueEntry>), ActionResult> {
+    match find_in_queue(query, &entries) {
+        Found::One(i) => Ok((entries[i].clone(), entries)),
+        Found::None => Err(ok_say(format!(
+            "I couldn't find \"{}\" in the queue, so I changed nothing.",
+            clip(query, 80)
+        ))),
+        Found::Many(idx) => Err(ok_say(format!(
+            "More than one song in the queue matches \"{}\", so I changed nothing:\n{}\nSay the whole title.",
+            clip(query, 80),
+            entry_lines(&entries, &idx)
+        ))),
     }
 }
 
@@ -890,19 +935,7 @@ impl RiffAdapter {
         &self,
         query: &str,
     ) -> Result<Result<(QueueEntry, Vec<QueueEntry>), ActionResult>, RiffError> {
-        let entries = self.queue().await?;
-        Ok(match find_in_queue(query, &entries) {
-            Found::One(i) => Ok((entries[i].clone(), entries)),
-            Found::None => Err(ok_say(format!(
-                "I couldn't find \"{}\" in the queue, so I changed nothing.",
-                clip(query, 80)
-            ))),
-            Found::Many(idx) => Err(ok_say(format!(
-                "More than one song in the queue matches \"{}\", so I changed nothing:\n{}\nSay the whole title.",
-                clip(query, 80),
-                entry_lines(&entries, &idx)
-            ))),
-        })
+        Ok(target_in(query, self.queue().await?))
     }
 
     async fn queue_list(&self) -> Result<ActionResult, RiffError> {
@@ -963,9 +996,20 @@ impl RiffAdapter {
     }
 
     /// Starts the queued song the words name: it goes first, then `next`.
-    async fn skip_to(&self, params: &Value) -> Result<ActionResult, RiffError> {
+    async fn skip_to(&self, params: &Value, local_only: bool) -> Result<ActionResult, RiffError> {
         let query = params.get("query").and_then(Value::as_str).unwrap_or("");
-        let (entry, entries) = match self.queue_target(query).await? {
+        // The queue is read again here, right before the move and the skip: with
+        // private mode or panic on it must still be all the person's own files.
+        let reply = self.cmd(json!({"cmd": "queue", "action": "list"})).await?;
+        if local_only && !queue_reply_all_local(&reply) {
+            return Ok(ActionResult::error(LOCAL_ONLY_REFUSAL));
+        }
+        if !local_only {
+            if let Some(why) = self.refusal_now() {
+                return Ok(ActionResult::error(why));
+            }
+        }
+        let (entry, entries) = match target_in(query, queue_entries(&reply)) {
             Ok(found) => found,
             Err(answer) => return Ok(answer),
         };
@@ -1043,24 +1087,11 @@ impl RiffAdapter {
                 let reply = self.cmd(json!({"cmd": "queue", "action": "list"})).await?;
                 // Fail closed on any shape that is not a plain list of local
                 // entries: no `entries` array, or an entry with no integer id
-                // or no `local:` track id, counts as online.
+                // or no local track id, counts as online.
                 let entries = reply.get("entries").and_then(Value::as_array);
-                let all_local = entries.is_some_and(|a| {
-                    a.iter().all(|e| {
-                        e.get("id").is_some_and(Value::is_i64)
-                            && e.get("track_id").and_then(Value::as_str).is_some_and(|t| {
-                                is_local_track(
-                                    t,
-                                    &[
-                                        e.get("source"),
-                                        e.get("track").and_then(|t| t.get("source")),
-                                    ],
-                                )
-                            })
-                    })
-                });
+                let all_local = queue_reply_all_local(&reply);
                 if !all_local || (entries.is_some_and(Vec::is_empty) && online) {
-                    refuse("an online song from the queue")
+                    Some(LOCAL_ONLY_REFUSAL.to_string())
                 } else {
                     None
                 }
@@ -1114,6 +1145,16 @@ impl RiffAdapter {
         local_only: bool,
     ) -> Result<ActionResult, RiffError> {
         let p = &req.parameters;
+        // Private mode or panic may have turned on since `run` looked, and
+        // these start whatever riff has next: look once more, and refuse
+        // rather than start something online unchecked.
+        let starts_next = matches!(req.action.as_str(), "resume" | "next" | "previous")
+            || (req.action == "play" && p.get("query").is_none() && p.get("track_id").is_none());
+        if !local_only && starts_next {
+            if let Some(why) = self.refusal_now() {
+                return Ok(ActionResult::error(why));
+            }
+        }
         match req.action.as_str() {
             "play" => {
                 let targeted = p.get("query").is_some() || p.get("track_id").is_some();
@@ -1167,7 +1208,7 @@ impl RiffAdapter {
             "queue_remove" => self.queue_remove(p).await,
             "queue_move_top" => self.queue_move_top(p).await,
             "queue_clear" => self.queue_clear().await,
-            "skip_to" => self.skip_to(p).await,
+            "skip_to" => self.skip_to(p, local_only).await,
             "volume" => self.volume(p).await,
             other => Ok(ActionResult::error(format!(
                 "the music adapter has no \"{other}\""
@@ -1744,6 +1785,61 @@ mod tests {
                 .success
         );
         assert_eq!(f.cmds(), ["search", "play"]);
+    }
+
+    /// Looked at on the way in, and closed by the time the command is sent.
+    fn closing(f: &Fake, open_for: usize) -> RiffAdapter {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        f.adapter().with_recheck(move || {
+            (calls.fetch_add(1, Ordering::SeqCst) >= open_for).then(|| "closed".to_string())
+        })
+    }
+
+    #[tokio::test]
+    async fn a_switch_turned_on_just_before_next_resume_or_previous_stops_it() {
+        for action in ["next", "resume", "previous"] {
+            let f = Fake::start(vec![]);
+            let r = act(&closing(&f, 1), action, json!({})).await;
+            assert!(!r.success, "{action}");
+            assert!(
+                f.cmds().is_empty(),
+                "{action}: nothing was sent: {:?}",
+                f.cmds()
+            );
+        }
+        // Targetless play is a resume.
+        let f = Fake::start(vec![]);
+        assert!(!act(&closing(&f, 1), "play", json!({})).await.success);
+        assert!(f.cmds().is_empty());
+    }
+
+    #[tokio::test]
+    async fn skip_to_reads_the_queue_again_and_refuses_if_it_is_no_longer_all_local() {
+        // The first list (the guard's) is all local; the one skip_to reads for itself is not.
+        let mut now_online = three();
+        now_online.push(online_entry());
+        let f = Fake::start(vec![
+            playing("So What", "local"),
+            queue_of(&three()),
+            queue_of(&now_online),
+        ]);
+        let r = act(
+            &f.adapter(),
+            "skip_to",
+            json!({"local_only": true, "query": "blue monday"}),
+        )
+        .await;
+        assert!(!r.success);
+        assert_eq!(
+            f.cmds(),
+            ["now-playing", "queue", "queue"],
+            "no move, no next"
+        );
+        // And a switch turned on before the move stops it too.
+        let f = Fake::start(vec![queue_of(&three())]);
+        let r = act(&closing(&f, 1), "skip_to", json!({"query": "blue monday"})).await;
+        assert!(!r.success);
+        assert_eq!(f.cmds(), ["queue"], "only the read, no move");
     }
 
     #[tokio::test]
