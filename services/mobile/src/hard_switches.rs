@@ -19,6 +19,16 @@ pub fn panic_on(state_dir: &Path) -> bool {
     marker(state_dir).exists()
 }
 
+/// What to tell someone who tried to reach FRIDAY while the panic switch is on
+/// (the daemon is stopped on purpose, so "start FRIDAY" would not help).
+pub fn stopped_by_panic_text() -> &'static str {
+    if cfg!(windows) {
+        "FRIDAY is stopped by the panic switch; turn it back on with: friday-ctl panic off"
+    } else {
+        "FRIDAY is stopped by the panic switch; turn it back on with: friday panic off"
+    }
+}
+
 /// Turns panic on: the marker, reflexes left off until the person turns them
 /// on again, and the spending allowance revoked (as `friday panic on` does).
 /// Returns whether it was already on.

@@ -5124,6 +5124,16 @@ async fn send_command(
     }
 }
 
+/// Why the daemon can't be reached: with the panic switch on that is the answer, not the raw error.
+fn connect_failure(ws_url: &str, error: &str, state_path: &std::path::Path) -> String {
+    let state_dir = state_path.parent().unwrap_or(std::path::Path::new("."));
+    if friday_mobile::hard_switches::panic_on(state_dir) {
+        friday_mobile::hard_switches::stopped_by_panic_text().to_string()
+    } else {
+        format!("cannot reach daemon at {ws_url}: {error}")
+    }
+}
+
 /// Sends one command and returns the daemon's answer (whether it took it, and
 /// its result), or why it couldn't be reached.
 async fn exchange(
@@ -5137,7 +5147,7 @@ async fn exchange(
     let ws_url = format!("ws://{addr}");
     let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url)
         .await
-        .map_err(|e| format!("cannot reach daemon at {ws_url}: {e}"))?;
+        .map_err(|e| connect_failure(&ws_url, &e.to_string(), &resolved_state_path()))?;
 
     let id = uuid::Uuid::new_v4().to_string();
     let want_id = id.clone();
@@ -7274,6 +7284,7 @@ async fn run_check(args: &[String]) -> std::process::ExitCode {
     let items = evaluate(&CheckInput {
         windows: cfg!(windows),
         daemon_reachable,
+        panic: friday_mobile::hard_switches::panic_on(state_dir),
         key_providers,
         local_models,
         private_mode,
@@ -7764,6 +7775,23 @@ fn spending_cmd(args: &[String]) -> std::process::ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_failed_connect_under_panic_says_panic_and_how_to_resume() {
+        let d = std::env::temp_dir().join(format!("friday-panicconn-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let state = d.join("state.json");
+        let plain = super::connect_failure("ws://127.0.0.1:1", "refused", &state);
+        assert!(plain.contains("cannot reach daemon") && plain.contains("refused"));
+        std::fs::write(d.join("panic"), "").unwrap();
+        let said = super::connect_failure("ws://127.0.0.1:1", "refused", &state);
+        assert!(
+            said.contains("panic switch") && said.contains("panic off"),
+            "{said}"
+        );
+        assert!(!said.contains("refused"), "{said}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn bare_usage_points_at_help_and_names_no_linux_command() {
         assert!(super::BARE_USAGE.contains("friday-ctl help"));

@@ -36,6 +36,8 @@ pub enum RiffProbe {
 pub struct CheckInput {
     pub windows: bool,
     pub daemon_reachable: bool,
+    /// The panic switch is on: an unreachable daemon is the point, not a fault.
+    pub panic: bool,
     pub key_providers: Vec<String>,
     pub local_models: Vec<String>,
     pub private_mode: bool,
@@ -64,6 +66,13 @@ pub fn evaluate(input: &CheckInput) -> Vec<CheckItem> {
             status: "ok",
             ok: true,
             hint: "Daemon is reachable.".to_string(),
+        }
+    } else if input.panic {
+        CheckItem {
+            name: "daemon",
+            status: "stopped",
+            ok: false,
+            hint: crate::hard_switches::stopped_by_panic_text().to_string(),
         }
     } else {
         let fix = if input.windows {
@@ -365,6 +374,7 @@ mod tests {
         CheckInput {
             windows: false,
             daemon_reachable: true,
+            panic: false,
             key_providers: vec!["Groq".to_string()],
             local_models: vec![],
             private_mode: false,
@@ -374,6 +384,19 @@ mod tests {
             state_writable: true,
             riff: None,
         }
+    }
+
+    #[test]
+    fn an_unreachable_daemon_under_panic_says_panic_not_start_friday() {
+        let mut input = base_ok();
+        input.daemon_reachable = false;
+        input.panic = true;
+        let daemon = &evaluate(&input)[0];
+        assert!(!daemon.ok);
+        assert!(daemon.hint.contains("panic"), "{}", daemon.hint);
+        assert!(!daemon.hint.contains("start FRIDAY"), "{}", daemon.hint);
+        input.panic = false;
+        assert!(evaluate(&input)[0].hint.contains("not reachable"));
     }
 
     #[test]
