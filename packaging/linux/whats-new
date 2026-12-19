@@ -2,6 +2,11 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.32.2
+- Typed questions: a plain typed question no longer stays shut out of an opted-in public free model just because FRIDAY looked in your memory first and found nothing; private mode and anything from memory still keep it local.
+- Updating FRIDAY on Arch (swapping `friday` and `friday-git`, or upgrading) starts the shell again if it was running, instead of leaving you without the bar until the next login.
+- Windows: after a silent update (winget or `msiexec /qn`) the tray comes back a moment later, so it no longer sometimes stays closed; the Reflexes page and `friday-ctl` read right on Windows; under the panic switch `friday-ctl` says FRIDAY is stopped and how to turn it back on; the private-mode refusal names private mode and only local models; FRIDAY's own windows are recognised by exact name, not a name that starts with "friday".
+- Music: with riff, private mode and panic keep music local (no online stream, no model sees a music command), and a pause, skip or volume change goes to the player that is playing.
 ## 0.32.1
 - Safer deleting: "delete the folder ..." now shows the hard-stop card with the exact command and deletes nothing before your yes. FRIDAY only accepts a sentence that names one full path, and refuses your home folder, system folders, wildcards and paths with `..` in them.
 - Privacy: the daemon log and `friday report` no longer hold your questions or answers, and an e-mail address in a question is not fetched as a web page. Typed asks that only add public help text (Arch wiki, man, tldr, FRIDAY's guide) can reach an enabled free tier again; memory, selections, the screen and private mode never can.
