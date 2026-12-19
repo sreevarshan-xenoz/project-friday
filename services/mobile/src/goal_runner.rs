@@ -5218,8 +5218,7 @@ fn is_memory_lookup(r: &GoalResult) -> bool {
 /// memory: every such block opens with a "[…]" line).
 fn checked_nothing(request: &str, report: &ExecutiveReport, web: Option<&SearchResponse>) -> bool {
     let tool_ran = report.result.as_ref().is_some_and(|r| {
-        r.tool.as_deref().is_some_and(|t| !t.is_empty())
-            && !(r.tool.as_deref() == Some("memory") && r.text.trim() == "no memory matches yet")
+        r.tool.as_deref().is_some_and(|t| !t.is_empty()) && !is_empty_memory_result(r)
     });
     let quoted = request.lines().any(|l| {
         let l = l.trim();
@@ -5576,10 +5575,22 @@ fn should_open_public_tier_gate(
     web_response: Option<&SearchResponse>,
     private_mode: bool,
 ) -> bool {
+    // An empty memory lookup (a plain question still runs the memory tool)
+    // adds nothing private to the prompt, so it doesn't count as added text;
+    // a recalled entry does, and keeps the gate shut.
+    let mut seen = report.clone();
+    if seen.result.as_ref().is_some_and(is_empty_memory_result) {
+        seen.result = None;
+    }
     !has_recall
         && may_use_public_tiers(opts, goal, composed, masked, private_mode)
-        && answer_prompt(composed, report, web_response)
+        && answer_prompt(composed, &seen, web_response)
             == answer_prompt(composed, &ExecutiveReport::default(), None)
+}
+
+/// The memory tool's answer when nothing matched: no step was taken.
+fn is_empty_memory_result(r: &GoalResult) -> bool {
+    r.tool.as_deref() == Some("memory") && r.text.trim() == "no memory matches yet"
 }
 
 /// Whether this ask may use the public free tiers the person turned on
@@ -5712,9 +5723,10 @@ fn may_hedge_ask(
     if carries_quoted_text(goal) || goal.contains("\n\n[") {
         return false;
     }
-    let tool_ran = report.result.as_ref().is_some_and(|r| {
-        !(r.tool.as_deref() == Some("memory") && r.text.trim() == "no memory matches yet")
-    });
+    let tool_ran = report
+        .result
+        .as_ref()
+        .is_some_and(|r| !is_empty_memory_result(r));
     !tool_ran
         && report.evidence_trail.is_empty()
         && report

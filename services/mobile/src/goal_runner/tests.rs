@@ -374,6 +374,30 @@ fn only_a_plain_typed_question_opens_the_public_tier_gate() {
     ));
 }
 
+#[test]
+fn typed_question_with_no_memory_matches_opens_the_public_tier_gate() {
+    let typed = AskOptions {
+        typed: true,
+        ..Default::default()
+    };
+    let q = "name a cool colour please";
+    let memory = |text: &str| ExecutiveReport {
+        result: Some(GoalResult::from_tool_result(&ToolResult::success(text)).with_tool("memory")),
+        ..Default::default()
+    };
+    let open = |report: &ExecutiveReport, private: bool| {
+        should_open_public_tier_gate(&typed, q, q, 0, false, report, None, private)
+    };
+    let env_private =
+        std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    // The plain question still runs the memory tool: nothing matched.
+    assert_eq!(open(&memory("no memory matches yet"), false), !env_private);
+    // A recalled entry is private: the gate stays shut.
+    assert!(!open(&memory("remembered: my sister's number"), false));
+    // Private mode keeps it shut either way.
+    assert!(!open(&memory("no memory matches yet"), true));
+}
+
 /// The `[docs]` block the `friday` command adds, as the daemon must accept it.
 fn docs_block(q: &str, excerpts: &str) -> String {
     format!(
