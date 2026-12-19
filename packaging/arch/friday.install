@@ -41,7 +41,8 @@ _friday_restart_shell() {
     for v in $(systemctl --user show-environment | grep -E "^(WAYLAND_DISPLAY|HYPRLAND_INSTANCE_SIGNATURE|NIRI_SOCKET|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE)=[A-Za-z0-9_./:@-]*$"); do
       export "$v"
     done
-    setsid -f friday shell start'
+    [ -n "${WAYLAND_DISPLAY:-}${NIRI_SOCKET:-}" ] || exit 0
+    setsid -f friday shell start </dev/null'
 }
 
 post_install() {
