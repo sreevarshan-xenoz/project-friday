@@ -616,6 +616,15 @@ fn screen_payload(captured: &CapturedContext) -> Result<String, ContextReadError
     }
 }
 
+/// A window as told to a model: `app: title`, and in private mode the app
+/// only.
+fn window_name(class: &str, title: &str, private: bool) -> String {
+    match friday_actions::title_for_model(private, title) {
+        Some(title) => format!("{class}: {title}"),
+        None => class.to_string(),
+    }
+}
+
 /// What may stop a "show me where" before it reads anything.
 #[derive(Debug, Clone, Copy)]
 pub struct WhereGates {
@@ -634,7 +643,7 @@ impl WhereGates {
         WhereGates {
             on: crate::features::on("show-me"),
             panic: state_dir.join("panic").exists(),
-            private: crate::pet_life::is_private_in(&state_dir, &crate::features::config_dir()),
+            private: crate::find_launch::private_here(),
         }
     }
 }
@@ -1014,9 +1023,11 @@ where
                     {
                         let (shown, masked) = friday_goal_execution::mask_secrets(&title);
                         let shown = shown.replace(['\n', '\r'], " ");
+                        let window = window_name(&class, &shown, gates.private);
+                        let masked = if gates.private { 0 } else { masked };
                         let intro = format!(
                             "The person pointed at one control in the window they are looking at \
-                             ({class}: {shown}) and asks about it. The control, what it sits in and \
+                             ({window}) and asks about it. The control, what it sits in and \
                              its neighbours, read from the app's accessibility tree, follow between the lines."
                         );
                         let tell = |r: String| {
@@ -1301,8 +1312,11 @@ where
         // A title can carry a token too (a URL with a key in it, a terminal).
         let (title, masked_title) = friday_goal_execution::mask_secrets(&title);
         let title = title.replace(['\n', '\r'], " ");
+        // In private mode the window is its app only: no title is told.
+        let private = crate::find_launch::private_here();
+        let window = window_name(&class, &title, private);
         let mut intro = format!(
-            "The person asked about the window they are looking at ({class}: {title}). \
+            "The person asked about the window they are looking at ({window}). \
              Its text, read from the app's accessibility tree, follows between the lines."
         );
         // "What changed?" after an earlier ask about the same window: only the
@@ -1310,7 +1324,9 @@ where
         // kept and compared is the masked text, and never a window showing a
         // secret or one whose text was cut.
         let mut words = words;
-        let mut masked_before = masked_title;
+        // Only what is sent is counted: a title that private mode leaves out
+        // is not.
+        let mut masked_before = if private { 0 } else { masked_title };
         if crate::features::on("screen-what-changed") {
             let (masked, n) = friday_goal_execution::mask_secrets(&words);
             let keep = !*secret && !cut;
@@ -1346,7 +1362,7 @@ where
                     Some(d) => {
                         intro = format!(
                             "The person asks what changed in the window they are looking at \
-                             ({class}: {title}) since they asked about it {ago}. The lines that \
+                             ({window}) since they asked about it {ago}. The lines that \
                              went (-) and came (+) follow between the lines; the rest is the same."
                         );
                         words = d;
@@ -1470,7 +1486,12 @@ where
         if !go_ahead {
             return Err(show_me::NOT_OKAYED.into());
         }
-        let Some((class, title)) = self.window_in_front() else {
+        // No window has the keyboard (focus is on a panel or the answer card):
+        // the desktop answers with an empty window, which is not an app.
+        let Some((class, title)) = self
+            .window_in_front()
+            .filter(|(c, t)| !(c.is_empty() && t.is_empty()))
+        else {
             return Err(show_me::NO_WINDOW.into());
         };
         if crate::recall::private(&class, &title, &crate::recall::own_list()) {
@@ -1544,7 +1565,8 @@ where
         if gates.private && !self.provider.is_private() {
             return Err(show_me::PRIVATE_NO_LOCAL.into());
         }
-        let (prompt, masked_in_prompt) = show_me::prompt(app, title, query, &seen.listed);
+        let (prompt, masked_in_prompt) =
+            show_me::prompt(app, title, gates.private, query, &seen.listed);
         let composed = self
             .egress
             .process(&self.provider_name, &prompt)
@@ -2176,6 +2198,13 @@ mod tests {
     use std::sync::Mutex;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nreal-screen-bytes";
+
+    #[test]
+    fn a_window_is_told_to_a_model_by_its_app_only_in_private_mode() {
+        let title = "Inbox - alice@example.com - Mail";
+        assert_eq!(window_name("mail", title, false), format!("mail: {title}"));
+        assert_eq!(window_name("mail", title, true), "mail");
+    }
 
     /// A recording provider seam: counts how many payloads reached the boundary
     /// and records the last one. This is the **provider boundary** in the tests —
@@ -4251,6 +4280,7 @@ mod tests {
             role: role.into(),
             name: name.into(),
             parent: parent.into(),
+            parent_window: false,
             app: "app".into(),
         }
     }
@@ -4659,6 +4689,20 @@ mod tests {
                 .show_where("where's the master passphrase", OPEN)
                 .await,
             Err(show_me::PASSWORD.to_string())
+        );
+        assert!(model.prompts().is_empty());
+    }
+
+    #[tokio::test]
+    async fn with_no_window_in_front_it_says_so_not_that_the_tree_is_missing() {
+        let model = Scripted::says("never");
+        let controls = FakeControls::of(editor());
+        let reader = ScreenReader::new(collector_for("", ""), model.clone(), "fabric")
+            .with_controls(Arc::new(controls));
+        reader.consent();
+        assert_eq!(
+            reader.show_where("where is save", OPEN).await,
+            Err(show_me::NO_WINDOW.to_string())
         );
         assert!(model.prompts().is_empty());
     }

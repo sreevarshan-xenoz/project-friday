@@ -11,10 +11,12 @@ truth a test compares the accessibility answer to).
 | Control | Role | Id | What it is for |
 |---|---|---|---|
 | Save, Open, Export as PDF | Button | `save`, `open`, `export` | `friday where` by name and bounds; a point ask on Save; a click that must arrive in the log |
+| Send | Button | `send` | a label that means "send": the exact-label fast path asks first and never clicks it by itself |
 | Disabled action | Button, disabled | `disabled` | a disabled control must not be offered or clicked |
+| Credit card number | Button | `card` | a button with a card field's name: the control list offers it, and the exact-label fast path's own secret filter must keep it from being matched |
 | (an icon button, no name) | Button | `nameless` | a control with no name is never listed |
 | Apply (twice, in "Left panel" and "Right panel") | Button | `apply-left`, `apply-right` | the same label twice is not guessed; a click on "Apply" is refused as ambiguous |
-| Dark mode | CheckBox | `dark-mode` | a toggle through the accessibility action |
+| Dark mode | CheckBox | `dark-mode` | a toggle through the accessibility action (GTK 3 only: a GTK 4 check box has none, and FRIDAY says "I can't press this kind of box from here; click it yourself") |
 | Search | text entry | `search` | text fields are never listed to the model |
 | Master passphrase | password entry | `master-passphrase` | never listed, named, read or sent; a point at it is refused |
 | `last: ...` | Label | | shows the last action |

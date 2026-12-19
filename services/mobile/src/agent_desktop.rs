@@ -583,6 +583,96 @@ pub enum WindowAmbiguityResolution {
     Ambiguous(Vec<String>),
 }
 
+/// What an ambiguous target says: the candidates' titles, to say which.
+fn ambiguous_windows_message(titles: &[String]) -> String {
+    let formatted = titles
+        .iter()
+        .map(|t| format!("\"{t}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("multiple windows found ({formatted}); name the window to use")
+}
+
+/// The shortest window title worth taking out of an error: shorter ones
+/// ("do", "is", "ed") would eat parts of ordinary words, and say little.
+const MIN_TITLE_CHARS: usize = 4;
+/// A title shorter than this is taken out only as a whole word.
+const WHOLE_WORD_BELOW: usize = 8;
+
+/// `error` with every one of `titles` taken out wherever it appears, each
+/// match replaced by "a window". One pass over the original text: the longest
+/// titles are placed first, the matches never overlap, and a replacement is
+/// never searched again. A title under [`MIN_TITLE_CHARS`] is not taken out,
+/// and one under [`WHOLE_WORD_BELOW`] only where it stands as a whole word.
+/// Nothing is guessed from the wording of the error.
+pub fn without_window_titles(error: &str, titles: &[String]) -> String {
+    let mut titles: Vec<&str> = titles
+        .iter()
+        .map(|t| t.trim())
+        .filter(|t| t.chars().count() >= MIN_TITLE_CHARS)
+        .collect();
+    titles.sort_by_key(|t| std::cmp::Reverse(t.len()));
+    titles.dedup();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut taken: Vec<(usize, usize)> = Vec::new();
+    for title in titles {
+        let whole = title.chars().count() < WHOLE_WORD_BELOW;
+        for (start, found) in error.match_indices(title) {
+            let end = start + found.len();
+            if whole {
+                let before = error[..start].chars().next_back();
+                let after = error[end..].chars().next();
+                let first = title.chars().next().is_some_and(word);
+                let last = title.chars().next_back().is_some_and(word);
+                if (first && before.is_some_and(word)) || (last && after.is_some_and(word)) {
+                    continue;
+                }
+            }
+            if taken.iter().all(|&(s, e)| end <= s || start >= e) {
+                taken.push((start, end));
+            }
+        }
+    }
+    taken.sort_unstable();
+    let mut out = String::with_capacity(error.len());
+    let mut at = 0;
+    for (start, end) in taken {
+        out.push_str(&error[at..start]);
+        out.push_str("a window");
+        at = end;
+    }
+    out.push_str(&error[at..]);
+    out
+}
+
+/// The window titles an error envelope carries in its `details`: candidates,
+/// windows and titles lists (strings, or objects with a `title`), and a
+/// `title` of its own, wherever they sit under `details`.
+pub fn window_titles_in_envelope(envelope: &Value) -> Vec<String> {
+    fn walk(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, v) in map {
+                    match (key.as_str(), v) {
+                        ("title" | "window_title", Value::String(s)) => out.push(s.clone()),
+                        ("titles", Value::Array(items)) => {
+                            out.extend(items.iter().filter_map(Value::as_str).map(str::to_string))
+                        }
+                        _ => walk(v, out),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(details) = envelope.get("error").and_then(|e| e.get("details")) {
+        walk(details, &mut out);
+    }
+    out
+}
+
 /// Analyzes candidates from an AMBIGUOUS_TARGET error envelope.
 pub fn resolve_window_ambiguity(details: &Value) -> Option<WindowAmbiguityResolution> {
     let candidates = details.get("candidates")?.as_array()?;
@@ -651,9 +741,13 @@ const DANGEROUS_TARGETS: &[&[&str]] = &[
 
 /// Checks whether a label (case-insensitive, whole-word) contains dangerous terms.
 pub fn label_is_dangerous(label: &str) -> bool {
-    let lower = label.to_lowercase();
-    let cleaned: String = lower
-        .chars()
+    use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+    // Accents and full-width letters folded first, so "D\u{e9}lete" or "\u{ff33}end" is
+    // what it looks like.
+    let cleaned: String = label
+        .nfkd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect();
     let words: Vec<&str> = cleaned.split_whitespace().collect();
@@ -710,14 +804,110 @@ fn find_on_path(binary_name: &str) -> Option<PathBuf> {
     None
 }
 
+/// How long listing the windows (to know their titles for an error) may take.
+const LISTING_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Why a command's envelope was an error: what it said and the window titles
+/// the envelopes involved carried.
+struct EnvelopeFailure {
+    said: String,
+    titles: Vec<String>,
+}
+
 /// Desktop UI controller backed by the `agent-desktop` CLI.
 pub struct AgentDesktopUi {
     spawn: Arc<dyn Spawn>,
+    /// A test's say on private mode, instead of reading it.
+    #[cfg(test)]
+    force_private: Option<bool>,
 }
 
 impl AgentDesktopUi {
+    /// `engine_app`, with why when there is no answer.
+    async fn engine_app_or_reason(&self, name: &str, pid: u32) -> Result<String, String> {
+        let listed = self
+            .run_cli_envelope(&["list-apps".to_string()], None)
+            .await
+            .map_err(|_| "the engine's app list could not be read".to_string())?;
+        let apps = listed
+            .get("data")
+            .and_then(|d| d.get("apps"))
+            .and_then(Value::as_array)
+            .ok_or("the engine listed no apps")?;
+        let name_of = |a: &Value| a.get("name").and_then(Value::as_str).map(str::to_string);
+        let names: Vec<String> = apps.iter().filter_map(name_of).collect();
+        let own: Vec<String> = apps
+            .iter()
+            .filter(|a| pid != 0 && a.get("pid").and_then(Value::as_u64) == Some(u64::from(pid)))
+            .filter_map(name_of)
+            .collect();
+        let found = match own.as_slice() {
+            [one] => Some(one.clone()),
+            [] => pick_app(&names, name),
+            several => several.iter().find(|n| *n == name).cloned(),
+        }
+        .ok_or("the engine lists no app for the window")?;
+        match names.iter().filter(|n| **n == found).count() {
+            1 => Ok(found),
+            // The click is made by name, so a name two apps share is not an answer.
+            n => Err(format!(
+                "{n} listed apps share the window's app name, so a click by name could land in the wrong one"
+            )),
+        }
+    }
+
     pub fn new(spawn: Arc<dyn Spawn>) -> Self {
-        Self { spawn }
+        Self {
+            spawn,
+            #[cfg(test)]
+            force_private: None,
+        }
+    }
+
+    /// Whether window titles are kept out of what this returns (private mode).
+    fn hide_titles(&self) -> bool {
+        #[cfg(test)]
+        if let Some(private) = self.force_private {
+            return private;
+        }
+        crate::find_launch::private_here()
+    }
+
+    /// The titles of the windows the CLI lists now, for taking them out of an
+    /// error's text; none when it can't list them in [`LISTING_TIMEOUT`].
+    async fn listed_window_titles(&self) -> Vec<String> {
+        let args = ["list-windows".to_string()];
+        if validate_command(&args).is_err() {
+            return Vec::new();
+        }
+        let Ok(stdout) = self.spawn.run(&args, None, LISTING_TIMEOUT).await else {
+            return Vec::new();
+        };
+        let Ok(envelope) = serde_json::from_str::<Value>(&stdout) else {
+            return Vec::new();
+        };
+        envelope
+            .get("data")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|w| w.get("title").and_then(Value::as_str).map(str::to_string))
+            .collect()
+    }
+
+    /// The one way an error leaves [`Self::run_cli_envelope`]: in private mode
+    /// with no window title in it. The titles the failing envelopes carried
+    /// are used; only when there are none (and the failing command was not
+    /// the listing itself) are the windows listed, briefly, to know them.
+    async fn finish_err(&self, args: &[String], failure: EnvelopeFailure) -> String {
+        if !self.hide_titles() {
+            return failure.said;
+        }
+        let mut titles = failure.titles;
+        if titles.is_empty() && args.first().map(String::as_str) != Some("list-windows") {
+            titles = self.listed_window_titles().await;
+        }
+        without_window_titles(&failure.said, &titles)
     }
 
     /// Runs a validated command via the spawn seam.
@@ -727,15 +917,31 @@ impl AgentDesktopUi {
     }
 
     /// Runs a command, parses the JSON envelope, and automatically retries once
-    /// if AMBIGUOUS_TARGET identifies a single focused window.
+    /// if AMBIGUOUS_TARGET identifies a single focused window. Every error
+    /// goes out through [`Self::finish_err`].
     async fn run_cli_envelope(
         &self,
         args: &[String],
         stdin: Option<&str>,
     ) -> Result<Value, String> {
-        let stdout = self.run_cli(args, stdin).await?;
+        match self.envelope_attempt(args, stdin).await {
+            Ok(envelope) => Ok(envelope),
+            Err(failure) => Err(self.finish_err(args, failure).await),
+        }
+    }
+
+    async fn envelope_attempt(
+        &self,
+        args: &[String],
+        stdin: Option<&str>,
+    ) -> Result<Value, EnvelopeFailure> {
+        let plain = |said: String| EnvelopeFailure {
+            said,
+            titles: Vec::new(),
+        };
+        let stdout = self.run_cli(args, stdin).await.map_err(plain)?;
         let envelope: Value = serde_json::from_str(&stdout)
-            .map_err(|e| format!("invalid JSON envelope from agent-desktop: {e}"))?;
+            .map_err(|e| plain(format!("invalid JSON envelope from agent-desktop: {e}")))?;
 
         if envelope.get("ok").and_then(Value::as_bool) == Some(true) {
             return Ok(envelope);
@@ -755,30 +961,35 @@ impl AgentDesktopUi {
                     Some(WindowAmbiguityResolution::Focused(wid)) => {
                         let mut retry_args = args.to_vec();
                         retry_args.push(format!("--window-id={wid}"));
-                        let retry_stdout = self.run_cli(&retry_args, stdin).await?;
+                        let retry_stdout = self.run_cli(&retry_args, stdin).await.map_err(plain)?;
                         let retry_envelope: Value = serde_json::from_str(&retry_stdout)
-                            .map_err(|e| format!("invalid JSON envelope on retry: {e}"))?;
+                            .map_err(|e| plain(format!("invalid JSON envelope on retry: {e}")))?;
                         if retry_envelope.get("ok").and_then(Value::as_bool) == Some(true) {
                             return Ok(retry_envelope);
                         }
-                        return Err(parse_error_envelope(&retry_envelope));
+                        // The candidates' titles and the retry's own.
+                        let mut titles = window_titles_in_envelope(&envelope);
+                        titles.extend(window_titles_in_envelope(&retry_envelope));
+                        return Err(EnvelopeFailure {
+                            said: parse_error_envelope(&retry_envelope),
+                            titles,
+                        });
                     }
                     Some(WindowAmbiguityResolution::Ambiguous(titles)) => {
-                        let formatted = titles
-                            .iter()
-                            .map(|t| format!("\"{t}\""))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        return Err(format!(
-                            "multiple windows found ({formatted}); name the window to use"
-                        ));
+                        return Err(EnvelopeFailure {
+                            said: ambiguous_windows_message(&titles),
+                            titles,
+                        });
                     }
                     None => {}
                 }
             }
         }
 
-        Err(parse_error_envelope(&envelope))
+        Err(EnvelopeFailure {
+            said: parse_error_envelope(&envelope),
+            titles: window_titles_in_envelope(&envelope),
+        })
     }
 
     /// Resolves an optional window title substring to a unique `--window-id`.
@@ -823,10 +1034,19 @@ impl AgentDesktopUi {
                     )
                 })
                 .collect();
-            return Err(format!(
+            let said = format!(
                 "multiple windows match \"{window_substring}\" ({}); say which",
                 titles.join(", ")
-            ));
+            );
+            return Err(if self.hide_titles() {
+                let known: Vec<String> = matching
+                    .iter()
+                    .filter_map(|w| w.get("title").and_then(Value::as_str).map(str::to_string))
+                    .collect();
+                without_window_titles(&said, &known)
+            } else {
+                said
+            });
         }
 
         let id = matching[0]
@@ -1422,6 +1642,20 @@ impl UiControl for AgentDesktopUi {
         }
     }
 
+    /// The listed app that is the window's process, else the one the source's name
+    /// picks (Windows names an app by its program, as the source does). The click is
+    /// made by name, so a name two listed apps share is not an answer.
+    async fn engine_app(&self, name: &str, pid: u32) -> Option<String> {
+        match self.engine_app_or_reason(name, pid).await {
+            Ok(app) => Some(app),
+            Err(why) => {
+                // A count only, no app name: the same rule as the fast path's other log line.
+                tracing::info!("exact-label fast path: the model decides, {why}");
+                None
+            }
+        }
+    }
+
     async fn resolve_click(&self, params: &Value) -> Result<(String, String), String> {
         let app = params
             .get("app")
@@ -1836,7 +2070,11 @@ impl crate::context_read::ScreenText for AgentDesktopUi {
     }
 
     async fn control_at(&self, class: &str, title: &str, points: &[(i64, i64)]) -> Option<String> {
-        let tree = self.front_tree(class, title, &["--include-bounds"]).await?;
+        let mut tree = self.front_tree(class, title, &["--include-bounds"]).await?;
+        // In private mode a window's name (its title) is not told.
+        if self.hide_titles() {
+            crate::desktop_tool::hide_window_names(&mut tree);
+        }
         control_at(&tree, points)
     }
 
@@ -1874,7 +2112,12 @@ impl crate::context_read::ScreenText for AgentDesktopUi {
             )
             .await
             .ok()?;
-        let tree = snap.get("data")?.get("tree")?;
+        let mut tree = snap.get("data")?.get("tree")?.clone();
+        // In private mode a window's name (its title) is not told.
+        if self.hide_titles() {
+            crate::desktop_tool::hide_window_names(&mut tree);
+        }
+        let tree = &tree;
         // Short is returned too: it is checked for secrets before a
         // screenshot of the window goes instead.
         let mut text = tree_text(tree, MAX_SCREEN_TEXT);
@@ -1923,6 +2166,7 @@ mod tests {
     #[derive(Default)]
     struct StubSpawn {
         calls: Mutex<Vec<(Vec<String>, Option<String>)>>,
+        timeouts: Mutex<Vec<(String, Duration)>>,
         canned: Mutex<HashMap<String, Vec<Result<String, String>>>>,
     }
 
@@ -1970,8 +2214,12 @@ mod tests {
             &self,
             args: &[String],
             stdin: Option<&str>,
-            _timeout: Duration,
+            timeout: Duration,
         ) -> Result<String, String> {
+            self.timeouts
+                .lock()
+                .unwrap()
+                .push((args.first().cloned().unwrap_or_default(), timeout));
             self.calls
                 .lock()
                 .unwrap()
@@ -2115,6 +2363,47 @@ mod tests {
             choose_engine(Some("agent-desktop"), false, true),
             Engine::None
         );
+    }
+
+    #[tokio::test]
+    async fn the_engine_finds_the_app_by_its_process_not_the_toolkit_name() {
+        let apps = |list: Value| json!({"ok": true, "data": {"apps": list}}).to_string();
+        let ask = |list: Value, name: &'static str, pid: u32| async move {
+            let stub = StubSpawn::new();
+            stub.push_response("list-apps", Ok(apps(list)));
+            AgentDesktopUi::new(stub).engine_app(name, pid).await
+        };
+        let python = json!([{"name": "python3.14", "pid": 4242}, {"name": "foot", "pid": 7}]);
+        // The toolkit calls the app "friday-fixture"; the engine lists the process.
+        assert_eq!(
+            ask(python.clone(), "friday-fixture", 4242).await.as_deref(),
+            Some("python3.14")
+        );
+        // No pid: the source's name, when the engine lists it (Windows: the program).
+        assert_eq!(
+            ask(python.clone(), "foot", 0).await.as_deref(),
+            Some("foot")
+        );
+        assert_eq!(ask(python.clone(), "friday-fixture", 0).await, None);
+        assert_eq!(ask(python, "friday-fixture", 99).await, None);
+        // Two apps in one process: the one with the source's name, else none.
+        let two = json!([{"name": "a", "pid": 5}, {"name": "b", "pid": 5}]);
+        assert_eq!(ask(two.clone(), "b", 5).await.as_deref(), Some("b"));
+        assert_eq!(ask(two, "c", 5).await, None);
+        // Two listed apps share the name, only one has the process: the click is by name, so no answer.
+        let twin = json!([{"name": "python3.14", "pid": 4242}, {"name": "python3.14", "pid": 9}]);
+        assert_eq!(ask(twin.clone(), "friday-fixture", 4242).await, None);
+        // ... and the reason is given, as a count with no app name in it.
+        let stub = StubSpawn::new();
+        stub.push_response("list-apps", Ok(apps(twin)));
+        let why = AgentDesktopUi::new(stub)
+            .engine_app_or_reason("friday-fixture", 4242)
+            .await
+            .unwrap_err();
+        assert!(why.starts_with("2 listed apps share"), "{why}");
+        assert!(!why.contains("python"), "{why}");
+        let win = json!([{"name": "Notepad.exe"}]);
+        assert_eq!(ask(win, "notepad", 0).await.as_deref(), Some("Notepad.exe"));
     }
 
     #[tokio::test]
@@ -2680,6 +2969,10 @@ mod tests {
     #[test]
     fn is_dangerous_table() {
         assert!(label_is_dangerous("Delete"));
+        // Folded: accents and full-width letters do not hide a word.
+        assert!(label_is_dangerous("D\u{e9}lete"));
+        assert!(label_is_dangerous("Dele\u{301}te"));
+        assert!(label_is_dangerous("\u{ff33}end"));
         assert!(!label_is_dangerous("Undelete"));
         assert!(label_is_dangerous("Send"));
         assert!(!label_is_dangerous("Resend"));
@@ -3169,5 +3462,298 @@ mod tests {
             .calls()
             .iter()
             .any(|c| c.0.first().map(String::as_str) == Some("set-value")));
+    }
+
+    #[test]
+    fn a_window_s_name_is_not_in_what_a_screen_or_point_ask_reads_in_private_mode() {
+        let b = |x: i64, y: i64, w: i64, h: i64| serde_json::json!({"x": x, "y": y, "width": w, "height": h});
+        let title = "Inbox - alice@example.com - Mail";
+        let tree = serde_json::json!({
+            "role": "window", "name": title, "bounds": b(0, 0, 800, 600), "children": [
+                { "role": "button", "name": "Reply", "bounds": b(10, 10, 80, 20) }
+            ]
+        });
+        // As it is: the title is in the words and is what the control is inside.
+        assert!(tree_text(&tree, 1000).contains("alice"));
+        assert!(control_at(&tree, &[(20, 15)]).unwrap().contains("alice"));
+        // With the window names taken out (what private mode does): neither.
+        let mut hidden = tree.clone();
+        crate::desktop_tool::hide_window_names(&mut hidden);
+        let text = tree_text(&hidden, 1000);
+        assert!(
+            !text.contains("alice") && text.contains("button: Reply"),
+            "{text}"
+        );
+        let pointed = control_at(&hidden, &[(20, 15)]).unwrap();
+        assert!(
+            !pointed.contains("alice") && pointed.contains("Reply"),
+            "{pointed}"
+        );
+    }
+
+    #[test]
+    fn titles_are_taken_out_of_an_error_wherever_they_are() {
+        let title = "Inbox - alice@example.com - Mail".to_string();
+        let said = ambiguous_windows_message(&[title.clone(), "Other".to_string()]);
+        assert!(said.contains("alice@example.com"), "{said}");
+        let hidden = without_window_titles(&said, &[title.clone(), "Other".to_string()]);
+        assert!(
+            !hidden.contains("alice") && !hidden.contains("Other"),
+            "{hidden}"
+        );
+        // Not by the wording: any sentence, and a title that holds another goes whole.
+        let said = format!("no window called '{title}' (or 'Inbox') in mail");
+        let hidden = without_window_titles(&said, &["Inbox".to_string(), title]);
+        assert!(
+            !hidden.contains("alice") && !hidden.contains("Inbox"),
+            "{hidden}"
+        );
+        assert_eq!(
+            without_window_titles("no such control", &[]),
+            "no such control"
+        );
+        assert_eq!(
+            without_window_titles("no such control", &["".to_string()]),
+            "no such control"
+        );
+    }
+
+    #[test]
+    fn taking_titles_out_is_one_pass_and_leaves_words_alone() {
+        let t = |s: &str| s.to_string();
+        // A replacement is never searched again, however short a title is.
+        assert_eq!(
+            without_window_titles("the Inbox window is gone", &[t("Inbox"), t("window")]),
+            "the a window a window is gone"
+        );
+        // Under four characters is not taken out (it would eat words).
+        let said = "the window is disabled and failed to load";
+        assert_eq!(
+            without_window_titles(said, &[t("do"), t("is"), t("ed"), t("a w")]),
+            said
+        );
+        // Under eight, only as a whole word: not in "Mailbox" or "emailed".
+        assert_eq!(
+            without_window_titles("Mailbox of Mail: emailed", &[t("Mail")]),
+            "Mailbox of a window: emailed"
+        );
+        // A title inside another goes with the longer; overlapping ones don't
+        // double-replace; the same title twice is two matches.
+        assert_eq!(
+            without_window_titles(
+                "Inbox - alice - Mail and Mail again",
+                &[t("Mail"), t("Inbox - alice - Mail")]
+            ),
+            "a window and a window again"
+        );
+        assert_eq!(
+            without_window_titles(
+                "one two three four",
+                &[t("one two three"), t("two three four")]
+            ),
+            "one a window"
+        );
+        // No title in it: as it was.
+        assert_eq!(
+            without_window_titles("no such control", &[t("Inbox - alice")]),
+            "no such control"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_retry_after_an_ambiguous_target_lists_no_title_in_private_mode() {
+        let title = "Inbox - alice@example.com - Mail";
+        for private in [true, false] {
+            let spawn = StubSpawn::new();
+            // Two windows match; one is focused, so the command is run again for it.
+            spawn.push_response(
+                "list-apps",
+                Ok(
+                    json!({"ok": false, "error": {"code": "AMBIGUOUS_TARGET", "message": "two",
+                    "details": {"candidates": [
+                        {"id": "w1", "title": title, "is_focused": true},
+                        {"id": "w2", "title": "Other window", "is_focused": false}]}}})
+                    .to_string(),
+                ),
+            );
+            // ...and that fails, naming the window by its title.
+            spawn.push_response(
+                "list-apps",
+                Ok(json!({"ok": false, "error": {"code": "WINDOW_NOT_FOUND",
+                    "message": format!("window \"{title}\" has no such control")}})
+                .to_string()),
+            );
+            let mut ui = AgentDesktopUi::new(spawn.clone());
+            ui.force_private = Some(private);
+            let said = ui.run("apps", json!({})).await.error.unwrap();
+            assert_eq!(
+                said.contains("alice@example.com"),
+                !private,
+                "private={private}: {said}"
+            );
+            assert!(said.contains("WINDOW_NOT_FOUND"), "{said}");
+            // The retry ran, and the titles the envelopes carried were enough.
+            let listed = spawn
+                .calls()
+                .iter()
+                .filter(|(a, _)| a.first().map(String::as_str) == Some("list-windows"))
+                .count();
+            assert_eq!(listed, 0, "no listing was needed");
+        }
+    }
+
+    #[tokio::test]
+    async fn windows_are_listed_for_their_titles_only_when_needed_and_briefly() {
+        let title = "Inbox - alice@example.com - Mail";
+        let listed = |spawn: &StubSpawn| {
+            spawn
+                .timeouts
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(c, _)| c == "list-windows")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        // An error that names no title of its own: one short listing finds them.
+        let spawn = StubSpawn::new();
+        spawn.push_response(
+            "list-apps",
+            Ok(
+                json!({"ok": false, "error": {"code": "ERROR", "message": format!("no {title}")}})
+                    .to_string(),
+            ),
+        );
+        spawn.push_response(
+            "list-windows",
+            Ok(json!({"ok": true, "data": [{"id": "w1", "title": title}]}).to_string()),
+        );
+        let mut ui = AgentDesktopUi::new(spawn.clone());
+        ui.force_private = Some(true);
+        let said = ui.run("apps", json!({})).await.error.unwrap();
+        assert!(!said.contains("alice"), "{said}");
+        assert_eq!(
+            listed(&spawn),
+            [("list-windows".to_string(), LISTING_TIMEOUT)]
+        );
+        assert!(LISTING_TIMEOUT <= Duration::from_secs(3));
+        // It can't list in time: the error stays as it was, without a panic.
+        let spawn = StubSpawn::new();
+        spawn.push_response(
+            "list-apps",
+            Ok(
+                json!({"ok": false, "error": {"code": "ERROR", "message": "plain failure"}})
+                    .to_string(),
+            ),
+        );
+        spawn.push_response("list-windows", Err("timed out".into()));
+        let mut ui = AgentDesktopUi::new(spawn.clone());
+        ui.force_private = Some(true);
+        assert_eq!(
+            ui.run("apps", json!({})).await.error.unwrap(),
+            "ERROR: plain failure"
+        );
+        // The envelope carried the titles itself: nothing is listed.
+        let spawn = StubSpawn::new();
+        spawn.push_response(
+            "list-apps",
+            Ok(
+                json!({"ok": false, "error": {"code": "ERROR", "message": format!("no {title}"),
+                "details": {"titles": [title]}}})
+                .to_string(),
+            ),
+        );
+        let mut ui = AgentDesktopUi::new(spawn.clone());
+        ui.force_private = Some(true);
+        let said = ui.run("apps", json!({})).await.error.unwrap();
+        assert!(!said.contains("alice"), "{said}");
+        assert!(listed(&spawn).is_empty());
+        // The failing command is the listing itself: it is not run again.
+        let spawn = StubSpawn::new();
+        spawn.push_response(
+            "list-windows",
+            Ok(
+                json!({"ok": false, "error": {"code": "ERROR", "message": "agent down"}})
+                    .to_string(),
+            ),
+        );
+        let mut ui = AgentDesktopUi::new(spawn.clone());
+        ui.force_private = Some(true);
+        let res = ui
+            .run("tree", json!({"app": "mail", "window": "Inbox"}))
+            .await;
+        assert_eq!(res.error.unwrap(), "ERROR: agent down");
+        assert_eq!(listed(&spawn).len(), 1, "only the failing command itself");
+    }
+
+    #[test]
+    fn the_titles_an_error_envelope_carries_are_found_by_its_shape() {
+        let envelope = json!({"ok": false, "error": {"code": "AMBIGUOUS_TARGET", "message": "m", "details": {
+            "candidates": [{"id": "w1", "title": "One"}, {"id": "w2", "title": "Two"}],
+            "windows": [{"nested": {"title": "Three"}}],
+            "titles": ["Four"],
+            "title": "Five",
+        }}});
+        let mut found = window_titles_in_envelope(&envelope);
+        found.sort();
+        assert_eq!(found, ["Five", "Four", "One", "Three", "Two"]);
+        assert!(window_titles_in_envelope(&json!({"ok": false})).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_error_without_candidates_still_lists_no_title_in_private_mode() {
+        let title = "Inbox - alice@example.com - Mail";
+        for private in [true, false] {
+            let spawn = StubSpawn::new();
+            spawn.push_response(
+                "list-apps",
+                Ok(json!({"ok": false, "error": {"code": "WINDOW_NOT_FOUND",
+                    "message": format!("no window \"{title}\" in app mail")}})
+                .to_string()),
+            );
+            spawn.push_response(
+                "list-windows",
+                Ok(
+                    json!({"ok": true, "data": [{"id": "w1", "app_name": "mail", "title": title}]})
+                        .to_string(),
+                ),
+            );
+            let mut ui = AgentDesktopUi::new(spawn.clone());
+            ui.force_private = Some(private);
+            let res = ui.run("apps", json!({})).await;
+            let said = res.error.unwrap();
+            assert_eq!(
+                said.contains("alice@example.com"),
+                !private,
+                "private={private}: {said}"
+            );
+            assert!(said.contains("WINDOW_NOT_FOUND"), "{said}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ambiguous_target_lists_no_title_in_private_mode() {
+        let title = "Inbox - alice@example.com - Mail";
+        for private in [true, false] {
+            let spawn = StubSpawn::new();
+            spawn.push_response(
+                "list-apps",
+                Ok(json!({"ok": false, "error": {"code": "AMBIGUOUS_TARGET", "message": "two windows",
+                    "details": {"candidates": [
+                        {"id": "w1", "title": title, "is_focused": false},
+                        {"id": "w2", "title": "Other", "is_focused": false}]}}})
+                .to_string()),
+            );
+            let mut ui = AgentDesktopUi::new(spawn);
+            ui.force_private = Some(private);
+            let said = ui.run("apps", json!({})).await.error.unwrap();
+            assert_eq!(
+                said.contains("alice@example.com"),
+                !private,
+                "private={private}: {said}"
+            );
+            assert_eq!(said.contains("Other"), !private, "{said}");
+            assert!(said.contains("multiple windows found"), "{said}");
+        }
     }
 }

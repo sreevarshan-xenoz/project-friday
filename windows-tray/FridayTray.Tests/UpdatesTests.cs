@@ -58,3 +58,16 @@ public class UpdatesTests
         File.Delete(p);
     }
 }
+
+public class UpdateCheckTextTests
+{
+    [Fact]
+    public void Up_to_date_and_could_not_check_are_told_apart()
+    {
+        Assert.Equal("You have the newest FRIDAY (0.32.1).", Updates.NothingNewer(true, "0.32.1"));
+        var offline = Updates.NothingNewer(false, "0.32.1");
+        Assert.Contains("Couldn't check", offline);
+        Assert.DoesNotContain("newest", offline);
+        Assert.Contains("0.32.1", offline);
+    }
+}

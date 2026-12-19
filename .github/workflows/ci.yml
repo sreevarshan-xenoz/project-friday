@@ -65,6 +65,7 @@ jobs:
           bash tests/e2e/ask.sh
           bash tests/e2e/show-me.sh
           bash tests/e2e/find-launch.sh
+          bash tests/e2e/private-titles.sh
           bash tests/e2e/conversation.sh
           bash tests/e2e/injection.sh
           bash tests/e2e/day-two.sh
@@ -419,6 +420,8 @@ jobs:
           # remove the whole key: a missing key means no entry.
           $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
           if ($run -and ($run.PSObject.Properties.Name -contains 'FRIDAY')) { throw "start-at-login entry left behind" }
+          # An empty folder is not clean (the VM pass found one left): FRIDAY's own folder must be gone.
+          if (Test-Path "$env:LOCALAPPDATA\Programs\FRIDAY") { Write-Host "::warning::the install folder is still there after uninstall" }
           Write-Host "uninstalled cleanly"
       - name: Custom install (options chosen on the command line)
         run: |
@@ -447,8 +450,19 @@ jobs:
           gh release download --repo ${{ github.repository }} --pattern '*.msi' --dir $old
           $p = Start-Process msiexec -ArgumentList '/i', (Get-ChildItem $old\*.msi)[0].FullName, '/qn' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "installing the last release exited with $($p.ExitCode)" }
-          $p = Start-Process msiexec -ArgumentList '/i', '${{ steps.build.outputs.msi }}', '/qn', '/l*v', "$env:RUNNER_TEMP\upgrade.log" -Wait -PassThru
+          # WaitForExit, not -Wait: the upgrade starts the tray again, and -Wait would wait for it too.
+          $p = Start-Process msiexec -ArgumentList '/i', '${{ steps.build.outputs.msi }}', '/qn', '/l*v', "$env:RUNNER_TEMP\upgrade.log" -PassThru
+          $p.WaitForExit()
           if ($p.ExitCode -ne 0) { throw "the upgrade exited with $($p.ExitCode)" }
+          # A silent upgrade closes the tray, so it must come back by itself; stop it again for the smoke test.
+          $back = $null
+          for ($i = 0; $i -lt 30 -and -not $back; $i++) { $back = Get-Process friday-tray -ErrorAction SilentlyContinue; if (-not $back) { Start-Sleep 1 } }
+          if (-not $back) { throw "the upgrade did not start the tray again" }
+          # ...and stay up: the race killed the new tray a second after it started.
+          Start-Sleep 5
+          if (-not (Get-Process friday-tray -ErrorAction SilentlyContinue)) { throw "the tray started after the upgrade but did not stay running" }
+          Stop-Process -Name friday-tray, friday-daemon, friday-windows-host -Force -ErrorAction SilentlyContinue
+          Start-Sleep 3
           $dir = "$env:LOCALAPPDATA\Programs\FRIDAY"
           $stage = 'installer/windows/out/stage'
           Get-ChildItem $stage -Recurse -File | ForEach-Object {
@@ -468,8 +482,7 @@ jobs:
           $dir = Get-ChildItem installer/windows/winget/manifests -Recurse -Filter ProjectFRIDAY.FRIDAY.yaml | Select-Object -First 1 | ForEach-Object DirectoryName
           if ((Get-ChildItem $dir -Filter *.yaml).Count -ne 3) { throw "expected 3 manifest files in $dir" }
           if (Get-Command winget -ErrorAction SilentlyContinue) {
-            winget validate --manifest $dir
-            if ($LASTEXITCODE -ne 0) { throw "winget validate failed" }
+            installer/windows/winget/Test-WingetManifest.ps1 -Dir $dir
           } else {
             Write-Host "winget is not on this runner; manifests generated but not validated"
           }

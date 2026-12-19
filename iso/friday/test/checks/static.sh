@@ -229,8 +229,8 @@ contains "and the Windows pose is frame 20" "$(cat "$PE")" 'ClosedFrame = 20'
 contains "Shell's baby frame is 44 (BabyClosed = 44 is checked against it above)" "$(cat "$PETQ")" 'babyClosed: 44'
 contains "Shell dims the private pose to 0.55" "$(cat "$PETQ")" 'opacity: pet.priv ? 0.55'
 contains "and so does the Windows pose" "$(cat "$PE")" 'Dim = 0.55'
-contains "Shell's pose needs pet-etiquette" "$(cat "$PETQ")" 'readonly property bool priv: etiquette && Friday.privateMode'
-contains "and so does the Windows one" "$(cat "$PE")" 'switchOn && s.SwitchOn && s.Private && !s.Panicked'
+contains "Shell's pose is private mode itself, with or without pet-etiquette" "$(cat "$PETQ")" 'readonly property bool priv: Friday.privateMode'
+contains "the Windows pose needs the switch (without it the Windows pet steps aside in private mode)" "$(cat "$PE")" 'switchOn && s.SwitchOn && s.Private && !s.Panicked'
 contains "a held approval is never held in private mode, after panic or while hidden (it is the pet's own visibility)" "$(cat "$PA")" 'switchOn && waiting > 0 && DesktopPet.Visible(s)'
 # One answer route: the same file the tray's prompt window writes, through AgentRuns.Answer, from one place.
 [[ "$(grep -c 'AgentRuns.Answer(' "$WT/PetHost.cs")" == 1 ]] && pass "an approval is answered in one place on the pet (AgentRuns.Answer, the prompt window's own)" || fail "the pet answers an approval in more than one place"
@@ -427,6 +427,11 @@ contains "Shell's pets are cookie, ferro, iris, bolt, kiri and nox" "$(cat "$CFG
 contains "and so are the Windows pets, in that order" "$(cat "$PCH")" 'Pets = [Cookie, "ferro", "iris", "bolt", "kiri", "nox"]'
 contains "the friday CLI lists the same six" "$(cat "$LNX")" 'pets="cookie ferro iris bolt kiri nox"'
 contains "Shell's Control drawer offers off and then the pets" "$(cat "$REPO_ROOT/packaging/linux/shell/drawers/ControlDrawer.qml")" 'model: ["off"].concat(Config.pets)'
+contains "Shell's Control drawer picks a pet through the CLI, which says so when it has not hatched" "$(cat "$REPO_ROOT/packaging/linux/shell/drawers/ControlDrawer.qml")" 'petCmd.command = ["friday", "shell", "pet", modelData]'
+contains "the shell asks the engine again when the pick in shell.json changes (no timer)" "$(cat "$REPO_ROOT/packaging/linux/shell/desktop/Pet.qml")" 'function onPetChanged() { pet.life(["wake"]); }'
+contains "the answer pill says the truth about Esc (it takes no keyboard focus until clicked)" "$(cat "$REPO_ROOT/packaging/linux/shell/answer/AnswerPill.qml")" '"Click, then Esc closes"'
+contains "the pill's links use the signal colour" "$(cat "$REPO_ROOT/packaging/linux/shell/answer/AnswerPill.qml")" 'linkColor: Theme.signal'
+contains "the tour card stays off an open drawer" "$(cat "$REPO_ROOT/packaging/linux/shell/tour/TourCard.qml")" 'Shell.drawer === ""'
 contains "Settings (Appearance) offers the same row" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" 'foreach (var p in PetChoice.Choices)'
 contains "a pick is kept in friday.env like the palette" "$(cat "$PCH")" 'EnvFile.WithSetting(existing, EnvKey,'
 contains "the pet is picked from the env on every tick (Apply), and the engine's family may decide (PetFamily.Species)" "$(sed -n '/private void Apply/,/^    }/p' "$PH")" 'var pick = PetChoice.Pick(env);'
@@ -1137,6 +1142,10 @@ if grep -q '^SigLevel = Required DatabaseRequired$' "$AIROOTFS/root/installer" \
    && grep -q 'pacman-key --lsign-key' "$AIROOTFS/root/installer"; then
   pass "installed systems require FRIDAY's signature on updates"
 else fail "the installer's [friday] repo doesn't require signatures"; fi
+# L-17: the database is fetched at install, so the first pacman command does not warn that it is missing.
+grep -qE '^arch-chroot /mnt timeout [0-9]+ pacman -Sy ' "$AIROOTFS/root/installer" \
+  && pass "the installer syncs the [friday] database (no missing-database warning at first use)" \
+  || fail "the installer never syncs the [friday] database"
 key="$REPO_ROOT/packaging/arch/friday-signing-key.asc"
 if need gpg && [[ -f "$key" ]]; then
   shown=$(gpg --batch --with-colons --show-keys "$key" 2>/dev/null | awk -F: '/^fpr/{print $10; exit}')
@@ -1156,6 +1165,10 @@ else fail "installer takes its hostname default from bash's \$HOSTNAME"; fi
 if grep -rqsE "^[[:space:]]*alias[[:space:]]+friday=" "$AIROOTFS/etc/skel"; then
   fail "etc/skel aliases friday, which shadows the friday CLI"
 else pass "etc/skel leaves the friday command alone"; fi
+# L-19: no agent's config goes into a new home (agents are opt-in; agent-control is off by default).
+skel_agents=$(find "$AIROOTFS/etc/skel" \( -path '*/.config/opencode*' -o -path '*/.claude*' -o -path '*/.gemini*' -o -path '*/.codex*' -o -path '*/.config/kilo*' -o -path '*/.config/cline*' \) 2>/dev/null | head -n 3)
+if [[ -z "$skel_agents" ]]; then pass "etc/skel ships no coding agent's config"
+else fail "etc/skel ships an agent config: $skel_agents"; fi
 
 echo "scripts are stored executable in git"
 for f in packaging/linux/friday iso/friday/airootfs/root/configurator iso/friday/airootfs/root/installer; do
@@ -1496,9 +1509,9 @@ PY
   [[ "$(grep -E '"friday", *"ask"' "$PET" | grep -vcE '^ *//')" == 2 ]] && pass "$n: an ask starts in two places only: the pet click and the old file drop (switch off)" || fail "$n: an unexpected ask route in FridayPet.qml"
   grep -qF 'readonly property var maskDen: pet.present ? (denCard.visible ? denCard : dropCard.visible ? dropCard : approvalCard.visible ? approvalCard : whyCard.visible ? whyCard : ringCard.visible ? ringCard : askBox.card.visible ? askBox.card : privMenu.visible ? privMenu : progress.parcelItem.visible ? progress.parcelItem : hit) : null' "$PET" && grep -qF 'Region { item: pet.maskDen }' "$WIN" && pass "$n: the card takes the pointer (the den's slot of the input region)" || fail "$n: the card is not in the input region"
   grep -qF 'WlrLayershell.keyboardFocus: pet.cardOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None' "$WIN" && pass "$n: the pet's own window takes keys only while a card is open" || fail "$n: the pet's window takes keys outside the card"
-  grep -qF 'readonly property bool priv: FridayFeatures.petEtiquette && Friday.privateMode' "$PET" && grep -qF 'readonly property bool calm: pet.present && !pet.priv && !approvalCard.holding && !stillMonitor.isIdle' "$PET" \
+  grep -qF 'readonly property bool priv: Friday.privateMode' "$PET" && grep -qF 'readonly property bool calm: pet.present && !pet.priv && !approvalCard.holding && !stillMonitor.isIdle' "$PET" \
     && grep -qF 'if (!pet.lives || pet.priv) return;' "$PET" && grep -qF 'function say(text) { if (pet.priv) return;' "$PET" && grep -qF 'Private mode is on: I take nothing. Private off first.' "$PET" \
-    && pass "$n: private mode (pet-etiquette) stops every timer, says nothing, writes no life event and refuses drops" || fail "$n: the private pose is missing or not inert"
+    && pass "$n: private mode (whatever pet-etiquette says) stops every timer, says nothing, writes no life event and refuses drops" || fail "$n: the private pose is missing or not inert"
   grep -qF 'if (pet.priv) { privMenu.toggle(); return; }' <(sed -n '/id: tap/,/id: drop/p' "$PET") && grep -qF 'opacity: pet.priv ? 0.55' "$PET" && grep -qF 'closedFrame' "$PET" && pass "$n: the private pose is dimmed, eyes closed (the sheet's closed frame), with a lock, and a click only opens the menu" || fail "$n: the private pose lacks its look or a click acts"
   if grep -qE 'running: .*pet\.lives\s*$' "$PET"; then fail "$n: a pet timer runs in private mode"; else pass "$n: no timer runs on pet-life alone (each stops in private mode)"; fi
   if command -v qmllint >/dev/null 2>&1; then
@@ -1628,7 +1641,7 @@ for look in "Material:$MQS" "Pop:$PQS"; do
   n=${look%%:*}; d=${look#*:}; PET="$d/modules/friday/FridayPet.qml"; WIN="$d/modules/friday/FridayPetWindow.qml"
   grep -qF 'PetPrivateMenu {' "$PET" && grep -qF 'PetProgress {' "$PET" && grep -qF 'switchOn: FridayFeatures.petProgress' "$PET" && pass "$n: the pet reads the pet-progress switch through FridayFeatures and shows the link's pips, parcel and private menu" || fail "$n: the pet does not read pet-progress or lacks the private menu or the pips"
   grep -qF 'blocked: pet.dropBlocked || approvalCard.holding' <(sed -n '/PetProgress {/,/^  }/p' "$PET") && grep -qF 'cardsOpen: pet.denOpen || dropCard.open' "$PET" && pass "$n: private mode, panic, a hidden or full-screen pet and a held approval hide the pips and the parcel; the parcel yields to the den and the drop card" || fail "$n: the pips or the parcel can show in private mode, after panic, while hidden or while an approval is held"
-  grep -qF 'active: pet.priv && !Friday.panicked && pet.present' "$PET" && grep -qF 'readonly property bool priv: FridayFeatures.petEtiquette && Friday.privateMode' "$PET" && pass "$n: the private menu is for the private pose only (pet-etiquette, as in FRIDAY Shell) and panic or a hidden pet closes it" || fail "$n: the private menu can show outside the private pose, after panic or while hidden"
+  grep -qF 'active: pet.priv && !Friday.panicked && pet.present' "$PET" && grep -qF 'readonly property bool priv: Friday.privateMode' "$PET" && pass "$n: the private menu is for the private pose only (private mode, as in FRIDAY Shell) and panic or a hidden pet closes it" || fail "$n: the private menu can show outside the private pose, after panic or while hidden"
   grep -qF 'if (pet.priv) { privMenu.toggle(); return; }' <(sed -n '/id: tap/,/id: drop/p' "$PET") && [[ "$(grep -v '^ *//' "$PET" | grep -cE '"private"|"panic"')" == 0 ]] && pass "$n: a click on the private pet only opens the menu; the pet itself runs neither private nor panic" || fail "$n: a click in private mode does more than open the menu, or the pet runs private or panic"
   grep -qF 'hovered: tap.containsMouse' "$PET" && grep -qF 'onTriggered: pet.tick()' "$PET" && pass "$n: the parcel is aged by the pet's existing idle tick and the tooltip follows the pointer on the pet (no timer, no extra input region)" || fail "$n: the progress pips have their own tick or input region"
   [[ "$(grep -c 'Timer {' "$PET")" == 8 && "$(grep -c 'Timer {' <(sed -n '/PetPrivateMenu {/,/An egg until it hatches/p' "$PET"))" == 0 ]] && pass "$n: still eight pet timers (the menu and the pips add none)" || fail "$n: the pet's timer count changed"
@@ -2407,6 +2420,16 @@ contains "the loop reads the switch" "$(cat "$DTL")" 'crate::features::on("find-
 contains "friday-ctl find and launch check the switch" "$(cat "$REPO_ROOT/services/mobile/src/bin/friday-ctl.rs")" 'features::on("find-launch")'
 contains "find-launch is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("find-launch",'
 if grep -q '^find-launch ' "$REPO_ROOT/docs/parity-declared.txt"; then fail "find-launch is declared a Windows gap"; else pass "find-launch is on both sides (no declared gap)"; fi
+
+echo "the exact-label fast path (switch exact-label-fast-path)"
+LFP="$REPO_ROOT/services/mobile/src/label_fast_path.rs"
+LFA="$REPO_ROOT/services/goal-execution/src/label_ask.rs"
+if grep -qE 'friday_actions::|cfg\(target_os|Command::new|std::process|tokio::process' "$LFP" "$LFA"; then fail "label_fast_path.rs or label_ask.rs has Linux-only code or starts a process (they also build on Windows)"; else pass "the label match and grammar are platform-neutral and start no process"; fi
+contains "the loop reads the switch" "$(cat "$DTL")" 'crate::label_fast_path::FEATURE'
+contains "the switch is named once, in the module" "$(cat "$LFP")" 'pub const FEATURE: &str = "exact-label-fast-path";'
+contains "a hit is clicked through the loop's own ui_click, not a second path" "$(cat "$DTL")" '"action": "ui_click"'
+contains "exact-label-fast-path is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("exact-label-fast-path",'
+if grep -q '^exact-label-fast-path ' "$REPO_ROOT/docs/parity-declared.txt"; then fail "exact-label-fast-path is declared a Windows gap"; else pass "exact-label-fast-path is on both sides (no declared gap)"; fi
 
 echo "hardware pass"
 HPR="$(sed -n '/^friday_report()/,/^}/p' "$REPO_ROOT/packaging/linux/friday")"

@@ -22,13 +22,16 @@ public static class SourceApp
         File.WriteAllText(paths.NoAppContextFile, "");
     }
 
-    /// <summary>The sentence that goes after the question, or null when the app is unknown.</summary>
-    public static string? Line(string? app, string? title)
+    /// <summary>
+    /// The sentence that goes after the question, or null when the app is unknown.
+    /// In private mode a window is its app only: no title is told.
+    /// </summary>
+    public static string? Line(string? app, string? title, bool isPrivate = false)
     {
         app = Clean(app, 80);
         if (app.Length == 0)
             return null;
-        title = Clean(title, MaxTitleChars);
+        title = isPrivate ? "" : Clean(title, MaxTitleChars);
         return title.Length > 0
             ? $"The text came from the app \"{app}\" (window title: \"{title}\")."
             : $"The text came from the app \"{app}\".";

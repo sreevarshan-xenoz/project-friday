@@ -88,6 +88,45 @@ pass comes `docs/roadmap/everywhere.md`: one FRIDAY across your devices
 - **No build output in git:** ISOs, `target/`, `bin/`, `obj/`, packages, MSIs,
   `airootfs/opt/friday/repo/`.
 
+## Instant by Design
+
+Permanent architecture rules (owner, 2026-12-18):
+
+1. Zero unnecessary LLM calls.
+2. Zero unnecessary blocking.
+3. Zero unnecessary polling.
+4. Zero unnecessary process creation.
+5. Zero unnecessary context collection.
+6. Zero obsolete execution.
+7. Zero fake progress.
+
+Interpret these as engineering requirements to eliminate avoidable work, not
+absolute prohibitions against justified operations. Any necessary exception
+must be documented and measurable (for a poll, a line with its reason in
+`tests/zero-poll-allow.txt` is the pattern). These rules apply to the entire
+FRIDAY project, including future skills, organs, agents, providers and
+platform integrations. How they shape FRIDAY Live: `docs/roadmap/friday-live.md`.
+
+They bind new and changed code now; there is no repo-wide rewrite. Existing
+defects in architecture-critical paths (command admission, cancellation,
+authorisation, execution, verification, privacy) are not grandfathered: they
+are repaired when work touches those paths. Other existing violations go in
+the technical-debt register in `docs/roadmap/friday-live.md`, each with a
+reason, a measurable cost, its scope and a review condition. Two correctness
+rules go with them: every accepted command gets a disposition, and an
+uncertain external effect is never retried on its own.
+
+Every capability (desktop, browser, coding, research, routines, agent
+delegation) follows one execution lifecycle: react (acknowledge at once),
+admit (request id, disposition), decide (think only when needed), authorize,
+execute (on resources it owns), verify (claim only what was observed), stop
+(cancel to a terminal state), rest. It is a contract on the existing code, not
+a set of new modules, and critical controls (panic, cancel, stop speech,
+private mode, takeover) never wait on reasoning or execution queues.
+
+React immediately. Think selectively. Execute responsibly. Verify honestly.
+Stop promptly. Rest efficiently.
+
 ## Commands
 
 | What | Command |

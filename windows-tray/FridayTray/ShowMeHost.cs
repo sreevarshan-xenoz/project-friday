@@ -65,7 +65,7 @@ internal sealed class ShowMeHost : IDisposable
         Hide();
         var env = EnvFile.Load(_install.Paths.EnvFile);
         var foreground = Native.GetForegroundWindow();
-        if (!_life.Show(AppSettings.FeatureOn(env, ShowMe.Feature), Private(env, DaemonState.Read(_install.Paths.StateFile)), Panicked(), foreground))
+        if (!_life.Show(AppSettings.FeatureOn(env, ShowMe.Feature), Private(), Panicked(), foreground))
             return false;
         var window = new RingOverlayWindow(name, reason);
         var label = window.LabelSize();
@@ -88,7 +88,7 @@ internal sealed class ShowMeHost : IDisposable
             return;
         var env = EnvFile.Load(_install.Paths.EnvFile);
         var front = Native.GetForegroundWindow();
-        var watch = new RingWatch(AppSettings.FeatureOn(env, ShowMe.Feature), Private(env, state), Panicked(), (long)front, 0, Native.IsOwn(front));
+        var watch = new RingWatch(AppSettings.FeatureOn(env, ShowMe.Feature), Private(), Panicked(), (long)front, 0, Native.IsOwn(front));
         if (_life.Check(watch) is not null)
             Hide();
     }
@@ -102,8 +102,9 @@ internal sealed class ShowMeHost : IDisposable
         window?.Close();
     }
 
-    private static bool Private(IReadOnlyDictionary<string, string> env, DaemonState state) =>
-        state.Private || AppSettings.PrivateModeOn(env);
+    // Private mode as everywhere else in the tray reads it, failing closed (a
+    // corrupt or locked state file counts as private).
+    private bool Private() => PrivateMode.On(_install.Paths);
 
     private bool Panicked() => File.Exists(DesktopPet.PanicFile(_install.Paths));
 

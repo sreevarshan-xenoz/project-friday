@@ -37,6 +37,9 @@ fn hermetic() {
             std::env::temp_dir().join(format!("friday-shell-contract-{}", std::process::id()));
         std::env::set_var("XDG_STATE_HOME", home.join("state"));
         std::env::set_var("XDG_CONFIG_HOME", home.join("config"));
+        // Windows keeps its config and state in these: the same folders (never the person's own).
+        std::env::set_var("APPDATA", home.join("config"));
+        std::env::set_var("LOCALAPPDATA", home.join("state"));
         std::env::set_var("XDG_RUNTIME_DIR", home.join("run"));
         let _ = std::fs::create_dir_all(home.join("run"));
         std::env::remove_var("FRIDAY_STATE_FILE");

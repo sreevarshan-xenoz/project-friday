@@ -49,7 +49,10 @@ use friday_goal_execution::{
     WebSearchProvider, WorldState, JINA_READER_PREFIX,
 };
 use friday_intelligence::InferenceFabric;
-use friday_investigation::{InvestigationEngine, LlmStrategyClient};
+use friday_investigation::{
+    InvestigationEngine, InvestigationPlan, InvestigationStrategy, LlmInvestigationStrategy,
+    LlmStrategyClient,
+};
 #[cfg(any(windows, target_os = "linux", test))]
 use friday_sensors::SensorLoop;
 #[cfg(windows)]
@@ -104,6 +107,14 @@ pub(crate) struct ConfirmationGate {
     /// The card for a first request to a new provider host that was held
     /// (`first-send-preview`); it ends the goal like any other card.
     pub(crate) first_send_pending: Option<crate::shell_state::NeedConfirmation>,
+    /// The tool did what was asked and its result is already the plain
+    /// sentence for the person (the exact-label fast path): no model words
+    /// the answer. Cleared at the start of each goal and taken after the cycle.
+    pub(crate) local_answer: bool,
+    /// The tool stopped on purpose and this sentence is the end of the goal
+    /// (the screen changed under a click, a fast click failed with no model to
+    /// take over): the goal fails with it, and no model words the reply.
+    pub(crate) stopped: Option<String>,
 }
 
 /// A yes older than this does not run what was asked (30 minutes).
@@ -730,11 +741,27 @@ impl Tool for TerminalCommandTool {
     }
 
     fn capabilities(&self) -> Vec<Capability> {
-        vec![Capability::ExecuteCommand]
+        vec![Capability::ExecuteCommand, Capability::DeleteFile]
     }
 
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
-        let exact = command_from_instruction(&action.instruction);
+        // "Delete the folder ~/x" becomes the delete command; it then goes
+        // through the same hard stop as any `rm`: it asks, whatever the level.
+        let exact = if action.capability == Capability::DeleteFile {
+            match delete_command(&action.instruction) {
+                Ok(cmd) => cmd,
+                Err(why) => {
+                    // A refusal is the same on a second try: the goal ends
+                    // with this sentence.
+                    self.gate.lock().unwrap().stopped = Some(why.clone());
+                    let mut r = ToolResult::error(why);
+                    r.metadata = json!({"final": true});
+                    return r;
+                }
+            }
+        } else {
+            command_from_instruction(&action.instruction)
+        };
         // With `private-blocks-installs` on, a package manager is not started
         // in private mode or after panic, and nothing is asked about it.
         if let Some(prog) = crate::autonomy::package_manager_started(&exact) {
@@ -1745,6 +1772,353 @@ pub(crate) fn command_from_instruction(instruction: &str) -> String {
     trimmed.to_string()
 }
 
+/// What a path is on disk, as far as deleting it is concerned.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PathKind {
+    Dir,
+    File,
+    Link,
+}
+
+/// What `delete_plan` needs to know about the computer, so the rules can be
+/// tested without a disk.
+pub(crate) struct DeleteWorld<'a> {
+    pub home: &'a str,
+    pub windows: bool,
+    /// What the path (no trailing separator, links not followed) is, if it is there.
+    pub kind: &'a dyn Fn(&str) -> Option<PathKind>,
+    /// The path with every link resolved, if it can be.
+    pub canonical: &'a dyn Fn(&str) -> Option<String>,
+    /// More places never to delete (the system folders of this computer).
+    pub protected: &'a [String],
+}
+
+const DELETE_NEEDS_PATH: &str = "Tell me the full path of the one thing to delete (for example \
+     ~/old-folder), and nothing else in the sentence; I will ask before I delete it.";
+const DELETE_VERBS: [&str; 3] = ["delete", "remove", "erase"];
+const DELETE_LEAD: [&str; 6] = ["please", "can", "could", "would", "you", "kindly"];
+const DELETE_FILLER: [&str; 8] = [
+    "the",
+    "a",
+    "file",
+    "folder",
+    "directory",
+    "dir",
+    "named",
+    "called",
+];
+const DELETE_TRAIL: [&str; 2] = ["please", "now"];
+/// Places that are never deleted on a Unix-like system, with everything above them.
+const UNIX_SYSTEM_DIRS: [&str; 18] = [
+    "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/opt", "/proc", "/root", "/run",
+    "/sbin", "/srv", "/sys", "/usr", "/var", "/mnt", "/media",
+];
+/// Folders directly under a Windows drive root that are never deleted.
+const WINDOWS_SYSTEM_DIRS: [&str; 5] = [
+    "users",
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+];
+
+/// The words of a sentence: a quoted part is one word, others end at a space.
+/// `None` for a quote that never closes.
+fn delete_words(line: &str) -> Option<Vec<(String, bool)>> {
+    let mut out = Vec::new();
+    let mut chars = line.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+        } else if c == '"' || c == '\'' {
+            chars.next();
+            let mut word = String::new();
+            loop {
+                match chars.next() {
+                    Some(q) if q == c => break,
+                    Some(x) => word.push(x),
+                    None => return None,
+                }
+            }
+            out.push((word, true));
+        } else {
+            let mut word = String::new();
+            while let Some(&x) = chars.peek() {
+                if x.is_whitespace() {
+                    break;
+                }
+                word.push(x);
+                chars.next();
+            }
+            out.push((word, false));
+        }
+    }
+    Some(out)
+}
+
+/// A path as one plain string: `/a/b` or (Windows) `C:\a\b`, with no empty,
+/// `.` or `..` part, no trailing separator and nothing a shell could read.
+fn delete_normalise(raw: &str, windows: bool) -> Result<String, &'static str> {
+    const ODD: &str = "I can't delete a path with a quote, a wildcard, a line break or a special character in it.";
+    const DOTS: &str = "I won't follow a . or .. (or a name ending in a space or a dot) in a path to delete; give the exact full path.";
+    if raw.chars().any(|c| {
+        c.is_control() || matches!(c, '\'' | '"' | '`' | '*' | '?' | '[' | ']' | '{' | '}')
+    }) {
+        return Err(ODD);
+    }
+    if windows {
+        if raw
+            .chars()
+            .any(|c| matches!(c, '%' | '^' | '&' | '|' | '<' | '>' | '!'))
+        {
+            return Err(ODD);
+        }
+        let p = raw.replace('/', "\\");
+        let mut parts = p.split('\\');
+        let drive = parts.next().unwrap_or("");
+        let mut d = drive.chars();
+        let ok_drive = matches!((d.next(), d.next(), d.next()), (Some(l), Some(':'), None) if l.is_ascii_alphabetic());
+        if !ok_drive {
+            return Err(DELETE_NEEDS_PATH);
+        }
+        let mut out = drive.to_string();
+        for part in parts.filter(|x| !x.is_empty()) {
+            if part == "." || part == ".." {
+                return Err(DOTS);
+            }
+            // Windows drops trailing spaces and dots from a name, so `.. ` is `..`.
+            if part.ends_with([' ', '.']) {
+                return Err(DOTS);
+            }
+            out.push('\\');
+            out.push_str(part);
+        }
+        Ok(out)
+    } else {
+        if raw.contains('\\') {
+            return Err(ODD);
+        }
+        if !raw.starts_with('/') {
+            return Err(DELETE_NEEDS_PATH);
+        }
+        let mut out = String::new();
+        for part in raw.split('/').filter(|x| !x.is_empty()) {
+            // `.`, `..` and names of nothing but dots and spaces.
+            if part.trim_matches([' ', '.']).is_empty() {
+                return Err(DOTS);
+            }
+            out.push('/');
+            out.push_str(part);
+        }
+        Ok(if out.is_empty() { "/".into() } else { out })
+    }
+}
+
+/// Whether `path` (normalised) is a place that is never deleted: a drive or
+/// file system root, a home folder (written or real) and every folder above
+/// it, a system folder, or one of the `fixed` places.
+fn delete_protected(path: &str, world: &DeleteWorld, homes: &[String], fixed: &[String]) -> bool {
+    let key = |s: &str| {
+        if world.windows {
+            s.to_lowercase()
+        } else {
+            s.to_string()
+        }
+    };
+    let path = key(path);
+    let sep = if world.windows { '\\' } else { '/' };
+    let mut set: Vec<String> = fixed.iter().map(|p| key(p)).collect();
+    for home in homes {
+        let h = key(home);
+        let mut at = h.len();
+        loop {
+            set.push(h[..at].to_string());
+            match h[..at].rfind(sep) {
+                Some(i) if i > 0 => at = i,
+                _ => break,
+            }
+        }
+    }
+    if world.windows {
+        let rest = path.split_once('\\').map(|(_, r)| r).unwrap_or("");
+        // `c:` is a drive root; `c:\users` and the like sit one level down.
+        return !path.contains('\\')
+            || (!rest.contains('\\') && WINDOWS_SYSTEM_DIRS.contains(&rest))
+            || set.contains(&path);
+    }
+    path == "/" || UNIX_SYSTEM_DIRS.contains(&path.as_str()) || set.contains(&path)
+}
+
+/// The shell command that deletes the one file or folder a "delete ..."
+/// sentence names by its full path, or the plain reason it won't. The sentence
+/// must be exactly `delete [the] [file|folder|...] <path>`: a path that is the
+/// object of the verb and nothing else, so "delete a.txt in /tmp" never
+/// becomes a delete of /tmp. Anything unclear is refused, never guessed.
+pub(crate) fn delete_plan(instruction: &str, world: &DeleteWorld) -> Result<String, String> {
+    let line = friday_goal_execution::planning::goal_segment(instruction);
+    let words =
+        delete_words(line).ok_or_else(|| "The quote in that sentence never closes.".to_string())?;
+    let mut words = words.into_iter().peekable();
+    let word = |w: &(String, bool)| {
+        w.0.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '!' | '?' | '.'))
+            .to_lowercase()
+    };
+    while words
+        .peek()
+        .is_some_and(|w| !w.1 && DELETE_LEAD.contains(&word(w).as_str()))
+    {
+        words.next();
+    }
+    if !words
+        .next()
+        .is_some_and(|w| !w.1 && DELETE_VERBS.contains(&word(&w).as_str()))
+    {
+        return Err(DELETE_NEEDS_PATH.into());
+    }
+    while words
+        .peek()
+        .is_some_and(|w| !w.1 && DELETE_FILLER.contains(&word(w).as_str()))
+    {
+        words.next();
+    }
+    let (raw, quoted) = words.next().ok_or(DELETE_NEEDS_PATH.to_string())?;
+    // An unquoted path ends where the sentence's punctuation starts.
+    let raw = if quoted {
+        raw
+    } else {
+        let t = raw.trim_end_matches([',', ';', '!']);
+        let t = t
+            .strip_suffix('.')
+            .filter(|b| !b.ends_with(['/', '.']))
+            .unwrap_or(t);
+        t.to_string()
+    };
+    for rest in words {
+        if rest.1 || !DELETE_TRAIL.contains(&word(&rest).as_str()) {
+            return Err(DELETE_NEEDS_PATH.into());
+        }
+    }
+    let home_raw = world.home.trim();
+    let raw = match raw.strip_prefix("~/") {
+        Some(rest) if !home_raw.is_empty() => {
+            format!("{}/{}", home_raw.trim_end_matches(['/', '\\']), rest)
+        }
+        Some(_) => return Err("I don't know where your home folder is.".into()),
+        None => raw,
+    };
+    let path = delete_normalise(&raw, world.windows).map_err(String::from)?;
+    // Where things are written and where they really are (a home or `/home`
+    // that is a link): both forms are protected.
+    let real_of =
+        |p: &str| (world.canonical)(p).and_then(|c| delete_normalise(&c, world.windows).ok());
+    let mut homes: Vec<String> = delete_normalise(home_raw, world.windows)
+        .into_iter()
+        .collect();
+    if let Some(real) = homes.first().and_then(|h| real_of(h)) {
+        homes.push(real);
+    }
+    let mut fixed: Vec<String> = world.protected.to_vec();
+    let system: Vec<String> = if world.windows {
+        Vec::new()
+    } else {
+        UNIX_SYSTEM_DIRS.iter().map(|d| d.to_string()).collect()
+    };
+    for p in world.protected.iter().chain(system.iter()) {
+        fixed.extend(real_of(p));
+    }
+    let protected =
+        "I won't delete a drive, a system folder, your home folder or a folder above it.";
+    if delete_protected(&path, world, &homes, &fixed) {
+        return Err(protected.into());
+    }
+    let Some(kind) = (world.kind)(&path) else {
+        return Err(format!(
+            "{path} isn't there, so there is nothing to delete."
+        ));
+    };
+    // What the path really is, once links are followed (a link itself goes alone).
+    if kind != PathKind::Link {
+        let Some(real) = real_of(&path) else {
+            return Err(format!(
+                "I couldn't tell where {path} really is, so I won't delete it."
+            ));
+        };
+        if delete_protected(&real, world, &homes, &fixed) {
+            return Err(protected.into());
+        }
+    }
+    Ok(match (world.windows, kind) {
+        (true, PathKind::Dir) => format!("rmdir /s /q \"{path}\""),
+        (true, PathKind::File) => format!("del /f /q \"{path}\""),
+        (true, PathKind::Link) => {
+            return Err(
+                "That is a link; I won't delete it from here. Remove the link yourself.".into(),
+            )
+        }
+        (false, k) => {
+            let flags = if k == PathKind::Dir {
+                "rm -r --"
+            } else {
+                "rm --"
+            };
+            if path
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_./@%+=:,-".contains(c))
+            {
+                format!("{flags} {path}")
+            } else {
+                format!("{flags} '{path}'")
+            }
+        }
+    })
+}
+
+/// [`delete_plan`] on this computer.
+pub(crate) fn delete_command(instruction: &str) -> Result<String, String> {
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_default();
+    let windows = cfg!(windows);
+    let protected: Vec<String> = if windows {
+        [
+            "SystemRoot",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramData",
+            "USERPROFILE",
+        ]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .filter_map(|p| delete_normalise(&p, true).ok())
+        .collect()
+    } else {
+        Vec::new()
+    };
+    let kind = |p: &str| {
+        let t = std::fs::symlink_metadata(p).ok()?.file_type();
+        Some(if t.is_symlink() {
+            PathKind::Link
+        } else if t.is_dir() {
+            PathKind::Dir
+        } else {
+            PathKind::File
+        })
+    };
+    let canonical = |p: &str| {
+        let c = std::fs::canonicalize(p).ok()?.display().to_string();
+        let c = c.strip_prefix(r"\\?\").unwrap_or(&c).to_string();
+        delete_normalise(&c, windows).ok()
+    };
+    let world = DeleteWorld {
+        home: &home,
+        windows,
+        kind: &kind,
+        canonical: &canonical,
+        protected: &protected,
+    };
+    delete_plan(instruction, &world)
+}
+
 /// The desktop application a `windows.open` goal names, resolved to an
 /// executable the C# host's CreateProcess can launch (via PATH or App Paths).
 /// Known aliases map to their exe name; bare or unknown names get `.exe`
@@ -1865,6 +2239,10 @@ fn url_from_instruction(instruction: &str) -> Option<String> {
         let t = tok.trim_matches(|c: char| c.is_ascii_punctuation());
         if t.contains("://") {
             return Some(t.to_string());
+        }
+        // `name@example.com` is an address to write to, not a page to read.
+        if t.contains('@') {
+            continue;
         }
         if t.starts_with("www.") {
             return Some(format!("https://{t}"));
@@ -2275,7 +2653,12 @@ fn now_ms() -> u64 {
 /// keyword scan can still be influenced by echoed words — accepted for the
 /// heuristic fallback, irrelevant to the LLM-backed path that powers the
 /// daemon.
-fn compose_goal_with_context(goal: &str, prior: &SessionContext, recalled: &[String]) -> String {
+fn compose_goal_with_context(
+    goal: &str,
+    prior: &SessionContext,
+    recalled: &[String],
+    hide_titles: bool,
+) -> String {
     let mut out = String::with_capacity(goal.len() + 640);
     out.push_str(goal);
     if !prior.earlier.is_empty() {
@@ -2289,7 +2672,14 @@ fn compose_goal_with_context(goal: &str, prior: &SessionContext, recalled: &[Str
         out.push_str("\n\n[session context]");
         for t in &prior.history {
             out.push_str("\nprevious goal: ");
-            out.push_str(&truncate(&t.goal, MAX_CONTEXT_CHARS));
+            // An earlier ask may carry the title of the window it named; in
+            // private mode that is not replayed (cut before it is shortened).
+            let asked = if hide_titles {
+                crate::desktop_tool::without_front_note(&t.goal)
+            } else {
+                t.goal.clone()
+            };
+            out.push_str(&truncate(&asked, MAX_CONTEXT_CHARS));
             if !t.result.is_empty() {
                 out.push_str("\nprevious result: ");
                 out.push_str(&truncate(&t.result, MAX_CONTEXT_CHARS));
@@ -2880,6 +3270,32 @@ impl GoalRunnerHandle {
     }
 }
 
+/// The model-backed investigation, except for a short click command the
+/// exact-label fast path may do by itself: a click needs no evidence, and asking
+/// a model about it would slow it down and fail offline. Only for what the
+/// planner itself sends to desktop control (`label_fast_path::skips_investigation`),
+/// and only while the switch is on and a desktop can be driven (`enabled`).
+/// The same for a plain music command, which riff does with the person's own
+/// words (`music_on`): no model sees them.
+struct LocalCommandFirst {
+    model: LlmInvestigationStrategy,
+    enabled: Box<dyn Fn() -> bool + Send + Sync>,
+    music_on: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+#[async_trait]
+impl InvestigationStrategy for LocalCommandFirst {
+    async fn investigate(&self, goal: &str) -> InvestigationPlan {
+        if crate::label_fast_path::skips_investigation(goal) && (self.enabled)() {
+            return InvestigationPlan::default();
+        }
+        if friday_goal_execution::planning::routes_to_music_control(goal) && (self.music_on)() {
+            return InvestigationPlan::default();
+        }
+        self.model.investigate(goal).await
+    }
+}
+
 impl GoalRunner {
     /// The assistant loop with the deterministic heuristic investigation
     /// strategy — hermetic (no model calls), used by tests.
@@ -2908,7 +3324,7 @@ impl GoalRunner {
         // so `run_goal` can read the fabric's routing decision afterwards.
         Self::with_investigation_engine(
             bus,
-            InvestigationEngine::llm(Box::new(crate::model_jobs::for_job(&fabric, "ask"))),
+            Self::model_investigation(&fabric),
             Some(fabric),
             None,
             None,
@@ -2916,6 +3332,20 @@ impl GoalRunner {
             None,
             None,
         )
+    }
+
+    /// The model-backed investigation both daemon constructors use.
+    fn model_investigation(fabric: &Arc<InferenceFabric>) -> InvestigationEngine {
+        InvestigationEngine::new(Box::new(LocalCommandFirst {
+            model: LlmInvestigationStrategy::new(Box::new(crate::model_jobs::for_job(
+                fabric, "ask",
+            ))),
+            enabled: Box::new(|| {
+                crate::features::on(crate::label_fast_path::FEATURE)
+                    && crate::desktop_tool::enabled()
+            }),
+            music_on: Box::new(|| crate::features::on(crate::music::SWITCH)),
+        }))
     }
 
     /// Use `client` for the answer step (tests script it; the daemon's runners
@@ -3052,7 +3482,7 @@ impl GoalRunner {
     ) -> Self {
         Self::with_investigation_engine(
             bus,
-            InvestigationEngine::llm(Box::new(crate::model_jobs::for_job(&fabric, "ask"))),
+            Self::model_investigation(&fabric),
             Some(fabric),
             None,
             Some(journal),
@@ -3259,12 +3689,15 @@ impl GoalRunner {
         // a hermetic runner never talks to a socket.
         let has_music = fabric.is_some() && !cfg!(test);
         if has_music {
-            executive.register_tool(Box::new(crate::music::MusicTool::new(
-                Arc::new(friday_actions::RiffAdapter::new()),
-                desktop_tool,
-                remember_private.clone(),
-                crate::desktop_tool::audit_dir(),
-            )));
+            executive.register_tool(Box::new(
+                crate::music::MusicTool::new(
+                    Arc::new(crate::music::riff_adapter(remember_private.clone())),
+                    desktop_tool,
+                    remember_private.clone(),
+                    crate::desktop_tool::audit_dir(),
+                )
+                .with_gate(confirmation_gate.clone()),
+            ));
         }
         if let Some(adapter) = windows {
             if !has_desktop {
@@ -3352,6 +3785,7 @@ impl GoalRunner {
             .with_tool(Capability::WriteFile)
             .with_tool(Capability::ListDirectory)
             .with_tool(Capability::ExecuteCommand)
+            .with_tool(Capability::DeleteFile)
             .with_tool(Capability::Custom("web.search".into()))
             .with_tool(Capability::Custom("web.fetch".into()))
             .with_tool(Capability::Custom("git.status".into()))
@@ -3454,7 +3888,7 @@ impl GoalRunner {
         if let Some(mic) = voice.sensor() {
             loop_.add(Box::new(mic));
         }
-        Some(Observer::new(loop_))
+        Some(Observer::new(loop_).hiding_titles_when(Arc::new(crate::find_launch::private_here)))
     }
 
     /// Linux: the same seam over Hyprland (screen + focus via `hyprctl`/`grim`),
@@ -3484,7 +3918,7 @@ impl GoalRunner {
         if let Some(mic) = voice.sensor() {
             loop_.add(Box::new(mic));
         }
-        Some(Observer::new(loop_))
+        Some(Observer::new(loop_).hiding_titles_when(Arc::new(crate::find_launch::private_here)))
     }
 
     #[cfg(not(any(windows, target_os = "linux")))]
@@ -3712,17 +4146,25 @@ impl GoalRunner {
         confirm: Option<String>,
         opts: AskOptions,
     ) {
+        // A plain music command is done by riff with the person's own words:
+        // no web search, MCP tool, page read or lesson goes with it, so
+        // nothing about it leaves this computer or is kept for a model later
+        // ("play news" is a song, not a question about the news).
+        let local_music = crate::features::on(crate::music::SWITCH)
+            && friday_goal_execution::planning::routes_to_music_control(&goal);
         // "How is the weather in Chennai?" needs the web even unasked; never
         // in private mode, where nothing leaves for a search.
-        let live_web = !opts.web
+        let live_web = !local_music
+            && !opts.web
             && !(opts.scheduled && crate::standing::consent_active("web-search"))
             && crate::features::on("live-web")
             && !std::env::var("FRIDAY_PRIVATE")
                 .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             && crate::web_search::wants_live(friday_goal_execution::planning::goal_segment(&goal));
-        let web = opts.web
-            || (opts.scheduled && crate::standing::consent_active("web-search"))
-            || live_web;
+        let web = !local_music
+            && (opts.web
+                || (opts.scheduled && crate::standing::consent_active("web-search"))
+                || live_web);
         // Lengths only: the question and any selected text (which can hold a
         // password or token) never go to the log.
         let asked = friday_goal_execution::planning::goal_segment(&goal)
@@ -3751,6 +4193,8 @@ impl GoalRunner {
             g.quoted = carries_quoted_text(&goal);
             g.scheduled = opts.scheduled;
             g.doubts = crate::confidence::Doubts::default();
+            g.local_answer = false;
+            g.stopped = None;
         }
         let egress_path = self
             .fabric
@@ -3940,7 +4384,17 @@ impl GoalRunner {
         if let Some(about) = crate::about::context_line() {
             recalled.insert(0, about);
         }
-        let composed = compose_goal_with_context(&goal, &prior, &recalled);
+        // In private mode the copy of the ask that models get has no title of
+        // the window the ask named; `goal` itself stays as it was asked (it is
+        // stored and matched by its text).
+        let hide_titles = self.confirmation_gate.lock().unwrap().is_private()
+            || crate::find_launch::private_here();
+        let model_goal = if hide_titles {
+            crate::desktop_tool::without_front_note(&goal)
+        } else {
+            goal.clone()
+        };
+        let composed = compose_goal_with_context(&model_goal, &prior, &recalled, hide_titles);
         let goal_start = std::time::Instant::now();
         if !self.private_mode {
             crate::timings::record_stage(&id, "context", ctx_start.elapsed().as_millis() as u64);
@@ -4052,6 +4506,7 @@ impl GoalRunner {
         let mut mcp_response: Option<SearchResponse> = None;
         let mut mcp_note: Option<String> = None;
         if token_limit_error.is_none()
+            && !local_music
             && crate::features::on("mcp-tools")
             && !self.sends_nothing()
             && crate::mcp_servers::has_servers_on()
@@ -4075,14 +4530,14 @@ impl GoalRunner {
                     && crate::mcp_servers::catalog_chars(&tools)
                         > crate::mcp_servers::FULL_CATALOG_CHARS
                 {
-                    let prompt = crate::mcp_servers::choose_prompt(&goal, &tools);
+                    let prompt = crate::mcp_servers::choose_prompt(&model_goal, &tools);
                     let reply = mcp_ask(answerer.as_ref(), &prompt).await;
                     offered = crate::mcp_servers::parse_choice(&reply, &tools)
                         .into_iter()
                         .collect();
                 }
                 if !offered.is_empty() {
-                    let prompt = crate::mcp_servers::pick_prompt(&goal, &offered);
+                    let prompt = crate::mcp_servers::pick_prompt(&model_goal, &offered);
                     let reply = mcp_ask(answerer.as_ref(), &prompt).await;
                     pick = crate::mcp_servers::parse_pick(&reply, &offered);
                 }
@@ -4135,7 +4590,7 @@ impl GoalRunner {
         if opts.scheduled && token_limit_error.is_none() {
             token_limit_error = crate::standing::look_tokens().err();
         }
-        let (pending_confirmation, stale_note) = {
+        let (pending_confirmation, stale_note, local_answer, stopped) = {
             let mut gate = self.confirmation_gate.lock().unwrap();
             gate.confirm = None;
             gate.quoted = false;
@@ -4144,6 +4599,8 @@ impl GoalRunner {
                     .take()
                     .or_else(|| gate.first_send_pending.take()),
                 gate.stale_note.take(),
+                std::mem::take(&mut gate.local_answer),
+                gate.stopped.take(),
             )
         };
 
@@ -4184,9 +4641,10 @@ impl GoalRunner {
         // the person's browser instead (the browser tool). Private mode
         // reads nothing.
         let mut page_note: Option<String> = None;
-        let page_url = (token_limit_error.is_none() && !web && !opens_a_page(&goal))
-            .then(|| url_from_instruction(friday_goal_execution::planning::goal_segment(&goal)))
-            .flatten();
+        let page_url =
+            (token_limit_error.is_none() && !local_music && !web && !opens_a_page(&goal))
+                .then(|| url_from_instruction(friday_goal_execution::planning::goal_segment(&goal)))
+                .flatten();
         let page_asked = page_url.is_some();
         if let Some(url) = page_url {
             if self.sends_nothing() {
@@ -4231,7 +4689,12 @@ impl GoalRunner {
         // completion. If the model fails, the cycle's own result stands when
         // it is a real result (a command ran, files were listed); when it is
         // nothing to show (an empty memory lookup), the goal fails with why.
-        let mut answer_failure: Option<String> = token_limit_error.clone();
+        // A stop on purpose ends the goal as failed with the tool's own sentence.
+        let mut answer_failure: Option<String> = token_limit_error.clone().or_else(|| {
+            stopped
+                .clone()
+                .filter(|_| !report.cancelled && !report.paused && pending_confirmation.is_none())
+        });
         let mut answered_by_model = false;
         if pending_confirmation.is_none()
             && token_limit_error.is_none()
@@ -4239,6 +4702,9 @@ impl GoalRunner {
             && !report.cancelled
             && !report.paused
             && !report.recoverable
+            && stopped.is_none()
+            // The tool's own sentence is the answer: no model is asked.
+            && !(local_answer && report.result.as_ref().is_some_and(|r| r.success))
         {
             if let Some(answerer) = &self.answerer {
                 // A cancel that lands while the model is writing stops the wait: the goal
@@ -4260,6 +4726,7 @@ impl GoalRunner {
                     ledger_recall_for(&composed).is_some(),
                     &report,
                     web_response.as_ref(),
+                    self.private_mode,
                 ) {
                     friday_intelligence::open_public_tier_gate();
                 }
@@ -4334,7 +4801,8 @@ impl GoalRunner {
                                 success: true,
                             });
                         } else {
-                            answer_failure = Some(crate::failures::plain_model_error(&e));
+                            answer_failure =
+                                Some(crate::failures::plain_model_error_in(&e, hide_titles));
                         }
                     }
                     Some(Err(_)) => {}
@@ -4386,6 +4854,12 @@ impl GoalRunner {
                     "paused by human".to_string()
                 } else if let Some(nc) = &pending_confirmation {
                     format!("needs confirmation: {}", nc.action)
+                } else if local_answer
+                    && friday_goal_execution::planning::routes_to_music_control(&goal)
+                {
+                    // riff's sentence names the song: it is not kept where a
+                    // later model prompt would replay it.
+                    "(done by riff, on this computer)".to_string()
                 } else {
                     report
                         .result
@@ -4393,7 +4867,16 @@ impl GoalRunner {
                         .map(|r| truncate(&r.text, MAX_CONTEXT_CHARS))
                         .unwrap_or_default()
                 };
-                ctx.record(&goal, result);
+                // Private mode keeps the title of the window the ask named out
+                // of the conversation it is replayed from.
+                let asked = if self.confirmation_gate.lock().unwrap().is_private()
+                    || crate::find_launch::private_here()
+                {
+                    crate::desktop_tool::without_front_note(&goal)
+                } else {
+                    goal.clone()
+                };
+                ctx.record(&asked, result);
             }
         }
         evict_lru(&self.sessions, MAX_SESSIONS);
@@ -4401,7 +4884,10 @@ impl GoalRunner {
         // closes one. Errors from the provider or web search aren't about
         // the goal. Private mode leaves nothing on disk.
         if let (Some(path), false, false, None, Some(r)) = (
-            &self.lessons,
+            // A stop on purpose is not about the goal: no lesson either way.
+            self.lessons
+                .as_ref()
+                .filter(|_| stopped.is_none() && !local_music),
             report.cancelled,
             report.paused,
             &pending_confirmation,
@@ -4596,6 +5082,11 @@ impl GoalRunner {
             );
             payload["session_id"] = json!(session_id);
             payload["session_turn"] = json!(next_turn);
+            // The tool's own sentence is the whole answer and no model was
+            // asked: the answer log marks it as kept on this computer.
+            if local_answer && report.result.as_ref().is_some_and(|r| r.success) {
+                payload["local"] = json!(true);
+            }
             if answered_by_model && used.is_empty() && unchecked {
                 used.push(USED_NOTHING.to_string());
             }
@@ -4728,8 +5219,7 @@ fn is_memory_lookup(r: &GoalResult) -> bool {
 /// memory: every such block opens with a "[…]" line).
 fn checked_nothing(request: &str, report: &ExecutiveReport, web: Option<&SearchResponse>) -> bool {
     let tool_ran = report.result.as_ref().is_some_and(|r| {
-        r.tool.as_deref().is_some_and(|t| !t.is_empty())
-            && !(r.tool.as_deref() == Some("memory") && r.text.trim() == "no memory matches yet")
+        r.tool.as_deref().is_some_and(|t| !t.is_empty()) && !is_empty_memory_result(r)
     });
     let quoted = request.lines().any(|l| {
         let l = l.trim();
@@ -5075,6 +5565,7 @@ fn ledger_recall_for(request: &str) -> Option<String> {
         .flatten()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn should_open_public_tier_gate(
     opts: &AskOptions,
     goal: &str,
@@ -5083,27 +5574,122 @@ fn should_open_public_tier_gate(
     has_recall: bool,
     report: &ExecutiveReport,
     web_response: Option<&SearchResponse>,
+    private_mode: bool,
 ) -> bool {
+    // An empty memory lookup (a plain question still runs the memory tool)
+    // adds nothing private to the prompt, so it doesn't count as added text;
+    // a recalled entry does, and keeps the gate shut.
+    let mut seen = report.clone();
+    if seen.result.as_ref().is_some_and(is_empty_memory_result) {
+        seen.result = None;
+    }
     !has_recall
-        && may_use_public_tiers(opts, goal, composed, masked)
-        && answer_prompt(composed, report, web_response)
+        && may_use_public_tiers(opts, goal, composed, masked, private_mode)
+        && answer_prompt(composed, &seen, web_response)
             == answer_prompt(composed, &ExecutiveReport::default(), None)
+}
+
+/// The memory tool's answer when nothing matched: no step was taken.
+fn is_empty_memory_result(r: &GoalResult) -> bool {
+    r.tool.as_deref() == Some("memory") && r.text.trim() == "no memory matches yet"
 }
 
 /// Whether this ask may use the public free tiers the person turned on
 /// (LAI-6): only a question the host marked as typed, with nothing added to
 /// it here either (no earlier turns, memory, about-me line or timeline), no
-/// secret masked out of it, and private mode off. (The `free-tiers` and
-/// `free-tiers-everywhere` switches are the fabric's to check.)
-fn may_use_public_tiers(opts: &AskOptions, goal: &str, composed: &str, masked: usize) -> bool {
+/// secret masked out of it, and private mode off (the runner's own flag or
+/// `FRIDAY_PRIVATE`). (The `free-tiers` and `free-tiers-everywhere` switches
+/// are the fabric's to check.)
+fn may_use_public_tiers(
+    opts: &AskOptions,
+    goal: &str,
+    composed: &str,
+    masked: usize,
+    private_mode: bool,
+) -> bool {
+    let env_private =
+        std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    may_use_public_tiers_in(opts, goal, composed, masked, private_mode || env_private)
+}
+
+/// [`may_use_public_tiers`] with private mode already decided.
+fn may_use_public_tiers_in(
+    opts: &AskOptions,
+    goal: &str,
+    composed: &str,
+    masked: usize,
+    private: bool,
+) -> bool {
+    let Some(words) = without_public_docs(goal) else {
+        return false;
+    };
     opts.typed
         && !opts.scheduled
         && masked == 0
+        && !private
         && composed == goal
         && !carries_quoted_text(goal)
-        && !goal.replace("\r\n", "\n").contains("\n\n[")
-        && !std::env::var("FRIDAY_PRIVATE")
-            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        && !words.contains("\n\n[")
+}
+
+/// The headers of the excerpts the `friday` command adds: public text only.
+const PUBLIC_DOC_HEADERS: [&str; 4] = ["[Arch wiki: ", "[FRIDAY guide: ", "[tldr: ", "[man "];
+/// A whole header line: one bracket pair, opening with a public kind.
+fn is_public_doc_header(line: &str) -> bool {
+    PUBLIC_DOC_HEADERS.iter().any(|h| line.starts_with(h))
+        && line
+            .strip_prefix('[')
+            .and_then(|l| l.strip_suffix(']'))
+            .is_some_and(|inner| !inner.contains(['[', ']']))
+}
+
+/// What never belongs in a block that may go to a public tier.
+const PRIVATE_BLOCK_MARKS: [&str; 8] = [
+    "[File:",
+    "[memory",
+    "[this computer",
+    "[app instructions",
+    "[window in front",
+    "[page",
+    "[recall",
+    "[earlier in this conversation",
+];
+
+/// A typed ask without the `[docs]` block the `friday` command adds when
+/// documentation on this computer fits the question, or `None` when that
+/// block is anything but exactly what the command adds. The block must be the
+/// last thing in the ask: `[docs]`, its one-line intro, then `"""`, excerpts
+/// and a closing `"""`, where every line that starts with `[` is the header of
+/// an Arch wiki, FRIDAY guide, tldr or man excerpt (public text). An excerpt
+/// from the person's own files, any other block, a stray `"""` or text after
+/// the end closes the gate. Cost: a public excerpt with an INI-style `[Unit]`
+/// line closes it too.
+fn without_public_docs(goal: &str) -> Option<String> {
+    let goal = goal.replace("\r\n", "\n");
+    let Some(at) = goal.find("\n\n[docs]\n") else {
+        return Some(goal);
+    };
+    let (words, docs) = (&goal[..at], goal[at + 2..].trim_end());
+    if PRIVATE_BLOCK_MARKS.iter().any(|m| docs.contains(m)) {
+        return None;
+    }
+    let lines: Vec<&str> = docs.lines().collect();
+    let [head, intro, open, body @ .., close] = lines.as_slice() else {
+        return None;
+    };
+    let framed = *head == "[docs]"
+        && intro.starts_with("These excerpts from documentation on this computer")
+        && !intro.starts_with('[')
+        && *open == "\"\"\""
+        && *close == "\"\"\"";
+    let public = body.first().is_some_and(|l| l.starts_with('['))
+        && body.iter().all(|l| {
+            if *l == "\"\"\"" {
+                return false;
+            }
+            !l.starts_with('[') || is_public_doc_header(l)
+        });
+    (framed && public).then(|| words.to_string())
 }
 
 /// Whether this ask may hedge the first answer (switch `hedged-first-answer`):
@@ -5138,9 +5724,10 @@ fn may_hedge_ask(
     if carries_quoted_text(goal) || goal.contains("\n\n[") {
         return false;
     }
-    let tool_ran = report.result.as_ref().is_some_and(|r| {
-        !(r.tool.as_deref() == Some("memory") && r.text.trim() == "no memory matches yet")
-    });
+    let tool_ran = report
+        .result
+        .as_ref()
+        .is_some_and(|r| !is_empty_memory_result(r));
     !tool_ran
         && report.evidence_trail.is_empty()
         && report

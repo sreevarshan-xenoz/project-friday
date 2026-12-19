@@ -1988,18 +1988,21 @@ friday_doctor() {
   echo "FRIDAY doctor"
   echo
   echo "Daemon"
-  local svc_active=false
+  local svc_active=false panicked=false
+  [ -e "$(friday_panic_file)" ] && panicked=true
   if systemctl --user is-active --quiet friday-linux-daemon 2>/dev/null; then
     svc_active=true
     ok "friday-linux-daemon service is active"
   else
-    if [ -e "$(friday_panic_file)" ]; then
-      warn "FRIDAY is stopped by the panic switch" "friday panic off (or Super+Ctrl+Shift+Escape)"
+    if $panicked; then
+      ok "panic is on (friday panic off, or Super+Ctrl+Shift+Escape): FRIDAY is stopped on purpose"
     else
       bad "friday-linux-daemon service is not active" "friday daemon start; then: friday daemon logs"; can_fix daemon
     fi
   fi
-  if [ -r "$state" ]; then
+  if $panicked && ! $svc_active; then
+    :  # stopped on purpose: the daemon's state and port are not checked
+  elif [ -r "$state" ]; then
     local status
     status=$(jq -r '.status // "unknown"' "$state" 2>/dev/null || echo "unreadable")
     if [ "$status" = "running" ] && ! $svc_active; then
@@ -2021,7 +2024,9 @@ friday_doctor() {
   listen=$(jq -r '.listen // empty' "$state" 2>/dev/null || true)
   listen="${listen:-127.0.0.1:18432}"
   host="${listen%:*}" port="${listen##*:}"
-  if (exec 3<>"/dev/tcp/$host/$port") 2>/dev/null; then
+  if $panicked && ! $svc_active; then
+    :
+  elif (exec 3<>"/dev/tcp/$host/$port") 2>/dev/null; then
     ok "listening on $listen"
   else
     bad "nothing listening on $listen" "friday daemon logs"; can_fix daemon
@@ -2067,6 +2072,7 @@ friday_doctor() {
     AXFORGE_API_KEY)    api_host=api.axforge.ai ;;
     EMPERO_API_KEY)     api_host=api.empero.org ;;
     FREEINFERENCE_API_KEY) api_host=freeinference.org ;;
+    FREEAI_API_KEY)     api_host=www.freeai.com/api/v1 ;;
     *)                  api_host=opencode.ai ;;
   esac
   if curl -sS -o /dev/null --max-time 6 "https://$api_host/" 2>/dev/null; then
@@ -2111,7 +2117,7 @@ friday_doctor() {
   if [ -f /usr/share/doc/arch-wiki/text/arch-wiki.txt.gz ]; then ok "Arch wiki (arch-wiki-lite)"
   else warn "no offline Arch wiki" "sudo pacman -S arch-wiki-lite"; fi
   if [ -d "$tldr_pages/tldr-pages/pages.en" ] || [ -d "$tldr_pages/tldr-pages/pages" ] || [ -d "$tldr_pages/tldr-master/pages" ]; then ok "tldr pages"
-  elif command -v tldr >/dev/null 2>&1; then warn "tldr pages not fetched yet" "tldr --update (once, while online)"
+  elif command -v tldr >/dev/null 2>&1; then ok "tldr pages: not fetched yet (tldr --update, once, while online, when you want command help offline)"
   else warn "no tldr pages" "sudo pacman -S tealdeer, then tldr --update"; fi
   # The last safe upgrade (friday upgrade), when it didn't go cleanly.
   local up_last="${FRIDAY_UPGRADE_STATE:-/var/lib/friday/upgrade}/last.json" up_out
@@ -2268,8 +2274,10 @@ friday_doctor() {
   # (skipped with --quick, or when the daemon isn't listening).
   if ! $quick; then
     echo
-    echo "A real ask"
-    if ! (exec 3<>"/dev/tcp/$host/$port") 2>/dev/null; then
+    echo "A real ask (its answer pill shows in the shell for a moment)"
+    if $panicked && ! $svc_active; then
+      ok "skipped: panic is on, so no ask is sent (friday panic off)"
+    elif ! (exec 3<>"/dev/tcp/$host/$port") 2>/dev/null; then
       warn "skipped: the daemon isn't listening" "fix the daemon above first"
     else
       local out err outcome served secs
@@ -2430,8 +2438,18 @@ friday_report() {
       fi
       section "Answers marked wrong (no question or answer text)"
       cat "${XDG_STATE_HOME:-$HOME/.local/state}/friday/repros/"*.json 2>/dev/null || echo "none"
-      section "Daemon log (last 300 lines)"
-      journalctl --user -u friday-linux-daemon -n 300 --no-pager -o short-iso 2>/dev/null || echo "journalctl not available"
+      section "Daemon log (last 300 lines, lines that carried text cut)"
+      # Older daemons logged the whole prompt of a goal (earlier answers, memory)
+      # over many lines, and the journal gives each of them its own prefix: keep
+      # only the lines that start a log event (the daemon's own timestamp, or
+      # systemd) and cut a goal="..." tail, so none of that text goes in a report.
+      if daemon_log=$(journalctl --user -u friday-linux-daemon -n 300 --no-pager -o short-iso 2>/dev/null); then
+        printf '%s\n' "$daemon_log" \
+          | grep -E '^-- |\]: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z +[A-Z]+ |^[^ ]+ [^ ]+ systemd\[' \
+          | sed -E 's/ goal(=| = |: )[^ ]*.*$/ goal=<cut>/'
+      else
+        echo "journalctl not available"
+      fi
     } | friday_redact >"$out"
   )
   echo "Wrote $out"
@@ -2444,18 +2462,30 @@ friday_report() {
 friday_setup_ai() {
   # --keep-others: keep the other providers' keys (FRIDAY can fall back to
   # them); --only: this provider's key is the only one. Asked when unset.
-  local keep="" key="" var="" vision=false choice custom_url="" custom_models=""
+  local keep="" key="" var="" vision=false choice custom_url="" custom_models="" yes=false freeai_model=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --keep-others) keep=true; shift ;;
       --only) keep=false; shift ;;
+      --yes) yes=true; shift ;;
       *) break ;;
     esac
   done
   local provider="${1:-}" cf_account=""
   if [ "$provider" = local ]; then shift; friday_setup_local "$@"; return; fi
+  # The same flags may come after the provider, in any order (friday setup-ai
+  # freeai --keep-others --yes); a missed --keep-others would drop the other keys.
+  local flag
+  for flag in "${@:2}"; do
+    case "$flag" in
+      --yes) yes=true ;;
+      --keep-others) keep=true ;;
+      --only) keep=false ;;
+      --*) echo "friday: unknown option $flag (--keep-others, --only, --yes)" >&2; return 1 ;;
+    esac
+  done
   if [ -z "$provider" ]; then
-    command -v gum >/dev/null || { echo "usage: echo KEY | friday setup-ai <opencode|gemini|groq|nvidia-nim|openrouter|cerebras|ollama-cloud|sambanova|cloudflare-workers-ai|empero|runcrate|axforge|local>" >&2; return 1; }
+    command -v gum >/dev/null || { echo "usage: echo KEY | friday setup-ai <opencode|gemini|groq|nvidia-nim|openrouter|cerebras|ollama-cloud|sambanova|cloudflare-workers-ai|empero|runcrate|axforge|freeinference|freeai|custom|local>" >&2; return 1; }
     echo "FRIDAY thinks with a cloud language model. Pick a provider:"
     choice=$(gum choose --cursor="❯ " \
       "Free models: OpenCode Zen, then Kilo or OVHcloud (no key, no sign-in)" \
@@ -2508,6 +2538,18 @@ friday_setup_ai() {
                 echo "FreeInference (Harvard SEAS's MadSys lab): sign up with an email at https://freeinference.org"
                 echo "(no card) and create a key (it starts with hyi-). It logs every prompt for research, so FRIDAY"
                 echo "uses it only as a public free tier: friday free-tiers on freeinference" ;;
+    freeai) var=FREEAI_API_KEY
+                friday_freeai_warning
+                if ! $yes; then
+                  [ -t 0 ] || { echo "friday: add --yes to continue from a script" >&2; return 1; }
+                  read -r -p "I understand. Continue and paste my own FreeAI token? [y/N] " choice
+                  [[ "$choice" =~ ^[yY] ]] || { echo "Left as it was."; return 0; }
+                fi
+                echo "Use the token from your own FreeAI account (Settings > API). FRIDAY never creates one for you."
+                echo "Then turn it on: friday free-tiers on freeai"
+                freeai_model="${FREEAI_MODEL:-}"
+                [[ -z "$freeai_model" || "$freeai_model" =~ ^[A-Za-z0-9._:/-]{1,80}$ ]] \
+                  || { echo "Model ids: letters, digits and . _ : / - only (default auto/coding:free)." >&2; return 1; } ;;
     custom) var=CUSTOM_API_KEY
                 echo "Your own endpoint: any OpenAI-compatible service you picked yourself (a hosted model from a"
                 echo "directory such as uncensoredapi.pages.dev, a gateway, LM Studio on another machine). FRIDAY cannot"
@@ -2523,7 +2565,7 @@ friday_setup_ai() {
                   || { echo "The address must be https://… (or http://127.0.0.1…), with no spaces or login in it." >&2; return 1; }
                 [[ "$custom_models" =~ ^[A-Za-z0-9._:/,\ -]+$ ]] \
                   || { echo "Model ids: letters, digits and . _ : / - only, separated by commas." >&2; return 1; } ;;
-    *) echo "unknown provider '$provider' (opencode, gemini, groq, nvidia-nim, openrouter, cerebras, ollama-cloud, sambanova, cloudflare-workers-ai, empero, runcrate, axforge, freeinference, custom)" >&2; return 1 ;;
+    *) echo "unknown provider '$provider' (opencode, gemini, groq, nvidia-nim, openrouter, cerebras, ollama-cloud, sambanova, cloudflare-workers-ai, empero, runcrate, axforge, freeinference, freeai, custom)" >&2; return 1 ;;
   esac
   if [ -t 0 ]; then
     local hint="paste your key"
@@ -2560,6 +2602,7 @@ friday_setup_ai() {
     $vision && drop="^(#|$var=|FRIDAY_CONTEXT_PROVIDER=)"
   fi
   [ "$provider" != custom ] || drop="${drop%)}|CUSTOM_API_BASE_URL=|CUSTOM_MODELS=)"
+  [ "$provider" != freeai ] || drop="${drop%)}|FREEAI_MODEL=)"
   [ "$provider" != cloudflare-workers-ai ] || drop="${drop%)}|$var=|CLOUDFLARE_ACCOUNT_ID=)"
   (
     umask 077
@@ -2568,6 +2611,7 @@ friday_setup_ai() {
       grep -vE "$drop" "$env_file" 2>/dev/null || true
       [ -z "$key" ] || printf '%s=%s\n' "$var" "$key"
       [ "$provider" != cloudflare-workers-ai ] || printf 'CLOUDFLARE_ACCOUNT_ID=%s\n' "$cf_account"
+      [ -z "$freeai_model" ] || printf 'FREEAI_MODEL=%s\n' "$freeai_model"
       if [ "$provider" = custom ]; then
         printf 'CUSTOM_API_BASE_URL=%s\nCUSTOM_MODELS=%s\n' "$custom_url" "$custom_models"
       fi
@@ -4996,7 +5040,7 @@ friday_sync() {
           # Taken by one start only: a second at the same time finds it gone.
           mv "$pick" "$pick.started" 2>/dev/null || { echo "That job was already started." >&2; return 1; }
           rm -f "$pick.started"
-          exec bash "$0" ask "have $agent $request in \"$folder\"" ;;
+          FRIDAY_UNTYPED=1 exec bash "$0" ask "have $agent $request in \"$folder\"" ;;
         *) echo "Usage: friday sync jobs [start <id> [folder] | drop <id>]" >&2; return 1 ;;
       esac ;;
     *) echo "Usage: friday sync [init | trust <line> | folder <dir> | project <name> on|off | now | hand <machine> <agent> <job> | jobs]" >&2; return 1 ;;
@@ -6121,6 +6165,17 @@ friday_whats_new() {
 # there, after a restart too) until `friday panic off`, which starts again
 # what was running. Super+Ctrl+Shift+Escape toggles it.
 friday_panic_file() { echo "${XDG_STATE_HOME:-$HOME/.local/state}/friday/panic"; }
+# The "FRIDAY is stopped" card, one at a time: its id is kept, so a second one (an ask
+# while stopped) replaces it and `panic off` turns it into "FRIDAY is back".
+friday_panic_notice() { # <notify-send options> -- <title> <body>
+  local idf nid
+  idf="$(dirname "$(friday_panic_file)")/panic-notice"
+  nid=$(cat "$idf" 2>/dev/null || true)
+  [[ "$nid" =~ ^[0-9]+$ ]] || nid=""
+  nid=$(notify-send -a FRIDAY -p ${nid:+-r "$nid"} "$@" 2>/dev/null || true)
+  mkdir -p "$(dirname "$idf")"
+  if [[ "$nid" =~ ^[0-9]+$ ]]; then printf '%s\n' "$nid" >"$idf"; else rm -f "$idf"; fi
+}
 # Lists every target of `friday panic` as pipe-separated lines:
 #   kind|mech|arg|summary|ok|why
 # Shared by `friday panic on/off` (acts on the mechanisms) and
@@ -6283,6 +6338,7 @@ friday_panic_targets() {
     "clips" "unit" "friday-clips" "$s_clips" "$sys_ok" "$sys_why" \
     "watches" "ctl" "watch stop" "$s_watch" "$ctl_ok" "$ctl_why" \
     "meeting audio" "ctl" "meeting-speakers purge" "" "$ctl_ok" "$ctl_why" \
+    "riff stream" "ctl" "riff keep-local" "" "$ctl_ok" "$ctl_why" \
     "phone link" "check" "" "$s_phone" "$phone_ok" "$phone_why"
 }
 friday_panic_drill() {
@@ -6300,7 +6356,7 @@ friday_panic_drill() {
   printf '%s\n' "the kill switch would reach everything it should"
 }
 friday_panic() {
-  local f u was=() back=() units=() ctls=() pkills=() kind mech arg _rest
+  local f u was=() back=() units=() ctls=() pkills=() kind mech arg _rest nid
   f=$(friday_panic_file)
   case "${1:-status}" in
     toggle)
@@ -6335,8 +6391,8 @@ friday_panic() {
       for arg in "${pkills[@]}"; do
         pkill -u "$(id -u)" -f "$arg" 2>/dev/null || true
       done
-      notify-send -a FRIDAY -u critical -- "FRIDAY is stopped" \
-        "Agents, standing tasks, voice, screen recall, clips and captions are off, and stay off until you turn FRIDAY back on: Super+Ctrl+Shift+Escape or friday panic off" 2>/dev/null || true
+      friday_panic_notice -u critical -- "FRIDAY is stopped" \
+        "Agents, standing tasks, voice, screen recall, clips and captions are off, and stay off until you turn FRIDAY back on: Super+Ctrl+Shift+Escape or friday panic off"
       echo "FRIDAY is stopped: agents, standing tasks, voice, screen recall, clips and captions, until: friday panic off" ;;
     off)
       [ -e "$f" ] || { echo "FRIDAY isn't stopped."; return 0; }
@@ -6348,7 +6404,11 @@ friday_panic() {
       for u in "${back[@]}"; do
         [[ " ${units[*]} " == *" $u "* ]] && systemctl --user start "$u" 2>/dev/null || true
       done
-      notify-send -a FRIDAY -- "FRIDAY is back" "What was running before is running again." 2>/dev/null || true
+      # The "stopped" card is replaced by this one, not left on screen.
+      nid=$(cat "$(dirname "$f")/panic-notice" 2>/dev/null || true)
+      rm -f "$(dirname "$f")/panic-notice"
+      [[ "$nid" =~ ^[0-9]+$ ]] || nid=""
+      notify-send -a FRIDAY ${nid:+-r "$nid"} -- "FRIDAY is back" "What was running before is running again." 2>/dev/null || true
       echo "FRIDAY is back on.${back[*]:+ Started again: ${back[*]}}" ;;
     status)
       if [ -e "$f" ]; then echo "Stopped by the panic switch (turn back on: friday panic off)"; else echo "Not stopped (stop everything: friday panic on, or Super+Ctrl+Shift+Escape)"; fi ;;
@@ -7074,6 +7134,48 @@ friday_dictations() { # [list | copy [n] | clear]
   esac
 }
 
+# Whether a friday.env line turns private mode on, as the daemon reads one:
+# FRIDAY_PRIVATE=1 or =true in any case, with `export`, quotes or a trailing
+# comment.
+friday_env_line_private() { # <line>
+  local line="$1" key v q
+  line="${line#"${line%%[![:space:]]*}"}"
+  [[ "$line" != "export "* ]] || line="${line#export }"
+  line="${line#"${line%%[![:space:]]*}"}"
+  [[ "$line" == *=* ]] || return 1
+  key="${line%%=*}"; key="${key#"${key%%[![:space:]]*}"}"; key="${key%"${key##*[![:space:]]}"}"
+  [ "$key" = FRIDAY_PRIVATE ] || return 1
+  v="${line#*=}"; v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+  q="${v:0:1}"
+  if [ "$q" = '"' ] || [ "$q" = "'" ]; then v="${v:1}"; v="${v%%"$q"*}"; else v="${v%%#*}"; v="${v%"${v##*[![:space:]]}"}"; fi
+  v="${v,,}"
+  [ "$v" = 1 ] || [ "$v" = true ]
+}
+
+# Whether private mode is on: FRIDAY_PRIVATE, friday.env or the daemon's state
+# file. Fails closed: a friday.env or state file that exists but can't be read
+# (or a state flag that isn't false) counts as private.
+friday_private_mode() {
+  case "${FRIDAY_PRIVATE:-}" in 1) return 0 ;; esac
+  [ "${FRIDAY_PRIVATE,,}" != true ] || return 0
+  local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env" line
+  local state="${FRIDAY_STATE_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/friday/state.json}"
+  if [ -e "$env_file" ]; then
+    [ -r "$env_file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+      ! friday_env_line_private "$line" || return 0
+    done <"$env_file" || return 0
+  fi
+  [ -e "$state" ] || return 1
+  # As the daemon reads it: no flag, null or false is not private, anything
+  # else is ("false" as a string too), and a file that isn't JSON (or is
+  # empty) is private; JSON that isn't an object has no flag, so it isn't.
+  local verdict
+  verdict=$(jq -r 'if type == "object" then ((.private == null) or (.private == false) | not) else false end' "$state" 2>/dev/null) || return 0
+  [ "$verdict" = false ] && return 1
+  return 0
+}
+
 friday_private_window() { # [window JSON, else the one in front now]
   command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
   local win="${1:-}" hay pat own="${XDG_CONFIG_HOME:-$HOME/.config}/friday/private-windows" drop never
@@ -7327,6 +7429,8 @@ friday_app_context() {
   cls=$(jq -r '.class // empty' <<<"$win" 2>/dev/null) || return 0
   [ -n "$cls" ] || return 0
   title=$(jq -r '.title // empty' <<<"$win" 2>/dev/null | tr -d '"\n' | cut -c1-120)
+  # In private mode a window is its app only: no title is told.
+  ! friday_private_mode || title=""
   if [ -n "$title" ]; then
     printf 'The text came from the app "%s" (window title: "%s").' "$cls" "$title"
   else
@@ -8413,7 +8517,7 @@ natural-turns|Voice waits a moment when a sentence trails off and keeps speaking
 hotkey-recovery|friday doctor says which FRIDAY ask key is missing and friday binds repair shows the line to add; on Windows Settings lets you pick another key when one is taken
 key-check|friday doctor says when another bind has one of FRIDAY's keys
 instant-answers|Arithmetic and unit conversions, the time and date, media keys (play, pause, next) and screen brightness worked out here at once
-riff-control|FRIDAY controls riff, your music player, over its own local socket (friday music play <what>, pause, next, volume, now; or just ask: play something calm, pause the music, what's playing); it only acts when you ask and riff is running; private mode and friday panic refuse searching or playing online music (pause, next and local files still work); off: FRIDAY leaves riff alone and the media keys go to whichever player playerctl lists first
+riff-control|FRIDAY controls riff, your music player, over its own local socket (friday music play <what>, pause, next, volume, now; or just ask: play something calm, pause the music, what's playing); it only acts when you ask and riff is running; private mode and friday panic keep riff on your own files: they refuse searching or playing online music and stop an online stream (pause, volume and your own files still work; next, previous and resume only for your own files); off: FRIDAY leaves riff alone and the media keys go to whichever player playerctl lists first
 motion|FRIDAY Shell's animations: the answer card, drawers and the pulsing orb (off: everything changes at once)
 living-aperture|The aperture bar's ring edge shows what FRIDAY is doing (listening, thinking, acting, waiting for your OK, error, private mode); off: the ring only shows workspaces
 card-unfold|In the aperture style the answer card and drawers unfold from the ring at the top centre in a short scale and fade (off: they keep their plain motion)
@@ -8540,7 +8644,7 @@ presence|FRIDAY knows coarsely what you are doing (the app in front, on a call, 
 input-while-away|Pointer clicks and key presses wait until you step away so FRIDAY never types or clicks while you are active
 etiquette|The desktop pet steps aside while an app reads a video stream (a screen share, a camera) and during do-not-disturb, and comes back without a word
 pet-eggs|The pet may gift you another egg after weeks of good care (off: you keep the pets you have)
-pet-etiquette|Off by default. The desktop pet steps further aside: it hides and stops all its timers while a window is full screen on its monitor (Hyprland) or a call app (Zoom, Teams, Discord, Slack, Signal, Telegram, Skype, Webex) listens on your microphone, and in private mode it shows a still, sleeping pose with a lock, refuses drops and asks nothing, and writes nothing to its journal (its menu offers only Private off and Panic)
+pet-etiquette|Off by default. The desktop pet steps further aside: it hides and stops all its timers while a window is full screen on its monitor (Hyprland) or a call app (Zoom, Teams, Discord, Slack, Signal, Telegram, Skype, Webex) listens on your microphone. (In private mode the pet always shows a still, sleeping pose with a lock, refuses drops, asks nothing, writes nothing to its journal and offers only Private off and Panic, with this switch on or off.)
 pet-approvals|Off by default. While FRIDAY waits for your OK on an action, the desktop pet stops and holds a small envelope; a click on it opens a card with the exact action as FRIDAY gave it (nothing summed up), what kind of action it is (Spend, Send as you, Delete or overwrite, Install or sudo, or Asks first) and one button, Deny, which says no (Esc or a click away closes the card and decides nothing). The pet cannot approve: Run is still the notification's button, your phone or a typed yes, and the pet offers no voice answer and no always-allow. The card closes by itself when the question is answered elsewhere, runs out, or you turn on private mode or panic
 pet-living|Off by default, Cookie only. The desktop pet grows up and lives: it starts as a baby and becomes the teen it is today once its bond and a finished project say so (a few days of use); it sleeps at night (23:00 to 07:00), when you are away, or when tired, and stretches when it wakes; it learns to play with a spark, then to stretch, then to dance as the bond grows, and wears a small red scarf at a high bond; now and then (a capped few an hour) it plays or dances, and about every half hour or less often it walks a short way along the bottom of its window and sits. It never walks while FRIDAY works, under the pointer, in full screen or in private mode, and with reduced motion it only shows still frames (it never reads your content)
 pet-drop|Off by default. What you drop on the desktop pet (a file or several, text, or a web link) is not read or sent: the pet shows a small card with exactly what it caught (the file names, the first 80 characters of the text, or the link's host and path) and the things it can do with it (Summarise, Explain, Ask…, and What is this? for a file); only a click on one of those asks FRIDAY, through the same command you would type. Cancel, Esc or a click away drops it. Private mode, the panic switch and a full-screen window refuse a drop. With it off, a file dropped on the pet is asked about at once, as before
@@ -8562,6 +8666,7 @@ dictation-history|The last 20 voice-typed texts stay on this computer, to get on
 tree-trim|A window's text leaves out what the app marks hidden, collapsed menus' items, repeated controls and icon glyphs, so asks are smaller
 point-ask|friday ask --point: click one control and ask about it; only it, what it sits in and its neighbours go, as text
 find-launch|friday find <words> lists what can be opened (installed apps and open windows) as ranked rows with a key, and friday launch <key> opens exactly that row; the desktop model is taught these two instead of guessing program names. Nothing that removes, shuts down, locks, installs or runs as root is ever a row, and private mode shows no window titles
+exact-label-fast-path|A short click command (click Export as PDF, press Save, toggle Dark mode, select Settings) whose label matches exactly one enabled control in the window in front is done on this computer with no AI model, so it works offline and in private mode; two matches, none, or anything longer goes to the model as before; a label that means send, pay, delete, install, share or the like still asks first
 show-me|friday where <what>: FRIDAY rings that control in the window in front; only control names and what they sit in are read (never values, text fields, passwords or private windows), and the model is asked only when the words don't settle it
 retention|Finished agent runs, the agent hooks log and wrong-answer reports go after 30 days (friday-ctl retention shows every rule)
 screen-quote|An answer about a window ends with the exact line it relied on (From the screen: ...), checked against what was sent
@@ -9155,6 +9260,16 @@ friday_feature() {
   esac
 }
 
+# FreeAI's red warning: shown before its token is accepted (friday setup-ai
+# freeai) and again when it is turned on (friday free-tiers on freeai).
+friday_freeai_warning() {
+  printf '\e[31m%s\e[0m\n' \
+    "FreeAI sends each question to whichever free AI provider answers. Some of those providers may train on what they receive," \
+    "and some are flagged \"terms: caution\" in FreeAI's own list. FreeAI keeps your chats until you delete them, and it is paid for by ads." \
+    "Never send it passwords, keys, private files or anything you would not post publicly." \
+    "FRIDAY sends it only questions you typed: never the screen, a selection, the clipboard, memory or anything in private mode."
+}
+
 # Public free tiers (LAI-6): providers whose free tier may keep or train on
 # what is sent. One listed in public-providers answers like any model, or only
 # plain typed questions with free-tiers-everywhere off (the guard); "!id"
@@ -9163,7 +9278,7 @@ friday_feature() {
 friday_free_tiers() {
   local file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/public-providers"
   local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env"
-  local ids="openrouter groq cerebras sambanova cloudflare-workers-ai gemini nvidia-nim apisfreellm freeinference custom" sub="${1:-list}" id="${2:-}" var state
+  local ids="openrouter groq cerebras sambanova cloudflare-workers-ai gemini nvidia-nim apisfreellm freeinference freeai custom" sub="${1:-list}" id="${2:-}" var state
   case "$sub" in
     list)
       echo "Public free models:"
@@ -9174,6 +9289,7 @@ friday_free_tiers() {
         printf '  %-11s %s\n' "$id" "$state"
       done
       friday_feature_on free-tiers || echo "The free-tiers switch is off: none of them is used (friday feature free-tiers on)."
+      echo "apisfreellm, freeai and custom are always guarded: only a plain typed question goes there."
       if friday_feature_on free-tiers-everywhere; then
         echo "They answer every ask like your other models (private mode still stays on this computer)."
         echo "To keep them to plain typed questions: friday feature free-tiers-everywhere off"
@@ -9200,7 +9316,8 @@ friday_free_tiers() {
     [ "$id" != apisfreellm ] || printf '\e[31m%s\e[0m\n' "apisfreellm.com needs no key and names no operator and no terms; it records each request's IP address and reads every prompt. Never send it anything private."
     [ "$id" != custom ] || printf '\e[31m%s\e[0m\n' "Your own endpoint is a service FRIDAY cannot vouch for: it sees every question you send it, and its operator may keep or sell it. Never send it anything private."
     [ "$id" != freeinference ] || printf '\e[31m%s\e[0m\n' "FreeInference logs every prompt and answer for research and may publish anonymised data from them. Never send it anything private."
-    if [ "$id" = custom ]; then
+    [ "$id" != freeai ] || friday_freeai_warning
+    if [ "$id" = custom ] || [ "$id" = freeai ] || [ "$id" = apisfreellm ]; then
       echo "Always guarded: only plain typed questions go there, whatever the free-tiers-everywhere switch says."
     elif friday_feature_on free-tiers-everywhere; then
       echo "It answers every ask, the screen and selections too. To keep it to plain typed questions: friday feature free-tiers-everywhere off"
@@ -10569,7 +10686,7 @@ friday_private() {
       local vision=1
       echo "Answers stay on this computer — nothing leaves this machine."
       echo "Slower than cloud models and uses your computer's CPU or GPU."
-      echo "Downloads a model sized to this computer's memory (see: friday local-ai presets)."
+      echo "Installs Ollama (needs sudo and the network) and downloads a model sized to this computer's memory (see: friday local-ai presets)."
       if [ -z "$model" ]; then
         # The Balanced preset: half the memory (friday local-ai presets).
         local ram_mb
@@ -10586,8 +10703,11 @@ friday_private() {
           *) vision=0 ;;
         esac
       fi
-      sudo pacman -S --needed --noconfirm ollama
-      sudo systemctl enable --now ollama
+      # Each step must work, or private mode stays as it was (never half on).
+      sudo pacman -S --needed --noconfirm ollama \
+        || { echo "Private mode is NOT on: installing Ollama failed (sudo pacman -S ollama)." >&2; return 1; }
+      sudo systemctl enable --now ollama \
+        || { echo "Private mode is NOT on: starting Ollama failed (sudo systemctl enable --now ollama)." >&2; return 1; }
       local i=0
       while [ "$i" -lt 20 ]; do
         if curl -s -f -o /dev/null "http://127.0.0.1:11434/" 2>/dev/null; then
@@ -10597,10 +10717,12 @@ friday_private() {
         i=$((i + 1))
       done
       if ! curl -s -f -o /dev/null "http://127.0.0.1:11434/" 2>/dev/null; then
-        echo "Timed out waiting for Ollama at http://127.0.0.1:11434" >&2
+        echo "Private mode is NOT on: timed out waiting for Ollama at http://127.0.0.1:11434" >&2
         return 1
       fi
-      ollama pull "$model" && friday_egress_note ollama registry.ollama.ai - "setup command"
+      ollama pull "$model" \
+        || { echo "Private mode is NOT on: downloading $model failed (check the network, then: ollama pull $model)." >&2; return 1; }
+      friday_egress_note ollama registry.ollama.ai - "setup command"
       local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env"
       mkdir -p "$(dirname "$env_file")"
       (
@@ -10616,6 +10738,8 @@ friday_private() {
         chmod 0600 "$env_file.tmp"
         mv -f "$env_file.tmp" "$env_file"
       )
+      # riff keeps to your own files now: a stream from the network is stopped.
+      friday-ctl riff keep-local 2>/dev/null || true
       systemctl --user restart friday-linux-daemon 2>/dev/null || true
       echo "Private mode is on: $model on this computer."
       ;;
@@ -10706,7 +10830,7 @@ case "${1:-}" in
     ;;
   ask)
     if [ -e "$(friday_panic_file)" ]; then
-      notify-send -a FRIDAY -- "FRIDAY is stopped" "The panic switch is on. Turn FRIDAY back on: Super+Ctrl+Shift+Escape or friday panic off" 2>/dev/null || true
+      friday_panic_notice -- "FRIDAY is stopped" "The panic switch is on. Turn FRIDAY back on: Super+Ctrl+Shift+Escape or friday panic off"
       echo "FRIDAY is stopped by the panic switch (friday panic off)" >&2; exit 1
     fi
     # Desktop entry point (SUPER+Y): prompt, run the goal, report the outcome
@@ -11014,7 +11138,7 @@ case "${1:-}" in
           picked=$(awk -F'\t' -v g="$goal" '$1 == g { print $2 "\t" $3; exit }' <<<"$suggestions")
           if [ -n "$picked" ]; then
             rm -rf "$lookups"
-            FRIDAY_SUGGESTED=1 exec bash "$0" ask "$(cut -f1 <<<"$picked")" "$(cut -f2- <<<"$picked")"
+            FRIDAY_SUGGESTED=1 FRIDAY_UNTYPED=1 exec bash "$0" ask "$(cut -f1 <<<"$picked")" "$(cut -f2- <<<"$picked")"
           fi
         fi
         if [ -n "$tell_me" ] && [ "$goal" = "$tell_me" ] && [ -n "$term_pid" ]; then
@@ -11195,7 +11319,7 @@ case "${1:-}" in
     # starts over as that kind of ask, with its own privacy checks.
     # (Not for a retry, a new conversation or a spoken ask: no menu there.)
     if ! $use_screen && ! $use_selection && ! $use_followup && ! $use_web && ! $use_new \
-        && [ -z "$another" ] && [ -z "${FRIDAY_SPOKEN:-}" ] && friday_feature_on which-this && friday_vague_this "$goal"; then
+        && [ -z "$another" ] && [ -z "${FRIDAY_SPOKEN:-}" ] && [ -z "${FRIDAY_UNTYPED:-}" ] && friday_feature_on which-this && friday_vague_this "$goal"; then
       sel=$(timeout 1 wl-paste --primary --no-newline 2>/dev/null | head -c 200 || true)
       pick=$({ [ -z "${sel//[[:space:]]/}" ] || echo "The text I selected"; echo "The window in front"; echo "Just my words"; } \
         | fuzzel --dmenu --prompt="“this” = " --width=50 --lines=3 --placeholder="Which do you mean? (a window or selection goes to your AI provider)") || exit 0
@@ -11252,6 +11376,7 @@ case "${1:-}" in
     fi
 
     request="$goal"
+    docs_request=""
     if $use_followup; then
       request=$(printf '%s\n\n[follow-up]\nThis follows up on my previous question and your answer:\n"""\n%s\n"""' "$goal" "$context")
     elif [[ "$goal" == "Rewrite: "* ]] && $use_selection && [ "$source_label" = Selected ]; then
@@ -11260,7 +11385,7 @@ case "${1:-}" in
     elif [ -n "$context" ]; then
       request=$(printf '%s\n\nUse this text as context:\n"""\n%s\n"""' "$goal" "$context")
       [ -z "${app_context:-}" ] || request="$request"$'\n'"$app_context"
-    elif ! $use_screen && { [ -s "${XDG_STATE_HOME:-$HOME/.local/state}/friday/recall.jsonl" ] \
+    elif ! $use_screen && ! friday_private_mode && { [ -s "${XDG_STATE_HOME:-$HOME/.local/state}/friday/recall.jsonl" ] \
           || compgen -G "${XDG_STATE_HOME:-$HOME/.local/state}/friday/recall/*.jsonl" >/dev/null; } && [ -z "$local_answer" ] \
         && systemctl --user is-active --quiet friday-recall.service 2>/dev/null \
         && [[ "${goal,,}" =~ ^(what\ was\ (that|the|it)|what\ did\ i\ (just\ )?(see|read)|where\ did\ i\ (see|read)|earlier|i\ (just\ )?saw)[[:space:][:punct:]] ]] \
@@ -11282,7 +11407,13 @@ case "${1:-}" in
       # A typed question: documentation on this computer that fits it well
       # (Arch wiki, tldr, man pages; friday-ctl docs prints nothing otherwise).
       docs=$(timeout 2 friday-ctl docs -- - <<<"$goal" 2>/dev/null || true)
-      [ -z "$docs" ] || request=$(printf '%s\n\n[docs]\nThese excerpts from documentation on this computer may help. Use them only if they fit, and name the one you use (for example "Arch wiki: Pacman"):\n"""\n%s\n"""' "$goal" "$docs")
+      if [ -n "$docs" ]; then
+        request=$(printf '%s\n\n[docs]\nThese excerpts from documentation on this computer may help. Use them only if they fit, and name the one you use (for example "Arch wiki: Pacman"):\n"""\n%s\n"""' "$goal" "$docs")
+        # The Arch wiki, tldr and man pages and FRIDAY's own guide are public
+        # text, so they do not make a typed question private; an excerpt from
+        # the person's own files ("[File: ...]") does.
+        grep -q '^\[File: ' <<<"$docs" || docs_request=$request
+      fi
     fi
     # How-to, error and "why doesn't …" questions: what this computer runs
     # (distro, kernel, desktop, the installed version of a package the
@@ -11302,6 +11433,8 @@ case "${1:-}" in
       # plain characters only, no quotes or line breaks.
       fw_class=$(jq -r '.class // empty' <<<"$front_win" 2>/dev/null | tr -cd 'A-Za-z0-9._-' | cut -c1-60 || true)
       fw_title=$(jq -r '.title // empty' <<<"$front_win" 2>/dev/null | tr -d '"\n\r' | tr -d '[:cntrl:]' | cut -c1-120 || true)
+      # In private mode a window is its app only: no title is told.
+      ! friday_private_mode || fw_title=""
       if [ -n "$fw_class" ] && [ -z "$(friday_private_window "$front_win")" ]; then
         request=$(printf '%s\n\n[window in front when asked]\n"this window" is %s (title: "%s"), even if another is in front now.' "$request" "$fw_class" "$fw_title")
       fi
@@ -11376,7 +11509,7 @@ case "${1:-}" in
 
     show_answer() {
       ask_lookups
-      local ans_ok="$1" summary_json="$2" raw_out="$3"
+      local ans_ok="$1" summary_json="$2" raw_out="$3" panic_now
       local answer title details preview urgency actions meta=""
       local local_only=false
       if $ans_ok; then friday_cue done; else friday_cue failed; fi
@@ -11391,7 +11524,11 @@ case "${1:-}" in
         # Plain-language messages for the failures people actually hit; the raw
         # error stays in the saved answer for debugging.
         details="$answer"
-        case "$answer$raw_out" in
+        # A panic during the ask ends it, with no answer to show.
+        panic_now=""; [ ! -e "$(friday_panic_file)" ] || panic_now=panic
+        case "$panic_now$answer$raw_out" in
+          panic*)
+            answer="FRIDAY is stopped (panic). Turn it back on: friday panic off"; details="" ;;
           *FreeUsageLimitError*)
             answer="OpenCode Zen's free limit is used up for now. Try again later, or add your own key: friday setup-ai" ;;
           # friday-ctl's own errors only: a provider's "Connection refused"
@@ -11817,7 +11954,8 @@ $offer"
     if $use_screen && [ -z "${region:-}" ] && ! $use_picture && [[ "$(friday_app_class)" =~ firefox|chromium|chrome|brave|librewolf|zen|vivaldi|edge ]] \
         && tab=$(timeout 8 friday-ctl browser tab 2>/dev/null) && [ -n "$(jq -r '.text // empty' <<<"$tab" 2>/dev/null)" ] \
         && friday_tab_in_front "$tab"; then
-      request=$(jq -r --arg q "$goal" '"\($q)\n\n[page]\nThe page in front (read from the browser when asked):\nTitle: \(.title)\nAddress: \(.url)\n" + (if (.selection // "") != "" then "Selected: \(.selection)\n" else "" end) + "Text:\n\"\"\"\n\(.text)\n\"\"\""' <<<"$tab")
+      priv_page=false; ! friday_private_mode || priv_page=true
+      request=$(jq -r --arg q "$goal" --argjson private "$priv_page" '"\($q)\n\n[page]\nThe page in front (read from the browser when asked):\n" + (if $private then "" else "Title: \(.title)\n" end) + "Address: \(.url)\n" + (if (.selection // "") != "" then "Selected: \(.selection)\n" else "" end) + "Text:\n\"\"\"\n\(.text)\n\"\"\""' <<<"$tab")
       use_screen=false
     fi
     if $use_screen; then
@@ -11863,11 +12001,20 @@ $offer"
       # A standing task on its own (the daemon runs it with FRIDAY_STANDING=1).
       [ "${FRIDAY_STANDING:-}" = 1 ] && ctl_args+=(--scheduled)
       [ -z "$another" ] || ctl_args+=(--thorough --avoid "$another")
-      # Typed, with nothing added here: a public free tier may answer (LAI-6).
-      if [ "$request" = "$goal" ] && ! $use_web && [ -z "${FRIDAY_SPOKEN:-}" ] && [ "${FRIDAY_STANDING:-}" != 1 ] \
-          && ! $use_followup && ! $use_selection && [ -z "${context:-}" ] && [ -z "${tab:-}" ]; then
-        ctl_args+=(--typed)
+      # Typed, with nothing added here (public documentation excerpts aside):
+      # a public free tier may answer (LAI-6).
+      # Heard (the wake word, captions), handed over from another device or
+      # suggested by FRIDAY sets FRIDAY_UNTYPED: never marked typed.
+      # A file or link dropped with --about is not typed either. A retry (Ask
+      # again, Try another model) of a question that was not typed stays that
+      # way: the last ask's kind is kept (a hash of its words, never the words).
+      ask_kind=untyped ask_key=$(printf '%s' "$goal" | sha256sum | cut -d' ' -f1)
+      if { [ "$request" = "$goal" ] || { [ -n "$docs_request" ] && [ "$request" = "$docs_request" ]; }; } && ! $use_web && [ -z "${FRIDAY_SPOKEN:-}" ] && [ -z "${FRIDAY_UNTYPED:-}" ] && [ "${FRIDAY_STANDING:-}" != 1 ] \
+          && ! $use_followup && ! $use_selection && [ -z "${context:-}" ] && [ -z "${tab:-}" ] && [ -z "$about" ] \
+          && ! { [ -n "$(find "$state_dir/last-ask-kind" -mmin -60 2>/dev/null)" ] && [ "$(cat "$state_dir/last-ask-kind" 2>/dev/null)" = "untyped $ask_key" ]; }; then
+        ctl_args+=(--typed); ask_kind=typed
       fi
+      (umask 077; mkdir -p "$state_dir" && printf '%s %s\n' "$ask_kind" "$ask_key" >"$state_dir/last-ask-kind") 2>/dev/null || true
       # The question (with any selection or page text) goes on stdin, not the
       # command line, where every program could read it (/proc/<pid>/cmdline).
       ctl_args+=(-)
@@ -13010,6 +13157,18 @@ In three to five short lines say what you would look at, what you might change (
           exit 0
         fi
         case " $pets off " in *" $2 "*) ;; *) echo "Usage: friday shell pet [${pets// /|}|off|status|add <folder>|remove <name>]" >&2; exit 2 ;; esac
+        # With the living pet on (pet-life, the default) the pet you see is the one
+        # the engine has out, and a pet only comes out once it has hatched: so a
+        # pick of one of FRIDAY's six goes through the engine, which also saves it
+        # in shell.json, and one that has not hatched says so and changes nothing.
+        if [[ " cookie ferro iris bolt kiri nox " == *" $2 "* ]] && friday_feature_on pet-life && command -v friday-ctl >/dev/null 2>&1; then
+          r=$(timeout 5 friday-ctl pet switch "$2" 2>/dev/null </dev/null || true)
+          if [ "$(jq -r '.ok // empty' <<<"$r" 2>/dev/null)" = true ]; then echo "Pet: $2."; exit 0; fi
+          if [ -n "$(jq -r '.active // empty' <<<"$r" 2>/dev/null || true)" ]; then
+            echo "$2 has not hatched yet, so FRIDAY keeps the pet it has (new pets come as eggs). To see any of the six now: friday feature pet-life off" >&2
+            exit 1
+          fi
+        fi
         mkdir -p "$(dirname "$conf")"; tmp=$(mktemp "$conf.XXXXXX")
         jq --arg v "$2" '.pet = $v' "$conf" >"$tmp" 2>/dev/null || jq -n --arg v "$2" '{pet: $v}' >"$tmp"
         mv -f "$tmp" "$conf"; echo "Pet: $2."

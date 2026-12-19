@@ -25,7 +25,7 @@ Dangerous operations **never** execute silently.
 
 FRIDAY must NEVER do any of the following without explicit, per-action approval:
 
-- Delete user files or directories.
+- Delete user files or directories. A "delete ..." ask names one full path as the object of the sentence, refuses dot components, wildcards, system folders, the home folder and its parents (also through links) and is stopped for your yes like any `rm`; a link is removed alone.
 - Format drives or partitions.
 - Send emails or messages on the user's behalf.
 - Transfer money or make purchases.
@@ -75,6 +75,7 @@ AUR) and the vendored end-4 dots are not covered.
 | Your AI provider (`friday where`, the `ui.where` command) | Only when the question's own words don't settle which control it names: the app and window title, your question, and a list of at most 80 control names, each with the name of what it sits in (cut at 80 characters, secrets masked), as data. Never values, text fields, list items, documents, password or card fields, hidden controls, other windows or a screenshot; the model answers with an id, never a place | When you type `friday where ...` or ask "where's ..." in the ask box (that is the go-ahead for that one look); never in a private window; in private mode only a local model; nothing after `friday panic` | `show-me` (on by default: it only runs when you ask) | `friday sent` (host and size, never a name) |
 | A coding-agent CLI used as an answer provider (Claude Code, Codex, Antigravity, Cline) | The question as text, run with no tools in an empty folder; never a screenshot | Only for the CLIs you connected (`friday connect`) | `FRIDAY_AGENT_CLIS` | `friday sent` |
 | apisfreellm.com (no key, no named operator; it records the request's IP and reads the prompt) | A plain typed question only, never a screen, selection, clipboard or memory | On by default, as the last resort when every other model failed | `friday free-tiers off apisfreellm`, private mode | `friday sent` |
+| FreeAI (freeai.com, an ad-supported free gateway; it routes each question to whichever free provider answers, some of which may train on it, and keeps your chats until you delete them) | A plain typed question only (secrets masked), never a screen, selection, clipboard, memory, page, file or spoken text; your own FreeAI token as the login. FRIDAY calls only `https://www.freeai.com/api/v1`, never its website or ad tags | Only after you paste your own token (`friday setup-ai --keep-others freeai`, which warns in red first) and run `friday free-tiers on freeai`; a limit (429, 402) moves on to the next model; never in private mode | `free-tiers`, `friday free-tiers off freeai`, private mode | `friday sent`, `friday free-tiers list` |
 | Public free tiers you turn on (OpenRouter free, Groq, Cerebras, SambaNova, Cloudflare Workers AI, Gemini, NVIDIA NIM, FreeInference, your own endpoint) | Asks like any provider, including the screen and selections; with `free-tiers-everywhere` off, typed questions with nothing added | Only after `friday free-tiers on <id>` (it warns in red first) | `free-tiers`, `free-tiers-everywhere`, private mode | `friday sent`, `friday free-tiers list` |
 | Free keyless models that may log and train (Kilo router, stealth models, Empero free models) | Asks like any provider | Only after `friday free-models-train yes` | `free-training-ok` | `friday sent` |
 | Web search: Brave (with your key), your own SearXNG, DuckDuckGo's HTML page, Wikipedia | The typed question only, secrets masked; never selected text, the screen or memory | `friday ask --web`, "search ..." or "look up ...", or a weather, news, score or price question | `live-web` (the automatic ones), never in private mode | `friday sent` (kind `search`) |
@@ -86,7 +87,7 @@ AUR) and the vendored end-4 dots are not covered.
 | DuckDuckGo's HTML page (the search step of a goal's plan) | The search words, straight to DuckDuckGo (no gateway) | When a goal you gave includes a web search step; the planner adds one when the goal's words call for the web (how often in ordinary asks is not measured) | Never in private mode and never after `friday panic`: refused with a plain sentence before anything is sent (by test). No other switch of its own | Not in `friday sent` |
 | A website's chat assistant (a goal step that asks ChatGPT, Gemini, Grok, Claude or Perplexity through FRIDAY's own browser profile) | The goal's words, typed into that site | Only when the goal names a web assistant (the planner's external channel) | Never in private mode and never after `friday panic`: refused with a plain sentence before the browser opens (by test). No other switch of its own | Not in `friday sent` |
 | YouTube (`play <x> on youtube`: FRIDAY looks up the first video itself) | The search words, to youtube.com | When you ask to play something on YouTube and no quoted text is in the ask | Private mode: no lookup is made and the YouTube search page opens in your own browser instead, and the answer says so | `friday sent` (provider `youtube`, kind `search`) |
-| riff, your music player (`friday music ...`, "play something calm", "pause the music") | Nothing leaves this computer through FRIDAY: it talks only to riff's own local socket, or on Windows its named pipe (same user only), with your own words as the search or the command. riff itself then contacts the music sources you enabled in riff | When you ask for music and riff is running; FRIDAY never starts riff | `riff-control`. Private mode and `friday panic` refuse searching or playing online music; pause, next, volume, what's playing and your own files still work | `friday actions` (what FRIDAY asked riff to do); riff's own settings (what riff contacted) |
+| riff, your music player (`friday music ...`, "play something calm", "pause the music") | Nothing leaves this computer through FRIDAY: it talks only to riff's own local socket, or on Windows its named pipe (same user only), with your own words as the search or the command. riff itself then contacts the music sources you enabled in riff | When you ask for music and riff is running; FRIDAY never starts riff | `riff-control`. Private mode and `friday panic` keep riff on your own files: they refuse searching or playing online music, stop riff's stream when it comes from the network (when private mode or panic turns on, best effort and only with riff running, and again at your next music command), and refuse a `next`, `skip to` or `resume` that would start an online song (`previous` can't be checked in advance: an online song it lands on plays for a moment before FRIDAY stops it; anything riff doesn't say is local counts as online); pause, stop, volume, what's playing and your own files still work. A plain music command ("play something calm", "pause", "next", "what's playing") is done by riff alone: no model is asked, so neither your words nor the song's title reach one | `friday actions` (what FRIDAY asked riff to do); riff's own settings (what riff contacted) |
 | Your mail server (IMAP over TLS) | Your sign-in and read-only commands; mail text stays on this computer unless you granted `mail.egress` for a hosted model (a local model on this computer is the only other reader) | When you run `friday mail ...` or a granted step reads | `mail-integration` (off by default), `mail.read` and `mail.egress` grants | `friday sent` (kind `mail`: one line a session, the server's host and the bytes each way), `friday mail accounts` |
 | Your CalDAV and CardDAV server | Your sign-in and calendar or contact requests; a write only with the grant | When you run `friday calendar ...` or `friday contacts ...` with an account connected | `calendar-write` for writes, `contacts` (off by default), grants | `friday sent` (kind `calendar`: one line a request, host and size) |
 | Google Calendar and Microsoft Graph, with your own OAuth client | Read-only requests for title, time, place, id and guest count; writes only with `--write`, `calendar-write` and a grant | When you or a goal you gave ask for the calendar | `calendar-google`, `calendar-microsoft` (off by default), private mode, `friday panic` | `friday sent` (host, size, kind) |
@@ -153,6 +154,20 @@ FRIDAY itself sends nothing.
   well-known key shapes are replaced with `[secret masked]` in the question,
   memory lines, tool output and search words (`services/goal-execution/src/mask.rs`).
   It is pattern-based: a secret written as plain prose is not caught.
+- **Window titles, in private mode**: a window title is content, and private
+  mode never shows one to a model (even a local one): FRIDAY tells it the app
+  name only, in the desktop steps, the window "this window" meant, the page in
+  front, the selected text's source, a screen or point ask and what is read
+  inside an app (window names left out), and the action log does not write down
+  which window a step named. Screen recall is not attached to an ask, and a
+  title that an older client wrote into the ask is taken out of the copy sent to
+  models (the ask itself stays as it was), and a conversation's earlier turns
+  replay no such title either. A title is taken out of an accessibility
+  tool's error text wherever it appears, except a title of fewer than four
+  characters (it would eat ordinary words), and one under eight only as a
+  whole word. Every part reads private mode the
+  same way and fails closed: a `friday.env` or state file that exists but can't
+  be read counts as private.
 - **Anything, in private mode**: answers come from a local model, no web
   search, page read, research or page watch is made, no coding agent is started,
   and mail text stays on this computer. A goal's own steps follow the same rule:
@@ -180,6 +195,13 @@ FRIDAY itself sends nothing.
   removal contacts no mirror and is not blocked.
 - **Your voice**: audio is turned into text on this computer.
 - **The words, in the log**: `friday sent` records counts, kinds and hosts only.
+- **A typed question goes as typed.** What a public free tier gets is the
+  question exactly as typed, including anything you type or paste into it
+  yourself; a `[docs]` block written by hand is your own words, not FRIDAY's.
+  Only the `friday` command marks an ask as typed, and never for a selection,
+  the clipboard, a page, the screen, memory or spoken text. The daemon
+  re-checks the shape of the one block the command may add (public
+  documentation) and closes the gate on anything else.
 - **Bug reports**: `friday report` writes a redacted file (home folder, login
   name and computer name masked) that you read and share yourself.
 - **Telemetry**: none found. A search of the Rust, C#, QML and shell sources for

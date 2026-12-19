@@ -217,6 +217,21 @@ pub fn is_password_role(role: &str) -> bool {
         || r.split_whitespace().any(|w| w == "password")
 }
 
+/// Why a control with no action is not pressed. A GTK 4 check box or switch
+/// offers no action on the accessibility bus and nothing else here can press it
+/// safely, so the person is told to click it themselves.
+fn no_action_reason(role: &str, path: &str) -> String {
+    let role = role.to_lowercase();
+    if ["check", "toggle", "switch", "radio"]
+        .iter()
+        .any(|w| role.contains(w))
+    {
+        "I can't press this kind of box from here; click it yourself".to_string()
+    } else {
+        format!("element at path \"{path}\" has no action")
+    }
+}
+
 /// Information about an accessible application on the bus.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppInfo {
@@ -930,6 +945,23 @@ impl UiAdapter {
         out
     }
 
+    /// The windows the app shows right now: `(index, role)` of each showing child
+    /// of its root, in order. The index is the first number of every control
+    /// path in that app, so a control can be tied to its window. Read apart from
+    /// the control walk, so the 150-control cap and the visit budget cannot hide
+    /// a dialog.
+    pub async fn top_windows(&self, app_id: &str) -> Vec<(usize, String)> {
+        let Ok(children) = self.backend.get_children(app_id).await else {
+            return Vec::new();
+        };
+        children
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.is_showing)
+            .map(|(i, c)| (i, c.role.clone()))
+            .collect()
+    }
+
     /// Resolve an application query string to a unique `AppInfo`.
     async fn resolve_app(&self, app_query: &str) -> Result<AppInfo, String> {
         let q = app_query.trim().to_lowercase();
@@ -1000,6 +1032,7 @@ impl UiAdapter {
         node_id: &str,
         current_path: &str,
         parent: &str,
+        parent_window: bool,
         depth: usize,
         out: &mut Vec<Value>,
     ) -> Result<(), String> {
@@ -1033,14 +1066,27 @@ impl UiAdapter {
                     "role": child.role,
                     "name": child.name,
                     "parent": parent,
+                    // The parent is a window's own name (its title).
+                    "parent_window": parent_window,
                 }));
             }
-            let below = if child.name.trim().is_empty() {
-                parent
+            let (below, below_window) = if child.name.trim().is_empty() {
+                (parent, parent_window)
             } else {
-                child.name.as_str()
+                (
+                    child.name.as_str(),
+                    super::desktop::is_window_role(&child.role),
+                )
             };
-            Box::pin(self.collect_controls(&child.id, &child_path, below, depth + 1, out)).await?;
+            Box::pin(self.collect_controls(
+                &child.id,
+                &child_path,
+                below,
+                below_window,
+                depth + 1,
+                out,
+            ))
+            .await?;
         }
         Ok(())
     }
@@ -1558,7 +1604,7 @@ impl UiAdapter {
                     return Err("cannot interact with password field".to_string());
                 }
                 if !node.has_action {
-                    return Err(format!("element at path \"{p}\" has no action"));
+                    return Err(no_action_reason(&node.role, p));
                 }
                 Ok(ResolvedTarget {
                     path: p.to_string(),
@@ -1726,7 +1772,7 @@ impl UiAdapter {
                 };
                 let mut out = Vec::new();
                 if let Err(e) = self
-                    .collect_controls(&app_info.id, "", "", 1, &mut out)
+                    .collect_controls(&app_info.id, "", "", false, 1, &mut out)
                     .await
                 {
                     return (Err(e), base_risk);
@@ -1864,6 +1910,26 @@ impl UiAdapter {
                     Ok(t) => t,
                     Err(e) => return (Err(e), base_risk),
                 };
+
+                // A path with the label it was chosen (or confirmed) for: the screen may
+                // have changed since, so the same index path can be another control
+                // ("Send" now "Delete account"). It is pressed only if it still is that
+                // one, whether or not it was confirmed.
+                if let (Some(_), Some(wanted)) = (p("path"), p("label")) {
+                    let same = |a: &str, b: &str| {
+                        a.to_lowercase().split_whitespace().collect::<Vec<_>>()
+                            == b.to_lowercase().split_whitespace().collect::<Vec<_>>()
+                    };
+                    if !same(wanted, &resolved.label) {
+                        return (
+                            Err(format!(
+                                "that control changed: it was \"{wanted}\" and is now \"{}\"; nothing was pressed",
+                                resolved.label
+                            )),
+                            base_risk,
+                        );
+                    }
+                }
 
                 let actual_risk = if label_is_dangerous(&resolved.label) {
                     UiRisk::Destructive
@@ -2094,6 +2160,19 @@ impl ActionAdapter for UiAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_box_with_no_action_says_to_click_it_yourself() {
+        for role in ["CheckBox", "ToggleButton", "Switch", "RadioButton"] {
+            let said = no_action_reason(role, "0/0/3");
+            assert!(said.contains("click it yourself"), "{role}: {said}");
+            assert!(!said.contains("0/0/3"), "{said}");
+        }
+        assert_eq!(
+            no_action_reason("Label", "0/1"),
+            "element at path \"0/1\" has no action"
+        );
+    }
 
     #[test]
     fn a_failed_click_names_the_closest_safe_control() {
@@ -2908,6 +2987,60 @@ mod tests {
         assert_eq!(res_path.metadata["risk"], "reversible");
     }
 
+    /// After a confirmation card the screen may have changed: the same path is
+    /// another control. A click that names its label presses only that control.
+    #[tokio::test]
+    async fn test_click_by_path_with_a_label_refuses_a_control_that_changed() {
+        let mut backend = FakeUiBackend::new();
+        backend.add_app("ClickApp", "root");
+        // The control at path "0" is now "Delete account"; the card was for "Send".
+        let b1 = make_test_node(
+            "b1",
+            "Delete account",
+            "button",
+            true,
+            true,
+            false,
+            false,
+            vec![],
+        );
+        let flag = b1.action_invoked.clone();
+        backend.add_node(b1);
+        backend.add_node(make_test_node(
+            "root",
+            "Root",
+            "application",
+            true,
+            false,
+            false,
+            false,
+            vec!["b1"],
+        ));
+        let adapter = UiAdapter::with_backend(Arc::new(backend));
+        for confirmed in [false, true] {
+            let res = adapter
+                .execute(ActionRequest::new(
+                    "ui",
+                    "click",
+                    json!({"app": "ClickApp", "path": "0", "label": "Send", "confirmed": confirmed}),
+                ))
+                .await;
+            assert!(!res.success, "confirmed={confirmed}");
+            assert!(res.error.unwrap().contains("that control changed"));
+            assert!(!flag.load(Ordering::SeqCst), "nothing was pressed");
+        }
+        // Still the same control (case and spacing aside): it goes through its own checks.
+        let res = adapter
+            .execute(ActionRequest::new(
+                "ui",
+                "click",
+                json!({"app": "ClickApp", "path": "0", "label": "delete  Account"}),
+            ))
+            .await;
+        assert!(!res.success);
+        assert!(res.error.unwrap().contains("needs confirmation first"));
+    }
+
     #[tokio::test]
     async fn test_ambiguous_click_lists_candidates_and_clicks_nothing() {
         let mut backend = FakeUiBackend::new();
@@ -3201,6 +3334,54 @@ mod tests {
         assert_eq!(res.output[1]["path"], "0/0/1");
         // The nearest named element a control sits in (the unnamed tab list is skipped).
         assert_eq!(res.output[1]["parent"], "Volume Control");
+        // That parent is the window's own name (its title).
+        assert_eq!(res.output[1]["parent_window"], true);
+    }
+
+    #[tokio::test]
+    async fn a_control_says_when_what_it_sits_in_is_a_window_s_name() {
+        let mut b = FakeUiBackend::new();
+        b.add_app("Mail", "root");
+        let node = |id, name, role, children| {
+            make_test_node(id, name, role, true, true, false, false, children)
+        };
+        b.add_node(node("root", "Mail", "Application", vec!["frame"]));
+        b.add_node(node(
+            "frame",
+            "Inbox - alice@example.com - Mail",
+            "Frame",
+            vec!["bar", "send"],
+        ));
+        b.add_node(node("bar", "Toolbar", "ToolBar", vec!["reply"]));
+        b.add_node(node("reply", "Reply", "Button", vec![]));
+        b.add_node(node("send", "Send", "Button", vec![]));
+        let adapter = UiAdapter::with_backend(Arc::new(b));
+        let res = adapter
+            .execute(ActionRequest::new(
+                "ui",
+                "controls",
+                json!({ "app": "Mail" }),
+            ))
+            .await;
+        assert!(res.success, "{:?}", res.error);
+        let by_name = |n: &str| {
+            res.output
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["name"] == n)
+                .unwrap()
+                .clone()
+        };
+        // In the toolbar: an ordinary container's name.
+        assert_eq!(by_name("Reply")["parent"], "Toolbar");
+        assert_eq!(by_name("Reply")["parent_window"], false);
+        // Straight in the window: the window's title.
+        assert_eq!(
+            by_name("Send")["parent"],
+            "Inbox - alice@example.com - Mail"
+        );
+        assert_eq!(by_name("Send")["parent_window"], true);
     }
 
     #[tokio::test]

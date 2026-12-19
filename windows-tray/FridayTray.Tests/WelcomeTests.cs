@@ -20,3 +20,17 @@ public class WelcomeTests : IDisposable
         Assert.False(Welcome.Pending(paths));
     }
 }
+
+public class WelcomeStartupTests
+{
+    [Theory]
+    [InlineData(true, true, true, Welcome.Notice.KeyTaken, true)]    // Win+Alt+Y taken, fell back: welcome still opens
+    [InlineData(true, true, false, Welcome.Notice.KeyTaken, false)]
+    [InlineData(false, false, true, Welcome.Notice.NoHotkeys, true)]
+    [InlineData(false, true, true, Welcome.Notice.None, true)]
+    [InlineData(false, true, false, Welcome.Notice.Running, false)]
+    public void A_taken_key_is_said_but_never_hides_the_welcome(bool taken, bool registered, bool pending, Welcome.Notice notice, bool welcome)
+    {
+        Assert.Equal((notice, welcome), Welcome.AtStart(taken, registered, pending));
+    }
+}

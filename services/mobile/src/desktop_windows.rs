@@ -8,7 +8,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use friday_actions::{ActionAdapter, ActionRequest, ActionResult};
+use friday_actions::{
+    is_private_request, title_for_model, with_title, ActionAdapter, ActionRequest, ActionResult,
+};
 use serde_json::{json, Value};
 
 /// The verbs this adapter has (a subset of FRIDAY OS's: no moving a window
@@ -102,18 +104,24 @@ impl WindowsDesktop {
 
     /// The one window `target` (an app or part of its title, any case) names.
     /// More than one is an error that lists them, so the model asks rather
-    /// than guesses.
-    async fn pick(&self, target: &str) -> Result<Window, String> {
+    /// than guesses. In private mode only the app is matched and listed (with
+    /// each window's id), never a title.
+    async fn pick(&self, target: &str, private: bool) -> Result<Window, String> {
         let t = target.trim().to_lowercase();
         if t.is_empty() {
-            return Err("name the window (its app or title)".into());
+            return Err(if private {
+                "name the window (its app, or its id from windows)".into()
+            } else {
+                "name the window (its app or title)".into()
+            });
         }
         let all = self.windows().await?;
         let exact: Vec<&Window> = all.iter().filter(|w| w.app.to_lowercase() == t).collect();
         let hits: Vec<&Window> = if exact.is_empty() {
             all.iter()
                 .filter(|w| {
-                    w.app.to_lowercase().contains(&t) || w.title.to_lowercase().contains(&t)
+                    w.app.to_lowercase().contains(&t)
+                        || (!private && w.title.to_lowercase().contains(&t))
                 })
                 .collect()
         } else {
@@ -122,6 +130,14 @@ impl WindowsDesktop {
         match hits.as_slice() {
             [] => Err(format!("no open window matches \"{target}\"")),
             [one] => Ok((*one).clone()),
+            many if private => Err(format!(
+                "\"{target}\" matches {} windows ({}); say which, by its id",
+                many.len(),
+                many.iter()
+                    .map(|w| format!("{} id {}", w.app, w.id))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )),
             many => Err(format!(
                 "\"{target}\" matches {} windows ({}); say which",
                 many.len(),
@@ -130,6 +146,33 @@ impl WindowsDesktop {
                     .collect::<Vec<_>>()
                     .join("; ")
             )),
+        }
+    }
+
+    /// The window a request names: its `id` (from the host's own list now,
+    /// never a made-up one), else its `target`.
+    async fn select(&self, req: &ActionRequest, what: &str) -> Result<Window, String> {
+        let p = |k: &str| {
+            req.parameters
+                .get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        };
+        match p("id") {
+            Some(id) => self
+                .windows()
+                .await?
+                .into_iter()
+                .find(|w| w.id == id)
+                .ok_or_else(|| "that window is gone".to_string()),
+            None => {
+                self.pick(
+                    p("target").ok_or(format!("name the window to {what}"))?,
+                    is_private_request(&req.parameters),
+                )
+                .await
+            }
         }
     }
 
@@ -145,13 +188,19 @@ impl WindowsDesktop {
             // `ids: true` adds each window's id, which `focus_window` takes
             // back as `id` (what `find` and `launch` use).
             "windows" => {
-                let ids = req.parameters.get("ids").and_then(Value::as_bool) == Some(true);
+                let private = is_private_request(&req.parameters);
+                // In private mode a window is its app, state and id.
+                let ids =
+                    private || req.parameters.get("ids").and_then(Value::as_bool) == Some(true);
                 Ok(json!(self
                     .windows()
                     .await?
                     .iter()
                     .map(|w| {
-                        let mut row = json!({"app": w.app, "title": w.title, "state": w.state});
+                        let mut row = json!({"app": w.app, "state": w.state});
+                        if let Some(title) = title_for_model(private, &w.title) {
+                            row["title"] = json!(title);
+                        }
                         if ids {
                             row["id"] = json!(w.id);
                         }
@@ -161,29 +210,15 @@ impl WindowsDesktop {
             }
             "active_window" => {
                 let w = window_from(&self.call("foreground", json!({})).await?);
-                Ok(json!({"app": w.app, "title": w.title}))
+                Ok(with_title(req, json!({"app": w.app}), &w.title))
             }
             "focus_window" => {
-                let w = match p("id") {
-                    // An id from the host's own list now, never a made-up one.
-                    Some(id) => self
-                        .windows()
-                        .await?
-                        .into_iter()
-                        .find(|w| w.id == id)
-                        .ok_or("that window is gone")?,
-                    None => {
-                        self.pick(p("target").ok_or("name the window to focus")?)
-                            .await?
-                    }
-                };
+                let w = self.select(req, "focus").await?;
                 self.call("focus", json!({ "window_id": w.id })).await?;
-                Ok(json!({"focused": w.app, "title": w.title}))
+                Ok(with_title(req, json!({"focused": w.app}), &w.title))
             }
             "close_window" => {
-                let w = self
-                    .pick(p("target").ok_or("name the window to close")?)
-                    .await?;
+                let w = self.select(req, "close").await?;
                 self.call("close", json!({ "window_id": w.id })).await?;
                 // WM_CLOSE only asks: an app with unsaved work stays to ask
                 // about it. Look again once it has had a moment.
@@ -198,11 +233,13 @@ impl WindowsDesktop {
                     .await
                     .is_ok_and(|ws| ws.iter().any(|x| x.id == w.id));
                 if still_open {
-                    return Ok(
-                        json!({"still_open": true, "asked_to_close": w.app, "title": w.title}),
-                    );
+                    return Ok(with_title(
+                        req,
+                        json!({"still_open": true, "asked_to_close": w.app}),
+                        &w.title,
+                    ));
                 }
-                Ok(json!({"closed": w.app, "title": w.title}))
+                Ok(with_title(req, json!({"closed": w.app}), &w.title))
             }
             "launch_app" => {
                 let app = p("app").ok_or("name the app to launch")?;
@@ -742,5 +779,83 @@ mod tests {
             .filter(|v| desktop_risk_of(v) == Some(DesktopRisk::Destructive))
             .collect();
         assert_eq!(destructive, vec![&"close_window"]);
+    }
+
+    #[tokio::test]
+    async fn a_private_request_shows_and_matches_no_window_title() {
+        let host = Host::new(sample());
+        let r = run(&host, "windows", json!({"private": true})).await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(
+            r.output[0],
+            json!({"app": "notepad", "id": "w1", "state": "Normal"})
+        );
+        for title in ["notes.txt", "Docs", "Inbox"] {
+            assert!(!r.output.to_string().contains(title), "{}", r.output);
+        }
+        // Not private: as before.
+        let r = run(&host, "windows", json!({})).await;
+        assert_eq!(
+            r.output[0],
+            json!({"app": "notepad", "title": "notes.txt - Notepad", "state": "Normal"})
+        );
+        let r = run(&host, "active_window", json!({"private": true})).await;
+        assert_eq!(r.output, json!({"app": "notepad"}));
+        let r = run(&host, "active_window", json!({})).await;
+        assert_eq!(
+            r.output,
+            json!({"app": "notepad", "title": "notes.txt - Notepad"})
+        );
+        // A title names no window; its app and id do.
+        let r = run(
+            &host,
+            "focus_window",
+            json!({"target": "notes.txt", "private": true}),
+        )
+        .await;
+        assert!(!r.success);
+        assert_eq!(
+            r.error.as_deref(),
+            Some("no open window matches \"notes.txt\"")
+        );
+        assert!(
+            run(&host, "focus_window", json!({"target": "notes.txt"}))
+                .await
+                .success
+        );
+        let r = run(
+            &host,
+            "focus_window",
+            json!({"target": "notepad", "private": true}),
+        )
+        .await;
+        assert_eq!(r.output, json!({"focused": "notepad"}));
+    }
+
+    #[tokio::test]
+    async fn a_private_request_tells_two_windows_of_an_app_apart_by_id() {
+        let host = Host::new(sample());
+        let r = run(
+            &host,
+            "close_window",
+            json!({"target": "firefox", "private": true}),
+        )
+        .await;
+        assert_eq!(
+            r.error.as_deref(),
+            Some("\"firefox\" matches 2 windows (firefox id w2; firefox id w3); say which, by its id")
+        );
+        let r = run(&host, "close_window", json!({"target": "firefox"})).await;
+        assert_eq!(
+            r.error.as_deref(),
+            Some("\"firefox\" matches 2 windows (firefox: Docs - Mozilla Firefox; firefox: Inbox - Mozilla Firefox); say which")
+        );
+        let r = run(&host, "close_window", json!({"id": "w3", "private": true})).await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(
+            host.calls().iter().find(|c| c.0 == "close").unwrap().1,
+            json!({"window_id": "w3"})
+        );
+        assert!(!r.output.to_string().contains("Inbox"), "{}", r.output);
     }
 }

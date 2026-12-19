@@ -69,6 +69,7 @@ class Fixture(Gtk.Application):  # type: ignore[misc]
         self.button("Save", "save", bar)
         self.button("Open", "open", bar)
         self.button("Export as PDF", "export", bar)
+        self.button("Send", "send", bar)
         root.append(bar)
 
         odd = Gtk.Box(spacing=8)
@@ -79,6 +80,9 @@ class Fixture(Gtk.Application):  # type: ignore[misc]
         nameless.connect("clicked", lambda _b: self.note("nameless"))
         self.named["nameless"] = nameless
         odd.append(nameless)
+        # A button whose name is a card field's: the control list offers it, and only the
+        # fast path's own secret filter keeps it from being matched.
+        self.button("Credit card number", "card", odd)
         root.append(odd)
 
         pair = Gtk.Box(spacing=8)

@@ -108,39 +108,55 @@ internal sealed class TrayContext : ApplicationContext
             (question, target) => _ = AskFromPetAsync(AskKind.Plain, null, target, typed: question),
             press => _ = PetPressAsync(press),
             (drop, target) => _ = AskPetDropAsync(drop),
+            ExitThread,
             () => Open(_install.Paths.LastAnswerFile));
         _showMe = new ShowMeHost(install);
         _touch = new TouchHost(install, text => Notify("FRIDAY", text, ToolTipIcon.Info));
         UpdateStatus();
         WakeChanged();
-        _poll.Tick += (_, _) => { UpdateStatus(); _ = RunDueTasksAsync(); CheckAgentRuns(); };
+        _poll.Tick += (_, _) => { UpdateStatus(); ApplyPanic(); _ = RunDueTasksAsync(); CheckAgentRuns(); };
         _poll.Start();
 
         _host.Start();
         LocalAiChanged();
         // Before the daemon starts: its first write must count as "since this start".
         var stateBefore = File.Exists(install.Paths.StateFile) ? File.GetLastWriteTimeUtc(install.Paths.StateFile) : DateTime.MinValue;
-        _daemon.Start();
+        // Panic stays on across a restart: the daemon waits until it is turned off.
+        if (PanicSwitch.On(install.Paths))
+            _stoppedByPanic = true;
+        else
+            _daemon.Start();
 
         if (_askForAdministrator && !Elevation.Enabled())
             AskForAdministrator();
-        else if (HotkeyChords.Taken(EnvFile.Load(install.Paths.EnvFile), _hotkeys.Labels) is { Count: > 0 } taken
-            && AppSettings.FeatureOn(EnvFile.Load(install.Paths.EnvFile), HotkeyChords.Feature))
-        {
-            // Click the balloon: Settings opens on Shortcuts, where a new key can be picked.
-            void Open(object? s, EventArgs e) { _icon.BalloonTipClicked -= Open; OpenSettings("Shortcuts"); }
-            _icon.BalloonTipClicked += Open;
-            Notify("FRIDAY", HotkeyChords.TakenMessage(taken[0].Wanted) + " (click here).", ToolTipIcon.Warning);
-        }
-        else if (!_hotkeys.Labels.ContainsKey(AskKind.Plain))
-            Notify("FRIDAY", "Another program owns FRIDAY's hotkeys. Click the tray icon to ask.", ToolTipIcon.Warning);
-        else if (Welcome.Pending(install.Paths))
-            ShowWelcome();
         else
-            Notify("FRIDAY is running", $"Press {_hotkeys.Labels[AskKind.Plain]} to ask anything.", ToolTipIcon.Info);
+        {
+            var taken = AppSettings.FeatureOn(EnvFile.Load(install.Paths.EnvFile), HotkeyChords.Feature)
+                ? HotkeyChords.Taken(EnvFile.Load(install.Paths.EnvFile), _hotkeys.Labels) : [];
+            var (notice, welcome) = Welcome.AtStart(taken.Count > 0, _hotkeys.Labels.ContainsKey(AskKind.Plain), Welcome.Pending(install.Paths));
+            switch (notice)
+            {
+                case Welcome.Notice.KeyTaken:
+                    // Click the balloon: Settings opens on Shortcuts, where a new key can be picked.
+                    void Open(object? s, EventArgs e) { _icon.BalloonTipClicked -= Open; OpenSettings("Shortcuts"); }
+                    _icon.BalloonTipClicked += Open;
+                    Notify("FRIDAY", HotkeyChords.TakenMessage(taken[0].Wanted) + " (click here).", ToolTipIcon.Warning);
+                    break;
+                case Welcome.Notice.NoHotkeys:
+                    Notify("FRIDAY", "Another program owns FRIDAY's hotkeys. Click the tray icon to ask.", ToolTipIcon.Warning);
+                    break;
+                case Welcome.Notice.Running:
+                    Notify("FRIDAY is running", $"Press {_hotkeys.Labels[AskKind.Plain]} to ask anything.", ToolTipIcon.Info);
+                    break;
+            }
+            // Even with a key taken: the welcome shows the key that is in use.
+            if (welcome)
+                ShowWelcome();
+        }
 
         _ = TellAboutUpdateAsync();
-        _ = CheckUpdateAsync(stateBefore);
+        if (!_stoppedByPanic)
+            _ = CheckUpdateAsync(stateBefore);
     }
 
     /// <summary>After an update: the new version's daemon has <see cref="Rollback.Grace"/>
@@ -291,6 +307,9 @@ internal sealed class TrayContext : ApplicationContext
             new("Forget saved data…", SymbolRegular.Delete24, ForgetSavedData),
             new("Name the app when asking about a selection", SymbolRegular.AppGeneric24, ToggleAppContext, Checked: SourceApp.Enabled(paths)),
             new("Read a window's text for screen asks", SymbolRegular.DocumentText24, ToggleScreenText, Checked: ScreenTextOn()),
+            null,
+            new("Private mode", SymbolRegular.LockClosed24, TogglePrivate, Checked: PrivateMode.On(paths)),
+            new("Stop everything (panic)", SymbolRegular.HandRight24, TogglePanic, Checked: PanicSwitch.On(paths)),
             null,
             new("Welcome…", SymbolRegular.HandWave24, ShowWelcome),
             new("Settings…", SymbolRegular.Settings24, () => OpenSettings()),
@@ -503,7 +522,7 @@ internal sealed class TrayContext : ApplicationContext
                 preview = preview.Length > 60 ? preview[..60] : preview;
                 // Read now, while the window the text came from is still in front.
                 if (SourceApp.Enabled(_install.Paths))
-                    appLine = SourceApp.Line(Native.ProcessNameOf(targetWindow), Native.GetWindowTitle(targetWindow));
+                    appLine = SourceApp.Line(Native.ProcessNameOf(targetWindow), Native.GetWindowTitle(targetWindow), PrivateModeOn());
             }
 
             // A text dropped on the pet and confirmed: its own text is the context (never the selection or the clipboard).
@@ -585,7 +604,7 @@ internal sealed class TrayContext : ApplicationContext
                     string.Equals(Path.GetFileNameWithoutExtension(b.Exe), Native.ProcessNameOf(targetWindow), StringComparison.OrdinalIgnoreCase)))
             {
                 var tab = await Ctl.RunAsync(_install, ["browser", "tab"], TimeSpan.FromSeconds(8));
-                if (tab.Ok && BrowserLink.PageContext(tab.Output, Native.GetWindowTitle(targetWindow) ?? "") is { } page)
+                if (tab.Ok && BrowserLink.PageContext(tab.Output, Native.GetWindowTitle(targetWindow) ?? "", PrivateModeOn()) is { } page)
                 {
                     kind = AskKind.Plain;
                     context = page;
@@ -646,7 +665,7 @@ internal sealed class TrayContext : ApplicationContext
                 && SourceApp.Enabled(_install.Paths)
                 && AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "this-window")
                 && PrivateWindows.Match(_install.Paths, keyApp, keyTitle) is null
-                && ThisWindow.Block(keyApp, keyTitle) is { } frozen)
+                && ThisWindow.Block(keyApp, keyTitle, PrivateModeOn()) is { } frozen)
                 request += frozen;
             if (kind != AskKind.Screen && !frontPrivate && AppSettings.FeatureOn(env, "app-instructions")
                 && AppInstructions.For(_install.Paths.AppInstructionsFile, frontApp) is { } rule)
@@ -1326,7 +1345,7 @@ internal sealed class TrayContext : ApplicationContext
         await RunAgainAsync(() =>
         {
             _log.Remember(heard);
-            return RunRequestAsync(AskKind.Plain, heard, null, Asking.BuildFollowUp(heard, said),
+            return RunRequestAsync(AskKind.Plain, heard, null, Asking.BuildFollowUp(heard, said, LastAnswerWasLocal()),
                 confirm: null, answer: null, new AskOptions(Spoken: true));
         });
     }
@@ -1417,6 +1436,13 @@ internal sealed class TrayContext : ApplicationContext
         }
     }
 
+    /// <summary>The last answer was made on this computer: its follow-up does not carry it to a model.</summary>
+    private bool LastAnswerWasLocal()
+    {
+        try { return AnswerLog.IsLocal(File.ReadAllText(_install.Paths.LastAnswerFile)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     private Task FollowUpAsync(string previousAnswer) => RunAgainAsync(async () =>
     {
         string question;
@@ -1426,7 +1452,7 @@ internal sealed class TrayContext : ApplicationContext
             return;
         question = form.Question;
         _log.Remember(question);
-        await RunRequestAsync(AskKind.Plain, question, null, Asking.BuildFollowUp(question, previousAnswer),
+        await RunRequestAsync(AskKind.Plain, question, null, Asking.BuildFollowUp(question, previousAnswer, LastAnswerWasLocal()),
             confirm: null, answer: null, new AskOptions());
     });
 
@@ -1499,8 +1525,7 @@ internal sealed class TrayContext : ApplicationContext
     }
 
     private bool PrivateModeOn() =>
-        AppSettings.PrivateModeOn(EnvFile.Load(_install.Paths.EnvFile))
-        || DaemonState.Read(_install.Paths.StateFile).Private;
+        PrivateMode.On(_install.Paths);
 
     private bool ReceiptOn() =>
         AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "capture-receipt");
@@ -1693,6 +1718,52 @@ internal sealed class TrayContext : ApplicationContext
         WriteScreenText(turnOn);
         _daemon.Restart();
         Notify("FRIDAY", turnOn ? "Screen asks send a window's text when the app offers it." : "Screen asks send one screenshot.", ToolTipIcon.Info);
+    }
+
+    private bool _stoppedByPanic;
+
+    /// <summary>
+    /// While the panic marker is there the daemon stays stopped (it runs the agents and
+    /// standing tasks), and it starts again once the marker is gone.
+    /// </summary>
+    private void ApplyPanic()
+    {
+        switch (PanicSwitch.Decide(PanicSwitch.On(_install.Paths), _daemon.Running, _stoppedByPanic))
+        {
+            case PanicSwitch.Step.StopDaemon:
+                _daemon.Stop();
+                _stoppedByPanic = true;
+                Notify("FRIDAY is stopped", "Agents, standing tasks, voice and reflexes are off until you turn panic off in the tray menu.", ToolTipIcon.Warning);
+                break;
+            case PanicSwitch.Step.StartDaemon:
+                _stoppedByPanic = false;
+                _daemon.Start();
+                Notify("FRIDAY is back", "What was running is running again.", ToolTipIcon.Info);
+                break;
+        }
+    }
+
+    /// <summary>Panic on or off, the way `friday-ctl panic` does it (it cancels what is running first).</summary>
+    private async void TogglePanic()
+    {
+        var on = !PanicSwitch.On(_install.Paths);
+        var (_, said) = await Ctl.RunAsync(_install, ["panic", on ? "on" : "off"], TimeSpan.FromSeconds(20));
+        if (!on)
+            Notify("FRIDAY", said.Trim(), ToolTipIcon.Info);
+        ApplyPanic();
+    }
+
+    /// <summary>Private mode on or off: the FRIDAY_PRIVATE line, then the daemon starts again so it follows.</summary>
+    private void TogglePrivate()
+    {
+        var turnOn = !PrivateMode.On(_install.Paths);
+        var path = _install.Paths.EnvFile;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, AppSettings.WithPrivate(File.Exists(path) ? File.ReadAllText(path) : "", turnOn));
+        if (!_stoppedByPanic)
+            _daemon.Restart();
+        Ctl.KeepRiffLocal(_install, turnOn);
+        Notify("FRIDAY", turnOn ? "Private mode is on: answers stay on this PC." : "Private mode is off.", ToolTipIcon.Info);
     }
 
     private bool _askForAdministrator;
@@ -1955,7 +2026,7 @@ internal sealed class TrayContext : ApplicationContext
         return RunAgainAsync(() =>
         {
             _log.Remember(question);
-            return RunRequestAsync(AskKind.Plain, question, null, Asking.BuildFollowUp(question, last),
+            return RunRequestAsync(AskKind.Plain, question, null, Asking.BuildFollowUp(question, last, AnswerLog.IsLocal(last)),
                 confirm: null, answer: null, new AskOptions());
         });
     }
