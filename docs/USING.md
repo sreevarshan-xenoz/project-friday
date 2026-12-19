@@ -340,9 +340,20 @@ whichever player `playerctl` lists first. Say, in a typed ask, by voice or as a 
   `skip-to <song>` edit it (`queue add <what>` for a title that starts with one of those
   words). `friday doctor` shows "riff: running" or "not running".
 
-One-time setup: install and start riff. FRIDAY never starts it for you; with riff not
-running it says "riff isn't running" for a search, and a pause or a skip goes to
-the other player as before.
+One-time setup: install and start riff. On FRIDAY OS the installer's Apps step installs it
+by default (`riff (music player)`): `friday riff install` downloads riff's own signed
+portable release, checks it against the checksum FRIDAY pins, and puts it in
+`~/.local/opt/riff` with a `riff` command and a menu entry (no root; if setup could not
+download it, FRIDAY offers it at your first login). riff then updates itself with its own
+signed updater. Anywhere else run `friday riff install`, or install riff yourself.
+
+riff opens in the tray when you log in: setup's second line there, `Start riff in the tray
+at login` (on by default), and later the `riff-autostart` switch (Settings, Features, or
+`friday riff autostart on|off|status`) write or remove riff's login entry,
+`~/.config/autostart/dev.riff.Riff.desktop`, and riff's own start-in-the-tray setting. That
+entry, started by your desktop session, is the only thing that ever starts riff: FRIDAY itself
+never does. With riff not running it says "riff isn't running" for a search, and a pause or a
+skip goes to the other player as before.
 
 In private mode, and after `friday panic`, FRIDAY keeps riff on your own files. It will not
 search for or play online music (riff would reach the network): it says so and nothing is
