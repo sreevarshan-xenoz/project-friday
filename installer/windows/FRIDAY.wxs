@@ -198,8 +198,12 @@
 
     <!-- A silent upgrade (winget, msiexec /qn) closed the tray: start it again, as
          the first install does. An upgrade with progress or a wizard is the tray's
-         own update script or the person, who start it themselves. -->
-    <CustomAction Id="RestartTray" Directory="INSTALLFOLDER" ExeCommand="&quot;[INSTALLFOLDER]friday-tray.exe&quot;"
+         own update script or the person, who start it themselves. Started at once, the
+         new tray lost a race with Windows Installer still releasing the files and died
+         (0x80070020 on System.Private.CoreLib.dll), so wait about 3 s first (ping -n 4;
+         timeout needs a console). The tray is single-instance, so a second start is harmless. -->
+    <CustomAction Id="RestartTray" Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[SystemFolder]cmd.exe&quot; /c ping -n 4 127.0.0.1 &gt;nul &amp; start &quot;&quot; &quot;[INSTALLFOLDER]friday-tray.exe&quot;"
                   Return="asyncNoWait" Impersonate="yes" />
     <InstallExecuteSequence>
       <Custom Action="RemoveUserData" After="RemoveFiles"
