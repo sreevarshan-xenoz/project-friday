@@ -2156,7 +2156,10 @@ friday_doctor() {
   # Music: riff, the person's own player, over its local socket.
   if ! friday_feature_on riff-control; then ok "riff: disabled (friday feature riff-control on)"
   elif friday_riff_up; then ok "riff: running (friday music now)"
-  else ok "riff: not running (FRIDAY uses the media keys of the player playerctl lists until you start it)"; fi
+  else
+    hint=""; [ -x "$(friday_riff_dir)/riff" ] || command -v riff >/dev/null 2>&1 || hint=", and riff is not installed: friday riff install"
+    ok "riff: not running (FRIDAY uses the media keys of the player playerctl lists until you start it${hint})"
+  fi
   # Qt 6 and Chromium apps stay off the accessibility bus unless asked, and then
   # FRIDAY can't read or operate them (GTK, Firefox and Electron need nothing).
   if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}${NIRI_SOCKET:-}" ]; then
@@ -2729,6 +2732,21 @@ friday_agents_offer() {
   [ "$action" = connect ] || return 0
   for n in "${names[@]}"; do cmd+="friday connect $n; echo; "; done
   foot -T "FRIDAY · connect your agents" bash -c "${cmd}read -rsn1 -p 'Press any key to close.'"
+}
+
+# First login: riff was picked in setup but could not be downloaded then
+# (offline, or no release pinned yet). One notification offers it, once the
+# release is pinned; the installer left ~/.config/friday/riff-picked (tray or notray).
+friday_riff_offer() {
+  local picked="${XDG_CONFIG_HOME:-$HOME/.config}/friday/riff-picked"
+  [ -s "$picked" ] || return 0
+  [ -x "$(friday_riff_dir)/riff" ] && { rm -f "$picked"; return 0; }
+  jq -e '.riff.version // empty' "$(friday_tools_json)" >/dev/null 2>&1 || return 0
+  local action
+  action=$(notify-send -a FRIDAY -t 30000 -A install="Install riff" "Install riff, your music player?" \
+    "It could not be downloaded during setup. This installs it now, from its own release." 2>/dev/null || true)
+  [ "$action" = install ] || return 0
+  foot -T "FRIDAY · install riff" bash -c 'friday riff install && { grep -qx tray "$1" && friday riff autostart on; rm -f "$1"; }; read -rsn1 -p "Press any key to close."' _ "$picked"
 }
 
 # `friday backup github [setup|now|restore|status|off]`: FRIDAY's backup
@@ -6543,6 +6561,7 @@ friday_welcome() {
   # The AI coding agents picked in setup: offer to connect them (in the
   # background, beside the tour).
   friday_agents_offer &
+  friday_riff_offer &
   friday_github_backup_offer &
   local name action
   name=$(getent passwd "${USER:-$(id -un)}" | cut -d: -f5 | cut -d, -f1 || true); name="${name:-${USER:-friend}}"

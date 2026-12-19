@@ -34,6 +34,8 @@ VIDEO_PLAYER="mpv"
 IMAGE_VIEWER="loupe"
 PDF_VIEWER="papers"
 MORE_APPS=""
+# riff, the music player, and whether it opens in the tray at login (ids; see step_apps).
+RIFF_APPS="riff riff-tray"
 # Git: the name and email commits carry, the GitHub username, and whether
 # FRIDAY backs up to a private GitHub repo (set up at first login).
 GIT_NAME=""
@@ -687,6 +689,17 @@ FRIDAY_MORE=(
   "spotify|Music · Spotify"
   "obs|Recording · OBS Studio"
 )
+# No commas in a label: gum --selected splits on them.
+FRIDAY_RIFF=(
+  "riff|riff (music player)"
+  "riff-tray|Start riff in the tray at login"
+)
+
+# friday_riff_label: what the review says about riff.
+friday_riff_label() {
+  [[ " $RIFF_APPS " == *" riff "* ]] || { echo none; return; }
+  [[ " $RIFF_APPS " == *" riff-tray "* ]] && echo "riff, opens in the tray at login" || echo "riff"
+}
 
 # friday_pick_one <current id> <id|label>...: one pick, the current one
 # under the cursor; prints its id.
@@ -804,6 +817,15 @@ step_apps() {
   echo
   MORE_APPS=$(friday_pick_many "$MORE_APPS" "${FRIDAY_MORE[@]}")
   friday_ok "More: $(friday_apps_label "$MORE_APPS" "${FRIDAY_MORE[@]}")"
+  screen 8 "MUSIC PLAYER"
+  friday_head "A music player?"
+  friday_say "riff plays YouTube Music, your own files and more, and FRIDAY can control it (\"play something calm\")."
+  friday_note "  It is downloaded from its own signed release after the install and updates itself."
+  friday_note "  Press x to turn a line on or off, Enter to go on. The second line only matters while riff is ticked."
+  echo
+  RIFF_APPS=$(friday_pick_many "$RIFF_APPS" "${FRIDAY_RIFF[@]}")
+  [[ " $RIFF_APPS " == *" riff "* ]] || RIFF_APPS=""
+  friday_ok "Music: $(friday_riff_label)"
 }
 
 step_ai() {
@@ -1009,6 +1031,7 @@ review() {
       "Agents      $(friday_apps_label "$AGENTS" "${FRIDAY_AGENTS[@]}")" \
       "Everyday    $(friday_everyday_label)" \
       "More apps   $(friday_apps_label "$MORE_APPS" "${FRIDAY_MORE[@]}")" \
+      "Music       $(friday_riff_label)" \
       "Git         $([[ -n "$GIT_NAME$GIT_EMAIL" ]] && echo "${GIT_NAME:-no name} <${GIT_EMAIL:-no email}>" || echo "not set")$([[ -n "$GITHUB_USER" ]] && echo " · GitHub $GITHUB_USER")$([[ $GITHUB_BACKUP == true ]] && echo " · backups to GitHub")" \
       "Allowed     $(friday_features_label)" \
       "Access      $(friday_access_label)" \
@@ -1078,7 +1101,7 @@ friday_banner
 friday_say "Thanks, $USERNAME. I'll take it from here."
 sleep 1
 FRIDAY_HOSTNAME="$HOSTNAME"
-export INSTALL_MODE FRIDAY_SIZE_MB BOOT_DEFAULT BITLOCKER_ACK TARGET_DISK KEYBOARD HOSTNAME FRIDAY_HOSTNAME USERNAME PASSWORD TIMEZONE THEME SHELL_STYLE SHELL_PET SESSION SDDM_THEME FRIDAY_WALLPAPER_ENGINE FRIDAY_AI_PROVIDERS FRIDAY_AI_KEYS FRIDAY_LOCAL_ENGINE FRIDAY_LOCAL_BUDGET_MB FRIDAY_LOCAL_MODEL FRIDAY_FREE_TRAIN AUTOLOGIN ENCRYPT FEAT_DESKTOP FEAT_TASKS FEAT_APPNAME FEAT_SCREENTEXT FEAT_PHONE BROWSERS DEFAULT_BROWSER EDITORS AGENTS FILE_MANAGER TERMINAL_APP VIDEO_PLAYER IMAGE_VIEWER PDF_VIEWER MORE_APPS GIT_NAME GIT_EMAIL GITHUB_USER GITHUB_BACKUP A11Y_TEXT_SIZE A11Y_CONTRAST A11Y_MOTION A11Y_TRANSPARENCY A11Y_READER
+export INSTALL_MODE FRIDAY_SIZE_MB BOOT_DEFAULT BITLOCKER_ACK TARGET_DISK KEYBOARD HOSTNAME FRIDAY_HOSTNAME USERNAME PASSWORD TIMEZONE THEME SHELL_STYLE SHELL_PET SESSION SDDM_THEME FRIDAY_WALLPAPER_ENGINE FRIDAY_AI_PROVIDERS FRIDAY_AI_KEYS FRIDAY_LOCAL_ENGINE FRIDAY_LOCAL_BUDGET_MB FRIDAY_LOCAL_MODEL FRIDAY_FREE_TRAIN AUTOLOGIN ENCRYPT FEAT_DESKTOP FEAT_TASKS FEAT_APPNAME FEAT_SCREENTEXT FEAT_PHONE BROWSERS DEFAULT_BROWSER EDITORS AGENTS FILE_MANAGER TERMINAL_APP VIDEO_PLAYER IMAGE_VIEWER PDF_VIEWER MORE_APPS RIFF_APPS GIT_NAME GIT_EMAIL GITHUB_USER GITHUB_BACKUP A11Y_TEXT_SIZE A11Y_CONTRAST A11Y_MOTION A11Y_TRANSPARENCY A11Y_READER
 # The person confirmed erasing this disk (or adding FRIDAY next to what's on
 # it) on the review screen.
 if [[ "$INSTALL_MODE" == alongside ]]; then

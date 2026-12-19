@@ -2865,6 +2865,17 @@ if [ "$(uname -m)" = x86_64 ]; then
   [ "$rc" != 0 ] && [ ! -e "$RF/home/.local/opt/riff" ] && pass "riff: offline installs nothing and fails (not crashes)" || fail "riff: offline left something behind"
   # Autostart before install: refused.
   contains "riff: autostart before install says to install" "$(rfr autostart on 2>&1)" "isn't installed"
+  # The first-login offer: only when setup left riff-picked, riff is not there and a release is pinned.
+  mkdir -p "$RF/offer-bin" "$RF/home/.config/friday"
+  printf '#!/bin/sh\necho install\n' >"$RF/offer-bin/notify-send"
+  printf '#!/bin/sh\necho "$@" >>"%s/foot.log"\n' "$RF" >"$RF/offer-bin/foot"; chmod +x "$RF/offer-bin/"*
+  rfo() { env HOME="$RF/home" XDG_CONFIG_HOME="" PATH="$RF/offer-bin:$PATH" FRIDAY_TOOLS_JSON="$1" bash -c 'eval "$(sed -n "/^friday_tools_json() /p;/^friday_riff_dir() /p;/^friday_riff_offer() {/,/^}/p" "$1")"; friday_riff_offer' _ "$F"; }
+  : >"$RF/foot.log"; rfo "$RF/tools.json"
+  [ ! -s "$RF/foot.log" ] && pass "riff offer: nothing without the file setup leaves" || fail "riff offer: offered with no riff-picked"
+  echo tray >"$RF/home/.config/friday/riff-picked"; rfo "$RF/tools-unreleased.json"
+  [ ! -s "$RF/foot.log" ] && pass "riff offer: nothing while no release is pinned" || fail "riff offer: offered an unreleased riff"
+  rfo "$RF/tools.json"
+  contains "riff offer: a pinned release is offered, and a yes opens a terminal to install it" "$(cat "$RF/foot.log")" "FRIDAY · install riff"
   # A good install.
   out=$(FRIDAY_TOOLS_JSON="$RF/tools.json" TOOL_SRC="$RF/good.tar.gz" rfr install 2>&1)
   contains "riff: a download matching its pin installs" "$out" "checksum verified"
