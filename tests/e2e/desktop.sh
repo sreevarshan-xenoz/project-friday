@@ -25,14 +25,16 @@ done
 PY=$(command -v python3 || command -v python)
 
 W=$(mktemp -d)
+source tests/e2e/hermetic.sh   # only stop_procs and hermetic_diag: this test sets up its own environment
+source tests/e2e/hermetic.sh   # stop_procs and hermetic_diag only: this test sets up its own environment
 FAKE="" DAEMON="" HOST=""
-cleanup() { kill $DAEMON $FAKE $HOST 2>/dev/null || true; wait 2>/dev/null || true; }
+cleanup() { local rc=$?; ((rc == 0)) || hermetic_diag "$W" "exit status $rc" || true; stop_procs $DAEMON $FAKE $HOST; }
 trap cleanup EXIT
 fails=0
 pass() { echo "  ok   $*"; }
 fail() { echo "  FAIL $*"; fails=$((fails + 1)); }
 
-"$PY" tests/e2e/fake_model.py "$W/port" "$W/model.log" &
+"$PY" tests/e2e/fake_model.py "$W/port" "$W/model.log" >>"$W/fake.log" 2>&1 </dev/null &
 FAKE=$!
 for _ in $(seq 300); do [[ -s "$W/port" ]] && break; sleep 0.1; done
 [[ -s "$W/port" ]] || { echo "the fake model never started" >&2; exit 1; }
@@ -50,7 +52,7 @@ offline=(env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PR
   FRIDAY_STATE_FILE="$W/state.json" FRIDAY_MEMORY_DIR="$W/memory" FRIDAY_LISTEN=127.0.0.1:0
   HOME="$W/home" XDG_CONFIG_HOME="$W/config"
   LLAMACPP_ENABLED=1 LLAMACPP_BASE_URL="http://127.0.0.1:$PORT/v1")
-"${offline[@]}" "$DAEMON_BIN" >"$W/daemon.log" 2>&1 &
+"${offline[@]}" "$DAEMON_BIN" >"$W/daemon.log" 2>&1 </dev/null &
 DAEMON=$!
 for _ in $(seq 120); do grep -q '"status": *"running"' "$W/state.json" 2>/dev/null && break; sleep 0.5; done
 grep -q '"status": *"running"' "$W/state.json" 2>/dev/null && pass "daemon running" \

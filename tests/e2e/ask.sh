@@ -27,13 +27,13 @@ W=$(mktemp -d)
 source tests/e2e/hermetic.sh
 hermetic_setup "$W"
 FAKE="" DAEMON="" CLOUD_FAKE=""
-cleanup() { kill $DAEMON $FAKE $CLOUD_FAKE 2>/dev/null || true; wait 2>/dev/null || true; }
+cleanup() { local rc=$?; ((rc == 0)) || hermetic_diag "$W" "exit status $rc" || true; stop_procs $DAEMON $FAKE $CLOUD_FAKE; }
 trap cleanup EXIT
 fails=0
 pass() { echo "  ok   $*"; }
 fail() { echo "  FAIL $*"; fails=$((fails + 1)); }
 
-"$PY" tests/e2e/fake_model.py "$W/port" "$W/model.log" &
+"$PY" tests/e2e/fake_model.py "$W/port" "$W/model.log" >>"$W/fake.log" 2>&1 </dev/null &
 FAKE=$!
 # Up to 90 s: Python can take a long time to start on a cold Windows runner
 # (it has missed 30 s twice).
@@ -50,7 +50,7 @@ offline=(env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PR
   FRIDAY_STATE_FILE="$W/state.json" FRIDAY_MEMORY_DIR="$W/memory" FRIDAY_LISTEN=127.0.0.1:0
   HOME="$W/home" XDG_CONFIG_HOME="$W/config"   # never the person's own settings or state
   LLAMACPP_ENABLED=1 LLAMACPP_BASE_URL="http://127.0.0.1:$PORT/v1")
-"${offline[@]}" "$DAEMON_BIN" >"$W/daemon.log" 2>&1 &
+"${offline[@]}" "$DAEMON_BIN" >"$W/daemon.log" 2>&1 </dev/null &
 DAEMON=$!
 for _ in $(seq 120); do grep -q '"status": *"running"' "$W/state.json" 2>/dev/null && break; sleep 0.5; done
 if grep -q '"status": *"running"' "$W/state.json" 2>/dev/null; then pass "daemon running"
@@ -122,7 +122,7 @@ done
 
 # The usage page reads the same log: calls and how fast, per provider.
 echo "usage page"
-out=$("${offline[@]}" "$CTL_BIN" usage 2>&1)
+out=$("${offline[@]}" timeout 60 "$CTL_BIN" usage 2>&1)
 if grep -q "llamacpp (on this computer): [0-9]* calls\? · .*first words in [0-9.]* s · answers in [0-9.]* s" <<<"$out"; then
   pass "friday usage: the local model's calls, first words and answer time"
 else fail "friday usage: $out"; fi
@@ -131,7 +131,7 @@ else fail "no timings in egress.jsonl"; fi
 
 # Each ask's stages are timed on this computer: the first word and the whole
 # answer, with the provider's own first words (friday doctor shows them).
-out=$("${offline[@]}" "$CTL_BIN" timings 2>&1)
+out=$("${offline[@]}" timeout 60 "$CTL_BIN" timings 2>&1)
 if grep -q "the first word, from the ask: [0-9.]* s / [0-9.]* s" <<<"$out" \
     && grep -q "the whole answer: [0-9.]* s / [0-9.]* s" <<<"$out"; then pass "friday-ctl timings: the first word and the whole answer, median and p95"
 else fail "friday-ctl timings: $out"; fi
@@ -148,7 +148,7 @@ if [[ $rc == 0 && "$got" == "1 completed FAKE-MODEL-ANSWER" ]]; then pass "an an
 else fail "--json answer: rc=$rc got=$got out=${out:0:200}"; fi
 rc=0; env FRIDAY_STATE_FILE="$W/none.json" "$CTL_BIN" goal --json "  " >/dev/null 2>&1 || rc=$?
 [[ $rc == 2 ]] && pass "no question: exit 2" || fail "no question: rc=$rc"
-rc=0; out=$("${offline[@]}" "$CTL_BIN" context screen --yes --json 2>/dev/null) || rc=$?
+rc=0; out=$("${offline[@]}" timeout 60 "$CTL_BIN" context screen --yes --json 2>/dev/null) || rc=$?
 [[ $rc == 2 && -z "$out" ]] && pass "--json is for goal only: exit 2" || fail "context --json: rc=$rc out=$out"
 rc=0; out=$("${offline[@]}" timeout 90 "$CTL_BIN" goal --json --stream "Summarise this text: one two three." 2>/dev/null) || rc=$?
 [[ $rc == 0 && $(wc -l <<<"$out") == 1 && "$out" != *partial* ]] && pass "--stream adds no lines to --json" || fail "--json --stream: rc=$rc out=${out:0:200}"
@@ -241,13 +241,13 @@ if grep -q "panicked" "$W/daemon.log"; then fail "daemon panicked:"; grep -A1 pa
 else pass "no panics"; fi
 
 echo "private mode"
-"$PY" tests/e2e/fake_model.py "$W/cloud_port" "$W/cloud_model.log" &
+"$PY" tests/e2e/fake_model.py "$W/cloud_port" "$W/cloud_model.log" >>"$W/fake.log" 2>&1 </dev/null &
 CLOUD_FAKE=$!
 for _ in $(seq 900); do [[ -s "$W/cloud_port" ]] && break; sleep 0.1; done
 [[ -s "$W/cloud_port" ]] || { echo "fake cloud model never started" >&2; exit 1; }
 CLOUD_PORT=$(cat "$W/cloud_port")
 
-kill $DAEMON 2>/dev/null; wait $DAEMON 2>/dev/null || true
+stop_procs $DAEMON
 rm -f "$W/state-priv.json" "$W/cloud_model.log"
 touch "$W/cloud_model.log"
 
@@ -256,7 +256,7 @@ priv=(env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY
   FRIDAY_PRIVATE=1
   LLAMACPP_ENABLED=1 LLAMACPP_BASE_URL="http://127.0.0.1:$PORT/v1" LLAMACPP_MODEL="gemma3:4b"
   OPENGATEWAY_API_KEY="test-cloud-key" OPENGATEWAY_BASE_URL="http://127.0.0.1:$CLOUD_PORT/v1")
-"${priv[@]}" "$DAEMON_BIN" >"$W/daemon-priv.log" 2>&1 &
+"${priv[@]}" "$DAEMON_BIN" >"$W/daemon-priv.log" 2>&1 </dev/null &
 DAEMON=$!
 for _ in $(seq 120); do grep -q '"status": *"running"' "$W/state-priv.json" 2>/dev/null && break; sleep 0.5; done
 if grep -q '"status": *"running"' "$W/state-priv.json" 2>/dev/null; then pass "private daemon running"
@@ -302,7 +302,7 @@ else
   pass "cloud provider was never contacted"
 fi
 
-kill $CLOUD_FAKE 2>/dev/null; wait $CLOUD_FAKE 2>/dev/null || true
+stop_procs $CLOUD_FAKE
 CLOUD_FAKE=""
 
 # Askers that leave before their answer (Ctrl+C, a cancelled --wait): the
@@ -328,7 +328,7 @@ if [[ "$(uname -s)" == Linux ]]; then
   mkdir -p "$W/shot-bin" "$W/run" "$W/tmp" "$W/xdg" "$W/home"
   printf '#!/bin/sh\nprintf "\\211PNG\\r\\n\\032\\n"\nprintf "FRIDAY-CAPTURE-CANARY%%.0s" 1 2 3 4 5 6 7 8\n' >"$W/shot-bin/grim"
   chmod +x "$W/shot-bin/grim"
-  kill $DAEMON 2>/dev/null; wait $DAEMON 2>/dev/null || true
+  stop_procs $DAEMON
   rm -f "$W/state.json"
   shot=(env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY -u all_proxy
     -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u NIRI_SOCKET
@@ -336,7 +336,7 @@ if [[ "$(uname -s)" == Linux ]]; then
     XDG_STATE_HOME="$W/xdg/state" XDG_CACHE_HOME="$W/xdg/cache" XDG_CONFIG_HOME="$W/xdg/config" XDG_DATA_HOME="$W/xdg/data"
     FRIDAY_STATE_FILE="$W/state.json" FRIDAY_MEMORY_DIR="$W/memory-shot" FRIDAY_LISTEN=127.0.0.1:0
     LLAMACPP_ENABLED=1 LLAMACPP_VISION=1 LLAMACPP_BASE_URL="http://127.0.0.1:$PORT/v1")
-  "${shot[@]}" "$DAEMON_BIN" >"$W/daemon-shot.log" 2>&1 &
+  "${shot[@]}" "$DAEMON_BIN" >"$W/daemon-shot.log" 2>&1 </dev/null &
   DAEMON=$!
   for _ in $(seq 120); do grep -q '"status": *"running"' "$W/state.json" 2>/dev/null && break; sleep 0.5; done
   : >"$W/model.log"
@@ -385,11 +385,11 @@ except OSError:
 if [[ "$(uname -s)" != Linux || -z "$FS_IP" || "$FS_IP" == 127.* ]]; then
   echo "  skip first-send preview (needs Linux and a non-loopback address here)"
 else
-  kill $DAEMON 2>/dev/null; wait $DAEMON 2>/dev/null || true
+  stop_procs $DAEMON
   rm -f "$W/state-fs.json" "$W/cloud_model.log" "$W/first-send-hosts.json"
   touch "$W/cloud_model.log"
   rm -f "$W/cloud_port"
-  FAKE_MODEL_BIND="$FS_IP" "$PY" tests/e2e/fake_model.py "$W/cloud_port" "$W/cloud_model.log" &
+  FAKE_MODEL_BIND="$FS_IP" "$PY" tests/e2e/fake_model.py "$W/cloud_port" "$W/cloud_model.log" >>"$W/fake.log" 2>&1 </dev/null &
   CLOUD_FAKE=$!
   for _ in $(seq 900); do [[ -s "$W/cloud_port" ]] && break; sleep 0.1; done
   [[ -s "$W/cloud_port" ]] || { echo "fake cloud model never started" >&2; exit 1; }
@@ -401,7 +401,7 @@ else
     FRIDAY_STATE_FILE="$W/state-fs.json" FRIDAY_MEMORY_DIR="$W/memory-fs" FRIDAY_LISTEN=127.0.0.1:0
     HOME="$W/home" XDG_CONFIG_HOME="$W/config"
     FRIDAY_OPENCODE_CLI=off OPENGATEWAY_API_KEY="$FS_KEY" OPENGATEWAY_BASE_URL="http://$FS_IP:$FS_PORT/v1")
-  "${fs[@]}" "$DAEMON_BIN" >"$W/daemon-fs.log" 2>&1 &
+  "${fs[@]}" "$DAEMON_BIN" >"$W/daemon-fs.log" 2>&1 </dev/null &
   DAEMON=$!
   for _ in $(seq 120); do grep -q '"status": *"running"' "$W/state-fs.json" 2>/dev/null && break; sleep 0.5; done
   if grep -q '"status": *"running"' "$W/state-fs.json" 2>/dev/null; then pass "daemon running with first-send-preview on"
@@ -457,7 +457,7 @@ print({"outcome": last.get("outcome", ""), "tool": nc.get("tool", ""), "action":
     else fail "$how: rc=$rc requests=$(wc -l <"$W/cloud_model.log") out=${out:0:300}"; fi
   done
   [[ ! -e "$W/first-send-hosts.json" ]] && pass "and nothing was remembered" || fail "a host was remembered for an unasked request"
-  kill $CLOUD_FAKE 2>/dev/null; wait $CLOUD_FAKE 2>/dev/null || true
+  stop_procs $CLOUD_FAKE
   CLOUD_FAKE=""
   rm -f "$W/config/friday/first-send-preview"
 fi
@@ -466,14 +466,14 @@ fi
 # a dead proxy): the ask fails and says why in plain words, instead of
 # "completing" with an empty memory lookup.
 echo "no model reachable"
-kill $DAEMON 2>/dev/null; wait $DAEMON 2>/dev/null || true
+stop_procs $DAEMON
 rm -f "$W/state.json"
 down=(env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY -u all_proxy
   HTTPS_PROXY=http://127.0.0.1:9 NO_PROXY=127.0.0.1,localhost
   HOME="$W/home" XDG_CONFIG_HOME="$W/config"   # never the person's own settings or state
   FRIDAY_STATE_FILE="$W/state.json" FRIDAY_MEMORY_DIR="$W/memory2" FRIDAY_LISTEN=127.0.0.1:0
   LLAMACPP_ENABLED=1 LLAMACPP_BASE_URL="http://127.0.0.1:9/v1")
-"${down[@]}" "$DAEMON_BIN" >"$W/daemon-down.log" 2>&1 &
+"${down[@]}" "$DAEMON_BIN" >"$W/daemon-down.log" 2>&1 </dev/null &
 DAEMON=$!
 for _ in $(seq 120); do grep -q '"status": *"running"' "$W/state.json" 2>/dev/null && break; sleep 0.5; done
 out=$("${down[@]}" timeout 120 "$CTL_BIN" goal --wait "What does the Rust error E0308 mean?" 2>&1) || true
