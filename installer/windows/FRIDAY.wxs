@@ -203,7 +203,7 @@
          (0x80070020 on System.Private.CoreLib.dll), so wait about 3 s first (ping -n 4;
          timeout needs a console). The tray is single-instance, so a second start is harmless. -->
     <CustomAction Id="RestartTray" Directory="INSTALLFOLDER"
-                  ExeCommand="&quot;[SystemFolder]cmd.exe&quot; /c ping -n 4 127.0.0.1 &gt;nul &amp; start &quot;&quot; &quot;[INSTALLFOLDER]friday-tray.exe&quot;"
+                  ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c ping -n 4 127.0.0.1 &gt;nul &amp; start &quot;&quot; &quot;[INSTALLFOLDER]friday-tray.exe&quot;"
                   Return="asyncNoWait" Impersonate="yes" />
     <InstallExecuteSequence>
       <Custom Action="RemoveUserData" After="RemoveFiles"
