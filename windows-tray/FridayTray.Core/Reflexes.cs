@@ -29,7 +29,7 @@ public static class Reflexes
 
     /// <summary>The Reflexes switch's state line. After the panic switch is off again reflexes stay off until you turn them on.</summary>
     public static string SwitchState(ReflexList list) =>
-        list.Stopped ? "off since the panic switch (turn them on again below)" : list.On ? "on" : "off";
+        list.Stopped ? "off since the panic switch (turn them on again with the button)" : list.On ? "on" : "off";
 
     public static readonly string[] ListArgs = ["reflex", "list", "--json"];
     public static readonly string[] EventsArgs = ["reflex", "events"];

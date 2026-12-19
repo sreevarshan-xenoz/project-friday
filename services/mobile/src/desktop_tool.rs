@@ -45,6 +45,7 @@ pub(crate) fn is_friday_own_app(app: &str) -> bool {
             | "friday-settings"
             | "friday-shell"
             | "quickshell"
+            | "org.quickshell"
     )
 }
 
@@ -1627,6 +1628,9 @@ mod tests {
             "FRIDAY-TRAY.EXE",
             "friday-daemon",
             "friday-settings",
+            "friday-shell",
+            "quickshell",
+            "org.quickshell",
             "friday",
         ] {
             assert!(is_friday_own_app(own), "{own}");
