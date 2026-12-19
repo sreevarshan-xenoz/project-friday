@@ -112,13 +112,51 @@ pub fn plain_model_error(raw: &str) -> String {
         "network is unreachable",
         "connection reset",
     ]) {
-        return "Couldn't reach your AI provider. If you are online, free providers may be \
-                resting or busy (wait a minute; `friday providers` shows which). Otherwise \
-                check your internet connection or that your local model server is running."
-            .to_string();
+        return format!(
+            "Couldn't reach your AI provider. If you are online, free providers may be \
+             resting or busy (wait a minute; `{}` shows which). Otherwise \
+             check your internet connection or that your local model server is running.",
+            if cfg!(windows) {
+                "friday-ctl providers"
+            } else {
+                "friday providers"
+            }
+        );
     }
     let short: String = raw.chars().take(160).collect();
     format!("Your AI provider couldn't answer ({short}).")
+}
+
+/// `plain_model_error`, but in private mode a failed connection means no local model
+/// answered (hosted ones are never tried): say that, not "check your provider".
+pub fn plain_model_error_in(raw: &str, private: bool) -> String {
+    let r = raw.to_ascii_lowercase();
+    let unreachable = [
+        "error sending request",
+        "connection refused",
+        "actively refused",
+        "dns error",
+        "failed to lookup",
+        "tcp connect",
+        "network is unreachable",
+        "connection reset",
+    ]
+    .iter()
+    .any(|n| r.contains(n));
+    if private && unreachable {
+        return private_no_local_model().to_string();
+    }
+    plain_model_error(raw)
+}
+
+fn private_no_local_model() -> &'static str {
+    if cfg!(windows) {
+        "Private mode is on, so only a local model may answer, and none did. Set one up in \
+         Settings, Local AI, or turn private mode off in Settings, Privacy (or `friday-ctl private off`)."
+    } else {
+        "Private mode is on, so only a local model may answer, and none did. Start your local \
+         model (Ollama or llama.cpp), or turn private mode off with `friday private off`."
+    }
 }
 
 /// Say why a screen ask gave no answer.
@@ -291,6 +329,52 @@ pub fn fix_it(raw: &str) -> (&'static str, &'static str) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn private_mode_refusal_says_private_mode_and_a_command_for_this_platform() {
+        let raw = "error sending request for url (http://localhost:11434/v1/chat/completions): \
+                   tcp connect error: connection refused";
+        let said = plain_model_error_in(raw, true);
+        assert!(said.starts_with("Private mode is on"), "{said}");
+        assert!(said.contains("local model"), "{said}");
+        assert!(
+            !said.contains("friday providers") && !said.contains("AI provider"),
+            "{said}"
+        );
+        if cfg!(windows) {
+            assert!(
+                said.contains("Settings") && said.contains("friday-ctl private off"),
+                "{said}"
+            );
+            assert!(!said.contains("`friday private off`"), "{said}");
+        } else {
+            assert!(said.contains("`friday private off`"), "{said}");
+        }
+        // Not private: the old wording, with this platform's providers command.
+        let plain = plain_model_error_in(raw, false);
+        assert!(plain.starts_with("Couldn't reach"), "{plain}");
+        let cmd = if cfg!(windows) {
+            "friday-ctl providers"
+        } else {
+            "friday providers"
+        };
+        assert!(
+            plain.contains(cmd) || plain.contains("local model server"),
+            "{plain}"
+        );
+    }
+
+    #[test]
+    fn the_generic_unreachable_text_names_this_platforms_providers_command() {
+        let said =
+            plain_model_error("error sending request for url (https://api.example.com): dns error");
+        let cmd = if cfg!(windows) {
+            "`friday-ctl providers`"
+        } else {
+            "`friday providers`"
+        };
+        assert!(said.contains(cmd), "{said}");
+    }
     use super::*;
 
     #[test]

@@ -4801,7 +4801,8 @@ impl GoalRunner {
                                 success: true,
                             });
                         } else {
-                            answer_failure = Some(crate::failures::plain_model_error(&e));
+                            answer_failure =
+                                Some(crate::failures::plain_model_error_in(&e, hide_titles));
                         }
                     }
                     Some(Err(_)) => {}

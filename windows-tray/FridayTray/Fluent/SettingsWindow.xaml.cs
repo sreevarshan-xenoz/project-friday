@@ -1812,9 +1812,7 @@ internal sealed partial class SettingsWindow : FluentWindow
 
     private IEnumerable<UIElement> ReflexesSection()
     {
-        yield return Note("A reflex is a rule you wrote: when something happens (a mail that needs you, a calendar event, a failing check), FRIDAY reacts the way you said, with no model in the middle. " +
-            "Reflexes are not on Windows yet: the mail, calendar and forge sources and the socket hand-off are Linux only (the panic switch does stop reflexes here), so this page lists the rules in your rules file and narrows them, " +
-            "but an event on this PC does not reach them. Buttons that turn things down work here; turning something on opens a console, so it is always you typing it.");
+        yield return Note(Reflexes.WindowsIntro);
         yield return Note("Reflexes: your rules tell you or prepare something on this computer. They never send, spend, delete or install, and private mode silences them. " +
             "Goals: a rule may hand FRIDAY a goal to work on, with a standing task's limits (reads and reversible steps run, everything else is refused and logged).");
         var body = new StackPanel();
@@ -1844,7 +1842,7 @@ internal sealed partial class SettingsWindow : FluentWindow
                     body.Children.Add(Note("Couldn't read the rules: " + json.Trim()));
                     return;
                 }
-                body.Children.Add(ReflexSwitchCard("Reflexes", list.Stopped ? "stopped by the panic switch" : list.On ? "on" : "off",
+                body.Children.Add(ReflexSwitchCard("Reflexes", Reflexes.SwitchState(list),
                     list.On && !list.Stopped, Reflexes.TurnOffArgs, Reflexes.TurnOnArgs));
                 body.Children.Add(ReflexSwitchCard("Let a rule start a goal", list.Goals ? "on" : "off",
                     list.Goals, Reflexes.GoalsOffArgs, Reflexes.GoalsOnArgs));

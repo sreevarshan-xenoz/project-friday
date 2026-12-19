@@ -54,6 +54,24 @@ public class ReflexesTests
     }
 
     [Fact]
+    public void The_windows_intro_is_about_windows_and_names_no_linux_command()
+    {
+        Assert.DoesNotContain("not on Windows yet", Reflexes.WindowsIntro);
+        Assert.DoesNotContain("friday reflex", Reflexes.WindowsIntro);
+        Assert.DoesNotContain("socket", Reflexes.WindowsIntro);
+        Assert.Contains("On Windows", Reflexes.WindowsIntro);
+    }
+
+    [Fact]
+    public void Switch_state_after_panic_says_to_turn_reflexes_on_again()
+    {
+        var stopped = new ReflexList(false, true, false, null, []);
+        Assert.Contains("turn them on again", Reflexes.SwitchState(stopped));
+        Assert.Equal("on", Reflexes.SwitchState(new ReflexList(true, false, false, null, [])));
+        Assert.Equal("off", Reflexes.SwitchState(new ReflexList(false, false, false, null, [])));
+    }
+
+    [Fact]
     public void Narrowing_commands_run_in_the_page_and_widening_ones_do_not()
     {
         foreach (var args in new[]
