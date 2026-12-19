@@ -28,7 +28,7 @@ W=$(mktemp -d)
 source tests/e2e/hermetic.sh   # only stop_procs and hermetic_diag: this test sets up its own environment
 source tests/e2e/hermetic.sh   # stop_procs and hermetic_diag only: this test sets up its own environment
 FAKE="" DAEMON="" HOST=""
-cleanup() { local rc=$?; ((rc == 0)) || hermetic_diag "$W" "exit status $rc"; stop_procs $DAEMON $FAKE $HOST; }
+cleanup() { local rc=$?; ((rc == 0)) || hermetic_diag "$W" "exit status $rc" || true; stop_procs $DAEMON $FAKE $HOST; }
 trap cleanup EXIT
 fails=0
 pass() { echo "  ok   $*"; }

@@ -22,7 +22,7 @@ W=$(mktemp -d)
 source tests/e2e/hermetic.sh
 hermetic_setup "$W"
 FAKE="" DAEMON=""
-cleanup() { local rc=$?; ((rc == 0)) || hermetic_diag "$W" "exit status $rc"; stop_procs $DAEMON $FAKE; }
+cleanup() { local rc=$?; ((rc == 0)) || hermetic_diag "$W" "exit status $rc" || true; stop_procs $DAEMON $FAKE; }
 trap cleanup EXIT
 fails=0
 pass() { echo "  ok   $*"; }

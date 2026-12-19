@@ -35,8 +35,12 @@ stop_procs() {
     kill "$p" 2>/dev/null || true
     for _ in $(seq 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
     if kill -0 "$p" 2>/dev/null; then
+      # the Windows PID first: the file goes away with the process
+      w=$(cat "/proc/$p/winpid" 2>/dev/null || true)
       kill -9 "$p" 2>/dev/null || true
-      w=$(cat "/proc/$p/winpid" 2>/dev/null) && taskkill //F //T //PID "$w" >/dev/null 2>&1
+      if [[ -n "$w" ]] && command -v taskkill >/dev/null 2>&1; then
+        taskkill //F //T //PID "$w" >/dev/null 2>&1 || true
+      fi
     fi
   done
   return 0
@@ -49,9 +53,10 @@ hermetic_diag() {
   echo "---- diagnostics: $2" >&2
   for f in "$1"/*.log; do
     [[ -f "$f" ]] || continue
-    echo "-- $(basename "$f") ($(wc -l <"$f") lines)" >&2
-    tail -15 "$f" >&2
+    echo "-- $(basename "$f") ($(wc -l <"$f" 2>/dev/null || echo ?) lines)" >&2
+    tail -15 "$f" >&2 || true
   done
+  return 0
 }
 hermetic_check() {
   if [[ ! -s "$HERMETIC_W/agent-calls" ]]; then echo "  ok   no coding-agent CLI (opencode, agy, codex...) was started"
