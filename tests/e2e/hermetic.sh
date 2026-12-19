@@ -23,6 +23,36 @@ hermetic_setup() {
   # shellcheck disable=SC2046
   unset $(compgen -e | grep -E '_API_KEY$') 2>/dev/null || true
 }
+# Stop background processes by the PID bash holds for them, and never wait without a deadline:
+# a bare `wait` (or `wait $pid`) blocks for good if the process ignored the kill, which on a
+# Windows runner (Git Bash PIDs are not Windows PIDs) hung a CI step for an hour. Gives each
+# process 5 s to go, then kills it hard (and, on Windows, its whole tree by Windows PID).
+#   stop_procs $DAEMON $FAKE
+stop_procs() {
+  local p w
+  for p in "$@"; do
+    [[ -n "$p" ]] || continue
+    kill "$p" 2>/dev/null || true
+    for _ in $(seq 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+    if kill -0 "$p" 2>/dev/null; then
+      kill -9 "$p" 2>/dev/null || true
+      w=$(cat "/proc/$p/winpid" 2>/dev/null) && taskkill //F //T //PID "$w" >/dev/null 2>&1
+    fi
+  done
+  return 0
+}
+# What a hung or failed run leaves to look at: sizes and the last lines of each log in the work
+# folder (fake-model and daemon logs hold no personal data in a test).
+#   hermetic_diag "$W" "why"
+hermetic_diag() {
+  local f
+  echo "---- diagnostics: $2" >&2
+  for f in "$1"/*.log; do
+    [[ -f "$f" ]] || continue
+    echo "-- $(basename "$f") ($(wc -l <"$f") lines)" >&2
+    tail -15 "$f" >&2
+  done
+}
 hermetic_check() {
   if [[ ! -s "$HERMETIC_W/agent-calls" ]]; then echo "  ok   no coding-agent CLI (opencode, agy, codex...) was started"
   else echo "  FAIL a coding-agent CLI was started: $(head -3 "$HERMETIC_W/agent-calls")"; return 1; fi

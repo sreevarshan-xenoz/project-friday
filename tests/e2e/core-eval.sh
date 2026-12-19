@@ -37,12 +37,12 @@ W=$(mktemp -d)
 source tests/e2e/hermetic.sh
 hermetic_setup "$W"
 FAKE="" DAEMON=""
-cleanup() { kill $DAEMON $FAKE 2>/dev/null || true; wait 2>/dev/null || true; }
+cleanup() { local rc=$?; ((rc == 0)) || hermetic_diag "$W" "exit status $rc"; stop_procs $DAEMON $FAKE; }
 trap cleanup EXIT
 
 REAL="${FRIDAY_EVAL_REAL:-}"
 if [[ -z "$REAL" ]]; then
-  FAKE_MODEL_PAUSE=0 "$PY" tests/e2e/fake_model.py "$W/port" "$W/model.log" &
+  FAKE_MODEL_PAUSE=0 "$PY" tests/e2e/fake_model.py "$W/port" "$W/model.log" >>"$W/fake.log" 2>&1 </dev/null &
   FAKE=$!
   for _ in $(seq 900); do [[ -s "$W/port" ]] && break; sleep 0.1; done
   [[ -s "$W/port" ]] || { echo "the fake model never started" >&2; exit 1; }
@@ -65,7 +65,7 @@ run=(env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY 
   XDG_STATE_HOME="$W/xdg/state" XDG_CACHE_HOME="$W/xdg/cache" XDG_CONFIG_HOME="$W/xdg/config" XDG_DATA_HOME="$W/xdg/data"
   FRIDAY_STATE_FILE="$W/state.json" FRIDAY_MEMORY_DIR="$W/memory" FRIDAY_LISTEN=127.0.0.1:0
   "${model_env[@]}")
-"${run[@]}" "$DAEMON_BIN" >"$W/daemon.log" 2>&1 &
+"${run[@]}" "$DAEMON_BIN" >"$W/daemon.log" 2>&1 </dev/null &
 DAEMON=$!
 for _ in $(seq 120); do grep -q '"status": *"running"' "$W/state.json" 2>/dev/null && break; sleep 0.5; done
 grep -q '"status": *"running"' "$W/state.json" 2>/dev/null || { echo "the daemon never started" >&2; tail -20 "$W/daemon.log" >&2; exit 1; }
