@@ -32,17 +32,20 @@ internal static class Updater
     }
 
     /// <summary>The newest release when it is newer than this one; null when it isn't or GitHub can't be reached.</summary>
-    public static async Task<Release?> NewerAsync()
+    public static async Task<Release?> NewerAsync() => (await CheckAsync()).Newer;
+
+    /// <summary>The newer release, if any, and whether GitHub's answer was read at all (so "up to date" and "couldn't check" differ).</summary>
+    public static async Task<(Release? Newer, bool Reached)> CheckAsync()
     {
         try
         {
             using var http = Http(TimeSpan.FromSeconds(15));
             var r = Updates.Parse(await http.GetStringAsync(Updates.LatestUrl));
-            return r is not null && Updates.Newer(r.Version, Current) ? r : null;
+            return (r is not null && Updates.Newer(r.Version, Current) ? r : null, r is not null);
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
         {
-            return null;
+            return (null, false);
         }
     }
 

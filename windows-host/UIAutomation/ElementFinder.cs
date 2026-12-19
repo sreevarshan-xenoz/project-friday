@@ -30,11 +30,41 @@ public sealed class ElementFinder
     private IntPtr _window;
     private Dictionary<string, IUiNode> _ids = new();
 
+    /// <summary>
+    /// The first reads after the host (or an app) starts can fail or come back with a
+    /// tree that gave way mid-read: read again, up to this many times in all, a moment apart.
+    /// A window that simply does not answer (<see cref="HardMs"/>) is not read again.
+    /// </summary>
+    internal const int WarmUpReads = 3;
+    internal const int WarmUpMs = 600;
+
     public BridgeResponse Controls()
     {
         var hwnd = ActiveWindow.Foreground();
         if (hwnd == IntPtr.Zero)
             return Fail("WindowNotFound");
+        for (var attempt = 1; ; attempt++)
+        {
+            var (failure, retry, window, list) = ReadControls(hwnd);
+            if (failure is not null && !(retry && attempt < WarmUpReads))
+                return failure;
+            if (failure is null && !(list!.Unsettled && attempt < WarmUpReads))
+            {
+                _window = hwnd;
+                _ids = list!.Controls.ToDictionary(c => c.Id, c => c.Node);
+                return new BridgeResponse
+                {
+                    Ok = true,
+                    Output = Serde.ToElement(UiReply.Controls(ActiveWindow.AppName(hwnd), ActiveWindow.TitleOf(hwnd), window!.Bounds, list)),
+                };
+            }
+            Thread.Sleep(WarmUpMs);
+        }
+    }
+
+    // One read of the window in front. `retry` says a failure is worth another go.
+    private (BridgeResponse? Failure, bool Retry, UiaNode? Window, ControlList? List) ReadControls(IntPtr hwnd)
+    {
         // The walk runs beside this thread so a window that does not answer (an
         // app starting its accessibility up, a folder of thousands of files) can
         // not hold the host: after HardMs the ask gets "unavailable", the walk is
@@ -52,22 +82,16 @@ public sealed class ElementFinder
             {
                 cancel.Cancel();
                 Console.Error.WriteLine($"[windows-host] ui automation: no answer in {HardMs} ms");
-                return Fail("UIAUnavailable");
+                return (Fail("UIAUnavailable"), false, null, null);
             }
         }
         catch (AggregateException e) when (e.InnerException is ElementNotAvailableException or System.Runtime.InteropServices.COMException or InvalidOperationException or UnauthorizedAccessException)
         {
-            return Unavailable(e.InnerException);
+            return (Unavailable(e.InnerException), true, null, null);
         }
         var (window, list) = walk.Result;
-        Console.Error.WriteLine($"[windows-host] ui automation: {list.Controls.Count} controls in {clock.ElapsedMilliseconds} ms{(list.Truncated ? " (cut short)" : "")}");
-        _window = hwnd;
-        _ids = list.Controls.ToDictionary(c => c.Id, c => c.Node);
-        return new BridgeResponse
-        {
-            Ok = true,
-            Output = Serde.ToElement(UiReply.Controls(ActiveWindow.AppName(hwnd), ActiveWindow.TitleOf(hwnd), window.Bounds, list)),
-        };
+        Console.Error.WriteLine($"[windows-host] ui automation: {list.Controls.Count} controls in {clock.ElapsedMilliseconds} ms{(list.Truncated ? " (cut short)" : "")}{(list.Unsettled ? " (tree not settled)" : "")}");
+        return (null, false, window, list);
     }
 
     public BridgeResponse LocateById(string id)
@@ -206,6 +230,7 @@ internal sealed class UiaNode : IUiNode
         }
         catch (ElementNotAvailableException)
         {
+            ChildrenCut = true;
             yield break;
         }
         while (child is not null)
@@ -217,10 +242,13 @@ internal sealed class UiaNode : IUiNode
             }
             catch (ElementNotAvailableException)
             {
+                ChildrenCut = true;
                 yield break;
             }
         }
     }
+
+    public bool ChildrenCut { get; private set; }
 
     public bool Same(IUiNode other) => other is UiaNode o && Automation.Compare(_element, o._element);
 

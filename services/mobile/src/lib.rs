@@ -80,6 +80,7 @@ pub mod forge_guard;
 pub mod forge_run;
 pub mod forget;
 pub mod goal_runner;
+pub mod hard_switches;
 #[cfg(test)]
 mod hardstop_matrix;
 pub mod hear;
@@ -88,6 +89,7 @@ pub mod import;
 pub mod interrupt_budget;
 pub mod jsonl;
 pub mod know;
+pub mod label_fast_path;
 pub mod ledger;
 pub mod lessons;
 pub mod letter;

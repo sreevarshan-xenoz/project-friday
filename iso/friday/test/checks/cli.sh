@@ -547,6 +547,9 @@ contains "and then sends the file" "$(cat "$LOG")" "let x: u32"
 if grep -q "^friday-ctl" "$LOG"; then fail "an empty box asked about the file"; else pass "an empty question asks nothing"; fi
 : >"$LOG"; bash "$F" ask --about "https://example.com/page" "what is on this page"; sleep 0.3
 contains "--about a link puts the address in the question, for FRIDAY's page reader" "$(cat "$LOG")" "what is on this page https://example.com/page"
+if grep -q "friday-ctl-typed" "$LOG"; then fail "a dropped link was marked typed"; else pass "a dropped link is not marked typed (a free tier never gets it)"; fi
+: >"$LOG"; bash "$F" ask --about "https://example.com/page" "what is on this page"; sleep 0.3
+if grep -q "friday-ctl-typed" "$LOG"; then fail "retrying a dropped link was marked typed"; else pass "and retrying it stays untyped"; fi
 printf 'x\n' >"$W/mention/a\"b.txt"
 : >"$LOG"; bash "$F" ask --about "$W/mention/a\"b.txt" "what is this"; sleep 0.3
 if grep -q "^friday-ctl" "$LOG"; then fail "--about took a file name with a quote in it"; else pass "--about refuses a file name with a quote in it"; fi
@@ -737,6 +740,23 @@ if [[ -z "$dups" ]]; then pass "each switch is listed once"; else fail "switches
 contains "a plain typed question is marked typed" "$(cat "$LOG")" "friday-ctl-typed"
 : >"$LOG"; FRIDAY_STANDING=1 bash "$F" ask "what is a monad"; sleep 0.3
 if grep -q "friday-ctl-typed" "$LOG"; then fail "a standing task was marked typed"; else pass "a standing task is not marked typed"; fi
+: >"$LOG"; FRIDAY_UNTYPED=1 bash "$F" ask "what is a monad"; sleep 0.3
+if grep -q "friday-ctl-typed" "$LOG"; then fail "a heard or handed-over question (FRIDAY_UNTYPED) was marked typed"; else pass "a heard or handed-over question is not marked typed"; fi
+: >"$LOG"; FRIDAY_SPOKEN=1 bash "$F" ask "what is a monad"; sleep 0.3
+if grep -q "friday-ctl-typed" "$LOG"; then fail "a spoken question was marked typed"; else pass "a spoken question is not marked typed"; fi
+# A retry (the pill's Ask again, Try another model) of a heard question stays untyped; of a typed one, typed.
+: >"$LOG"; FRIDAY_UNTYPED=1 bash "$F" ask "what is a retry"; sleep 0.3
+: >"$LOG"; bash "$F" ask "what is a retry"; sleep 0.3
+if grep -q "friday-ctl-typed" "$LOG"; then fail "Ask again on a heard question was marked typed"; else pass "Ask again on a heard question stays untyped"; fi
+: >"$LOG"; bash "$F" ask --another opencode/x "what is a retry"; sleep 0.3
+if grep -q "friday-ctl-typed" "$LOG"; then fail "Try another model on a heard question was marked typed"; else pass "Try another model on a heard question stays untyped"; fi
+: >"$LOG"; bash "$F" ask "what is a typed retry"; sleep 0.3
+contains "a typed question is typed" "$(cat "$LOG")" "friday-ctl-typed"
+: >"$LOG"; bash "$F" ask "what is a typed retry"; sleep 0.3
+contains "Ask again on a typed question stays typed" "$(cat "$LOG")" "friday-ctl-typed"
+: >"$LOG"; bash "$F" ask --another opencode/x "what is a typed retry"; sleep 0.3
+contains "Try another model on a typed question stays typed" "$(cat "$LOG")" "friday-ctl-typed"
+if [ -n "$(grep -rl "what is a retry" "$HOME/.local/state/friday/last-ask-kind" 2>/dev/null)" ]; then fail "the last ask's words were kept"; else pass "only a hash of the last ask is kept, not its words"; fi
 refuse "a free tier needs its key first" bash "$F" free-tiers on groq --yes
 refuse "an unknown free tier is refused" bash "$F" free-tiers on nosuch --yes
 refuse "off with no name is refused" bash "$F" free-tiers off
@@ -774,6 +794,8 @@ bash "$F" free-tiers off cloudflare-workers-ai >/dev/null
 contains "and cloudflare-workers-ai off is listed off" "$(bash "$F" free-tiers list)" "cloudflare-workers-ai off"
 out=$(bash "$F" free-tiers on apisfreellm --yes 2>&1)
 contains "apisfreellm needs no key and says it records IPs and prompts" "$out" "records each request's IP address"
+contains "and its guard is always on, whatever free-tiers-everywhere says" "$out" "Always guarded"
+if [[ "$out" == *"It answers every ask"* ]]; then fail "apisfreellm was said to answer every ask"; else pass "it is not said to answer the screen and selections"; fi
 contains "and is listed on" "$(bash "$F" free-tiers list)" "apisfreellm on"
 out=$(bash "$F" free-tiers on freeinference --yes 2>&1 || true)
 contains "freeinference wants its key first" "$out" "setup-ai --keep-others freeinference"
@@ -792,6 +814,41 @@ contains "it warns that FRIDAY cannot vouch for it" "$out" "cannot vouch for"
 contains "its guard is always on" "$out" "Always guarded"
 contains "and is listed on" "$(bash "$F" free-tiers list)" "custom"
 sed -i '/^CUSTOM_/d' "$HOME/.config/friday/friday.env"
+# FreeAI: opt-in, its red warning comes before the token is accepted, typed asks only.
+out=$(bash "$F" free-tiers on freeai --yes 2>&1 || true)
+contains "freeai wants its token first" "$out" "setup-ai --keep-others freeai"
+out=$(echo "fa-placeholder-token" | bash "$F" setup-ai --keep-others freeai 2>&1 || true)
+contains "freeai's warning is shown before the token" "$out" "may train on what they receive"
+contains "it names the cautioned providers and the stored chats" "$out" "terms: caution"
+contains "and a script must say --yes" "$out" "add --yes"
+if grep -q '^FREEAI_API_KEY=' "$HOME/.config/friday/friday.env"; then fail "the token was saved without the go-ahead"; else pass "and no token was saved without the go-ahead"; fi
+for bad_model in "bad model!" $'good\nFREEAI_API_KEY=evil' "m\"x" 'm$(id)' 'm`id`'; do
+  out=$(echo "fa-placeholder-token" | FREEAI_MODEL="$bad_model" bash "$F" setup-ai --keep-others --yes freeai 2>&1 || true)
+  contains "a model with odd characters is refused" "$out" "letters, digits"
+done
+if grep -q '^FREEAI_' "$HOME/.config/friday/friday.env"; then fail "a refused model left something in friday.env"; else pass "and nothing was written for it"; fi
+echo "GROQ_API_KEY=other-key-to-keep" >>"$HOME/.config/friday/friday.env"
+for order in "--keep-others --yes" "--yes --keep-others"; do
+  echo "fa-placeholder-token" | FREEAI_MODEL="vendor/some-model:free" bash "$F" setup-ai freeai $order >/dev/null 2>&1 || true
+  contains "setup-ai freeai $order saves the token" "$(cat "$HOME/.config/friday/friday.env")" "FREEAI_API_KEY=fa-placeholder-token"
+  contains "and keeps the other saved key" "$(cat "$HOME/.config/friday/friday.env")" "GROQ_API_KEY=other-key-to-keep"
+done
+out=$(echo "fa-placeholder-token" | bash "$F" setup-ai freeai --yes --nosuch 2>&1 || true)
+contains "an unknown option is refused" "$out" "unknown option --nosuch"
+echo "fa-placeholder-token" | FREEAI_MODEL="vendor/some-model:free" bash "$F" setup-ai --keep-others freeai --yes >/dev/null 2>&1 || true
+contains "with --yes the token is saved" "$(cat "$HOME/.config/friday/friday.env")" "FREEAI_API_KEY=fa-placeholder-token"
+contains "and the chosen model" "$(cat "$HOME/.config/friday/friday.env")" "FREEAI_MODEL=vendor/some-model:free"
+[ "$(stat -c %a "$HOME/.config/friday/friday.env")" = 600 ] && pass "and the file is only yours" || fail "friday.env is not 0600"
+if grep -q '^freeai$' "$HOME/.config/friday/public-providers" 2>/dev/null; then fail "freeai was on before the person turned it on"; else pass "freeai is off until turned on"; fi
+out=$(bash "$F" free-tiers on freeai --yes 2>&1)
+contains "turning freeai on warns again, in red" "$out" "terms: caution"
+contains "its guard is always on" "$out" "Always guarded"
+contains "and it is listed on" "$(bash "$F" free-tiers list)" "freeai      on"
+bash "$F" free-tiers off freeai >/dev/null
+contains "off keeps it listed as public, off" "$(cat "$HOME/.config/friday/public-providers")" "!freeai"
+contains "and the list says off" "$(bash "$F" free-tiers list)" "freeai      off"
+sed -i '/^FREEAI_/d; /^GROQ_API_KEY=other-key-to-keep$/d' "$HOME/.config/friday/friday.env"
+sed -i '/^!*freeai$/d' "$HOME/.config/friday/public-providers"
 export XDG_STATE_HOME="$HOME/.local/state"
 out=$(bash "$F" quiet on 2>&1); contains "quiet turns on" "$out" "Quiet: on"
 contains "and its flag is the file" "$(ls "$XDG_STATE_HOME/friday")" "quiet"
@@ -1799,6 +1856,8 @@ contains "\"the text I selected\" sends the selection" "$(cat "$LOG")" "selected
 contains "\"the window in front\" asks about the screen" "$(cat "$LOG")" "context screen"
 : >"$LOG"; PICK="The window in front" bash "$F" ask --another opencode/x "explain this"; sleep 0.3
 if grep -q "“this” = " "$LOG"; then fail "a retry with another model asked which this"; else pass "a retry with another model asks nothing"; fi
+: >"$LOG"; FRIDAY_UNTYPED=1 PICK="The window in front" bash "$F" ask "explain this"; sleep 0.3
+if grep -q "“this” = " "$LOG"; then fail "a heard question asked which this"; else pass "a heard \"explain this\" asks nothing"; fi
 bash "$F" feature which-this off >/dev/null
 : >"$LOG"; PICK="" bash "$F" ask "explain this"; sleep 0.3
 if grep -q "“this” = " "$LOG"; then fail "which-this off still asked"; else pass "which-this off asks nothing"; fi
@@ -2052,6 +2111,67 @@ if grep -q "KeePassXC" "$LOG"; then fail "a private window was named"; else pass
 if grep -q "window in front when asked" "$LOG"; then fail "\"this application\" named the window"; else pass "\"this application\" isn't \"this app\""; fi
 : >"$LOG"; HYPR_WIN='{"class":"evil\" app\nlaunch","title":"a \"b\"\rc"}' bash "$F" ask "close this window"; sleep 0.3
 contains "an odd app name and title are made plain" "$(cat "$LOG")" 'is evilapplaunch (title: "a bc")'
+# Private mode: a window is its app only, in every way it can be on (the
+# variable, friday.env, the daemon's state file), and unreadable state counts as on.
+MAILWIN='{"class":"mail","title":"Inbox - alice@example.com - Mail"}'
+: >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+contains "outside private mode the window's title is told" "$(cat "$LOG")" 'is mail (title: "Inbox - alice@example.com - Mail")'
+: >"$LOG"; HYPR_WIN="$MAILWIN" FRIDAY_PRIVATE=tRuE bash "$F" ask "close this window"; sleep 0.3
+if grep -q "alice" "$LOG"; then fail "FRIDAY_PRIVATE=tRuE told a window title"; else pass "FRIDAY_PRIVATE=tRuE is private mode (any case of true)"; fi
+: >"$LOG"; HYPR_WIN="$MAILWIN" FRIDAY_PRIVATE=1 bash "$F" ask "close this window"; sleep 0.3
+contains "private mode (FRIDAY_PRIVATE) names the app" "$(cat "$LOG")" 'is mail (title: "")'
+if grep -q "alice" "$LOG"; then fail "private mode (FRIDAY_PRIVATE) told a window title"; else pass "private mode (FRIDAY_PRIVATE) tells no window title"; fi
+mkdir -p "$HOME/.config/friday" "$HOME/.local/state/friday"
+PT_ENV="$HOME/.config/friday/friday.env"; PT_STATE="$HOME/.local/state/friday/state.json"
+[ ! -e "$PT_ENV" ] || mv "$PT_ENV" "$W/pt-friday.env"
+[ ! -e "$PT_STATE" ] || mv "$PT_STATE" "$W/pt-state.json"
+echo "FRIDAY_PRIVATE=1" >"$PT_ENV"
+: >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+if grep -q "alice" "$LOG"; then fail "private mode (friday.env) told a window title"; else pass "private mode (friday.env) tells no window title"; fi
+rm -f "$PT_ENV"
+# Every form of the friday.env line the daemon reads, in any case, with export, quotes or a comment.
+# (The same table is in find_launch.rs and PrivateModeTests.cs.)
+for line in 'FRIDAY_PRIVATE="1  ' 'FRIDAY_PRIVATE=1' 'export FRIDAY_PRIVATE=true' 'FRIDAY_PRIVATE="1"' "FRIDAY_PRIVATE='true'" 'FRIDAY_PRIVATE=TRUE # on' '  FRIDAY_PRIVATE = 1' 'FRIDAY_PRIVATE=tRuE' 'export  FRIDAY_PRIVATE=1' 'FRIDAY_PRIVATE="1' 'FRIDAY_PRIVATE="true" # c'; do
+  printf 'OTHER=1\n%s\n' "$line" >"$PT_ENV"
+  : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+  if grep -q "alice" "$LOG"; then fail "friday.env line [$line] told a window title"; else pass "friday.env line [$line] is private mode"; fi
+done
+for line in 'F R I D A Y_PRIVATE=1' $'export\tFRIDAY_PRIVATE=1' 'FRIDAY_PRIVATE=0' '# FRIDAY_PRIVATE=1' 'FRIDAY_PRIVATE=1x' 'OTHER=1' 'FRIDAY_PRIVATE='; do
+  printf '%s\n' "$line" >"$PT_ENV"
+  : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+  contains "friday.env line [$line] is not private mode" "$(cat "$LOG")" 'is mail (title: "Inbox - alice@example.com - Mail")'
+done
+# A friday.env that exists but can't be read is private (not as root: it can read anything).
+printf 'OTHER=1\n' >"$PT_ENV"; chmod 000 "$PT_ENV"
+if [ ! -r "$PT_ENV" ]; then
+  : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+  if grep -q "alice" "$LOG"; then fail "an unreadable friday.env told a window title"; else pass "an unreadable friday.env is private mode"; fi
+else
+  skip "an unreadable friday.env is private mode (this user can read any file: run as a normal user)"
+fi
+chmod 600 "$PT_ENV"; rm -f "$PT_ENV"
+for st in '{"private": true}' '{"private": "false"}' '{not json' ''; do
+  printf '%s' "$st" >"$PT_STATE"
+  : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+  if grep -q "alice" "$LOG"; then fail "state $st told a window title"; else pass "state $st: no window title (an unreadable state is private)"; fi
+done
+printf '[1]' >"$PT_STATE"
+: >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+contains "a state that is JSON but not an object has no flag: not private" "$(cat "$LOG")" 'is mail (title: "Inbox - alice@example.com - Mail")'
+printf '{"private": false}' >"$PT_STATE"
+: >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+contains "a state that says not private tells the title" "$(cat "$LOG")" 'is mail (title: "Inbox - alice@example.com - Mail")'
+rm -f "$PT_STATE"
+# The app a selection came from: its title too.
+printf '#!/bin/bash\n[[ "$*" == "activewindow -j" ]] && printf %%s %q\n' "$MAILWIN" >"$S/hyprctl"; chmod +x "$S/hyprctl"
+: >"$LOG"; FRIDAY_PRIVATE=1 PRIMARY="some text" PICK="explain" bash "$F" ask --selection; sleep 0.3
+contains "in private mode a selection names its app" "$(cat "$LOG")" 'The text came from the app "mail".'
+if grep -q "alice" "$LOG"; then fail "private mode told a selection's window title"; else pass "private mode tells no title for a selection"; fi
+: >"$LOG"; PRIMARY="some text" PICK="explain" bash "$F" ask --selection; sleep 0.3
+contains "outside private mode a selection names its window title" "$(cat "$LOG")" 'window title: "Inbox - alice@example.com - Mail"'
+[ ! -e "$W/pt-friday.env" ] || mv "$W/pt-friday.env" "$PT_ENV"
+[ ! -e "$W/pt-state.json" ] || mv "$W/pt-state.json" "$PT_STATE"
+printf '#!/bin/bash\n[[ "$*" == "activewindow -j" ]] && printf %%s "$HYPR_WIN"\nexit 0\n' >"$S/hyprctl"; chmod +x "$S/hyprctl"
 out=$(bash "$F" app-instructions set kitty "answer with commands only")
 contains "an app's instruction is kept" "$out" "In kitty, FRIDAY will: answer with commands only"
 contains "and listed" "$(bash "$F" app-instructions list)" "kitty: answer with commands only"
@@ -3003,6 +3123,9 @@ contains "what was that: the kept text is searched" "$(cat "$LOG")" "friday-ctl-
 contains "and goes with the question (no local model: to the provider)" "$(cat "$LOG")" "text that was on my screen"
 : >"$LOG"; RECALL_REPLY="[x]" bash "$F" ask "what is rust"; sleep 0.3
 if grep -q "friday-ctl-recall" "$LOG"; then fail "an ordinary question searched recall"; else pass "an ordinary question doesn't search recall"; fi
+: >"$LOG"; FRIDAY_PRIVATE=1 RECALL_REPLY=$'[kitty — Inbox - alice@example.com - Mail (5 min ago)]\nerror' bash "$F" ask "what was that error I saw?"; sleep 0.3
+if grep -q "friday-ctl-recall" "$LOG"; then fail "private mode searched recall (its lines name windows by title)"; else pass "private mode attaches no recalled screen text"; fi
+if grep -q "alice" "$LOG"; then fail "private mode told a recalled window title"; else pass "and no recalled window title was told"; fi
 # Only the hourly files (no single recall.jsonl): still searched.
 mv "$rf" "$W/recall.saved"; mkdir -p "${rf%.jsonl}"; echo '{"ts":1}' >"${rf%.jsonl}/0.jsonl"
 : >"$LOG"; RECALL_REPLY="[kitty]" bash "$F" ask "what was that error I saw?"; sleep 0.3
@@ -3092,6 +3215,13 @@ contains "with how to use it" "$(cat "$LOG")" "name the one you use"
 if grep -q "These excerpts" "$LOG"; then fail "added docs when none fit"; else pass "nothing fits: the question goes as it is"; fi
 : >"$LOG"; DOCS_REPLY="[x]" PRIMARY="some text" PICK="explain" bash "$F" ask --selection; sleep 0.3
 if grep -q "friday-ctl-docs" "$LOG"; then fail "looked in the docs for a selection"; else pass "a selection isn't looked up in the docs"; fi
+# Public documentation (wiki, tldr, man, FRIDAY's guide) does not make a typed
+# question private, so a free tier may still answer it; an excerpt from the
+# person's own files does.
+: >"$LOG"; DOCS_REPLY=$'[Arch wiki: Pacman]\nTo upgrade the system, run pacman -Syu.' bash "$F" ask "what does a pacman upgrade do"; sleep 0.3
+contains "a typed question with public docs added is still typed" "$(cat "$LOG")" "friday-ctl-typed"
+: >"$LOG"; DOCS_REPLY=$'[File: notes/router.md]\nThe router admin password rotates every quarter.' bash "$F" ask "how often does the router password rotate"; sleep 0.3
+if grep -q "friday-ctl-typed" "$LOG"; then fail "a question with excerpts from the person's files was marked typed"; else pass "a question with excerpts from the person's own files is not typed"; fi
 echo "show me"
 # A fake FRIDAY Shell: quickshell records the ring it's asked to draw.
 mkdir -p "$W/fakeshell"; : >"$W/fakeshell/shell.qml"
@@ -3136,6 +3266,11 @@ contains "find-launch: listed off when turned off" "$(bash "$F" feature list)" "
 contains "with find-launch off, friday find says so" "$out" "turned off"
 if grep -q "friday-ctl-findlaunch" "$LOG"; then fail "ran friday-ctl with find-launch off"; else pass "and runs nothing"; fi
 bash "$F" feature find-launch on >/dev/null
+# The exact-label fast path: a short click command with no model; on by default, turns off.
+contains "exact-label-fast-path: on by default" "$(bash "$F" feature exact-label-fast-path status)" "exact-label-fast-path: on"
+bash "$F" feature exact-label-fast-path off >/dev/null
+contains "exact-label-fast-path: listed off when turned off" "$(bash "$F" feature list)" "off  exact-label-fast-path"
+bash "$F" feature exact-label-fast-path on >/dev/null
 # A point ask: the daemon says where the control is; the control is ringed once
 # and the pill is told before the receipt and again before the answer.
 : >"$LOG"; RECEIPT="Settings · the control you pointed at, 120 chars" ANCHOR='{"x":400,"y":300,"width":80,"height":24}' PICK="what does this do" bash "$F" ask --point; sleep 0.3
@@ -3339,6 +3474,10 @@ if grep -q "context screen" "$LOG"; then fail "took a screenshot though the exte
 contains "with its address" "$(cat "$LOG")" "Address: https://example.com/book"
 contains "and its text" "$(cat "$LOG")" "Ownership rules"
 contains "the page is marked as quoted material (it can't pick the tool)" "$(cat "$LOG")" "[page]"
+contains "the page has its title" "$(cat "$LOG")" "Title: Rust book"
+: >"$LOG"; FRIDAY_PRIVATE=1 PATH="$W/bt-bin:$PATH" bash "$F" ask --screen "summarize this page"; sleep 0.3
+contains "in private mode the page still has its address" "$(cat "$LOG")" "Address: https://example.com/book"
+if grep -q "Title: Rust book" "$LOG"; then fail "private mode told the page's title"; else pass "private mode tells no page title"; fi
 : >"$LOG"; bash "$F" ask --screen "summarize this page"; sleep 0.3
 contains "without the extension it's a screenshot as before" "$(cat "$LOG")" "context screen"
 contains "the saved answer says the screen went once and wasn't kept" "$(cat "$state/last-answer.md")" "> (with what was on your screen, sent this once; not kept)"
@@ -4051,6 +4190,7 @@ contains "panic status: not stopped" "$(pn status)" "Not stopped"
 contains "panic stops the daemon and what listens or keeps" "$(cat "$LOG")" "systemctl --user stop friday-linux-daemon friday-wake friday-recall friday-clips"
 contains "and any watch" "$(cat "$LOG")" "watch stop"
 contains "and speech" "$(cat "$LOG")" "say --stop"
+contains "and riff's stream from the network" "$(cat "$LOG")" "riffctl keep-local"
 contains "and listening (captions, a held Super+Y)" "$(cat "$LOG")" "pkill -u $(id -u) -f friday-ctl listen"
 contains "and says how to turn it back on" "$(cat "$LOG")" "friday panic off"
 [ -s "$PF" ] && pass "it notes what was running" || fail "no panic marker"
@@ -4063,8 +4203,29 @@ for want in 'WatchdogSec=120'; do
 done
 if grep -qE '^(CPUWeight|IOWeight|MemoryHigh|OOMScoreAdjust|Nice)=' "$U"; then fail "the daemon unit limits its own children (asks, speech, agents run in its group)"; else pass "the daemon unit leaves its foreground children unthrottled"; fi
 out=$(PATH="$PB:$PATH" bash "$F" ask "hello" 2>&1) && fail "an ask went ahead while stopped" || contains "an ask says FRIDAY is stopped" "$out" "panic switch"
+# L-12: while stopped on purpose, doctor says so and does not call it a failure (no "restart the daemon").
+rc=0; out=$(env -u HYPRLAND_INSTANCE_SIGNATURE STUB_INACTIVE=1 PATH="$PB:$PATH" bash "$F" doctor --quick 2>&1) || rc=$?
+contains "doctor says panic is on" "$out" "panic is on (friday panic off"
+[ "$rc" -eq 0 ] && pass "and doctor exits 0 while panic is on" || fail "doctor exited $rc while panic is on: $(grep '✗' <<<"$out" | head -n 3)"
+if sed -n '/^Daemon/,/^$/p' <<<"$out" | grep -q '✗'; then fail "a failure mark under Daemon while panic is on"; else pass "and no failure mark under Daemon"; fi
+out_full=$(env -u HYPRLAND_INSTANCE_SIGNATURE STUB_INACTIVE=1 PATH="$PB:$PATH" bash "$F" doctor 2>&1 || true)
+if [[ "$out_full" == *"fix the daemon above first"* ]]; then fail "full doctor says to fix the daemon while panic is on"; else pass "full doctor does not ask to fix the daemon while panic is on"; fi
+contains "and says the real ask was skipped because panic is on" "$out_full" "skipped: panic is on"
+if [[ "$out" == *"state.json reports: stopped"* || "$out" == *"nothing listening"* || "$out" == *"friday daemon restart"* || "$out" == *"friday daemon start"* ]]; then fail "doctor called the panic stop a failure: $out"; else pass "and gives no restart advice while panic is on"; fi
+# The stopped card is one card: a second ask replaces it, and panic off replaces it with "back" (same id).
+: >"$LOG"; NOTIFY_ID=77 PATH="$PB:$PATH" bash "$F" ask "hello" >/dev/null 2>&1 || true
+NOTIFY_ID=77 PATH="$PB:$PATH" bash "$F" ask "hello" >/dev/null 2>&1 || true
+contains "a second ask replaces the stopped card" "$(grep -c -- '-r 77 .*FRIDAY is stopped' "$LOG")" "1"
 : >"$LOG"; pn off >/dev/null
 contains "panic off starts again what ran" "$(cat "$LOG")" "systemctl --user start friday-linux-daemon"
+contains "and the stopped card is replaced by the back card" "$(cat "$LOG")" "-r 77 -- FRIDAY is back"
+[ ! -e "$HOME/.local/state/friday/panic-notice" ] && pass "and its id is forgotten" || fail "panic-notice stayed"
+# An ask in flight when panic hits ends with a plain sentence, not nothing.
+mkdir -p "$W/inflight"
+printf '#!/bin/bash\n: >%q\nexit 1\n' "$PF" >"$W/inflight/friday-ctl"; chmod +x "$W/inflight/friday-ctl"
+out=$(PATH="$W/inflight:$PATH" bash "$F" ask "hello" 2>&1 || true)
+contains "an ask running when panic hits says FRIDAY is stopped (panic)" "$(cat "$LOG")$out" "FRIDAY is stopped (panic)"
+rm -f "$PF" "$HOME/.local/state/friday/panic-notice"
 [ ! -e "$PF" ] && pass "and the marker goes" || fail "the marker stayed"
 [ -e "$HOME/.local/state/friday/reflexes-stopped" ] && pass "but the reflexes stay stopped after panic off" || fail "panic off turned the reflexes back on"
 rm -f "$HOME/.local/state/friday/reflexes-stopped"
@@ -4836,6 +4997,16 @@ chmod 600 "$envf"
 # A fake 16 GB machine: the Balanced preset (8 GB) gets gemma3:4b.
 hw16="$W/hw16"; mkdir -p "$hw16/proc"
 printf 'MemTotal:       16777216 kB\n' >"$hw16/proc/meminfo"
+# L-20: a step that fails stops private mode, says which, and leaves it off (never half on).
+for step in pacman systemctl ollama; do
+  mkdir -p "$W/pfail-$step"
+  printf '#!/bin/bash\necho "%s $*" >>%q\nexit 1\n' "$step" "$LOG" >"$W/pfail-$step/$step"; chmod +x "$W/pfail-$step/$step"
+  out=$(PATH="$W/pfail-$step:$PATH" FRIDAY_HW_ROOT="$hw16" bash "$F" private on 2>&1) && fail "private on went on though $step failed"
+  contains "private on says it is NOT on when $step fails" "$out" "Private mode is NOT on"
+  if grep -q '^FRIDAY_PRIVATE=' "$envf"; then fail "private on left FRIDAY_PRIVATE in friday.env after $step failed"; else pass "and writes nothing to friday.env ($step)"; fi
+done
+contains "the step that failed is named (pull)" "$out" "downloading gemma3:4b failed"
+: >"$LOG"
 out=$(FRIDAY_HW_ROOT="$hw16" bash "$F" private on 2>&1)
 contains "explains answers stay on computer" "$out" "Answers stay on this computer"
 contains "explains slower than cloud" "$out" "Slower than cloud models"
@@ -4845,6 +5016,7 @@ contains "pacman installed ollama" "$(cat "$LOG")" "pacman -S --needed --noconfi
 contains "ollama service enabled" "$(cat "$LOG")" "systemctl enable --now ollama"
 contains "pulled model" "$(cat "$LOG")" "ollama pull gemma3:4b"
 contains "daemon restarted" "$(cat "$LOG")" "systemctl --user restart friday-linux-daemon"
+contains "private on stops riff's stream from the network" "$(cat "$LOG")" "riffctl keep-local"
 mode=$(stat -c %a "$envf")
 [[ "$mode" == 600 ]] && pass "env file mode 0600 after private on" || fail "env file mode is $mode, not 600"
 contains "private on sets FRIDAY_PRIVATE" "$(cat "$envf")" "FRIDAY_PRIVATE=1"
@@ -5674,6 +5846,24 @@ refuse "nor a word the command uses" bash "$F" shell pet add "$W/packs/status"
 contains "remove takes it out" "$(bash "$F" shell pet remove blob)" "Removed blob."
 contains "and the pet goes back to Cookie" "$(jq -r .pet "$HOME/.config/friday/shell.json")" "cookie"
 refuse "a removed pet can't be picked" bash "$F" shell pet blob
+# With the living pet on, a pick goes through the engine: a hatched pet comes out,
+# one that has not hatched is said plainly and the pick is not saved as if it worked.
+mkdir -p "$W/petctl"
+cat >"$W/petctl/friday-ctl" <<'STUB'
+#!/bin/bash
+if [[ "$1 $2" == "pet switch" ]]; then
+  if [[ "$3" == cookie ]]; then echo '{"ok":true,"active":"cookie"}'; else echo '{"ok":false,"active":"cookie"}'; fi
+fi
+STUB
+chmod +x "$W/petctl/friday-ctl"
+out=$(PATH="$W/petctl:$PATH" bash "$F" shell pet ferro 2>&1 </dev/null) && fail "a pet that has not hatched was picked" || contains "a pet that has not hatched says so" "$out" "ferro has not hatched yet, so FRIDAY keeps the pet it has"
+contains "and the pick is not saved" "$(jq -r '.pet // "none"' "$HOME/.config/friday/shell.json")" "cookie"
+contains "a hatched pet is picked through the engine" "$(PATH="$W/petctl:$PATH" bash "$F" shell pet cookie 2>&1 </dev/null)" "Pet: cookie."
+bash "$F" feature pet-life off >/dev/null 2>&1
+contains "with pet-life off the pick is saved for the plain pet" "$(PATH="$W/petctl:$PATH" bash "$F" shell pet ferro 2>&1 </dev/null)" "Pet: ferro."
+contains "and shell.json has it" "$(jq -r .pet "$HOME/.config/friday/shell.json")" "ferro"
+bash "$F" feature pet-life on >/dev/null 2>&1
+bash "$F" shell pet cookie >/dev/null 2>&1 || true
 unset FRIDAY_SHELL_DIR
 
 echo "doctor"
@@ -5758,7 +5948,7 @@ printf '{"status":"running","last_goal":{"goal":"my private question","result":"
 printf 'OPENCODE_API_KEY=s3cretvalue123456\nFRIDAY_AGENT_CLIS=agy\n' >"$HOME/.config/friday/friday.env"
 cat >"$S/journalctl" <<STUBLOG
 #!/bin/bash
-cat <<'LOG'
+cat <<'LOG' | sed 's/^/2026-01-01T00:00:00+0000 box friday-linux-daemon[1]: 2026-01-01T00:00:00.000000Z  INFO t: /'
 daemon: provider error: Authorization: Bearer abcdefabcdef1234567890
 daemon: request api_key=sk-live-0123456789abcdefXYZ failed
 daemon: github token ghp_abcdefghijklmnopqrstuvwxyz0123456789 in env
@@ -5842,10 +6032,28 @@ canary_state=$(cat "$state/state.json" 2>/dev/null || true)
 printf '{"status":"running","current":{"goal":"FRIDAY-PRIV-CANARY question","outcome":"running"},"last_goal":{"goal":"FRIDAY-PRIV-CANARY question","result":"FRIDAY-PRIV-CANARY answer","outcome":"completed","served_by":{"provider":"kilo","model":"m","ms":900}}}' >"$state/state.json"
 bash "$F" wrong "Made something up" >/dev/null 2>&1 || true
 [ ! -e "$S/journalctl" ] || cp -p "$S/journalctl" "$S/journalctl.keep"
-printf '#!/bin/bash\necho "daemon: FRIDAY-REPORT-CONTROL line"\n' >"$S/journalctl"; chmod +x "$S/journalctl"
+# A daemon log as an older daemon wrote it: a goal whose text is the whole
+# context-augmented prompt, over several lines (asked words, earlier answers),
+# each line with a journal prefix of its own.
+cat >"$S/journalctl" <<'JLOG'
+#!/bin/bash
+J='2026-01-01T00:00:00+0000 box friday-linux-daemon[1]:'
+echo "$J 2026-01-01T00:00:00.000000Z  INFO t: daemon: FRIDAY-REPORT-CONTROL line"
+echo "$J 2026-01-01T00:00:01.000000Z  INFO friday_investigation::llm: [Investigation Strategy] strategy=llm / requirements=1 / goal=\"what is FRIDAY-ASKED-WORDS"
+echo "$J [earlier in this conversation]"
+echo "$J - FRIDAY-ASKED-WORDS -> FRIDAY-ANSWER-WORDS"
+echo "$J previous goal: FRIDAY-ASKED-WORDS\""
+echo "$J 2026-01-01T00:00:01.500000Z  INFO friday_skills::events: Activated { skill_id: \"s\", goal: \"FRIDAY-ASKED-WORDS in Debug form\" } skill lifecycle"
+echo "$J 2026-01-01T00:00:02.000000Z  INFO t: next line"
+echo '2026-01-01T00:00:03+0000 box systemd[1]: Started friday-linux-daemon.service'
+JLOG
+chmod +x "$S/journalctl"
 bash "$F" report "$W/canary-report.txt" >/dev/null 2>&1 || true
 rep=$(cat "$W/canary-report.txt" 2>/dev/null)
 contains "control: the report includes what the daemon log says" "$rep" "FRIDAY-REPORT-CONTROL"
+contains "the report keeps the log lines that carry no text" "$rep" "strategy=llm / requirements=1"
+contains "and systemd's own lines" "$rep" "Started friday-linux-daemon.service"
+if [[ "$rep" == *FRIDAY-ASKED-WORDS* || "$rep" == *FRIDAY-ANSWER-WORDS* ]]; then fail "friday report carries asked words or an answer from the daemon log"; else pass "friday report cuts the asked words and answers out of the daemon log"; fi
 if [[ "$rep" == *FRIDAY-PRIV-CANARY* ]]; then fail "friday report carries a private window's canary"; else pass "friday report carries nothing of a private window"; fi
 if [ -n "$canary_state" ]; then printf '%s' "$canary_state" >"$state/state.json"; else rm -f "$state/state.json"; fi
 if [ -e "$S/journalctl.keep" ]; then mv -f "$S/journalctl.keep" "$S/journalctl"; else rm -f "$S/journalctl"; fi

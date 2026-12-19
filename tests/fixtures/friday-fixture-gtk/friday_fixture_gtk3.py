@@ -50,6 +50,7 @@ class Fixture3(Gtk.Application):  # type: ignore[misc]
         self.button("Save", "save", bar)
         self.button("Open", "open", bar)
         self.button("Export as PDF", "export", bar)
+        self.button("Send", "send", bar)
         root.pack_start(bar, False, False, 0)
         self.button("Disabled action", "disabled", root).set_sensitive(False)
         pair = Gtk.Box(spacing=8)

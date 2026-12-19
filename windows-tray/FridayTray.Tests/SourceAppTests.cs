@@ -13,6 +13,15 @@ public class SourceAppTests
     }
 
     [Fact]
+    public void In_private_mode_the_line_names_the_app_only()
+    {
+        var line = SourceApp.Line("mail", "Inbox - alice@example.com - Mail", isPrivate: true);
+        Assert.Equal("The text came from the app \"mail\".", line);
+        Assert.DoesNotContain("alice", line);
+        Assert.Contains("Inbox - alice@example.com - Mail", SourceApp.Line("mail", "Inbox - alice@example.com - Mail", isPrivate: false));
+    }
+
+    [Fact]
     public void An_unknown_app_adds_nothing_and_a_title_cannot_break_out()
     {
         Assert.Null(SourceApp.Line(null, "x"));

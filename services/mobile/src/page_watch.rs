@@ -310,7 +310,7 @@ pub async fn look(id: &str, url: &str) {
             chrono::Utc::now().timestamp(),
         );
         #[cfg(not(target_os = "linux"))]
-        tracing::info!("[watch] {title}: {body}");
+        tracing::info!("[watch] {id}: changed ({} chars)", title.len() + body.len());
     }
 }
 

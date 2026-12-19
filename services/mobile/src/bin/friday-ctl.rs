@@ -1768,24 +1768,51 @@ fn say(args: &[String]) -> std::process::ExitCode {
     }
 }
 
+/// `friday-ctl riff keep-local`: stops riff's stream when it comes from the
+/// network. What `friday private on` and `friday panic on` (and their Windows
+/// forms) run, so private mode and panic keep riff on the person's own files.
+/// Best effort: silent when riff isn't running or has nothing online.
+async fn riff_keep_local() {
+    let state_dir = friday_mobile::desktop_tool::audit_dir().unwrap_or_default();
+    let config_dir = friday_mobile::features::config_dir();
+    let env = friday_mobile::music::Env {
+        state_dir: &state_dir,
+        config_dir: &config_dir,
+        runner_private: true,
+        now: chrono::Utc::now().timestamp(),
+    };
+    if let Some(said) =
+        friday_mobile::music::stop_online_stream(&friday_actions::RiffAdapter::new(), &env).await
+    {
+        println!("{said}");
+    }
+}
+
 /// `friday-ctl riff <verb> [words]` (`friday music ...`): control riff, the
 /// person's music player, over its local socket. `riff ask <words>` is the
 /// instant-answers path: exit 3 when the words are not a music command, riff
 /// isn't running or the switch is off, so the caller goes on as before.
 async fn riff(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::music::{self, Cmd, Env, Outcome};
-    let state_dir = friday_mobile::desktop_tool::audit_dir().unwrap_or_default();
+    let (state_dir, closed) = music::state_dir_or_closed(friday_mobile::desktop_tool::audit_dir());
     let config_dir = friday_mobile::features::config_dir();
     let env = Env {
         state_dir: &state_dir,
         config_dir: &config_dir,
-        runner_private: false,
+        // No state folder: private mode and panic can't be read, so closed.
+        runner_private: closed,
         now: chrono::Utc::now().timestamp(),
     };
-    let adapter = friday_actions::RiffAdapter::new();
+    let adapter = music::riff_adapter(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+        false,
+    )));
     let rest = args.get(1..).unwrap_or_default();
     let words = rest.join(" ");
     let cmd = match args.first().map(String::as_str) {
+        Some("keep-local") => {
+            riff_keep_local().await;
+            return std::process::ExitCode::SUCCESS;
+        }
         Some("status") => {
             let line = if !friday_mobile::features::on(music::SWITCH) {
                 "riff: disabled (friday feature riff-control on)"
@@ -1858,9 +1885,38 @@ async fn riff(args: &[String]) -> std::process::ExitCode {
     }
 }
 
+/// `friday-ctl help`: the commands people use most (there are many more).
+const HELP: &str = "friday-ctl: talk to FRIDAY's daemon from a terminal.
+
+  goal <words>             ask or give a task (--json, --web, --wait)
+  cancel                   cancel the goal in flight
+  where <words>            show where a control is on screen
+  check [--json|--pass]    is everything working (--pass: counts and versions for a hardware pass)
+  report                   versions, system and process counts for a bug report (no questions or answers)
+  panic [on|off|status|drill]  stop everything until off (drill: what it would stop)
+  private [on|off|status]  private mode (Windows; on Linux: friday private)
+  providers                how each AI provider is doing
+  say <words> | listen     speak, or listen
+  agents, memory, backup, undo-file, local-ai, system-info  more; see docs/USING.md
+  --version, help          this text";
+
+/// What `friday-ctl` with no arguments prints: the commands that exist on both platforms, and where the rest is.
+const BARE_USAGE: &str = "usage: friday-ctl <goal|cancel|system-info|context screen> [goal text] [--json] [--web] [--thorough [--avoid <provider>/<model>]] [--new-conversation] [--addr <host:port>] [--token <tok>]\nfriday-ctl help lists the other commands.";
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    match raw.first().map(String::as_str) {
+        Some("--version" | "-V" | "version") => {
+            println!("friday-ctl {}", env!("CARGO_PKG_VERSION"));
+            return std::process::ExitCode::SUCCESS;
+        }
+        Some("help" | "--help" | "-h") => {
+            println!("{HELP}");
+            return std::process::ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
     // `friday-ctl egress-note ...`: one line in `friday sent` for a download the
     // shell made (host, size, switch; never a name or content).
     if raw.first().map(String::as_str) == Some("egress-note") {
@@ -4148,14 +4204,26 @@ async fn main() -> std::process::ExitCode {
     if raw.first().map(String::as_str) == Some("check") {
         return run_check(&raw[1..]).await;
     }
+    if raw.first().map(String::as_str) == Some("report") {
+        print_pass();
+        return std::process::ExitCode::SUCCESS;
+    }
     if raw.first().map(String::as_str) == Some("panic") {
         return match raw.get(1).map(String::as_str) {
             Some("drill") => run_panic_drill(&raw[2..]).await,
+            Some(w @ ("on" | "off" | "status")) if cfg!(windows) => run_panic_switch(w).await,
+            _ if cfg!(windows) => {
+                eprintln!("usage: friday-ctl panic [on|off|status|drill [--json]]");
+                std::process::ExitCode::from(2)
+            }
             _ => {
-                eprintln!("usage: friday-ctl panic drill [--json]");
+                eprintln!("usage: friday-ctl panic drill [--json] (friday panic on|off|status stops and starts FRIDAY here)");
                 std::process::ExitCode::from(2)
             }
         };
+    }
+    if raw.first().map(String::as_str) == Some("private") {
+        return run_private_switch(raw.get(1).map(String::as_str).unwrap_or("status")).await;
     }
 
     // Resolve the daemon address + token, in precedence order: explicit CLI
@@ -4253,7 +4321,7 @@ async fn main() -> std::process::ExitCode {
     }
 
     let Some(sub) = positional.first() else {
-        eprintln!("usage: friday-ctl <goal|cancel|system-info|context screen> [goal text] [--json] [--web] [--thorough [--avoid <provider>/<model>]] [--new-conversation] [--addr <host:port>] [--token <tok>]");
+        eprintln!("{}", BARE_USAGE);
         return std::process::ExitCode::from(if json { 2 } else { 1 });
     };
     let sub = sub.clone();
@@ -4483,6 +4551,9 @@ async fn wait_for_goal(
             if let Some(ev) = done.get("evidence").filter(|v| !v.is_null()) {
                 summary["evidence"] = ev.clone();
             }
+            if done["local"] == true {
+                summary["local"] = serde_json::json!(true);
+            }
             // --json: one line, so a script reads the last line.
             let shown = if json {
                 summary.to_string()
@@ -4660,6 +4731,15 @@ fn agent_held(args: &[String]) -> std::process::ExitCode {
 /// (`remove` does that and leaves the switch alone). `on` says exactly what
 /// it will write, and where, before it writes anything, and needs a yes
 /// (`--yes`, or "y" on stdin).
+/// Where the agent-control switch is on this computer.
+fn agent_control_switch() -> &'static str {
+    if cfg!(windows) {
+        "Settings, Agents, Agent control"
+    } else {
+        "friday feature agent-control on"
+    }
+}
+
 fn agent_hooks(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::agent_hooks::*;
     let (Some(claude), Some(agy)) = (claude_settings(), agy_hooks()) else {
@@ -4682,7 +4762,7 @@ fn agent_hooks(args: &[String]) -> std::process::ExitCode {
             line("Claude Code", enabled() && installed_claude(&claude));
             line("agy", enabled() && installed_agy(&agy));
             line("opencode", enabled());
-            println!("Off until you turn it on: friday feature agent-control on (and off to remove FRIDAY's lines again)");
+            println!("Off until you turn it on: {} (and off to remove FRIDAY's lines again)", agent_control_switch());
             Ok(())
         }
         // The lines `friday doctor` shows, each "ok ..." or "warn ...".
@@ -4697,7 +4777,10 @@ fn agent_hooks(args: &[String]) -> std::process::ExitCode {
                     ("agy", installed_agy(&agy)),
                 ] {
                     if there {
-                        println!("warn old FRIDAY agent hook found in {name}; inert while agent-control is off; remove with `friday agents hooks remove`");
+                        println!(
+                            "warn old FRIDAY agent hook found in {name}; inert while agent-control is off; remove with `{}`",
+                            if cfg!(windows) { "friday-ctl agent-hooks remove" } else { "friday agents hooks remove" }
+                        );
                     }
                 }
             }
@@ -4714,7 +4797,7 @@ fn agent_hooks(args: &[String]) -> std::process::ExitCode {
             println!("  - {}: a PermissionRequest and a PreToolUse hook that run `{} agent-hook ...` (Claude Code)", claude.display(), ctl.display());
             println!("  - {}: a PreToolUse hook named \"friday\" that runs `{} agent-hook agy` (agy)", agy.display(), ctl.display());
             println!("  - opencode: nothing is written; FRIDAY follows its background service (the address and password come from its service.json, read only).");
-            println!("Everything else in those files stays as it is. `friday feature agent-control off` removes only FRIDAY's own lines again.");
+            println!("Everything else in those files stays as it is. Turning it off ({}) removes only FRIDAY's own lines again.", agent_control_switch());
             if !args.iter().any(|a| a == "--yes") {
                 use std::io::{IsTerminal, Write};
                 print!("Turn agent control on? [y/N] ");
@@ -5041,6 +5124,16 @@ async fn send_command(
     }
 }
 
+/// Why the daemon can't be reached: with the panic switch on that is the answer, not the raw error.
+fn connect_failure(ws_url: &str, error: &str, state_path: &std::path::Path) -> String {
+    let state_dir = state_path.parent().unwrap_or(std::path::Path::new("."));
+    if friday_mobile::hard_switches::panic_on(state_dir) {
+        friday_mobile::hard_switches::stopped_by_panic_text().to_string()
+    } else {
+        format!("cannot reach daemon at {ws_url}: {error}")
+    }
+}
+
 /// Sends one command and returns the daemon's answer (whether it took it, and
 /// its result), or why it couldn't be reached.
 async fn exchange(
@@ -5054,7 +5147,7 @@ async fn exchange(
     let ws_url = format!("ws://{addr}");
     let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url)
         .await
-        .map_err(|e| format!("cannot reach daemon at {ws_url}: {e}"))?;
+        .map_err(|e| connect_failure(&ws_url, &e.to_string(), &resolved_state_path()))?;
 
     let id = uuid::Uuid::new_v4().to_string();
     let want_id = id.clone();
@@ -5324,6 +5417,47 @@ fn dirs_config_pet() -> Option<String> {
         .map(|p| friday_mobile::pet_life::canon(p).to_string())
 }
 
+/// Write `"pet": <species>` into shell.json, keeping every other key. Nothing
+/// is written when the file is not valid JSON (the CLI's own `jq` writes would
+/// not touch it either) or on Windows, where the pick is Settings'.
+fn set_pet_in(conf: &std::path::Path, species: &str) {
+    let mut v: serde_json::Value = match std::fs::read_to_string(conf) {
+        Ok(t) => match serde_json::from_str(&t) {
+            Ok(v) => v,
+            Err(_) => return,
+        },
+        Err(_) => serde_json::json!({}),
+    };
+    let Some(obj) = v.as_object_mut() else {
+        return;
+    };
+    if obj.get("pet").and_then(|p| p.as_str()) == Some(species) {
+        return;
+    }
+    obj.insert("pet".into(), species.into());
+    if let Some(dir) = conf.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = conf.with_extension("json.tmp");
+    let body = serde_json::to_string_pretty(&v).unwrap_or_default() + "\n";
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(&tmp, conf);
+    }
+}
+
+fn set_config_pet(species: &str) {
+    if cfg!(windows) {
+        return;
+    }
+    let Some(base) = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config")))
+    else {
+        return;
+    };
+    set_pet_in(&base.join("friday/shell.json"), species);
+}
+
 fn pet(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::pet_life as life;
     if !friday_mobile::features::on("pet-life") {
@@ -5384,6 +5518,13 @@ fn pet(args: &[String]) -> std::process::ExitCode {
             .get(1)
             .is_some_and(|s| life::switch(&mut family, s, now));
         let _ = life::save_family(&dir, &family);
+        // The shell watches shell.json, so this is also how a running shell
+        // notices at once, and how the Control drawer shows the pet it has.
+        if ok {
+            if let Some(s) = args.get(1) {
+                set_config_pet(s);
+            }
+        }
         println!("{{\"ok\":{ok},\"active\":\"{}\"}}", family.active);
         return std::process::ExitCode::SUCCESS;
     }
@@ -7039,8 +7180,8 @@ fn free_models_train_cmd_in(
 /// state folder; `--pass` adds the counts and versions a hardware pass sends back.
 async fn run_check(args: &[String]) -> std::process::ExitCode {
     use friday_mobile::check::{
-        all_ok, evaluate, format_json, format_pass, format_text, is_dir_writable, pass_program,
-        CheckInput, RiffProbe, VoiceProbe,
+        all_ok, evaluate, format_json, format_text, is_dir_writable, CheckInput, RiffProbe,
+        VoiceProbe,
     };
 
     let mut json = false;
@@ -7143,6 +7284,7 @@ async fn run_check(args: &[String]) -> std::process::ExitCode {
     let items = evaluate(&CheckInput {
         windows: cfg!(windows),
         daemon_reachable,
+        panic: friday_mobile::hard_switches::panic_on(state_dir),
         key_providers,
         local_models,
         private_mode,
@@ -7158,23 +7300,30 @@ async fn run_check(args: &[String]) -> std::process::ExitCode {
         println!("{}", format_text(&items));
     }
     if pass {
+        print_pass();
+    }
+    if all_ok(&items) {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::from(1)
+    }
+}
+
+/// The hardware-pass section of `check --pass` (and all of `friday-ctl report`):
+/// versions, system and process counts, never a question, answer or name.
+fn print_pass() {
+    use friday_mobile::check::format_pass;
+    {
         let mut sys = sysinfo::System::new();
         sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-        let mut programs: Vec<(&str, usize, u64)> = Vec::new();
-        for p in sys.processes().values() {
-            let Some(name) = pass_program(&p.name().to_string_lossy()) else {
-                continue;
-            };
-            let mb = p.memory() / 1_048_576;
-            match programs.iter_mut().find(|(n, _, _)| *n == name) {
-                Some(row) => {
-                    row.1 += 1;
-                    row.2 += mb;
-                }
-                None => programs.push((name, 1, mb)),
-            }
-        }
-        programs.sort();
+        // thread_kind() is Some for a Linux thread, which shares its process's memory.
+        let programs = friday_mobile::check::pass_rows(sys.processes().values().map(|p| {
+            (
+                p.name().to_string_lossy().to_string(),
+                p.thread_kind().is_some(),
+                p.memory(),
+            )
+        }));
         let os = format!(
             "{} (kernel {})",
             sysinfo::System::long_os_version().unwrap_or_else(|| "unknown".to_string()),
@@ -7190,11 +7339,6 @@ async fn run_check(args: &[String]) -> std::process::ExitCode {
                 &programs,
             )
         );
-    }
-    if all_ok(&items) {
-        std::process::ExitCode::SUCCESS
-    } else {
-        std::process::ExitCode::from(1)
     }
 }
 
@@ -7360,6 +7504,107 @@ async fn probe_daemon(
         Ok(Ok((false, _))) => (false, Some("daemon refused system.info".to_string())),
         Ok(Err(_)) => (false, Some("daemon did not answer".to_string())),
         Err(_) => (false, Some("daemon timed out".to_string())),
+    }
+}
+
+/// `friday-ctl panic on|off|status` (Windows; the `friday` command does this on
+/// Linux): the marker everything checks, the goal in flight cancelled and any
+/// speech stopped. The tray stops the daemon while the marker is there and
+/// starts it again when it goes (the drill's "daemon: would stop").
+async fn run_panic_switch(which: &str) -> std::process::ExitCode {
+    use friday_mobile::hard_switches::{panic_end, panic_on, panic_start};
+    let state_path = resolved_state_path();
+    let state_dir = state_path.parent().unwrap_or(std::path::Path::new("."));
+    let said = match which {
+        "on" => {
+            // Best effort: the goal in flight, then the marker, then speech.
+            if let (Some(id), Some(addr), Some(token)) = (
+                read_current_goal_id(&state_path),
+                read_listen(&state_path),
+                read_token(&state_path),
+            ) {
+                let _ = exchange(
+                    &addr,
+                    friday_mobile::method::TASK_CANCEL,
+                    serde_json::json!({ "token": token, "task_id": id }),
+                    Duration::from_secs(5),
+                    false,
+                )
+                .await;
+            }
+            friday_mobile::speech::stop_running();
+            let started = panic_start(state_dir, &friday_mobile::features::config_dir());
+            // riff's stream from the network stops too (best effort).
+            riff_keep_local().await;
+            started.map(|_| {
+                "FRIDAY is stopped: agents, standing tasks, voice and reflexes, until: friday-ctl panic off (the tray stops the daemon within a couple of seconds)"
+            })
+        }
+        "off" => panic_end(state_dir).map(|was| {
+            if was {
+                "FRIDAY is back on (the tray starts the daemon again). Reflexes stay off until you turn them on."
+            } else {
+                "FRIDAY isn't stopped."
+            }
+        }),
+        _ => Ok(if panic_on(state_dir) {
+            "Stopped by the panic switch (turn back on: friday-ctl panic off)"
+        } else {
+            "Not stopped (stop everything: friday-ctl panic on)"
+        }),
+    };
+    match said {
+        Ok(text) => {
+            println!("{text}");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("friday-ctl: couldn't change the panic switch: {e}");
+            std::process::ExitCode::from(1)
+        }
+    }
+}
+
+/// `friday-ctl private on|off|status` (Windows; `friday private` does this on
+/// Linux, and sets up a local model too): the `FRIDAY_PRIVATE` line in
+/// `friday.env`, which the daemon, the tray and `friday` all read.
+async fn run_private_switch(which: &str) -> std::process::ExitCode {
+    if !cfg!(windows) {
+        eprintln!(
+            "usage: friday private [status|on [model]|off] (friday-ctl private is for Windows)"
+        );
+        return std::process::ExitCode::from(2);
+    }
+    let config = friday_mobile::features::config_dir();
+    let state = resolved_state_path();
+    let on = || friday_mobile::find_launch::private_in(&state, &config.join("friday.env"));
+    let said = match which {
+        "on" | "off" => friday_mobile::hard_switches::set_private(&config, which == "on").map(|()| {
+            if which == "on" {
+                "Private mode is on: nothing leaves this PC to a hosted model. Restart FRIDAY (tray menu) so the daemon picks it up; the tray already follows it."
+            } else {
+                "Private mode is off. Restart FRIDAY (tray menu) so the daemon picks it up."
+            }
+        }),
+        "status" => Ok(if on() { "Private mode: on" } else { "Private mode: off" }),
+        _ => {
+            eprintln!("usage: friday-ctl private [status|on|off]");
+            return std::process::ExitCode::from(2);
+        }
+    };
+    if which == "on" && said.is_ok() {
+        // riff's stream from the network stops too (best effort).
+        riff_keep_local().await;
+    }
+    match said {
+        Ok(text) => {
+            println!("{text}");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("friday-ctl: couldn't change private mode: {e}");
+            std::process::ExitCode::from(1)
+        }
     }
 }
 
@@ -7530,6 +7775,66 @@ fn spending_cmd(args: &[String]) -> std::process::ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_failed_connect_under_panic_says_panic_and_how_to_resume() {
+        let d = std::env::temp_dir().join(format!("friday-panicconn-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let state = d.join("state.json");
+        let plain = super::connect_failure("ws://127.0.0.1:1", "refused", &state);
+        assert!(plain.contains("cannot reach daemon") && plain.contains("refused"));
+        std::fs::write(d.join("panic"), "").unwrap();
+        let said = super::connect_failure("ws://127.0.0.1:1", "refused", &state);
+        assert!(
+            said.contains("panic switch") && said.contains("panic off"),
+            "{said}"
+        );
+        assert!(!said.contains("refused"), "{said}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn bare_usage_points_at_help_and_names_no_linux_command() {
+        assert!(super::BARE_USAGE.contains("friday-ctl help"));
+        assert!(!super::BARE_USAGE
+            .replace("friday-ctl", "")
+            .contains("friday "));
+        // The pointer leads somewhere: help is a real command with its own text.
+        assert!(super::HELP.contains("--version, help"));
+    }
+
+    #[test]
+    fn a_pet_switch_writes_the_pick_into_shell_json_and_keeps_the_rest() {
+        let d = std::env::temp_dir().join(format!("friday-petpick-{}", uuid::Uuid::new_v4()));
+        let conf = d.join("friday/shell.json");
+        // No file yet: it is made with just the pick.
+        super::set_pet_in(&conf, "ferro");
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&conf).unwrap()).unwrap();
+        assert_eq!(v, serde_json::json!({ "pet": "ferro" }));
+        // Other keys stay; the pick changes.
+        std::fs::write(&conf, r#"{"palette":"core","pet":"cookie","dock":true}"#).unwrap();
+        super::set_pet_in(&conf, "iris");
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&conf).unwrap()).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "palette": "core", "pet": "iris", "dock": true })
+        );
+        // The same pick again does not rewrite the file (a running shell reloads on every write).
+        let before = std::fs::metadata(&conf).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        super::set_pet_in(&conf, "iris");
+        assert_eq!(
+            std::fs::metadata(&conf).unwrap().modified().unwrap(),
+            before
+        );
+        // A file that is not JSON is left alone.
+        std::fs::write(&conf, "{ not json").unwrap();
+        super::set_pet_in(&conf, "nox");
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), "{ not json");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn where_takes_json_anywhere_and_the_rest_is_the_question() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();

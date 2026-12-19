@@ -265,8 +265,7 @@ jobs:
           $msi = '${{ steps.build.outputs.msi }}'
           $url = "https://github.com/${{ github.repository }}/releases/download/${{ needs.version.outputs.tag }}/$(Split-Path $msi -Leaf)"
           installer/windows/winget/New-WingetManifest.ps1 -Msi $msi -Url $url -Version ${{ needs.version.outputs.version }}
-          winget validate --manifest "installer/windows/winget/manifests/p/ProjectFRIDAY/FRIDAY/${{ needs.version.outputs.version }}"
-          if ($LASTEXITCODE -ne 0) { throw "winget validate failed" }
+          installer/windows/winget/Test-WingetManifest.ps1 -Dir "installer/windows/winget/manifests/p/ProjectFRIDAY/FRIDAY/${{ needs.version.outputs.version }}"
           Compress-Archive -Path installer/windows/winget/manifests/* -DestinationPath "installer/windows/out/winget-manifests-${{ needs.version.outputs.version }}.zip"
       - uses: actions/upload-artifact@v4
         with:

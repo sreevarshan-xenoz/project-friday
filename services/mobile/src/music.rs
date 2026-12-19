@@ -17,7 +17,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use friday_actions::{ActionAdapter, ActionRequest, DesktopRisk};
+use friday_actions::{ActionAdapter, ActionRequest, DesktopRisk, RiffAdapter};
 pub use friday_goal_execution::music_ask::{parse, Cmd};
 use friday_goal_execution::{Action, Capability, ExecutionContext, Tool, ToolResult};
 use serde_json::{json, Value};
@@ -27,6 +27,43 @@ pub const SWITCH: &str = "riff-control";
 
 /// The capability the planner routes music asks to.
 pub const CAPABILITY: &str = "music.control";
+
+/// The riff adapter the daemon and `friday-ctl` use: it looks at private mode
+/// and the panic marker again right before it plays or queues an online song,
+/// because a search can take seconds. No state folder counts as closed.
+pub fn riff_adapter(runner_private: Arc<AtomicBool>) -> RiffAdapter {
+    RiffAdapter::new().with_recheck(move || {
+        let (state_dir, closed) = state_dir_or_closed(crate::desktop_tool::audit_dir());
+        if closed {
+            return Some(NO_STATE_FOLDER.into());
+        }
+        crate::goal_runner::outbound_refusal_in(
+            "search for music online",
+            runner_private.load(std::sync::atomic::Ordering::SeqCst),
+            &state_dir,
+            &crate::features::config_dir(),
+        )
+    })
+}
+
+/// The state folder, or, with none to be found, a folder that is not there and
+/// `true`: private mode and panic can't be read, so everything is treated as
+/// closed (nothing online), never as the folder the program was started in. An
+/// empty path is none too: it is that folder (`FRIDAY_STATE_FILE=state.json`
+/// has the parent "").
+pub fn state_dir_or_closed(found: Option<std::path::PathBuf>) -> (std::path::PathBuf, bool) {
+    match found {
+        Some(dir) if !dir.as_os_str().is_empty() => (dir, false),
+        _ => (std::path::PathBuf::new(), true),
+    }
+}
+
+/// What riff's `no_track` answer is turned into: it is up, with nothing loaded.
+const NOTHING_PLAYING: &str = "Nothing is playing.";
+
+/// Said when FRIDAY can't tell whether private mode or panic is on.
+const NO_STATE_FOLDER: &str =
+    "FRIDAY can't find its state folder, so it didn't search for music online; nothing leaves this computer.";
 
 /// How long "play 1" still means the choices just offered.
 const CHOICES_TTL_SECS: i64 = 600;
@@ -118,6 +155,10 @@ fn choices_file(state_dir: &Path) -> std::path::PathBuf {
 }
 
 fn read_choices(env: &Env<'_>) -> Vec<Value> {
+    // No state folder: nothing is kept, so nothing is read from the current folder.
+    if env.state_dir.as_os_str().is_empty() {
+        return Vec::new();
+    }
     let Ok(text) = std::fs::read_to_string(choices_file(env.state_dir)) else {
         return Vec::new();
     };
@@ -136,6 +177,9 @@ fn read_choices(env: &Env<'_>) -> Vec<Value> {
 }
 
 fn write_choices(env: &Env<'_>, choices: Option<&Value>) {
+    if env.state_dir.as_os_str().is_empty() {
+        return;
+    }
     let path = choices_file(env.state_dir);
     match choices {
         Some(c) => {
@@ -155,14 +199,17 @@ pub async fn run(adapter: &dyn ActionAdapter, env: &Env<'_>, cmd: &Cmd) -> Outco
         return Outcome::Off;
     }
     let (verb, mut params) = request(cmd);
+    let mut pick_local = false;
     // A pick plays (or queues first) a track riff itself listed earlier.
     if let Cmd::Pick(n) | Cmd::PickNext(n) = cmd {
         let offered = read_choices(env);
-        let Some(id) = offered
-            .get(n - 1)
-            .and_then(|c| c.get("id"))
-            .and_then(Value::as_str)
-        else {
+        let choice = offered.get(n - 1);
+        // A choice riff said is not local (whatever its id) is online.
+        pick_local = choice
+            .and_then(|c| c.get("local"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let Some(id) = choice.and_then(|c| c.get("id")).and_then(Value::as_str) else {
             return Outcome::Failed(
                 "There are no choices waiting. Say what to play, like \"play something calm\"."
                     .into(),
@@ -174,20 +221,27 @@ pub async fn run(adapter: &dyn ActionAdapter, env: &Env<'_>, cmd: &Cmd) -> Outco
     // is riff reaching the network.
     let online = match cmd {
         Cmd::Play(_) | Cmd::Queue(_) | Cmd::QueueNext(_) => true,
-        Cmd::Pick(_) | Cmd::PickNext(_) => !params["track_id"]
-            .as_str()
-            .is_some_and(|id| id.starts_with("local:")),
+        Cmd::Pick(_) | Cmd::PickNext(_) => {
+            !(pick_local
+                && params["track_id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("local:")))
+        }
         _ => false,
     };
-    if online {
-        if let Some(why) = crate::goal_runner::outbound_refusal_in(
-            "search for music online",
-            env.runner_private,
-            env.state_dir,
-            env.config_dir,
-        ) {
+    let refusal = crate::goal_runner::outbound_refusal_in(
+        "search for music online",
+        env.runner_private,
+        env.state_dir,
+        env.config_dir,
+    );
+    if let Some(why) = refusal {
+        if online {
             return Outcome::Failed(why);
         }
+        // Everything else may run, but riff is kept on the person's own files:
+        // an online stream is stopped and nothing online is started.
+        params["local_only"] = json!(true);
     }
     let res = adapter
         .execute(ActionRequest::new("music", verb, params))
@@ -212,6 +266,20 @@ pub async fn run(adapter: &dyn ActionAdapter, env: &Env<'_>, cmd: &Cmd) -> Outco
     Outcome::Said(res.output["say"].as_str().unwrap_or("Done.").to_string())
 }
 
+/// For the moment private mode or panic turns on: stops riff's stream when it
+/// comes from the network. The sentence to say when it did, `None` when there
+/// was nothing to stop, riff isn't there or the switch is off (best effort: it
+/// never gets in the way of the switch that called it).
+pub async fn stop_online_stream(adapter: &RiffAdapter, env: &Env<'_>) -> Option<String> {
+    if !crate::features::on_in_dir(env.config_dir, SWITCH) {
+        return None;
+    }
+    match adapter.stop_online().await {
+        Ok(true) => Some("Stopped riff's online stream: music stays on this computer.".into()),
+        _ => None,
+    }
+}
+
 /// The risk class of a command, for the action log.
 fn risk_of(cmd: &Cmd) -> DesktopRisk {
     friday_actions::music_risk_of(request(cmd).0).unwrap_or(DesktopRisk::Reversible)
@@ -225,6 +293,11 @@ pub struct MusicTool {
     fallback: Option<Arc<dyn Tool>>,
     private: Arc<AtomicBool>,
     audit_dir: Option<std::path::PathBuf>,
+    /// The goal runner's gate: riff's own sentence is the whole answer, so no
+    /// model is asked to word it (it would be sent the song's title).
+    gate: Option<Arc<std::sync::Mutex<crate::goal_runner::ConfirmationGate>>>,
+    /// The state and config folders to use instead of the person's own (tests).
+    dirs: Option<(std::path::PathBuf, std::path::PathBuf)>,
 }
 
 impl MusicTool {
@@ -239,7 +312,35 @@ impl MusicTool {
             fallback,
             private,
             audit_dir,
+            gate: None,
+            dirs: None,
         }
+    }
+
+    /// Only the fake-socket tests (Unix) use it: nowhere else it would be dead code.
+    #[cfg(all(test, unix))]
+    fn with_dirs(mut self, state: std::path::PathBuf, config: std::path::PathBuf) -> Self {
+        self.dirs = Some((state, config));
+        self
+    }
+
+    /// A failure that ends the goal: the Executive does not retry it (riff
+    /// would be asked the same again) and no model words it.
+    fn final_error(&self, sentence: String) -> ToolResult {
+        let mut r = ToolResult::error(sentence.clone());
+        if let Some(gate) = &self.gate {
+            gate.lock().unwrap().stopped = Some(sentence);
+        }
+        r.metadata = json!({"final": true});
+        r
+    }
+
+    pub(crate) fn with_gate(
+        mut self,
+        gate: Arc<std::sync::Mutex<crate::goal_runner::ConfirmationGate>>,
+    ) -> Self {
+        self.gate = Some(gate);
+        self
     }
 
     fn record(&self, cmd: &Cmd, ok: bool) {
@@ -295,26 +396,51 @@ impl Tool for MusicTool {
         let parsed = parse(goal);
         let mut said_why = None;
         if let Some(cmd) = &parsed {
-            let state_dir = crate::desktop_tool::audit_dir().unwrap_or_default();
-            let config_dir = crate::features::config_dir();
+            let (state_dir, config_dir, closed) = match &self.dirs {
+                Some((s, c)) => (s.clone(), c.clone(), false),
+                None => {
+                    let (s, closed) = state_dir_or_closed(crate::desktop_tool::audit_dir());
+                    (s, crate::features::config_dir(), closed)
+                }
+            };
             let env = Env {
                 state_dir: &state_dir,
                 config_dir: &config_dir,
-                runner_private: self.private.load(std::sync::atomic::Ordering::SeqCst),
+                runner_private: closed || self.private.load(std::sync::atomic::Ordering::SeqCst),
                 now: chrono::Utc::now().timestamp(),
             };
             match run(self.adapter.as_ref(), &env, cmd).await {
                 Outcome::Said(t) => {
                     self.record(cmd, true);
+                    if let Some(gate) = &self.gate {
+                        gate.lock().unwrap().local_answer = true;
+                    }
                     return ToolResult::success(t);
                 }
                 Outcome::Failed(t) => {
-                    self.record(cmd, false);
-                    return ToolResult::error(t);
+                    // riff is up with nothing loaded: a pause, a skip or a volume
+                    // change is for whichever other player has something (what
+                    // `friday-ctl riff ask` does too).
+                    if t == NOTHING_PLAYING
+                        && cmd.another_player_can()
+                        && *cmd != Cmd::Now
+                        && self.fallback.is_some()
+                    {
+                        said_why = Some(t);
+                    } else {
+                        self.record(cmd, false);
+                        // The refusal is the end of the goal.
+                        return self.final_error(t);
+                    }
                 }
                 other @ (Outcome::NoRiff(_) | Outcome::Off) => {
-                    if !cmd.another_player_can() {
-                        return ToolResult::error(other.text());
+                    // With the switch off, everything goes the old way, as
+                    // when riff is not running for a pause or a skip; a
+                    // search or a queue edit with riff not running is riff's
+                    // alone, so it says so, once.
+                    let off = matches!(other, Outcome::Off);
+                    if !off && !cmd.another_player_can() {
+                        return self.final_error(other.text());
                     }
                     said_why = Some(other.text());
                 }
@@ -322,7 +448,7 @@ impl Tool for MusicTool {
         }
         match &self.fallback {
             Some(tool) => tool.execute(action, ctx).await,
-            None => ToolResult::error(said_why.unwrap_or_else(|| {
+            None => self.final_error(said_why.unwrap_or_else(|| {
                 "I couldn't tell what to do with the music. Try \"pause\", \"next\" or \"play something calm\".".into()
             })),
         }
@@ -411,6 +537,11 @@ mod tests {
         assert_eq!(cmds(&seen), ["pause"]);
     }
 
+    /// What riff says while one of the person's own files plays.
+    fn local_now() -> Value {
+        ok(json!({"state": "playing", "title": "A", "artist": "B", "source": "local"}))
+    }
+
     fn queue_reply() -> Value {
         ok(json!({"entries": [
             {"id": 7, "track_id": "local:1", "track": {"id": "local:1", "title": "So What", "artist": "Miles Davis"}},
@@ -422,20 +553,23 @@ mod tests {
     async fn the_queue_can_be_edited_in_private_mode_but_a_searched_song_cannot_be_added() {
         let (state, cfg) = (scratch(), scratch());
         let riff = scratch();
-        let seen = fake(&riff, vec![queue_reply(), ok(json!({"entries": []}))]);
+        let seen = fake(
+            &riff,
+            vec![local_now(), queue_reply(), ok(json!({"entries": []}))],
+        );
         let a = adapter(&riff);
         let e = env(&state, &cfg, true);
         assert_eq!(
             run(&a, &e, &Cmd::QueueRemove(Some("so what".into()))).await,
             Outcome::Said("Removed \"So What\" by Miles Davis from the queue.".into())
         );
-        assert_eq!(cmds(&seen), ["queue", "queue"]);
+        assert_eq!(cmds(&seen), ["now-playing", "queue", "queue"]);
         // Putting a searched song next reaches the network: refused first.
         assert!(matches!(
             run(&a, &e, &Cmd::QueueNext("hello".into())).await,
             Outcome::Failed(t) if t.starts_with("Private mode is on")
         ));
-        assert_eq!(cmds(&seen).len(), 2, "nothing more reached riff");
+        assert_eq!(cmds(&seen).len(), 3, "nothing more reached riff");
     }
 
     #[tokio::test]
@@ -552,7 +686,10 @@ mod tests {
             &riff,
             vec![
                 ok(json!({})),
-                ok(json!({"state": "playing", "title": "B", "artist": "Y"})),
+                local_now(),
+                ok(json!({"entries": []})),
+                ok(json!({"state": "playing", "title": "B", "artist": "Y", "source": "local"})),
+                local_now(),
                 ok(json!({"volume": 0.5})),
                 ok(json!({"volume": 0.4})),
             ],
@@ -666,10 +803,7 @@ mod tests {
         )
         .unwrap();
         let riff = scratch();
-        let seen = fake(
-            &riff,
-            vec![ok(json!({"state": "playing", "title": "A", "artist": "B"}))],
-        );
+        let seen = fake(&riff, vec![local_now(), local_now()]);
         let a = adapter(&riff);
         let e = env(&state, &cfg, true);
         assert!(matches!(
@@ -677,7 +811,121 @@ mod tests {
             Outcome::Failed(_)
         ));
         assert!(matches!(run(&a, &e, &Cmd::Pick(2)).await, Outcome::Said(_)));
-        assert_eq!(cmds(&seen), ["play"]);
+        assert_eq!(cmds(&seen), ["now-playing", "play"]);
+    }
+
+    #[tokio::test]
+    async fn private_mode_and_panic_keep_riff_on_your_own_files() {
+        let online_queue = ok(json!({"entries": [
+            {"id": 1, "track_id": "local:1", "track": {"id": "local:1", "title": "So What"}},
+            {"id": 2, "track_id": "ccmixter:9", "track": {"id": "ccmixter:9", "title": "CC Track"}},
+        ]}));
+        for panic in [false, true] {
+            let (state, cfg) = (scratch(), scratch());
+            if panic {
+                std::fs::write(state.join("panic"), "").unwrap();
+            }
+            let riff = scratch();
+            let seen = fake(
+                &riff,
+                vec![
+                    ok(json!({"state": "playing", "title": "ICY FM", "source": "radio"})),
+                    ok(json!({})),
+                    online_queue.clone(),
+                ],
+            );
+            // The stream is stopped, and the next song, which is online, is not played.
+            let out = run(&adapter(&riff), &env(&state, &cfg, !panic), &Cmd::Next).await;
+            assert!(matches!(out, Outcome::Failed(_)), "{out:?}");
+            assert_eq!(
+                cmds(&seen),
+                ["now-playing", "stop", "queue"],
+                "panic {panic}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_moment_private_mode_or_panic_turns_on_the_online_stream_stops() {
+        let (state, cfg) = (scratch(), scratch());
+        let riff = scratch();
+        let seen = fake(
+            &riff,
+            vec![
+                ok(json!({"state": "playing", "title": "ICY FM", "source": "radio"})),
+                ok(json!({})),
+                ok(json!({"state": "playing", "title": "So What", "source": "local"})),
+            ],
+        );
+        let a = RiffAdapter::with_client(RiffClient::at(riff.join("riff.sock")));
+        let e = env(&state, &cfg, true);
+        assert!(stop_online_stream(&a, &e).await.is_some());
+        assert_eq!(cmds(&seen), ["now-playing", "stop"]);
+        // Your own file keeps playing; with the switch off riff is not touched.
+        assert!(stop_online_stream(&a, &e).await.is_none());
+        std::fs::write(cfg.join("features-off"), "riff-control\n").unwrap();
+        assert!(stop_online_stream(&a, &e).await.is_none());
+        assert_eq!(cmds(&seen), ["now-playing", "stop", "now-playing"]);
+    }
+
+    #[tokio::test]
+    async fn a_switch_turned_on_during_the_search_stops_the_play_that_follows() {
+        let (state, cfg) = (scratch(), scratch());
+        let riff = scratch();
+        // A riff whose search is slow enough for the person to press panic.
+        let listener = tokio::net::UnixListener::bind(riff.join("riff.sock")).unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (seen2, marker) = (seen.clone(), state.join("panic"));
+        tokio::spawn(async move {
+            while let Ok((s, _)) = listener.accept().await {
+                let (r, mut w) = s.into_split();
+                let mut line = String::new();
+                if BufReader::new(r).read_line(&mut line).await.unwrap_or(0) == 0 {
+                    continue;
+                }
+                let req: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                let cmd = req["cmd"].as_str().unwrap_or("?").to_string();
+                if cmd == "search" {
+                    std::fs::write(&marker, "").unwrap();
+                }
+                seen2.lock().unwrap().push(cmd);
+                let reply = ok(
+                    json!({"results": [{"id": "audius:1", "title": "Blue in Green", "artist": "Miles Davis"}]}),
+                );
+                let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
+            }
+        });
+        let (s2, c2) = (state.clone(), cfg.clone());
+        let a = adapter(&riff).with_recheck(move || {
+            crate::goal_runner::outbound_refusal_in("search for music online", false, &s2, &c2)
+        });
+        let out = run(
+            &a,
+            &env(&state, &cfg, false),
+            &Cmd::Play("blue in green".into()),
+        )
+        .await;
+        assert!(
+            matches!(&out, Outcome::Failed(t) if t.contains("panic switch")),
+            "{out:?}"
+        );
+        assert_eq!(*seen.lock().unwrap(), ["search"], "no play went out");
+    }
+
+    #[tokio::test]
+    async fn a_pick_that_riff_said_is_not_local_is_online_whatever_its_id() {
+        let (state, cfg) = (scratch(), scratch());
+        std::fs::write(
+            state.join("music-choices.json"),
+            json!({"ts": 1_000_000, "choices": [{"id": "local:file:///a.wav", "local": false}]})
+                .to_string(),
+        )
+        .unwrap();
+        let riff = scratch();
+        let seen = fake(&riff, vec![]);
+        let out = run(&adapter(&riff), &env(&state, &cfg, true), &Cmd::Pick(1)).await;
+        assert!(matches!(out, Outcome::Failed(_)), "{out:?}");
+        assert!(cmds(&seen).is_empty(), "nothing reached riff");
     }
 
     #[tokio::test]
@@ -755,5 +1003,173 @@ mod tests {
         let (a, c) = goal("pause the music");
         assert_eq!(gone.execute(&a, &c).await.output, "desktop did it");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn with_the_switch_off_every_music_ask_goes_the_old_way() {
+        let (state, cfg) = (scratch(), scratch());
+        std::fs::write(cfg.join("features-off"), "riff-control\n").unwrap();
+        let riff = scratch();
+        let seen = fake(&riff, vec![]);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let tool = MusicTool::new(
+            Arc::new(adapter(&riff)),
+            Some(Arc::new(Fallback(calls.clone()))),
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )
+        .with_dirs(state.clone(), cfg.clone());
+        for ask in [
+            "play something calm",
+            "queue so what",
+            "skip to so what",
+            "remove so what from the queue",
+            "pause the music",
+        ] {
+            let (a, c) = goal(ask);
+            let r = tool.execute(&a, &c).await;
+            assert_eq!(r.output, "desktop did it", "{ask}: {r:?}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        assert!(cmds(&seen).is_empty(), "riff was never asked");
+        // With nothing to fall back to, the one sentence is final.
+        let alone = MusicTool::new(
+            Arc::new(adapter(&riff)),
+            None,
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )
+        .with_dirs(state, cfg);
+        let (a, c) = goal("play something calm");
+        let r = alone.execute(&a, &c).await;
+        assert!(!r.success && r.metadata["final"] == true, "{r:?}");
+        assert!(r.error.unwrap().contains("switched off"));
+    }
+
+    #[tokio::test]
+    async fn riff_not_running_ends_a_search_at_once_and_is_not_retried() {
+        let (state, cfg) = (scratch(), scratch());
+        let gate = Arc::new(std::sync::Mutex::new(
+            crate::goal_runner::ConfirmationGate::default(),
+        ));
+        let tool = MusicTool::new(
+            Arc::new(adapter(&scratch())),
+            None,
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )
+        .with_gate(gate.clone())
+        .with_dirs(state, cfg);
+        let (a, c) = goal("play something calm");
+        let r = tool.execute(&a, &c).await;
+        assert!(!r.success);
+        assert_eq!(r.metadata["final"], true, "the Executive does not retry it");
+        let stopped = gate.lock().unwrap().stopped.clone();
+        assert!(stopped.is_some_and(|s| s.starts_with("riff isn't running")));
+    }
+
+    #[test]
+    fn no_state_folder_counts_as_closed_not_as_the_current_folder() {
+        assert_eq!(
+            state_dir_or_closed(Some("/s".into())),
+            (std::path::PathBuf::from("/s"), false)
+        );
+        assert_eq!(state_dir_or_closed(None), (std::path::PathBuf::new(), true));
+    }
+
+    #[tokio::test]
+    async fn closed_means_nothing_online_and_riff_kept_local() {
+        // What the tool does with `closed`: the same as private mode.
+        let (state, cfg) = (scratch(), scratch());
+        let riff = scratch();
+        let seen = fake(&riff, vec![local_now(), ok(json!({}))]);
+        let a = adapter(&riff);
+        let e = env(&state, &cfg, true);
+        assert!(matches!(
+            run(&a, &e, &Cmd::Play("anything".into())).await,
+            Outcome::Failed(_)
+        ));
+        assert!(matches!(
+            run(&a, &e, &Cmd::VolumeLevel(0.5)).await,
+            Outcome::Said(_)
+        ));
+        assert_eq!(cmds(&seen), ["now-playing", "volume"]);
+    }
+
+    #[test]
+    fn an_empty_state_path_is_closed_and_keeps_no_choices_in_the_current_folder() {
+        assert_eq!(
+            state_dir_or_closed(Some(std::path::PathBuf::new())),
+            (std::path::PathBuf::new(), true)
+        );
+        // `FRIDAY_STATE_FILE=state.json` has the parent "".
+        let parent = std::path::Path::new("state.json")
+            .parent()
+            .map(|p| p.to_path_buf());
+        assert!(state_dir_or_closed(parent).1);
+        let cfg = scratch();
+        let here = std::path::PathBuf::new();
+        let e = env(&here, &cfg, true);
+        write_choices(&e, Some(&json!([{"id": "a:1"}])));
+        assert!(read_choices(&e).is_empty());
+        assert!(
+            !std::path::Path::new("music-choices.json").exists(),
+            "nothing was written in the current folder"
+        );
+    }
+
+    /// A riff that answers every request with "no track".
+    fn nothing_loaded(dir: &Path) {
+        let listener = tokio::net::UnixListener::bind(dir.join("riff.sock")).unwrap();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = listener.accept().await {
+                let (r, mut w) = s.into_split();
+                let mut line = String::new();
+                if BufReader::new(r).read_line(&mut line).await.unwrap_or(0) == 0 {
+                    continue;
+                }
+                let reply =
+                    json!({"ok": false, "error": {"code": "no_track", "message": "nothing"}});
+                let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn a_riff_with_nothing_loaded_leaves_a_pause_to_the_other_player() {
+        let (state, cfg) = (scratch(), scratch());
+        let riff = scratch();
+        nothing_loaded(&riff);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let tool = MusicTool::new(
+            Arc::new(adapter(&riff)),
+            Some(Arc::new(Fallback(calls.clone()))),
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )
+        .with_dirs(state.clone(), cfg.clone());
+        for ask in ["pause the music", "next song", "previous song"] {
+            let (a, c) = goal(ask);
+            assert_eq!(tool.execute(&a, &c).await.output, "desktop did it", "{ask}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        // "What's playing" is riff's to answer; with no fallback the sentence is final.
+        let (a, c) = goal("what's playing");
+        let r = tool.execute(&a, &c).await;
+        assert!(
+            !r.success && r.error.as_deref() == Some("Nothing is playing."),
+            "{r:?}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        let alone = MusicTool::new(
+            Arc::new(adapter(&riff)),
+            None,
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )
+        .with_dirs(state, cfg);
+        let (a, c) = goal("pause the music");
+        let r = alone.execute(&a, &c).await;
+        assert!(!r.success && r.metadata["final"] == true, "{r:?}");
     }
 }

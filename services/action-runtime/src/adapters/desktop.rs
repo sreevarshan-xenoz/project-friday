@@ -131,6 +131,52 @@ struct Window {
     workspace: String,
 }
 
+/// What a model may be told of a window's title: in private mode nothing (a
+/// title is content; the model gets the app only), else the title as given.
+/// Every place that puts a window title into text for a model goes through
+/// this, so the rule is one line.
+pub fn title_for_model(private: bool, title: &str) -> Option<&str> {
+    (!private).then_some(title)
+}
+
+/// Whether an accessibility `role` is a window's own (its name is the
+/// window's title): the one list every place that hides window names uses.
+/// Spelling, case, spaces and underscores don't matter (`file chooser`,
+/// `file_chooser`, `FileChooser`).
+pub fn is_window_role(role: &str) -> bool {
+    let plain: String = role
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_lowercase();
+    matches!(
+        plain.as_str(),
+        "window"
+            | "frame"
+            | "dialog"
+            | "alert"
+            | "filechooser"
+            | "notification"
+            | "titlebar"
+            | "internalframe"
+    )
+}
+
+/// Whether a request asks for private mode (the desktop tool sets it on the
+/// window verbs when private mode is on): then window titles are neither shown
+/// nor matched.
+pub fn is_private_request(parameters: &Value) -> bool {
+    parameters.get("private").and_then(Value::as_bool) == Some(true)
+}
+
+/// `result` with the window's title added, unless the request is private.
+pub fn with_title(req: &ActionRequest, mut result: Value, title: &str) -> Value {
+    if let Some(title) = title_for_model(is_private_request(&req.parameters), title) {
+        result["title"] = json!(title);
+    }
+    result
+}
+
 impl DesktopAdapter {
     pub fn new() -> Self {
         Self::with_exec(Arc::new(SystemExec))
@@ -251,18 +297,24 @@ impl DesktopAdapter {
 
     /// The one window that `target` (class or title, any case, a part of it
     /// is enough) names. More than one match is an error that lists them, so
-    /// the model can ask rather than guess.
-    fn pick(&self, target: &str) -> Result<Window, String> {
+    /// the model can ask rather than guess. In private mode only the class is
+    /// matched and listed (with each window's id), never a title.
+    fn pick(&self, target: &str, private: bool) -> Result<Window, String> {
         let t = target.trim().to_lowercase();
         if t.is_empty() {
-            return Err("name the window (its app or title)".into());
+            return Err(if private {
+                "name the window (its app, or its id from windows)".into()
+            } else {
+                "name the window (its app or title)".into()
+            });
         }
         let all = self.windows()?;
         let exact: Vec<&Window> = all.iter().filter(|w| w.class.to_lowercase() == t).collect();
         let hits: Vec<&Window> = if exact.is_empty() {
             all.iter()
                 .filter(|w| {
-                    w.class.to_lowercase().contains(&t) || w.title.to_lowercase().contains(&t)
+                    w.class.to_lowercase().contains(&t)
+                        || (!private && w.title.to_lowercase().contains(&t))
                 })
                 .collect()
         } else {
@@ -276,6 +328,14 @@ impl DesktopAdapter {
                 }
                 Ok((*one).clone())
             }
+            many if private => Err(format!(
+                "\"{target}\" matches {} windows ({}); say which, by its id",
+                many.len(),
+                many.iter()
+                    .map(|w| format!("{} id {}", w.class, w.address))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )),
             many => Err(format!(
                 "\"{target}\" matches {} windows ({}); say which",
                 many.len(),
@@ -284,6 +344,25 @@ impl DesktopAdapter {
                     .collect::<Vec<_>>()
                     .join("; ")
             )),
+        }
+    }
+
+    /// The window a request names: its `id` (from the list now), else its
+    /// `target`.
+    fn select(&self, req: &ActionRequest, what: &str) -> Result<Window, String> {
+        let p = |k: &str| {
+            req.parameters
+                .get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        };
+        match p("id") {
+            Some(id) => self.by_id(id),
+            None => self.pick(
+                p("target").ok_or(format!("name the window to {what}"))?,
+                is_private_request(&req.parameters),
+            ),
         }
     }
 
@@ -320,13 +399,18 @@ impl DesktopAdapter {
             // `ids: true` adds each window's id (its address), which
             // `focus_window` takes back as `id` (what `find` and `launch` use).
             "windows" => {
-                let ids = req.parameters.get("ids").and_then(Value::as_bool) == Some(true);
+                let private = is_private_request(&req.parameters);
+                // In private mode a window is its app, workspace and id.
+                let ids =
+                    private || req.parameters.get("ids").and_then(Value::as_bool) == Some(true);
                 Ok(json!(self
                     .windows()?
                     .iter()
                     .map(|w| {
-                        let mut row =
-                            json!({"app": w.class, "title": w.title, "workspace": w.workspace});
+                        let mut row = json!({"app": w.class, "workspace": w.workspace});
+                        if let Some(title) = title_for_model(private, &w.title) {
+                            row["title"] = json!(title);
+                        }
                         if ids {
                             row["id"] = json!(w.address);
                         }
@@ -340,7 +424,11 @@ impl DesktopAdapter {
                     .run("hyprctl", &["-j".into(), "activewindow".into()])?;
                 let w: Value =
                     serde_json::from_str(&raw).map_err(|e| format!("unreadable window: {e}"))?;
-                Ok(json!({"app": s(&w, "class"), "title": s(&w, "title")}))
+                Ok(with_title(
+                    req,
+                    json!({"app": s(&w, "class")}),
+                    &s(&w, "title"),
+                ))
             }
             "workspaces" => {
                 let raw = self
@@ -357,15 +445,12 @@ impl DesktopAdapter {
                     .unwrap_or_default()))
             }
             "focus_window" => {
-                let w = match p("id") {
-                    Some(id) => self.by_id(id)?,
-                    None => self.pick(p("target").ok_or("name the window to focus")?)?,
-                };
+                let w = self.select(req, "focus")?;
                 self.focus(&w.address)?;
-                Ok(json!({"focused": w.class, "title": w.title}))
+                Ok(with_title(req, json!({"focused": w.class}), &w.title))
             }
             "move_window" => {
-                let w = self.pick(p("target").ok_or("name the window to move")?)?;
+                let w = self.select(req, "move")?;
                 let ws = workspace_arg(p("workspace").ok_or("name the workspace")?)?;
                 self.move_to_workspace(&w.address, &ws)?;
                 // Done only when it's there: look again. Only a numbered
@@ -387,7 +472,7 @@ impl DesktopAdapter {
                 )
             }
             "place_window" => {
-                let w = self.pick(p("target").ok_or("name the window to place")?)?;
+                let w = self.select(req, "place")?;
                 let side = p("side").ok_or("say which side: left, right, up or down")?;
                 let dir = match side.to_ascii_lowercase().as_str() {
                     "left" | "l" => "l",
@@ -421,16 +506,20 @@ impl DesktopAdapter {
                 Ok(json!({"workspace": ws}))
             }
             "close_window" => {
-                let w = self.pick(p("target").ok_or("name the window to close")?)?;
+                let w = self.select(req, "close")?;
                 self.close(&w.address)?;
                 // An app can ask to save first: say it's still open rather
                 // than "closed".
                 std::thread::sleep(std::time::Duration::from_millis(CLOSE_SETTLE_MS));
                 if self.windows()?.iter().any(|x| x.address == w.address) {
-                    return Ok(json!({"asked_to_close": w.class, "title": w.title,
-                        "still_open": true, "note": "it's still open: it may be asking whether to save"}));
+                    return Ok(with_title(
+                        req,
+                        json!({"asked_to_close": w.class,
+                            "still_open": true, "note": "it's still open: it may be asking whether to save"}),
+                        &w.title,
+                    ));
                 }
-                Ok(json!({"closed": w.class, "title": w.title}))
+                Ok(with_title(req, json!({"closed": w.class}), &w.title))
             }
             "launch_app" => {
                 let app = p("app").ok_or("name the app to launch")?;
@@ -1407,5 +1496,163 @@ mod tests {
         let r = run(&stub, "run_shell", json!({"command": "id"})).await;
         assert!(!r.success);
         assert!(stub.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_private_request_shows_and_matches_no_window_title() {
+        let stub = Stub::new(&[]);
+        // The list is apps, workspaces and ids.
+        let r = run(&stub, "windows", json!({"private": true})).await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(
+            r.output[0],
+            json!({"app":"firefox","id":"0xaaa1","workspace":"1"})
+        );
+        for title in ["Rust docs", "zsh", "btop"] {
+            assert!(!r.output.to_string().contains(title), "{}", r.output);
+        }
+        // Not private: as before, with no id unless asked for.
+        let r = run(&stub, "windows", json!({})).await;
+        assert_eq!(
+            r.output[1],
+            json!({"app":"foot","title":"zsh","workspace":"2"})
+        );
+        // The window in front is its app.
+        let r = run(&stub, "active_window", json!({"private": true})).await;
+        assert_eq!(r.output, json!({"app":"foot"}));
+        let r = run(&stub, "active_window", json!({})).await;
+        assert_eq!(r.output, json!({"app":"foot","title":"zsh"}));
+        // A title names no window, though the same words do without private.
+        let r = run(
+            &stub,
+            "focus_window",
+            json!({"target": "rust docs", "private": true}),
+        )
+        .await;
+        assert!(!r.success);
+        assert_eq!(
+            r.error.as_deref(),
+            Some("no open window matches \"rust docs\"")
+        );
+        assert!(
+            run(&stub, "focus_window", json!({"target": "rust docs"}))
+                .await
+                .success
+        );
+        // The result of a focus names the app only.
+        let r = run(
+            &stub,
+            "focus_window",
+            json!({"target": "firefox", "private": true}),
+        )
+        .await;
+        assert_eq!(r.output, json!({"focused":"firefox"}));
+        let r = run(&stub, "focus_window", json!({"target": "firefox"})).await;
+        assert_eq!(
+            r.output,
+            json!({"focused":"firefox","title":"Rust docs - Mozilla Firefox"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_private_request_tells_two_windows_of_an_app_apart_by_id() {
+        let stub = Stub::new(&[]);
+        let r = run(
+            &stub,
+            "close_window",
+            json!({"target": "foot", "private": true}),
+        )
+        .await;
+        assert_eq!(
+            r.error.as_deref(),
+            Some(
+                "\"foot\" matches 2 windows (foot id 0xbbb2; foot id 0xccc3); say which, by its id"
+            )
+        );
+        // Not private: listed by title, as before.
+        let r = run(&stub, "close_window", json!({"target": "foot"})).await;
+        assert_eq!(
+            r.error.as_deref(),
+            Some("\"foot\" matches 2 windows (foot: zsh; foot: btop); say which")
+        );
+        // The id the list gave closes, moves and places that one window.
+        let r = run(
+            &stub,
+            "move_window",
+            json!({"id": "0xbbb2", "workspace": "3", "private": true}),
+        )
+        .await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(r.output["moved"], "foot");
+        assert_eq!(
+            stub.moved.lock().unwrap().clone(),
+            [("0xbbb2".to_string(), "3".to_string())]
+        );
+        let r = run(
+            &stub,
+            "close_window",
+            json!({"id": "0xccc3", "private": true}),
+        )
+        .await;
+        assert!(r.success, "{:?}", r.error);
+        assert_eq!(r.output, json!({"closed":"foot"}));
+        assert_eq!(stub.closed.lock().unwrap().clone(), ["0xccc3"]);
+        // An id the list does not hold now is refused.
+        let r = run(
+            &stub,
+            "close_window",
+            json!({"id": "0xdead", "private": true}),
+        )
+        .await;
+        assert_eq!(r.error.as_deref(), Some("that window is gone"));
+    }
+
+    #[test]
+    fn a_title_is_for_a_model_only_outside_private_mode() {
+        assert_eq!(title_for_model(false, "x - Mail"), Some("x - Mail"));
+        assert_eq!(title_for_model(true, "x - Mail"), None);
+        assert!(is_private_request(&json!({"private": true})));
+        assert!(!is_private_request(&json!({"private": "true"})));
+        assert!(!is_private_request(&json!({})));
+    }
+
+    #[test]
+    fn every_spelling_of_a_window_role_is_one() {
+        for role in [
+            "window",
+            "Window",
+            "FRAME",
+            "Frame",
+            "dialog",
+            "Dialog",
+            "alert",
+            "Alert",
+            "file chooser",
+            "file_chooser",
+            "filechooser",
+            "FileChooser",
+            "File Chooser",
+            "notification",
+            "Notification",
+            "title bar",
+            "TitleBar",
+            "internal frame",
+        ] {
+            assert!(is_window_role(role), "{role}");
+        }
+        for role in [
+            "button",
+            "push button",
+            "label",
+            "document frame",
+            "document",
+            "panel",
+            "toolbar",
+            "menu item",
+            "",
+            "windowing",
+        ] {
+            assert!(!is_window_role(role), "{role}");
+        }
     }
 }

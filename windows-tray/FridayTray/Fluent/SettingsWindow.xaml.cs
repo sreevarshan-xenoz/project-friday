@@ -350,10 +350,10 @@ internal sealed partial class SettingsWindow : FluentWindow
     private async Task CheckForUpdatesAsync()
     {
         Said("Checking for a newer FRIDAY…");
-        var r = await Updater.NewerAsync();
+        var (r, reached) = await Updater.CheckAsync();
         if (r is null)
         {
-            Said($"You have the newest FRIDAY ({Version()}), or GitHub couldn't be reached.");
+            Said(Updates.NothingNewer(reached, Version()));
             return;
         }
         if (MessageBox.Show(this, $"FRIDAY {r.Version} is out (you have {Version()}). Download and install it now?\n\nFRIDAY closes while the installer runs and starts again when it finishes.",
@@ -544,6 +544,21 @@ internal sealed partial class SettingsWindow : FluentWindow
     private IEnumerable<UIElement> Privacy()
     {
         yield return Switch(
+            "Private mode",
+            "Nothing leaves this PC to a hosted AI model, and no window title is told to any model. Needs a local model to answer (Local AI). Turning it on or off restarts FRIDAY.",
+            PrivateMode.On(_install.Paths),
+            on =>
+            {
+                ChangeEnv(env => AppSettings.WithPrivate(env, on));
+                // After the file is written: friday-ctl reads it as it starts.
+                Ctl.KeepRiffLocal(_install, on);
+            });
+        yield return Switch(
+            "Stop everything (panic)",
+            "Stops what FRIDAY does on its own: the goal in flight, agents, standing tasks, voice and reflexes, until you turn it off. The same switch is in the tray menu.",
+            PanicSwitch.On(_install.Paths),
+            on => SetPanic(on));
+        yield return Switch(
             "Name the app when asking about a selection",
             "A question about selected text says which app (and window title) it came from, so answers fit. Off: only the text is sent.",
             SourceApp.Enabled(_install.Paths),
@@ -587,6 +602,12 @@ internal sealed partial class SettingsWindow : FluentWindow
             yield return Note("My FRIDAY data: uninstalling FRIDAY keeps its folders. This lists them and removes them after you type yes.");
             yield return Row(Pill("Remove my FRIDAY data…", SymbolRegular.Delete24), _do.RemoveMyData);
         }
+    }
+
+    private async void SetPanic(bool on)
+    {
+        var (_, said) = await Ctl.RunAsync(_install, ["panic", on ? "on" : "off"], TimeSpan.FromSeconds(20));
+        Said(said.Trim());
     }
 
     /// <summary>A checked backup of settings, memory and history, in "FRIDAY backups" in the user folder.</summary>
@@ -1791,9 +1812,7 @@ internal sealed partial class SettingsWindow : FluentWindow
 
     private IEnumerable<UIElement> ReflexesSection()
     {
-        yield return Note("A reflex is a rule you wrote: when something happens (a mail that needs you, a calendar event, a failing check), FRIDAY reacts the way you said, with no model in the middle. " +
-            "Reflexes are not on Windows yet: the mail, calendar and forge sources, the socket hand-off and the panic stop are Linux only, so this page lists the rules in your rules file and narrows them, " +
-            "but an event on this PC does not reach them. Buttons that turn things down work here; turning something on opens a console, so it is always you typing it.");
+        yield return Note(Reflexes.WindowsIntro);
         yield return Note("Reflexes: your rules tell you or prepare something on this computer. They never send, spend, delete or install, and private mode silences them. " +
             "Goals: a rule may hand FRIDAY a goal to work on, with a standing task's limits (reads and reversible steps run, everything else is refused and logged).");
         var body = new StackPanel();
@@ -1823,7 +1842,7 @@ internal sealed partial class SettingsWindow : FluentWindow
                     body.Children.Add(Note("Couldn't read the rules: " + json.Trim()));
                     return;
                 }
-                body.Children.Add(ReflexSwitchCard("Reflexes", list.Stopped ? "stopped by the panic switch" : list.On ? "on" : "off",
+                body.Children.Add(ReflexSwitchCard("Reflexes", Reflexes.SwitchState(list),
                     list.On && !list.Stopped, Reflexes.TurnOffArgs, Reflexes.TurnOnArgs));
                 body.Children.Add(ReflexSwitchCard("Let a rule start a goal", list.Goals ? "on" : "off",
                     list.Goals, Reflexes.GoalsOffArgs, Reflexes.GoalsOnArgs));
@@ -2017,7 +2036,8 @@ internal sealed partial class SettingsWindow : FluentWindow
         var label = new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center };
         label.SetResourceReference(TextBlock.FontSizeProperty, "FontSizeNav");
         content.Children.Add(label);
-        var b = new Button
+        // NamedButton: the icon glyph inside is a private-use character a screen reader reads as "?"; the name below is what is announced.
+        var b = new NamedButton
         {
             Content = content,
             Height = 36,

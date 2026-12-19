@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using FridayTray.Core;
 
 namespace FridayTray;
 
@@ -22,6 +23,28 @@ internal readonly record struct CtlResult(bool Ok, string Output, int ExitCode)
 /// <summary>Runs friday-ctl and collects everything it prints.</summary>
 internal static class Ctl
 {
+    /// <summary>
+    /// Private mode was just turned on by a toggle that writes <c>friday.env</c> itself: riff's stream
+    /// from the network stops too. Fire and forget with a short timeout; it never holds up the toggle.
+    /// </summary>
+    public static void KeepRiffLocal(Install install, bool turningOn)
+    {
+        if (PrivateMode.KeepRiffLocalArgs(turningOn) is not { } args)
+            return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await RunAsync(install, args, TimeSpan.FromSeconds(8));
+            }
+            catch
+            {
+                // Best effort.
+            }
+        });
+    }
+
+
     /// <param name="onLine">Called with each line friday-ctl prints, as it prints it.</param>
     /// <param name="cancel">Stops friday-ctl (a newer question replaced this one).</param>
     /// <param name="input">Written to friday-ctl's stdin (the question for `goal ... -`).</param>

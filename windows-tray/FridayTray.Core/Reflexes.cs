@@ -21,6 +21,16 @@ public sealed record ReflexList(bool On, bool Stopped, bool Goals, string? Probl
 /// </summary>
 public static class Reflexes
 {
+    /// <summary>The page's opening paragraph: what a reflex is and what works on Windows.</summary>
+    public const string WindowsIntro =
+        "A reflex is a rule you wrote: when something happens (a failing check, a calendar event, a mail that needs you), FRIDAY reacts the way you said, with no model in the middle. " +
+        "On Windows the rules, their switches and the panic switch work; events from mail, calendar and forge are not delivered on this PC yet, so rules waiting for them do not fire. " +
+        "Buttons that turn things down run right here; turning something on opens a console, so it is always you typing it.";
+
+    /// <summary>The Reflexes switch's state line. After the panic switch is off again reflexes stay off until you turn them on.</summary>
+    public static string SwitchState(ReflexList list) =>
+        list.Stopped ? "off since the panic switch (turn them on again with the button)" : list.On ? "on" : "off";
+
     public static readonly string[] ListArgs = ["reflex", "list", "--json"];
     public static readonly string[] EventsArgs = ["reflex", "events"];
     public static readonly string[] PausesArgs = ["reflex", "pauses"];

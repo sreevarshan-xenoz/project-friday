@@ -268,6 +268,8 @@ PanelWindow {
           Accessible.name: Answer.body
           Accessible.description: win.answering ? "FRIDAY's answer" : "FRIDAY's answer, still arriving"
           color: Theme.text
+          // Links in the default dark blue are unreadable on the dark card.
+          linkColor: Theme.signal
           font.family: Theme.sans
           // The answer reads a step larger than the question above it.
           font.pixelSize: Theme.fontM + 2
@@ -367,7 +369,9 @@ PanelWindow {
       Label {
         Layout.fillWidth: true
         visible: win.answering
-        text: card.followUpOpen ? "Enter asks · Esc closes" : "Esc closes"
+        // The pill never takes the keyboard from your app by itself (see keyboardFocus
+        // above), so Esc reaches it only after a click; the follow-up field has it already.
+        text: card.followUpOpen ? "Enter asks · Esc closes" : "Click, then Esc closes"
         color: Theme.faint
         font.pixelSize: Theme.fontS
       }

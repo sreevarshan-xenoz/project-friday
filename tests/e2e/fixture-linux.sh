@@ -496,6 +496,165 @@ stale_changed dialog "private, a dialog opened"
 stale_daemon privateask FRIDAY_PRIVATE=1 FRIDAY_AUTONOMY=ask-all
 stale_asks dialog "" "The window changed since I planned this, so I stopped before clicking." private
 
+# ---------------------------------------------------------------- the exact-label fast path
+# "click Export as PDF" names one enabled control of the window in front: FRIDAY presses it itself, with
+# no model asked at all (not the investigation, not the loop, not the answer). The real daemon, the real
+# AT-SPI engine, the same fake model as above, whose log counts every request.
+echo "the exact-label fast path: a short click command with no model"
+FAST_MS=""
+fast_ask() { # <ask> [friday-ctl goal options...]: sets rc, out, said, reqs (model requests), prompts, ms
+  local ask=$1 before t0 t1; shift
+  [[ -n "${KEEP_WINDOW:-}" ]] || fresh_fixture
+  before=$(wc -l <"$SLOG")
+  rc=0; t0=$(date +%s%N)
+  "${senv[@]}" timeout 90 "$BIN/friday-ctl" goal --wait --json "$@" "$ask" >"$W/ask.out" 2>&1 || rc=$?
+  t1=$(date +%s%N); ms=$(( (t1 - t0) / 1000000 ))
+  out=$(tail -n 1 "$W/ask.out")
+  reqs=$(( $(wc -l <"$SLOG") - before ))
+  prompts=$(tail -n +"$((before + 1))" "$SLOG")
+  sleep 0.3   # a click is an idle callback in GTK: let it land before counting
+  said="$(jget result <<<"$out") $(jget error <<<"$out") $(jget needs_confirmation <<<"$out")"
+}
+quiet_class() { FIXTURE_NO_LOG=1 hyprctl -j activewindow | "$PY" -I -c 'import json,sys;print(json.load(sys.stdin).get("class",""))'; }
+clicked() { grep -c "^click $1\$" "$LOG" || true; }
+no_clicks() { [[ -z "$(grep '^click ' "$LOG" || true)" ]]; }
+
+stale_daemon fast
+echo "(1) click Export as PDF: pressed, no model, one plain sentence"
+fast_ask "click Export as PDF"
+if [[ $rc == 0 && $reqs == 0 && $(clicked export) == 1 && "$(jget result <<<"$out")" == "Clicked Export as PDF." ]]; then
+  pass "the click on Export as PDF arrived in the fixture's log; the fake model saw $reqs requests; the answer is 'Clicked Export as PDF.' (${ms} ms end to end, with the process start)"
+  FAST_MS=$ms
+  echo "  daemon log: $(grep 'exact-label fast path' "$W/daemon-fast.log" | tail -n 1 | sed 's/^.*exact-label fast path: //')"
+else fail "click Export as PDF: rc=$rc reqs=$reqs clicks=$(clicked export) out=${out:0:240} first request: ${prompts:0:300}"; fi
+fast_ask "press the Save button please"
+if [[ $rc == 0 && $reqs == 0 && $(clicked save) == 1 ]]; then pass "'press the Save button please' pressed Save with no model request"
+else fail "press Save: rc=$rc reqs=$reqs clicks=$(clicked save) out=${out:0:240}"; fi
+# A GTK 4 check box has no press action on the accessibility bus (the adapter says so in words and the
+# model is asked); the GTK 3 twin's does, so the toggle is run there.
+fast_ask "toggle Dark mode"
+last=$(grep '"verb":"ui_click"' "$AUDIT" 2>/dev/null | tail -n 1 | head -c 200)
+if [[ $(clicked dark-mode) == 0 && $rc == 0 && $reqs -gt 0 && "$prompts" == *"You control the person"* ]]; then
+  gap "toggle Dark mode on the GTK 4 check box is not pressed by the adapter (the model was asked, $reqs requests); last ui_click log line: $last"
+  # No safe way to press it exists, so the failure must say so plainly (the model sees it and passes it on).
+  [[ "$prompts" == *"I can't press this kind of box from here; click it yourself"* ]] \
+    && pass "the failed click says so in words: click it yourself" \
+    || fail "the GTK 4 check box failure does not say 'click it yourself': ${prompts:0:300}"
+elif [[ $(clicked dark-mode) != 0 ]]; then pass "the GTK 4 check box was toggled after all"
+else fail "toggle Dark mode (GTK 4): rc=$rc reqs=$reqs out=${out:0:160}"; fi
+kill_mine $FIXTURE; wait $FIXTURE 2>/dev/null || true
+: >"$LOG"
+env FIXTURE_LOG="$LOG" GDK_BACKEND=wayland GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0 \
+  "$PY" tests/fixtures/friday-fixture-gtk/friday_fixture_gtk3.py >"$W/fixture3.out" 2>&1 &
+FIXTURE3=$!
+for _ in $(seq 100); do
+  [[ $(quiet_class) == org.example.FridayFixture3 ]] && break
+  kill -0 "$FIXTURE3" 2>/dev/null || { echo "the GTK 3 fixture died:"; cat "$W/fixture3.out"; exit 1; }
+  sleep 0.2
+done
+KEEP_WINDOW=1
+fast_ask "toggle Dark mode"
+KEEP_WINDOW=""
+if [[ $rc == 0 && $reqs == 0 && $(clicked dark-mode) == 1 && "$(jget result <<<"$out")" == "Toggled Dark mode." ]]; then pass "'toggle Dark mode' toggled the GTK 3 check box through AT-SPI, no model request"
+else fail "toggle Dark mode (GTK 3): rc=$rc reqs=$reqs clicks=$(clicked dark-mode) out=${out:0:240}"; fi
+kill_mine $FIXTURE3; FIXTURE3=""
+
+echo "(2) a label that is not there, twice there, greyed out or a secret goes to the model, and nothing is guessed"
+fast_ask "click Apply"
+if [[ $rc == 0 && $reqs -gt 0 && "$prompts" == *"You control the person"* ]] && no_clicks; then
+  pass "Apply is in the window twice: the model was asked ($reqs requests) and nothing was clicked"
+else fail "ambiguous Apply: rc=$rc reqs=$reqs clicks=$(grep -c '^click ' "$LOG" || true) out=${out:0:200}"; fi
+# Every "went to the model" case: the daemon succeeded (exit 0), the fake model was asked (more than 0
+# requests) and one of them was the desktop loop's, and nothing was clicked.
+to_model() { [[ $rc == 0 && $reqs -gt 0 && "$prompts" == *"You control the person"* ]] && no_clicks; }
+fast_ask "click Print"
+to_model && pass "a label that is not there (Print): the model was asked, nothing clicked" || fail "click Print: rc=$rc reqs=$reqs out=${out:0:160}"
+fast_ask "click Disabled action"
+to_model && pass "the disabled button is never matched: the model was asked, nothing clicked" || fail "click Disabled action: rc=$rc reqs=$reqs clicks=$(grep -c '^click ' "$LOG" || true)"
+# The password entry is dropped by the AT-SPI source itself, so this does not reach the fast path's own
+# secret filter; the next case does (a plain button named like a card field, which the source does list).
+fast_ask "click Master passphrase"
+to_model && pass "the password entry is never matched: the model was asked, nothing clicked" || fail "click Master passphrase: rc=$rc reqs=$reqs"
+fast_ask "click Credit card number"
+to_model && pass "a listed button with a card field's name is never matched (the fast path's own secret filter): the model was asked, nothing clicked" \
+  || fail "click Credit card number: rc=$rc reqs=$reqs clicks=$(clicked card) out=${out:0:160}"
+fast_ask "click Save and then close the window"
+to_model && pass "a compound ask goes to the model ($reqs requests); Save was not clicked by itself" || fail "compound ask: rc=$rc reqs=$reqs clicks=$(grep -c '^click ' "$LOG" || true)"
+fast_ask "what does the Save button do"
+[[ $rc == 0 && $reqs -gt 0 && "$prompts" != *"You control the person"* ]] && no_clicks \
+  && pass "a question is not a command: the model answered it ($reqs requests), no desktop step, nothing clicked" || fail "question: rc=$rc reqs=$reqs"
+
+echo "(3) the window in front is the one that counts"
+fresh_fixture
+fixture_click "Show dialog"
+for _ in $(seq 50); do [[ $(quiet_title) == "FRIDAY Fixture dialog" ]] && break; sleep 0.1; done
+before=$(wc -l <"$SLOG"); n_before=$(clicked save)
+rc=0; "${senv[@]}" timeout 90 "$BIN/friday-ctl" goal --wait --json "click Save" >"$W/ask.out" 2>&1 || rc=$?
+reqs=$(( $(wc -l <"$SLOG") - before )); sleep 0.3
+prompts=$(tail -n +"$((before + 1))" "$SLOG")
+[[ $rc == 0 && $reqs -gt 0 && "$prompts" == *"You control the person"* && $(clicked save) == "$n_before" ]] \
+  && pass "with the dialog in front, Save (in the window behind) is not matched: the model was asked, Save was not clicked" \
+  || fail "dialog in front: rc=$rc reqs=$reqs save clicks $n_before -> $(clicked save)"
+# (A main window of 150 or more controls with a dialog hidden past the source's cap is covered by the unit tests in
+# desktop_tool.rs and label_fast_path.rs: the GTK fixture has a few dozen controls.)
+
+echo "(4) a label that means send asks first, with the exact click; a yes runs that click"
+fast_ask "click Send"
+KEEP_WINDOW=1   # the yes is for this window: the click names it
+card=$(jget needs_confirmation.action <<<"$out")
+if [[ $rc == 3 && "$card" == "desktop ui_click "*'"label":"Send"'* && $reqs == 0 && $(clicked send) == 0 ]]; then
+  pass "Send asked first (exit 3): $card; no model request, not clicked"
+else fail "click Send: rc=$rc reqs=$reqs clicks=$(clicked send) out=${out:0:300}"; fi
+if [[ -n "$card" ]]; then
+  fast_ask "click Send" --confirm "$card"
+  [[ $rc == 0 && $(clicked send) == 1 ]] && pass "after the yes, exactly that click ran" || fail "confirmed Send: rc=$rc clicks=$(clicked send) out=${out:0:240}"
+fi
+KEEP_WINDOW=""
+
+echo "(5) the switch off (friday feature exact-label-fast-path off): today's behaviour, the model is asked"
+"${featenv[@]}" bash "${FRIDAY_CLI[@]}" feature exact-label-fast-path off >/dev/null 2>&1 || true
+grep -qx exact-label-fast-path "$W/config/friday/features-off" 2>/dev/null && pass "the CLI wrote the switch off" || fail "friday feature exact-label-fast-path off did not write features-off"
+fast_ask "click Export as PDF"
+[[ $rc == 0 && $reqs -gt 0 && "$prompts" == *"You control the person"* && $(clicked export) == 0 ]] \
+  && pass "with the switch off the model was asked ($reqs requests) and nothing was clicked by a shortcut" \
+  || fail "switch off: reqs=$reqs clicks=$(clicked export) out=${out:0:200}"
+"${featenv[@]}" bash "${FRIDAY_CLI[@]}" feature exact-label-fast-path on >/dev/null 2>&1 || true
+grep -qx exact-label-fast-path "$W/config/friday/features-off" 2>/dev/null && fail "the switch did not come back on" || pass "the CLI switched it on again"
+
+echo "(6) ask-all: the task asks once, then the hit runs with no model"
+stale_daemon fastaskall FRIDAY_AUTONOMY=ask-all
+FTASK="desktop task click Export as PDF"
+fast_ask "click Export as PDF"
+if [[ $rc == 3 && "$said" == *"$FTASK"* && $reqs == 0 && $(clicked export) == 0 ]]; then pass "ask-all asked first (exit 3), no model request, not clicked"
+else fail "ask-all round 1: rc=$rc reqs=$reqs clicks=$(clicked export) said=${said:0:240}"; fi
+fast_ask "click Export as PDF" --confirm "$FTASK"
+if [[ $rc == 0 && $reqs == 0 && $(clicked export) == 1 ]]; then pass "after the yes the click arrived, still no model request"
+else fail "ask-all round 2: rc=$rc reqs=$reqs clicks=$(clicked export) out=${out:0:240}"; fi
+
+echo "(7) private mode with no model reachable at all: it still works"
+stale_daemon fastoffline FRIDAY_PRIVATE=1 LLAMACPP_BASE_URL=http://127.0.0.1:9/v1
+fast_ask "click Export as PDF"
+if [[ $rc == 0 && $(clicked export) == 1 && "$(jget result <<<"$out")" == "Clicked Export as PDF." ]]; then
+  pass "private mode, the model's address closed: the click arrived and the answer is 'Clicked Export as PDF.' (${ms} ms)"
+else fail "private offline: rc=$rc clicks=$(clicked export) out=${out:0:240}"; fi
+echo "(8) the default engine (agent-desktop lists this app as its program, python, not as the toolkit's friday-fixture)"
+AD=""; [[ -x /usr/lib/friday/agent-desktop ]] && AD=/usr/lib/friday/agent-desktop || AD=$(command -v agent-desktop || true)
+if [[ -z "$AD" ]]; then echo "  (skipped: no agent-desktop binary here)"
+else
+  # FRIDAY_UI_ENGINE empty: no choice made, so the default engine (agent-desktop, as installed) is used.
+  stale_daemon fastad FRIDAY_UI_ENGINE= FRIDAY_AGENT_DESKTOP="$AD"
+  grep -q "engine: AgentDesktop" "$W/daemon-fastad.log" && pass "the daemon runs on agent-desktop" || fail "the default engine is not agent-desktop: $(grep 'inside-app control engine' "$W/daemon-fastad.log" | tail -n 1)"
+  fast_ask "click Export as PDF"
+  if [[ $rc == 0 && $reqs == 0 && $(clicked export) == 1 && "$(jget result <<<"$out")" == "Clicked Export as PDF." ]]; then
+    pass "agent-desktop pressed Export as PDF with no model request (the app is named as that engine lists it)"
+  else fail "default engine: click Export as PDF: rc=$rc reqs=$reqs clicks=$(clicked export) out=${out:0:240}"; fi
+  if grep -q "APP_NOT_FOUND" "$W/daemon-fastad.log" "$W/ask.out" 2>/dev/null; then fail "the engine did not know the app's name (APP_NOT_FOUND)"; fi
+fi
+[[ -n "$FAST_MS" ]] && echo "  fast path latency: the whole ask, friday-ctl start to answer, ${FAST_MS} ms (the match itself is measured by cargo test -p friday-mobile label_fast_path)"
+for d in fast fastaskall fastoffline fastad; do
+  if grep -q "panicked" "$W/daemon-$d.log" 2>/dev/null; then fail "the $d daemon panicked:"; grep -A1 panicked "$W/daemon-$d.log" | head -4; fi
+done
+
 if grep -q "panicked" "$W/daemon.log"; then fail "daemon panicked:"; grep -A1 panicked "$W/daemon.log" | head -4
 else pass "no panics"; fi
 hermetic_check || fails=$((fails + 1))

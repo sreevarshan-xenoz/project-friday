@@ -290,7 +290,7 @@ impl SkillEngineWiring {
             .unwrap_or_default();
 
         tracing::info!(
-            goal = %goal,
+            goal_chars = goal.chars().count(),
             chosen = ?chosen,
             ranked = ?candidates,
             skipped_disabled = ?skipped,

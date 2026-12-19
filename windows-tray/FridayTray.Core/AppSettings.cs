@@ -276,8 +276,9 @@ public static class AppSettings
         ("voice-preview", "With \"Show what was heard first\" on (Voice page), what you said opens in the ask box to edit or drop"),
         ("point-ask", "A click instead of a drag in the area picker asks about that one control; only it and its neighbours go, as text"),
         ("find-launch", "When FRIDAY opens an app or switches to a window for you, it searches one ranked list of installed apps and open windows and opens exactly one row of it, instead of guessing a program name; nothing that removes, shuts down, locks, installs or runs as administrator is ever in the list, and private mode shows no window titles"),
+        ("exact-label-fast-path", "A short click command (click Export as PDF, press Save, toggle Dark mode, select Settings) whose label matches exactly one enabled control in the window in front is done on this computer with no AI model, so it works offline and in private mode; two matches, none, or anything longer goes to the model as before; a label that means send, pay, delete, install, share or the like still asks first"),
         ("show-me", "friday where <what>: FRIDAY rings that control in the window in front; only control names and what they sit in are read (never values, text fields, passwords or private windows), and the model is asked only when the words don't settle it"),
-        ("riff-control", "FRIDAY controls riff, your music player, over its own local pipe (friday-ctl riff play <what>, pause, next, volume, now; or just ask: play something calm, pause the music, what's playing); it only acts when you ask and riff is running; private mode and friday panic refuse searching or playing online music (pause, next and local files still work); off: FRIDAY leaves riff alone and the media keys go to whichever app is playing"),
+        ("riff-control", "FRIDAY controls riff, your music player, over its own local pipe (friday-ctl riff play <what>, pause, next, volume, now; or just ask: play something calm, pause the music, what's playing); it only acts when you ask and riff is running; private mode and friday panic keep riff on your own files: they refuse searching or playing online music and stop an online stream (pause, volume and your own files still work; next, previous and resume only for your own files); off: FRIDAY leaves riff alone and the media keys go to whichever app is playing"),
         ("ledger", "friday ledger lists what FRIDAY did without asking at autonomy act, and the morning brief says how many"),
         ("missions", "friday mission <goal> --until 7d: a goal FRIDAY keeps working on for days, looking every few hours, doing only what can be undone and keeping notes"),
         ("guard", "friday guard <command> --every 10m: when your own check (a build, a test) starts failing FRIDAY says so once and starts on it, doing only what can be undone; the command is yours, typed by you, and FRIDAY's models cannot add one"),
@@ -354,6 +355,15 @@ public static class AppSettings
     /// <summary>On when FRIDAY_PRIVATE is "1" or "true" (local models only).</summary>
     public static bool PrivateModeOn(IReadOnlyDictionary<string, string> env) =>
         env.TryGetValue(Private, out var v) && (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>friday.env with private mode on (FRIDAY_PRIVATE=1) or off (the line removed); what `friday-ctl private on|off` writes too.</summary>
+    public static string WithPrivate(string existing, bool on)
+    {
+        // A hand-written `export FRIDAY_PRIVATE=true` goes too, or "off" would not be off.
+        var kept = string.Join('\n', existing.Split('\n').Where(l =>
+            !(l.Trim().StartsWith("export ", StringComparison.Ordinal) && l.Trim()[7..].Split('=', 2)[0].Trim() == Private)));
+        return EnvFile.WithSetting(kept, Private, on ? "1" : null);
+    }
 
     public static bool ExtensionAutoinstallOn(IReadOnlyDictionary<string, string> env) =>
         FeatureOn(env, "extension-autoinstall");
