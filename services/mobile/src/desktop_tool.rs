@@ -31,6 +31,23 @@ pub const MAX_STEPS: usize = 8;
 const MODEL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
 const RESULT_CHARS: usize = 1500;
 
+/// Whether a window's app name is one of FRIDAY's own (the tray's ask box and settings, the
+/// daemon, the Linux shell). Exact names, not a prefix: a third-party app called
+/// "FridayFixture" or "Friday Planner" is not FRIDAY.
+pub(crate) fn is_friday_own_app(app: &str) -> bool {
+    let app = app.trim().to_lowercase();
+    let app = app.strip_suffix(".exe").unwrap_or(&app);
+    matches!(
+        app,
+        "friday"
+            | "friday-tray"
+            | "friday-daemon"
+            | "friday-settings"
+            | "friday-shell"
+            | "quickshell"
+    )
+}
+
 /// The capability the planner routes desktop goals to.
 pub const CAPABILITY: &str = "desktop.control";
 
@@ -504,7 +521,7 @@ impl DesktopControlTool {
             read.as_millis(),
             (started.elapsed() - read).as_micros(),
             snapshot.controls.len(),
-            snapshot.app.to_lowercase().starts_with("friday"),
+            is_friday_own_app(&snapshot.app),
             outcome
         );
         let crate::label_fast_path::Decision::Hit(hit) = decision else {
@@ -1602,6 +1619,29 @@ impl Tool for DesktopControlTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_windows_are_exact_names_not_a_friday_prefix() {
+        for own in [
+            "friday-tray",
+            "FRIDAY-TRAY.EXE",
+            "friday-daemon",
+            "friday-settings",
+            "friday",
+        ] {
+            assert!(is_friday_own_app(own), "{own}");
+        }
+        for other in [
+            "FridayFixture",
+            "fridayfixture",
+            "friday-fixture-gtk",
+            "Friday Planner",
+            "notepad",
+            "",
+        ] {
+            assert!(!is_friday_own_app(other), "{other}");
+        }
+    }
 
     #[test]
     fn a_moved_window_can_be_put_back() {
