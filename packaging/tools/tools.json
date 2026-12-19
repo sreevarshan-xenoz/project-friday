@@ -49,5 +49,18 @@
       ],
       "expect": "\"models\""
     }
+  },
+  "riff": {
+    "repo": "sreevarshan-xenoz/riff",
+    "version": null,
+    "license": "GPL-3.0-only AND AGPL-3.0-only",
+    "about": "riff, a music player the FRIDAY OS installer adds (friday riff install); UNRELEASED: version and sha256 are null until riff's first signed release is pinned, and friday riff install refuses until then",
+    "assets": {
+      "linux-x86_64": {
+        "name": "riff-portable-{version}-linux-x86_64.tar.gz",
+        "sha256": null
+      }
+    },
+    "smoke": false
   }
 }
