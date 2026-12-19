@@ -120,6 +120,8 @@ STEPS = [
             (2, DOWN + ENTER),  # PDFs: Zathura
             (3, DOWN * 3 + "x"),  # more apps: Obsidian
             (1, ENTER),
+            (3, DOWN * 2 + "x"),  # music: riff stays ticked, the tray line is turned off
+            (1, ENTER),
             (6, DOWN + "x"),  # AI: Gemini
             (1, DOWN + "x"),  # Groq
             (
@@ -144,6 +146,7 @@ STEPS = [
             (2, ENTER),  # pictures: Loupe
             (2, ENTER),  # PDFs: Papers
             (3, ENTER),  # more apps: none
+            (3, ENTER),  # music: riff, opening in the tray (the defaults)
             (6, ENTER),  # AI: OpenCode Zen (first, default)
             (3, ENTER),  # no key: free models
             (3, ENTER),  # free AI models: default highlighted No
@@ -273,6 +276,8 @@ if MULTI:
             ),
             "the installer got the accessibility choices": "a11y=[2|true|true|false|true]" in text,
             "review shows everyday apps": "Everyday    Thunar · Kitty · Loupe · Zathura" in text,
+            "review shows riff without the tray": "Music       riff " in text
+            and "opens in the tray" not in text,
             "review shows wallpaper engine": (
                 "Wallpaper   Skwd-wall (beta, animated wallpapers)" in text
             ),
@@ -285,6 +290,9 @@ else:
     )
     checks["AI defaults to OpenCode Zen free models"] = "OpenCode Zen free models (no key)" in text
     checks["review shows default browser"] = "Chromium (default)" in text
+    checks["riff is on by default, opening in the tray"] = (
+        "Music       riff, opens in the tray at login" in text
+    )
     checks["review shows default wallpaper engine"] = "Wallpaper   FRIDAY default (swaybg)" in text
     checks["review shows free AI defaults to No"] = "Free AI     named free models only" in text
 if ALONGSIDE:
@@ -319,6 +327,7 @@ browser_spec = (
         ("video", "none"),
         ("pdf", "zathura"),
         ("more", "[obsidian]"),
+        ("riff", "[riff]"),
         ("git", "[Alice Example|alice@example.com|alice-gh]"),
         ("ghbackup", "true"),
     ]
@@ -333,6 +342,7 @@ browser_spec = (
         ("video", "mpv"),
         ("pdf", "papers"),
         ("more", "[]"),
+        ("riff", "[riff riff-tray]"),
         ("git", "[||]"),
         ("ghbackup", "false"),
     ]

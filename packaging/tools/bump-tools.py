@@ -60,6 +60,13 @@ def smoke(tool: dict[str, Any], name: str, path: str, version: str) -> None:
             for sub in os.listdir(d):
                 if os.path.isfile(os.path.join(d, sub, name)):
                     exe = os.path.join(d, sub, name)
+        if tool.get("smoke") is False:
+            # A desktop app with no --version (it would open a window): only
+            # check that the archive holds a Linux program.
+            with open(exe, "rb") as f:
+                if f.read(4) != b"\x7fELF":
+                    raise RuntimeError(f"{name} in the archive is not a Linux program")
+            return
         # The new build runs with nothing secret in reach (CI also runs this
         # in a job with a read-only token and no saved credentials).
         env = {
@@ -85,6 +92,9 @@ def main() -> int:
     tools = json.load(open(MANIFEST))
     moved, rc = [], 0
     for name, tool in tools.items():
+        if tool["version"] is None:  # not released yet: a person sets the first pin
+            summary.append(f"- {name}: no release is pinned yet; a person sets the first pin.")
+            continue
         if os.environ.get("LATEST_TAGS"):  # tests: {"owner/repo": "vX.Y.Z"}
             new = json.load(open(os.environ["LATEST_TAGS"]))[tool["repo"]].lstrip("v")
         else:

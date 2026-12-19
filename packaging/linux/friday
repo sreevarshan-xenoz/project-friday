@@ -123,6 +123,7 @@ Autonomous Agent & Cognitive Loop:
   friday dictations [copy <n>|clear]  The last 20 voice-typed texts, to get one back
   friday llmfit [install|remove|status]  The tool behind friday local-ai fit (pinned, checksum-verified)
   friday obscura [install|remove|status]  A light browser FRIDAY reads web pages with (pinned, checksum-verified)
+  friday riff [install|status|autostart [on|off|status]]  The riff music player from its pinned release (updates itself); autostart opens it in the tray at login
   friday companion [install|start|stop|remove|status] [riko|airi|utsuwa|vtuber]  Optional AI companions (opt-in, off by default; may use online services)
   friday sounds [on|neon|off]      Quiet sounds for listening, an answer done, one that failed (neon: FRIDAY's own set, in FRIDAY Shell too)
   friday activity                  Agent steps waiting for you, runs going now, standing tasks, runs finished lately
@@ -2155,7 +2156,10 @@ friday_doctor() {
   # Music: riff, the person's own player, over its local socket.
   if ! friday_feature_on riff-control; then ok "riff: disabled (friday feature riff-control on)"
   elif friday_riff_up; then ok "riff: running (friday music now)"
-  else ok "riff: not running (FRIDAY uses the media keys of the player playerctl lists until you start it)"; fi
+  else
+    hint=""; [ -x "$(friday_riff_dir)/riff" ] || command -v riff >/dev/null 2>&1 || hint=", and riff is not installed: friday riff install"
+    ok "riff: not running (FRIDAY uses the media keys of the player playerctl lists until you start it${hint})"
+  fi
   # Qt 6 and Chromium apps stay off the accessibility bus unless asked, and then
   # FRIDAY can't read or operate them (GTK, Firefox and Electron need nothing).
   if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}${NIRI_SOCKET:-}" ]; then
@@ -2728,6 +2732,21 @@ friday_agents_offer() {
   [ "$action" = connect ] || return 0
   for n in "${names[@]}"; do cmd+="friday connect $n; echo; "; done
   foot -T "FRIDAY · connect your agents" bash -c "${cmd}read -rsn1 -p 'Press any key to close.'"
+}
+
+# First login: riff was picked in setup but could not be downloaded then
+# (offline, or no release pinned yet). One notification offers it, once the
+# release is pinned; the installer left ~/.config/friday/riff-picked (tray or notray).
+friday_riff_offer() {
+  local picked="${XDG_CONFIG_HOME:-$HOME/.config}/friday/riff-picked"
+  [ -s "$picked" ] || return 0
+  [ -x "$(friday_riff_dir)/riff" ] && { rm -f "$picked"; return 0; }
+  jq -e '.riff.version // empty' "$(friday_tools_json)" >/dev/null 2>&1 || return 0
+  local action
+  action=$(notify-send -a FRIDAY -t 30000 -A install="Install riff" "Install riff, your music player?" \
+    "It could not be downloaded during setup. This installs it now, from its own release." 2>/dev/null || true)
+  [ "$action" = install ] || return 0
+  foot -T "FRIDAY · install riff" bash -c 'friday riff install && { grep -qx tray "$1" && friday riff autostart on; rm -f "$1"; }; read -rsn1 -p "Press any key to close."' _ "$picked"
 }
 
 # `friday backup github [setup|now|restore|status|off]`: FRIDAY's backup
@@ -3508,38 +3527,147 @@ friday_cue() { # listening|done|failed|wallpaper
 # a small headless browser for reading pages (switch: obscura-reader).
 friday_tools_json() { echo "${FRIDAY_TOOLS_JSON:-$FRIDAY_SHARE_DIR/tools.json}"; }
 friday_tool_dir() { echo "${XDG_DATA_HOME:-$HOME/.local/share}/friday/$1"; }
+# Downloads a pinned tool's Linux asset into <tmp> and checks it against the
+# pinned sha256 before anything is unpacked (a mismatch deletes it). Sets
+# FRIDAY_TOOL_FILE and FRIDAY_TOOL_VER. Shared by `friday obscura install` and
+# `friday riff install`.
+friday_tool_fetch() { # <name> <tmp>
+  local name="$1" tmp="$2" json ver repo asset sum url got
+  json=$(friday_tools_json)
+  [ -f "$json" ] || { echo "friday: no tools list at $json" >&2; return 1; }
+  ver=$(jq -r --arg n "$name" '.[$n].version // empty' "$json")
+  repo=$(jq -r --arg n "$name" '.[$n].repo // empty' "$json")
+  asset=$(jq -r --arg n "$name" '.[$n].assets["linux-x86_64"].name // empty' "$json")
+  asset=${asset//\{version\}/$ver}
+  sum=$(jq -r --arg n "$name" '.[$n].assets["linux-x86_64"].sha256 // empty' "$json")
+  if [ -z "$ver" ] && [ -n "$repo" ]; then
+    echo "friday: $name has no release pinned yet (it is not released), so there is nothing to install" >&2; return 1
+  fi
+  [ -n "$ver" ] && [ -n "$asset" ] && [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "friday: $name isn't in the tools list" >&2; return 1; }
+  [ "$(uname -m)" = x86_64 ] || { echo "friday: $name is only offered for x86_64 here" >&2; return 1; }
+  url="https://github.com/$repo/releases/download/v$ver/$asset"
+  echo "Downloading $name $ver ($asset)..."
+  # A bar when someone is watching, nothing otherwise.
+  local quiet=-sS; [ -t 2 ] && quiet=--progress-bar
+  if ! curl -fL "$quiet" --proto '=https' --retry 2 -o "$tmp/$asset" "$url"; then friday_egress_note "$name" "$url" 0 "setup command" error; echo "friday: couldn't download $url" >&2; return 1; fi
+  friday_egress_note "$name" "$url" "$(stat -c %s "$tmp/$asset" 2>/dev/null || echo 0)" "setup command"
+  got=$(sha256sum "$tmp/$asset" | cut -d' ' -f1)
+  if [ "$got" != "$sum" ]; then rm -f "$tmp/$asset"; echo "friday: $name's download doesn't match its pinned checksum; not installed" >&2; return 1; fi
+  FRIDAY_TOOL_FILE="$tmp/$asset"; FRIDAY_TOOL_VER="$ver"
+}
 friday_tool() { # <name> [install|remove|status]
-  local name="$1" dir json ver repo asset sum url tmp got
-  dir=$(friday_tool_dir "$name"); json=$(friday_tools_json)
+  local name="$1" dir tmp
+  dir=$(friday_tool_dir "$name")
   case "${2:-status}" in
     status)
       if [ -x "$dir/$name" ]; then echo "$name: installed ($("$dir/$name" --version 2>/dev/null | sed -n 1p)), in $dir"
       else echo "$name: not installed (friday $name install)"; fi ;;
     remove) rm -rf "$dir"; echo "$name: removed." ;;
     install)
-      [ -f "$json" ] || { echo "friday: no tools list at $json" >&2; return 1; }
-      ver=$(jq -r --arg n "$name" '.[$n].version // empty' "$json")
-      repo=$(jq -r --arg n "$name" '.[$n].repo // empty' "$json")
-      asset=$(jq -r --arg n "$name" '.[$n].assets["linux-x86_64"].name // empty' "$json")
-      asset=${asset//\{version\}/$ver}
-      sum=$(jq -r --arg n "$name" '.[$n].assets["linux-x86_64"].sha256 // empty' "$json")
-      [ -n "$ver" ] && [ -n "$asset" ] && [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "friday: $name isn't in the tools list" >&2; return 1; }
-      [ "$(uname -m)" = x86_64 ] || { echo "friday: $name is only offered for x86_64 here" >&2; return 1; }
-      url="https://github.com/$repo/releases/download/v$ver/$asset"
       tmp=$(mktemp -d) || return 1
-      echo "Downloading $name $ver ($asset)..."
-      if ! curl -fsSL --proto '=https' --retry 2 -o "$tmp/$asset" "$url"; then friday_egress_note "$name" "$url" 0 "setup command" error; rm -rf "$tmp"; echo "friday: couldn't download $url" >&2; return 1; fi
-      friday_egress_note "$name" "$url" "$(stat -c %s "$tmp/$asset" 2>/dev/null || echo 0)" "setup command"
-      got=$(sha256sum "$tmp/$asset" | cut -d' ' -f1)
-      if [ "$got" != "$sum" ]; then rm -rf "$tmp"; echo "friday: $name's download doesn't match its pinned checksum; not installed" >&2; return 1; fi
-      mkdir -p "$tmp/x" && tar -xzf "$tmp/$asset" -C "$tmp/x" || { rm -rf "$tmp"; echo "friday: couldn't unpack $asset" >&2; return 1; }
+      friday_tool_fetch "$name" "$tmp" || { rm -rf "$tmp"; return 1; }
+      local asset="$FRIDAY_TOOL_FILE" ver="$FRIDAY_TOOL_VER"
+      mkdir -p "$tmp/x" && tar -xzf "$asset" -C "$tmp/x" || { rm -rf "$tmp"; echo "friday: couldn't unpack ${asset##*/}" >&2; return 1; }
       # The program at the top of the archive or in its one folder.
       local top="$tmp/x"
       [ -x "$top/$name" ] || top=$(find "$tmp/x" -mindepth 2 -maxdepth 2 -type f -name "$name" -perm -u+x -printf '%h\n' 2>/dev/null | head -1)
-      [ -n "$top" ] && [ -x "$top/$name" ] || { rm -rf "$tmp"; echo "friday: $asset has no $name in it" >&2; return 1; }
+      [ -n "$top" ] && [ -x "$top/$name" ] || { rm -rf "$tmp"; echo "friday: ${asset##*/} has no $name in it" >&2; return 1; }
       rm -rf "$dir"; mkdir -p "$(dirname "$dir")" && mv "$top" "$dir"; rm -rf "$tmp"
       echo "$name $ver installed in $dir (checksum verified)." ;;
     *) echo "Usage: friday $name [install|remove|status]" >&2; return 2 ;;
+  esac
+}
+# riff, a music player (a separate app): `friday riff install|status|autostart`.
+# `install` unpacks riff's pinned portable build (tools.json, checked against its
+# sha256 first) into ~/.local/opt/riff: a folder the user owns, so riff can
+# replace itself there when its own signed updater runs. It needs no root and
+# never starts riff. The only thing that ever starts it is the desktop session's
+# autostart entry (`autostart on`, switch: riff-autostart), which opens it in the
+# tray; riff's own setting for that lives in its data/app.ron.
+friday_riff_dir() { echo "$HOME/.local/opt/riff"; }
+friday_riff_entry() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/dev.riff.Riff.desktop"; }
+friday_riff_autostart_on() { grep -qs -- '--autostart' "$(friday_riff_entry)"; }
+# One key of riff's settings file (an eframe RON map of strings). Only called
+# while riff is not running: it writes that file again when it closes.
+friday_riff_setting() { # <key> <value>
+  local f; f="$(friday_riff_dir)/data/app.ron"
+  if [ ! -s "$f" ]; then
+    mkdir -p "${f%/*}" && printf '{\n    "%s": "%s",\n}\n' "$1" "$2" >"$f"
+  elif grep -q "^[[:space:]]*\"$1\":" "$f"; then
+    sed -i "s|^\\([[:space:]]*\"$1\":[[:space:]]*\\)\"[^\"]*\"|\\1\"$2\"|" "$f"
+  elif [ "$(head -c1 "$f")" = "{" ]; then
+    sed -i "0,/^{/s||{\\n    \"$1\": \"$2\",|" "$f"
+  else
+    return 1
+  fi
+}
+friday_riff_autostart() { # [on|off|status]
+  local dir entry; dir=$(friday_riff_dir); entry=$(friday_riff_entry)
+  case "${1:-status}" in
+    status) if friday_riff_autostart_on; then echo "riff autostart: on (riff opens in the tray when you log in)"; else echo "riff autostart: off"; fi ;;
+    on)
+      [ -x "$dir/riff" ] || { echo "friday: riff isn't installed (friday riff install)" >&2; return 1; }
+      # The entry is a desktop file: refuse a path it cannot quote.
+      case "$dir" in *[\"\`\$\\%]*) echo "friday: $dir has a character a desktop entry can't hold" >&2; return 1 ;; esac
+      mkdir -p "${entry%/*}"
+      printf '[Desktop Entry]\nType=Application\nName=Riff\nIcon=dev.riff.Riff\nExec="%s/riff" --autostart\nTerminal=false\nX-GNOME-Autostart-enabled=true\n' "$dir" >"$entry.part" && mv -f "$entry.part" "$entry"
+      if friday_riff_up; then
+        echo "riff autostart: on. riff is running now, so its own setting is unchanged: Settings, General, Open when you sign in, then In the tray."
+      else
+        friday_riff_setting autostart tray && friday_riff_setting close_to_tray 1 || true
+        echo "riff autostart: on (riff opens in the tray when you log in)"
+      fi ;;
+    off)
+      rm -f "$entry"
+      if friday_riff_up; then
+        echo "riff autostart: off. riff is running now: it writes the entry again the next time it opens, until you set Settings, General, Open when you sign in to Off in riff."
+      else
+        [ ! -s "$dir/data/app.ron" ] || friday_riff_setting autostart off || true
+        echo "riff autostart: off"
+      fi ;;
+    *) echo "Usage: friday riff autostart [on|off|status]" >&2; return 2 ;;
+  esac
+}
+friday_riff() { # install|status|autostart [on|off|status]
+  local dir opt tmp top bin data entry icon app_dir
+  dir=$(friday_riff_dir); opt=${dir%/*}; bin="$HOME/.local/bin"; data="${XDG_DATA_HOME:-$HOME/.local/share}"
+  case "${1:-status}" in
+    status)
+      if [ -x "$dir/riff" ]; then
+        echo "riff: installed in $dir (it updates itself); $(friday_riff_autostart status)"
+      else echo "riff: not installed (friday riff install)"; fi ;;
+    autostart) shift; friday_riff_autostart "$@" ;;
+    install)
+      if [ -x "$dir/riff" ]; then echo "riff is already installed in $dir; it updates itself (to start again: rm -rf it, then friday riff install)."; return 0; fi
+      mkdir -p "$opt" && tmp=$(mktemp -d "$opt/.riff-download.XXXXXX") || return 1
+      friday_tool_fetch riff "$tmp" || { rm -rf "$tmp"; return 1; }
+      mkdir -p "$tmp/x" && tar -xzf "$FRIDAY_TOOL_FILE" --no-same-owner -C "$tmp/x" || { rm -rf "$tmp"; echo "friday: couldn't unpack riff's download" >&2; return 1; }
+      # The portable build: one folder with riff and the portable.txt marker
+      # that tells riff to keep its data beside itself and to update in place.
+      top=$(find "$tmp/x" -mindepth 2 -maxdepth 2 -type f -name riff -perm -u+x -printf '%h\n' 2>/dev/null | head -1)
+      [ -n "$top" ] && [ -f "$top/portable.txt" ] || { rm -rf "$tmp"; echo "friday: riff's download is not its portable build; not installed" >&2; return 1; }
+      if [ -e "$dir" ]; then cp -a "$top"/. "$dir"/ && rm -rf "$top"; else mv "$top" "$dir"; fi || { rm -rf "$tmp"; echo "friday: couldn't put riff in $dir" >&2; return 1; }
+      # A launcher on the PATH, unless something else already has that name.
+      mkdir -p "$bin"
+      if [ ! -e "$bin/riff" ] || [ "$(readlink "$bin/riff" 2>/dev/null)" = "$dir/riff" ]; then ln -sf "$dir/riff" "$bin/riff"
+      else echo "Left your own $bin/riff alone."; fi
+      # The menu entry and icon (the tarball's own when it has them).
+      app_dir="$data/applications"; icon=Icon=multimedia-audio-player
+      mkdir -p "$app_dir"
+      if [ -f "$dir/dev.riff.Riff.png" ]; then
+        mkdir -p "$data/icons/hicolor/256x256/apps" && cp "$dir/dev.riff.Riff.png" "$data/icons/hicolor/256x256/apps/dev.riff.Riff.png" && icon=Icon=dev.riff.Riff
+      fi
+      if [ -f "$dir/dev.riff.Riff.desktop" ]; then sed "s|^Exec=riff|Exec=$dir/riff|" "$dir/dev.riff.Riff.desktop" >"$app_dir/dev.riff.Riff.desktop"
+      else
+        printf '[Desktop Entry]\nType=Application\nName=Riff\nGenericName=Music Player\nComment=Music player\nExec="%s/riff" %%u\n%s\nTerminal=false\nCategories=AudioVideo;Audio;Player;\nStartupWMClass=dev.riff.Riff\nMimeType=x-scheme-handler/riff;\n' "$dir" "$icon" >"$app_dir/dev.riff.Riff.desktop"
+      fi
+      rm -rf "$tmp"
+      echo "riff $FRIDAY_TOOL_VER installed in $dir (checksum verified). It updates itself, and FRIDAY never starts it."
+      # What it needs from the system (it is not run to find out).
+      if command -v pacman >/dev/null 2>&1 && ! pacman -Qq gtk3 webkit2gtk-4.1 gst-plugins-good libayatana-appindicator libxkbcommon-x11 alsa-lib >/dev/null 2>&1; then
+        echo "riff needs these packages: sudo pacman -S --needed gtk3 webkit2gtk-4.1 gst-plugins-good libayatana-appindicator libxkbcommon-x11 alsa-lib"
+      fi ;;
+    *) echo "Usage: friday riff [install|status|autostart [on|off|status]]" >&2; return 2 ;;
   esac
 }
 # Optional AI companions (riko, airi, utsuwa; plus a docs link for vtuber),
@@ -6420,6 +6548,11 @@ friday_welcome() {
   local stamp="${XDG_STATE_HOME:-$HOME/.local/state}/friday/welcomed"
   local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env"
   if [ "${1:-}" != "--force" ] && [ -e "$stamp" ]; then
+    # Riff picked in setup but not downloaded yet (offline, or no release pinned then):
+    # offer it on a later login too, once; the offer stays quiet until there is a release.
+    if [ -s "${XDG_CONFIG_HOME:-$HOME/.config}/friday/riff-picked" ]; then
+      ( sleep "${FRIDAY_WELCOME_DELAY:-6}"; friday_riff_offer ) &
+    fi
     # Welcomed before: after an update, say once what changed.
     local v; v=$(friday_whats_new_version)
     friday_feature_on whats-new && [ -n "$v" ] && [ "$v" != "$(cat "$(friday_whats_new_seen)" 2>/dev/null)" ] || return 0
@@ -6433,6 +6566,7 @@ friday_welcome() {
   # The AI coding agents picked in setup: offer to connect them (in the
   # background, beside the tour).
   friday_agents_offer &
+  friday_riff_offer &
   friday_github_backup_offer &
   local name action
   name=$(getent passwd "${USER:-$(id -un)}" | cut -d: -f5 | cut -d, -f1 || true); name="${name:-${USER:-friend}}"
@@ -8518,6 +8652,7 @@ hotkey-recovery|friday doctor says which FRIDAY ask key is missing and friday bi
 key-check|friday doctor says when another bind has one of FRIDAY's keys
 instant-answers|Arithmetic and unit conversions, the time and date, media keys (play, pause, next) and screen brightness worked out here at once
 riff-control|FRIDAY controls riff, your music player, over its own local socket (friday music play <what>, pause, next, volume, now; or just ask: play something calm, pause the music, what's playing); it only acts when you ask and riff is running; private mode and friday panic keep riff on your own files: they refuse searching or playing online music and stop an online stream (pause, volume and your own files still work; next, previous and resume only for your own files); off: FRIDAY leaves riff alone and the media keys go to whichever player playerctl lists first
+riff-autostart|riff, your music player, opens in the tray when you log in (the switch is friday riff autostart on or off, and it needs riff installed: friday riff install; FRIDAY never starts riff itself, only the session's login entry does; installed by FRIDAY OS setup, on there unless you turned it off)
 motion|FRIDAY Shell's animations: the answer card, drawers and the pulsing orb (off: everything changes at once)
 living-aperture|The aperture bar's ring edge shows what FRIDAY is doing (listening, thinking, acting, waiting for your OK, error, private mode); off: the ring only shows workspaces
 card-unfold|In the aperture style the answer card and drawers unfold from the ring at the top centre in a short scale and fade (off: they keep their plain motion)
@@ -8920,6 +9055,7 @@ friday_feature_on() { ! grep -qxF -- "$1" "$(friday_features_file)" 2>/dev/null;
 friday_feature_shown() {
   friday_feature_on "$1" || return 1
   case "$1" in
+    riff-autostart) friday_riff_autostart_on ;;
     self-fix|power-profile|plain-language|thinking-filler|voice-progress-notes|ai-companion|simple-mode|quiet-preset|secure-boot|free-training-ok|agent-firewall-strict|spending-allowance|confidence-gate|mail-integration|wake-prefilter|meeting-speakers|forge-integration|calendar-write|calendar-google|calendar-microsoft|contacts|reflexes|morning-digest|reflex-proposals|modes|notes-integration|subscription-list|break-nudge|slack-reads|discord-reads|telegram-bridge|recall-meaning|pet-etiquette|pet-approvals|pet-drop|pet-living|pet-progress|pet-ring|pet-bubble|pet-gaze|web-fetch-gateway|private-blocks-installs|pause-on-touch|agent-control|first-send-preview|wallpaper-packs|suzuha-look) [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/friday/$1" ] ;;
     *) return 0 ;;
   esac
@@ -9230,6 +9366,10 @@ friday_feature() {
             friday_simple on >/dev/null
           elif [ "$name" = quiet-preset ]; then
             friday_quiet on >/dev/null
+          elif [ "$name" = riff-autostart ]; then
+            # The login entry and riff's own start-in-the-tray setting.
+            friday_riff_autostart on || return 1
+            return
           elif [ "$name" = agent-control ]; then
             # The one moment FRIDAY's hooks go into your agents' settings: it
             # says what it will write where, and asks, before it writes.
@@ -9245,6 +9385,9 @@ friday_feature() {
             friday_simple off >/dev/null
           elif [ "$name" = quiet-preset ]; then
             friday_quiet off >/dev/null
+          elif [ "$name" = riff-autostart ]; then
+            friday_riff_autostart off || return 1
+            return
           elif [ "$name" = agent-control ]; then
             # Takes out only FRIDAY's own hook lines, and says which.
             friday-ctl agent-hooks off
@@ -12609,6 +12752,10 @@ $offer"
   llmfit)
     # Which local models fit this computer, from its pinned release.
     shift; friday_tool llmfit "$@"; exit $?
+    ;;
+  riff)
+    # riff, a music player: its pinned portable build, and its login entry.
+    shift; friday_riff "$@"; exit $?
     ;;
   companion)
     # Optional AI companions (opt-in, default off).

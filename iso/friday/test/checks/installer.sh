@@ -367,7 +367,7 @@ EOF
   done
   cat >"$W/stub/installer" <<'EOF'
 #!/bin/bash
-echo "INSTALLER-ENV disk=$TARGET_DISK erase=$ERASE_DISK mode=$INSTALL_MODE alongside=$ALONGSIDE_DISK size=$FRIDAY_SIZE_MB bootdefault=$BOOT_DEFAULT bitlocker_ack=$BITLOCKER_ACK host=$FRIDAY_HOSTNAME user=$USERNAME pw=$PASSWORD tz=$TIMEZONE kb=$KEYBOARD ai=[$FRIDAY_AI_PROVIDERS] keys=[$(cut -d= -f1 <<<"$FRIDAY_AI_KEYS" | xargs)] local=[$FRIDAY_LOCAL_ENGINE:$FRIDAY_LOCAL_MODEL:$FRIDAY_LOCAL_BUDGET_MB] free_train=$FRIDAY_FREE_TRAIN wallpaper=$FRIDAY_WALLPAPER_ENGINE autologin=$AUTOLOGIN encrypt=$ENCRYPT interactive=$FRIDAY_INTERACTIVE session=$SESSION style=$SHELL_STYLE pet=$SHELL_PET desktop=$FEAT_DESKTOP tasks=$FEAT_TASKS appname=$FEAT_APPNAME screentext=$FEAT_SCREENTEXT browsers=[$BROWSERS] default_browser=$DEFAULT_BROWSER editors=[$EDITORS] agents=[$AGENTS] files=$FILE_MANAGER term=$TERMINAL_APP video=$VIDEO_PLAYER pdf=$PDF_VIEWER more=[$MORE_APPS] git=[$GIT_NAME|$GIT_EMAIL|$GITHUB_USER] ghbackup=$GITHUB_BACKUP a11y=[$A11Y_TEXT_SIZE|$A11Y_CONTRAST|$A11Y_MOTION|$A11Y_TRANSPARENCY|$A11Y_READER]"
+echo "INSTALLER-ENV disk=$TARGET_DISK erase=$ERASE_DISK mode=$INSTALL_MODE alongside=$ALONGSIDE_DISK size=$FRIDAY_SIZE_MB bootdefault=$BOOT_DEFAULT bitlocker_ack=$BITLOCKER_ACK host=$FRIDAY_HOSTNAME user=$USERNAME pw=$PASSWORD tz=$TIMEZONE kb=$KEYBOARD ai=[$FRIDAY_AI_PROVIDERS] keys=[$(cut -d= -f1 <<<"$FRIDAY_AI_KEYS" | xargs)] local=[$FRIDAY_LOCAL_ENGINE:$FRIDAY_LOCAL_MODEL:$FRIDAY_LOCAL_BUDGET_MB] free_train=$FRIDAY_FREE_TRAIN wallpaper=$FRIDAY_WALLPAPER_ENGINE autologin=$AUTOLOGIN encrypt=$ENCRYPT interactive=$FRIDAY_INTERACTIVE session=$SESSION style=$SHELL_STYLE pet=$SHELL_PET desktop=$FEAT_DESKTOP tasks=$FEAT_TASKS appname=$FEAT_APPNAME screentext=$FEAT_SCREENTEXT browsers=[$BROWSERS] default_browser=$DEFAULT_BROWSER editors=[$EDITORS] agents=[$AGENTS] files=$FILE_MANAGER term=$TERMINAL_APP video=$VIDEO_PLAYER pdf=$PDF_VIEWER more=[$MORE_APPS] riff=[$RIFF_APPS] git=[$GIT_NAME|$GIT_EMAIL|$GITHUB_USER] ghbackup=$GITHUB_BACKUP a11y=[$A11Y_TEXT_SIZE|$A11Y_CONTRAST|$A11Y_MOTION|$A11Y_TRANSPARENCY|$A11Y_READER]"
 EOF
   # friday-git is on the live ISO: the real CLI, on a fake 16 GB machine with no GPU.
   mkdir -p "$W/hw/proc"
@@ -514,6 +514,47 @@ contains "FRIDAY_WALLPAPER_ENGINE=skwd pulls AUR build tools" "$log" "pacstrap: 
 contains "FRIDAY_WALLPAPER_ENGINE=skwd builds skwd-wall-v2-bin from the AUR" "$log" "skwd-wall-v2-bin skwd-wall-v2-bin"
 contains "FRIDAY_WALLPAPER_ENGINE=skwd builds skwd-lens-bin from the AUR" "$log" "skwd-lens-bin skwd-lens-bin"
 [[ "$(grep -c '^build: ' <<<"$log")" == 2 ]] && pass "FRIDAY_WALLPAPER_ENGINE=skwd builds exactly two AUR packages" || fail "unexpected AUR build count: $log"
+
+# riff, the music player: its libraries come with the Arch packages, and the release is
+# downloaded as the user once the account exists (a failure is a note, not a failed install).
+rm -f "$W/pacstrap.log"
+RIFF_APPS="riff riff-tray" browsers "" chromium 2>"$W/err"
+contains "riff picked: its libraries are pacstrapped" "$(cat "$W/pacstrap.log" 2>/dev/null)" "webkit2gtk-4.1 gst-plugins-good libayatana-appindicator"
+rm -f "$W/pacstrap.log"
+RIFF_APPS="" browsers "" chromium 2>"$W/err"
+[[ ! -f "$W/pacstrap.log" ]] && pass "riff not picked: no libraries are added" || fail "riff libraries were added without riff"
+grep -q '^RIFF_APPS="${RIFF_APPS-riff riff-tray}"' "$ROOT/installer" && pass "the installer's default is riff, opening in the tray (an empty pick means none)" || fail "the installer's riff default is wrong"
+riff_install() { # riff_install <RIFF_APPS> [fail]: the installer's riff block with a fake chroot
+  local rw="$WORK/riff-install"; rm -rf "$rw"; mkdir -p "$rw/mnt/home/alice"
+  {
+    echo 'set -euo pipefail; USER_HOME=/home/alice USERNAME=alice; exec 3>&1'
+    echo "RIFF_APPS='$1' FAIL_RIFF='${2:-}' LOG='$rw/calls.log'"
+    cat <<'RIFFEOF'
+arch-chroot() { shift; echo "chroot: $*" >>"$LOG"; [[ -z "$FAIL_RIFF" || "$*" != *"riff install"* ]]; }
+friday_apps_line() { echo "apps: $*" >>"$LOG"; }
+friday_note() { echo "note: $*"; }
+live_status_start() { :; }
+live_status_stop() { :; }
+RIFFEOF
+    # Only the block's own /mnt (the new system's root) points into the test folder.
+    sed -n '/^# riff, the music player: its own release/,/^# Deploy Theme Selection/p' "$ROOT/installer" | sed '$d' | sed "s#\"/mnt#\"$rw/mnt#g"
+  } >"$rw/run.sh"
+  : >"$rw/calls.log"
+  bash "$rw/run.sh" 2>&1 || echo "BLOCK FAILED"
+}
+out=$(riff_install "riff riff-tray"); calls=$(cat "$WORK/riff-install/calls.log")
+contains "riff picked: friday riff install runs as the user, from the new home" "$calls" "runuser -u alice -- env HOME=/home/alice timeout 900 friday riff install"
+contains "riff with the tray toggle on: autostart on" "$calls" "friday riff autostart on"
+[[ "$out" != *"BLOCK FAILED"* && ! -e "$WORK/riff-install/mnt/home/alice/.config/friday/riff-picked" ]] && pass "riff installed: no first-login offer is left" || fail "riff installed but the offer or an error remains: $out"
+out=$(riff_install "riff"); calls=$(cat "$WORK/riff-install/calls.log")
+contains "riff with the tray toggle off: autostart off" "$calls" "friday riff autostart off"
+[[ "$calls" != *"autostart on"* ]] && pass "and never autostart on" || fail "tray toggle off but autostart on ran"
+out=$(riff_install ""); [[ ! -s "$WORK/riff-install/calls.log" && "$out" != *"BLOCK FAILED"* ]] && pass "riff not picked: nothing runs" || fail "riff ran without being picked: $out"
+out=$(riff_install "riff riff-tray" 1)
+contains "riff offline or refused: one plain note and the way to get it" "$out" "Couldn't download riff; after the restart FRIDAY offers it, or run: friday riff install"
+[[ "$out" != *"BLOCK FAILED"* ]] && pass "a failed riff download does not fail the install" || fail "a failed riff download failed the installer"
+contains "and the first-login offer is left, remembering the tray choice" "$(cat "$WORK/riff-install/mnt/home/alice/.config/friday/riff-picked" 2>/dev/null)" "tray"
+[[ "$(cat "$WORK/riff-install/calls.log")" != *"autostart"* ]] && pass "a failed download sets no autostart" || fail "autostart ran after a failed download"
 
 echo "FRIDAY's orb while the installer waits"
 orb_frames=$(bash -c 'source "$1"; for k in 0 1 2 3; do friday_orb $k; echo "--"; done' _ "$REPO_ROOT/iso/friday/airootfs/root/friday-tui.sh" 2>/dev/null)

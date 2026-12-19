@@ -57,6 +57,9 @@ VIDEO_PLAYER="${VIDEO_PLAYER:-mpv}"
 IMAGE_VIEWER="${IMAGE_VIEWER:-loupe}"
 PDF_VIEWER="${PDF_VIEWER:-papers}"
 MORE_APPS="${MORE_APPS:-}"
+# riff, the music player (installed from its own release, checked against a pinned checksum, on by default),
+# and whether it opens in the tray at login: "riff riff-tray" (empty: neither).
+RIFF_APPS="${RIFF_APPS-riff riff-tray}"
 # Git identity (~/.gitconfig) and whether FRIDAY backs up to a private
 # GitHub repo (set up at first login: it needs a browser to sign in).
 GIT_NAME="${GIT_NAME:-}"
@@ -490,6 +493,8 @@ done
 [[ "${GITHUB_BACKUP:-false}" == true ]] && browser_pkgs+=(git github-cli age)
 # A screen reader, if asked for in setup's accessibility step.
 [[ "${A11Y_READER:-false}" == true ]] && browser_pkgs+=(orca)
+# riff needs these (it is downloaded later, as the user: friday riff install).
+[[ " ${RIFF_APPS:-} " == *" riff "* ]] && browser_pkgs+=(gtk3 webkit2gtk-4.1 gst-plugins-good libayatana-appindicator libxkbcommon-x11 alsa-lib desktop-file-utils)
 # npm-installed agents need Node.
 for src in "${user_apps[@]}"; do [[ $src == npm:* ]] && { browser_pkgs+=(nodejs npm); break; }; done
 if (( ${#browser_pkgs[@]} )); then
@@ -723,6 +728,30 @@ if [[ -n "$AGENTS" ]]; then
   mkdir -p "/mnt$USER_HOME/.config/friday"
   printf '%s\n' $AGENTS >"/mnt$USER_HOME/.config/friday/agents-picked"
   [ "$USERNAME" = root ] || arch-chroot /mnt chown -R "$USERNAME:$USERNAME" "$USER_HOME/.config/friday"
+fi
+
+# riff, the music player: its own release, downloaded and checked against the
+# pinned checksum by friday riff install, as the user (riff then updates itself).
+# Offline, unreleased or refused: one note, a first-login offer, never a failed install.
+if [[ " ${RIFF_APPS:-} " == *" riff "* ]] && [ "$USERNAME" != root ]; then
+  friday_apps_line "Downloading riff (music player)"
+  live_status_start
+  if arch-chroot /mnt runuser -u "$USERNAME" -- env HOME="$USER_HOME" timeout 900 friday riff install; then
+    echo "Installed riff for $USERNAME."
+    if [[ " $RIFF_APPS " == *" riff-tray "* ]]; then
+      arch-chroot /mnt runuser -u "$USERNAME" -- env HOME="$USER_HOME" friday riff autostart on || echo "Couldn't set riff to start in the tray"
+    else
+      arch-chroot /mnt runuser -u "$USERNAME" -- env HOME="$USER_HOME" friday riff autostart off || true
+    fi
+  else
+    echo "Couldn't install riff"
+    live_status_stop
+    friday_note "  Couldn't download riff; after the restart FRIDAY offers it, or run: friday riff install" >&3
+    mkdir -p "/mnt$USER_HOME/.config/friday"
+    { [[ " $RIFF_APPS " == *" riff-tray "* ]] && echo tray || echo notray; } >"/mnt$USER_HOME/.config/friday/riff-picked"
+    arch-chroot /mnt chown -R "$USERNAME:$USERNAME" "$USER_HOME/.config/friday"
+  fi
+  live_status_stop
 fi
 
 # Deploy Theme Selection

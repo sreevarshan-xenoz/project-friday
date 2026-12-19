@@ -2823,6 +2823,115 @@ jq -e '.obscura.assets["linux-x86_64"].sha256 | test("^[0-9a-f]{64}$")' "$REPO_R
   && pass "tools.json pins obscura by checksum" || fail "tools.json has no checksum for obscura"
 jq -e '.llmfit.assets["linux-x86_64"].sha256 | test("^[0-9a-f]{64}$")' "$REPO_ROOT/packaging/tools/tools.json" >/dev/null \
   && pass "tools.json pins llmfit by checksum" || fail "tools.json has no checksum for llmfit"
+echo "riff (friday riff, against a local fake release)"
+RF="$W/riff"; rm -rf "$RF"; mkdir -p "$RF/pkg/riff-portable-9.9.9-linux-x86_64"
+printf '#!/bin/sh\ntouch "%s/riff-ran"\n' "$RF" >"$RF/pkg/riff-portable-9.9.9-linux-x86_64/riff"; chmod +x "$RF/pkg/riff-portable-9.9.9-linux-x86_64/riff"
+echo "portable" >"$RF/pkg/riff-portable-9.9.9-linux-x86_64/portable.txt"
+tar -czf "$RF/good.tar.gz" -C "$RF/pkg" riff-portable-9.9.9-linux-x86_64
+# A build without the portable marker (the plain tarball): refused.
+mkdir -p "$RF/plain/riff-9.9.9"; cp "$RF/pkg/riff-portable-9.9.9-linux-x86_64/riff" "$RF/plain/riff-9.9.9/"
+tar -czf "$RF/plain.tar.gz" -C "$RF/plain" riff-9.9.9
+printf 'tampered' >"$RF/bad.tar.gz"
+rsum=$(sha256sum "$RF/good.tar.gz" | cut -d' ' -f1)
+jq -n --arg s "$rsum" '{riff: {repo: "example/riff", version: "9.9.9", assets: {"linux-x86_64": {name: "riff-portable-{version}-linux-x86_64.tar.gz", sha256: $s}}}}' >"$RF/tools.json"
+jq -n --arg s "$(sha256sum "$RF/plain.tar.gz" | cut -d' ' -f1)" '{riff: {repo: "example/riff", version: "9.9.9", assets: {"linux-x86_64": {name: "riff-portable-{version}-linux-x86_64.tar.gz", sha256: $s}}}}' >"$RF/tools-plain.json"
+jq -n '{riff: {repo: "example/riff", version: null, assets: {"linux-x86_64": {name: "riff-portable-{version}-linux-x86_64.tar.gz", sha256: null}}}}' >"$RF/tools-unreleased.json"
+# curl stands in for the download: copies $TOOL_SRC to the -o path (and says where),
+# or fails like an offline machine when RIFF_OFFLINE is set.
+[ -e "$S/curl" ] && mv "$S/curl" "$S/curl.keep"
+printf '#!/bin/sh\n[ -z "$RIFF_OFFLINE" ] || exit 6\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { echo "$2" >>"%s/curl.out"; cp "$TOOL_SRC" "$2"; exit 0; }; shift; done\nexit 1\n' "$RF" >"$S/curl"; chmod +x "$S/curl"
+rfr() { env HOME="$RF/home" XDG_CONFIG_HOME="" XDG_DATA_HOME="" RIFF_SOCKET="$W/no-riff.sock" bash "$F" riff "$@"; }
+if [ "$(uname -m)" = x86_64 ]; then
+  mkdir -p "$RF/home"
+  # Not released yet: a plain sentence, and nothing is made.
+  out=$(FRIDAY_TOOLS_JSON="$RF/tools-unreleased.json" TOOL_SRC="$RF/good.tar.gz" rfr install 2>&1); rc=$?
+  contains "riff: an unreleased pin refuses with a plain sentence" "$out" "has no release pinned yet"
+  [ "$rc" != 0 ] && [ ! -e "$RF/home/.local/opt/riff" ] && [ ! -s "$RF/curl.out" ] && pass "riff: an unreleased pin downloads and installs nothing" || fail "riff: an unreleased pin did something (rc $rc)"
+  # The tools list FRIDAY ships is either honestly unreleased or fully pinned.
+  jq -e '(.riff.version == null and .riff.assets["linux-x86_64"].sha256 == null) or (.riff.version != null and (.riff.assets["linux-x86_64"].sha256 | test("^[0-9a-f]{64}$")) and .riff.assets["linux-x86_64"].name == "riff-portable-{version}-linux-x86_64.tar.gz")' "$REPO_ROOT/packaging/tools/tools.json" >/dev/null \
+    && pass "tools.json: riff is unreleased (null) or pinned by sha256 to the portable tarball" || fail "tools.json: riff has a half-filled pin"
+  # A download that is not what was pinned: refused, and the file is deleted.
+  out=$(FRIDAY_TOOLS_JSON="$RF/tools.json" TOOL_SRC="$RF/bad.tar.gz" rfr install 2>&1); rc=$?
+  contains "riff: a download that doesn't match its pin is refused" "$out" "doesn't match its pinned checksum"
+  dl=$(tail -n1 "$RF/curl.out")
+  [ "$rc" != 0 ] && [ -n "$dl" ] && [ ! -e "$dl" ] && [ ! -e "$RF/home/.local/opt/riff" ] && pass "riff: the refused file is deleted and nothing is installed" || fail "riff: a refused download left something behind ($dl)"
+  # Not the portable build (no marker): refused.
+  out=$(FRIDAY_TOOLS_JSON="$RF/tools-plain.json" TOOL_SRC="$RF/plain.tar.gz" rfr install 2>&1); rc=$?
+  contains "riff: a build without portable.txt is refused" "$out" "not its portable build"
+  [ "$rc" != 0 ] && [ ! -e "$RF/home/.local/opt/riff" ] && pass "riff: and nothing is installed from it" || fail "riff: a non-portable build was installed"
+  # Offline or refused by the server: one plain sentence, a failure the installer can tolerate.
+  out=$(FRIDAY_TOOLS_JSON="$RF/tools.json" TOOL_SRC="$RF/good.tar.gz" RIFF_OFFLINE=1 rfr install 2>&1); rc=$?
+  contains "riff: offline says it couldn't download" "$out" "couldn't download"
+  [ "$rc" != 0 ] && [ ! -e "$RF/home/.local/opt/riff" ] && pass "riff: offline installs nothing and fails (not crashes)" || fail "riff: offline left something behind"
+  # Autostart before install: refused.
+  contains "riff: autostart before install says to install" "$(rfr autostart on 2>&1)" "isn't installed"
+  # The first-login offer: only when setup left riff-picked, riff is not there and a release is pinned.
+  mkdir -p "$RF/offer-bin" "$RF/home/.config/friday"
+  printf '#!/bin/sh\necho install\n' >"$RF/offer-bin/notify-send"
+  printf '#!/bin/sh\necho "$@" >>"%s/foot.log"\n' "$RF" >"$RF/offer-bin/foot"; chmod +x "$RF/offer-bin/"*
+  rfo() { env HOME="$RF/home" XDG_CONFIG_HOME="" PATH="$RF/offer-bin:$PATH" FRIDAY_TOOLS_JSON="$1" bash -c 'eval "$(sed -n "/^friday_tools_json() /p;/^friday_riff_dir() /p;/^friday_riff_offer() {/,/^}/p" "$1")"; friday_riff_offer' _ "$F"; }
+  : >"$RF/foot.log"; rfo "$RF/tools.json"
+  [ ! -s "$RF/foot.log" ] && pass "riff offer: nothing without the file setup leaves" || fail "riff offer: offered with no riff-picked"
+  echo tray >"$RF/home/.config/friday/riff-picked"; rfo "$RF/tools-unreleased.json"
+  [ ! -s "$RF/foot.log" ] && pass "riff offer: nothing while no release is pinned" || fail "riff offer: offered an unreleased riff"
+  rfo "$RF/tools.json"
+  contains "riff offer: a pinned release is offered, and a yes opens a terminal to install it" "$(cat "$RF/foot.log")" "FRIDAY · install riff"
+  # A good install.
+  out=$(FRIDAY_TOOLS_JSON="$RF/tools.json" TOOL_SRC="$RF/good.tar.gz" rfr install 2>&1)
+  contains "riff: a download matching its pin installs" "$out" "checksum verified"
+  RD="$RF/home/.local/opt/riff"
+  [ -x "$RD/riff" ] && [ -f "$RD/portable.txt" ] && pass "riff: the portable folder lands in ~/.local/opt/riff with its marker" || fail "riff: the install is not in $RD"
+  [ "$(readlink "$RF/home/.local/bin/riff")" = "$RD/riff" ] && pass "riff: a launcher in ~/.local/bin points at it" || fail "riff: no launcher"
+  contains "riff: the menu entry starts it from there" "$(cat "$RF/home/.local/share/applications/dev.riff.Riff.desktop" 2>/dev/null)" "Exec=\"$RD/riff\" %u"
+  [ ! -e "$RF/riff-ran" ] && pass "riff: installing never runs riff" || fail "riff: install ran riff"
+  [ -z "$(find "$RF/home/.local/opt" -maxdepth 1 -name '.riff-download.*')" ] && pass "riff: no download folder left behind" || fail "riff: a download folder was left"
+  [ ! -e "$RF/home/.config/autostart/dev.riff.Riff.desktop" ] && pass "riff: installing alone does not make it start at login" || fail "riff: install wrote the autostart entry"
+  contains "riff: again says it is already installed" "$(FRIDAY_TOOLS_JSON="$RF/tools.json" TOOL_SRC="$RF/good.tar.gz" rfr install 2>&1)" "already installed"
+  contains "riff: status says installed" "$(rfr status)" "installed in $RD"
+  # Autostart on: the entry and riff's own start-in-the-tray setting.
+  contains "riff: autostart on" "$(rfr autostart on)" "riff autostart: on"
+  AE="$RF/home/.config/autostart/dev.riff.Riff.desktop"
+  contains "riff: the login entry starts it with --autostart" "$(cat "$AE")" "Exec=\"$RD/riff\" --autostart"
+  contains "riff: its setting says tray" "$(cat "$RD/data/app.ron")" '"autostart": "tray"'
+  contains "riff: and keeps the tray icon on" "$(cat "$RD/data/app.ron")" '"close_to_tray": "1"'
+  contains "riff: autostart status is on" "$(rfr autostart status)" "on"
+  # Off: the entry goes, riff's setting says off, its other settings stay.
+  printf '{\n    "volume": "0.5",\n    "autostart": "tray",\n    "close_to_tray": "1",\n}\n' >"$RD/data/app.ron"
+  rfr autostart off >/dev/null
+  [ ! -e "$AE" ] && pass "riff: autostart off removes the entry" || fail "riff: autostart off left the entry"
+  contains "riff: and riff's setting is off" "$(cat "$RD/data/app.ron")" '"autostart": "off"'
+  contains "riff: its other settings are kept" "$(cat "$RD/data/app.ron")" '"volume": "0.5"'
+  contains "riff: autostart status is off" "$(rfr autostart status)" "off"
+  rfr autostart off >/dev/null && pass "riff: off twice is fine" || fail "riff: off twice failed"
+  # The riff-autostart switch (friday feature, and FRIDAY Settings, Features) really does it.
+  rfe() { env HOME="$RF/home" XDG_CONFIG_HOME="" XDG_DATA_HOME="" RIFF_SOCKET="$W/no-riff.sock" bash "$F" feature riff-autostart "$@"; }
+  contains "riff-autostart: the switch is in the feature list" "$(env HOME="$RF/home" XDG_CONFIG_HOME="" bash "$F" feature list)" "riff-autostart"
+  contains "riff-autostart: off before it is turned on" "$(rfe status)" "riff-autostart: off"
+  rfe on >/dev/null; [ -e "$AE" ] && pass "riff-autostart: turning the switch on writes the login entry" || fail "riff-autostart: on wrote no entry"
+  contains "riff-autostart: and it reads on" "$(rfe status)" "riff-autostart: on"
+  contains "riff-autostart: the list shows it on" "$(env HOME="$RF/home" XDG_CONFIG_HOME="" bash "$F" feature list | grep riff-autostart)" "on   riff-autostart"
+  rfe off >/dev/null; [ ! -e "$AE" ] && pass "riff-autostart: turning the switch off removes the login entry" || fail "riff-autostart: off left the entry"
+  contains "riff-autostart: and it reads off" "$(rfe status)" "riff-autostart: off"
+  # On again over a settings file that lacks the keys.
+  printf '{\n    "volume": "0.5",\n}\n' >"$RD/data/app.ron"
+  rfr autostart on >/dev/null
+  contains "riff: a key missing from its settings is added" "$(cat "$RD/data/app.ron")" '"autostart": "tray"'
+  contains "riff: and the others stay" "$(cat "$RD/data/app.ron")" '"volume": "0.5"'
+  # With riff running (its socket there) its own file is left alone: it writes it again on exit.
+  rfr autostart off >/dev/null; printf '{\n    "autostart": "off",\n}\n' >"$RD/data/app.ron"
+  python3 -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])" "$RF/riff.sock"
+  out=$(env HOME="$RF/home" XDG_CONFIG_HOME="" RIFF_SOCKET="$RF/riff.sock" bash "$F" riff autostart on)
+  contains "riff: autostart on while riff runs says where to set it" "$out" "riff is running now"
+  [ -e "$AE" ] && [ "$(cat "$RD/data/app.ron")" = "$(printf '{\n    "autostart": "off",\n}')" ] && pass "riff: a running riff's settings file is not touched" || fail "riff: its settings file was changed while it runs"
+  [ ! -e "$RF/riff-ran" ] && pass "riff: nothing here ever ran riff" || fail "riff: riff was run"
+fi
+# The weekly check leaves a tool with no pinned release for a person to pin first.
+if need python3; then
+  jq '.riff.version = null | .riff.assets["linux-x86_64"].sha256 = null' "$REPO_ROOT/packaging/tools/tools.json" >"$RF/tools-null.json"
+  jq '[to_entries[] | select(.value.version != null) | {key: .value.repo, value: ("v" + .value.version)}] | from_entries' "$RF/tools-null.json" >"$RF/tags.json"
+  contains "bump-tools: a tool with no pinned release is left for a person" "$(TOOLS_JSON="$RF/tools-null.json" LATEST_TAGS="$RF/tags.json" python3 "$REPO_ROOT/packaging/tools/bump-tools.py" 2>&1)" "riff: no release is pinned yet"
+fi
+rm -f "$S/curl"; [ -e "$S/curl.keep" ] && mv "$S/curl.keep" "$S/curl"
 echo "ai companion (friday companion)"
 CT="$W/companion"; CD="$W/compdata"; rm -rf "$CT" "$CD"; mkdir -p "$CT/pkg/riko_project-test" "$CD"
 printf 'print("riko ok")\n' >"$CT/pkg/riko_project-test/main.py"

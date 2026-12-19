@@ -45,6 +45,7 @@ Ideas (look and behaviour, written fresh for FRIDAY Shell):
 | [Omarchy](https://github.com/basecamp/omarchy) | MIT | FRIDAY OS first ran on its Hyprland setup; FRIDAY now ships its own config, system files and CLI and fetches nothing from it. Some desktop defaults (window rules, environment variables) follow its conventions |
 | [agent-desktop](https://github.com/vercel-labs/agent-desktop) | Apache-2.0 | `friday-git` and the MSI (`agent-desktop-LICENSE` beside it) |
 | [obscura](https://github.com/h4ckf0r0day/obscura) | Apache-2.0 | downloaded on request (`friday obscura install`), a pinned release in `packaging/tools/tools.json` |
+| [riff](https://github.com/sreevarshan-xenoz/riff) | GPL-3.0-only AND AGPL-3.0-only | downloaded by FRIDAY OS setup and on request (`friday riff install`), a pinned release in `packaging/tools/tools.json`; a separate app, not part of FRIDAY |
 | [anydoc](https://github.com/firecrawl/anydoc) | MIT | linked into friday-ctl and the daemon: documents read as text (`@file`, chosen folders) |
 | [llmfit](https://github.com/AlexsJones/llmfit) | MIT | downloaded on request (`friday llmfit install`), a pinned release in `packaging/tools/tools.json`; behind `friday local-ai fit` |
 | [Riko](https://github.com/rayenfeng/riko_project) | MIT | downloaded on request (`friday companion install`), pinned commit `3ac7a9253e5da2fc525d98c3ca942c8042b95410` |

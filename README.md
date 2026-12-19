@@ -63,7 +63,7 @@ Type the question, and the answer shows up in a small card with **Copy** and **A
 
 1. Download `friday-os-<version>-x86_64.iso` (about 1.9 GB) from the [latest release](https://github.com/sreevarshan-xenoz/project-friday/releases/latest), and check it against `SHA256SUMS` ([how](docs/VERIFY.md)).
 2. Write it to a USB stick with your usual tool (Ventoy, balenaEtcher or `dd`), or boot it in a virtual machine first to try it.
-3. Boot it and follow the installer: disk (it can install **alongside Windows**), keyboard, your name and password, optional disk encryption, desktop and look, then your AI (free models, or paste a key). It needs a UEFI computer.
+3. Boot it and follow the installer: disk (it can install **alongside Windows**), keyboard, your name and password, optional disk encryption, desktop and look, then your AI (free models, or paste a key). It needs a UEFI computer. The Apps step also offers riff, a music player: it is ticked by default, downloaded from its own release, checked against a pinned checksum during setup (it is not on the ISO), opens in the tray at login unless you untick that line (or turn the `riff-autostart` switch off later in Settings, Features), and updates itself.
 
 **Already on Arch Linux?** Install just FRIDAY from the AUR. `friday` builds the latest release; `friday-git` builds the newest development code, which may be unfinished.
 
