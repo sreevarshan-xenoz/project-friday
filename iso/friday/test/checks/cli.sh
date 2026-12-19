@@ -2892,6 +2892,15 @@ if [ "$(uname -m)" = x86_64 ]; then
   contains "riff: its other settings are kept" "$(cat "$RD/data/app.ron")" '"volume": "0.5"'
   contains "riff: autostart status is off" "$(rfr autostart status)" "off"
   rfr autostart off >/dev/null && pass "riff: off twice is fine" || fail "riff: off twice failed"
+  # The riff-autostart switch (friday feature, and FRIDAY Settings, Features) really does it.
+  rfe() { env HOME="$RF/home" XDG_CONFIG_HOME="" XDG_DATA_HOME="" RIFF_SOCKET="$W/no-riff.sock" bash "$F" feature riff-autostart "$@"; }
+  contains "riff-autostart: the switch is in the feature list" "$(env HOME="$RF/home" XDG_CONFIG_HOME="" bash "$F" feature list)" "riff-autostart"
+  contains "riff-autostart: off before it is turned on" "$(rfe status)" "riff-autostart: off"
+  rfe on >/dev/null; [ -e "$AE" ] && pass "riff-autostart: turning the switch on writes the login entry" || fail "riff-autostart: on wrote no entry"
+  contains "riff-autostart: and it reads on" "$(rfe status)" "riff-autostart: on"
+  contains "riff-autostart: the list shows it on" "$(env HOME="$RF/home" XDG_CONFIG_HOME="" bash "$F" feature list | grep riff-autostart)" "on   riff-autostart"
+  rfe off >/dev/null; [ ! -e "$AE" ] && pass "riff-autostart: turning the switch off removes the login entry" || fail "riff-autostart: off left the entry"
+  contains "riff-autostart: and it reads off" "$(rfe status)" "riff-autostart: off"
   # On again over a settings file that lacks the keys.
   printf '{\n    "volume": "0.5",\n}\n' >"$RD/data/app.ron"
   rfr autostart on >/dev/null
