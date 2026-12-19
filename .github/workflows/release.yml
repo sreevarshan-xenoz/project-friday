@@ -236,6 +236,8 @@ jobs:
     name: Windows MSI
     needs: [version, ci]
     runs-on: windows-latest
+    # A normal run takes about 15 minutes. A hang costs 45 at most, with the logs kept.
+    timeout-minutes: 45
     defaults:
       run:
         shell: pwsh
@@ -251,6 +253,7 @@ jobs:
         id: build
         run: installer/windows/build.ps1 -ReleaseVersion ${{ needs.version.outputs.version }}
       - name: Install, smoke test, uninstall
+        timeout-minutes: 15
         run: |
           $msi = '${{ steps.build.outputs.msi }}'
           $p = Start-Process msiexec -ArgumentList '/i', $msi, '/qn' -Wait -PassThru
@@ -260,6 +263,14 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "smoke test failed" }
           $p = Start-Process msiexec -ArgumentList '/x', $msi, '/qn' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "uninstall exited $($p.ExitCode)" }
+      # After a failed or timed-out step: what is still running and the end of each FRIDAY log.
+      - name: What was left running, and the logs
+        if: failure() || cancelled()
+        continue-on-error: true
+        run: |
+          Get-Process | Where-Object { $_.Name -match 'friday|python|msiexec|bash' } | Format-Table Id, Name, StartTime -AutoSize | Out-String | Write-Host
+          Get-ChildItem "$env:LOCALAPPDATA\friday\logs" -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Host "--- $($_.FullName)"; Get-Content $_.FullName -Tail 15 }
       - name: winget manifests for the published URL
         run: |
           $msi = '${{ steps.build.outputs.msi }}'

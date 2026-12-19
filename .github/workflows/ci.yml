@@ -196,6 +196,8 @@ jobs:
     # reaches the daemon), then uninstall and check it cleaned up.
     name: Windows installer (build, install, smoke test)
     runs-on: windows-latest
+    # A normal run takes 9 to 15 minutes. A hang costs 45 at most, with the logs kept.
+    timeout-minutes: 45
     defaults:
       run:
         shell: pwsh
@@ -348,6 +350,7 @@ jobs:
           if ($out -notmatch '"text": "[^"]*(hello|test|voice|friday)') { throw "Moonshine did not hear the spoken sentence: $out" }
           Write-Host "Moonshine heard: $(($out -split "`n" | Select-String '"text"' | Select-Object -First 1))"
       - name: Smoke test (tray --smoke)
+        timeout-minutes: 10
         run: |
           $p = Start-Process "$env:LOCALAPPDATA\Programs\FRIDAY\friday-tray.exe" -ArgumentList '--smoke' -Wait -PassThru
           Get-Content "$env:LOCALAPPDATA\friday\logs\smoke.log" -ErrorAction SilentlyContinue
@@ -395,21 +398,26 @@ jobs:
           Write-Host "list-apps ok=$($apps.ok), $(@($apps.data.apps).Count) app(s)"
       - name: End-to-end ask on the installed binaries (fake model, no network)
         shell: bash
+        timeout-minutes: 10
         run: |
           bash tests/e2e/ask.sh "$LOCALAPPDATA/Programs/FRIDAY"
           bash tests/e2e/conversation.sh "$LOCALAPPDATA/Programs/FRIDAY"
       # Informational: becomes a gate (drop continue-on-error) after three green runs.
       - name: Core-ask eval on the installed daemon (informational; fake model, no network)
         shell: bash
+        timeout-minutes: 10
         continue-on-error: true
         run: bash tests/e2e/core-eval.sh "$LOCALAPPDATA/Programs/FRIDAY"
       - name: End-to-end desktop control (the real daemon and Windows host; fake model lists the windows)
         shell: bash
+        timeout-minutes: 10
         run: bash tests/e2e/desktop.sh "$LOCALAPPDATA/Programs/FRIDAY"
       - name: End-to-end hotkeys (the tray, keys pressed on the desktop)
+        timeout-minutes: 10
         run: pwsh tests/e2e/hotkeys.ps1
       # Measured on this runner: 0% CPU, 17 MB; the budget is 0.5% and 150 MB.
       - name: Idle budget on the installed daemon (CPU and memory at rest)
+        timeout-minutes: 10
         run: pwsh tests/e2e/idle.ps1
       - name: Uninstall silently
         run: |
@@ -486,6 +494,16 @@ jobs:
           } else {
             Write-Host "winget is not on this runner; manifests generated but not validated"
           }
+      # After a failed or timed-out step: what is still running and the end of each FRIDAY log
+      # (the e2e scripts' own work folders are in the temp folder).
+      - name: What was left running, and the logs
+        if: failure() || cancelled()
+        continue-on-error: true
+        run: |
+          Get-Process | Where-Object { $_.Name -match 'friday|python|msiexec|bash' } | Format-Table Id, Name, StartTime -AutoSize | Out-String | Write-Host
+          Get-ChildItem "$env:LOCALAPPDATA\friday\logs", $env:TEMP -Recurse -Include *.log -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -gt (Get-Date).AddHours(-2) } | Select-Object -First 20 | ForEach-Object {
+              Write-Host "--- $($_.FullName)"; Get-Content $_.FullName -Tail 15 }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
