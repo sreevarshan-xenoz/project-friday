@@ -458,6 +458,9 @@ jobs:
           $back = $null
           for ($i = 0; $i -lt 30 -and -not $back; $i++) { $back = Get-Process friday-tray -ErrorAction SilentlyContinue; if (-not $back) { Start-Sleep 1 } }
           if (-not $back) { throw "the upgrade did not start the tray again" }
+          # ...and stay up: the race killed the new tray a second after it started.
+          Start-Sleep 5
+          if (-not (Get-Process friday-tray -ErrorAction SilentlyContinue)) { throw "the tray started after the upgrade but did not stay running" }
           Stop-Process -Name friday-tray, friday-daemon, friday-windows-host -Force -ErrorAction SilentlyContinue
           Start-Sleep 3
           $dir = "$env:LOCALAPPDATA\Programs\FRIDAY"
