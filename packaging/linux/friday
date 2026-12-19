@@ -3641,12 +3641,12 @@ friday_riff() { # install|status|autostart [on|off|status]
       if [ -x "$dir/riff" ]; then echo "riff is already installed in $dir; it updates itself (to start again: rm -rf it, then friday riff install)."; return 0; fi
       mkdir -p "$opt" && tmp=$(mktemp -d "$opt/.riff-download.XXXXXX") || return 1
       friday_tool_fetch riff "$tmp" || { rm -rf "$tmp"; return 1; }
-      mkdir -p "$tmp/x" && tar -xzf "$FRIDAY_TOOL_FILE" -C "$tmp/x" || { rm -rf "$tmp"; echo "friday: couldn't unpack riff's download" >&2; return 1; }
+      mkdir -p "$tmp/x" && tar -xzf "$FRIDAY_TOOL_FILE" --no-same-owner -C "$tmp/x" || { rm -rf "$tmp"; echo "friday: couldn't unpack riff's download" >&2; return 1; }
       # The portable build: one folder with riff and the portable.txt marker
       # that tells riff to keep its data beside itself and to update in place.
       top=$(find "$tmp/x" -mindepth 2 -maxdepth 2 -type f -name riff -perm -u+x -printf '%h\n' 2>/dev/null | head -1)
       [ -n "$top" ] && [ -f "$top/portable.txt" ] || { rm -rf "$tmp"; echo "friday: riff's download is not its portable build; not installed" >&2; return 1; }
-      mv "$top" "$dir" || { rm -rf "$tmp"; echo "friday: couldn't put riff in $dir" >&2; return 1; }
+      if [ -e "$dir" ]; then cp -a "$top"/. "$dir"/ && rm -rf "$top"; else mv "$top" "$dir"; fi || { rm -rf "$tmp"; echo "friday: couldn't put riff in $dir" >&2; return 1; }
       # A launcher on the PATH, unless something else already has that name.
       mkdir -p "$bin"
       if [ ! -e "$bin/riff" ] || [ "$(readlink "$bin/riff" 2>/dev/null)" = "$dir/riff" ]; then ln -sf "$dir/riff" "$bin/riff"
@@ -6548,6 +6548,11 @@ friday_welcome() {
   local stamp="${XDG_STATE_HOME:-$HOME/.local/state}/friday/welcomed"
   local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env"
   if [ "${1:-}" != "--force" ] && [ -e "$stamp" ]; then
+    # Riff picked in setup but not downloaded yet (offline, or no release pinned then):
+    # offer it on a later login too, once; the offer stays quiet until there is a release.
+    if [ -s "${XDG_CONFIG_HOME:-$HOME/.config}/friday/riff-picked" ]; then
+      ( sleep "${FRIDAY_WELCOME_DELAY:-6}"; friday_riff_offer ) &
+    fi
     # Welcomed before: after an update, say once what changed.
     local v; v=$(friday_whats_new_version)
     friday_feature_on whats-new && [ -n "$v" ] && [ "$v" != "$(cat "$(friday_whats_new_seen)" 2>/dev/null)" ] || return 0

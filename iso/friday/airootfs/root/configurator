@@ -820,7 +820,7 @@ step_apps() {
   screen 8 "MUSIC PLAYER"
   friday_head "A music player?"
   friday_say "riff plays YouTube Music, your own files and more, and FRIDAY can control it (\"play something calm\")."
-  friday_note "  It is downloaded from its own signed release after the install and updates itself."
+  friday_note "  It is downloaded from its own release, checked against a pinned checksum after the install and updates itself."
   friday_note "  Press x to turn a line on or off, Enter to go on. The second line only matters while riff is ticked."
   echo
   RIFF_APPS=$(friday_pick_many "$RIFF_APPS" "${FRIDAY_RIFF[@]}")
