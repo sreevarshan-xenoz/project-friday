@@ -1900,6 +1900,9 @@ const HELP: &str = "friday-ctl: talk to FRIDAY's daemon from a terminal.
   agents, memory, backup, undo-file, local-ai, system-info  more; see docs/USING.md
   --version, help          this text";
 
+/// What `friday-ctl` with no arguments prints: the commands that exist on both platforms, and where the rest is.
+const BARE_USAGE: &str = "usage: friday-ctl <goal|cancel|system-info|context screen> [goal text] [--json] [--web] [--thorough [--avoid <provider>/<model>]] [--new-conversation] [--addr <host:port>] [--token <tok>]\nfriday-ctl help lists the other commands.";
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
@@ -4318,7 +4321,7 @@ async fn main() -> std::process::ExitCode {
     }
 
     let Some(sub) = positional.first() else {
-        eprintln!("usage: friday-ctl <goal|cancel|system-info|context screen> [goal text] [--json] [--web] [--thorough [--avoid <provider>/<model>]] [--new-conversation] [--addr <host:port>] [--token <tok>]");
+        eprintln!("{}", BARE_USAGE);
         return std::process::ExitCode::from(if json { 2 } else { 1 });
     };
     let sub = sub.clone();
@@ -7761,6 +7764,16 @@ fn spending_cmd(args: &[String]) -> std::process::ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bare_usage_points_at_help_and_names_no_linux_command() {
+        assert!(super::BARE_USAGE.contains("friday-ctl help"));
+        assert!(!super::BARE_USAGE
+            .replace("friday-ctl", "")
+            .contains("friday "));
+        // The pointer leads somewhere: help is a real command with its own text.
+        assert!(super::HELP.contains("--version, help"));
+    }
+
     #[test]
     fn a_pet_switch_writes_the_pick_into_shell_json_and_keeps_the_rest() {
         let d = std::env::temp_dir().join(format!("friday-petpick-{}", uuid::Uuid::new_v4()));
