@@ -537,7 +537,7 @@ live_status_start() { :; }
 live_status_stop() { :; }
 RIFFEOF
     # Only the block's own /mnt (the new system's root) points into the test folder.
-    sed -n '/^# riff, the music player: its signed release/,/^# Deploy Theme Selection/p' "$ROOT/installer" | sed '$d' | sed "s#\"/mnt#\"$rw/mnt#g"
+    sed -n '/^# riff, the music player: its own release/,/^# Deploy Theme Selection/p' "$ROOT/installer" | sed '$d' | sed "s#\"/mnt#\"$rw/mnt#g"
   } >"$rw/run.sh"
   : >"$rw/calls.log"
   bash "$rw/run.sh" 2>&1 || echo "BLOCK FAILED"
