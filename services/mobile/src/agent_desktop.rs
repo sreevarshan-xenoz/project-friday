@@ -823,6 +823,39 @@ pub struct AgentDesktopUi {
 }
 
 impl AgentDesktopUi {
+    /// `engine_app`, with why when there is no answer.
+    async fn engine_app_or_reason(&self, name: &str, pid: u32) -> Result<String, String> {
+        let listed = self
+            .run_cli_envelope(&["list-apps".to_string()], None)
+            .await
+            .map_err(|_| "the engine's app list could not be read".to_string())?;
+        let apps = listed
+            .get("data")
+            .and_then(|d| d.get("apps"))
+            .and_then(Value::as_array)
+            .ok_or("the engine listed no apps")?;
+        let name_of = |a: &Value| a.get("name").and_then(Value::as_str).map(str::to_string);
+        let names: Vec<String> = apps.iter().filter_map(name_of).collect();
+        let own: Vec<String> = apps
+            .iter()
+            .filter(|a| pid != 0 && a.get("pid").and_then(Value::as_u64) == Some(u64::from(pid)))
+            .filter_map(name_of)
+            .collect();
+        let found = match own.as_slice() {
+            [one] => Some(one.clone()),
+            [] => pick_app(&names, name),
+            several => several.iter().find(|n| *n == name).cloned(),
+        }
+        .ok_or("the engine lists no app for the window")?;
+        match names.iter().filter(|n| **n == found).count() {
+            1 => Ok(found),
+            // The click is made by name, so a name two apps share is not an answer.
+            n => Err(format!(
+                "{n} listed apps share the window's app name, so a click by name could land in the wrong one"
+            )),
+        }
+    }
+
     pub fn new(spawn: Arc<dyn Spawn>) -> Self {
         Self {
             spawn,
@@ -1613,24 +1646,14 @@ impl UiControl for AgentDesktopUi {
     /// picks (Windows names an app by its program, as the source does). The click is
     /// made by name, so a name two listed apps share is not an answer.
     async fn engine_app(&self, name: &str, pid: u32) -> Option<String> {
-        let listed = self
-            .run_cli_envelope(&["list-apps".to_string()], None)
-            .await
-            .ok()?;
-        let apps = listed.get("data")?.get("apps")?.as_array()?;
-        let name_of = |a: &Value| a.get("name").and_then(Value::as_str).map(str::to_string);
-        let names: Vec<String> = apps.iter().filter_map(name_of).collect();
-        let own: Vec<String> = apps
-            .iter()
-            .filter(|a| pid != 0 && a.get("pid").and_then(Value::as_u64) == Some(u64::from(pid)))
-            .filter_map(name_of)
-            .collect();
-        let found = match own.as_slice() {
-            [one] => Some(one.clone()),
-            [] => pick_app(&names, name),
-            several => several.iter().find(|n| *n == name).cloned(),
-        }?;
-        (names.iter().filter(|n| **n == found).count() == 1).then_some(found)
+        match self.engine_app_or_reason(name, pid).await {
+            Ok(app) => Some(app),
+            Err(why) => {
+                // A count only, no app name: the same rule as the fast path's other log line.
+                tracing::info!("exact-label fast path: the model decides, {why}");
+                None
+            }
+        }
     }
 
     async fn resolve_click(&self, params: &Value) -> Result<(String, String), String> {
@@ -2369,7 +2392,16 @@ mod tests {
         assert_eq!(ask(two, "c", 5).await, None);
         // Two listed apps share the name, only one has the process: the click is by name, so no answer.
         let twin = json!([{"name": "python3.14", "pid": 4242}, {"name": "python3.14", "pid": 9}]);
-        assert_eq!(ask(twin, "friday-fixture", 4242).await, None);
+        assert_eq!(ask(twin.clone(), "friday-fixture", 4242).await, None);
+        // ... and the reason is given, as a count with no app name in it.
+        let stub = StubSpawn::new();
+        stub.push_response("list-apps", Ok(apps(twin)));
+        let why = AgentDesktopUi::new(stub)
+            .engine_app_or_reason("friday-fixture", 4242)
+            .await
+            .unwrap_err();
+        assert!(why.starts_with("2 listed apps share"), "{why}");
+        assert!(!why.contains("python"), "{why}");
         let win = json!([{"name": "Notepad.exe"}]);
         assert_eq!(ask(win, "notepad", 0).await.as_deref(), Some("Notepad.exe"));
     }

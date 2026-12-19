@@ -85,11 +85,12 @@ else ok "FRIDAY Pop packages no picture (three small patterns only)"; fi
 
 # The install hooks: a removal only stops the daemon and the shell (it deletes nothing and leaves the
 # enable link, because a package that replaces this one runs the same hooks) and says what the FRIDAY OS
-# installer wrote that stays; an install or upgrade clears a failed daemon. (They run inside pacman; here
+# installer wrote that stays; an install or upgrade clears a failed daemon and starts the shell again when the removal hook stopped it. (They run inside pacman; here
 # the script in the package is only read.)
 hooks=$(bsdtar -xOf "$pkg" .INSTALL 2>/dev/null || true)
 for want in '^pre_remove\(\)' '^post_remove\(\)' '^post_upgrade\(\)' 'systemctl --user stop' 'friday shell stop' \
   'reset-failed friday-linux-daemon' '_friday_revive keep' '_friday_revive restart' 'timeout -k 5 30' '\[ -S "/run/user/\$uid/bus" \]' \
+  '_friday_restart_shell' 'friday-shell-restart' 'setsid -f friday shell start' \
   '/etc/sysctl\.d/99-friday-sysctl\.conf' '/etc/ssh/sshd_config\.d/10-friday\.conf' '/usr/share/plymouth/themes/friday' '/usr/share/friday/dots-hyprland'; do
   grep -qE -- "$want" <<<"$hooks" && ok "install hook: $want" || bad "the install script lacks $want"
 done

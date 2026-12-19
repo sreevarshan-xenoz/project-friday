@@ -29,10 +29,27 @@ _friday_revive() {
     fi' sh "$1"
 }
 
+# Start FRIDAY Shell again for every logged-in user whose shell pre_remove stopped (a package
+# that replaces this one runs the removal hook first). The marker is a file in the user's own
+# runtime dir (gone at logout), emptied here rather than deleted; the shell starts as that user,
+# with the session variables Hyprland imported into the user manager, and no marker means a
+# shell that was not running, which stays off.
+_friday_restart_shell() {
+  _friday_each_user sh -c 'flag="$XDG_RUNTIME_DIR/friday-shell-restart"
+    [ -s "$flag" ] || exit 0
+    : >"$flag"
+    for v in $(systemctl --user show-environment | grep -E "^(WAYLAND_DISPLAY|HYPRLAND_INSTANCE_SIGNATURE|NIRI_SOCKET|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE)=[A-Za-z0-9_./:@-]*$"); do
+      export "$v"
+    done
+    [ -n "${WAYLAND_DISPLAY:-}${NIRI_SOCKET:-}" ] || exit 0
+    setsid -f friday shell start </dev/null'
+}
+
 post_install() {
   # A daemon left over from an earlier removal, or one that failed, comes back cleanly now
   # instead of staying "failed" until `friday doctor --fix`.
   _friday_revive restart
+  _friday_restart_shell
   cat <<'MSG'
 ==> FRIDAY is installed. As your desktop user (not root):
       systemctl --user enable --now friday-linux-daemon
@@ -51,15 +68,18 @@ MSG
 post_upgrade() {
   # The daemon restarts itself when idle; a failed one may start again by its own Restart policy.
   _friday_revive keep
+  _friday_restart_shell
   echo "==> FRIDAY restarts itself within a minute when idle (or: systemctl --user restart friday-linux-daemon)"
 }
 
 # Before the files go: stop FRIDAY for whoever is logged in (the daemon and its units, then
 # FRIDAY Shell), so nothing runs from files that are gone. A package that replaces this one
-# restarts the daemon if it is still enabled.
+# restarts the daemon if it is still enabled, and the shell if it was running (the marker below).
 pre_remove() {
   # shellcheck disable=SC2086
-  _friday_each_user sh -c 'systemctl --user stop "$@"; friday shell stop' sh $_friday_units
+  _friday_each_user sh -c 'pidfile="$XDG_RUNTIME_DIR/friday-shell-$(id -u).pid"
+    if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then echo 1 >"$XDG_RUNTIME_DIR/friday-shell-restart"; fi
+    systemctl --user stop "$@"; friday shell stop' sh $_friday_units
 }
 
 post_remove() {
