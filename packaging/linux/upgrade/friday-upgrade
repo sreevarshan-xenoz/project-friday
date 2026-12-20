@@ -64,7 +64,14 @@ on_battery() {
   $seen
 }
 if on_battery; then result skipped "on battery: waiting for mains power"; exit 0; fi
-if [ -e /var/lib/pacman/db.lck ]; then result skipped "pacman is busy"; exit 0; fi
+# pacman's lock is a file. A pacman that really runs (a pacman -Syu in another
+# terminal) means busy; a lock with no pacman is left over from a run that was
+# killed, and would block every upgrade and the person's own pacman for good.
+LOCK="${FRIDAY_PACMAN_LOCK:-/var/lib/pacman/db.lck}"
+if [ -e "$LOCK" ]; then
+  if pgrep -x pacman >/dev/null 2>&1; then result skipped "pacman is busy"; exit 0; fi
+  rm -f "$LOCK" && log "removed a stale pacman lock left by an earlier interrupted run"
+fi
 free_mb=$(df -Pm / | awk 'NR == 2 { print $4 }')
 if [ "${free_mb:-0}" -lt 2048 ]; then result skipped "less than 2 GB free on /"; exit 0; fi
 # The package lists get 20 s in the daily run (--friday-only; nobody is
@@ -87,7 +94,8 @@ else
   sync_secs="${FRIDAY_UPGRADE_SYNC_TIMEOUT:-120}"
 fi
 log_at=$(stat -c %s "$LOG" 2>/dev/null || echo 0)
-timeout -k 5 "$sync_secs" "${pm[@]}" -Sy >>"$LOG" 2>&1
+# SIGINT, not the default SIGTERM: on SIGTERM pacman leaves its lock behind.
+timeout -s INT -k 5 "$sync_secs" "${pm[@]}" -Sy >>"$LOG" 2>&1
 sync_rc=$?
 if [ "$sync_rc" -ne 0 ]; then
   if tail -c +"$((log_at + 1))" "$LOG" | grep -iE 'could not resolve|network is unreachable|failed to connect|could not connect|no route to host' >/dev/null; then

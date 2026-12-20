@@ -4892,7 +4892,8 @@ friday_upgrade() {
       local t0 rc=0 out at
       t0=$(date +%s)
       echo "Upgrading (FRIDAY saves the package list and your settings first, and goes back if something breaks). This can take a few minutes..."
-      sudo systemctl start friday-upgrade.service || rc=1
+      # systemd's own "Job ... failed" text is left out: the line below says how it went.
+      sudo systemctl start friday-upgrade.service 2>/dev/null || rc=1
       friday_upgrade status
       # Only this run's outcome counts, not an older last.json.
       at=$(jq -r '.at // empty' "$last" 2>/dev/null || true)

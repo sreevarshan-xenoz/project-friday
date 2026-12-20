@@ -622,7 +622,11 @@ case "$1" in
   -S) [ -n "${FAIL_S:-}" ] && { echo "error: failed to prepare transaction (could not satisfy dependencies)"; echo ":: unable to satisfy dependency 'libx>=2' required by friday-git"; exit 1; }
       shift; for n in "$@"; do case "$n" in -*) continue ;; esac
         v=$(grep "^$n " "$new" | cut -d' ' -f2); [ -n "$v" ] && { sed -i "s/^$n .*/$n $v/" "$db"; sed -i "/^$n /d" "$new"; }; done; exit 0 ;;
-  -Sy) [ -n "${SY_SLEEP:-}" ] && sleep "$SY_SLEEP"; [ -n "${SY_OUT:-}" ] && echo "$SY_OUT"
+  -Sy) if [ -n "${SY_HANG:-}" ]; then # a pacman that hangs; on INT it lets go of the lock, on TERM it leaves it
+         trap 'echo INT >>"$UP/sig.log"; rm -f "$FRIDAY_PACMAN_LOCK"; kill $! 2>/dev/null; exit 130' INT
+         trap 'echo TERM >>"$UP/sig.log"; kill $! 2>/dev/null; exit 143' TERM
+         touch "$FRIDAY_PACMAN_LOCK"; sleep 30 & wait $!; fi
+       [ -n "${SY_SLEEP:-}" ] && sleep "$SY_SLEEP"; [ -n "${SY_OUT:-}" ] && echo "$SY_OUT"
        [ -n "${SY_BIG:-}" ] && head -c 3000000 /dev/zero | tr '\0' x; exit "${SY_RC:-0}" ;;
   -Qu) [ -s "$new" ] && awk -v ig=" ${IGNORED:-} " '{print $1" x -> "$2 (index(ig, " "$1" ") ? " [ignored]" : "")}' "$new"; exit 0 ;;
   -Q) if [ -n "${2:-}" ]; then grep "^$2 " "$db"; else cat "$db"; fi ;;
@@ -671,6 +675,23 @@ rc=0; env UP="$U" PATH="$U/bin:$PATH" FRIDAY_UPGRADE_STATE="$U/state" bash "$REP
 [ -s "$U/lc.log" ] && [ -z "$(grep -vx C "$U/lc.log")" ] && pass "pacman runs with LC_ALL=C whatever the locale" || fail "pacman saw: $(sort -u "$U/lc.log" | tr '\n' ' ')"
 # A match followed by a lot of output is still a match (grep -q under pipefail could say no).
 contains "a match followed by a lot of output is still found" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_BIG=1 SY_OUT='error: Could not resolve host: mirror.example.com')" "offline: no route to the mirrors"
+# A sync that hangs is stopped with SIGINT (pacman keeps its lock on SIGTERM), and its lock goes with it.
+printf '#!/bin/bash\n[ -n "${LIVE_PACMAN:-}" ]\n' >"$U/bin/pgrep"; chmod +x "$U/bin/pgrep"
+: >"$U/sig.log"; rm -f "$U/db.lck"
+slow=$(up 'friday-git 1.0' 'friday-git 1.1' SY_HANG=1 FRIDAY_UPGRADE_SYNC_TIMEOUT=1 FRIDAY_PACMAN_LOCK="$U/db.lck")
+[ "$(cat "$U/sig.log")" = INT ] && pass "a timed-out sync gets SIGINT, not SIGTERM" || fail "the hung pacman got: $(cat "$U/sig.log")"
+[ ! -e "$U/db.lck" ] && contains "and leaves no lock; the run says the link is slow" "$slow" "the connection is slow" || fail "the lock was left behind after a timed-out sync"
+# A lock with no pacman behind it is stale: removed, said once in the log, and the run goes on.
+touch "$U/db.lck"
+out=$(up 'friday-git 1.0' 'friday-git 1.1' FRIDAY_PACMAN_LOCK="$U/db.lck")
+contains "a stale lock doesn't stop the upgrade" "$out" '"outcome": "upgraded"'
+[ ! -e "$U/db.lck" ] && grep -q "removed a stale pacman lock" "$U/state/upgrade.log" && pass "the stale lock is removed and logged" || fail "stale lock: $(ls "$U/db.lck" 2>&1)"
+# A lock with a pacman running (pacman -Syu in another terminal) is busy: nothing is touched.
+touch "$U/db.lck"; : >"$U/calls.log"
+out=$(up 'friday-git 1.0' 'friday-git 1.1' FRIDAY_PACMAN_LOCK="$U/db.lck" LIVE_PACMAN=1)
+contains "a lock with a running pacman means busy" "$out" "pacman is busy"
+[ -e "$U/db.lck" ] && [ ! -s "$U/calls.log" ] && pass "and the lock is never removed under it" || fail "the lock of a live pacman was removed or pacman ran"
+rm -f "$U/db.lck" "$U/bin/pgrep"
 # Another upgrade running: this one does nothing and says so.
 ( exec 9>"$U/state/lock"; flock -n 9 && sleep 3 ) & holder=$!
 sleep 1; : >"$U/calls.log"
@@ -682,7 +703,7 @@ contains "the lock is free again afterwards" "$(up 'friday-git 1.0' 'friday-git 
 # 120 s by hand, 20 s from the daily run (--friday-only).
 printf '#!/bin/bash\necho "$*" >>"$UP/timeout.log"\nexec %s "$@"\n' "$(command -v timeout)" >"$U/bin/timeout"; chmod +x "$U/bin/timeout"
 : >"$U/timeout.log"; up 'friday-git 1.0' '' >/dev/null
-contains "run by hand: the package lists get 120 s" "$(head -n1 "$U/timeout.log")" "-k 5 120 pacman -Sy"
+contains "run by hand: the package lists get 120 s" "$(head -n1 "$U/timeout.log")" "-s INT -k 5 120 pacman -Sy"
 rm -f "$U/bin/timeout"
 # The daily run updates FRIDAY's packages only, from a config of the [friday] repo alone.
 cat >"$U/pacman.conf" <<'CONF'
@@ -726,7 +747,7 @@ contains "and the FRIDAY repo with its server" "$conf" "Server = https://example
 [[ "$conf" != *"[core]"* && "$conf" != *"[extra]"* && "$conf" != *mirrorlist* ]] && pass "and no system repo" || fail "system repos in the FRIDAY-only config: $conf"
 printf '#!/bin/bash\necho "$*" >>"$UP/timeout.log"\nexec %s "$@"\n' "$(command -v timeout)" >"$U/bin/timeout"; chmod +x "$U/bin/timeout"; : >"$U/timeout.log"
 out=$(upf $'friday-git 1.1\nhyprland 0.40' $'hyprland 0.41')
-contains "the daily run's package lists get 20 s" "$(head -n1 "$U/timeout.log")" "-k 5 20 pacman --config"
+contains "the daily run's package lists get 20 s" "$(head -n1 "$U/timeout.log")" "-s INT -k 5 20 pacman --config"
 rm -f "$U/bin/timeout"
 contains "nothing new for FRIDAY: current, whatever the system has pending" "$out" '"outcome": "current"'
 out=$(upf $'friday-git 1.1\nhyprland 0.40' $'friday-git 1.2\nhyprland 0.41' IGNORED=friday-git)
@@ -805,7 +826,7 @@ contains "the upgrade after it still works" "$out" '"outcome": "upgraded"'
 [ -e "$U/cache/hyprland-0.43-1-x86_64.pkg.tar.zst" ] && pass "packages that aren't FRIDAY's are left in the cache" || fail "a non-FRIDAY cache file was removed"
 # friday upgrade now: a start line, a closing line, and an exit status that says how it went.
 printf '#!/bin/bash\nexec "$@"\n' >"$U/bin/sudo"
-printf '#!/bin/bash\n[ "$1 $2" = "start friday-upgrade.service" ] || exit 0\n[ -n "${FAKE_OUTCOME:-}" ] && jq -n --arg o "$FAKE_OUTCOME" --arg t "$(date -Is)" '"'"'{outcome:$o,message:"m",at:$t,reverted:false,restart_for_kernel:false}'"'"' >"$FRIDAY_UPGRADE_STATE/last.json"\nexit 0\n' >"$U/bin/systemctl"
+printf '#!/bin/bash\n[ "$1 $2" = "start friday-upgrade.service" ] || exit 0\n[ -n "${FAKE_JOBERR:-}" ] && echo "Job for friday-upgrade.service failed because the control process exited with error code." >&2\n[ -n "${FAKE_OUTCOME:-}" ] && jq -n --arg o "$FAKE_OUTCOME" --arg t "$(date -Is)" '"'"'{outcome:$o,message:"m",at:$t,reverted:false,restart_for_kernel:false}'"'"' >"$FRIDAY_UPGRADE_STATE/last.json"\nexit 0\n' >"$U/bin/systemctl"
 chmod +x "$U/bin/sudo" "$U/bin/systemctl"
 now() { FRIDAY_UPGRADE_STATE="$U/state" PATH="$U/bin:$PATH" "$@" bash "$F" upgrade now 2>&1; }
 rm -f "$U/state/last.json"; rc=0; out=$(now env FAKE_OUTCOME=upgraded) || rc=$?
@@ -816,8 +837,9 @@ rc=0; out=$(now env FAKE_OUTCOME=current) || rc=$?
 [ "$rc" -eq 0 ] && [[ "$out" != *"Shell keeps the old"* ]] && pass "nothing to upgrade: exit 0 and no shell line" || fail "upgrade now with nothing to do: rc $rc"
 rc=0; now env FAKE_OUTCOME=broken >/dev/null || rc=$?
 [ "$rc" -ne 0 ] && pass "upgrade now exits non-zero when it ended broken" || fail "upgrade now exited 0 after broken"
-rc=0; now env FAKE_OUTCOME=failed >/dev/null || rc=$?
+rc=0; out=$(now env FAKE_OUTCOME=failed FAKE_JOBERR=1) || rc=$?
 [ "$rc" -ne 0 ] && pass "and when it failed" || fail "upgrade now exited 0 after failed"
+[[ "$out" != *"Job for friday-upgrade.service"* ]] && contains "and systemd's own Job text isn't shown, FRIDAY's line is" "$out" "Last run" || fail "upgrade now printed systemd's text: $out"
 rc=0; out=$(now env FAKE_OUTCOME=reverted) || rc=$?
 [ "$rc" -eq 0 ] && pass "a reverted run isn't an error exit" || fail "upgrade now exited $rc after reverted"
 # An older last.json doesn't decide this run's exit status.
