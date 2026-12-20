@@ -568,6 +568,9 @@ async fn main() {
                 let _ = control_out.send(refusal);
                 continue;
             }
+            // Until K3 tracks pending requests, a `task.cancel` for an id can overtake a
+            // `context.read` with that id sent just before it on the same connection
+            // (they now wait in different queues), and find nothing to cancel.
             if cmd.method == friday_mobile::method::TASK_CANCEL {
                 let task_id = cmd
                     .params

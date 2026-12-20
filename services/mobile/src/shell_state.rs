@@ -1284,8 +1284,15 @@ mod tests {
     /// one temp file, and the loser's rename failed).
     #[test]
     fn concurrent_writes_to_one_state_file_all_succeed() {
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                std::fs::remove_dir_all(&self.0).ok();
+            }
+        }
         let dir = std::env::temp_dir().join(format!("friday-state-race-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = Cleanup(dir.clone());
         let path = dir.join("state.json");
         let value = serde_json::json!({ "status": "running" });
         let threads: Vec<_> = (0..8)
@@ -1297,7 +1304,6 @@ mod tests {
         for t in threads {
             assert!(t.join().unwrap(), "a write failed");
         }
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

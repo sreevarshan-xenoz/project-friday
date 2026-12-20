@@ -52,8 +52,8 @@ core event bus for the dashboard.
 ### Command admission: two bounded queues, `busy`
 
 A command a client sends (`type: "command"`) waits in one of two bounded queues
-until the daemon takes it, and the transport never blocks and never drops one
-without telling the sender:
+until the daemon takes it. Admission never waits for room (`try_send`) and never
+drops a command without telling the sender:
 
 - **control** (64 slots): `task.cancel`, `task.pause`. Its own consumer, so a cancel
   never waits behind ordinary commands.
@@ -62,7 +62,8 @@ without telling the sender:
 When the command's queue is full the sender is told at once, on its own
 connection, with an ordinary `command_result` that carries the new optional
 `admission` field (old clients ignore unknown fields and still see `ok: false`
-and the `error` text they already show):
+and the `error` text they already show). The frame itself still waits for that
+client's own socket, like any message to it:
 
 ```json
 { "type": "command_result", "id": "<the command's id>", "ok": false,
@@ -71,8 +72,11 @@ and the `error` text they already show):
 ```
 
 `busy` means the command was **not** taken and nothing was done; asking again is
-safe. A command that was taken is answered later as before (`ok: true` with its
-result), through the shared outbound channel. `pet_touch` (no id) gets
+safe. A command that was taken is answered later as before, through the shared
+outbound channel: `ok: true` with its result, or `ok: false` for what the daemon
+refuses once it has it (bad token, unknown method, a `state.json` write failure,
+a screen ask already running or cancelled). That channel is bounded and a client
+that falls far behind can miss results; per-session results come with K11. `pet_touch` (no id) gets
 `{ "type": "error", "code": "busy", "message": "..." }` instead. If nothing is
 consuming the queues (the daemon is going away) the answer is the existing
 `error` message `internal` / `command channel closed`.

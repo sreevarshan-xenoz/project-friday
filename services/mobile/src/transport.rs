@@ -1320,6 +1320,31 @@ mod tests {
         }
     }
 
+    /// A server whose queues were never taken closes them on `run_on`, so commands
+    /// get the same plain error, not a lane that fills up and then says busy.
+    #[tokio::test]
+    async fn run_on_without_taking_the_queues_answers_command_channel_closed() {
+        let server = WsServer::new("127.0.0.1:0".parse().unwrap()).with_require_auth(false);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = server.run_on(listener).await;
+        });
+        let (mut client, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let _welcome = recv_server_msg(&mut client).await;
+        client
+            .send(command_text("x", "planner.goal"))
+            .await
+            .unwrap();
+        match recv_server_msg(&mut client).await {
+            ServerMessage::Error { code, message } => {
+                assert_eq!(code, "internal");
+                assert_eq!(message, "command channel closed");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// Nobody took the queues (or the daemon is gone): said plainly, as before.
     #[tokio::test]
     async fn commands_with_no_consumer_get_a_closed_error() {
