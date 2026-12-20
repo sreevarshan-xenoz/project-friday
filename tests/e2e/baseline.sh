@@ -66,7 +66,8 @@ put idle.exit "$rc"
 
 echo "zero-poll.sh"
 rc=0; bash tests/zero-poll.sh >"$W/zp.out" 2>&1 || rc=$?
-put zero_poll.short_timers "$(sed -n 's|^zero-poll ok: \([0-9]*\) short timers.*|\1|p' "$W/zp.out" | head -1)"
+zp=$(sed -n 's|^zero-poll ok: \([0-9]*\) short timers.*|\1|p' "$W/zp.out" | head -1)
+put zero_poll.short_timers "${zp:-unknown}"
 put zero_poll.exit "$rc"
 
 # --- one daemon on a fake model, for the rest --------------------------------------------
@@ -81,7 +82,12 @@ start_pair() {
   for _ in $(seq 300); do [[ -s "$P/port" ]] && break; sleep 0.1; done
   [[ -s "$P/port" ]] || { echo "the fake model never started" >&2; exit 1; }
   PORT=$(cat "$P/port")
+  # No session bus, compositor or runtime folder of this desktop, and a hyprctl that sees no
+  # windows: "open Firefox" lists windows, and a live session's titles must never reach model.log.
+  mkdir -p "$W/bin" "$W/run"; printf '#!/bin/sh\necho "[]"\n' >"$W/bin/hyprctl"; chmod +x "$W/bin/hyprctl"
   ctl=(env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY -u all_proxy
+    -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u NIRI_SOCKET
+    PATH="$W/bin:$PATH" XDG_RUNTIME_DIR="$W/run"
     FRIDAY_STATE_FILE="$P/state.json" FRIDAY_MEMORY_DIR="$P/memory" FRIDAY_LISTEN=127.0.0.1:0
     HOME="$P/home" XDG_CONFIG_HOME="$P/config" LLAMACPP_ENABLED=1 LLAMACPP_BASE_URL="http://127.0.0.1:$PORT/v1")
   "${ctl[@]}" "$DAEMON_BIN" >"$P/daemon.log" 2>&1 </dev/null &
@@ -111,7 +117,7 @@ stop_pair
 start_pair open
 timeout 120 "${ctl[@]}" "$CTL_BIN" goal --wait "open Firefox" >/dev/null 2>&1 || true
 for stage in investigation step locate answer; do put "open_firefox.model_calls_$stage" "$(calls_of "$P" $stage)"; done
-put open_firefox.model_calls_total "$(wc -l <"$P/calls" | tr -d ' ')"
+put open_firefox.model_calls_total "$(wc -l <"$P/calls" 2>/dev/null | tr -d ' ' || true)"
 stop_pair
 
 # --- hold-then-cancel ---------------------------------------------------------------------
