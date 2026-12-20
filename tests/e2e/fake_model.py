@@ -34,6 +34,14 @@ calls a goal made and that its answer came from here.
 
 Usage: fake_model.py <port-file> <log-file>   (writes the chosen port, then serves)
 FAKE_MODEL_PORT=<n> serves on that port instead of a free one (to restart it).
+
+Test-only, both off by default (roadmap: docs/roadmap/friday-live.md, 19.1):
+  - FAKE_MODEL_DELAY_<stage>=<seconds> holds that stage's reply for that long
+    (a slow provider), <stage> being investigation, step, locate ("show me
+    where") or answer. A race test uses it to cancel while the model "thinks".
+  - FAKE_MODEL_CALL_LOG=<file> appends one line per request, "<stage>
+    <unix-ms>", when the request arrives (before any delay), so a test can
+    count the model calls a goal made.
 """
 
 import base64
@@ -110,6 +118,32 @@ def private_titles_reply(prompt: str) -> str:
         action, params = script[done]
         return json.dumps({"action": action, "params": params})
     return '{"done": "Finished."}'
+
+
+def stage_of(prompt: str) -> str:
+    """Which step of an ask a request is: the name FAKE_MODEL_DELAY_<stage> and
+    the call log use."""
+    if "Investigation Engine" in prompt:
+        return "investigation"
+    if "asks where something is in the window" in prompt:
+        return "locate"
+    if "You control the person's" in prompt:
+        return "step"
+    return "answer"
+
+
+def note_call_and_delay(stage: str) -> None:
+    """Log the request, then hold the reply for FAKE_MODEL_DELAY_<stage> seconds."""
+    call_log = os.environ.get("FAKE_MODEL_CALL_LOG")
+    if call_log:
+        with open(call_log, "a", encoding="utf-8") as f:
+            f.write(f"{stage} {int(time.time() * 1000)}\n")
+    try:
+        delay = float(os.environ.get(f"FAKE_MODEL_DELAY_{stage}", "0"))
+    except ValueError:
+        delay = 0.0
+    if delay > 0:
+        time.sleep(delay)
 
 
 def reply_for(prompt: str, images: list[str] | None = None) -> str:
@@ -266,9 +300,16 @@ class Handler(BaseHTTPRequestHandler):
                 "stream": bool(request.get("stream")),
             }
             log.write(json.dumps(entry) + "\n")
-        if request.get("stream"):
-            self._stream(reply_for(prompt, images))
-            return
+        try:
+            note_call_and_delay(stage_of(prompt))
+            if request.get("stream"):
+                self._stream(reply_for(prompt, images))
+                return
+            self._reply_json(request, prompt, images)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the asker gave up while the reply was held (a cancel)
+
+    def _reply_json(self, request: dict[str, Any], prompt: str, images: list[str]) -> None:
         self._send(
             200,
             {
