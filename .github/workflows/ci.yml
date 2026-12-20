@@ -86,6 +86,17 @@ jobs:
         run: bash tests/switches.sh
       - name: Core ask eval (30 fixed asks, real daemon, fake model; pass rate in the job summary)
         run: bash tests/e2e/core-eval.sh
+      - name: "Baseline (informational - FRIDAY Live B0: stage times, model calls, idle, cancel after a held reply)"
+        # Not a gate: the numbers later PRs compare against (tests/e2e/baseline-linux.txt).
+        continue-on-error: true
+        run: BASELINE_OUT="$RUNNER_TEMP/baseline-linux.txt" IDLE_SECS=30 bash tests/e2e/baseline.sh
+      - name: Upload the baseline
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: baseline-linux
+          path: ${{ runner.temp }}/baseline-linux.txt
+          if-no-files-found: ignore
       - name: End-to-end hotkeys (shipped keymaps, each key's command to its answer)
         run: |
           sudo apt-get update -qq
