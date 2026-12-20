@@ -2,6 +2,9 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.33.2
+- Updates: new installs keep FRIDAY itself up to date every day on their own (turn it off with `friday upgrade auto off`; `friday upgrade now` still updates the whole system). The first update can now be undone if it fails, and the messages say plainly whether you are offline or the link is just slow.
+- A flood of commands no longer makes FRIDAY stop listening or stop updating its state: a command that cannot be taken right now gets a clear "busy" answer, and cancel is answered even then.
 ## 0.33.1
 - New opt-in switch `panic-pauses-music` (Settings, Features; off by default): with it on, the panic switch also pauses your music (riff, or whatever player is playing). It never resumes the music by itself.
 ## 0.33.0
