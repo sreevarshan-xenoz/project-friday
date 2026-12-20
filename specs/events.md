@@ -108,12 +108,38 @@ broadcast channel, the root of `state.json` carries an optional `lag` object:
 "lag": { "events": 12 }
 ```
 
-- `events`: bus events the state writer missed (it keeps writing; an active goal's
-  `current.phase` is shown as `unknown` until its next event)
+- `events`: bus events the state writer missed (it keeps writing). `current` and
+  `queue` are rebuilt from the runner's request table, so they are what the runner
+  says even when the events that changed them were missed; a goal whose terminal event
+  was missed is closed in `last_goal` with the table's outcome but without its answer
+  text. (A writer with no request table, such as a test's, marks the active goal's
+  `current.phase` `unknown` until its next event.)
 
 Absent while nothing has been lost. Readers must ignore it, and any field in it,
 if they do not know it. (An earlier build also had `commands`; commands no longer
 lag: a full command queue answers `busy`, see `mobile-console.md`.)
+
+### `queue` (optional)
+
+Asks admitted behind the goal that is running (see `mobile-console.md`, "`planner.goal`:
+a request id before acceptance"), oldest first:
+
+```json
+"queue": [ { "id": "goal-3f9c...", "age_ms": 1840 }, { "id": "goal-77d1...", "age_ms": 420 } ]
+```
+
+- `id`: the request id the ask's reply carried; `age_ms`: how long it has waited, at
+  the time of this write. The goal text is never in the queue.
+- An ask leaves the queue when its `goal.started` arrives (it becomes `current`) or when
+  it is cancelled while it waits. The cancelled one ends as `goal.cancelled` with
+  `"started": false` and **no** `goal.started`; it becomes `last_goal` with `outcome:
+  "cancelled"` and no `started_ms`, and the goal running is not touched. The same
+  `"started": false` marks a `goal.failed` for an ask turned away before it was
+  admitted (a spoken turn while the runner is full).
+- At most 5 asks are in the table (1 running + 4 waiting by default), so at most 4 are
+  here. Absent while nothing waits. A restart empties it; nothing is replayed.
+
+Readers must ignore it, and any field in it, if they do not know it.
 
 ### `private` mode flag
 

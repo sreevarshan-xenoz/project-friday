@@ -121,15 +121,20 @@ async fn a_burst_while_a_goal_holds_does_not_end_the_ingress_or_the_writer() {
         .await
         .expect("connect to the daemon");
     let (mut tx, mut rx) = ws.split();
-    // Every result the daemon sends, as (command id, ok).
-    let (res_tx, mut res_rx) = tokio::sync::mpsc::unbounded_channel::<(String, bool)>();
+    // Every result the daemon sends, as (command id, ok, the request id of an ask it
+    // admitted: "" for anything else).
+    let (res_tx, mut res_rx) = tokio::sync::mpsc::unbounded_channel::<(String, bool, String)>();
     tokio::spawn(async move {
         while let Some(Ok(msg)) = rx.next().await {
             // Pings and the like are skipped; only results matter here.
             let Message::Text(t) = msg else { continue };
             let v: serde_json::Value = serde_json::from_str(&t).unwrap_or_default();
             if v["type"] == "command_result" {
-                let _ = res_tx.send((v["id"].as_str().unwrap_or("").into(), v["ok"] == true));
+                let _ = res_tx.send((
+                    v["id"].as_str().unwrap_or("").into(),
+                    v["ok"] == true,
+                    v["result"]["request_id"].as_str().unwrap_or("").into(),
+                ));
             }
         }
     });
@@ -179,7 +184,7 @@ async fn a_burst_while_a_goal_holds_does_not_end_the_ingress_or_the_writer() {
             .unwrap();
         let ok = loop {
             match tokio::time::timeout(Duration::from_secs(1), res_rx.recv()).await {
-                Ok(Some((got, ok))) if got == id => break Some(ok),
+                Ok(Some((got, ok, _))) if got == id => break Some(ok),
                 Ok(Some(_)) => {}
                 Ok(None) => panic!("the connection closed"),
                 Err(_) => {
@@ -197,35 +202,57 @@ async fn a_burst_while_a_goal_holds_does_not_end_the_ingress_or_the_writer() {
     };
     assert!(answered, "the command after the burst got an ok result");
 
-    // ...and so is the writer: a goal asked now shows in state.json, which only the
-    // writer (from the bus event) puts there. The writer may itself still be behind
-    // (and may drop the event of the first markers), so ask again until one shows.
+    // ...and so is the writer: an ask taken now shows in state.json (as `current` or in
+    // `queue`, by its request id), which only the writer (from the bus event) puts there.
+    // Since K3 the runner holds 1 + 4 asks and turns the rest away as `busy`, so ask
+    // again until one is admitted (the held goal ends by itself, which makes room).
+    let end = Instant::now() + Duration::from_secs(90);
     let mut stamp = None;
-    for i in 0..12 {
+    let mut i = 0;
+    while stamp.is_none() {
+        i += 1;
+        assert!(
+            Instant::now() < end,
+            "the writer never published an ask made after the burst"
+        );
+        let id = format!("marker-{i}");
         tx.send(command(
-            &format!("marker-{i}"),
+            &id,
             "planner.goal",
             &token,
             Some(&format!("K1 after the burst {i}")),
         ))
         .await
         .unwrap();
-        let end = Instant::now() + Duration::from_secs(8);
-        while Instant::now() < end && stamp.is_none() {
+        let request_id = loop {
+            match tokio::time::timeout(Duration::from_secs(1), res_rx.recv()).await {
+                Ok(Some((got, ok, request_id))) if got == id => {
+                    break (ok && !request_id.is_empty()).then_some(request_id)
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("the connection closed"),
+                Err(_) => break None,
+            }
+        };
+        let Some(request_id) = request_id else {
+            // Busy (or its answer was lost to the outbound lag): try again shortly.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            continue;
+        };
+        let shown_until = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < shown_until && stamp.is_none() {
             stamp = state(&state_file)
                 .filter(|s| {
-                    s["current"]["goal"]
-                        .as_str()
-                        .is_some_and(|g| g.starts_with("K1 after the burst"))
+                    s["current"]["id"] == request_id.as_str()
+                        || s["queue"]
+                            .as_array()
+                            .is_some_and(|q| q.iter().any(|e| e["id"] == request_id.as_str()))
                 })
                 .and_then(|s| s["updated_ms"].as_u64());
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        if stamp.is_some() {
-            break;
-        }
     }
-    let stamp = stamp.expect("the writer never published a goal asked after the burst");
+    let stamp = stamp.expect("the writer never published an ask made after the burst");
     // The heartbeat is ticking: the stamp keeps advancing on later writes.
     tx.send(command("marker2", "planner.goal", &token, Some("K1 last")))
         .await
