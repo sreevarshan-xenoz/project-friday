@@ -491,20 +491,27 @@ async fn main() {
 
     // State writer: keep `state.json` in step with bus lifecycle events and a
     // heartbeat so the shell always has fresh truth even when idle. It survives
-    // a lag (K1): it counts what it missed and keeps writing.
+    // a lag (K1): it counts what it missed, rebuilds current and queue from the
+    // runner's request table (K3), and keeps writing.
     let state_bus = bus.subscribe();
+    let request_table = {
+        let goals = goal_runner.clone();
+        Arc::new(move || goals.snapshot())
+    };
     tokio::spawn(friday_mobile::shell_state::run_state_writer(
         state_bus,
         state.clone(),
         state_path.clone(),
         stopping.clone(),
         Duration::from_secs(30),
+        Some(request_table),
     ));
 
     // Translate shell commands → real bus events, and echo the accepted one
     // into state.json so the UI can show it. This is the "one controlled
     // command" surface.
-    let gateway = CommandGateway::new(bus.clone(), sessions.clone());
+    let gateway =
+        CommandGateway::new(bus.clone(), sessions.clone()).with_goals(goal_runner.clone());
     let result_out = outbound.clone();
     let state_cmd_lock = state.clone();
     let state_cmd_path = state_path.clone();

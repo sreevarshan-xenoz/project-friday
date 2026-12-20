@@ -13,7 +13,9 @@ use std::sync::Arc;
 use friday_core::event::{Event, EventBus};
 use serde_json::json;
 
+use crate::goal_runner::GoalRunnerHandle;
 use crate::protocol::ServerMessage;
+use crate::request_table::Admission;
 use crate::session::SessionRegistry;
 use crate::transport::Command;
 
@@ -41,11 +43,25 @@ pub mod method {
 pub struct CommandGateway {
     bus: EventBus,
     sessions: Arc<SessionRegistry>,
+    goals: Option<GoalRunnerHandle>,
 }
 
 impl CommandGateway {
     pub fn new(bus: EventBus, sessions: Arc<SessionRegistry>) -> Self {
-        Self { bus, sessions }
+        Self {
+            bus,
+            sessions,
+            goals: None,
+        }
+    }
+
+    /// Admit `planner.goal` asks into this runner (K3): each gets its request id
+    /// before it is accepted, and the reply says whether it runs, waits or is busy.
+    /// Without a runner (tests that only look at the bus) an ask is published as it
+    /// always was and carries no id.
+    pub fn with_goals(mut self, goals: GoalRunnerHandle) -> Self {
+        self.goals = Some(goals);
+        self
     }
 
     /// Handle one command and return the result to send back to the phone.
@@ -119,11 +135,61 @@ impl CommandGateway {
                 {
                     payload["cwd"] = json!(cwd);
                 }
+                let Some(goals) = &self.goals else {
+                    let _ = self
+                        .bus
+                        .publish(Event::new("plan.goal", "mobile", payload))
+                        .await;
+                    return ServerMessage::CommandResult {
+                        id,
+                        ok: true,
+                        result: json!({ "accepted": true }),
+                    };
+                };
+                // Nothing to run is not an ask: say so, rather than accept it and end it
+                // without a word.
+                if goal.trim().is_empty() {
+                    return ServerMessage::CommandResult {
+                        id,
+                        ok: false,
+                        result: json!({ "error": "the goal is empty" }),
+                    };
+                }
+                // The id comes first; then the ask is admitted (or turned away) and only
+                // then is it accepted. `plan.goal` still goes out, for observers, before
+                // the runner is let start it.
+                let request_id = crate::request_table::new_id();
+                payload["request_id"] = json!(request_id);
+                let (admission, position) = match goals.admit(request_id.clone(), payload.clone()) {
+                    Admission::Busy => {
+                        return ServerMessage::CommandResult {
+                            id,
+                            ok: false,
+                            result: json!({
+                                "admission": "busy",
+                                "error": "busy: a goal is running and others are already waiting, try again in a moment",
+                            }),
+                        };
+                    }
+                    Admission::Running => ("running", None),
+                    Admission::Queued(n) => ("queued", Some(n)),
+                };
+                payload["admission"] = json!(admission);
+                let mut reply = json!({
+                    "accepted": true,
+                    "request_id": request_id,
+                    "admission": admission,
+                });
+                if let Some(n) = position {
+                    payload["position"] = json!(n);
+                    reply["position"] = json!(n);
+                }
                 let _ = self
                     .bus
                     .publish(Event::new("plan.goal", "mobile", payload))
                     .await;
-                json!({ "accepted": true })
+                goals.wake(&request_id);
+                reply
             }
             method::TASK_CANCEL | method::TASK_PAUSE | method::TASK_APPROVE => {
                 let suffix = match cmd.method.as_str() {
@@ -343,6 +409,92 @@ mod tests {
             .expect("plan.goal must be published")
             .expect("bus alive");
         assert_eq!(ev.payload["scheduled"], true);
+    }
+
+    /// K3: with a runner, an ask gets its request id before it is accepted and the reply
+    /// says where it stands: the first runs, the next four wait (position 1 to 4), the
+    /// sixth is busy and not admitted. The runner is not started, so nothing leaves the
+    /// table while the asks arrive.
+    #[tokio::test]
+    async fn asks_are_admitted_with_an_id_and_the_sixth_is_busy() {
+        let bus = EventBus::new();
+        let mut rx = bus.subscribe();
+        let runner = crate::GoalRunner::new(bus.clone());
+        let g = CommandGateway::new(bus, SessionRegistry::new()).with_goals(runner.handle());
+        let mut replies = Vec::new();
+        for n in 0..6 {
+            let r = g
+                .dispatch(&Command {
+                    session_id: "s".into(),
+                    id: format!("c{n}"),
+                    method: method::PLANNER_GOAL.into(),
+                    params: json!({ "goal": format!("ask {n}") }),
+                })
+                .await;
+            let ServerMessage::CommandResult { ok, result, .. } = r else {
+                panic!("a command result")
+            };
+            replies.push((ok, result));
+        }
+        let ids: Vec<_> = replies[..5]
+            .iter()
+            .map(|(ok, r)| {
+                assert!(ok);
+                assert_eq!(r["accepted"], true);
+                r["request_id"]
+                    .as_str()
+                    .expect("an id before acceptance")
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(replies[0].1["admission"], "running");
+        assert!(replies[0].1.get("position").is_none());
+        for (n, (_, r)) in replies[1..5].iter().enumerate() {
+            assert_eq!(r["admission"], "queued");
+            assert_eq!(r["position"], n + 1);
+        }
+        let (ok, busy) = &replies[5];
+        assert!(!ok, "a turned-away ask is not ok");
+        assert_eq!(busy["admission"], "busy");
+        assert!(busy.get("request_id").is_none());
+        assert!(busy["error"].as_str().unwrap().starts_with("busy"));
+
+        // An empty ask is refused, not accepted and then ended without a word.
+        let empty = g
+            .dispatch(&Command {
+                session_id: "s".into(),
+                id: "empty".into(),
+                method: method::PLANNER_GOAL.into(),
+                params: json!({ "goal": "   " }),
+            })
+            .await;
+        let ServerMessage::CommandResult { ok, result, .. } = empty else {
+            panic!("a command result")
+        };
+        assert!(!ok);
+        assert!(result["error"].as_str().unwrap().contains("empty"));
+
+        // The table holds exactly the five, in order; the sixth never entered.
+        let snap = runner.handle().snapshot();
+        assert_eq!(snap.current.unwrap().id, ids[0]);
+        assert_eq!(
+            snap.queue.iter().map(|q| q.id.clone()).collect::<Vec<_>>(),
+            ids[1..]
+        );
+        // `plan.goal` went out for the five (observers), with the id and the admission.
+        for (n, id) in ids.iter().enumerate() {
+            let ev = rx.recv().await.expect("plan.goal");
+            assert_eq!(ev.kind, "plan.goal");
+            assert_eq!(ev.payload["request_id"], id.as_str());
+            assert_eq!(
+                ev.payload["admission"],
+                if n == 0 { "running" } else { "queued" }
+            );
+        }
+        assert!(
+            rx.try_recv().is_err(),
+            "nothing was published for the busy one"
+        );
     }
 
     #[tokio::test]

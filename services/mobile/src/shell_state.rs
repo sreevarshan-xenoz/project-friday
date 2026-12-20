@@ -91,6 +91,34 @@ pub struct GoalState {
     pub local: Option<bool>,
 }
 
+impl GoalState {
+    /// A goal in `phase` with nothing else known yet.
+    fn fresh(id: String, goal: String, phase: &str) -> Self {
+        Self {
+            id,
+            goal,
+            phase: phase.to_string(),
+            started_ms: None,
+            completed_ms: None,
+            result: None,
+            outcome: None,
+            active: false,
+            phases: None,
+            error: None,
+            strategy: None,
+            evidence_verified: None,
+            partial: None,
+            needs_confirmation: None,
+            served_by: None,
+            masked: None,
+            used: None,
+            sent: None,
+            evidence: None,
+            local: None,
+        }
+    }
+}
+
 /// Details of the provider and model that served the answer.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct ServedBy {
@@ -135,6 +163,10 @@ pub struct ShellState {
     /// their own goal, never in the newer one's.
     #[serde(skip)]
     pub running: Vec<GoalState>,
+    /// Asks admitted behind the one running (K3): id and age only, never the goal
+    /// text. Absent from the document while nothing waits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queue: Vec<QueuedAsk>,
     /// Cognition summary — list of named slots the daemon last observed.
     pub cognition: HashMap<String, serde_json::Value>,
     /// Voice capability state: `on` | `off` | `misconfigured`.
@@ -162,6 +194,21 @@ pub struct ShellState {
     #[serde(default, skip_serializing_if = "LagCounts::is_zero")]
     pub lag: LagCounts,
 }
+
+/// An ask waiting its turn, as `state.json` shows it: its request id and how long it
+/// has waited.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct QueuedAsk {
+    pub id: String,
+    /// Written fresh into each document from `admitted_ms`.
+    #[serde(default)]
+    pub age_ms: u64,
+    #[serde(skip)]
+    pub admitted_ms: u64,
+}
+
+/// The most waiting asks the document holds (the runner's own bound is at most this).
+const MAX_QUEUE: usize = 64;
 
 /// How many bus events the state writer lost because it fell behind the bounded
 /// bus broadcast (K1). Published only once something was lost. (Commands no longer
@@ -211,6 +258,7 @@ impl ShellState {
             current: None,
             last_goal: None,
             running: Vec::new(),
+            queue: Vec::new(),
             cognition: HashMap::new(),
             voice: "off".into(),
             telemetry: None,
@@ -265,6 +313,13 @@ impl ShellState {
         if !self.lag.is_zero() {
             doc["lag"] = json!(self.lag);
         }
+        if !self.queue.is_empty() {
+            doc["queue"] = self
+                .queue
+                .iter()
+                .map(|q| json!({ "id": q.id, "age_ms": now_ms.saturating_sub(q.admitted_ms) }))
+                .collect();
+        }
         doc
     }
 }
@@ -295,15 +350,48 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
                 .unwrap_or("")
                 .to_string();
             let (goal, _) = friday_goal_execution::mask_secrets(&raw_goal);
-            // `plan.goal` keys the id off `trace_id`; `goal.started` keys it
-            // off `id` directly.
+            // `goal.started` keys the id off `id`; `plan.goal` off the request id the
+            // gateway gave it (K3), or `trace_id`.
             let id = ev
                 .payload
                 .get("id")
                 .and_then(|v| v.as_str())
+                .or_else(|| ev.payload.get("request_id").and_then(|v| v.as_str()))
                 .or_else(|| ev.payload.get("trace_id").and_then(|v| v.as_str()))
                 .unwrap_or("goal")
                 .to_string();
+            if kind == "goal.started" {
+                state.queue.retain(|q| q.id != id);
+            }
+            // A `plan.goal` for a request id that is already current, running or over
+            // came late (after its own `goal.started` or end): it changes nothing, so it
+            // neither parks a ghost in `queue` nor sets a goal that began back to
+            // `accepted`.
+            if kind == "plan.goal"
+                && ev.payload.get("request_id").is_some()
+                && (state.current.as_ref().is_some_and(|c| c.id == id)
+                    || state.running.iter().any(|g| g.id == id)
+                    || state.last_goal.as_ref().is_some_and(|g| g.id == id))
+            {
+                return state;
+            }
+            // An ask that waits behind the one running does not take `current`.
+            if kind == "plan.goal"
+                && ev.payload.get("admission").and_then(|v| v.as_str()) == Some("queued")
+            {
+                if state.queue.iter().any(|q| q.id == id) {
+                    return state;
+                }
+                state.queue.push(QueuedAsk {
+                    id,
+                    age_ms: 0,
+                    admitted_ms: now_ms(),
+                });
+                if state.queue.len() > MAX_QUEUE {
+                    state.queue.remove(0);
+                }
+                return state;
+            }
             if !goal.is_empty() {
                 // A goal already running keeps its own record; a merely
                 // accepted one (plan.goal, no id yet) is the same ask starting.
@@ -316,32 +404,19 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
                     }
                 }
                 state.current = Some(GoalState {
-                    id,
-                    goal,
-                    phase: if kind == "plan.goal" {
-                        // The command was accepted; the runner will fire
-                        // `goal.started` when the Executive actually begins.
-                        "accepted".to_string()
-                    } else {
-                        "active".to_string()
-                    },
+                    // The command was accepted (`plan.goal`); the runner will fire
+                    // `goal.started` when the Executive actually begins.
                     started_ms: Some(now_ms()),
-                    completed_ms: None,
-                    result: None,
-                    outcome: None,
                     active: true,
-                    phases: None,
-                    error: None,
-                    strategy: None,
-                    evidence_verified: None,
-                    partial: None,
-                    needs_confirmation: None,
-                    served_by: None,
-                    masked: None,
-                    used: None,
-                    sent: None,
-                    evidence: None,
-                    local: None,
+                    ..GoalState::fresh(
+                        id,
+                        goal,
+                        if kind == "plan.goal" {
+                            "accepted"
+                        } else {
+                            "active"
+                        },
+                    )
                 });
             }
         }
@@ -350,6 +425,24 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
             // The goal this event is about: `current`, or one still running
             // behind it.
             let id = ev.payload.get("id").and_then(|v| v.as_str());
+            // One that never started (cancelled while it waited, or turned away):
+            // it leaves the queue and is the last goal, and the goal running is
+            // not touched.
+            let never_started = ev.payload.get("started").and_then(|v| v.as_bool()) == Some(false);
+            // However it ended, it is not waiting any more.
+            if let Some(id) = id {
+                state.queue.retain(|q| q.id != id);
+            }
+            if let (true, Some(id)) = (never_started, id) {
+                if state.current.as_ref().is_none_or(|c| c.id != id) {
+                    state.last_goal = Some(never_started_goal(ev, id, kind));
+                    return state;
+                }
+                // It was `current` only as accepted: it never started.
+                if let Some(cur) = state.current.as_mut() {
+                    cur.started_ms = None;
+                }
+            }
             let behind = id
                 .filter(|id| state.current.as_ref().is_none_or(|c| c.id != *id))
                 .and_then(|id| state.running.iter().position(|g| g.id == id));
@@ -454,18 +547,109 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
     state
 }
 
+/// The record of an ask that ended without ever starting.
+fn never_started_goal(ev: &Event, id: &str, kind: &str) -> GoalState {
+    let (goal, _) = friday_goal_execution::mask_secrets(
+        ev.payload
+            .get("goal")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+    );
+    let outcome = kind.trim_start_matches("goal.");
+    GoalState {
+        completed_ms: Some(now_ms()),
+        outcome: Some(outcome.to_string()),
+        error: ev
+            .payload
+            .get("error")
+            .or_else(|| ev.payload.get("reason"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        ..GoalState::fresh(id.to_string(), goal, outcome)
+    }
+}
+
+/// After a lag: make `current` and `queue` what the runner's request table says
+/// (K3), instead of trusting a document that missed events. A goal in `current` that
+/// the table has since ended is closed with the table's outcome (its text is lost with
+/// the event); one the table does not know at all is marked `unknown`.
+pub fn rebuild_from_table(state: &mut ShellState, table: &crate::request_table::Snapshot) {
+    state.queue = table
+        .queue
+        .iter()
+        .take(MAX_QUEUE)
+        .map(|q| QueuedAsk {
+            id: q.id.clone(),
+            age_ms: 0,
+            admitted_ms: q.admitted_ms,
+        })
+        .collect();
+    let same = match (&state.current, &table.current) {
+        (Some(have), Some(want)) => have.id == want.id,
+        _ => false,
+    };
+    if !same {
+        if let Some(mut gone) = state.current.take() {
+            let ended = table.recent.iter().find(|r| r.id == gone.id);
+            if !gone.active {
+                // Paused or recoverable: stays until the next goal replaces it.
+                if table.current.is_none() {
+                    state.current = Some(gone);
+                }
+            } else if let Some(r) = ended {
+                gone.active = false;
+                gone.partial = None;
+                gone.completed_ms = Some(r.finished_ms);
+                gone.phase = r.outcome.clone();
+                gone.outcome = Some(r.outcome.clone());
+                state.last_goal = Some(gone);
+            } else if table.current.is_none() {
+                // The table has not heard of it (a goal from the bus, or one it no
+                // longer remembers). Its own start event matches an `accepted` one;
+                // any other is marked `unknown`, as before the table existed.
+                if gone.phase != "accepted" {
+                    gone.phase = "unknown".into();
+                }
+                state.current = Some(gone);
+            }
+        }
+        if let Some(want) = &table.current {
+            let (goal, _) = friday_goal_execution::mask_secrets(&want.goal);
+            state.current = Some(GoalState {
+                started_ms: want.started_ms,
+                active: true,
+                ..GoalState::fresh(
+                    want.id.clone(),
+                    goal,
+                    if want.started_ms.is_some() {
+                        "active"
+                    } else {
+                        "accepted"
+                    },
+                )
+            });
+        }
+    } else if let (Some(have), Some(want)) = (state.current.as_mut(), &table.current) {
+        // The start was lost: it is running now.
+        if want.started_ms.is_some() && have.phase == "accepted" {
+            have.phase = "active".into();
+        }
+    }
+}
+
 /// Keep `state.json` in step with the bus until it closes or `stopping` is
 /// set: one write per event, and one on every quiet `heartbeat`. When the
-/// receiver lags, events were lost: count them, mark the goal in `current`
-/// `unknown` (its terminal event may be among them; the next real event for
-/// it says what it is) and keep going. The request table that rebuilds
-/// `current` and `queue` exactly arrives in K3.
+/// receiver lags, events were lost: count them and keep going. With the runner's
+/// request table (`table`), `current` and `queue` are rebuilt from it (K3); without
+/// one, the goal in `current` is marked `unknown` (its terminal event may be among
+/// the lost; the next real event for it says what it is).
 pub async fn run_state_writer(
     mut rx: tokio::sync::broadcast::Receiver<Event>,
     state: std::sync::Arc<tokio::sync::Mutex<ShellState>>,
     path: std::path::PathBuf,
     stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,
     heartbeat: std::time::Duration,
+    table: Option<std::sync::Arc<dyn Fn() -> crate::request_table::Snapshot + Send + Sync>>,
 ) {
     use tokio::sync::broadcast::error::RecvError;
     while !stopping.load(std::sync::atomic::Ordering::Relaxed) {
@@ -481,13 +665,15 @@ pub async fn run_state_writer(
                 tracing::warn!("state: the writer fell behind and missed {n} events");
                 let mut st = state.lock().await;
                 st.lag.events += n;
-                // A goal still only "accepted" has no id yet: leave it, so its start event
-                // matches it instead of parking a phantom entry.
-                if let Some(cur) = st
+                if let Some(table) = &table {
+                    rebuild_from_table(&mut st, &table());
+                } else if let Some(cur) = st
                     .current
                     .as_mut()
                     .filter(|c| c.active && c.phase != "accepted")
                 {
+                    // A goal still only "accepted" has no id yet: leave it, so its start
+                    // event matches it instead of parking a phantom entry.
                     cur.phase = "unknown".into();
                 }
                 let doc = render(&st);
@@ -1238,6 +1424,7 @@ mod tests {
             path.clone(),
             stopping,
             std::time::Duration::from_millis(20),
+            None,
         ));
         let read = |p: &std::path::Path| -> Option<serde_json::Value> {
             serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
@@ -1320,6 +1507,324 @@ mod tests {
             serde_json::from_str::<ShellState>(old).unwrap().lag,
             LagCounts::default()
         );
+    }
+
+    fn plan(id: &str, admission: &str, goal: &str) -> Event {
+        Event::new(
+            "plan.goal",
+            "mobile",
+            serde_json::json!({ "goal": goal, "request_id": id, "admission": admission }),
+        )
+    }
+
+    fn started(id: &str, goal: &str) -> Event {
+        Event::new(
+            "goal.started",
+            "planner",
+            serde_json::json!({ "goal": goal, "id": id }),
+        )
+    }
+
+    /// K3: an ask that waits behind the running one is in `queue` (id and age, never its
+    /// text) and does not take `current`; it leaves the queue when it starts.
+    #[test]
+    fn a_waiting_ask_is_in_the_queue_not_in_current() {
+        let mut st = apply_event(state(), &plan("r1", "running", "first goal"));
+        assert_eq!(st.current.as_ref().unwrap().id, "r1");
+        assert_eq!(st.current.as_ref().unwrap().phase, "accepted");
+        st = apply_event(st, &started("r1", "first goal"));
+        st = apply_event(st, &plan("r2", "queued", "my secret second goal"));
+        st = apply_event(st, &plan("r3", "queued", "third"));
+        let cur = st.current.as_ref().unwrap();
+        assert_eq!((cur.id.as_str(), cur.phase.as_str()), ("r1", "active"));
+        let ids: Vec<_> = st.queue.iter().map(|q| q.id.as_str()).collect();
+        assert_eq!(ids, ["r2", "r3"]);
+
+        let mut doc = st.to_json(st.queue[0].admitted_ms + 1500, "t".into());
+        assert_eq!(doc["queue"][0]["id"], "r2");
+        assert_eq!(doc["queue"][0]["age_ms"], 1500);
+        assert!(
+            !doc["queue"].to_string().contains("secret"),
+            "no goal text in the queue"
+        );
+        // A reader that knows nothing of `queue` still gets everything else, and one
+        // that does reads it back.
+        doc.as_object_mut().unwrap().remove("queue");
+        assert!(serde_json::from_value::<ShellState>(doc).is_ok());
+        let round: ShellState =
+            serde_json::from_value(st.to_json(st.queue[0].admitted_ms, "t".into())).unwrap();
+        assert_eq!(round.queue[0].id, "r2");
+
+        // r1 ends, r2 starts: it leaves the queue and becomes current.
+        st = apply_event(
+            st,
+            &Event::new(
+                "goal.completed",
+                "planner",
+                serde_json::json!({ "id": "r1", "result": { "text": "done" } }),
+            ),
+        );
+        st = apply_event(st, &started("r2", "my secret second goal"));
+        assert_eq!(st.current.as_ref().unwrap().id, "r2");
+        assert_eq!(st.last_goal.as_ref().unwrap().id, "r1");
+        assert_eq!(st.queue.len(), 1);
+        assert_eq!(st.queue[0].id, "r3");
+    }
+
+    #[test]
+    fn the_queue_is_absent_from_the_document_while_nothing_waits() {
+        let st = apply_event(state(), &plan("r1", "running", "only"));
+        assert!(st.to_json(1, "t".into()).get("queue").is_none());
+    }
+
+    /// K3: a waiting ask cancelled ends as `goal.cancelled` without `goal.started`: it
+    /// leaves the queue, is the last goal, and the goal running is not touched.
+    #[test]
+    fn cancelling_a_waiting_ask_does_not_touch_the_running_goal() {
+        let mut st = apply_event(state(), &plan("r1", "running", "first"));
+        st = apply_event(st, &started("r1", "first"));
+        st = apply_event(st, &plan("r2", "queued", "second"));
+        st = apply_event(
+            st,
+            &Event::new(
+                "goal.cancelled",
+                "planner",
+                serde_json::json!({ "id": "r2", "goal": "second",
+                    "reason": "cancelled_by_human", "started": false }),
+            ),
+        );
+        assert!(st.queue.is_empty());
+        let cur = st.current.as_ref().unwrap();
+        assert_eq!((cur.id.as_str(), cur.active), ("r1", true));
+        let last = st.last_goal.as_ref().unwrap();
+        assert_eq!(last.id, "r2");
+        assert_eq!(last.outcome.as_deref(), Some("cancelled"));
+        assert_eq!(last.started_ms, None, "it never started");
+        assert_eq!(last.error.as_deref(), Some("cancelled_by_human"));
+    }
+
+    /// The gateway publishes `plan.goal` after the ask is admitted; if the runner's start
+    /// event still came first, the late `plan.goal` leaves no ghost in `queue` and does
+    /// not take an active goal back to `accepted`.
+    #[test]
+    fn a_plan_goal_that_comes_after_its_goal_started_changes_nothing() {
+        // The ask started: its late `plan.goal` (queued, then running) is ignored.
+        for admission in ["queued", "running"] {
+            let mut st = apply_event(state(), &plan("r1", "running", "first"));
+            st = apply_event(st, &started("r1", "first"));
+            st = apply_event(st, &started("r2", "second"));
+            st = apply_event(st, &plan("r2", admission, "second"));
+            assert!(st.queue.is_empty(), "{admission}: no ghost: {:?}", st.queue);
+            let cur = st.current.as_ref().unwrap();
+            assert_eq!((cur.id.as_str(), cur.phase.as_str()), ("r2", "active"));
+            assert_eq!(st.running.len(), 1, "r1 is still behind it, untouched");
+        }
+        // It started and ended before its `plan.goal` was seen.
+        let mut st = apply_event(state(), &started("r2", "second"));
+        st = apply_event(
+            st,
+            &Event::new(
+                "goal.completed",
+                "planner",
+                serde_json::json!({ "id": "r2", "result": { "text": "done" } }),
+            ),
+        );
+        st = apply_event(st, &plan("r2", "queued", "second"));
+        assert!(st.queue.is_empty());
+        assert!(st.current.is_none());
+        assert_eq!(st.last_goal.as_ref().unwrap().id, "r2");
+        // A repeated queued `plan.goal` is one entry.
+        let mut st = apply_event(state(), &plan("r1", "running", "first"));
+        st = apply_event(st, &plan("r2", "queued", "second"));
+        st = apply_event(st, &plan("r2", "queued", "second"));
+        assert_eq!(st.queue.len(), 1);
+    }
+
+    /// Any end for an id takes it out of the queue, and one cancelled while it was only
+    /// `accepted` does not keep a start time.
+    #[test]
+    fn every_end_prunes_the_queue_and_an_accepted_cancel_never_started() {
+        for kind in ["goal.completed", "goal.failed", "goal.cancelled"] {
+            let mut st = apply_event(state(), &plan("r1", "running", "first"));
+            st = apply_event(st, &started("r1", "first"));
+            st = apply_event(st, &plan("r2", "queued", "second"));
+            st = apply_event(
+                st,
+                &Event::new(
+                    kind,
+                    "planner",
+                    serde_json::json!({ "id": "r2", "goal": "second" }),
+                ),
+            );
+            assert!(st.queue.is_empty(), "{kind} leaves nothing queued");
+        }
+        let mut st = apply_event(state(), &plan("r1", "running", "first"));
+        assert!(st.current.as_ref().unwrap().started_ms.is_some());
+        st = apply_event(
+            st,
+            &Event::new(
+                "goal.cancelled",
+                "planner",
+                serde_json::json!({ "id": "r1", "goal": "first", "started": false }),
+            ),
+        );
+        assert_eq!(st.last_goal.as_ref().unwrap().started_ms, None);
+        // The same in a rebuild: admitted to run next, not started.
+        let mut t = crate::request_table::RequestTable::new(4);
+        t.admit("r5".into(), serde_json::json!({ "goal": "x" }));
+        let mut st = state();
+        rebuild_from_table(&mut st, &t.snapshot());
+        let cur = st.current.unwrap();
+        assert_eq!((cur.phase.as_str(), cur.started_ms), ("accepted", None));
+    }
+
+    /// An ask turned away (not admitted: the bus path has no reply to say `busy` in) ends
+    /// the same way and never closes the goal that is running.
+    #[test]
+    fn an_ask_turned_away_never_closes_the_running_goal() {
+        let mut st = apply_event(state(), &plan("r1", "running", "first"));
+        st = apply_event(st, &started("r1", "first"));
+        st = apply_event(
+            st,
+            &Event::new(
+                "goal.failed",
+                "planner",
+                serde_json::json!({ "id": "r9", "goal": "late", "error": "busy",
+                    "started": false }),
+            ),
+        );
+        assert!(st.current.as_ref().unwrap().active);
+        assert_eq!(
+            st.last_goal.as_ref().unwrap().outcome.as_deref(),
+            Some("failed")
+        );
+    }
+
+    /// An ask cancelled before it began, while it was the one admitted to run next
+    /// (`current`, phase accepted), closes `current` as before.
+    #[test]
+    fn cancelling_the_ask_admitted_to_run_next_closes_current() {
+        let mut st = apply_event(state(), &plan("r1", "running", "first"));
+        st = apply_event(
+            st,
+            &Event::new(
+                "goal.cancelled",
+                "planner",
+                serde_json::json!({ "id": "r1", "goal": "first", "started": false }),
+            ),
+        );
+        assert!(st.current.is_none());
+        assert_eq!(
+            st.last_goal.as_ref().unwrap().outcome.as_deref(),
+            Some("cancelled")
+        );
+    }
+
+    /// K3 (V2): after a lag the writer rebuilds `current` and `queue` from the runner's
+    /// request table, not from its own document that missed events.
+    #[tokio::test]
+    async fn after_a_lag_current_and_queue_match_the_request_table() {
+        use crate::request_table::Requests;
+        use std::sync::{atomic::AtomicBool, Arc};
+        let dir = std::env::temp_dir().join(format!("writer-table-{}", std::process::id()));
+        let path = dir.join("state.json");
+        let requests = Requests::new(4);
+        let ask = |g: &str| serde_json::json!({ "goal": g, "session_id": "s" });
+        {
+            let mut t = requests.lock();
+            for (id, goal) in [("r1", "first"), ("r2", "second"), ("r3", "third")] {
+                t.admit(id.into(), ask(goal));
+                t.make_ready(id);
+            }
+            t.start_next();
+        }
+        // The document has seen only an older goal start; every event after it is lost.
+        let mut doc = apply_event(state(), &started("r0", "older"));
+        doc = apply_event(
+            doc,
+            &plan("rx", "queued", "a ghost the table no longer has"),
+        );
+        let st = Arc::new(tokio::sync::Mutex::new(doc));
+        let (tx, rx) = tokio::sync::broadcast::channel::<Event>(4);
+        for i in 0..5000 {
+            tx.send(Event::new("noise", "test", serde_json::json!({ "n": i })))
+                .unwrap();
+        }
+        // r0 ended and is remembered by the table.
+        {
+            let mut t = requests.lock();
+            t.finish("r0", "completed");
+        }
+        let table = requests.clone();
+        let writer = tokio::spawn(run_state_writer(
+            rx,
+            st.clone(),
+            path.clone(),
+            Arc::new(AtomicBool::new(false)),
+            std::time::Duration::from_millis(20),
+            Some(Arc::new(move || table.lock().snapshot())),
+        ));
+        let read = |p: &std::path::Path| -> Option<serde_json::Value> {
+            serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+        };
+        let mut doc = None;
+        for _ in 0..500 {
+            doc = read(&path).filter(|d| d["lag"]["events"].as_u64().unwrap_or(0) >= 4996);
+            if doc.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let doc = doc.expect("state.json carries the lag count");
+        let table = requests.lock().snapshot();
+        assert_eq!(
+            doc["current"]["id"],
+            table.current.as_ref().unwrap().id.as_str()
+        );
+        assert_eq!(doc["current"]["id"], "r1");
+        assert_eq!(doc["current"]["phase"], "active");
+        let queued: Vec<_> = doc["queue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|q| q["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            queued,
+            table.queue.iter().map(|q| q.id.clone()).collect::<Vec<_>>()
+        );
+        assert_eq!(queued, ["r2", "r3"], "the ghost entry is gone");
+        // The goal whose end was lost is closed with the table's outcome.
+        assert_eq!(doc["last_goal"]["id"], "r0");
+        assert_eq!(doc["last_goal"]["outcome"], "completed");
+        drop(tx);
+        writer.await.unwrap();
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The same rebuild, when the table has nothing running or waiting any more.
+    #[test]
+    fn a_rebuild_with_an_empty_table_clears_current_and_queue() {
+        use crate::request_table::RequestTable;
+        let mut t = RequestTable::new(4);
+        t.admit("r1".into(), serde_json::json!({ "goal": "a" }));
+        t.make_ready("r1");
+        t.start_next();
+        t.finish("r1", "failed");
+        let mut st = apply_event(state(), &started("r1", "a"));
+        st = apply_event(st, &plan("r2", "queued", "b"));
+        rebuild_from_table(&mut st, &t.snapshot());
+        assert!(st.current.is_none());
+        assert!(st.queue.is_empty());
+        let last = st.last_goal.unwrap();
+        assert_eq!(
+            (last.id.as_str(), last.outcome.as_deref()),
+            ("r1", Some("failed"))
+        );
+        // A goal the table never heard of is marked unknown, as before the table.
+        let mut st = apply_event(state(), &started("r7", "x"));
+        rebuild_from_table(&mut st, &RequestTable::new(4).snapshot());
+        assert_eq!(st.current.unwrap().phase, "unknown");
     }
 }
 

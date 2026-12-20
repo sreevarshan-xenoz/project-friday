@@ -81,6 +81,35 @@ that falls far behind can miss results; per-session results come with K11. `pet_
 consuming the queues (the daemon is going away) the answer is the existing
 `error` message `internal` / `command channel closed`.
 
+### `planner.goal`: a request id before acceptance, running, queued or busy
+
+The daemon works one goal at a time. An ask is **admitted** into the runner's request
+table before the sender is told it was accepted: it gets a request id (`goal-<uuid>`)
+that it keeps from then on (it is the `id` in `goal.started` and the terminal events,
+and the `task_id` of `task.cancel` / `task.pause`). The table holds 1 running and 4
+waiting asks (`FRIDAY_GOAL_QUEUE` sets the waiting places, 0 to 64). The reply carries
+three new optional fields next to `accepted`:
+
+```json
+{ "type": "command_result", "id": "<the command's id>", "ok": true,
+  "result": { "accepted": true, "request_id": "goal-3f9c...",
+              "admission": "queued", "position": 2 } }
+```
+
+- `admission: "running"`: nothing was ahead; it starts next (no `position`).
+- `admission: "queued"`: `position` asks are ahead of it (1 = it runs after the one
+  now running). It is visible in `state.json` `queue` and can be cancelled by its id.
+- `admission: "busy"` (with `ok: false`, same shape as the transport's `busy`): the
+  running ask and every waiting place are taken. Nothing was admitted, so there is no
+  `request_id`; asking again later is safe. `friday-ctl goal` exits 1.
+
+`task.cancel` with a waiting ask's id removes it: it ends as `goal.cancelled`
+(`"started": false`, never a `goal.started`) and never reaches the model. With the
+running ask's id it stops it as before. An id the daemon does not know (never
+admitted, or from before a restart) is ignored. The table is in memory: after a
+restart nothing waiting is replayed, and old ids mean nothing. `plan.goal` is still
+published on the bus for observers, now with `request_id`, `admission` and `position`.
+
 ## Authentication (Alpha = pairing code)
 
 ```

@@ -142,10 +142,10 @@ async fn main() {
         let intake = VoiceIntake::new(bus.clone(), mic);
         tokio::spawn(intake.run(Duration::from_secs(1)));
     }
-    GoalRunner::with_fabric_and_memory(bus.clone(), fabric, journal, voice).start();
+    let goals = GoalRunner::with_fabric_and_memory(bus.clone(), fabric, journal, voice).start();
 
     // Translate phone commands → real bus events, and return results.
-    let gateway = CommandGateway::new(bus.clone(), sessions.clone());
+    let gateway = CommandGateway::new(bus.clone(), sessions.clone()).with_goals(goals);
     let result_out = outbound.clone();
     tokio::spawn(async move {
         // Both lanes, control first when both have something.

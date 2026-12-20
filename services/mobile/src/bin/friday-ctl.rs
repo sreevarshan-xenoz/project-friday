@@ -24,6 +24,8 @@
 //!   friday-ctl say --setup [linnet]    (download and install the voice, checked
 //!                                      against pinned checksums)
 //!   friday-ctl cancel                  (cancel the goal in flight)
+//!   friday-ctl cancel --id <request>   (cancel that ask by the id `goal` printed,
+//!                                      running or still waiting its turn)
 //!   friday-ctl pause                   (pause the goal in flight; the Windows
 //!                                      tray does this when you grab the mouse
 //!                                      or keyboard while FRIDAY drives the UI)
@@ -1915,7 +1917,7 @@ async fn riff(args: &[String]) -> std::process::ExitCode {
 const HELP: &str = "friday-ctl: talk to FRIDAY's daemon from a terminal.
 
   goal <words>             ask or give a task (--json, --web, --wait)
-  cancel                   cancel the goal in flight
+  cancel [--id <request>]  cancel the goal in flight, or one waiting its turn by its id
   where <words>            show where a control is on screen
   check [--json|--pass]    is everything working (--pass: counts and versions for a hardware pass)
   report                   versions, system and process counts for a bug report (no questions or answers)
@@ -4462,11 +4464,22 @@ async fn main() -> std::process::ExitCode {
         .await;
     }
     if sub == "cancel" || sub == "pause" {
-        // Cancel or pause the goal the daemon reports as in flight (state.json
-        // `current`); the daemon matches it by run id.
-        let Some(task_id) = read_current_goal_id(&state_path) else {
-            eprintln!("no goal is running");
-            return std::process::ExitCode::FAILURE;
+        // Cancel or pause the ask named by `--id` (the id `goal` printed: running or
+        // waiting its turn), else the goal the daemon reports as in flight
+        // (state.json `current`); the daemon matches it by request id.
+        let task_id = match request_target(&goal_words) {
+            Err(e) => {
+                eprintln!("friday-ctl {sub}: {e}");
+                return std::process::ExitCode::from(2);
+            }
+            Ok(Some(id)) => id,
+            Ok(None) => match read_current_goal_id(&state_path) {
+                Some(id) => id,
+                None => {
+                    eprintln!("no goal is running");
+                    return std::process::ExitCode::FAILURE;
+                }
+            },
         };
         return send_command(
             &addr_str,
@@ -4927,6 +4940,19 @@ fn partial_answer(state: &serde_json::Value, goal: &str) -> Option<String> {
         .as_str()
         .filter(|p| !p.trim().is_empty())
         .map(str::to_string)
+}
+
+/// The ask `cancel` / `pause` names with `--id <request>`, read from the words after the
+/// subcommand (so a global flag before it changes nothing). No `--id` is `None` (the goal
+/// in flight); an `--id` without a usable id is an error, never the goal in flight.
+fn request_target(words: &[String]) -> Result<Option<String>, String> {
+    let Some(at) = words.iter().position(|w| w == "--id") else {
+        return Ok(None);
+    };
+    match words.get(at + 1).map(|id| id.trim()) {
+        Some(id) if !id.is_empty() && !id.starts_with("--") => Ok(Some(id.to_string())),
+        _ => Err("--id needs the request id that `goal` printed".to_string()),
+    }
 }
 
 /// The id of the goal the daemon reports as in flight, if any.
@@ -7817,6 +7843,25 @@ mod tests {
         );
         assert!(!said.contains("refused"), "{said}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn cancel_id_is_read_after_the_subcommand_and_never_falls_back_to_current() {
+        let w = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::request_target(&w(&[])), Ok(None));
+        assert_eq!(
+            super::request_target(&w(&["--id", "goal-abc"])),
+            Ok(Some("goal-abc".to_string()))
+        );
+        // An --id with no usable id is an error, not "the goal in flight".
+        for bad in [
+            &["--id", ""][..],
+            &["--id", "  "],
+            &["--id"],
+            &["--id", "--json"],
+        ] {
+            assert!(super::request_target(&w(bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

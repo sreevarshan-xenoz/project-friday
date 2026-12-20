@@ -60,6 +60,7 @@ use friday_sensors::{screen::WindowsScreenSensor, windows_focus::WindowsFocusSen
 use friday_windows::WindowsAdapter;
 use serde_json::json;
 
+use crate::request_table::{Admission, Cancel, Requests};
 use crate::voice::VoiceConfig;
 use crate::web_search::{append_sources, ChainedWebSearcher, SearchResponse, WebSearcher};
 
@@ -3099,10 +3100,11 @@ pub struct GoalRunner {
     /// The pause flag the Executive's cycle checks (S3). Flipped by the
     /// control subscriber on `task.pause`; cleared by a fresh goal.
     pause: Arc<std::sync::atomic::AtomicBool>,
-    /// The goal currently being run (`goal.started.id`), for the control
-    /// subscriber to match `task.cancel`/`task.pause` against. `None` when no
-    /// goal is in flight.
-    in_flight: Arc<Mutex<Option<InFlightGoal>>>,
+    /// Every ask the runner admitted, by request id: the one running, those waiting
+    /// (bounded) and the recently ended. The control subscriber matches
+    /// `task.cancel`/`task.pause` against it, and an ask that waits is cancelled out
+    /// of it so it never starts.
+    requests: Requests,
     /// Shared confirmation gate for gated tools (terminal, windows.open, filesystem.write).
     confirmation_gate: Arc<Mutex<ConfirmationGate>>,
     /// Pluggable web search provider for goals requesting web search.
@@ -3245,28 +3247,34 @@ impl Tool for NothingOutInPrivate {
     }
 }
 
-/// The in-flight goal the control subscriber matches `task.cancel` /
-/// `task.pause` against (the id flows in `goal.started`). Only the id is
-/// needed — it is unique per run, so a stale control command can never
-/// match a newer goal.
-#[derive(Debug)]
-struct InFlightGoal {
-    id: String,
-}
-
-/// A handle to inspect the status of the [`GoalRunner`].
+/// A handle to inspect and feed the [`GoalRunner`].
 #[derive(Clone, Debug)]
 pub struct GoalRunnerHandle {
-    in_flight: Arc<Mutex<Option<InFlightGoal>>>,
+    requests: Requests,
 }
 
 impl GoalRunnerHandle {
-    /// Returns true if no goal is currently in flight.
+    /// Returns true if no goal is running, waiting or about to run.
     pub fn is_idle(&self) -> bool {
-        match self.in_flight.lock() {
-            Ok(g) => g.is_none(),
-            Err(p) => p.into_inner().is_none(),
-        }
+        self.requests.lock().is_idle()
+    }
+
+    /// Admit an ask under `id` (made before anyone is told it was accepted). `payload`
+    /// is its `plan.goal` payload. A `Busy` ask is not admitted. The runner does not
+    /// start it until [`Self::wake`] names it, so the caller can publish `plan.goal` first and
+    /// the observers see it before `goal.started`.
+    pub fn admit(&self, id: String, payload: serde_json::Value) -> Admission {
+        self.requests.lock().admit(id, payload)
+    }
+
+    /// Let the runner start `id` (call it after `plan.goal` is published).
+    pub fn wake(&self, id: &str) {
+        self.requests.wake(id);
+    }
+
+    /// The table as it is now, for the `state.json` writer to rebuild from after a lag.
+    pub fn snapshot(&self) -> crate::request_table::Snapshot {
+        self.requests.lock().snapshot()
     }
 }
 
@@ -3858,7 +3866,7 @@ impl GoalRunner {
             journal,
             abort,
             pause,
-            in_flight: Arc::new(Mutex::new(None)),
+            requests: Requests::new(crate::request_table::waiting_from_env()),
             confirmation_gate,
             web_searcher: Arc::new(ChainedWebSearcher::default_chain()),
             page_reader: Arc::new(crate::page_read::DefaultPageReader::default()),
@@ -3926,18 +3934,27 @@ impl GoalRunner {
         None
     }
 
-    /// Returns true if no goal is currently in flight.
+    /// Returns true if no goal is running, waiting or about to run.
     pub fn is_idle(&self) -> bool {
-        match self.in_flight.lock() {
-            Ok(g) => g.is_none(),
-            Err(p) => p.into_inner().is_none(),
-        }
+        self.requests.lock().is_idle()
+    }
+
+    /// The next admitted request, now running. A fresh goal starts with the control
+    /// flags clear (a cancelled or paused one must not bleed into it), and that is done
+    /// under the table's lock, so a cancel for this id lands either before it starts
+    /// (the request goes and never starts) or after (the flag stays set).
+    fn start_next(&self) -> Option<crate::request_table::Started> {
+        let mut table = self.requests.lock();
+        let next = table.start_next()?;
+        self.abort.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.pause.store(false, std::sync::atomic::Ordering::SeqCst);
+        Some(next)
     }
 
     /// Obtain a handle to inspect this runner's runtime status.
     pub fn handle(&self) -> GoalRunnerHandle {
         GoalRunnerHandle {
-            in_flight: self.in_flight.clone(),
+            requests: self.requests.clone(),
         }
     }
 
@@ -3978,7 +3995,7 @@ impl GoalRunner {
         let control_bus = self.bus.clone();
         let abort = self.abort.clone();
         let pause = self.pause.clone();
-        let in_flight = self.in_flight.clone();
+        let requests = self.requests.clone();
         let executive = self.executive.clone();
 
         // Control plane: consumes task.cancel / task.pause / task.approve
@@ -3995,19 +4012,46 @@ impl GoalRunner {
                             .get("task_id")
                             .and_then(|v| v.as_str())
                             .unwrap_or("");
-                        let matches = in_flight
-                            .lock()
-                            .unwrap()
-                            .as_ref()
-                            .is_some_and(|g| g.id == task_id);
-                        if matches {
-                            abort.store(true, std::sync::atomic::Ordering::SeqCst);
-                            tracing::info!(task_id, "human cancelled the in-flight goal");
-                        } else {
-                            tracing::debug!(
-                                task_id,
-                                "task.cancel for unknown/not-in-flight goal — ignored"
-                            );
+                        // One critical section: a request is either still waiting (it
+                        // goes and never starts) or running (it is told to stop); it
+                        // cannot start between the look and the flag.
+                        let found = {
+                            let mut table = requests.lock();
+                            let found = table.cancel(task_id);
+                            if found == Cancel::Running {
+                                abort.store(true, std::sync::atomic::Ordering::SeqCst);
+                            }
+                            found
+                        };
+                        match found {
+                            Cancel::Running => {
+                                tracing::info!(task_id, "human cancelled the running goal");
+                            }
+                            Cancel::Queued { goal, session_id } => {
+                                tracing::info!(task_id, "human cancelled a waiting goal");
+                                // Its end: a `goal.cancelled` without a `goal.started`
+                                // (the text is masked, as in every goal event).
+                                let (goal, _) = friday_goal_execution::mask_secrets(&goal);
+                                let _ = control_bus
+                                    .publish(Event::new(
+                                        "goal.cancelled",
+                                        "planner",
+                                        json!({
+                                            "goal": goal,
+                                            "id": task_id,
+                                            "session_id": session_id,
+                                            "reason": "cancelled_by_human",
+                                            "started": false,
+                                        }),
+                                    ))
+                                    .await;
+                            }
+                            Cancel::Finished(_) | Cancel::Unknown => {
+                                tracing::debug!(
+                                    task_id,
+                                    "task.cancel for an ended or unknown goal — ignored"
+                                );
+                            }
                         }
                     }
                     "task.pause" => {
@@ -4016,18 +4060,14 @@ impl GoalRunner {
                             .get("task_id")
                             .and_then(|v| v.as_str())
                             .unwrap_or("");
-                        let matches = in_flight
-                            .lock()
-                            .unwrap()
-                            .as_ref()
-                            .is_some_and(|g| g.id == task_id);
-                        if matches {
+                        let table = requests.lock();
+                        if table.is_running(task_id) {
                             pause.store(true, std::sync::atomic::Ordering::SeqCst);
-                            tracing::info!(task_id, "human paused the in-flight goal");
+                            tracing::info!(task_id, "human paused the running goal");
                         } else {
                             tracing::debug!(
                                 task_id,
-                                "task.pause for unknown/not-in-flight goal — ignored"
+                                "task.pause for unknown/not-running goal — ignored"
                             );
                         }
                     }
@@ -4064,10 +4104,16 @@ impl GoalRunner {
             }
         });
 
+        // Asks published straight on the bus (a spoken turn, a test) have no reply to give
+        // and no id yet: they are admitted here, and one that does not fit ends as a
+        // `goal.failed` that never started. Asks that came through the command gateway
+        // were admitted there (they carry `request_id`) and are not admitted twice.
+        let intake = self.requests.clone();
+        let intake_bus = self.bus.clone();
         tokio::spawn(async move {
             tracing::info!("goal runner subscribed to plan.goal");
             while let Some(ev) = crate::next_event(&mut rx).await {
-                if ev.kind != "plan.goal" {
+                if ev.kind != "plan.goal" || ev.payload.get("request_id").is_some() {
                     continue;
                 }
                 let goal = ev
@@ -4079,20 +4125,65 @@ impl GoalRunner {
                 if goal.trim().is_empty() {
                     continue;
                 }
-                let session_id = ev
-                    .payload
-                    .get("session_id")
-                    .and_then(|s| s.as_str())
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(DEFAULT_SESSION_ID)
-                    .to_string();
-                let confirm = ev
-                    .payload
-                    .get("confirm")
-                    .and_then(|c| c.as_str())
-                    .map(|s| s.to_string());
-                let opts = AskOptions::from_payload(&ev.payload);
-                self.run_goal(goal, session_id, confirm, opts).await;
+                let id = crate::request_table::new_id();
+                let admitted = intake.lock().admit(id.clone(), ev.payload.clone());
+                if admitted == Admission::Busy {
+                    let (goal, _) = friday_goal_execution::mask_secrets(&goal);
+                    let session_id = ev
+                        .payload
+                        .get("session_id")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("");
+                    let _ = intake_bus
+                        .publish(Event::new(
+                            "goal.failed",
+                            "planner",
+                            json!({
+                                "goal": goal,
+                                "id": id,
+                                "session_id": session_id,
+                                "error": "FRIDAY is busy with a goal and others are waiting; try again in a moment.",
+                                "started": false,
+                            }),
+                        ))
+                        .await;
+                } else {
+                    intake.wake(&id);
+                }
+            }
+        });
+
+        // The worker: one goal at a time, in the order they were admitted. It sleeps until
+        // something is admitted (no timer).
+        let requests = self.requests.clone();
+        tokio::spawn(async move {
+            loop {
+                requests.woken().await;
+                while let Some(next) = self.start_next() {
+                    let payload = &next.payload;
+                    let goal = payload
+                        .get("goal")
+                        .and_then(|g| g.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let session_id = payload
+                        .get("session_id")
+                        .and_then(|s| s.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(DEFAULT_SESSION_ID)
+                        .to_string();
+                    let confirm = payload
+                        .get("confirm")
+                        .and_then(|c| c.as_str())
+                        .map(|s| s.to_string());
+                    let opts = AskOptions::from_payload(payload);
+                    let id = next.id.clone();
+                    let outcome = self
+                        .run_goal(id.clone(), goal, session_id, confirm, opts)
+                        .await;
+                    // The terminal event is out: now the request is over.
+                    self.requests.lock().finish(&id, outcome);
+                }
             }
         });
 
@@ -4104,15 +4195,18 @@ impl GoalRunner {
     /// composed into the goal text the Executive plans on (per-session
     /// continuity), and the finished turn is recorded for the next goal in the
     /// same session.
+    ///
+    /// `id` is the request id the ask got when it was admitted. Returns how it ended
+    /// (`completed`, `failed`, `cancelled`, `paused`, `recoverable`).
     async fn run_goal(
         &self,
+        id: String,
         goal: String,
         session_id: String,
         confirm: Option<String>,
         opts: AskOptions,
-    ) {
+    ) -> &'static str {
         let (goal, masked_count) = friday_goal_execution::mask_secrets(&goal);
-        let id = format!("goal-{}", uuid::Uuid::new_v4().simple());
         let egress_ctx = friday_intelligence::EgressContext {
             goal_id: Some(id.clone()),
             masked: Some(masked_count),
@@ -4134,7 +4228,7 @@ impl GoalRunner {
                 self.run_goal_inner(goal, id, masked_count, session_id, confirm, opts),
             )),
         )
-        .await;
+        .await
     }
 
     async fn run_goal_inner(
@@ -4145,7 +4239,7 @@ impl GoalRunner {
         session_id: String,
         confirm: Option<String>,
         opts: AskOptions,
-    ) {
+    ) -> &'static str {
         // A plain music command is done by riff with the person's own words:
         // no web search, MCP tool, page read or lesson goes with it, so
         // nothing about it leaves this computer or is kept for a model later
@@ -4177,13 +4271,6 @@ impl GoalRunner {
             goal.chars().count()
         );
 
-        // A fresh goal always starts with the control flags clear — a
-        // previously cancelled/paused goal must not bleed into the next one.
-        self.abort.store(false, std::sync::atomic::Ordering::SeqCst);
-        self.pause.store(false, std::sync::atomic::Ordering::SeqCst);
-        // Register as in-flight so the control subscriber can match
-        // `task.cancel`/`task.pause` against this run's real id.
-        *self.in_flight.lock().unwrap() = Some(InFlightGoal { id: id.clone() });
         {
             let mut g = self.confirmation_gate.lock().unwrap();
             g.confirm = g.accept_confirm(confirm, now_ms());
@@ -5183,10 +5270,9 @@ impl GoalRunner {
             "goal.failed"
         };
         tracing::info!(id = %id, session = %session_id, "goal terminal: {terminal}");
-
-        // The run is over — clear in_flight only AFTER the terminal event is
+        // The caller ends the request in the table only AFTER the terminal event is
         // published to the bus, so the upgrade watcher cannot exit between them.
-        *self.in_flight.lock().unwrap() = None;
+        terminal.trim_start_matches("goal.")
     }
 }
 
