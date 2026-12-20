@@ -2362,6 +2362,11 @@ contains "the Windows control source gives the guard the window's app and title"
 contains "the Linux control source names the window from the compositor" "$(cat "$SMR")" 'fn names() -> Option<(String, String)>'
 contains "stale-plan-guard is in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("stale-plan-guard",'
 
+echo "panic-pauses-music (opt-in: panic on also pauses the music)"
+contains "panic-pauses-music is an opt-in switch in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("panic-pauses-music",'
+contains "Settings can turn panic-pauses-music on (an opt-in switch)" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" 'or "panic-pauses-music")'
+contains "friday-ctl panic on pauses riff only when the opt-in is on" "$(cat "$REPO_ROOT/services/mobile/src/bin/friday-ctl.rs")" 'opt_in_on("panic-pauses-music")'
+if grep -q '^panic-pauses-music ' "$REPO_ROOT/docs/parity-declared.txt"; then fail "panic-pauses-music is declared a Windows gap"; else pass "panic-pauses-music is on both sides (no declared gap)"; fi
 echo "pause-on-touch (switch pause-on-touch)"
 contains "pause-on-touch is an opt-in switch in the Windows Features list" "$(cat "$CORE/AppSettings.cs")" '("pause-on-touch",'
 contains "Settings can turn pause-on-touch on (an opt-in switch)" "$(cat "$WT/Fluent/SettingsWindow.xaml.cs")" 'or TouchPause.SwitchName'

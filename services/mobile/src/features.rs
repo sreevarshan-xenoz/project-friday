@@ -130,6 +130,7 @@ pub(crate) fn disable_in(config_dir: &std::path::Path, name: &str) -> std::io::R
             | "web-fetch-gateway"
             | "private-blocks-installs"
             | "agent-control"
+            | "panic-pauses-music"
     ) {
         let _ = std::fs::remove_file(config_dir.join(name));
     }

@@ -339,6 +339,11 @@ whichever player `playerctl` lists first. Say, in a typed ask, by voice or as a 
   a song, and `queue next <what>`, `queue remove [<song>]`, `queue top <song>`, `queue clear` and
   `skip-to <song>` edit it (`queue add <what>` for a title that starts with one of those
   words). `friday doctor` shows "riff: running" or "not running".
+- Panic and private mode leave your music playing. `panic-pauses-music` (`friday feature
+  panic-pauses-music on`, or Settings, Features; off by default) makes `friday panic on` also
+  pause it once, after everything else is stopped: riff if it is running, else the player that
+  is playing. `panic off` does not start it again, and a player that will not pause never
+  stops panic. On Windows the tray's Stop everything pauses riff the same way.
 
 One-time setup: install and start riff. On FRIDAY OS the installer's Apps step installs it
 by default (`riff (music player)`): `friday riff install` downloads riff's own signed
