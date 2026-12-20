@@ -4129,6 +4129,11 @@ impl GoalRunner {
                 let admitted = intake.lock().admit(id.clone(), ev.payload.clone());
                 if admitted == Admission::Busy {
                     let (goal, _) = friday_goal_execution::mask_secrets(&goal);
+                    let session_id = ev
+                        .payload
+                        .get("session_id")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("");
                     let _ = intake_bus
                         .publish(Event::new(
                             "goal.failed",
@@ -4136,6 +4141,7 @@ impl GoalRunner {
                             json!({
                                 "goal": goal,
                                 "id": id,
+                                "session_id": session_id,
                                 "error": "FRIDAY is busy with a goal and others are waiting; try again in a moment.",
                                 "started": false,
                             }),

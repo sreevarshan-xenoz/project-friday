@@ -5438,16 +5438,24 @@ async fn goal_in_flight_is_cleared_after_terminal_event() {
     }
     assert_eq!(kinds.first().map(String::as_str), Some("goal.started"));
     assert!(kinds.len() >= 2, "must receive a terminal event: {kinds:?}");
-    // The request ends right after its terminal event.
-    for _ in 0..1000 {
-        if handle.is_idle() {
+    // The request ends right after its terminal event, before the worker takes the next
+    // one: a second ask that has started proves the first was ended in the table.
+    handle.admit("goal-g".to_string(), json!({ "goal": "run echo ok" }));
+    handle.wake("goal-g");
+    loop {
+        let event = sub.recv().await.expect("bus alive");
+        if event.kind == "goal.started" && event.payload["id"] == "goal-g" {
             break;
         }
-        tokio::task::yield_now().await;
     }
-    assert!(handle.is_idle());
+    let snap = handle.snapshot();
+    // goal-g may already be over too; either way goal-f is not the one in the table.
     assert!(
-        handle.snapshot().recent.iter().any(|r| r.id == "goal-f"),
+        snap.current.is_none_or(|c| c.id == "goal-g"),
+        "goal-f left the table"
+    );
+    assert!(
+        snap.recent.iter().any(|r| r.id == "goal-f"),
         "its outcome is kept by id"
     );
 }
@@ -7507,4 +7515,45 @@ async fn a_waiting_ask_cancelled_by_id_never_starts_and_the_rest_run_in_order() 
         "{seen:?}"
     );
     assert!(position("r3", &|k| k == "goal.started") < position("r3", &is_terminal));
+}
+
+/// An ask published on the bus while the runner is full ends as a `goal.failed` that never
+/// started, carrying its session like every goal event, with its text masked.
+#[tokio::test]
+async fn a_bus_ask_turned_away_ends_as_a_failed_goal_that_never_started() {
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let handle = GoalRunner::new(bus.clone()).start();
+    // Five asks admitted and held (never made ready): 1 running + 4 waiting is full.
+    for n in 0..5 {
+        assert_ne!(
+            handle.admit(format!("held-{n}"), json!({ "goal": "held" })),
+            crate::request_table::Admission::Busy
+        );
+    }
+    bus.publish(Event::new(
+        "plan.goal",
+        "voice",
+        json!({ "goal": "say key=sk-proj-abc1234567890abcdef123", "session_id": "spoken-1" }),
+    ))
+    .await
+    .expect("publish");
+    let ev = loop {
+        let ev = tokio::time::timeout(SLOW_RUNNER_WAIT, rx.recv())
+            .await
+            .expect("a goal.failed for the turned-away ask")
+            .expect("bus alive");
+        if ev.kind == "goal.failed" {
+            break ev;
+        }
+    };
+    assert_eq!(ev.payload["started"], false);
+    assert_eq!(ev.payload["session_id"], "spoken-1");
+    assert!(ev.payload["id"].as_str().unwrap().starts_with("goal-"));
+    assert!(!ev.payload.to_string().contains("sk-proj-abc"));
+    assert_eq!(
+        handle.snapshot().queue.len(),
+        4,
+        "it never entered the table"
+    );
 }
