@@ -551,7 +551,12 @@ pub fn try_write_state(path: &std::path::Path, value: &serde_json::Value) -> std
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
+    // One temp file per write: the writer task and a command's own write can run at
+    // the same moment (K1 moved the writer's write out of the state lock), and a
+    // shared name made one of them fail its rename and report an unwritable folder.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.tmp{n}"));
     let mut f = std::fs::File::create(&tmp)?;
     let write_res = (|| -> std::io::Result<()> {
         #[cfg(unix)]
@@ -1275,6 +1280,26 @@ mod tests {
         drop(tx);
         writer.await.unwrap();
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Two writes to the same file at the same moment both succeed (they used to share
+    /// one temp file, and the loser's rename failed).
+    #[test]
+    fn concurrent_writes_to_one_state_file_all_succeed() {
+        let dir = std::env::temp_dir().join(format!("friday-state-race-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        let value = serde_json::json!({ "status": "running" });
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let (path, value) = (path.clone(), value.clone());
+                std::thread::spawn(move || (0..50).all(|_| try_write_state(&path, &value).is_ok()))
+            })
+            .collect();
+        for t in threads {
+            assert!(t.join().unwrap(), "a write failed");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
