@@ -615,9 +615,16 @@ truncate -s 5M "$U/home/alice/.config/friday/huge"
 cat >"$U/bin/pacman" <<'STUB'
 #!/bin/bash
 db="$UP/installed"; new="$UP/pending"
+echo "$*" >>"$UP/calls.log"; echo "${LC_ALL:-}" >>"$UP/lc.log"
+[ "$1" = --config ] && shift 2
 case "$1" in
-  -Sy) exit 0 ;;
-  -Qu) [ -s "$new" ] && awk '{print $1" x -> "$2}' "$new"; exit 0 ;;
+  -Qq) shift; for n in "$@"; do grep -q "^$n " "$db" && echo "$n"; done; exit 0 ;;
+  -S) [ -n "${FAIL_S:-}" ] && { echo "error: failed to prepare transaction (could not satisfy dependencies)"; echo ":: unable to satisfy dependency 'libx>=2' required by friday-git"; exit 1; }
+      shift; for n in "$@"; do case "$n" in -*) continue ;; esac
+        v=$(grep "^$n " "$new" | cut -d' ' -f2); [ -n "$v" ] && { sed -i "s/^$n .*/$n $v/" "$db"; sed -i "/^$n /d" "$new"; }; done; exit 0 ;;
+  -Sy) [ -n "${SY_SLEEP:-}" ] && sleep "$SY_SLEEP"; [ -n "${SY_OUT:-}" ] && echo "$SY_OUT"
+       [ -n "${SY_BIG:-}" ] && head -c 3000000 /dev/zero | tr '\0' x; exit "${SY_RC:-0}" ;;
+  -Qu) [ -s "$new" ] && awk -v ig=" ${IGNORED:-} " '{print $1" x -> "$2 (index(ig, " "$1" ") ? " [ignored]" : "")}' "$new"; exit 0 ;;
   -Q) if [ -n "${2:-}" ]; then grep "^$2 " "$db"; else cat "$db"; fi ;;
   -Su) [ -n "${FAIL_SU:-}" ] && exit 1
        while read -r n v; do sed -i "s/^$n .*/$n $v/" "$db"; done <"$new"; : >"$new" ;;
@@ -645,6 +652,102 @@ echo 0 >"$U/sys/class/power_supply/AC/online"
 contains "on battery: waits for mains power" "$(up 'friday-git 1.0' 'friday-git 1.1')" '"outcome": "skipped"'
 echo 1 >"$U/sys/class/power_supply/AC/online"
 contains "low on disk: waits" "$(up 'friday-git 1.0' 'friday-git 1.1' FREE_MB=100)" "less than 2 GB free"
+# A package list that can't be fetched: offline, slow (cut off, and bounded) or refused, each in its own words.
+contains "no route: says offline" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_OUT='error: failed retrieving file x from mirror.example.com : Could not resolve host: mirror.example.com')" "offline: no route to the mirrors"
+t0=$(date +%s); slow=$(up 'friday-git 1.0' 'friday-git 1.1' SY_SLEEP=30 FRIDAY_UPGRADE_SYNC_TIMEOUT=1); t1=$(date +%s)
+contains "a slow link is called slow, not offline" "$slow" "the connection is slow: the package lists didn't finish in 1 s"
+[ $((t1 - t0)) -lt 15 ] && pass "and the wait is bounded" || fail "the sync wait took $((t1 - t0)) s"
+contains "pacman's own too-slow error is called slow too" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_OUT='error: failed retrieving file x : Operation too slow. Less than 1 bytes/sec transferred the last 10 seconds')" "the connection is slow"
+contains "any other failure says the mirrors didn't answer properly" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_OUT='error: failed to synchronize all databases (invalid url)')" "didn't answer properly"
+# Arguments: only none or --friday-only; a typo must not become a full upgrade.
+printf 'friday-git 1.0\n' >"$U/installed"; printf 'friday-git 1.1\n' >"$U/pending"; : >"$U/calls.log"; rm -f "$U/state/last.json"
+rc=0; typo=$(env UP="$U" PATH="$U/bin:$PATH" FRIDAY_UPGRADE_STATE="$U/state" FRIDAY_PACMAN_CACHE="$U/cache" FRIDAY_UPGRADE_HOMES="$U/home" FRIDAY_SYS="$U/sys" FRIDAY_UPGRADE_BIN="$U/bin" bash "$REPO_ROOT/packaging/linux/upgrade/friday-upgrade" --fridayonly 2>&1) || rc=$?
+[ "$rc" -eq 2 ] && contains "an unknown argument is refused with the usage" "$typo" "usage: friday-upgrade [--friday-only]" || fail "--fridayonly exited $rc: $typo"
+[ ! -s "$U/calls.log" ] && [ ! -e "$U/state/last.json" ] && pass "and nothing runs: no pacman call, no outcome" || fail "a typo'd argument still ran: $(cat "$U/calls.log")"
+rc=0; env UP="$U" PATH="$U/bin:$PATH" FRIDAY_UPGRADE_STATE="$U/state" bash "$REPO_ROOT/packaging/linux/upgrade/friday-upgrade" --friday-only extra >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] && pass "an extra argument is refused too" || fail "an extra argument exited $rc"
+# English messages on any locale: pacman runs with LC_ALL=C.
+: >"$U/lc.log"; up 'friday-git 1.0' '' LC_ALL=de_DE.UTF-8 >/dev/null
+[ -s "$U/lc.log" ] && [ -z "$(grep -vx C "$U/lc.log")" ] && pass "pacman runs with LC_ALL=C whatever the locale" || fail "pacman saw: $(sort -u "$U/lc.log" | tr '\n' ' ')"
+# A match followed by a lot of output is still a match (grep -q under pipefail could say no).
+contains "a match followed by a lot of output is still found" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_BIG=1 SY_OUT='error: Could not resolve host: mirror.example.com')" "offline: no route to the mirrors"
+# Another upgrade running: this one does nothing and says so.
+( exec 9>"$U/state/lock"; flock -n 9 && sleep 3 ) & holder=$!
+sleep 1; : >"$U/calls.log"
+out=$(up 'friday-git 1.0' 'friday-git 1.1')
+wait "$holder" 2>/dev/null
+contains "while another upgrade runs, this one says so and skips" "$out" "another upgrade is running"
+[ ! -s "$U/calls.log" ] && pass "and touches nothing" || fail "pacman ran while the lock was held: $(cat "$U/calls.log")"
+contains "the lock is free again afterwards" "$(up 'friday-git 1.0' 'friday-git 1.1')" '"outcome": "upgraded"'
+# 120 s by hand, 20 s from the daily run (--friday-only).
+printf '#!/bin/bash\necho "$*" >>"$UP/timeout.log"\nexec %s "$@"\n' "$(command -v timeout)" >"$U/bin/timeout"; chmod +x "$U/bin/timeout"
+: >"$U/timeout.log"; up 'friday-git 1.0' '' >/dev/null
+contains "run by hand: the package lists get 120 s" "$(head -n1 "$U/timeout.log")" "-k 5 120 pacman -Sy"
+rm -f "$U/bin/timeout"
+# The daily run updates FRIDAY's packages only, from a config of the [friday] repo alone.
+cat >"$U/pacman.conf" <<'CONF'
+# comment
+[options]
+HoldPkg = pacman glibc
+DBPath = /var/lib/pacman/
+SigLevel = Required DatabaseOptional
+
+[core]
+Include = /etc/pacman.d/mirrorlist
+
+[friday]
+SigLevel = Required DatabaseRequired
+Server = https://example.com/friday
+
+[extra]
+Include = /etc/pacman.d/mirrorlist
+CONF
+upf() { # <installed> <pending> [env…]: friday-upgrade --friday-only
+  printf '%s\n' "$1" >"$U/installed"; printf '%s\n' "$2" >"$U/pending"; : >"$U/calls.log"; shift 2
+  env UP="$U" PATH="$U/bin:$PATH" FRIDAY_UPGRADE_STATE="$U/state" FRIDAY_PACMAN_CACHE="$U/cache" FRIDAY_PACMAN_CONF="$U/pacman.conf" \
+    FRIDAY_UPGRADE_HOMES="$U/home" FRIDAY_SYS="$U/sys" FRIDAY_UPGRADE_BIN="$U/bin" "$@" bash "$REPO_ROOT/packaging/linux/upgrade/friday-upgrade" --friday-only >/dev/null 2>&1
+  cat "$U/state/last.json"
+}
+rm -f "$U/broken"; touch "$U/cache/friday-git-1.0-1-x86_64.pkg.tar.zst"
+out=$(upf $'friday-git 1.0\nhyprland 0.40\nlinux 6.18' $'friday-git 1.1\nhyprland 0.41\nlinux 6.19')
+contains "the daily run updates FRIDAY" "$out" '"outcome": "upgraded"'
+contains "friday-git is new" "$(cat "$U/installed")" "friday-git 1.1"
+contains "and only it: the rest of the system is as it was" "$(cat "$U/installed")" $'hyprland 0.40\nlinux 6.18'
+[ "$(grep -c '"restart_for_kernel": false' "$U/state/last.json")" -eq 1 ] && pass "a stale kernel update in the system lists doesn't ask for a restart" || fail "restart_for_kernel set in friday-only mode"
+calls=$(cat "$U/calls.log")
+[[ "$calls" != *"-Su"* ]] && pass "the daily run never runs a system upgrade" || fail "friday-only ran -Su: $calls"
+if grep -E '^(-Sy|-Syu|-Su)' "$U/calls.log" >/dev/null; then fail "a system-repo sync ran without the FRIDAY-only config"; else pass "and never syncs the system repos (every sync uses the FRIDAY-only config)"; fi
+contains "it syncs through the FRIDAY-only config" "$calls" "--config $U/state/pacman-friday.conf -Sy"
+contains "and installs only the FRIDAY package" "$calls" "-S --needed --noconfirm friday-git"
+[[ "$calls" != *hyprland* && "$calls" != *linux* ]] && pass "no other package is named in the install" || fail "friday-only named another package: $calls"
+conf=$(cat "$U/state/pacman-friday.conf")
+contains "the config keeps the options" "$conf" "SigLevel = Required DatabaseOptional"
+contains "and the FRIDAY repo with its server" "$conf" "Server = https://example.com/friday"
+[[ "$conf" != *"[core]"* && "$conf" != *"[extra]"* && "$conf" != *mirrorlist* ]] && pass "and no system repo" || fail "system repos in the FRIDAY-only config: $conf"
+printf '#!/bin/bash\necho "$*" >>"$UP/timeout.log"\nexec %s "$@"\n' "$(command -v timeout)" >"$U/bin/timeout"; chmod +x "$U/bin/timeout"; : >"$U/timeout.log"
+out=$(upf $'friday-git 1.1\nhyprland 0.40' $'hyprland 0.41')
+contains "the daily run's package lists get 20 s" "$(head -n1 "$U/timeout.log")" "-k 5 20 pacman --config"
+rm -f "$U/bin/timeout"
+contains "nothing new for FRIDAY: current, whatever the system has pending" "$out" '"outcome": "current"'
+out=$(upf $'friday-git 1.1\nhyprland 0.40' $'friday-git 1.2\nhyprland 0.41' IGNORED=friday-git)
+contains "an IgnorePkg'd FRIDAY package is not installed by the daily run" "$out" '"outcome": "current"'
+[[ "$(cat "$U/calls.log")" != *"-S --needed"* ]] && contains "and no install ran" "$(cat "$U/installed")" "friday-git 1.1" || fail "an ignored package was installed"
+out=$(upf $'friday-git 1.1\nhyprland 0.40' $'friday-git 1.2\nhyprland 0.41' FAIL_S=1)
+contains "a FRIDAY package that needs a newer system package fails plainly" "$out" "needs a newer system package: run friday upgrade now"
+contains "and is called failed" "$out" '"outcome": "failed"'
+contains "and changed nothing" "$(cat "$U/installed")" $'friday-git 1.1\nhyprland 0.40'
+out=$(upf 'hyprland 0.40' 'friday-git 1.2')
+contains "no FRIDAY package installed: skipped" "$out" "no FRIDAY package is installed"
+sed -i '/^\[friday\]/,/^$/d' "$U/pacman.conf"
+out=$(upf 'friday-git 1.1' 'friday-git 1.2')
+contains "no FRIDAY repo in pacman.conf: skipped" "$out" "no FRIDAY package repository"
+# Broken after a daily update: FRIDAY goes back from the cache, as for a manual run.
+printf '#!/bin/bash\n[ -e "$UP/broken" ] && [[ "$1" == *friday-linux-daemon ]] && echo "libgone.so => not found"\nexit 0\n' >"$U/bin/ldd"
+printf '[options]\n[friday]\nServer = x\n' >"$U/pacman.conf"; touch "$U/cache/friday-git-1.1-1-x86_64.pkg.tar.zst" "$U/broken"
+out=$(upf $'friday-git 1.1\nhyprland 0.40' $'friday-git 1.2\nhyprland 0.41')
+contains "a daily update that breaks FRIDAY is reverted" "$out" '"outcome": "reverted"'
+contains "to the version before, the system untouched" "$(cat "$U/installed")" $'friday-git 1.1\nhyprland 0.40'
+[ -e "$U/bin/pacman" ] && rm -f "$U/broken"
 out=$(up $'friday-git 1.0\nhyprland 0.40' $'friday-git 1.1\nhyprland 0.41\nlinux 6.19')
 contains "an upgrade that works is kept" "$out" '"outcome": "upgraded"'
 contains "a new kernel asks for a restart" "$out" '"restart_for_kernel": true'
@@ -687,6 +790,43 @@ contains "a failed download changes nothing and isn't called broken" "$out" '"ou
 rm -f "$U/cache"/*; touch "$U/broken"; out=$(up $'friday-git 1.2\nhyprland 0.42' $'friday-git 1.3\nhyprland 0.43')
 contains "broken with nothing cached: says so and where to look" "$out" '"outcome": "broken"'
 contains "and doesn't half-revert" "$(cat "$U/installed")" "hyprland 0.43"
+# One previous copy of each FRIDAY package stays in the cache (what revert
+# uses, and what the installer put there); older ones go, others are left.
+rm -f "$U/cache"/* "$U/broken"
+for f in friday-git-0.9-1 friday-git-1.0-1 friday-git-1.1-1 friday-git-1.2-1 hyprland-0.43-1; do touch "$U/cache/$f-x86_64.pkg.tar.zst"; done
+touch "$U/cache/friday-git-0.9-1-x86_64.pkg.tar.zst.sig" "$U/cache/friday-git-1.1-1-x86_64.pkg.tar.zst.sig"
+out=$(up $'friday-git 1.1\nhyprland 0.43' $'friday-git 1.2\nhyprland 0.44')
+contains "the upgrade after it still works" "$out" '"outcome": "upgraded"'
+[ "$(ls -1 "$U/cache" | grep -c '^friday-git-')" -eq 3 ] && [ -e "$U/cache/friday-git-1.1-1-x86_64.pkg.tar.zst" ] \
+  && [ -e "$U/cache/friday-git-1.1-1-x86_64.pkg.tar.zst.sig" ] && [ -e "$U/cache/friday-git-1.2-1-x86_64.pkg.tar.zst" ] \
+  && [ ! -e "$U/cache/friday-git-0.9-1-x86_64.pkg.tar.zst" ] && [ ! -e "$U/cache/friday-git-0.9-1-x86_64.pkg.tar.zst.sig" ] \
+  && [ ! -e "$U/cache/friday-git-1.0-1-x86_64.pkg.tar.zst" ] \
+  && pass "the cache keeps the previous FRIDAY package and the new one, not older ones" || fail "cache after the upgrade: $(ls -1 "$U/cache" | tr '\n' ' ')"
+[ -e "$U/cache/hyprland-0.43-1-x86_64.pkg.tar.zst" ] && pass "packages that aren't FRIDAY's are left in the cache" || fail "a non-FRIDAY cache file was removed"
+# friday upgrade now: a start line, a closing line, and an exit status that says how it went.
+printf '#!/bin/bash\nexec "$@"\n' >"$U/bin/sudo"
+printf '#!/bin/bash\n[ "$1 $2" = "start friday-upgrade.service" ] || exit 0\n[ -n "${FAKE_OUTCOME:-}" ] && jq -n --arg o "$FAKE_OUTCOME" --arg t "$(date -Is)" '"'"'{outcome:$o,message:"m",at:$t,reverted:false,restart_for_kernel:false}'"'"' >"$FRIDAY_UPGRADE_STATE/last.json"\nexit 0\n' >"$U/bin/systemctl"
+chmod +x "$U/bin/sudo" "$U/bin/systemctl"
+now() { FRIDAY_UPGRADE_STATE="$U/state" PATH="$U/bin:$PATH" "$@" bash "$F" upgrade now 2>&1; }
+rm -f "$U/state/last.json"; rc=0; out=$(now env FAKE_OUTCOME=upgraded) || rc=$?
+contains "upgrade now says it started" "$out" "Upgrading (FRIDAY saves"
+contains "and what happens to the shell and the daemon" "$out" "FRIDAY Shell keeps the old version until your next login"
+[ "$rc" -eq 0 ] && pass "upgrade now exits 0 when it upgraded" || fail "upgrade now exited $rc after an upgrade"
+rc=0; out=$(now env FAKE_OUTCOME=current) || rc=$?
+[ "$rc" -eq 0 ] && [[ "$out" != *"Shell keeps the old"* ]] && pass "nothing to upgrade: exit 0 and no shell line" || fail "upgrade now with nothing to do: rc $rc"
+rc=0; now env FAKE_OUTCOME=broken >/dev/null || rc=$?
+[ "$rc" -ne 0 ] && pass "upgrade now exits non-zero when it ended broken" || fail "upgrade now exited 0 after broken"
+rc=0; now env FAKE_OUTCOME=failed >/dev/null || rc=$?
+[ "$rc" -ne 0 ] && pass "and when it failed" || fail "upgrade now exited 0 after failed"
+rc=0; out=$(now env FAKE_OUTCOME=reverted) || rc=$?
+[ "$rc" -eq 0 ] && pass "a reverted run isn't an error exit" || fail "upgrade now exited $rc after reverted"
+# An older last.json doesn't decide this run's exit status.
+printf '{"outcome":"broken","message":"m","at":"2020-01-01T00:00:00+00:00"}\n' >"$U/state/last.json"
+rc=0; now env FAKE_OUTCOME= >/dev/null || rc=$?
+[ "$rc" -eq 0 ] && pass "an old broken outcome doesn't fail a new run" || fail "stale last.json gave exit $rc"
+printf '{"outcome":"failed","message":"m","at":"2020-01-01T00:00:00+00:00"}\n' >"$U/state/last.json"
+contains "doctor warns about a failed upgrade" "$(FRIDAY_UPGRADE_STATE="$U/state" HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor 2>&1 || true)" "the last upgrade didn't go through"
+rm -f "$U/bin/sudo" "$U/bin/systemctl"
 FRIDAY_UPGRADE_STATE="$U/state" bash "$F" upgrade status >"$U/status" 2>&1 || true
 contains "friday upgrade status shows the last run" "$(cat "$U/status")" "Last run"
 

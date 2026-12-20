@@ -404,6 +404,16 @@ PHONE_PKG=$(find /opt/friday/repo -maxdepth 1 -name 'friday-mobile-*.pkg.tar.zst
 WALLPAPERS_PKG=$(find /opt/friday/repo -maxdepth 1 -name 'friday-wallpapers-*.pkg.tar.zst' 2>/dev/null | sort | tail -n1)
 [[ -n "$WALLPAPERS_PKG" ]] || { echo "the wallpapers package is missing from /opt/friday/repo" >&2; exit 1; }
 pacstrap_with_retry -U /mnt "$FRIDAY_PKG" "$PHONE_PKG" "$WALLPAPERS_PKG"
+# Keep these three where pacman's cache is. They came from /opt/friday/repo,
+# which the cache never sees, and `friday upgrade` goes back to the previous
+# version from that cache: without a copy the first upgrade can't be undone.
+# (friday-upgrade keeps this one previous copy and drops older ones.)
+mkdir -p /mnt/var/cache/pacman/pkg
+for pkg in "$FRIDAY_PKG" "$PHONE_PKG" "$WALLPAPERS_PKG"; do
+  cp -f "$pkg" /mnt/var/cache/pacman/pkg/
+  [[ ! -f "$pkg.sig" ]] || cp -f "$pkg.sig" /mnt/var/cache/pacman/pkg/
+done
+# (end of the rollback copy)
 # Local AI: the engine's packages now (first login has no root); the model
 # downloads at first login (friday-local-ai.service). friday-git is on the
 # live ISO, and it sees the same GPU.
@@ -597,6 +607,13 @@ ln -sf /usr/lib/systemd/system/sddm.service /mnt/etc/systemd/system/display-mana
 arch-chroot /mnt systemctl enable NetworkManager 2>/dev/null || true
 arch-chroot /mnt systemctl enable sddm 2>/dev/null || true
 arch-chroot /mnt systemctl enable bluetooth 2>/dev/null || true
+# The daily safe upgrade (friday-upgrade: snapshot, backups, and the previous
+# versions put back if FRIDAY breaks): on unless turned off in the FEATURES
+# step; `friday upgrade auto off` does the same later.
+if [[ "${FEAT_UPGRADE:-true}" == true ]]; then
+  arch-chroot /mnt systemctl enable friday-upgrade.timer 2>/dev/null || echo "couldn't turn on the daily upgrade: run friday upgrade auto on" >&2
+fi
+# (end of the daily upgrade)
 
 # FRIDAY systemd user daemon
 # (enabled for every user, like `systemctl --global enable`)

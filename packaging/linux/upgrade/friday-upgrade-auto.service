@@ -1,0 +1,12 @@
+[Unit]
+Description=FRIDAY: update FRIDAY's own packages safely, the daily run (friday upgrade auto on|off)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Only the FRIDAY packages, never the rest of the system (that is friday upgrade now).
+ExecStart=/usr/lib/friday/friday-upgrade --friday-only
+# A lower priority: whatever the person is doing comes first.
+Nice=10
+IOSchedulingClass=idle

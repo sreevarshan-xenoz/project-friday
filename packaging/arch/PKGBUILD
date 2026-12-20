@@ -132,7 +132,7 @@ package() {
   install -Dm755 target/release/friday-os-helper "$pkgdir/usr/lib/friday/friday-os-helper"
   install -Dm755 "$lin/friday" -t "$pkgdir/usr/bin"
   install -Dm755 "$lin/upgrade/friday-upgrade" -t "$pkgdir/usr/lib/friday"
-  install -Dm644 "$lin/upgrade/friday-upgrade.service" "$lin/upgrade/friday-upgrade.timer" -t "$pkgdir/usr/lib/systemd/system"
+  install -Dm644 "$lin/upgrade/friday-upgrade.service" "$lin/upgrade/friday-upgrade-auto.service" "$lin/upgrade/friday-upgrade.timer" -t "$pkgdir/usr/lib/systemd/system"
   # FRIDAY's guide: questions about FRIDAY are answered from this copy.
   install -Dm644 docs/USING.md -t "$pkgdir/usr/share/doc/friday"
   # FRIDAY's browser extension (load it from here) and its native host.

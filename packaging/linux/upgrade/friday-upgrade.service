@@ -1,5 +1,5 @@
 [Unit]
-Description=FRIDAY: upgrade the system safely (off unless friday upgrade auto on)
+Description=FRIDAY: upgrade the whole system safely (friday upgrade now)
 Wants=network-online.target
 After=network-online.target
 
