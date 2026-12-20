@@ -144,8 +144,9 @@ K5 and K6. A screen ask (`context.read`) is cancelled by its command id and answ
 its own `command_result`, so a `task.cancel` for it reads `unknown` here.
 
 `task.approve` (it approves a held memory episode) is taken on the ordinary queue and
-waits for the Executive on its own task, for at most two minutes, and is dropped after
-that (the episode stays held; send it again). It never delays a cancel or a pause. Its
+waits for the Executive on its own task, for at most two minutes, and at most 8 wait at
+once; one that does not fit, or that waits out the two minutes, is dropped (the episode
+stays held; send it again). It never delays a cancel or a pause. Its
 reply is `{ "accepted": true }`, as before.
 
 The bus `task.cancel` / `task.pause` event is still published for observers, with

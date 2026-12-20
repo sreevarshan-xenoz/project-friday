@@ -5,7 +5,9 @@
 //!
 //! The daemon gives a model call 15 s, so the held goal ends by itself 15 s after its
 //! answer call arrives (the actual stop of a held step is K5; K4 guarantees the answer).
-//! The whole test stays inside that: ask A is held, B and C wait; a `task.approve`
+//! A is held at the answer step, where the Executive's lock is already free, so this test
+//! shows the daemon path and the reply, not an approve parked on a held Executive (the
+//! `goal_runner` unit test holds the lock for that). The whole test stays inside the hold: ask A is held, B and C wait; a `task.approve`
 //! goes in first and a cancel for A right behind it, and the cancel is answered with its
 //! state (`acknowledged`, measured and printed; asserted under a generous bound that
 //! holds on a slow runner); a cancel naming another generation touches nothing
@@ -73,7 +75,10 @@ fn command(id: &str, method: &str, params: serde_json::Value) -> Message {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancel_behind_an_approve_is_answered_at_once_and_a_late_one_never_hits_the_next_ask() {
-    let w = std::env::temp_dir().join(format!("friday-k4-control-{}", std::process::id()));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let w = std::env::temp_dir().join(format!("friday-k4-control-{}-{nanos}", std::process::id()));
     let _ = std::fs::remove_dir_all(&w);
     let _cleanup = TempDir(w.clone());
     std::fs::create_dir_all(w.join("home/config")).unwrap();
@@ -248,10 +253,12 @@ async fn a_cancel_behind_an_approve_is_answered_at_once_and_a_late_one_never_hit
     .await;
     assert_eq!(doc["last_goal"]["outcome"], "cancelled", "{doc}");
     let doc = until("B to start", 60, || {
-        state(&state_file).filter(|d| d["current"]["id"] == rb.as_str())
+        state(&state_file)
+            .filter(|d| d["current"]["id"] == rb.as_str() || d["last_goal"]["id"] == rb.as_str())
     })
     .await;
     assert!(doc["queue"].as_array().is_none_or(|q| q.is_empty()));
+    // The finished replies carry the generation they were admitted under.
 
     // The late cancel (and pause) for A, with its own generation, after A ended and B
     // began: A has finished, and B is untouched.
@@ -260,6 +267,7 @@ async fn a_cancel_behind_an_approve_is_answered_at_once_and_a_late_one_never_hit
     let (r, _) = call!("late-cancel-a", "task.cancel", ctl(&ra, Some(ga)));
     assert_eq!(r["result"]["cancel"], "finished", "{r}");
     assert_eq!(r["result"]["outcome"], "cancelled");
+    assert_eq!(r["result"]["generation"], ga);
     let (r, _) = call!("late-pause-a", "task.pause", ctl(&ra, None));
     assert_eq!(r["result"]["pause"], "finished", "{r}");
     // C was cancelled while waiting, so it never started and is not B's business.

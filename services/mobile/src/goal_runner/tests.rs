@@ -7621,10 +7621,12 @@ async fn a_late_cancel_for_one_ask_never_stops_the_next() {
     let r = control.cancel("a", Some(gen_a)).await;
     assert_eq!(r["cancel"], "finished", "{r}");
     assert_eq!(r["outcome"], "cancelled");
+    assert_eq!(r["generation"], gen_a);
     let r = control.cancel("a", None).await;
     assert_eq!(r["cancel"], "finished", "{r}");
     let r = control.pause("a", None);
     assert_eq!(r["pause"], "finished", "{r}");
+    assert_eq!(r["generation"], gen_a);
 
     // B runs to its own end, never cancelled and never paused.
     model.release.add_permits(1);
@@ -7690,6 +7692,7 @@ async fn pause_by_id_pauses_the_named_running_ask_only() {
     let r = control.pause("a", Some(gen_a));
     assert_eq!(r["pause"], "acknowledged", "{r}");
     assert_eq!(r["request_id"], "a");
+    assert_eq!(r["generation"], gen_a);
     assert!(is_paused());
     model.release.add_permits(2);
 }
@@ -7747,5 +7750,59 @@ async fn an_approve_waiting_for_the_executive_never_delays_a_cancel() {
         .await
         .expect("the control handle never waits for the Executive");
     assert_eq!(r["cancel"], "prevented", "{r}");
+    drop(held);
+}
+
+/// K4: approves waiting for a held Executive are bounded. Twenty arrive behind a held
+/// lock: no more than `MAX_APPROVALS_WAITING` places are taken (the rest are dropped,
+/// the held episode simply stays held), and a cancel right behind them is still acted on.
+#[tokio::test]
+async fn a_flood_of_approves_behind_a_held_executive_parks_a_bounded_number() {
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let runner = GoalRunner::new(bus.clone());
+    let executive = runner.executive.clone();
+    let places = runner.approvals.clone();
+    let handle = runner.start();
+    let held = executive.lock().await;
+    for id in ["a", "b"] {
+        handle.admit(
+            id.to_string(),
+            json!({ "goal": "What does the Rust error E0308 mean?", "session_id": "s" }),
+        );
+        handle.wake(id);
+    }
+    for n in 0..20 {
+        bus.publish(Event::new(
+            "task.approve",
+            "mobile",
+            json!({ "task_id": format!("ep-{n}") }),
+        ))
+        .await
+        .expect("publish");
+    }
+    bus.publish(Event::new(
+        "task.cancel",
+        "mobile",
+        json!({ "task_id": "b" }),
+    ))
+    .await
+    .expect("publish");
+    // The cancel behind all twenty is acted on (the subscriber handled the approves
+    // before it, in order, so by now each has a place or was dropped).
+    loop {
+        let ev = tokio::time::timeout(SLOW_RUNNER_WAIT, rx.recv())
+            .await
+            .expect("goal.cancelled for B behind twenty approves")
+            .expect("bus alive");
+        if ev.kind == "goal.cancelled" && ev.payload["id"] == "b" {
+            break;
+        }
+    }
+    assert_eq!(
+        places.available_permits(),
+        0,
+        "every place is taken, none more than {MAX_APPROVALS_WAITING}"
+    );
     drop(held);
 }

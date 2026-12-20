@@ -226,6 +226,17 @@ impl RequestTable {
             .map(|e| e.generation)
     }
 
+    /// The generation of `id`, whether it is running, waiting or recently ended.
+    pub fn known_generation(&self, id: &str) -> Option<u64> {
+        let now = Instant::now();
+        self.generation(id).or_else(|| {
+            self.recent
+                .iter()
+                .find(|d| d.id == id && now.duration_since(d.at) < KEEP_FINISHED)
+                .map(|d| d.generation)
+        })
+    }
+
     /// Cancel by id (and by generation when the sender knows it: one that is not this
     /// request's is `Unknown`, and nothing changes). A request that had not started is
     /// removed on the spot.

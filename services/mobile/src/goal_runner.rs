@@ -3117,12 +3117,19 @@ pub struct GoalRunner {
     /// Shared refusal-log path + private-mode flag for `MemoryRememberTool`.
     remember_refusals: Arc<Mutex<Option<std::path::PathBuf>>>,
     remember_private: Arc<std::sync::atomic::AtomicBool>,
+    /// Places for `task.approve` waiting on the Executive's lock (K4): a flood of them
+    /// behind a long cycle parks at most this many tasks; the rest are dropped.
+    approvals: Arc<tokio::sync::Semaphore>,
 }
 
 /// How long a `task.approve` waits for the Executive's lock before it is dropped (it is
 /// waiting on its own task, never on the control path). The held episode stays held, so
 /// the approval can be sent again.
 const APPROVE_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// How many `task.approve` may wait for the Executive at once; one more is dropped with
+/// a warning (the held episode stays held, so it can be sent again).
+const MAX_APPROVALS_WAITING: usize = 8;
 
 /// The switch that lets a goal's web fetch use the page-reader gateway
 /// (`r.jina.ai`) after a direct fetch failed. Off by default.
@@ -3286,12 +3293,11 @@ impl ControlHandle {
         // the flag.
         let (found, admitted_as) = {
             let mut table = self.requests.lock();
-            let admitted_as = table.generation(id);
             let found = table.cancel(id, generation);
             if found == Cancel::Running {
                 self.abort.store(true, std::sync::atomic::Ordering::SeqCst);
             }
-            (found, admitted_as)
+            (found, table.known_generation(id))
         };
         let mut reply = serde_json::json!({ "accepted": true, "request_id": id });
         let state = match found {
@@ -3342,12 +3348,11 @@ impl ControlHandle {
     /// `unknown`.
     pub fn pause(&self, id: &str, generation: Option<u64>) -> serde_json::Value {
         let mut reply = serde_json::json!({ "accepted": true, "request_id": id });
-        let state = {
+        let (state, admitted_as) = {
             let table = self.requests.lock();
-            match table.place(id, generation) {
+            let state = match table.place(id, generation) {
                 Place::Running => {
                     self.pause.store(true, std::sync::atomic::Ordering::SeqCst);
-                    tracing::info!(id, "human paused the running goal");
                     "acknowledged"
                 }
                 Place::Queued => "queued",
@@ -3356,8 +3361,15 @@ impl ControlHandle {
                     "finished"
                 }
                 Place::Unknown => "unknown",
-            }
+            };
+            (state, table.known_generation(id))
         };
+        if let Some(g) = admitted_as.filter(|_| state != "unknown") {
+            reply["generation"] = json!(g);
+        }
+        if state == "acknowledged" {
+            tracing::info!(id, "human paused the running goal");
+        }
         reply["pause"] = json!(state);
         reply
     }
@@ -4000,6 +4012,7 @@ impl GoalRunner {
             private_mode,
             remember_refusals,
             remember_private,
+            approvals: Arc::new(tokio::sync::Semaphore::new(MAX_APPROVALS_WAITING)),
         }
     }
 
@@ -4128,6 +4141,7 @@ impl GoalRunner {
         let control_bus = self.bus.clone();
         let control = handle.control();
         let executive = self.executive.clone();
+        let approvals = self.approvals.clone();
 
         // Control plane for what is published straight on the bus: consumes task.cancel /
         // task.pause / task.approve while a goal cycle runs. The command lane does not
@@ -4159,10 +4173,18 @@ impl GoalRunner {
                         // Approving needs the Executive's lock, which a goal cycle holds
                         // for its whole length: it waits on its own task, for a bounded
                         // time, so a cancel or pause behind it is never delayed (F02).
+                        let Ok(place) = approvals.clone().try_acquire_owned() else {
+                            tracing::warn!(
+                                task_id,
+                                "task.approve dropped: {MAX_APPROVALS_WAITING} are already waiting for the executive"
+                            );
+                            continue;
+                        };
                         let executive = executive.clone();
                         let bus = control_bus.clone();
                         let task_id = task_id.to_string();
                         tokio::spawn(async move {
+                            let _place = place;
                             let Ok(mut exec) =
                                 tokio::time::timeout(APPROVE_WAIT, executive.lock()).await
                             else {
