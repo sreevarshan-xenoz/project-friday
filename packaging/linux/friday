@@ -10886,7 +10886,7 @@ friday_private() {
         esac
       fi
       # The ask in flight goes first, by its id on the control lane (nothing running is fine).
-      friday-ctl cancel >/dev/null 2>&1 || true
+      timeout 3 friday-ctl cancel >/dev/null 2>&1 || true
       # Each step must work, or private mode stays as it was (never half on).
       sudo pacman -S --needed --noconfirm ollama \
         || { echo "Private mode is NOT on: installing Ollama failed (sudo pacman -S ollama)." >&2; return 1; }
