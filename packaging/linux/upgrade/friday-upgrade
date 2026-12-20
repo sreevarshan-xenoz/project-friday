@@ -161,4 +161,15 @@ if $failed_upgrade || ! healthy; then
   fi
   exit 0
 fi
+# Keep one previous copy of each FRIDAY package that just changed (the one
+# `revert` above goes back to) and the new one; older ones go.
+while read -r name old; do
+  [[ $name == friday-* ]] || continue
+  new=$(pacman -Q "$name" 2>/dev/null | cut -d' ' -f2)
+  [ -n "$new" ] && [ "$new" != "$old" ] || continue
+  for f in "$CACHE/$name"-[0-9]*.pkg.tar.zst "$CACHE/$name"-[0-9]*.pkg.tar.zst.sig; do
+    [ -e "$f" ] || continue
+    case "$(basename "$f")" in "$name-$old-"* | "$name-$new-"*) ;; *) rm -f "$f" ;; esac
+  done
+done <"$before"
 result upgraded "$pending packages upgraded"

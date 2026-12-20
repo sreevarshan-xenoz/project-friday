@@ -603,6 +603,18 @@ EOF
   contains "failure screen shows the log tail" "$out" "Installation stopped"
 else skip "progress screens (needs gum + python3)"; fi
 
+echo "installer: rollback copy of the FRIDAY packages"
+RC="$WORK/rollback-copy"; rm -rf "$RC"; mkdir -p "$RC/repo" "$RC/mnt"
+for n in friday-git friday-mobile friday-wallpapers; do echo pkg >"$RC/repo/$n-1.0-1-x86_64.pkg.tar.zst"; done
+echo sig >"$RC/repo/friday-git-1.0-1-x86_64.pkg.tar.zst.sig"
+{
+  echo "FRIDAY_PKG=$RC/repo/friday-git-1.0-1-x86_64.pkg.tar.zst PHONE_PKG=$RC/repo/friday-mobile-1.0-1-x86_64.pkg.tar.zst WALLPAPERS_PKG=$RC/repo/friday-wallpapers-1.0-1-x86_64.pkg.tar.zst"
+  awk "/^# Keep these three where pacman's cache is/,/^# \\(end of the rollback copy\\)/" "$ROOT/installer" | sed "s#/mnt/#$RC/mnt/#g"
+} >"$RC/run.sh"
+bash -e "$RC/run.sh"
+[[ "$(ls -1 "$RC/mnt/var/cache/pacman/pkg" | wc -l)" -eq 4 && -f "$RC/mnt/var/cache/pacman/pkg/friday-git-1.0-1-x86_64.pkg.tar.zst.sig" ]] \
+  && pass "the installed FRIDAY packages are copied into the new system's pacman cache" || fail "rollback copy: $(ls "$RC/mnt/var/cache/pacman/pkg" 2>&1)"
+
 echo "boot manager"
 grep -q 'systemctl enable systemd-boot-update' "$ROOT/installer" && pass "the installer enables systemd-boot-update" || fail "the installer doesn't enable systemd-boot-update"
 grep -q 'initrd  /initramfs-linux-fallback.img' "$ROOT/installer" && grep -q 'entries/arch-fallback.conf' "$ROOT/installer" && pass "the installer writes a fallback boot entry" || fail "the installer writes no fallback boot entry"

@@ -687,6 +687,19 @@ contains "a failed download changes nothing and isn't called broken" "$out" '"ou
 rm -f "$U/cache"/*; touch "$U/broken"; out=$(up $'friday-git 1.2\nhyprland 0.42' $'friday-git 1.3\nhyprland 0.43')
 contains "broken with nothing cached: says so and where to look" "$out" '"outcome": "broken"'
 contains "and doesn't half-revert" "$(cat "$U/installed")" "hyprland 0.43"
+# One previous copy of each FRIDAY package stays in the cache (what revert
+# uses, and what the installer put there); older ones go, others are left.
+rm -f "$U/cache"/* "$U/broken"
+for f in friday-git-0.9-1 friday-git-1.0-1 friday-git-1.1-1 friday-git-1.2-1 hyprland-0.43-1; do touch "$U/cache/$f-x86_64.pkg.tar.zst"; done
+touch "$U/cache/friday-git-0.9-1-x86_64.pkg.tar.zst.sig" "$U/cache/friday-git-1.1-1-x86_64.pkg.tar.zst.sig"
+out=$(up $'friday-git 1.1\nhyprland 0.43' $'friday-git 1.2\nhyprland 0.44')
+contains "the upgrade after it still works" "$out" '"outcome": "upgraded"'
+[ "$(ls -1 "$U/cache" | grep -c '^friday-git-')" -eq 3 ] && [ -e "$U/cache/friday-git-1.1-1-x86_64.pkg.tar.zst" ] \
+  && [ -e "$U/cache/friday-git-1.1-1-x86_64.pkg.tar.zst.sig" ] && [ -e "$U/cache/friday-git-1.2-1-x86_64.pkg.tar.zst" ] \
+  && [ ! -e "$U/cache/friday-git-0.9-1-x86_64.pkg.tar.zst" ] && [ ! -e "$U/cache/friday-git-0.9-1-x86_64.pkg.tar.zst.sig" ] \
+  && [ ! -e "$U/cache/friday-git-1.0-1-x86_64.pkg.tar.zst" ] \
+  && pass "the cache keeps the previous FRIDAY package and the new one, not older ones" || fail "cache after the upgrade: $(ls -1 "$U/cache" | tr '\n' ' ')"
+[ -e "$U/cache/hyprland-0.43-1-x86_64.pkg.tar.zst" ] && pass "packages that aren't FRIDAY's are left in the cache" || fail "a non-FRIDAY cache file was removed"
 FRIDAY_UPGRADE_STATE="$U/state" bash "$F" upgrade status >"$U/status" 2>&1 || true
 contains "friday upgrade status shows the last run" "$(cat "$U/status")" "Last run"
 
