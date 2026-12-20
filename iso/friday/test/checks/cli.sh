@@ -4366,6 +4366,41 @@ pn toggle >/dev/null; [ ! -e "$PF" ] && pass "and off again" || fail "the key di
 bash "$F" feature panic-key off >/dev/null; pn toggle >/dev/null
 [ ! -e "$PF" ] && pass "with panic-key off the key does nothing" || fail "the key worked while switched off"
 bash "$F" feature panic-key on >/dev/null; rm -f "$PF"
+# panic-pauses-music (opt-in): panic on also pauses the music, once, last; panic off never resumes it.
+# Stubs only: friday-ctl and playerctl log, the riff socket is an empty file.
+PMS="$W/pm-riff.sock"; rm -f "$PMS"; python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$PMS" </dev/null
+PMF="$HOME/.config/friday/panic-pauses-music"; rm -f "$PMF"
+contains "panic-pauses-music: the switch is in the list, off" "$(bash "$F" feature list)" "off  panic-pauses-music"
+contains "panic-pauses-music: reads off" "$(bash "$F" feature panic-pauses-music status)" "panic-pauses-music: off"
+: >"$LOG"; RIFF_SOCKET="$PMS" STUB_INACTIVE= pn on >/dev/null; pn off >/dev/null
+if grep -qE "^(riffctl pause|playerctl)" "$LOG"; then fail "panic-pauses-music off: panic touched the music: $(grep -E '^(riffctl|playerctl)' "$LOG")"; else pass "panic-pauses-music off: panic pauses nothing"; fi
+bash "$F" feature panic-pauses-music on >/dev/null
+[ -e "$PMF" ] && pass "panic-pauses-music on writes its flag file" || fail "panic-pauses-music on wrote no flag file"
+contains "panic-pauses-music: the list shows it on" "$(bash "$F" feature list)" "on   panic-pauses-music"
+: >"$LOG"; RIFF_SOCKET="$PMS" STUB_INACTIVE= pn on >/dev/null
+contains "panic-pauses-music on: riff is paused once" "$(grep -c '^riffctl pause$' "$LOG")" "1"
+if grep -q '^playerctl' "$LOG"; then fail "panic-pauses-music: riff paused, playerctl was run too"; else pass "panic-pauses-music: riff first, playerctl not needed"; fi
+stop_ln=$(grep -n 'systemctl --user stop' "$LOG" | head -n 1 | cut -d: -f1); pause_ln=$(grep -n '^riffctl pause$' "$LOG" | head -n 1 | cut -d: -f1)
+[ -n "$stop_ln" ] && [ -n "$pause_ln" ] && [ "$stop_ln" -lt "$pause_ln" ] && pass "panic-pauses-music: the pause comes after panic's own stop steps" || fail "panic-pauses-music: order wrong (stop line ${stop_ln:-none}, pause line ${pause_ln:-none})"
+: >"$LOG"; pn off >/dev/null
+if grep -qE '^(riffctl|playerctl)' "$LOG"; then fail "panic off touched the music: $(grep -E '^(riffctl|playerctl)' "$LOG")"; else pass "panic-pauses-music: panic off does not resume it"; fi
+# No riff running: the playing MPRIS player, through playerctl.
+: >"$LOG"; RIFF_SOCKET="$W/none-pm.sock" STUB_INACTIVE= pn on >/dev/null
+contains "panic-pauses-music on: no riff, playerctl pauses once" "$(grep -c '^playerctl --all-players pause$' "$LOG")" "1"
+if grep -q '^riffctl pause' "$LOG"; then fail "panic-pauses-music: riff asked with no riff running"; else pass "panic-pauses-music: no riff, riff is not asked"; fi
+pn off >/dev/null
+# A player that will not pause never fails panic, and the marker is still written.
+PMB="$W/pm-fail-bin"; rm -rf "$PMB"; mkdir -p "$PMB"
+printf '#!/bin/sh\nexit 1\n' >"$PMB/friday-ctl"; printf '#!/bin/sh\nexit 1\n' >"$PMB/playerctl"; chmod +x "$PMB/friday-ctl" "$PMB/playerctl"
+rm -f "$PF"; rc=0; PATH="$PMB:$PB:$PATH" RIFF_SOCKET="$PMS" STUB_INACTIVE= bash "$F" panic on >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 0 ] && [ -e "$PF" ] && pass "panic-pauses-music: a player that will not pause never fails panic" || fail "panic-pauses-music: panic exited $rc (marker: $([ -e "$PF" ] && echo yes || echo no))"
+pn off >/dev/null
+# Private mode is unchanged: it never pauses the music.
+: >"$LOG"; bash "$F" private on >/dev/null 2>&1; bash "$F" private off >/dev/null 2>&1
+if grep -qE '^(riffctl pause|playerctl)' "$LOG"; then fail "panic-pauses-music: private mode paused the music"; else pass "panic-pauses-music: private mode leaves the music alone"; fi
+bash "$F" feature panic-pauses-music off >/dev/null
+[ ! -e "$PMF" ] && pass "panic-pauses-music off removes the flag file" || fail "panic-pauses-music off left the flag file"
+rm -f "$PF"
 
 echo "panic drill"
 PD="$W/panic-drill"

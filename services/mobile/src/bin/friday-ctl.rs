@@ -1788,6 +1788,32 @@ async fn riff_keep_local() {
     }
 }
 
+/// `panic-pauses-music` (off until turned on): `panic on` also pauses riff, after
+/// everything else is stopped. Best effort with a short timeout: a missing riff
+/// or a failure changes nothing. `panic off` never resumes it.
+async fn riff_pause_for_panic() {
+    if !friday_mobile::features::opt_in_on("panic-pauses-music") {
+        return;
+    }
+    let state_dir = friday_mobile::desktop_tool::audit_dir().unwrap_or_default();
+    let config_dir = friday_mobile::features::config_dir();
+    let env = friday_mobile::music::Env {
+        state_dir: &state_dir,
+        config_dir: &config_dir,
+        runner_private: true,
+        now: chrono::Utc::now().timestamp(),
+    };
+    let _ = tokio::time::timeout(
+        Duration::from_secs(2),
+        friday_mobile::music::run(
+            &friday_actions::RiffAdapter::new(),
+            &env,
+            &friday_mobile::music::Cmd::Pause,
+        ),
+    )
+    .await;
+}
+
 /// `friday-ctl riff <verb> [words]` (`friday music ...`): control riff, the
 /// person's music player, over its local socket. `riff ask <words>` is the
 /// instant-answers path: exit 3 when the words are not a music command, riff
@@ -7536,6 +7562,7 @@ async fn run_panic_switch(which: &str) -> std::process::ExitCode {
             let started = panic_start(state_dir, &friday_mobile::features::config_dir());
             // riff's stream from the network stops too (best effort).
             riff_keep_local().await;
+            riff_pause_for_panic().await;
             started.map(|_| {
                 "FRIDAY is stopped: agents, standing tasks, voice and reflexes, until: friday-ctl panic off (the tray stops the daemon within a couple of seconds)"
             })
