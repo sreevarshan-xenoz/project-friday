@@ -3261,15 +3261,15 @@ impl GoalRunnerHandle {
 
     /// Admit an ask under `id` (made before anyone is told it was accepted). `payload`
     /// is its `plan.goal` payload. A `Busy` ask is not admitted. The runner does not
-    /// start it until [`Self::wake`], so the caller can publish `plan.goal` first and
+    /// start it until [`Self::wake`] names it, so the caller can publish `plan.goal` first and
     /// the observers see it before `goal.started`.
     pub fn admit(&self, id: String, payload: serde_json::Value) -> Admission {
         self.requests.lock().admit(id, payload)
     }
 
-    /// Let the runner start what was admitted.
-    pub fn wake(&self) {
-        self.requests.wake();
+    /// Let the runner start `id` (call it after `plan.goal` is published).
+    pub fn wake(&self, id: &str) {
+        self.requests.wake(id);
     }
 
     /// The table as it is now, for the `state.json` writer to rebuild from after a lag.
@@ -4142,7 +4142,7 @@ impl GoalRunner {
                         ))
                         .await;
                 } else {
-                    intake.wake();
+                    intake.wake(&id);
                 }
             }
         });

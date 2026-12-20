@@ -79,6 +79,8 @@ struct Entry {
     goal: String,
     payload: Value,
     admitted_ms: u64,
+    /// Made ready by [`RequestTable::make_ready`]: only then may the worker start it.
+    ready: bool,
     started_ms: Option<u64>,
 }
 
@@ -140,7 +142,8 @@ impl RequestTable {
     }
 
     /// Admit an ask under its id. `payload` is the `plan.goal` payload the runner will
-    /// run. A full table changes nothing.
+    /// run. A full table changes nothing. The ask cannot start until it is made ready
+    /// ([`Self::make_ready`]), so its `plan.goal` can be published first.
     pub fn admit(&mut self, id: String, payload: Value) -> Admission {
         let ahead = self.entries.len();
         if ahead > self.waiting {
@@ -156,6 +159,7 @@ impl RequestTable {
             goal,
             payload,
             admitted_ms: crate::shell_state::now_ms(),
+            ready: false,
             started_ms: None,
         });
         if ahead == 0 {
@@ -165,13 +169,21 @@ impl RequestTable {
         }
     }
 
-    /// Take the next request to run: the first one, if it has not started and nothing
-    /// else is running (the runner works one goal at a time).
+    /// Let the worker start `id` (its `plan.goal` has been published).
+    pub fn make_ready(&mut self, id: &str) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
+            e.ready = true;
+        }
+    }
+
+    /// Take the next request to run: the first one, if it is ready and has not started
+    /// (the runner works one goal at a time, in the order admitted, so a first one that
+    /// is not ready yet holds the others back).
     pub fn start_next(&mut self) -> Option<Started> {
         let first = self
             .entries
             .front_mut()
-            .filter(|e| e.started_ms.is_none())?;
+            .filter(|e| e.ready && e.started_ms.is_none())?;
         first.started_ms = Some(crate::shell_state::now_ms());
         Some(Started {
             id: first.id.clone(),
@@ -298,13 +310,14 @@ impl Requests {
         self.table.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Tell the worker there is something to run. A wake-up that comes while the worker
+    /// Make `id` startable and tell the worker. A wake-up that comes while the worker
     /// is busy is kept, so it is never missed.
-    pub fn wake(&self) {
+    pub fn wake(&self, id: &str) {
+        self.lock().make_ready(id);
         self.wake.notify_one();
     }
 
-    /// Wait for [`Self::wake`] (no timer).
+    /// Wait for a [`Self::wake`] (no timer).
     pub async fn woken(&self) {
         self.wake.notified().await;
     }
@@ -319,14 +332,43 @@ mod tests {
         json!({ "goal": goal, "session_id": "s1" })
     }
 
+    /// Admit and make startable at once (what the bus path does).
+    fn admit_ready(t: &mut RequestTable, id: String, payload: Value) -> Admission {
+        let admission = t.admit(id.clone(), payload);
+        t.make_ready(&id);
+        admission
+    }
+
+    /// An ask is not startable between `admit` and being made ready: the gateway
+    /// publishes `plan.goal` in that gap, and `goal.started` must not come before it.
+    #[test]
+    fn an_ask_cannot_start_before_it_is_made_ready() {
+        let mut t = RequestTable::new(4);
+        t.admit("a".into(), ask("a"));
+        assert!(t.start_next().is_none(), "not ready: not startable");
+        // A later ask that is ready does not jump the one in front.
+        admit_ready(&mut t, "b".into(), ask("b"));
+        assert!(t.start_next().is_none());
+        t.make_ready("a");
+        assert_eq!(t.start_next().unwrap().id, "a");
+        t.finish("a", "completed");
+        assert_eq!(t.start_next().unwrap().id, "b");
+    }
+
     #[test]
     fn one_runs_four_wait_and_the_sixth_is_busy() {
         let mut t = RequestTable::new(4);
-        assert_eq!(t.admit("a".into(), ask("a")), Admission::Running);
+        assert_eq!(
+            admit_ready(&mut t, "a".into(), ask("a")),
+            Admission::Running
+        );
         for (n, id) in ["b", "c", "d", "e"].iter().enumerate() {
-            assert_eq!(t.admit((*id).into(), ask(id)), Admission::Queued(n + 1));
+            assert_eq!(
+                admit_ready(&mut t, (*id).into(), ask(id)),
+                Admission::Queued(n + 1)
+            );
         }
-        assert_eq!(t.admit("f".into(), ask("f")), Admission::Busy);
+        assert_eq!(admit_ready(&mut t, "f".into(), ask("f")), Admission::Busy);
         // The busy one never entered.
         let s = t.snapshot();
         assert_eq!(s.current.unwrap().id, "a");
@@ -345,15 +387,20 @@ mod tests {
         assert_eq!(waiting_from(Some("65")), 4);
         assert_eq!(waiting_from(Some("many")), 4);
         let mut t = RequestTable::new(0);
-        assert_eq!(t.admit("a".into(), ask("a")), Admission::Running);
-        assert_eq!(t.admit("b".into(), ask("b")), Admission::Busy);
+        assert_eq!(
+            admit_ready(&mut t, "a".into(), ask("a")),
+            Admission::Running
+        );
+        assert_eq!(admit_ready(&mut t, "b".into(), ask("b")), Admission::Busy);
     }
 
     #[test]
     fn requests_run_in_order_one_at_a_time() {
         let mut t = RequestTable::new(4);
-        t.admit("a".into(), ask("a"));
-        t.admit("b".into(), ask("b"));
+        admit_ready(&mut t, "a".into(), ask("a"));
+        admit_ready(&mut t, "b".into(), ask("b"));
+        t.make_ready("a");
+        t.make_ready("b");
         assert_eq!(t.start_next().unwrap().id, "a");
         assert!(t.is_running("a"));
         // Nothing else starts while one runs.
@@ -370,9 +417,9 @@ mod tests {
     #[test]
     fn a_queued_cancel_removes_it_so_it_never_starts() {
         let mut t = RequestTable::new(4);
-        t.admit("a".into(), ask("first"));
-        t.admit("b".into(), ask("second"));
-        t.admit("c".into(), ask("third"));
+        admit_ready(&mut t, "a".into(), ask("first"));
+        admit_ready(&mut t, "b".into(), ask("second"));
+        admit_ready(&mut t, "c".into(), ask("third"));
         assert_eq!(t.start_next().unwrap().id, "a");
         assert_eq!(
             t.cancel("b"),
@@ -390,10 +437,10 @@ mod tests {
     #[test]
     fn a_running_request_is_cancelled_by_the_runner_not_removed() {
         let mut t = RequestTable::new(4);
-        t.admit("a".into(), ask("a"));
+        admit_ready(&mut t, "a".into(), ask("a"));
         // Admitted to run next but not picked up yet: it has not started, so it goes.
         assert!(matches!(t.cancel("a"), Cancel::Queued { .. }));
-        t.admit("b".into(), ask("b"));
+        admit_ready(&mut t, "b".into(), ask("b"));
         t.start_next();
         assert_eq!(t.cancel("b"), Cancel::Running);
         assert!(t.is_running("b"), "still there until the runner ends it");
@@ -403,7 +450,7 @@ mod tests {
     fn an_id_the_table_does_not_know_is_unknown() {
         let mut t = RequestTable::new(4);
         assert_eq!(t.cancel("goal-from-before-a-restart"), Cancel::Unknown);
-        t.admit("a".into(), ask("a"));
+        admit_ready(&mut t, "a".into(), ask("a"));
         t.start_next();
         t.finish("a", "completed");
         assert_eq!(t.cancel("a"), Cancel::Finished("completed".into()));
@@ -414,7 +461,7 @@ mod tests {
         let mut t = RequestTable::new(2);
         for n in 0..5 {
             let id = format!("g{n}");
-            t.admit(id.clone(), ask(&id));
+            admit_ready(&mut t, id.clone(), ask(&id));
             t.start_next();
             t.finish(&id, "completed");
         }
@@ -432,8 +479,8 @@ mod tests {
     #[test]
     fn the_snapshot_holds_no_goal_text_for_the_queue() {
         let mut t = RequestTable::new(4);
-        t.admit("a".into(), ask("run"));
-        t.admit("b".into(), ask("secret words"));
+        admit_ready(&mut t, "a".into(), ask("run"));
+        admit_ready(&mut t, "b".into(), ask("secret words"));
         let s = t.snapshot();
         assert_eq!(s.queue.len(), 1);
         assert!(!format!("{:?}", s.queue).contains("secret"));
@@ -442,7 +489,9 @@ mod tests {
     #[tokio::test]
     async fn a_wake_before_the_wait_is_not_lost() {
         let r = Requests::new(4);
-        r.wake();
+        r.lock().admit("a".into(), ask("a"));
+        r.wake("a");
+        assert!(r.lock().start_next().is_some(), "wake makes it ready");
         tokio::time::timeout(Duration::from_secs(5), r.woken())
             .await
             .expect("the kept wake-up ends the wait at once");

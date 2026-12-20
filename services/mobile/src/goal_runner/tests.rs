@@ -5423,7 +5423,7 @@ async fn goal_in_flight_is_cleared_after_terminal_event() {
     let handle = GoalRunner::new(bus.clone()).start();
     handle.admit("goal-f".to_string(), json!({ "goal": "run echo ok" }));
     assert!(!handle.is_idle());
-    handle.wake();
+    handle.wake("goal-f");
 
     // The terminal event must arrive from the bus, carrying the id the ask was admitted
     // under, with its `goal.started` before it.
@@ -7422,7 +7422,9 @@ async fn a_waiting_ask_cancelled_by_id_never_starts_and_the_rest_run_in_order() 
             crate::request_table::Admission::Busy
         );
     }
-    handle.wake();
+    for id in ["r1", "r2", "r3"] {
+        handle.wake(id);
+    }
     // The first is running: its answer call is held at the model.
     tokio::time::timeout(SLOW_RUNNER_WAIT, arrived.recv())
         .await

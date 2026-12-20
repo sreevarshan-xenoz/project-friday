@@ -1637,6 +1637,7 @@ mod tests {
             let mut t = requests.lock();
             for (id, goal) in [("r1", "first"), ("r2", "second"), ("r3", "third")] {
                 t.admit(id.into(), ask(goal));
+                t.make_ready(id);
             }
             t.start_next();
         }
@@ -1710,6 +1711,7 @@ mod tests {
         use crate::request_table::RequestTable;
         let mut t = RequestTable::new(4);
         t.admit("r1".into(), serde_json::json!({ "goal": "a" }));
+        t.make_ready("r1");
         t.start_next();
         t.finish("r1", "failed");
         let mut st = apply_event(state(), &started("r1", "a"));

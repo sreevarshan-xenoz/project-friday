@@ -188,7 +188,7 @@ impl CommandGateway {
                     .bus
                     .publish(Event::new("plan.goal", "mobile", payload))
                     .await;
-                goals.wake();
+                goals.wake(&request_id);
                 reply
             }
             method::TASK_CANCEL | method::TASK_PAUSE | method::TASK_APPROVE => {
