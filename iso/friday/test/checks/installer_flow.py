@@ -290,7 +290,7 @@ if MULTI:
         }
     )
 else:
-    checks["the review says upgrades are automatic by default"] = "automatic upgrades" in text
+    checks["the review says upgrades are automatic by default"] = "automatic FRIDAY updates" in text
     checks["accessibility is skipped by default"] = (
         "Access      unchanged" in text and "a11y=[1|false|false|false|false]" in text
     )

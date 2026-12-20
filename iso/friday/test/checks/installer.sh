@@ -616,7 +616,7 @@ contains "a default install turns the daily upgrade on" "$(auto_upgrade)" "chroo
 contains "FEAT_UPGRADE=true does too" "$(auto_upgrade FEAT_UPGRADE=true)" "systemctl enable friday-upgrade.timer"
 [[ -z "$(auto_upgrade FEAT_UPGRADE=false)" ]] && pass "declining it in setup leaves the timer off" || fail "FEAT_UPGRADE=false still enabled the timer"
 [[ "$(bash -c "source '$ROOT/friday-tui.sh'; echo \$FEAT_UPGRADE")" == true ]] && pass "an unattended install defaults to automatic upgrades" || fail "FEAT_UPGRADE default"
-contains "the review line names it" "$(env FEAT_UPGRADE=true bash -c "source '$ROOT/friday-tui.sh'; sed -n '/^friday_features_label() {/,/^}/p' '$ROOT/configurator' >\"$AU/label.sh\"; source \"$AU/label.sh\"; FEAT_DESKTOP=false FEAT_TASKS=false FEAT_APPNAME=false FEAT_SCREENTEXT=false FEAT_PHONE=false; friday_features_label")" "automatic upgrades"
+contains "the review line names it" "$(env FEAT_UPGRADE=true bash -c "source '$ROOT/friday-tui.sh'; sed -n '/^friday_features_label() {/,/^}/p' '$ROOT/configurator' >\"$AU/label.sh\"; source \"$AU/label.sh\"; FEAT_DESKTOP=false FEAT_TASKS=false FEAT_APPNAME=false FEAT_SCREENTEXT=false FEAT_PHONE=false; friday_features_label")" "automatic FRIDAY updates"
 [[ "$(env FEAT_UPGRADE=false bash -c "source '$ROOT/friday-tui.sh'; source \"$AU/label.sh\"; FEAT_DESKTOP=false FEAT_TASKS=false FEAT_APPNAME=false FEAT_SCREENTEXT=false FEAT_PHONE=false; friday_features_label")" == "nothing (questions only)" ]] && pass "and leaves it off the line when declined" || fail "label with upgrades off"
 
 echo "installer: rollback copy of the FRIDAY packages"

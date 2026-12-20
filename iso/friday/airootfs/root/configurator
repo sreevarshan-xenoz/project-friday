@@ -489,7 +489,7 @@ step_features() {
   local c="Tell the AI which app a selected text came from"
   local d="Send a window's text instead of a screenshot when the app offers it (faster; it can include text scrolled out of view)"
   local e="Offer to pair my Android phone at first login (FRIDAY Mobile; it stays off until I pair)"
-  local g="Keep FRIDAY and the system up to date automatically (daily on mains power; undone if FRIDAY breaks)"
+  local g="Keep FRIDAY itself up to date automatically (daily on mains power; undone if FRIDAY breaks)"
   local picks
   picks=$(printf '%s\n' "$a" "$b" "$c" "$d" "$e" "$g" \
     | gum choose --no-limit --cursor="$FRIDAY_CURSOR" --height=8 \
@@ -500,7 +500,7 @@ step_features() {
   [[ $picks == *"$c"* ]] && FEAT_APPNAME=true
   [[ $picks == *"window's text"* ]] && FEAT_SCREENTEXT=true
   [[ $picks == *"pair my Android phone"* ]] && FEAT_PHONE=true
-  [[ $picks == *"up to date automatically"* ]] && FEAT_UPGRADE=true
+  [[ $picks == *"itself up to date automatically"* ]] && FEAT_UPGRADE=true
   friday_ok "$(friday_features_label)"
 }
 
@@ -534,7 +534,7 @@ friday_features_label() {
   [[ $FEAT_APPNAME == true ]] && on+=("app name")
   [[ $FEAT_SCREENTEXT == true ]] && on+=("window text")
   [[ $FEAT_PHONE == true ]] && on+=("phone pairing")
-  [[ $FEAT_UPGRADE == true ]] && on+=("automatic upgrades")
+  [[ $FEAT_UPGRADE == true ]] && on+=("automatic FRIDAY updates")
   if ((${#on[@]} == 0)); then echo "nothing (questions only)"; return; fi
   local out="${on[0]}" item
   for item in "${on[@]:1}"; do out+=", $item"; done
