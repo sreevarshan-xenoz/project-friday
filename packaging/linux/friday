@@ -4871,8 +4871,9 @@ friday_meeting() {
   if [ "$kept" -eq 0 ]; then echo "Nothing to keep from that meeting."; else echo "Kept $kept under the project in front (friday-ctl thought list)."; fi
 }
 
-# `friday upgrade [status|now|auto on|off]`: the system upgraded safely,
-# FRIDAY included (friday-upgrade, as root): only on mains power and online,
+# `friday upgrade [status|now|auto on|off]`: `now` upgrades the whole system
+# safely, FRIDAY included; the daily `auto` run updates only FRIDAY's own
+# packages (friday-upgrade, as root): only on mains power and online,
 # the package list and your FRIDAY settings saved first, nothing running
 # restarted, and the previous versions put back if FRIDAY or the desktop
 # doesn't start afterwards. Daily when on: on by default on a FRIDAY OS install (the setup's FEATURES step), otherwise `friday upgrade auto on`.
@@ -4880,8 +4881,8 @@ friday_upgrade() {
   local last="${FRIDAY_UPGRADE_STATE:-/var/lib/friday/upgrade}/last.json"
   case "${1:-status}" in
     status)
-      if systemctl is-enabled --quiet friday-upgrade.timer 2>/dev/null; then echo "Automatic upgrades: on (daily)"
-      else echo "Automatic upgrades: off (friday upgrade auto on)"; fi
+      if systemctl is-enabled --quiet friday-upgrade.timer 2>/dev/null; then echo "Automatic updates of FRIDAY itself: on (daily; the rest of the system only with friday upgrade now)"
+      else echo "Automatic updates of FRIDAY itself: off (friday upgrade auto on)"; fi
       if [ -s "$last" ]; then
         jq -r '"Last run \(.at): \(.outcome), \(.message)" + (if .restart_for_kernel then " · restart to use the new kernel" else "" end)' "$last" 2>/dev/null
       else echo "No upgrade has run yet."; fi ;;
@@ -4905,8 +4906,8 @@ friday_upgrade() {
       return $rc ;;
     auto)
       case "${2:-}" in
-        on) sudo systemctl enable --now friday-upgrade.timer && echo "FRIDAY will upgrade the system once a day, on mains power." ;;
-        off) sudo systemctl disable --now friday-upgrade.timer && echo "Automatic upgrades are off." ;;
+        on) sudo systemctl enable --now friday-upgrade.timer && echo "FRIDAY will update its own packages once a day, on mains power. The rest of the system is only upgraded by friday upgrade now." ;;
+        off) sudo systemctl disable --now friday-upgrade.timer && echo "Automatic updates are off." ;;
         *) echo "Usage: friday upgrade auto on|off" >&2; return 1 ;;
       esac ;;
     *) echo "Usage: friday upgrade [status|now|auto on|off]" >&2; return 1 ;;

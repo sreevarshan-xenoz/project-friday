@@ -1,7 +1,8 @@
 [Unit]
-Description=FRIDAY: daily safe upgrade (on by default on a FRIDAY OS install; friday upgrade auto on|off)
+Description=FRIDAY: daily safe update of FRIDAY itself (on by default on a FRIDAY OS install; friday upgrade auto on|off)
 
 [Timer]
+Unit=friday-upgrade-auto.service
 OnCalendar=daily
 RandomizedDelaySec=2h
 Persistent=true

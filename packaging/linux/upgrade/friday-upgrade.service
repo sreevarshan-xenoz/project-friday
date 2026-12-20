@@ -1,5 +1,5 @@
 [Unit]
-Description=FRIDAY: upgrade the system safely (on by default on a FRIDAY OS install; friday upgrade auto on|off)
+Description=FRIDAY: upgrade the whole system safely (friday upgrade now)
 Wants=network-online.target
 After=network-online.target
 

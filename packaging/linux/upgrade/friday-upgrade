@@ -1,6 +1,9 @@
 #!/bin/bash
 # FRIDAY's safe upgrade (root; friday-upgrade.service, `friday upgrade now`):
 # the whole system with pacman -Syu, FRIDAY included (it's a package).
+# With --friday-only (the daily timer's friday-upgrade-auto.service) only the
+# FRIDAY packages are updated, from the [friday] repo alone: the system repos
+# are never synced, so there is never a partial system upgrade.
 #   1. Only when it's a good moment: on mains power, online, room on disk,
 #      pacman not busy.
 #   2. Before: the package list, a Btrfs snapshot when snapper is set up, and
@@ -13,6 +16,8 @@
 #      each person's FRIDAY settings and memory as they were before.
 # The outcome is in $STATE/last.json (read by `friday upgrade status`).
 set -uo pipefail
+friday_only=false
+[ "${1:-}" = --friday-only ] && friday_only=true
 
 STATE="${FRIDAY_UPGRADE_STATE:-/var/lib/friday/upgrade}"
 CACHE="${FRIDAY_PACMAN_CACHE:-/var/cache/pacman/pkg}"
@@ -48,13 +53,27 @@ if on_battery; then result skipped "on battery: waiting for mains power"; exit 0
 if [ -e /var/lib/pacman/db.lck ]; then result skipped "pacman is busy"; exit 0; fi
 free_mb=$(df -Pm / | awk 'NR == 2 { print $4 }')
 if [ "${free_mb:-0}" -lt 2048 ]; then result skipped "less than 2 GB free on /"; exit 0; fi
-# The package lists get 20 s when the daily timer started this (nobody is
-# waiting) and 120 s when a person ran `friday upgrade now`; systemd tells a
-# timer-started run by $TRIGGER_UNIT. Either way it ends: a slow link says so
-# and the next run starts again, it never hangs.
-sync_secs="${FRIDAY_UPGRADE_SYNC_TIMEOUT:-$([ -n "${TRIGGER_UNIT:-}" ] && echo 20 || echo 120)}"
+# The package lists get 20 s in the daily run (--friday-only; nobody is
+# waiting) and 120 s when a person ran `friday upgrade now`. Either way it
+# ends: a slow link says so and the next run starts again, it never hangs.
+# The daily run uses a pacman config of the [friday] repo alone (the options
+# of the installed one, so the same database, cache and keys), and only ever
+# installs FRIDAY's own packages from it.
+pm=(pacman)
+friday_pkgs=()
+if $friday_only; then
+  sync_secs="${FRIDAY_UPGRADE_SYNC_TIMEOUT:-20}"
+  pm_conf="$STATE/pacman-friday.conf"
+  ( umask 077; awk '/^\[/ { keep = ($0 == "[options]" || $0 == "[friday]") } keep' "${FRIDAY_PACMAN_CONF:-/etc/pacman.conf}" >"$pm_conf" )
+  if ! grep -qx '\[friday\]' "$pm_conf"; then result skipped "no FRIDAY package repository is set up, so there is nothing to update"; exit 0; fi
+  pm=(pacman --config "$pm_conf")
+  mapfile -t friday_pkgs < <(pacman -Qq friday-git friday-mobile friday-wallpapers 2>/dev/null)
+  if (( ${#friday_pkgs[@]} == 0 )); then result skipped "no FRIDAY package is installed from the FRIDAY repository"; exit 0; fi
+else
+  sync_secs="${FRIDAY_UPGRADE_SYNC_TIMEOUT:-120}"
+fi
 log_at=$(stat -c %s "$LOG" 2>/dev/null || echo 0)
-timeout -k 5 "$sync_secs" pacman -Sy >>"$LOG" 2>&1
+timeout -k 5 "$sync_secs" "${pm[@]}" -Sy >>"$LOG" 2>&1
 sync_rc=$?
 if [ "$sync_rc" -ne 0 ]; then
   if tail -c +"$((log_at + 1))" "$LOG" | grep -qiE 'could not resolve|network is unreachable|failed to connect|could not connect|no route to host'; then
@@ -66,7 +85,13 @@ if [ "$sync_rc" -ne 0 ]; then
   fi
   exit 0
 fi
-pending=$(pacman -Qu 2>/dev/null | wc -l)
+if $friday_only; then
+  # Only these: what the FRIDAY repo has newer than what's installed.
+  mapfile -t friday_pending < <("${pm[@]}" -Qu 2>/dev/null | awk '{print $1}' | grep -Fxf <(printf '%s\n' "${friday_pkgs[@]}"))
+  pending=${#friday_pending[@]}
+else
+  pending=$(pacman -Qu 2>/dev/null | wc -l)
+fi
 if [ "$pending" -eq 0 ]; then result current "everything is up to date"; exit 0; fi
 
 # 2. Before.
@@ -98,8 +123,10 @@ ls -1t "$STATE"/settings-*.tar 2>/dev/null | grep -vxF "$backup" | tail -n +3 | 
 
 # 3. The upgrade.
 kernel=false
-pacman -Qu 2>/dev/null | grep -qE '^linux(-lts|-zen|-hardened)? ' && kernel=true
-if ! pacman -Su --noconfirm >>"$LOG" 2>&1; then
+$friday_only || ! pacman -Qu 2>/dev/null | grep -qE '^linux(-lts|-zen|-hardened)? ' || kernel=true
+log_at=$(stat -c %s "$LOG" 2>/dev/null || echo 0)
+if $friday_only; then upgrade_cmd=("${pm[@]}" -S --needed --noconfirm "${friday_pending[@]}"); else upgrade_cmd=(pacman -Su --noconfirm); fi
+if ! "${upgrade_cmd[@]}" >>"$LOG" 2>&1; then
   failed_upgrade=true
 else
   failed_upgrade=false
@@ -163,7 +190,11 @@ restore_settings() {
 # A failed upgrade that changed nothing (a download that didn't finish) has
 # nothing to undo.
 if $failed_upgrade && [ "$(cat "$before")" = "$(pacman -Q)" ]; then
-  result failed "the upgrade didn't go through; nothing was changed (see $LOG)"
+  if $friday_only && tail -c +"$((log_at + 1))" "$LOG" | grep -qiE 'unable to satisfy dependency|could not satisfy dependencies|breaks dependency'; then
+    result failed "needs a newer system package: run friday upgrade now (nothing was changed)"
+  else
+    result failed "the upgrade didn't go through; nothing was changed (see $LOG)"
+  fi
   exit 0
 fi
 if $failed_upgrade || ! healthy; then

@@ -615,7 +615,13 @@ truncate -s 5M "$U/home/alice/.config/friday/huge"
 cat >"$U/bin/pacman" <<'STUB'
 #!/bin/bash
 db="$UP/installed"; new="$UP/pending"
+echo "$*" >>"$UP/calls.log"
+[ "$1" = --config ] && shift 2
 case "$1" in
+  -Qq) shift; for n in "$@"; do grep -q "^$n " "$db" && echo "$n"; done; exit 0 ;;
+  -S) [ -n "${FAIL_S:-}" ] && { echo "error: failed to prepare transaction (could not satisfy dependencies)"; echo ":: unable to satisfy dependency 'libx>=2' required by friday-git"; exit 1; }
+      shift; for n in "$@"; do case "$n" in -*) continue ;; esac
+        v=$(grep "^$n " "$new" | cut -d' ' -f2); [ -n "$v" ] && { sed -i "s/^$n .*/$n $v/" "$db"; sed -i "/^$n /d" "$new"; }; done; exit 0 ;;
   -Sy) [ -n "${SY_SLEEP:-}" ] && sleep "$SY_SLEEP"; [ -n "${SY_OUT:-}" ] && echo "$SY_OUT"; exit "${SY_RC:-0}" ;;
   -Qu) [ -s "$new" ] && awk '{print $1" x -> "$2}' "$new"; exit 0 ;;
   -Q) if [ -n "${2:-}" ]; then grep "^$2 " "$db"; else cat "$db"; fi ;;
@@ -652,13 +658,72 @@ contains "a slow link is called slow, not offline" "$slow" "the connection is sl
 [ $((t1 - t0)) -lt 15 ] && pass "and the wait is bounded" || fail "the sync wait took $((t1 - t0)) s"
 contains "pacman's own too-slow error is called slow too" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_OUT='error: failed retrieving file x : Operation too slow. Less than 1 bytes/sec transferred the last 10 seconds')" "the connection is slow"
 contains "any other failure says the mirrors didn't answer properly" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_OUT='error: failed to synchronize all databases (invalid url)')" "didn't answer properly"
-# 120 s by hand, 20 s from the timer (systemd puts the triggering unit in the environment).
+# 120 s by hand, 20 s from the daily run (--friday-only).
 printf '#!/bin/bash\necho "$*" >>"$UP/timeout.log"\nexec %s "$@"\n' "$(command -v timeout)" >"$U/bin/timeout"; chmod +x "$U/bin/timeout"
 : >"$U/timeout.log"; up 'friday-git 1.0' '' >/dev/null
 contains "run by hand: the package lists get 120 s" "$(head -n1 "$U/timeout.log")" "-k 5 120 pacman -Sy"
-: >"$U/timeout.log"; up 'friday-git 1.0' '' TRIGGER_UNIT=friday-upgrade.timer >/dev/null
-contains "run by the timer: 20 s" "$(head -n1 "$U/timeout.log")" "-k 5 20 pacman -Sy"
 rm -f "$U/bin/timeout"
+# The daily run updates FRIDAY's packages only, from a config of the [friday] repo alone.
+cat >"$U/pacman.conf" <<'CONF'
+# comment
+[options]
+HoldPkg = pacman glibc
+DBPath = /var/lib/pacman/
+SigLevel = Required DatabaseOptional
+
+[core]
+Include = /etc/pacman.d/mirrorlist
+
+[friday]
+SigLevel = Required DatabaseRequired
+Server = https://example.com/friday
+
+[extra]
+Include = /etc/pacman.d/mirrorlist
+CONF
+upf() { # <installed> <pending> [env…]: friday-upgrade --friday-only
+  printf '%s\n' "$1" >"$U/installed"; printf '%s\n' "$2" >"$U/pending"; : >"$U/calls.log"; shift 2
+  env UP="$U" PATH="$U/bin:$PATH" FRIDAY_UPGRADE_STATE="$U/state" FRIDAY_PACMAN_CACHE="$U/cache" FRIDAY_PACMAN_CONF="$U/pacman.conf" \
+    FRIDAY_UPGRADE_HOMES="$U/home" FRIDAY_SYS="$U/sys" FRIDAY_UPGRADE_BIN="$U/bin" "$@" bash "$REPO_ROOT/packaging/linux/upgrade/friday-upgrade" --friday-only >/dev/null 2>&1
+  cat "$U/state/last.json"
+}
+rm -f "$U/broken"; touch "$U/cache/friday-git-1.0-1-x86_64.pkg.tar.zst"
+out=$(upf $'friday-git 1.0\nhyprland 0.40\nlinux 6.18' $'friday-git 1.1\nhyprland 0.41\nlinux 6.19')
+contains "the daily run updates FRIDAY" "$out" '"outcome": "upgraded"'
+contains "friday-git is new" "$(cat "$U/installed")" "friday-git 1.1"
+contains "and only it: the rest of the system is as it was" "$(cat "$U/installed")" $'hyprland 0.40\nlinux 6.18'
+[ "$(grep -c '"restart_for_kernel": false' "$U/state/last.json")" -eq 1 ] && pass "a stale kernel update in the system lists doesn't ask for a restart" || fail "restart_for_kernel set in friday-only mode"
+calls=$(cat "$U/calls.log")
+[[ "$calls" != *"-Su"* ]] && pass "the daily run never runs a system upgrade" || fail "friday-only ran -Su: $calls"
+if grep -E '^(-Sy|-Syu|-Su)' "$U/calls.log" >/dev/null; then fail "a system-repo sync ran without the FRIDAY-only config"; else pass "and never syncs the system repos (every sync uses the FRIDAY-only config)"; fi
+contains "it syncs through the FRIDAY-only config" "$calls" "--config $U/state/pacman-friday.conf -Sy"
+contains "and installs only the FRIDAY package" "$calls" "-S --needed --noconfirm friday-git"
+[[ "$calls" != *hyprland* && "$calls" != *linux* ]] && pass "no other package is named in the install" || fail "friday-only named another package: $calls"
+conf=$(cat "$U/state/pacman-friday.conf")
+contains "the config keeps the options" "$conf" "SigLevel = Required DatabaseOptional"
+contains "and the FRIDAY repo with its server" "$conf" "Server = https://example.com/friday"
+[[ "$conf" != *"[core]"* && "$conf" != *"[extra]"* && "$conf" != *mirrorlist* ]] && pass "and no system repo" || fail "system repos in the FRIDAY-only config: $conf"
+printf '#!/bin/bash\necho "$*" >>"$UP/timeout.log"\nexec %s "$@"\n' "$(command -v timeout)" >"$U/bin/timeout"; chmod +x "$U/bin/timeout"; : >"$U/timeout.log"
+out=$(upf $'friday-git 1.1\nhyprland 0.40' $'hyprland 0.41')
+contains "the daily run's package lists get 20 s" "$(head -n1 "$U/timeout.log")" "-k 5 20 pacman --config"
+rm -f "$U/bin/timeout"
+contains "nothing new for FRIDAY: current, whatever the system has pending" "$out" '"outcome": "current"'
+out=$(upf $'friday-git 1.1\nhyprland 0.40' $'friday-git 1.2\nhyprland 0.41' FAIL_S=1)
+contains "a FRIDAY package that needs a newer system package fails plainly" "$out" "needs a newer system package: run friday upgrade now"
+contains "and is called failed" "$out" '"outcome": "failed"'
+contains "and changed nothing" "$(cat "$U/installed")" $'friday-git 1.1\nhyprland 0.40'
+out=$(upf 'hyprland 0.40' 'friday-git 1.2')
+contains "no FRIDAY package installed: skipped" "$out" "no FRIDAY package is installed"
+sed -i '/^\[friday\]/,/^$/d' "$U/pacman.conf"
+out=$(upf 'friday-git 1.1' 'friday-git 1.2')
+contains "no FRIDAY repo in pacman.conf: skipped" "$out" "no FRIDAY package repository"
+# Broken after a daily update: FRIDAY goes back from the cache, as for a manual run.
+printf '#!/bin/bash\n[ -e "$UP/broken" ] && [[ "$1" == *friday-linux-daemon ]] && echo "libgone.so => not found"\nexit 0\n' >"$U/bin/ldd"
+printf '[options]\n[friday]\nServer = x\n' >"$U/pacman.conf"; touch "$U/cache/friday-git-1.1-1-x86_64.pkg.tar.zst" "$U/broken"
+out=$(upf $'friday-git 1.1\nhyprland 0.40' $'friday-git 1.2\nhyprland 0.41')
+contains "a daily update that breaks FRIDAY is reverted" "$out" '"outcome": "reverted"'
+contains "to the version before, the system untouched" "$(cat "$U/installed")" $'friday-git 1.1\nhyprland 0.40'
+[ -e "$U/bin/pacman" ] && rm -f "$U/broken"
 out=$(up $'friday-git 1.0\nhyprland 0.40' $'friday-git 1.1\nhyprland 0.41\nlinux 6.19')
 contains "an upgrade that works is kept" "$out" '"outcome": "upgraded"'
 contains "a new kernel asks for a restart" "$out" '"restart_for_kernel": true'
