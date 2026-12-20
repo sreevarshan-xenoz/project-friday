@@ -163,20 +163,18 @@ pub struct ShellState {
     pub lag: LagCounts,
 }
 
-/// How many messages the daemon lost because a reader fell behind a bounded
-/// broadcast (K1). Published only once something was lost: `events` are bus
-/// events the writer missed, `commands` are commands the ingress missed.
+/// How many bus events the state writer lost because it fell behind the bounded
+/// bus broadcast (K1). Published only once something was lost. (Commands no longer
+/// lag: a full command lane answers `busy` instead, K2.)
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct LagCounts {
     #[serde(default)]
     pub events: u64,
-    #[serde(default)]
-    pub commands: u64,
 }
 
 impl LagCounts {
     fn is_zero(&self) -> bool {
-        self.events == 0 && self.commands == 0
+        self.events == 0
     }
 }
 
@@ -551,7 +549,12 @@ pub fn try_write_state(path: &std::path::Path, value: &serde_json::Value) -> std
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
+    // One temp file per write: the writer task and a command's own write can run at
+    // the same moment (K1 moved the writer's write out of the state lock), and a
+    // shared name made one of them fail its rename and report an unwritable folder.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.tmp{n}"));
     let mut f = std::fs::File::create(&tmp)?;
     let write_res = (|| -> std::io::Result<()> {
         #[cfg(unix)]
@@ -1277,12 +1280,38 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// Two writes to the same file at the same moment both succeed (they used to share
+    /// one temp file, and the loser's rename failed).
+    #[test]
+    fn concurrent_writes_to_one_state_file_all_succeed() {
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                std::fs::remove_dir_all(&self.0).ok();
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("friday-state-race-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.join("state.json");
+        let value = serde_json::json!({ "status": "running" });
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let (path, value) = (path.clone(), value.clone());
+                std::thread::spawn(move || (0..50).all(|_| try_write_state(&path, &value).is_ok()))
+            })
+            .collect();
+        for t in threads {
+            assert!(t.join().unwrap(), "a write failed");
+        }
+    }
+
     #[test]
     fn the_lag_counter_is_absent_until_something_is_lost() {
         let mut st = state();
         assert!(st.to_json(1, "t".into()).get("lag").is_none());
-        st.lag.commands = 3;
-        assert_eq!(st.to_json(1, "t".into())["lag"]["commands"], 3);
+        st.lag.events = 3;
+        assert_eq!(st.to_json(1, "t".into())["lag"]["events"], 3);
         // and a document without it still parses
         let old = r#"{"status":"running","updated_ms":1,"updated_utc":"t","version":1,
             "current":null,"last_goal":null,"cognition":{},"voice":"off",

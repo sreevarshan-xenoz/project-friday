@@ -6,9 +6,9 @@
 //! for it). Before K1 the first lag ended the ingress loop (F04) and the writer
 //! (V2): every later command went unanswered.
 //!
-//! The burst is 1,000 commands, not 300: the transport's command broadcast has
-//! 256 slots, and a burst this far past them cannot fit in however fast the
-//! ingress drains it, so the lag always happens.
+//! Since K2 the commands wait in bounded queues and a full one answers `busy`
+//! (tests/transport_queues.rs), so the burst no longer loses commands; this
+//! test keeps the other half: the ingress and the writer are alive after it.
 
 #![cfg(unix)]
 
@@ -166,29 +166,33 @@ async fn a_burst_while_a_goal_holds_does_not_end_the_ingress_or_the_writer() {
         .await
         .unwrap();
     }
-    // Lag is counted in state.json (`lag.commands`, absent until something is lost).
-    let lost = until("the lag to be counted", 60, || {
-        state(&state_file)
-            .and_then(|s| s["lag"]["commands"].as_u64())
-            .filter(|n| *n > 0)
-    })
-    .await;
-    println!("commands lost to the burst's lag: {lost}");
-
-    // The ingress is alive: a command sent after the burst is answered...
-    tx.send(command("after-burst", "system.info", &token, None))
-        .await
-        .unwrap();
+    // The ingress is alive: a command sent after the burst is answered ok. The
+    // burst may still fill the ordinary queue, which answers `busy` (not ok), so
+    // ask again until one is taken.
     let end = Instant::now() + Duration::from_secs(60);
+    let mut n = 0;
     let answered = loop {
-        match tokio::time::timeout(Duration::from_secs(1), res_rx.recv()).await {
-            Ok(Some((id, ok))) if id == "after-burst" => break ok,
-            Ok(Some(_)) => {}
-            Ok(None) => panic!("the connection closed"),
-            Err(_) => assert!(
-                Instant::now() < end,
-                "no answer to a command after the burst"
-            ),
+        n += 1;
+        let id = format!("after-burst-{n}");
+        tx.send(command(&id, "system.info", &token, None))
+            .await
+            .unwrap();
+        let ok = loop {
+            match tokio::time::timeout(Duration::from_secs(1), res_rx.recv()).await {
+                Ok(Some((got, ok))) if got == id => break Some(ok),
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("the connection closed"),
+                Err(_) => {
+                    assert!(
+                        Instant::now() < end,
+                        "no answer to a command after the burst"
+                    );
+                    break None;
+                }
+            }
+        };
+        if ok == Some(true) {
+            break true;
         }
     };
     assert!(answered, "the command after the burst got an ok result");

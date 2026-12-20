@@ -80,6 +80,26 @@ fn generate_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The refusal for a command that doesn't carry the run's token, or `None` if it does.
+fn token_refusal(
+    cmd: &friday_mobile::transport::Command,
+    token: &str,
+) -> Option<friday_mobile::protocol::ServerMessage> {
+    let presented = cmd
+        .params
+        .get("token")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if !presented.is_empty() && presented == token {
+        return None;
+    }
+    Some(friday_mobile::protocol::ServerMessage::CommandResult {
+        id: cmd.id.clone(),
+        ok: false,
+        result: serde_json::json!({ "error": "forbidden: missing or invalid token" }),
+    })
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -173,13 +193,16 @@ async fn main() {
     // The token is made first: it also gates what goes out (questions,
     // context, answers), not only the commands that come in.
     let token = generate_token();
-    let server = WsServer::new(listen)
+    let mut server = WsServer::new(listen)
         .with_require_auth(false)
         .with_client_token(token.clone());
     tracing::info!("shell command ingress on {listen} (loopback, token-gated)");
     let outbound: broadcast::Sender<_> = server.broadcast_tx();
     let sessions = server.sessions();
-    let mut ingress = server.subscribe_commands();
+    let friday_mobile::transport::CommandQueues {
+        control: mut control_ingress,
+        ordinary: mut ingress,
+    } = server.take_command_queues();
 
     // The file-backed shell-state contract.
     let state_path = if let Ok(p) = std::env::var("FRIDAY_STATE_FILE") {
@@ -530,26 +553,51 @@ async fn main() {
         }
     });
 
+    // Control lane (cancel, pause): its own consumer, so a cancel never waits behind
+    // ordinary commands. The token is checked against the run's token (it never
+    // changes), not under the state lock the ordinary consumer writes under.
+    let control_gateway = CommandGateway::new(bus.clone(), sessions.clone());
+    let control_out = outbound.clone();
+    let control_token = token.clone();
+    let screen_ask_control = screen_ask.clone();
+    let state_control_lock = state.clone();
+    let state_control_path = state_path.clone();
     tokio::spawn(async move {
-        // A lag (a burst past the transport's 256 slots) loses the commands it
-        // overwrote: count them and keep serving. Only a closed channel ends this.
-        while let Some((cmd, lost)) = friday_mobile::transport::next_command(&mut ingress).await {
-            if lost > 0 {
-                tracing::warn!("ingress fell behind and missed {lost} commands");
-                state_cmd_lock.lock().await.lag.commands += lost;
+        while let Some(cmd) = control_ingress.recv().await {
+            if let Some(refusal) = token_refusal(&cmd, &control_token) {
+                let _ = control_out.send(refusal);
+                continue;
             }
+            // Until K3 tracks pending requests, a `task.cancel` for an id can overtake a
+            // `context.read` with that id sent just before it on the same connection
+            // (they now wait in different queues), and find nothing to cancel.
+            if cmd.method == friday_mobile::method::TASK_CANCEL {
+                let task_id = cmd
+                    .params
+                    .get("task_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                screen_ask_control
+                    .cancel(
+                        task_id,
+                        &control_out,
+                        &state_control_lock,
+                        &state_control_path,
+                    )
+                    .await;
+            }
+            let result = control_gateway.dispatch(&cmd).await;
+            let _ = control_out.send(result);
+        }
+    });
+
+    // Ordinary lane: everything else, one at a time.
+    let ordinary_token = token.clone();
+    tokio::spawn(async move {
+        while let Some(cmd) = ingress.recv().await {
             // Token gate: reject commands that don't present the current token.
-            let presented = cmd
-                .params
-                .get("token")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if presented.is_empty() || presented != state_cmd_lock.lock().await.token.as_str() {
-                let _ = result_out.send(friday_mobile::protocol::ServerMessage::CommandResult {
-                    id: cmd.id.clone(),
-                    ok: false,
-                    result: serde_json::json!({ "error": "forbidden: missing or invalid token" }),
-                });
+            if let Some(refusal) = token_refusal(&cmd, &ordinary_token) {
+                let _ = result_out.send(refusal);
                 continue;
             }
             // R5-2-5-2: explicit Screen context read. Scoped to `Screen` only;
@@ -570,16 +618,6 @@ async fn main() {
                     let _ = result_out.send(err_msg);
                 }
                 continue;
-            }
-            if cmd.method == friday_mobile::method::TASK_CANCEL {
-                let task_id = cmd
-                    .params
-                    .get("task_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                screen_ask
-                    .cancel(task_id, &result_out, &state_cmd_lock, &state_cmd_path)
-                    .await;
             }
             if cmd.method == friday_mobile::method::PLANNER_GOAL {
                 let goal = cmd

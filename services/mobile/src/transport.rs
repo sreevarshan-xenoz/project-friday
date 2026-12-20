@@ -3,8 +3,9 @@
 //! `WsServer` is the single phone-facing surface. It:
 //! - accepts WebSocket connections,
 //! - performs the QR-pair handshake (via [`AuthRegistry`]),
-//! - forwards inbound [`ClientMessage::Command`] to the FRIDAY app through an mpsc
-//!   channel ([`WsServer::subscribe_commands`]),
+//! - forwards inbound [`ClientMessage::Command`] to the FRIDAY app through two
+//!   bounded queues, a control lane and an ordinary lane
+//!   ([`WsServer::take_command_queues`]); a full lane answers `busy` at once,
 //! - relays outbound [`ServerMessage`]s (events, telemetry, health) to every
 //!   authenticated client via a `broadcast` channel ([`WsServer::broadcast`]).
 
@@ -15,7 +16,7 @@ use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::Message;
@@ -35,20 +36,63 @@ pub struct Command {
     pub params: serde_json::Value,
 }
 
-/// The next command off the broadcast and how many were lost to lag just
-/// before it. A lag (the receiver fell behind the 256 slots) is counted and
-/// skipped; only a closed channel ends the loop (`None`). Reading with
-/// `while let Ok(..)` ended the ingress at the first lag, and every later
-/// command went unanswered (F04).
-pub async fn next_command(rx: &mut broadcast::Receiver<Command>) -> Option<(Command, u64)> {
-    use broadcast::error::RecvError;
-    let mut lost = 0;
-    loop {
-        match rx.recv().await {
-            Ok(cmd) => return Some((cmd, lost)),
-            Err(RecvError::Lagged(n)) => lost += n,
-            Err(RecvError::Closed) => return None,
+/// Room for waiting cancel and pause commands (the control lane).
+pub const CONTROL_QUEUE: usize = 64;
+/// Room for every other waiting command (the ordinary lane).
+pub const ORDINARY_QUEUE: usize = 256;
+
+/// The two bounded lanes commands wait in until the daemon takes them. A control
+/// command (cancel, pause) never waits behind ordinary ones.
+#[derive(Debug)]
+pub struct CommandQueues {
+    pub control: mpsc::Receiver<Command>,
+    pub ordinary: mpsc::Receiver<Command>,
+}
+
+/// The sending ends, one clone per connection.
+#[derive(Clone)]
+struct CommandLanes {
+    control: mpsc::Sender<Command>,
+    ordinary: mpsc::Sender<Command>,
+}
+
+enum Admission {
+    Queued,
+    Busy,
+    Closed,
+}
+
+fn is_control(method: &str) -> bool {
+    use crate::commands::method::{TASK_CANCEL, TASK_PAUSE};
+    method == TASK_CANCEL || method == TASK_PAUSE
+}
+
+impl CommandLanes {
+    /// Never waits: a full lane is `Busy`, so the client can be told at once.
+    fn admit(&self, cmd: Command) -> Admission {
+        let lane = if is_control(&cmd.method) {
+            &self.control
+        } else {
+            &self.ordinary
+        };
+        match lane.try_send(cmd) {
+            Ok(()) => Admission::Queued,
+            Err(mpsc::error::TrySendError::Full(_)) => Admission::Busy,
+            Err(mpsc::error::TrySendError::Closed(_)) => Admission::Closed,
         }
+    }
+}
+
+/// What a client is told when its command's lane is full: `ok` is false and
+/// `result.admission` is `busy` (the command was not taken; ask again later).
+fn busy_result(id: String) -> ServerMessage {
+    ServerMessage::CommandResult {
+        id,
+        ok: false,
+        result: serde_json::json!({
+            "admission": "busy",
+            "error": "busy: too many commands are waiting, try again in a moment",
+        }),
     }
 }
 
@@ -58,7 +102,8 @@ pub struct WsServer {
     require_auth: bool,
     auth: Arc<AuthRegistry>,
     outbound: broadcast::Sender<ServerMessage>,
-    commands: broadcast::Sender<Command>,
+    commands: CommandLanes,
+    queues: Option<CommandQueues>,
     sessions: Arc<SessionRegistry>,
     client_token: Option<Arc<str>>,
 }
@@ -66,7 +111,8 @@ pub struct WsServer {
 impl WsServer {
     pub fn new(addr: SocketAddr) -> Self {
         let (outbound, _) = broadcast::channel(256);
-        let (commands, _) = broadcast::channel(256);
+        let (control_tx, control) = mpsc::channel(CONTROL_QUEUE);
+        let (ordinary_tx, ordinary) = mpsc::channel(ORDINARY_QUEUE);
         Self {
             addr,
             // Default: QR-pairing required (the phone-facing protocol contract).
@@ -74,7 +120,11 @@ impl WsServer {
             require_auth: true,
             auth: Arc::new(AuthRegistry::new()),
             outbound,
-            commands,
+            commands: CommandLanes {
+                control: control_tx,
+                ordinary: ordinary_tx,
+            },
+            queues: Some(CommandQueues { control, ordinary }),
             sessions: SessionRegistry::new(),
             client_token: None,
         }
@@ -113,9 +163,13 @@ impl WsServer {
         self.auth.begin_pairing()
     }
 
-    /// Receive commands issued by connected phones.
-    pub fn subscribe_commands(&self) -> broadcast::Receiver<Command> {
-        self.commands.subscribe()
+    /// The queues commands issued by connected phones wait in. Once only: the
+    /// daemon owns the receivers. Without a taker, commands get "command channel
+    /// closed".
+    pub fn take_command_queues(&mut self) -> CommandQueues {
+        self.queues
+            .take()
+            .expect("the command queues are taken once")
     }
 
     /// Broadcast a server message to all authenticated clients.
@@ -139,7 +193,9 @@ impl WsServer {
 
     /// Serve forever on a listener the caller already bound (so it can learn
     /// the real address first, e.g. after binding port 0).
-    pub async fn run_on(self, listener: TcpListener) -> Result<(), crate::error::MobileError> {
+    pub async fn run_on(mut self, listener: TcpListener) -> Result<(), crate::error::MobileError> {
+        // Queues nobody took are closed, not left to fill up.
+        self.queues = None;
         let local = listener
             .local_addr()
             .map(|a| a.to_string())
@@ -198,7 +254,7 @@ async fn handle_conn(
     require_auth: bool,
     client_token: Option<Arc<str>>,
     outbound: broadcast::Sender<ServerMessage>,
-    commands: broadcast::Sender<Command>,
+    commands: CommandLanes,
     sessions: Arc<SessionRegistry>,
 ) -> Result<(), crate::error::MobileError> {
     let mut ws: WsStream = if client_token.is_some() {
@@ -406,7 +462,7 @@ async fn handle_conn(
 async fn handle_client_text(
     ws: &mut WsStream,
     session_id: &str,
-    commands: &broadcast::Sender<Command>,
+    commands: &CommandLanes,
     sessions: &Arc<SessionRegistry>,
     topics: &mut HashSet<String>,
     text: &str,
@@ -417,26 +473,33 @@ async fn handle_client_text(
                 .get("task_id")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
-            if commands
-                .send(Command {
-                    session_id: session_id.to_string(),
-                    id,
-                    method: method.clone(),
-                    params,
-                })
-                .is_err()
-            {
-                send(
-                    ws,
-                    ServerMessage::Error {
-                        code: "internal".into(),
-                        message: "command channel closed".into(),
-                    },
-                )
-                .await?;
-            }
+            let reply_id = id.clone();
+            let queued = match commands.admit(Command {
+                session_id: session_id.to_string(),
+                id,
+                method: method.clone(),
+                params,
+            }) {
+                Admission::Queued => true,
+                // The client hears at once that this one was not taken.
+                Admission::Busy => {
+                    send(ws, busy_result(reply_id)).await?;
+                    false
+                }
+                Admission::Closed => {
+                    send(
+                        ws,
+                        ServerMessage::Error {
+                            code: "internal".into(),
+                            message: "command channel closed".into(),
+                        },
+                    )
+                    .await?;
+                    false
+                }
+            };
             // Track active tasks so the session model stays current.
-            if let Some(tid) = task_id {
+            if let (true, Some(tid)) = (queued, task_id) {
                 if method == "task.cancel" || method == "task.pause" {
                     sessions.update(session_id, |s| {
                         s.active_tasks.remove(&tid);
@@ -455,20 +518,23 @@ async fn handle_client_text(
         }
         Ok(ClientMessage::Ping) => send(ws, ServerMessage::Pong).await?,
         Ok(ClientMessage::PetTouch) => {
-            if commands
-                .send(Command {
-                    session_id: session_id.to_string(),
-                    id: String::new(),
-                    method: crate::commands::method::PET_TOUCH.to_string(),
-                    params: serde_json::json!({}),
-                })
-                .is_err()
-            {
+            let touch = Command {
+                session_id: session_id.to_string(),
+                id: String::new(),
+                method: crate::commands::method::PET_TOUCH.to_string(),
+                params: serde_json::json!({}),
+            };
+            let refused = match commands.admit(touch) {
+                Admission::Queued => None,
+                Admission::Busy => Some(("busy", "too many commands are waiting")),
+                Admission::Closed => Some(("internal", "command channel closed")),
+            };
+            if let Some((code, message)) = refused {
                 send(
                     ws,
                     ServerMessage::Error {
-                        code: "internal".into(),
-                        message: "command channel closed".into(),
+                        code: code.into(),
+                        message: message.into(),
                     },
                 )
                 .await?;
@@ -613,8 +679,8 @@ mod tests {
     async fn full_handshake_command_and_broadcast() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = WsServer::new(addr);
-        let mut cmd_rx = server.subscribe_commands();
+        let mut server = WsServer::new(addr);
+        let mut cmd_rx = server.take_command_queues().ordinary;
         let outbound = server.broadcast_tx();
         let code = server.begin_pairing();
 
@@ -684,8 +750,8 @@ mod tests {
     async fn open_mode_skips_pairing_and_delivers_commands() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = WsServer::new(addr).with_require_auth(false);
-        let mut cmd_rx = server.subscribe_commands();
+        let mut server = WsServer::new(addr).with_require_auth(false);
+        let mut cmd_rx = server.take_command_queues().ordinary;
         let outbound = server.broadcast_tx();
         tokio::spawn(async move {
             server.run_on(listener).await.unwrap();
@@ -733,8 +799,8 @@ mod tests {
     async fn unauthenticated_command_is_ignored() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = WsServer::new(addr);
-        let mut cmd_rx = server.subscribe_commands();
+        let mut server = WsServer::new(addr);
+        let mut cmd_rx = server.take_command_queues().ordinary;
         tokio::spawn(async move {
             server.run_on(listener).await.unwrap();
         });
@@ -764,11 +830,11 @@ mod tests {
 
     /// A loopback server with a client token, and a broadcast handle.
     async fn token_server() -> (String, broadcast::Sender<ServerMessage>) {
-        let server = WsServer::new("127.0.0.1:0".parse().unwrap())
+        let mut server = WsServer::new("127.0.0.1:0".parse().unwrap())
             .with_require_auth(false)
             .with_client_token("tok-123");
         let outbound = server.broadcast_tx();
-        let commands = server.subscribe_commands();
+        let commands = server.take_command_queues();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
@@ -962,10 +1028,10 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let bus = EventBus::new();
-        let server = WsServer::new(addr);
+        let mut server = WsServer::new(addr);
         let outbound = server.broadcast_tx();
         let sessions = server.sessions();
-        let mut ingress = server.subscribe_commands();
+        let mut ingress = server.take_command_queues().ordinary;
         let code = server.begin_pairing();
 
         // Bus bridge subscribes (never polls) and forwards to phones.
@@ -975,7 +1041,7 @@ mod tests {
         let gateway = CommandGateway::new(bus.clone(), sessions.clone());
         let result_out = outbound.clone();
         tokio::spawn(async move {
-            while let Ok(cmd) = ingress.recv().await {
+            while let Some(cmd) = ingress.recv().await {
                 let r = gateway.dispatch(&cmd).await;
                 if result_out.send(r).is_err() {
                     break;
@@ -1068,36 +1134,234 @@ mod tests {
         client.close(None).await.unwrap();
     }
 
-    /// K1 (F04): the ingress read with `while let Ok(..)`, which ends on the
-    /// first lag. The raw receiver does report the lag first; `next_command`
-    /// counts it, goes on to the next command, and ends only when closed.
+    /// A client connected in open mode, the command queues taken and never read:
+    /// what the daemon's two consumers see while they are held.
+    async fn held_queues_server() -> (String, CommandQueues) {
+        let mut server = WsServer::new("127.0.0.1:0".parse().unwrap()).with_require_auth(false);
+        let queues = server.take_command_queues();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = server.run_on(listener).await;
+        });
+        (url, queues)
+    }
+
+    fn command_text(id: &str, method: &str) -> Message {
+        Message::Text(
+            serde_json::to_string(&ClientMessage::Command {
+                id: id.into(),
+                method: method.into(),
+                params: serde_json::json!({}),
+            })
+            .unwrap(),
+        )
+    }
+
+    /// The next command_result for `id` on the connection (V12: every command is
+    /// answered, accepted or busy; here nothing consumes, so only busy ones are).
+    async fn result_for(client: &mut WsClient, id: &str) -> (bool, serde_json::Value) {
+        loop {
+            if let ServerMessage::CommandResult {
+                id: got,
+                ok,
+                result,
+            } = recv_server_msg(client).await
+            {
+                if got == id {
+                    return (ok, result);
+                }
+            }
+        }
+    }
+
+    type WsClient = WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
+
+    /// V12: the 256-slot broadcast said "sent" and then overwrote a command nobody
+    /// had read yet. Now a full ordinary lane refuses the 257th command with busy,
+    /// at once, and every command that was taken is still there.
     #[tokio::test]
-    async fn a_lag_does_not_end_the_command_loop() {
-        let (tx, mut rx) = broadcast::channel::<Command>(2);
-        let cmd = |n: u32| Command {
-            session_id: "s".into(),
-            id: n.to_string(),
-            method: "system.info".into(),
-            params: serde_json::json!({}),
-        };
-        for n in 0..5 {
-            tx.send(cmd(n)).unwrap();
+    async fn a_full_ordinary_lane_answers_busy_and_loses_nothing() {
+        let (url, mut queues) = held_queues_server().await;
+        let (mut client, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let _welcome = recv_server_msg(&mut client).await;
+        for n in 0..ORDINARY_QUEUE + 1 {
+            client
+                .send(command_text(&format!("c{n}"), "planner.goal"))
+                .await
+                .unwrap();
         }
-        // The old loop's first read: an error, which ended it.
-        let mut raw = tx.subscribe();
-        for n in 5..10 {
-            tx.send(cmd(n)).unwrap();
+        let (ok, result) = result_for(&mut client, &format!("c{ORDINARY_QUEUE}")).await;
+        assert!(!ok);
+        assert_eq!(result["admission"], "busy");
+        assert!(result["error"].as_str().unwrap().starts_with("busy"));
+        // The 256 taken ones are all queued, in order; none was overwritten.
+        for n in 0..ORDINARY_QUEUE {
+            let c = queues.ordinary.try_recv().expect("a queued command");
+            assert_eq!(c.id, format!("c{n}"));
         }
-        assert!(matches!(
-            raw.recv().await,
-            Err(broadcast::error::RecvError::Lagged(_))
-        ));
-        // Five of the first five were overwritten down to the last two.
-        let (c, lost) = next_command(&mut rx).await.expect("a command, not the end");
-        assert_eq!((lost, c.id.as_str()), (8, "8"));
-        let (c, lost) = next_command(&mut rx).await.unwrap();
-        assert_eq!((lost, c.id.as_str()), (0, "9"));
-        drop(tx);
-        assert!(next_command(&mut rx).await.is_none(), "closed ends it");
+        assert!(queues.ordinary.try_recv().is_err());
+    }
+
+    /// The acceptance: 1,000 commands from 4 clients while nothing consumes. Each is
+    /// either in the lane (256 of them) or answered busy to its own sender (the other
+    /// 744); none is silent, whatever order the clients' tasks ran in.
+    #[tokio::test]
+    async fn a_thousand_commands_from_four_clients_are_queued_or_busy_never_silent() {
+        let (url, mut queues) = held_queues_server().await;
+        let mut clients = Vec::new();
+        for _ in 0..4 {
+            let (mut c, _) = tokio_tungstenite::connect_async(url.clone()).await.unwrap();
+            let _welcome = recv_server_msg(&mut c).await;
+            clients.push(c);
+        }
+        for (i, c) in clients.iter_mut().enumerate() {
+            for n in 0..250 {
+                c.send(command_text(&format!("{i}-{n}"), "planner.goal"))
+                    .await
+                    .unwrap();
+            }
+            // The server handles a connection's messages in order, so the pong
+            // comes after the reply to every command sent before it.
+            c.send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).unwrap(),
+            ))
+            .await
+            .unwrap();
+        }
+        let mut busy = std::collections::HashSet::new();
+        for c in clients.iter_mut() {
+            loop {
+                match recv_server_msg(c).await {
+                    ServerMessage::CommandResult { id, ok, result } => {
+                        assert!(!ok && result["admission"] == "busy", "{id}: {result}");
+                        busy.insert(id);
+                    }
+                    ServerMessage::Pong => break,
+                    _ => {}
+                }
+            }
+        }
+        let mut queued = std::collections::HashSet::new();
+        while let Ok(c) = queues.ordinary.try_recv() {
+            queued.insert(c.id);
+        }
+        assert_eq!(queued.len(), ORDINARY_QUEUE);
+        assert!(busy.is_disjoint(&queued), "no command is both");
+        assert_eq!(
+            busy.len() + queued.len(),
+            1000,
+            "every command is queued or answered busy"
+        );
+    }
+
+    /// A cancel is answered while 256 ordinary commands are waiting: it has its
+    /// own lane, so it is taken (not refused) and reaches the control consumer.
+    #[tokio::test]
+    async fn a_cancel_is_taken_while_the_ordinary_lane_is_full() {
+        let (url, mut queues) = held_queues_server().await;
+        let (mut client, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let _welcome = recv_server_msg(&mut client).await;
+        for n in 0..ORDINARY_QUEUE + 1 {
+            client
+                .send(command_text(&format!("c{n}"), "planner.goal"))
+                .await
+                .unwrap();
+        }
+        // Busy for the 257th proves the ordinary lane is full when the cancel comes.
+        let (_, result) = result_for(&mut client, &format!("c{ORDINARY_QUEUE}")).await;
+        assert_eq!(result["admission"], "busy");
+        client
+            .send(command_text("stop", "task.cancel"))
+            .await
+            .unwrap();
+        let got = queues.control.recv().await.expect("the cancel was queued");
+        assert_eq!(
+            (got.id.as_str(), got.method.as_str()),
+            ("stop", "task.cancel")
+        );
+    }
+
+    /// A full control lane tells the sender too (§27a 1): a refused cancel is
+    /// reported, never dropped.
+    #[tokio::test]
+    async fn a_full_control_lane_answers_busy() {
+        let (url, _queues) = held_queues_server().await;
+        let (mut client, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let _welcome = recv_server_msg(&mut client).await;
+        for n in 0..CONTROL_QUEUE + 1 {
+            let method = if n % 2 == 0 {
+                "task.cancel"
+            } else {
+                "task.pause"
+            };
+            client
+                .send(command_text(&format!("k{n}"), method))
+                .await
+                .unwrap();
+        }
+        let (ok, result) = result_for(&mut client, &format!("k{CONTROL_QUEUE}")).await;
+        assert!(!ok);
+        assert_eq!(result["admission"], "busy");
+    }
+
+    /// Only cancel and pause are control; everything else waits in the ordinary lane.
+    #[test]
+    fn only_cancel_and_pause_are_control() {
+        assert!(is_control("task.cancel") && is_control("task.pause"));
+        for m in [
+            "planner.goal",
+            "task.approve",
+            "context.read",
+            "system.info",
+            "pet.touch",
+        ] {
+            assert!(!is_control(m), "{m}");
+        }
+    }
+
+    /// A server whose queues were never taken closes them on `run_on`, so commands
+    /// get the same plain error, not a lane that fills up and then says busy.
+    #[tokio::test]
+    async fn run_on_without_taking_the_queues_answers_command_channel_closed() {
+        let server = WsServer::new("127.0.0.1:0".parse().unwrap()).with_require_auth(false);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = server.run_on(listener).await;
+        });
+        let (mut client, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let _welcome = recv_server_msg(&mut client).await;
+        client
+            .send(command_text("x", "planner.goal"))
+            .await
+            .unwrap();
+        match recv_server_msg(&mut client).await {
+            ServerMessage::Error { code, message } => {
+                assert_eq!(code, "internal");
+                assert_eq!(message, "command channel closed");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Nobody took the queues (or the daemon is gone): said plainly, as before.
+    #[tokio::test]
+    async fn commands_with_no_consumer_get_a_closed_error() {
+        let (url, queues) = held_queues_server().await;
+        drop(queues);
+        let (mut client, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let _welcome = recv_server_msg(&mut client).await;
+        client
+            .send(command_text("x", "planner.goal"))
+            .await
+            .unwrap();
+        match recv_server_msg(&mut client).await {
+            ServerMessage::Error { code, message } => {
+                assert_eq!(code, "internal");
+                assert_eq!(message, "command channel closed");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

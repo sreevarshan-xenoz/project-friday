@@ -63,7 +63,7 @@ async fn main() {
         })
         .unwrap_or(true);
 
-    let server = WsServer::new(addr).with_require_auth(require_auth);
+    let mut server = WsServer::new(addr).with_require_auth(require_auth);
     tracing::info!("mobile daemon auth required: {require_auth}");
     if require_auth {
         // The code is shown here, on the PC, and never sent to a phone.
@@ -72,7 +72,7 @@ async fn main() {
     }
     let outbound: broadcast::Sender<_> = server.broadcast_tx();
     let sessions = server.sessions();
-    let mut ingress = server.subscribe_commands();
+    let mut ingress = server.take_command_queues();
 
     // Subscribe to the bus and forward real events to phones (no polling).
     BusBridge::new(bus.clone(), outbound.clone()).start();
@@ -148,7 +148,13 @@ async fn main() {
     let gateway = CommandGateway::new(bus.clone(), sessions.clone());
     let result_out = outbound.clone();
     tokio::spawn(async move {
-        while let Ok(cmd) = ingress.recv().await {
+        // Both lanes, control first when both have something.
+        while let Some(cmd) = tokio::select! {
+            biased;
+            Some(c) = ingress.control.recv() => Some(c),
+            Some(c) = ingress.ordinary.recv() => Some(c),
+            else => None,
+        } {
             let result = gateway.dispatch(&cmd).await;
             if result_out.send(result).is_err() {
                 break;
