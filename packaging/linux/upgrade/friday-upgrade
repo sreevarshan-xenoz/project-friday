@@ -48,7 +48,24 @@ if on_battery; then result skipped "on battery: waiting for mains power"; exit 0
 if [ -e /var/lib/pacman/db.lck ]; then result skipped "pacman is busy"; exit 0; fi
 free_mb=$(df -Pm / | awk 'NR == 2 { print $4 }')
 if [ "${free_mb:-0}" -lt 2048 ]; then result skipped "less than 2 GB free on /"; exit 0; fi
-if ! timeout 10 pacman -Sy >>"$LOG" 2>&1; then result skipped "offline, or the mirrors didn't answer"; exit 0; fi
+# The package lists get 20 s when the daily timer started this (nobody is
+# waiting) and 120 s when a person ran `friday upgrade now`; systemd tells a
+# timer-started run by $TRIGGER_UNIT. Either way it ends: a slow link says so
+# and the next run starts again, it never hangs.
+sync_secs="${FRIDAY_UPGRADE_SYNC_TIMEOUT:-$([ -n "${TRIGGER_UNIT:-}" ] && echo 20 || echo 120)}"
+log_at=$(stat -c %s "$LOG" 2>/dev/null || echo 0)
+timeout -k 5 "$sync_secs" pacman -Sy >>"$LOG" 2>&1
+sync_rc=$?
+if [ "$sync_rc" -ne 0 ]; then
+  if tail -c +"$((log_at + 1))" "$LOG" | grep -qiE 'could not resolve|network is unreachable|failed to connect|could not connect|no route to host'; then
+    result skipped "offline: no route to the mirrors"
+  elif [ "$sync_rc" -eq 124 ] || [ "$sync_rc" -eq 137 ] || tail -c +"$((log_at + 1))" "$LOG" | grep -qiE 'too slow|timed out'; then
+    result skipped "the connection is slow: the package lists didn't finish in $sync_secs s; it will try again at the next run"
+  else
+    result skipped "the mirrors didn't answer properly (see $LOG)"
+  fi
+  exit 0
+fi
 pending=$(pacman -Qu 2>/dev/null | wc -l)
 if [ "$pending" -eq 0 ]; then result current "everything is up to date"; exit 0; fi
 

@@ -616,7 +616,7 @@ cat >"$U/bin/pacman" <<'STUB'
 #!/bin/bash
 db="$UP/installed"; new="$UP/pending"
 case "$1" in
-  -Sy) exit 0 ;;
+  -Sy) [ -n "${SY_SLEEP:-}" ] && sleep "$SY_SLEEP"; [ -n "${SY_OUT:-}" ] && echo "$SY_OUT"; exit "${SY_RC:-0}" ;;
   -Qu) [ -s "$new" ] && awk '{print $1" x -> "$2}' "$new"; exit 0 ;;
   -Q) if [ -n "${2:-}" ]; then grep "^$2 " "$db"; else cat "$db"; fi ;;
   -Su) [ -n "${FAIL_SU:-}" ] && exit 1
@@ -645,6 +645,20 @@ echo 0 >"$U/sys/class/power_supply/AC/online"
 contains "on battery: waits for mains power" "$(up 'friday-git 1.0' 'friday-git 1.1')" '"outcome": "skipped"'
 echo 1 >"$U/sys/class/power_supply/AC/online"
 contains "low on disk: waits" "$(up 'friday-git 1.0' 'friday-git 1.1' FREE_MB=100)" "less than 2 GB free"
+# A package list that can't be fetched: offline, slow (cut off, and bounded) or refused, each in its own words.
+contains "no route: says offline" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_OUT='error: failed retrieving file x from mirror.example.com : Could not resolve host: mirror.example.com')" "offline: no route to the mirrors"
+t0=$(date +%s); slow=$(up 'friday-git 1.0' 'friday-git 1.1' SY_SLEEP=30 FRIDAY_UPGRADE_SYNC_TIMEOUT=1); t1=$(date +%s)
+contains "a slow link is called slow, not offline" "$slow" "the connection is slow: the package lists didn't finish in 1 s"
+[ $((t1 - t0)) -lt 15 ] && pass "and the wait is bounded" || fail "the sync wait took $((t1 - t0)) s"
+contains "pacman's own too-slow error is called slow too" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_OUT='error: failed retrieving file x : Operation too slow. Less than 1 bytes/sec transferred the last 10 seconds')" "the connection is slow"
+contains "any other failure says the mirrors didn't answer properly" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_OUT='error: failed to synchronize all databases (invalid url)')" "didn't answer properly"
+# 120 s by hand, 20 s from the timer (systemd puts the triggering unit in the environment).
+printf '#!/bin/bash\necho "$*" >>"$UP/timeout.log"\nexec %s "$@"\n' "$(command -v timeout)" >"$U/bin/timeout"; chmod +x "$U/bin/timeout"
+: >"$U/timeout.log"; up 'friday-git 1.0' '' >/dev/null
+contains "run by hand: the package lists get 120 s" "$(head -n1 "$U/timeout.log")" "-k 5 120 pacman -Sy"
+: >"$U/timeout.log"; up 'friday-git 1.0' '' TRIGGER_UNIT=friday-upgrade.timer >/dev/null
+contains "run by the timer: 20 s" "$(head -n1 "$U/timeout.log")" "-k 5 20 pacman -Sy"
+rm -f "$U/bin/timeout"
 out=$(up $'friday-git 1.0\nhyprland 0.40' $'friday-git 1.1\nhyprland 0.41\nlinux 6.19')
 contains "an upgrade that works is kept" "$out" '"outcome": "upgraded"'
 contains "a new kernel asks for a restart" "$out" '"restart_for_kernel": true'
