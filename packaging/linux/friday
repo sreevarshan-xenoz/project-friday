@@ -6500,8 +6500,8 @@ friday_panic_drill() {
 # timeouts, every failure ignored; `panic off` never resumes it.
 friday_panic_pause_music() {
   friday_feature_shown panic-pauses-music || return 0
-  friday_riff_up && timeout 4 friday-ctl riff pause >/dev/null 2>&1 && return 0
-  ! command -v playerctl >/dev/null 2>&1 || timeout 3 playerctl --all-players pause >/dev/null 2>&1 || true
+  friday_riff_up && timeout 3 friday-ctl riff pause >/dev/null 2>&1 && return 0
+  ! command -v playerctl >/dev/null 2>&1 || timeout 2 playerctl --all-players pause >/dev/null 2>&1 || true
 }
 friday_panic() {
   local f u was=() back=() units=() ctls=() pkills=() kind mech arg _rest nid

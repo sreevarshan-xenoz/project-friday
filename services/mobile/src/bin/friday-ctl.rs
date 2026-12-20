@@ -1804,7 +1804,7 @@ async fn riff_pause_for_panic() {
         now: chrono::Utc::now().timestamp(),
     };
     let _ = tokio::time::timeout(
-        Duration::from_secs(3),
+        Duration::from_secs(2),
         friday_mobile::music::run(
             &friday_actions::RiffAdapter::new(),
             &env,
