@@ -4029,7 +4029,9 @@ impl GoalRunner {
                             }
                             Cancel::Queued { goal, session_id } => {
                                 tracing::info!(task_id, "human cancelled a waiting goal");
-                                // Its end: a `goal.cancelled` without a `goal.started`.
+                                // Its end: a `goal.cancelled` without a `goal.started`
+                                // (the text is masked, as in every goal event).
+                                let (goal, _) = friday_goal_execution::mask_secrets(&goal);
                                 let _ = control_bus
                                     .publish(Event::new(
                                         "goal.cancelled",
@@ -4126,6 +4128,7 @@ impl GoalRunner {
                 let id = crate::request_table::new_id();
                 let admitted = intake.lock().admit(id.clone(), ev.payload.clone());
                 if admitted == Admission::Busy {
+                    let (goal, _) = friday_goal_execution::mask_secrets(&goal);
                     let _ = intake_bus
                         .publish(Event::new(
                             "goal.failed",

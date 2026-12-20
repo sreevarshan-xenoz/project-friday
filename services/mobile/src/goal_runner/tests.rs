@@ -7413,9 +7413,12 @@ async fn a_waiting_ask_cancelled_by_id_never_starts_and_the_rest_run_in_order() 
         json!({ "goal": format!("What does the Rust error E0308 mean? ({n})"),
         "session_id": "s" })
     };
-    for (id, n) in [("r1", 1), ("r2", 2), ("r3", 3)] {
+    // The second ask holds a secret: it must not come back in its own cancel event.
+    let mut second = ask(2);
+    second["goal"] = json!("What does key=sk-proj-abc1234567890abcdef123 mean?");
+    for (id, payload) in [("r1", ask(1)), ("r2", second), ("r3", ask(3))] {
         assert_ne!(
-            handle.admit(id.to_string(), ask(n)),
+            handle.admit(id.to_string(), payload),
             crate::request_table::Admission::Busy
         );
     }
@@ -7451,6 +7454,11 @@ async fn a_waiting_ask_cancelled_by_id_never_starts_and_the_rest_run_in_order() 
             assert_eq!(ev.kind, "goal.cancelled");
             assert_eq!(ev.payload["started"], false);
             assert_eq!(ev.payload["reason"], "cancelled_by_human");
+            assert!(
+                !ev.payload.to_string().contains("sk-proj-abc"),
+                "{}",
+                ev.payload
+            );
             break;
         }
     }

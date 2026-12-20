@@ -146,6 +146,15 @@ impl CommandGateway {
                         result: json!({ "accepted": true }),
                     };
                 };
+                // Nothing to run is not an ask: say so, rather than accept it and end it
+                // without a word.
+                if goal.trim().is_empty() {
+                    return ServerMessage::CommandResult {
+                        id,
+                        ok: false,
+                        result: json!({ "error": "the goal is empty" }),
+                    };
+                }
                 // The id comes first; then the ask is admitted (or turned away) and only
                 // then is it accepted. `plan.goal` still goes out, for observers, before
                 // the runner is let start it.
@@ -449,6 +458,21 @@ mod tests {
         assert_eq!(busy["admission"], "busy");
         assert!(busy.get("request_id").is_none());
         assert!(busy["error"].as_str().unwrap().starts_with("busy"));
+
+        // An empty ask is refused, not accepted and then ended without a word.
+        let empty = g
+            .dispatch(&Command {
+                session_id: "s".into(),
+                id: "empty".into(),
+                method: method::PLANNER_GOAL.into(),
+                params: json!({ "goal": "   " }),
+            })
+            .await;
+        let ServerMessage::CommandResult { ok, result, .. } = empty else {
+            panic!("a command result")
+        };
+        assert!(!ok);
+        assert!(result["error"].as_str().unwrap().contains("empty"));
 
         // The table holds exactly the five, in order; the sixth never entered.
         let snap = runner.handle().snapshot();
