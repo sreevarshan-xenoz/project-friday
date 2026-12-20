@@ -16,8 +16,17 @@
 #      each person's FRIDAY settings and memory as they were before.
 # The outcome is in $STATE/last.json (read by `friday upgrade status`).
 set -uo pipefail
+# English messages whatever the locale: the patterns below read pacman's output.
+export LC_ALL=C
+# Only no argument (the whole system) or --friday-only: a typo must never fall
+# through to a full upgrade.
 friday_only=false
-[ "${1:-}" = --friday-only ] && friday_only=true
+case "${1:-}" in
+  "") ;;
+  --friday-only) friday_only=true ;;
+  *) echo "usage: friday-upgrade [--friday-only]" >&2; exit 2 ;;
+esac
+if [ "$#" -gt 1 ]; then echo "usage: friday-upgrade [--friday-only]" >&2; exit 2; fi
 
 STATE="${FRIDAY_UPGRADE_STATE:-/var/lib/friday/upgrade}"
 CACHE="${FRIDAY_PACMAN_CACHE:-/var/cache/pacman/pkg}"
@@ -38,6 +47,11 @@ result() { # <outcome> <message> [reverted]
     && chmod 644 "$STATE/last.json.tmp" && mv -f "$STATE/last.json.tmp" "$STATE/last.json"
   log "$1: $2"
 }
+
+# One upgrade at a time: the manual and the daily service share the state
+# folder, the log and pacman's database.
+exec 9>"$STATE/lock"
+if ! flock -n 9; then result skipped "another upgrade is running (nothing was done here; see friday upgrade status in a few minutes)"; exit 0; fi
 
 # 1. A good moment?
 on_battery() {
@@ -76,9 +90,9 @@ log_at=$(stat -c %s "$LOG" 2>/dev/null || echo 0)
 timeout -k 5 "$sync_secs" "${pm[@]}" -Sy >>"$LOG" 2>&1
 sync_rc=$?
 if [ "$sync_rc" -ne 0 ]; then
-  if tail -c +"$((log_at + 1))" "$LOG" | grep -qiE 'could not resolve|network is unreachable|failed to connect|could not connect|no route to host'; then
+  if tail -c +"$((log_at + 1))" "$LOG" | grep -iE 'could not resolve|network is unreachable|failed to connect|could not connect|no route to host' >/dev/null; then
     result skipped "offline: no route to the mirrors"
-  elif [ "$sync_rc" -eq 124 ] || [ "$sync_rc" -eq 137 ] || tail -c +"$((log_at + 1))" "$LOG" | grep -qiE 'too slow|timed out'; then
+  elif [ "$sync_rc" -eq 124 ] || [ "$sync_rc" -eq 137 ] || tail -c +"$((log_at + 1))" "$LOG" | grep -iE 'too slow|timed out' >/dev/null; then
     result skipped "the connection is slow: the package lists didn't finish in $sync_secs s; it will try again at the next run"
   else
     result skipped "the mirrors didn't answer properly (see $LOG)"
@@ -87,10 +101,10 @@ if [ "$sync_rc" -ne 0 ]; then
 fi
 if $friday_only; then
   # Only these: what the FRIDAY repo has newer than what's installed.
-  mapfile -t friday_pending < <("${pm[@]}" -Qu 2>/dev/null | awk '{print $1}' | grep -Fxf <(printf '%s\n' "${friday_pkgs[@]}"))
+  mapfile -t friday_pending < <("${pm[@]}" -Qu 2>/dev/null | grep -v '\[ignored\]' | awk '{print $1}' | grep -Fxf <(printf '%s\n' "${friday_pkgs[@]}"))
   pending=${#friday_pending[@]}
 else
-  pending=$(pacman -Qu 2>/dev/null | wc -l)
+  pending=$(pacman -Qu 2>/dev/null | grep -vc '\[ignored\]')
 fi
 if [ "$pending" -eq 0 ]; then result current "everything is up to date"; exit 0; fi
 
@@ -123,7 +137,7 @@ ls -1t "$STATE"/settings-*.tar 2>/dev/null | grep -vxF "$backup" | tail -n +3 | 
 
 # 3. The upgrade.
 kernel=false
-$friday_only || ! pacman -Qu 2>/dev/null | grep -qE '^linux(-lts|-zen|-hardened)? ' || kernel=true
+$friday_only || ! pacman -Qu 2>/dev/null | grep -E '^linux(-lts|-zen|-hardened)? ' >/dev/null || kernel=true
 log_at=$(stat -c %s "$LOG" 2>/dev/null || echo 0)
 if $friday_only; then upgrade_cmd=("${pm[@]}" -S --needed --noconfirm "${friday_pending[@]}"); else upgrade_cmd=(pacman -Su --noconfirm); fi
 if ! "${upgrade_cmd[@]}" >>"$LOG" 2>&1; then
@@ -141,7 +155,7 @@ healthy() {
   for bin in friday-linux-daemon friday-ctl Hyprland quickshell niri; do
     path="$BIN/$bin"
     [ -x "$path" ] || continue
-    if ldd "$path" 2>&1 | grep -q 'not found'; then
+    if ldd "$path" 2>&1 | grep 'not found' >/dev/null; then
       log "broken after the upgrade: $bin is missing a library"
       return 1
     fi
@@ -178,7 +192,7 @@ restore_settings() {
     user=$(basename "$home")
     # Their own switch (friday feature upgrade-restore off).
     grep -qsx upgrade-restore "$home.config/friday/features-off" && continue
-    tar -tf "$backup" 2>/dev/null | grep -q "^\./$user/" || continue
+    tar -tf "$backup" 2>/dev/null | grep "^\./$user/" >/dev/null || continue
     if [ "$(id -u)" = 0 ]; then
       runuser -u "$user" -- tar -xf - -C "$HOMES" "./$user/" <"$backup" 2>>"$LOG" \
         && log "put back $user's FRIDAY settings and memory" || log "couldn't put back $user's FRIDAY settings"
@@ -190,7 +204,7 @@ restore_settings() {
 # A failed upgrade that changed nothing (a download that didn't finish) has
 # nothing to undo.
 if $failed_upgrade && [ "$(cat "$before")" = "$(pacman -Q)" ]; then
-  if $friday_only && tail -c +"$((log_at + 1))" "$LOG" | grep -qiE 'unable to satisfy dependency|could not satisfy dependencies|breaks dependency'; then
+  if $friday_only && tail -c +"$((log_at + 1))" "$LOG" | grep -iE 'unable to satisfy dependency|could not satisfy dependencies|breaks dependency' >/dev/null; then
     result failed "needs a newer system package: run friday upgrade now (nothing was changed)"
   else
     result failed "the upgrade didn't go through; nothing was changed (see $LOG)"

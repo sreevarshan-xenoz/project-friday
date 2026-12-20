@@ -615,15 +615,16 @@ truncate -s 5M "$U/home/alice/.config/friday/huge"
 cat >"$U/bin/pacman" <<'STUB'
 #!/bin/bash
 db="$UP/installed"; new="$UP/pending"
-echo "$*" >>"$UP/calls.log"
+echo "$*" >>"$UP/calls.log"; echo "${LC_ALL:-}" >>"$UP/lc.log"
 [ "$1" = --config ] && shift 2
 case "$1" in
   -Qq) shift; for n in "$@"; do grep -q "^$n " "$db" && echo "$n"; done; exit 0 ;;
   -S) [ -n "${FAIL_S:-}" ] && { echo "error: failed to prepare transaction (could not satisfy dependencies)"; echo ":: unable to satisfy dependency 'libx>=2' required by friday-git"; exit 1; }
       shift; for n in "$@"; do case "$n" in -*) continue ;; esac
         v=$(grep "^$n " "$new" | cut -d' ' -f2); [ -n "$v" ] && { sed -i "s/^$n .*/$n $v/" "$db"; sed -i "/^$n /d" "$new"; }; done; exit 0 ;;
-  -Sy) [ -n "${SY_SLEEP:-}" ] && sleep "$SY_SLEEP"; [ -n "${SY_OUT:-}" ] && echo "$SY_OUT"; exit "${SY_RC:-0}" ;;
-  -Qu) [ -s "$new" ] && awk '{print $1" x -> "$2}' "$new"; exit 0 ;;
+  -Sy) [ -n "${SY_SLEEP:-}" ] && sleep "$SY_SLEEP"; [ -n "${SY_OUT:-}" ] && echo "$SY_OUT"
+       [ -n "${SY_BIG:-}" ] && head -c 3000000 /dev/zero | tr '\0' x; exit "${SY_RC:-0}" ;;
+  -Qu) [ -s "$new" ] && awk -v ig=" ${IGNORED:-} " '{print $1" x -> "$2 (index(ig, " "$1" ") ? " [ignored]" : "")}' "$new"; exit 0 ;;
   -Q) if [ -n "${2:-}" ]; then grep "^$2 " "$db"; else cat "$db"; fi ;;
   -Su) [ -n "${FAIL_SU:-}" ] && exit 1
        while read -r n v; do sed -i "s/^$n .*/$n $v/" "$db"; done <"$new"; : >"$new" ;;
@@ -658,6 +659,26 @@ contains "a slow link is called slow, not offline" "$slow" "the connection is sl
 [ $((t1 - t0)) -lt 15 ] && pass "and the wait is bounded" || fail "the sync wait took $((t1 - t0)) s"
 contains "pacman's own too-slow error is called slow too" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_OUT='error: failed retrieving file x : Operation too slow. Less than 1 bytes/sec transferred the last 10 seconds')" "the connection is slow"
 contains "any other failure says the mirrors didn't answer properly" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_OUT='error: failed to synchronize all databases (invalid url)')" "didn't answer properly"
+# Arguments: only none or --friday-only; a typo must not become a full upgrade.
+printf 'friday-git 1.0\n' >"$U/installed"; printf 'friday-git 1.1\n' >"$U/pending"; : >"$U/calls.log"; rm -f "$U/state/last.json"
+rc=0; typo=$(env UP="$U" PATH="$U/bin:$PATH" FRIDAY_UPGRADE_STATE="$U/state" FRIDAY_PACMAN_CACHE="$U/cache" FRIDAY_UPGRADE_HOMES="$U/home" FRIDAY_SYS="$U/sys" FRIDAY_UPGRADE_BIN="$U/bin" bash "$REPO_ROOT/packaging/linux/upgrade/friday-upgrade" --fridayonly 2>&1) || rc=$?
+[ "$rc" -eq 2 ] && contains "an unknown argument is refused with the usage" "$typo" "usage: friday-upgrade [--friday-only]" || fail "--fridayonly exited $rc: $typo"
+[ ! -s "$U/calls.log" ] && [ ! -e "$U/state/last.json" ] && pass "and nothing runs: no pacman call, no outcome" || fail "a typo'd argument still ran: $(cat "$U/calls.log")"
+rc=0; env UP="$U" PATH="$U/bin:$PATH" FRIDAY_UPGRADE_STATE="$U/state" bash "$REPO_ROOT/packaging/linux/upgrade/friday-upgrade" --friday-only extra >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] && pass "an extra argument is refused too" || fail "an extra argument exited $rc"
+# English messages on any locale: pacman runs with LC_ALL=C.
+: >"$U/lc.log"; up 'friday-git 1.0' '' LC_ALL=de_DE.UTF-8 >/dev/null
+[ -s "$U/lc.log" ] && [ -z "$(grep -vx C "$U/lc.log")" ] && pass "pacman runs with LC_ALL=C whatever the locale" || fail "pacman saw: $(sort -u "$U/lc.log" | tr '\n' ' ')"
+# A match followed by a lot of output is still a match (grep -q under pipefail could say no).
+contains "a match followed by a lot of output is still found" "$(up 'friday-git 1.0' 'friday-git 1.1' SY_RC=1 SY_BIG=1 SY_OUT='error: Could not resolve host: mirror.example.com')" "offline: no route to the mirrors"
+# Another upgrade running: this one does nothing and says so.
+( exec 9>"$U/state/lock"; flock -n 9 && sleep 3 ) & holder=$!
+sleep 1; : >"$U/calls.log"
+out=$(up 'friday-git 1.0' 'friday-git 1.1')
+wait "$holder" 2>/dev/null
+contains "while another upgrade runs, this one says so and skips" "$out" "another upgrade is running"
+[ ! -s "$U/calls.log" ] && pass "and touches nothing" || fail "pacman ran while the lock was held: $(cat "$U/calls.log")"
+contains "the lock is free again afterwards" "$(up 'friday-git 1.0' 'friday-git 1.1')" '"outcome": "upgraded"'
 # 120 s by hand, 20 s from the daily run (--friday-only).
 printf '#!/bin/bash\necho "$*" >>"$UP/timeout.log"\nexec %s "$@"\n' "$(command -v timeout)" >"$U/bin/timeout"; chmod +x "$U/bin/timeout"
 : >"$U/timeout.log"; up 'friday-git 1.0' '' >/dev/null
@@ -708,6 +729,9 @@ out=$(upf $'friday-git 1.1\nhyprland 0.40' $'hyprland 0.41')
 contains "the daily run's package lists get 20 s" "$(head -n1 "$U/timeout.log")" "-k 5 20 pacman --config"
 rm -f "$U/bin/timeout"
 contains "nothing new for FRIDAY: current, whatever the system has pending" "$out" '"outcome": "current"'
+out=$(upf $'friday-git 1.1\nhyprland 0.40' $'friday-git 1.2\nhyprland 0.41' IGNORED=friday-git)
+contains "an IgnorePkg'd FRIDAY package is not installed by the daily run" "$out" '"outcome": "current"'
+[[ "$(cat "$U/calls.log")" != *"-S --needed"* ]] && contains "and no install ran" "$(cat "$U/installed")" "friday-git 1.1" || fail "an ignored package was installed"
 out=$(upf $'friday-git 1.1\nhyprland 0.40' $'friday-git 1.2\nhyprland 0.41' FAIL_S=1)
 contains "a FRIDAY package that needs a newer system package fails plainly" "$out" "needs a newer system package: run friday upgrade now"
 contains "and is called failed" "$out" '"outcome": "failed"'
