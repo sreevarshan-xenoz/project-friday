@@ -90,11 +90,7 @@ STEPS = [
     (4, "x"),  # features: desktop control off
     (1, DOWN * 3),
     (1, "x"),  # window text off (on by default)
-    *(
-        [(1, DOWN * 2), (1, "x")]  # automatic upgrades off (on by default)
-        if MULTI
-        else []
-    ),
+    *([(1, DOWN * 2), (1, "x")] if MULTI else []),  # automatic upgrades off (on by default)
     (1, ENTER),
     *(
         [
