@@ -64,10 +64,10 @@ where
 async fn one_controlled_command_end_to_end() {
     hermetic();
     let addr: std::net::SocketAddr = format!("127.0.0.1:{PORT}").parse().unwrap();
-    let server = WsServer::new(addr).with_require_auth(false);
+    let mut server = WsServer::new(addr).with_require_auth(false);
     let outbound = server.broadcast_tx();
     let sessions = server.sessions();
-    let mut ingress = server.subscribe_commands();
+    let mut ingress = server.take_command_queues();
 
     let state = Arc::new(Mutex::new(ShellState::starting(TOKEN.to_string())));
 
@@ -82,7 +82,7 @@ async fn one_controlled_command_end_to_end() {
         let bus_for_gateway = EventBus::new();
         let gateway = CommandGateway::new(bus_for_gateway.clone(), sessions.clone());
         let mut bus_sub = bus_for_gateway.subscribe();
-        while let Ok(cmd) = ingress.recv().await {
+        while let Some(cmd) = ingress.ordinary.recv().await {
             let presented = cmd
                 .params
                 .get("token")
@@ -230,10 +230,10 @@ async fn screen_ask_concurrent_and_cancellation_end_to_end() {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = WsServer::new(addr).with_require_auth(false);
+    let mut server = WsServer::new(addr).with_require_auth(false);
     let outbound = server.broadcast_tx();
     let sessions = server.sessions();
-    let mut ingress = server.subscribe_commands();
+    let mut ingress = server.take_command_queues();
 
     let state = Arc::new(Mutex::new(ShellState::starting(TOKEN.to_string())));
     let state_path = std::env::temp_dir().join(format!("state-{}.json", uuid::Uuid::new_v4()));
@@ -253,7 +253,12 @@ async fn screen_ask_concurrent_and_cancellation_end_to_end() {
     let cmd_loop = tokio::spawn(async move {
         let bus = EventBus::new();
         let gateway = CommandGateway::new(bus.clone(), sessions.clone());
-        while let Ok(cmd) = ingress.recv().await {
+        // The daemon has one consumer per lane; this one serves both.
+        while let Some(cmd) = tokio::select! {
+            Some(c) = ingress.control.recv() => Some(c),
+            Some(c) = ingress.ordinary.recv() => Some(c),
+            else => None,
+        } {
             let presented = cmd
                 .params
                 .get("token")

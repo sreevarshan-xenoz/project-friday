@@ -101,18 +101,19 @@ Absent when no secrets were masked (count is 0). Raw secrets are replaced with
 
 ### `lag` counters (optional)
 
-When the daemon had to skip events or commands because a receiver fell behind a
+When the state writer had to skip bus events because it fell behind the bus
 broadcast channel, the root of `state.json` carries an optional `lag` object:
 
 ```json
-"lag": { "events": 12, "commands": 340 }
+"lag": { "events": 12 }
 ```
 
 - `events`: bus events the state writer missed (it keeps writing; an active goal's
   `current.phase` is shown as `unknown` until its next event)
-- `commands`: commands the ingress loop missed before they were handled
 
-Absent while nothing has been lost. Readers must ignore it if they do not know it.
+Absent while nothing has been lost. Readers must ignore it, and any field in it,
+if they do not know it. (An earlier build also had `commands`; commands no longer
+lag: a full command queue answers `busy`, see `mobile-console.md`.)
 
 ### `private` mode flag
 

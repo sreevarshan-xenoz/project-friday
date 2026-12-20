@@ -163,20 +163,18 @@ pub struct ShellState {
     pub lag: LagCounts,
 }
 
-/// How many messages the daemon lost because a reader fell behind a bounded
-/// broadcast (K1). Published only once something was lost: `events` are bus
-/// events the writer missed, `commands` are commands the ingress missed.
+/// How many bus events the state writer lost because it fell behind the bounded
+/// bus broadcast (K1). Published only once something was lost. (Commands no longer
+/// lag: a full command lane answers `busy` instead, K2.)
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct LagCounts {
     #[serde(default)]
     pub events: u64,
-    #[serde(default)]
-    pub commands: u64,
 }
 
 impl LagCounts {
     fn is_zero(&self) -> bool {
-        self.events == 0 && self.commands == 0
+        self.events == 0
     }
 }
 
@@ -1306,8 +1304,8 @@ mod tests {
     fn the_lag_counter_is_absent_until_something_is_lost() {
         let mut st = state();
         assert!(st.to_json(1, "t".into()).get("lag").is_none());
-        st.lag.commands = 3;
-        assert_eq!(st.to_json(1, "t".into())["lag"]["commands"], 3);
+        st.lag.events = 3;
+        assert_eq!(st.to_json(1, "t".into())["lag"]["events"], 3);
         // and a document without it still parses
         let old = r#"{"status":"running","updated_ms":1,"updated_utc":"t","version":1,
             "current":null,"last_goal":null,"cognition":{},"voice":"off",

@@ -49,6 +49,34 @@ core event bus for the dashboard.
 - **REST** only for: login, config download, asset downloads.
 - JSON wire protocol (`protocol.rs`), tagged `type` for routing.
 
+### Command admission: two bounded queues, `busy`
+
+A command a client sends (`type: "command"`) waits in one of two bounded queues
+until the daemon takes it, and the transport never blocks and never drops one
+without telling the sender:
+
+- **control** (64 slots): `task.cancel`, `task.pause`. Its own consumer, so a cancel
+  never waits behind ordinary commands.
+- **ordinary** (256 slots): every other method, taken one at a time.
+
+When the command's queue is full the sender is told at once, on its own
+connection, with an ordinary `command_result` that carries the new optional
+`admission` field (old clients ignore unknown fields and still see `ok: false`
+and the `error` text they already show):
+
+```json
+{ "type": "command_result", "id": "<the command's id>", "ok": false,
+  "result": { "admission": "busy",
+              "error": "busy: too many commands are waiting, try again in a moment" } }
+```
+
+`busy` means the command was **not** taken and nothing was done; asking again is
+safe. A command that was taken is answered later as before (`ok: true` with its
+result), through the shared outbound channel. `pet_touch` (no id) gets
+`{ "type": "error", "code": "busy", "message": "..." }` instead. If nothing is
+consuming the queues (the daemon is going away) the answer is the existing
+`error` message `internal` / `command channel closed`.
+
 ## Authentication (Alpha = pairing code)
 
 ```
