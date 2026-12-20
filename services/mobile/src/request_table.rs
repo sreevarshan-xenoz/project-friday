@@ -1,0 +1,450 @@
+//! The request table: every ask the runner admits, from admission to its end (K3).
+//!
+//! An ask gets its id when it is admitted, before anyone is told it was accepted, and
+//! keeps it for good: queued, running, then one terminal outcome. The runner works one
+//! goal at a time (one Executive), so the table holds one running request and a bounded
+//! number of waiting ones (4 by default, `FRIDAY_GOAL_QUEUE` sets it); a request that
+//! does not fit is `Busy` and never enters. A queued request can be cancelled and then
+//! never starts. The table is in memory only: after a restart nothing is replayed, and
+//! an id it does not know is `Unknown`.
+//!
+//! The state.json writer reads [`RequestTable::snapshot`] to rebuild `current` and
+//! `queue` when it has lost events to lag.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use tokio::sync::Notify;
+
+/// Waiting places behind the running goal.
+pub const DEFAULT_WAITING: usize = 4;
+const MAX_WAITING: usize = 64;
+/// How long a finished request is remembered (its outcome, by id).
+const KEEP_FINISHED: Duration = Duration::from_secs(600);
+
+/// A new request id, made before the ask is accepted.
+pub fn new_id() -> String {
+    format!("goal-{}", uuid::Uuid::new_v4().simple())
+}
+
+/// The number of waiting places from `FRIDAY_GOAL_QUEUE` (0 to 64); anything else is
+/// the default.
+pub fn waiting_from_env() -> usize {
+    waiting_from(std::env::var("FRIDAY_GOAL_QUEUE").ok().as_deref())
+}
+
+fn waiting_from(value: Option<&str>) -> usize {
+    value
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n <= MAX_WAITING)
+        .unwrap_or(DEFAULT_WAITING)
+}
+
+/// What admitting an ask came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    /// Nothing was ahead of it: it runs next.
+    Running,
+    /// This many requests are ahead of it (1 = it runs after the one now running).
+    Queued(usize),
+    /// 1 running and every waiting place are taken: it was not admitted.
+    Busy,
+}
+
+/// What cancelling an id found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cancel {
+    /// It had not started: it is gone and never will (the runner says so).
+    Queued { goal: String, session_id: String },
+    /// It is running: the runner stops it at its next boundary.
+    Running,
+    /// It had already ended with this outcome.
+    Finished(String),
+    /// Not an id this table knows (never admitted, expired, or from before a restart).
+    Unknown,
+}
+
+/// The request that runs next, taken off the table.
+#[derive(Debug)]
+pub struct Started {
+    pub id: String,
+    pub payload: Value,
+}
+
+#[derive(Debug)]
+struct Entry {
+    id: String,
+    goal: String,
+    payload: Value,
+    admitted_ms: u64,
+    started_ms: Option<u64>,
+}
+
+#[derive(Debug)]
+struct Done {
+    id: String,
+    outcome: String,
+    at: Instant,
+    finished_ms: u64,
+}
+
+/// What the state.json writer needs, copied out so no lock is held while it writes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    /// The request running now, or the one admitted to run next.
+    pub current: Option<CurrentRequest>,
+    /// Waiting behind it, in order. No goal text.
+    pub queue: Vec<QueuedRequest>,
+    /// The last few that ended (outcome only), newest last.
+    pub recent: Vec<FinishedRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrentRequest {
+    pub id: String,
+    pub goal: String,
+    /// `None` while it is admitted but not yet picked up.
+    pub started_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedRequest {
+    pub id: String,
+    pub admitted_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishedRequest {
+    pub id: String,
+    pub outcome: String,
+    pub finished_ms: u64,
+}
+
+/// Admitted requests in order (the first is running or next) plus the recently ended.
+#[derive(Debug)]
+pub struct RequestTable {
+    entries: VecDeque<Entry>,
+    recent: VecDeque<Done>,
+    waiting: usize,
+}
+
+impl RequestTable {
+    pub fn new(waiting: usize) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            recent: VecDeque::new(),
+            waiting: waiting.min(MAX_WAITING),
+        }
+    }
+
+    /// Admit an ask under its id. `payload` is the `plan.goal` payload the runner will
+    /// run. A full table changes nothing.
+    pub fn admit(&mut self, id: String, payload: Value) -> Admission {
+        let ahead = self.entries.len();
+        if ahead > self.waiting {
+            return Admission::Busy;
+        }
+        let goal = payload
+            .get("goal")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        self.entries.push_back(Entry {
+            id,
+            goal,
+            payload,
+            admitted_ms: crate::shell_state::now_ms(),
+            started_ms: None,
+        });
+        if ahead == 0 {
+            Admission::Running
+        } else {
+            Admission::Queued(ahead)
+        }
+    }
+
+    /// Take the next request to run: the first one, if it has not started and nothing
+    /// else is running (the runner works one goal at a time).
+    pub fn start_next(&mut self) -> Option<Started> {
+        let first = self
+            .entries
+            .front_mut()
+            .filter(|e| e.started_ms.is_none())?;
+        first.started_ms = Some(crate::shell_state::now_ms());
+        Some(Started {
+            id: first.id.clone(),
+            payload: first.payload.clone(),
+        })
+    }
+
+    /// Cancel by id. A request that had not started is removed on the spot.
+    pub fn cancel(&mut self, id: &str) -> Cancel {
+        if let Some(i) = self.entries.iter().position(|e| e.id == id) {
+            if self.entries[i].started_ms.is_some() {
+                return Cancel::Running;
+            }
+            let gone = self.entries.remove(i).expect("position is in range");
+            let session_id = gone
+                .payload
+                .get("session_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            self.note_done(gone.id, "cancelled");
+            return Cancel::Queued {
+                goal: gone.goal,
+                session_id,
+            };
+        }
+        let now = Instant::now();
+        match self
+            .recent
+            .iter()
+            .find(|d| d.id == id && now.duration_since(d.at) < KEEP_FINISHED)
+        {
+            Some(d) => Cancel::Finished(d.outcome.clone()),
+            None => Cancel::Unknown,
+        }
+    }
+
+    /// Whether `id` is the request running now.
+    pub fn is_running(&self, id: &str) -> bool {
+        self.entries
+            .front()
+            .is_some_and(|e| e.id == id && e.started_ms.is_some())
+    }
+
+    /// The running request has ended with `outcome` (`completed`, `failed`,
+    /// `cancelled`, `paused`, `recoverable`).
+    pub fn finish(&mut self, id: &str, outcome: &str) {
+        if let Some(i) = self.entries.iter().position(|e| e.id == id) {
+            self.entries.remove(i);
+        }
+        self.note_done(id.to_string(), outcome);
+    }
+
+    /// Nothing is running, waiting or about to run.
+    pub fn is_idle(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.snapshot_at(Instant::now())
+    }
+
+    fn snapshot_at(&self, now: Instant) -> Snapshot {
+        Snapshot {
+            current: self.entries.front().map(|e| CurrentRequest {
+                id: e.id.clone(),
+                goal: e.goal.clone(),
+                started_ms: e.started_ms,
+            }),
+            queue: self
+                .entries
+                .iter()
+                .skip(1)
+                .map(|e| QueuedRequest {
+                    id: e.id.clone(),
+                    admitted_ms: e.admitted_ms,
+                })
+                .collect(),
+            recent: self
+                .recent
+                .iter()
+                .filter(|d| now.duration_since(d.at) < KEEP_FINISHED)
+                .map(|d| FinishedRequest {
+                    id: d.id.clone(),
+                    outcome: d.outcome.clone(),
+                    finished_ms: d.finished_ms,
+                })
+                .collect(),
+        }
+    }
+
+    /// Remember an ended request; the table keeps the last `waiting + 1`.
+    fn note_done(&mut self, id: String, outcome: &str) {
+        self.recent.push_back(Done {
+            id,
+            outcome: outcome.to_string(),
+            at: Instant::now(),
+            finished_ms: crate::shell_state::now_ms(),
+        });
+        while self.recent.len() > self.waiting + 1 {
+            self.recent.pop_front();
+        }
+    }
+}
+
+/// The table and the wake-up for the runner's worker, shared by the runner, its handle
+/// and the control subscriber.
+#[derive(Clone, Debug)]
+pub struct Requests {
+    table: Arc<Mutex<RequestTable>>,
+    wake: Arc<Notify>,
+}
+
+impl Requests {
+    pub fn new(waiting: usize) -> Self {
+        Self {
+            table: Arc::new(Mutex::new(RequestTable::new(waiting))),
+            wake: Arc::new(Notify::new()),
+        }
+    }
+
+    /// The table, for a short critical section (never held across an await).
+    pub fn lock(&self) -> MutexGuard<'_, RequestTable> {
+        self.table.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Tell the worker there is something to run. A wake-up that comes while the worker
+    /// is busy is kept, so it is never missed.
+    pub fn wake(&self) {
+        self.wake.notify_one();
+    }
+
+    /// Wait for [`Self::wake`] (no timer).
+    pub async fn woken(&self) {
+        self.wake.notified().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ask(goal: &str) -> Value {
+        json!({ "goal": goal, "session_id": "s1" })
+    }
+
+    #[test]
+    fn one_runs_four_wait_and_the_sixth_is_busy() {
+        let mut t = RequestTable::new(4);
+        assert_eq!(t.admit("a".into(), ask("a")), Admission::Running);
+        for (n, id) in ["b", "c", "d", "e"].iter().enumerate() {
+            assert_eq!(t.admit((*id).into(), ask(id)), Admission::Queued(n + 1));
+        }
+        assert_eq!(t.admit("f".into(), ask("f")), Admission::Busy);
+        // The busy one never entered.
+        let s = t.snapshot();
+        assert_eq!(s.current.unwrap().id, "a");
+        assert_eq!(
+            s.queue.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(),
+            ["b", "c", "d", "e"]
+        );
+        assert_eq!(t.cancel("f"), Cancel::Unknown);
+    }
+
+    #[test]
+    fn the_waiting_places_follow_the_setting() {
+        assert_eq!(waiting_from(None), 4);
+        assert_eq!(waiting_from(Some("7")), 7);
+        assert_eq!(waiting_from(Some(" 0 ")), 0);
+        assert_eq!(waiting_from(Some("65")), 4);
+        assert_eq!(waiting_from(Some("many")), 4);
+        let mut t = RequestTable::new(0);
+        assert_eq!(t.admit("a".into(), ask("a")), Admission::Running);
+        assert_eq!(t.admit("b".into(), ask("b")), Admission::Busy);
+    }
+
+    #[test]
+    fn requests_run_in_order_one_at_a_time() {
+        let mut t = RequestTable::new(4);
+        t.admit("a".into(), ask("a"));
+        t.admit("b".into(), ask("b"));
+        assert_eq!(t.start_next().unwrap().id, "a");
+        assert!(t.is_running("a"));
+        // Nothing else starts while one runs.
+        assert!(t.start_next().is_none());
+        assert!(!t.is_running("b"));
+        t.finish("a", "completed");
+        assert!(!t.is_idle());
+        assert_eq!(t.start_next().unwrap().id, "b");
+        t.finish("b", "failed");
+        assert!(t.is_idle());
+        assert!(t.start_next().is_none());
+    }
+
+    #[test]
+    fn a_queued_cancel_removes_it_so_it_never_starts() {
+        let mut t = RequestTable::new(4);
+        t.admit("a".into(), ask("first"));
+        t.admit("b".into(), ask("second"));
+        t.admit("c".into(), ask("third"));
+        assert_eq!(t.start_next().unwrap().id, "a");
+        assert_eq!(
+            t.cancel("b"),
+            Cancel::Queued {
+                goal: "second".into(),
+                session_id: "s1".into()
+            }
+        );
+        // It is not in the order any more, and its outcome is kept by id.
+        assert_eq!(t.cancel("b"), Cancel::Finished("cancelled".into()));
+        t.finish("a", "completed");
+        assert_eq!(t.start_next().unwrap().id, "c");
+    }
+
+    #[test]
+    fn a_running_request_is_cancelled_by_the_runner_not_removed() {
+        let mut t = RequestTable::new(4);
+        t.admit("a".into(), ask("a"));
+        // Admitted to run next but not picked up yet: it has not started, so it goes.
+        assert!(matches!(t.cancel("a"), Cancel::Queued { .. }));
+        t.admit("b".into(), ask("b"));
+        t.start_next();
+        assert_eq!(t.cancel("b"), Cancel::Running);
+        assert!(t.is_running("b"), "still there until the runner ends it");
+    }
+
+    #[test]
+    fn an_id_the_table_does_not_know_is_unknown() {
+        let mut t = RequestTable::new(4);
+        assert_eq!(t.cancel("goal-from-before-a-restart"), Cancel::Unknown);
+        t.admit("a".into(), ask("a"));
+        t.start_next();
+        t.finish("a", "completed");
+        assert_eq!(t.cancel("a"), Cancel::Finished("completed".into()));
+    }
+
+    #[test]
+    fn finished_requests_are_kept_for_a_while_and_a_few() {
+        let mut t = RequestTable::new(2);
+        for n in 0..5 {
+            let id = format!("g{n}");
+            t.admit(id.clone(), ask(&id));
+            t.start_next();
+            t.finish(&id, "completed");
+        }
+        let s = t.snapshot();
+        // waiting + 1 = 3, the newest.
+        assert_eq!(
+            s.recent.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["g2", "g3", "g4"]
+        );
+        // Past ten minutes they are gone from the snapshot.
+        let later = Instant::now() + KEEP_FINISHED + Duration::from_secs(1);
+        assert!(t.snapshot_at(later).recent.is_empty());
+    }
+
+    #[test]
+    fn the_snapshot_holds_no_goal_text_for_the_queue() {
+        let mut t = RequestTable::new(4);
+        t.admit("a".into(), ask("run"));
+        t.admit("b".into(), ask("secret words"));
+        let s = t.snapshot();
+        assert_eq!(s.queue.len(), 1);
+        assert!(!format!("{:?}", s.queue).contains("secret"));
+    }
+
+    #[tokio::test]
+    async fn a_wake_before_the_wait_is_not_lost() {
+        let r = Requests::new(4);
+        r.wake();
+        tokio::time::timeout(Duration::from_secs(5), r.woken())
+            .await
+            .expect("the kept wake-up ends the wait at once");
+    }
+}

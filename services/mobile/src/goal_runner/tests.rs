@@ -4401,6 +4401,7 @@ async fn runner_observes_sensors_into_world_state_without_hijacking_the_goal() {
 
     runner
         .run_goal(
+            "goal-test".to_string(),
             "open notepad".to_string(),
             DEFAULT_SESSION_ID.to_string(),
             Some("notepad.exe".to_string()),
@@ -4721,6 +4722,7 @@ async fn runner_learns_and_reuses_a_web_workflow_policy() {
     for run in 1..=4u32 {
         runner
             .run_goal(
+                format!("goal-s7-{run}"),
                 goal.clone(),
                 format!("s7-session-{run}"),
                 None,
@@ -5404,13 +5406,12 @@ fn goal_runner_is_idle_reports_status() {
     let handle = runner.handle();
     assert!(handle.is_idle());
 
-    *handle.in_flight.lock().unwrap() = Some(InFlightGoal {
-        id: "goal-test-1".to_string(),
-    });
+    // An admitted ask, waiting or running, is not idle.
+    handle.admit("goal-test-1".to_string(), json!({ "goal": "run echo ok" }));
     assert!(!runner.is_idle());
     assert!(!handle.is_idle());
 
-    *handle.in_flight.lock().unwrap() = None;
+    runner.requests.lock().finish("goal-test-1", "completed");
     assert!(runner.is_idle());
     assert!(handle.is_idle());
 }
@@ -5419,32 +5420,36 @@ fn goal_runner_is_idle_reports_status() {
 async fn goal_in_flight_is_cleared_after_terminal_event() {
     let bus = EventBus::new();
     let mut sub = bus.subscribe();
-    let runner = Arc::new(GoalRunner::new(bus.clone()));
-    let handle = runner.handle();
+    let handle = GoalRunner::new(bus.clone()).start();
+    handle.admit("goal-f".to_string(), json!({ "goal": "run echo ok" }));
+    assert!(!handle.is_idle());
+    handle.wake();
 
-    let runner_clone = runner.clone();
-    let task = tokio::spawn(async move {
-        runner_clone
-            .run_goal(
-                "run echo ok".to_string(),
-                "session-f".to_string(),
-                None,
-                AskOptions::default(),
-            )
-            .await;
-    });
-
-    // The terminal event must arrive from the bus.
-    let mut received_terminal = false;
+    // The terminal event must arrive from the bus, carrying the id the ask was admitted
+    // under, with its `goal.started` before it.
+    let mut kinds = Vec::new();
     while let Ok(event) = sub.recv().await {
+        if event.payload["id"] == "goal-f" {
+            kinds.push(event.kind.clone());
+        }
         if event.kind == "goal.completed" || event.kind == "goal.failed" {
-            received_terminal = true;
             break;
         }
     }
-    assert!(received_terminal, "must receive terminal event");
-    let _ = task.await;
+    assert_eq!(kinds.first().map(String::as_str), Some("goal.started"));
+    assert!(kinds.len() >= 2, "must receive a terminal event: {kinds:?}");
+    // The request ends right after its terminal event.
+    for _ in 0..1000 {
+        if handle.is_idle() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
     assert!(handle.is_idle());
+    assert!(
+        handle.snapshot().recent.iter().any(|r| r.id == "goal-f"),
+        "its outcome is kept by id"
+    );
 }
 
 #[test]
@@ -7371,4 +7376,125 @@ async fn a_private_runner_replays_no_window_title_from_an_earlier_turn() {
         "{hidden}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A model that holds each answer until the test lets one through, and says when one
+/// has arrived (a barrier for "the goal is running", no sleep stands in for it).
+struct HeldAnswerer {
+    arrived: tokio::sync::mpsc::UnboundedSender<()>,
+    release: tokio::sync::Semaphore,
+}
+
+#[async_trait]
+impl LlmStrategyClient for HeldAnswerer {
+    async fn complete(&self, _prompt: &str) -> Result<String, String> {
+        let _ = self.arrived.send(());
+        self.release.acquire().await.expect("open").forget();
+        Ok("answered".to_string())
+    }
+}
+
+/// K3: asks admitted behind a running goal wait in the table; cancelling one by its id
+/// ends it as `goal.cancelled` without a `goal.started`, and it never runs, while the
+/// one running and the ones after it are untouched. Every admitted ask ends once.
+#[tokio::test]
+async fn a_waiting_ask_cancelled_by_id_never_starts_and_the_rest_run_in_order() {
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let (arrived_tx, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+    let model = Arc::new(HeldAnswerer {
+        arrived: arrived_tx,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let handle = GoalRunner::new(bus.clone())
+        .with_answerer(model.clone())
+        .start();
+    let ask = |n: u32| {
+        json!({ "goal": format!("What does the Rust error E0308 mean? ({n})"),
+        "session_id": "s" })
+    };
+    for (id, n) in [("r1", 1), ("r2", 2), ("r3", 3)] {
+        assert_ne!(
+            handle.admit(id.to_string(), ask(n)),
+            crate::request_table::Admission::Busy
+        );
+    }
+    handle.wake();
+    // The first is running: its answer call is held at the model.
+    tokio::time::timeout(SLOW_RUNNER_WAIT, arrived.recv())
+        .await
+        .expect("the first goal reaches its answer step")
+        .unwrap();
+    let snap = handle.snapshot();
+    assert_eq!(snap.current.as_ref().unwrap().id, "r1");
+    assert!(snap.current.unwrap().started_ms.is_some());
+    assert_eq!(
+        snap.queue.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(),
+        ["r2", "r3"]
+    );
+
+    // Cancel the second by id: gone from the queue, ended without a start.
+    bus.publish(Event::new(
+        "task.cancel",
+        "mobile",
+        json!({ "task_id": "r2" }),
+    ))
+    .await
+    .expect("publish");
+    let mut seen: Vec<(String, String)> = Vec::new();
+    loop {
+        let ev = tokio::time::timeout(SLOW_RUNNER_WAIT, rx.recv())
+            .await
+            .expect("goal.cancelled for the waiting ask")
+            .expect("bus alive");
+        if ev.kind.starts_with("goal.") && ev.payload["id"] == "r2" {
+            assert_eq!(ev.kind, "goal.cancelled");
+            assert_eq!(ev.payload["started"], false);
+            assert_eq!(ev.payload["reason"], "cancelled_by_human");
+            break;
+        }
+    }
+    let snap = handle.snapshot();
+    assert_eq!(
+        snap.queue.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(),
+        ["r3"]
+    );
+    assert!(snap
+        .recent
+        .iter()
+        .any(|r| r.id == "r2" && r.outcome == "cancelled"));
+
+    // Let the first finish, then the third; the second never reaches the model.
+    model.release.add_permits(1);
+    tokio::time::timeout(SLOW_RUNNER_WAIT, arrived.recv())
+        .await
+        .expect("the third goal reaches its answer step")
+        .unwrap();
+    model.release.add_permits(1);
+    let is_terminal = |k: &str| matches!(k, "goal.completed" | "goal.failed");
+    while seen.iter().filter(|(_, k)| is_terminal(k)).count() < 2 {
+        let ev = tokio::time::timeout(SLOW_RUNNER_WAIT, rx.recv())
+            .await
+            .expect("both goals end")
+            .expect("bus alive");
+        if ev.kind.starts_with("goal.") {
+            seen.push((ev.payload["id"].as_str().unwrap_or("").to_string(), ev.kind));
+        }
+    }
+    let position = |id: &str, pick: &dyn Fn(&str) -> bool| {
+        seen.iter()
+            .position(|(i, k)| i == id && pick(k))
+            .expect("seen")
+    };
+    assert!(
+        seen.iter().all(|(id, _)| id != "r2"),
+        "the cancelled ask never started or ended again: {seen:?}"
+    );
+    // One at a time, in the order they were admitted: the third starts only after the
+    // first has ended.
+    assert!(
+        position("r1", &is_terminal) < position("r3", &|k| k == "goal.started"),
+        "{seen:?}"
+    );
+    assert!(position("r3", &|k| k == "goal.started") < position("r3", &is_terminal));
 }
