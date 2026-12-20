@@ -156,7 +156,7 @@ async fn a_burst_while_a_goal_holds_does_not_end_the_ingress_or_the_writer() {
     .await;
 
     // The burst: far more commands than the 256 slots, sent without waiting.
-    for n in 0..1000 {
+    for n in 0..3000 {
         tx.send(command(
             &format!("burst-{n}"),
             "planner.goal",
@@ -193,22 +193,35 @@ async fn a_burst_while_a_goal_holds_does_not_end_the_ingress_or_the_writer() {
     };
     assert!(answered, "the command after the burst got an ok result");
 
-    // ...and so is the writer: a goal asked now shows in state.json, which only
-    // the writer (from the bus event) puts there.
-    tx.send(command(
-        "marker",
-        "planner.goal",
-        &token,
-        Some("K1 after the burst"),
-    ))
-    .await
-    .unwrap();
-    let stamp = until("the writer to publish the new goal", 60, || {
-        state(&state_file)
-            .filter(|s| s["current"]["goal"] == "K1 after the burst")
-            .and_then(|s| s["updated_ms"].as_u64())
-    })
-    .await;
+    // ...and so is the writer: a goal asked now shows in state.json, which only the
+    // writer (from the bus event) puts there. The writer may itself still be behind
+    // (and may drop the event of the first markers), so ask again until one shows.
+    let mut stamp = None;
+    for i in 0..12 {
+        tx.send(command(
+            &format!("marker-{i}"),
+            "planner.goal",
+            &token,
+            Some(&format!("K1 after the burst {i}")),
+        ))
+        .await
+        .unwrap();
+        let end = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < end && stamp.is_none() {
+            stamp = state(&state_file)
+                .filter(|s| {
+                    s["current"]["goal"]
+                        .as_str()
+                        .is_some_and(|g| g.starts_with("K1 after the burst"))
+                })
+                .and_then(|s| s["updated_ms"].as_u64());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if stamp.is_some() {
+            break;
+        }
+    }
+    let stamp = stamp.expect("the writer never published a goal asked after the burst");
     // The heartbeat is ticking: the stamp keeps advancing on later writes.
     tx.send(command("marker2", "planner.goal", &token, Some("K1 last")))
         .await
