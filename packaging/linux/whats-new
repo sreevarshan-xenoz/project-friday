@@ -2,6 +2,10 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.33.0
+- riff, the music player, comes with FRIDAY OS: the installer's Apps step has "riff (music player)" and "Start riff in the tray at login", both on by default. riff is downloaded after the install from its own release and checked against a pinned checksum before it is unpacked; if that fails, FRIDAY offers it at your next login. riff updates itself.
+- `friday riff install|status|autostart on|off`, and a "riff opens in the tray at login" switch in Settings, Features (`riff-autostart`). On FRIDAY OS the session now really starts riff in the tray when it is on.
+- `friday riff` and `friday doctor` no longer call a leftover socket file a running riff.
 ## 0.32.2
 - Typed questions: a plain typed question no longer stays shut out of an opted-in public free model just because FRIDAY looked in your memory first and found nothing; private mode and anything from memory still keep it local.
 - Updating FRIDAY on Arch (swapping `friday` and `friday-git`, or upgrading) starts the shell again if it was running, instead of leaving you without the bar until the next login.
