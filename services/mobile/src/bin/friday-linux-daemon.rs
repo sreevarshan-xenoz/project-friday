@@ -467,40 +467,16 @@ async fn main() {
     }
 
     // State writer: keep `state.json` in step with bus lifecycle events and a
-    // heartbeat so the shell always has fresh truth even when idle.
-    let mut state_bus = bus.subscribe();
-    let state_writer_path = state_path.clone();
-    let state_writer_lock = state.clone();
-    {
-        let stopping = stopping.clone();
-        tokio::spawn(async move {
-            loop {
-                if stopping.load(Ordering::Relaxed) {
-                    break;
-                }
-                let heartbeat = Duration::from_secs(30);
-                let ev = tokio::time::timeout(heartbeat, state_bus.recv()).await;
-                match ev {
-                    Ok(Ok(ev)) => {
-                        let mut st = state_writer_lock.lock().await;
-                        let next = friday_mobile::shell_state::apply_event(st.clone(), &ev);
-                        *st = next;
-                        drop(st);
-                        write_state(
-                            &state_writer_path,
-                            &render(&*state_writer_lock.lock().await),
-                        );
-                    }
-                    Ok(Err(_)) => break, // bus closed
-                    Err(_) => {
-                        // Heartbeat: just re-stamp.
-                        let st = state_writer_lock.lock().await;
-                        write_state(&state_writer_path, &render(&st));
-                    }
-                }
-            }
-        });
-    }
+    // heartbeat so the shell always has fresh truth even when idle. It survives
+    // a lag (K1): it counts what it missed and keeps writing.
+    let state_bus = bus.subscribe();
+    tokio::spawn(friday_mobile::shell_state::run_state_writer(
+        state_bus,
+        state.clone(),
+        state_path.clone(),
+        stopping.clone(),
+        Duration::from_secs(30),
+    ));
 
     // Translate shell commands → real bus events, and echo the accepted one
     // into state.json so the UI can show it. This is the "one controlled
@@ -555,7 +531,13 @@ async fn main() {
     });
 
     tokio::spawn(async move {
-        while let Ok(cmd) = ingress.recv().await {
+        // A lag (a burst past the transport's 256 slots) loses the commands it
+        // overwrote: count them and keep serving. Only a closed channel ends this.
+        while let Some((cmd, lost)) = friday_mobile::transport::next_command(&mut ingress).await {
+            if lost > 0 {
+                tracing::warn!("ingress fell behind and missed {lost} commands");
+                state_cmd_lock.lock().await.lag.commands += lost;
+            }
             // Token gate: reject commands that don't present the current token.
             let presented = cmd
                 .params
