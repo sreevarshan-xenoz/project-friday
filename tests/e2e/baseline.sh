@@ -148,8 +148,47 @@ for stage in investigation answer; do
   fi
   stop_pair
 done
-put cancel_by_id "not available yet"
-put cancel_while_queued "not available yet"
+
+# --- cancel by id, and cancel while queued (K3) -------------------------------------------
+# Two asks with the answer held: the first runs, the second waits (state.json `queue`).
+# `friday-ctl cancel --id` for the waiting one ends it as cancelled (it never reaches the model:
+# the answer calls stay at 1); then `cancel --id` for the running one.
+echo "cancel by id and while queued"
+start_pair hold-queued "FAKE_MODEL_DELAY_answer=30"
+"${ctl[@]}" "$CTL_BIN" goal "What does the Rust error E0308 mean? (first)" >/dev/null 2>&1 || true
+for _ in $(seq 200); do [[ "$(calls_of "$P" answer)" -ge 1 ]] && break; sleep 0.05; done
+"${ctl[@]}" "$CTL_BIN" goal "What does the Rust error E0308 mean? (second)" >/dev/null 2>&1 || true
+for _ in $(seq 100); do [[ -n "$(jq -r '.queue[0].id // empty' "$P/state.json" 2>/dev/null)" ]] && break; sleep 0.05; done
+qid=$(jq -r '.queue[0].id // empty' "$P/state.json" 2>/dev/null)
+rid=$(jq -r '.current.id // empty' "$P/state.json" 2>/dev/null)
+if [[ -z "$qid" || -z "$rid" ]]; then
+  put cancel_while_queued.ack_ms "unknown (the second ask never waited)"
+else
+  t=$(now_ms); rc=0; "${ctl[@]}" timeout 20 "$CTL_BIN" cancel --id "$qid" >/dev/null 2>&1 || rc=$?
+  ack=$(($(now_ms) - t))
+  ended=">$HOLD_CAP_MS"
+  while (($(now_ms) - t < HOLD_CAP_MS)); do
+    if [[ "$(jq -r '.last_goal.id // ""' "$P/state.json" 2>/dev/null)" == "$qid" ]]; then ended=$(($(now_ms) - t)); break; fi
+    sleep 0.02
+  done
+  put cancel_while_queued.ack_ms "$ack"
+  put cancel_while_queued.cancel_exit "$rc"
+  put cancel_while_queued.goal_ended_ms "$ended"
+  put cancel_while_queued.last_outcome "$(jq -r '.last_goal.outcome // "none"' "$P/state.json" 2>/dev/null)"
+  put cancel_while_queued.model_calls_answer "$(calls_of "$P" answer)"
+  t=$(now_ms); rc=0; "${ctl[@]}" timeout 20 "$CTL_BIN" cancel --id "$rid" >/dev/null 2>&1 || rc=$?
+  ack=$(($(now_ms) - t))
+  ended=">$HOLD_CAP_MS"
+  while (($(now_ms) - t < HOLD_CAP_MS)); do
+    if [[ "$(jq -r '.last_goal.id // ""' "$P/state.json" 2>/dev/null)" == "$rid" ]]; then ended=$(($(now_ms) - t)); break; fi
+    sleep 0.02
+  done
+  put cancel_by_id.ack_ms "$ack"
+  put cancel_by_id.cancel_exit "$rc"
+  put cancel_by_id.goal_ended_ms "$ended"
+  put cancel_by_id.last_outcome "$(jq -r '.last_goal.outcome // "none"' "$P/state.json" 2>/dev/null)"
+fi
+stop_pair
 hermetic_check
 
 mkdir -p "$(dirname "$OUT")"
