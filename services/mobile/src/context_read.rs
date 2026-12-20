@@ -1955,34 +1955,56 @@ where
         state_lock: &Arc<tokio::sync::Mutex<ShellState>>,
         state_path: &std::path::Path,
     ) -> bool {
+        match self.stop(task_id).await {
+            Some(ask_id) => {
+                announce_screen_cancel(ask_id, result_out, state_lock, state_path).await;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The part of a cancel that must not wait: if a screen ask is running and matches
+    /// `task_id`, abort it and revoke the screen consent now. Returns its command id for
+    /// [`announce_screen_cancel`]. Waits only for the short hold on `active`, never for
+    /// `state.json`.
+    pub async fn stop(&self, task_id: &str) -> Option<String> {
         let mut guard = self.active.lock().await;
         let should_cancel = guard
             .as_ref()
             .is_some_and(|a| task_id.is_empty() || task_id == "screen" || a.id == task_id);
         if !should_cancel {
-            return false;
+            return None;
         }
         let ask = guard.take().unwrap();
         ask.abort_handle.abort();
         self.reader.revoke();
-
-        let mut st = state_lock.lock().await;
-        st.context_read = Some(ContextReadRecord {
-            method: crate::commands::method::CONTEXT_READ.to_string(),
-            ms: shell_state::now_ms(),
-            ok: false,
-            channel: "screen".to_string(),
-        });
-        shell_state::write_state(state_path, &shell_state::render(&st));
-        drop(st);
-
-        let _ = result_out.send(ServerMessage::CommandResult {
-            id: ask.id,
-            ok: false,
-            result: serde_json::json!({ "error": "cancelled_by_human" }),
-        });
-        true
+        Some(ask.id)
     }
+}
+
+/// The rest of a cancel: record it in `state.json` and publish the cancelled shape.
+pub async fn announce_screen_cancel(
+    ask_id: String,
+    result_out: &BroadcastSender<ServerMessage>,
+    state_lock: &Arc<tokio::sync::Mutex<ShellState>>,
+    state_path: &std::path::Path,
+) {
+    let mut st = state_lock.lock().await;
+    st.context_read = Some(ContextReadRecord {
+        method: crate::commands::method::CONTEXT_READ.to_string(),
+        ms: shell_state::now_ms(),
+        ok: false,
+        channel: "screen".to_string(),
+    });
+    shell_state::write_state(state_path, &shell_state::render(&st));
+    drop(st);
+
+    let _ = result_out.send(ServerMessage::CommandResult {
+        id: ask_id,
+        ok: false,
+        result: serde_json::json!({ "error": "cancelled_by_human" }),
+    });
 }
 
 /// A [`ProviderSeam`] backed by the real [`friday_intelligence::InferenceFabric`].

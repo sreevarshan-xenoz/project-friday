@@ -180,6 +180,9 @@ impl CommandGateway {
                     "request_id": request_id,
                     "admission": admission,
                 });
+                if let Some(g) = goals.generation(&request_id) {
+                    reply["generation"] = json!(g);
+                }
                 if let Some(n) = position {
                     payload["position"] = json!(n);
                     reply["position"] = json!(n);
@@ -203,16 +206,31 @@ impl CommandGateway {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                // A cancel or pause is done here, at once, by request id (and generation
+                // when the client knows it), and the reply says what became of it. It
+                // never waits for the runner. An approve only goes out on the bus (the
+                // runner handles it on its own task).
+                let generation = cmd.params.get("generation").and_then(|g| g.as_u64());
+                let mut reply = json!({ "accepted": true });
+                if let Some(goals) = &self.goals {
+                    match cmd.method.as_str() {
+                        method::TASK_CANCEL => {
+                            reply = goals.control().cancel(&task_id, generation).await;
+                        }
+                        method::TASK_PAUSE => reply = goals.control().pause(&task_id, generation),
+                        _ => {}
+                    }
+                }
+                let mut event = json!({ "task_id": task_id });
+                if let Some(g) = generation {
+                    event["generation"] = json!(g);
+                }
                 let _ = self
                     .bus
-                    .publish(Event::new(
-                        format!("task.{suffix}"),
-                        "mobile",
-                        json!({ "task_id": task_id }),
-                    ))
+                    .publish(Event::new(format!("task.{suffix}"), "mobile", event))
                     .await;
                 self.track_task(&cmd.session_id, &cmd.method, &task_id);
-                json!({ "accepted": true })
+                reply
             }
             method::SYSTEM_INFO => {
                 // Real, fresh host metrics (no caching, no synthetic data).
@@ -409,6 +427,77 @@ mod tests {
             .expect("plan.goal must be published")
             .expect("bus alive");
         assert_eq!(ev.payload["scheduled"], true);
+    }
+
+    /// K4: with a runner, a cancel or pause is answered with what became of the request,
+    /// by id and generation: the running one is acknowledged, a waiting one prevented,
+    /// an ended or unknown id (or another generation) touches nothing. The `task.*`
+    /// event still goes out for observers. The runner is not started, so the asks stay
+    /// where they were admitted.
+    #[tokio::test]
+    async fn cancel_and_pause_reply_with_the_state_of_the_named_request() {
+        let bus = EventBus::new();
+        let mut rx = bus.subscribe();
+        let runner = crate::goal_runner::GoalRunner::new(bus.clone());
+        let handle = runner.handle();
+        let g = CommandGateway::new(bus, SessionRegistry::new()).with_goals(handle.clone());
+        let send = |method: &str, params: serde_json::Value| {
+            let cmd = Command {
+                session_id: "s".into(),
+                id: "c".into(),
+                method: method.into(),
+                params,
+            };
+            let g = &g;
+            async move { g.dispatch(&cmd).await }
+        };
+        let reply = |r: ServerMessage| match r {
+            ServerMessage::CommandResult { ok, result, .. } => {
+                assert!(ok);
+                result
+            }
+            _ => panic!(),
+        };
+        // Admit one ask through the gateway: its reply carries the generation.
+        let r = reply(send(method::PLANNER_GOAL, json!({ "goal": "first" })).await);
+        let (id, generation) = (
+            r["request_id"].as_str().unwrap().to_string(),
+            r["generation"]
+                .as_u64()
+                .expect("the reply says the generation"),
+        );
+        let r = reply(send(method::PLANNER_GOAL, json!({ "goal": "second" })).await);
+        let waiting = r["request_id"].as_str().unwrap().to_string();
+        assert_eq!(handle.generation(&waiting), r["generation"].as_u64());
+
+        let r = reply(
+            send(
+                method::TASK_PAUSE,
+                json!({ "task_id": id, "generation": generation + 100 }),
+            )
+            .await,
+        );
+        assert_eq!(r["pause"], "unknown", "{r}");
+        let r = reply(send(method::TASK_PAUSE, json!({ "task_id": waiting })).await);
+        assert_eq!(r["pause"], "queued", "{r}");
+        let r = reply(send(method::TASK_CANCEL, json!({ "task_id": "goal-nope" })).await);
+        assert_eq!(r["cancel"], "unknown", "{r}");
+        assert_eq!(r["accepted"], true);
+        // Waiting: prevented, and it never starts.
+        let r = reply(send(method::TASK_CANCEL, json!({ "task_id": waiting })).await);
+        assert_eq!(r["cancel"], "prevented", "{r}");
+        assert_eq!(r["request_id"], waiting.as_str());
+        let r = reply(send(method::TASK_CANCEL, json!({ "task_id": waiting })).await);
+        assert_eq!(r["cancel"], "finished", "{r}");
+        assert_eq!(r["outcome"], "cancelled");
+        // The observers still hear the control event, with the generation when sent.
+        let mut kinds = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            kinds.push(ev.kind);
+        }
+        assert!(kinds.contains(&"task.cancel".to_string()), "{kinds:?}");
+        assert!(kinds.contains(&"task.pause".to_string()));
+        assert!(kinds.contains(&"goal.cancelled".to_string()));
     }
 
     /// K3: with a runner, an ask gets its request id before it is accepted and the reply

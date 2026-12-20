@@ -8,6 +8,11 @@
 //! never starts. The table is in memory only: after a restart nothing is replayed, and
 //! an id it does not know is `Unknown`.
 //!
+//! Each admitted request also gets a generation, a number that is never used twice in
+//! this run (K4). A cancel or pause names the id and, when its sender knows it, the
+//! generation; one that does not name this very request touches nothing and is told
+//! `unknown` or `finished`.
+//!
 //! The state.json writer reads [`RequestTable::snapshot`] to rebuild `current` and
 //! `queue` when it has lost events to lag.
 
@@ -66,6 +71,20 @@ pub enum Cancel {
     Unknown,
 }
 
+/// Where an id stands, for a pause (it changes nothing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// It is running now.
+    Running,
+    /// It has not started.
+    Queued,
+    /// It had already ended with this outcome.
+    Finished(String),
+    /// Not this request: never admitted, expired, from before a restart, or another
+    /// generation.
+    Unknown,
+}
+
 /// The request that runs next, taken off the table.
 #[derive(Debug)]
 pub struct Started {
@@ -76,6 +95,7 @@ pub struct Started {
 #[derive(Debug)]
 struct Entry {
     id: String,
+    generation: u64,
     goal: String,
     payload: Value,
     admitted_ms: u64,
@@ -87,6 +107,7 @@ struct Entry {
 #[derive(Debug)]
 struct Done {
     id: String,
+    generation: u64,
     outcome: String,
     at: Instant,
     finished_ms: u64,
@@ -130,6 +151,8 @@ pub struct RequestTable {
     entries: VecDeque<Entry>,
     recent: VecDeque<Done>,
     waiting: usize,
+    /// The generation the next admitted request gets (1, 2, 3, ...).
+    next_generation: u64,
 }
 
 impl RequestTable {
@@ -138,6 +161,7 @@ impl RequestTable {
             entries: VecDeque::new(),
             recent: VecDeque::new(),
             waiting: waiting.min(MAX_WAITING),
+            next_generation: 1,
         }
     }
 
@@ -154,8 +178,11 @@ impl RequestTable {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        let generation = self.next_generation;
+        self.next_generation += 1;
         self.entries.push_back(Entry {
             id,
+            generation,
             goal,
             payload,
             admitted_ms: crate::shell_state::now_ms(),
@@ -191,9 +218,34 @@ impl RequestTable {
         })
     }
 
-    /// Cancel by id. A request that had not started is removed on the spot.
-    pub fn cancel(&mut self, id: &str) -> Cancel {
-        if let Some(i) = self.entries.iter().position(|e| e.id == id) {
+    /// The generation `id` was admitted under, while it is running or waiting.
+    pub fn generation(&self, id: &str) -> Option<u64> {
+        self.entries
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.generation)
+    }
+
+    /// The generation of `id`, whether it is running, waiting or recently ended.
+    pub fn known_generation(&self, id: &str) -> Option<u64> {
+        let now = Instant::now();
+        self.generation(id).or_else(|| {
+            self.recent
+                .iter()
+                .find(|d| d.id == id && now.duration_since(d.at) < KEEP_FINISHED)
+                .map(|d| d.generation)
+        })
+    }
+
+    /// Cancel by id (and by generation when the sender knows it: one that is not this
+    /// request's is `Unknown`, and nothing changes). A request that had not started is
+    /// removed on the spot.
+    pub fn cancel(&mut self, id: &str, generation: Option<u64>) -> Cancel {
+        if let Some(i) = self
+            .entries
+            .iter()
+            .position(|e| e.id == id && generation.is_none_or(|g| g == e.generation))
+        {
             if self.entries[i].started_ms.is_some() {
                 return Cancel::Running;
             }
@@ -204,21 +256,48 @@ impl RequestTable {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            self.note_done(gone.id, "cancelled");
+            self.note_done(gone.id, gone.generation, "cancelled");
             return Cancel::Queued {
                 goal: gone.goal,
                 session_id,
             };
         }
-        let now = Instant::now();
-        match self
-            .recent
-            .iter()
-            .find(|d| d.id == id && now.duration_since(d.at) < KEEP_FINISHED)
-        {
-            Some(d) => Cancel::Finished(d.outcome.clone()),
+        match self.finished(id, generation) {
+            Some(outcome) => Cancel::Finished(outcome),
             None => Cancel::Unknown,
         }
+    }
+
+    /// Where `id` (and `generation`, when the sender knows it) stands. Nothing changes.
+    pub fn place(&self, id: &str, generation: Option<u64>) -> Place {
+        if let Some(e) = self
+            .entries
+            .iter()
+            .find(|e| e.id == id && generation.is_none_or(|g| g == e.generation))
+        {
+            return if e.started_ms.is_some() {
+                Place::Running
+            } else {
+                Place::Queued
+            };
+        }
+        match self.finished(id, generation) {
+            Some(outcome) => Place::Finished(outcome),
+            None => Place::Unknown,
+        }
+    }
+
+    /// How a recently ended request ended.
+    fn finished(&self, id: &str, generation: Option<u64>) -> Option<String> {
+        let now = Instant::now();
+        self.recent
+            .iter()
+            .find(|d| {
+                d.id == id
+                    && generation.is_none_or(|g| g == d.generation)
+                    && now.duration_since(d.at) < KEEP_FINISHED
+            })
+            .map(|d| d.outcome.clone())
     }
 
     /// Whether `id` is the request running now.
@@ -231,10 +310,11 @@ impl RequestTable {
     /// The running request has ended with `outcome` (`completed`, `failed`,
     /// `cancelled`, `paused`, `recoverable`).
     pub fn finish(&mut self, id: &str, outcome: &str) {
-        if let Some(i) = self.entries.iter().position(|e| e.id == id) {
-            self.entries.remove(i);
-        }
-        self.note_done(id.to_string(), outcome);
+        let generation = match self.entries.iter().position(|e| e.id == id) {
+            Some(i) => self.entries.remove(i).map_or(0, |e| e.generation),
+            None => 0,
+        };
+        self.note_done(id.to_string(), generation, outcome);
     }
 
     /// Nothing is running, waiting or about to run.
@@ -276,9 +356,10 @@ impl RequestTable {
     }
 
     /// Remember an ended request; the table keeps the last `waiting + 1`.
-    fn note_done(&mut self, id: String, outcome: &str) {
+    fn note_done(&mut self, id: String, generation: u64, outcome: &str) {
         self.recent.push_back(Done {
             id,
+            generation,
             outcome: outcome.to_string(),
             at: Instant::now(),
             finished_ms: crate::shell_state::now_ms(),
@@ -376,7 +457,7 @@ mod tests {
             s.queue.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(),
             ["b", "c", "d", "e"]
         );
-        assert_eq!(t.cancel("f"), Cancel::Unknown);
+        assert_eq!(t.cancel("f", None), Cancel::Unknown);
     }
 
     #[test]
@@ -422,14 +503,14 @@ mod tests {
         admit_ready(&mut t, "c".into(), ask("third"));
         assert_eq!(t.start_next().unwrap().id, "a");
         assert_eq!(
-            t.cancel("b"),
+            t.cancel("b", None),
             Cancel::Queued {
                 goal: "second".into(),
                 session_id: "s1".into()
             }
         );
         // It is not in the order any more, and its outcome is kept by id.
-        assert_eq!(t.cancel("b"), Cancel::Finished("cancelled".into()));
+        assert_eq!(t.cancel("b", None), Cancel::Finished("cancelled".into()));
         t.finish("a", "completed");
         assert_eq!(t.start_next().unwrap().id, "c");
     }
@@ -439,21 +520,24 @@ mod tests {
         let mut t = RequestTable::new(4);
         admit_ready(&mut t, "a".into(), ask("a"));
         // Admitted to run next but not picked up yet: it has not started, so it goes.
-        assert!(matches!(t.cancel("a"), Cancel::Queued { .. }));
+        assert!(matches!(t.cancel("a", None), Cancel::Queued { .. }));
         admit_ready(&mut t, "b".into(), ask("b"));
         t.start_next();
-        assert_eq!(t.cancel("b"), Cancel::Running);
+        assert_eq!(t.cancel("b", None), Cancel::Running);
         assert!(t.is_running("b"), "still there until the runner ends it");
     }
 
     #[test]
     fn an_id_the_table_does_not_know_is_unknown() {
         let mut t = RequestTable::new(4);
-        assert_eq!(t.cancel("goal-from-before-a-restart"), Cancel::Unknown);
+        assert_eq!(
+            t.cancel("goal-from-before-a-restart", None),
+            Cancel::Unknown
+        );
         admit_ready(&mut t, "a".into(), ask("a"));
         t.start_next();
         t.finish("a", "completed");
-        assert_eq!(t.cancel("a"), Cancel::Finished("completed".into()));
+        assert_eq!(t.cancel("a", None), Cancel::Finished("completed".into()));
     }
 
     #[test]
@@ -484,6 +568,46 @@ mod tests {
         let s = t.snapshot();
         assert_eq!(s.queue.len(), 1);
         assert!(!format!("{:?}", s.queue).contains("secret"));
+    }
+
+    /// K4: every request has its own generation; a cancel or pause that names another
+    /// one touches nothing, whether the request is waiting, running or ended.
+    #[test]
+    fn a_generation_that_is_not_the_requests_touches_nothing() {
+        let mut t = RequestTable::new(4);
+        admit_ready(&mut t, "a".into(), ask("a"));
+        admit_ready(&mut t, "b".into(), ask("b"));
+        let (ga, gb) = (t.generation("a").unwrap(), t.generation("b").unwrap());
+        assert_ne!(ga, gb);
+        t.start_next();
+        // Running or waiting: the wrong generation is not this request.
+        assert_eq!(t.cancel("a", Some(gb)), Cancel::Unknown);
+        assert_eq!(t.cancel("b", Some(ga)), Cancel::Unknown);
+        assert_eq!(t.place("a", Some(gb)), Place::Unknown);
+        assert_eq!(t.place("a", Some(ga)), Place::Running);
+        assert_eq!(t.place("b", None), Place::Queued);
+        assert!(
+            t.is_running("a") && t.generation("b") == Some(gb),
+            "unchanged"
+        );
+        // The right one (or none named) works.
+        assert!(matches!(t.cancel("b", Some(gb)), Cancel::Queued { .. }));
+        t.finish("a", "completed");
+        // Ended: only its own generation finds it.
+        assert_eq!(
+            t.cancel("a", Some(ga)),
+            Cancel::Finished("completed".into())
+        );
+        assert_eq!(t.cancel("a", Some(ga + 100)), Cancel::Unknown);
+        assert_eq!(t.place("a", None), Place::Finished("completed".into()));
+        assert_eq!(t.place("b", Some(gb)), Place::Finished("cancelled".into()));
+        // A generation is never used twice, even after the table has emptied.
+        admit_ready(&mut t, "c".into(), ask("c"));
+        let gc = t.generation("c").unwrap();
+        assert!(gc > ga && gc > gb);
+        // Late cancels for a and b never reach c.
+        assert_eq!(t.cancel("a", None), Cancel::Finished("completed".into()));
+        assert_eq!(t.place("c", None), Place::Queued);
     }
 
     #[tokio::test]

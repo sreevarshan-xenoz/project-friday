@@ -562,8 +562,14 @@ async fn main() {
 
     // Control lane (cancel, pause): its own consumer, so a cancel never waits behind
     // ordinary commands. The token is checked against the run's token (it never
-    // changes), not under the state lock the ordinary consumer writes under.
-    let control_gateway = CommandGateway::new(bus.clone(), sessions.clone());
+    // changes), not under the state lock the ordinary consumer writes under. The
+    // gateway cancels or pauses by request id through the runner's control handle, in
+    // one short critical section: it never waits for the runner, the Executive or a
+    // `state.json` write (a screen ask's state record goes on its own task), and the
+    // reply says what became of the request. The `task.*` event is still published
+    // for observers.
+    let control_gateway =
+        CommandGateway::new(bus.clone(), sessions.clone()).with_goals(goal_runner.clone());
     let control_out = outbound.clone();
     let control_token = token.clone();
     let screen_ask_control = screen_ask.clone();
@@ -575,23 +581,29 @@ async fn main() {
                 let _ = control_out.send(refusal);
                 continue;
             }
-            // Until K3 tracks pending requests, a `task.cancel` for an id can overtake a
-            // `context.read` with that id sent just before it on the same connection
-            // (they now wait in different queues), and find nothing to cancel.
+            // A screen ask is cancelled by its command id, and answers on its own: it is
+            // stopped and its consent revoked before the reply below; only the
+            // `state.json` record and its answer go on a task.
             if cmd.method == friday_mobile::method::TASK_CANCEL {
                 let task_id = cmd
                     .params
                     .get("task_id")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                screen_ask_control
-                    .cancel(
-                        task_id,
-                        &control_out,
-                        &state_control_lock,
-                        &state_control_path,
-                    )
-                    .await;
+                if let Some(ask_id) = screen_ask_control.stop(task_id).await {
+                    let out = control_out.clone();
+                    let state_lock = state_control_lock.clone();
+                    let state_path = state_control_path.clone();
+                    tokio::spawn(async move {
+                        friday_mobile::context_read::announce_screen_cancel(
+                            ask_id,
+                            &out,
+                            &state_lock,
+                            &state_path,
+                        )
+                        .await;
+                    });
+                }
             }
             let result = control_gateway.dispatch(&cmd).await;
             let _ = control_out.send(result);
