@@ -2919,11 +2919,25 @@ if [ "$(uname -m)" = x86_64 ]; then
   contains "riff: and the others stay" "$(cat "$RD/data/app.ron")" '"volume": "0.5"'
   # With riff running (its socket there) its own file is left alone: it writes it again on exit.
   rfr autostart off >/dev/null; printf '{\n    "autostart": "off",\n}\n' >"$RD/data/app.ron"
-  python3 -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])" "$RF/riff.sock"
+  rm -f "$RF/riff.sock"
+  python3 -c "import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); time.sleep(20)" "$RF/riff.sock" </dev/null >/dev/null 2>&1 &
+  RLP=$!; for _ in 1 2 3 4 5 6 7 8 9 10; do [ -S "$RF/riff.sock" ] && break; sleep 0.2; done
   out=$(env HOME="$RF/home" XDG_CONFIG_HOME="" RIFF_SOCKET="$RF/riff.sock" bash "$F" riff autostart on)
+  kill "$RLP" 2>/dev/null; wait "$RLP" 2>/dev/null
   contains "riff: autostart on while riff runs says where to set it" "$out" "riff is running now"
   [ -e "$AE" ] && [ "$(cat "$RD/data/app.ron")" = "$(printf '{\n    "autostart": "off",\n}')" ] && pass "riff: a running riff's settings file is not touched" || fail "riff: its settings file was changed while it runs"
+  # A socket file with nothing behind it (riff was killed) is not a running riff.
+  rm -f "$RF/riff.sock"; python3 -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])" "$RF/riff.sock"
+  out=$(env HOME="$RF/home" XDG_CONFIG_HOME="" RIFF_SOCKET="$RF/riff.sock" bash "$F" riff autostart on)
+  contains "riff: a stale socket file does not read as a running riff" "$out" "opens in the tray when you log in"
   [ ! -e "$RF/riff-ran" ] && pass "riff: nothing here ever ran riff" || fail "riff: riff was run"
+  # `autostart start` (the Hyprland session's startup): runs riff only with the entry there.
+  rm -f "$AE" "$RF/riff-ran"; rfr autostart start; sleep 1
+  [ ! -e "$RF/riff-ran" ] && pass "riff: autostart start does nothing without the entry" || fail "riff: autostart start ran riff with no entry"
+  rfr autostart on >/dev/null; rfr autostart start
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -e "$RF/riff-ran" ] && break; sleep 0.3; done
+  [ -e "$RF/riff-ran" ] && pass "riff: autostart start runs riff with the entry there" || fail "riff: autostart start did not run riff"
+  rm -f "$RF/riff-ran"
 fi
 # The weekly check leaves a tool with no pinned release for a person to pin first.
 if need python3; then
@@ -4020,8 +4034,15 @@ for qa in "queue" "queue remove so what" "queue top so what" "queue next so what
   grep -qx "riffctl $qa" "$LOG" && pass "friday music $qa goes to riff as it is" || fail "friday music $qa: $(cat "$LOG")"
 done
 contains "the usage names the queue edits" "$(bash "$F" help 2>&1)" "queue [<what>|next <what>|remove [<song>]|top <song>|clear]|skip-to <song>"
-dk=$(RIFF_SOCKET="$RS" HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor --quick 2>&1 || true)
+# Doctor wants something listening (a leftover socket file is not a running riff).
+RL="$W/riff-live.sock"; rm -f "$RL"
+python3 -c "import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); time.sleep(20)" "$RL" </dev/null >/dev/null 2>&1 &
+RLP=$!; for _ in 1 2 3 4 5 6 7 8 9 10; do [ -S "$RL" ] && break; sleep 0.2; done
+dk=$(RIFF_SOCKET="$RL" HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor --quick 2>&1 || true)
+kill "$RLP" 2>/dev/null; wait "$RLP" 2>/dev/null
 contains "doctor says riff is running" "$dk" "riff: running"
+dk=$(RIFF_SOCKET="$RS" HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor --quick 2>&1 || true)
+[[ "$dk" != *"riff: running"* ]] && pass "doctor does not call a leftover socket file a running riff" || fail "doctor read a leftover socket file as running"
 dk=$(HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor --quick 2>&1 || true)
 contains "doctor says riff is not running" "$dk" "riff: not running"
 bash "$F" feature riff-control off >/dev/null

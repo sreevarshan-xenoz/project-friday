@@ -2155,7 +2155,7 @@ friday_doctor() {
   else ok "inside-app control: FRIDAY's own reader (agent-desktop is not installed)"; fi
   # Music: riff, the person's own player, over its local socket.
   if ! friday_feature_on riff-control; then ok "riff: disabled (friday feature riff-control on)"
-  elif friday_riff_up; then ok "riff: running (friday music now)"
+  elif friday_riff_alive; then ok "riff: running (friday music now)"
   else
     hint=""; [ -x "$(friday_riff_dir)/riff" ] || command -v riff >/dev/null 2>&1 || hint=", and riff is not installed: friday riff install"
     ok "riff: not running (FRIDAY uses the media keys of the player playerctl lists until you start it${hint})"
@@ -3611,7 +3611,7 @@ friday_riff_autostart() { # [on|off|status]
       case "$dir" in *[\"\`\$\\%]*) echo "friday: $dir has a character a desktop entry can't hold" >&2; return 1 ;; esac
       mkdir -p "${entry%/*}"
       printf '[Desktop Entry]\nType=Application\nName=Riff\nIcon=dev.riff.Riff\nExec="%s/riff" --autostart\nTerminal=false\nX-GNOME-Autostart-enabled=true\n' "$dir" >"$entry.part" && mv -f "$entry.part" "$entry"
-      if friday_riff_up; then
+      if friday_riff_alive; then
         echo "riff autostart: on. riff is running now, so its own setting is unchanged: Settings, General, Open when you sign in, then In the tray."
       else
         friday_riff_setting autostart tray && friday_riff_setting close_to_tray 1 || true
@@ -3619,12 +3619,16 @@ friday_riff_autostart() { # [on|off|status]
       fi ;;
     off)
       rm -f "$entry"
-      if friday_riff_up; then
+      if friday_riff_alive; then
         echo "riff autostart: off. riff is running now: it writes the entry again the next time it opens, until you set Settings, General, Open when you sign in to Off in riff."
       else
         [ ! -s "$dir/data/app.ron" ] || friday_riff_setting autostart off || true
         echo "riff autostart: off"
       fi ;;
+    start) # The Hyprland session's startup runs this: that session has no XDG autostart of its own.
+      # Only with the entry there, and riff keeps one instance, so a second start is harmless.
+      [ -e "$entry" ] && [ -x "$dir/riff" ] && ! friday_riff_alive || return 0
+      setsid -f "$dir/riff" --autostart >/dev/null 2>&1 </dev/null ;;
     *) echo "Usage: friday riff autostart [on|off|status]" >&2; return 2 ;;
   esac
 }
@@ -5633,12 +5637,20 @@ friday_media_verb() {
 
 # Whether riff's control socket is there (riff's own rules: $RIFF_SOCKET, else
 # $XDG_RUNTIME_DIR/riff/riff.sock, else /tmp/riff-<uid>.sock). Never starts riff.
-friday_riff_up() {
+friday_riff_sock() {
   local sock="${RIFF_SOCKET:-}"
   if [ -z "$sock" ]; then
     if [ -n "${XDG_RUNTIME_DIR:-}" ]; then sock="$XDG_RUNTIME_DIR/riff/riff.sock"; else sock="/tmp/riff-$(id -u).sock"; fi
   fi
-  [ -S "$sock" ]
+  echo "$sock"
+}
+friday_riff_up() { [ -S "$(friday_riff_sock)" ]; }
+# Stricter: something is listening on it. A riff killed without a clean exit leaves
+# the socket file behind, which friday_riff_up alone reads as running.
+friday_riff_alive() {
+  friday_riff_up || return 1
+  command -v ss >/dev/null 2>&1 || return 0
+  ss -xlH 2>/dev/null | grep -qF -- "$(friday_riff_sock)"
 }
 
 # Brightness words: prints "set <0..100>", "up" or "down", else fails.
