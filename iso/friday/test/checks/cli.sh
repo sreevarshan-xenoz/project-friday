@@ -691,6 +691,23 @@ touch "$U/db.lck"; : >"$U/calls.log"
 out=$(up 'friday-git 1.0' 'friday-git 1.1' FRIDAY_PACMAN_LOCK="$U/db.lck" LIVE_PACMAN=1)
 contains "a lock with a running pacman means busy" "$out" "pacman is busy"
 [ -e "$U/db.lck" ] && [ ! -s "$U/calls.log" ] && pass "and the lock is never removed under it" || fail "the lock of a live pacman was removed or pacman ran"
+# libalpm writes its holder's pid into the lock: a live holder is busy whatever the process is called, a dead one is stale.
+printf '%s\n' "$$" >"$U/db.lck"; : >"$U/calls.log"
+out=$(up 'friday-git 1.0' 'friday-git 1.1' FRIDAY_PACMAN_LOCK="$U/db.lck")
+contains "a lock whose pid is alive means busy (even with no pacman process)" "$out" "pacman is busy"
+[ -e "$U/db.lck" ] && [ ! -s "$U/calls.log" ] && pass "and the lock stays" || fail "a lock held by a live pid was removed or pacman ran"
+dead=999999; while [ -d "/proc/$dead" ]; do dead=$((dead + 1)); done
+printf '%s\n' "$dead" >"$U/db.lck"
+out=$(up 'friday-git 1.0' 'friday-git 1.1' FRIDAY_PACMAN_LOCK="$U/db.lck" LIVE_PACMAN=1)
+contains "a lock whose pid is dead is stale, even if some other pacman runs" "$out" '"outcome": "upgraded"'
+[ ! -e "$U/db.lck" ] && pass "and is removed" || fail "the lock of a dead pid stayed"
+: >"$U/db.lck"
+contains "an empty lock with no pacman running is stale" "$(up 'friday-git 1.0' 'friday-git 1.1' FRIDAY_PACMAN_LOCK="$U/db.lck")" '"outcome": "upgraded"'
+echo notapid >"$U/db.lck"
+contains "so is one with no readable pid" "$(up 'friday-git 1.0' 'friday-git 1.1' FRIDAY_PACMAN_LOCK="$U/db.lck")" '"outcome": "upgraded"'
+: >"$U/db.lck"
+out=$(up 'friday-git 1.0' 'friday-git 1.1' FRIDAY_PACMAN_LOCK="$U/db.lck" LIVE_PACMAN=1)
+[ -e "$U/db.lck" ] && contains "an empty lock with a running pacman is busy" "$out" "pacman is busy" || fail "empty lock with a running pacman was removed"
 rm -f "$U/db.lck" "$U/bin/pgrep"
 # Another upgrade running: this one does nothing and says so.
 ( exec 9>"$U/state/lock"; flock -n 9 && sleep 3 ) & holder=$!

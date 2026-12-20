@@ -64,12 +64,20 @@ on_battery() {
   $seen
 }
 if on_battery; then result skipped "on battery: waiting for mains power"; exit 0; fi
-# pacman's lock is a file. A pacman that really runs (a pacman -Syu in another
-# terminal) means busy; a lock with no pacman is left over from a run that was
-# killed, and would block every upgrade and the person's own pacman for good.
+# pacman's lock is a file, and libalpm writes its holder's pid into it (so a
+# frontend other than the pacman binary, PackageKit or pamac, holds it too).
+# A holder that is alive means busy; a lock whose holder is gone is left over
+# from a run that was killed, and would block every upgrade and the person's
+# own pacman for good. With no readable pid, a running pacman means busy.
 LOCK="${FRIDAY_PACMAN_LOCK:-/var/lib/pacman/db.lck}"
 if [ -e "$LOCK" ]; then
-  if pgrep -x pacman >/dev/null 2>&1; then result skipped "pacman is busy"; exit 0; fi
+  lock_pid=""
+  read -r lock_pid <"$LOCK" 2>/dev/null || true
+  if [[ "$lock_pid" =~ ^[0-9]+$ ]]; then
+    [ -d "/proc/$lock_pid" ] && { result skipped "pacman is busy"; exit 0; }
+  elif pgrep -x pacman >/dev/null 2>&1; then
+    result skipped "pacman is busy"; exit 0
+  fi
   rm -f "$LOCK" && log "removed a stale pacman lock left by an earlier interrupted run"
 fi
 free_mb=$(df -Pm / | awk 'NR == 2 { print $4 }')
