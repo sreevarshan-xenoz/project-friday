@@ -2,6 +2,8 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.33.1
+- New opt-in switch `panic-pauses-music` (Settings, Features; off by default): with it on, the panic switch also pauses your music (riff, or whatever player is playing). It never resumes the music by itself.
 ## 0.33.0
 - riff, the music player, comes with FRIDAY OS: the installer's Apps step has "riff (music player)" and "Start riff in the tray at login", both on by default. riff is downloaded after the install from its own release and checked against a pinned checksum before it is unpacked; if that fails, FRIDAY offers it at your next login. riff updates itself.
 - `friday riff install|status|autostart on|off`, and a "riff opens in the tray at login" switch in Settings, Features (`riff-autostart`). On FRIDAY OS the session now really starts riff in the tray when it is on.
