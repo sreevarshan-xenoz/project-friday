@@ -1,0 +1,35 @@
+ask.checks_ok: 75
+ask.checks_failed: 0
+ask.exit: 0
+ask.wall_ms: 41553
+core_eval.passed: 32
+core_eval.total: 32
+core_eval.own_path_p50_ms: 626
+core_eval.own_path_p95_ms: 630
+core_eval.exit: 0
+core_eval.wall_ms: 19081
+idle.cpu_percent: 0.07
+idle.wakeups_per_s: 0.0
+idle.memory_mb: 66
+idle.exit: 0
+zero_poll.short_timers: 27
+zero_poll.exit: 0
+timings.first_word_p50_ms: 0
+timings.first_word_p95_ms: 100
+timings.whole_answer_p50_ms: 300
+timings.whole_answer_p95_ms: 400
+open_firefox.model_calls_investigation: 1
+open_firefox.model_calls_step: 2
+open_firefox.model_calls_locate: 0
+open_firefox.model_calls_answer: 1
+open_firefox.model_calls_total: 4
+cancel_after_hold_investigation.ack_ms: 13
+cancel_after_hold_investigation.cancel_exit: 0
+cancel_after_hold_investigation.goal_ended_ms: >10000
+cancel_after_hold_investigation.last_outcome: none
+cancel_after_hold_answer.ack_ms: 9
+cancel_after_hold_answer.cancel_exit: 0
+cancel_after_hold_answer.goal_ended_ms: 88
+cancel_after_hold_answer.last_outcome: cancelled
+cancel_by_id: not available yet
+cancel_while_queued: not available yet
