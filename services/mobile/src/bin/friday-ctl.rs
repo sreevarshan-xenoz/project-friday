@@ -24,6 +24,8 @@
 //!   friday-ctl say --setup [linnet]    (download and install the voice, checked
 //!                                      against pinned checksums)
 //!   friday-ctl cancel                  (cancel the goal in flight)
+//!   friday-ctl cancel --id <request>   (cancel that ask by the id `goal` printed,
+//!                                      running or still waiting its turn)
 //!   friday-ctl pause                   (pause the goal in flight; the Windows
 //!                                      tray does this when you grab the mouse
 //!                                      or keyboard while FRIDAY drives the UI)
@@ -1915,7 +1917,7 @@ async fn riff(args: &[String]) -> std::process::ExitCode {
 const HELP: &str = "friday-ctl: talk to FRIDAY's daemon from a terminal.
 
   goal <words>             ask or give a task (--json, --web, --wait)
-  cancel                   cancel the goal in flight
+  cancel [--id <request>]  cancel the goal in flight, or one waiting its turn by its id
   where <words>            show where a control is on screen
   check [--json|--pass]    is everything working (--pass: counts and versions for a hardware pass)
   report                   versions, system and process counts for a bug report (no questions or answers)
@@ -4283,6 +4285,8 @@ async fn main() -> std::process::ExitCode {
     let mut confirm: Option<String> = None;
     let mut region: Option<String> = None;
     let mut picture = false;
+    // `cancel --id <request>` / `pause --id <request>`: the id `goal` printed.
+    let mut request_id: Option<String> = None;
     while i < raw.len() {
         let w = &raw[i];
         if w == "--addr" && i + 1 < raw.len() {
@@ -4299,6 +4303,10 @@ async fn main() -> std::process::ExitCode {
             i += 2;
         } else if w == "--confirm" && i + 1 < raw.len() {
             confirm = Some(raw[i + 1].clone());
+            i += 2;
+        } else if w == "--id" && i + 1 < raw.len() && matches!(raw[0].as_str(), "cancel" | "pause")
+        {
+            request_id = Some(raw[i + 1].clone());
             i += 2;
         } else if w == "--picture" {
             picture = true;
@@ -4462,11 +4470,18 @@ async fn main() -> std::process::ExitCode {
         .await;
     }
     if sub == "cancel" || sub == "pause" {
-        // Cancel or pause the goal the daemon reports as in flight (state.json
-        // `current`); the daemon matches it by run id.
-        let Some(task_id) = read_current_goal_id(&state_path) else {
-            eprintln!("no goal is running");
-            return std::process::ExitCode::FAILURE;
+        // Cancel or pause the ask named by `--id` (the id `goal` printed: running or
+        // waiting its turn), else the goal the daemon reports as in flight
+        // (state.json `current`); the daemon matches it by request id.
+        let task_id = match request_id.filter(|id| !id.trim().is_empty()) {
+            Some(id) => id,
+            None => match read_current_goal_id(&state_path) {
+                Some(id) => id,
+                None => {
+                    eprintln!("no goal is running");
+                    return std::process::ExitCode::FAILURE;
+                }
+            },
         };
         return send_command(
             &addr_str,
