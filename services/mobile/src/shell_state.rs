@@ -158,6 +158,26 @@ pub struct ShellState {
     /// Whether FRIDAY is running in private mode (local models only).
     #[serde(default, rename = "private")]
     pub r#private: bool,
+    /// Messages lost to lag so far (absent from the document while zero).
+    #[serde(default, skip_serializing_if = "LagCounts::is_zero")]
+    pub lag: LagCounts,
+}
+
+/// How many messages the daemon lost because a reader fell behind a bounded
+/// broadcast (K1). Published only once something was lost: `events` are bus
+/// events the writer missed, `commands` are commands the ingress missed.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct LagCounts {
+    #[serde(default)]
+    pub events: u64,
+    #[serde(default)]
+    pub commands: u64,
+}
+
+impl LagCounts {
+    fn is_zero(&self) -> bool {
+        self.events == 0 && self.commands == 0
+    }
 }
 
 /// A record of a command the daemon accepted from the shell.
@@ -201,6 +221,7 @@ impl ShellState {
             listen: String::new(),
             token,
             r#private: is_private,
+            lag: LagCounts::default(),
         }
     }
 
@@ -227,7 +248,7 @@ impl ShellState {
 
     /// Render the document as a JSON value with the updated timestamp stamped.
     pub fn to_json(&self, now_ms: u64, now_utc: String) -> serde_json::Value {
-        json!({
+        let mut doc = json!({
             "status": self.status,
             "updated_ms": now_ms,
             "updated_utc": now_utc,
@@ -242,7 +263,11 @@ impl ShellState {
             "context_read": self.context_read,
             "listen": self.listen,
             "token": self.token,
-        })
+        });
+        if !self.lag.is_zero() {
+            doc["lag"] = json!(self.lag);
+        }
+        doc
     }
 }
 
@@ -429,6 +454,55 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
         _ => {}
     }
     state
+}
+
+/// Keep `state.json` in step with the bus until it closes or `stopping` is
+/// set: one write per event, and one on every quiet `heartbeat`. When the
+/// receiver lags, events were lost: count them, mark the goal in `current`
+/// `unknown` (its terminal event may be among them; the next real event for
+/// it says what it is) and keep going. The request table that rebuilds
+/// `current` and `queue` exactly arrives in K3.
+pub async fn run_state_writer(
+    mut rx: tokio::sync::broadcast::Receiver<Event>,
+    state: std::sync::Arc<tokio::sync::Mutex<ShellState>>,
+    path: std::path::PathBuf,
+    stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    heartbeat: std::time::Duration,
+) {
+    use tokio::sync::broadcast::error::RecvError;
+    while !stopping.load(std::sync::atomic::Ordering::Relaxed) {
+        match tokio::time::timeout(heartbeat, rx.recv()).await {
+            Ok(Ok(ev)) => {
+                let mut st = state.lock().await;
+                *st = apply_event(st.clone(), &ev);
+                let doc = render(&st);
+                drop(st);
+                write_state(&path, &doc);
+            }
+            Ok(Err(RecvError::Lagged(n))) => {
+                tracing::warn!("state: the writer fell behind and missed {n} events");
+                let mut st = state.lock().await;
+                st.lag.events += n;
+                // A goal still only "accepted" has no id yet: leave it, so its start event
+                // matches it instead of parking a phantom entry.
+                if let Some(cur) = st
+                    .current
+                    .as_mut()
+                    .filter(|c| c.active && c.phase != "accepted")
+                {
+                    cur.phase = "unknown".into();
+                }
+                let doc = render(&st);
+                drop(st);
+                write_state(&path, &doc);
+            }
+            Ok(Err(RecvError::Closed)) => break,
+            Err(_) => {
+                let doc = render(&*state.lock().await);
+                write_state(&path, &doc);
+            }
+        }
+    }
 }
 
 pub fn now_ms() -> u64 {
@@ -1128,6 +1202,95 @@ mod tests {
         // Non-essential write_state logs and returns without panicking.
         write_state(&bad, &serde_json::json!({ "status": "running" }));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// K1 (V2): a lag used to end the `state.json` writer, so the file stopped
+    /// updating after a flood. A 4-slot channel and 5,000 events lag it for
+    /// certain; it must count them, mark the goal `unknown`, and still write.
+    #[tokio::test]
+    async fn the_writer_survives_a_flood_and_counts_the_lag() {
+        use std::sync::{atomic::AtomicBool, Arc};
+        let dir = std::env::temp_dir().join(format!("writer-lag-{}", std::process::id()));
+        let path = dir.join("state.json");
+        let (tx, rx) = tokio::sync::broadcast::channel::<Event>(4);
+        let mut st = state();
+        st = apply_event(
+            st,
+            &Event::new(
+                "goal.started",
+                "planner",
+                serde_json::json!({ "goal": "hold", "id": "g-held" }),
+            ),
+        );
+        let st = Arc::new(tokio::sync::Mutex::new(st));
+        // The flood lands before the writer runs: its first read is the lag.
+        for i in 0..5000 {
+            tx.send(Event::new("noise", "test", serde_json::json!({ "n": i })))
+                .unwrap();
+        }
+        let stopping = Arc::new(AtomicBool::new(false));
+        let writer = tokio::spawn(run_state_writer(
+            rx,
+            st.clone(),
+            path.clone(),
+            stopping,
+            std::time::Duration::from_millis(20),
+        ));
+        let read = |p: &std::path::Path| -> Option<serde_json::Value> {
+            serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+        };
+        // Wait (bounded) for the lag to be written.
+        let mut doc = None;
+        for _ in 0..500 {
+            doc = read(&path).filter(|d| d["lag"]["events"].as_u64().unwrap_or(0) >= 4996);
+            if doc.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let doc = doc.expect("state.json carries the lag count");
+        assert_eq!(doc["current"]["phase"], "unknown", "no stale phase on lag");
+        // It is still alive: the heartbeat advances, and a real event is applied.
+        let stamp = doc["updated_ms"].as_u64().unwrap();
+        tx.send(Event::new(
+            "goal.completed",
+            "planner",
+            serde_json::json!({ "id": "g-held", "result": { "text": "done" } }),
+        ))
+        .unwrap();
+        let mut done = false;
+        for _ in 0..500 {
+            if let Some(d) = read(&path) {
+                if d["last_goal"]["outcome"] == "completed"
+                    && d["updated_ms"].as_u64().unwrap() > stamp
+                {
+                    done = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(done, "the writer kept applying events after the lag");
+        assert!(!writer.is_finished(), "a lag must not end the writer");
+        drop(tx);
+        writer.await.unwrap();
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn the_lag_counter_is_absent_until_something_is_lost() {
+        let mut st = state();
+        assert!(st.to_json(1, "t".into()).get("lag").is_none());
+        st.lag.commands = 3;
+        assert_eq!(st.to_json(1, "t".into())["lag"]["commands"], 3);
+        // and a document without it still parses
+        let old = r#"{"status":"running","updated_ms":1,"updated_utc":"t","version":1,
+            "current":null,"last_goal":null,"cognition":{},"voice":"off",
+            "telemetry":null,"command":null,"context_read":null,"token":"tok"}"#;
+        assert_eq!(
+            serde_json::from_str::<ShellState>(old).unwrap().lag,
+            LagCounts::default()
+        );
     }
 }
 

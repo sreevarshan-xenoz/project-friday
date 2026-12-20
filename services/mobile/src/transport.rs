@@ -35,6 +35,23 @@ pub struct Command {
     pub params: serde_json::Value,
 }
 
+/// The next command off the broadcast and how many were lost to lag just
+/// before it. A lag (the receiver fell behind the 256 slots) is counted and
+/// skipped; only a closed channel ends the loop (`None`). Reading with
+/// `while let Ok(..)` ended the ingress at the first lag, and every later
+/// command went unanswered (F04).
+pub async fn next_command(rx: &mut broadcast::Receiver<Command>) -> Option<(Command, u64)> {
+    use broadcast::error::RecvError;
+    let mut lost = 0;
+    loop {
+        match rx.recv().await {
+            Ok(cmd) => return Some((cmd, lost)),
+            Err(RecvError::Lagged(n)) => lost += n,
+            Err(RecvError::Closed) => return None,
+        }
+    }
+}
+
 /// The mobile WebSocket gateway.
 pub struct WsServer {
     addr: SocketAddr,
@@ -1049,5 +1066,38 @@ mod tests {
             "phone must receive a CommandResult for its goal"
         );
         client.close(None).await.unwrap();
+    }
+
+    /// K1 (F04): the ingress read with `while let Ok(..)`, which ends on the
+    /// first lag. The raw receiver does report the lag first; `next_command`
+    /// counts it, goes on to the next command, and ends only when closed.
+    #[tokio::test]
+    async fn a_lag_does_not_end_the_command_loop() {
+        let (tx, mut rx) = broadcast::channel::<Command>(2);
+        let cmd = |n: u32| Command {
+            session_id: "s".into(),
+            id: n.to_string(),
+            method: "system.info".into(),
+            params: serde_json::json!({}),
+        };
+        for n in 0..5 {
+            tx.send(cmd(n)).unwrap();
+        }
+        // The old loop's first read: an error, which ended it.
+        let mut raw = tx.subscribe();
+        for n in 5..10 {
+            tx.send(cmd(n)).unwrap();
+        }
+        assert!(matches!(
+            raw.recv().await,
+            Err(broadcast::error::RecvError::Lagged(_))
+        ));
+        // Five of the first five were overwritten down to the last two.
+        let (c, lost) = next_command(&mut rx).await.expect("a command, not the end");
+        assert_eq!((lost, c.id.as_str()), (8, "8"));
+        let (c, lost) = next_command(&mut rx).await.unwrap();
+        assert_eq!((lost, c.id.as_str()), (0, "9"));
+        drop(tx);
+        assert!(next_command(&mut rx).await.is_none(), "closed ends it");
     }
 }
