@@ -60,7 +60,7 @@ use friday_sensors::{screen::WindowsScreenSensor, windows_focus::WindowsFocusSen
 use friday_windows::WindowsAdapter;
 use serde_json::json;
 
-use crate::request_table::{Admission, Cancel, Requests};
+use crate::request_table::{Admission, Cancel, Place, Requests};
 use crate::voice::VoiceConfig;
 use crate::web_search::{append_sources, ChainedWebSearcher, SearchResponse, WebSearcher};
 
@@ -3119,6 +3119,11 @@ pub struct GoalRunner {
     remember_private: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// How long a `task.approve` waits for the Executive's lock before it is dropped (it is
+/// waiting on its own task, never on the control path). The held episode stays held, so
+/// the approval can be sent again.
+const APPROVE_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// The switch that lets a goal's web fetch use the page-reader gateway
 /// (`r.jina.ai`) after a direct fetch failed. Off by default.
 pub(crate) const WEB_FETCH_GATEWAY: &str = "web-fetch-gateway";
@@ -3247,13 +3252,135 @@ impl Tool for NothingOutInPrivate {
     }
 }
 
+/// How the control lane reaches the runner (K4): cancel and pause by request id (and
+/// generation, when the sender knows it), for the one running or one waiting its turn.
+///
+/// It looks at the request table and flips the flags in one short critical section on
+/// the table's own lock. It never waits for the ordinary command queue, the runner's
+/// inbox, the Executive's lock (a goal cycle holds that for its whole length) or a
+/// `state.json` write, so a cancel is answered while a goal is held at the model. An id
+/// that is not the running or waiting request answers `finished` or `unknown` and
+/// touches nothing, so a late cancel for one ask can never stop the next.
+#[derive(Clone)]
+pub struct ControlHandle {
+    requests: Requests,
+    abort: Arc<std::sync::atomic::AtomicBool>,
+    pause: Arc<std::sync::atomic::AtomicBool>,
+    bus: EventBus,
+}
+
+impl std::fmt::Debug for ControlHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControlHandle").finish_non_exhaustive()
+    }
+}
+
+impl ControlHandle {
+    /// Cancel `id`. The reply says what became of it (`cancel`): `acknowledged` (it is
+    /// running and has been told to stop at its next boundary), `prevented` (it was
+    /// waiting, so it never starts), `finished` (it had already ended, with `outcome`)
+    /// or `unknown`. Cancel is not undo: nothing here says an effect was reversed.
+    pub async fn cancel(&self, id: &str, generation: Option<u64>) -> serde_json::Value {
+        // One critical section: a request is either still waiting (it goes and never
+        // starts) or running (it is told to stop); it cannot start between the look and
+        // the flag.
+        let (found, admitted_as) = {
+            let mut table = self.requests.lock();
+            let admitted_as = table.generation(id);
+            let found = table.cancel(id, generation);
+            if found == Cancel::Running {
+                self.abort.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            (found, admitted_as)
+        };
+        let mut reply = serde_json::json!({ "accepted": true, "request_id": id });
+        let state = match found {
+            Cancel::Running => {
+                tracing::info!(id, "human cancelled the running goal");
+                "acknowledged"
+            }
+            Cancel::Queued { goal, session_id } => {
+                tracing::info!(id, "human cancelled a waiting goal");
+                // Its end: a `goal.cancelled` without a `goal.started` (the text is
+                // masked, as in every goal event).
+                let (goal, _) = friday_goal_execution::mask_secrets(&goal);
+                let _ = self
+                    .bus
+                    .publish(Event::new(
+                        "goal.cancelled",
+                        "planner",
+                        json!({
+                            "goal": goal,
+                            "id": id,
+                            "session_id": session_id,
+                            "reason": "cancelled_by_human",
+                            "started": false,
+                        }),
+                    ))
+                    .await;
+                "prevented"
+            }
+            Cancel::Finished(outcome) => {
+                tracing::debug!(id, "task.cancel for an ended goal: ignored");
+                reply["outcome"] = json!(outcome);
+                "finished"
+            }
+            Cancel::Unknown => {
+                tracing::debug!(id, "task.cancel for an unknown goal: ignored");
+                "unknown"
+            }
+        };
+        if let Some(g) = admitted_as.filter(|_| state != "unknown") {
+            reply["generation"] = json!(g);
+        }
+        reply["cancel"] = json!(state);
+        reply
+    }
+
+    /// Pause `id`: `acknowledged` (it is running and will stop at its next boundary),
+    /// `queued` (it has not started, so there is nothing to pause), `finished` or
+    /// `unknown`.
+    pub fn pause(&self, id: &str, generation: Option<u64>) -> serde_json::Value {
+        let mut reply = serde_json::json!({ "accepted": true, "request_id": id });
+        let state = {
+            let table = self.requests.lock();
+            match table.place(id, generation) {
+                Place::Running => {
+                    self.pause.store(true, std::sync::atomic::Ordering::SeqCst);
+                    tracing::info!(id, "human paused the running goal");
+                    "acknowledged"
+                }
+                Place::Queued => "queued",
+                Place::Finished(outcome) => {
+                    reply["outcome"] = json!(outcome);
+                    "finished"
+                }
+                Place::Unknown => "unknown",
+            }
+        };
+        reply["pause"] = json!(state);
+        reply
+    }
+}
+
 /// A handle to inspect and feed the [`GoalRunner`].
 #[derive(Clone, Debug)]
 pub struct GoalRunnerHandle {
     requests: Requests,
+    control: ControlHandle,
 }
 
 impl GoalRunnerHandle {
+    /// The control lane's way in: cancel and pause by id without waiting for the runner.
+    pub fn control(&self) -> ControlHandle {
+        self.control.clone()
+    }
+
+    /// The generation `id` was admitted under (while it is running or waiting).
+    pub fn generation(&self, id: &str) -> Option<u64> {
+        self.requests.lock().generation(id)
+    }
+
     /// Returns true if no goal is running, waiting or about to run.
     pub fn is_idle(&self) -> bool {
         self.requests.lock().is_idle()
@@ -3955,6 +4082,12 @@ impl GoalRunner {
     pub fn handle(&self) -> GoalRunnerHandle {
         GoalRunnerHandle {
             requests: self.requests.clone(),
+            control: ControlHandle {
+                requests: self.requests.clone(),
+                abort: self.abort.clone(),
+                pause: self.pause.clone(),
+                bus: self.bus.clone(),
+            },
         }
     }
 
@@ -3993,111 +4126,71 @@ impl GoalRunner {
         let mut rx = self.bus.subscribe();
         let mut control_rx = self.bus.subscribe();
         let control_bus = self.bus.clone();
-        let abort = self.abort.clone();
-        let pause = self.pause.clone();
-        let requests = self.requests.clone();
+        let control = handle.control();
         let executive = self.executive.clone();
 
-        // Control plane: consumes task.cancel / task.pause / task.approve
-        // while a goal cycle runs. Matches the in-flight goal by its real run
-        // id (from `goal.started`) — a control request for anything else is a
-        // no-op (no fabricated state transition).
+        // Control plane for what is published straight on the bus: consumes task.cancel /
+        // task.pause / task.approve while a goal cycle runs. The command lane does not
+        // come through here for the reply (the gateway calls the [`ControlHandle`] itself
+        // and publishes the same event for observers, which finds the request already
+        // ended or stopped and changes nothing). A control request for any id but the
+        // running or a waiting one is a no-op: no fabricated state transition, and never
+        // another request's.
         tokio::spawn(async move {
             tracing::info!("goal runner control subscriber active");
             while let Some(ev) = crate::next_event(&mut control_rx).await {
+                let task_id = ev
+                    .payload
+                    .get("task_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let generation = ev.payload.get("generation").and_then(|g| g.as_u64());
                 match ev.kind.as_str() {
                     "task.cancel" => {
-                        let task_id = ev
-                            .payload
-                            .get("task_id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        // One critical section: a request is either still waiting (it
-                        // goes and never starts) or running (it is told to stop); it
-                        // cannot start between the look and the flag.
-                        let found = {
-                            let mut table = requests.lock();
-                            let found = table.cancel(task_id);
-                            if found == Cancel::Running {
-                                abort.store(true, std::sync::atomic::Ordering::SeqCst);
-                            }
-                            found
-                        };
-                        match found {
-                            Cancel::Running => {
-                                tracing::info!(task_id, "human cancelled the running goal");
-                            }
-                            Cancel::Queued { goal, session_id } => {
-                                tracing::info!(task_id, "human cancelled a waiting goal");
-                                // Its end: a `goal.cancelled` without a `goal.started`
-                                // (the text is masked, as in every goal event).
-                                let (goal, _) = friday_goal_execution::mask_secrets(&goal);
-                                let _ = control_bus
-                                    .publish(Event::new(
-                                        "goal.cancelled",
-                                        "planner",
-                                        json!({
-                                            "goal": goal,
-                                            "id": task_id,
-                                            "session_id": session_id,
-                                            "reason": "cancelled_by_human",
-                                            "started": false,
-                                        }),
-                                    ))
-                                    .await;
-                            }
-                            Cancel::Finished(_) | Cancel::Unknown => {
-                                tracing::debug!(
-                                    task_id,
-                                    "task.cancel for an ended or unknown goal — ignored"
-                                );
-                            }
-                        }
+                        control.cancel(task_id, generation).await;
                     }
                     "task.pause" => {
-                        let task_id = ev
-                            .payload
-                            .get("task_id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let table = requests.lock();
-                        if table.is_running(task_id) {
-                            pause.store(true, std::sync::atomic::Ordering::SeqCst);
-                            tracing::info!(task_id, "human paused the running goal");
-                        } else {
-                            tracing::debug!(
-                                task_id,
-                                "task.pause for unknown/not-running goal — ignored"
-                            );
-                        }
+                        control.pause(task_id, generation);
                     }
                     "task.approve" => {
-                        let task_id = ev
-                            .payload
-                            .get("task_id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
                         if task_id.is_empty() {
                             continue;
                         }
-                        let mut exec = executive.lock().await;
-                        match exec.approve_pending(&task_id) {
-                            Ok(()) => {
-                                let _ = control_bus
-                                    .publish(Event::new(
-                                        "goal.approved",
-                                        "planner",
-                                        json!({ "task_id": task_id }),
-                                    ))
-                                    .await;
-                                tracing::info!(task_id, "held episode approved into memory");
+                        // Approving needs the Executive's lock, which a goal cycle holds
+                        // for its whole length: it waits on its own task, for a bounded
+                        // time, so a cancel or pause behind it is never delayed (F02).
+                        let executive = executive.clone();
+                        let bus = control_bus.clone();
+                        let task_id = task_id.to_string();
+                        tokio::spawn(async move {
+                            let Ok(mut exec) =
+                                tokio::time::timeout(APPROVE_WAIT, executive.lock()).await
+                            else {
+                                tracing::warn!(
+                                    task_id,
+                                    "task.approve dropped: the executive stayed busy for {}s",
+                                    APPROVE_WAIT.as_secs()
+                                );
+                                return;
+                            };
+                            match exec.approve_pending(&task_id) {
+                                Ok(()) => {
+                                    drop(exec);
+                                    let _ = bus
+                                        .publish(Event::new(
+                                            "goal.approved",
+                                            "planner",
+                                            json!({ "task_id": task_id }),
+                                        ))
+                                        .await;
+                                    tracing::info!(task_id, "held episode approved into memory");
+                                }
+                                Err(e) => tracing::debug!(
+                                    task_id,
+                                    "task.approve ignored (no held episode under this id): {e}"
+                                ),
                             }
-                            Err(e) => tracing::debug!(
-                                task_id,
-                                "task.approve ignored (no held episode under this id): {e}"
-                            ),
-                        }
+                        });
                     }
                     _ => {}
                 }

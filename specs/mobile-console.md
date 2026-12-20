@@ -88,13 +88,17 @@ table before the sender is told it was accepted: it gets a request id (`goal-<uu
 that it keeps from then on (it is the `id` in `goal.started` and the terminal events,
 and the `task_id` of `task.cancel` / `task.pause`). The table holds 1 running and 4
 waiting asks (`FRIDAY_GOAL_QUEUE` sets the waiting places, 0 to 64). The reply carries
-three new optional fields next to `accepted`:
+four new optional fields next to `accepted`:
 
 ```json
 { "type": "command_result", "id": "<the command's id>", "ok": true,
   "result": { "accepted": true, "request_id": "goal-3f9c...",
-              "admission": "queued", "position": 2 } }
+              "admission": "queued", "position": 2, "generation": 7 } }
 ```
+
+`generation` is a number this daemon run gives each admitted ask and never uses
+twice (K4). `task.cancel` / `task.pause` may send it next to the id, so that a late
+control for one ask can never be taken for another.
 
 - `admission: "running"`: nothing was ahead; it starts next (no `position`).
 - `admission: "queued"`: `position` asks are ahead of it (1 = it runs after the one
@@ -105,10 +109,47 @@ three new optional fields next to `accepted`:
 
 `task.cancel` with a waiting ask's id removes it: it ends as `goal.cancelled`
 (`"started": false`, never a `goal.started`) and never reaches the model. With the
-running ask's id it stops it as before. An id the daemon does not know (never
-admitted, or from before a restart) is ignored. The table is in memory: after a
-restart nothing waiting is replayed, and old ids mean nothing. `plan.goal` is still
-published on the bus for observers, now with `request_id`, `admission` and `position`.
+running ask's id it stops it as before. The table is in memory: after a restart nothing
+waiting is replayed, and old ids mean nothing. `plan.goal` is still published on the
+bus for observers, now with `request_id`, `admission` and `position`.
+
+### `task.cancel` / `task.pause`: by id and generation, answered at once (K4)
+
+Both go in the control queue, and the daemon acts on them right away, in the control
+consumer, by request id (and `generation`, when the sender sends it): it never waits
+for the ordinary queue, the runner, the Executive or a `state.json` write, so the
+answer comes while a goal is held at the model. The `command_result` keeps
+`accepted: true` and `ok: true`, and carries new optional fields, `request_id`, the
+`generation` it was admitted under, and the state in `cancel` (or `pause`):
+
+```json
+{ "type": "command_result", "id": "<the command's id>", "ok": true,
+  "result": { "accepted": true, "request_id": "goal-3f9c...", "generation": 7,
+              "cancel": "acknowledged" } }
+```
+
+| `cancel` | Meaning |
+|---|---|
+| `acknowledged` | It is the running ask and has been told to stop; it ends as `goal.cancelled` at its next boundary. A step already dispatched is not undone, and a step held at the model is stopped by K5, not here. |
+| `prevented` | It was waiting: it is gone, never starts, ends as `goal.cancelled` with `"started": false`. |
+| `finished` | It had already ended; `outcome` says how (`completed`, `failed`, `cancelled`, ...). Nothing was touched. |
+| `unknown` | Not the running or a waiting ask: never admitted, from before a restart, expired, or another generation than the one named. Nothing was touched. |
+
+`pause` answers `acknowledged` (the running ask will stop at its next boundary and end
+as `goal.paused`), `queued` (it has not started: nothing to pause), `finished` (with
+`outcome`) or `unknown`. A cancel or pause never touches a request other than the one it
+names: a late one for an ask that ended is `finished`, never applied to the next ask.
+`cancelled` states beyond these (`terminating`, `dispatched`, `released`) arrive with
+K5 and K6. A screen ask (`context.read`) is cancelled by its command id and answers on
+its own `command_result`, so a `task.cancel` for it reads `unknown` here.
+
+`task.approve` (it approves a held memory episode) is taken on the ordinary queue and
+waits for the Executive on its own task, for at most two minutes, and is dropped after
+that (the episode stays held; send it again). It never delays a cancel or a pause. Its
+reply is `{ "accepted": true }`, as before.
+
+The bus `task.cancel` / `task.pause` event is still published for observers, with
+`generation` when the client sent it.
 
 ## Authentication (Alpha = pairing code)
 

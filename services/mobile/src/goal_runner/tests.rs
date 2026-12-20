@@ -7557,3 +7557,195 @@ async fn a_bus_ask_turned_away_ends_as_a_failed_goal_that_never_started() {
         "it never entered the table"
     );
 }
+
+/// K4 (V3): a cancel names the request it means, by id and generation. One for an id or
+/// a generation that is not the running or waiting request answers `unknown` or
+/// `finished` and touches nothing; a late cancel for ask A, after A has ended and B has
+/// started, can never stop B. The model is held (a barrier, no sleeps), so which request
+/// is running is certain at each step.
+#[tokio::test]
+async fn a_late_cancel_for_one_ask_never_stops_the_next() {
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let (arrived_tx, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+    let model = Arc::new(HeldAnswerer {
+        arrived: arrived_tx,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let handle = GoalRunner::new(bus.clone())
+        .with_answerer(model.clone())
+        .start();
+    let control = handle.control();
+    let ask = |n: u32| {
+        json!({ "goal": format!("What does the Rust error E0308 mean? ({n})"),
+        "session_id": "s" })
+    };
+    for (id, payload) in [("a", ask(1)), ("b", ask(2))] {
+        handle.admit(id.to_string(), payload);
+    }
+    handle.wake("a");
+    handle.wake("b");
+    tokio::time::timeout(SLOW_RUNNER_WAIT, arrived.recv())
+        .await
+        .expect("A reaches its answer step")
+        .unwrap();
+    let gen_a = handle.generation("a").expect("A is admitted");
+    let gen_b = handle.generation("b").expect("B is admitted");
+    assert_ne!(gen_a, gen_b, "every request has its own generation");
+
+    // Not this request: another generation, another id. Nothing changes.
+    let r = control.cancel("a", Some(gen_b)).await;
+    assert_eq!(r["cancel"], "unknown", "{r}");
+    let r = control.cancel("b", Some(gen_a)).await;
+    assert_eq!(r["cancel"], "unknown", "{r}");
+    let r = control.cancel("no-such-ask", None).await;
+    assert_eq!(r["cancel"], "unknown", "{r}");
+    let snap = handle.snapshot();
+    assert_eq!(snap.current.as_ref().unwrap().id, "a");
+    assert_eq!(snap.queue.len(), 1, "B still waits");
+
+    // The right one: A is told to stop, and says so.
+    let r = control.cancel("a", Some(gen_a)).await;
+    assert_eq!(r["cancel"], "acknowledged", "{r}");
+    assert_eq!(r["request_id"], "a");
+    assert_eq!(r["generation"], gen_a);
+    // Let A's held model call go: A ends as cancelled and B starts.
+    model.release.add_permits(1);
+    tokio::time::timeout(SLOW_RUNNER_WAIT, arrived.recv())
+        .await
+        .expect("B reaches its answer step once A has ended")
+        .unwrap();
+    assert_eq!(handle.snapshot().current.unwrap().id, "b");
+
+    // The late cancel for A (and a late pause): A has ended, B is untouched.
+    let r = control.cancel("a", Some(gen_a)).await;
+    assert_eq!(r["cancel"], "finished", "{r}");
+    assert_eq!(r["outcome"], "cancelled");
+    let r = control.cancel("a", None).await;
+    assert_eq!(r["cancel"], "finished", "{r}");
+    let r = control.pause("a", None);
+    assert_eq!(r["pause"], "finished", "{r}");
+
+    // B runs to its own end, never cancelled and never paused.
+    model.release.add_permits(1);
+    let mut b_end = None;
+    let mut a_cancelled = false;
+    while b_end.is_none() {
+        let ev = tokio::time::timeout(SLOW_RUNNER_WAIT, rx.recv())
+            .await
+            .expect("B ends")
+            .expect("bus alive");
+        match (ev.kind.as_str(), ev.payload["id"].as_str()) {
+            ("goal.cancelled", Some("a")) => a_cancelled = true,
+            (
+                k @ ("goal.completed" | "goal.failed" | "goal.cancelled" | "goal.paused"),
+                Some("b"),
+            ) => b_end = Some(k.to_string()),
+            _ => {}
+        }
+    }
+    assert!(a_cancelled, "A ended as cancelled, before B started");
+    assert_eq!(
+        b_end.as_deref(),
+        Some("goal.completed"),
+        "a cancel for A never reaches B"
+    );
+}
+
+/// K4: pause by id. The pause flag the running cycle checks is set only for the named
+/// running ask; one that has not started has nothing to pause; an unknown id or another
+/// generation pauses nothing. (That a set flag stops a cycle at its next boundary is the
+/// S3 test above; the answer step's own check is K5.)
+#[tokio::test]
+async fn pause_by_id_pauses_the_named_running_ask_only() {
+    let bus = EventBus::new();
+    let (arrived_tx, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+    let model = Arc::new(HeldAnswerer {
+        arrived: arrived_tx,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let runner = GoalRunner::new(bus.clone()).with_answerer(model.clone());
+    let paused = runner.pause.clone();
+    let handle = runner.start();
+    let control = handle.control();
+    for id in ["a", "b"] {
+        handle.admit(
+            id.to_string(),
+            json!({ "goal": "What does the Rust error E0308 mean?", "session_id": "s" }),
+        );
+    }
+    handle.wake("a");
+    handle.wake("b");
+    tokio::time::timeout(SLOW_RUNNER_WAIT, arrived.recv())
+        .await
+        .expect("A reaches its answer step")
+        .unwrap();
+    let gen_a = handle.generation("a").unwrap();
+    let is_paused = || paused.load(std::sync::atomic::Ordering::SeqCst);
+
+    assert_eq!(control.pause("b", None)["pause"], "queued");
+    assert_eq!(control.pause("no-such-ask", None)["pause"], "unknown");
+    assert_eq!(control.pause("a", Some(gen_a + 100))["pause"], "unknown");
+    assert!(!is_paused(), "nothing named the running ask yet");
+    let r = control.pause("a", Some(gen_a));
+    assert_eq!(r["pause"], "acknowledged", "{r}");
+    assert_eq!(r["request_id"], "a");
+    assert!(is_paused());
+    model.release.add_permits(2);
+}
+
+/// K4 (F02): a `task.approve` waits for the Executive's lock, which a goal cycle holds
+/// for its whole length. It must not hold up the control lane: with the lock held, a
+/// cancel sent right behind an approve is still acted on at once, on the bus path and
+/// through the control handle. (The lock is held by the test until the end: nothing
+/// here depends on how fast the machine is.)
+#[tokio::test]
+async fn an_approve_waiting_for_the_executive_never_delays_a_cancel() {
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let runner = GoalRunner::new(bus.clone());
+    let executive = runner.executive.clone();
+    let handle = runner.start();
+    let control = handle.control();
+    // A goal cycle holds the Executive: the test holds it too.
+    let held = executive.lock().await;
+    for id in ["a", "b", "c"] {
+        handle.admit(
+            id.to_string(),
+            json!({ "goal": "What does the Rust error E0308 mean?", "session_id": "s" }),
+        );
+        handle.wake(id);
+    }
+
+    // The approve first, then a cancel behind it, on the bus.
+    bus.publish(Event::new(
+        "task.approve",
+        "mobile",
+        json!({ "task_id": "ep-held" }),
+    ))
+    .await
+    .expect("publish");
+    bus.publish(Event::new(
+        "task.cancel",
+        "mobile",
+        json!({ "task_id": "b" }),
+    ))
+    .await
+    .expect("publish");
+    loop {
+        let ev = tokio::time::timeout(SLOW_RUNNER_WAIT, rx.recv())
+            .await
+            .expect("goal.cancelled for B while an approve waits for the Executive")
+            .expect("bus alive");
+        if ev.kind == "goal.cancelled" && ev.payload["id"] == "b" {
+            assert_eq!(ev.payload["started"], false);
+            break;
+        }
+    }
+    // And through the handle (what the command lane does): answered without waiting.
+    let r = tokio::time::timeout(SLOW_RUNNER_WAIT, control.cancel("c", None))
+        .await
+        .expect("the control handle never waits for the Executive");
+    assert_eq!(r["cancel"], "prevented", "{r}");
+    drop(held);
+}
