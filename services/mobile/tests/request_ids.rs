@@ -239,7 +239,15 @@ async fn ten_asks_get_ten_dispositions_a_waiting_one_cancels_and_a_restart_repla
     assert!(out.contains("busy"), "{out}");
 
     // Cancel the second waiting ask by its id: it ends as cancelled and never starts.
-    let (code, out) = ctl(&w, &state_file, &["cancel", "--id", &waiting[1]]);
+    // A global flag before the subcommand changes nothing, and an empty --id is refused
+    // (it never means "the goal in flight").
+    let (code, out) = ctl(&w, &state_file, &["--addr", &listen, "cancel", "--id", ""]);
+    assert_eq!(code, Some(2), "an empty --id is an error: {out}");
+    let (code, out) = ctl(
+        &w,
+        &state_file,
+        &["--addr", &listen, "cancel", "--id", &waiting[1]],
+    );
     assert_eq!(code, Some(0), "{out}");
     let doc = until("the waiting ask to be cancelled", 60, || {
         state(&state_file).filter(|d| d["last_goal"]["id"] == waiting[1].as_str())
