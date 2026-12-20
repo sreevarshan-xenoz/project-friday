@@ -714,6 +714,30 @@ contains "the upgrade after it still works" "$out" '"outcome": "upgraded"'
   && [ ! -e "$U/cache/friday-git-1.0-1-x86_64.pkg.tar.zst" ] \
   && pass "the cache keeps the previous FRIDAY package and the new one, not older ones" || fail "cache after the upgrade: $(ls -1 "$U/cache" | tr '\n' ' ')"
 [ -e "$U/cache/hyprland-0.43-1-x86_64.pkg.tar.zst" ] && pass "packages that aren't FRIDAY's are left in the cache" || fail "a non-FRIDAY cache file was removed"
+# friday upgrade now: a start line, a closing line, and an exit status that says how it went.
+printf '#!/bin/bash\nexec "$@"\n' >"$U/bin/sudo"
+printf '#!/bin/bash\n[ "$1 $2" = "start friday-upgrade.service" ] || exit 0\n[ -n "${FAKE_OUTCOME:-}" ] && jq -n --arg o "$FAKE_OUTCOME" --arg t "$(date -Is)" '"'"'{outcome:$o,message:"m",at:$t,reverted:false,restart_for_kernel:false}'"'"' >"$FRIDAY_UPGRADE_STATE/last.json"\nexit 0\n' >"$U/bin/systemctl"
+chmod +x "$U/bin/sudo" "$U/bin/systemctl"
+now() { FRIDAY_UPGRADE_STATE="$U/state" PATH="$U/bin:$PATH" "$@" bash "$F" upgrade now 2>&1; }
+rm -f "$U/state/last.json"; rc=0; out=$(now env FAKE_OUTCOME=upgraded) || rc=$?
+contains "upgrade now says it started" "$out" "Upgrading (FRIDAY saves"
+contains "and what happens to the shell and the daemon" "$out" "FRIDAY Shell keeps the old version until your next login"
+[ "$rc" -eq 0 ] && pass "upgrade now exits 0 when it upgraded" || fail "upgrade now exited $rc after an upgrade"
+rc=0; out=$(now env FAKE_OUTCOME=current) || rc=$?
+[ "$rc" -eq 0 ] && [[ "$out" != *"Shell keeps the old"* ]] && pass "nothing to upgrade: exit 0 and no shell line" || fail "upgrade now with nothing to do: rc $rc"
+rc=0; now env FAKE_OUTCOME=broken >/dev/null || rc=$?
+[ "$rc" -ne 0 ] && pass "upgrade now exits non-zero when it ended broken" || fail "upgrade now exited 0 after broken"
+rc=0; now env FAKE_OUTCOME=failed >/dev/null || rc=$?
+[ "$rc" -ne 0 ] && pass "and when it failed" || fail "upgrade now exited 0 after failed"
+rc=0; out=$(now env FAKE_OUTCOME=reverted) || rc=$?
+[ "$rc" -eq 0 ] && pass "a reverted run isn't an error exit" || fail "upgrade now exited $rc after reverted"
+# An older last.json doesn't decide this run's exit status.
+printf '{"outcome":"broken","message":"m","at":"2020-01-01T00:00:00+00:00"}\n' >"$U/state/last.json"
+rc=0; now env FAKE_OUTCOME= >/dev/null || rc=$?
+[ "$rc" -eq 0 ] && pass "an old broken outcome doesn't fail a new run" || fail "stale last.json gave exit $rc"
+printf '{"outcome":"failed","message":"m","at":"2020-01-01T00:00:00+00:00"}\n' >"$U/state/last.json"
+contains "doctor warns about a failed upgrade" "$(FRIDAY_UPGRADE_STATE="$U/state" HYPRLAND_INSTANCE_SIGNATURE=test bash "$F" doctor 2>&1 || true)" "the last upgrade didn't go through"
+rm -f "$U/bin/sudo" "$U/bin/systemctl"
 FRIDAY_UPGRADE_STATE="$U/state" bash "$F" upgrade status >"$U/status" 2>&1 || true
 contains "friday upgrade status shows the last run" "$(cat "$U/status")" "Last run"
 
