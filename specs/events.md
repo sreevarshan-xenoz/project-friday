@@ -99,6 +99,21 @@ sending to the AI provider, the `goal.completed` and `goal.failed` event payload
 Absent when no secrets were masked (count is 0). Raw secrets are replaced with
 `[secret masked]` and never leave the machine, appear in logs, or persist in state.json.
 
+### `lag` counters (optional)
+
+When the daemon had to skip events or commands because a receiver fell behind a
+broadcast channel, the root of `state.json` carries an optional `lag` object:
+
+```json
+"lag": { "events": 12, "commands": 340 }
+```
+
+- `events`: bus events the state writer missed (it keeps writing; an active goal's
+  `current.phase` is shown as `unknown` until its next event)
+- `commands`: commands the ingress loop missed before they were handled
+
+Absent while nothing has been lost. Readers must ignore it if they do not know it.
+
 ### `private` mode flag
 
 The root of `state.json` carries a boolean `private` field (`true` | `false`) indicating

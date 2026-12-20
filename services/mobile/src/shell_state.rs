@@ -475,19 +475,32 @@ pub async fn run_state_writer(
             Ok(Ok(ev)) => {
                 let mut st = state.lock().await;
                 *st = apply_event(st.clone(), &ev);
-                write_state(&path, &render(&st));
+                let doc = render(&st);
+                drop(st);
+                write_state(&path, &doc);
             }
             Ok(Err(RecvError::Lagged(n))) => {
                 tracing::warn!("state: the writer fell behind and missed {n} events");
                 let mut st = state.lock().await;
                 st.lag.events += n;
-                if let Some(cur) = st.current.as_mut().filter(|c| c.active) {
+                // A goal still only "accepted" has no id yet: leave it, so its start event
+                // matches it instead of parking a phantom entry.
+                if let Some(cur) = st
+                    .current
+                    .as_mut()
+                    .filter(|c| c.active && c.phase != "accepted")
+                {
                     cur.phase = "unknown".into();
                 }
-                write_state(&path, &render(&st));
+                let doc = render(&st);
+                drop(st);
+                write_state(&path, &doc);
             }
             Ok(Err(RecvError::Closed)) => break,
-            Err(_) => write_state(&path, &render(&*state.lock().await)),
+            Err(_) => {
+                let doc = render(&*state.lock().await);
+                write_state(&path, &doc);
+            }
         }
     }
 }

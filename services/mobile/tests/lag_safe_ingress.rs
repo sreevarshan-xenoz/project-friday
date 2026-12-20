@@ -150,11 +150,10 @@ async fn a_burst_while_a_goal_holds_does_not_end_the_ingress_or_the_writer() {
             .filter(|c| c.lines().any(|l| l.starts_with("answer ")))
     })
     .await;
-    assert_eq!(
-        state(&state_file).unwrap()["current"]["active"],
-        true,
-        "the goal is holding"
-    );
+    until("the held goal to show as active", 20, || {
+        state(&state_file).filter(|d| d["current"]["active"] == true)
+    })
+    .await;
 
     // The burst: far more commands than the 256 slots, sent without waiting.
     for n in 0..1000 {
