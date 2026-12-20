@@ -367,7 +367,7 @@ EOF
   done
   cat >"$W/stub/installer" <<'EOF'
 #!/bin/bash
-echo "INSTALLER-ENV disk=$TARGET_DISK erase=$ERASE_DISK mode=$INSTALL_MODE alongside=$ALONGSIDE_DISK size=$FRIDAY_SIZE_MB bootdefault=$BOOT_DEFAULT bitlocker_ack=$BITLOCKER_ACK host=$FRIDAY_HOSTNAME user=$USERNAME pw=$PASSWORD tz=$TIMEZONE kb=$KEYBOARD ai=[$FRIDAY_AI_PROVIDERS] keys=[$(cut -d= -f1 <<<"$FRIDAY_AI_KEYS" | xargs)] local=[$FRIDAY_LOCAL_ENGINE:$FRIDAY_LOCAL_MODEL:$FRIDAY_LOCAL_BUDGET_MB] free_train=$FRIDAY_FREE_TRAIN wallpaper=$FRIDAY_WALLPAPER_ENGINE autologin=$AUTOLOGIN encrypt=$ENCRYPT interactive=$FRIDAY_INTERACTIVE session=$SESSION style=$SHELL_STYLE pet=$SHELL_PET desktop=$FEAT_DESKTOP tasks=$FEAT_TASKS appname=$FEAT_APPNAME screentext=$FEAT_SCREENTEXT browsers=[$BROWSERS] default_browser=$DEFAULT_BROWSER editors=[$EDITORS] agents=[$AGENTS] files=$FILE_MANAGER term=$TERMINAL_APP video=$VIDEO_PLAYER pdf=$PDF_VIEWER more=[$MORE_APPS] riff=[$RIFF_APPS] git=[$GIT_NAME|$GIT_EMAIL|$GITHUB_USER] ghbackup=$GITHUB_BACKUP a11y=[$A11Y_TEXT_SIZE|$A11Y_CONTRAST|$A11Y_MOTION|$A11Y_TRANSPARENCY|$A11Y_READER]"
+echo "INSTALLER-ENV disk=$TARGET_DISK erase=$ERASE_DISK mode=$INSTALL_MODE alongside=$ALONGSIDE_DISK size=$FRIDAY_SIZE_MB bootdefault=$BOOT_DEFAULT bitlocker_ack=$BITLOCKER_ACK host=$FRIDAY_HOSTNAME user=$USERNAME pw=$PASSWORD tz=$TIMEZONE kb=$KEYBOARD ai=[$FRIDAY_AI_PROVIDERS] keys=[$(cut -d= -f1 <<<"$FRIDAY_AI_KEYS" | xargs)] local=[$FRIDAY_LOCAL_ENGINE:$FRIDAY_LOCAL_MODEL:$FRIDAY_LOCAL_BUDGET_MB] free_train=$FRIDAY_FREE_TRAIN wallpaper=$FRIDAY_WALLPAPER_ENGINE autologin=$AUTOLOGIN encrypt=$ENCRYPT interactive=$FRIDAY_INTERACTIVE session=$SESSION style=$SHELL_STYLE pet=$SHELL_PET desktop=$FEAT_DESKTOP tasks=$FEAT_TASKS appname=$FEAT_APPNAME screentext=$FEAT_SCREENTEXT upgrade=$FEAT_UPGRADE browsers=[$BROWSERS] default_browser=$DEFAULT_BROWSER editors=[$EDITORS] agents=[$AGENTS] files=$FILE_MANAGER term=$TERMINAL_APP video=$VIDEO_PLAYER pdf=$PDF_VIEWER more=[$MORE_APPS] riff=[$RIFF_APPS] git=[$GIT_NAME|$GIT_EMAIL|$GITHUB_USER] ghbackup=$GITHUB_BACKUP a11y=[$A11Y_TEXT_SIZE|$A11Y_CONTRAST|$A11Y_MOTION|$A11Y_TRANSPARENCY|$A11Y_READER]"
 EOF
   # friday-git is on the live ISO: the real CLI, on a fake 16 GB machine with no GPU.
   mkdir -p "$W/hw/proc"
@@ -602,6 +602,22 @@ EOF
   contains "install continues past the package step" "$out" "Step 5 of 6"
   contains "failure screen shows the log tail" "$out" "Installation stopped"
 else skip "progress screens (needs gum + python3)"; fi
+
+echo "installer: automatic upgrades"
+AU="$WORK/auto-upgrade"; rm -rf "$AU"; mkdir -p "$AU"
+auto_upgrade() { # auto_upgrade [FEAT_UPGRADE=...]: what the installer's chroot is asked to enable
+  {
+    echo 'arch-chroot() { echo "chroot $*" >>"$AU_LOG"; }'
+    awk '/^# The daily safe upgrade \(friday-upgrade/,/^# \(end of the daily upgrade\)/' "$ROOT/installer"
+  } >"$AU/run.sh"
+  : >"$AU/log"; env AU_LOG="$AU/log" "$@" bash "$AU/run.sh"; cat "$AU/log"
+}
+contains "a default install turns the daily upgrade on" "$(auto_upgrade)" "chroot /mnt systemctl enable friday-upgrade.timer"
+contains "FEAT_UPGRADE=true does too" "$(auto_upgrade FEAT_UPGRADE=true)" "systemctl enable friday-upgrade.timer"
+[[ -z "$(auto_upgrade FEAT_UPGRADE=false)" ]] && pass "declining it in setup leaves the timer off" || fail "FEAT_UPGRADE=false still enabled the timer"
+[[ "$(bash -c "source '$ROOT/friday-tui.sh'; echo \$FEAT_UPGRADE")" == true ]] && pass "an unattended install defaults to automatic upgrades" || fail "FEAT_UPGRADE default"
+contains "the review line names it" "$(env FEAT_UPGRADE=true bash -c "source '$ROOT/friday-tui.sh'; sed -n '/^friday_features_label() {/,/^}/p' '$ROOT/configurator' >\"$AU/label.sh\"; source \"$AU/label.sh\"; FEAT_DESKTOP=false FEAT_TASKS=false FEAT_APPNAME=false FEAT_SCREENTEXT=false FEAT_PHONE=false; friday_features_label")" "automatic upgrades"
+[[ "$(env FEAT_UPGRADE=false bash -c "source '$ROOT/friday-tui.sh'; source \"$AU/label.sh\"; FEAT_DESKTOP=false FEAT_TASKS=false FEAT_APPNAME=false FEAT_SCREENTEXT=false FEAT_PHONE=false; friday_features_label")" == "nothing (questions only)" ]] && pass "and leaves it off the line when declined" || fail "label with upgrades off"
 
 echo "installer: rollback copy of the FRIDAY packages"
 RC="$WORK/rollback-copy"; rm -rf "$RC"; mkdir -p "$RC/repo" "$RC/mnt"

@@ -90,6 +90,11 @@ STEPS = [
     (4, "x"),  # features: desktop control off
     (1, DOWN * 3),
     (1, "x"),  # window text off (on by default)
+    *(
+        [(1, DOWN * 2), (1, "x")]  # automatic upgrades off (on by default)
+        if MULTI
+        else []
+    ),
     (1, ENTER),
     *(
         [
@@ -285,6 +290,7 @@ if MULTI:
         }
     )
 else:
+    checks["the review says upgrades are automatic by default"] = "automatic upgrades" in text
     checks["accessibility is skipped by default"] = (
         "Access      unchanged" in text and "a11y=[1|false|false|false|false]" in text
     )
@@ -380,6 +386,7 @@ for key, want in (
         ("tasks", "true"),
         ("appname", "true"),
         ("screentext", "false"),
+        ("upgrade", "false" if MULTI else "true"),  # on by default; one run turns it off
     ]
 ):
     checks[f"spec {key}={want}"] = f"{key}={want}" in env

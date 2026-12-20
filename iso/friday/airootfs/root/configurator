@@ -489,16 +489,18 @@ step_features() {
   local c="Tell the AI which app a selected text came from"
   local d="Send a window's text instead of a screenshot when the app offers it (faster; it can include text scrolled out of view)"
   local e="Offer to pair my Android phone at first login (FRIDAY Mobile; it stays off until I pair)"
+  local g="Keep FRIDAY and the system up to date automatically (daily, on mains power; undone if FRIDAY breaks)"
   local picks
-  picks=$(printf '%s\n' "$a" "$b" "$c" "$d" "$e" \
-    | gum choose --no-limit --cursor="$FRIDAY_CURSOR" --height=7 \
-        --selected="$a,$b,$c,$d,$e") || return 0
-  FEAT_DESKTOP=false FEAT_TASKS=false FEAT_APPNAME=false FEAT_SCREENTEXT=false FEAT_PHONE=false
+  picks=$(printf '%s\n' "$a" "$b" "$c" "$d" "$e" "$g" \
+    | gum choose --no-limit --cursor="$FRIDAY_CURSOR" --height=8 \
+        --selected="$a,$b,$c,$d,$e,$g") || return 0
+  FEAT_DESKTOP=false FEAT_TASKS=false FEAT_APPNAME=false FEAT_SCREENTEXT=false FEAT_PHONE=false FEAT_UPGRADE=false
   [[ $picks == *"$a"* ]] && FEAT_DESKTOP=true
   [[ $picks == *"$b"* ]] && FEAT_TASKS=true
   [[ $picks == *"$c"* ]] && FEAT_APPNAME=true
   [[ $picks == *"window's text"* ]] && FEAT_SCREENTEXT=true
   [[ $picks == *"pair my Android phone"* ]] && FEAT_PHONE=true
+  [[ $picks == *"up to date automatically"* ]] && FEAT_UPGRADE=true
   friday_ok "$(friday_features_label)"
 }
 
@@ -532,6 +534,7 @@ friday_features_label() {
   [[ $FEAT_APPNAME == true ]] && on+=("app name")
   [[ $FEAT_SCREENTEXT == true ]] && on+=("window text")
   [[ $FEAT_PHONE == true ]] && on+=("phone pairing")
+  [[ $FEAT_UPGRADE == true ]] && on+=("automatic upgrades")
   if ((${#on[@]} == 0)); then echo "nothing (questions only)"; return; fi
   local out="${on[0]}" item
   for item in "${on[@]:1}"; do out+=", $item"; done
@@ -1101,7 +1104,7 @@ friday_banner
 friday_say "Thanks, $USERNAME. I'll take it from here."
 sleep 1
 FRIDAY_HOSTNAME="$HOSTNAME"
-export INSTALL_MODE FRIDAY_SIZE_MB BOOT_DEFAULT BITLOCKER_ACK TARGET_DISK KEYBOARD HOSTNAME FRIDAY_HOSTNAME USERNAME PASSWORD TIMEZONE THEME SHELL_STYLE SHELL_PET SESSION SDDM_THEME FRIDAY_WALLPAPER_ENGINE FRIDAY_AI_PROVIDERS FRIDAY_AI_KEYS FRIDAY_LOCAL_ENGINE FRIDAY_LOCAL_BUDGET_MB FRIDAY_LOCAL_MODEL FRIDAY_FREE_TRAIN AUTOLOGIN ENCRYPT FEAT_DESKTOP FEAT_TASKS FEAT_APPNAME FEAT_SCREENTEXT FEAT_PHONE BROWSERS DEFAULT_BROWSER EDITORS AGENTS FILE_MANAGER TERMINAL_APP VIDEO_PLAYER IMAGE_VIEWER PDF_VIEWER MORE_APPS RIFF_APPS GIT_NAME GIT_EMAIL GITHUB_USER GITHUB_BACKUP A11Y_TEXT_SIZE A11Y_CONTRAST A11Y_MOTION A11Y_TRANSPARENCY A11Y_READER
+export INSTALL_MODE FRIDAY_SIZE_MB BOOT_DEFAULT BITLOCKER_ACK TARGET_DISK KEYBOARD HOSTNAME FRIDAY_HOSTNAME USERNAME PASSWORD TIMEZONE THEME SHELL_STYLE SHELL_PET SESSION SDDM_THEME FRIDAY_WALLPAPER_ENGINE FRIDAY_AI_PROVIDERS FRIDAY_AI_KEYS FRIDAY_LOCAL_ENGINE FRIDAY_LOCAL_BUDGET_MB FRIDAY_LOCAL_MODEL FRIDAY_FREE_TRAIN AUTOLOGIN ENCRYPT FEAT_DESKTOP FEAT_TASKS FEAT_APPNAME FEAT_SCREENTEXT FEAT_PHONE FEAT_UPGRADE BROWSERS DEFAULT_BROWSER EDITORS AGENTS FILE_MANAGER TERMINAL_APP VIDEO_PLAYER IMAGE_VIEWER PDF_VIEWER MORE_APPS RIFF_APPS GIT_NAME GIT_EMAIL GITHUB_USER GITHUB_BACKUP A11Y_TEXT_SIZE A11Y_CONTRAST A11Y_MOTION A11Y_TRANSPARENCY A11Y_READER
 # The person confirmed erasing this disk (or adding FRIDAY next to what's on
 # it) on the review screen.
 if [[ "$INSTALL_MODE" == alongside ]]; then

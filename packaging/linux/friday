@@ -4874,7 +4874,7 @@ friday_meeting() {
 # FRIDAY included (friday-upgrade, as root): only on mains power and online,
 # the package list and your FRIDAY settings saved first, nothing running
 # restarted, and the previous versions put back if FRIDAY or the desktop
-# doesn't start afterwards. Off until `friday upgrade auto on` (daily).
+# doesn't start afterwards. Daily when on: on by default on a FRIDAY OS install (the setup's FEATURES step), otherwise `friday upgrade auto on`.
 friday_upgrade() {
   local last="${FRIDAY_UPGRADE_STATE:-/var/lib/friday/upgrade}/last.json"
   case "${1:-status}" in

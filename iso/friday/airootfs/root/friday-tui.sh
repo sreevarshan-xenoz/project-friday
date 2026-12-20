@@ -252,6 +252,7 @@ FEAT_TASKS="${FEAT_TASKS:-true}"           # standing tasks ("every morning at 8
 FEAT_APPNAME="${FEAT_APPNAME:-true}"       # name the app a selection came from
 FEAT_SCREENTEXT="${FEAT_SCREENTEXT:-true}"  # send a window's text, not a screenshot
 FEAT_PHONE="${FEAT_PHONE:-true}"            # offer to pair a phone (FRIDAY Mobile) at first login
+FEAT_UPGRADE="${FEAT_UPGRADE:-true}"        # friday-upgrade.timer: the daily safe upgrade (friday upgrade auto on|off later)
 
 # Accessibility (setup's ACCESSIBILITY step); the defaults change nothing.
 A11Y_TEXT_SIZE="${A11Y_TEXT_SIZE:-1}"            # shell.json textSize, 1 to 4

@@ -607,6 +607,13 @@ ln -sf /usr/lib/systemd/system/sddm.service /mnt/etc/systemd/system/display-mana
 arch-chroot /mnt systemctl enable NetworkManager 2>/dev/null || true
 arch-chroot /mnt systemctl enable sddm 2>/dev/null || true
 arch-chroot /mnt systemctl enable bluetooth 2>/dev/null || true
+# The daily safe upgrade (friday-upgrade: snapshot, backups, and the previous
+# versions put back if FRIDAY breaks): on unless turned off in the FEATURES
+# step; `friday upgrade auto off` does the same later.
+if [[ "${FEAT_UPGRADE:-true}" == true ]]; then
+  arch-chroot /mnt systemctl enable friday-upgrade.timer 2>/dev/null || echo "couldn't turn on the daily upgrade: run friday upgrade auto on" >&2
+fi
+# (end of the daily upgrade)
 
 # FRIDAY systemd user daemon
 # (enabled for every user, like `systemctl --global enable`)
