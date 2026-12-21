@@ -9399,3 +9399,68 @@ async fn a_refusal_behind_a_wrapper_that_does_not_check_also_gives_the_yes_back(
     assert!(!tool.execute(&action, &ctx).await.success);
     assert!(rig.approvals.holds_unused("a"), "given back");
 }
+
+/// Instant by Design (rule 2) and "degrade, never freeze" (friday-live.md 19.2): a goal that
+/// recalls from, and then ends against, a 50,000-episode journal never holds an async worker.
+/// The runtime here has ONE thread, so any scan done on it (the recall, or the learning pass at
+/// the goal's end) shows as a gap in a task that ticks every 10 ms. Before the fix a goal end
+/// stalled it for over a second; the bound is generous so a slow runner stays green.
+#[tokio::test]
+async fn a_goal_over_a_50k_journal_never_stalls_the_runtime() {
+    use friday_goal_execution::{EpisodeOutcome, Goal, ToolResult};
+    let path = std::env::temp_dir().join(format!("friday-mobile-50k-{}", uuid::Uuid::new_v4()));
+    let mut template =
+        CognitiveEpisode::begin(Goal::new("My main project is module@N@ of crate@N@"))
+            .with_execution_result(ToolResult::success("completed"))
+            .finish(EpisodeOutcome::Success);
+    template.id = "cog_ep_seed-@N@".into();
+    let template = serde_json::to_string(&template).unwrap();
+    let mut jsonl = String::with_capacity(template.len() * 50_000);
+    for i in 0..50_000 {
+        jsonl.push_str(&template.replace("@N@", &i.to_string()));
+        jsonl.push('\n');
+    }
+    std::fs::write(&path, jsonl).unwrap();
+    let journal = MemoryJournal::open(&path).expect("open journal");
+    assert_eq!(journal.len(), 50_000);
+
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    GoalRunner::with_memory(bus.clone(), journal.clone()).start();
+
+    let worst_gap = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let ticker = {
+        let worst_gap = worst_gap.clone();
+        tokio::spawn(async move {
+            let mut last = std::time::Instant::now();
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                let gap = last.elapsed().as_millis() as u64;
+                worst_gap.fetch_max(gap, std::sync::atomic::Ordering::Relaxed);
+                last = std::time::Instant::now();
+            }
+        })
+    };
+    for n in 1..=2 {
+        let (_, done) = drive_goal(
+            &bus,
+            &mut rx,
+            json!({ "goal": format!("What was that project I told you about? (ask {n})") }),
+        )
+        .await;
+        let text = done["result"]["text"].as_str().unwrap_or_default();
+        assert!(
+            text.contains("recalled"),
+            "ask {n} recalled from the journal: {done}"
+        );
+    }
+    // The ticker's overdue timer is seen on the runtime's next turn: give it one.
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    ticker.abort();
+    let worst = worst_gap.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        worst < 400,
+        "a task ticking every 10 ms saw a {worst} ms gap while a goal recalled from and ended against 50,000 episodes"
+    );
+    let _ = std::fs::remove_file(&path);
+}

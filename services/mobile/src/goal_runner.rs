@@ -1948,10 +1948,13 @@ impl Tool for MemoryRecallTool {
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
         // The question only: the context that came with it (the memory file,
         // the conversation) would find itself.
-        let hits = self.journal.recall(
-            friday_goal_execution::planning::goal_segment(&action.instruction),
-            MEMORY_RECALL_LIMIT,
-        );
+        // A scan of the whole journal (50,000 episodes is about a second in a debug
+        // build) runs on the blocking pool, so no async worker waits on it.
+        let journal = self.journal.clone();
+        let query = friday_goal_execution::planning::goal_segment(&action.instruction).to_string();
+        let hits = tokio::task::spawn_blocking(move || journal.recall(&query, MEMORY_RECALL_LIMIT))
+            .await
+            .unwrap_or_default();
         if hits.is_empty() {
             return ToolResult::success("no memory matches yet");
         }
@@ -5145,7 +5148,12 @@ impl GoalRunner {
         ) = {
             let exec = self.executive.lock().await;
             let hits: Vec<CognitiveEpisode> = match &self.journal {
-                Some(journal) => journal.recall(&goal, MEMORY_RECALL_LIMIT),
+                Some(journal) => {
+                    let (journal, query) = (journal.clone(), goal.clone());
+                    tokio::task::spawn_blocking(move || journal.recall(&query, MEMORY_RECALL_LIMIT))
+                        .await
+                        .unwrap_or_default()
+                }
                 None => exec
                     .episode_store()
                     .recall(&goal, MEMORY_RECALL_LIMIT)
