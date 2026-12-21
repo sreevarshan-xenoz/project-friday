@@ -12,7 +12,7 @@ idle.cpu_percent: 0.07
 idle.wakeups_per_s: 0.0
 idle.memory_mb: 66
 idle.exit: 0
-zero_poll.short_timers: 27
+zero_poll.short_timers: 26
 zero_poll.exit: 0
 timings.first_word_p50_ms: 0
 timings.first_word_p95_ms: 100
@@ -31,5 +31,12 @@ cancel_after_hold_answer.ack_ms: 9
 cancel_after_hold_answer.cancel_exit: 0
 cancel_after_hold_answer.goal_ended_ms: 16
 cancel_after_hold_answer.last_outcome: cancelled
-cancel_by_id: not available yet
-cancel_while_queued: not available yet
+cancel_while_queued.ack_ms: 12
+cancel_while_queued.cancel_exit: 0
+cancel_while_queued.goal_ended_ms: 19
+cancel_while_queued.last_outcome: cancelled
+cancel_while_queued.model_calls_answer: 1
+cancel_by_id.ack_ms: 12
+cancel_by_id.cancel_exit: 0
+cancel_by_id.goal_ended_ms: 17
+cancel_by_id.last_outcome: cancelled

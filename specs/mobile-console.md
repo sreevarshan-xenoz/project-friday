@@ -130,7 +130,8 @@ answer comes while a goal is held at the model. The `command_result` keeps
 
 | `cancel` | Meaning |
 |---|---|
-| `acknowledged` | It is the running ask and has been told to stop (K5: its watch is set, so a step held at the investigation, a desktop step or the answer ends at once, not at the next boundary); it ends as `goal.cancelled`. A step already dispatched is not undone. |
+| `acknowledged` | It is the running ask and has been told to stop (K5: its watch is set, so a step held at the investigation, a desktop step or the answer ends at once, not at the next boundary); it ends as `goal.cancelled`. Nothing had been sent: the final dispatch check (K6) now refuses every step after this, so the end is `prevented`. |
+| `dispatched` | As `acknowledged`, and a step of it had already passed the final dispatch check (K6): the action reached the OS or app (`"dispatched": true`). Cancel is not undo; nothing says it was reversed. |
 | `terminating` | As `acknowledged`, and an action already sent to the desktop adapter is still running and cannot be stopped from here (`"terminating": true`, `"dispatched": true`). The desktop stays held until it returns; the next ask's first desktop step waits for that, up to 5 s, and is refused with "the last action hasn't finished; I didn't act" when it does not come. Cancel is not undo. |
 | `prevented` | It was waiting: it is gone, never starts, ends as `goal.cancelled` with `"started": false`. |
 | `finished` | It had already ended; `outcome` says how (`completed`, `failed`, `cancelled`, ...). Nothing was touched. |
@@ -141,7 +142,7 @@ as `goal.paused`), `queued` (it has not started: nothing to pause), `finished` (
 `outcome`) or `unknown`. A cancel or pause never touches a request other than the one it
 names: a late one for an ask that ended is `finished`, never applied to the next ask.
 What became of a cancelled ask's work is in `state.json` `last_goal.cancel` (see
-`events.md`); the final dispatch check that makes `prevented` certain is K6. A screen ask (`context.read`) is cancelled by its command id and answers on
+`events.md`, including the final dispatch check that makes `prevented` exact). A screen ask (`context.read`) is cancelled by its command id and answers on
 its own `command_result`, so a `task.cancel` for it reads `unknown` here.
 
 `task.approve` (it approves a held memory episode) is taken on the ordinary queue and
