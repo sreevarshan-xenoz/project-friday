@@ -456,3 +456,127 @@ For each failure: what you did, what happened, what you expected. Plus:
 5. Never send a log, a screenshot, a file name, an email address, a network
    name, a hostname, a user name or any audio. If a line you must report has
    one in it, write "[removed]".
+6. The results files of section E (one for the measurements, one for
+   LiveBench, per laptop). They hold numbers, state names and role names only.
+
+## E. Measurements for the Live roadmap (H1)
+
+The Live roadmap (`docs/roadmap/friday-live.md`) closes its hardware gate (G8)
+with two tables filled on one Linux and one Windows laptop: the targets of
+section 20 and the wake-standby states of section 21. Two script pairs in
+`tests/hardware/` take the numbers; you only start them and paste back what
+they wrote. They measure a FRIDAY that is already running; they never start,
+stop or restart it, never record audio or the screen, and write numbers, state
+names and role names (daemon, wake-listener, recorder, ...) only.
+
+Safety rules for the whole section:
+
+- No audio is recorded or kept, by the scripts or by you. Never use a real
+  person's voice for a clip: clips are made with FRIDAY's own shipped
+  voice, or you speak yourself.
+- Hands-free ("Hey Friday") stays off outside these tests: turn it off when
+  you finish (`friday wake off`; Windows: Settings, Voice).
+- Do not run `friday panic` while a script samples; it stops what is measured.
+- The standby budget (gate G10) is your decision, made from these numbers. A
+  script never decides one and never calls a number good or bad except against
+  a target the roadmap already states.
+
+### E1. Prerequisites
+
+- The newest release build, never a debug build (debug numbers are not valid):
+  Linux `friday-git` or the ISO; Windows the MSI (B1). `friday doctor` /
+  `friday-ctl check` clean first.
+- The scripts: unpack "Source code" of the same release on the laptop (zip or
+  `git clone --branch <tag> --depth 1`). Nothing is built or installed.
+- Linux needs `bash`, `jq` and, for the microphone line, `pactl`
+  (pipewire-pulse). Windows needs PowerShell 7 (`pwsh`) or Windows PowerShell
+  5.1; if scripts are blocked, start with
+  `powershell -ExecutionPolicy Bypass -File <script>`.
+- Plugged in or on battery, say which: energy is read only when the battery is
+  discharging the whole time. A quiet room, and a second room condition for
+  the talk/TV runs (a TV or a talk recording at normal volume; your choice).
+- Check the scripts themselves first (about 10 seconds): Linux
+  `bash tests/hardware/measure.sh --selftest` and
+  `bash tests/hardware/livebench.sh --selftest`; Windows
+  `pwsh tests/hardware/measure.ps1 -SelfTest` and
+  `pwsh tests/hardware/livebench.ps1 -SelfTest`.
+
+### E2. Wake standby, the 8 states (section 21)
+
+One run is one state: `bash tests/hardware/measure.sh <state> --secs N
+--room <quiet|talk-tv> --out <file>` (Windows: `pwsh
+tests/hardware/measure.ps1 <state> -Secs N -Room <room> -Out <file>`). Use the
+same `--out` file for every run of a laptop; each run adds one JSON line and
+prints a table row. Put FRIDAY into the state first, then start the script.
+Each line says `preconditions: met` or names what was missing or unexpected
+(for example no wake-listener process): the numbers are still kept, so write
+the mismatch down and decide whether to redo the run.
+
+| # | State name | Put FRIDAY in this state | Run (Linux) |
+|---|---|---|---|
+| 1 | `idle-wake-off` | `friday wake off`, `friday voice wake off`; nothing speaking | `--secs 300`, quiet |
+| 2 | `detector-alone` | pre-filter set up (`friday voice wake setup sherpa`, once), `friday voice wake on`, `friday wake on`; nobody speaks | `--secs 300`, quiet |
+| 3 | `prefilter` | as 2, with the talk/TV on in the room | `--secs 300`, talk-tv |
+| 4 | `complete-standby` | the full "Hey Friday" standby as you would leave it | `--secs 300`, quiet and talk-tv |
+| 5 | `active-listening` | start the script, wait 5 s, say "Hey Friday", then stay silent | `--secs 30` |
+| 6 | `speech-recognition` | start the script, then speak a 10-second question to FRIDAY (voice ask) | `--secs 30` |
+| 7 | `conversation` | start the script, say "Hey Friday, keep listening", hold 3 short exchanges, then "stop listening" | `--secs 60` |
+| 8 | `recovery-60s`, `recovery-5min` | right after 7 has finished speaking: start `recovery-60s` at once (it waits 60 s, then samples 60 s), then `recovery-5min --delay 180` (Windows `-Delay 180`: 2 minutes have passed, so it samples from the 5-minute mark) | defaults |
+
+Today's code has one detector, the pre-filter (Linux only, it is not on Windows
+yet), so states 2 and 3 are that detector in a quiet and a talky room; on
+Windows they report `unsupported: feature not present`, which is a result.
+When a separate detector or pre-filter ships, the same state names are rerun
+without any script change. States 1 to 4 are run in a quiet room and in the
+talk/TV room (use `--room`).
+
+What a line holds: CPU of the whole FRIDAY process tree (average and the worst
+second), wakeups per second (Linux: context switches of the tree; voluntary
+ones too, for comparing with the idle budget), memory (Linux RSS and PSS;
+Windows working set and private memory; the daemon process alone is
+recorded separately, because the idle budget is its), who held the microphone (FRIDAY
+or another app, how many other clients), battery discharge in mWh and watts,
+and CPU package power (RAPL, Linux, when the file is readable; usually `n/a`).
+`n/a` and `unknown` mean the machine would not say, never an error.
+
+Not measured by these scripts, by hand when the detector exists: wake latency,
+false activations (one hour of talk/TV with standby on: count how often it
+woke), missed wakes (N clips said by FRIDAY's own voice at two distances; write
+N and the limits down: a generated voice, synthetic noise, one room).
+
+Unverified on Windows (the Windows files were checked for syntax and run only
+against a stand-in process, never on a real machine): wakeups (a thread
+context-switch counter; `unsupported` when it cannot be read), the microphone
+record (the privacy registry key), battery (WMI `BatteryStatus`), and "pss"
+being private memory. Say in your notes which of these came out `unsupported`
+or `unknown`.
+
+### E3. LiveBench targets (section 20)
+
+`bash tests/hardware/livebench.sh --run-asks` (Windows `pwsh
+tests/hardware/livebench.ps1 -RunAsks`), FRIDAY idle, no goal running, a real
+AI provider reachable. It sends real typed asks: 3 it lets finish and 20 it
+cancels at once (the same fixed question, a new conversation each, so they
+appear in your history). It cancels only its own asks, each by the id the
+daemon gave it, and it refuses to start (and stops) when any other goal is
+running or waiting, so it never touches a goal of yours. It then prints and writes one row per target of the section-20 table:
+`PASS`, `MISS`, `RECORDED` (a number whose target is just "the B0 baseline")
+or `UNMEASURED: owner step` with the exact manual step. Without `--run-asks`
+it only reads `friday-ctl timings` and measures idle. Do the owner steps (the
+screen-recorded ones need a 60 fps recording or a phone in slow motion) and
+write each result next to its row.
+
+### E4. What to send back, and where the numbers go
+
+- Per laptop: the measurement file and the LiveBench file. They hold numbers,
+  state names, role names, the room label you typed and the FRIDAY version.
+  Open them and read every line before sending; if a line holds anything else,
+  write "[removed]" over it. No audio, screenshot, log or `state.json`.
+- Numbers go into the two tables of `docs/roadmap/friday-live.md`: the targets
+  table (section 20, one column per laptop) and the states of section 21.
+- A miss is written down with its number, never dropped. A missed speed target
+  is documented and does not block; a missed safety target (wrong or
+  unauthorised action, duplicate dispatch, lost ask, cloud request after
+  private on, panic) blocks its feature.
+- The standby budget is yours: after the 8 states are in, you write the budget
+  (or "no budget yet": hands-free stays off). Nothing activates on its own.
