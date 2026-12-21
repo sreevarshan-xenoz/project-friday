@@ -59,6 +59,10 @@ jobs:
           target/debug/friday-ctl say --setup tinyvoca
           FRIDAY_TINYVOCA_DATA="$FRIDAY_VOICE_DIR/model" FRIDAY_TINYVOCA_RUNTIME="$FRIDAY_VOICE_DIR/lib/libonnxruntime.so" \
             cargo test -p friday-mobile --lib tinyvoca
+      - name: Hardware measurement scripts (self-test against a stand-in process; tests/hardware)
+        run: |
+          bash tests/hardware/measure.sh --selftest
+          bash tests/hardware/livebench.sh --selftest
       - name: End-to-end ask (real daemon, fake model, no network)
         run: |
           cargo build -p friday-mobile --bin friday-linux-daemon --bin friday-ctl
@@ -430,6 +434,13 @@ jobs:
       - name: Idle budget on the installed daemon (CPU and memory at rest)
         timeout-minutes: 10
         run: pwsh tests/e2e/idle.ps1
+      - name: Hardware measurement scripts (self-test against a stand-in process; tests/hardware)
+        timeout-minutes: 5
+        run: |
+          pwsh tests/hardware/measure.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh tests/hardware/livebench.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Uninstall silently
         run: |
           $p = Start-Process msiexec -ArgumentList '/x', '${{ steps.build.outputs.msi }}', '/qn', '/l*v', "$env:RUNNER_TEMP\uninstall.log" -Wait -PassThru
