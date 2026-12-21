@@ -547,12 +547,7 @@ internal sealed partial class SettingsWindow : FluentWindow
             "Private mode",
             "Nothing leaves this PC to a hosted AI model, and no window title is told to any model. Needs a local model to answer (Local AI). Turning it on or off restarts FRIDAY.",
             PrivateMode.On(_install.Paths),
-            on =>
-            {
-                ChangeEnv(env => AppSettings.WithPrivate(env, on));
-                // After the file is written: friday-ctl reads it as it starts.
-                Ctl.KeepRiffLocal(_install, on);
-            });
+            on => _ = TurnPrivateAsync(on));
         yield return Switch(
             "Stop everything (panic)",
             "Stops what FRIDAY does on its own: the goal in flight, agents, standing tasks, voice and reflexes, until you turn it off. The same switch is in the tray menu.",
@@ -2269,6 +2264,36 @@ internal sealed partial class SettingsWindow : FluentWindow
     /// <summary>Rewrites friday.env with <paramref name="change"/>; the daemon
     /// restarts to read it unless the setting is only the tray's
     /// (<paramref name="restart"/> false).</summary>
+    /// <summary>
+    /// The Private mode switch, through the same steps as the tray menu (the marker, then the ask in
+    /// flight is cancelled, then the restart), with the same guard against a second toggle.
+    /// </summary>
+    private async Task TurnPrivateAsync(bool on)
+    {
+        try
+        {
+            var turn = await PrivateMode.TurnAsync(
+                _install.Paths.EnvFile,
+                on,
+                async () => await Ctl.RunAsync(_install, PrivateMode.CancelInFlightArgs(true)!, TimeSpan.FromSeconds(3)),
+                _do.RestartDaemon);
+            if (turn.State is PrivateTurnState.Ignored or PrivateTurnState.NotWritten)
+            {
+                // The switch must show what the file says.
+                Show("Privacy");
+                if (turn.State == PrivateTurnState.NotWritten)
+                    Said(turn.Message(on));
+                return;
+            }
+            Ctl.KeepRiffLocal(_install, on);
+            Said(turn.Message(on));
+        }
+        catch (Exception e)
+        {
+            Said($"Private mode: {e.Message}");
+        }
+    }
+
     private void ChangeEnv(Func<string, string> change, bool restart = true)
     {
         var path = _install.Paths.EnvFile;

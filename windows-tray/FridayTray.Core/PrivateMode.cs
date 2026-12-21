@@ -20,21 +20,61 @@ public static class PrivateMode
     /// <summary>What the toggle asks of <c>friday-ctl</c> right after the marker: the ask in flight stops. Null when turning it off.</summary>
     public static string[]? CancelInFlightArgs(bool turningOn) => turningOn ? ["cancel"] : null;
 
+    private static int _turning;
+
     /// <summary>
     /// The toggle's steps, in their order (K10): the marker in <c>friday.env</c> first (one atomic
     /// write), so the daemon, which reads it live, refuses new cloud, web and screen requests from
     /// now on; then the ask in flight is cancelled (turning on only); then the daemon starts again
     /// so its environment follows. What was already sent cannot be taken back.
+    /// A second toggle while one runs is ignored (the tray menu and the settings window share this
+    /// guard). Nothing here throws: the result says what happened. If anything after the marker
+    /// fails, turning it on KEEPS the marker (cloud asks stay blocked until it is turned off), and
+    /// the cancel is best effort: the restart ends what was running anyway.
     /// </summary>
-    public static async Task TurnAsync(string envFile, bool on, Func<Task> cancelInFlight, Action restart)
+    public static async Task<PrivateTurn> TurnAsync(string envFile, bool on, Func<Task> cancelInFlight, Action restart)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(envFile)!);
-        var tmp = envFile + ".tmp";
-        File.WriteAllText(tmp, AppSettings.WithPrivate(File.Exists(envFile) ? File.ReadAllText(envFile) : "", on));
-        File.Move(tmp, envFile, overwrite: true);
-        if (on)
-            await cancelInFlight();
-        restart();
+        if (Interlocked.CompareExchange(ref _turning, 1, 0) != 0)
+            return new PrivateTurn(PrivateTurnState.Ignored, null);
+        try
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(envFile)!);
+                var tmp = envFile + ".tmp";
+                File.WriteAllText(tmp, AppSettings.WithPrivate(File.Exists(envFile) ? File.ReadAllText(envFile) : "", on));
+                File.Move(tmp, envFile, overwrite: true);
+            }
+            catch (Exception e)
+            {
+                // Nothing changed: the setting is as it was.
+                return new PrivateTurn(PrivateTurnState.NotWritten, e.Message);
+            }
+            if (on)
+            {
+                try
+                {
+                    await cancelInFlight();
+                }
+                catch (Exception)
+                {
+                    // Best effort: restarting the daemon ends whatever was running.
+                }
+            }
+            try
+            {
+                restart();
+            }
+            catch (Exception e)
+            {
+                return new PrivateTurn(on ? PrivateTurnState.SetupFailed : PrivateTurnState.RestartFailed, e.Message);
+            }
+            return new PrivateTurn(PrivateTurnState.Done, null);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _turning, 0);
+        }
     }
 
     /// <summary>Private mode as this install has it: its variable, <c>friday.env</c> and <c>state.json</c>.</summary>
@@ -107,4 +147,32 @@ public static class PrivateMode
             return true; // exists, but can't be read or understood
         }
     }
+}
+
+public enum PrivateTurnState
+{
+    Done,
+    /// <summary>Another toggle was still running.</summary>
+    Ignored,
+    /// <summary>The marker could not be written: nothing changed.</summary>
+    NotWritten,
+    /// <summary>Turning on: the marker is in place but the daemon did not restart. The marker stays.</summary>
+    SetupFailed,
+    /// <summary>Turning off: the marker is gone but the daemon did not restart.</summary>
+    RestartFailed,
+}
+
+/// <summary>What <see cref="PrivateMode.TurnAsync"/> did, and the sentence to tell the person.</summary>
+public sealed record PrivateTurn(PrivateTurnState State, string? Why)
+{
+    /// <summary>The honest sentence for this result; never says private mode is off while the marker stays, and never that anything sent was recalled.</summary>
+    public string Message(bool turnedOn) => State switch
+    {
+        PrivateTurnState.Done => turnedOn ? "Private mode is on: answers stay on this PC." : "Private mode is off.",
+        PrivateTurnState.Ignored => "Private mode is still changing; try again in a moment.",
+        PrivateTurnState.NotWritten => $"Private mode was not changed: friday.env could not be written ({Why}).",
+        PrivateTurnState.SetupFailed =>
+            $"Private mode setup failed: {Why}. Cloud asks stay blocked until you turn Private mode off.",
+        _ => $"Private mode is off in the settings, but FRIDAY did not restart ({Why}). Restart FRIDAY from the tray.",
+    };
 }

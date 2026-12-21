@@ -1765,22 +1765,34 @@ internal sealed class TrayContext : ApplicationContext
     /// <summary>
     /// Private mode on or off: the FRIDAY_PRIVATE line first (the daemon reads it live, so nothing new
     /// leaves from now on), then the ask in flight is cancelled, then the daemon starts again so it follows.
+    /// A second toggle while one runs is ignored; a failure is told, and turning it on never leaves it half done.
     /// </summary>
     private async void TogglePrivate()
     {
-        var turnOn = !PrivateMode.On(_install.Paths);
-        await PrivateMode.TurnAsync(
-            _install.Paths.EnvFile,
-            turnOn,
-            // Nothing running is fine: friday-ctl says so and stops.
-            async () => await Ctl.RunAsync(_install, PrivateMode.CancelInFlightArgs(true)!, TimeSpan.FromSeconds(3)),
-            () =>
-            {
-                if (!_stoppedByPanic)
-                    _daemon.Restart();
-            });
-        Ctl.KeepRiffLocal(_install, turnOn);
-        Notify("FRIDAY", turnOn ? "Private mode is on: answers stay on this PC." : "Private mode is off.", ToolTipIcon.Info);
+        try
+        {
+            var turnOn = !PrivateMode.On(_install.Paths);
+            var turn = await PrivateMode.TurnAsync(
+                _install.Paths.EnvFile,
+                turnOn,
+                // Nothing running is fine: friday-ctl says so and stops.
+                async () => await Ctl.RunAsync(_install, PrivateMode.CancelInFlightArgs(true)!, TimeSpan.FromSeconds(3)),
+                () =>
+                {
+                    if (!_stoppedByPanic)
+                        _daemon.Restart();
+                });
+            if (turn.State == PrivateTurnState.Ignored)
+                return;
+            if (turn.State != PrivateTurnState.NotWritten)
+                Ctl.KeepRiffLocal(_install, turnOn);
+            Notify("FRIDAY", turn.Message(turnOn), turn.State == PrivateTurnState.Done ? ToolTipIcon.Info : ToolTipIcon.Warning);
+        }
+        catch (Exception e)
+        {
+            // async void: nothing may escape. TurnAsync itself does not throw; this is for the rest.
+            Notify("FRIDAY", $"Private mode: {e.Message}", ToolTipIcon.Warning);
+        }
     }
 
     private bool _askForAdministrator;
