@@ -574,6 +574,15 @@ async fn ask(model: Arc<Model>, payload: Value) -> Event {
     let bus = EventBus::new();
     let mut rx = bus.subscribe();
     GoalRunner::new(bus.clone()).with_answerer(model).start();
+    ask_on(&bus, &mut rx, payload).await
+}
+
+/// One ask on a runner already running (a yes needs the runner that issued its card).
+async fn ask_on(
+    bus: &EventBus,
+    rx: &mut tokio::sync::broadcast::Receiver<Event>,
+    payload: Value,
+) -> Event {
     bus.publish(Event::new("plan.goal", "mobile", payload))
         .await
         .unwrap();
@@ -604,7 +613,12 @@ async fn an_ask_that_picks_the_delete_tool_waits_for_a_yes_and_runs_only_what_wa
     w.grant("write").await.unwrap();
     let args = json!({"page_ids": ["page-1"], "note": "password=hunter2hunter2"});
     let model = Model::new(&pick_json("notion-delete-pages", args.clone()));
-    let done = ask(model.clone(), json!({"goal": GOAL})).await;
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    GoalRunner::new(bus.clone())
+        .with_answerer(model.clone())
+        .start();
+    let done = ask_on(&bus, &mut rx, json!({"goal": GOAL})).await;
     assert_eq!(done.kind, "goal.failed", "{}", done.payload);
     let nc = &done.payload["needs_confirmation"];
     assert_eq!(nc["tool"], "mcp", "{}", done.payload);
@@ -620,18 +634,24 @@ async fn an_ask_that_picks_the_delete_tool_waits_for_a_yes_and_runs_only_what_wa
     assert!(w.calls().is_empty(), "the delete ran before a yes");
 
     // Another ask that picks the same tool asks again: a yes is for one ask.
-    let again = ask(
-        Model::new(&pick_json("notion-delete-pages", args.clone())),
-        json!({"goal": GOAL}),
-    )
-    .await;
+    let again = ask_on(&bus, &mut rx, json!({"goal": GOAL})).await;
     assert_eq!(again.kind, "goal.failed");
     assert!(w.calls().is_empty());
 
+    // A yes with no card id is not a yes (K8): asked again, nothing runs.
+    let bare = ask_on(&bus, &mut rx, json!({"goal": GOAL, "confirm": action})).await;
+    assert_eq!(bare.kind, "goal.failed", "{}", bare.payload);
+    assert!(w.calls().is_empty(), "a bare yes ran the delete");
+    let card = bare.payload["needs_confirmation"]["approval_id"]
+        .as_str()
+        .expect("a new card")
+        .to_string();
+
     // The person says yes to exactly that call: it runs once.
-    let yes = ask(
-        Model::new(&pick_json("notion-delete-pages", args)),
-        json!({"goal": GOAL, "confirm": action}),
+    let yes = ask_on(
+        &bus,
+        &mut rx,
+        json!({"goal": GOAL, "confirm": action, "confirm_id": card}),
     )
     .await;
     assert_eq!(yes.kind, "goal.completed", "{}", yes.payload);

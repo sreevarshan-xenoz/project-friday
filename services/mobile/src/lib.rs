@@ -19,6 +19,7 @@ pub mod agent_policy;
 pub mod agent_runs;
 pub mod agent_sandbox;
 pub mod agent_steer;
+pub mod approvals;
 pub mod attention;
 pub mod auth;
 pub mod auto_disable;

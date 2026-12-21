@@ -4302,6 +4302,15 @@ async fn main() -> std::process::ExitCode {
         } else if w == "--confirm" && i + 1 < raw.len() {
             confirm = Some(raw[i + 1].clone());
             i += 2;
+        } else if w == "--confirm-id" && i + 1 < raw.len() {
+            // The id of the card the yes answers (`needs_confirmation.approval_id`): a
+            // confirm counts only with it (K8).
+            ask_opts.insert("confirm_id".into(), serde_json::json!(raw[i + 1]));
+            i += 2;
+        } else if w == "--confirm-by" && i + 1 < raw.len() {
+            // `act`: the host answered by itself at the owner's "act" level, not a person.
+            ask_opts.insert("confirm_by".into(), serde_json::json!(raw[i + 1]));
+            i += 2;
         } else if w == "--picture" {
             picture = true;
             i += 1;

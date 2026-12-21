@@ -26,9 +26,15 @@
 //! private is read from the runner's startup flag and `FRIDAY_PRIVATE` only (no file read:
 //! the check does no I/O); `friday.env` and `state.json` are K10's, with the epoch.
 //!
-//! Not checked yet, on purpose: a target fingerprint (the stale-plan guard reads the
-//! screen, which is I/O; it stays where it is, in the desktop loop), the approval's
-//! validity (K8) and a private-mode epoch (K10).
+//! The yes a request carries (K8, [`crate::approvals`]) is used up in this same section:
+//! after every other refusal above, so a cancel, a pause or a refusal never burns a good
+//! yes, and before the mark, so an action that was let through always has. A checked step
+//! that only looks does not use it. If the yes has expired or the epoch has moved on since
+//! it was accepted, the step is refused here (nothing sent) and asks again.
+//!
+//! Not checked here, on purpose: a target fingerprint (it reads the screen or the shell,
+//! which is I/O: the desktop and the terminal check it right before they come here, and
+//! withdraw the yes when it does not match) and a private-mode epoch transition (K10).
 //!
 //! A pause refuses the step (the goal ends as `goal.paused`); it does not wait, because
 //! nothing resumes a paused goal (there is no `task.resume`).
@@ -39,6 +45,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 
+use crate::approvals::{Approvals, Refusal};
 use crate::hold::Hold;
 use crate::request_table::Requests;
 
@@ -62,6 +69,12 @@ pub enum Refused {
     PrivateOn,
     /// An earlier action is still running on the desktop.
     NotFinished,
+    /// The yes this request carries is too old now (K8).
+    ApprovalExpired,
+    /// Panic, private mode or the autonomy level changed since the yes (K8).
+    ApprovalEpoch,
+    /// The yes is no longer a good one (K8).
+    ApprovalGone,
 }
 
 impl Refused {
@@ -73,6 +86,19 @@ impl Refused {
             Self::Paused => "it was paused",
             Self::PrivateOn => "private mode was turned on",
             Self::NotFinished => "the last action hasn't finished",
+            Self::ApprovalExpired => "the yes is too old",
+            Self::ApprovalEpoch => {
+                "panic, private mode or your autonomy level changed since you said yes"
+            }
+            Self::ApprovalGone => "that yes is no longer valid",
+        }
+    }
+
+    fn from_refusal(why: Refusal) -> Self {
+        match why {
+            Refusal::Expired { .. } => Self::ApprovalExpired,
+            Refusal::OtherEpoch => Self::ApprovalEpoch,
+            _ => Self::ApprovalGone,
         }
     }
 
@@ -92,6 +118,8 @@ pub struct DispatchGate {
     audit_dir: Option<PathBuf>,
     /// The running request's ticket, taken when it started.
     started: Arc<std::sync::Mutex<Option<Ticket>>>,
+    /// The issued approvals (K8): the yes a request carries is used up here.
+    approvals: Approvals,
 }
 
 impl DispatchGate {
@@ -110,7 +138,15 @@ impl DispatchGate {
             private,
             audit_dir: crate::desktop_tool::audit_dir(),
             started: Arc::default(),
+            approvals: Approvals::default(),
         }
+    }
+
+    /// The table the yes a request carries lives in (the runner's, shared with its
+    /// confirmation gate).
+    pub fn with_approvals(mut self, approvals: Approvals) -> Self {
+        self.approvals = approvals;
+        self
     }
 
     /// Where refusals are written (a test's own folder instead of the shared one).
@@ -176,6 +212,22 @@ impl DispatchGate {
         desktop: bool,
         on_pass: impl FnOnce() -> T,
     ) -> Result<T, Refused> {
+        self.check_inner(ticket, acts, desktop, acts, on_pass)
+    }
+
+    /// The check itself. `uses_approval`: passing it uses up the yes the request carries
+    /// (K8), inside the same section, after every other refusal: a cancel, a pause or a
+    /// refusal never burns a good yes, and an action that was let through always has.
+    /// It is the same moment the action counts as sent, except for a tool-level check of
+    /// a tool that changes something, which is not marked but does use the yes.
+    fn check_inner<T>(
+        &self,
+        ticket: &Ticket,
+        acts: bool,
+        desktop: bool,
+        uses_approval: bool,
+        on_pass: impl FnOnce() -> T,
+    ) -> Result<T, Refused> {
         let private = self.private_now();
         let mut table = self.requests.lock();
         if table.running().as_ref() != Some(&(ticket.id.clone(), ticket.generation)) {
@@ -192,6 +244,11 @@ impl DispatchGate {
         }
         if desktop && self.hold.busy() {
             return Err(Refused::NotFinished);
+        }
+        if uses_approval {
+            self.approvals
+                .consume(&ticket.id)
+                .map_err(Refused::from_refusal)?;
         }
         if acts {
             table.mark_dispatched(&ticket.id, ticket.generation);
@@ -250,13 +307,14 @@ impl DispatchGate {
         action: &str,
         desktop: bool,
     ) -> Result<(), friday_goal_execution::ToolResult> {
-        self.check(ticket, false, desktop).map_err(|why| {
-            self.record_refused(tool, action, why);
-            let mut r = friday_goal_execution::ToolResult::error(why.sentence())
-                .with_dispatch(friday_goal_execution::DispatchClass::PreDispatch);
-            r.metadata["final"] = json!(true);
-            r
-        })
+        self.check_inner(ticket, false, desktop, true, || ())
+            .map_err(|why| {
+                self.record_refused(tool, action, why);
+                let mut r = friday_goal_execution::ToolResult::error(why.sentence())
+                    .with_dispatch(friday_goal_execution::DispatchClass::PreDispatch);
+                r.metadata["final"] = json!(true);
+                r
+            })
     }
 }
 
@@ -329,6 +387,7 @@ mod tests {
         pause: Arc<AtomicBool>,
         hold: Arc<Hold>,
         private: Arc<AtomicBool>,
+        approvals: Approvals,
     }
 
     /// A table with `id` running, and a gate over it.
@@ -339,13 +398,15 @@ mod tests {
         let hold = Arc::new(Hold::default());
         let private = Arc::new(AtomicBool::new(false));
         start(&requests, id);
+        let approvals = Approvals::default();
         let gate = DispatchGate::new(
             requests.clone(),
             abort.clone(),
             pause.clone(),
             hold.clone(),
             private.clone(),
-        );
+        )
+        .with_approvals(approvals.clone());
         gate.request_started();
         Rig {
             gate,
@@ -354,6 +415,7 @@ mod tests {
             pause,
             hold,
             private,
+            approvals,
         }
     }
 
@@ -369,6 +431,143 @@ mod tests {
         let mut t = rig.requests.lock();
         t.cancel(id, None);
         rig.abort.store(true, Ordering::SeqCst);
+    }
+
+    /// A claimed approval for the request `id`, as the goal runner leaves it.
+    fn claim(rig: &Rig, id: &str) -> String {
+        use crate::approvals::{Answerer, Authority, Issue};
+        let card = rig.approvals.issue(Issue {
+            request: "earlier",
+            session: "s",
+            tool: "terminal",
+            action: "touch a",
+            target: None,
+            authority: Authority::default(),
+        });
+        rig.approvals
+            .accept(Some(&card), "touch a", Answerer::Person, id)
+            .expect("accepted");
+        card
+    }
+
+    fn spent(rig: &Rig, card: &str) -> bool {
+        use crate::approvals::{Answerer, Refusal};
+        // A spent card is refused as a replay; a good one is accepted (and given back).
+        match rig
+            .approvals
+            .accept(Some(card), "touch a", Answerer::Person, "probe")
+        {
+            Err(Refusal::Replayed) => true,
+            Ok(_) => {
+                rig.approvals.release("probe");
+                false
+            }
+            Err(other) => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_dispatch_that_passes_uses_up_the_yes_the_request_carries() {
+        let rig = rig("a");
+        let card = claim(&rig, "a");
+        let t = rig.gate.ticket();
+        rig.gate.begin(&t).expect("passes");
+        // The same request's next step still passes while it holds the card.
+        rig.gate.begin(&t).expect("passes again");
+        rig.approvals.release("a");
+        assert!(
+            spent(&rig, &card),
+            "the check that marked it sent used it up"
+        );
+    }
+
+    #[test]
+    fn a_refused_dispatch_never_burns_a_good_yes() {
+        // Cancelled, paused, private turned on, the desktop still busy: nothing is sent and
+        // the yes is still good (the request ending gives the claim back).
+        type Make = fn(&Rig);
+        let cases: [(&str, Make); 4] = [
+            ("cancelled", |r| cancel(r, "a")),
+            ("paused", |r| r.pause.store(true, Ordering::SeqCst)),
+            ("private", |r| r.private.store(true, Ordering::SeqCst)),
+            ("busy", |r| std::mem::forget(r.hold.begin())),
+        ];
+        for (name, make) in cases {
+            let rig = rig("a");
+            let card = claim(&rig, "a");
+            let t = rig.gate.ticket();
+            make(&rig);
+            assert!(rig.gate.begin(&t).is_err(), "{name}");
+            rig.approvals.release("a");
+            assert!(!spent(&rig, &card), "{name}: the yes must survive");
+        }
+    }
+
+    #[test]
+    fn an_expired_or_other_epoch_yes_is_refused_at_dispatch_and_nothing_is_sent() {
+        let rig = rig("a");
+        claim(&rig, "a");
+        let t = rig.gate.ticket();
+        rig.approvals.advance(crate::approvals::MAX_AGE_MS + 1_000);
+        assert_eq!(rig.gate.begin(&t).unwrap_err(), Refused::ApprovalExpired);
+        assert!(!rig.requests.lock().dispatched("a"), "not marked");
+
+        let rig = self::rig("a");
+        claim(&rig, "a");
+        let t = rig.gate.ticket();
+        rig.approvals.bump_epoch();
+        assert_eq!(rig.gate.begin(&t).unwrap_err(), Refused::ApprovalEpoch);
+        assert!(!rig.requests.lock().dispatched("a"));
+        assert!(Refused::ApprovalEpoch
+            .sentence()
+            .starts_with("Stopped before acting"));
+    }
+
+    #[test]
+    fn a_step_that_only_looks_does_not_use_the_yes_but_a_tool_level_check_does() {
+        let rig = rig("a");
+        let card = claim(&rig, "a");
+        let t = rig.gate.ticket();
+        rig.gate.check(&t, false, false).expect("a look passes");
+        rig.approvals.release("a");
+        assert!(!spent(&rig, &card));
+        let card = claim(&rig, "a");
+        rig.gate
+            .check_or_refuse(&t, "filesystem.write", "write x", false)
+            .expect("passes");
+        rig.approvals.release("a");
+        assert!(spent(&rig, &card), "a tool that changes something used it");
+    }
+
+    #[test]
+    fn two_requests_racing_for_one_yes_one_sends() {
+        use crate::approvals::{Answerer, Authority, Issue};
+        for _ in 0..50 {
+            let approvals = Approvals::default();
+            let card = approvals.issue(Issue {
+                request: "earlier",
+                session: "s",
+                tool: "terminal",
+                action: "touch a",
+                target: None,
+                authority: Authority::default(),
+            });
+            let wins: usize = std::thread::scope(|s| {
+                let hs: Vec<_> = (0..6)
+                    .map(|n| {
+                        let approvals = approvals.clone();
+                        let card = card.clone();
+                        s.spawn(move || {
+                            approvals
+                                .accept(Some(&card), "touch a", Answerer::Person, &format!("r{n}"))
+                                .is_ok()
+                        })
+                    })
+                    .collect();
+                hs.into_iter().map(|h| usize::from(h.join().unwrap())).sum()
+            });
+            assert_eq!(wins, 1);
+        }
     }
 
     #[test]

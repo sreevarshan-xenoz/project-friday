@@ -488,7 +488,14 @@ fn the_confidence_gate_changes_no_hard_stop() {
         };
         assert!(off.check_or_record(tool, action).is_err());
         assert!(on.check_or_record(tool, action).is_err(), "{tool} {action}");
-        assert_eq!(off.pending, on.pending, "{tool} {action}");
+        // The same question: only the id each card was given differs (K8).
+        let bare = |n: &Option<crate::shell_state::NeedConfirmation>| {
+            n.clone().map(|mut n| {
+                n.approval_id = None;
+                n
+            })
+        };
+        assert_eq!(bare(&off.pending), bare(&on.pending), "{tool} {action}");
     }
 }
 

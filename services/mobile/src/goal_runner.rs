@@ -85,12 +85,20 @@ pub(crate) struct ConfirmationGate {
     pub(crate) auto: Option<(String, String)>,
     /// Private mode: local previews stay fine, nothing extra goes to the phone.
     pub(crate) private_mode: bool,
-    /// When each action was asked about (trimmed action, ms), so an answer
-    /// long after the question is not taken as a yes.
-    pub(crate) asked_at: std::collections::HashMap<String, u64>,
-    /// `stale-approvals`; `None` reads the switch (a test sets it instead).
-    pub(crate) stale_approvals: Option<bool>,
-    /// Set when the last confirm was too old: said in the new question.
+    /// The approvals this gate issues a card into and takes a yes from (K8). The daemon
+    /// shares one table with the final dispatch check; a gate made alone has its own.
+    pub(crate) issued: crate::approvals::Approvals,
+    /// The request this gate works for now (request id, session id): what a card says it
+    /// was asked in.
+    pub(crate) origin: (String, String),
+    /// What the next card is bound to besides its text, set by the tool just before it
+    /// asks (the front window's app, the shell's folder); taken by the card.
+    pub(crate) target: Option<String>,
+    /// The approval taken for this goal: the yes counted because it presented a card that
+    /// was good (`accept_confirm`). `confirm` is its action.
+    pub(crate) approved: Option<crate::approvals::Accepted>,
+    /// Set when the last yes was refused (too old, replayed, changed, ...): said in the
+    /// new question.
     pub(crate) stale_note: Option<String>,
     /// State and config folders for earned trust; `None` uses the real ones
     /// (a test sets them instead).
@@ -118,34 +126,159 @@ pub(crate) struct ConfirmationGate {
     pub(crate) stopped: Option<String>,
 }
 
-/// A yes older than this does not run what was asked (30 minutes).
-pub(crate) const APPROVAL_MAX_AGE_MS: u64 = 30 * 60 * 1000;
-/// Most questions remembered; the oldest go first.
-const ASKED_AT_CAP: usize = 256;
-
 impl ConfirmationGate {
-    /// Takes the confirm that came with a goal. A confirm for a question
-    /// asked more than [`APPROVAL_MAX_AGE_MS`] before `now` is dropped, so
-    /// the action asks again from scratch and never runs on the old yes.
-    pub(crate) fn accept_confirm(&mut self, confirm: Option<String>, now: u64) -> Option<String> {
+    /// Takes the yes that came with a goal (K8). It counts only when it presents the id of
+    /// a card FRIDAY issued that is still good: unused, at most 30 minutes old, from this
+    /// epoch, for these very words, and answered by someone the card allows
+    /// ([`crate::approvals`]). Returns the action it covers. Anything else (a bare confirm
+    /// string, an unknown id, a replay, a restart in between) returns `None`: the action
+    /// asks again from scratch, and `stale_note` says why in the new question.
+    pub(crate) fn accept_confirm(
+        &mut self,
+        confirm: Option<String>,
+        id: Option<&str>,
+        by: crate::approvals::Answerer,
+        request: &str,
+    ) -> Option<String> {
         self.stale_note = None;
-        let c = confirm?;
-        let on = self
-            .stale_approvals
-            .unwrap_or_else(|| crate::features::on("stale-approvals"));
-        if !on {
-            return Some(c);
+        self.approved = None;
+        if confirm.is_none() && id.is_none() {
+            return None;
         }
-        match self.asked_at.remove(c.trim()) {
-            Some(at) if now.saturating_sub(at) > APPROVAL_MAX_AGE_MS => {
-                let mins = now.saturating_sub(at) / 60_000;
-                self.stale_note = Some(format!(
-                    "That question is from {mins} minutes ago, so I did not do it. Ask again if you still want it."
-                ));
+        self.issued.observe(self.posture());
+        let said = confirm.unwrap_or_default();
+        match self.issued.accept(id, &said, by, request) {
+            Ok(a) => {
+                let action = a.action.clone();
+                self.approved = Some(a);
+                Some(action)
+            }
+            Err(why) => {
+                self.refused(&why, id, request);
                 None
             }
-            _ => Some(c),
         }
+    }
+
+    /// A yes was refused: it is said in the new question, and one line goes in the action
+    /// log (the reason and where the card was asked; never the id or the action text).
+    fn refused(&mut self, why: &crate::approvals::Refusal, id: Option<&str>, request: &str) {
+        self.stale_note = Some(why.sentence());
+        let Some(dir) = crate::desktop_tool::audit_dir() else {
+            return;
+        };
+        let asked_in = id
+            .and_then(|i| self.issued.origin(i))
+            .map(|(r, _, _)| r)
+            .unwrap_or_default();
+        crate::action_log::append(
+            &dir,
+            &serde_json::json!({
+                "ts": chrono::Utc::now().to_rfc3339(),
+                "verb": "approval_refused",
+                "why": why.code(),
+                "request": request,
+                "asked_in": asked_in,
+                "ok": false,
+            }),
+        );
+    }
+
+    /// What can change the epoch right now: panic, private mode, the autonomy level.
+    fn posture(&self) -> crate::approvals::Posture {
+        let state_dir = crate::desktop_tool::audit_dir().unwrap_or_default();
+        let level = match self.level.unwrap_or_else(crate::autonomy::level) {
+            crate::autonomy::Level::AskAll => "ask-all",
+            crate::autonomy::Level::AskRisky => "ask-risky",
+            crate::autonomy::Level::Act => "act",
+        };
+        crate::approvals::Posture {
+            panic: !state_dir.as_os_str().is_empty() && state_dir.join("panic").exists(),
+            private: self.is_private()
+                || crate::pet_life::is_private_in(&state_dir, &crate::features::config_dir()),
+            level,
+        }
+    }
+
+    /// Issues the card for a question: the id the host presents with the yes.
+    fn issue_card(
+        &mut self,
+        tool: &str,
+        action: &str,
+        stop: Option<&crate::stop_detail::StopDetail>,
+        first_send: bool,
+    ) -> String {
+        use crate::stop_detail::StopKind;
+        let posture = self.posture();
+        self.issued.observe(posture.clone());
+        // The daemon's own rule for the four stops, and a card that names a stop kind: either
+        // one makes it a hard stop that only a person may answer.
+        let hard_stop = crate::autonomy::hard_stop(tool, action).or_else(|| {
+            stop.map(|s| match s.kind {
+                StopKind::Spend => "it would spend money",
+                StopKind::Send => "it would send something as you",
+                StopKind::Delete => "it would delete or overwrite something",
+                StopKind::Install => "it would install software or run as another user",
+            })
+        });
+        self.issued.issue(crate::approvals::Issue {
+            request: &self.origin.0,
+            session: &self.origin.1,
+            tool,
+            action,
+            target: self.target.take(),
+            authority: crate::approvals::Authority {
+                hard_stop,
+                quoted: self.quoted,
+                first_send,
+                level: posture.level,
+            },
+        })
+    }
+
+    /// The card was about `want` (a window's app, the shell's folder); `current` is what
+    /// is there now, read by the tool right before it acts (K8). The same: `Ok`. Not the
+    /// same: the yes is withdrawn and the action asks again with a new card. Nothing was
+    /// bound (no fingerprint could be read when it was asked): `Ok`, bound by its text.
+    pub(crate) fn check_target(
+        &mut self,
+        tool: &str,
+        exact_action: &str,
+        current: Option<String>,
+    ) -> Result<(), ToolResult> {
+        let Some(ap) = self
+            .approved
+            .clone()
+            .filter(|a| a.action.trim() == exact_action.trim())
+        else {
+            return Ok(());
+        };
+        let Some(want) = &ap.target else {
+            return Ok(());
+        };
+        if current.as_deref() == Some(want.as_str()) {
+            return Ok(());
+        }
+        self.issued.invalidate(&ap.id);
+        self.confirm = None;
+        self.first_send_confirm = None;
+        self.approved = None;
+        // The new card is bound to what is there now.
+        self.target = current;
+        let why = crate::approvals::Refusal::ChangedTarget;
+        self.refused(&why, None, &self.origin.0.clone());
+        let stop = crate::stop_detail::for_tool_action(tool, exact_action);
+        let asked = self.ask_now(tool, exact_action, None, stop, None);
+        self.target = None;
+        asked
+    }
+
+    /// Whether the approval this goal carries is bound to a target for this action (the
+    /// tool reads the target only then: it costs a look at the screen or the shell).
+    pub(crate) fn bound_target(&self, exact_action: &str) -> bool {
+        self.approved
+            .as_ref()
+            .is_some_and(|a| a.action.trim() == exact_action.trim() && a.target.is_some())
     }
 
     /// A first request to a new provider host: sent when the person's yes
@@ -158,36 +291,33 @@ impl ConfirmationGate {
         use friday_intelligence::first_send::Decision;
         let action = crate::first_send::action_for(req);
         if self.first_send_confirm.as_deref().map(str::trim) == Some(action.as_str()) {
-            return Decision::Send;
+            // The send is the dispatch: the yes is used up here (K8). A yes that has
+            // expired, or whose epoch moved on, asks again instead.
+            match self.issued.consume(&self.origin.0) {
+                Ok(()) => return Decision::Send,
+                Err(why) => {
+                    self.confirm = None;
+                    self.first_send_confirm = None;
+                    self.approved = None;
+                    self.refused(&why, None, &self.origin.0.clone());
+                }
+            }
         }
         if self.first_send_pending.is_none() {
-            self.note_asked(&action, now_ms());
+            let approval_id = self.issue_card(crate::first_send::TOOL, &action, None, true);
             self.first_send_pending = Some(crate::shell_state::NeedConfirmation {
                 tool: crate::first_send::TOOL.to_string(),
                 action,
                 preview: Some(crate::first_send::card_text(req)),
                 quoted: true,
                 stop: None,
+                approval_id: Some(approval_id),
             });
         }
         Decision::Hold(format!(
             "held: the first request to {} needs your look",
             req.host
         ))
-    }
-
-    fn note_asked(&mut self, action: &str, now: u64) {
-        if self.asked_at.len() >= ASKED_AT_CAP && !self.asked_at.contains_key(action.trim()) {
-            if let Some(oldest) = self
-                .asked_at
-                .iter()
-                .min_by_key(|(_, t)| **t)
-                .map(|(k, _)| k.clone())
-            {
-                self.asked_at.remove(&oldest);
-            }
-        }
-        self.asked_at.insert(action.trim().to_string(), now);
     }
 
     /// Says how the action allowed without asking turned out. The log line
@@ -613,7 +743,6 @@ impl ConfirmationGate {
         unsure: Option<&str>,
     ) -> Result<(), ToolResult> {
         if self.pending.is_none() {
-            self.note_asked(exact_action, now_ms());
             let rehearse_preview = crate::features::on("rehearse-preview");
             let preview = if crate::features::on("action-check") {
                 if rehearse_preview {
@@ -656,12 +785,14 @@ impl ConfirmationGate {
                 }
                 (s, _, _) => s,
             };
+            let approval_id = self.issue_card(tool, exact_action, stop.as_ref(), false);
             self.pending = Some(crate::shell_state::NeedConfirmation {
                 tool: tool.to_string(),
                 action: exact_action.to_string(),
                 preview,
                 quoted: self.quoted,
                 stop,
+                approval_id: Some(approval_id),
             });
         }
         Err(ToolResult::error(format!(
@@ -839,6 +970,19 @@ impl Tool for TerminalCommandTool {
                 return ToolResult::error(why).with_dispatch(DispatchClass::PreDispatch);
             }
         }
+        // The yes was for a command run from a folder: still that folder? (K8)
+        let bound = self.gate.lock().unwrap().bound_target(&exact);
+        if bound {
+            let dir = self.shell_dir().await.map(|d| d.display().to_string());
+            if let Err(err) = self
+                .gate
+                .lock()
+                .unwrap()
+                .check_target("terminal", &exact, dir)
+            {
+                return err.with_dispatch(DispatchClass::PreDispatch);
+            }
+        }
         // A purchase the spending allowance permits is paid by its provider,
         // not run; one it does not permit asks like any hard stop.
         let purchase = self.gate.lock().unwrap().check_purchase(&exact);
@@ -855,12 +999,28 @@ impl Tool for TerminalCommandTool {
             Err(err) => return err.with_dispatch(DispatchClass::PreDispatch),
             Ok(None) => {}
         }
-        if let Err(err) = self
+        let asked = self
             .gate
             .lock()
             .unwrap()
-            .check_or_record("terminal", &exact)
-        {
+            .check_or_record("terminal", &exact);
+        if let Err(err) = asked {
+            // A card was just issued: bind it to the folder the shell is in (K8), read
+            // only now that it is needed (a command that runs unasked costs nothing).
+            let card = self
+                .gate
+                .lock()
+                .unwrap()
+                .pending
+                .as_ref()
+                .filter(|p| p.tool == "terminal" && p.action.trim() == exact.trim())
+                .and_then(|p| p.approval_id.clone());
+            if let Some(id) = card {
+                if let Some(dir) = self.shell_dir().await {
+                    let issued = self.gate.lock().unwrap().issued.clone();
+                    issued.bind_target(&id, dir.display().to_string());
+                }
+            }
             return err.with_dispatch(DispatchClass::PreDispatch);
         }
         let run = self.adapter.execute(ActionRequest::new(
@@ -3988,8 +4148,12 @@ impl GoalRunner {
         let private_mode = std::env::var("FRIDAY_PRIVATE")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
+        // One approval table for the daemon: the gate issues cards into it and the final
+        // dispatch check uses them up (K8).
+        let approvals = crate::approvals::Approvals::default();
         let confirmation_gate = Arc::new(Mutex::new(ConfirmationGate {
             private_mode,
+            issued: approvals.clone(),
             ..Default::default()
         }));
         let mut executive = Executive::new().with_investigation_engine(investigation);
@@ -4008,7 +4172,8 @@ impl GoalRunner {
             executive.pause_token(),
             hold.clone(),
             remember_private.clone(),
-        );
+        )
+        .with_approvals(approvals);
         // The Executive reads the dispatch count before and after an attempt (K7).
         executive = executive.with_dispatch_marks(Arc::new({
             let dispatch = dispatch.clone();
@@ -4765,14 +4930,19 @@ impl GoalRunner {
                 }) as std::sync::Arc<dyn friday_intelligence::first_send::Gate>
             });
         // Public free tiers stay out unless the ask opens this gate (LAI-6).
-        friday_intelligence::first_send::with_gate(
+        let ended = friday_intelligence::first_send::with_gate(
             first_send_gate,
             friday_intelligence::public_tier_gate(friday_intelligence::with_egress_context(
                 egress_ctx,
-                self.run_goal_inner(goal, id, masked_count, session_id, confirm, opts),
+                self.run_goal_inner(goal, id.clone(), masked_count, session_id, confirm, opts),
             )),
         )
-        .await
+        .await;
+        // A yes this request claimed but never used (nothing was sent) goes back to being
+        // a card that can be answered; a used one stays spent (K8).
+        let issued = self.confirmation_gate.lock().unwrap().issued.clone();
+        issued.release(&id);
+        ended
     }
 
     async fn run_goal_inner(
@@ -4817,7 +4987,14 @@ impl GoalRunner {
 
         {
             let mut g = self.confirmation_gate.lock().unwrap();
-            g.confirm = g.accept_confirm(confirm, now_ms());
+            g.origin = (id.clone(), session_id.clone());
+            g.target = None;
+            let by = if opts.confirm_by_act {
+                crate::approvals::Answerer::Act
+            } else {
+                crate::approvals::Answerer::Person
+            };
+            g.confirm = g.accept_confirm(confirm, opts.confirm_id.as_deref(), by, &id);
             g.first_send_confirm = g.confirm.clone();
             g.first_send_pending = None;
             g.pending = None;
@@ -5240,6 +5417,7 @@ impl GoalRunner {
         let (pending_confirmation, stale_note, local_answer, stopped) = {
             let mut gate = self.confirmation_gate.lock().unwrap();
             gate.confirm = None;
+            gate.approved = None;
             gate.quoted = false;
             (
                 gate.pending
@@ -5631,6 +5809,9 @@ impl GoalRunner {
             }
             if let Some(stop) = &pending.stop {
                 nc["stop"] = json!(stop);
+            }
+            if let Some(approval_id) = &pending.approval_id {
+                nc["approval_id"] = json!(approval_id);
             }
             let error = match &stale_note {
                 Some(note) => {
@@ -6212,6 +6393,12 @@ pub struct AskOptions {
     /// a mission or a script runs it): a first request to a new provider host
     /// may be shown to them (`first-send-preview`).
     pub person: bool,
+    /// The id of the card the yes answers (`confirm_id`, K8): without it a confirm counts
+    /// for nothing and the question is asked again.
+    pub confirm_id: Option<String>,
+    /// The yes came from the host's own "act" auto-confirm, not from a person
+    /// (`confirm_by: "act"`): never accepted for a hard stop.
+    pub confirm_by_act: bool,
 }
 
 impl AskOptions {
@@ -6240,6 +6427,13 @@ impl AskOptions {
             typed: flag("typed"),
             cwd,
             person: flag("person"),
+            confirm_id: payload
+                .get("confirm_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            confirm_by_act: payload.get("confirm_by").and_then(|v| v.as_str()) == Some("act"),
         }
     }
 }
