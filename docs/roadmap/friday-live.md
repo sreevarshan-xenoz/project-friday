@@ -473,6 +473,19 @@ rest. No observed window is `unknown`, never a reason to launch again.
    logged (`friday_egress_note`).
 4. Already-sent data cannot be recalled; no wording implies it can.
 
+**Status (K10, branch `fix/k10-private-marker`):** built as above. `find_launch::private_live_in`
+is the one live reader (env var, then `friday.env`; one `stat`, re-read only when the file's
+stamp changed; fail closed); the fabric takes it as `private_probe`, asked once per request
+(local models only from then on), `DispatchGate` and the approval epoch read the same source
+(`observe_private`: the epoch moves at the first boundary, the control lane's cancel included),
+the web tools and the screen ask already read `friday.env` and now say "turning on" when only
+the marker says so. `friday private on` and the tray write the marker, cancel, then set up and
+restart; a failed setup removes the marker (unless it was on before), as the brief and D17
+say. This differs from the lock condition in 27a item 2, which keeps egress blocked after a
+failed setup until the person explicitly returns to non-private operation: here the command's
+own "Private mode is NOT on" is the report and egress is back; that is for the owner to
+confirm. Limits: `state.json` `private`, the pet and the tray's looks follow the restart.
+
 ### 10.2 Terminal results by request id (K11)
 
 - The runner keeps `recent`: the last 5 terminal requests (queue capacity + 1,
