@@ -533,7 +533,8 @@ talk/TV room (use `--room`).
 What a line holds: CPU of the whole FRIDAY process tree (average and the worst
 second), wakeups per second (Linux: context switches of the tree; voluntary
 ones too, for comparing with the idle budget), memory (Linux RSS and PSS;
-Windows working set and private memory), who held the microphone (FRIDAY
+Windows working set and private memory; the daemon process alone is
+recorded separately, because the idle budget is its), who held the microphone (FRIDAY
 or another app, how many other clients), battery discharge in mWh and watts,
 and CPU package power (RAPL, Linux, when the file is readable; usually `n/a`).
 `n/a` and `unknown` mean the machine would not say, never an error.
@@ -554,9 +555,11 @@ or `unknown`.
 
 `bash tests/hardware/livebench.sh --run-asks` (Windows `pwsh
 tests/hardware/livebench.ps1 -RunAsks`), FRIDAY idle, no goal running, a real
-AI provider reachable. It sends 3 asks it lets finish and 20 it cancels at
-once (the same fixed question, a new conversation each, so they appear in your
-history), then prints and writes one row per target of the section-20 table:
+AI provider reachable. It sends real typed asks: 3 it lets finish and 20 it
+cancels at once (the same fixed question, a new conversation each, so they
+appear in your history). It cancels only its own asks, each by the id the
+daemon gave it, and it refuses to start (and stops) when any other goal is
+running or waiting, so it never touches a goal of yours. It then prints and writes one row per target of the section-20 table:
 `PASS`, `MISS`, `RECORDED` (a number whose target is just "the B0 baseline")
 or `UNMEASURED: owner step` with the exact manual step. Without `--run-asks`
 it only reads `friday-ctl timings` and measures idle. Do the owner steps (the
