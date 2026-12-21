@@ -20,7 +20,9 @@ use async_trait::async_trait;
 #[cfg(test)]
 use friday_actions::DesktopAdapter;
 use friday_actions::{ActionAdapter, ActionRequest, DesktopRisk};
-use friday_goal_execution::{Action, Capability, ExecutionContext, Tool, ToolResult};
+use friday_goal_execution::{
+    Action, Capability, DispatchClass, ExecutionContext, Tool, ToolResult,
+};
 use friday_investigation::LlmStrategyClient;
 use serde_json::{json, Value};
 
@@ -220,6 +222,9 @@ pub struct DesktopControlTool {
     /// started. None: no check (a tool built outside the runner).
     dispatch: Option<crate::dispatch::DispatchGate>,
     ticket: Mutex<Option<crate::dispatch::Ticket>>,
+    /// The steps of this run that were handed to the adapter and change something, in
+    /// order (K7): a failure after the first is `partial`, never tried again.
+    sent: Mutex<Vec<String>>,
     #[cfg(test)]
     features_dir: Option<PathBuf>,
     /// The folders `find` reads `.desktop` files from, instead of the real ones.
@@ -433,6 +438,7 @@ impl DesktopControlTool {
             stop: Arc::default(),
             dispatch: None,
             ticket: Mutex::new(None),
+            sent: Mutex::new(Vec::new()),
             #[cfg(test)]
             features_dir: None,
             #[cfg(test)]
@@ -1193,6 +1199,9 @@ impl DesktopControlTool {
             },
             _ => begin_hold(),
         };
+        if acts {
+            self.sent.lock().unwrap().push(verb.to_string());
+        }
         let mut task = tokio::spawn(async move {
             let res = work.await;
             drop(busy);
@@ -1444,7 +1453,38 @@ impl Tool for DesktopControlTool {
         ]
     }
 
-    async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
+    /// The run tags its own failures (see `execute`); a failure it did not tag acted.
+    fn dispatch_class(&self, _action: &Action) -> Option<DispatchClass> {
+        Some(DispatchClass::Dispatched)
+    }
+
+    /// What a failure proves about whether the run acted (K7), told by `sent`: nothing
+    /// handed to the adapter is `pre_dispatch` (the model failed, a refusal, a cancel before
+    /// the first step); once a step went out it is `partial`, with the steps that ran.
+    async fn execute(&self, action: &Action, ctx: &ExecutionContext) -> ToolResult {
+        self.sent.lock().unwrap().clear();
+        let mut result = self.run(action, ctx).await;
+        if !result.success {
+            let sent = self.sent.lock().unwrap().clone();
+            if sent.is_empty() {
+                result.tag_dispatch(DispatchClass::PreDispatch);
+            } else {
+                result.tag_dispatch(DispatchClass::Partial);
+                result.metadata["steps_ran"] = json!(sent);
+                // Whatever the failure said, the person is told what did run.
+                let said = result.error.clone().unwrap_or_default();
+                if !said.contains("Steps taken") && !said.contains("Stopped after these steps") {
+                    result.error =
+                        Some(format!("{said}\nSteps already tried: {}.", sent.join(", ")));
+                }
+            }
+        }
+        result
+    }
+}
+
+impl DesktopControlTool {
+    async fn run(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
         *self.stop.lock().unwrap() = None;
         // The request this run is for, as it stands now (K6).
         *self.ticket.lock().unwrap() = self.dispatch.as_ref().map(|g| g.ticket());
@@ -2137,6 +2177,38 @@ mod tests {
     async fn run(t: &DesktopControlTool, goal: &str) -> ToolResult {
         let action = Action::single(goal, Capability::Custom(CAPABILITY.into()), "g1");
         t.execute(&action, &ExecutionContext::for_goal("g1")).await
+    }
+
+    /// K7: a failure before any step went to the adapter proves nothing happened (a step
+    /// that only looks does not count), so a second try is safe.
+    #[tokio::test]
+    async fn a_failure_before_any_acting_step_is_pre_dispatch() {
+        let model = Script::new(&[r#"{"action":"windows","params":{}}"#]);
+        let stub = Arc::new(Stub::default());
+        let t = tool(model, stub, Arc::default());
+        let r = run(&t, "pause the music").await;
+        assert!(!r.success);
+        assert_eq!(r.dispatch(), Some(DispatchClass::PreDispatch), "{r:?}");
+    }
+
+    /// K7: once a step went out, a later failure is `partial`: never retried, and the
+    /// steps that were sent are listed in the result and in what the person is told.
+    #[tokio::test]
+    async fn a_failure_after_a_step_is_partial_and_names_the_steps() {
+        let model = Script::new(&[r#"{"action":"media","params":{"command":"pause"}}"#]);
+        let stub = Arc::new(Stub::default());
+        let t = tool(model, stub.clone(), Arc::default());
+        let r = run(&t, "pause the music and open the mail").await;
+        assert!(!r.success);
+        assert_eq!(r.dispatch(), Some(DispatchClass::Partial), "{r:?}");
+        assert_eq!(r.metadata["steps_ran"], json!(["media"]));
+        let said = r.error.clone().unwrap_or_default();
+        assert!(said.contains("Steps already tried: media"), "{said}");
+        assert!(
+            stub.calls().iter().any(|c| c.starts_with("playerctl")),
+            "the step really went out: {:?}",
+            stub.calls()
+        );
     }
 
     #[tokio::test]

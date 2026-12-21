@@ -1157,6 +1157,12 @@ async fn the_tool_refuses_bad_schedules_and_changes_nothing() {
     ] {
         let res = ask_tool(reply, &path).await;
         assert!(!res.success, "{reply}");
+        // K7: nothing was saved, so a second try is safe.
+        assert_eq!(
+            res.dispatch(),
+            Some(friday_goal_execution::DispatchClass::PreDispatch),
+            "{reply}"
+        );
     }
     assert!(!path.exists());
     let empty = ask_tool(r#"{"op":"list"}"#, &path).await;
@@ -1175,4 +1181,109 @@ fn a_task_that_fails_unsaid_still_reaches_you() {
     assert!(unsaid_failure(RunEnd::TimedOut)
         .unwrap()
         .contains("10 minutes"));
+}
+
+/// K7 (replay paths): a goal handed to `run_loop`'s runner, which tells the test when a
+/// goal starts. `hang`: it never returns, as a run that is still going when the process
+/// dies.
+struct Probe {
+    started: tokio::sync::mpsc::UnboundedSender<String>,
+    hang: bool,
+}
+
+#[async_trait]
+impl Runner for Probe {
+    async fn run(&self, goal: &str) {
+        let _ = self.started.send(goal.to_string());
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+fn probe(
+    hang: bool,
+) -> (
+    std::sync::Arc<Probe>,
+    tokio::sync::mpsc::UnboundedReceiver<String>,
+) {
+    let (started, rx) = tokio::sync::mpsc::unbounded_channel();
+    (std::sync::Arc::new(Probe { started, hang }), rx)
+}
+
+/// Adds a task that is due at once (created an hour ago, every five minutes, never run).
+fn add_due(path: &Path, goal: &str, trigger: Trigger) {
+    let mut store = Store::load(path);
+    let now = chrono::Utc::now().timestamp();
+    store.add(goal, trigger, now - 3600).unwrap();
+    store.save(path).unwrap();
+}
+
+/// Switches off what reads this computer's battery, so the loop runs what is due.
+fn without_battery_deferral() {
+    std::env::set_var("FRIDAY_FEATURES_OFF", "battery-aware");
+}
+
+/// K7 (D11-D12): the loop saves a due occurrence as run BEFORE it starts it, so a crash
+/// in the middle of it never makes it run again after a restart. The first loop starts
+/// the occurrence and is then killed with the run still going (aborted: the process is
+/// gone); a task that is due only for the restarted loop proves the restart looked at the
+/// file and ran what was due, in file order (the occurrence first, had it been due).
+/// Run before save, the restart would run the occurrence again.
+#[tokio::test(start_paused = true)]
+#[allow(clippy::await_holding_lock)]
+async fn a_crash_during_an_occurrence_does_not_run_it_again_after_a_restart() {
+    let env = TestStateEnv::new("friday-k7-standing-crash");
+    without_battery_deferral();
+    let path = env.dir().join("standing.json");
+    add_due(&path, "the occurrence", Trigger::Every { minutes: 5 });
+
+    let (hanging, mut first) = probe(true);
+    let run = tokio::spawn(run_loop(path.clone(), hanging));
+    assert_eq!(first.recv().await.as_deref(), Some("the occurrence"));
+    // The crash: the run was started and never finished.
+    run.abort();
+    assert!(run.await.unwrap_err().is_cancelled());
+
+    add_due(
+        &path,
+        "a task due after the restart",
+        Trigger::Every { minutes: 5 },
+    );
+    let (ok, mut second) = probe(false);
+    let restarted = tokio::spawn(run_loop(path.clone(), ok));
+    assert_eq!(
+        second.recv().await.as_deref(),
+        Some("a task due after the restart"),
+        "the occurrence was marked run before it started, so it is not the first thing run"
+    );
+    restarted.abort();
+    assert!(
+        second.try_recv().is_err(),
+        "and it did not run after the restart either"
+    );
+}
+
+/// K7 (replay paths): a reminder said once stays said: the loop's next look at the file
+/// does not say it again.
+#[tokio::test(start_paused = true)]
+#[allow(clippy::await_holding_lock)]
+async fn a_reminder_that_was_said_is_not_said_again_on_the_next_look() {
+    let env = TestStateEnv::new("friday-k7-standing-once");
+    without_battery_deferral();
+    let path = env.dir().join("standing.json");
+    let now = chrono::Utc::now().timestamp();
+    add_due(&path, "the reminder", Trigger::Once { at: now - 60 });
+
+    let (ok, mut said) = probe(false);
+    let run = tokio::spawn(run_loop(path.clone(), ok));
+    assert_eq!(said.recv().await.as_deref(), Some("the reminder"));
+    // A task that is due at the next look (after the reminder in the file).
+    add_due(&path, "the next look", Trigger::Every { minutes: 5 });
+    assert_eq!(
+        said.recv().await.as_deref(),
+        Some("the next look"),
+        "the reminder must not come again before it"
+    );
+    run.abort();
 }

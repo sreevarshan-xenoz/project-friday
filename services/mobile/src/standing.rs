@@ -1296,6 +1296,13 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
                     l.last_checked = t.last_checked;
                 }
             }
+            // A reminder that was said is gone from the list `tick` returned (and one that
+            // was missed by more than six hours): it goes from the file too, or the next look
+            // would find it unrun and say it again.
+            latest.tasks.retain(|l| {
+                store.tasks.iter().any(|t| t.id == l.id)
+                    || !before.tasks.iter().any(|b| b.id == l.id)
+            });
             latest.ran_on = store.ran_on.clone();
             latest.ran_today = store.ran_today;
             if let Err(e) = latest.save(&path) {
@@ -2045,12 +2052,36 @@ impl friday_goal_execution::Tool for StandingTool {
         vec![friday_goal_execution::Capability::Custom(CAPABILITY.into())]
     }
 
+    /// What a failure proves (K7): everything before the task is saved (the model, a
+    /// refusal, a task that could not be made) ran nothing, so it is `pre_dispatch`; a task
+    /// that could not be saved says `dispatched` itself, and a second try could add it twice.
     async fn execute(
+        &self,
+        action: &friday_goal_execution::Action,
+        ctx: &friday_goal_execution::ExecutionContext,
+    ) -> friday_goal_execution::ToolResult {
+        let mut result = self.go(action, ctx).await;
+        if !result.success {
+            result.tag_dispatch(friday_goal_execution::DispatchClass::PreDispatch);
+        }
+        result
+    }
+
+    fn dispatch_class(
+        &self,
+        _action: &friday_goal_execution::Action,
+    ) -> Option<friday_goal_execution::DispatchClass> {
+        Some(friday_goal_execution::DispatchClass::Dispatched)
+    }
+}
+
+impl StandingTool {
+    async fn go(
         &self,
         action: &friday_goal_execution::Action,
         _ctx: &friday_goal_execution::ExecutionContext,
     ) -> friday_goal_execution::ToolResult {
-        use friday_goal_execution::ToolResult;
+        use friday_goal_execution::{DispatchClass, ToolResult};
         let goal = friday_goal_execution::planning::goal_segment(&action.instruction)
             .trim()
             .to_string();
@@ -2108,7 +2139,8 @@ impl friday_goal_execution::Tool for StandingTool {
                     Err(e) => return ToolResult::error(e),
                 };
                 if let Err(e) = store.save(&self.path) {
-                    return ToolResult::error(format!("couldn't save the task: {e}"));
+                    return ToolResult::error(format!("couldn't save the task: {e}"))
+                        .with_dispatch(DispatchClass::Dispatched);
                 }
                 let manage = if cfg!(windows) {
                     "in FRIDAY's Settings, under Tasks"

@@ -44,8 +44,8 @@ use friday_actions::{
 use friday_core::event::{Event, EventBus};
 use friday_goal_execution::{
     Action, AdapterTool, AdmissionReason, AdmissionVerdict, Capability, CognitiveBlackboard,
-    CognitiveEpisode, ExecutionContext, Executive, ExecutiveReport, GoalResult, GoalResultKind,
-    MemoryJournal, Observer, ResolvingWebTool, Tool, ToolResult, WebFetchProvider,
+    CognitiveEpisode, DispatchClass, ExecutionContext, Executive, ExecutiveReport, GoalResult,
+    GoalResultKind, MemoryJournal, Observer, ResolvingWebTool, Tool, ToolResult, WebFetchProvider,
     WebSearchProvider, WorldState, JINA_READER_PREFIX,
 };
 use friday_intelligence::InferenceFabric;
@@ -756,10 +756,12 @@ impl TerminalStop {
             };
             if let Err(why) = verdict {
                 gate.record_refused("terminal", "run", why);
-                return friday_actions::ActionResult::error(why.sentence());
+                return friday_actions::ActionResult::error(why.sentence())
+                    .with_metadata("dispatch", json!("pre_dispatch"));
             }
         } else if self.abort.load(std::sync::atomic::Ordering::SeqCst) {
-            return friday_actions::ActionResult::error("Stopped before the command was sent.");
+            return friday_actions::ActionResult::error("Stopped before the command was sent.")
+                .with_metadata("dispatch", json!("pre_dispatch"));
         }
         self.hold.note_dispatch();
         tokio::select! {
@@ -797,6 +799,13 @@ impl Tool for TerminalCommandTool {
         vec![Capability::ExecuteCommand, Capability::DeleteFile]
     }
 
+    /// A failure that did not say otherwise (the post-check, a shell that would not take
+    /// the command, a kill) comes after the command was handed to the shell. The refusals
+    /// before that point, and the adapter's timeout, tag themselves.
+    fn dispatch_class(&self, _action: &Action) -> Option<DispatchClass> {
+        Some(DispatchClass::Dispatched)
+    }
+
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
         // The request this command is for, as it stands when the tool starts (K6).
         let ticket = self
@@ -813,8 +822,8 @@ impl Tool for TerminalCommandTool {
                     // A refusal is the same on a second try: the goal ends
                     // with this sentence.
                     self.gate.lock().unwrap().stopped = Some(why.clone());
-                    let mut r = ToolResult::error(why);
-                    r.metadata = json!({"final": true});
+                    let mut r = ToolResult::error(why).with_dispatch(DispatchClass::PreDispatch);
+                    r.metadata["final"] = json!(true);
                     return r;
                 }
             }
@@ -827,7 +836,7 @@ impl Tool for TerminalCommandTool {
             let private = self.private.load(std::sync::atomic::Ordering::SeqCst);
             if let Some(why) = install_refusal(&format!("run the package manager {prog}"), private)
             {
-                return ToolResult::error(why);
+                return ToolResult::error(why).with_dispatch(DispatchClass::PreDispatch);
             }
         }
         // A purchase the spending allowance permits is paid by its provider,
@@ -843,7 +852,7 @@ impl Tool for TerminalCommandTool {
                     metadata: json!({}),
                 }
             }
-            Err(err) => return err,
+            Err(err) => return err.with_dispatch(DispatchClass::PreDispatch),
             Ok(None) => {}
         }
         if let Err(err) = self
@@ -852,7 +861,7 @@ impl Tool for TerminalCommandTool {
             .unwrap()
             .check_or_record("terminal", &exact)
         {
-            return err;
+            return err.with_dispatch(DispatchClass::PreDispatch);
         }
         let run = self.adapter.execute(ActionRequest::new(
             "terminal",
@@ -953,6 +962,20 @@ impl Tool for FilesystemCapabilityTool {
         ]
     }
 
+    /// The verbs that only look are `read_only`; the write, and any verb this does not
+    /// know, count as writing. A write's refusals before the adapter call tag themselves.
+    fn dispatch_class(&self, action: &Action) -> Option<DispatchClass> {
+        Some(match &action.capability {
+            Capability::ListDirectory | Capability::ReadFile => DispatchClass::ReadOnly,
+            Capability::Custom(id)
+                if matches!(id.as_str(), "filesystem.tree" | "filesystem.search") =>
+            {
+                DispatchClass::ReadOnly
+            }
+            _ => DispatchClass::Dispatched,
+        })
+    }
+
     async fn execute(&self, action: &Action, ctx: &ExecutionContext) -> ToolResult {
         let verb = match &action.capability {
             Capability::ListDirectory => "list_directory",
@@ -965,6 +988,7 @@ impl Tool for FilesystemCapabilityTool {
                     "filesystem tool only handles the ListDirectory/ReadFile/WriteFile \
                      capabilities and the filesystem.tree/filesystem.search custom ids",
                 )
+                .with_dispatch(DispatchClass::PreDispatch)
             }
         };
         let mut params = action.parameters.clone();
@@ -997,7 +1021,7 @@ impl Tool for FilesystemCapabilityTool {
             let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
             let exact = format!("write {}", path);
             if let Err(err) = self.gate.lock().unwrap().check_folder(path) {
-                return err;
+                return err.with_dispatch(DispatchClass::PreDispatch);
             }
             let content_str = params.get("content").and_then(|v| v.as_str());
             let content_len = content_str.map(|c| c.len());
@@ -1023,7 +1047,7 @@ impl Tool for FilesystemCapabilityTool {
                 preview,
                 stop,
             ) {
-                return err;
+                return err.with_dispatch(DispatchClass::PreDispatch);
             }
         }
         // A file named in a page or selection could be any file (keys, mail):
@@ -1159,6 +1183,11 @@ impl Tool for WebSearchCapabilityTool {
         ]
     }
 
+    /// A search only reads: another try changes nothing.
+    fn dispatch_class(&self, _action: &Action) -> Option<DispatchClass> {
+        Some(DispatchClass::ReadOnly)
+    }
+
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
         let res = self
             .adapter
@@ -1215,6 +1244,11 @@ impl Tool for DocsSearchCapabilityTool {
         vec![Capability::Custom("docs.search".into())]
     }
 
+    /// A search only reads: another try changes nothing.
+    fn dispatch_class(&self, _action: &Action) -> Option<DispatchClass> {
+        Some(DispatchClass::ReadOnly)
+    }
+
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
         let res = self
             .adapter
@@ -1263,6 +1297,11 @@ impl Tool for WindowsOpenTool {
         vec![Capability::Custom("windows.open".into())]
     }
 
+    /// Past the confirmation the host was asked to open it: it may have.
+    fn dispatch_class(&self, _action: &Action) -> Option<DispatchClass> {
+        Some(DispatchClass::Dispatched)
+    }
+
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
         let exact = app_from_instruction(&action.instruction);
         {
@@ -1270,7 +1309,7 @@ impl Tool for WindowsOpenTool {
             let mut gate = self.gate.lock().unwrap();
             gate.doubts.guessed = exact.trim().is_empty();
             if let Err(err) = gate.check_or_record("windows.open", &exact) {
-                return err;
+                return err.with_dispatch(DispatchClass::PreDispatch);
             }
         }
         let res = self
@@ -1550,6 +1589,12 @@ impl Tool for BrowserCapabilityTool {
         vec![Capability::Custom("web.open".into())]
     }
 
+    /// Once the browser is asked to open the page it may have: `dispatched`. What is
+    /// refused before that tags itself.
+    fn dispatch_class(&self, _action: &Action) -> Option<DispatchClass> {
+        Some(DispatchClass::Dispatched)
+    }
+
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
         // A YouTube ask without an address: YouTube, or its first video for
         // "play <x>" (pywhatkit's playonyt does the same), or its search page.
@@ -1588,10 +1633,12 @@ impl Tool for BrowserCapabilityTool {
         let Some(url) = url else {
             return ToolResult::error(
                 "no URL found in the goal — say which address to open (e.g. \"open example.com\")",
-            );
+            )
+            .with_dispatch(DispatchClass::PreDispatch);
         };
         if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return ToolResult::error("only web addresses (http, https) are opened");
+            return ToolResult::error("only web addresses (http, https) are opened")
+                .with_dispatch(DispatchClass::PreDispatch);
         }
         // A page or selection may name the address: ask first then.
         let asked = self
@@ -1600,7 +1647,7 @@ impl Tool for BrowserCapabilityTool {
             .unwrap()
             .check_if_quoted("browser", &format!("open {url}"));
         if let Err(err) = asked {
-            return err;
+            return err.with_dispatch(DispatchClass::PreDispatch);
         }
         let browser = browser_named(&action.instruction);
         let name = browser
@@ -1658,6 +1705,11 @@ impl Tool for MemoryRecallTool {
         ]
     }
 
+    /// A recall only reads: another try changes nothing.
+    fn dispatch_class(&self, _action: &Action) -> Option<DispatchClass> {
+        Some(DispatchClass::ReadOnly)
+    }
+
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
         // The question only: the context that came with it (the memory file,
         // the conversation) would find itself.
@@ -1708,6 +1760,11 @@ impl Tool for MemoryRememberTool {
 
     fn capabilities(&self) -> Vec<Capability> {
         vec![Capability::Custom("memory.remember".into())]
+    }
+
+    /// Once it writes the fact, a second run would write it again.
+    fn dispatch_class(&self, _action: &Action) -> Option<DispatchClass> {
+        Some(DispatchClass::Dispatched)
     }
 
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
@@ -3322,13 +3379,35 @@ impl Tool for NothingOutInPrivate {
         self.inner.capabilities()
     }
 
+    fn dispatch_class(&self, action: &Action) -> Option<DispatchClass> {
+        self.inner.dispatch_class(action)
+    }
+
     async fn execute(&self, action: &Action, ctx: &ExecutionContext) -> ToolResult {
         let private = self.private.load(std::sync::atomic::Ordering::SeqCst);
         match outbound_refusal(self.what, private) {
-            Some(why) => ToolResult::error(why),
+            // Nothing was sent.
+            Some(why) => ToolResult::error(why).with_dispatch(DispatchClass::PreDispatch),
             None => self.inner.execute(action, ctx).await,
         }
     }
+}
+
+/// The sentence for a goal action that failed and was not tried again because it may
+/// already have acted (K7): the tool's own failure, then plainly that it was not retried.
+/// Nothing here says it succeeded or that it did not run: only what was observed.
+fn withheld_sentence(report: &ExecutiveReport) -> Option<String> {
+    report.retry_withheld.as_ref()?;
+    let said = report
+        .result
+        .as_ref()
+        .map(|r| r.text.trim().trim_end_matches('.').to_string())
+        .filter(|t| !t.is_empty());
+    let tail = "It may already have run; I did not retry it.";
+    Some(match said {
+        Some(said) => format!("{said}. {tail}"),
+        None => tail.to_string(),
+    })
 }
 
 /// Whether something ran that the final dispatch check does not account for, so a cancel
@@ -3413,6 +3492,10 @@ impl Tool for DispatchChecked {
 
     fn capabilities(&self) -> Vec<Capability> {
         self.inner.capabilities()
+    }
+
+    fn dispatch_class(&self, action: &Action) -> Option<DispatchClass> {
+        self.inner.dispatch_class(action)
     }
 
     async fn execute(&self, action: &Action, ctx: &ExecutionContext) -> ToolResult {
@@ -3882,6 +3965,11 @@ impl GoalRunner {
             hold.clone(),
             remember_private.clone(),
         );
+        // The Executive reads the dispatch count before and after an attempt (K7).
+        executive = executive.with_dispatch_marks(Arc::new({
+            let dispatch = dispatch.clone();
+            move || dispatch.marks()
+        }));
         if let Some(journal) = &journal {
             // One journal, one memory: seed the Executive's episode store from
             // it and give the built-in SearchMemory capability a real tool that
@@ -5118,6 +5206,9 @@ impl GoalRunner {
                 gate.stopped.take(),
             )
         };
+        // A failure that was not tried again because it may already have acted ends the
+        // goal as failed with its own sentence, like a stop on purpose (K7).
+        let stopped = stopped.or_else(|| withheld_sentence(&report));
 
         // Private mode: a web search would send the question out, so none is
         // made; the answer says so.
@@ -5563,6 +5654,10 @@ impl GoalRunner {
                         "session_turn": next_turn,
                         "error": reason,
                     });
+                    // Optional: the failure was not retried because it may have acted.
+                    if let Some(class) = &report.retry_withheld {
+                        payload["retry_withheld"] = json!(class);
+                    }
                     if crate::evidence_labels::enabled() {
                         payload["evidence"] = json!(crate::evidence_labels::label(
                             crate::evidence_labels::Stage::Failed,

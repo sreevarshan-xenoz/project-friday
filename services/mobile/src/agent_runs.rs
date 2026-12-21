@@ -2831,6 +2831,9 @@ pub struct AgentsTool {
     private: bool,
     /// Asks first when the goal carries quoted text (see `ConfirmationGate::quoted`).
     gate: Option<std::sync::Arc<std::sync::Mutex<crate::goal_runner::ConfirmationGate>>>,
+    /// Whether an agent was started in this run (K7): a failure before that is
+    /// `pre_dispatch`, after it `dispatched` (a second try would start another agent).
+    started: std::sync::atomic::AtomicBool,
 }
 
 impl AgentsTool {
@@ -2856,6 +2859,7 @@ impl AgentsTool {
             dir,
             private,
             gate: None,
+            started: std::sync::atomic::AtomicBool::new(false),
         };
         // Runs the last FRIDAY was running when it stopped: they go on, in
         // their own session, now (a runtime is there to run them in).
@@ -2907,6 +2911,8 @@ impl AgentsTool {
         wait_for: Option<&Run>,
         copy: Copy,
     ) -> String {
+        self.started
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let id = format!("r{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
         // Its changes kept apart, when the person asked for that: the open
         // copy of this folder (a follow-up), else a new one. One of two
@@ -3170,7 +3176,36 @@ impl friday_goal_execution::Tool for AgentsTool {
         vec![friday_goal_execution::Capability::Custom(CAPABILITY.into())]
     }
 
+    /// A failure after an agent was started may have started it; before that nothing ran.
     async fn execute(
+        &self,
+        action: &friday_goal_execution::Action,
+        ctx: &friday_goal_execution::ExecutionContext,
+    ) -> friday_goal_execution::ToolResult {
+        use friday_goal_execution::DispatchClass;
+        self.started
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let mut result = self.go(action, ctx).await;
+        if !result.success {
+            result.tag_dispatch(if self.started.load(std::sync::atomic::Ordering::SeqCst) {
+                DispatchClass::Dispatched
+            } else {
+                DispatchClass::PreDispatch
+            });
+        }
+        result
+    }
+
+    fn dispatch_class(
+        &self,
+        _action: &friday_goal_execution::Action,
+    ) -> Option<friday_goal_execution::DispatchClass> {
+        Some(friday_goal_execution::DispatchClass::Dispatched)
+    }
+}
+
+impl AgentsTool {
+    async fn go(
         &self,
         action: &friday_goal_execution::Action,
         _ctx: &friday_goal_execution::ExecutionContext,

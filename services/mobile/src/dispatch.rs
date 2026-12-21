@@ -212,6 +212,16 @@ impl DispatchGate {
         }
     }
 
+    /// How many calls the check has let through for the running request (K7 reads it
+    /// before and after an attempt: a rise means something was sent).
+    pub fn marks(&self) -> u32 {
+        let table = self.requests.lock();
+        match table.running() {
+            Some((id, _)) => table.dispatch_marks(&id),
+            None => 0,
+        }
+    }
+
     /// One line in `actions.jsonl` for a step the check refused: what was not sent and
     /// why, never its content.
     pub fn record_refused(&self, tool: &str, action: &str, why: Refused) {
@@ -242,8 +252,9 @@ impl DispatchGate {
     ) -> Result<(), friday_goal_execution::ToolResult> {
         self.check(ticket, false, desktop).map_err(|why| {
             self.record_refused(tool, action, why);
-            let mut r = friday_goal_execution::ToolResult::error(why.sentence());
-            r.metadata = json!({"final": true});
+            let mut r = friday_goal_execution::ToolResult::error(why.sentence())
+                .with_dispatch(friday_goal_execution::DispatchClass::PreDispatch);
+            r.metadata["final"] = json!(true);
             r
         })
     }
@@ -299,7 +310,9 @@ impl friday_actions::ActionAdapter for GatedAdapter {
             Err(why) => {
                 self.gate
                     .record_refused(self.inner.tool(), &req.action, why);
+                // Refused before anything was sent.
                 friday_actions::ActionResult::error(why.sentence())
+                    .with_metadata("dispatch", json!("pre_dispatch"))
             }
         }
     }

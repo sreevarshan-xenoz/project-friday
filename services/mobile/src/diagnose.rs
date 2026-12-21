@@ -507,6 +507,12 @@ impl Tool for DiagnoseTool {
         vec![Capability::Custom(CAPABILITY.into())]
     }
 
+    /// It runs only the commands on its read-only list (`read_only`), so another try
+    /// changes nothing.
+    fn dispatch_class(&self, _action: &Action) -> Option<friday_goal_execution::DispatchClass> {
+        Some(friday_goal_execution::DispatchClass::ReadOnly)
+    }
+
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
         let problem = friday_goal_execution::planning::goal_segment(&action.instruction)
             .trim()
