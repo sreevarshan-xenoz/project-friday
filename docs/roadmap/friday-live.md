@@ -489,6 +489,23 @@ rest. No observed window is `unknown`, never a reason to launch again.
   restarted; I don't know whether it finished") and **never re-sends**. No automatic
   replay after reconnect, crash or restart.
 
+**Status (K11, branch `fix/k11-results-by-id`):** built as specified. `recent` is in
+`ShellState` (`shell_state.rs`, `note_recent`): the writer fills it from the terminal event
+that already carries the answer text, so it is the same record `last_goal` holds (the
+request table still answers cancel and pause by id, and its outcome closes a goal after a
+lag). `friday-ctl goal --wait` follows the `request_id` the reply carried and
+`friday-ctl result <id>` reads one ask's standing; an id absent from `state.json` is
+`unknown` at once when the daemon's `token` changed (a restart) and after 10 s otherwise
+(the writer needs a moment to show an admitted ask), exit code 6. Without a `request_id` in
+the reply (an older daemon) it matches by text as before. The Windows tray and the Linux
+`friday` read the answer through `friday-ctl`, so they follow the id without a change.
+Results: a `command_result` and a screen ask's `context.progress` go to the connection that
+sent the command (transport, per-connection command ids); the bus bridge (phone daemon)
+sends an ask's answer to its sender and the others the same event without the answer text.
+Wire contract: `specs/events.md` (`recent`), `specs/mobile-console.md` ("Results go to the
+session that sent the ask"), `specs/ask-json.md` (`unknown`, exit 6, `request_id`). Test:
+`services/mobile/tests/results_by_id.rs`.
+
 ## 11. Protocol: optional fields only (decision 4)
 
 | Spec | Section | Change |

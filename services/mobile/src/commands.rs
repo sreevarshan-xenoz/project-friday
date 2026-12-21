@@ -190,6 +190,8 @@ impl CommandGateway {
                     Admission::Queued(n) => ("queued", Some(n)),
                 };
                 payload["admission"] = json!(admission);
+                // Who sent it: the bus bridge sends the answer to this session only (K11).
+                payload["reply_to"] = json!(cmd.session_id);
                 let mut reply = json!({
                     "accepted": true,
                     "request_id": request_id,
