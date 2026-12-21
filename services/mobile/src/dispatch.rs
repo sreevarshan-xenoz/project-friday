@@ -218,8 +218,9 @@ impl DispatchGate {
     /// The check itself. `uses_approval`: passing it uses up the yes the request carries
     /// (K8), inside the same section, after every other refusal: a cancel, a pause or a
     /// refusal never burns a good yes, and an action that was let through always has.
-    /// It is the same moment the action counts as sent, except for a tool-level check of
-    /// a tool that changes something, which is not marked but does use the yes.
+    /// It is the same moment the action counts as sent. The tool-level check of a tool
+    /// that changes something (`check_or_refuse`) does not use it: that tool's own gate
+    /// does, where it accepts the yes for the very action it was issued for.
     fn check_inner<T>(
         &self,
         ticket: &Ticket,
@@ -296,6 +297,18 @@ impl DispatchGate {
         );
     }
 
+    /// Whether the request holds a yes it has not used yet (a wrapped tool's own gate uses
+    /// it up, then [`Self::give_back`] returns it if the tool says nothing was sent).
+    pub fn holds_unused_yes(&self, ticket: &Ticket) -> bool {
+        self.approvals.holds_unused(&ticket.id)
+    }
+
+    /// The tool behind the tool-level check refused after its gate used the yes, and says
+    /// nothing was sent: the yes goes back to being claimed, not used.
+    pub fn give_back_yes(&self, ticket: &Ticket) {
+        self.approvals.give_back(&ticket.id);
+    }
+
     /// [`Self::check`] for a tool as a whole (not marked; `desktop`: it drives the
     /// desktop): on a refusal it is written to the audit log
     /// and the error result carries the sentence, `final` so the Executive does not try
@@ -307,7 +320,7 @@ impl DispatchGate {
         action: &str,
         desktop: bool,
     ) -> Result<(), friday_goal_execution::ToolResult> {
-        self.check_inner(ticket, false, desktop, true, || ())
+        self.check_inner(ticket, false, desktop, false, || ())
             .map_err(|why| {
                 self.record_refused(tool, action, why);
                 let mut r = friday_goal_execution::ToolResult::error(why.sentence())
@@ -445,7 +458,7 @@ mod tests {
             authority: Authority::default(),
         });
         rig.approvals
-            .accept(Some(&card), "touch a", Answerer::Person, id)
+            .accept(Some(&card), "touch a", Answerer::Person, id, "s")
             .expect("accepted");
         card
     }
@@ -455,7 +468,7 @@ mod tests {
         // A spent card is refused as a replay; a good one is accepted (and given back).
         match rig
             .approvals
-            .accept(Some(card), "touch a", Answerer::Person, "probe")
+            .accept(Some(card), "touch a", Answerer::Person, "probe", "s")
         {
             Err(Refusal::Replayed) => true,
             Ok(_) => {
@@ -524,19 +537,19 @@ mod tests {
     }
 
     #[test]
-    fn a_step_that_only_looks_does_not_use_the_yes_but_a_tool_level_check_does() {
+    fn neither_a_look_nor_the_tool_level_check_uses_the_yes() {
         let rig = rig("a");
         let card = claim(&rig, "a");
         let t = rig.gate.ticket();
         rig.gate.check(&t, false, false).expect("a look passes");
-        rig.approvals.release("a");
-        assert!(!spent(&rig, &card));
-        let card = claim(&rig, "a");
         rig.gate
             .check_or_refuse(&t, "filesystem.write", "write x", false)
             .expect("passes");
+        // The tool's own gate uses it where it takes the yes for the action it was
+        // issued for; the wrapper that checks a tool as a whole leaves it alone.
+        assert!(rig.gate.holds_unused_yes(&t));
         rig.approvals.release("a");
-        assert!(spent(&rig, &card), "a tool that changes something used it");
+        assert!(!spent(&rig, &card));
     }
 
     #[test]
@@ -559,7 +572,13 @@ mod tests {
                         let card = card.clone();
                         s.spawn(move || {
                             approvals
-                                .accept(Some(&card), "touch a", Answerer::Person, &format!("r{n}"))
+                                .accept(
+                                    Some(&card),
+                                    "touch a",
+                                    Answerer::Person,
+                                    &format!("r{n}"),
+                                    "s",
+                                )
                                 .is_ok()
                         })
                     })

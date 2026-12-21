@@ -4392,6 +4392,7 @@ async fn main() -> std::process::ExitCode {
             serde_json::json!(conversation_id(
                 &state_path.with_file_name("conversation"),
                 new_conversation,
+                ask_opts.contains_key("confirm_id"),
                 now_ms()
             )),
         );
@@ -4459,6 +4460,7 @@ async fn main() -> std::process::ExitCode {
         let conversation = conversation_id(
             &state_path.with_file_name("conversation"),
             new_conversation,
+            false,
             now_ms(),
         );
         return run_context(
@@ -4988,11 +4990,15 @@ const CONVERSATION_IDLE_MS: u64 = 15 * 60 * 1000;
 /// ms>") while it was used in the last 15 minutes, else a new one (always a
 /// new one with `--new-conversation`). Shared by every client that asks
 /// through friday-ctl: the CLI, FRIDAY Shell and the Windows tray.
-fn conversation_id(path: &std::path::Path, fresh: bool, now: u64) -> String {
+///
+/// `answering`: the ask is a yes to a card (`--confirm-id`). A card is good for 30
+/// minutes, longer than a conversation stays open, and a yes only counts in the
+/// conversation that asked, so it keeps the one in `path` however long it sat.
+fn conversation_id(path: &std::path::Path, fresh: bool, answering: bool, now: u64) -> String {
     let kept = std::fs::read_to_string(path).ok().and_then(|text| {
         let (id, at) = text.trim().split_once(' ')?;
         let at: u64 = at.parse().ok()?;
-        (!fresh && now.saturating_sub(at) < CONVERSATION_IDLE_MS && !id.is_empty())
+        (!fresh && (answering || now.saturating_sub(at) < CONVERSATION_IDLE_MS) && !id.is_empty())
             .then(|| id.to_string())
     });
     let id = kept.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -8012,17 +8018,25 @@ mod tests {
     fn asks_share_a_conversation_until_it_goes_quiet() {
         let path = std::env::temp_dir().join(format!("friday-ctl-conv-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let first = conversation_id(&path, false, 1_000);
+        let first = conversation_id(&path, false, false, 1_000);
         assert_eq!(
-            conversation_id(&path, false, 60_000),
+            conversation_id(&path, false, false, 60_000),
             first,
             "a minute later: same one"
         );
         let later = 60_000 + CONVERSATION_IDLE_MS + 1;
-        let quiet = conversation_id(&path, false, later);
+        // A yes to a card keeps the conversation that asked, however long the card sat
+        // (a card lives 30 minutes, a conversation 15 quiet ones).
+        assert_eq!(
+            conversation_id(&path, false, true, later),
+            first,
+            "a yes to a card stays in its conversation"
+        );
+        let later = later + CONVERSATION_IDLE_MS + 1;
+        let quiet = conversation_id(&path, false, false, later);
         assert_ne!(quiet, first, "after 15 quiet minutes: a new one");
         assert_ne!(
-            conversation_id(&path, true, later + 1),
+            conversation_id(&path, true, false, later + 1),
             quiet,
             "--new-conversation"
         );

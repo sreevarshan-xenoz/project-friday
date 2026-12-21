@@ -57,13 +57,19 @@ pub struct Authority {
     pub first_send: bool,
     /// The autonomy level when it asked (`ask-all`, `ask-risky`, `act`).
     pub level: &'static str,
+    /// Why this card is never answered automatically though it is not a hard stop: the
+    /// screen changed under the step, the step has no undo, or FRIDAY is not sure it is
+    /// the right one (`autonomy.md`: no inverse, no autonomy; a changed plan never runs on
+    /// its own; the confidence gate never turns an ask into a run).
+    pub no_auto: Option<&'static str>,
 }
 
 impl Authority {
     /// Whether the owner's "act" level may answer for a person: only a step that is not a
-    /// hard stop, carries no text from outside and is not a first send.
+    /// hard stop, carries no text from outside, is not a first send and is not one of the
+    /// cards that always wait for a person ([`Authority::no_auto`]).
     fn act_may_answer(&self) -> bool {
-        self.hard_stop.is_none() && !self.quoted && !self.first_send
+        self.hard_stop.is_none() && !self.quoted && !self.first_send && self.no_auto.is_none()
     }
 }
 
@@ -105,8 +111,13 @@ pub enum Refusal {
     OtherEpoch,
     /// An automatic "act" answer for a hard stop.
     ActHardStop(&'static str),
+    /// An automatic "act" answer for a card that always waits for a person (a changed
+    /// screen, a step with no undo, a step FRIDAY is not sure about).
+    ActHeld(&'static str),
     /// An automatic "act" answer for text from outside or a first send.
     ActNotAllowed,
+    /// The yes came from another conversation than the one that asked.
+    OtherSession,
     /// What the card was about is not the same any more.
     ChangedTarget,
 }
@@ -122,7 +133,9 @@ impl Refusal {
             Self::ChangedAction => "changed_action",
             Self::OtherEpoch => "other_epoch",
             Self::ActHardStop(_) => "act_hard_stop",
+            Self::ActHeld(_) => "act_held",
             Self::ActNotAllowed => "act_not_allowed",
+            Self::OtherSession => "other_session",
             Self::ChangedTarget => "changed_target",
         }
     }
@@ -141,6 +154,10 @@ impl Refusal {
             Self::ActHardStop(why) => format!(
                 "This needs your own yes ({why}); an automatic OK can't answer it. Here it is again."
             ),
+            Self::ActHeld(why) => format!(
+                "This needs your own yes ({why}); an automatic OK can't answer it. Here it is again."
+            ),
+            Self::OtherSession => "That question was asked in another conversation, so I did not do it. Here it is again.".into(),
             Self::ActNotAllowed => "This one always needs your own yes (it carries text from outside, or it is a first send); an automatic OK can't answer it. Here it is again.".into(),
             Self::ChangedTarget => "What it was about is not the same any more (another window or folder), so I did not do it. Here it is again.".into(),
         }
@@ -296,15 +313,17 @@ impl Approvals {
         (age > MAX_AGE_MS).then_some(age / 60_000)
     }
 
-    /// A yes arrives for `request`: takes it only if the card is known, unused, young
-    /// enough, from this epoch, for the same action and answered by someone it allows.
-    /// The card is then claimed for `request`; nothing else can claim it.
+    /// A yes arrives for `request`, asked in `session`: takes it only if the card is
+    /// known, unused, asked in this same session (conversation), young enough, from this
+    /// epoch, for the same action and answered by someone it allows. The card is then
+    /// claimed for `request`; nothing else can claim it.
     pub fn accept(
         &self,
         id: Option<&str>,
         action: &str,
         by: Answerer,
         request: &str,
+        session: &str,
     ) -> Result<Accepted, Refusal> {
         let id = id
             .map(str::trim)
@@ -318,6 +337,9 @@ impl Approvals {
         if r.state != State::Issued {
             return Err(Refusal::Replayed);
         }
+        if r.session != session {
+            return Err(Refusal::OtherSession);
+        }
         if let Some(mins) = self.age_mins(r) {
             return Err(Refusal::Expired { mins });
         }
@@ -328,9 +350,10 @@ impl Approvals {
             return Err(Refusal::ChangedAction);
         }
         if by == Answerer::Act && !r.authority.act_may_answer() {
-            return Err(match r.authority.hard_stop {
-                Some(why) => Refusal::ActHardStop(why),
-                None => Refusal::ActNotAllowed,
+            return Err(match (r.authority.hard_stop, r.authority.no_auto) {
+                (Some(why), _) => Refusal::ActHardStop(why),
+                (None, Some(why)) => Refusal::ActHeld(why),
+                (None, None) => Refusal::ActNotAllowed,
             });
         }
         let accepted = Accepted {
@@ -404,6 +427,56 @@ impl Approvals {
                 Ok(())
             }
             _ => Err(Refusal::Replayed),
+        }
+    }
+
+    /// The gate of the tool a yes was for accepted it: where that tool is not checked
+    /// again right before each call it sends (the dispatch check consumes for the terminal
+    /// and the desktop), the yes is used up here, once. Only for the tool the card was
+    /// issued for: any other is refused, and the card is left as it was. `Ok` when the
+    /// request holds no card (what runs needed none). As [`Self::consume`] otherwise.
+    pub fn use_up(&self, request: &str, tool: &str) -> Result<(), Refusal> {
+        {
+            let t = self.lock();
+            let Some((held_by, id)) = t.held.as_ref() else {
+                return Ok(());
+            };
+            if held_by != request {
+                return Ok(());
+            }
+            if t.by_id.get(id).is_some_and(|r| r.tool != tool) {
+                return Err(Refusal::ChangedAction);
+            }
+        }
+        self.consume(request)
+    }
+
+    /// Whether the request holds a card it has not used yet.
+    pub fn holds_unused(&self, request: &str) -> bool {
+        let t = self.lock();
+        t.held.as_ref().is_some_and(|(by, id)| {
+            by == request
+                && t.by_id
+                    .get(id)
+                    .is_some_and(|r| r.state == State::Accepted(request.to_string()))
+        })
+    }
+
+    /// The tool refused after its gate used the yes, and says nothing was sent
+    /// (`pre_dispatch`): the card goes back to being claimed, not used. Never for a call
+    /// that may have acted.
+    pub fn give_back(&self, request: &str) {
+        let mut t = self.lock();
+        let Some((held_by, id)) = t.held.clone() else {
+            return;
+        };
+        if held_by != request {
+            return;
+        }
+        if let Some(r) = t.by_id.get_mut(&id) {
+            if r.state == State::Consumed(request.to_string()) {
+                r.state = State::Accepted(request.to_string());
+            }
         }
     }
 
@@ -486,13 +559,13 @@ mod tests {
         let id = a.issue(card("touch a", plain()));
         assert_eq!(id.len(), 32, "128 bits in hex");
         let ok = a
-            .accept(Some(&id), " touch a ", Answerer::Person, "goal-2")
+            .accept(Some(&id), " touch a ", Answerer::Person, "goal-2", "s1")
             .unwrap();
         assert_eq!(ok.action, "touch a");
         assert_eq!(a.origin(&id).unwrap().0, "goal-1");
         // A second try, whoever makes it, is a replay.
         assert_eq!(
-            a.accept(Some(&id), "touch a", Answerer::Person, "goal-3"),
+            a.accept(Some(&id), "touch a", Answerer::Person, "goal-3", "s1"),
             Err(Refusal::Replayed)
         );
     }
@@ -502,24 +575,24 @@ mod tests {
         let a = Approvals::default();
         let id = a.issue(card("touch a", plain()));
         assert_eq!(
-            a.accept(None, "touch a", Answerer::Person, "g"),
+            a.accept(None, "touch a", Answerer::Person, "g", "s1"),
             Err(Refusal::NoId)
         );
         assert_eq!(
-            a.accept(Some("  "), "touch a", Answerer::Person, "g"),
+            a.accept(Some("  "), "touch a", Answerer::Person, "g", "s1"),
             Err(Refusal::NoId)
         );
         assert_eq!(
-            a.accept(Some("deadbeef"), "touch a", Answerer::Person, "g"),
+            a.accept(Some("deadbeef"), "touch a", Answerer::Person, "g", "s1"),
             Err(Refusal::Unknown)
         );
         assert_eq!(
-            a.accept(Some(&id), "touch b", Answerer::Person, "g"),
+            a.accept(Some(&id), "touch b", Answerer::Person, "g", "s1"),
             Err(Refusal::ChangedAction)
         );
         // None of those used the card up.
         assert!(a
-            .accept(Some(&id), "touch a", Answerer::Person, "g")
+            .accept(Some(&id), "touch a", Answerer::Person, "g", "s1")
             .is_ok());
     }
 
@@ -530,7 +603,7 @@ mod tests {
         let after = Approvals::default();
         assert!(after.is_empty());
         assert_eq!(
-            after.accept(Some(&id), "touch a", Answerer::Person, "g"),
+            after.accept(Some(&id), "touch a", Answerer::Person, "g", "s1"),
             Err(Refusal::Unknown)
         );
     }
@@ -541,11 +614,12 @@ mod tests {
         let id = a.issue(card("touch a", plain()));
         a.advance(MAX_AGE_MS - 1_000);
         assert!(a
-            .accept(Some(&id), "touch a", Answerer::Person, "g")
+            .accept(Some(&id), "touch a", Answerer::Person, "g", "s1")
             .is_ok());
         a.release("g");
         a.advance(2_000);
-        let Err(Refusal::Expired { mins }) = a.accept(Some(&id), "touch a", Answerer::Person, "g")
+        let Err(Refusal::Expired { mins }) =
+            a.accept(Some(&id), "touch a", Answerer::Person, "g", "s1")
         else {
             panic!("expected expiry");
         };
@@ -570,14 +644,14 @@ mod tests {
         a.observe(p(true));
         assert_eq!(a.epoch(), 1);
         assert_eq!(
-            a.accept(Some(&id), "touch a", Answerer::Person, "g"),
+            a.accept(Some(&id), "touch a", Answerer::Person, "g", "s1"),
             Err(Refusal::OtherEpoch)
         );
         // A card issued in the new epoch is fine, and a bump (panic) ends it.
         let id2 = a.issue(card("touch a", plain()));
         a.bump_epoch();
         assert_eq!(
-            a.accept(Some(&id2), "touch a", Answerer::Person, "g"),
+            a.accept(Some(&id2), "touch a", Answerer::Person, "g", "s1"),
             Err(Refusal::OtherEpoch)
         );
     }
@@ -603,20 +677,23 @@ mod tests {
             ),
         ] {
             let id = a.issue(card("do it", authority));
-            let r = a.accept(Some(&id), "do it", Answerer::Act, "g");
+            let r = a.accept(Some(&id), "do it", Answerer::Act, "g", "s1");
             assert!(
                 matches!(r, Err(Refusal::ActHardStop(_) | Refusal::ActNotAllowed)),
                 "{name}: {r:?}"
             );
             // A person's yes to the same card still works.
             assert!(
-                a.accept(Some(&id), "do it", Answerer::Person, "g").is_ok(),
+                a.accept(Some(&id), "do it", Answerer::Person, "g", "s1")
+                    .is_ok(),
                 "{name}"
             );
             a.release("g");
         }
         let id = a.issue(card("do it", plain()));
-        assert!(a.accept(Some(&id), "do it", Answerer::Act, "g").is_ok());
+        assert!(a
+            .accept(Some(&id), "do it", Answerer::Act, "g", "s1")
+            .is_ok());
     }
 
     #[test]
@@ -635,7 +712,9 @@ mod tests {
                     ..plain()
                 },
             ));
-            let r = a.accept(Some(&id), "x", Answerer::Act, "g").unwrap_err();
+            let r = a
+                .accept(Some(&id), "x", Answerer::Act, "g", "s1")
+                .unwrap_err();
             assert_eq!(r, Refusal::ActHardStop(why));
             assert!(r.sentence().contains(why));
         }
@@ -645,18 +724,18 @@ mod tests {
     fn consume_is_once_and_a_released_claim_can_be_answered_again() {
         let a = Approvals::default();
         let id = a.issue(card("touch a", plain()));
-        a.accept(Some(&id), "touch a", Answerer::Person, "goal-2")
+        a.accept(Some(&id), "touch a", Answerer::Person, "goal-2", "s1")
             .unwrap();
         // The request ends before anything was sent: the card is good again.
         a.release("goal-2");
-        a.accept(Some(&id), "touch a", Answerer::Person, "goal-3")
+        a.accept(Some(&id), "touch a", Answerer::Person, "goal-3", "s1")
             .unwrap();
         // Used: spent for good, and the same request's later calls still pass.
         assert!(a.consume("goal-3").is_ok());
         assert!(a.consume("goal-3").is_ok());
         a.release("goal-3");
         assert_eq!(
-            a.accept(Some(&id), "touch a", Answerer::Person, "goal-4"),
+            a.accept(Some(&id), "touch a", Answerer::Person, "goal-4", "s1"),
             Err(Refusal::Replayed)
         );
     }
@@ -665,7 +744,7 @@ mod tests {
     fn a_request_with_no_card_consumes_nothing() {
         let a = Approvals::default();
         let id = a.issue(card("touch a", plain()));
-        a.accept(Some(&id), "touch a", Answerer::Person, "goal-2")
+        a.accept(Some(&id), "touch a", Answerer::Person, "goal-2", "s1")
             .unwrap();
         // Another request's dispatch does not touch it.
         assert!(a.consume("goal-9").is_ok());
@@ -677,13 +756,13 @@ mod tests {
     fn consume_refuses_after_expiry_or_a_new_epoch_without_using_it() {
         let a = Approvals::default();
         let id = a.issue(card("touch a", plain()));
-        a.accept(Some(&id), "touch a", Answerer::Person, "g")
+        a.accept(Some(&id), "touch a", Answerer::Person, "g", "s1")
             .unwrap();
         a.advance(MAX_AGE_MS + 60_000);
         assert!(matches!(a.consume("g"), Err(Refusal::Expired { .. })));
         let b = Approvals::default();
         let id = b.issue(card("touch a", plain()));
-        b.accept(Some(&id), "touch a", Answerer::Person, "g")
+        b.accept(Some(&id), "touch a", Answerer::Person, "g", "s1")
             .unwrap();
         b.bump_epoch();
         assert_eq!(b.consume("g"), Err(Refusal::OtherEpoch));
@@ -693,12 +772,12 @@ mod tests {
     fn an_invalidated_card_is_gone() {
         let a = Approvals::default();
         let id = a.issue(card("touch a", plain()));
-        a.accept(Some(&id), "touch a", Answerer::Person, "g")
+        a.accept(Some(&id), "touch a", Answerer::Person, "g", "s1")
             .unwrap();
         a.invalidate(&id);
         a.release("g");
         assert_eq!(
-            a.accept(Some(&id), "touch a", Answerer::Person, "g2"),
+            a.accept(Some(&id), "touch a", Answerer::Person, "g2", "s1"),
             Err(Refusal::Replayed)
         );
     }
@@ -713,7 +792,7 @@ mod tests {
         }
         assert_eq!(a.len(), CAP);
         assert_eq!(
-            a.accept(Some(&first), "first", Answerer::Person, "g"),
+            a.accept(Some(&first), "first", Answerer::Person, "g", "s1"),
             Err(Refusal::Unknown),
             "the oldest was evicted"
         );
@@ -722,7 +801,8 @@ mod tests {
                 Some(&last),
                 &format!("card {}", CAP - 1),
                 Answerer::Person,
-                "g"
+                "g",
+                "s1"
             )
             .is_ok());
     }
@@ -731,7 +811,7 @@ mod tests {
     fn the_claimed_card_is_not_the_one_evicted() {
         let a = Approvals::default();
         let first = a.issue(card("first", plain()));
-        a.accept(Some(&first), "first", Answerer::Person, "g")
+        a.accept(Some(&first), "first", Answerer::Person, "g", "s1")
             .unwrap();
         for i in 0..CAP + 3 {
             a.issue(card(&format!("card {i}"), plain()));
@@ -750,8 +830,14 @@ mod tests {
                         let a = a.clone();
                         let id = id.clone();
                         s.spawn(move || {
-                            a.accept(Some(&id), "touch a", Answerer::Person, &format!("r{n}"))
-                                .is_ok()
+                            a.accept(
+                                Some(&id),
+                                "touch a",
+                                Answerer::Person,
+                                &format!("r{n}"),
+                                "s1",
+                            )
+                            .is_ok()
                         })
                     })
                     .collect();
@@ -759,5 +845,82 @@ mod tests {
             });
             assert_eq!(wins, 1);
         }
+    }
+
+    #[test]
+    fn a_yes_counts_only_in_the_conversation_that_asked() {
+        let a = Approvals::default();
+        let id = a.issue(card("touch a", plain()));
+        assert_eq!(
+            a.accept(Some(&id), "touch a", Answerer::Person, "g", "other"),
+            Err(Refusal::OtherSession)
+        );
+        assert_eq!(
+            a.accept(Some(&id), "touch a", Answerer::Act, "g", "other"),
+            Err(Refusal::OtherSession)
+        );
+        assert!(
+            Refusal::OtherSession
+                .sentence()
+                .contains("another conversation"),
+            "a plain sentence"
+        );
+        // Refused before anything was claimed: the asking conversation can still answer.
+        assert!(a
+            .accept(Some(&id), "touch a", Answerer::Person, "g", "s1")
+            .is_ok());
+    }
+
+    #[test]
+    fn a_yes_is_used_up_only_by_the_tool_it_was_issued_for() {
+        let a = Approvals::default();
+        let id = a.issue(card("touch a", plain()));
+        a.accept(Some(&id), "touch a", Answerer::Person, "g", "s1")
+            .unwrap();
+        assert_eq!(a.use_up("g", "mcp"), Err(Refusal::ChangedAction));
+        assert!(a.holds_unused("g"), "another tool left it as it was");
+        assert_eq!(a.use_up("g", "terminal"), Ok(()));
+        assert!(!a.holds_unused("g"));
+        a.release("g");
+        assert_eq!(
+            a.accept(Some(&id), "touch a", Answerer::Person, "h", "s1"),
+            Err(Refusal::Replayed)
+        );
+    }
+
+    #[test]
+    fn a_yes_used_up_is_given_back_only_to_the_request_that_used_it() {
+        let a = Approvals::default();
+        let id = a.issue(card("touch a", plain()));
+        a.accept(Some(&id), "touch a", Answerer::Person, "g", "s1")
+            .unwrap();
+        a.use_up("g", "terminal").unwrap();
+        a.give_back("other");
+        assert!(!a.holds_unused("g"), "another request cannot give it back");
+        a.give_back("g");
+        assert!(a.holds_unused("g"), "claimed again, not used");
+        a.release("g");
+        assert!(
+            a.accept(Some(&id), "touch a", Answerer::Person, "h", "s1")
+                .is_ok(),
+            "not spent: it can be answered again"
+        );
+    }
+
+    #[test]
+    fn act_is_refused_for_a_card_that_always_waits_for_a_person() {
+        let a = Approvals::default();
+        let held = Authority {
+            no_auto: Some("it cannot be undone"),
+            ..plain()
+        };
+        let id = a.issue(card("do it", held));
+        assert_eq!(
+            a.accept(Some(&id), "do it", Answerer::Act, "g", "s1"),
+            Err(Refusal::ActHeld("it cannot be undone"))
+        );
+        assert!(a
+            .accept(Some(&id), "do it", Answerer::Person, "g", "s1")
+            .is_ok());
     }
 }

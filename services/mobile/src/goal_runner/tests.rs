@@ -2818,11 +2818,17 @@ async fn drive_goal(
 
 /// A card for `action` issued into the runner's table, as an earlier question would have
 /// been: its id goes with the yes (`confirm_id`), as a host's does (K8).
-fn card_for(gate: &Arc<Mutex<ConfirmationGate>>, action: &str) -> String {
+fn card_for(gate: &Arc<Mutex<ConfirmationGate>>, session: &str, action: &str) -> String {
+    // The tool a card for this action is for (a yes is for one tool).
+    let tool = if action.ends_with(".exe") {
+        "windows.open"
+    } else {
+        "terminal"
+    };
     gate.lock().unwrap().issued.issue(crate::approvals::Issue {
         request: "earlier",
-        session: "s",
-        tool: "test",
+        session,
+        tool,
         action,
         target: None,
         authority: Default::default(),
@@ -3457,7 +3463,7 @@ async fn confirmed_terminal_goal_with_matching_action_runs() {
     let (_started, terminal) = drive_goal_event(
         &bus,
         &mut rx,
-        json!({ "goal": "git status", "confirm": "git status", "confirm_id": card_for(&gate, "git status") }),
+        json!({ "goal": "git status", "confirm": "git status", "confirm_id": card_for(&gate, "default", "git status") }),
     )
     .await;
 
@@ -3475,7 +3481,7 @@ async fn mismatched_confirm_string_runs_nothing_and_requests_confirmation() {
     let (_started, terminal) = drive_goal_event(
         &bus,
         &mut rx,
-        json!({ "goal": "git status", "confirm": "git log", "confirm_id": card_for(&gate, "git status") }),
+        json!({ "goal": "git status", "confirm": "git log", "confirm_id": card_for(&gate, "default", "git status") }),
     )
     .await;
 
@@ -3510,7 +3516,7 @@ async fn sessions_are_continuous_and_isolated() {
         json!({
             "goal": "git status",
             "confirm": "git status",
-            "confirm_id": card_for(&gate, "git status"),
+            "confirm_id": card_for(&gate, "sess-a", "git status"),
             "session_id": "sess-a",
         }),
     )
@@ -3528,7 +3534,7 @@ async fn sessions_are_continuous_and_isolated() {
         json!({
             "goal": "git status",
             "confirm": "git status",
-            "confirm_id": card_for(&gate, "git status"),
+            "confirm_id": card_for(&gate, "sess-a", "git status"),
             "session_id": "sess-a",
         }),
     )
@@ -3547,7 +3553,7 @@ async fn sessions_are_continuous_and_isolated() {
         json!({
             "goal": "git status",
             "confirm": "git status",
-            "confirm_id": card_for(&gate, "git status"),
+            "confirm_id": card_for(&gate, "sess-b", "git status"),
             "session_id": "sess-b",
         }),
     )
@@ -3581,7 +3587,7 @@ async fn a_screen_ask_joins_its_conversation() {
     let (started, _done) = drive_goal(
         &bus,
         &mut rx,
-        json!({ "goal": "git status", "confirm": "git status", "confirm_id": card_for(&gate, "git status"), "session_id": "sess-s" }),
+        json!({ "goal": "git status", "confirm": "git status", "confirm_id": card_for(&gate, "sess-s", "git status"), "session_id": "sess-s" }),
     )
     .await;
     assert_eq!(started["session_turn"], 2, "the screen ask was turn 1");
@@ -3601,7 +3607,7 @@ async fn goal_without_session_id_runs_under_default_session() {
     let (started, done) = drive_goal(
         &bus,
         &mut rx,
-        json!({ "goal": "git status", "confirm": "git status", "confirm_id": card_for(&gate, "git status") }),
+        json!({ "goal": "git status", "confirm": "git status", "confirm_id": card_for(&gate, DEFAULT_SESSION_ID, "git status") }),
     )
     .await;
     assert_eq!(started["session_id"], DEFAULT_SESSION_ID);
@@ -3612,7 +3618,7 @@ async fn goal_without_session_id_runs_under_default_session() {
     let (started2, _) = drive_goal(
         &bus,
         &mut rx,
-        json!({ "goal": "git status", "confirm": "git status", "confirm_id": card_for(&gate, "git status") }),
+        json!({ "goal": "git status", "confirm": "git status", "confirm_id": card_for(&gate, DEFAULT_SESSION_ID, "git status") }),
     )
     .await;
     assert_eq!(started2["session_id"], DEFAULT_SESSION_ID);
@@ -4195,7 +4201,7 @@ async fn open_notepad_goal_completes_through_windows_host() {
     bus.publish(Event::new(
         "plan.goal",
         "mobile",
-        json!({ "goal": "open notepad", "confirm": "notepad.exe", "confirm_id": card_for(&gate, "notepad.exe") }),
+        json!({ "goal": "open notepad", "confirm": "notepad.exe", "confirm_id": card_for(&gate, DEFAULT_SESSION_ID, "notepad.exe") }),
     ))
     .await
     .expect("publish");
@@ -4281,7 +4287,7 @@ async fn windows_goal_error_after_the_host_was_asked_is_not_retried() {
     bus.publish(Event::new(
         "plan.goal",
         "mobile",
-        json!({ "goal": "open notepad", "confirm": "notepad.exe", "confirm_id": card_for(&gate, "notepad.exe") }),
+        json!({ "goal": "open notepad", "confirm": "notepad.exe", "confirm_id": card_for(&gate, DEFAULT_SESSION_ID, "notepad.exe") }),
     ))
     .await
     .expect("publish");
@@ -4517,7 +4523,11 @@ async fn runner_observes_sensors_into_world_state_without_hijacking_the_goal() {
             DEFAULT_SESSION_ID.to_string(),
             Some("notepad.exe".to_string()),
             AskOptions {
-                confirm_id: Some(card_for(&runner.confirmation_gate, "notepad.exe")),
+                confirm_id: Some(card_for(
+                    &runner.confirmation_gate,
+                    DEFAULT_SESSION_ID,
+                    "notepad.exe",
+                )),
                 ..Default::default()
             },
         )
@@ -5881,7 +5891,7 @@ fn at_act_a_step_with_no_inverse_asks_unless_it_only_reads() {
     // with a redirect is not a read.
     for act in [
         "echo hi > notes.txt",
-        "mkdir out && curl example.com",
+        "mkdir out && touch b",
         "git branch -D old",
     ] {
         assert!(at(true).check_or_record("terminal", act).is_err(), "{act}");
@@ -9066,4 +9076,303 @@ fn an_unknown_filesystem_capability_is_dispatched() {
             Some(DispatchClass::Dispatched)
         );
     }
+}
+
+// ---- K8 review: where a yes is used up, and whose it is ---------------------------------
+
+/// A tool behind the wrapper whose own gate takes the yes for `tool`/`action` and then
+/// answers with `then` (a refusal that says nothing was sent, one that does not, or success).
+struct YesTool {
+    gate: Arc<Mutex<ConfirmationGate>>,
+    tool: &'static str,
+    action: &'static str,
+    then: fn() -> ToolResult,
+}
+
+#[async_trait]
+impl Tool for YesTool {
+    fn name(&self) -> &str {
+        "yes-tool"
+    }
+    fn description(&self) -> &str {
+        "takes a yes"
+    }
+    fn capabilities(&self) -> Vec<Capability> {
+        vec![Capability::WriteFile]
+    }
+    async fn execute(&self, _action: &Action, _ctx: &ExecutionContext) -> ToolResult {
+        if let Err(asked) = self
+            .gate
+            .lock()
+            .unwrap()
+            .check_or_record(self.tool, self.action)
+        {
+            return asked;
+        }
+        (self.then)()
+    }
+}
+
+/// What `yes_rig` hands back: the confirmation gate and the final dispatch check over one
+/// table of approvals, and the id of the card the yes was for.
+struct YesRig {
+    gate: Arc<Mutex<ConfirmationGate>>,
+    dispatch: crate::dispatch::DispatchGate,
+    approvals: crate::approvals::Approvals,
+    card: String,
+}
+
+impl YesRig {
+    /// The wrapper around a [`YesTool`] that takes the yes for `tool`/`action`.
+    fn wrapped(
+        &self,
+        tool: &'static str,
+        action: &'static str,
+        then: fn() -> ToolResult,
+    ) -> Box<dyn Tool> {
+        DispatchChecked::boxed(
+            YesTool {
+                gate: self.gate.clone(),
+                tool,
+                action,
+                then,
+            },
+            &self.dispatch,
+        )
+    }
+
+    /// Whether the card can still be answered once the request is over: a card that was
+    /// used up is refused as a replay.
+    fn spent_after_the_request(&self) -> bool {
+        self.approvals.release("a");
+        matches!(
+            self.approvals.accept(
+                Some(&self.card),
+                "install x",
+                crate::approvals::Answerer::Person,
+                "later",
+                "s1",
+            ),
+            Err(crate::approvals::Refusal::Replayed)
+        )
+    }
+}
+
+/// Request "a" in session "s1" with a yes accepted for `tool`/`action`.
+fn yes_rig(tool: &str, action: &str) -> YesRig {
+    let requests = crate::request_table::Requests::new(4);
+    {
+        let mut t = requests.lock();
+        t.admit("a".into(), json!({ "goal": "g" }));
+        t.make_ready("a");
+        t.start_next().expect("starts");
+    }
+    let approvals = crate::approvals::Approvals::default();
+    let dispatch = crate::dispatch::DispatchGate::new(
+        requests,
+        Arc::default(),
+        Arc::default(),
+        Arc::default(),
+        Arc::default(),
+    )
+    .with_approvals(approvals.clone());
+    let mut g = ConfirmationGate {
+        issued: approvals.clone(),
+        origin: ("a".into(), "s1".into()),
+        level: Some(crate::autonomy::Level::AskRisky),
+        ..Default::default()
+    };
+    assert!(g.check_or_record(tool, action).is_err());
+    let card = g.pending.take().unwrap().approval_id.unwrap();
+    g.confirm = g.accept_confirm(Some(action.into()), Some(&card), person(), "a");
+    assert!(g.approved.is_some(), "the yes was taken");
+    YesRig {
+        gate: Arc::new(Mutex::new(g)),
+        dispatch,
+        approvals,
+        card,
+    }
+}
+
+fn a_write() -> (Action, ExecutionContext) {
+    (
+        Action::single("write", Capability::WriteFile, "g"),
+        ExecutionContext::for_goal("g"),
+    )
+}
+
+/// The wrapper no longer uses the yes before the tool's own gate has accepted it: a tool
+/// that then refuses and says nothing was sent (a blocked folder, no helper) leaves it
+/// usable, and the same yes then runs it and is used up by doing so.
+#[tokio::test]
+async fn a_refusal_behind_the_wrapper_after_a_good_yes_leaves_the_yes_usable() {
+    let (action, ctx) = a_write();
+    let rig = yes_rig("system", "install x");
+    assert!(rig.approvals.holds_unused("a"), "claimed, not used");
+    let refused = rig
+        .wrapped("system", "install x", || {
+            ToolResult::error("no helper").with_dispatch(DispatchClass::PreDispatch)
+        })
+        .execute(&action, &ctx)
+        .await;
+    assert!(!refused.success);
+    assert!(
+        rig.approvals.holds_unused("a"),
+        "the tool refused before sending: the yes was not used"
+    );
+    let done = rig
+        .wrapped("system", "install x", || ToolResult::success("done"))
+        .execute(&action, &ctx)
+        .await;
+    assert!(done.success);
+    assert!(!rig.approvals.holds_unused("a"), "used by the run");
+    assert!(rig.spent_after_the_request(), "and spent for good");
+}
+
+/// A refusal that does not prove nothing was sent keeps the yes used: an uncertain
+/// effect is never given back.
+#[tokio::test]
+async fn a_failure_that_may_have_acted_keeps_the_yes_used() {
+    let (action, ctx) = a_write();
+    let rig = yes_rig("system", "install x");
+    let failed = rig
+        .wrapped("system", "install x", || ToolResult::error("it broke"))
+        .execute(&action, &ctx)
+        .await;
+    assert!(!failed.success);
+    assert!(!rig.approvals.holds_unused("a"));
+    assert!(rig.spent_after_the_request());
+}
+
+/// A yes issued for one tool is never used up by another: the same words asked of a
+/// different tool are another question, and the first card stays as it was.
+#[tokio::test]
+async fn a_yes_for_one_tool_is_never_used_up_by_another() {
+    let (action, ctx) = a_write();
+    let rig = yes_rig("system", "install x");
+    let other = rig
+        .wrapped("filesystem.write", "install x", || {
+            ToolResult::success("must not run")
+        })
+        .execute(&action, &ctx)
+        .await;
+    assert!(!other.success, "another tool asks again: {other:?}");
+    assert!(
+        other
+            .error
+            .unwrap_or_default()
+            .starts_with("Confirm to run"),
+        "it asked"
+    );
+    assert!(rig.approvals.holds_unused("a"), "the card was not touched");
+    // The tool it was for still takes it.
+    let own = rig
+        .wrapped("system", "install x", || ToolResult::success("done"))
+        .execute(&action, &ctx)
+        .await;
+    assert!(own.success);
+    assert!(rig.spent_after_the_request());
+}
+
+/// A yes presented from another conversation than the one that raised the card is
+/// refused with its own plain sentence and the question is asked again; the same
+/// conversation's yes counts, and who answered (person or act) is unchanged by it.
+#[test]
+fn a_yes_from_another_conversation_is_refused_and_the_same_one_counts() {
+    let mut g = ConfirmationGate::default();
+    let id = asked(&mut g, "terminal", "touch a");
+    g.origin.1 = "s2".into();
+    g.confirm = g.accept_confirm(Some("touch a".into()), Some(&id), person(), "goal-2");
+    assert!(g.confirm.is_none());
+    assert!(
+        g.stale_note
+            .as_deref()
+            .unwrap()
+            .contains("another conversation"),
+        "{:?}",
+        g.stale_note
+    );
+    // Refusing did not spend the card: its own conversation can still answer it.
+    g.origin.1 = "s1".into();
+    g.confirm = g.accept_confirm(Some("touch a".into()), Some(&id), person(), "goal-3");
+    assert_eq!(g.confirm.as_deref(), Some("touch a"));
+    assert!(g.check_or_record("terminal", "touch a").is_ok());
+    // An automatic answer from another conversation is refused the same way.
+    let mut g = ConfirmationGate::default();
+    let id = asked(&mut g, "terminal", "touch a");
+    g.origin.1 = "s2".into();
+    g.confirm = g.accept_confirm(
+        Some("touch a".into()),
+        Some(&id),
+        crate::approvals::Answerer::Act,
+        "goal-2",
+    );
+    assert!(g.confirm.is_none());
+}
+
+/// The cards that always wait for a person though they are no hard stop: a step whose
+/// screen changed since it was planned, a step with no undo at "act", and a step the
+/// confidence gate is not sure about. The owner's "act" answer is refused for each; a
+/// person's yes to the same card counts.
+#[test]
+fn the_act_answer_is_refused_for_a_changed_plan_no_undo_and_unsure_cards() {
+    use crate::approvals::Answerer::Act;
+    let take = |g: &mut ConfirmationGate, by| {
+        let id = g.pending.as_ref().unwrap().approval_id.clone().unwrap();
+        g.pending = None;
+        g.confirm = g.accept_confirm(Some("touch a".into()), Some(&id), by, "goal-2");
+        g.confirm.is_some()
+    };
+    // The plan changed under the step.
+    let mut g = ConfirmationGate {
+        origin: ("goal-1".into(), "s1".into()),
+        ..Default::default()
+    };
+    assert!(g
+        .ask_changed("terminal", "touch a", "The window changed.".into())
+        .is_err());
+    assert!(!take(&mut g, Act));
+    assert!(g.stale_note.as_deref().unwrap().contains("own yes"));
+    // No undo, at the act level.
+    let mut g = ConfirmationGate {
+        origin: ("goal-1".into(), "s1".into()),
+        level: Some(crate::autonomy::Level::Act),
+        inverse_asks: Some(true),
+        ..Default::default()
+    };
+    assert!(g
+        .check_or_record("terminal", "mkdir out && touch b")
+        .is_err());
+    assert!(g.pending.is_some());
+    let id = g.pending.as_ref().unwrap().approval_id.clone().unwrap();
+    g.pending = None;
+    g.confirm = g.accept_confirm(
+        Some("mkdir out && touch b".into()),
+        Some(&id),
+        Act,
+        "goal-2",
+    );
+    assert!(g.confirm.is_none(), "no inverse, no autonomy");
+    assert!(
+        g.stale_note
+            .as_deref()
+            .unwrap()
+            .contains("cannot be undone"),
+        "{:?}",
+        g.stale_note
+    );
+    g.confirm = g.accept_confirm(
+        Some("mkdir out && touch b".into()),
+        Some(&id),
+        person(),
+        "goal-3",
+    );
+    assert!(g.confirm.is_some(), "a person's yes counts");
+    // The confidence gate was not sure.
+    let mut g = unsure_gate(true, two_doubts());
+    g.origin = ("goal-1".into(), "s1".into());
+    assert!(g.check_or_record("terminal", "touch a").is_err());
+    assert!(g.pending.as_ref().unwrap().approval_id.is_some());
+    assert!(!take(&mut g, Act));
+    assert!(g.stale_note.as_deref().unwrap().contains("not sure"));
 }

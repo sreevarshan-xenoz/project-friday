@@ -181,6 +181,8 @@ struct Yes {
     confirm: Option<String>,
     id: Option<String>,
     by_act: bool,
+    /// The conversation the ask says it is in (none: its connection's own).
+    conversation: Option<String>,
 }
 
 /// What an ask came to: its `last_goal`.
@@ -222,6 +224,9 @@ impl Daemon {
         }
         if yes.by_act {
             params["confirm_by"] = serde_json::json!("act");
+        }
+        if let Some(c) = &yes.conversation {
+            params["conversation"] = serde_json::json!(c);
         }
         self.tx
             .send(Message::Text(
@@ -317,6 +322,27 @@ async fn only_an_issued_card_with_its_id_runs_the_step_and_only_once() {
     );
     assert_eq!(ran(&env), 0);
 
+    // 3b. The right id and words, from another conversation than the one that asked:
+    // asked again, nothing ran, and the card was not spent by it.
+    let elsewhere = d
+        .ask(
+            "a3b",
+            &q,
+            &Yes {
+                confirm: Some(action.clone()),
+                id: Some(id1.clone()),
+                conversation: Some("another-chat".into()),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(
+        elsewhere.said_stale().contains("another conversation"),
+        "{:?}",
+        elsewhere.0
+    );
+    assert_eq!(ran(&env), 0);
+
     // 4. An id nobody issued: asked again.
     let unknown = d
         .ask(
@@ -409,6 +435,7 @@ async fn the_act_level_answers_what_is_not_a_hard_stop_and_never_a_hard_stop() {
                 confirm: Some(card.action()),
                 id: Some(card.approval_id()),
                 by_act: true,
+                ..Default::default()
             },
         )
         .await;
@@ -432,6 +459,7 @@ async fn the_act_level_answers_what_is_not_a_hard_stop_and_never_a_hard_stop() {
                 confirm: Some(action.clone()),
                 id: Some(id.clone()),
                 by_act: true,
+                ..Default::default()
             },
         )
         .await;
@@ -450,6 +478,7 @@ async fn the_act_level_answers_what_is_not_a_hard_stop_and_never_a_hard_stop() {
                 confirm: Some(action),
                 id: Some(id),
                 by_act: false,
+                ..Default::default()
             },
         )
         .await;

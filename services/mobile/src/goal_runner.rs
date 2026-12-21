@@ -64,6 +64,25 @@ use crate::request_table::{Admission, Cancel, Place, Requests};
 use crate::voice::VoiceConfig;
 use crate::web_search::{append_sources, ChainedWebSearcher, SearchResponse, WebSearcher};
 
+/// Hands a claimed, unused yes back when the request ends or is dropped.
+struct ReleaseOnDrop {
+    issued: crate::approvals::Approvals,
+    request: String,
+}
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        self.issued.release(&self.request);
+    }
+}
+
+/// The tools whose every call passes the final dispatch check right before it is sent
+/// (the terminal and the desktop): that check uses up the yes, not the gate.
+const USED_AT_DISPATCH: [&str; 2] = ["terminal", "desktop"];
+
+/// Why a card for a step whose target changed never takes an automatic yes.
+const CHANGED_UNDER_IT: &str = "what it was about changed since it was planned";
+
 /// Shared confirmation gate for gated side-effecting tools.
 #[derive(Debug, Default)]
 pub(crate) struct ConfirmationGate {
@@ -94,6 +113,10 @@ pub(crate) struct ConfirmationGate {
     /// What the next card is bound to besides its text, set by the tool just before it
     /// asks (the front window's app, the shell's folder); taken by the card.
     pub(crate) target: Option<String>,
+    /// Why the next card is never answered by an automatic "act" yes though it is no hard
+    /// stop (the plan changed, no undo, FRIDAY unsure); set just before it asks, taken by
+    /// the card.
+    pub(crate) no_auto: Option<&'static str>,
     /// The approval taken for this goal: the yes counted because it presented a card that
     /// was good (`accept_confirm`). `confirm` is its action.
     pub(crate) approved: Option<crate::approvals::Accepted>,
@@ -147,7 +170,8 @@ impl ConfirmationGate {
         }
         self.issued.observe(self.posture());
         let said = confirm.unwrap_or_default();
-        match self.issued.accept(id, &said, by, request) {
+        let session = self.origin.1.clone();
+        match self.issued.accept(id, &said, by, request, &session) {
             Ok(a) => {
                 let action = a.action.clone();
                 self.approved = Some(a);
@@ -158,6 +182,31 @@ impl ConfirmationGate {
                 None
             }
         }
+    }
+
+    /// Whether the yes this goal carries covers `exact_action` for `tool`: the same words,
+    /// and the tool the card was issued for (the same words asked of another tool are
+    /// another question). Where the tool is not checked again right before each call it
+    /// sends, the yes is used up here, once; for the terminal and the desktop the final
+    /// dispatch check does it, so a refused dispatch keeps it. A yes that has expired or
+    /// whose epoch moved on since it was accepted does not count: the action asks again.
+    fn takes_yes(&mut self, tool: &str, exact_action: &str) -> bool {
+        if self.confirm.as_deref().map(str::trim) != Some(exact_action.trim()) {
+            return false;
+        }
+        if self.approved.as_ref().is_some_and(|a| a.tool != tool) {
+            return false;
+        }
+        if !USED_AT_DISPATCH.contains(&tool) {
+            if let Err(why) = self.issued.use_up(&self.origin.0, tool) {
+                let id = self.approved.take().map(|a| a.id);
+                self.confirm = None;
+                self.first_send_confirm = None;
+                self.refused(&why, id.as_deref(), &self.origin.0.clone());
+                return false;
+            }
+        }
+        true
     }
 
     /// A yes was refused: it is said in the new question, and one line goes in the action
@@ -207,6 +256,7 @@ impl ConfirmationGate {
         action: &str,
         stop: Option<&crate::stop_detail::StopDetail>,
         first_send: bool,
+        no_auto: Option<&'static str>,
     ) -> String {
         use crate::stop_detail::StopKind;
         let posture = self.posture();
@@ -232,6 +282,7 @@ impl ConfirmationGate {
                 quoted: self.quoted,
                 first_send,
                 level: posture.level,
+                no_auto,
             },
         })
     }
@@ -266,8 +317,9 @@ impl ConfirmationGate {
         // The new card is bound to what is there now.
         self.target = current;
         let why = crate::approvals::Refusal::ChangedTarget;
-        self.refused(&why, None, &self.origin.0.clone());
+        self.refused(&why, Some(&ap.id), &self.origin.0.clone());
         let stop = crate::stop_detail::for_tool_action(tool, exact_action);
+        self.no_auto = Some(CHANGED_UNDER_IT);
         let asked = self.ask_now(tool, exact_action, None, stop, None);
         self.target = None;
         asked
@@ -293,18 +345,18 @@ impl ConfirmationGate {
         if self.first_send_confirm.as_deref().map(str::trim) == Some(action.as_str()) {
             // The send is the dispatch: the yes is used up here (K8). A yes that has
             // expired, or whose epoch moved on, asks again instead.
-            match self.issued.consume(&self.origin.0) {
+            match self.issued.use_up(&self.origin.0, crate::first_send::TOOL) {
                 Ok(()) => return Decision::Send,
                 Err(why) => {
+                    let id = self.approved.take().map(|a| a.id);
                     self.confirm = None;
                     self.first_send_confirm = None;
-                    self.approved = None;
-                    self.refused(&why, None, &self.origin.0.clone());
+                    self.refused(&why, id.as_deref(), &self.origin.0.clone());
                 }
             }
         }
         if self.first_send_pending.is_none() {
-            let approval_id = self.issue_card(crate::first_send::TOOL, &action, None, true);
+            let approval_id = self.issue_card(crate::first_send::TOOL, &action, None, true, None);
             self.first_send_pending = Some(crate::shell_state::NeedConfirmation {
                 tool: crate::first_send::TOOL.to_string(),
                 action,
@@ -504,10 +556,11 @@ impl ConfirmationGate {
         exact_action: &str,
         sentence: String,
     ) -> Result<(), ToolResult> {
-        if self.confirm.as_deref().map(str::trim) == Some(exact_action.trim()) {
+        if self.takes_yes(tool, exact_action) {
             return Ok(());
         }
         let stop = crate::stop_detail::for_tool_action(tool, exact_action);
+        self.no_auto = Some(CHANGED_UNDER_IT);
         self.ask_now(tool, exact_action, Some(sentence), stop, None)
     }
 
@@ -571,7 +624,7 @@ impl ConfirmationGate {
         goal: &str,
         provider: &dyn crate::spending::PaymentProvider,
     ) -> Result<Option<String>, ToolResult> {
-        if self.confirm.as_deref().map(str::trim) == Some(exact_action.trim()) {
+        if self.takes_yes("terminal", exact_action) {
             // The person's yes to this exact payment makes its payee known:
             // later one-off payments to it are covered by the limits. Never
             // from a standing task, and only for a one-off (what the
@@ -634,11 +687,9 @@ impl ConfirmationGate {
                 return Err(ToolResult::error(e));
             }
         }
-        if let Some(c) = &self.confirm {
-            if c.trim() == exact_action.trim() {
-                self.note_approved(tool, exact_action);
-                return Ok(());
-            }
+        if self.takes_yes(tool, exact_action) {
+            self.note_approved(tool, exact_action);
+            return Ok(());
         }
         // A standing task does only what can be undone (`standing-reversible`).
         if self.scheduled && crate::features::on("standing-reversible") {
@@ -703,6 +754,7 @@ impl ConfirmationGate {
         // At act, a step with no inverse asks and says so (`no-inverse-asks`).
         let cannot_undo = at_act && held.is_none() && self.inverse_asks();
         if cannot_undo {
+            self.no_auto = Some("it cannot be undone");
             if let Some(dir) = crate::desktop_tool::audit_dir() {
                 crate::desktop_tool::append_audit(
                     &dir,
@@ -742,6 +794,10 @@ impl ConfirmationGate {
         stop: Option<crate::stop_detail::StopDetail>,
         unsure: Option<&str>,
     ) -> Result<(), ToolResult> {
+        let no_auto = self
+            .no_auto
+            .take()
+            .or(unsure.map(|_| "FRIDAY is not sure this is the right step"));
         if self.pending.is_none() {
             let rehearse_preview = crate::features::on("rehearse-preview");
             let preview = if crate::features::on("action-check") {
@@ -785,7 +841,7 @@ impl ConfirmationGate {
                 }
                 (s, _, _) => s,
             };
-            let approval_id = self.issue_card(tool, exact_action, stop.as_ref(), false);
+            let approval_id = self.issue_card(tool, exact_action, stop.as_ref(), false, no_auto);
             self.pending = Some(crate::shell_state::NeedConfirmation {
                 tool: tool.to_string(),
                 action: exact_action.to_string(),
@@ -3711,6 +3767,18 @@ impl Tool for DispatchChecked {
             {
                 return refused;
             }
+            // The tool's own gate may use up the yes this request carries; if the tool
+            // then refuses and says nothing was sent (a blocked folder, no helper), the
+            // yes was not spent and goes back.
+            let unused = self.gate.holds_unused_yes(&ticket);
+            let result = self.inner.execute(action, ctx).await;
+            if unused
+                && !result.success
+                && result.dispatch() == Some(friday_goal_execution::DispatchClass::PreDispatch)
+            {
+                self.gate.give_back_yes(&ticket);
+            }
+            return result;
         }
         self.inner.execute(action, ctx).await
     }
@@ -4929,6 +4997,13 @@ impl GoalRunner {
                     gate: self.confirmation_gate.clone(),
                 }) as std::sync::Arc<dyn friday_intelligence::first_send::Gate>
             });
+        // A yes this request claimed but never used (nothing was sent) goes back to being
+        // a card that can be answered when the request ends, however it ends (also when
+        // this future is dropped); a used one stays spent (K8).
+        let release = ReleaseOnDrop {
+            issued: self.confirmation_gate.lock().unwrap().issued.clone(),
+            request: id.clone(),
+        };
         // Public free tiers stay out unless the ask opens this gate (LAI-6).
         let ended = friday_intelligence::first_send::with_gate(
             first_send_gate,
@@ -4938,10 +5013,7 @@ impl GoalRunner {
             )),
         )
         .await;
-        // A yes this request claimed but never used (nothing was sent) goes back to being
-        // a card that can be answered; a used one stays spent (K8).
-        let issued = self.confirmation_gate.lock().unwrap().issued.clone();
-        issued.release(&id);
+        drop(release);
         ended
     }
 
