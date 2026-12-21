@@ -186,6 +186,25 @@ fn ctl(w: &Path, state_file: &Path, args: &[&str]) -> (Option<i32>, String) {
     )
 }
 
+/// What a guarded child printed and how it ended (it stays guarded: killed on drop).
+fn read_to_end(child: &mut Proc) -> std::process::Output {
+    use std::io::Read;
+    let mut stdout = Vec::new();
+    child
+        .0
+        .stdout
+        .take()
+        .expect("piped stdout")
+        .read_to_end(&mut stdout)
+        .unwrap();
+    let status = child.0.wait().unwrap();
+    std::process::Output {
+        status,
+        stdout,
+        stderr: Vec::new(),
+    }
+}
+
 /// The last JSON object a ctl run printed.
 fn last_json(out: &str) -> serde_json::Value {
     out.lines()
@@ -344,16 +363,19 @@ async fn five_asks_each_get_their_own_answer_by_id_and_a_restart_leaves_old_ids_
     let children: Vec<_> = ctl_texts
         .iter()
         .map(|t| {
-            ctl_command(&w, &state_file, &["goal", "--json", t])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("friday-ctl starts")
+            Proc(
+                ctl_command(&w, &state_file, &["goal", "--json", t])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .process_group(0)
+                    .spawn()
+                    .expect("friday-ctl starts"),
+            )
         })
         .collect();
     let mut ctl_ids = Vec::new();
-    for (n, child) in children.into_iter().enumerate() {
-        let out = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
+    for (n, mut child) in children.into_iter().enumerate() {
+        let out = tokio::task::spawn_blocking(move || read_to_end(&mut child))
             .await
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -389,15 +411,18 @@ async fn five_asks_each_get_their_own_answer_by_id_and_a_restart_leaves_old_ids_
 
     // An ask waited on by id while the daemon restarts is `unknown` (exit 6), never run
     // again: the held model call is the barrier that it was running.
-    let waiter = ctl_command(
-        &w,
-        &state_file,
-        &["goal", "--json", "K11 held across a restart"],
-    )
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null())
-    .spawn()
-    .expect("friday-ctl starts");
+    let mut waiter = Proc(
+        ctl_command(
+            &w,
+            &state_file,
+            &["goal", "--json", "K11 held across a restart"],
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("friday-ctl starts"),
+    );
     until("the held ask to reach the model", 60, || {
         (answer_calls(&slow.calls) >= 1).then_some(())
     })
@@ -405,7 +430,7 @@ async fn five_asks_each_get_their_own_answer_by_id_and_a_restart_leaves_old_ids_
     drop(daemon);
     let daemon = start_daemon(&w, &state_file, &slow.port);
     let (token3, listen3) = running(&state_file, &token2).await;
-    let out = tokio::task::spawn_blocking(move || waiter.wait_with_output().unwrap())
+    let out = tokio::task::spawn_blocking(move || read_to_end(&mut waiter))
         .await
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).into_owned();

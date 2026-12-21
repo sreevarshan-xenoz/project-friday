@@ -304,8 +304,9 @@ The asks that ended most recently, so each asker finds its own answer by request
   document is written a moment after the ask is admitted. `friday-ctl` takes an id's
   absence as unknown at once only when `token` has changed (the daemon restarted), and
   otherwise after ten seconds.
-- A goal closed after a lag, from the request table's outcome, is here with that outcome
-  and no answer text.
+- An ask that ended while the writer was lagging (its events lost; also one that waited,
+  started and ended inside the lag) is here with the request table's outcome and no
+  answer text.
 - It sits in the 0600 `state.json` and nowhere else: nothing of it is put on the bus,
   `telemetry` or any broadcast. Private-mode answers are kept as `last_goal` keeps them
   (local, never sent).

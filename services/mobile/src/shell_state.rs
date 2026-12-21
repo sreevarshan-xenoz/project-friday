@@ -243,7 +243,10 @@ pub struct QueuedAsk {
 /// The most waiting asks the document holds (the runner's own bound is at most this).
 const MAX_QUEUE: usize = 64;
 
-/// How long an ended ask stays in `recent` (the request table keeps its outcome as long).
+/// How long an ended ask stays in `recent` (the request table keeps its outcome as long,
+/// on a monotonic clock). Counted on the wall clock here, because the document's
+/// `completed_ms` is what readers see: a clock set back keeps an entry longer, but never
+/// more than the last few (the count bounds it); one set forward drops it early.
 const KEEP_RECENT_MS: u64 = 600_000;
 /// The most answer text one `recent` entry holds (`last_goal` keeps the whole of its own).
 const MAX_RECENT_TEXT: usize = 64 * 1024;
@@ -660,7 +663,9 @@ fn note_recent(state: &mut ShellState, done: &GoalState) {
         r.completed_ms
             .is_some_and(|c| now.saturating_sub(c) < KEEP_RECENT_MS)
     });
-    let keep = crate::request_table::waiting_from_env() + 1;
+    // Read once: the setting is the daemon's, fixed for its run.
+    static KEEP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let keep = *KEEP.get_or_init(|| crate::request_table::waiting_from_env() + 1);
     while state.recent.len() > keep {
         state.recent.remove(0);
     }
@@ -759,6 +764,17 @@ pub fn rebuild_from_table(state: &mut ShellState, table: &crate::request_table::
         if want.started_ms.is_some() && have.phase == "accepted" {
             have.phase = "active".into();
         }
+    }
+    // An ask that waited, started and ended inside the lag has no event left: the table
+    // knows how it ended, so its asker is told that (no answer text), not "unknown".
+    for r in &table.recent {
+        if state.recent.iter().any(|k| k.id == r.id) {
+            continue;
+        }
+        let mut gone = GoalState::fresh(r.id.clone(), String::new(), &r.outcome);
+        gone.completed_ms = Some(r.finished_ms);
+        gone.outcome = Some(r.outcome.clone());
+        note_recent(state, &gone);
     }
 }
 
@@ -2102,7 +2118,7 @@ mod tests {
         let count = |now: u64| {
             st.to_json(now, "t".into())["recent"]
                 .as_array()
-                .map_or(0, |r| r.len())
+                .map_or(0, Vec::len)
         };
         assert_eq!(count(1_000 + 599_999), 5);
         // The oldest is out at ten minutes, the rest follow as theirs pass.
@@ -2236,6 +2252,34 @@ mod tests {
         assert_eq!(st.recent[0].id, "r1");
         assert_eq!(st.recent[0].outcome.as_deref(), Some("completed"));
         assert_eq!(st.recent[0].result, None);
+    }
+
+    /// K11: A runs, B waits; the writer lags while A ends and B starts and ends. Nothing of
+    /// B is left in the events, but the table knows how it ended: B is in `recent` with that
+    /// outcome (no answer text), not unknown.
+    #[test]
+    fn an_ask_that_started_and_ended_inside_a_lag_is_kept_by_id() {
+        let mut st = apply_event(state(), &plan("r1", "running", "first"));
+        st = apply_event(st, &started("r1", "first"));
+        st = apply_event(st, &plan("r2", "queued", "second"));
+        assert_eq!(st.queue.len(), 1);
+        let fin = |id: &str, outcome: &str| crate::request_table::FinishedRequest {
+            id: id.into(),
+            outcome: outcome.into(),
+            finished_ms: now_ms(),
+        };
+        let table = crate::request_table::Snapshot {
+            current: None,
+            queue: vec![],
+            recent: vec![fin("r1", "completed"), fin("r2", "failed")],
+        };
+        rebuild_from_table(&mut st, &table);
+        assert!(st.queue.is_empty() && st.current.is_none());
+        let by = |id: &str| st.recent.iter().find(|g| g.id == id).cloned();
+        assert_eq!(by("r1").unwrap().outcome.as_deref(), Some("completed"));
+        let b = by("r2").expect("the ask that ran inside the lag is kept");
+        assert_eq!(b.outcome.as_deref(), Some("failed"));
+        assert_eq!(b.result, None);
     }
 
     /// An older reader without `recent` still parses the document, and one with it reads

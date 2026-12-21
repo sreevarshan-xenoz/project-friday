@@ -4646,10 +4646,11 @@ async fn wait_for_goal(
     }
     let said = format!("timed out after {limit}s waiting for the goal to finish");
     if json {
-        println!(
-            "{}",
-            serde_json::json!({ "outcome": "timed_out", "result": null, "error": said })
-        );
+        let mut out = serde_json::json!({ "outcome": "timed_out", "result": null, "error": said });
+        if let Some(id) = ask.request_id {
+            out["request_id"] = serde_json::json!(id);
+        }
+        println!("{out}");
         return std::process::ExitCode::from(JSON_TIMED_OUT);
     }
     eprintln!("{said}");
@@ -5240,7 +5241,12 @@ async fn run(
         }
     };
     // The id the daemon gave the ask: the answer is found by it, not by the words.
-    let id_of = |result: &serde_json::Value| result["request_id"].as_str().map(str::to_string);
+    let id_of = |result: &serde_json::Value| {
+        result["request_id"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
+            .map(str::to_string)
+    };
     if !json {
         return match exchange(addr, &method, params, Duration::from_secs(10), false).await {
             Ok((ok, result)) => {
