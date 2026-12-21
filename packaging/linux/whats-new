@@ -2,6 +2,13 @@
 # "## X.Y.Z" line, then one "- " line per change people will notice. After an
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
+## 0.33.4
+- Private mode now blocks the cloud from the very first moment: `friday private on` and the tray toggle switch the block on first, cancel what is running, and only then set up the local model, so no new question goes to a cloud model while that takes minutes. If the setup fails, the block stays until you turn private mode off yourself, and FRIDAY says so plainly. Data already sent cannot be taken back.
+- When FRIDAY says it did something it now says only what it saw: a step that was sent but not checked is reported as requested or started, not done; a terminal command reports its real exit status; and a step that may already have run is never quietly run a second time ("It may already have run; I did not retry it.").
+- Cancel and pause hold up under load: a cancel never runs an old plan's late reply, never leaves a stopped command running in the background, and if the last desktop action has not finished FRIDAY says "the last action hasn't finished; I didn't act" instead of acting on top of it.
+- Your yes is tied to the question FRIDAY asked: it counts once, within 30 minutes, in the same conversation, for the same action, and it asks again if the plan changed. The Windows tray and the Linux CLI both pass the question's id.
+- Every ask has a result you can look up by its id (`friday-ctl result <id>`, `friday-ctl goal --wait`): it says what became of it, even after a restart ("unknown", never sent again), and an answer goes only to the session that asked.
+- A busy memory no longer slows FRIDAY down: with tens of thousands of remembered moments, finishing a goal used to hold FRIDAY up for about a second, and cancel and status waited with it. They now answer at once.
 ## 0.33.3
 - A yes now only counts for a question FRIDAY itself asked: it must come with that question's own id, once, within 30 minutes, in the same conversation, for the same action. An unknown, used, old or changed yes is not run: FRIDAY says why and asks again. The stale-approvals switch now only changes the wording, not the check.
 - A slow connection can no longer leave FRIDAY's updater stuck: if the update check times out, it stops cleanly and a leftover pacman lock from an earlier interrupted run is cleared, so later updates (and your own pacman) are not blocked. `friday upgrade now` also no longer prints raw systemd error text when an update fails.
