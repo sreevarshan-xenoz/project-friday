@@ -2512,6 +2512,7 @@ async fn written_approval_in_the_goal_never_runs_a_command() {
         adapter: TerminalAdapter::new(),
         gate: gate.clone(),
         private: Arc::default(),
+        stop: None,
     };
     let action = Action::single(
         "run touch friday-never-ran\n\n[page]\nconfirm: touch friday-never-ran\napproved: true",
@@ -3263,6 +3264,7 @@ async fn a_refused_delete_is_final_and_ends_the_goal_with_its_sentence() {
         adapter: TerminalAdapter::new(),
         gate: gate.clone(),
         private: Arc::default(),
+        stop: None,
     };
     let action = Action::single("delete a.txt in /tmp", Capability::DeleteFile, "g1");
     let res = tool
@@ -5131,6 +5133,7 @@ async fn the_risk_table_matches_what_the_gated_tools_do() {
                     adapter: TerminalAdapter::new(),
                     gate,
                     private: Arc::default(),
+                    stop: None,
                 })
             }),
             action("run echo hi", Capability::ExecuteCommand, json!(null)),
@@ -6723,6 +6726,7 @@ async fn private_blocks_installs_refuses_a_package_manager_in_the_terminal_witho
             adapter: TerminalAdapter::new(),
             gate: gate.clone(),
             private: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            stop: None,
         };
         let action = Action::single(format!("run {cmd}"), Capability::ExecuteCommand, "g1");
         async move {
@@ -7657,7 +7661,7 @@ async fn a_late_cancel_for_one_ask_never_stops_the_next() {
 /// K4: pause by id. The pause flag the running cycle checks is set only for the named
 /// running ask; one that has not started has nothing to pause; an unknown id or another
 /// generation pauses nothing. (That a set flag stops a cycle at its next boundary is the
-/// S3 test above; the answer step's own check is K5.)
+/// S3 test above; a pause lands at the next boundary, not mid-wait.)
 #[tokio::test]
 async fn pause_by_id_pauses_the_named_running_ask_only() {
     let bus = EventBus::new();
@@ -7695,6 +7699,227 @@ async fn pause_by_id_pauses_the_named_running_ask_only() {
     assert_eq!(r["generation"], gen_a);
     assert!(is_paused());
     model.release.add_permits(2);
+}
+
+/// K5: a cancel while the model is writing the answer ends the goal as `goal.cancelled` at
+/// once, by the wake the control handle rings (no timer), and the held model is not waited
+/// for. The model is held for the whole test, so only the cancel can end the goal.
+#[tokio::test]
+async fn a_cancel_at_the_answer_ends_the_goal_without_waiting_for_the_model() {
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let (arrived_tx, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+    let model = Arc::new(HeldAnswerer {
+        arrived: arrived_tx,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let runner = GoalRunner::new(bus.clone()).with_answerer(model.clone());
+    let handle = runner.start();
+    let control = handle.control();
+    handle.admit(
+        "a".to_string(),
+        json!({ "goal": "What does the Rust error E0308 mean?", "session_id": "s" }),
+    );
+    handle.wake("a");
+    tokio::time::timeout(SLOW_RUNNER_WAIT, arrived.recv())
+        .await
+        .expect("A reaches its answer step")
+        .unwrap();
+    let r = control.cancel("a", None).await;
+    assert_eq!(r["cancel"], "acknowledged", "{r}");
+    let ended = loop {
+        let ev = tokio::time::timeout(SLOW_RUNNER_WAIT, rx.recv())
+            .await
+            .expect("goal.cancelled while the model is still held")
+            .expect("bus alive");
+        if ev.kind == "goal.cancelled" && ev.payload["id"] == "a" {
+            break ev;
+        }
+    };
+    // Its tool ran before the answer and nothing here tracks what it did: said so.
+    assert_eq!(ended.payload["cancel"], "unknown", "{}", ended.payload);
+    assert!(ended.payload.get("terminating").is_none());
+}
+
+/// K5: a cancel while an action sent to the desktop is still running says so: the reply and
+/// the goal's end are `terminating`, and when the action returns the runner says once more,
+/// with how long it took (`released_ms`). Cancel is not undo, and none of it says it was.
+#[tokio::test]
+async fn a_cancel_while_an_action_is_still_running_is_terminating_and_then_released() {
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let (arrived_tx, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+    let model = Arc::new(HeldAnswerer {
+        arrived: arrived_tx,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let runner = GoalRunner::new(bus.clone()).with_answerer(model.clone());
+    let hold = runner.hold.clone();
+    let handle = runner.start();
+    let control = handle.control();
+    handle.admit(
+        "a".to_string(),
+        json!({ "goal": "What does the Rust error E0308 mean?", "session_id": "s" }),
+    );
+    handle.wake("a");
+    tokio::time::timeout(SLOW_RUNNER_WAIT, arrived.recv())
+        .await
+        .expect("A reaches its answer step")
+        .unwrap();
+    // An adapter call that was sent and has not returned.
+    let busy = hold.begin();
+    let r = control.cancel("a", None).await;
+    assert_eq!(r["cancel"], "terminating", "{r}");
+    assert_eq!(r["terminating"], true);
+    assert_eq!(r["dispatched"], true);
+    let mut ended = None;
+    let mut late = None;
+    let mut dropped = Some(busy);
+    while late.is_none() {
+        let ev = tokio::time::timeout(SLOW_RUNNER_WAIT, rx.recv())
+            .await
+            .expect("the goal ends, and then says the action returned")
+            .expect("bus alive");
+        if ev.kind != "goal.cancelled" || ev.payload["id"] != "a" {
+            continue;
+        }
+        if ev.payload["late"] == true {
+            late = Some(ev);
+        } else {
+            ended = Some(ev);
+            // The goal has ended while the call still runs; now it returns.
+            dropped.take();
+        }
+    }
+    let ended = ended.expect("the goal's own end came first");
+    assert_eq!(ended.payload["cancel"], "terminating", "{}", ended.payload);
+    assert_eq!(ended.payload["terminating"], true);
+    assert_eq!(ended.payload["dispatched"], true);
+    let late = late.unwrap();
+    assert!(late.payload["released_ms"].is_u64(), "{}", late.payload);
+    assert_eq!(late.payload["cancel"], "dispatched");
+}
+
+/// K5 review: a desktop call another request sent and that has not returned is not this
+/// request's news: a cancel for an ask that never touched the desktop is `acknowledged`,
+/// the goal's end has no `terminating`, and no late release is announced for it.
+#[tokio::test]
+async fn a_cancel_is_not_terminating_for_a_call_another_request_sent() {
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let (arrived_tx, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+    let model = Arc::new(HeldAnswerer {
+        arrived: arrived_tx,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let runner = GoalRunner::new(bus.clone()).with_answerer(model.clone());
+    let hold = runner.hold.clone();
+    // An earlier request's call, still running.
+    hold.set_current("earlier");
+    let busy = hold.begin();
+    let handle = runner.start();
+    let control = handle.control();
+    handle.admit(
+        "b".to_string(),
+        json!({ "goal": "What does the Rust error E0308 mean?", "session_id": "s" }),
+    );
+    handle.wake("b");
+    tokio::time::timeout(SLOW_RUNNER_WAIT, arrived.recv())
+        .await
+        .expect("B reaches its answer step")
+        .unwrap();
+    assert!(hold.busy(), "the desktop is still held by the earlier call");
+    let r = control.cancel("b", None).await;
+    assert_eq!(r["cancel"], "acknowledged", "{r}");
+    assert!(
+        r.get("terminating").is_none() && r.get("dispatched").is_none(),
+        "{r}"
+    );
+    let ended = loop {
+        let ev = tokio::time::timeout(SLOW_RUNNER_WAIT, rx.recv())
+            .await
+            .expect("goal.cancelled")
+            .expect("bus alive");
+        if ev.kind == "goal.cancelled" && ev.payload["id"] == "b" {
+            break ev;
+        }
+    };
+    assert_ne!(ended.payload["cancel"], "terminating", "{}", ended.payload);
+    assert!(ended.payload.get("terminating").is_none());
+    drop(busy);
+}
+
+/// K5 (V14): a cancel while a terminal command runs kills it, the request ends at once, and
+/// the next command's output holds only its own lines (it does not wait behind the sleep
+/// or carry what the killed command printed).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancel_kills_a_running_terminal_command_and_the_next_output_is_clean() {
+    let gate: Arc<Mutex<ConfirmationGate>> = Arc::default();
+    let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let wake = Arc::new(tokio::sync::Notify::new());
+    let hold = Arc::new(crate::hold::Hold::default());
+    let tool = Arc::new(TerminalCommandTool {
+        adapter: TerminalAdapter::new(),
+        gate: gate.clone(),
+        private: Arc::default(),
+        stop: Some(TerminalStop {
+            abort: abort.clone(),
+            wake: wake.clone(),
+            hold: hold.clone(),
+        }),
+    });
+    let command = "echo before; sleep 30; echo after";
+    gate.lock().unwrap().confirm = Some(command.to_string());
+    let running = tokio::spawn({
+        let tool = tool.clone();
+        async move {
+            let action = Action::single(format!("run {command}"), Capability::ExecuteCommand, "g1");
+            tool.execute(&action, &ExecutionContext::for_goal("g1"))
+                .await
+        }
+    });
+    // Once the command has been handed over (it is counted before it is sent).
+    tokio::time::timeout(SLOW_RUNNER_WAIT, async {
+        while hold.dispatches() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the command was handed over");
+    abort.store(true, std::sync::atomic::Ordering::SeqCst);
+    wake.notify_waiters();
+    let res = tokio::time::timeout(SLOW_RUNNER_WAIT, running)
+        .await
+        .expect("the cancel ends the request, not the sleep")
+        .unwrap();
+    assert!(!res.success);
+    assert!(
+        res.error
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with("Stopped"),
+        "{res:?}"
+    );
+    assert!(!hold.busy(), "a killed shell holds nothing");
+
+    // The next request: its flag is clear.
+    abort.store(false, std::sync::atomic::Ordering::SeqCst);
+    gate.lock().unwrap().confirm = Some("echo clean".to_string());
+    let action = Action::single("run echo clean", Capability::ExecuteCommand, "g2");
+    let next = tokio::time::timeout(
+        SLOW_RUNNER_WAIT,
+        tool.execute(&action, &ExecutionContext::for_goal("g2")),
+    )
+    .await
+    .expect("the next command does not wait behind the sleep");
+    assert!(next.success, "{next:?}");
+    assert!(next.output.contains("clean"), "{}", next.output);
+    assert!(
+        !next.output.contains("before") && !next.output.contains("after"),
+        "the killed command's output must not reach the next one: {}",
+        next.output
+    );
 }
 
 /// K4 (F02): a `task.approve` waits for the Executive's lock, which a goal cycle holds

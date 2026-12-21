@@ -719,6 +719,40 @@ struct TerminalCommandTool {
     gate: Arc<Mutex<ConfirmationGate>>,
     /// The runner's private-mode flag, for `private-blocks-installs`.
     private: Arc<std::sync::atomic::AtomicBool>,
+    /// How a cancel stops a command that is running (K5); none in a test that never cancels.
+    stop: Option<TerminalStop>,
+}
+
+/// What a cancel needs to stop the shell's command: the flag, the wake it is rung on, and
+/// the hold that counts what was handed over.
+struct TerminalStop {
+    abort: Arc<std::sync::atomic::AtomicBool>,
+    wake: Arc<tokio::sync::Notify>,
+    hold: Arc<crate::hold::Hold>,
+}
+
+impl TerminalStop {
+    /// Runs the command unless a cancel has landed, and gives up waiting for it when one
+    /// does: dropping the run kills the shell (the next command gets a new one), so a
+    /// cancelled `sleep 30` ends at once and its output never reaches the next command.
+    /// What the command did before the kill is not undone, and it is not said to be.
+    async fn run_unless_stopped(
+        &self,
+        run: impl std::future::Future<Output = friday_actions::ActionResult>,
+    ) -> friday_actions::ActionResult {
+        if self.abort.load(std::sync::atomic::Ordering::SeqCst) {
+            return friday_actions::ActionResult::error("Stopped before the command was sent.");
+        }
+        self.hold.note_dispatch();
+        tokio::select! {
+            res = run => res,
+            _ = friday_goal_execution::wait_until_set(&self.abort, &self.wake) => {
+                friday_actions::ActionResult::error(
+                    "Stopped. The command had been sent and was killed; whatever it did before is not undone.",
+                )
+            }
+        }
+    }
 }
 
 /// Real filesystem tool for the built-in `ListDirectory` / `ReadFile` /
@@ -796,14 +830,15 @@ impl Tool for TerminalCommandTool {
         {
             return err;
         }
-        let res = self
-            .adapter
-            .execute(ActionRequest::new(
-                "terminal",
-                "run",
-                json!({ "command": exact }),
-            ))
-            .await;
+        let run = self.adapter.execute(ActionRequest::new(
+            "terminal",
+            "run",
+            json!({ "command": exact }),
+        ));
+        let res = match &self.stop {
+            Some(stop) => stop.run_unless_stopped(run).await,
+            None => run.await,
+        };
         // An action that ran without asking is looked at afterwards
         // (`action-check`): the shell says "done" whatever happened.
         let unasked = self.gate.lock().unwrap().auto.is_some();
@@ -3100,6 +3135,12 @@ pub struct GoalRunner {
     /// The pause flag the Executive's cycle checks (S3). Flipped by the
     /// control subscriber on `task.pause`; cleared by a fresh goal.
     pause: Arc<std::sync::atomic::AtomicBool>,
+    /// Rung after either flag is set (K5): what a request awaits (the investigation, the
+    /// answer, a desktop step) ends then, not at the next boundary.
+    wake: Arc<tokio::sync::Notify>,
+    /// An adapter call that outlived its request, and what has been handed to an OS or
+    /// a shell (K5): the cancel's state and the next dispatch's wait read it.
+    hold: Arc<crate::hold::Hold>,
     /// Every ask the runner admitted, by request id: the one running, those waiting
     /// (bounded) and the recently ended. The control subscriber matches
     /// `task.cancel`/`task.pause` against it, and an ask that waits is cancelled out
@@ -3121,6 +3162,10 @@ pub struct GoalRunner {
     /// behind a long cycle parks at most this many tasks; the rest are dropped.
     approvals: Arc<tokio::sync::Semaphore>,
 }
+
+/// How long the runner waits to report that a desktop action which outlived its cancelled
+/// request has returned; a bound on the task, not a poll.
+const RELEASE_REPORT_BOUND: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// How long a `task.approve` waits for the Executive's lock before it is dropped (it is
 /// waiting on its own task, never on the control path). The held episode stays held, so
@@ -3273,6 +3318,8 @@ pub struct ControlHandle {
     requests: Requests,
     abort: Arc<std::sync::atomic::AtomicBool>,
     pause: Arc<std::sync::atomic::AtomicBool>,
+    wake: Arc<tokio::sync::Notify>,
+    hold: Arc<crate::hold::Hold>,
     bus: EventBus,
 }
 
@@ -3296,6 +3343,8 @@ impl ControlHandle {
             let found = table.cancel(id, generation);
             if found == Cancel::Running {
                 self.abort.store(true, std::sync::atomic::Ordering::SeqCst);
+                // Then the wake: what the request awaits ends now (K5).
+                self.wake.notify_waiters();
             }
             (found, table.known_generation(id))
         };
@@ -3303,7 +3352,15 @@ impl ControlHandle {
         let state = match found {
             Cancel::Running => {
                 tracing::info!(id, "human cancelled the running goal");
-                "acknowledged"
+                // An adapter call already sent and still running cannot be stopped from
+                // here: said as it is, and the desktop stays held until it returns.
+                if self.hold.busy_for(id) {
+                    reply["terminating"] = json!(true);
+                    reply["dispatched"] = json!(true);
+                    "terminating"
+                } else {
+                    "acknowledged"
+                }
             }
             Cancel::Queued { goal, session_id } => {
                 tracing::info!(id, "human cancelled a waiting goal");
@@ -3321,6 +3378,7 @@ impl ControlHandle {
                             "session_id": session_id,
                             "reason": "cancelled_by_human",
                             "started": false,
+                            "cancel": "prevented",
                         }),
                     ))
                     .await;
@@ -3353,6 +3411,7 @@ impl ControlHandle {
             let state = match table.place(id, generation) {
                 Place::Running => {
                     self.pause.store(true, std::sync::atomic::Ordering::SeqCst);
+                    self.wake.notify_waiters();
                     "acknowledged"
                 }
                 Place::Queued => "queued",
@@ -3676,6 +3735,8 @@ impl GoalRunner {
             ..Default::default()
         }));
         let mut executive = Executive::new().with_investigation_engine(investigation);
+        let wake = executive.wake_token();
+        let hold = Arc::new(crate::hold::Hold::default());
         if let Some(observer) = observer {
             executive = executive.with_observer(observer);
         }
@@ -3799,6 +3860,11 @@ impl GoalRunner {
             adapter: TerminalAdapter::new(),
             gate: confirmation_gate.clone(),
             private: remember_private.clone(),
+            stop: Some(TerminalStop {
+                abort: executive.abort_token(),
+                wake: wake.clone(),
+                hold: hold.clone(),
+            }),
         }));
 
         // S4 live-kernel adapters: the Windows host (named-pipe to the C# host)
@@ -3825,7 +3891,8 @@ impl GoalRunner {
                     crate::desktop_tool::default_ui(),
                 )
                 .with_stale_guard(crate::show_me::default_source())
-                .with_pause(executive.pause_token()),
+                .with_pause(executive.pause_token())
+                .with_control(wake.clone(), hold.clone()),
             );
             executive.register_tool(Box::new(crate::music::SharedTool(tool.clone())));
             desktop_tool = Some(tool);
@@ -4005,6 +4072,8 @@ impl GoalRunner {
             journal,
             abort,
             pause,
+            wake,
+            hold,
             requests: Requests::new(crate::request_table::waiting_from_env()),
             confirmation_gate,
             web_searcher: Arc::new(ChainedWebSearcher::default_chain()),
@@ -4091,6 +4160,57 @@ impl GoalRunner {
         Some(next)
     }
 
+    /// What became of a cancelled request's work, from what was observed (K5; the final
+    /// dispatch check that makes `prevented` certain is K6): `terminating` (an adapter call
+    /// is still running and cannot be stopped from here), `dispatched` (an action was handed
+    /// to the OS or a shell), `unknown` (a tool the hold does not track had begun, so what
+    /// it did cannot be told) or `prevented` (nothing had been sent). Also
+    /// the two flags the event carries. Cancel is not undo: none of these says it was.
+    fn cancel_outcome(
+        &self,
+        id: &str,
+        mark: u64,
+        untracked_ran: bool,
+    ) -> (&'static str, bool, bool) {
+        // Only a call this request sent: another request's hung call is not its news.
+        let terminating = self.hold.busy_for(id);
+        let dispatched = self.hold.dispatches() > mark;
+        let state = if terminating {
+            "terminating"
+        } else if dispatched {
+            "dispatched"
+        } else if untracked_ran {
+            "unknown"
+        } else {
+            "prevented"
+        };
+        (state, terminating, dispatched)
+    }
+
+    /// The desktop is held by an action that outlived its request: when it returns, say so
+    /// (`released_ms` from the cancel), once, as a late `goal.cancelled` for the same id.
+    /// It waits on the hold's wake, not on a timer; the hour is only a bound on the task.
+    fn report_release(&self, id: &str) {
+        let (hold, bus, id) = (self.hold.clone(), self.bus.clone(), id.to_string());
+        let cancelled_at = std::time::Instant::now();
+        tokio::spawn(async move {
+            if hold.released_within(RELEASE_REPORT_BOUND).await {
+                let _ = bus
+                    .publish(Event::new(
+                        "goal.cancelled",
+                        "planner",
+                        json!({
+                            "id": id,
+                            "late": true,
+                            "cancel": "dispatched",
+                            "released_ms": cancelled_at.elapsed().as_millis() as u64,
+                        }),
+                    ))
+                    .await;
+            }
+        });
+    }
+
     /// Obtain a handle to inspect this runner's runtime status.
     pub fn handle(&self) -> GoalRunnerHandle {
         GoalRunnerHandle {
@@ -4099,6 +4219,8 @@ impl GoalRunner {
                 requests: self.requests.clone(),
                 abort: self.abort.clone(),
                 pause: self.pause.clone(),
+                wake: self.wake.clone(),
+                hold: self.hold.clone(),
                 bus: self.bus.clone(),
             },
         }
@@ -4598,6 +4720,8 @@ impl GoalRunner {
         };
         let composed = compose_goal_with_context(&model_goal, &prior, &recalled, hide_titles);
         let goal_start = std::time::Instant::now();
+        self.hold.set_current(&id);
+        let dispatch_mark = self.hold.dispatches();
         if !self.private_mode {
             crate::timings::record_stage(&id, "context", ctx_start.elapsed().as_millis() as u64);
             let has_selection = carries_quoted_text(&goal)
@@ -4911,11 +5035,9 @@ impl GoalRunner {
             if let Some(answerer) = &self.answerer {
                 // A cancel that lands while the model is writing stops the wait: the goal
                 // ends as cancelled, not as completed with an answer nobody wanted.
-                let abort = self.abort.clone();
+                let (abort, wake) = (self.abort.clone(), self.wake.clone());
                 let cancelled = async move {
-                    while !abort.load(std::sync::atomic::Ordering::SeqCst) {
-                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                    }
+                    friday_goal_execution::wait_until_set(&abort, &wake).await;
                 };
                 // A public free tier may write this answer only when the
                 // answer prompt is the bare typed question: no tool output,
@@ -5134,21 +5256,41 @@ impl GoalRunner {
             // The human stopped this goal: publish the terminal `goal.cancelled`
             // — the actual state transition, never a silent ack. The cycle
             // already skipped remaining actions and recorded no episode.
+            // A tool whose sends the hold counts (the desktop, the terminal) that sent
+            // nothing is a cancel that prevented it; any other tool that ran is not tracked.
+            // (An evidence action of a multi-action plan is some other tool's too.)
+            let untracked_ran = report
+                .phases_completed
+                .contains(&friday_goal_execution::ExecutivePhase::Execute)
+                && (!report.evidence_trail.records.is_empty()
+                    || !matches!(
+                        report.result.as_ref().and_then(|r| r.tool.as_deref()),
+                        Some("desktop" | "terminal")
+                    ));
+            let (cancel, terminating, dispatched) =
+                self.cancel_outcome(&id, dispatch_mark, untracked_ran);
+            let mut payload = json!({
+                "goal": goal,
+                "id": id,
+                "session_id": session_id,
+                "session_turn": next_turn,
+                "reason": "cancelled_by_human",
+                "phases": report.phases_completed.len(),
+                "cancel": cancel,
+            });
+            if terminating {
+                payload["terminating"] = json!(true);
+            }
+            if dispatched {
+                payload["dispatched"] = json!(true);
+            }
             let _ = self
                 .bus
-                .publish(Event::new(
-                    "goal.cancelled",
-                    "planner",
-                    json!({
-                        "goal": goal,
-                        "id": id,
-                        "session_id": session_id,
-                        "session_turn": next_turn,
-                        "reason": "cancelled_by_human",
-                        "phases": report.phases_completed.len(),
-                    }),
-                ))
+                .publish(Event::new("goal.cancelled", "planner", payload))
                 .await;
+            if terminating {
+                self.report_release(&id);
+            }
         } else if report.paused {
             let _ = self
                 .bus

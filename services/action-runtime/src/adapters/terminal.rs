@@ -159,7 +159,13 @@ impl TerminalSession {
             ActionResult::success(json!({ "stdout": out }))
         };
 
-        match tokio::time::timeout(timeout, run_future).await {
+        // A caller that stops waiting (the request was cancelled) drops this future with
+        // the command still running; its output would land in the next command's
+        // result. The shell is killed instead and the next command gets a new one.
+        let mut stop_if_dropped = KillOnDrop(Some(self));
+        let finished = tokio::time::timeout(timeout, run_future).await;
+        stop_if_dropped.0 = None;
+        match finished {
             Ok(res) => res,
             Err(_) => {
                 self.kill();
@@ -176,6 +182,17 @@ impl TerminalSession {
                 };
                 ActionResult::error(error_msg)
             }
+        }
+    }
+}
+
+/// Kills the shell when dropped while armed: a command's wait that was abandoned.
+struct KillOnDrop<'a>(Option<&'a TerminalSession>);
+
+impl Drop for KillOnDrop<'_> {
+    fn drop(&mut self) {
+        if let Some(session) = self.0 {
+            session.kill();
         }
     }
 }
@@ -302,6 +319,44 @@ mod tests {
             .await;
         assert!(!res.success);
         assert!(res.error.unwrap_or_default().contains("never runs"));
+    }
+
+    /// K5 (V14): a command whose caller stops waiting is killed, and the next command's
+    /// output holds only its own lines. Before, the abandoned `sleep` kept running in the
+    /// shell and the next command waited behind it.
+    #[tokio::test]
+    async fn an_abandoned_command_is_killed_and_the_next_output_is_clean() {
+        let adapter = TerminalAdapter::new();
+        let slow = ActionRequest::new(
+            "terminal",
+            "run",
+            json!({ "command": "echo first; sleep 30; echo late" }),
+        );
+        // The caller gives up on it (a cancel drops the future); it was sent.
+        let gave_up = tokio::time::timeout(Duration::from_millis(300), adapter.execute(slow)).await;
+        assert!(gave_up.is_err(), "the command was still running");
+        let started = std::time::Instant::now();
+        let next = adapter
+            .execute(ActionRequest::new(
+                "terminal",
+                "run",
+                json!({ "command": "echo clean", "timeout_ms": 20000 }),
+            ))
+            .await;
+        assert!(next.success, "{next:?}");
+        let out = next.output["stdout"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            out.trim(),
+            "clean",
+            "no output of the killed command: {out:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the next command did not wait behind the sleep"
+        );
     }
 
     #[tokio::test]

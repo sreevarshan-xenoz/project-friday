@@ -25,11 +25,11 @@ open_firefox.model_calls_answer: 1
 open_firefox.model_calls_total: 4
 cancel_after_hold_investigation.ack_ms: 13
 cancel_after_hold_investigation.cancel_exit: 0
-cancel_after_hold_investigation.goal_ended_ms: >10000
-cancel_after_hold_investigation.last_outcome: none
+cancel_after_hold_investigation.goal_ended_ms: 17
+cancel_after_hold_investigation.last_outcome: cancelled
 cancel_after_hold_answer.ack_ms: 9
 cancel_after_hold_answer.cancel_exit: 0
-cancel_after_hold_answer.goal_ended_ms: 88
+cancel_after_hold_answer.goal_ended_ms: 16
 cancel_after_hold_answer.last_outcome: cancelled
 cancel_by_id: not available yet
 cancel_while_queued: not available yet

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
 
 use crate::evidence::{is_evidence_action, parse_evidence_id, EvidenceActionRecord, EvidenceTrail};
 use crate::evidence_pipeline::{evidence_episode, EvidenceBody, EvidenceSet, EvidenceVerifier};
@@ -193,6 +194,21 @@ pub struct ExecutiveReport {
     pub observations_folded: usize,
 }
 
+/// Resolves once `flag` is set. The setter stores the flag and then rings `wake`
+/// (`notify_waiters`); the waiter registers for the ring before it reads the flag, so a
+/// stop is never missed and nothing polls (K5).
+pub async fn wait_until_set(flag: &AtomicBool, wake: &Notify) {
+    loop {
+        let rung = wake.notified();
+        tokio::pin!(rung);
+        rung.as_mut().enable();
+        if flag.load(Ordering::SeqCst) {
+            return;
+        }
+        rung.await;
+    }
+}
+
 /// Record a control stop on a report: which stop fired and the elapsed time.
 /// Shared by the cycle's control checkpoints so a cancelled/paused cycle
 /// returns the same well-formed shape from every phase.
@@ -272,6 +288,9 @@ pub struct Executive {
     /// clones while the cycle awaits inside the executive lock.
     abort: Arc<AtomicBool>,
     pause: Arc<AtomicBool>,
+    /// Woken when either flag is set (K5), so a stop ends what the cycle awaits at once
+    /// instead of at the next boundary. One per runner: one request runs at a time.
+    wake: Arc<Notify>,
     /// The laptop observation seam (S6): an optional [`Observer`] that polls
     /// the real sensor loop during the Observe phase and folds what it sees
     /// into the blackboard's WorldState. `None` = the exact pre-S6 behavior.
@@ -393,16 +412,16 @@ impl Executive {
                             .map(|i| Goal::new(i.description))
                     })
                     .unwrap_or_else(|| Goal::new(goal_id.clone()));
-                let investigation = self.investigate_for(&goal, workspace).await;
-                Some((goal, investigation))
+                let investigation = self.investigate_or_stop(&goal, workspace).await;
+                investigation.map(|i| (goal, i))
             }
             FocusTarget::Observation(desc) => {
                 self.phase = ExecutivePhase::Investigate;
                 report.phases_completed.push(ExecutivePhase::Investigate);
                 let goal = Goal::new(desc.clone());
                 workspace.set_active_goal(goal.clone());
-                let investigation = self.investigate_for(&goal, workspace).await;
-                Some((goal, investigation))
+                let investigation = self.investigate_or_stop(&goal, workspace).await;
+                investigation.map(|i| (goal, i))
             }
             _ => None,
         };
@@ -907,6 +926,31 @@ impl Executive {
         &mut self.admission
     }
 
+    /// The wake the runner rings after it sets either flag (K5): what the cycle awaits
+    /// (the model's investigation) ends then, not at the next boundary.
+    pub fn wake_token(&self) -> Arc<Notify> {
+        self.wake.clone()
+    }
+
+    /// The investigation, or `None` when a cancel or pause arrives while it is awaited:
+    /// the request is dropped (the prompt, if it was sent, was sent) and the checkpoint
+    /// after it ends the cycle as cancelled or paused.
+    async fn investigate_or_stop(
+        &self,
+        goal: &Goal,
+        workspace: &Arc<CognitiveBlackboard>,
+    ) -> Option<friday_investigation::InvestigationResult> {
+        tokio::select! {
+            r = self.investigate_for(goal, workspace) => Some(r),
+            _ = async {
+                tokio::select! {
+                    _ = wait_until_set(&self.abort, &self.wake) => {}
+                    _ = wait_until_set(&self.pause, &self.wake) => {}
+                }
+            } => None,
+        }
+    }
+
     /// A clone of the cancellation flag — the runner flips it on `task.cancel`.
     /// The cycle checks it at phase/action boundaries and stops cooperatively.
     pub fn abort_token(&self) -> Arc<AtomicBool> {
@@ -924,12 +968,14 @@ impl Executive {
     /// when a goal starts).
     pub fn cancel(&self) {
         self.abort.store(true, Ordering::SeqCst);
+        self.wake.notify_waiters();
     }
 
     /// Pause the current cycle: same cooperative stop as [`Self::cancel`],
     /// reported as `paused = true`.
     pub fn pause(&self) {
         self.pause.store(true, Ordering::SeqCst);
+        self.wake.notify_waiters();
     }
 
     /// Clear the pause flag so a paused cycle may run again.
@@ -1268,6 +1314,7 @@ impl Default for Executive {
             cycle_count: 0,
             abort: Arc::new(AtomicBool::new(false)),
             pause: Arc::new(AtomicBool::new(false)),
+            wake: Arc::new(Notify::new()),
             observer: None,
         }
     }
@@ -2718,6 +2765,68 @@ mod tests {
             report.plan_executed,
             "a resumed goal runs to completion: {report:?}"
         );
+    }
+
+    /// An investigation that never answers: it says it began, then waits for nothing.
+    struct HungInvestigation(Mutex<Option<oneshot::Sender<()>>>);
+
+    #[async_trait]
+    impl friday_investigation::InvestigationStrategy for HungInvestigation {
+        async fn investigate(&self, _goal: &str) -> friday_investigation::InvestigationPlan {
+            if let Some(tx) = self.0.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            std::future::pending().await
+        }
+    }
+
+    /// K5: a cancel or pause that lands while the model's investigation is awaited ends
+    /// the cycle at once. Before, nothing could stop that stage: the cycle waited for
+    /// the model. The investigation never answers here, so only the stop can end it
+    /// (the timeout is a guard, not the thing under test).
+    async fn stopped_while_investigating(cancel: bool) -> ExecutiveReport {
+        let workspace = CognitiveBlackboard::new();
+        let (began_tx, began_rx) = oneshot::channel();
+        let mut executive = Executive::new().with_investigation_engine(InvestigationEngine::new(
+            Box::new(HungInvestigation(Mutex::new(Some(began_tx)))),
+        ));
+        executive.add_observation("run the build", 0.9);
+        let flag = if cancel {
+            executive.abort_token()
+        } else {
+            executive.pause_token()
+        };
+        let wake = executive.wake_token();
+        let stopper = async move {
+            began_rx.await.unwrap();
+            // What the control lane does: set the flag, then ring the wake.
+            flag.store(true, Ordering::SeqCst);
+            wake.notify_waiters();
+        };
+        let (report, ()) = tokio::join!(
+            async {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    executive.cycle(&workspace),
+                )
+                .await
+                .expect("the stop must end the investigation, not the timeout")
+            },
+            stopper
+        );
+        report
+    }
+
+    #[tokio::test]
+    async fn a_cancel_ends_a_held_investigation() {
+        let report = stopped_while_investigating(true).await;
+        assert!(report.cancelled && !report.plan_executed, "{report:?}");
+    }
+
+    #[tokio::test]
+    async fn a_pause_ends_a_held_investigation() {
+        let report = stopped_while_investigating(false).await;
+        assert!(report.paused && !report.plan_executed, "{report:?}");
     }
 
     #[tokio::test]
