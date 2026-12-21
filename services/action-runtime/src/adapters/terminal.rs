@@ -129,10 +129,15 @@ impl TerminalSession {
                             .with_metadata("dispatch", json!("pre_dispatch"));
                     }
                 };
+                // On unix the sentinel line carries the command's exit status (`$?`, read
+                // before anything else runs). The sentinel is a fresh random id, so output
+                // the command prints cannot pass for it. The Windows shell is left as it
+                // was: `%errorlevel%` is not reset by cmd's own commands, so a status read
+                // there could blame this command for an earlier one.
                 let script = if cfg!(windows) {
                     format!("{command}\r\necho {sentinel}\r\n")
                 } else {
-                    format!("{command}\necho {sentinel}\n")
+                    format!("{command}\necho {sentinel} $?\n")
                 };
                 if let Err(e) = stdin.write_all(script.as_bytes()).await {
                     self.kill();
@@ -150,9 +155,11 @@ impl TerminalSession {
             let mut out = String::new();
             let mut rx = self.rx.lock().await;
             let mut seen_sentinel = false;
+            let mut exit_code: Option<i32> = None;
             while let Some(line) = rx.recv().await {
-                if line.trim() == sentinel {
+                if let Some(code) = sentinel_status(&line, &sentinel) {
                     seen_sentinel = true;
+                    exit_code = code;
                     break;
                 }
                 out.push_str(&line);
@@ -163,7 +170,23 @@ impl TerminalSession {
                 return ActionResult::error("terminal session closed")
                     .with_metadata("dispatch", json!("dispatched"));
             }
-            ActionResult::success(json!({ "stdout": out }))
+            match exit_code {
+                // The command ran and ended with a failure status: not a success (K9). The
+                // exit code is in the error, the output and the metadata, and the tail of
+                // what it printed is kept, since that is where the reason is.
+                Some(code) if code != 0 => ActionResult {
+                    success: false,
+                    output: json!({ "stdout": out, "exit_code": code }),
+                    error: Some(failed_exit_message(code, &out)),
+                    metadata: Default::default(),
+                }
+                .with_metadata("dispatch", json!("dispatched"))
+                .with_metadata("exit_code", json!(code)),
+                Some(code) => ActionResult::success(json!({ "stdout": out }))
+                    .with_metadata("exit_code", json!(code)),
+                // The shell could not report a status (Windows): as before.
+                None => ActionResult::success(json!({ "stdout": out })),
+            }
         };
 
         // A caller that stops waiting (the request was cancelled) drops this future with
@@ -192,6 +215,32 @@ impl TerminalSession {
             }
         }
     }
+}
+
+/// The sentinel line: the sentinel alone (a shell that reports no status, `Some(None)`), or
+/// the sentinel and the exit status that followed it. Anything else, such as a line that
+/// only mentions the sentinel or carries another id, is ordinary output: `None`.
+fn sentinel_status(line: &str, sentinel: &str) -> Option<Option<i32>> {
+    let rest = line.trim().strip_prefix(sentinel)?;
+    if rest.is_empty() {
+        return Some(None);
+    }
+    let code = rest.strip_prefix(' ')?.trim();
+    code.parse::<i32>().ok().map(Some)
+}
+
+/// The sentence for a command that ended with a failure status: the status first, then the
+/// last lines it printed (at most about 600 characters).
+fn failed_exit_message(code: i32, out: &str) -> String {
+    const TAIL_CHARS: usize = 600;
+    let out = out.trim();
+    if out.is_empty() {
+        return format!("the command failed (exit status {code})");
+    }
+    let skip = out.chars().count().saturating_sub(TAIL_CHARS);
+    let tail: String = out.chars().skip(skip).collect();
+    let dots = if skip > 0 { "..." } else { "" };
+    format!("the command failed (exit status {code}):\n{dots}{tail}")
 }
 
 /// Kills the shell when dropped while armed: a command's wait that was abandoned.
@@ -459,5 +508,122 @@ mod tests {
             stdout.contains("ok"),
             "expected 'ok' in stdout, got: {stdout}"
         );
+    }
+    async fn run_cmd(adapter: &TerminalAdapter, command: &str) -> ActionResult {
+        adapter
+            .execute(ActionRequest::new(
+                "terminal",
+                "run",
+                json!({ "command": command, "timeout_ms": 20000 }),
+            ))
+            .await
+    }
+
+    /// K9 (V13): the exit status is read. Before, any command whose shell survived was a
+    /// success, `false` and `exit 3` included.
+    #[tokio::test]
+    async fn a_failing_exit_status_is_not_a_success_and_is_reported() {
+        let adapter = TerminalAdapter::new();
+        for (command, code) in [
+            ("false", 1),
+            ("sh -c 'exit 3'", 3),
+            ("ls /friday-no-such-dir", 2),
+        ] {
+            let res = run_cmd(&adapter, command).await;
+            assert!(!res.success, "{command}: {res:?}");
+            let err = res.error.clone().unwrap_or_default();
+            assert!(
+                err.contains(&format!("exit status {code}")),
+                "{command}: the code is in the error: {err}"
+            );
+            assert_eq!(res.output["exit_code"], code, "{command}: {res:?}");
+            assert_eq!(res.metadata["exit_code"], code, "{command}: {res:?}");
+            // K7: it ran, so it is never tried again.
+            assert_eq!(res.metadata["dispatch"], "dispatched", "{command}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_zero_exit_status_is_a_success_with_its_output_unchanged() {
+        let adapter = TerminalAdapter::new();
+        for command in ["true", "echo ok"] {
+            let res = run_cmd(&adapter, command).await;
+            assert!(res.success, "{command}: {res:?}");
+            assert_eq!(res.metadata["exit_code"], 0, "{command}");
+            // The output has only `stdout`, as before.
+            assert_eq!(res.output.as_object().map(|o| o.len()), Some(1), "{res:?}");
+        }
+        let res = run_cmd(&adapter, "echo ok").await;
+        assert_eq!(
+            res.output["stdout"].as_str().unwrap_or_default().trim(),
+            "ok"
+        );
+    }
+
+    /// A command cannot fake its own status: the sentinel is a fresh random id, and a line
+    /// that only looks like one is output. The real status is the one that counts.
+    #[tokio::test]
+    async fn a_command_that_prints_a_sentinel_look_alike_cannot_fake_the_status() {
+        let adapter = TerminalAdapter::new();
+        let fake = format!("__friday_done_{}__", "0".repeat(32));
+        let res = run_cmd(
+            &adapter,
+            &format!("echo {fake} 0; echo __friday_done_ 0; echo {fake}; false"),
+        )
+        .await;
+        assert!(!res.success, "{res:?}");
+        assert_eq!(res.metadata["exit_code"], 1, "{res:?}");
+        let out = res.output["stdout"].as_str().unwrap_or_default();
+        assert!(out.contains(&fake), "the look-alike is output: {out}");
+        // And the other way: a look-alike claiming failure cannot fail a success.
+        let ok = run_cmd(&adapter, &format!("echo {fake} 7")).await;
+        assert!(ok.success, "{ok:?}");
+        assert_eq!(ok.metadata["exit_code"], 0);
+    }
+
+    /// The next command's output holds only its own lines after a failure, and a failure
+    /// leaves the shell usable.
+    #[tokio::test]
+    async fn the_next_command_after_a_failure_has_clean_output() {
+        let adapter = TerminalAdapter::new();
+        let failed = run_cmd(&adapter, "echo before; false").await;
+        assert!(!failed.success);
+        let next = run_cmd(&adapter, "echo clean").await;
+        assert!(next.success, "{next:?}");
+        assert_eq!(
+            next.output["stdout"].as_str().unwrap_or_default().trim(),
+            "clean"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_failure_message_keeps_the_tail_of_the_output() {
+        let long = "x\n".repeat(1000);
+        let said = failed_exit_message(2, &format!("{long}the reason"));
+        assert!(
+            said.starts_with("the command failed (exit status 2):"),
+            "{said}"
+        );
+        assert!(said.ends_with("the reason"), "{said}");
+        assert!(said.chars().count() < 700, "{}", said.chars().count());
+        assert_eq!(
+            failed_exit_message(4, "  "),
+            "the command failed (exit status 4)"
+        );
+    }
+
+    #[test]
+    fn the_sentinel_line_is_the_id_and_a_status_and_nothing_else() {
+        let id = "__friday_done_abc__";
+        assert_eq!(sentinel_status("__friday_done_abc__ 3", id), Some(Some(3)));
+        assert_eq!(
+            sentinel_status("  __friday_done_abc__ 0  ", id),
+            Some(Some(0))
+        );
+        assert_eq!(sentinel_status("__friday_done_abc__", id), Some(None));
+        assert_eq!(sentinel_status("__friday_done_abd__ 0", id), None);
+        assert_eq!(sentinel_status("__friday_done_abc__ zero", id), None);
+        assert_eq!(sentinel_status("__friday_done_abc__x 0", id), None);
+        assert_eq!(sentinel_status("echo __friday_done_abc__ 0", id), None);
     }
 }
