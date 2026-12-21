@@ -17,6 +17,26 @@ public static class PrivateMode
     /// </summary>
     public static string[]? KeepRiffLocalArgs(bool turningOn) => turningOn ? ["riff", "keep-local"] : null;
 
+    /// <summary>What the toggle asks of <c>friday-ctl</c> right after the marker: the ask in flight stops. Null when turning it off.</summary>
+    public static string[]? CancelInFlightArgs(bool turningOn) => turningOn ? ["cancel"] : null;
+
+    /// <summary>
+    /// The toggle's steps, in their order (K10): the marker in <c>friday.env</c> first (one atomic
+    /// write), so the daemon, which reads it live, refuses new cloud, web and screen requests from
+    /// now on; then the ask in flight is cancelled (turning on only); then the daemon starts again
+    /// so its environment follows. What was already sent cannot be taken back.
+    /// </summary>
+    public static async Task TurnAsync(string envFile, bool on, Func<Task> cancelInFlight, Action restart)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(envFile)!);
+        var tmp = envFile + ".tmp";
+        File.WriteAllText(tmp, AppSettings.WithPrivate(File.Exists(envFile) ? File.ReadAllText(envFile) : "", on));
+        File.Move(tmp, envFile, overwrite: true);
+        if (on)
+            await cancelInFlight();
+        restart();
+    }
+
     /// <summary>Private mode as this install has it: its variable, <c>friday.env</c> and <c>state.json</c>.</summary>
     public static bool On(Paths paths) =>
         On(Environment.GetEnvironmentVariable("FRIDAY_PRIVATE"), paths.EnvFile, paths.StateFile);

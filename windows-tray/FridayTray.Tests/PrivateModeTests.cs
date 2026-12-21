@@ -119,6 +119,36 @@ public class PrivateModeTests : IDisposable
     }
 
     [Fact]
+    public async Task Turning_it_on_writes_the_marker_first_then_cancels_then_restarts()
+    {
+        File.WriteAllText(Env, "KEEP=1\n");
+        var steps = new List<string>();
+        await PrivateMode.TurnAsync(Env, true,
+            () =>
+            {
+                steps.Add("cancel:" + (File.ReadAllText(Env).Contains("FRIDAY_PRIVATE=1") ? "marker-there" : "marker-missing"));
+                return Task.CompletedTask;
+            },
+            () => steps.Add("restart:" + (File.ReadAllText(Env).Contains("FRIDAY_PRIVATE=1") ? "marker-there" : "marker-missing")));
+        Assert.Equal(["cancel:marker-there", "restart:marker-there"], steps);
+        Assert.Contains("KEEP=1", File.ReadAllText(Env));
+        Assert.False(File.Exists(Env + ".tmp"), "the write was one rename");
+        Assert.Equal(["cancel"], PrivateMode.CancelInFlightArgs(true)!);
+    }
+
+    [Fact]
+    public async Task Turning_it_off_takes_the_marker_out_and_cancels_nothing()
+    {
+        File.WriteAllText(Env, "FRIDAY_PRIVATE=1\nKEEP=1\n");
+        var steps = new List<string>();
+        await PrivateMode.TurnAsync(Env, false, () => { steps.Add("cancel"); return Task.CompletedTask; }, () => steps.Add("restart"));
+        Assert.Equal(["restart"], steps);
+        Assert.DoesNotContain("FRIDAY_PRIVATE", File.ReadAllText(Env));
+        Assert.Contains("KEEP=1", File.ReadAllText(Env));
+        Assert.Null(PrivateMode.CancelInFlightArgs(false));
+    }
+
+    [Fact]
     public void Turning_private_mode_on_also_asks_friday_ctl_to_keep_riff_local()
     {
         Assert.Equal(["riff", "keep-local"], PrivateMode.KeepRiffLocalArgs(true)!);

@@ -1762,15 +1762,23 @@ internal sealed class TrayContext : ApplicationContext
         ApplyPanic();
     }
 
-    /// <summary>Private mode on or off: the FRIDAY_PRIVATE line, then the daemon starts again so it follows.</summary>
-    private void TogglePrivate()
+    /// <summary>
+    /// Private mode on or off: the FRIDAY_PRIVATE line first (the daemon reads it live, so nothing new
+    /// leaves from now on), then the ask in flight is cancelled, then the daemon starts again so it follows.
+    /// </summary>
+    private async void TogglePrivate()
     {
         var turnOn = !PrivateMode.On(_install.Paths);
-        var path = _install.Paths.EnvFile;
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, AppSettings.WithPrivate(File.Exists(path) ? File.ReadAllText(path) : "", turnOn));
-        if (!_stoppedByPanic)
-            _daemon.Restart();
+        await PrivateMode.TurnAsync(
+            _install.Paths.EnvFile,
+            turnOn,
+            // Nothing running is fine: friday-ctl says so and stops.
+            async () => await Ctl.RunAsync(_install, PrivateMode.CancelInFlightArgs(true)!, TimeSpan.FromSeconds(3)),
+            () =>
+            {
+                if (!_stoppedByPanic)
+                    _daemon.Restart();
+            });
         Ctl.KeepRiffLocal(_install, turnOn);
         Notify("FRIDAY", turnOn ? "Private mode is on: answers stay on this PC." : "Private mode is off.", ToolTipIcon.Info);
     }
