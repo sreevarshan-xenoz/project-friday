@@ -788,7 +788,7 @@ panic switch is the CLI's and is never run; panic's part for the goal in flight 
 2 and 13 the real `friday-ctl say` with an installed voice (`FRIDAY_VOICE_DIR`; CI uses the one the
 tiny-voca step installs) and a player that plays nothing; 3 `friday ask` for the time and date
 (0 model calls); 4, 5 the request table; 6 and 8 a stand-in `playerctl` that records any action
-(with a control run that proves it would see one); 7 a hung `hyprctl`; 10 a stand-in opencode
+(scenario 6 adds a control run that proves it would see one); 7 and 14 a hung `hyprctl`; 10 a stand-in opencode
 (ACP) streaming steps; 11 the K1/K2 cargo tests, run by name; 12 a 50,000-episode journal; 15
 one busy loop per core for at most 10 s (CI, or `FRIDAY_RESPONSIVE_CPU=1`); 16 the provider
 refusing connections. Two readings to know: `say --stop` waits up to 1 s for the speaker to end

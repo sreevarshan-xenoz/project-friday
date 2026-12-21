@@ -86,7 +86,7 @@ async fn a_burst_while_a_goal_holds_does_not_end_the_ingress_or_the_writer() {
     })
     .await;
 
-    // The daemon: a private home, no proxies, the fake model as its only provider.
+    // The daemon: a private home, a dead proxy, the fake model as its only provider.
     let state_file = w.join("state.json");
     let mut daemon = Proc(
         Command::new(env!("CARGO_BIN_EXE_friday-linux-daemon"))
@@ -99,6 +99,12 @@ async fn a_burst_while_a_goal_holds_does_not_end_the_ingress_or_the_writer() {
             .env("FRIDAY_MEMORY_DIR", w.join("memory"))
             .env("FRIDAY_LISTEN", "127.0.0.1:0")
             .env("FRIDAY_OPENCODE_CLI", "off")
+            // The held model call times out and the daemon would try the hosted free tiers: a
+            // dead proxy (loopback stays direct) makes that a local refusal.
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .env("HTTP_PROXY", "http://127.0.0.1:9")
+            .env("ALL_PROXY", "http://127.0.0.1:9")
+            .env("NO_PROXY", "127.0.0.1,localhost")
             .env("LLAMACPP_ENABLED", "1")
             .env(
                 "LLAMACPP_BASE_URL",

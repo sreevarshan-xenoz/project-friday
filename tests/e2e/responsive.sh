@@ -11,8 +11,10 @@
 # $FRIDAY_RESPONSIVE_OUT (default a temp file, printed), and the table to $GITHUB_STEP_SUMMARY.
 #
 # Bounds are functional ("< 1 s" proves a control did not wait for the 30 s hold), not latency
-# claims; durations come from $EPOCHREALTIME. Nothing waits on a fixed sleep for correctness: each
-# wait polls a condition (every 20 ms) up to a hard timeout.
+# claims; durations come from /proc/uptime (monotonic, 10 ms steps). Nothing waits on a fixed sleep
+# for correctness: each wait polls a condition (every 20 ms) up to a hard timeout. The one fixed
+# wait, s07's 1.5 s, is a dwell for a negative assertion (a second desktop call must NOT start),
+# after a positive barrier has said the step is at the adapter's door.
 #
 # Hermetic: a temp HOME and runtime dir per scenario, `env -i` for the daemon and friday-ctl,
 # loopback only (a dead proxy is set, so a held provider cannot fall back to a hosted free tier),
@@ -47,18 +49,33 @@ source tests/e2e/hermetic.sh
 hermetic_setup "$W"
 RESULTS="${FRIDAY_RESPONSIVE_OUT:-$(mktemp -t friday-responsive.XXXXXX)}"
 : >"$RESULTS"
-FAKE="" DAEMON="" SAY="" BUSY=""
+FAKE="" DAEMON="" SAY="" BUSY="" CARGO=""
 cleanup() {
   local rc=$?
+  trap - EXIT INT TERM
   down
   # shellcheck disable=SC2086
-  stop_procs $BUSY
+  stop_groups $BUSY $CARGO
   ((rc == 0)) || hermetic_diag "$W" "exit status $rc" || true
   rm -rf "$W"
 }
+# stop_groups <pgid>...: each was started under setsid, so TERM (then KILL) reaches its whole group,
+# the `timeout` wrapper and the program under it alike.
+stop_groups() {
+  local g
+  for g in "$@"; do kill -TERM -- "-$g" 2>/dev/null || true; done
+  for g in "$@"; do
+    for _ in $(seq 50); do kill -0 -- "-$g" 2>/dev/null || break; sleep 0.1; done
+    kill -KILL -- "-$g" 2>/dev/null || true
+  done
+}
+# A signal runs the same cleanup (the daemon, the fake model, the speaker, the busy loops, the
+# stand-in agent, the work folder), then ends with the signal's usual status.
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-now_ms() { local t=${EPOCHREALTIME/[.,]/}; echo $((t / 1000)); }
+now_ms() { local u; read -r u _ </proc/uptime; u=${u/./}; echo $((10#$u * 10)); }
 # wait_until <secs> <command...>: polls every 20 ms until it succeeds; 1 on the hard timeout.
 wait_until() {
   local end=$(($(now_ms) + $1 * 1000)); shift
@@ -167,8 +184,14 @@ down() {
   # shellcheck disable=SC2086
   stop_procs $DAEMON $FAKE
   DAEMON="" FAKE=""
-  if [[ -s "$P/egress.jsonl" ]] && jq -e 'select(.local != true and .outcome == "ok")' "$P/egress.jsonl" >/dev/null 2>&1; then
-    bad "a request to a hosted provider succeeded (nothing may leave this machine)"
+  if [[ -s "$P/egress.jsonl" ]]; then
+    local rc=0
+    jq -e 'select(.local != true and .outcome == "ok")' "$P/egress.jsonl" >/dev/null || rc=$?
+    case $rc in
+      0) bad "a request to a hosted provider succeeded (nothing may leave this machine)" ;;
+      1 | 4) ;;   # no such line
+      *) bad "egress.jsonl could not be read (jq exit $rc)" ;;
+    esac
   fi
   # What a failed scenario's stack logged (the tails of its daemon and fake-model logs).
   ((${#FAILS[@]} == 0)) || hermetic_diag "$P" "a failed scenario's stack" || true
@@ -254,10 +277,10 @@ stop_speech() { # <bound ms>: friday-ctl say --stop, and the speaker and its pla
   env -i PATH="/usr/bin:/bin" HOME="$P/home" XDG_RUNTIME_DIR="$P/run" timeout 30 "$CTL_BIN" say --stop >/dev/null 2>&1 \
     || bad "say --stop failed"
   SAY_STOP_MS=$(($(now_ms) - t))
-  wait_until 5 bash -c "! kill -0 $SAY 2>/dev/null" || bad "the speaker was still running after say --stop"
+  if wait_until 5 bash -c "! kill -0 $SAY 2>/dev/null"; then SAY=""   # only a dead speaker is forgotten: down() stops any other
+  else bad "the speaker was still running after say --stop"; fi
   SAY_END_MS=$(($(now_ms) - t))
   need_lt "say --stop" "$SAY_STOP_MS" "$1"; need_lt "speech ended after say --stop" "$SAY_END_MS" "$1"
-  SAY=""
 }
 
 # =========================================================================================
@@ -478,6 +501,7 @@ EOF
   # The run was still open and streaming through all of it.
   [[ "$(jq -r '.[0].state' "$P/agents-live.json" 2>/dev/null)" == running ]] || bad "the agent run was not running at the end"
   n=$(cat "$P/agents/"*.jsonl 2>/dev/null | grep -c step_done) || true
+  ((${n:-0} > 0)) || bad "the agent run logged no steps (it was not streaming)"
   DETAIL="$DETAIL; agent run open, ${n:-0} steps logged"
 }
 
@@ -510,6 +534,7 @@ EOF
   done
   cancel_by_id "${ids[3]}"     # a queued ask, while the others retrieve
   need_lt "cancel acknowledged" "$ACK_MS" "$BOUND_MS"; need_lt "cancel to a terminal state" "$END_MS" "$BOUND_MS"
+  st_is '.last_goal.outcome' cancelled || bad "the queued ask ended $(st '.last_goal.outcome'), not cancelled"
   # While the asks recall, probe the controls until the last one has ended.
   until ended "${ids[4]}" || ((probes >= 40)); do
     probes=$((probes + 1))
@@ -519,6 +544,7 @@ EOF
     ((LOCAL_MS > worst_local)) && worst_local=$LOCAL_MS
   done
   wait_until 60 ended "${ids[4]}" || bad "the last ask never ended"
+  ((probes >= 1)) || bad "no control was probed while the asks recalled (the asks ended first)"
   need_lt "worst status during retrieval" "$worst_status" "$BOUND_MS"; need_lt "worst local command during retrieval" "$worst_local" "$BOUND_MS"
   st_is '.last_goal.outcome' completed || bad "the last ask ended $(st '.last_goal.outcome')"
   DETAIL="50,000 episodes; $probes probes while 4 asks recalled: worst status $worst_status ms, worst local command $worst_local ms; a queued cancel $ACK_MS ms"
@@ -531,15 +557,27 @@ EOF
 s11() {
   local rc=0
   command -v cargo >/dev/null || { WHY="cargo not found (the K1/K2 tests are cargo tests)"; return 77; }
-  # shellcheck disable=SC2154
-  timeout 1500 cargo test -p friday-mobile --test lag_safe_ingress --test transport_queues >"$W/s11-flood.log" 2>&1 || rc=$?
+  # Each within the CI step's 10-minute budget (the test binaries are built by the job's `cargo test
+  # --all`; on a cold local build run `cargo test -p friday-mobile --no-run` first).
+  cargo_run 240 "$W/s11-flood.log" test -p friday-mobile --test lag_safe_ingress --test transport_queues || rc=$?
   ((rc == 0)) || bad "lag_safe_ingress / transport_queues failed (exit $rc): $(grep -E '^test .*FAILED|panicked' "$W/s11-flood.log" | head -3 | tr '\n' ' ')"
   rc=0
-  timeout 1500 cargo test -p friday-mobile --lib the_writer_survives_a_flood_and_counts_the_lag >"$W/s11-lib.log" 2>&1 || rc=$?
+  cargo_run 240 "$W/s11-lib.log" test -p friday-mobile --lib the_writer_survives_a_flood_and_counts_the_lag || rc=$?
   ((rc == 0)) || bad "the 5,000-event writer test failed (exit $rc)"
   n=$(cat "$W/s11-flood.log" "$W/s11-lib.log" | grep -c '^test .* \.\.\. ok$') || true
   ((n == 3)) || bad "expected 3 passing tests (K1 lag, K2 flood, the 5,000-event writer), saw $n"
   DETAIL="K1/K2 cargo tests: $n passed (3,000-command burst, 4 clients x 1,000 commands, 5,000 events)"
+}
+# cargo_run <secs> <log> <cargo args...>: cargo under a time limit, in its own process group and
+# waited for with `wait`, so a signal to this script can stop it.
+cargo_run() {
+  local secs=$1 log=$2 rc=0
+  shift 2
+  setsid timeout "$secs" cargo "$@" >"$log" 2>&1 &
+  CARGO=$!
+  wait "$CARGO" || rc=$?
+  stop_groups "$CARGO"; CARGO=""
+  return $rc
 }
 
 # 13. speech playback: the real friday-ctl say plays (stand-in player) while a goal is held; the
@@ -572,19 +610,19 @@ s14() {
 # Only in CI by default (a laptop is not loaded for a test); FRIDAY_RESPONSIVE_CPU=1 forces it.
 s15() {
   local n i
-  if [[ "${CI:-}" != true && "${FRIDAY_RESPONSIVE_CPU:-}" != 1 ]]; then
+  if [[ -z "${CI:-}" && "${FRIDAY_RESPONSIVE_CPU:-}" != 1 ]]; then
     WHY="not run locally (set FRIDAY_RESPONSIVE_CPU=1; it runs in CI)"; return 77
   fi
   FAKE_ENV=(FAKE_MODEL_DELAY_answer=30); up s15
   hold_goal answer "What does the Rust error E0308 mean?" || return 0
   n=$(nproc)
   for ((i = 0; i < n; i++)); do
-    timeout 10 sh -c 'while :; do :; done' &
+    setsid timeout 10 sh -c 'while :; do :; done' &   # its own group: the loop dies with its wrapper
     BUSY+=" $!"
   done
   controls_during "busy CPU ($n loops)" "$LOADED_MS"
   # shellcheck disable=SC2086
-  stop_procs $BUSY; BUSY=""
+  stop_groups $BUSY; BUSY=""
 }
 
 # 16. offline: the provider cannot be reached (and no hosted one either): the controls and the local
@@ -628,6 +666,8 @@ run 15 load-cpu-busy s15
 run 16 load-offline s16
 
 # ---- the accounting (roadmap 19.4) --------------------------------------------------------
+# A coding-agent CLI started by anything here is a failure of its own, in the table.
+hermetic_check || record "0-hermetic" fail 0 "a coding-agent CLI was started: $(head -3 "$W/agent-calls" 2>/dev/null | tr '\n' ' ')"
 total=16 pass=0 fail=0 skipped=0 unsupported=0
 while IFS=$'\t' read -r _ result _; do
   case "$result" in pass) pass=$((pass + 1)) ;; fail) fail=$((fail + 1)) ;; skipped) skipped=$((skipped + 1)) ;;
@@ -645,10 +685,9 @@ echo "$summary"
 table
 [[ -z "${GITHUB_STEP_SUMMARY:-}" ]] || table >>"$GITHUB_STEP_SUMMARY"
 echo "results: $RESULTS"
-hermetic_check || fail=$((fail + 1))
 if ((fail > 0)); then exit 1; fi
 if ((pass < total)); then
-  if [[ "${FRIDAY_RESPONSIVE_ALLOW_SKIP:-}" == 1 && "${CI:-}" != true ]]; then
+  if [[ "${FRIDAY_RESPONSIVE_ALLOW_SKIP:-}" == 1 && -z "${CI:-}" ]]; then
     echo "warning: $((total - pass)) scenario(s) were skipped or unsupported; allowed for this local run only" >&2
     exit 0
   fi
