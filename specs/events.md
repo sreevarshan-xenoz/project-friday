@@ -136,6 +136,31 @@ from the goal's own `goal.cancelled` to the return; the desktop is free again). 
 `last_goal` (`released_ms`, `cancel`) and ends no goal; a reader that does not know `late`
 should ignore such an event. `released_ms` is absent while the action runs.
 
+
+### The final dispatch check and `dispatched` precision (K6)
+
+Right before the desktop, the terminal or music acts on the world, the step passes one
+check on the request table's lock, the same lock a cancel takes. It passes only if the
+request is still the one running (same id and generation), was not cancelled or paused,
+private mode was not turned on after the ask began, and no earlier desktop action is
+still running. Passing marks the request dispatched in the same critical section, so a
+cancel lands either before the check (nothing is sent, `prevented`) or after it
+(`dispatched`), never between. A step that only looks (listing windows, reading a
+control, now playing) is checked but not marked. The check is per adapter call there. The
+other tools that change something (opening an app or URL, a system or agent run, a file
+write, asking a web assistant) are checked once when the tool starts and are not marked:
+what they did after that cannot be told, so a cancel then is still `unknown` (as in K5)
+until each of their adapter calls has its own check. A tool that only reads is `prevented`.
+
+A refused step ends with one plain sentence, `Stopped before acting: <reason>.`, and a
+`not_started` line in `actions.jsonl` (`tool`, `action`, `why`, no content). The reasons:
+`this ask is no longer the one running`, `it was cancelled`, `it was paused`, `private
+mode was turned on`, `the last action hasn't finished`. A cancel reply for a running ask
+that already passed the check is `"cancel": "dispatched"` with `"dispatched": true`.
+No new field is required: `cancel` and `dispatched` are as in K5. Not yet in the check:
+approval validity (K8) and a private-mode epoch (K10; today "private on now and not at the
+start"); the target fingerprint stays with the desktop loop's stale-plan guard.
+
 Readers must ignore these fields if they do not know them.
 
 ### `queue` (optional)
