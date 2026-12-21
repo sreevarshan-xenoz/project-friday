@@ -778,6 +778,25 @@ pub enum CircuitState {
     HalfOpen,
 }
 
+tokio::task_local! {
+    /// The fabric's private probe, set around a cloud candidate's request so a
+    /// key-pool retry in `OpenAiProvider::send_chat` re-checks private mode
+    /// before it sends the same prompt with the next key. Unset for a local
+    /// candidate and when the fabric has no probe.
+    static CLOUD_PRIVATE_PROBE: fn() -> bool;
+}
+
+/// Runs `fut` with the private probe visible to the provider's retries.
+async fn with_private_probe<F: std::future::Future>(
+    probe: Option<fn() -> bool>,
+    fut: F,
+) -> F::Output {
+    match probe {
+        Some(p) => CLOUD_PRIVATE_PROBE.scope(p, fut).await,
+        None => fut.await,
+    }
+}
+
 /// Whether the `key-pools` switch is on.
 fn key_pools_on() -> bool {
     feature_on("key-pools")
@@ -1404,6 +1423,17 @@ impl OpenAiProvider {
         let keys = key_pool(&self.api_key);
         let mut tries = 0;
         loop {
+            // Private mode may have turned on during the last request: the
+            // next key must not carry the same prompt to the cloud.
+            if tries > 0
+                && CLOUD_PRIVATE_PROBE
+                    .try_with(|probe| probe())
+                    .unwrap_or(false)
+            {
+                return Err(
+                    "Private mode is turning on, so the next cloud key was not tried".to_string(),
+                );
+            }
             let key = keys
                 .get(next_key(&self.name, keys.len()))
                 .copied()
@@ -5881,6 +5911,15 @@ impl InferenceFabric {
             .await
     }
 
+    /// The probe a cloud candidate's request runs with (none for a local one).
+    fn cloud_private_probe(&self, model: &ModelInfo, provider_name: &str) -> Option<fn() -> bool> {
+        if Self::is_candidate_local(model, provider_name) {
+            None
+        } else {
+            self.private_probe
+        }
+    }
+
     fn is_candidate_local(model: &ModelInfo, provider_name: &str) -> bool {
         model.capabilities.contains(&ModelCapability::Local)
             || provider_name == "ollama"
@@ -6205,7 +6244,8 @@ impl InferenceFabric {
                 && provider.min_request_timeout().is_none()
                 && held_to_first_words(prompt)
         });
-        Box::pin(async move {
+        let probe = self.cloud_private_probe(model, provider.name());
+        Box::pin(with_private_probe(probe, async move {
             match progress {
                 Some(p) => {
                     let noted = |text: &str| {
@@ -6252,7 +6292,7 @@ impl InferenceFabric {
                     .await
                 }
             }
-        })
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7038,36 +7078,40 @@ impl InferenceFabric {
             // (first words, pieces): one piece is a whole answer handed over at
             // the end, not a stream.
             let first = std::sync::Mutex::new((None::<u64>, 0u32));
-            let attempt = match progress {
-                Some(p) => {
-                    let noted = |text: &str| {
-                        {
-                            let mut f = first.lock().unwrap();
-                            f.0.get_or_insert_with(|| began.elapsed().as_millis() as u64);
-                            f.1 += 1;
-                        }
-                        p(text);
-                    };
-                    run_streaming_attempt_until(
-                        timeout,
-                        first_words,
-                        chain_deadline,
-                        provider,
-                        &model.id,
-                        &prompt,
-                        &noted,
-                    )
-                    .await
+            let probe = self.cloud_private_probe(&model, provider.name());
+            let attempt = with_private_probe(probe, async {
+                match progress {
+                    Some(p) => {
+                        let noted = |text: &str| {
+                            {
+                                let mut f = first.lock().unwrap();
+                                f.0.get_or_insert_with(|| began.elapsed().as_millis() as u64);
+                                f.1 += 1;
+                            }
+                            p(text);
+                        };
+                        run_streaming_attempt_until(
+                            timeout,
+                            first_words,
+                            chain_deadline,
+                            provider,
+                            &model.id,
+                            &prompt,
+                            &noted,
+                        )
+                        .await
+                    }
+                    None => {
+                        run_attempt_with_budget(
+                            timeout,
+                            chain_deadline,
+                            provider.complete(&model.id, &prompt, json),
+                        )
+                        .await
+                    }
                 }
-                None => {
-                    run_attempt_with_budget(
-                        timeout,
-                        chain_deadline,
-                        provider.complete(&model.id, &prompt, json),
-                    )
-                    .await
-                }
-            };
+            })
+            .await;
             let first_ms = Self::first_words_ms(&first);
             match attempt {
                 Ok(response) => {
@@ -7249,9 +7293,13 @@ impl InferenceFabric {
             );
 
             let start = std::time::Instant::now();
+            let probe = self.cloud_private_probe(model, provider.name());
             let result = tokio::time::timeout(
                 deadline,
-                provider.complete_with_usage(&model.id, prompt, false),
+                with_private_probe(
+                    probe,
+                    provider.complete_with_usage(&model.id, prompt, false),
+                ),
             )
             .await;
             let latency = start.elapsed().as_millis() as u64;
@@ -10686,11 +10734,34 @@ mod tests {
         }
     }
 
+    /// A cloud provider that "writes the marker" (flips `flag`) as its request goes out, then
+    /// answers after `delay_ms`: the marker is there before any hedge could fire.
+    struct FlipsThenAnswers {
+        name: &'static str,
+        flag: &'static std::sync::atomic::AtomicBool,
+        delay_ms: u64,
+    }
+
+    #[async_trait]
+    impl Provider for FlipsThenAnswers {
+        fn name(&self) -> &str {
+            self.name
+        }
+        async fn complete(&self, _m: &str, _p: &str, _j: bool) -> Result<String, String> {
+            self.flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(self.delay_ms)).await;
+            Ok("from-first".to_string())
+        }
+        async fn check_health(&self) -> bool {
+            true
+        }
+    }
+
     /// The delayed hedge is a second cloud send: a marker that appears before it fires stops it.
+    /// The marker is written inside the first request, so it is there however the timers fall.
     #[tokio::test]
     async fn a_marker_that_appears_before_the_hedge_fires_stops_the_hedge() {
         FLIP_HEDGE.store(false, std::sync::atomic::Ordering::SeqCst);
-        let p1 = HedgeProbeProvider::new("opencode", 1800, "from-first", 0);
         let p2 = HedgeProbeProvider::new("kilo", 20, "from-second", 0);
         let p2_calls = p2.calls.clone();
         let mut fabric = InferenceFabric::new();
@@ -10698,14 +10769,14 @@ mod tests {
         fabric.private_probe = Some(flip_hedge);
         fabric.egress_log_path =
             std::env::temp_dir().join(format!("friday-k10-hedge-{}.jsonl", uuid::Uuid::new_v4()));
-        fabric.register_provider(Box::new(p1));
+        fabric.register_provider(Box::new(FlipsThenAnswers {
+            name: "opencode",
+            flag: &FLIP_HEDGE,
+            delay_ms: 1800,
+        }));
         fabric.register_provider(Box::new(p2));
         fabric.register_model(mi("m1", "opencode", 50, &[]));
         fabric.register_model(mi("m2", "kilo", 100, &[]));
-        tokio::spawn(async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            FLIP_HEDGE.store(true, std::sync::atomic::Ordering::SeqCst);
-        });
         let (res, hedge) =
             with_hedged_answer(fabric.complete_with(&RequestRequirements::default(), "hello"))
                 .await;
@@ -10714,6 +10785,109 @@ mod tests {
         assert_eq!(hedge, None);
         assert_eq!(p2_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         let _ = std::fs::remove_file(&fabric.egress_log_path);
+    }
+
+    static FLIP_POOL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    fn flip_pool() -> bool {
+        FLIP_POOL.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A server that answers 429 to the key `k1` (writing the marker as it does, when `flip`)
+    /// and an answer to any other; it counts what it was sent per key.
+    async fn serve_pool_flipping(
+        flip: bool,
+        k1: Arc<std::sync::atomic::AtomicUsize>,
+        k2: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 65536];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                let reply = if req.contains("bearer k1") {
+                    k1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if flip {
+                        FLIP_POOL.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    let body = "rate limited";
+                    format!("HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                } else {
+                    k2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let (kind, body) = if req.contains("\"stream\":true") {
+                        ("text/event-stream", sse(&["from the second key"]))
+                    } else {
+                        (
+                            "application/json",
+                            serde_json::json!({"choices": [{"message": {"content": "from the second key"}}]})
+                                .to_string(),
+                        )
+                    };
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                };
+                let _ = sock.write_all(reply.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    /// Key 1 is rate-limited, and the marker appears during its request: key 2 must not get the
+    /// prompt (a cloud send). With no marker the pool still hands the ask to key 2.
+    #[tokio::test]
+    async fn a_marker_that_appears_during_a_rate_limited_key_stops_the_next_key() {
+        let name = "opencode";
+        for (flip, streaming) in [(true, false), (true, true), (false, false), (false, true)] {
+            // The pool's turn is kept per provider name: every case starts at key 1.
+            KEY_TURN.lock().unwrap().remove(name);
+            FLIP_POOL.store(false, std::sync::atomic::Ordering::SeqCst);
+            let (k1, k2) = (
+                Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            );
+            let mut fabric = InferenceFabric::new();
+            fabric.request_timeout = Some(std::time::Duration::from_millis(3000));
+            fabric.private_probe = Some(flip_pool);
+            fabric.egress_log_path = std::env::temp_dir()
+                .join(format!("friday-k10-pool-{}.jsonl", uuid::Uuid::new_v4()));
+            fabric.register_provider(Box::new(OpenAiProvider {
+                name: name.to_string(),
+                base_url: serve_pool_flipping(flip, k1.clone(), k2.clone()).await,
+                api_key: "k1,k2".to_string(),
+            }));
+            fabric.register_model(mi("m1", name, 50, &[]));
+            let res = if streaming {
+                fabric
+                    .complete_with_progress(&RequestRequirements::default(), "hello", &|_: &str| {})
+                    .await
+            } else {
+                fabric
+                    .complete_with(&RequestRequirements::default(), "hello")
+                    .await
+            };
+            assert_eq!(
+                k1.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "{flip} {streaming}: {res:?}"
+            );
+            if flip {
+                let err = res.unwrap_err();
+                assert!(
+                    err.to_lowercase().contains("private mode"),
+                    "{flip} {streaming}: {err}"
+                );
+                assert_eq!(
+                    k2.load(std::sync::atomic::Ordering::SeqCst),
+                    0,
+                    "{streaming}: the next key was never sent the prompt"
+                );
+            } else {
+                assert_eq!(res.unwrap(), "from the second key");
+                assert_eq!(k2.load(std::sync::atomic::Ordering::SeqCst), 1);
+            }
+            let _ = std::fs::remove_file(&fabric.egress_log_path);
+        }
     }
 
     #[tokio::test]
