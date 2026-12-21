@@ -130,7 +130,8 @@ answer comes while a goal is held at the model. The `command_result` keeps
 
 | `cancel` | Meaning |
 |---|---|
-| `acknowledged` | It is the running ask and has been told to stop; it ends as `goal.cancelled` at its next boundary. A step already dispatched is not undone, and a step held at the model is stopped by K5, not here. |
+| `acknowledged` | It is the running ask and has been told to stop (K5: its watch is set, so a step held at the investigation, a desktop step or the answer ends at once, not at the next boundary); it ends as `goal.cancelled`. A step already dispatched is not undone. |
+| `terminating` | As `acknowledged`, and an action already sent to the desktop adapter is still running and cannot be stopped from here (`"terminating": true`, `"dispatched": true`). The desktop stays held until it returns; the next ask's first desktop step waits for that, up to 5 s, and is refused with "the last action hasn't finished; I didn't act" when it does not come. Cancel is not undo. |
 | `prevented` | It was waiting: it is gone, never starts, ends as `goal.cancelled` with `"started": false`. |
 | `finished` | It had already ended; `outcome` says how (`completed`, `failed`, `cancelled`, ...). Nothing was touched. |
 | `unknown` | Not the running or a waiting ask: never admitted, from before a restart, expired, or another generation than the one named. Nothing was touched. |
@@ -139,8 +140,8 @@ answer comes while a goal is held at the model. The `command_result` keeps
 as `goal.paused`), `queued` (it has not started: nothing to pause), `finished` (with
 `outcome`) or `unknown`. A cancel or pause never touches a request other than the one it
 names: a late one for an ask that ended is `finished`, never applied to the next ask.
-`cancelled` states beyond these (`terminating`, `dispatched`, `released`) arrive with
-K5 and K6. A screen ask (`context.read`) is cancelled by its command id and answers on
+What became of a cancelled ask's work is in `state.json` `last_goal.cancel` (see
+`events.md`); the final dispatch check that makes `prevented` certain is K6. A screen ask (`context.read`) is cancelled by its command id and answers on
 its own `command_result`, so a `task.cancel` for it reads `unknown` here.
 
 `task.approve` (it approves a held memory episode) is taken on the ordinary queue and

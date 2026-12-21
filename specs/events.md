@@ -119,6 +119,25 @@ Absent while nothing has been lost. Readers must ignore it, and any field in it,
 if they do not know it. (An earlier build also had `commands`; commands no longer
 lag: a full command queue answers `busy`, see `mobile-console.md`.)
 
+### `cancel` and `released_ms` on a cancelled goal (optional, K5)
+
+`goal.cancelled` for a goal that ran carries `cancel`, what became of its work from what
+was observed: `terminating` (an action sent to the desktop adapter is still running and
+cannot be stopped from here; the event also has `"terminating": true`), `dispatched` (an
+action had been handed to the OS or to a shell; the event also has `"dispatched": true`;
+a running terminal command is killed), `unknown` (a tool the runner does not track had
+begun, so what it did cannot be told) or `prevented` (nothing had been sent). A goal
+cancelled while it waited carries `"cancel": "prevented"`. `last_goal` in `state.json`
+carries the same `cancel`. None of these says an effect was reversed.
+
+When a `terminating` action returns, the runner publishes one more `goal.cancelled` for
+the same `id` with `"late": true`, `"cancel": "dispatched"` and `released_ms` (milliseconds
+from the cancel to the return; the desktop is free again). It changes nothing but
+`last_goal` (`released_ms`, `cancel`) and ends no goal; a reader that does not know `late`
+should ignore such an event. `released_ms` is absent while the action runs.
+
+Readers must ignore these fields if they do not know them.
+
 ### `queue` (optional)
 
 Asks admitted behind the goal that is running (see `mobile-console.md`, "`planner.goal`:
