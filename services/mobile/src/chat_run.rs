@@ -259,6 +259,7 @@ pub fn goal_end(stdout: &str) -> GoalEnd {
         }
         return GoalEnd::Held(HeldStep {
             action,
+            approval_id: nc["approval_id"].as_str().map(str::to_string),
             kind: nc["stop"]["kind"].as_str().map(str::to_string),
             details: nc["stop"]["details"]
                 .as_array()
@@ -276,14 +277,24 @@ pub fn goal_end(stdout: &str) -> GoalEnd {
     GoalEnd::Failed(v["error"].as_str().unwrap_or("no answer").to_string())
 }
 
-#[async_trait]
-impl Goals for CtlGoals {
-    async fn run(&self, request: &str, confirm: Option<&str>) -> GoalEnd {
+impl CtlGoals {
+    /// `friday-ctl goal` with the text on stdin. With `confirm` the held step with exactly
+    /// that action is answered yes; the card's id goes with it (K8: without it the daemon
+    /// asks again).
+    async fn ask(
+        &self,
+        request: &str,
+        confirm: Option<&str>,
+        approval_id: Option<&str>,
+    ) -> GoalEnd {
         use tokio::io::AsyncWriteExt;
         let mut cmd = tokio::process::Command::new(&self.ctl);
         cmd.args(["goal", "--wait", "--json", "--typed"]);
         if let Some(c) = confirm {
             cmd.arg("--confirm").arg(c);
+            if let Some(id) = approval_id {
+                cmd.arg("--confirm-id").arg(id);
+            }
         }
         cmd.arg("-")
             .env("FRIDAY_CTL_WAIT_SECS", "300")
@@ -302,6 +313,22 @@ impl Goals for CtlGoals {
             Ok(out) => goal_end(&String::from_utf8_lossy(&out.stdout)),
             Err(_) => GoalEnd::Failed("FRIDAY stopped before it answered".into()),
         }
+    }
+}
+
+#[async_trait]
+impl Goals for CtlGoals {
+    async fn run(&self, request: &str, confirm: Option<&str>) -> GoalEnd {
+        self.ask(request, confirm, None).await
+    }
+
+    async fn run_approved(
+        &self,
+        request: &str,
+        confirm: &str,
+        approval_id: Option<&str>,
+    ) -> GoalEnd {
+        self.ask(request, Some(confirm), approval_id).await
     }
 
     async fn cancel(&self) {
@@ -465,7 +492,7 @@ mod tests {
             GoalEnd::Answer("4".into())
         );
         let held = goal_end(
-            r#"{"outcome":"failed","result":null,"error":null,"needs_confirmation":{"tool":"terminal","action":"rm x","stop":{"kind":"delete","details":["Deletes x"]}}}"#,
+            r#"{"outcome":"failed","result":null,"error":null,"needs_confirmation":{"tool":"terminal","action":"rm x","approval_id":"abc123","stop":{"kind":"delete","details":["Deletes x"]}}}"#,
         );
         assert_eq!(
             held,
@@ -473,6 +500,7 @@ mod tests {
                 action: "rm x".into(),
                 kind: Some("delete".into()),
                 details: vec!["Deletes x".into()],
+                approval_id: Some("abc123".into()),
             })
         );
         assert_eq!(

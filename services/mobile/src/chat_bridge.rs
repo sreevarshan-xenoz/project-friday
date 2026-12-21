@@ -110,6 +110,8 @@ pub struct HeldStep {
     pub action: String,
     pub kind: Option<String>,
     pub details: Vec<String>,
+    /// The id of the card the daemon issued for this step (K8): the yes presents it.
+    pub approval_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +126,17 @@ pub enum GoalEnd {
 #[async_trait]
 pub trait Goals: Send + Sync + 'static {
     async fn run(&self, request: &str, confirm: Option<&str>) -> GoalEnd;
+    /// The yes to a held step, with the id of the card the daemon issued for it (K8).
+    /// Without the id the daemon asks again, so a goal runner that takes no id (a test's)
+    /// may ignore it.
+    async fn run_approved(
+        &self,
+        request: &str,
+        confirm: &str,
+        _approval_id: Option<&str>,
+    ) -> GoalEnd {
+        self.run(request, Some(confirm)).await
+    }
     async fn cancel(&self);
 }
 
@@ -314,6 +327,7 @@ struct HeldEntry {
     n: u32,
     request: String,
     action: String,
+    approval_id: Option<String>,
     at: i64,
     /// All of the exact action was shown, unchanged.
     approvable: bool,
@@ -818,7 +832,7 @@ impl<C: Channel> Bridge<C> {
             return;
         }
         self.audit("ask", "");
-        self.start_goal(m.chat_id, text.to_string(), None);
+        self.start_goal(m.chat_id, text.to_string(), None, None);
     }
 
     /// A message from a chat that is not the owner's. Only a right pairing
@@ -987,16 +1001,29 @@ impl<C: Channel> Bridge<C> {
             }
             Ok(h) => {
                 self.audit("approved", &hold_id(h.n, &h.action));
-                self.start_goal(chat, h.request, Some(h.action));
+                self.start_goal(chat, h.request, Some(h.action), h.approval_id);
             }
         }
     }
 
-    fn start_goal(self: &Arc<Self>, chat: i64, request: String, confirm: Option<String>) {
+    fn start_goal(
+        self: &Arc<Self>,
+        chat: i64,
+        request: String,
+        confirm: Option<String>,
+        approval_id: Option<String>,
+    ) {
         let me = self.clone();
         let handle = tokio::spawn(async move {
             let typing = me.typing_task(chat);
-            let end = me.goals.run(&request, confirm.as_deref()).await;
+            let end = match confirm.as_deref() {
+                Some(c) => {
+                    me.goals
+                        .run_approved(&request, c, approval_id.as_deref())
+                        .await
+                }
+                None => me.goals.run(&request, None).await,
+            };
             // The indicator stops before the reply goes.
             drop(typing);
             me.finish(chat, request, end).await;
@@ -1024,6 +1051,7 @@ impl<C: Channel> Bridge<C> {
                         n,
                         request,
                         action: step.action.clone(),
+                        approval_id: step.approval_id.clone(),
                         at: self.now(),
                         approvable,
                     });

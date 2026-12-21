@@ -12218,6 +12218,8 @@ $offer"
     fi
 
     action_to_confirm=$(jq -r '.needs_confirmation.action // empty' <<<"$summary" 2>/dev/null || true)
+    # The id of the card the daemon issued: a yes counts only with it (K8).
+    approval_to_confirm=$(jq -r '.needs_confirmation.approval_id // empty' <<<"$summary" 2>/dev/null || true)
     preview_to_confirm=$(jq -r '.needs_confirmation.preview // empty' <<<"$summary" 2>/dev/null || true)
     quoted_to_confirm=$(jq -r '.needs_confirmation.quoted == true' <<<"$summary" 2>/dev/null || echo true)
     stop_kind_to_confirm=$(jq -r '.needs_confirmation.stop.kind // empty' <<<"$summary" 2>/dev/null || true)
@@ -12245,6 +12247,7 @@ $offer"
           y|yes)
             conf_ok=true
             conf_args=(goal --wait --confirm "$action_to_confirm")
+            [ -z "$approval_to_confirm" ] || conf_args+=(--confirm-id "$approval_to_confirm")
             $use_web && conf_args+=(--web)
             conf_args+=(-)
             conf_out=$(friday-ctl "${conf_args[@]}" <<<"$request" 2>&1) || conf_ok=false
@@ -12273,6 +12276,7 @@ $offer"
             conf_clicked=true
             conf_ok=true
             conf_args=(goal --wait --confirm "$action_to_confirm")
+            [ -z "$approval_to_confirm" ] || conf_args+=(--confirm-id "$approval_to_confirm")
             $use_web && conf_args+=(--web)
             conf_args+=(-)
             conf_out=$(friday-ctl "${conf_args[@]}" <<<"$request" 2>&1) || conf_ok=false
