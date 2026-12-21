@@ -2200,12 +2200,12 @@ fn completed_payload_labels_planned_claimed_checked_and_failed_goals() {
         "reported done by the agent, nothing checked it"
     );
 
-    // A file write that was re-read afterwards is checked (its post-check passed, and
+    // A file write that was read back afterwards is checked (its post-check passed, and
     // that is what makes the effect independent); a model answer is not.
     let wrote = |text: &str, proved: bool| {
         let mut tr = ToolResult::success(text).with_dispatch(DispatchClass::Dispatched);
         if proved {
-            tr = tr.with_post_check("the file was re-read after the write");
+            tr = tr.with_post_check("the file was read back and matches what was written");
         }
         let action = friday_goal_execution::Action::single(
             "write a file",
@@ -2223,7 +2223,7 @@ fn completed_payload_labels_planned_claimed_checked_and_failed_goals() {
     };
     assert_eq!(
         goal_evidence_label(&wrote("Done: wrote /w/a.md (12 bytes).", true)),
-        "checked: the file was re-read after the write"
+        "checked: the file was read back and matches what was written"
     );
     // The same words with no check behind them are not "checked" (K9).
     assert_eq!(
@@ -2236,6 +2236,20 @@ fn completed_payload_labels_planned_claimed_checked_and_failed_goals() {
             false
         )),
         "reported done by the agent, nothing checked it"
+    );
+
+    // A partial effect is labelled partial even when the answer model rewrote the result (K9).
+    let rewritten = ExecutiveReport {
+        plan_executed: true,
+        effect: Some("partial".into()),
+        result: Some(
+            GoalResult::from_tool_result(&ToolResult::success("All done!")).with_tool("answer"),
+        ),
+        ..ExecutiveReport::default()
+    };
+    assert_eq!(
+        goal_evidence_label(&rewritten),
+        "failed: only some of the steps ran"
     );
 
     // Model/agent answered with no verified checks or command exit -> Claimed, never Checked.
@@ -5748,16 +5762,17 @@ fn check_file_result_decisions() {
 
     // Missing file
     assert_eq!(
-        check_file_result(&file, Some(10)),
+        check_file_result(&file, Some("0123456789")),
         format!("Failed: {} isn't there after the write.", file.display())
     );
 
-    // Matching file
+    // Matching file (read back, byte for byte)
     std::fs::write(&file, "0123456789").unwrap();
     assert_eq!(
-        check_file_result(&file, Some(10)),
+        check_file_result(&file, Some("0123456789")),
         format!("Done: wrote {} (10 bytes).", file.display())
     );
+    // No content to compare: any file that exists passes, but it is no proof (see the tool).
     assert_eq!(
         check_file_result(&file, None),
         format!("Done: wrote {} (10 bytes).", file.display())
@@ -5765,9 +5780,18 @@ fn check_file_result_decisions() {
 
     // Size mismatch
     assert_eq!(
-        check_file_result(&file, Some(20)),
+        check_file_result(&file, Some("01234567890123456789")),
         format!(
             "Partly: {} is there but holds 10 bytes, not 20.",
+            file.display()
+        )
+    );
+
+    // Same size, other bytes: not what was written.
+    assert_eq!(
+        check_file_result(&file, Some("abcdefghij")),
+        format!(
+            "Partly: {} is there with 10 bytes but not what was written.",
             file.display()
         )
     );
@@ -8393,11 +8417,35 @@ async fn a_file_write_that_was_read_back_is_verified_by_its_post_check() {
     assert!(res.success, "{res:?}");
     assert_eq!(
         res.post_check(),
-        Some("the file was re-read after the write")
+        Some("the file was read back and matches what was written")
     );
     let verified = Verification::new().verify(&action, &res);
     assert!(verified.independent());
     assert_eq!(effect_of(&res, &verified), Some("verified"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// K9: a write is proved only by a look at its content, and only when there was content to
+/// look for; a large one is compared by size and says so.
+#[test]
+fn a_write_is_proved_by_reading_it_back_up_to_a_megabyte() {
+    assert_eq!(
+        write_proof(5),
+        "the file was read back and matches what was written"
+    );
+    assert_eq!(
+        write_proof(READ_BACK_MAX),
+        "the file was read back and matches what was written"
+    );
+    assert!(write_proof(READ_BACK_MAX + 1).contains("too large to compare"));
+    // Over the limit only the size is compared.
+    let dir = std::env::temp_dir().join(format!("friday-k9-big-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("big.txt");
+    let big = "x".repeat(READ_BACK_MAX + 1);
+    std::fs::write(&file, &big).unwrap();
+    assert!(check_file_result(&file, Some(&big)).starts_with("Done: wrote "));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

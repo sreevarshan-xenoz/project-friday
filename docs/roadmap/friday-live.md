@@ -415,7 +415,7 @@ and succeeded, nothing independent showed the effect), `verified` (a check passe
 sent no acting step has none), a desktop run that finished with a failed step on the way is
 `partial`, and `started` is left to I7 and I13. `VerifiedResult::independent()` is the formula above, computed on demand (no
 stored field, so it cannot drift from `checks`); a tool's own look afterwards
-(`ToolResult::with_post_check`: the file re-read after a write, the git or folder state
+(`ToolResult::with_post_check`: the file read back and compared after a write, the git or folder state
 after a command, the package database after an install) is recorded as a check, so it is
 what makes a result independent, and the plain success of a tool is not. `verified`,
 `ExecutionState` and the confidence are computed exactly as before. The user-facing

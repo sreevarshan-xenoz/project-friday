@@ -1116,11 +1116,8 @@ impl Tool for FilesystemCapabilityTool {
         }
         let output = if verb == "write_file" && res.success && crate::features::on("action-check") {
             let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let content_len = params
-                .get("content")
-                .and_then(|v| v.as_str())
-                .map(|c| c.len());
-            check_file_result(std::path::Path::new(path), content_len)
+            let content = params.get("content").and_then(|v| v.as_str());
+            check_file_result(std::path::Path::new(path), content)
         } else {
             serde_json::to_string_pretty(&res.output).unwrap_or_default()
         };
@@ -1133,10 +1130,17 @@ impl Tool for FilesystemCapabilityTool {
             res.success
         };
         self.gate.lock().unwrap().finish_auto(success);
-        // The write was read back (`action-check`): the one look that is evidence of the
-        // effect, and only when it says so (K9).
+        // The write was read back and compared with what was written (`action-check`): the
+        // one look that is evidence of the effect (K9). With no content to compare against
+        // there is no expectation, so no proof.
         let post_check = (success && verb == "write_file" && output.starts_with("Done: wrote "))
-            .then_some("the file was re-read after the write");
+            .then(|| {
+                params
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .map(|c| write_proof(c.len()))
+            })
+            .flatten();
         let result = ToolResult {
             success,
             output: output.clone(),
@@ -2442,21 +2446,44 @@ pub(crate) fn file_write_preview(path: &std::path::Path, content_len: Option<usi
     }
 }
 
-/// Checks the result of a confirmed file write.
-pub(crate) fn check_file_result(path: &std::path::Path, expected_len: Option<usize>) -> String {
+/// The most a written file is read back to compare (1 MiB); a larger one is compared by size.
+const READ_BACK_MAX: usize = 1 << 20;
+
+/// What the look after a write proved (K9): the bytes, or only the size for a large file.
+fn write_proof(content_len: usize) -> &'static str {
+    if content_len <= READ_BACK_MAX {
+        "the file was read back and matches what was written"
+    } else {
+        "the file has the size that was written (too large to compare)"
+    }
+}
+
+/// Checks the result of a confirmed file write: the file is there and the size is what was
+/// written; a file up to 1 MiB is also read back and compared byte for byte. With no
+/// `content` there is nothing to compare, and any file that exists passes.
+pub(crate) fn check_file_result(path: &std::path::Path, content: Option<&str>) -> String {
     match std::fs::metadata(path) {
         Ok(meta) => {
             let actual = meta.len();
-            if let Some(expected) = expected_len {
-                if actual == expected as u64 {
-                    format!("Done: wrote {} ({} bytes).", path.display(), actual)
-                } else {
+            if let Some(content) = content {
+                let expected = content.len();
+                if actual != expected as u64 {
                     format!(
                         "Partly: {} is there but holds {} bytes, not {}.",
                         path.display(),
                         actual,
                         expected
                     )
+                } else if expected <= READ_BACK_MAX
+                    && std::fs::read(path).map_or(true, |got| got != content.as_bytes())
+                {
+                    format!(
+                        "Partly: {} is there with {} bytes but not what was written.",
+                        path.display(),
+                        actual
+                    )
+                } else {
+                    format!("Done: wrote {} ({} bytes).", path.display(), actual)
                 }
             } else {
                 format!("Done: wrote {} ({} bytes).", path.display(), actual)
@@ -6512,6 +6539,11 @@ pub fn goal_evidence_label(report: &ExecutiveReport) -> String {
             None => label(Stage::Planned, None),
         };
     }
+    // Some of it ran and some did not (K9): said even when the answer model has rewritten
+    // the result, which is why this reads the effect and not the result.
+    if report.effect.as_deref() == Some("partial") {
+        return label(Stage::Failed, Some("only some of the steps ran"));
+    }
     if let Some(r) = &report.result {
         if !r.success {
             let why = (!r.text.trim().is_empty()).then_some(r.text.as_str());
@@ -6551,7 +6583,7 @@ pub fn goal_evidence_label(report: &ExecutiveReport) -> String {
     // The claim is the action's `effect` (K9). A call that succeeded is "dispatched": the
     // line stays "reported done, nothing checked it" (a terminal command that exited 0, a
     // desktop step that ran). It says "checked" only when an independent check passed, such
-    // as the file re-read after a write (`action-check`).
+    // as the file read back after a write (`action-check`).
     if report.effect.as_deref() == Some("verified") {
         return label(Stage::Checked, report.effect_proof.as_deref());
     }

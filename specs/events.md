@@ -219,14 +219,16 @@ as far as FRIDAY observed it:
 | `effect` | Meaning | May be worded as |
 |---|---|---|
 | `dispatched` | the call was made and succeeded; nothing independent showed the effect | "Launch requested", "Started the launch of Firefox" |
-| `verified` | an independent check passed (the file was read back, the package database agrees, a state read after the command) | what the check showed |
+| `verified` | an independent check passed (the file was read back and its content matched, up to 1 MiB, larger only by size; the package database agrees; a state read after the command) | what the check showed |
 | `partial` | some steps ran and the task then stopped, or finished with a step that failed on the way | what ran and what did not |
 | `failed` | a definite failure (a command's non-zero exit status, a refused call, a check that failed) | a plain failure |
 | `unknown` | cannot be established (a timeout, a failure no tool classified) | "I can't tell whether it ran" |
 
 `started` (the process or window began, seen as an event) is reserved for the window-event
 observers and is not produced yet. A tool that only reads (search, list, recall) has no
-effect: the field is absent, and so is it for an ask that acted on nothing and in anything
+effect when it succeeds: the field is absent. When it fails the effect is `failed`, since a
+definite failure is worth saying; a package job the database disagrees with afterwards is
+`partial`. The field is also absent for an ask that acted on nothing and in anything
 written before it existed. A reader must treat a missing `effect` as "no claim", and ignore
 a value it does not know.
 
@@ -237,7 +239,10 @@ reads `reported done by the agent, nothing checked it`. `channels[]` on `goal.co
 `"independent"` (optional, boolean), and `evidence_verified` now counts the channels where
 it is true. The terminal tool reports a command's exit status (unix): non-zero fails the
 tool call (`effect: failed`, `retry_withheld: dispatched`, the code in the answer), and the
-tool result's `metadata.exit_code` carries it; on Windows no status is read yet.
+tool result's `metadata.exit_code` carries it; on Windows no status is read yet. A shell that
+ends mid-command (`exit`) is a failure with no code that says the command may have run; a
+command that swallows the end marker (a trailing backslash, an unclosed quote) times out as
+`unknown`.
 Readers must ignore these fields if they do not know them.
 
 ### `queue` (optional)

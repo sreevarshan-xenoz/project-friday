@@ -127,7 +127,7 @@ impl ToolResult {
     }
 
     /// What the tool itself looked at afterwards to prove its effect (`metadata.post_check`,
-    /// K9): the file re-read after a write, a git or package state read after a command.
+    /// K9): the file read back after a write, a git or package state read after a command.
     /// A tool sets it only when that look passed.
     pub fn post_check(&self) -> Option<&str> {
         self.metadata.get("post_check").and_then(|v| v.as_str())
