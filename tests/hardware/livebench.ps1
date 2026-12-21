@@ -10,9 +10,11 @@
 # asks, 7 days) and runs measure.ps1's idle state. With -RunAsks it also sends real, harmless
 # typed asks to the running daemon (a fixed benign question, a new conversation each, so they
 # show in the history): -Answers N asks answered in full (first-word timings) and -Count N asks
-# cancelled at once (admission and cancel times). It never starts or stops the daemon, never
-# uses panic, and prints only numbers and row names (state.json is read for two fields:
-# whether a goal is running, and its end).
+# cancelled at once (admission and cancel times). It cancels ONLY its own asks, by the request
+# id the daemon gave each (friday-ctl cancel --id <id>), and it refuses to start, and stops,
+# when any other goal is running or waiting, checked before every ask. It never starts or
+# stops the daemon, never uses panic, and prints only numbers and row names (state.json is
+# read only for goal ids, whether a goal is running or waiting, and how an ask ended).
 #
 # UNVERIFIED on a real machine (never run on Windows by its author; the self-test runs a
 # stand-in friday-ctl): the whole script. Timings use a monotonic Stopwatch and include the
@@ -37,11 +39,14 @@ param(
     [switch]$SelfTest
 )
 $ErrorActionPreference = 'Stop'
+# Numbers are formatted and parsed with '.' decimals whatever the Windows language is.
+[Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
 $Keys = @('schema', 'tool', 'platform', 'row', 'target', 'unit', 'measured', 'n', 'safe_core_target', 'safe_core', 'instant_target', 'instant', 'how', 'notes')
 $Rows = @('admission_reply_p95', 'cancel_ack_p95', 'termination_release', 'panic', 'instant_during_goal', 'visible_ack_p95', 'recording_delay', 'exact_open_dispatch', 'duplicate_dispatch', 'admitted_asks_lost', 'cloud_after_private', 'cancel_behind_approve', 'first_word_free_provider', 'daemon_idle', 'wake_standby', 'wrong_actions', 'whole_answer', 'cancel_to_goal_end')
 $Here = Split-Path -Parent $PSCommandPath
 function Fail([string]$msg) { [Console]::Error.WriteLine("livebench.ps1: $msg"); exit 2 }
-if ($Count -lt 0 -or $Count -gt 200 -or $Answers -lt 0 -or $Answers -gt 20 -or $IdleSecs -lt 0) { Fail '-Count is 0 to 200, -Answers 0 to 20, -IdleSecs 0 or more' }
+if ($Count -lt 0 -or $Count -gt 200 -or $Answers -lt 0 -or $Answers -gt 20 -or $IdleSecs -lt 0 -or $IdleSecs -gt 3600) { Fail '-Count is 0 to 200, -Answers 0 to 20, -IdleSecs 0 to 3600' }
+if ($Pause -lt 0 -or $Pause -gt 60) { Fail '-Pause is 0 to 60 seconds' }
 
 # ---------------------------------------------------------------- self-test ------------------
 if ($SelfTest) {
@@ -55,6 +60,7 @@ if ($SelfTest) {
         $env:FRIDAY_STATE_FILE = $state
         if ($env:OS -eq 'Windows_NT') {
             $stub = Join-Path $work 'friday-ctl.cmd'
+            # the first goal is an answered ask (it finishes at once); later ones stay running until cancelled
             $lines = @(
                 '@echo off',
                 'if "%1"=="timings" goto timings',
@@ -66,14 +72,18 @@ if ($SelfTest) {
                 'echo   the whole answer: 1.2 s / 1.4 s ^(3^)',
                 'exit /b 0',
                 ':goal',
-                'if "%2"=="--wait" goto goalwait',
-                'echo {"current":{"active":true,"id":"g1"}}>"%FRIDAY_STATE_FILE%"',
+                'if exist "%FRIDAY_STATE_FILE%.n" goto later',
+                'echo.>"%FRIDAY_STATE_FILE%.n"',
+                'echo {"current":null,"last_goal":{"id":"goal-1","outcome":"completed"}}>"%FRIDAY_STATE_FILE%"',
+                'echo {"request_id":"goal-1"}',
                 'exit /b 0',
-                ':goalwait',
-                'echo {"current":null}>"%FRIDAY_STATE_FILE%"',
+                ':later',
+                'echo {"current":{"active":true,"id":"goal-2"},"last_goal":{"id":"goal-1","outcome":"completed"}}>"%FRIDAY_STATE_FILE%"',
+                'echo {"request_id":"goal-2"}',
                 'exit /b 0',
                 ':cancel',
-                'echo {"current":null}>"%FRIDAY_STATE_FILE%"',
+                'if not "%2"=="--id" exit /b 1',
+                'echo {"current":null,"last_goal":{"id":"%3","outcome":"cancelled"}}>"%FRIDAY_STATE_FILE%"',
                 'exit /b 0'
             )
             Set-Content -Path $stub -Value $lines -Encoding ASCII
@@ -83,11 +93,17 @@ if ($SelfTest) {
             $stub = Join-Path $work 'friday-ctl'
             $sh = @'
 #!/usr/bin/env bash
-S="$FRIDAY_STATE_FILE"
+S="$FRIDAY_STATE_FILE"; N="$S.n"
 case "$1" in
   timings) printf '  the first word, from the ask: 0.6 s / 0.7 s (3)\n  the whole answer: 1.2 s / 1.4 s (3)\n' ;;
-  goal) if [[ "$*" == *--wait* ]]; then echo '{"current":null}' >"$S"; else echo '{"current":{"active":true,"id":"g1"}}' >"$S"; fi ;;
-  cancel) echo '{"current":null}' >"$S" ;;
+  goal)
+    if [[ ! -e "$N" ]]; then
+      : >"$N"; echo '{"current":null,"last_goal":{"id":"goal-1","outcome":"completed"}}' >"$S"; echo '{"request_id":"goal-1"}'
+    else
+      echo '{"current":{"active":true,"id":"goal-2"},"last_goal":{"id":"goal-1","outcome":"completed"}}' >"$S"; echo '{"request_id":"goal-2"}'
+    fi ;;
+  cancel) [[ "$2" == --id && -n "$3" ]] || exit 1
+    echo "{\"current\":null,\"last_goal\":{\"id\":\"$3\",\"outcome\":\"cancelled\"}}" >"$S" ;;
   *) exit 2 ;;
 esac
 '@
@@ -106,10 +122,11 @@ esac
         }
         function Get-R($id) { $objs | Where-Object { $_.row -eq $id } }
         $c = Get-R 'cancel_ack_p95'
-        if ($c.n -ne 3 -or $c.safe_core -ne 'PASS' -or $c.instant -ne 'PASS') { throw "cancel_ack_p95 unexpected: $($c | ConvertTo-Json -Compress)" }
+        # the verdict exists; its speed is not asserted (a slow runner must not flake the test)
+        if ($c.n -ne 3 -or @('PASS', 'MISS') -notcontains $c.safe_core -or @('PASS', 'MISS') -notcontains $c.instant) { throw "cancel_ack_p95 unexpected: $($c | ConvertTo-Json -Compress)" }
         $a = Get-R 'admission_reply_p95'
         if ($a.n -ne 3 -or $a.safe_core -ne 'RECORDED') { throw "admission_reply_p95 unexpected" }
-        if ((Get-R 'first_word_free_provider').measured -ne 700) { throw 'first word not read from timings' }
+        if ((Get-R 'first_word_free_provider').measured -ne 700 -or (Get-R 'first_word_free_provider').n -ne 3) { throw 'first word not read from timings' }
         if ((Get-R 'whole_answer').measured -ne 1400) { throw 'whole answer not read from timings' }
         $p = Get-R 'panic'
         if ($p.safe_core -ne 'UNMEASURED' -or -not $p.how.StartsWith('UNMEASURED: owner step')) { throw 'panic is not an owner step' }
@@ -155,8 +172,6 @@ function Run-Ctl([string[]]$CtlArgs, [int]$TimeoutMs) {
     return @($p.ExitCode, $o.Result)
 }
 function Get-State { try { Get-Content $StateJson -Raw -ErrorAction Stop | ConvertFrom-Json } catch { $null } }
-function Test-Active { $s = Get-State; return ($null -ne $s -and $null -ne $s.current -and $s.current.active -eq $true) }
-function Test-NoCurrent { $s = Get-State; return ($null -ne $s -and $null -eq $s.current) }
 function Get-Pct([double[]]$v, [int]$p) {
     if ($v.Count -eq 0) { return $null }
     $sorted = $v | Sort-Object
@@ -183,38 +198,81 @@ function Get-Verdict($value, [string]$target) {
 }
 
 # ---------------------------------------------------------------- the asks ------------------
+# Every ask is found, cancelled and waited for BY ITS OWN request id (the one friday-ctl prints
+# when the daemon admits it); the global "current goal" is never cancelled.
 $adm = New-Object System.Collections.ArrayList
 $ack = New-Object System.Collections.ArrayList
 $end = New-Object System.Collections.ArrayList
 $askNote = ''
 $sw = [Diagnostics.Stopwatch]::StartNew()
+function Test-Foreign {   # any goal running or waiting (before our ask, anything is foreign)
+    $s = Get-State
+    if ($null -eq $s) { return $true }   # cannot tell: treat as busy
+    $qn = 0
+    if ($null -ne $s.queue) { $qn = @($s.queue).Count }
+    return ($null -ne $s.current) -or ($qn -gt 0)
+}
+function Test-ActiveId([string]$id) { $s = Get-State; return ($null -ne $s -and $null -ne $s.current -and $s.current.id -eq $id -and $s.current.active -eq $true) }
+function Test-EndedId([string]$id) {
+    $s = Get-State
+    if ($null -eq $s) { return $false }
+    if ($null -ne $s.current -and $s.current.id -eq $id) { return $false }
+    if ($null -ne $s.last_goal -and $s.last_goal.id -eq $id) { return $true }
+    return (@($s.recent | Where-Object { $_.id -eq $id }).Count -gt 0)
+}
+function Send-Ask {   # returns the request id, or $null when the ask was not admitted with one
+    $r = Run-Ctl @('goal', '--new-conversation', $Ask) 20000
+    if ($r[0] -ne 0) { return $null }
+    try { $o = [string]$r[1] | ConvertFrom-Json; if ($o.request_id) { return [string]$o.request_id } } catch { }
+    return $null
+}
+function Stop-Own([string]$id) {   # cancel it by id, wait up to 10 s for it to end; $false if it will not
+    [void](Run-Ctl @('cancel', '--id', $id) 20000)
+    for ($w = 0; $w -lt 200; $w++) { if (Test-EndedId $id) { return $true }; Start-Sleep -Milliseconds 50 }
+    [Console]::Error.WriteLine("livebench: could not stop its own ask $id; stopping here (friday-ctl cancel --id $id)")
+    return $false
+}
 if ($RunAsks) {
     if (-not (Test-Path $StateJson)) { [Console]::Error.WriteLine('livebench: no state.json: FRIDAY is not running (this script never starts it)'); exit 3 }
-    if (Test-Active) { [Console]::Error.WriteLine('livebench: a goal is running; wait until FRIDAY is idle and run again'); exit 3 }
-    Write-Host "sending $Answers answered ask(s) and $Count ask(s) cancelled at once (real daemon, real provider)"
-    for ($i = 0; $i -lt $Answers; $i++) {
-        [void](Run-Ctl @('goal', '--wait', '--new-conversation', $Ask) 120000)
+    if (Test-Foreign) { [Console]::Error.WriteLine('livebench: a goal is running or waiting; wait until FRIDAY is idle and run again (nothing was sent)'); exit 3 }
+    Write-Host "sending $Answers answered ask(s) and $Count ask(s) cancelled at once (real daemon, real provider; only its own ids are cancelled)"
+    $skipped = 0; $failed = 0; $stopped = ''
+    for ($i = 0; $i -lt $Answers -and -not $stopped; $i++) {
+        if (Test-Foreign) { $stopped = 'another goal started'; break }
+        $id = Send-Ask
+        if (-not $id) { $failed++; continue }
+        $done = $false
+        for ($w = 0; $w -lt 240; $w++) { if (Test-EndedId $id) { $done = $true; break }; Start-Sleep -Milliseconds 500 }   # up to 120 s
+        if (-not $done) { if (-not (Stop-Own $id)) { $stopped = 'could not stop its own ask'; break } }
         Start-Sleep -Milliseconds ([int]($Pause * 1000))
     }
-    $skipped = 0; $failed = 0
-    for ($i = 0; $i -lt $Count; $i++) {
+    for ($i = 0; $i -lt $Count -and -not $stopped; $i++) {
+        if (Test-Foreign) { $stopped = 'another goal started'; break }
         $t0 = $sw.Elapsed.TotalMilliseconds
-        $r = Run-Ctl @('goal', '--new-conversation', $Ask) 20000
+        $id = Send-Ask
         $t1 = $sw.Elapsed.TotalMilliseconds
-        if ($r[0] -ne 0) { $failed++; if ($failed -ge 3) { break }; continue }
-        for ($w = 0; $w -lt 60; $w++) { if (Test-Active) { break }; Start-Sleep -Milliseconds 50 }
-        if (-not (Test-Active)) { $skipped++; Start-Sleep -Milliseconds ([int]($Pause * 1000)); continue }
+        if (-not $id) { $failed++; if ($failed -ge 3) { break }; continue }
+        for ($w = 0; $w -lt 60; $w++) { if (Test-ActiveId $id) { break }; Start-Sleep -Milliseconds 50 }
+        if (-not (Test-ActiveId $id)) {
+            $skipped++
+            if (-not (Test-EndedId $id)) { if (-not (Stop-Own $id)) { $stopped = 'could not stop its own ask'; break } }
+            Start-Sleep -Milliseconds ([int]($Pause * 1000)); continue
+        }
         $t2 = $sw.Elapsed.TotalMilliseconds
-        $c = Run-Ctl @('cancel') 20000
+        $c = Run-Ctl @('cancel', '--id', $id) 20000
         $t3 = $sw.Elapsed.TotalMilliseconds
         $ended = $null
-        for ($w = 0; $w -lt 200; $w++) { if (Test-NoCurrent) { $ended = $sw.Elapsed.TotalMilliseconds; break }; Start-Sleep -Milliseconds 50 }
+        for ($w = 0; $w -lt 200; $w++) { if (Test-EndedId $id) { $ended = $sw.Elapsed.TotalMilliseconds; break }; Start-Sleep -Milliseconds 50 }
+        if ($null -eq $ended) { if (-not (Stop-Own $id)) { $stopped = 'could not stop its own ask'; break } }
         [void]$adm.Add($t1 - $t0)
         if ($c[0] -eq 0) { [void]$ack.Add($t3 - $t2) }
         if ($null -ne $ended) { [void]$end.Add($ended - $t2) }
         Start-Sleep -Milliseconds ([int]($Pause * 1000))
     }
-    if ($skipped + $failed -gt 0) { $askNote = "$failed ask(s) failed to be admitted, $skipped finished before they could be cancelled" }
+    if ($failed + $skipped -gt 0 -or $stopped) {
+        $askNote = "$failed ask(s) failed to be admitted, $skipped finished before they could be cancelled"
+        if ($stopped) { $askNote += "; stopped early: $stopped" }
+    }
 
     $v = Get-Pct ([double[]]$adm) 95
     if ($null -eq $v) { Row 'admission_reply_p95' 'Admission reply p95' 'ms' 'n/a' 0 'B0' 'UNMEASURED' '<50' 'UNMEASURED' 'UNMEASURED: no ask was admitted' $askNote }
@@ -236,17 +294,20 @@ else {
 # ---------------------------------------------------------------- timings (read-only) -------
 $timings = ''
 try { $tr = Run-Ctl @('timings') 60000; $timings = [string]$tr[1] } catch { $timings = '' }
-function Get-Stage([string]$label) {
-    $m = [regex]::Match($timings, '(?m)^\s*' + [regex]::Escape($label) + ':\s*([0-9.]+) s / ([0-9.]+) s')
-    if ($m.Success) { return [int][math]::Round([double]::Parse($m.Groups[2].Value, [Globalization.CultureInfo]::InvariantCulture) * 1000) }
-    return $null
+function Get-Stage([string]$label, [string]$what) {
+    $m = [regex]::Match($timings, '(?m)^\s*' + [regex]::Escape($label) + ':\s*([0-9.]+) s / ([0-9.]+) s(?:\s*\((\d+)\))?')
+    if (-not $m.Success) { return $null }
+    if ($what -eq 'n') { if ($m.Groups[3].Success) { return [int]$m.Groups[3].Value } else { return 0 } }
+    return [int][math]::Round([double]::Parse($m.Groups[2].Value, [Globalization.CultureInfo]::InvariantCulture) * 1000)
 }
-$fw = Get-Stage 'the first word, from the ask'
+$fw = Get-Stage 'the first word, from the ask' 'p95'
+$fwn = Get-Stage 'the first word, from the ask' 'n'
 if ($null -eq $fw) { Row 'first_word_free_provider' 'First word, free provider (p95)' 'ms' 'n/a' 0 'B0' 'UNMEASURED' '-' 'n/a' "UNMEASURED: owner step. Ask 5 typed questions with Win+Y, then run: friday-ctl timings, and copy the line 'the first word, from the ask'" 'no stage times recorded in the last 7 days' }
-else { Row 'first_word_free_provider' 'First word, free provider (p95)' 'ms' $fw 0 'B0' 'RECORDED' '-' 'n/a' 'friday-ctl timings, last 7 days of this machine''s asks, rounded to 0.1 s' 'covers your recent asks, not only this run' }
-$wa = Get-Stage 'the whole answer'
+else { Row 'first_word_free_provider' 'First word, free provider (p95)' 'ms' $fw $fwn 'B0' 'RECORDED' '-' 'n/a' 'friday-ctl timings, last 7 days of this machine''s asks, rounded to 0.1 s; n is the number of asks it counted' 'covers your recent asks, not only this run' }
+$wa = Get-Stage 'the whole answer' 'p95'
+$wan = Get-Stage 'the whole answer' 'n'
 if ($null -eq $wa) { Row 'whole_answer' 'Whole answer (p95)' 'ms' 'n/a' 0 'B0' 'UNMEASURED' '-' 'n/a' "UNMEASURED: owner step. Same as first word: the line 'the whole answer' of friday-ctl timings" 'no stage times recorded in the last 7 days' }
-else { Row 'whole_answer' 'Whole answer (p95)' 'ms' $wa 0 'B0' 'RECORDED' '-' 'n/a' 'friday-ctl timings, last 7 days, rounded to 0.1 s' '' }
+else { Row 'whole_answer' 'Whole answer (p95)' 'ms' $wa $wan 'B0' 'RECORDED' '-' 'n/a' 'friday-ctl timings, last 7 days, rounded to 0.1 s' '' }
 
 # ---------------------------------------------------------------- idle (measure.ps1) ---------
 $idleTitle = 'Daemon idle (CPU < 0.5%, < 150 MB on Windows)'
@@ -258,15 +319,22 @@ if ($IdleSecs -gt 0) {
         $rc = $LASTEXITCODE
         $idle = $null
         if ($rc -eq 0 -and (Test-Path $idleOut)) { $idle = (Get-Content $idleOut -Raw) | ConvertFrom-Json }
+        $dc = 0.0; $dr = 0.0
+        $numeric = $false
         if ($null -ne $idle -and $idle.status -eq 'ok') {
+            $inv = [Globalization.CultureInfo]::InvariantCulture
+            $numeric = [double]::TryParse([string]$idle.daemon_cpu_pct_avg, [Globalization.NumberStyles]::Float, $inv, [ref]$dc) -and [double]::TryParse([string]$idle.daemon_rss_mb_max, [Globalization.NumberStyles]::Float, $inv, [ref]$dr)
+        }
+        if ($numeric) {
+            # the budget is the DAEMON's (idle.ps1 watches only it): judge the daemon-only numbers
             $ok = 'PASS'
-            if ([double]$idle.cpu_pct_avg -ge 0.5) { $ok = 'MISS' }
-            if ([double]$idle.rss_mb_max -ge 150) { $ok = 'MISS' }
+            if ($dc -ge 0.5) { $ok = 'MISS' }
+            if ($dr -ge 150) { $ok = 'MISS' }
             $note = 'the wakeup budget is not judged on Windows (no verified counter)'
             if ($idle.preconditions -ne 'met') { $note += "; state check: $($idle.preconditions)" }
-            Row 'daemon_idle' $idleTitle 'cpu% / MB' "cpu=$($idle.cpu_pct_avg) rss=$($idle.rss_mb_max) wake=$($idle.wakeups_per_s)" 0 'unchanged' $ok 'unchanged' $ok "measure.ps1 idle-wake-off for ${IdleSecs}s; memory is the largest working set seen" $note
+            Row 'daemon_idle' $idleTitle 'cpu% / MB' "daemon cpu=$dc rss=$dr; whole tree cpu=$($idle.cpu_pct_avg) rss=$($idle.rss_mb_max)" 0 'unchanged' $ok 'unchanged' $ok "measure.ps1 idle-wake-off for ${IdleSecs}s; judged on the friday-daemon process alone (the budget's scope, as idle.ps1); memory is the largest working set seen; the whole-tree numbers are recorded, not judged" $note
         }
-        else { Row 'daemon_idle' $idleTitle 'cpu% / MB' 'n/a' 0 'unchanged' 'UNMEASURED' 'unchanged' 'UNMEASURED' 'UNMEASURED: measure.ps1 could not measure the daemon (is FRIDAY running?). Run: pwsh tests/hardware/measure.ps1 idle-wake-off -Secs 60' '' }
+        else { Row 'daemon_idle' $idleTitle 'cpu% / MB' 'n/a' 0 'unchanged' 'UNMEASURED' 'unchanged' 'UNMEASURED' 'UNMEASURED: measure.ps1 did not see the daemon process or could not read its numbers. Run: pwsh tests/hardware/measure.ps1 idle-wake-off -Secs 60' '' }
     }
     finally { Remove-Item $idleOut -ErrorAction SilentlyContinue }
 }

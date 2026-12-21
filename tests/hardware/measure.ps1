@@ -42,10 +42,12 @@ param(
     [switch]$SelfTest
 )
 $ErrorActionPreference = 'Stop'
+# Numbers are formatted and parsed with '.' decimals whatever the Windows language is.
+[Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
 
 $States = @('idle-wake-off', 'detector-alone', 'prefilter', 'complete-standby', 'active-listening', 'speech-recognition', 'conversation', 'recovery-60s', 'recovery-5min')
 # Every key of a result line: the self-test (and the doc) check this list.
-$Keys = @('schema', 'tool', 'platform', 'state', 'room', 'status', 'reason', 'preconditions', 'friday_version', 'unix_start', 'delay_s', 'secs', 'samples', 'cores', 'roles', 'procs_seen', 'cpu_pct_avg', 'cpu_pct_interval_max', 'wakeups_per_s', 'wakeups_voluntary_per_s', 'rss_mb_avg', 'rss_mb_max', 'pss_mb_avg', 'pss_mb_max', 'mic', 'mic_held_checks', 'mic_checks', 'mic_other_clients_max', 'battery_status', 'battery_discharge_mwh', 'battery_power_w', 'rapl_pkg_w', 'notes')
+$Keys = @('schema', 'tool', 'platform', 'state', 'room', 'status', 'reason', 'preconditions', 'friday_version', 'unix_start', 'delay_s', 'secs', 'samples', 'cores', 'roles', 'procs_seen', 'cpu_pct_avg', 'cpu_pct_interval_max', 'wakeups_per_s', 'wakeups_voluntary_per_s', 'daemon_cpu_pct_avg', 'daemon_wakeups_voluntary_per_s', 'daemon_rss_mb_max', 'rss_mb_avg', 'rss_mb_max', 'pss_mb_avg', 'pss_mb_max', 'mic', 'mic_held_checks', 'mic_checks', 'mic_other_clients_max', 'battery_status', 'battery_discharge_mwh', 'battery_power_w', 'rapl_pkg_w', 'notes')
 
 function Fail([string]$msg) { [Console]::Error.WriteLine("measure.ps1: $msg"); exit 2 }
 
@@ -74,7 +76,7 @@ if ($SelfTest) {
         Write-Host "measure.ps1 selftest ok: one well-formed result line with all $($Keys.Count) keys"
     }
     finally {
-        if (-not $kid.HasExited) { $kid.Kill() }
+        if ($null -ne $kid -and -not $kid.HasExited) { $kid.Kill() }
         Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
     }
     exit 0
@@ -163,7 +165,7 @@ function Get-Mic {
         if ($null -eq $v.LastUsedTimeStop) { continue }
         $inUse = ([int64]$v.LastUsedTimeStop -eq 0) -and ($now - [int64]$v.LastUsedTimeStart -lt 12 * 3600 * 10000000)
         if (-not $inUse) { continue }
-        if ($k.PSChildName -like '*friday*') { $held = 1 } else { $others++ }   # the name is never printed
+        if ($k.PSChildName -match '#(friday-ctl|friday-daemon|friday-tray|friday-windows-host)\.exe$') { $held = 1 } else { $others++ }   # the name is never printed
     }
     return @($held, $others)
 }
@@ -198,6 +200,7 @@ $res = [ordered]@{
     unix_start = [int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); delay_s = $Delay; secs = $Secs; samples = 0
     cores = [Environment]::ProcessorCount; roles = 'none'; procs_seen = 0
     cpu_pct_avg = 'n/a'; cpu_pct_interval_max = 'n/a'; wakeups_per_s = 'unsupported'; wakeups_voluntary_per_s = 'unsupported'
+    daemon_cpu_pct_avg = 'n/a'; daemon_wakeups_voluntary_per_s = 'unsupported'; daemon_rss_mb_max = 'n/a'
     rss_mb_avg = 'n/a'; rss_mb_max = 'n/a'; pss_mb_avg = 'n/a'; pss_mb_max = 'n/a'
     mic = 'unknown'; mic_held_checks = 0; mic_checks = 0; mic_other_clients_max = 0
     battery_status = 'n/a'; battery_discharge_mwh = 'n/a'; battery_power_w = 'n/a'; rapl_pkg_w = 'n/a'; notes = ''
@@ -250,6 +253,9 @@ $base = @{}; $last = @{}; $rolesSeen = @{}
 $n = [math]::Max(1, [int][math]::Floor($Secs / $Interval))
 $cpuTotals = New-Object System.Collections.ArrayList   # @(elapsed s, total cpu s)
 $wsList = New-Object System.Collections.ArrayList
+$dCpu = New-Object System.Collections.ArrayList   # @(elapsed s, the daemon's cpu s)
+$dWsList = New-Object System.Collections.ArrayList
+$keyRole = @{}
 $privList = New-Object System.Collections.ArrayList
 $rates = New-Object System.Collections.ArrayList
 $micChecks = 0; $micHeld = 0; $micOther = 0; $micKnown = $false
@@ -259,15 +265,21 @@ $sw = [Diagnostics.Stopwatch]::StartNew()
 for ($i = 0; $i -le $n; $i++) {
     $slotStart = $sw.Elapsed.TotalSeconds
     $tree = if ($i -eq 0) { $tree0 } else { Get-Tree }
-    $ws = 0.0; $priv = 0.0
+    $ws = 0.0; $priv = 0.0; $dwsNow = 0.0
     foreach ($e in $tree) {
-        $rolesSeen[$e.Role] = $true
+        $rolesSeen[$e.Role] = $true; $keyRole[$e.Key] = $e.Role
+        if ($e.Role -eq 'daemon' -or $e.Role -eq 'standin') { $dwsNow += $e.Ws }
         if (-not $base.ContainsKey($e.Key)) { if ($i -eq 0) { $base[$e.Key] = $e.Cpu } else { $base[$e.Key] = 0.0 } }
         $last[$e.Key] = $e.Cpu
         $ws += $e.Ws; $priv += $e.Priv
     }
     $tot = 0.0
-    foreach ($k in $base.Keys) { $tot += ($last[$k] - $base[$k]) }   # exited processes keep their last value
+    $dtot = 0.0
+    foreach ($k in $base.Keys) {
+        $tot += ($last[$k] - $base[$k])   # exited processes keep their last value
+        if ($keyRole[$k] -eq 'daemon' -or $keyRole[$k] -eq 'standin') { $dtot += ($last[$k] - $base[$k]) }
+    }
+    [void]$dCpu.Add(@($sw.Elapsed.TotalSeconds, $dtot)); [void]$dWsList.Add($dwsNow / 1MB)
     [void]$cpuTotals.Add(@($sw.Elapsed.TotalSeconds, $tot))
     [void]$wsList.Add($ws / 1MB); [void]$privList.Add($priv / 1MB)
     if ($i -eq 0 -or $i -eq $n -or ($i % 5) -eq 0) {
@@ -308,6 +320,11 @@ $res.cpu_pct_interval_max = [math]::Round($mx, 2)
 $res.samples = $cpuTotals.Count
 $res.procs_seen = $base.Count
 $res.roles = $(if ($rolesSeen.Count -gt 0) { (@($rolesSeen.Keys) | Sort-Object) -join ',' } else { 'none' })
+if ($rolesSeen.ContainsKey('daemon') -or $rolesSeen.ContainsKey('standin')) {
+    $dFirst = $dCpu[0]; $dLast = $dCpu[$dCpu.Count - 1]
+    $res.daemon_cpu_pct_avg = [math]::Round(($dLast[1] - $dFirst[1]) / $dt * 100, 2)
+    $res.daemon_rss_mb_max = [math]::Round((($dWsList | Measure-Object -Maximum).Maximum), 1)
+}
 $res.rss_mb_avg = [math]::Round((($wsList | Measure-Object -Average).Average), 1)
 $res.rss_mb_max = [math]::Round((($wsList | Measure-Object -Maximum).Maximum), 1)
 $res.pss_mb_avg = [math]::Round((($privList | Measure-Object -Average).Average), 1)
