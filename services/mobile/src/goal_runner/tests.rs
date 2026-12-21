@@ -8387,8 +8387,10 @@ async fn a_hung_desktop_action_does_not_block_other_tools() {
         .contains("Stopped before acting"));
 }
 
-/// An exec that does nothing.
+/// An exec that does nothing (used only by the unix-only terminal test).
+#[cfg(unix)]
 struct NoExec;
+#[cfg(unix)]
 impl friday_actions::DesktopExec for NoExec {
     fn run(&self, _program: &str, _args: &[String]) -> Result<String, String> {
         Ok(String::new())
