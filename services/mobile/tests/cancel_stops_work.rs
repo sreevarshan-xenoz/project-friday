@@ -349,3 +349,135 @@ async fn a_cancel_during_a_hung_desktop_verb_is_terminating_and_then_released() 
     );
     assert_eq!(released["cancel"], "dispatched", "{released}");
 }
+
+/// K6: stand-ins for the programs the desktop adapter runs, in a private folder. Every
+/// call is appended to `calls` (the program and its arguments). `playerctl`, the one that
+/// acts (it pauses the music), first touches `started` and, when `hang` is set, stays until
+/// `release` exists (60 s at most, so a failed test leaves nothing running); the reads
+/// (`hyprctl`) answer at once.
+struct Shims {
+    dir: PathBuf,
+    _cleanup: TempDir,
+}
+
+impl Shims {
+    fn new(name: &str, hang: bool) -> Self {
+        let dir = std::env::temp_dir().join(format!("friday-k6-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |prog: &str, body: String| {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join(prog);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let (calls, started, release) =
+            (dir.join("calls"), dir.join("started"), dir.join("release"));
+        let wait = if hang {
+            format!(
+                "n=0; while [ ! -e {} ] && [ $n -lt 1200 ]; do n=$((n+1)); sleep 0.05; done; ",
+                release.display()
+            )
+        } else {
+            String::new()
+        };
+        write(
+            "playerctl",
+            format!(
+                "#!/bin/sh\necho \"playerctl $*\" >> {}\ntouch {}\n{wait}exit 0\n",
+                calls.display(),
+                started.display()
+            ),
+        );
+        write(
+            "hyprctl",
+            format!(
+                "#!/bin/sh\necho \"hyprctl $*\" >> {}\ncase \"$*\" in\n  \"-j clients\") echo '[]' ;;\n  *) echo '{{}}' ;;\nesac\n",
+                calls.display()
+            ),
+        );
+        Self {
+            _cleanup: TempDir(dir.clone()),
+            dir,
+        }
+    }
+
+    /// What the stand-ins were asked to do: the acting calls only (`playerctl`, and
+    /// `hyprctl dispatch`), not the reads.
+    fn acts(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("playerctl") || l.starts_with("hyprctl dispatch"))
+            .map(str::to_string)
+            .collect()
+    }
+}
+
+/// K6 (daemon): an ask held at its desktop step and then cancelled sends nothing to the
+/// OS: the stand-ins recorded no acting call, and the goal's end says `prevented`. The
+/// model holds for 15 s at most, so the cancel must come inside it (it does, by far).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_held_at_the_step_sends_nothing_and_is_prevented() {
+    let shims = Shims::new("held", false);
+    let mut rig = rig("step", Some(&shims.dir)).await;
+    let id = rig.ask_until_held("step", "pause the music").await;
+    let (r, _) = rig.cancel(&id).await;
+    assert_eq!(r["result"]["cancel"], "acknowledged", "{r}");
+    let last = rig.ended(&id).await;
+    assert_eq!(last["outcome"], "cancelled", "{last}");
+    assert_eq!(last["cancel"], "prevented", "{last}");
+    assert!(
+        shims.acts().is_empty(),
+        "nothing acted on the OS: {:?}",
+        shims.acts()
+    );
+}
+
+/// K6 (daemon): a cancel after the acting program started is `dispatched`: the reply and
+/// the goal's end say it was sent (`terminating` while it still runs), and the stand-in
+/// recorded exactly one call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_after_the_acting_program_started_is_dispatched() {
+    let shims = Shims::new("started", true);
+    let mut rig = rig("never", Some(&shims.dir)).await;
+    let token = rig.token.clone();
+    let (a, _) = rig
+        .call(
+            "ask",
+            "planner.goal",
+            serde_json::json!({ "token": token, "goal": "pause the music" }),
+        )
+        .await;
+    let id = a["result"]["request_id"].as_str().unwrap().to_string();
+    let started = shims.dir.join("started");
+    until("the acting program to start", 60, || {
+        started.exists().then_some(())
+    })
+    .await;
+    let (r, _) = rig.cancel(&id).await;
+    assert_eq!(r["result"]["dispatched"], true, "{r}");
+    assert!(
+        matches!(
+            r["result"]["cancel"].as_str(),
+            Some("terminating" | "dispatched")
+        ),
+        "{r}"
+    );
+    let last = rig.ended(&id).await;
+    assert_eq!(last["outcome"], "cancelled", "{last}");
+    assert!(
+        matches!(last["cancel"].as_str(), Some("terminating" | "dispatched")),
+        "{last}"
+    );
+    std::fs::write(shims.dir.join("release"), "").unwrap();
+    let state_file = rig.state_file.clone();
+    let released = until("the program to return and be reported", 60, || {
+        state(&state_file)
+            .map(|d| d["last_goal"].clone())
+            .filter(|l| l["id"] == id.as_str() && l["released_ms"].is_u64())
+    })
+    .await;
+    assert_eq!(released["cancel"], "dispatched", "{released}");
+    assert_eq!(shims.acts(), vec!["playerctl pause".to_string()]);
+}
