@@ -74,6 +74,14 @@ jobs:
           bash tests/e2e/conversation.sh
           bash tests/e2e/injection.sh
           bash tests/e2e/day-two.sh
+      - name: Responsiveness (provider held 30 s, then 8 loads; real daemon, fake model, no network)
+        # Gating (FRIDAY Live roadmap T2, G7): all 16 scenarios pass or the job fails; a skipped one
+        # (a missing tool, the voice) counts as a failure. The table is in the job summary. The voice
+        # is the one the tiny-voca step installed; the stand-in player plays nothing.
+        timeout-minutes: 10
+        env:
+          FRIDAY_VOICE_DIR: ${{ runner.temp }}/voice
+        run: bash tests/e2e/responsive.sh
       - name: "Chaos (informational - kill the model, unwritable state, huge answer)"
         # Not a gate: it failed on the runner in 3 of 4 runs after it was gated
         # (case (d): the 1 MB answer came back as 11,332 characters with no cut

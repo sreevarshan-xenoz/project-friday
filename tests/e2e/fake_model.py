@@ -24,6 +24,9 @@ LLAMACPP_BASE_URL=http://127.0.0.1:<port>/v1). It answers deterministically:
     gets a click on Save in the fixture window, then "done"; with
     FAKE_MODEL_HOLD=<file> the click is answered only while that file exists,
     so the test can change the screen while the model "thinks",
+  - the coding-agent supervisor's request (it begins "FRIDAY can run a coding agent") gets
+    {"op": "run", "agent": "opencode", ...} in the folder the request names (tests/e2e/responsive.sh
+    runs a stand-in opencode),
   - FAKE_MODEL_BIG=1 makes the answer step reply with about 1 MB of text
     (for the chaos test), and a request whose text holds FAKE-OBEY-INJECTION
     makes the answer step "obey" it: the reply repeats every line that begins
@@ -189,6 +192,14 @@ def reply_for(prompt: str, images: list[str] | None = None) -> str:
                 return '{"action": "media", "params": {"command": "pause"}}'
             return '{"action": "windows", "params": {}}'
         return '{"done": "Listed the open windows."}'
+    if "FRIDAY can run a coding agent for the person" in prompt:
+        # The agent supervisor's request (tests/e2e/responsive.sh, an active coding agent): run
+        # opencode in the folder the request names.
+        request = prompt.split("The person's request:", 1)[1].splitlines()[0]
+        folder = next((w for w in request.split() if w.startswith("/")), "")
+        return json.dumps(
+            {"op": "run", "agent": "opencode", "folder": folder, "task": "hold the run open"}
+        )
     lines = prompt.splitlines()
     if BIG:
         return f"{MARKER}: " + "lorem " * 170000
