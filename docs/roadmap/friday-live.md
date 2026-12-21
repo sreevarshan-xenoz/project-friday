@@ -339,8 +339,21 @@ proves nothing happened. `partial` keeps the list of steps that ran (the desktop
 **Replay paths reviewed:** a queued request is memory-only and never replayed after a
 restart (K3); a parked mission step (`wait_park.rs`) never ran before it parks; a
 standing task's due occurrence is marked run when `tick` returns it
-(`standing.rs:967-975`; whether the caller saves before running is UNVERIFIED, K7 adds
-the crash test); reconnect never re-sends (§10.2).
+(`standing.rs:967-975`) and `run_loop` saves that before it starts the run (verified in
+K7; a crash test proves a restart does not run it again). K7 also found and fixed one
+replay: a reminder (`Once`) that was said was removed in memory but left in the file by
+the loop's save merge, so every later look said it again until the six-hour window ended;
+reconnect never re-sends (§10.2).
+
+**Built (K7):** the classes above are declared per tool (`Tool::dispatch_class`, tagged by
+the goal engine; the terminal adapter and the desktop, system, agent and standing tools
+refine them per failure), the Executive retries only `pre_dispatch` and `read_only`, and
+the verb lists marked UNVERIFIED above were read from the adapters: diagnose runs only its
+read-only command list (`read_only`); the filesystem tool's verbs `list_directory`,
+`read_file`, `tree` and `search` read and `write_file` or any other verb is `dispatched`;
+the browser tool has one verb (open a page), so it is `dispatched` and has no read verb.
+The kernel retry loop (`action-runtime/src/runtime.rs`, F10) is not reached from the
+daemon (TD-14 stands).
 
 ## 8. Confirmation authorization (K8)
 

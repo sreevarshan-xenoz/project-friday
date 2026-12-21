@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use friday_goal_execution::{Action, Capability, ExecutionContext, Tool, ToolResult};
+use friday_goal_execution::{
+    Action, Capability, DispatchClass, ExecutionContext, Tool, ToolResult,
+};
 use friday_investigation::LlmStrategyClient;
 use serde_json::{json, Value};
 
@@ -282,6 +284,9 @@ pub struct SystemTool {
     private: Arc<AtomicBool>,
     /// FRIDAY's config folder: where the switch and the private flag are read.
     config_dir: PathBuf,
+    /// Whether the helper was asked to start a job in this run (K7): a failure before
+    /// that is `pre_dispatch`, after it `dispatched`.
+    asked: AtomicBool,
 }
 
 const GUIDE: &str = r#"Turn the person's request into one operation on their Arch Linux system.
@@ -316,6 +321,7 @@ impl SystemTool {
             poll: Duration::from_secs(2),
             private: Arc::default(),
             config_dir: crate::features::config_dir(),
+            asked: AtomicBool::new(false),
         }
     }
 
@@ -367,6 +373,8 @@ impl SystemTool {
                 "The system helper is off, so FRIDAY can't change packages. Turn it on with: friday helper enable",
             );
         }
+        // From here the helper may have been asked, whatever it answers.
+        self.asked.store(true, Ordering::SeqCst);
         let job = match self.link.start(op).await {
             Ok(id) => id,
             Err(e) => {
@@ -444,7 +452,28 @@ impl Tool for SystemTool {
         vec![Capability::Custom(CAPABILITY.into())]
     }
 
-    async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
+    /// A failure after the helper was asked to start the job may have changed packages;
+    /// before that (the model, a refusal, the confirmation) nothing was.
+    async fn execute(&self, action: &Action, ctx: &ExecutionContext) -> ToolResult {
+        self.asked.store(false, Ordering::SeqCst);
+        let mut result = self.go(action, ctx).await;
+        if !result.success {
+            result.tag_dispatch(if self.asked.load(Ordering::SeqCst) {
+                DispatchClass::Dispatched
+            } else {
+                DispatchClass::PreDispatch
+            });
+        }
+        result
+    }
+
+    fn dispatch_class(&self, _action: &Action) -> Option<DispatchClass> {
+        Some(DispatchClass::Dispatched)
+    }
+}
+
+impl SystemTool {
+    async fn go(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
         // A confirmed operation: run exactly that and nothing else.
         let confirmed = self.gate.lock().unwrap().confirm.clone();
         if let Some(c) = confirmed.filter(|c| c.trim_start().starts_with("system ")) {
@@ -654,6 +683,38 @@ mod tests {
             .contains("system install htop (pacman -S --needed htop)"));
         assert!(link.started().is_empty());
         assert_eq!(g.lock().unwrap().pending.as_ref().unwrap().tool, "system");
+    }
+
+    /// K7: asking first changed nothing (`pre_dispatch`); once the helper was asked to start
+    /// the job, a failure may have changed packages (`dispatched`) and is never run again.
+    #[tokio::test]
+    async fn a_failure_before_the_helper_is_asked_is_pre_dispatch_and_after_it_dispatched() {
+        let g = gate();
+        let t = tool(
+            Model::new(r#"{"op":"install","package":"htop"}"#),
+            Link::finishing("done", ""),
+            g.clone(),
+        );
+        let asked = run(&t, "install htop").await;
+        assert!(!asked.success);
+        assert_eq!(
+            asked.dispatch(),
+            Some(DispatchClass::PreDispatch),
+            "{asked:?}"
+        );
+
+        let g = gate();
+        g.lock().unwrap().confirm = Some(SysOp::Install("htop".into()).exact());
+        let link = Link::finishing("failed", "no space left");
+        let t = tool(Model::new("unused"), link.clone(), g);
+        let failed = run(&t, "install htop").await;
+        assert!(!failed.success);
+        assert_eq!(link.started().len(), 1);
+        assert_eq!(
+            failed.dispatch(),
+            Some(DispatchClass::Dispatched),
+            "{failed:?}"
+        );
     }
 
     /// A tool with its own config and state folders: the switch on or off,

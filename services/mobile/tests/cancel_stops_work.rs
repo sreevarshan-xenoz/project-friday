@@ -486,3 +486,44 @@ async fn a_cancel_after_the_acting_program_started_is_dispatched() {
     assert_eq!(released["cancel"], "dispatched", "{released}");
     assert_eq!(shims.acts(), vec!["playerctl pause".to_string()]);
 }
+
+/// K7 (D11-D12, daemon): a terminal command that acts and then fails is not run again.
+/// The command appends a line to a marker file and then ends the shell (`exit`), so the
+/// terminal reports that the session closed: the command was sent and may have done its
+/// work. The Executive used to run it three times (three marker lines); it must run it
+/// once, and the answer says so plainly. The marker file counts the runs, so no timing
+/// stands in for anything: the goal has ended when `last_goal` says so, and every attempt
+/// it would make has been made by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_terminal_command_that_acts_then_fails_runs_once_and_says_it_may_have_run() {
+    let mut rig = rig("never", None).await;
+    let marker = rig.state_file.parent().unwrap().join("marker");
+    let command = format!("echo hit >> {}; exit 3", marker.display());
+    let token = rig.token.clone();
+    let (a, _) = rig
+        .call(
+            "ask",
+            "planner.goal",
+            serde_json::json!({
+                "token": token,
+                "goal": format!("run {command}"),
+                "confirm": command,
+            }),
+        )
+        .await;
+    let id = a["result"]["request_id"].as_str().unwrap().to_string();
+    let last = rig.ended(&id).await;
+    assert_eq!(last["outcome"], "failed", "{last}");
+    let said = last["error"].as_str().unwrap_or_default();
+    assert!(
+        said.contains("It may already have run; I did not retry it."),
+        "the answer says it was not retried: {last}"
+    );
+    assert_eq!(last["retry_withheld"], "dispatched", "{last}");
+    let runs = std::fs::read_to_string(&marker).unwrap_or_default();
+    assert_eq!(
+        runs.lines().count(),
+        1,
+        "the command acted exactly once (three times before): {runs:?}"
+    );
+}

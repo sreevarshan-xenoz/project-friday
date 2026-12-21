@@ -4141,115 +4141,12 @@ async fn open_notepad_goal_completes_through_windows_host() {
     );
 }
 
-/// S5-A (runner level): the host fails the first launch (the partial side
-/// effect is already recorded) then succeeds on the retry — the recovery
-/// loop re-observes, retries, verifies, and publishes `goal.completed` with
-/// `recovered: true` and both attempts visible in the adapter call log.
+/// K7 (runner level): the host is asked to open the app and answers with an error. The
+/// host may already have acted, so the Executive does not ask it again (it asked it three
+/// times before): one call, and the goal fails with a sentence that says it was not
+/// retried. Nothing claims success or failure beyond what the host said.
 #[tokio::test]
-async fn windows_goal_recovers_after_a_transient_host_failure() {
-    use friday_windows::ipc::MockTransport;
-    use friday_windows::protocol::BridgeResponse;
-
-    let launched = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let calls = Arc::new(std::sync::Mutex::new(0u32));
-    let launched_clone = launched.clone();
-    let calls_clone = calls.clone();
-    let adapter = WindowsAdapter::new(Arc::new(MockTransport::new(Arc::new(
-        move |frame: friday_windows::protocol::BridgeFrame| {
-            let intent = frame.message.action.clone();
-            let path = frame
-                .message
-                .payload
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            launched_clone
-                .lock()
-                .unwrap()
-                .push(format!("{intent}:{path}"));
-            let mut n = calls_clone.lock().unwrap();
-            *n += 1;
-            if *n == 1 {
-                BridgeResponse::err("app_not_found")
-            } else {
-                BridgeResponse::ok(json!({
-                    "hwnd": 42,
-                    "title": "Untitled - Notepad",
-                    "pid": 1234,
-                }))
-            }
-        },
-    ))));
-
-    let bus = EventBus::new();
-    let mut rx = bus.subscribe();
-    let runner = GoalRunner::with_investigation_engine(
-        bus.clone(),
-        InvestigationEngine::heuristic(),
-        None,
-        None,
-        None,
-        Some(adapter),
-        None,
-        None,
-    );
-    runner.start();
-
-    bus.publish(Event::new(
-        "plan.goal",
-        "mobile",
-        json!({ "goal": "open notepad", "confirm": "notepad.exe" }),
-    ))
-    .await
-    .expect("publish");
-
-    let mut terminal = None;
-    for _ in 0..30 {
-        let Ok(ev) = tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv())
-            .await
-            .map(|r| r.expect("bus alive"))
-        else {
-            break;
-        };
-        match ev.kind.as_str() {
-            "goal.completed" | "goal.failed" => {
-                terminal = Some(ev);
-                break;
-            }
-            _ => {}
-        }
-    }
-
-    let ev = terminal.expect("a terminal event");
-    assert_eq!(
-        ev.kind, "goal.completed",
-        "a recovered goal completes, not fails: {ev:?}"
-    );
-    assert_eq!(
-        ev.payload["recovered"],
-        json!(true),
-        "recovery evidence on the payload: {ev:?}"
-    );
-    assert_eq!(
-        ev.payload["recovery_attempts"],
-        json!(2),
-        "fail once, succeed once: {ev:?}"
-    );
-    let calls = launched.lock().unwrap().clone();
-    assert_eq!(
-        calls,
-        vec!["windows.open:notepad.exe".to_string(); 2],
-        "both attempts reached the host — the partial side effect then the retry"
-    );
-}
-
-/// S5-B (runner level): the host fails every launch — the recovery loop
-/// hits its hard ceiling and the runner publishes `goal.failed` carrying
-/// the recovery evidence: `recoverable: true`, the failed reason, the
-/// attempt count, and the last observed world state.
-#[tokio::test]
-async fn windows_goal_exhausts_recovery_and_fails_recoverable() {
+async fn windows_goal_error_after_the_host_was_asked_is_not_retried() {
     use friday_windows::ipc::MockTransport;
     use friday_windows::protocol::BridgeResponse;
 
@@ -4295,22 +4192,135 @@ async fn windows_goal_exhausts_recovery_and_fails_recoverable() {
 
     let mut terminal = None;
     for _ in 0..30 {
-        let Ok(ev) = tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv())
+        let Ok(ev) = tokio::time::timeout(SLOW_RUNNER_WAIT, rx.recv())
             .await
             .map(|r| r.expect("bus alive"))
         else {
             break;
         };
-        match ev.kind.as_str() {
-            "goal.completed" | "goal.failed" => {
-                terminal = Some(ev);
-                break;
-            }
-            _ => {}
+        if matches!(ev.kind.as_str(), "goal.completed" | "goal.failed") {
+            terminal = Some(ev);
+            break;
         }
     }
 
     let ev = terminal.expect("a terminal event");
+    assert_eq!(ev.kind, "goal.failed", "never a phantom completion: {ev:?}");
+    assert_eq!(
+        launched.lock().unwrap().len(),
+        1,
+        "the host was asked once; a second ask could have opened it twice"
+    );
+    let said = ev.payload["error"].as_str().unwrap_or_default();
+    assert!(
+        said.contains("It may already have run; I did not retry it."),
+        "{ev:?}"
+    );
+    assert_eq!(ev.payload["retry_withheld"], json!("dispatched"), "{ev:?}");
+    assert!(
+        ev.payload.get("recoverable").is_none(),
+        "not offered as retryable: {ev:?}"
+    );
+}
+
+/// What a stand-in search endpoint did: how many requests came in.
+type Hits = Arc<std::sync::atomic::AtomicUsize>;
+
+/// A stand-in search endpoint that answers its first `fail` requests with a 500 and every
+/// later one with the canned results page. The counter says how many requests arrived.
+fn flaky_search_endpoint(fail: usize) -> (String, Hits) {
+    use std::io::{Read, Write};
+    use std::sync::atomic::Ordering;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let addr = listener.local_addr().expect("address");
+    let hits: Hits = Arc::default();
+    let count = hits.clone();
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+        let mut idle = std::time::Instant::now();
+        while std::time::Instant::now() < deadline
+            && idle.elapsed() < std::time::Duration::from_secs(3)
+        {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            };
+            idle = std::time::Instant::now();
+            let mut buf = [0u8; 2048];
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.read(&mut buf);
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            let resp = if n < fail {
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string()
+            } else {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    MOCK_SEARCH_BODY.len(),
+                    MOCK_SEARCH_BODY
+                )
+            };
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    (format!("http://{addr}/"), hits)
+}
+
+/// Asks "search the web" of a runner whose search endpoint is `endpoint` and returns the
+/// goal's terminal event.
+async fn web_goal_ends(endpoint: String) -> Event {
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let runner = GoalRunner::with_web_endpoint(bus.clone(), endpoint);
+    runner.start();
+    bus.publish(Event::new(
+        "plan.goal",
+        "mobile",
+        json!({ "goal": "Search the web for the latest Rust async docs" }),
+    ))
+    .await
+    .expect("publish");
+    for _ in 0..60 {
+        let Ok(ev) = tokio::time::timeout(SLOW_RUNNER_WAIT, rx.recv())
+            .await
+            .map(|r| r.expect("bus alive"))
+        else {
+            break;
+        };
+        if matches!(ev.kind.as_str(), "goal.completed" | "goal.failed") {
+            return ev;
+        }
+    }
+    panic!("no terminal event");
+}
+
+/// K7 (runner level): a web search only reads, so a failed one is still tried again, up to
+/// the bound: it recovers when the second try works. The first request the endpoint sees is
+/// the plan's evidence search (it is not retried); the goal's own search follows it, so the
+/// endpoint fails twice: the evidence request and the goal's first attempt.
+#[tokio::test]
+async fn a_read_only_web_search_that_fails_is_retried_and_recovers() {
+    let (endpoint, hits) = flaky_search_endpoint(2);
+    let ev = web_goal_ends(endpoint).await;
+    assert_eq!(ev.kind, "goal.completed", "{ev:?}");
+    assert_eq!(ev.payload["recovered"], json!(true), "{ev:?}");
+    assert_eq!(ev.payload["recovery_attempts"], json!(2), "{ev:?}");
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "the evidence search, then the goal's search twice"
+    );
+}
+
+/// S5-B with K7 (runner level): a read-only search that fails every time hits its hard
+/// ceiling (one attempt plus the bounded retries), and the runner publishes `goal.failed`
+/// carrying the recovery evidence: `recoverable: true`, the failed reason, the attempt
+/// count, and the last observed world state. No withheld retry: it only read.
+#[tokio::test]
+async fn a_read_only_web_search_exhausts_recovery_and_fails_recoverable() {
+    let (endpoint, hits) = flaky_search_endpoint(usize::MAX);
+    let ev = web_goal_ends(endpoint).await;
     assert_eq!(
         ev.kind, "goal.failed",
         "an exhausted recovery is a real failure, never a phantom completion: {ev:?}"
@@ -4321,18 +4331,13 @@ async fn windows_goal_exhausts_recovery_and_fails_recoverable() {
         json!(3),
         "one initial attempt plus the bounded retries: {ev:?}"
     );
-    assert!(
-        ev.payload["failed_reason"].is_string(),
-        "failed_reason explains the exhaustion: {ev:?}"
-    );
-    assert!(
-        ev.payload["last_observed_state"].is_object(),
-        "the last observed state is carried for a follow-up goal: {ev:?}"
-    );
+    assert!(ev.payload["failed_reason"].is_string(), "{ev:?}");
+    assert!(ev.payload["last_observed_state"].is_object(), "{ev:?}");
+    assert!(ev.payload.get("retry_withheld").is_none(), "{ev:?}");
     assert_eq!(
-        launched.lock().unwrap().len(),
-        3,
-        "every bounded attempt reached the host — no infinite retry machine"
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        4,
+        "the evidence search, then every bounded attempt of the goal's own: no infinite retry machine"
     );
 }
 
@@ -7518,7 +7523,7 @@ async fn a_waiting_ask_cancelled_by_id_never_starts_and_the_rest_run_in_order() 
     };
     assert!(
         seen.iter().all(|(id, _)| id != "r2"),
-        "the cancelled ask never started or ended again: {seen:?}"
+        "the cancelled ask never started or ended again"
     );
     // One at a time, in the order they were admitted: the third starts only after the
     // first has ended.
@@ -8431,4 +8436,193 @@ async fn private_turned_on_after_the_request_started_refuses_a_tool() {
         Some("Stopped before acting: private mode was turned on.")
     );
     assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// K7: the class each registered tool declares for each capability it serves (the table in
+/// the roadmap, section 7). `read_only` failures are tried again, `pre_dispatch` ones too;
+/// everything else is never retried. A tool added without an entry here (or without a
+/// declared class) fails the test below, which is how "untagged = uncertain" stays honest:
+/// a tool nobody classified can never be retried, and cannot be registered unnoticed.
+///
+/// `music` is registered only on a real run (a model and riff's socket), and `desktop` or
+/// `windows` (one instead of the other) only where there is a desktop session to drive, and
+/// `system` only on Linux: the classes of the ones a test machine lacks are checked beside
+/// their own tests.
+const TOOL_CLASSES: &[(&str, &str, DispatchClass)] = &[
+    ("memory", "search_memory", DispatchClass::ReadOnly),
+    ("memory", "memory.recall", DispatchClass::ReadOnly),
+    ("memory", "memory.remember", DispatchClass::Dispatched),
+    ("filesystem", "list_directory", DispatchClass::ReadOnly),
+    ("filesystem", "read_file", DispatchClass::ReadOnly),
+    ("filesystem", "write_file", DispatchClass::Dispatched),
+    ("filesystem", "filesystem.tree", DispatchClass::ReadOnly),
+    ("filesystem", "filesystem.search", DispatchClass::ReadOnly),
+    ("web", "search_web", DispatchClass::ReadOnly),
+    ("web", "web.search", DispatchClass::ReadOnly),
+    ("evidence:web", "web.search", DispatchClass::ReadOnly),
+    ("evidence:web", "web.fetch", DispatchClass::ReadOnly),
+    ("docs", "docs.search", DispatchClass::ReadOnly),
+    ("evidence:git", "git.status", DispatchClass::ReadOnly),
+    ("evidence:git", "git.diff", DispatchClass::ReadOnly),
+    (
+        "evidence:filesystem",
+        "filesystem.list_directory",
+        DispatchClass::ReadOnly,
+    ),
+    (
+        "evidence:filesystem",
+        "filesystem.read_file",
+        DispatchClass::ReadOnly,
+    ),
+    (
+        "evidence:filesystem",
+        "filesystem.tree",
+        DispatchClass::ReadOnly,
+    ),
+    (
+        "evidence:filesystem",
+        "filesystem.search",
+        DispatchClass::ReadOnly,
+    ),
+    ("evidence:docs", "docs.search", DispatchClass::ReadOnly),
+    ("evidence:docs", "docs.read", DispatchClass::ReadOnly),
+    ("evidence:docs", "docs.parse", DispatchClass::ReadOnly),
+    (
+        "evidence:codeintel",
+        "codeintel.understand",
+        DispatchClass::ReadOnly,
+    ),
+    (
+        "evidence:webagent",
+        "webagent.ask",
+        DispatchClass::Dispatched,
+    ),
+    (
+        "evidence:webagent",
+        "webagent.read",
+        DispatchClass::ReadOnly,
+    ),
+    ("desktop", "desktop.control", DispatchClass::Dispatched),
+    ("desktop", "windows.open", DispatchClass::Dispatched),
+    ("terminal", "execute_command", DispatchClass::Dispatched),
+    ("terminal", "delete_file", DispatchClass::Dispatched),
+    ("windows", "windows.open", DispatchClass::Dispatched),
+    ("browser", "web.open", DispatchClass::Dispatched),
+    ("system", "system.packages", DispatchClass::Dispatched),
+    ("agents", "agents.run", DispatchClass::Dispatched),
+    ("diagnose", "system.diagnose", DispatchClass::ReadOnly),
+    ("standing", "standing.tasks", DispatchClass::Dispatched),
+];
+
+/// A runner with every tool that can register on a test machine.
+fn runner_with_every_tool(dir: &std::path::Path) -> GoalRunner {
+    use friday_windows::ipc::MockTransport;
+    use friday_windows::protocol::BridgeResponse;
+    let mut fabric = InferenceFabric::new();
+    fabric.egress_log_path = dir.join("egress.jsonl");
+    let adapter = WindowsAdapter::new(Arc::new(MockTransport::new(Arc::new(
+        |_: friday_windows::protocol::BridgeFrame| BridgeResponse::ok(json!({})),
+    ))));
+    let fabric = Arc::new(fabric);
+    GoalRunner::with_investigation_engine(
+        EventBus::new(),
+        GoalRunner::model_investigation(&fabric),
+        Some(fabric),
+        None,
+        Some(MemoryJournal::open(dir.join("episodes.jsonl")).unwrap()),
+        Some(adapter),
+        Some(BrowserAdapter::new()),
+        None,
+    )
+}
+
+#[tokio::test]
+async fn every_registered_tool_declares_a_dispatch_class() {
+    let dir = std::env::temp_dir().join(format!("friday-k7-classes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let runner = runner_with_every_tool(&dir);
+    let executive = runner.executive.lock().await;
+    let mut seen = Vec::new();
+    for tool in executive.tools() {
+        for cap in tool.capabilities() {
+            let label = cap.to_string();
+            // An evidence action names its channel's verb in the instruction.
+            let action = Action::single(format!("gather evidence: x ({label})"), cap, "g1");
+            let declared = tool.dispatch_class(&action);
+            let expected = TOOL_CLASSES
+                .iter()
+                .find(|(n, c, _)| *n == tool.name() && *c == label)
+                .map(|(_, _, class)| *class);
+            assert!(
+                declared.is_some(),
+                "tool {} ({label}) declares no dispatch class: its failures would read as \
+                 uncertain and never be retried; give it one",
+                tool.name()
+            );
+            assert_eq!(
+                declared,
+                expected,
+                "tool {} ({label}): declared class {declared:?}, table {expected:?}; add or fix \
+                 its row in TOOL_CLASSES",
+                tool.name()
+            );
+            seen.push((tool.name().to_string(), label));
+        }
+    }
+    // Neither side rots: a row nobody registers is a tool that went away.
+    let machine_dependent = ["desktop", "windows", "music", "system"];
+    for (name, label, _) in TOOL_CLASSES {
+        if machine_dependent.contains(name) {
+            continue;
+        }
+        assert!(
+            seen.iter().any(|(n, l)| n == name && l == label),
+            "TOOL_CLASSES lists {name} ({label}) but no such tool is registered"
+        );
+    }
+    drop(executive);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The hard stops that refuse before anything is sent say `pre_dispatch` themselves: a
+/// refused terminal command is one a second try may meet again, but it ran nothing.
+#[tokio::test]
+async fn a_terminal_command_refused_before_the_shell_runs_nothing_and_says_so() {
+    let gate = Arc::new(Mutex::new(ConfirmationGate::default()));
+    let tool = TerminalCommandTool {
+        adapter: TerminalAdapter::new(),
+        gate,
+        private: Arc::default(),
+        stop: None,
+    };
+    // Not confirmed: the gate asks, and nothing runs.
+    let action = Action::single(
+        "run touch /tmp/friday-k7-never",
+        Capability::ExecuteCommand,
+        "g1",
+    );
+    let r = tool
+        .execute(&action, &ExecutionContext::for_goal("g1"))
+        .await;
+    assert!(!r.success);
+    assert_eq!(r.dispatch(), Some(DispatchClass::PreDispatch), "{r:?}");
+}
+
+/// K7: the filesystem tool counts a verb it does not know as writing.
+#[test]
+fn an_unknown_filesystem_capability_is_dispatched() {
+    let tool = FilesystemCapabilityTool {
+        adapter: FilesystemAdapter::new(),
+        gate: Arc::new(Mutex::new(ConfirmationGate::default())),
+    };
+    for cap in [
+        Capability::DeleteFile,
+        Capability::Custom("filesystem.shred".into()),
+    ] {
+        let action = Action::single("x", cap, "g1");
+        assert_eq!(
+            tool.dispatch_class(&action),
+            Some(DispatchClass::Dispatched)
+        );
+    }
 }

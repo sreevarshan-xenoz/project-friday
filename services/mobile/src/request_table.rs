@@ -279,6 +279,14 @@ impl RequestTable {
         }
     }
 
+    /// How many calls were let through for `id` by the final dispatch check (K6).
+    pub fn dispatch_marks(&self, id: &str) -> u32 {
+        self.entries
+            .iter()
+            .find(|e| e.id == id)
+            .map_or(0, |e| e.dispatched)
+    }
+
     /// Whether an action was handed to the world under `id`'s final dispatch check.
     pub fn dispatched(&self, id: &str) -> bool {
         self.entries.iter().any(|e| e.id == id && e.dispatched > 0)

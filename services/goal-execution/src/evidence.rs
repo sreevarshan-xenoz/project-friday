@@ -40,7 +40,7 @@ use friday_actions::{ActionAdapter, ActionRequest};
 use serde::{Deserialize, Serialize};
 
 use crate::common::{Action, Capability, ExecutionContext};
-use crate::verification::{ExecutionState, Tool, ToolRegistry, ToolResult};
+use crate::verification::{DispatchClass, ExecutionState, Tool, ToolRegistry, ToolResult};
 
 /// Whether an action `(tool, verb)` is on the read-only evidence allowlist.
 ///
@@ -159,6 +159,21 @@ impl Tool for AdapterTool {
 
     fn capabilities(&self) -> Vec<Capability> {
         self.capabilities.clone()
+    }
+
+    /// An evidence verb only reads, except asking a web assistant, which types into a
+    /// site; anything this tool refuses ran nothing.
+    fn dispatch_class(&self, action: &Action) -> Option<DispatchClass> {
+        Some(match parse_evidence_id(&action.instruction) {
+            Some((tool, verb)) if is_allowed_evidence_verb(&tool, &verb) => {
+                if (tool.as_str(), verb.as_str()) == ("webagent", "ask") {
+                    DispatchClass::Dispatched
+                } else {
+                    DispatchClass::ReadOnly
+                }
+            }
+            _ => DispatchClass::PreDispatch,
+        })
     }
 
     async fn execute(&self, action: &Action, context: &ExecutionContext) -> ToolResult {

@@ -371,6 +371,9 @@ impl Tool for SharedTool {
     fn capabilities(&self) -> Vec<Capability> {
         self.0.capabilities()
     }
+    fn dispatch_class(&self, action: &Action) -> Option<friday_goal_execution::DispatchClass> {
+        self.0.dispatch_class(action)
+    }
     async fn execute(&self, action: &Action, ctx: &ExecutionContext) -> ToolResult {
         self.0.execute(action, ctx).await
     }
@@ -388,6 +391,12 @@ impl Tool for MusicTool {
 
     fn capabilities(&self) -> Vec<Capability> {
         vec![Capability::Custom(CAPABILITY.into())]
+    }
+
+    /// riff was asked: `dispatched`. Where it was never asked (riff not running, nothing
+    /// understood) the result says `pre_dispatch` itself. Every failure here is also final.
+    fn dispatch_class(&self, _action: &Action) -> Option<friday_goal_execution::DispatchClass> {
+        Some(friday_goal_execution::DispatchClass::Dispatched)
     }
 
     async fn execute(&self, action: &Action, ctx: &ExecutionContext) -> ToolResult {
@@ -440,7 +449,9 @@ impl Tool for MusicTool {
                     // alone, so it says so, once.
                     let off = matches!(other, Outcome::Off);
                     if !off && !cmd.another_player_can() {
-                        return self.final_error(other.text());
+                        return self
+                            .final_error(other.text())
+                            .with_dispatch(friday_goal_execution::DispatchClass::PreDispatch);
                     }
                     said_why = Some(other.text());
                 }
@@ -448,9 +459,11 @@ impl Tool for MusicTool {
         }
         match &self.fallback {
             Some(tool) => tool.execute(action, ctx).await,
-            None => self.final_error(said_why.unwrap_or_else(|| {
-                "I couldn't tell what to do with the music. Try \"pause\", \"next\" or \"play something calm\".".into()
-            })),
+            None => self
+                .final_error(said_why.unwrap_or_else(|| {
+                    "I couldn't tell what to do with the music. Try \"pause\", \"next\" or \"play something calm\".".into()
+                }))
+                .with_dispatch(friday_goal_execution::DispatchClass::PreDispatch),
         }
     }
 }
@@ -973,6 +986,11 @@ mod tests {
             None,
         );
         let (a, c) = goal("pause the music");
+        // K7: riff is asked, so a failure of this tool is `dispatched` unless it says otherwise.
+        assert_eq!(
+            tool.dispatch_class(&a),
+            Some(friday_goal_execution::DispatchClass::Dispatched)
+        );
         let r = tool.execute(&a, &c).await;
         assert!(r.success && r.output == "Paused.", "{r:?}");
         assert_eq!(cmds(&seen), ["pause"]);
@@ -997,6 +1015,11 @@ mod tests {
         let (a, c) = goal("play something calm");
         let r = gone.execute(&a, &c).await;
         assert!(!r.success);
+        // Nothing was sent to riff: the refusal says so (it is also final).
+        assert_eq!(
+            r.dispatch(),
+            Some(friday_goal_execution::DispatchClass::PreDispatch)
+        );
         assert!(r.error.unwrap().starts_with("riff isn't running"));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         // A pause falls back to the other player instead.

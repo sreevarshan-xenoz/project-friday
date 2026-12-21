@@ -113,7 +113,8 @@ impl TerminalSession {
         // Never, whatever was confirmed or set: wipes, deleting the home
         // folder, sending keys away (`crate::blocklist`).
         if let Some(why) = crate::blocklist::never_run(command) {
-            return ActionResult::error(format!("FRIDAY never runs this ({why}): {command}"));
+            return ActionResult::error(format!("FRIDAY never runs this ({why}): {command}"))
+                .with_metadata("dispatch", json!("pre_dispatch"));
         }
         let sentinel = format!("__friday_done_{}__", Uuid::new_v4().simple());
         let run_future = async {
@@ -123,7 +124,9 @@ impl TerminalSession {
                     Some(s) => s,
                     None => {
                         self.kill();
-                        return ActionResult::error("terminal session closed");
+                        // Nothing was written to the shell.
+                        return ActionResult::error("terminal session closed")
+                            .with_metadata("dispatch", json!("pre_dispatch"));
                     }
                 };
                 let script = if cfg!(windows) {
@@ -133,11 +136,14 @@ impl TerminalSession {
                 };
                 if let Err(e) = stdin.write_all(script.as_bytes()).await {
                     self.kill();
-                    return ActionResult::error(format!("stdin write failed: {e}"));
+                    // Part of the command may have reached the shell.
+                    return ActionResult::error(format!("stdin write failed: {e}"))
+                        .with_metadata("dispatch", json!("dispatched"));
                 }
                 if let Err(e) = stdin.flush().await {
                     self.kill();
-                    return ActionResult::error(format!("stdin flush failed: {e}"));
+                    return ActionResult::error(format!("stdin flush failed: {e}"))
+                        .with_metadata("dispatch", json!("dispatched"));
                 }
             }
 
@@ -154,7 +160,8 @@ impl TerminalSession {
             }
             if !seen_sentinel {
                 self.kill();
-                return ActionResult::error("terminal session closed");
+                return ActionResult::error("terminal session closed")
+                    .with_metadata("dispatch", json!("dispatched"));
             }
             ActionResult::success(json!({ "stdout": out }))
         };
@@ -180,7 +187,8 @@ impl TerminalSession {
                         timeout.as_secs_f64()
                     )
                 };
-                ActionResult::error(error_msg)
+                // The command was written and may have done part or all of its work.
+                ActionResult::error(error_msg).with_metadata("dispatch", json!("uncertain"))
             }
         }
     }
@@ -257,7 +265,9 @@ impl ActionAdapter for TerminalAdapter {
     async fn execute(&self, req: ActionRequest) -> ActionResult {
         let command = match req.param_str("command") {
             Ok(c) => c,
-            Err(e) => return ActionResult::error(e),
+            Err(e) => {
+                return ActionResult::error(e).with_metadata("dispatch", json!("pre_dispatch"))
+            }
         };
         let timeout = {
             let requested = req
@@ -276,7 +286,10 @@ impl ActionAdapter for TerminalAdapter {
         if guard.as_ref().map(|s| s.is_closed()).unwrap_or(true) {
             let session = match TerminalSession::spawn() {
                 Ok(s) => s,
-                Err(e) => return ActionResult::error(format!("could not start shell: {e}")),
+                Err(e) => {
+                    return ActionResult::error(format!("could not start shell: {e}"))
+                        .with_metadata("dispatch", json!("pre_dispatch"))
+                }
             };
             *guard = Some(session);
         }
@@ -319,6 +332,8 @@ mod tests {
             .await;
         assert!(!res.success);
         assert!(res.error.unwrap_or_default().contains("never runs"));
+        // K7: refused before anything was written, so a second try is safe.
+        assert_eq!(res.metadata["dispatch"], "pre_dispatch");
     }
 
     /// K5 (V14): a command whose caller stops waiting is killed, and the next command's
@@ -376,6 +391,8 @@ mod tests {
         let elapsed = start.elapsed();
 
         assert!(!res.success, "expected command to time out and fail");
+        // K7: a timeout never proves that nothing happened.
+        assert_eq!(res.metadata["dispatch"], "uncertain");
         let err = res.error.expect("should have error message");
         assert!(
             err.contains("the command did not finish in 1 s and was stopped"),
