@@ -84,6 +84,7 @@ pub mod hard_switches;
 #[cfg(test)]
 mod hardstop_matrix;
 pub mod hear;
+pub mod hold;
 pub mod identity;
 pub mod import;
 pub mod interrupt_budget;

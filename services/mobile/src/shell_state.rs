@@ -89,6 +89,14 @@ pub struct GoalState {
     /// riff, an exact-label click): the answer log marks it as kept here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<bool>,
+    /// What became of the work of a cancelled goal (K5): `prevented`, `dispatched`,
+    /// `terminating` (an action is still running), or `unknown`. Never "undone".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel: Option<String>,
+    /// Milliseconds from the cancel to the return of the action that outlived the
+    /// goal (the desktop is free again); absent while it runs, and when none did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released_ms: Option<u64>,
 }
 
 impl GoalState {
@@ -115,6 +123,8 @@ impl GoalState {
             sent: None,
             evidence: None,
             local: None,
+            cancel: None,
+            released_ms: None,
         }
     }
 }
@@ -425,6 +435,21 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
             // The goal this event is about: `current`, or one still running
             // behind it.
             let id = ev.payload.get("id").and_then(|v| v.as_str());
+            // The late word that an action which outlived a cancelled goal has returned
+            // (K5): it only completes `last_goal`, it ends nothing.
+            if ev.payload.get("late").and_then(|v| v.as_bool()) == Some(true) {
+                if let (Some(last), Some(ms)) = (
+                    state
+                        .last_goal
+                        .as_mut()
+                        .filter(|l| Some(l.id.as_str()) == id),
+                    ev.payload.get("released_ms").and_then(|v| v.as_u64()),
+                ) {
+                    last.released_ms = Some(ms);
+                    last.cancel = Some("dispatched".to_string());
+                }
+                return state;
+            }
             // One that never started (cancelled while it waited, or turned away):
             // it leaves the queue and is the last goal, and the goal running is
             // not touched.
@@ -522,6 +547,9 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
                 if ev.payload.get("local").and_then(|v| v.as_bool()) == Some(true) {
                     cur.local = Some(true);
                 }
+                if let Some(c) = ev.payload.get("cancel").and_then(|v| v.as_str()) {
+                    cur.cancel = Some(c.to_string());
+                }
             }
             if matches!(kind, "goal.completed" | "goal.failed" | "goal.cancelled") {
                 state.last_goal = state.current.take();
@@ -563,6 +591,11 @@ fn never_started_goal(ev: &Event, id: &str, kind: &str) -> GoalState {
             .payload
             .get("error")
             .or_else(|| ev.payload.get("reason"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        cancel: ev
+            .payload
+            .get("cancel")
             .and_then(|v| v.as_str())
             .map(str::to_string),
         ..GoalState::fresh(id.to_string(), goal, outcome)
@@ -1601,6 +1634,48 @@ mod tests {
         assert_eq!(last.outcome.as_deref(), Some("cancelled"));
         assert_eq!(last.started_ms, None, "it never started");
         assert_eq!(last.error.as_deref(), Some("cancelled_by_human"));
+    }
+
+    /// K5: a cancelled goal's `last_goal` carries what became of its work, and the late word
+    /// that an action which outlived it has returned adds how long that took, to that goal
+    /// only; a late word for another id changes nothing, and neither ends a goal.
+    #[test]
+    fn a_cancelled_goal_records_its_state_and_the_late_release_completes_it() {
+        let mut st = apply_event(state(), &plan("r1", "running", "first"));
+        st = apply_event(st, &started("r1", "first"));
+        st = apply_event(
+            st,
+            &Event::new(
+                "goal.cancelled",
+                "planner",
+                serde_json::json!({ "id": "r1", "goal": "first", "reason": "cancelled_by_human",
+                    "cancel": "terminating", "terminating": true, "dispatched": true }),
+            ),
+        );
+        let last = st.last_goal.as_ref().unwrap();
+        assert_eq!(last.cancel.as_deref(), Some("terminating"));
+        assert_eq!(last.released_ms, None, "still running");
+        st = apply_event(st, &started("r2", "second"));
+        let late = |id: &str| {
+            Event::new(
+                "goal.cancelled",
+                "planner",
+                serde_json::json!({ "id": id, "late": true, "cancel": "dispatched",
+                    "released_ms": 1234 }),
+            )
+        };
+        st = apply_event(st, &late("someone-else"));
+        assert_eq!(st.last_goal.as_ref().unwrap().released_ms, None);
+        st = apply_event(st, &late("r1"));
+        let last = st.last_goal.as_ref().unwrap();
+        assert_eq!(last.id, "r1");
+        assert_eq!(last.released_ms, Some(1234));
+        assert_eq!(last.cancel.as_deref(), Some("dispatched"));
+        let cur = st.current.as_ref().unwrap();
+        assert_eq!((cur.id.as_str(), cur.active), ("r2", true), "r2 untouched");
+        let doc = st.to_json(1, "t".into());
+        assert_eq!(doc["last_goal"]["cancel"], "dispatched");
+        assert_eq!(doc["last_goal"]["released_ms"], 1234);
     }
 
     /// The gateway publishes `plan.goal` after the ask is admitted; if the runner's start

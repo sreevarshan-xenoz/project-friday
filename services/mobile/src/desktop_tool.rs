@@ -207,6 +207,13 @@ pub struct DesktopControlTool {
     /// Set when the person pauses the goal (`task.pause`, or the tray after a
     /// touch): read between steps while `pause-on-touch` is on.
     pause: Option<Arc<AtomicBool>>,
+    /// Rung after `abort` is set (K5), so a cancel ends what the loop awaits at once.
+    wake: Arc<tokio::sync::Notify>,
+    /// An adapter call that is still running after its request ended, and what was
+    /// handed over: the next dispatch waits for it (K5).
+    hold: Arc<crate::hold::Hold>,
+    /// How long a dispatch waits for that call to return.
+    release_wait: std::time::Duration,
     #[cfg(test)]
     features_dir: Option<PathBuf>,
     /// The folders `find` reads `.desktop` files from, instead of the real ones.
@@ -414,6 +421,9 @@ impl DesktopControlTool {
             ask_all: std::env::var("FRIDAY_AUTONOMY").is_ok_and(|v| v.trim() == "ask-all"),
             guard: None,
             pause: None,
+            wake: Arc::new(tokio::sync::Notify::new()),
+            hold: Arc::new(crate::hold::Hold::default()),
+            release_wait: crate::hold::RELEASE_WAIT,
             #[cfg(test)]
             features_dir: None,
             #[cfg(test)]
@@ -423,6 +433,24 @@ impl DesktopControlTool {
 
     pub(crate) fn with_pause(mut self, pause: Arc<AtomicBool>) -> Self {
         self.pause = Some(pause);
+        self
+    }
+
+    /// The runner's wake (rung when it sets the abort flag) and hold (read by its
+    /// control lane for the state of a cancel).
+    pub(crate) fn with_control(
+        mut self,
+        wake: Arc<tokio::sync::Notify>,
+        hold: Arc<crate::hold::Hold>,
+    ) -> Self {
+        self.wake = wake;
+        self.hold = hold;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_release_wait(mut self, bound: std::time::Duration) -> Self {
+        self.release_wait = bound;
         self
     }
 
@@ -596,9 +624,7 @@ impl DesktopControlTool {
 
     /// Resolves when the goal is cancelled.
     async fn cancelled(&self) {
-        while !self.abort.load(Ordering::SeqCst) {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
+        friday_goal_execution::wait_until_set(&self.abort, &self.wake).await;
     }
 
     /// One line in `actions.jsonl` for a step the stale-plan guard stopped:
@@ -613,6 +639,23 @@ impl DesktopControlTool {
                 "tool": "desktop",
                 "action": verb,
                 "why": change.kind(),
+                "ok": false,
+            }),
+        );
+    }
+
+    /// One line in `actions.jsonl` for a step refused because the previous request's
+    /// action has not returned: nothing was sent by this one.
+    fn record_not_started(&self, verb: &str) {
+        let Some(dir) = &self.audit_dir else { return };
+        append_audit(
+            dir,
+            &json!({
+                "ts": chrono::Utc::now().to_rfc3339(),
+                "verb": "not_started",
+                "tool": "desktop",
+                "action": verb,
+                "why": "the last action had not returned",
                 "ok": false,
             }),
         );
@@ -955,6 +998,16 @@ fn took_over_message(steps: &[String]) -> String {
     }
 }
 
+fn still_running_message(verb: &str, steps: &[String]) -> String {
+    let said =
+        format!("Stopped. {verb} had already been sent and is still finishing; it is not undone.");
+    if steps.is_empty() {
+        said
+    } else {
+        format!("{said}\nSteps taken:\n{}", steps.join("\n"))
+    }
+}
+
 fn stopped_message(steps: &[String]) -> String {
     if steps.is_empty() {
         "Stopped. Nothing was changed.".to_string()
@@ -963,7 +1016,55 @@ fn stopped_message(steps: &[String]) -> String {
     }
 }
 
+/// What `run_verb` says when a cancel ended the request while an adapter call was still
+/// running: the call goes on (it cannot be stopped from here) and holds the desktop
+/// until it returns.
+const STILL_RUNNING: &str = "the action was already sent and is still running";
+
 impl DesktopControlTool {
+    /// Hands one action to the adapter as its own task, so dropping this future (a
+    /// cancel) does not drop the call, and holds the desktop until it returns. Waits
+    /// first for a previous request's call to return, and refuses when it does not
+    /// (`NOT_FINISHED`, nothing sent). `None`: a cancel ended the wait for the result.
+    async fn dispatch<F>(&self, work: F) -> Option<friday_actions::ActionResult>
+    where
+        F: std::future::Future<Output = friday_actions::ActionResult> + Send + 'static,
+    {
+        if self.hold.busy() && !self.hold.released_within(self.release_wait).await {
+            tracing::warn!("the last desktop action has not returned: not acting");
+            return Some(friday_actions::ActionResult::error(
+                crate::hold::NOT_FINISHED,
+            ));
+        }
+        // Registered before the call is sent, so a cancel that lands while it runs is
+        // never missed. One that landed before is the final dispatch check's to catch.
+        let mut rung = Box::pin(self.wake.notified());
+        rung.as_mut().enable();
+        let busy = self.hold.begin();
+        let mut task = tokio::spawn(async move {
+            let res = work.await;
+            drop(busy);
+            res
+        });
+        loop {
+            tokio::select! {
+                res = &mut task => {
+                    return Some(res.unwrap_or_else(|e| {
+                        friday_actions::ActionResult::error(format!("the desktop action failed: {e}"))
+                    }));
+                }
+                _ = rung.as_mut() => {
+                    if self.abort.load(Ordering::SeqCst) {
+                        return None;
+                    }
+                    // A pause, not a cancel: keep waiting for the call.
+                    rung.set(self.wake.notified());
+                    rung.as_mut().enable();
+                }
+            }
+        }
+    }
+
     async fn run_verb(&self, verb: &str, params: Value) -> (bool, String) {
         if let Some(reason) = self.input_hold_reason(verb) {
             return (false, reason.to_string());
@@ -1003,15 +1104,30 @@ impl DesktopControlTool {
         }
         let mut res = if let Some(ui_verb) = verb.strip_prefix("ui_") {
             match &self.ui {
-                Some(ui) if is_ui_verb(ui_verb) => ui.run(ui_verb, params).await,
+                Some(ui) if is_ui_verb(ui_verb) => {
+                    let (ui, ui_verb) = (ui.clone(), ui_verb.to_string());
+                    match self
+                        .dispatch(async move { ui.run(&ui_verb, params).await })
+                        .await
+                    {
+                        Some(res) => res,
+                        None => return (false, STILL_RUNNING.to_string()),
+                    }
+                }
                 _ => friday_actions::ActionResult::error(format!(
                     "the desktop adapter has no \"{verb}\""
                 )),
             }
         } else {
-            self.adapter
-                .execute(ActionRequest::new("desktop", verb, params))
+            let adapter = self.adapter.clone();
+            let request = ActionRequest::new("desktop", verb, params);
+            match self
+                .dispatch(async move { adapter.execute(request).await })
                 .await
+            {
+                Some(res) => res,
+                None => return (false, STILL_RUNNING.to_string()),
+            }
         };
         if private && verb.starts_with("ui_") {
             hide_window_names(&mut res.output);
@@ -1565,6 +1681,18 @@ impl Tool for DesktopControlTool {
                 }
             }
             let (ok, out) = self.run_verb(verb, params.clone()).await;
+            if !ok && out == STILL_RUNNING {
+                // The cancel landed while the action ran: it was sent, so it is said
+                // as sent, and not undone.
+                self.record(verb, &params, false, &goal);
+                return ToolResult::error(still_running_message(verb, &steps));
+            }
+            if !ok && out == crate::hold::NOT_FINISHED {
+                // The last request's action has not returned: nothing was sent, and
+                // a second try would meet the same wall, so the goal ends here.
+                self.record_not_started(verb);
+                return self.halt(out);
+            }
             self.record(verb, &params, ok, &goal);
             if ok && verb == "move_window" {
                 if let (Some(dir), Some(undo)) = (&self.audit_dir, window_undo(&out)) {
@@ -2445,12 +2573,13 @@ mod tests {
         }
     }
 
-    /// Never answers.
-    struct Silent;
+    /// Never answers; says when it was asked.
+    struct Silent(Arc<tokio::sync::Notify>);
 
     #[async_trait]
     impl LlmStrategyClient for Silent {
         async fn complete(&self, _prompt: &str) -> Result<String, String> {
+            self.0.notify_one();
             std::future::pending().await
         }
     }
@@ -2518,26 +2647,159 @@ mod tests {
     #[tokio::test]
     async fn a_stop_while_the_model_is_thinking_does_not_wait_for_it() {
         let abort = Arc::new(AtomicBool::new(false));
+        let asked = Arc::new(tokio::sync::Notify::new());
         let t = DesktopControlTool::new(
-            Arc::new(Silent),
+            Arc::new(Silent(asked.clone())),
             DesktopAdapter::with_exec(Arc::new(Stub::default())),
             Arc::default(),
             abort.clone(),
             None,
             None,
         );
-        let flag = abort.clone();
+        // What the control lane does once the model has been asked: flag, then wake.
+        let wake = t.wake.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            flag.store(true, Ordering::SeqCst);
+            asked.notified().await;
+            abort.store(true, Ordering::SeqCst);
+            wake.notify_waiters();
         });
-        let started = std::time::Instant::now();
-        let r = run(&t, "pause the music").await;
+        let r = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            run(&t, "pause the music"),
+        )
+        .await
+        .expect("the stop ends the wait for the model");
         assert_eq!(r.error.unwrap(), "Stopped. Nothing was changed.");
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
-            "waited for the model"
+    }
+
+    /// An adapter whose call hangs until the test lets it return (a stand-in for a
+    /// `hyprctl` that does not come back, or a host that has not answered yet).
+    struct HungAdapter {
+        began: Arc<tokio::sync::Notify>,
+        calls: std::sync::atomic::AtomicUsize,
+        /// Permits let calls return; none until the test adds one.
+        returns: Arc<tokio::sync::Semaphore>,
+    }
+
+    #[async_trait]
+    impl ActionAdapter for HungAdapter {
+        fn tool(&self) -> &str {
+            "desktop"
+        }
+
+        fn actions(&self) -> Vec<&str> {
+            vec!["media"]
+        }
+
+        async fn execute(&self, _req: ActionRequest) -> friday_actions::ActionResult {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.began.notify_one();
+            let _permit = self.returns.acquire().await.unwrap();
+            friday_actions::ActionResult::success(json!("ok"))
+        }
+    }
+
+    struct Hung {
+        tool: Arc<DesktopControlTool>,
+        adapter: Arc<HungAdapter>,
+        abort: Arc<AtomicBool>,
+    }
+
+    fn hung(replies: &[&str], release_wait: std::time::Duration) -> Hung {
+        let adapter = Arc::new(HungAdapter {
+            began: Arc::new(tokio::sync::Notify::new()),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            returns: Arc::new(tokio::sync::Semaphore::new(0)),
+        });
+        let abort = Arc::new(AtomicBool::new(false));
+        let tool = DesktopControlTool::with_adapter(
+            adapter.clone(),
+            Script::new(replies),
+            Arc::default(),
+            abort.clone(),
+            None,
+            None,
+        )
+        .with_release_wait(release_wait);
+        Hung {
+            tool: Arc::new(tool),
+            adapter,
+            abort,
+        }
+    }
+
+    const PAUSE: &str = r#"{"action":"media","params":{"command":"pause"}}"#;
+
+    /// K5: a cancel while the adapter call runs ends the request at once and says the
+    /// action was sent and is still running; the call goes on and holds the desktop. A
+    /// request that comes next waits for it to return and then acts (it is not refused
+    /// while the bound has not run out).
+    #[tokio::test]
+    async fn a_cancel_during_a_hung_adapter_call_ends_at_once_and_the_next_step_waits_for_it() {
+        let h = hung(
+            &[PAUSE, PAUSE, r#"{"done":"paused"}"#],
+            std::time::Duration::from_secs(30),
         );
+        let first = tokio::spawn({
+            let t = h.tool.clone();
+            async move { run(&t, "pause the music").await }
+        });
+        h.adapter.began.notified().await;
+        assert!(h.tool.hold.busy(), "the call is running");
+        // What the control lane does: flag, then wake.
+        h.abort.store(true, Ordering::SeqCst);
+        h.tool.wake.notify_waiters();
+        let r = tokio::time::timeout(std::time::Duration::from_secs(30), first)
+            .await
+            .expect("the cancel ends the request without waiting for the call")
+            .unwrap();
+        let said = r.error.expect("a stopped request is an error result");
+        assert!(
+            said.contains("already been sent") && said.contains("not undone"),
+            "{said}"
+        );
+        assert!(h.tool.hold.busy(), "the call still holds the desktop");
+
+        // The next request: its flag is clear; it waits for the release.
+        h.abort.store(false, Ordering::SeqCst);
+        let second = tokio::spawn({
+            let t = h.tool.clone();
+            async move { run(&t, "pause the music").await }
+        });
+        h.adapter.returns.add_permits(2); // the old call returns, then the new one may
+        let r2 = tokio::time::timeout(std::time::Duration::from_secs(30), second)
+            .await
+            .expect("the next request goes on once the desktop is released")
+            .unwrap();
+        assert!(r2.success, "{r2:?}");
+        assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 2);
+        assert!(!h.tool.hold.busy());
+    }
+
+    /// K5: a call that never returns: the next request is refused with the plain
+    /// sentence and sends nothing (paused time: the bound runs out by the clock jumping).
+    #[tokio::test(start_paused = true)]
+    async fn a_step_is_refused_while_the_last_action_has_not_returned() {
+        let h = hung(&[PAUSE, PAUSE], std::time::Duration::from_secs(5));
+        let first = tokio::spawn({
+            let t = h.tool.clone();
+            async move { run(&t, "pause the music").await }
+        });
+        h.adapter.began.notified().await;
+        h.abort.store(true, Ordering::SeqCst);
+        h.tool.wake.notify_waiters();
+        first.await.unwrap();
+
+        h.abort.store(false, Ordering::SeqCst);
+        let r = run(&h.tool, "pause the music").await;
+        assert!(!r.success);
+        assert_eq!(r.error.unwrap(), crate::hold::NOT_FINISHED);
+        assert_eq!(
+            h.adapter.calls.load(Ordering::SeqCst),
+            1,
+            "nothing was sent by the refused request"
+        );
+        assert!(h.tool.hold.busy());
     }
 
     #[tokio::test]
