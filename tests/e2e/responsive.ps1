@@ -318,7 +318,7 @@ function Up([string]$name, [string]$mode = '', [hashtable]$envs = @{}, [switch]$
     $sep = [IO.Path]::PathSeparator
     Set-Env 'PATH' ($binDir + $sep + $nobin + $sep + [Environment]::GetEnvironmentVariable('PATH'))
     if ($Agent) {
-        New-Item -ItemType Directory -Force (Join-Path $P 'agent'), (Join-Path $P 'work') | Out-Null
+        New-Item -ItemType Directory -Force (Join-Path $P 'agent'), (Join-Path $P 'home/work') | Out-Null
         Write-File (Join-Path $binDir 'opencode.py') $agentPy
         if ($onWin) {
             Write-File (Join-Path $binDir 'opencode.cmd') ("@echo off`r`n`"$py`" `"%~dp0opencode.py`" %*`r`n")
@@ -701,7 +701,8 @@ for line in sys.stdin:
 # active, a held goal's controls still answer.
 function S10 {
     if (-not (Up 's10' 'desk' @{ FAKE_MODEL_DELAY_step = '30' } -Agent)) { return }
-    $work = (PP 'work') -replace '\\', '/'
+    # Inside the profile's home folder: the supervisor refuses a folder under C:\Users that is not under home.
+    $work = (PP 'home/work') -replace '\\', '/'
     Admit "have opencode fix the tests in $work"
     if ($script:Adm -ne 'running') { Bad "the agent goal was $($script:Adm)"; return }
     $a = $script:Rid
