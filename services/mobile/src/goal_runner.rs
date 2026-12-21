@@ -3759,28 +3759,27 @@ impl Tool for DispatchChecked {
     }
 
     async fn execute(&self, action: &Action, ctx: &ExecutionContext) -> ToolResult {
+        let ticket = self.gate.ticket();
         if (self.consequential)(action) {
-            let ticket = self.gate.ticket();
             if let Err(refused) =
                 self.gate
                     .check_or_refuse(&ticket, self.inner.name(), "execute", self.desktop)
             {
                 return refused;
             }
-            // The tool's own gate may use up the yes this request carries; if the tool
-            // then refuses and says nothing was sent (a blocked folder, no helper), the
-            // yes was not spent and goes back.
-            let unused = self.gate.holds_unused_yes(&ticket);
-            let result = self.inner.execute(action, ctx).await;
-            if unused
-                && !result.success
-                && result.dispatch() == Some(friday_goal_execution::DispatchClass::PreDispatch)
-            {
-                self.gate.give_back_yes(&ticket);
-            }
-            return result;
         }
-        self.inner.execute(action, ctx).await
+        // The tool's own gate may use up the yes this request carries (a read of a
+        // sensitive file included); if the tool then refuses and says nothing was sent
+        // (a blocked folder, no helper), the yes was not spent and goes back.
+        let unused = self.gate.holds_unused_yes(&ticket);
+        let result = self.inner.execute(action, ctx).await;
+        if unused
+            && !result.success
+            && result.dispatch() == Some(friday_goal_execution::DispatchClass::PreDispatch)
+        {
+            self.gate.give_back_yes(&ticket);
+        }
+        result
     }
 }
 
@@ -4516,12 +4515,16 @@ impl GoalRunner {
         };
         let has_standing = match &fabric {
             Some(f) if crate::standing::enabled() => {
-                executive.register_tool(Box::new(
+                // Not consequential here (no final check), but wrapped so a refusal that
+                // sent nothing gives a yes back.
+                executive.register_tool(DispatchChecked::boxed_when(
                     crate::standing::StandingTool::new(
                         crate::model_jobs::for_job(f, "chores"),
                         crate::standing::store_path(),
                     )
                     .with_gate(confirmation_gate.clone()),
+                    &dispatch,
+                    |_| false,
                 ));
                 true
             }
@@ -5436,6 +5439,8 @@ impl GoalRunner {
                 let judged = crate::mcp_guard::judge_now(&exact);
                 let (preview, stop) = crate::mcp_guard::card(&judged, &exact, &pick.arguments);
                 let stop = stop.or_else(|| crate::stop_detail::for_tool_action("mcp", &exact));
+                let ticket = self.dispatch.ticket();
+                let yes_unused = self.dispatch.holds_unused_yes(&ticket);
                 let check = self
                     .confirmation_gate
                     .lock()
@@ -5443,14 +5448,11 @@ impl GoalRunner {
                     .check_or_record_with_stop("mcp", &exact, Some(preview), stop);
                 // The call is consequential (a granted write runs): it passes the final
                 // dispatch check like any tool, and counts as sent once it does (a read tool
-                // too: what a server does cannot be told from here).
+                // too: what a server does cannot be told from here). The gate above may have
+                // used the yes up; a refusal here sent nothing, so the yes goes back.
                 let gate = check.is_ok().then(|| {
-                    let ticket = self.dispatch.ticket();
                     self.dispatch
-                        .check(&ticket, true, false)
-                        .inspect_err(|&why| {
-                            self.dispatch.record_refused("mcp", "call", why);
-                        })
+                        .check_acting_after_gate(&ticket, yes_unused, "mcp", "call")
                 });
                 if let Some(Err(why)) = gate {
                     mcp_note = Some(why.sentence());

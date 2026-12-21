@@ -9376,3 +9376,23 @@ fn the_act_answer_is_refused_for_a_changed_plan_no_undo_and_unsure_cards() {
     assert!(!take(&mut g, Act));
     assert!(g.stale_note.as_deref().unwrap().contains("not sure"));
 }
+
+/// A tool that is not checked as a whole (a read, the standing-task tool) is wrapped too:
+/// when its own gate took the yes and it then refuses with `pre_dispatch`, the yes goes back.
+#[tokio::test]
+async fn a_refusal_behind_a_wrapper_that_does_not_check_also_gives_the_yes_back() {
+    let (action, ctx) = a_write();
+    let rig = yes_rig("system", "install x");
+    let tool = DispatchChecked::boxed_when(
+        YesTool {
+            gate: rig.gate.clone(),
+            tool: "system",
+            action: "install x",
+            then: || ToolResult::error("blocked").with_dispatch(DispatchClass::PreDispatch),
+        },
+        &rig.dispatch,
+        |_| false,
+    );
+    assert!(!tool.execute(&action, &ctx).await.success);
+    assert!(rig.approvals.holds_unused("a"), "given back");
+}

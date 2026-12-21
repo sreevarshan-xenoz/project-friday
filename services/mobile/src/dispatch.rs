@@ -309,6 +309,24 @@ impl DispatchGate {
         self.approvals.give_back(&ticket.id);
     }
 
+    /// The check for a call that acts, from code whose own gate already took the yes
+    /// (`yes_was_unused`: the request held one it had not used before that gate ran): a
+    /// refusal is logged, and the yes goes back, because nothing was sent.
+    pub fn check_acting_after_gate(
+        &self,
+        ticket: &Ticket,
+        yes_was_unused: bool,
+        tool: &str,
+        action: &str,
+    ) -> Result<(), Refused> {
+        self.check(ticket, true, false).inspect_err(|&why| {
+            self.record_refused(tool, action, why);
+            if yes_was_unused {
+                self.give_back_yes(ticket);
+            }
+        })
+    }
+
     /// [`Self::check`] for a tool as a whole (not marked; `desktop`: it drives the
     /// desktop): on a refusal it is written to the audit log
     /// and the error result carries the sentence, `final` so the Executive does not try
@@ -550,6 +568,40 @@ mod tests {
         assert!(rig.gate.holds_unused_yes(&t));
         rig.approvals.release("a");
         assert!(!spent(&rig, &card));
+    }
+
+    #[test]
+    fn a_refused_call_after_its_gate_took_the_yes_gives_it_back() {
+        for refuse in [
+            |rig: &Rig| cancel(rig, "a"),
+            |rig: &Rig| rig.pause.store(true, Ordering::SeqCst),
+        ] {
+            let rig = rig("a");
+            let card = claim(&rig, "a");
+            let t = rig.gate.ticket();
+            let unused = rig.gate.holds_unused_yes(&t);
+            assert!(unused);
+            // The tool's own gate takes the yes (as the MCP path's does)...
+            rig.approvals.use_up("a", "terminal").unwrap();
+            // ...then the final check refuses: nothing was sent, so the yes is not spent.
+            refuse(&rig);
+            assert!(rig
+                .gate
+                .check_acting_after_gate(&t, unused, "mcp", "call")
+                .is_err());
+            assert!(rig.gate.holds_unused_yes(&t), "given back");
+            rig.approvals.release("a");
+            assert!(!spent(&rig, &card));
+        }
+        // A yes the request did not hold before is not invented by a refusal.
+        let rig = rig("a");
+        let t = rig.gate.ticket();
+        cancel(&rig, "a");
+        assert!(rig
+            .gate
+            .check_acting_after_gate(&t, false, "mcp", "call")
+            .is_err());
+        assert!(!rig.gate.holds_unused_yes(&t));
     }
 
     #[test]
