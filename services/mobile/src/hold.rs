@@ -14,7 +14,7 @@
 //! whether anything had been dispatched (`dispatched`) or nothing had (`prevented`).
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::Notify;
@@ -32,6 +32,10 @@ pub struct Hold {
     /// Every action handed to an OS, app or shell in this run.
     dispatched: AtomicU64,
     released: Notify,
+    /// The request the runner is running now: a call that begins is that request's.
+    current: Mutex<String>,
+    /// The request whose call is running; cleared when it returns.
+    owner: Mutex<Option<String>>,
 }
 
 impl Hold {
@@ -39,8 +43,20 @@ impl Hold {
     /// until it drops (when the adapter returns, whoever stopped waiting for it).
     pub fn begin(self: &Arc<Self>) -> Busy {
         self.dispatched.fetch_add(1, Ordering::SeqCst);
+        *self.owner.lock().unwrap() = Some(self.current.lock().unwrap().clone());
         self.running.fetch_add(1, Ordering::SeqCst);
         Busy(self.clone())
+    }
+
+    /// The runner starts request `id`: calls that begin from now on are its.
+    pub fn set_current(&self, id: &str) {
+        *self.current.lock().unwrap() = id.to_string();
+    }
+
+    /// Whether a call that request `id` sent is still running (a call of another
+    /// request is not its business: its cancel says nothing about it).
+    pub fn busy_for(&self, id: &str) -> bool {
+        self.busy() && self.owner.lock().unwrap().as_deref() == Some(id)
     }
 
     /// An action handed over that cannot be waited on (a shell command, killed on a
@@ -84,7 +100,9 @@ pub struct Busy(Arc<Hold>);
 
 impl Drop for Busy {
     fn drop(&mut self) {
-        self.0.running.fetch_sub(1, Ordering::SeqCst);
+        if self.0.running.fetch_sub(1, Ordering::SeqCst) == 1 {
+            *self.0.owner.lock().unwrap() = None;
+        }
         self.0.released.notify_waiters();
     }
 }
@@ -112,6 +130,17 @@ mod tests {
         waiter.await.unwrap();
         assert!(!hold.busy());
         assert!(hold.released_within(Duration::from_secs(5)).await);
+    }
+
+    #[test]
+    fn a_running_call_belongs_to_the_request_that_sent_it() {
+        let hold = Arc::new(Hold::default());
+        hold.set_current("a");
+        let guard = hold.begin();
+        hold.set_current("b");
+        assert!(hold.busy() && hold.busy_for("a") && !hold.busy_for("b"));
+        drop(guard);
+        assert!(!hold.busy_for("a"));
     }
 
     #[test]

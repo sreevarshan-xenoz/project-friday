@@ -93,7 +93,7 @@ pub struct GoalState {
     /// `terminating` (an action is still running), or `unknown`. Never "undone".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel: Option<String>,
-    /// Milliseconds from the cancel to the return of the action that outlived the
+    /// Milliseconds from the goal's `goal.cancelled` to the return of the action that outlived the
     /// goal (the desktop is free again); absent while it runs, and when none did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released_ms: Option<u64>,

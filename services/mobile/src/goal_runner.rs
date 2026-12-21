@@ -3354,7 +3354,7 @@ impl ControlHandle {
                 tracing::info!(id, "human cancelled the running goal");
                 // An adapter call already sent and still running cannot be stopped from
                 // here: said as it is, and the desktop stays held until it returns.
-                if self.hold.busy() {
+                if self.hold.busy_for(id) {
                     reply["terminating"] = json!(true);
                     reply["dispatched"] = json!(true);
                     "terminating"
@@ -4166,8 +4166,14 @@ impl GoalRunner {
     /// to the OS or a shell), `unknown` (a tool the hold does not track had begun, so what
     /// it did cannot be told) or `prevented` (nothing had been sent). Also
     /// the two flags the event carries. Cancel is not undo: none of these says it was.
-    fn cancel_outcome(&self, mark: u64, untracked_ran: bool) -> (&'static str, bool, bool) {
-        let terminating = self.hold.busy();
+    fn cancel_outcome(
+        &self,
+        id: &str,
+        mark: u64,
+        untracked_ran: bool,
+    ) -> (&'static str, bool, bool) {
+        // Only a call this request sent: another request's hung call is not its news.
+        let terminating = self.hold.busy_for(id);
         let dispatched = self.hold.dispatches() > mark;
         let state = if terminating {
             "terminating"
@@ -4714,6 +4720,7 @@ impl GoalRunner {
         };
         let composed = compose_goal_with_context(&model_goal, &prior, &recalled, hide_titles);
         let goal_start = std::time::Instant::now();
+        self.hold.set_current(&id);
         let dispatch_mark = self.hold.dispatches();
         if !self.private_mode {
             crate::timings::record_stage(&id, "context", ctx_start.elapsed().as_millis() as u64);
@@ -5251,15 +5258,17 @@ impl GoalRunner {
             // already skipped remaining actions and recorded no episode.
             // A tool whose sends the hold counts (the desktop, the terminal) that sent
             // nothing is a cancel that prevented it; any other tool that ran is not tracked.
+            // (An evidence action of a multi-action plan is some other tool's too.)
             let untracked_ran = report
                 .phases_completed
                 .contains(&friday_goal_execution::ExecutivePhase::Execute)
-                && !matches!(
-                    report.result.as_ref().and_then(|r| r.tool.as_deref()),
-                    Some("desktop" | "terminal")
-                );
+                && (!report.evidence_trail.records.is_empty()
+                    || !matches!(
+                        report.result.as_ref().and_then(|r| r.tool.as_deref()),
+                        Some("desktop" | "terminal")
+                    ));
             let (cancel, terminating, dispatched) =
-                self.cancel_outcome(dispatch_mark, untracked_ran);
+                self.cancel_outcome(&id, dispatch_mark, untracked_ran);
             let mut payload = json!({
                 "goal": goal,
                 "id": id,

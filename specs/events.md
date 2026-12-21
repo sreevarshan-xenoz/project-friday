@@ -123,7 +123,7 @@ lag: a full command queue answers `busy`, see `mobile-console.md`.)
 
 `goal.cancelled` for a goal that ran carries `cancel`, what became of its work from what
 was observed: `terminating` (an action sent to the desktop adapter is still running and
-cannot be stopped from here; the event also has `"terminating": true`), `dispatched` (an
+cannot be stopped from here, and this goal sent it; the event also has `"terminating": true`), `dispatched` (an
 action had been handed to the OS or to a shell; the event also has `"dispatched": true`;
 a running terminal command is killed), `unknown` (a tool the runner does not track had
 begun, so what it did cannot be told) or `prevented` (nothing had been sent). A goal
@@ -132,7 +132,7 @@ carries the same `cancel`. None of these says an effect was reversed.
 
 When a `terminating` action returns, the runner publishes one more `goal.cancelled` for
 the same `id` with `"late": true`, `"cancel": "dispatched"` and `released_ms` (milliseconds
-from the cancel to the return; the desktop is free again). It changes nothing but
+from the goal's own `goal.cancelled` to the return; the desktop is free again). It changes nothing but
 `last_goal` (`released_ms`, `cancel`) and ends no goal; a reader that does not know `late`
 should ignore such an event. `released_ms` is absent while the action runs.
 

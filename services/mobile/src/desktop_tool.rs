@@ -214,6 +214,8 @@ pub struct DesktopControlTool {
     hold: Arc<crate::hold::Hold>,
     /// How long a dispatch waits for that call to return.
     release_wait: std::time::Duration,
+    /// Why the last dispatch did not go through (`Stop`), read by the loop right after.
+    stop: Arc<std::sync::atomic::AtomicU8>,
     #[cfg(test)]
     features_dir: Option<PathBuf>,
     /// The folders `find` reads `.desktop` files from, instead of the real ones.
@@ -424,6 +426,7 @@ impl DesktopControlTool {
             wake: Arc::new(tokio::sync::Notify::new()),
             hold: Arc::new(crate::hold::Hold::default()),
             release_wait: crate::hold::RELEASE_WAIT,
+            stop: Arc::default(),
             #[cfg(test)]
             features_dir: None,
             #[cfg(test)]
@@ -1016,30 +1019,118 @@ fn stopped_message(steps: &[String]) -> String {
     }
 }
 
-/// What `run_verb` says when a cancel ended the request while an adapter call was still
-/// running: the call goes on (it cannot be stopped from here) and holds the desktop
-/// until it returns.
-const STILL_RUNNING: &str = "the action was already sent and is still running";
+/// Why a dispatch did not go through (`DesktopControlTool::stop`): the loop ends the goal
+/// with the sentence that fits, wherever the adapter was called from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Stop {
+    /// A cancel landed before the call was sent: nothing was sent.
+    BeforeSend = 1,
+    /// A cancel landed while the call ran: it was sent and is still running.
+    StillRunning = 2,
+    /// The previous request's call has not returned: nothing was sent.
+    NotFinished = 3,
+}
+
+impl Stop {
+    fn sentence(self) -> &'static str {
+        match self {
+            Self::BeforeSend => "stopped before the action was sent",
+            Self::StillRunning => "the action was already sent and is still running",
+            Self::NotFinished => crate::hold::NOT_FINISHED,
+        }
+    }
+}
+
+/// The adapter as `find` and `launch` see it: every call goes through the tool's dispatch
+/// (the hold, the wait for the last call, the cancel), so they cannot overlap a call still
+/// running or send one after a cancel.
+struct Guarded<'a> {
+    tool: &'a DesktopControlTool,
+}
+
+#[async_trait]
+impl ActionAdapter for Guarded<'_> {
+    fn tool(&self) -> &str {
+        self.tool.adapter.tool()
+    }
+
+    fn actions(&self) -> Vec<&str> {
+        self.tool.adapter.actions()
+    }
+
+    async fn execute(&self, req: ActionRequest) -> friday_actions::ActionResult {
+        let adapter = self.tool.adapter.clone();
+        match self
+            .tool
+            .dispatch(async move { adapter.execute(req).await })
+            .await
+        {
+            Ok(res) => res,
+            Err(stop) => friday_actions::ActionResult::error(stop.sentence()),
+        }
+    }
+}
 
 impl DesktopControlTool {
+    /// Why the last dispatch was stopped, if it was (and forgets it).
+    fn take_stop(&self) -> Option<Stop> {
+        match self.stop.swap(0, Ordering::SeqCst) {
+            1 => Some(Stop::BeforeSend),
+            2 => Some(Stop::StillRunning),
+            3 => Some(Stop::NotFinished),
+            _ => None,
+        }
+    }
+
+    /// The end of the goal for a stopped dispatch.
+    fn stopped(&self, stop: Stop, verb: &str, steps: &[String]) -> ToolResult {
+        match stop {
+            Stop::BeforeSend => ToolResult::error(stopped_message(steps)),
+            Stop::StillRunning => ToolResult::error(still_running_message(verb, steps)),
+            Stop::NotFinished => {
+                // The last request's action has not returned: nothing was sent, and a
+                // second try would meet the same wall, so the goal ends here.
+                self.record_not_started(verb);
+                self.halt(crate::hold::NOT_FINISHED.to_string())
+            }
+        }
+    }
+
     /// Hands one action to the adapter as its own task, so dropping this future (a
     /// cancel) does not drop the call, and holds the desktop until it returns. Waits
-    /// first for a previous request's call to return, and refuses when it does not
-    /// (`NOT_FINISHED`, nothing sent). `None`: a cancel ended the wait for the result.
-    async fn dispatch<F>(&self, work: F) -> Option<friday_actions::ActionResult>
+    /// first for a previous request's call to return (a cancel ends that wait), refuses
+    /// when it does not come, and sends nothing once a cancel has landed (the cheap check;
+    /// the final dispatch check is K6's). The reason it did not go through is also left in
+    /// `self.stop`.
+    async fn dispatch<F, T>(&self, work: F) -> Result<T, Stop>
     where
-        F: std::future::Future<Output = friday_actions::ActionResult> + Send + 'static,
+        F: std::future::Future<Output = T> + Send + 'static,
+        T: Send + 'static,
     {
-        if self.hold.busy() && !self.hold.released_within(self.release_wait).await {
-            tracing::warn!("the last desktop action has not returned: not acting");
-            return Some(friday_actions::ActionResult::error(
-                crate::hold::NOT_FINISHED,
-            ));
+        let stop = |s: Stop| {
+            self.stop.store(s as u8, Ordering::SeqCst);
+            Err(s)
+        };
+        if self.abort.load(Ordering::SeqCst) {
+            return stop(Stop::BeforeSend);
+        }
+        if self.hold.busy() {
+            let released = tokio::select! {
+                r = self.hold.released_within(self.release_wait) => r,
+                _ = self.cancelled() => return stop(Stop::BeforeSend),
+            };
+            if !released {
+                tracing::warn!("the last desktop action has not returned: not acting");
+                return stop(Stop::NotFinished);
+            }
         }
         // Registered before the call is sent, so a cancel that lands while it runs is
-        // never missed. One that landed before is the final dispatch check's to catch.
+        // never missed; checked after, so one that landed before is not either.
         let mut rung = Box::pin(self.wake.notified());
         rung.as_mut().enable();
+        if self.abort.load(Ordering::SeqCst) {
+            return stop(Stop::BeforeSend);
+        }
         let busy = self.hold.begin();
         let mut task = tokio::spawn(async move {
             let res = work.await;
@@ -1049,17 +1140,23 @@ impl DesktopControlTool {
         loop {
             tokio::select! {
                 res = &mut task => {
-                    return Some(res.unwrap_or_else(|e| {
-                        friday_actions::ActionResult::error(format!("the desktop action failed: {e}"))
-                    }));
+                    return match res {
+                        Ok(res) => Ok(res),
+                        // The call panicked, as it would have in this task.
+                        Err(e) => std::panic::resume_unwind(e.into_panic()),
+                    };
                 }
                 _ = rung.as_mut() => {
                     if self.abort.load(Ordering::SeqCst) {
-                        return None;
+                        return stop(Stop::StillRunning);
                     }
-                    // A pause, not a cancel: keep waiting for the call.
+                    // A pause, not a cancel: keep waiting for the call, and look again
+                    // once the new wake is armed (a cancel between the two is not lost).
                     rung.set(self.wake.notified());
                     rung.as_mut().enable();
+                    if self.abort.load(Ordering::SeqCst) {
+                        return stop(Stop::StillRunning);
+                    }
                 }
             }
         }
@@ -1110,8 +1207,8 @@ impl DesktopControlTool {
                         .dispatch(async move { ui.run(&ui_verb, params).await })
                         .await
                     {
-                        Some(res) => res,
-                        None => return (false, STILL_RUNNING.to_string()),
+                        Ok(res) => res,
+                        Err(stop) => return (false, stop.sentence().to_string()),
                     }
                 }
                 _ => friday_actions::ActionResult::error(format!(
@@ -1125,8 +1222,8 @@ impl DesktopControlTool {
                 .dispatch(async move { adapter.execute(request).await })
                 .await
             {
-                Some(res) => res,
-                None => return (false, STILL_RUNNING.to_string()),
+                Ok(res) => res,
+                Err(stop) => return (false, stop.sentence().to_string()),
             }
         };
         if private && verb.starts_with("ui_") {
@@ -1182,7 +1279,8 @@ impl DesktopControlTool {
         use crate::find_launch as fl;
         let ctx = self.find_ctx();
         let text = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("").trim();
-        let adapter = self.adapter.as_ref();
+        let guarded = Guarded { tool: self };
+        let adapter: &dyn ActionAdapter = &guarded;
         if verb == "find" {
             let query = text("query");
             return match fl::find(adapter, &ctx, query).await {
@@ -1239,6 +1337,12 @@ impl DesktopControlTool {
             to_run["confirmed"] = json!(true);
         }
         let (ok, out) = self.run_verb(verb, to_run).await;
+        if let Some(stop) = self.take_stop() {
+            if stop == Stop::StillRunning {
+                self.record(verb, &params, false, "(confirmed)");
+            }
+            return self.stopped(stop, verb, &[]);
+        }
         self.record(verb, &params, ok, "(confirmed)");
         if !crate::features::on("action-check") {
             return if ok {
@@ -1277,6 +1381,7 @@ impl Tool for DesktopControlTool {
     }
 
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
+        self.stop.store(0, Ordering::SeqCst);
         // A step already asked about is waiting for the person's yes. The Executive retries a failed
         // action, and a retry must not plan again: from the changed screen nothing would look changed
         // (the stale-plan guard compares with what the model was shown), and it would run the step.
@@ -1496,7 +1601,14 @@ impl Tool for DesktopControlTool {
                 // Find the button first without pressing it: the decision uses
                 // its own label, and the action the person confirms names it.
                 let ui = self.ui.as_ref().expect("checked above");
-                let resolved = ui.resolve_click(&params).await;
+                let (resolving, to_resolve) = (ui.clone(), params.clone());
+                let resolved = match self
+                    .dispatch(async move { resolving.resolve_click(&to_resolve).await })
+                    .await
+                {
+                    Ok(r) => r,
+                    Err(stop) => return self.stopped(stop, verb, &steps),
+                };
                 // The fast path named one control: an engine that settled on another
                 // (a label that merely contains it) presses nothing.
                 let resolved = match (resolved, &fast_hit) {
@@ -1604,6 +1716,9 @@ impl Tool for DesktopControlTool {
                 let (fuzzy, guessed) = self
                     .window_doubts(&params, &goal, front_window_note(&action.instruction))
                     .await;
+                if let Some(stop) = self.take_stop() {
+                    return self.stopped(stop, "windows", &steps);
+                }
                 let exact = exact_action(verb, &params);
                 let mut gate = self.gate.lock().unwrap();
                 gate.doubts.fuzzy = fuzzy;
@@ -1681,17 +1796,13 @@ impl Tool for DesktopControlTool {
                 }
             }
             let (ok, out) = self.run_verb(verb, params.clone()).await;
-            if !ok && out == STILL_RUNNING {
-                // The cancel landed while the action ran: it was sent, so it is said
-                // as sent, and not undone.
-                self.record(verb, &params, false, &goal);
-                return ToolResult::error(still_running_message(verb, &steps));
-            }
-            if !ok && out == crate::hold::NOT_FINISHED {
-                // The last request's action has not returned: nothing was sent, and
-                // a second try would meet the same wall, so the goal ends here.
-                self.record_not_started(verb);
-                return self.halt(out);
+            if let Some(stop) = self.take_stop() {
+                // A cancel landed while the action ran: it was sent, so it is said as
+                // sent, and not undone. Or the call never went (see `Stop`).
+                if stop == Stop::StillRunning {
+                    self.record(verb, &params, false, &goal);
+                }
+                return self.stopped(stop, verb, &steps);
             }
             self.record(verb, &params, ok, &goal);
             if ok && verb == "move_window" {
@@ -2610,7 +2721,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stop_partway_ends_the_loop_after_the_step_in_flight() {
+    async fn a_stop_that_lands_while_the_model_answers_sends_nothing() {
         let abort = Arc::new(AtomicBool::new(false));
         let model = Arc::new(StopsAfterFirst {
             abort: abort.clone(),
@@ -2627,17 +2738,15 @@ mod tests {
         );
         let r = run(&t, "pause the music and then open firefox").await;
         assert!(!r.success);
-        let e = r.error.unwrap();
-        assert!(
-            e.starts_with("Stopped after these steps:") && e.contains("- media"),
-            "{e}"
-        );
+        // Since K5 the step is not sent once the stop has landed (the cheap check; the
+        // final dispatch check is K6's): nothing was changed.
+        assert_eq!(r.error.unwrap(), "Stopped. Nothing was changed.");
         assert_eq!(
             *model.asked.lock().unwrap(),
             1,
             "no second question after the stop"
         );
-        assert!(stub.calls().contains(&"playerctl pause".to_string()));
+        assert!(stub.calls().is_empty(), "{:?}", stub.calls());
         assert!(!stub
             .calls()
             .iter()
@@ -2703,6 +2812,7 @@ mod tests {
         tool: Arc<DesktopControlTool>,
         adapter: Arc<HungAdapter>,
         abort: Arc<AtomicBool>,
+        gate: Arc<Mutex<ConfirmationGate>>,
     }
 
     fn hung(replies: &[&str], release_wait: std::time::Duration) -> Hung {
@@ -2712,10 +2822,11 @@ mod tests {
             returns: Arc::new(tokio::sync::Semaphore::new(0)),
         });
         let abort = Arc::new(AtomicBool::new(false));
+        let gate: Arc<Mutex<ConfirmationGate>> = Arc::default();
         let tool = DesktopControlTool::with_adapter(
             adapter.clone(),
             Script::new(replies),
-            Arc::default(),
+            gate.clone(),
             abort.clone(),
             None,
             None,
@@ -2725,6 +2836,7 @@ mod tests {
             tool: Arc::new(tool),
             adapter,
             abort,
+            gate,
         }
     }
 
@@ -2800,6 +2912,98 @@ mod tests {
             "nothing was sent by the refused request"
         );
         assert!(h.tool.hold.busy());
+    }
+
+    /// Starts the first request, waits until its call hangs, and cancels it: the desktop is
+    /// now held by a call that will not return. Leaves the abort flag clear for the next.
+    async fn hang_and_cancel(h: &Hung) {
+        let first = tokio::spawn({
+            let t = h.tool.clone();
+            async move { run(&t, "pause the music").await }
+        });
+        h.adapter.began.notified().await;
+        h.abort.store(true, Ordering::SeqCst);
+        h.tool.wake.notify_waiters();
+        first.await.unwrap();
+        h.abort.store(false, Ordering::SeqCst);
+        assert!(h.tool.hold.busy());
+    }
+
+    /// K5 review: a pause while the call runs re-arms the wait; a cancel after it still
+    /// ends the request at once (the wake is armed before the flag is looked at again).
+    #[tokio::test]
+    async fn a_cancel_after_a_pause_still_ends_a_running_call_at_once() {
+        let h = hung(&[PAUSE], std::time::Duration::from_secs(30));
+        let first = tokio::spawn({
+            let t = h.tool.clone();
+            async move { run(&t, "pause the music").await }
+        });
+        h.adapter.began.notified().await;
+        // A pause: the control lane sets its own flag and rings the same wake.
+        h.tool.wake.notify_waiters();
+        h.abort.store(true, Ordering::SeqCst);
+        h.tool.wake.notify_waiters();
+        let r = tokio::time::timeout(std::time::Duration::from_secs(30), first)
+            .await
+            .expect("the cancel ends the request, not the call")
+            .unwrap();
+        assert!(r.error.unwrap().contains("already been sent"));
+    }
+
+    /// K5 review: a request cancelled while it waits for the last call to return ends at
+    /// once and sends nothing, even though the call then returns. (Paused time: the one
+    /// short sleep returns only when every other task, the waiting request included, is
+    /// idle, so the request is in its wait; the clock then stands near zero, far from the
+    /// 30 s bound.)
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_while_waiting_for_the_last_call_sends_nothing() {
+        let h = hung(&[PAUSE, PAUSE], std::time::Duration::from_secs(30));
+        hang_and_cancel(&h).await;
+        let began = tokio::time::Instant::now();
+        let second = tokio::spawn({
+            let t = h.tool.clone();
+            async move { run(&t, "pause the music").await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        assert!(!second.is_finished(), "it is waiting for the last call");
+        h.abort.store(true, Ordering::SeqCst);
+        h.tool.wake.notify_waiters();
+        let r = second.await.unwrap();
+        assert!(began.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(r.error.unwrap(), "Stopped. Nothing was changed.");
+        h.adapter.returns.add_permits(2);
+        assert_eq!(
+            h.adapter.calls.load(Ordering::SeqCst),
+            1,
+            "nothing was sent"
+        );
+    }
+
+    /// K5 review: the confidence gate's window look and a confirmed action meet the same
+    /// wall as a step: the goal ends with the plain sentence and nothing is sent.
+    #[tokio::test(start_paused = true)]
+    async fn a_window_look_and_a_confirmed_action_are_refused_while_the_last_call_runs() {
+        let h = hung(
+            &[
+                PAUSE,
+                r#"{"action":"focus_window","params":{"target":"gimp"}}"#,
+            ],
+            std::time::Duration::from_secs(5),
+        );
+        hang_and_cancel(&h).await;
+        h.gate.lock().unwrap().confidence = Some(true);
+        let r = run(&h.tool, "focus gimp").await;
+        assert_eq!(r.error.unwrap(), crate::hold::NOT_FINISHED);
+        assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 1);
+
+        h.gate.lock().unwrap().confirm = Some(r#"desktop media {"command":"pause"}"#.to_string());
+        let r = run(&h.tool, "pause the music").await;
+        assert_eq!(r.error.unwrap(), crate::hold::NOT_FINISHED);
+        assert_eq!(
+            h.adapter.calls.load(Ordering::SeqCst),
+            1,
+            "nothing was sent"
+        );
     }
 
     #[tokio::test]

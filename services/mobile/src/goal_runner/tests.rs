@@ -7800,6 +7800,55 @@ async fn a_cancel_while_an_action_is_still_running_is_terminating_and_then_relea
     assert_eq!(late.payload["cancel"], "dispatched");
 }
 
+/// K5 review: a desktop call another request sent and that has not returned is not this
+/// request's news: a cancel for an ask that never touched the desktop is `acknowledged`,
+/// the goal's end has no `terminating`, and no late release is announced for it.
+#[tokio::test]
+async fn a_cancel_is_not_terminating_for_a_call_another_request_sent() {
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let (arrived_tx, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+    let model = Arc::new(HeldAnswerer {
+        arrived: arrived_tx,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let runner = GoalRunner::new(bus.clone()).with_answerer(model.clone());
+    let hold = runner.hold.clone();
+    // An earlier request's call, still running.
+    hold.set_current("earlier");
+    let busy = hold.begin();
+    let handle = runner.start();
+    let control = handle.control();
+    handle.admit(
+        "b".to_string(),
+        json!({ "goal": "What does the Rust error E0308 mean?", "session_id": "s" }),
+    );
+    handle.wake("b");
+    tokio::time::timeout(SLOW_RUNNER_WAIT, arrived.recv())
+        .await
+        .expect("B reaches its answer step")
+        .unwrap();
+    assert!(hold.busy(), "the desktop is still held by the earlier call");
+    let r = control.cancel("b", None).await;
+    assert_eq!(r["cancel"], "acknowledged", "{r}");
+    assert!(
+        r.get("terminating").is_none() && r.get("dispatched").is_none(),
+        "{r}"
+    );
+    let ended = loop {
+        let ev = tokio::time::timeout(SLOW_RUNNER_WAIT, rx.recv())
+            .await
+            .expect("goal.cancelled")
+            .expect("bus alive");
+        if ev.kind == "goal.cancelled" && ev.payload["id"] == "b" {
+            break ev;
+        }
+    };
+    assert_ne!(ended.payload["cancel"], "terminating", "{}", ended.payload);
+    assert!(ended.payload.get("terminating").is_none());
+    drop(busy);
+}
+
 /// K5 (V14): a cancel while a terminal command runs kills it, the request ends at once, and
 /// the next command's output holds only its own lines (it does not wait behind the sleep
 /// or carry what the killed command printed).
@@ -7831,9 +7880,13 @@ async fn a_cancel_kills_a_running_terminal_command_and_the_next_output_is_clean(
         }
     });
     // Once the command has been handed over (it is counted before it is sent).
-    while hold.dispatches() == 0 {
-        tokio::task::yield_now().await;
-    }
+    tokio::time::timeout(SLOW_RUNNER_WAIT, async {
+        while hold.dispatches() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the command was handed over");
     abort.store(true, std::sync::atomic::Ordering::SeqCst);
     wake.notify_waiters();
     let res = tokio::time::timeout(SLOW_RUNNER_WAIT, running)
