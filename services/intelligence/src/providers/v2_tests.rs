@@ -273,7 +273,7 @@ async fn a_marker_seen_after_the_fabric_was_built_stops_every_cloud_request() {
     assert_eq!(cloud.load(Ordering::SeqCst), 1);
     assert_eq!(local.load(Ordering::SeqCst), 1);
 
-    // The marker is taken away (a failed setup): the cloud is back.
+    // The marker is lifted (`friday private off`): the cloud is back.
     MARKER_SEEN.store(false, Ordering::SeqCst);
     cloud_only.complete("hello").await.expect("cloud again");
     assert_eq!(cloud.load(Ordering::SeqCst), 2);

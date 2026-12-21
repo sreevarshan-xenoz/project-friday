@@ -478,7 +478,8 @@ rest. No observed window is `unknown`, never a reason to launch again.
 **Status (K10, branch `fix/k10-private-marker`):** built as above. `find_launch::private_live_in`
 is the one live reader (env var, then `friday.env`; one open and `fstat`, re-read only when the
 file's stamp changed; fail closed). The fabric takes it as `private_probe`, asked once per request
-and again before each next cloud candidate and before a delayed hedge fires (local models only
+and again before each next cloud candidate, before a delayed hedge fires and before the next key of a
+rate-limited key pool (local models only
 from then on; the egress log says private from then on); `DispatchGate`, the control lane's
 cancel and the confirmation gate's posture read the same source, so the approval epoch moves at
 the first boundary that sees the marker. The web tools and the screen ask already read
@@ -497,6 +498,11 @@ of its own between the marker and the first ask, cancel or dispatch that reads i
 `sudo pacman` setup step is still the install it always was (a hard stop that asks); a request
 already sent cannot be recalled and nothing says it was; a file rewritten in place with the same
 size within one timestamp tick is seen at its next change (the CLI and tray rename a new file).
+Also left: the routing code's own `private_mode` startup checks (model gates and mode
+matching) still read the flag set at start, since the live probe already narrows every candidate
+list and every retry; some `private off` / `private status` edge cases that were there before (a
+marker the CLI cannot rewrite, `state.json` only) are not widened; and the wording of the
+messages is not final.
 
 ### 10.2 Terminal results by request id (K11)
 

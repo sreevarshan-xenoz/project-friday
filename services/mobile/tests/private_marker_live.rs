@@ -199,7 +199,7 @@ impl Rig {
         std::fs::rename(&tmp, self.marker()).unwrap();
     }
 
-    /// What a failed setup does: the marker goes away again.
+    /// The user lifts the marker (`friday private off`): it is gone from `friday.env`.
     fn marker_off(&self) {
         std::fs::remove_file(self.marker()).unwrap();
     }
@@ -280,7 +280,8 @@ async fn from_the_marker_on_no_request_reaches_the_cloud_and_a_removed_marker_br
     }
     assert_eq!(calls(&r.w, "local"), 0, "there is no local model to ask");
 
-    // Setup failed: the marker is removed, and egress is back (never half on).
+    // The user lifts the marker (`friday private off`): egress is back. A failed setup does
+    // not do this; it leaves the marker until the user lifts it.
     r.marker_off();
     let back = r.ask("What does the Rust error E0308 mean?", None).await;
     assert_eq!(back["outcome"], "completed", "{back}");

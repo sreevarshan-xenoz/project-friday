@@ -1777,11 +1777,7 @@ internal sealed class TrayContext : ApplicationContext
                 turnOn,
                 // Nothing running is fine: friday-ctl says so and stops.
                 async () => await Ctl.RunAsync(_install, PrivateMode.CancelInFlightArgs(true)!, TimeSpan.FromSeconds(3)),
-                () =>
-                {
-                    if (!_stoppedByPanic)
-                        _daemon.Restart();
-                });
+                RestartDaemonUnlessPanic);
             if (turn.State == PrivateTurnState.Ignored)
                 return;
             if (turn.State != PrivateTurnState.NotWritten)
@@ -1793,6 +1789,13 @@ internal sealed class TrayContext : ApplicationContext
             // async void: nothing may escape. TurnAsync itself does not throw; this is for the rest.
             Notify("FRIDAY", $"Private mode: {e.Message}", ToolTipIcon.Warning);
         }
+    }
+
+    /// <summary>A restart a setting asks for: not while panic has the daemon stopped.</summary>
+    private void RestartDaemonUnlessPanic()
+    {
+        if (!_stoppedByPanic)
+            _daemon.Restart();
     }
 
     private bool _askForAdministrator;
@@ -1903,7 +1906,7 @@ internal sealed class TrayContext : ApplicationContext
             return;
         }
         _settings = new SettingsWindow(_install, new SettingsActions(
-            RestartDaemon: () => _daemon.Restart(),
+            RestartDaemon: RestartDaemonUnlessPanic,
             QuitForUpdate: ExitThread,
             ChooseProvider: ChooseProvider,
             ConnectAccounts: () =>

@@ -144,7 +144,7 @@ check on the request table's lock, the same lock a cancel takes. It passes only 
 request is still the one running (same id and generation), was not cancelled or paused,
 and private mode was not turned on after the ask began (the ticket is taken when the
 request starts; private is the runner's startup flag, `FRIDAY_PRIVATE`, or the marker in
-`friday.env` read live (K10, below): one `stat`, the file read only when it changed). A step that needs the desktop is also refused while an earlier desktop action is
+`friday.env` read live (K10, below): open, `fstat` and close, the text read only when it changed). A step that needs the desktop is also refused while an earlier desktop action is
 still running; a command, a file write, a browser action or music is not held up by that.
 Passing marks the request dispatched in the same critical section (the desktop also takes
 its hold there), so a cancel lands either before the check (nothing is sent, `prevented`)
@@ -195,7 +195,7 @@ counts as on), at these boundaries, so no new prohibited egress leaves from the 
 - the final dispatch check (K6): a step whose request began before the marker is refused
   (`private mode was turned on`).
 
-The read costs one `stat` of `friday.env` per boundary (once per request, not per token); the
+The read costs an open, an `fstat` and a close of `friday.env` per boundary (once per request, not per token); the
 file is read again only when its stamp (modified time, size, inode) changed. No timer, no
 watch. The approval epoch (K8) moves at the first of these boundaries that sees the change,
 the control lane's cancel included (`friday private on` cancels right after the marker), not

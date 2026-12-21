@@ -7667,7 +7667,17 @@ for form in 'FRIDAY_PRIVATE="1"' 'export FRIDAY_PRIVATE=true' "  export   FRIDAY
   if grep -q 'FRIDAY_PRIVATE' "$PVENV"; then fail "[$form] private off left the marker: $(cat "$PVENV")"; else pass "[$form] private off takes it out"; fi
   contains "[$form] and keeps the rest" "$(cat "$PVENV")" "KEEP=1"
 done
-# A marker that cannot be read counts as on (status), as the daemon reads it.
+# A `private on` that works after one that failed: no failure message, the setup runs again from
+# the start (the marker is already there), and there is still one marker line.
+printf 'KEEP=1\n' >"$PVENV"; : >"$PVLOG"
+out=$(pvon PV_PULL_FAIL=1) && fail "the first private on succeeded" || true
+: >"$PVLOG"
+out=$(pvon) && pass "a private on after a failed one succeeds" || fail "the retry failed: $out"
+if [[ "$out" == *"setup failed"* || "$out" == *"stay blocked"* ]]; then fail "the retry still carries the failure: $out"; else pass "the retry has no failure message"; fi
+contains "the retry ends on" "$out" "Private mode is on: qwen3:0.6b"
+contains "the retry ran the setup again" "$(cat "$PVLOG")" "ollama pull"
+[[ "$(grep -c '^FRIDAY_PRIVATE=' "$PVENV")" == 1 ]] && pass "still one marker line after the retry" || fail "marker lines: $(grep '^FRIDAY_PRIVATE=' "$PVENV")"
+# Status reads the quoted form as on and =0 as off.
 printf 'FRIDAY_PRIVATE="1"\n' >"$PVENV"
 out=$(env HOME="$PV/home" XDG_CONFIG_HOME="" XDG_STATE_HOME="" PATH="$PV/bin:$PATH" bash "$F" private status 2>&1)
 contains "private status reads the quoted form" "$out" "Private mode: on"

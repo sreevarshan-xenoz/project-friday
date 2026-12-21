@@ -2261,9 +2261,6 @@ internal sealed partial class SettingsWindow : FluentWindow
         return _do.LlamaUptime() > TimeSpan.FromSeconds(90) ? LlamaStart.Loading : LlamaStart.Failed;
     }
 
-    /// <summary>Rewrites friday.env with <paramref name="change"/>; the daemon
-    /// restarts to read it unless the setting is only the tray's
-    /// (<paramref name="restart"/> false).</summary>
     /// <summary>
     /// The Private mode switch, through the same steps as the tray menu (the marker, then the ask in
     /// flight is cancelled, then the restart), with the same guard against a second toggle.
@@ -2294,6 +2291,9 @@ internal sealed partial class SettingsWindow : FluentWindow
         }
     }
 
+    /// <summary>Rewrites friday.env with <paramref name="change"/>; the daemon
+    /// restarts to read it unless the setting is only the tray's
+    /// (<paramref name="restart"/> false).</summary>
     private void ChangeEnv(Func<string, string> change, bool restart = true)
     {
         var path = _install.Paths.EnvFile;

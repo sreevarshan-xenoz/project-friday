@@ -810,7 +810,7 @@ pub fn private_now(runner_private: bool, state_file: Option<&Path>, config: &Pat
 /// screen observation that starts after it sees private mode while the daemon is
 /// still the one that started without it. Fails closed, as [`private_now`] does.
 ///
-/// Cost: one `stat` of `friday.env` per call; the file is read again only when its
+/// Cost: open, one `fstat` and close of `friday.env` per call; the file is read again only when its
 /// stamp (modified time, size, inode) changed since the last call. No timer, no watch,
 /// no read per token: the callers ask once per request, at the boundary.
 pub fn private_live_in(config: &Path) -> bool {
