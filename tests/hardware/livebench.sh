@@ -12,7 +12,7 @@
 # they show in `friday sent` and the history): --answers N asks answered in full (first-word
 # timings) and --count N asks cancelled at once (admission and cancel times). It never starts
 # or stops the daemon, never uses panic, and prints only numbers and row names (state.json is
-# read for two fields: whether a goal is running, and its end).
+# read only for goal ids, whether a goal is running or waiting, and how an ask ended).
 #
 # Usage: tests/hardware/livebench.sh [--run-asks] [--count N] [--answers N] [--idle-secs N]
 #                                    [--out FILE] [--ctl PATH] [--pause S]
@@ -21,9 +21,14 @@
 #   --answers   asks to answer in full, for the first-word timing (default 3)
 #   --idle-secs seconds for the idle row (default 30; 0 skips it)
 #   --pause     seconds between asks (default 1)
-# Needs jq (a friday-git dependency). Timing is wall clock to the microsecond (bash
-# EPOCHREALTIME) over spans of a few seconds; a negative span is dropped.
+# --run-asks sends real typed asks and cancels ONLY its own ids (friday-ctl cancel --id <id>,
+# the request_id the daemon gave each ask); it refuses to start, and stops, when any other goal
+# is running or waiting, checked before every ask.
+# Needs jq (a friday-git dependency) and bash 5.0+ (EPOCHREALTIME). Timing is wall clock to the
+# microsecond over spans of a few seconds; a negative span is dropped.
 set -euo pipefail
+export LC_ALL=C   # "." decimals in EPOCHREALTIME and friday-ctl output on any desktop language
+((BASH_VERSINFO[0] >= 5)) || { echo "livebench.sh needs bash 5.0 or newer (EPOCHREALTIME)" >&2; exit 2; }
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 HERE=$(dirname "$SELF")
 cd "$HERE/../.."
@@ -33,24 +38,25 @@ ROWS="admission_reply_p95 cancel_ack_p95 termination_release panic instant_durin
 
 RUN_ASKS=0 COUNT=20 ANSWERS=3 IDLE_SECS=30 OUT="" CTL="" PAUSE=1 SELFTEST=0
 die() { echo "livebench.sh: $*" >&2; exit 2; }
+need() { [[ -n "${2-}" ]] || { echo "livebench.sh: $1 needs a value" >&2; sed -n '2,/^set -euo/{/^set -euo/!p}' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }; }
 while (($#)); do
   case "$1" in
     --selftest) SELFTEST=1 ;;
     --run-asks) RUN_ASKS=1 ;;
-    --count) COUNT="${2:-}"; shift ;;
-    --answers) ANSWERS="${2:-}"; shift ;;
-    --idle-secs) IDLE_SECS="${2:-}"; shift ;;
-    --out) OUT="${2:-}"; shift ;;
-    --ctl) CTL="${2:-}"; shift ;;
-    --pause) PAUSE="${2:-}"; shift ;;
-    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --count) COUNT="${2:-}"; need "$1" "${2-}"; shift ;;
+    --answers) ANSWERS="${2:-}"; need "$1" "${2-}"; shift ;;
+    --idle-secs) IDLE_SECS="${2:-}"; need "$1" "${2-}"; shift ;;
+    --out) OUT="${2:-}"; need "$1" "${2-}"; shift ;;
+    --ctl) CTL="${2:-}"; need "$1" "${2-}"; shift ;;
+    --pause) PAUSE="${2:-}"; need "$1" "${2-}"; shift ;;
+    -h|--help) sed -n '2,/^set -euo/{/^set -euo/!p}' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument $1" ;;
   esac
   shift
 done
 for v in COUNT ANSWERS IDLE_SECS; do [[ "${!v}" =~ ^[0-9]+$ ]] || die "$v must be a whole number"; done
 [[ "$PAUSE" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "--pause is seconds"
-((COUNT <= 200 && ANSWERS <= 20)) || die "--count is at most 200 and --answers at most 20"
+((COUNT <= 200 && ANSWERS <= 20 && IDLE_SECS <= 3600)) || die "--count is at most 200, --answers 20, --idle-secs 3600"
 
 TMP=$(mktemp -d)
 cleanup() { rm -rf "$TMP"; }
@@ -62,13 +68,20 @@ if ((SELFTEST)); then
   export FRIDAY_STATE_FILE="$TMP/state.json"
   cat >"$TMP/friday-ctl" <<'STUB'
 #!/usr/bin/env bash
-S="$FRIDAY_STATE_FILE"
+# stand-in: the first goal is an answered ask (finishes at once); later ones stay running until cancelled
+S="$FRIDAY_STATE_FILE"; N="$S.n"
 case "$1" in
   timings) printf 'Stage times, last 7 days\n  the first word, from the ask: 0.6 s / 0.7 s (3)\n  the whole answer: 1.2 s / 1.4 s (3)\n' ;;
   goal)
-    if [[ "$*" == *--wait* ]]; then echo '{"current":null,"last_goal":{"outcome":"done"}}' >"$S"
-    else echo '{"current":{"active":true,"id":"g1"},"last_goal":{"outcome":"done"}}' >"$S"; fi ;;
-  cancel) echo '{"current":null,"last_goal":{"outcome":"cancelled"}}' >"$S" ;;
+    if [[ ! -e "$N" ]]; then
+      : >"$N"; echo '{"current":null,"last_goal":{"id":"goal-1","outcome":"completed"}}' >"$S"
+      echo '{"request_id":"goal-1"}'
+    else
+      echo '{"current":{"active":true,"id":"goal-2"},"last_goal":{"id":"goal-1","outcome":"completed"}}' >"$S"
+      echo '{"request_id":"goal-2"}'
+    fi ;;
+  cancel) [[ "$2" == --id && -n "$3" ]] || exit 1
+    echo "{\"current\":null,\"last_goal\":{\"id\":\"$3\",\"outcome\":\"cancelled\"}}" >"$S" ;;
   *) exit 2 ;;
 esac
 STUB
@@ -85,9 +98,10 @@ STUB
     for k in $KEYS; do grep -q "\"$k\":" <<<"$l" || { echo "selftest FAIL: row $r lacks key $k"; exit 1; }; done
   done
   chk() { jq -e "select(.row==\"$1\") | $2" "$res" >/dev/null || { echo "selftest FAIL: row $1 expected $2"; grep "\"row\":\"$1\"" "$res"; exit 1; }; }
-  chk cancel_ack_p95 '.n == 3 and (.measured|type=="number") and .safe_core=="PASS" and .instant=="PASS"'
+  # the verdict exists; its speed is not asserted (a slow runner must not flake the test)
+  chk cancel_ack_p95 '.n == 3 and (.measured|type=="number") and (.safe_core|IN("PASS","MISS")) and (.instant|IN("PASS","MISS"))'
   chk admission_reply_p95 '.n == 3 and (.measured|type=="number") and .safe_core=="RECORDED"'
-  chk first_word_free_provider '.measured == 700 and .safe_core=="RECORDED"'
+  chk first_word_free_provider '.measured == 700 and .n == 3 and .safe_core=="RECORDED"'
   chk whole_answer '.measured == 1400'
   chk panic '.safe_core=="UNMEASURED" and (.how|startswith("UNMEASURED: owner step"))'
   chk daemon_idle '.safe_core=="UNMEASURED"'
@@ -109,7 +123,7 @@ HAVE_JQ=1; command -v jq >/dev/null || HAVE_JQ=0
 STATE_JSON="${FRIDAY_STATE_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/friday/state.json}"
 ASK="What does chmod 700 do?"
 
-json_str() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "$s"; }
+json_str() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\r'/\\r}; s=${s//$'\t'/\\t}; printf '"%s"' "$s"; }
 # row <id> <target text> <unit> <measured|"n/a"> <n> <sc target|-> <sc verdict> <instant target|-> <instant verdict> <how> <notes>
 declare -a TABLE=()
 row() {
@@ -137,39 +151,75 @@ cur_active() { jq -r '.current.active // false' "$STATE_JSON" 2>/dev/null || ech
 cur_none() { [[ "$(jq -r '.current // "none"' "$STATE_JSON" 2>/dev/null)" == none ]]; }
 
 # ---------------------------------------------------------------- the asks ------------------
+# Every ask is found, cancelled and waited for BY ITS OWN request id (the one friday-ctl prints
+# when the daemon admits it); the global "current goal" is never cancelled.
 ADM="$TMP/adm" ACK="$TMP/ack" END="$TMP/end"; : >"$ADM"; : >"$ACK"; : >"$END"
 ASK_NOTE=""
+foreign_goal() {   # true when any goal is running or waiting (before our ask, anything is foreign)
+  jq -e '((.current // null) != null) or (((.queue // []) | length) > 0)' "$STATE_JSON" >/dev/null 2>&1
+}
+active_by_id() { jq -e --arg id "$1" '(.current.id // "") == $id and (.current.active == true)' "$STATE_JSON" >/dev/null 2>&1; }
+ended_by_id() {    # the ask is in last_goal or recent, and is not the current goal
+  jq -e --arg id "$1" '((.current.id // "") != $id) and ((.last_goal.id // "") == $id or ((.recent // []) | map(.id) | index($id) != null))' "$STATE_JSON" >/dev/null 2>&1
+}
+ASK_ID=""
+send_ask() {       # sets ASK_ID; returns 1 when the ask was not admitted with an id
+  local out
+  ASK_ID=""
+  out=$(timeout 20 "$CTL" goal --new-conversation "$ASK" 2>/dev/null) || return 1
+  ASK_ID=$(jq -r '.request_id // empty' <<<"$out" 2>/dev/null || true)
+  [[ -n "$ASK_ID" ]]
+}
+cancel_own() { timeout 20 "$CTL" cancel --id "$1" >/dev/null 2>&1; }
+# stop_own <id>: cancel it by id and wait up to 10 s for it to end; fail loudly if it will not
+stop_own() {
+  cancel_own "$1" || true
+  for _ in $(seq 200); do ended_by_id "$1" && return 0; sleep 0.05; done
+  echo "livebench: could not stop its own ask $1; stopping here (friday-ctl cancel --id $1)" >&2
+  return 1
+}
 if ((RUN_ASKS && HAVE_JQ)); then
   [[ -r "$STATE_JSON" ]] || { echo "livebench: no state.json: FRIDAY is not running (this script never starts it)" >&2; exit 3; }
-  if [[ "$(cur_active)" == true ]]; then
-    echo "livebench: a goal is running; wait until FRIDAY is idle and run again" >&2; exit 3
+  if foreign_goal; then
+    echo "livebench: a goal is running or waiting; wait until FRIDAY is idle and run again (nothing was sent)" >&2; exit 3
   fi
-  echo "sending $ANSWERS answered ask(s) and $COUNT ask(s) cancelled at once (real daemon, real provider)"
-  for ((i = 0; i < ANSWERS; i++)); do
-    timeout 120 "$CTL" goal --wait --new-conversation "$ASK" >/dev/null 2>&1 || true
+  echo "sending $ANSWERS answered ask(s) and $COUNT ask(s) cancelled at once (real daemon, real provider; only its own ids are cancelled)"
+  skipped=0 failed=0 stopped=""
+  for ((i = 0; i < ANSWERS && ${#stopped} == 0; i++)); do
+    if foreign_goal; then stopped="another goal started"; break; fi
+    if ! send_ask; then failed=$((failed + 1)); continue; fi
+    id=$ASK_ID; done_ok=0
+    for _ in $(seq 240); do ended_by_id "$id" && { done_ok=1; break; }; sleep 0.5; done   # up to 120 s
+    ((done_ok)) || { stop_own "$id" || { stopped="could not stop its own ask"; break; }; }
     sleep "$PAUSE"
   done
-  skipped=0 failed=0
-  for ((i = 0; i < COUNT; i++)); do
-    t0=$(now_us); rc=0
-    "$CTL" goal --new-conversation "$ASK" >/dev/null 2>&1 || rc=$?
-    t1=$(now_us)
-    if ((rc != 0)); then failed=$((failed + 1)); ((failed < 3)) || break; continue; fi
-    # the goal must be the running one before it is cancelled (up to 3 s)
-    for _ in $(seq 60); do [[ "$(cur_active)" == true ]] && break; sleep 0.05; done
-    if [[ "$(cur_active)" != true ]]; then skipped=$((skipped + 1)); sleep "$PAUSE"; continue; fi
+  for ((i = 0; i < COUNT && ${#stopped} == 0; i++)); do
+    if foreign_goal; then stopped="another goal started"; break; fi
+    t0=$(now_us)
+    if ! send_ask; then failed=$((failed + 1)); ((failed < 3)) || break; continue; fi
+    t1=$(now_us); id=$ASK_ID
+    # our ask must be the running one before it is cancelled (up to 3 s)
+    for _ in $(seq 60); do active_by_id "$id" && break; sleep 0.05; done
+    if ! active_by_id "$id"; then
+      skipped=$((skipped + 1))
+      if ! ended_by_id "$id"; then stop_own "$id" || { stopped="could not stop its own ask"; break; }; fi
+      sleep "$PAUSE"; continue
+    fi
     t2=$(now_us); rc=0
-    timeout 20 "$CTL" cancel >/dev/null 2>&1 || rc=$?
+    cancel_own "$id" || rc=$?
     t3=$(now_us)
     ended=""
-    for _ in $(seq 200); do if cur_none; then ended=$(now_us); break; fi; sleep 0.05; done
+    for _ in $(seq 200); do if ended_by_id "$id"; then ended=$(now_us); break; fi; sleep 0.05; done
+    if [[ -z "$ended" ]]; then stop_own "$id" || { stopped="could not stop its own ask"; break; }; fi
     ((t1 >= t0 && t3 >= t2)) || continue
     echo $((t1 - t0)) >>"$ADM"
     ((rc != 0)) || echo $((t3 - t2)) >>"$ACK"
     if [[ -n "$ended" ]] && ((ended >= t2)); then echo $((ended - t2)) >>"$END"; fi
     sleep "$PAUSE"
   done
-  ((skipped + failed == 0)) || ASK_NOTE="$failed ask(s) failed to be admitted, $skipped finished before they could be cancelled"
+  ASK_NOTE="$failed ask(s) failed to be admitted, $skipped finished before they could be cancelled"
+  [[ -z "$stopped" ]] || ASK_NOTE="$ASK_NOTE; stopped early: $stopped"
+  ((failed + skipped > 0)) || [[ -n "$stopped" ]] || ASK_NOTE=""
 fi
 nlines() { wc -l <"$1" | tr -d ' '; }
 us_file_to_ms() { awk '{printf "%.3f\n", $1 / 1000}' "$1"; }
@@ -205,21 +255,26 @@ fi
 
 # ---------------------------------------------------------------- timings (read-only) -------
 timings=$(timeout 60 "$CTL" timings 2>&1 || true)
-stage() {   # stage <label> <p50|p95> -> milliseconds, or nothing
-  local col=1; [[ "$2" == p95 ]] && col=2
-  sed -n "s|^ *$1: \([0-9.]*\) s / \([0-9.]*\) s.*|\1 \2|p" <<<"$timings" | head -1 | awk -v c="$col" 'NF {printf "%.0f\n", $c * 1000}'
+stage() {   # stage <label> <p95|n> -> milliseconds (p95) or the count in (N) (n), or nothing
+  if [[ "$2" == n ]]; then
+    sed -n "s|^ *$1: .*(\([0-9][0-9]*\)).*|\1|p" <<<"$timings" | head -1
+  else
+    sed -n "s|^ *$1: \([0-9.]*\) s / \([0-9.]*\) s.*|\1 \2|p" <<<"$timings" | head -1 | awk 'NF >= 2 {printf "%.0f\n", $2 * 1000}'
+  fi
 }
 fw=$(stage "the first word, from the ask" p95); [[ -n "$fw" ]] || fw="n/a"
+fwn=$(stage "the first word, from the ask" n); [[ -n "$fwn" ]] || fwn=0
 wa=$(stage "the whole answer" p95); [[ -n "$wa" ]] || wa="n/a"
+wan=$(stage "the whole answer" n); [[ -n "$wan" ]] || wan=0
 if [[ "$fw" == n/a ]]; then
   row first_word_free_provider "First word, free provider (p95)" ms n/a 0 B0 UNMEASURED - n/a "UNMEASURED: owner step. Ask 5 typed questions with Super+Y, then run: friday-ctl timings, and copy the line 'the first word, from the ask'" "no stage times recorded in the last 7 days"
 else
-  row first_word_free_provider "First word, free provider (p95)" ms "$fw" 0 B0 RECORDED - n/a "friday-ctl timings, last 7 days of this machine's asks, rounded to 0.1 s" "covers your recent asks, not only this run"
+  row first_word_free_provider "First word, free provider (p95)" ms "$fw" "$fwn" B0 RECORDED - n/a "friday-ctl timings, last 7 days of this machine's asks, rounded to 0.1 s; n is the number of asks it counted" "covers your recent asks, not only this run"
 fi
 if [[ "$wa" == n/a ]]; then
   row whole_answer "Whole answer (p95)" ms n/a 0 B0 UNMEASURED - n/a "UNMEASURED: owner step. Same as first word: the line 'the whole answer' of friday-ctl timings" "no stage times recorded in the last 7 days"
 else
-  row whole_answer "Whole answer (p95)" ms "$wa" 0 B0 RECORDED - n/a "friday-ctl timings, last 7 days, rounded to 0.1 s" ""
+  row whole_answer "Whole answer (p95)" ms "$wa" "$wan" B0 RECORDED - n/a "friday-ctl timings, last 7 days, rounded to 0.1 s" ""
 fi
 
 # ---------------------------------------------------------------- idle (measure.sh) ---------
@@ -227,12 +282,18 @@ if ((IDLE_SECS > 0 && HAVE_JQ)); then
   rc=0
   bash "$HERE/measure.sh" idle-wake-off --secs "$IDLE_SECS" --room livebench --ctl "$CTL" --out "$TMP/idle.jsonl" >"$TMP/idle.out" 2>&1 || rc=$?
   if ((rc == 0)) && [[ "$(jq -r .status "$TMP/idle.jsonl")" == ok ]]; then
-    read -r cpu wk rss pre < <(jq -r '[.cpu_pct_avg, .wakeups_voluntary_per_s, .rss_mb_max, (.preconditions|gsub(" ";"_"))] | @tsv' "$TMP/idle.jsonl")
-    ok=PASS
-    awk -v c="$cpu" 'BEGIN {exit !(c < 0.5)}' || ok=MISS
-    awk -v w="$wk" 'BEGIN {exit !(w < 10)}' || ok=MISS
-    awk -v r="$rss" 'BEGIN {exit !(r < 120)}' || ok=MISS
-    row daemon_idle "Daemon idle (CPU < 0.5%, < 10 wakeups/s, < 120 MB)" "cpu% / wakeups per s / MB" "cpu=$cpu wake=$wk rss=$rss" 0 "unchanged" "$ok" "unchanged" "$ok" "measure.sh idle-wake-off for ${IDLE_SECS}s; wakeups are voluntary context switches (as idle.sh), memory is the largest RSS seen" "$([[ "$pre" == met ]] || echo "state check: $pre")"
+    # the budget is the DAEMON's (idle.sh watches only it): judge the daemon-only numbers
+    read -r cpu wk rss tcpu trss pre < <(jq -r '[.daemon_cpu_pct_avg, .daemon_wakeups_voluntary_per_s, .daemon_rss_mb_max, .cpu_pct_avg, .rss_mb_max, (.preconditions|gsub(" ";"_"))] | map(tostring) | @tsv' "$TMP/idle.jsonl")
+    isnum() { [[ "$1" =~ ^[0-9]+(\.[0-9]+)?$ ]]; }
+    if isnum "$cpu" && isnum "$wk" && isnum "$rss"; then
+      ok=PASS
+      awk -v c="$cpu" 'BEGIN {exit !(c < 0.5)}' || ok=MISS
+      awk -v w="$wk" 'BEGIN {exit !(w < 10)}' || ok=MISS
+      awk -v r="$rss" 'BEGIN {exit !(r < 120)}' || ok=MISS
+      row daemon_idle "Daemon idle (CPU < 0.5%, < 10 wakeups/s, < 120 MB)" "cpu% / wakeups per s / MB" "daemon cpu=$cpu wake=$wk rss=$rss; whole tree cpu=$tcpu rss=$trss" 0 "unchanged" "$ok" "unchanged" "$ok" "measure.sh idle-wake-off for ${IDLE_SECS}s; judged on the friday-linux-daemon process alone (the budget's scope, as idle.sh); wakeups are voluntary context switches; memory is the largest RSS seen; the whole-tree numbers are recorded, not judged" "$([[ "$pre" == met ]] || echo "state check: $pre")"
+    else
+      row daemon_idle "Daemon idle (CPU < 0.5%, < 10 wakeups/s, < 120 MB)" "cpu% / wakeups per s / MB" n/a 0 "unchanged" UNMEASURED "unchanged" UNMEASURED "UNMEASURED: measure.sh did not see the daemon process or could not read its numbers. Run: bash tests/hardware/measure.sh idle-wake-off --secs 60" ""
+    fi
   else
     row daemon_idle "Daemon idle (CPU < 0.5%, < 10 wakeups/s, < 120 MB)" "cpu% / wakeups per s / MB" n/a 0 "unchanged" UNMEASURED "unchanged" UNMEASURED "UNMEASURED: measure.sh could not measure the daemon (is FRIDAY running?). Run: bash tests/hardware/measure.sh idle-wake-off --secs 60" ""
   fi

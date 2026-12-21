@@ -60,6 +60,7 @@ jobs:
           FRIDAY_TINYVOCA_DATA="$FRIDAY_VOICE_DIR/model" FRIDAY_TINYVOCA_RUNTIME="$FRIDAY_VOICE_DIR/lib/libonnxruntime.so" \
             cargo test -p friday-mobile --lib tinyvoca
       - name: Hardware measurement scripts (self-test against a stand-in process; tests/hardware)
+        timeout-minutes: 5
         run: |
           bash tests/hardware/measure.sh --selftest
           bash tests/hardware/livebench.sh --selftest

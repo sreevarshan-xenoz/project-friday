@@ -20,33 +20,37 @@
 #   --out     results file, appended (default: a new file in the temp folder, printed)
 #   --ctl     path to friday-ctl (default: friday-ctl on PATH, else target/release, target/debug)
 #   --pid     measure this process (and its children) instead of FRIDAY: for tests
-# The processes measured, by role: daemon (friday-linux-daemon), wake-listener
+# Needs bash 4.4+. The processes measured, by role: daemon (friday-linux-daemon), wake-listener
 # (friday-ctl listen wake), detector (friday-ctl listen spotter), voice-helper (friday-ctl
 # listen hold/captions/...), recognizer (whisper-*, sherpa-onnx*), speaker (ptts, piper,
 # pw-play), recorder (pw-record, parec, arecord), shell (quickshell), riff.
 # Exit: 0 measured (a state whose feature is not present is a result, not an error),
 #       2 bad usage, 3 no FRIDAY daemon is running.
 set -euo pipefail
+# English pactl output and "." decimals whatever the desktop language is. Needs bash 4.4 (mapfile -d).
+export LC_ALL=C
+((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))) || { echo "measure.sh needs bash 4.4 or newer" >&2; exit 2; }
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(dirname "$0")/../.."
 
 STATES="idle-wake-off detector-alone prefilter complete-standby active-listening speech-recognition conversation recovery-60s recovery-5min"
 # Every key of a result line, in order: the self-test (and the doc) check this list.
-KEYS="schema tool platform state room status reason preconditions friday_version unix_start delay_s secs samples cores roles procs_seen cpu_pct_avg cpu_pct_interval_max wakeups_per_s wakeups_voluntary_per_s rss_mb_avg rss_mb_max pss_mb_avg pss_mb_max mic mic_held_checks mic_checks mic_other_clients_max battery_status battery_discharge_mwh battery_power_w rapl_pkg_w notes"
+KEYS="schema tool platform state room status reason preconditions friday_version unix_start delay_s secs samples cores roles procs_seen cpu_pct_avg cpu_pct_interval_max wakeups_per_s wakeups_voluntary_per_s daemon_cpu_pct_avg daemon_wakeups_voluntary_per_s daemon_rss_mb_max rss_mb_avg rss_mb_max pss_mb_avg pss_mb_max mic mic_held_checks mic_checks mic_other_clients_max battery_status battery_discharge_mwh battery_power_w rapl_pkg_w notes"
 
 STATE="" SECS="" DELAY="" INTERVAL=1 ROOM="" OUT="" CTL="" PID_ARG="" SELFTEST=0
 die() { echo "measure.sh: $*" >&2; exit 2; }
+need() { [[ -n "${2-}" ]] || { echo "measure.sh: $1 needs a value" >&2; sed -n '2,/^set -euo/{/^set -euo/!p}' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }; }
 while (($#)); do
   case "$1" in
     --selftest) SELFTEST=1 ;;
-    --secs) SECS="${2:-}"; shift ;;
-    --delay) DELAY="${2:-}"; shift ;;
-    --interval) INTERVAL="${2:-}"; shift ;;
-    --room) ROOM="${2:-}"; shift ;;
-    --out) OUT="${2:-}"; shift ;;
-    --ctl) CTL="${2:-}"; shift ;;
-    --pid) PID_ARG="${2:-}"; shift ;;
-    -h|--help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --secs) SECS="${2:-}"; need "$1" "${2-}"; shift ;;
+    --delay) DELAY="${2:-}"; need "$1" "${2-}"; shift ;;
+    --interval) INTERVAL="${2:-}"; need "$1" "${2-}"; shift ;;
+    --room) ROOM="${2:-}"; need "$1" "${2-}"; shift ;;
+    --out) OUT="${2:-}"; need "$1" "${2-}"; shift ;;
+    --ctl) CTL="${2:-}"; need "$1" "${2-}"; shift ;;
+    --pid) PID_ARG="${2:-}"; need "$1" "${2-}"; shift ;;
+    -h|--help) sed -n '2,/^set -euo/{/^set -euo/!p}' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) [[ -z "$STATE" ]] || die "one state per run"; STATE="$1" ;;
   esac
@@ -157,16 +161,17 @@ scan() {
 }
 
 # ---------------------------------------------------------------- readers -------------------
-uptime_cs() { local up _; read -r up _ </proc/uptime; echo "${up/./}"; }   # monotonic, 1/100 s
+uptime_cs() { local up _; read -r up _ </proc/uptime; echo "$((10#${up/./}))"; }   # monotonic, 1/100 s
 
 # sw_and_mem: one grep over the matched processes' thread status and smaps_rollup. Sets
 # SW_VOL/SW_NONVOL by key ("pid:start" via the pid map) and RSS_KB/PSS_KB totals.
 declare -A VOL NONVOL PIDKEY SEEN_MEM
 RSS_KB=0 PSS_KB=0 UNREADABLE=0
+declare -A RSS_OF
 read_counters() {
   local -a files=()
   local k pid path key val p
-  VOL=() NONVOL=() PIDKEY=() SEEN_MEM=()
+  VOL=() NONVOL=() PIDKEY=() SEEN_MEM=() RSS_OF=()
   RSS_KB=0 PSS_KB=0 UNREADABLE=0
   for k in "${!ROLE[@]}"; do
     pid=${k%%:*}; PIDKEY[$pid]=$k
@@ -180,7 +185,7 @@ read_counters() {
     case "$key" in
       voluntary_ctxt_switches) VOL[$p]=$(( ${VOL[$p]:-0} + val )) ;;
       nonvoluntary_ctxt_switches) NONVOL[$p]=$(( ${NONVOL[$p]:-0} + val )) ;;
-      Rss) RSS_KB=$((RSS_KB + val)); SEEN_MEM[$p]=1 ;;
+      Rss) RSS_KB=$((RSS_KB + val)); RSS_OF[$p]=$val; SEEN_MEM[$p]=1 ;;
       Pss) PSS_KB=$((PSS_KB + val)) ;;
     esac
   done < <(grep -E '^(voluntary_ctxt_switches|nonvoluntary_ctxt_switches|Rss|Pss):' "${files[@]}" 2>/dev/null || true)
@@ -253,14 +258,14 @@ declare -A FORBID=(
   [recovery-60s]="recognizer voice-helper" [recovery-5min]="recognizer voice-helper"
 )
 
-json_str() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "$s"; }
+json_str() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\r'/\\r}; s=${s//$'\t'/\\t}; printf '"%s"' "$s"; }
 emit() {   # emit <status> <reason> : a result line with the numbers in the globals
   local line
-  line=$(printf '{"schema":1,"tool":"measure.sh","platform":"linux","state":%s,"room":%s,"status":%s,"reason":%s,"preconditions":%s,"friday_version":%s,"unix_start":%s,"delay_s":%s,"secs":%s,"samples":%s,"cores":%s,"roles":%s,"procs_seen":%s,"cpu_pct_avg":%s,"cpu_pct_interval_max":%s,"wakeups_per_s":%s,"wakeups_voluntary_per_s":%s,"rss_mb_avg":%s,"rss_mb_max":%s,"pss_mb_avg":%s,"pss_mb_max":%s,"mic":%s,"mic_held_checks":%s,"mic_checks":%s,"mic_other_clients_max":%s,"battery_status":%s,"battery_discharge_mwh":%s,"battery_power_w":%s,"rapl_pkg_w":%s,"notes":%s}' \
+  line=$(printf '{"schema":1,"tool":"measure.sh","platform":"linux","state":%s,"room":%s,"status":%s,"reason":%s,"preconditions":%s,"friday_version":%s,"unix_start":%s,"delay_s":%s,"secs":%s,"samples":%s,"cores":%s,"roles":%s,"procs_seen":%s,"cpu_pct_avg":%s,"cpu_pct_interval_max":%s,"wakeups_per_s":%s,"wakeups_voluntary_per_s":%s,"daemon_cpu_pct_avg":%s,"daemon_wakeups_voluntary_per_s":%s,"daemon_rss_mb_max":%s,"rss_mb_avg":%s,"rss_mb_max":%s,"pss_mb_avg":%s,"pss_mb_max":%s,"mic":%s,"mic_held_checks":%s,"mic_checks":%s,"mic_other_clients_max":%s,"battery_status":%s,"battery_discharge_mwh":%s,"battery_power_w":%s,"rapl_pkg_w":%s,"notes":%s}' \
     "$(json_str "$STATE")" "$(json_str "${ROOM:-unlabelled}")" "$(json_str "$1")" "$(json_str "$2")" \
     "$(json_str "${PRECOND:-n/a}")" "$(json_str "${VERSION:-unknown}")" "${T_UNIX:-0}" "$DELAY" "$SECS" "${NSAMP:-0}" "$CORES" \
     "$(json_str "${ROLES_SEEN:-none}")" "${NPROCS:-0}" \
-    "${R_CPU_AVG:-\"n/a\"}" "${R_CPU_MAX:-\"n/a\"}" "${R_WAKE:-\"n/a\"}" "${R_WAKE_VOL:-\"n/a\"}" \
+    "${R_CPU_AVG:-\"n/a\"}" "${R_CPU_MAX:-\"n/a\"}" "${R_WAKE:-\"n/a\"}" "${R_WAKE_VOL:-\"n/a\"}" "${R_D_CPU:-\"n/a\"}" "${R_D_WAKE:-\"n/a\"}" "${R_D_RSS:-\"n/a\"}" \
     "${R_RSS_AVG:-\"n/a\"}" "${R_RSS_MAX:-\"n/a\"}" "${R_PSS_AVG:-\"n/a\"}" "${R_PSS_MAX:-\"n/a\"}" \
     "$(json_str "${R_MIC:-unknown}")" "${R_MIC_HELD:-0}" "${R_MIC_N:-0}" "${R_MIC_OTHER:-0}" \
     "$(json_str "${R_BAT_STATUS:-n/a}")" "${R_BAT_MWH:-\"n/a\"}" "${R_BAT_W:-\"n/a\"}" "${R_RAPL_W:-\"n/a\"}" \
@@ -313,7 +318,8 @@ if ((DELAY > 0)); then echo "waiting ${DELAY}s before sampling ($STATE)"; sleep 
 echo "sampling $STATE for ${SECS}s every ${INTERVAL}s"
 
 T_UNIX=$(date +%s)
-declare -A BASE_T BASE_SW BASE_VOL LAST_T LAST_SW LAST_VOL SEEN_ROLE
+declare -A BASE_T BASE_SW BASE_VOL LAST_T LAST_SW LAST_VOL SEEN_ROLE KEY_ROLE
+UNREAD_MAX=0 ANY_MEM=0
 SAMPLES="$TMP/samples"; : >"$SAMPLES"
 read -r B0 R0 <<<"$(battery_read)"
 read -r P0 PM <<<"$(rapl_read)"
@@ -328,10 +334,11 @@ for ((i = 0; i <= N; i++)); do
   scan
   read_counters
   t=$(uptime_cs)
-  tot_t=0 tot_sw=0 tot_vol=0
+  ((i > 0)) || T_FIRST=$t
+  tot_t=0 tot_sw=0 tot_vol=0 d_t=0 d_vol=0 d_rss=0
   for k in "${!ROLE[@]}"; do
     pid=${k%%:*}
-    SEEN_ROLE[${ROLE[$k]}]=1
+    SEEN_ROLE[${ROLE[$k]}]=1; KEY_ROLE[$k]=${ROLE[$k]}
     if [[ -z "${BASE_T[$k]+x}" ]]; then
       if ((i == 0)); then BASE_T[$k]=${TICKS[$k]}; BASE_SW[$k]=$(( ${VOL[$pid]:-0} + ${NONVOL[$pid]:-0} )); BASE_VOL[$k]=${VOL[$pid]:-0}
       else BASE_T[$k]=0; BASE_SW[$k]=0; BASE_VOL[$k]=0; fi
@@ -345,8 +352,17 @@ for ((i = 0; i <= N; i++)); do
     tot_t=$((tot_t + LAST_T[$k] - BASE_T[$k]))
     tot_sw=$((tot_sw + LAST_SW[$k] - BASE_SW[$k]))
     tot_vol=$((tot_vol + LAST_VOL[$k] - BASE_VOL[$k]))
+    # the daemon alone, which is what the idle budget is about (idle.sh watches only it)
+    if [[ "${KEY_ROLE[$k]}" == daemon || "${KEY_ROLE[$k]}" == standin ]]; then
+      d_t=$((d_t + LAST_T[$k] - BASE_T[$k])); d_vol=$((d_vol + LAST_VOL[$k] - BASE_VOL[$k]))
+    fi
   done
-  echo "$t $tot_t $tot_sw $tot_vol $RSS_KB $PSS_KB ${#ROLE[@]}" >>"$SAMPLES"
+  for k in "${!ROLE[@]}"; do
+    if [[ "${ROLE[$k]}" == daemon || "${ROLE[$k]}" == standin ]]; then d_rss=$((d_rss + ${RSS_OF[${k%%:*}]:-0})); fi
+  done
+  ((UNREADABLE <= UNREAD_MAX)) || UNREAD_MAX=$UNREADABLE
+  ((RSS_KB == 0)) || ANY_MEM=1
+  echo "$t $tot_t $tot_sw $tot_vol $RSS_KB $PSS_KB ${#ROLE[@]} $d_t $d_vol $d_rss" >>"$SAMPLES"
   if ((i == 0 || i == N || i % 5 == 0)); then
     read -r h o <<<"$(mic_check)"
     if [[ "$h" != "-" ]]; then
@@ -358,21 +374,24 @@ read -r B1 R1 <<<"$(battery_read)"
 read -r P1 _ <<<"$(rapl_read)"
 
 # ---------------------------------------------------------------- results -------------------
-read -r R_CPU_AVG R_CPU_MAX R_WAKE R_WAKE_VOL R_RSS_AVG R_RSS_MAX R_PSS_AVG R_PSS_MAX NSAMP NPROCS < <(
+read -r R_CPU_AVG R_CPU_MAX R_WAKE R_WAKE_VOL R_RSS_AVG R_RSS_MAX R_PSS_AVG R_PSS_MAX NSAMP NPROCS R_D_CPU R_D_WAKE R_D_RSS < <(
   awk -v tick="$CLK" '
     { n++; t[n]=$1; c[n]=$2; s[n]=$3; v[n]=$4; rss=$5/1024; pss=$6/1024; rs+=rss; ps+=pss
-      if (rss>rm) rm=rss; if (pss>pm) pm=pss; if ($7>np) np=$7 }
+      if (rss>rm) rm=rss; if (pss>pm) pm=pss; if ($7>np) np=$7; dt_[n]=$8; dv[n]=$9; dr=$10/1024; if (dr>drm) drm=dr }
     END {
       dt = (t[n]-t[1])/100; if (dt <= 0) dt = 1
       cpu = (c[n]-c[1])/tick/dt*100
       mx = 0
       for (i=2;i<=n;i++) { d=(t[i]-t[i-1])/100; if (d>0) { x=(c[i]-c[i-1])/tick/d*100; if (x>mx) mx=x } }
       w = (s[n]-s[1])/dt; wv = (v[n]-v[1])/dt; if (w<0) w=0; if (wv<0) wv=0
-      printf "%.2f %.2f %.1f %.1f %.1f %.1f %.1f %.1f %d %d\n", cpu, mx, w, wv, rs/n, rm, ps/n, pm, n, np
+      dcpu = (dt_[n]-dt_[1])/tick/dt*100; dwv = (dv[n]-dv[1])/dt; if (dwv<0) dwv=0
+      printf "%.2f %.2f %.1f %.1f %.1f %.1f %.1f %.1f %d %d %.2f %.1f %.1f\n", cpu, mx, w, wv, rs/n, rm, ps/n, pm, n, np, dcpu, dwv, drm
     }' "$SAMPLES")
-if ((UNREADABLE > 0 && RSS_KB == 0)); then R_RSS_AVG='"n/a"' R_RSS_MAX='"n/a"' R_PSS_AVG='"n/a"' R_PSS_MAX='"n/a"'; fi
+if ((UNREAD_MAX > 0 && ANY_MEM == 0)); then R_RSS_AVG='"n/a"' R_RSS_MAX='"n/a"' R_PSS_AVG='"n/a"' R_PSS_MAX='"n/a"' R_D_RSS='"n/a"'; fi
 NOTES=""
-((UNREADABLE == 0)) || NOTES="memory of $UNREADABLE process(es) not readable (smaps_rollup); sums cover the rest"
+((UNREAD_MAX == 0)) || NOTES="memory of up to $UNREAD_MAX process(es) not readable (smaps_rollup); sums cover the rest"
+# no daemon in the tree (a stand-in aside): the daemon-only numbers are not known
+if [[ -z "${SEEN_ROLE[daemon]:-}" && -z "${SEEN_ROLE[standin]:-}" ]]; then R_D_CPU='"n/a"' R_D_WAKE='"n/a"' R_D_RSS='"n/a"'; fi
 ROLES_SEEN=$({ ((${#SEEN_ROLE[@]})) && printf '%s\n' "${!SEEN_ROLE[@]}" | sort | paste -sd, -; } || true)
 NPROCS=${#BASE_T[@]}
 
@@ -388,19 +407,21 @@ if ((mic_n > 0)); then
   fi
 fi
 
+# the real elapsed time of the sampled window, not the nominal one
+DT=$(awk -v a="$T_FIRST" -v b="$t" 'BEGIN {d = (b - a) / 100; if (d <= 0) d = 1; printf "%.2f", d}')
 R_BAT_STATUS="n/a" R_BAT_MWH='"n/a"' R_BAT_W='"n/a"'
 if [[ "$B0" != "n/a" && "$B1" != "n/a" ]]; then
   R_BAT_STATUS="$B0/$B1"
   R_BAT_MWH=$(awk -v a="$R0" -v b="$R1" 'BEGIN {printf "%.1f", (a - b) / 1000}')   # positive = discharged
   if [[ "$B0" == Discharging && "$B1" == Discharging ]]; then
-    R_BAT_W=$(awk -v a="$R0" -v b="$R1" -v s="$SECS" 'BEGIN {printf "%.2f", (a - b) / 1e6 * 3600 / s}')
+    R_BAT_W=$(awk -v a="$R0" -v b="$R1" -v s="$DT" 'BEGIN {printf "%.2f", (a - b) / 1e6 * 3600 / s}')
   else
     NOTES="${NOTES:+$NOTES; }battery was not discharging the whole time: power not computed"
   fi
 fi
 R_RAPL_W='"n/a"'
 if [[ "$P0" != "n/a" && "$P1" != "n/a" ]]; then
-  R_RAPL_W=$(awk -v a="$P0" -v b="$P1" -v m="$PM" -v s="$SECS" 'BEGIN {d = b - a; if (d < 0) d += m; printf "%.2f", d / 1e6 / s}')
+  R_RAPL_W=$(awk -v a="$P0" -v b="$P1" -v m="$PM" -v s="$DT" 'BEGIN {d = b - a; if (d < 0) d += m; printf "%.2f", d / 1e6 / s}')
 fi
 
 PRECOND=met miss="" extra=""
