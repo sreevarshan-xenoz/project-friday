@@ -142,15 +142,29 @@ should ignore such an event. `released_ms` is absent while the action runs.
 Right before the desktop, the terminal or music acts on the world, the step passes one
 check on the request table's lock, the same lock a cancel takes. It passes only if the
 request is still the one running (same id and generation), was not cancelled or paused,
-private mode was not turned on after the ask began, and no earlier desktop action is
-still running. Passing marks the request dispatched in the same critical section, so a
-cancel lands either before the check (nothing is sent, `prevented`) or after it
-(`dispatched`), never between. A step that only looks (listing windows, reading a
-control, now playing) is checked but not marked. The check is per adapter call there. The
-other tools that change something (opening an app or URL, a system or agent run, a file
-write, asking a web assistant) are checked once when the tool starts and are not marked:
-what they did after that cannot be told, so a cancel then is still `unknown` (as in K5)
-until each of their adapter calls has its own check. A tool that only reads is `prevented`.
+and private mode was not turned on after the ask began (the ticket is taken when the
+request starts; private is read from the runner's startup flag and `FRIDAY_PRIVATE` only,
+not `friday.env` or `state.json`: the check does no I/O, and K10 adds those with the
+epoch). A step that needs the desktop is also refused while an earlier desktop action is
+still running; a command, a file write, a browser action or music is not held up by that.
+Passing marks the request dispatched in the same critical section (the desktop also takes
+its hold there), so a cancel lands either before the check (nothing is sent, `prevented`)
+or after it (`dispatched`, or `terminating` while the call runs), never between. A step
+that only looks (listing windows, reading a control, now playing) is checked but not
+marked. A call whose program was not there to take it (riff not running) is un-marked,
+unless a cancel was already answered; a failure after a send that cannot be told apart
+(a shell that would not take a command) stays `dispatched`, because an uncertain effect is
+never reported as `prevented`. A pause refuses the step and the goal ends as
+`goal.paused`; it does not wait, because nothing resumes a paused goal (there is no
+`task.resume`). The MCP tool call a goal makes after its cycle passes the same check and
+counts as sent when it does. The other tools that change something (opening an app or
+URL, a system or agent run, a file write, asking a web assistant) are checked once when the
+tool starts and are not marked: what they did after that cannot be told, so a cancel then
+is still `unknown` (as in K5), and so is one after an evidence action that is not
+read-only (a web assistant), until each of their adapter calls has its own check. A tool
+that only reads is `prevented`. A cancel seen by a desktop or terminal fast path is
+written down like the check's refusal (`not_started`, why `it was cancelled`); the desktop
+loop keeps its richer "Stopped after these steps" text for the goal's own answer.
 
 A refused step ends with one plain sentence, `Stopped before acting: <reason>.`, and a
 `not_started` line in `actions.jsonl` (`tool`, `action`, `why`, no content). The reasons:

@@ -362,7 +362,11 @@ struct Shims {
 
 impl Shims {
     fn new(name: &str, hang: bool) -> Self {
-        let dir = std::env::temp_dir().join(format!("friday-k6-{name}-{}", std::process::id()));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("friday-k6-{name}-{}-{nanos}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let write = |prog: &str, body: String| {
@@ -416,7 +420,8 @@ impl Shims {
 
 /// K6 (daemon): an ask held at its desktop step and then cancelled sends nothing to the
 /// OS: the stand-ins recorded no acting call, and the goal's end says `prevented`. The
-/// model holds for 15 s at most, so the cancel must come inside it (it does, by far).
+/// held reply is cut off by the daemon's own 15 s model-call timeout, so the cancel must
+/// come inside that (it does, by far).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancel_held_at_the_step_sends_nothing_and_is_prevented() {
     let shims = Shims::new("held", false);
