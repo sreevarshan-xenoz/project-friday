@@ -1,0 +1,338 @@
+//! K5 (FRIDAY Live roadmap D7-D9): a cancel stops work that is held at the model. The real
+//! daemon runs against the fake model, whose reply for one stage is held
+//! (`FAKE_MODEL_DELAY_<stage>`): at the investigation, at a desktop step and at the answer.
+//! The ask is cancelled by its id once the held call has arrived (its call log is the
+//! barrier, no sleep stands in for it), and the goal must end as `cancelled` and say what
+//! became of its work (`last_goal.cancel`).
+//!
+//! The daemon gives a model call 15 s, so a held ask that was NOT stopped by the cancel
+//! ends by itself after about 15 s, but not as `cancelled` (the investigation falls back
+//! and the ask completes; a held answer fails): "ended as cancelled" is what shows the
+//! cancel did it, and holds at any speed as long as the cancel arrives inside the 15 s.
+//! The measured milliseconds are printed; only generous bounds are asserted.
+
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use futures::{SinkExt, StreamExt};
+use tokio_tungstenite::tungstenite::Message;
+
+/// Removes its folder when the test ends, pass or fail.
+struct TempDir(PathBuf);
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Kills the child it holds (by its own handle) when the test ends, pass or fail.
+struct Proc(Child);
+impl Drop for Proc {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Poll `f` (a bounded wait for something to become true, never a fixed sleep).
+async fn until<T>(what: &str, secs: u64, mut f: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(secs);
+    loop {
+        if let Some(v) = f() {
+            return v;
+        }
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn state(path: &Path) -> Option<serde_json::Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+fn command(id: &str, method: &str, params: serde_json::Value) -> Message {
+    Message::Text(
+        serde_json::json!({ "type": "command", "id": id, "method": method, "params": params })
+            .to_string(),
+    )
+}
+
+/// A daemon on a private home with the fake model, holding `stage` for two minutes.
+/// `bin_dir`, when given, comes first on the daemon's PATH (a fake `hyprctl`), and the
+/// daemon then believes it is on a Hyprland session so its desktop tool is on.
+struct Rig {
+    calls: PathBuf,
+    state_file: PathBuf,
+    token: String,
+    tx: futures::stream::SplitSink<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        Message,
+    >,
+    results: tokio::sync::mpsc::UnboundedReceiver<(serde_json::Value, Instant)>,
+    _procs: (Proc, Proc, TempDir),
+}
+
+async fn rig(stage: &str, bin_dir: Option<&Path>) -> Rig {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let w = std::env::temp_dir().join(format!("friday-k5-{stage}-{}-{nanos}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&w);
+    let cleanup = TempDir(w.clone());
+    std::fs::create_dir_all(w.join("home/config")).unwrap();
+    let fake_script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/e2e/fake_model.py");
+    let calls = w.join("calls");
+    let fake = Proc(
+        Command::new("python3")
+            .arg(&fake_script)
+            .arg(w.join("port"))
+            .arg(w.join("model.log"))
+            .env("FAKE_MODEL_PAUSE", "0")
+            .env("FAKE_MODEL_CALL_LOG", &calls)
+            .env(format!("FAKE_MODEL_DELAY_{stage}"), "120")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("python3 starts the fake model"),
+    );
+    let port = until("the fake model's port", 60, || {
+        std::fs::read_to_string(w.join("port"))
+            .ok()
+            .filter(|p| !p.trim().is_empty())
+    })
+    .await;
+    let state_file = w.join("state.json");
+    let path = match bin_dir {
+        Some(d) => format!("{}:/usr/bin:/bin", d.display()),
+        None => "/usr/bin:/bin".to_string(),
+    };
+    let daemon = Proc(
+        Command::new(env!("CARGO_BIN_EXE_friday-linux-daemon"))
+            .env_clear()
+            .env("PATH", path)
+            .env("HOME", w.join("home"))
+            .env("XDG_CONFIG_HOME", w.join("home/config"))
+            .env("XDG_RUNTIME_DIR", w.join("home"))
+            .env("HYPRLAND_INSTANCE_SIGNATURE", "e2e")
+            .env("FRIDAY_STATE_FILE", &state_file)
+            .env("FRIDAY_MEMORY_DIR", w.join("memory"))
+            .env("FRIDAY_LISTEN", "127.0.0.1:0")
+            .env("FRIDAY_OPENCODE_CLI", "off")
+            .env("LLAMACPP_ENABLED", "1")
+            .env(
+                "LLAMACPP_BASE_URL",
+                format!("http://127.0.0.1:{}/v1", port.trim()),
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the daemon starts"),
+    );
+    let st = until("the daemon to report running", 60, || {
+        state(&state_file).filter(|s| s["status"] == "running" && s["listen"] != "")
+    })
+    .await;
+    let token = st["token"].as_str().unwrap().to_string();
+    let listen = st["listen"].as_str().unwrap().to_string();
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{listen}"))
+        .await
+        .expect("connect to the daemon");
+    let (tx, mut rx) = ws.split();
+    let (res_tx, results) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(Ok(msg)) = rx.next().await {
+            let Message::Text(t) = msg else { continue };
+            let v: serde_json::Value = serde_json::from_str(&t).unwrap_or_default();
+            if v["type"] == "command_result" {
+                let _ = res_tx.send((v, Instant::now()));
+            }
+        }
+    });
+    Rig {
+        calls,
+        state_file,
+        token,
+        tx,
+        results,
+        _procs: (daemon, fake, cleanup),
+    }
+}
+
+impl Rig {
+    /// Send a command and wait for its own result (a bounded wait): the result and how long it took.
+    async fn call(
+        &mut self,
+        id: &str,
+        method: &str,
+        params: serde_json::Value,
+    ) -> (serde_json::Value, Duration) {
+        let sent = Instant::now();
+        self.tx.send(command(id, method, params)).await.unwrap();
+        loop {
+            let (v, at) = until("a command result", 60, || self.results.try_recv().ok()).await;
+            if v["id"] == id {
+                return (v, at.duration_since(sent));
+            }
+        }
+    }
+
+    /// Ask `goal` and wait for the model call of `stage` to arrive (the barrier: no sleep).
+    async fn ask_until_held(&mut self, stage: &str, goal: &str) -> String {
+        let token = self.token.clone();
+        let (a, _) = self
+            .call(
+                "ask",
+                "planner.goal",
+                serde_json::json!({ "token": token, "goal": goal }),
+            )
+            .await;
+        assert_eq!(a["result"]["admission"], "running", "{a}");
+        let id = a["result"]["request_id"].as_str().unwrap().to_string();
+        let calls = self.calls.clone();
+        until("the ask to reach its held model call", 60, || {
+            std::fs::read_to_string(&calls)
+                .ok()
+                .filter(|c| c.lines().any(|l| l.starts_with(&format!("{stage} "))))
+        })
+        .await;
+        id
+    }
+
+    async fn cancel(&mut self, id: &str) -> (serde_json::Value, Duration) {
+        let token = self.token.clone();
+        self.call(
+            "cancel",
+            "task.cancel",
+            serde_json::json!({ "token": token, "task_id": id }),
+        )
+        .await
+    }
+
+    /// `last_goal` once it is the ask `id` (a bounded wait).
+    async fn ended(&self, id: &str) -> serde_json::Value {
+        let doc = until("the held ask to end", 60, || {
+            state(&self.state_file).filter(|d| d["last_goal"]["id"] == id)
+        })
+        .await;
+        doc["last_goal"].clone()
+    }
+}
+
+/// One held stage: the `goal` asked, the cancel by id after the held call arrived.
+/// Returns (ack ms, end ms, `last_goal`).
+async fn cancel_a_held_stage(stage: &str, goal: &str) -> (u128, u128, serde_json::Value) {
+    let mut rig = rig(stage, None).await;
+    let id = rig.ask_until_held(stage, goal).await;
+    let cancelled_at = Instant::now();
+    let (r, ack) = rig.cancel(&id).await;
+    assert_eq!(r["result"]["cancel"], "acknowledged", "{r}");
+    let last = rig.ended(&id).await;
+    let ended = cancelled_at.elapsed();
+    println!(
+        "K5 measured ({stage} held): cancel acknowledged {} ms, goal ended {} ms after the cancel",
+        ack.as_millis(),
+        ended.as_millis()
+    );
+    (ack.as_millis(), ended.as_millis(), last)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_ends_an_ask_held_at_the_investigation_the_step_and_the_answer() {
+    for (stage, goal) in [
+        ("investigation", "What does the Rust error E0308 mean?"),
+        ("step", "open Firefox"),
+        ("answer", "What does the Rust error E0308 mean?"),
+    ] {
+        let (ack, ended, last) = cancel_a_held_stage(stage, goal).await;
+        assert_eq!(
+            last["outcome"], "cancelled",
+            "held at {stage}: the cancel must end the ask, not the model's own timeout: {last}"
+        );
+        assert!(ack < 5_000, "held at {stage}: acknowledged in {ack} ms");
+        assert!(
+            ended < 12_000,
+            "held at {stage}: ended {ended} ms after the cancel (the model hold is 15 s)"
+        );
+        assert!(
+            last["cancel"].is_string(),
+            "{stage}: says what became of its work: {last}"
+        );
+    }
+}
+
+/// A desktop verb that does not return: the fake `hyprctl` says it started and then stays
+/// for a few seconds (the real daemon runs it in a blocking thread, which dropping the
+/// request cannot stop). The cancel is answered at once as `terminating`; the goal ends
+/// cancelled with `cancel: "terminating"`; when the verb returns, `last_goal` gains
+/// `released_ms`. The ask itself is never held at the model here (the fake model answers
+/// every stage at once).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_during_a_hung_desktop_verb_is_terminating_and_then_released() {
+    let bin = std::env::temp_dir().join(format!("friday-k5-bin-{}", std::process::id()));
+    let _bin_cleanup = TempDir(bin.clone());
+    std::fs::create_dir_all(&bin).unwrap();
+    let started = bin.join("hyprctl.started");
+    let shim = bin.join("hyprctl");
+    std::fs::write(
+        &shim,
+        // Only the windows listing (the desktop tool's first verb) stays; every other
+        // call (the version probe, the window in front) answers at once.
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n  \"-j clients\") touch {}; sleep 4; echo '[]' ;;\n  *) echo '{{}}' ;;\nesac\n",
+            started.display()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // Nothing is held at the model (a stage that is never asked).
+    let mut rig = rig("never", Some(&bin)).await;
+    let token = rig.token.clone();
+    let (a, _) = rig
+        .call(
+            "ask",
+            "planner.goal",
+            serde_json::json!({ "token": token, "goal": "open Firefox" }),
+        )
+        .await;
+    let id = a["result"]["request_id"].as_str().unwrap().to_string();
+    // The barrier: the verb has reached the shim and is running.
+    until("the desktop verb to start", 60, || {
+        started.exists().then_some(())
+    })
+    .await;
+    let (r, ack) = rig.cancel(&id).await;
+    println!(
+        "K5 measured (hung desktop verb): cancel answered {} ms",
+        ack.as_millis()
+    );
+    assert_eq!(r["result"]["cancel"], "terminating", "{r}");
+    assert_eq!(r["result"]["terminating"], true);
+    assert_eq!(r["result"]["dispatched"], true);
+    let last = rig.ended(&id).await;
+    assert_eq!(last["outcome"], "cancelled", "{last}");
+    assert_eq!(last["cancel"], "terminating", "{last}");
+    // Then the verb returns and the desktop is released.
+    let state_file = rig.state_file.clone();
+    let released = until("the verb to return and be reported", 60, || {
+        state(&state_file)
+            .map(|d| d["last_goal"].clone())
+            .filter(|l| l["id"] == id.as_str() && l["released_ms"].is_u64())
+    })
+    .await;
+    println!(
+        "K5 measured: the desktop was released {} ms after the cancel",
+        released["released_ms"]
+    );
+    assert_eq!(released["cancel"], "dispatched", "{released}");
+}

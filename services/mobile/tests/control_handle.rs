@@ -3,8 +3,9 @@
 //! is held (`FAKE_MODEL_DELAY_answer`); the held model call shows in its call log, the
 //! barrier for "a goal is held at the model" (no sleep stands in for it).
 //!
-//! The daemon gives a model call 15 s, so the held goal ends by itself 15 s after its
-//! answer call arrives (the actual stop of a held step is K5; K4 guarantees the answer).
+//! The daemon gives a model call 15 s, so a held goal that was not stopped would end by
+//! itself 15 s after its answer call arrives. Since K5 the cancel stops the held answer at
+//! once (`cancel_stops_work.rs`); here B, which nobody cancels, ends that way.
 //! A is held at the answer step, where the Executive's lock is already free, so this test
 //! shows the daemon path and the reply, not an approve parked on a held Executive (the
 //! `goal_runner` unit test holds the lock for that). The whole test stays inside the hold: ask A is held, B and C wait; a `task.approve`
@@ -240,10 +241,6 @@ async fn a_cancel_behind_an_approve_is_answered_at_once_and_a_late_one_never_hit
         "the cancel was answered in {took:?}, as if it waited on the held goal"
     );
 
-    // A waiting ask's cancel: prevented, and it never starts.
-    let (r, _) = call!("cancel-c", "task.cancel", ctl(&rc, Some(gc)));
-    assert_eq!(r["result"]["cancel"], "prevented", "{r}");
-
     // A ends as cancelled: the approve did not keep the cancel from reaching it (it
     // would have ended on its own only when the model's 15 s ran out, as a failure).
     // Then B, the next ask, starts.
@@ -257,7 +254,18 @@ async fn a_cancel_behind_an_approve_is_answered_at_once_and_a_late_one_never_hit
             .filter(|d| d["current"]["id"] == rb.as_str() || d["last_goal"]["id"] == rb.as_str())
     })
     .await;
-    assert!(doc["queue"].as_array().is_none_or(|q| q.is_empty()));
+    assert!(
+        doc["queue"]
+            .as_array()
+            .is_none_or(|q| q.iter().all(|e| e["id"] == rc.as_str())),
+        "only C may still wait: {doc}"
+    );
+
+    // A waiting ask's cancel: prevented, and it never starts. (Only now: since K5 A ends
+    // within milliseconds of its cancel, and a cancel for C sent right behind it would have
+    // taken `last_goal` before this test looked at A's end.)
+    let (r, _) = call!("cancel-c", "task.cancel", ctl(&rc, Some(gc)));
+    assert_eq!(r["result"]["cancel"], "prevented", "{r}");
     // The finished replies carry the generation they were admitted under.
 
     // The late cancel (and pause) for A, with its own generation, after A ended and B
