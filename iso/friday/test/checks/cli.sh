@@ -7604,4 +7604,50 @@ else
   skip "telegram with the real friday-ctl (cargo build -p friday-mobile --bin friday-ctl first)"
 fi
 
+echo "friday private on: the marker comes first (K10)"
+PV="$W/pv"; rm -rf "$PV"; mkdir -p "$PV/bin" "$PV/home/.config/friday"
+PVLOG="$PV/order.log"; PVENV="$PV/home/.config/friday/friday.env"
+# Every external tool the command runs logs its name and whether FRIDAY_PRIVATE=1 was already in
+# friday.env at that moment. sudo just runs what it is given. Nothing real is installed or pulled.
+for tool in pacman systemctl curl ollama friday-ctl; do
+  cat >"$PV/bin/$tool" <<STUB
+#!/bin/bash
+m=absent; grep -qx 'FRIDAY_PRIVATE=1' "$PVENV" 2>/dev/null && m=present
+echo "$tool \$1 \$2 marker=\$m" >> "$PVLOG"
+[[ "$tool" == ollama && "\$1" == pull && -n "\$PV_PULL_FAIL" ]] && exit 1
+exit 0
+STUB
+  chmod +x "$PV/bin/$tool"
+done
+printf '#!/bin/bash\nexec "$@"\n' >"$PV/bin/sudo"; chmod +x "$PV/bin/sudo"
+pvon() { env HOME="$PV/home" XDG_CONFIG_HOME="" XDG_STATE_HOME="" PATH="$PV/bin:$PATH" "$@" bash "$F" private on qwen3:0.6b 2>&1; }
+printf 'KEEP=1\n' >"$PVENV"; : >"$PVLOG"
+out=$(pvon) && pass "private on succeeds with every step stubbed" || fail "private on failed: $out"
+contains "it says private mode is turning on, then on" "$out" "Private mode is turning on"
+contains "and it ends on" "$out" "Private mode is on: qwen3:0.6b"
+first=$(head -n1 "$PVLOG")
+[[ "$first" == "friday-ctl cancel  marker=present" ]] && pass "the first thing run is the cancel, with the marker already written" || fail "the first call was [$first]"
+if grep -E '^(pacman|systemctl|curl|ollama) ' "$PVLOG" | grep -v "marker=present" | grep -q .; then fail "a setup step ran before the marker: $(cat "$PVLOG")"
+else pass "every setup step (install, start, wait, pull) ran after the marker"; fi
+[[ "$(grep -n -m1 '^friday-ctl cancel' "$PVLOG" | cut -d: -f1)" -lt "$(grep -n -m1 '^pacman' "$PVLOG" | cut -d: -f1)" ]] \
+  && pass "the cancel came before the install" || fail "the cancel did not come first"
+contains "the setup's own download is logged" "$(cat "$PVLOG")" "friday-ctl egress-note download"
+contains "the other settings stay" "$(cat "$PVENV")" "KEEP=1"
+contains "the model is recorded after setup" "$(cat "$PVENV")" "LLAMACPP_MODEL=qwen3:0.6b"
+[[ "$(grep -c '^FRIDAY_PRIVATE=' "$PVENV")" == 1 ]] && pass "one marker line, not two" || fail "marker lines: $(grep '^FRIDAY_PRIVATE=' "$PVENV")"
+
+# A setup that fails: the marker is gone again (never half on), the rest of the file stays.
+printf 'KEEP=1\n' >"$PVENV"; : >"$PVLOG"
+out=$(pvon PV_PULL_FAIL=1) && fail "private on with a failing pull succeeded" || pass "a failing pull fails the command"
+contains "it says private mode is NOT on" "$out" "Private mode is NOT on: downloading qwen3:0.6b failed"
+if grep -q '^FRIDAY_PRIVATE=' "$PVENV"; then fail "the marker stayed after a failed setup: $(cat "$PVENV")"; else pass "a failed setup takes the marker out again"; fi
+contains "the rest of friday.env is untouched" "$(cat "$PVENV")" "KEEP=1"
+contains "the cancel still came after the marker" "$(head -n1 "$PVLOG")" "marker=present"
+contains "the download that was tried is logged" "$(cat "$PVLOG")" "friday-ctl egress-note download"
+# Private mode that was already on stays on when a second `private on` fails.
+printf 'FRIDAY_PRIVATE=1\nKEEP=1\n' >"$PVENV"; : >"$PVLOG"
+out=$(pvon PV_PULL_FAIL=1) && fail "second private on succeeded" || pass "a second private on can fail too"
+contains "private mode that was on stays on" "$(cat "$PVENV")" "FRIDAY_PRIVATE=1"
+
+
 finish
