@@ -217,7 +217,7 @@ function Run-One([int]$num, [string]$name, [string]$fn) {
 # with Hang, stays until <dir>\release exists (60 s at most); `windows.media`, the acting verb,
 # touches <dir>\acted.
 $stubHost = @'
-param([string]$Pipe, [string]$Dir, [string]$Hang)
+param([string]$PipeName, [string]$Dir, [string]$Hang)
 $ErrorActionPreference = 'Continue'
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Log([string]$file, [string]$line) { [IO.File]::AppendAllText((Join-Path $Dir $file), $line + "`n") }
@@ -228,7 +228,7 @@ function Read-Exact($s, [int]$n) {
 }
 $first = $true
 while ($true) {
-    $pipe = New-Object System.IO.Pipes.NamedPipeServerStream($Pipe, [System.IO.Pipes.PipeDirection]::InOut, 1, [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::None)
+    $pipe = New-Object System.IO.Pipes.NamedPipeServerStream($PipeName, [System.IO.Pipes.PipeDirection]::InOut, 1, [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::None)
     if ($first) { [IO.File]::WriteAllText((Join-Path $Dir 'listening'), 'up'); $first = $false }
     try {
         $pipe.WaitForConnection()
@@ -334,7 +334,7 @@ function Up([string]$name, [string]$mode = '', [hashtable]$envs = @{}, [switch]$
     if ($mode -eq 'desk' -or $mode -eq 'hang') {
         $hang = '0'; if ($mode -eq 'hang') { $hang = '1' }
         $pipeName = 'friday-windows-' + [Environment]::GetEnvironmentVariable('FRIDAY_SESSION')
-        $script:Stub = Start-Proc $psExe @('-NoProfile', '-File', (Q (Join-Path $W 'stubhost.ps1')), '-Pipe', $pipeName, '-Dir', (Q $binDir), '-Hang', $hang) (Join-Path $P 'stub')
+        $script:Stub = Start-Proc $psExe @('-NoProfile', '-File', (Q (Join-Path $W 'stubhost.ps1')), '-PipeName', $pipeName, '-Dir', (Q $binDir), '-Hang', $hang) (Join-Path $P 'stub')
     }
     $script:Fake = Start-Proc $py @((Q (Join-Path $repo 'tests/e2e/fake_model.py')), (Q (Join-Path $P 'port')), (Q (Join-Path $P 'model.log'))) (Join-Path $P 'fake')
     # Up to 90 s: Python can take a long time to start on a cold Windows runner.
