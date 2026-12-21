@@ -113,6 +113,33 @@ running ask's id it stops it as before. The table is in memory: after a restart 
 waiting is replayed, and old ids mean nothing. `plan.goal` is still published on the
 bus for observers, now with `request_id`, `admission` and `position`.
 
+### Results go to the session that sent the ask (K11)
+
+A result is for the connection that sent the command, not for every connected client:
+
+- A `command_result` is sent only to the connection that sent the command with that `id`
+  (the transport remembers the last 256 command ids per connection). A result with no `id`
+  (the pet's touch) goes to all.
+- `context.progress` (a screen ask's answer so far and its receipt) carries the command's
+  `id` and goes to that connection only.
+- The bus bridge (`friday-mobile-daemon`) sends an ask's answer to the session that sent it,
+  found from the `reply_to` its `plan.goal` carries (the sender's transport session id; it
+  is removed before the event leaves the bridge): `goal.progress` (the answer so far) only
+  to that session; the terminal `goal.completed` / `failed` / `cancelled` / `paused` /
+  `recoverable` in full to that session, and to every other session the same event without
+  the answer text (`result`, `error`, `reason`, `needs_confirmation`, `used`, `sent`,
+  `memories`). The two copies carry `_to` and `_except` (the session id) while inside the
+  server; a client never sees either. `goal.started`, `plan.goal` and every other event stay
+  for all. An ask nobody on this socket sent (a spoken turn, a standing task) has no sender
+  and is for all, as before.
+- A client that needs an answer it did not ask for reads `state.json` (`last_goal`,
+  `recent`), as the shell and the tray do. Nothing here adds answer text to any broadcast.
+
+An ask's answer is found by its request id (`state.json` `recent`, see `events.md`). After a
+restart the queue, the request table and `recent` are gone: an id asked about then is
+unknown ("FRIDAY restarted; I don't know whether it finished"), and nothing is re-sent
+(no replay after a reconnect, a crash or a restart).
+
 ### `planner.goal` confirmations: an issued approval (K8)
 
 A yes is not a matching string. Every question FRIDAY stops on (the four hard stops, text

@@ -46,6 +46,106 @@ pub fn translate(ev: &Event) -> ServerMessage {
     ServerMessage::Event { topic, payload }
 }
 
+/// How many asks' senders the bridge remembers (the runner holds 1 + 64 at most).
+const ORIGINS: usize = 128;
+
+/// Who sent each ask the bridge has seen go by (K11): request id to the transport session
+/// that sent it, from the `reply_to` its `plan.goal` carries. In memory, newest last.
+#[derive(Default)]
+pub struct Origins(std::collections::VecDeque<(String, String)>);
+
+impl Origins {
+    fn note(&mut self, id: &str, to: &str) {
+        if self.0.len() == ORIGINS {
+            self.0.pop_front();
+        }
+        self.0.push_back((id.to_string(), to.to_string()));
+    }
+
+    fn get(&self, id: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, t)| t.as_str())
+    }
+
+    fn forget(&mut self, id: &str) {
+        self.0.retain(|(i, _)| i != id);
+    }
+}
+
+/// What a terminal goal event says besides how it ended: the answer, the error, the
+/// action it asks a yes for, what went into it. Only the asker is sent these.
+const ANSWER_FIELDS: [&str; 7] = [
+    "result",
+    "error",
+    "reason",
+    "needs_confirmation",
+    "used",
+    "sent",
+    "memories",
+];
+
+/// The messages one bus event becomes (K11). The answer to an ask goes to the session that
+/// sent it and to no other: its progress (the answer so far) only to that session; its end
+/// whole to that session (`_to`) and, as status without the answer, to all the rest
+/// (`_except`). An ask nobody on this socket sent (voice, a standing task) and every other
+/// event go to all, as before.
+pub fn route(origins: &mut Origins, ev: &Event) -> Vec<ServerMessage> {
+    let mut msg = translate(ev);
+    let id = ev.payload.get("id").and_then(|v| v.as_str());
+    if ev.kind == "plan.goal" {
+        let from = ev.payload.get("request_id").and_then(|v| v.as_str());
+        let to = ev.payload.get("reply_to").and_then(|v| v.as_str());
+        if let (Some(id), Some(to)) = (from, to) {
+            origins.note(id, to);
+        }
+        // Who sent it is for the bridge; the others are not told.
+        if let ServerMessage::Event { payload, .. } = &mut msg {
+            if let Some(o) = payload.as_object_mut() {
+                o.remove("reply_to");
+            }
+        }
+        return vec![msg];
+    }
+    let terminal = matches!(
+        ev.kind.as_str(),
+        "goal.completed" | "goal.failed" | "goal.cancelled" | "goal.paused" | "goal.recoverable"
+    );
+    if !terminal && ev.kind != "goal.progress" {
+        return vec![msg];
+    }
+    let Some(to) = id.and_then(|id| origins.get(id)).map(str::to_string) else {
+        return vec![msg];
+    };
+    let ServerMessage::Event { topic, payload } = msg else {
+        return vec![msg];
+    };
+    let late = payload.get("late").and_then(|v| v.as_bool()) == Some(true);
+    if terminal && !late {
+        if let Some(id) = id {
+            origins.forget(id);
+        }
+    }
+    let with = |key: &str, session: &str, mut payload: serde_json::Value| {
+        payload[key] = serde_json::Value::String(session.to_string());
+        ServerMessage::Event {
+            topic: topic.clone(),
+            payload,
+        }
+    };
+    if !terminal {
+        return vec![with("_to", &to, payload)];
+    }
+    let mut status = payload.clone();
+    if let Some(o) = status.as_object_mut() {
+        for field in ANSWER_FIELDS {
+            o.remove(field);
+        }
+    }
+    vec![with("_to", &to, payload), with("_except", &to, status)]
+}
+
 /// Bridges the bus to the mobile outbound channel.
 pub struct BusBridge {
     bus: EventBus,
@@ -62,16 +162,18 @@ impl BusBridge {
         tokio::spawn(async move {
             let mut rx = self.bus.subscribe();
             tracing::info!("mobile bus-bridge subscribed");
+            let mut origins = Origins::default();
             while let Some(ev) = crate::next_event(&mut rx).await {
-                let msg = translate(&ev);
-                // `broadcast::send` errors when zero clients are connected — a
-                // normal state between connections, NOT a bridge failure. The
-                // bridge must outlive every client: ignore the error and keep
-                // forwarding (a connected client's subscription picks up from
-                // here). Previously this `break` killed the bridge on the first
-                // send with no receivers (e.g. the probe's 2s telemetry tick
-                // before anyone connects), silently freezing the event stream.
-                let _ = self.outbound.send(msg);
+                for msg in route(&mut origins, &ev) {
+                    // `broadcast::send` errors when zero clients are connected — a
+                    // normal state between connections, NOT a bridge failure. The
+                    // bridge must outlive every client: ignore the error and keep
+                    // forwarding (a connected client's subscription picks up from
+                    // here). Previously this `break` killed the bridge on the first
+                    // send with no receivers (e.g. the probe's 2s telemetry tick
+                    // before anyone connects), silently freezing the event stream.
+                    let _ = self.outbound.send(msg);
+                }
             }
         });
     }
@@ -99,5 +201,133 @@ mod tests {
             ServerMessage::Event { topic, .. } => assert_eq!(topic, "telemetry.system"),
             _ => panic!(),
         }
+    }
+
+    fn ev(kind: &str, payload: serde_json::Value) -> Event {
+        Event::new(kind, "planner", payload)
+    }
+
+    fn payload_of(m: &ServerMessage) -> &serde_json::Value {
+        match m {
+            ServerMessage::Event { payload, .. } => payload,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn asked_by(origins: &mut Origins, id: &str, session: &str) {
+        let sent = route(
+            origins,
+            &ev(
+                "plan.goal",
+                serde_json::json!({ "goal": "g", "request_id": id, "reply_to": session }),
+            ),
+        );
+        // Everyone is told an ask came in; who sent it stays with the bridge.
+        assert_eq!(sent.len(), 1);
+        assert!(payload_of(&sent[0]).get("reply_to").is_none());
+    }
+
+    /// K11: an ask's answer goes whole to the session that sent it and, without the
+    /// answer text, to the others; the sender is not sent the status copy as well.
+    #[test]
+    fn the_answer_goes_to_its_sender_and_the_others_get_status_only() {
+        let mut origins = Origins::default();
+        asked_by(&mut origins, "r1", "sess-a");
+        let sent = route(
+            &mut origins,
+            &ev(
+                "goal.completed",
+                serde_json::json!({ "id": "r1", "goal": "g", "result": { "text": "the private answer" },
+                    "needs_confirmation": { "tool": "t" }, "effect": "verified" }),
+            ),
+        );
+        assert_eq!(sent.len(), 2);
+        let (full, status) = (payload_of(&sent[0]), payload_of(&sent[1]));
+        assert_eq!(full["_to"], "sess-a");
+        assert_eq!(full["result"]["text"], "the private answer");
+        assert_eq!(status["_except"], "sess-a");
+        assert!(status.get("result").is_none(), "{status}");
+        assert!(status.get("needs_confirmation").is_none());
+        assert!(!status.to_string().contains("private answer"));
+        // What it did stays visible to all.
+        assert_eq!(status["effect"], "verified");
+        assert_eq!(status["_kind"], "goal.completed");
+    }
+
+    /// K11: the answer so far is the sender's too; nothing is broadcast for it.
+    #[test]
+    fn progress_goes_to_the_asker_alone() {
+        let mut origins = Origins::default();
+        asked_by(&mut origins, "r1", "sess-a");
+        let sent = route(
+            &mut origins,
+            &ev(
+                "goal.progress",
+                serde_json::json!({ "id": "r1", "partial": "so far" }),
+            ),
+        );
+        assert_eq!(sent.len(), 1);
+        assert_eq!(payload_of(&sent[0])["_to"], "sess-a");
+    }
+
+    /// An ask nobody on this socket sent (voice, a standing task), another session's
+    /// ask and every other event are for all, as they were.
+    #[test]
+    fn what_has_no_sender_is_for_all() {
+        let mut origins = Origins::default();
+        let sent = route(
+            &mut origins,
+            &ev(
+                "goal.completed",
+                serde_json::json!({ "id": "voice-1", "result": "x" }),
+            ),
+        );
+        assert_eq!(sent.len(), 1);
+        assert!(payload_of(&sent[0]).get("_to").is_none());
+        let sent = route(
+            &mut origins,
+            &ev("goal.started", serde_json::json!({ "id": "r1" })),
+        );
+        assert_eq!(sent.len(), 1);
+        assert!(payload_of(&sent[0]).get("_to").is_none());
+    }
+
+    /// Two asks with the same words, from two sessions, are told apart by request id.
+    #[test]
+    fn equal_asks_from_two_sessions_each_answer_their_own() {
+        let mut origins = Origins::default();
+        asked_by(&mut origins, "r1", "sess-a");
+        asked_by(&mut origins, "r2", "sess-b");
+        let done = |id: &str, text: &str| {
+            ev(
+                "goal.completed",
+                serde_json::json!({ "id": id, "goal": "same words", "result": text }),
+            )
+        };
+        let b = route(&mut origins, &done("r2", "B's answer"));
+        let a = route(&mut origins, &done("r1", "A's answer"));
+        assert_eq!(payload_of(&b[0])["_to"], "sess-b");
+        assert_eq!(payload_of(&a[0])["_to"], "sess-a");
+        assert_eq!(payload_of(&a[0])["result"], "A's answer");
+    }
+
+    /// The bridge keeps a bounded number of senders, and drops one when its ask ends.
+    #[test]
+    fn senders_are_kept_for_a_bounded_time() {
+        let mut origins = Origins::default();
+        for n in 0..ORIGINS + 3 {
+            origins.note(&format!("r{n}"), "s");
+        }
+        assert_eq!(origins.0.len(), ORIGINS);
+        assert!(origins.get("r0").is_none());
+        asked_by(&mut origins, "x", "s");
+        let _ = route(
+            &mut origins,
+            &ev(
+                "goal.failed",
+                serde_json::json!({ "id": "x", "error": "e" }),
+            ),
+        );
+        assert!(origins.get("x").is_none());
     }
 }
