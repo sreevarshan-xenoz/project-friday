@@ -13,6 +13,7 @@
 
 #![cfg(unix)]
 
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -32,6 +33,11 @@ impl Drop for TempDir {
 struct Proc(Child);
 impl Drop for Proc {
     fn drop(&mut self) {
+        // Its whole process group (it was started as the leader of one): a stand-in
+        // program the daemon started goes too.
+        unsafe {
+            libc::kill(-(self.0.id() as libc::pid_t), libc::SIGKILL);
+        }
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -96,6 +102,7 @@ async fn rig(stage: &str, bin_dir: Option<&Path>) -> Rig {
             .env("FAKE_MODEL_PAUSE", "0")
             .env("FAKE_MODEL_CALL_LOG", &calls)
             .env(format!("FAKE_MODEL_DELAY_{stage}"), "120")
+            .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -130,6 +137,7 @@ async fn rig(stage: &str, bin_dir: Option<&Path>) -> Rig {
                 "LLAMACPP_BASE_URL",
                 format!("http://127.0.0.1:{}/v1", port.trim()),
             )
+            .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -269,7 +277,7 @@ async fn a_cancel_ends_an_ask_held_at_the_investigation_the_step_and_the_answer(
 }
 
 /// A desktop verb that does not return: the fake `hyprctl` says it started and then stays
-/// for a few seconds (the real daemon runs it in a blocking thread, which dropping the
+/// until the test releases it (the real daemon runs it in a blocking thread, which dropping the
 /// request cannot stop). The cancel is answered at once as `terminating`; the goal ends
 /// cancelled with `cancel: "terminating"`; when the verb returns, `last_goal` gains
 /// `released_ms`. The ask itself is never held at the model here (the fake model answers
@@ -280,14 +288,18 @@ async fn a_cancel_during_a_hung_desktop_verb_is_terminating_and_then_released() 
     let _bin_cleanup = TempDir(bin.clone());
     std::fs::create_dir_all(&bin).unwrap();
     let started = bin.join("hyprctl.started");
+    let release = bin.join("hyprctl.release");
     let shim = bin.join("hyprctl");
     std::fs::write(
         &shim,
-        // Only the windows listing (the desktop tool's first verb) stays; every other
-        // call (the version probe, the window in front) answers at once.
+        // Only the windows listing (the desktop tool's first verb) stays, until the test
+        // creates the release file (a barrier; 60 s at most, so a failed test leaves
+        // nothing running); every other call (the version probe, the window in front)
+        // answers at once.
         format!(
-            "#!/bin/sh\ncase \"$*\" in\n  \"-j clients\") touch {}; sleep 4; echo '[]' ;;\n  *) echo '{{}}' ;;\nesac\n",
-            started.display()
+            "#!/bin/sh\ncase \"$*\" in\n  \"-j clients\") touch {}; n=0; while [ ! -e {} ] && [ $n -lt 1200 ]; do n=$((n+1)); sleep 0.05; done; echo '[]' ;;\n  *) echo '{{}}' ;;\nesac\n",
+            started.display(),
+            release.display()
         ),
     )
     .unwrap();
@@ -322,7 +334,8 @@ async fn a_cancel_during_a_hung_desktop_verb_is_terminating_and_then_released() 
     let last = rig.ended(&id).await;
     assert_eq!(last["outcome"], "cancelled", "{last}");
     assert_eq!(last["cancel"], "terminating", "{last}");
-    // Then the verb returns and the desktop is released.
+    // Then the verb returns (the test lets it) and the desktop is released.
+    std::fs::write(&release, "").unwrap();
     let state_file = rig.state_file.clone();
     let released = until("the verb to return and be reported", 60, || {
         state(&state_file)

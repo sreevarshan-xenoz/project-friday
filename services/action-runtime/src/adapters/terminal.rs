@@ -325,7 +325,6 @@ mod tests {
     /// output holds only its own lines. Before, the abandoned `sleep` kept running in the
     /// shell and the next command waited behind it.
     #[tokio::test]
-    #[cfg(unix)]
     async fn an_abandoned_command_is_killed_and_the_next_output_is_clean() {
         let adapter = TerminalAdapter::new();
         let slow = ActionRequest::new(
