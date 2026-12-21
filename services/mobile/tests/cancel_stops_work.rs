@@ -231,6 +231,25 @@ impl Rig {
     }
 
     /// `last_goal` once it is the ask `id` (a bounded wait).
+    /// Ask `command` as a goal that needs a yes, and return the id of the card FRIDAY
+    /// issued for it (K8: a yes counts only with its card's id).
+    async fn card_for(&mut self, command: &str) -> String {
+        let token = self.token.clone();
+        let (a, _) = self
+            .call(
+                "ask-card",
+                "planner.goal",
+                serde_json::json!({ "token": token, "goal": format!("run {command}") }),
+            )
+            .await;
+        let id = a["result"]["request_id"].as_str().unwrap().to_string();
+        let last = self.ended(&id).await;
+        last["needs_confirmation"]["approval_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a card with an id: {last}"))
+            .to_string()
+    }
+
     async fn ended(&self, id: &str) -> serde_json::Value {
         let doc = until("the held ask to end", 60, || {
             state(&self.state_file).filter(|d| d["last_goal"]["id"] == id)
@@ -505,6 +524,7 @@ async fn a_terminal_command_that_acts_then_fails_runs_once_and_says_it_may_have_
     let mut rig = rig("never", None).await;
     let marker = rig.state_file.parent().unwrap().join("marker");
     let command = format!("echo hit >> {}; exit 3", marker.display());
+    let card = rig.card_for(&command).await;
     let token = rig.token.clone();
     let (a, _) = rig
         .call(
@@ -514,6 +534,7 @@ async fn a_terminal_command_that_acts_then_fails_runs_once_and_says_it_may_have_
                 "token": token,
                 "goal": format!("run {command}"),
                 "confirm": command,
+                "confirm_id": card,
             }),
         )
         .await;
@@ -546,6 +567,7 @@ async fn a_command_that_exits_non_zero_is_a_failure_that_says_its_exit_code() {
         "echo hit >> {}; ls /friday-no-such-folder",
         marker.display()
     );
+    let card = rig.card_for(&command).await;
     let token = rig.token.clone();
     let (a, _) = rig
         .call(
@@ -555,6 +577,7 @@ async fn a_command_that_exits_non_zero_is_a_failure_that_says_its_exit_code() {
                 "token": token,
                 "goal": format!("run {command}"),
                 "confirm": command,
+                "confirm_id": card,
             }),
         )
         .await;
@@ -583,12 +606,13 @@ async fn a_command_that_exits_non_zero_is_a_failure_that_says_its_exit_code() {
 async fn a_command_that_exits_zero_is_dispatched_not_verified() {
     let mut rig = rig("never", None).await;
     let command = "echo fine";
+    // A harmless command needs no yes, so none is sent.
     let token = rig.token.clone();
     let (a, _) = rig
         .call(
             "ask",
             "planner.goal",
-            serde_json::json!({ "token": token, "goal": format!("run {command}"), "confirm": command }),
+            serde_json::json!({ "token": token, "goal": format!("run {command}") }),
         )
         .await;
     let id = a["result"]["request_id"].as_str().unwrap().to_string();

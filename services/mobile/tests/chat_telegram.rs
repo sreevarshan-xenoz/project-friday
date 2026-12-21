@@ -345,6 +345,7 @@ fn held(action: &str) -> GoalEnd {
         action: action.into(),
         kind: Some("delete".into()),
         details: vec!["Deletes things".into()],
+        approval_id: None,
     })
 }
 
@@ -1100,6 +1101,12 @@ echo '{{"outcome":"completed","result":"plain answer","error":null}}'"#
         run("HOLD please", Some("rm x")).await,
         GoalEnd::Answer("done after yes".into())
     );
+    // The yes to a held step carries the id of the card the daemon issued (K8).
+    assert_eq!(
+        g.run_approved("HOLD please", "rm x", Some("card1234"))
+            .await,
+        GoalEnd::Answer("done after yes".into())
+    );
     // How it was called: the words on stdin, never on the command line.
     let mut argvs = Vec::new();
     let mut stdins = Vec::new();
@@ -1119,6 +1126,9 @@ echo '{{"outcome":"completed","result":"plain answer","error":null}}'"#
         "{argvs:?}"
     );
     assert!(argvs.iter().any(|a| a.contains("--confirm\nrm x\n")));
+    assert!(argvs
+        .iter()
+        .any(|a| a.contains("--confirm\nrm x\n--confirm-id\ncard1234\n")));
     assert!(argvs
         .iter()
         .all(|a| !a.contains("say hi") && !a.contains("HOLD")));

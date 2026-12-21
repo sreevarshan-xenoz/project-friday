@@ -390,7 +390,8 @@ stale_case() {
   rm -f "$HOLD"; : >"$CALLS"
   lines=$(wc -l <"$SLOG"); asks=$(grep -c "You control the person" "$SLOG" || true)
   stops_before=$(grep -c stale_stop "$AUDIT" 2>/dev/null || true)
-  [[ -n "$confirm" ]] && opts+=(--confirm "$confirm")
+  # A yes counts only with the id of the card the daemon issued (the last ask's).
+  [[ -n "$confirm" ]] && opts+=(--confirm "$confirm" --confirm-id "${LAST_CARD_ID:-}")
   "${senv[@]}" timeout 90 "$BIN/friday-ctl" goal "${opts[@]}" "$GOAL" >"$W/ask.out" 2>&1 &
   local ask=$!
   for _ in $(seq 200); do [[ $(grep -c "You control the person" "$SLOG" || true) -gt $asks ]] && break; sleep 0.1; done
@@ -407,6 +408,7 @@ stale_case() {
   : >"$HOLD"
   rc=0; wait "$ask" || rc=$?
   out=$(tail -n 1 "$W/ask.out")
+  LAST_CARD_ID=$(jget needs_confirmation.approval_id <<<"$out")
   prompts=$(tail -n +"$((lines + 1))" "$SLOG")
   sleep 0.3   # a click is an idle callback in GTK: let it land before counting
   saves=$(grep -c '^click save' "$LOG" || true)
@@ -507,9 +509,12 @@ fast_ask() { # <ask> [friday-ctl goal options...]: sets rc, out, said, reqs (mod
   [[ -n "${KEEP_WINDOW:-}" ]] || fresh_fixture
   before=$(wc -l <"$SLOG")
   rc=0; t0=$(date +%s%N)
+  # A yes (--confirm) counts only with the id of the card the daemon issued (the last ask's).
+  [[ " $* " == *" --confirm "* ]] && set -- "$@" --confirm-id "${LAST_CARD_ID:-}"
   "${senv[@]}" timeout 90 "$BIN/friday-ctl" goal --wait --json "$@" "$ask" >"$W/ask.out" 2>&1 || rc=$?
   t1=$(date +%s%N); ms=$(( (t1 - t0) / 1000000 ))
   out=$(tail -n 1 "$W/ask.out")
+  LAST_CARD_ID=$(jget needs_confirmation.approval_id <<<"$out")
   reqs=$(( $(wc -l <"$SLOG") - before ))
   prompts=$(tail -n +"$((before + 1))" "$SLOG")
   sleep 0.3   # a click is an idle callback in GTK: let it land before counting

@@ -237,6 +237,12 @@ impl Fingerprint {
         }
     }
 
+    /// The app whose window this was, for a card to be bound to (K8): the window title is
+    /// left out on purpose, it changes by itself (an unread count, a page loading).
+    pub fn target_app(&self) -> Option<String> {
+        (!self.app.is_empty()).then(|| self.app.clone())
+    }
+
     fn has_window(&self) -> bool {
         !self.app.is_empty() || !self.title.is_empty()
     }

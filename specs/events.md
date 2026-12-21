@@ -210,6 +210,18 @@ before: `"recoverable": true`. `last_goal` in `state.json` carries the same `ret
 desktop stop on purpose (`metadata.final`) after a step went out is withheld the same way.
 Readers must ignore these fields if they do not know them.
 
+### Confirmations: `approval_id` on `needs_confirmation` (optional, K8)
+
+When a step stops for a yes, `goal.failed` carries `needs_confirmation` (`tool`, `action`,
+`preview`, `quoted`, `stop`) and now `approval_id`: the id of the card FRIDAY issued for
+that question (128-bit random, 32 hex digits). `last_goal.needs_confirmation` in
+`state.json` carries it too. A yes counts only when it presents that id
+(`planner.goal` `confirm_id`, see `mobile-console.md`, "`planner.goal` confirmations:
+an issued approval"). When a yes was refused, `error` starts with the plain reason and
+the new question follows (`Confirm to run: ...`), and `needs_confirmation` carries a new
+card with a new id. Readers must ignore these fields if they do not know them. The id is
+removed from the `plan.goal` event that observers see.
+
 ### What the action did: `effect` (optional, K9)
 
 `goal.completed` and `goal.failed` (and `last_goal` in `state.json`, and the ask JSON of

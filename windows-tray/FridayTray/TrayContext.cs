@@ -1122,7 +1122,7 @@ internal sealed class TrayContext : ApplicationContext
         answer.Activate();
     }
 
-    private async Task RunRequestAsync(AskKind kind, string question, string? context, string request, string? confirm, AnswerWindow? answer, AskOptions options)
+    private async Task RunRequestAsync(AskKind kind, string question, string? context, string request, string? confirm, AnswerWindow? answer, AskOptions options, string? actedNotice = null)
     {
         // The answer window opens now and fills in while the answer
         // streams (state.json's current.partial). Not for a screen ask:
@@ -1254,6 +1254,10 @@ internal sealed class TrayContext : ApplicationContext
         var outcome = Asking.Interpret(kind, question, exitCode, output);
         _pet.Asking(false, failed: !outcome.Ok);
         _log.Save(question, context, outcome, DateTime.Now, kind == AskKind.Screen && outcome.Ok);
+        // "Act, then tell me": said only once the daemon took the automatic yes (it did not
+        // ask again), never for one it refused.
+        if (actedNotice is not null && outcome.Ok && outcome.Confirmation is null)
+            Notify("FRIDAY acted on its own", actedNotice + "\n(Settings, Desktop control: How much FRIDAY may do)", ToolTipIcon.Info);
 
         // A point ask's place, when the receipt was missed: the finished answer carries it too.
         if (kind == AskKind.Screen && options.Region is not null)
@@ -1277,9 +1281,12 @@ internal sealed class TrayContext : ApplicationContext
             && AppSettings.AutoConfirm(AppSettings.AutonomyMode(EnvFile.Load(_install.Paths.EnvFile)),
                 screenAsk: kind == AskKind.Screen, alreadyConfirming: confirm is not null, autoConf.Action))
         {
-            Notify("FRIDAY acted on its own", outcome.Answer + "\n(Settings, Desktop control: How much FRIDAY may do)", ToolTipIcon.Info);
             saying?.Stop();
-            await RunRequestAsync(kind, question, context, request, autoConf.Action, answer, options);
+            // This is the app's own answer, not a person's: the daemon refuses it for a hard
+            // stop, a changed plan, a step with no undo and the like. The notice waits for it.
+            await RunRequestAsync(kind, question, context, request, autoConf.Action, answer,
+                options with { ConfirmId = autoConf.ApprovalId, ConfirmByAct = true },
+                actedNotice: outcome.Answer);
             return;
         }
         if (outcome.Confirmation is { } nextConf)
@@ -1293,7 +1300,9 @@ internal sealed class TrayContext : ApplicationContext
                     return;
                 }
                 answer.ConfirmRun -= onConfirm;
-                _ = ExecuteConfirmedAsync(kind, question, context, request, action, answer, options);
+                // A person pressed Run (or said run): the yes carries the card's id.
+                _ = ExecuteConfirmedAsync(kind, question, context, request, action, answer,
+                    options with { ConfirmId = nextConf.ApprovalId, ConfirmByAct = false });
             };
             answer.ConfirmRun += onConfirm;
         }

@@ -11,11 +11,15 @@ public enum AskKind { Plain, Selection, Screen }
 /// again with more care from a model other than <see cref="Avoid"/> (the
 /// "provider/model" that gave the answer being retried). <see cref="Spoken"/>:
 /// asked by voice, so a confirmation can be answered by voice too.
+/// <see cref="ConfirmId"/>: the id of the card the daemon issued for the action being
+/// confirmed (a yes counts only with it); <see cref="ConfirmByAct"/>: the yes is this
+/// app's own "Act, then tell me" answer, not a person's (the daemon never accepts that
+/// for spending, sending as you, deleting or overwriting, or installing).
 /// </summary>
-public sealed record AskOptions(bool Web = false, bool Thorough = false, string? Avoid = null, string? Region = null, bool Spoken = false, bool Scheduled = false);
+public sealed record AskOptions(bool Web = false, bool Thorough = false, string? Avoid = null, string? Region = null, bool Spoken = false, bool Scheduled = false, string? ConfirmId = null, bool ConfirmByAct = false);
 
 /// <summary>A tool action pending explicit confirmation before execution.</summary>
-public sealed record NeedsConfirmation(string Tool, string Action, string? Preview = null);
+public sealed record NeedsConfirmation(string Tool, string Action, string? Preview = null, string? ApprovalId = null);
 
 /// <summary>Details of the provider and model that served the answer.</summary>
 public sealed record ServedByInfo(string Provider, string Model, long Ms);
@@ -89,7 +93,14 @@ public static partial class Asking
         }
         var args = new List<string> { "goal", "--wait" };
         if (!string.IsNullOrEmpty(confirm))
+        {
             args.AddRange(["--confirm", confirm]);
+            // The card the yes answers: without its id the daemon asks again.
+            if (!string.IsNullOrEmpty(options?.ConfirmId))
+                args.AddRange(["--confirm-id", options.ConfirmId]);
+            if (options?.ConfirmByAct == true)
+                args.AddRange(["--confirm-by", "act"]);
+        }
         if (options?.Web == true)
             args.Add("--web");
         // A standing task on its own: only what can be undone runs.
@@ -297,8 +308,9 @@ public static partial class Asking
                 var tool = Str(nc, "tool");
                 var action = Str(nc, "action");
                 var preview = Str(nc, "preview");
+                var approvalId = Str(nc, "approval_id");
                 if (!string.IsNullOrEmpty(tool) && !string.IsNullOrEmpty(action))
-                    return new NeedsConfirmation(tool, action, preview);
+                    return new NeedsConfirmation(tool, action, preview, approvalId);
             }
         }
         return null;

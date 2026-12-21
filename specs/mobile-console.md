@@ -113,6 +113,91 @@ running ask's id it stops it as before. The table is in memory: after a restart 
 waiting is replayed, and old ids mean nothing. `plan.goal` is still published on the
 bus for observers, now with `request_id`, `admission` and `position`.
 
+### `planner.goal` confirmations: an issued approval (K8)
+
+A yes is not a matching string. Every question FRIDAY stops on (the four hard stops, text
+from outside, a first send, an ask-all question, a screen that changed under a step) is
+an **approval record** in the daemon's table, and `goal.failed`'s `needs_confirmation`
+carries its `approval_id` (optional field). A confirming ask is `planner.goal` with the
+same goal and three more optional params:
+
+| Param | Meaning |
+|---|---|
+| `confirm` | the action text of the card (as before) |
+| `confirm_id` | the card's `approval_id` (up to 64 characters) |
+| `confirm_by` | `"act"` when the host answered by itself at the owner's "act" level; absent for a person's yes |
+
+**The record:** `approval_id`; origin (the request id and session that raised the card);
+action (tool and the exact action text); target (what the card is bound to, where
+something can be read: the app in front for a desktop step, the shell's working folder
+for a terminal command; a file path and a first send's host are in the action text itself,
+and where nothing could be read the card is bound by its text alone: on Windows the
+terminal's working folder cannot be read, so a Windows terminal card is bound by its text
+only); authority (why it
+asked: the hard stop, text from outside, a first send, the autonomy level; and who may
+answer: a person always, the "act" level only for a step that is none of those); epoch;
+time on a monotonic clock (the wall clock too, which keeps counting while the machine
+sleeps); state (`issued`, claimed by the request that carries the yes, `consumed`, or
+withdrawn). The table holds 256 records (the oldest go first) and lives in memory only.
+
+**Accepted only if** the id is known, unused, at most 30 minutes old, from the same epoch,
+asked in the same conversation (`conversation`, else the connection's own session: a yes
+from another conversation is refused), the words presented equal the card's action, and
+the answerer is allowed. `friday-ctl` keeps the conversation that asked when it answers a
+card (`--confirm-id`), however long the card sat, so a card shown for 20 minutes can still
+be answered. The yes is for the tool the card was issued for: the same words asked of
+another tool are another question. The epoch moves
+when panic, private mode or the autonomy level changes (the daemon sees it when a card is
+issued and when a yes arrives; K10 will move it at the transition itself). The target must
+still match right before the step acts (the desktop and the terminal check it; a mismatch
+withdraws the card and asks again with a new one).
+
+**Used up where the step is really sent.** For the terminal and the desktop that is the
+final dispatch check (K6, `events.md`): the yes a request carries is consumed in the same
+critical section that marks an action sent, after every other refusal. Every other tool
+(a file write, the Windows host, the browser, system packages, agents, MCP tools) uses it
+up at its own gate, where it accepts the yes for the very action and tool the card was
+issued for, and (for the tools behind the dispatch wrapper) gives it back if the tool then
+refuses and says nothing was sent (`pre_dispatch`); the wrapper that checks such a tool as a whole at its start does not use
+it. So a cancel, a pause, a private-mode refusal, a busy desktop or a refusal behind the
+gate never burns a good yes; a request that ends without sending anything hands its claim back and the same card
+can be answered again (within the 30 minutes). A yes that has expired or whose epoch has
+moved on by then is refused at that check and nothing is sent. A call that passed the
+check and then turned out never to have been sent (the program was not there; the terminal
+and the desktop) has still used the yes. The send of a first request to a new provider host is its own dispatch.
+
+**Refusals** (the action is asked again with a new card; the reason is in `error`):
+
+| Why | Said |
+|---|---|
+| no id (a bare confirm string) | That yes did not come with the question it answers, so I did not do it. |
+| unknown id (also: any id from before a restart) | I have no question with that id (FRIDAY may have restarted since), so I did not do it. |
+| already used | That question was already answered once, so I did not do it again. |
+| older than 30 minutes | That question is from N minutes ago, so I did not do it. Ask again if you still want it. |
+| other words | That yes was for a different action than the one now asked, so I did not do it. |
+| other epoch | Panic, private mode or your autonomy level changed since I asked, so I did not do it. |
+| `confirm_by: "act"` for a hard stop | This needs your own yes (why); an automatic OK can't answer it. |
+| `confirm_by: "act"` for text from outside or a first send | This one always needs your own yes; an automatic OK can't answer it. |
+| `confirm_by: "act"` for a changed plan, a step with no undo at the act level, or a step the confidence gate is not sure about | This needs your own yes (why); an automatic OK can't answer it. |
+| another conversation | That question was asked in another conversation, so I did not do it. |
+| the window or folder changed | What it was about is not the same any more, so I did not do it. |
+
+Cross-device answers that go through the host's card (the phone or the pet answering the
+CLI's waiting card, a spoken or typed yes) stay as they are: the host presents the id when
+it sends the confirming ask. `friday-ctl goal` takes `--confirm-id` and `--confirm-by`.
+A host that cannot present the id has no way to say yes: its confirm is a bare string and
+is asked again (never a silent pass).
+
+**Trust boundary.** The id proves "a card FRIDAY issued, unused, unexpired and unchanged",
+not that a person pressed yes. Any process of the same user that holds the 0600 ingress
+token and can read `state.json` can read an issued id and present it. If an operation
+cannot be bound this way, it stays off until it can. The `conversation` a yes is bound to
+is supplied by the caller and not authenticated (it is readable from the `conversation`
+file next to `state.json` and from `conversations.json`), so the binding prevents an
+accidental confirm from another conversation, not a malicious process of the same user.
+The `stale-approvals` switch no
+longer turns the binding off: it keeps only its wording.
+
 ### `task.cancel` / `task.pause`: by id and generation, answered at once (K4)
 
 Both go in the control queue, and the daemon acts on them right away, in the control

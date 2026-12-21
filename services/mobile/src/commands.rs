@@ -103,6 +103,21 @@ impl CommandGateway {
                 if let Some(c) = confirm {
                     payload["confirm"] = json!(c);
                 }
+                // The card the yes answers (K8), and who answered it: `act` is the host's
+                // own auto-confirm at the owner's "act" level. Optional; without the id a
+                // confirm counts for nothing and the question is asked again.
+                if let Some(c) = cmd
+                    .params
+                    .get("confirm_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.len() <= 64)
+                {
+                    payload["confirm_id"] = json!(c);
+                }
+                if cmd.params.get("confirm_by").and_then(|v| v.as_str()) == Some("act") {
+                    payload["confirm_by"] = json!("act");
+                }
                 if web {
                     payload["web"] = json!(true);
                 }
@@ -186,6 +201,11 @@ impl CommandGateway {
                 if let Some(n) = position {
                     payload["position"] = json!(n);
                     reply["position"] = json!(n);
+                }
+                // The runner has the card's id from the admitted copy; observers of the
+                // bus do not get it (K8).
+                if let Some(o) = payload.as_object_mut() {
+                    o.remove("confirm_id");
                 }
                 let _ = self
                     .bus

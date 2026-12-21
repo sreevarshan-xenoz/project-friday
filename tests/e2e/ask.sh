@@ -188,15 +188,44 @@ fi
 if [[ -e "$W/canary" ]]; then fail "selected text ran as a shell command"
 else pass "selected text never reaches the shell"; fi
 
+# K8: a yes is the card FRIDAY issued, not a matching string. The card carries an id.
+card_id=$("$PY" -c 'import json,sys
+d=json.JSONDecoder(); s=sys.stdin.read(); i=0; last={}
+while (j := s.find("{", i)) >= 0:
+    try: o, n = d.raw_decode(s[j:]); i = j + n
+    except ValueError: i = j + 1; continue
+    if isinstance(o, dict) and "outcome" in o: last = o
+print((last.get("needs_confirmation") or {}).get("approval_id", ""))' <<<"$out")
+if [[ "$card_id" =~ ^[0-9a-f]{32}$ ]]; then pass "the card carries an approval id (128-bit hex)"
+else fail "needs_confirmation has no approval_id: $out"; fi
+# A bare confirm string, however exact, is asked again (exit 3), with the reason.
+bare_rc=0
+out_bare=$("${offline[@]}" timeout 90 "$CTL_BIN" goal --wait --confirm "git status" "$sel" 2>&1) || bare_rc=$?
+if [[ "$bare_rc" -eq 3 ]] && grep -q 'did not come with the question' <<<"$out_bare"; then
+  pass "a bare confirm string is asked again with a reason (exit 3), not run"
+else fail "bare confirm: rc=$bare_rc out=${out_bare:0:300}"; fi
+# An id nobody issued is asked again.
+unk_rc=0
+out_unk=$("${offline[@]}" timeout 90 "$CTL_BIN" goal --wait --confirm "git status" --confirm-id 00000000000000000000000000000000 "$sel" 2>&1) || unk_rc=$?
+if [[ "$unk_rc" -eq 3 ]] && grep -q 'no question with that id' <<<"$out_unk"; then
+  pass "an unknown card id is asked again (exit 3), not run"
+else fail "unknown id: rc=$unk_rc out=${out_unk:0:300}"; fi
+
 conf_rc=0
-out_conf=$("${offline[@]}" timeout 90 "$CTL_BIN" goal --wait --confirm "git status" "$sel" 2>&1) || conf_rc=$?
+out_conf=$("${offline[@]}" timeout 90 "$CTL_BIN" goal --wait --confirm "git status" --confirm-id "$card_id" "$sel" 2>&1) || conf_rc=$?
 if [[ "$conf_rc" -eq 0 ]] && grep -q '"outcome": *"completed"' <<<"$out_conf"; then
-  pass "confirmed git status completes"
+  pass "confirmed git status (with the card's id) completes"
 else
   fail "confirmed git status did not complete (rc=$conf_rc): $out_conf"
 fi
 if [[ -e "$W/canary" ]]; then fail "confirmed git status created canary"
 else pass "confirmed git status created no canary"; fi
+# The same yes again is a replay: asked again, not run.
+rep_rc=0
+out_rep=$("${offline[@]}" timeout 90 "$CTL_BIN" goal --wait --confirm "git status" --confirm-id "$card_id" "$sel" 2>&1) || rep_rc=$?
+if [[ "$rep_rc" -eq 3 ]] && grep -q 'already answered once' <<<"$out_rep"; then
+  pass "a replayed card id is asked again (exit 3), not run"
+else fail "replay: rc=$rep_rc out=${out_rep:0:300}"; fi
 
 echo "secret masking"
 mask_key="sk-ant-api03-FAKEFAKEFAKEFAKEFAKEFAKE"
@@ -414,10 +443,10 @@ while (j := s.find("{", i)) >= 0:
     if isinstance(o, dict) and "outcome" in o: last = o
 nc = last.get("needs_confirmation") or {}
 print({"outcome": last.get("outcome", ""), "tool": nc.get("tool", ""), "action": nc.get("action", ""),
-       "preview": nc.get("preview", ""), "result": last.get("result") or "", "error": last.get("error") or ""}[sys.argv[1]])' "$1"; }
+       "preview": nc.get("preview", ""), "approval_id": nc.get("approval_id", ""), "result": last.get("result") or "", "error": last.get("error") or ""}[sys.argv[1]])' "$1"; }
   fs_q="What does the Rust error E0308 mean?"
   rc=0; out=$("${fs[@]}" timeout 90 "$CTL_BIN" goal --wait "$fs_q" 2>&1) || rc=$?
-  fs_action=$(fs_field action <<<"$out"); fs_preview=$(fs_field preview <<<"$out")
+  fs_action=$(fs_field action <<<"$out"); fs_preview=$(fs_field preview <<<"$out"); fs_id=$(fs_field approval_id <<<"$out")
   if [[ $rc == 3 && $(fs_field tool <<<"$out") == first-send && "$fs_action" == "first request to $FS_IP (opengateway)" ]]; then
     pass "the first ask is held with a card: $fs_action"
   else fail "first ask: rc=$rc tool=$(fs_field tool <<<"$out") action=$fs_action out=${out:0:300}"; fi
@@ -427,7 +456,7 @@ print({"outcome": last.get("outcome", ""), "tool": nc.get("tool", ""), "action":
     && pass "the card shows the key by its last four only" || fail "card key: ${fs_preview:0:300}"
   [[ ! -s "$W/cloud_model.log" ]] && pass "nothing was sent while it was held" || fail "the held request was sent: $(cat "$W/cloud_model.log")"
   [[ ! -e "$W/first-send-hosts.json" ]] && pass "nothing is remembered yet" || fail "a host was remembered before the yes"
-  rc=0; out=$("${fs[@]}" timeout 90 "$CTL_BIN" goal --wait --confirm "$fs_action" "$fs_q" 2>&1) || rc=$?
+  rc=0; out=$("${fs[@]}" timeout 90 "$CTL_BIN" goal --wait --confirm "$fs_action" --confirm-id "$fs_id" "$fs_q" 2>&1) || rc=$?
   if [[ $rc == 0 && "$(fs_field result <<<"$out")" == "FAKE-MODEL-ANSWER: $fs_q"* ]]; then pass "Run sends it: the model's answer comes back"
   else fail "after Run: rc=$rc out=${out:0:300}"; fi
   fs_sent=$(wc -l <"$W/cloud_model.log")

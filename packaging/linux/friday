@@ -8878,7 +8878,7 @@ log-chain|Each action in the action log is chained to the one before, so a chang
 standing-reversible|A standing task runs only what can be undone; anything that would ask first is refused and logged
 no-inverse-asks|At the Act level a step with no recorded undo that is not just looking asks first, and says it cannot be undone
 confidence-gate|A step that can be undone still asks first when FRIDAY is unsure it is the right one: a window it only half matched, a target your ask did not name, a task that already had a failed step or is nearly out of steps, and the action is a risky kind (off until you turn it on; spending, sending, deleting and installing always ask regardless; friday autonomy why shows the last one it held)
-stale-approvals|A yes to a question older than 30 minutes does not run it: FRIDAY says so and asks again from scratch
+stale-approvals|Says in plain words when a yes was too old, already used or for another question (FRIDAY asks again from scratch); the check itself is always on and this switch cannot turn it off
 memory-tidy|When memory is fuller than an ask carries, friday memory tidy proposes a shorter list to approve
 activity|One list of agent steps waiting for you, runs going now, standing tasks and runs finished lately
 model-per-job|friday model: a model picked for asks, screen questions or chores is tried first
@@ -12218,6 +12218,8 @@ $offer"
     fi
 
     action_to_confirm=$(jq -r '.needs_confirmation.action // empty' <<<"$summary" 2>/dev/null || true)
+    # The id of the card the daemon issued: a yes counts only with it (K8).
+    approval_to_confirm=$(jq -r '.needs_confirmation.approval_id // empty' <<<"$summary" 2>/dev/null || true)
     preview_to_confirm=$(jq -r '.needs_confirmation.preview // empty' <<<"$summary" 2>/dev/null || true)
     quoted_to_confirm=$(jq -r '.needs_confirmation.quoted == true' <<<"$summary" 2>/dev/null || echo true)
     stop_kind_to_confirm=$(jq -r '.needs_confirmation.stop.kind // empty' <<<"$summary" 2>/dev/null || true)
@@ -12245,6 +12247,7 @@ $offer"
           y|yes)
             conf_ok=true
             conf_args=(goal --wait --confirm "$action_to_confirm")
+            [ -z "$approval_to_confirm" ] || conf_args+=(--confirm-id "$approval_to_confirm")
             $use_web && conf_args+=(--web)
             conf_args+=(-)
             conf_out=$(friday-ctl "${conf_args[@]}" <<<"$request" 2>&1) || conf_ok=false
@@ -12271,13 +12274,39 @@ $offer"
             # Run clicked: its result is shown even after a newer question
             # (which stays the newest, so its own answer shows too).
             conf_clicked=true
-            conf_ok=true
-            conf_args=(goal --wait --confirm "$action_to_confirm")
-            $use_web && conf_args+=(--web)
-            conf_args+=(-)
-            conf_out=$(friday-ctl "${conf_args[@]}" <<<"$request" 2>&1) || conf_ok=false
-            conf_summary=$(jq -s 'map(select(type == "object" and .outcome? != null)) | last // {}' <<<"$conf_out" 2>/dev/null || echo '{}')
-            show_answer "$conf_ok" "$conf_summary" "$conf_out"
+            conf_round=0
+            while :; do
+              conf_ok=true
+              conf_args=(goal --wait --confirm "$action_to_confirm")
+              [ -z "$approval_to_confirm" ] || conf_args+=(--confirm-id "$approval_to_confirm")
+              $use_web && conf_args+=(--web)
+              conf_args+=(-)
+              conf_out=$(friday-ctl "${conf_args[@]}" <<<"$request" 2>&1) || conf_ok=false
+              conf_summary=$(jq -s 'map(select(type == "object" and .outcome? != null)) | last // {}' <<<"$conf_out" 2>/dev/null || echo '{}')
+              # A yes the daemon did not take (too old, a restart, another window) brings a
+              # new card: ask for it once more, never in a loop (K8).
+              next_id=$(jq -r '.needs_confirmation.approval_id // empty' <<<"$conf_summary" 2>/dev/null || true)
+              next_action=$(jq -r '.needs_confirmation.action // empty' <<<"$conf_summary" 2>/dev/null || true)
+              if [ "$conf_round" -eq 0 ] && [ -n "$next_id" ] && [ -n "$next_action" ] && [ "$next_id" != "$approval_to_confirm" ]; then
+                conf_round=1
+                action_to_confirm=$next_action approval_to_confirm=$next_id
+                preview_to_confirm=$(jq -r '.needs_confirmation.preview // empty' <<<"$conf_summary" 2>/dev/null || true)
+                # Why the first yes was not taken goes first on the new card.
+                refused_because=$(jq -r '.needs_confirmation.stale // ((.error // "") | sub("[[:space:]]*Confirm to run: .*$"; "") | select(. != "")) // empty' <<<"$conf_summary" 2>/dev/null || true)
+                [ -z "$refused_because" ] || preview_to_confirm="$refused_because"$'\n'"$preview_to_confirm"
+                quoted_to_confirm=$(jq -r '.needs_confirmation.quoted == true' <<<"$conf_summary" 2>/dev/null || echo true)
+                stop_kind_to_confirm=$(jq -r '.needs_confirmation.stop.kind // empty' <<<"$conf_summary" 2>/dev/null || true)
+                stop_details_to_confirm=()
+                while IFS= read -r _d; do
+                  [ -z "$_d" ] || stop_details_to_confirm+=("$_d")
+                done < <(jq -r '.needs_confirmation.stop.details[]? // empty' <<<"$conf_summary" 2>/dev/null || true)
+                action=$(friday_confirm "$action_to_confirm" "${nid:-}" "$preview_to_confirm" "$quoted_to_confirm" "$stop_kind_to_confirm" "${stop_details_to_confirm[@]}")
+                [ "$action" = run ] && continue
+                break
+              fi
+              show_answer "$conf_ok" "$conf_summary" "$conf_out"
+              break
+            done
             ;;
           cancel|*)
             ;;

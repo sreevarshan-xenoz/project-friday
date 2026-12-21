@@ -1522,6 +1522,18 @@ impl DesktopControlTool {
         if let Some(c) =
             confirmed.filter(|c| c.trim_start().starts_with("desktop ") && !task_confirmed)
         {
+            // The yes was for a window of an app (K8): still that app in front?
+            if self.gate.lock().unwrap().bound_target(&c) {
+                let now = match self.stale_guard() {
+                    Some(g) => crate::stale_plan::Fingerprint::take(g.as_ref())
+                        .await
+                        .and_then(|f| f.target_app()),
+                    None => None,
+                };
+                if let Err(err) = self.gate.lock().unwrap().check_target("desktop", &c, now) {
+                    return err;
+                }
+            }
             if let Err(err) = self.gate.lock().unwrap().check_or_record("desktop", &c) {
                 return err;
             }
@@ -1806,11 +1818,14 @@ impl DesktopControlTool {
                 } else {
                     None
                 };
-                let asked = self
-                    .gate
-                    .lock()
-                    .unwrap()
-                    .check_or_record_with("desktop", &exact, preview);
+                let asked = {
+                    let mut gate = self.gate.lock().unwrap();
+                    // The card is bound to the app the plan was made for (K8).
+                    gate.target = planned.as_ref().and_then(|p| p.target_app());
+                    let asked = gate.check_or_record_with("desktop", &exact, preview);
+                    gate.target = None;
+                    asked
+                };
                 if let Err(err) = asked {
                     return err;
                 }
@@ -1894,11 +1909,18 @@ impl DesktopControlTool {
                         {
                             crate::stale_plan::Next::Ask => {
                                 let exact = exact_action(verb, &params);
-                                let asked = self.gate.lock().unwrap().ask_changed(
-                                    "desktop",
-                                    &exact,
-                                    format!("{sentence} Do it anyway?"),
-                                );
+                                let asked = {
+                                    let mut gate = self.gate.lock().unwrap();
+                                    // Bound to the app in front now, which is what it asks about.
+                                    gate.target = now.target_app();
+                                    let asked = gate.ask_changed(
+                                        "desktop",
+                                        &exact,
+                                        format!("{sentence} Do it anyway?"),
+                                    );
+                                    gate.target = None;
+                                    asked
+                                };
                                 if let Err(err) = asked {
                                     return err;
                                 }

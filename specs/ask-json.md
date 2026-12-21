@@ -27,7 +27,7 @@ to stderr. Stdout stays empty only on a usage error (exit 2).
 | `outcome` | yes | `completed`, `failed`, `rejected`, `timed_out` or `unreachable` |
 | `result` | yes | the answer (a string) when completed, else `null` |
 | `error` | yes | why it didn't complete, in plain words, else `null` |
-| `needs_confirmation` | no | the action FRIDAY wants a yes for (`tool`, `action`) |
+| `needs_confirmation` | no | the action FRIDAY wants a yes for (`tool`, `action`, and `approval_id`, the id of the card FRIDAY issued for it) |
 | `served_by` | no | which model answered (`provider`, `model`, `ms`) |
 | `used` | no | what FRIDAY drew on beyond the question (labels) |
 | `masked` | no | how many key-like secrets were masked before sending |
@@ -35,6 +35,25 @@ to stderr. Stdout stays empty only on a usage error (exit 2).
 | `local` | no | `true` when a tool answered by itself and no model was asked (a music command in riff, an exact-label click) |
 
 New optional fields may be added. Scripts should ignore fields they don't know.
+
+## Saying yes to a held action
+
+Exit 3 means FRIDAY stopped for a yes and did nothing. To say yes, ask the same
+question again with the action and the card's id from `needs_confirmation`:
+
+```sh
+friday-ctl goal --json --confirm "$(jq -r .needs_confirmation.action <<<"$out")" \
+  --confirm-id "$(jq -r .needs_confirmation.approval_id <<<"$out")" "the same question"
+```
+
+The id proves "a card FRIDAY issued, unused, unexpired and unchanged"; it counts once, for
+at most 30 minutes, for those words only. A `--confirm` with no `--confirm-id` (a bare
+string), an unknown or already used id, other words, or an id from before FRIDAY
+restarted is not a yes: nothing runs, the exit is 3 again, `error` says why in plain
+words and `needs_confirmation` has a new card to answer. `--confirm-by act` says the
+answer is the host's own automatic "act" answer, not a person's: it is never accepted
+for spending, sending as you, deleting or overwriting, or installing (the daemon refuses
+it), nor for text from outside or a first send. See `mobile-console.md`.
 
 ## Exit codes
 

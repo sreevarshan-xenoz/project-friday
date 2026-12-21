@@ -163,6 +163,11 @@ pub struct NeedConfirmation {
     /// Structured detail for a hard-stop approval card on the paired phone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop: Option<crate::stop_detail::StopDetail>,
+    /// The id of the card FRIDAY issued for this question (K8): a yes counts only when
+    /// it presents it (`confirm_id`). Proves "a card FRIDAY issued, unused, unexpired and
+    /// unchanged", not that a person pressed yes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
 }
 
 /// The live file-backed contract the shell reads.
