@@ -867,9 +867,20 @@ fn env_file_private_cached(env_file: &Path) -> bool {
         return true;
     };
     let stamp = Stamp::of(&meta);
-    if let Some((path, at, private)) = seen.as_ref() {
-        if path == env_file && *at == stamp {
-            return *private;
+    // A file changed within the last couple of seconds is read every time: a timestamp has
+    // a granularity (coarse on Windows, which has no inode here), so a rewrite of the same
+    // size inside one tick would look unchanged. Once it is older than that, the stamp is
+    // trusted again.
+    let settled = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.elapsed().ok())
+        .is_some_and(|age| age >= std::time::Duration::from_secs(2));
+    if settled {
+        if let Some((path, at, private)) = seen.as_ref() {
+            if path == env_file && *at == stamp {
+                return *private;
+            }
         }
     }
     let mut text = String::new();
