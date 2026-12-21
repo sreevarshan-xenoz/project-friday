@@ -26,6 +26,9 @@
 //!   friday-ctl cancel                  (cancel the goal in flight)
 //!   friday-ctl cancel --id <request>   (cancel that ask by the id `goal` printed,
 //!                                      running or still waiting its turn)
+//!   friday-ctl result <request>        (how the ask with that id stands, read from
+//!                                      state.json: its answer once it ended, `unknown`
+//!                                      (exit 6) when FRIDAY has no record of it)
 //!   friday-ctl pause                   (pause the goal in flight; the Windows
 //!                                      tray does this when you grab the mouse
 //!                                      or keyboard while FRIDAY drives the UI)
@@ -1918,6 +1921,7 @@ const HELP: &str = "friday-ctl: talk to FRIDAY's daemon from a terminal.
 
   goal <words>             ask or give a task (--json, --web, --wait)
   cancel [--id <request>]  cancel the goal in flight, or one waiting its turn by its id
+  result <request>         how the ask with that id stands (its answer once it ended)
   where <words>            show where a control is on screen
   check [--json|--pass]    is everything working (--pass: counts and versions for a hardware pass)
   report                   versions, system and process counts for a bug report (no questions or answers)
@@ -4370,6 +4374,9 @@ async fn main() -> std::process::ExitCode {
         let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text);
         goal_words = vec![text.trim_end_matches('\n').to_string()];
     }
+    if sub == "result" {
+        return result_of(&state_path, &goal_words, json);
+    }
     if json {
         // The contract (specs/ask-json.md) is for a question only, and its
         // one object leaves no room for {"partial": ...} lines.
@@ -4420,6 +4427,7 @@ async fn main() -> std::process::ExitCode {
         }
     }
 
+    let explicit_token = token.clone();
     let cmd_token = if token.is_empty() {
         match read_token(&state_path) {
             Some(t) => t,
@@ -4507,7 +4515,7 @@ async fn main() -> std::process::ExitCode {
     }
     let goal = goal_words.join(" ");
     let submitted_ms = now_ms();
-    let accepted = run(
+    let (accepted, request_id) = run(
         &addr_str,
         &cmd_token,
         &sub,
@@ -4518,7 +4526,14 @@ async fn main() -> std::process::ExitCode {
     )
     .await;
     if sub == "goal" && wait && accepted == std::process::ExitCode::SUCCESS {
-        return wait_for_goal(&state_path, &goal, submitted_ms, stream, json).await;
+        // The run's own token tells a restart apart: a daemon that came up since has another.
+        let ask = Ask {
+            goal: &goal,
+            since_ms: submitted_ms,
+            request_id: request_id.as_deref(),
+            run_token: explicit_token.is_empty().then_some(cmd_token.as_str()),
+        };
+        return wait_for_goal(&state_path, &ask, stream, json).await;
     }
     accepted
 }
@@ -4528,6 +4543,13 @@ const JSON_FAILED: u8 = 1;
 const JSON_NEEDS_CONFIRMATION: u8 = 3;
 const JSON_TIMED_OUT: u8 = 4;
 const JSON_UNREACHABLE: u8 = 5;
+/// An id FRIDAY doesn't know (it restarted, or the ask is too old to be kept): whether it
+/// finished is not known, and it is never sent again.
+const JSON_UNKNOWN: u8 = 6;
+/// How long an id may be missing from `state.json` before it counts as unknown. The writer
+/// puts an admitted ask there within moments; one still absent after this has been
+/// forgotten (only the last few ended asks are kept).
+const ABSENT_GRACE: Duration = Duration::from_secs(10);
 
 fn json_unreachable(error: &str) -> std::process::ExitCode {
     println!(
@@ -4544,16 +4566,30 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// `--wait`: follow the daemon's `state.json` until `goal` (submitted at
-/// `since_ms`) reaches a terminal phase, then print its outcome. Exits
-/// non-zero unless the goal completed. `FRIDAY_CTL_WAIT_SECS` bounds the wait
-/// (default 180 s). With `stream` (`--stream`), the answer so far is printed
-/// as it grows, one compact `{"partial": "..."}` line each time, before the
-/// final outcome.
+/// The ask `--wait` follows: found by the request id the daemon gave it, so another ask
+/// with the same words is never taken for it (K11). Only a daemon that sent no id (an older
+/// one) has it found by its words and the time it was sent.
+struct Ask<'a> {
+    goal: &'a str,
+    since_ms: u64,
+    request_id: Option<&'a str>,
+    /// The token the ask was sent with, when it came from `state.json`: a daemon that
+    /// restarted since has made another.
+    run_token: Option<&'a str>,
+}
+
+/// `--wait`: follow the daemon's `state.json` until `ask` reaches a terminal phase, then
+/// print its outcome. Exits non-zero unless the goal completed. `FRIDAY_CTL_WAIT_SECS`
+/// bounds the wait (default 180 s). With `stream` (`--stream`), the answer so far is
+/// printed as it grows, one compact `{"partial": "..."}` line each time, before the final
+/// outcome. It reads `state.json` every 300 ms (100 ms streaming): the daemon has no
+/// per-ask event a client without a connection could wait on.
+///
+/// An id `state.json` has not got is `unknown` (exit 6) and is never sent again: after a
+/// restart at once, and on the same daemon once it has been missing for `ABSENT_GRACE`.
 async fn wait_for_goal(
     state_path: &std::path::Path,
-    goal: &str,
-    since_ms: u64,
+    ask: &Ask<'_>,
     stream: bool,
     json: bool,
 ) -> std::process::ExitCode {
@@ -4561,12 +4597,17 @@ async fn wait_for_goal(
     let mut shown = String::new();
     let limit = wait_secs();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(limit);
+    let mut absent_since: Option<tokio::time::Instant> = None;
     while tokio::time::Instant::now() < deadline {
         let state = std::fs::read_to_string(state_path)
             .ok()
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
         if stream {
-            if let Some(partial) = state.as_ref().and_then(|s| partial_answer(s, goal)) {
+            let partial = state.as_ref().and_then(|s| match ask.request_id {
+                Some(id) => partial_answer_of(s, id),
+                None => partial_answer(s, ask.goal),
+            });
+            if let Some(partial) = partial {
                 if partial != shown {
                     let line = serde_json::json!({ "partial": partial });
                     let mut out = std::io::stdout().lock();
@@ -4576,54 +4617,29 @@ async fn wait_for_goal(
                 }
             }
         }
-        if let Some(done) = state.and_then(|s| finished_goal(&s, goal, since_ms)) {
-            let mut summary = serde_json::json!({
-                // The contract promises one of its words, never null.
-                "outcome": done["outcome"].as_str().unwrap_or("failed"),
-                "result": done["result"],
-                "error": done["error"],
-            });
-            if let Some(nc) = done.get("needs_confirmation").filter(|v| !v.is_null()) {
-                summary["needs_confirmation"] = nc.clone();
+        if let Some(state) = &state {
+            match ask.request_id {
+                None => {
+                    if let Some(done) = finished_goal(state, ask.goal, ask.since_ms) {
+                        return print_done(&done, None, json);
+                    }
+                }
+                Some(id) => match find_request(state, id) {
+                    Found::Done(done) => return print_done(&done, Some(id), json),
+                    Found::Waiting | Found::Running => absent_since = None,
+                    Found::Absent => {
+                        let restarted = ask.run_token.is_some_and(|mine| {
+                            state["token"]
+                                .as_str()
+                                .is_some_and(|now| !now.is_empty() && now != mine)
+                        });
+                        let since = *absent_since.get_or_insert_with(tokio::time::Instant::now);
+                        if restarted || since.elapsed() >= ABSENT_GRACE {
+                            return print_unknown(id, restarted, json);
+                        }
+                    }
+                },
             }
-            if let Some(sb) = done.get("served_by").filter(|v| !v.is_null()) {
-                summary["served_by"] = sb.clone();
-            }
-            if let Some(u) = done.get("used").filter(|v| !v.is_null()) {
-                summary["used"] = u.clone();
-            }
-            if let Some(s) = done.get("sent").filter(|v| !v.is_null()) {
-                summary["sent"] = s.clone();
-            }
-            if let Some(m) = done.get("masked").filter(|v| !v.is_null()) {
-                summary["masked"] = m.clone();
-            }
-            if let Some(ev) = done.get("evidence").filter(|v| !v.is_null()) {
-                summary["evidence"] = ev.clone();
-            }
-            if let Some(ef) = done.get("effect").filter(|v| !v.is_null()) {
-                summary["effect"] = ef.clone();
-            }
-            if done["local"] == true {
-                summary["local"] = serde_json::json!(true);
-            }
-            // --json: one line, so a script reads the last line.
-            let shown = if json {
-                summary.to_string()
-            } else {
-                serde_json::to_string_pretty(&summary).unwrap_or_default()
-            };
-            println!("{shown}");
-            return if done["outcome"] == "completed" {
-                std::process::ExitCode::SUCCESS
-            } else if done
-                .get("needs_confirmation")
-                .is_some_and(|nc| !nc.is_null())
-            {
-                std::process::ExitCode::from(JSON_NEEDS_CONFIRMATION)
-            } else {
-                std::process::ExitCode::from(JSON_FAILED)
-            };
         }
         let poll = if stream { 100 } else { 300 };
         tokio::time::sleep(Duration::from_millis(poll)).await;
@@ -4638,6 +4654,162 @@ async fn wait_for_goal(
     }
     eprintln!("{said}");
     std::process::ExitCode::FAILURE
+}
+
+/// Print how an ask ended, as `--wait` and `result` show it, and the exit code to match.
+fn print_done(
+    done: &serde_json::Value,
+    request_id: Option<&str>,
+    json: bool,
+) -> std::process::ExitCode {
+    let mut summary = serde_json::json!({
+        // The contract promises one of its words, never null.
+        "outcome": done["outcome"].as_str().unwrap_or("failed"),
+        "result": done["result"],
+        "error": done["error"],
+    });
+    if let Some(id) = request_id {
+        summary["request_id"] = serde_json::json!(id);
+    }
+    if let Some(nc) = done.get("needs_confirmation").filter(|v| !v.is_null()) {
+        summary["needs_confirmation"] = nc.clone();
+    }
+    if let Some(sb) = done.get("served_by").filter(|v| !v.is_null()) {
+        summary["served_by"] = sb.clone();
+    }
+    if let Some(u) = done.get("used").filter(|v| !v.is_null()) {
+        summary["used"] = u.clone();
+    }
+    if let Some(s) = done.get("sent").filter(|v| !v.is_null()) {
+        summary["sent"] = s.clone();
+    }
+    if let Some(m) = done.get("masked").filter(|v| !v.is_null()) {
+        summary["masked"] = m.clone();
+    }
+    if let Some(ev) = done.get("evidence").filter(|v| !v.is_null()) {
+        summary["evidence"] = ev.clone();
+    }
+    if let Some(ef) = done.get("effect").filter(|v| !v.is_null()) {
+        summary["effect"] = ef.clone();
+    }
+    if let Some(c) = done.get("cancel").filter(|v| !v.is_null()) {
+        summary["cancel"] = c.clone();
+    }
+    if done["local"] == true {
+        summary["local"] = serde_json::json!(true);
+    }
+    // --json: one line, so a script reads the last line.
+    let shown = if json {
+        summary.to_string()
+    } else {
+        serde_json::to_string_pretty(&summary).unwrap_or_default()
+    };
+    println!("{shown}");
+    if done["outcome"] == "completed" {
+        std::process::ExitCode::SUCCESS
+    } else if done
+        .get("needs_confirmation")
+        .is_some_and(|nc| !nc.is_null())
+    {
+        std::process::ExitCode::from(JSON_NEEDS_CONFIRMATION)
+    } else {
+        std::process::ExitCode::from(JSON_FAILED)
+    }
+}
+
+/// An id FRIDAY has no record of: say so in plain words (exit 6). Nothing is sent again.
+fn print_unknown(id: &str, restarted: bool, json: bool) -> std::process::ExitCode {
+    let said = if restarted {
+        "FRIDAY restarted; I don't know whether it finished."
+    } else {
+        "FRIDAY no longer has a record of that ask; I don't know whether it finished."
+    };
+    let summary = serde_json::json!({ "outcome": "unknown", "result": null, "error": said, "request_id": id });
+    if json {
+        println!("{summary}");
+    } else {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&summary).unwrap_or_default()
+        );
+    }
+    std::process::ExitCode::from(JSON_UNKNOWN)
+}
+
+/// Where an ask stands in a `state.json` document, by its request id.
+#[derive(Debug, PartialEq)]
+enum Found {
+    /// Waiting its turn (`queue`).
+    Waiting,
+    /// Running now (`current`, still active).
+    Running,
+    /// Over: its record, with the answer text.
+    Done(serde_json::Value),
+    /// Not in the document: not written yet, forgotten, or from before a restart.
+    Absent,
+}
+
+/// Look `id` up in `current`, `queue`, `last_goal` and `recent`. `last_goal` comes before
+/// `recent` (it holds the whole answer); a paused or recoverable ask stays in `current`
+/// with its outcome, and is over.
+fn find_request(state: &serde_json::Value, id: &str) -> Found {
+    let is = |g: &serde_json::Value| g["id"] == id;
+    if let Some(cur) = state.get("current").filter(|c| is(c)) {
+        return if cur["active"] == true || cur["outcome"].is_null() {
+            Found::Running
+        } else {
+            Found::Done(cur.clone())
+        };
+    }
+    if let Some(last) = state.get("last_goal").filter(|g| is(g)) {
+        if last["active"] != true {
+            return Found::Done(last.clone());
+        }
+    }
+    if let Some(done) = state["recent"]
+        .as_array()
+        .and_then(|r| r.iter().find(|g| is(g)))
+    {
+        return Found::Done(done.clone());
+    }
+    if state["queue"].as_array().is_some_and(|q| q.iter().any(is)) {
+        return Found::Waiting;
+    }
+    Found::Absent
+}
+
+/// `friday-ctl result <id>`: how that ask stands, read once from `state.json` and
+/// printed as `--wait` prints an ended ask (`outcome` is `queued` or `running` while it
+/// has not ended; exit 0 then). An id FRIDAY has no record of is `unknown` (exit 6).
+fn result_of(state_path: &std::path::Path, words: &[String], json: bool) -> std::process::ExitCode {
+    let Some(id) = words.first().filter(|w| !w.trim().is_empty()) else {
+        eprintln!("usage: friday-ctl result <request id> [--json]   (the id `goal` printed)");
+        return std::process::ExitCode::from(2);
+    };
+    let Some(state) = std::fs::read_to_string(state_path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+    else {
+        eprintln!(
+            "cannot read FRIDAY's state ({}): is it running?",
+            state_path.display()
+        );
+        return std::process::ExitCode::from(JSON_UNREACHABLE);
+    };
+    match find_request(&state, id) {
+        Found::Done(done) => print_done(&done, Some(id), json),
+        Found::Absent => print_unknown(id, false, json),
+        pending => {
+            let outcome = if pending == Found::Waiting {
+                "queued"
+            } else {
+                "running"
+            };
+            let summary = serde_json::json!({ "outcome": outcome, "result": null, "error": null, "request_id": id });
+            println!("{summary}");
+            std::process::ExitCode::SUCCESS
+        }
+    }
 }
 
 /// `friday-ctl agent-hook claude`: Claude Code's PermissionRequest hook.
@@ -4956,6 +5128,18 @@ fn partial_answer(state: &serde_json::Value, goal: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The answer so far of the ask with request id `id` while it is in flight.
+fn partial_answer_of(state: &serde_json::Value, id: &str) -> Option<String> {
+    let cur = state.get("current")?;
+    if cur["id"] != id || cur["active"] != true {
+        return None;
+    }
+    cur["partial"]
+        .as_str()
+        .filter(|p| !p.trim().is_empty())
+        .map(str::to_string)
+}
+
 /// The ask `cancel` / `pause` names with `--id <request>`, read from the words after the
 /// subcommand (so a global flag before it changes nothing). No `--id` is `None` (the goal
 /// in flight); an `--id` without a usable id is an error, never the goal in flight.
@@ -5023,7 +5207,8 @@ async fn run(
     confirm: Option<&str>,
     ask_opts: &serde_json::Map<String, serde_json::Value>,
     json: bool,
-) -> std::process::ExitCode {
+) -> (std::process::ExitCode, Option<String>) {
+    use std::process::ExitCode;
     // Build the command. Only `goal`, `system-info`, and `context` are wired
     // for now — the "one controlled command" surface.
     let (method, params) = match sub {
@@ -5031,7 +5216,7 @@ async fn run(
             let goal = args.join(" ");
             if goal.trim().is_empty() {
                 eprintln!("friday-ctl goal <text>: goal text required");
-                return std::process::ExitCode::from(if json { 2 } else { 1 });
+                return (ExitCode::from(if json { 2 } else { 1 }), None);
             }
             let mut p = serde_json::json!({ "goal": goal, "token": token });
             if let Ok(cwd) = std::env::current_dir() {
@@ -5051,15 +5236,34 @@ async fn run(
         ),
         other => {
             eprintln!("unknown subcommand: {other}");
-            return std::process::ExitCode::FAILURE;
+            return (ExitCode::FAILURE, None);
         }
     };
+    // The id the daemon gave the ask: the answer is found by it, not by the words.
+    let id_of = |result: &serde_json::Value| result["request_id"].as_str().map(str::to_string);
     if !json {
-        return send_command(addr, &method, params, Duration::from_secs(10), false).await;
+        return match exchange(addr, &method, params, Duration::from_secs(10), false).await {
+            Ok((ok, result)) => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&result).unwrap_or_default()
+                );
+                let code = if ok {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                };
+                (code, id_of(&result))
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                (ExitCode::FAILURE, None)
+            }
+        };
     }
     // --json: the taking-it reply stays off stdout; one object comes at the end.
     match exchange(addr, &method, params, Duration::from_secs(10), false).await {
-        Ok((true, _)) => std::process::ExitCode::SUCCESS,
+        Ok((true, result)) => (ExitCode::SUCCESS, id_of(&result)),
         Ok((false, result)) => {
             let error = match result.get("error").unwrap_or(&result) {
                 serde_json::Value::String(s) => s.clone(),
@@ -5069,9 +5273,9 @@ async fn run(
                 "{}",
                 serde_json::json!({ "outcome": "rejected", "result": null, "error": error })
             );
-            std::process::ExitCode::from(JSON_FAILED)
+            (ExitCode::from(JSON_FAILED), None)
         }
-        Err(e) => json_unreachable(&e),
+        Err(e) => (json_unreachable(&e), None),
     }
 }
 
@@ -8075,6 +8279,144 @@ mod tests {
             "goal": goal, "active": active, "completed_ms": completed_ms,
             "outcome": "completed", "result": "done", "error": null
         }})
+    }
+
+    fn code_is(code: std::process::ExitCode, want: u8) -> bool {
+        format!("{code:?}") == format!("{:?}", std::process::ExitCode::from(want))
+    }
+
+    fn goal_record(id: &str, goal: &str, outcome: &str, text: &str) -> serde_json::Value {
+        json!({ "id": id, "goal": goal, "active": false, "outcome": outcome,
+            "completed_ms": 1_000, "result": text, "error": null })
+    }
+
+    /// K11 (V17): an ask is found by its request id in `current`, `queue`, `last_goal` and
+    /// `recent`, and an id the document has none of is absent.
+    #[test]
+    fn an_ask_is_found_by_its_request_id() {
+        let st = json!({
+            "current": { "id": "r6", "goal": "g", "active": true, "partial": "so far" },
+            "queue": [ { "id": "r7", "age_ms": 5 } ],
+            "last_goal": goal_record("r5", "same words", "completed", "answer 5"),
+            "recent": [
+                goal_record("r2", "same words", "completed", "answer 2"),
+                goal_record("r3", "other", "failed", "")
+            ],
+        });
+        assert_eq!(find_request(&st, "r6"), Found::Running);
+        assert_eq!(find_request(&st, "r7"), Found::Waiting);
+        assert!(matches!(find_request(&st, "r5"), Found::Done(d) if d["result"] == "answer 5"));
+        assert!(matches!(find_request(&st, "r2"), Found::Done(d) if d["result"] == "answer 2"));
+        assert!(matches!(find_request(&st, "r3"), Found::Done(d) if d["outcome"] == "failed"));
+        assert_eq!(find_request(&st, "r9"), Found::Absent);
+        assert_eq!(find_request(&json!({}), "r9"), Found::Absent);
+        // A paused ask stays `current` with its outcome: it is over.
+        let paused = json!({ "current": goal_record("r1", "g", "paused", "") });
+        assert!(matches!(find_request(&paused, "r1"), Found::Done(d) if d["outcome"] == "paused"));
+    }
+
+    /// K11 (V17): two asks with the same words each get their own answer by id; by the
+    /// words alone (the old way) they were mixed up.
+    #[test]
+    fn equal_words_are_told_apart_by_id_and_were_not_by_text() {
+        let st = json!({
+            "last_goal": goal_record("r5", "same words", "completed", "answer 5"),
+            "recent": [ goal_record("r2", "same words", "completed", "answer 2") ],
+        });
+        let result = |id: &str| match find_request(&st, id) {
+            Found::Done(d) => d["result"].as_str().unwrap().to_string(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(result("r2"), "answer 2");
+        assert_eq!(result("r5"), "answer 5");
+        // By words, whichever ask asked, the one in `last_goal` answers.
+        let by_text = finished_goal(&st, "same words", 0).unwrap();
+        assert_eq!(by_text["result"], "answer 5");
+    }
+
+    fn temp_state(doc: &serde_json::Value) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ctl-wait-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        std::fs::write(&path, doc.to_string()).unwrap();
+        path
+    }
+
+    /// K11: `--wait` hands back the answer of its own id (found in `recent`, not in
+    /// `last_goal`) and an id that came from before a restart is `unknown` (exit 6) at once.
+    #[tokio::test]
+    async fn wait_matches_by_id_and_an_id_from_before_a_restart_is_unknown() {
+        let doc = json!({
+            "token": "run-2",
+            "last_goal": goal_record("r5", "same words", "completed", "answer 5"),
+            "recent": [ goal_record("r2", "same words", "failed", "") ],
+        });
+        let path = temp_state(&doc);
+        let ask = |id: &'static str, token: &'static str| Ask {
+            goal: "same words",
+            since_ms: 0,
+            request_id: Some(id),
+            run_token: Some(token),
+        };
+        // r2 failed, whatever `last_goal` says for the same words.
+        let code = wait_for_goal(&path, &ask("r2", "run-2"), false, true).await;
+        assert!(code_is(code, JSON_FAILED));
+        let code = wait_for_goal(&path, &ask("r5", "run-2"), false, true).await;
+        assert!(code_is(code, 0));
+        // An id the new run never heard of: the run's token has changed since it was sent.
+        let code = wait_for_goal(&path, &ask("r1", "run-1"), false, true).await;
+        assert!(code_is(code, JSON_UNKNOWN));
+        assert_ne!(JSON_UNKNOWN, JSON_TIMED_OUT);
+        assert_ne!(JSON_UNKNOWN, JSON_UNREACHABLE);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// An older daemon sent no id: the words and the time find the ask, as before.
+    #[tokio::test]
+    async fn without_an_id_the_words_find_the_ask_as_before() {
+        let doc = json!({ "last_goal": goal_record("r5", "same words", "completed", "answer 5") });
+        let path = temp_state(&doc);
+        let ask = Ask {
+            goal: "same words",
+            since_ms: 500,
+            request_id: None,
+            run_token: None,
+        };
+        assert!(code_is(wait_for_goal(&path, &ask, false, true).await, 0));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// `friday-ctl result <id>`: an ended ask's answer, one still waiting, and an unknown
+    /// id (exit 6); no id is a usage error.
+    #[test]
+    fn result_reads_one_asks_standing() {
+        let doc = json!({
+            "queue": [ { "id": "r7", "age_ms": 5 } ],
+            "recent": [ goal_record("r2", "g", "completed", "answer 2") ],
+        });
+        let path = temp_state(&doc);
+        let words = |id: &str| vec![id.to_string()];
+        assert!(code_is(result_of(&path, &words("r2"), true), 0));
+        assert!(code_is(result_of(&path, &words("r7"), true), 0));
+        assert!(code_is(
+            result_of(&path, &words("nope"), true),
+            JSON_UNKNOWN
+        ));
+        assert!(code_is(result_of(&path, &[], true), 2));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// The answer so far that `--wait --stream` shows is the ask's own, by id.
+    #[test]
+    fn the_partial_answer_is_the_asks_own() {
+        let st = json!({ "current": { "id": "r6", "goal": "same words", "active": true,
+            "partial": "mine" } });
+        assert_eq!(partial_answer_of(&st, "r6").as_deref(), Some("mine"));
+        assert_eq!(partial_answer_of(&st, "r7"), None);
     }
 
     #[test]

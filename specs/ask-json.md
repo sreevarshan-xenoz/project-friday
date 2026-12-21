@@ -24,14 +24,16 @@ to stderr. Stdout stays empty only on a usage error (exit 2).
 
 | Field | Always | Meaning |
 |---|---|---|
-| `outcome` | yes | `completed`, `failed`, `rejected`, `timed_out` or `unreachable` |
+| `outcome` | yes | `completed`, `failed`, `rejected`, `timed_out`, `unreachable` or `unknown` |
 | `result` | yes | the answer (a string) when completed, else `null` |
 | `error` | yes | why it didn't complete, in plain words, else `null` |
+| `request_id` | no | the id FRIDAY gave the ask when it admitted it (`goal-...`); the answer is found by it, not by the words, so two asks with the same words never mix |
 | `needs_confirmation` | no | the action FRIDAY wants a yes for (`tool`, `action`, and `approval_id`, the id of the card FRIDAY issued for it) |
 | `served_by` | no | which model answered (`provider`, `model`, `ms`) |
 | `used` | no | what FRIDAY drew on beyond the question (labels) |
 | `masked` | no | how many key-like secrets were masked before sending |
 | `effect` | no | what the action did, as observed: `dispatched` (requested; nothing checked the result), `verified` (a check passed), `partial`, `failed` or `unknown`; absent when the ask acted on nothing (see `events.md`, "What the action did") |
+| `cancel` | no | for an ask that was cancelled: what became of its work (`prevented`, `dispatched`, `terminating`, `unknown`; see `events.md`) |
 | `local` | no | `true` when a tool answered by itself and no model was asked (a music command in riff, an exact-label click) |
 
 New optional fields may be added. Scripts should ignore fields they don't know.
@@ -65,6 +67,16 @@ it), nor for text from outside or a first send. See `mobile-console.md`.
 | 3 | `failed` | it needs a confirmation first (`needs_confirmation`); FRIDAY did nothing |
 | 4 | `timed_out` | no answer within `FRIDAY_CTL_WAIT_SECS` seconds (default 180): the ask may still finish, or FRIDAY stopped while answering |
 | 5 | `unreachable` | FRIDAY isn't running, friday-ctl couldn't reach it (or it didn't say it took the ask within 10 s), or friday-ctl isn't installed |
+| 6 | `unknown` | FRIDAY has no record of the ask's id: it restarted while the ask was waited on, or the ask is older than the last five it keeps or ten minutes. Whether it finished is not known; `error` says so ("FRIDAY restarted; I don't know whether it finished.") and the ask is **never sent again** |
+
+## Reading an ask's result by its id
+
+`friday-ctl goal --json` prints the `request_id` with the result. Later, or from another
+process, `friday-ctl result <request_id> [--json]` reads that ask's standing once from
+`state.json` and prints the same object: `outcome` is `queued` or `running` (exit 0) while it
+has not ended, the ask's own outcome and answer once it has, and `unknown` (exit 6) for an id
+FRIDAY has no record of. FRIDAY keeps the last five ended asks for ten minutes, in memory
+only.
 
 ## Example
 

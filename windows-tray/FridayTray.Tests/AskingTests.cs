@@ -229,6 +229,19 @@ public class AskingTests
         Assert.StartsWith("This is taking longer",
             Asking.Interpret(AskKind.Plain, "q", false, "{\"accepted\":true}\ntimed out after 180s waiting").Answer);
 
+    // K11: friday-ctl follows the ask by its request id; one FRIDAY has no record of (it
+    // restarted) comes back as outcome "unknown", exit 6, with a plain sentence, and the
+    // tray shows that sentence (it never sends the question again by itself).
+    [Fact]
+    public void An_unknown_ask_says_FRIDAY_restarted_and_is_not_an_answer()
+    {
+        var output = "{\"accepted\":true,\"request_id\":\"goal-1\"}\n"
+            + "{\"outcome\":\"unknown\",\"result\":null,\"error\":\"FRIDAY restarted; I don't know whether it finished.\",\"request_id\":\"goal-1\"}";
+        var o = Asking.Interpret(AskKind.Plain, "q", 6, output);
+        Assert.False(o.Ok);
+        Assert.Equal("FRIDAY restarted; I don't know whether it finished.", o.Answer);
+    }
+
     [Fact]
     public void Other_failures_show_the_error() =>
         Assert.Equal("network unreachable",
