@@ -6,6 +6,15 @@
 //! a user expects. Commands are written to the shell's stdin followed by a unique
 //! sentinel echo; the runtime reads merged stdout/stderr until the sentinel
 //! appears, marking the command's completion.
+//!
+//! On unix the sentinel line also carries the command's exit status (`$?`): a non-zero
+//! status is a failed call, a zero status only means the shell took the command and it
+//! exited 0. Limits, all safe (the call times out as `uncertain` and the shell is replaced;
+//! none ever reports a success): a command that swallows the sentinel line (a trailing
+//! backslash or `&&`, an unclosed quote, an open heredoc) never finishes; `exit` ends the
+//! shell, which is reported as a closed session that may have run, with no status; a
+//! pipeline reports its last command's status (no `pipefail`); a command that reads its
+//! standard input takes the sentinel line itself. Windows (cmd) reports no status.
 
 use async_trait::async_trait;
 use serde_json::json;
@@ -130,14 +139,19 @@ impl TerminalSession {
                     }
                 };
                 // On unix the sentinel line carries the command's exit status (`$?`, read
-                // before anything else runs). The sentinel is a fresh random id, so output
-                // the command prints cannot pass for it. The Windows shell is left as it
-                // was: `%errorlevel%` is not reset by cmd's own commands, so a status read
-                // there could blame this command for an earlier one.
+                // before anything else runs) and always starts a line of its own: a leading
+                // newline ends output that had none (`printf hi`). The sentinel is a fresh
+                // random id, so output the command prints cannot pass for it, and a line
+                // that only contains it (a trailing backslash joined the sentinel line to
+                // the command's) is output, not the end: that command times out as
+                // `uncertain`, never as a success with someone else's status. The Windows
+                // shell is left as it was: `%errorlevel%` is not reset by cmd's own
+                // commands, so a status read there could blame this command for an
+                // earlier one.
                 let script = if cfg!(windows) {
                     format!("{command}\r\necho {sentinel}\r\n")
                 } else {
-                    format!("{command}\necho {sentinel} $?\n")
+                    format!("{command}\nprintf '\\n%s %s\\n' {sentinel} $?\n")
                 };
                 if let Err(e) = stdin.write_all(script.as_bytes()).await {
                     self.kill();
@@ -152,7 +166,7 @@ impl TerminalSession {
                 }
             }
 
-            let mut out = String::new();
+            let mut lines: Vec<String> = Vec::new();
             let mut rx = self.rx.lock().await;
             let mut seen_sentinel = false;
             let mut exit_code: Option<i32> = None;
@@ -162,14 +176,18 @@ impl TerminalSession {
                     exit_code = code;
                     break;
                 }
-                out.push_str(&line);
-                out.push('\n');
+                lines.push(line);
             }
             if !seen_sentinel {
                 self.kill();
-                return ActionResult::error("terminal session closed")
-                    .with_metadata("dispatch", json!("dispatched"));
+                // `exit` (or a crash) ended the shell before the status: the command was
+                // written and may have run, so this is never a success.
+                return ActionResult::error(
+                    "terminal session closed before the command finished; it may have run",
+                )
+                .with_metadata("dispatch", json!("dispatched"));
             }
+            let out = assemble_output(lines);
             match exit_code {
                 // The command ran and ended with a failure status: not a success (K9). The
                 // exit code is in the error, the output and the metadata, and the tail of
@@ -218,15 +236,45 @@ impl TerminalSession {
 }
 
 /// The sentinel line: the sentinel alone (a shell that reports no status, `Some(None)`), or
-/// the sentinel and the exit status that followed it. Anything else, such as a line that
-/// only mentions the sentinel or carries another id, is ordinary output: `None`.
+/// the sentinel and the exit status that followed it. On unix it must START the line (the
+/// script puts it on a line of its own); anything else, such as a line that only mentions
+/// the sentinel or carries another id, is ordinary output: `None`.
 fn sentinel_status(line: &str, sentinel: &str) -> Option<Option<i32>> {
-    let rest = line.trim().strip_prefix(sentinel)?;
+    let line = if cfg!(windows) {
+        line.trim()
+    } else {
+        line.trim_end()
+    };
+    let rest = line.strip_prefix(sentinel)?;
     if rest.is_empty() {
         return Some(None);
     }
     let code = rest.strip_prefix(' ')?.trim();
     code.parse::<i32>().ok().map(Some)
+}
+
+/// The command's output from the lines read before the sentinel. On unix the script's leading
+/// newline makes the last line empty when the output ended with a newline (dropped), and
+/// leaves a non-empty last line when it did not (kept, with no newline added), so the text is
+/// exactly what the command printed. On Windows every line ends with a newline, as before.
+fn assemble_output(mut lines: Vec<String>) -> String {
+    let mut out = String::new();
+    let unterminated = if cfg!(windows) {
+        None
+    } else if lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+        None
+    } else {
+        lines.pop()
+    };
+    for l in &lines {
+        out.push_str(l);
+        out.push('\n');
+    }
+    if let Some(tail) = unterminated {
+        out.push_str(&tail);
+    }
+    out
 }
 
 /// The sentence for a command that ended with a failure status: the status first, then the
@@ -616,14 +664,116 @@ mod tests {
     fn the_sentinel_line_is_the_id_and_a_status_and_nothing_else() {
         let id = "__friday_done_abc__";
         assert_eq!(sentinel_status("__friday_done_abc__ 3", id), Some(Some(3)));
+        // Trailing space or a carriage return is fine; text before it is not (it must start
+        // the line, which the script guarantees).
         assert_eq!(
-            sentinel_status("  __friday_done_abc__ 0  ", id),
+            sentinel_status("__friday_done_abc__ 0  ", id),
             Some(Some(0))
         );
+        assert_eq!(sentinel_status("  __friday_done_abc__ 0", id), None);
+        assert_eq!(sentinel_status("hi__friday_done_abc__ 0", id), None);
         assert_eq!(sentinel_status("__friday_done_abc__", id), Some(None));
         assert_eq!(sentinel_status("__friday_done_abd__ 0", id), None);
         assert_eq!(sentinel_status("__friday_done_abc__ zero", id), None);
         assert_eq!(sentinel_status("__friday_done_abc__x 0", id), None);
         assert_eq!(sentinel_status("echo __friday_done_abc__ 0", id), None);
+    }
+    async fn run_with(adapter: &TerminalAdapter, command: &str, timeout_ms: u64) -> ActionResult {
+        adapter
+            .execute(ActionRequest::new(
+                "terminal",
+                "run",
+                json!({ "command": command, "timeout_ms": timeout_ms }),
+            ))
+            .await
+    }
+
+    /// Output with no trailing newline used to hang to the timeout: the sentinel was glued to
+    /// its last line. The output is now exactly what the command printed, and the status is
+    /// read.
+    #[tokio::test]
+    async fn output_without_a_trailing_newline_is_kept_exactly_and_does_not_hang() {
+        let adapter = TerminalAdapter::new();
+        let started = std::time::Instant::now();
+        for (command, stdout, code) in [
+            ("printf 'hi'", "hi", 0),
+            ("echo -n ok", "ok", 0),
+            ("printf 'hi'; false", "hi", 1),
+            ("printf 'a\\nb'", "a\nb", 0),
+            ("printf 'a\\n'", "a\n", 0),
+            ("printf '\\n\\n'", "\n\n", 0),
+            ("true", "", 0),
+            ("echo ok", "ok\n", 0),
+        ] {
+            let res = run_cmd(&adapter, command).await;
+            assert_eq!(res.success, code == 0, "{command}: {res:?}");
+            assert_eq!(res.metadata["exit_code"], code, "{command}: {res:?}");
+            let got = res.output["stdout"].as_str().unwrap_or_default();
+            assert_eq!(
+                got, stdout,
+                "{command}: the output is exactly what it printed"
+            );
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "none of them waited for the timeout"
+        );
+        // And the next command is clean.
+        let next = run_cmd(&adapter, "echo clean").await;
+        assert_eq!(next.output["stdout"].as_str(), Some("clean\n"));
+    }
+
+    /// A trailing backslash joins the sentinel line to the command's: the sentinel never
+    /// starts a line, so the call ends as `uncertain` after the timeout (never as a success
+    /// with an earlier command's status), the shell is replaced, and the next command is
+    /// clean. The same goes for an unclosed quote, a trailing `&&` and a heredoc; none of
+    /// them is solved here.
+    #[tokio::test]
+    async fn a_command_that_swallows_the_sentinel_ends_uncertain_and_the_next_is_clean() {
+        let adapter = TerminalAdapter::new();
+        let failed_first = run_cmd(&adapter, "false").await;
+        assert!(!failed_first.success);
+        let res = run_with(&adapter, "echo a \\", 1500).await;
+        assert!(!res.success, "{res:?}");
+        assert_eq!(res.metadata["dispatch"], "uncertain", "{res:?}");
+        let next = run_cmd(&adapter, "echo clean").await;
+        assert!(next.success, "{next:?}");
+        assert_eq!(next.output["stdout"].as_str(), Some("clean\n"));
+    }
+
+    /// The status is the LAST command's, as the shell reports it: a pipeline's is its final
+    /// stage (no `pipefail`), so `false | true` reports 0. Documented, not changed.
+    #[tokio::test]
+    async fn a_pipeline_reports_the_status_of_its_last_command() {
+        let adapter = TerminalAdapter::new();
+        let res = run_cmd(&adapter, "false | true").await;
+        assert!(res.success, "{res:?}");
+        assert_eq!(res.metadata["exit_code"], 0);
+    }
+
+    /// `exit 3` ends the shell before any status: the command may have run, so it is a
+    /// failure that says so (class `dispatched`, never retried) with no exit code, and the
+    /// next command gets a new shell.
+    #[tokio::test]
+    async fn exit_ends_the_shell_and_says_the_command_may_have_run() {
+        let adapter = TerminalAdapter::new();
+        let res = run_cmd(&adapter, "exit 3").await;
+        assert!(!res.success, "{res:?}");
+        assert_eq!(res.metadata["dispatch"], "dispatched");
+        assert!(res.metadata.get("exit_code").is_none());
+        let said = res.error.clone().unwrap_or_default();
+        assert!(said.starts_with("terminal session closed"), "{said}");
+        assert!(said.contains("it may have run"), "{said}");
+        assert!(run_cmd(&adapter, "echo again").await.success);
+    }
+
+    #[test]
+    fn the_output_is_assembled_exactly_from_the_lines_before_the_sentinel() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(assemble_output(l(&[""])), "");
+        assert_eq!(assemble_output(l(&["hi", ""])), "hi\n");
+        assert_eq!(assemble_output(l(&["hi"])), "hi");
+        assert_eq!(assemble_output(l(&["a", "b"])), "a\nb");
+        assert_eq!(assemble_output(l(&["a", "", ""])), "a\n\n");
     }
 }
