@@ -45,7 +45,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::common::{Action, Capability, ExecutionContext};
-use crate::verification::{Tool, ToolResult};
+use crate::verification::{DispatchClass, Tool, ToolResult};
 
 /// Reserved parameter keys the tool's [`Tool::execute`] uses to thread the
 /// [`ExecutionContext`]'s timeout and permissions into the dispatch closure —
@@ -440,6 +440,11 @@ impl Tool for ResolvingWebTool {
 
     fn capabilities(&self) -> Vec<Capability> {
         self.capabilities.clone()
+    }
+
+    /// A search or a fetch only reads: another try changes nothing.
+    fn dispatch_class(&self, _action: &Action) -> Option<DispatchClass> {
+        Some(DispatchClass::ReadOnly)
     }
 
     async fn execute(&self, action: &Action, context: &ExecutionContext) -> ToolResult {

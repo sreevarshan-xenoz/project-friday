@@ -13,6 +13,58 @@ pub trait Tool: Send + Sync {
     fn description(&self) -> &str;
     fn capabilities(&self) -> Vec<Capability>;
     async fn execute(&self, action: &Action, context: &ExecutionContext) -> ToolResult;
+
+    /// What this tool's failure proves about whether it changed anything (K7), for
+    /// `action`. The engine tags a result that does not say so itself with it. A tool
+    /// that does not declare a class is `None`, and its failure reads as `uncertain`.
+    fn dispatch_class(&self, _action: &Action) -> Option<DispatchClass> {
+        None
+    }
+}
+
+/// What a failed tool call proves about whether it already acted, carried in the result's
+/// `metadata.dispatch`. Only `pre_dispatch` and `read_only` may be tried again: a timeout
+/// or an adapter error never proves that nothing happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchClass {
+    /// Refused or failed before anything was sent: nothing happened.
+    PreDispatch,
+    /// The tool only reads, so another try changes nothing.
+    ReadOnly,
+    /// The call was made: it may have changed something.
+    Dispatched,
+    /// Some steps ran and the task then stopped.
+    Partial,
+    /// Unknown whether it acted (a timeout).
+    Uncertain,
+}
+
+impl DispatchClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PreDispatch => "pre_dispatch",
+            Self::ReadOnly => "read_only",
+            Self::Dispatched => "dispatched",
+            Self::Partial => "partial",
+            Self::Uncertain => "uncertain",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "pre_dispatch" => Self::PreDispatch,
+            "read_only" => Self::ReadOnly,
+            "dispatched" => Self::Dispatched,
+            "partial" => Self::Partial,
+            "uncertain" => Self::Uncertain,
+            _ => return None,
+        })
+    }
+
+    /// Whether a failure of this class may be run again.
+    pub fn retryable(self) -> bool {
+        matches!(self, Self::PreDispatch | Self::ReadOnly)
+    }
 }
 
 /// Result of a tool execution (raw, unverified).
@@ -49,6 +101,37 @@ impl ToolResult {
     pub fn with_duration_ms(mut self, ms: u64) -> Self {
         self.duration_ms = ms;
         self
+    }
+
+    /// Say what a failure proves about whether the tool acted (`metadata.dispatch`).
+    pub fn with_dispatch(mut self, class: DispatchClass) -> Self {
+        self.set_dispatch(class);
+        self
+    }
+
+    fn set_dispatch(&mut self, class: DispatchClass) {
+        match self.metadata.as_object_mut() {
+            Some(o) => {
+                o.insert("dispatch".into(), class.as_str().into());
+            }
+            None => self.metadata = serde_json::json!({ "dispatch": class.as_str() }),
+        }
+    }
+
+    /// The class the tool tagged this result with, `None` when it did not.
+    pub fn dispatch(&self) -> Option<DispatchClass> {
+        self.metadata
+            .get("dispatch")
+            .and_then(|v| v.as_str())
+            .and_then(DispatchClass::parse)
+    }
+
+    /// Tag the result with `class` unless the tool already said (a more exact class from
+    /// the tool wins over its default).
+    pub fn tag_dispatch(&mut self, class: DispatchClass) {
+        if self.dispatch().is_none() {
+            self.set_dispatch(class);
+        }
     }
 }
 
@@ -104,6 +187,11 @@ impl ToolRegistry {
             .iter()
             .find(|t| t.name() == name)
             .map(|t| t.as_ref())
+    }
+
+    /// Every registered tool, in registration order.
+    pub fn tools(&self) -> impl Iterator<Item = &dyn Tool> {
+        self.tools.iter().map(|t| t.as_ref())
     }
 
     pub fn list(&self) -> Vec<&str> {

@@ -17,6 +17,7 @@ use crate::CognitiveBlackboard;
 use crate::CognitiveEpisode;
 use crate::CognitiveTrace;
 use crate::Confidence;
+use crate::DispatchClass;
 use crate::EpisodeOutcome;
 use crate::EpisodeStore;
 use crate::ExecutionContext;
@@ -182,6 +183,11 @@ pub struct ExecutiveReport {
     /// for structural failures (no tool resolved), successes, and plans with a
     /// zero retry budget.
     pub recoverable: bool,
+    /// The goal action failed and was not tried again because it may already have acted
+    /// (K7): the failure's `metadata.dispatch` class (`dispatched`, `partial`, `uncertain`;
+    /// a failure no tool classified reads as `uncertain`). Only `pre_dispatch` and
+    /// `read_only` failures are retried. `None` when nothing was withheld.
+    pub retry_withheld: Option<String>,
     /// Why the goal action ultimately failed, when [`Self::recoverable`] — the
     /// final tool error (never a reconstruction).
     pub failed_reason: Option<String>,
@@ -295,6 +301,10 @@ pub struct Executive {
     /// the real sensor loop during the Observe phase and folds what it sees
     /// into the blackboard's WorldState. `None` = the exact pre-S6 behavior.
     observer: Option<Observer>,
+    /// How many tool calls the final dispatch check has let through for the request that
+    /// is running (K6), when the runner has one: a failure tagged `pre_dispatch` while
+    /// that count rose during the attempt is at least `dispatched`.
+    dispatch_marks: Option<Arc<dyn Fn() -> u32 + Send + Sync>>,
 }
 
 impl Executive {
@@ -1039,9 +1049,11 @@ impl Executive {
         let mut attempt: u32 = 0;
         let current: Option<GoalReport>;
         let mut stopped = false;
+        let mut withheld: Option<DispatchClass> = None;
 
         loop {
             attempt += 1;
+            let marks_before = self.dispatch_marks.as_ref().map(|m| m());
             let gr = self
                 .goal_engine
                 .execute(g, action, &expectation, &exec_ctx)
@@ -1054,7 +1066,29 @@ impl Executive {
             // screen changed under a click) and a second attempt would act on
             // the screen as it is now, not as the person meant.
             let final_failure = failure_is_final(&gr);
-            if structural || final_failure || gr.success() || attempt > max_retries {
+            if structural || final_failure || gr.success() {
+                current = Some(gr);
+                break;
+            }
+            // Only a failure that proves nothing happened (nothing sent, or a tool that only
+            // reads) is run again. A timeout, an adapter error or an untagged failure never
+            // proves that; a second attempt could act twice (K7).
+            let mut class = failure_class(&gr);
+            // The final dispatch check let a call through during this attempt: whatever the
+            // tool says, it is not a failure that proves nothing happened.
+            let marked = matches!(
+                (&self.dispatch_marks, marks_before),
+                (Some(now), Some(before)) if now() > before
+            );
+            if marked && class == DispatchClass::PreDispatch {
+                class = DispatchClass::Dispatched;
+            }
+            if !class.retryable() {
+                withheld = Some(class);
+                current = Some(gr);
+                break;
+            }
+            if attempt > max_retries {
                 current = Some(gr);
                 break;
             }
@@ -1100,7 +1134,9 @@ impl Executive {
 
         let gr = current.expect("one attempt always ran");
         report.recovered = report.recovery_attempts > 1 && gr.success();
+        report.retry_withheld = withheld.map(|c| c.as_str().to_string());
         report.recoverable = !stopped
+            && withheld.is_none()
             && !gr.tool.is_empty()
             && !gr.success()
             && !failure_is_final(&gr)
@@ -1255,9 +1291,21 @@ impl Executive {
         self
     }
 
+    /// Give the Executive the dispatch count of the request it runs (K6), so a failure a
+    /// tool called `pre_dispatch` is not tried again when the check saw it act.
+    pub fn with_dispatch_marks(mut self, marks: Arc<dyn Fn() -> u32 + Send + Sync>) -> Self {
+        self.dispatch_marks = Some(marks);
+        self
+    }
+
     /// Register a tool with the executive's goal engine.
     pub fn register_tool(&mut self, tool: Box<dyn Tool>) {
         self.goal_engine.registry.register(tool);
+    }
+
+    /// Every registered tool (the registry test of K7 walks them to prove each has a class).
+    pub fn tools(&self) -> impl Iterator<Item = &dyn Tool> {
+        self.goal_engine.registry.tools()
     }
 
     /// The tool a planned action would run, without running it (what the
@@ -1316,8 +1364,18 @@ impl Default for Executive {
             pause: Arc::new(AtomicBool::new(false)),
             wake: Arc::new(Notify::new()),
             observer: None,
+            dispatch_marks: None,
         }
     }
+}
+
+/// What a failed attempt proves about whether it acted: the class its tool tagged
+/// (`metadata.dispatch`), `uncertain` when none did.
+fn failure_class(gr: &GoalReport) -> DispatchClass {
+    gr.execution_result
+        .as_ref()
+        .and_then(|r| r.dispatch())
+        .unwrap_or(DispatchClass::Uncertain)
 }
 
 /// Whether the tool said its failure is final (`metadata.final`): a second
@@ -2035,6 +2093,9 @@ mod tests {
         fn capabilities(&self) -> Vec<Capability> {
             self.capabilities.clone()
         }
+        fn dispatch_class(&self, _action: &Action) -> Option<DispatchClass> {
+            Some(DispatchClass::ReadOnly)
+        }
         async fn execute(&self, _action: &Action, _context: &ExecutionContext) -> ToolResult {
             let mut calls = self.calls.lock().unwrap();
             *calls += 1;
@@ -2146,6 +2207,7 @@ mod tests {
         let mut executive = Executive::new();
         executive.register_tool(Box::new(
             MockTool::failure("windows", "host unreachable")
+                .with_dispatch(DispatchClass::PreDispatch)
                 .with_capabilities(vec![Capability::Custom("windows.open".into())]),
         ));
         workspace.set_world_state(
@@ -2181,6 +2243,183 @@ mod tests {
             "the goal action ultimately failed"
         );
         assert!(!report.recovered, "an exhausted goal never claims recovery");
+    }
+
+    /// A tool that counts its calls and always fails, tagged (or not) with a class.
+    struct Counting {
+        calls: Arc<Mutex<u32>>,
+        class: Option<DispatchClass>,
+        /// Tags the result itself instead of leaving it to the tool's declared class.
+        tag_result: bool,
+    }
+
+    #[async_trait]
+    impl Tool for Counting {
+        fn name(&self) -> &str {
+            "counting"
+        }
+        fn description(&self) -> &str {
+            "acts, then fails"
+        }
+        fn capabilities(&self) -> Vec<Capability> {
+            vec![Capability::Custom("windows.open".into())]
+        }
+        fn dispatch_class(&self, _a: &Action) -> Option<DispatchClass> {
+            if self.tag_result {
+                None
+            } else {
+                self.class
+            }
+        }
+        async fn execute(&self, _a: &Action, _c: &ExecutionContext) -> ToolResult {
+            *self.calls.lock().unwrap() += 1;
+            let r = ToolResult::error("it broke after it acted");
+            match (self.tag_result, self.class) {
+                (true, Some(c)) => r.with_dispatch(c),
+                _ => r,
+            }
+        }
+    }
+
+    /// Runs one cycle for a tool that always fails; returns how many times it ran.
+    async fn run_failing(class: Option<DispatchClass>, tag_result: bool) -> (u32, ExecutiveReport) {
+        let calls = Arc::new(Mutex::new(0));
+        let workspace = CognitiveBlackboard::new();
+        let mut executive = Executive::new();
+        executive.register_tool(Box::new(Counting {
+            calls: calls.clone(),
+            class,
+            tag_result,
+        }));
+        workspace.set_world_state(
+            WorldState::new().with_tool(Capability::Custom("windows.open".into())),
+        );
+        executive.add_goal("Open notepad", 0.9);
+        let report = executive.cycle(&workspace).await;
+        let n = *calls.lock().unwrap();
+        (n, report)
+    }
+
+    /// K7: a tool that acts and then errors runs once (it ran three times before), whatever
+    /// class it says: dispatched, partial or uncertain.
+    #[tokio::test]
+    async fn a_failure_after_the_tool_acted_is_not_retried() {
+        for class in [
+            DispatchClass::Dispatched,
+            DispatchClass::Partial,
+            DispatchClass::Uncertain,
+        ] {
+            let (runs, report) = run_failing(Some(class), false).await;
+            assert_eq!(runs, 1, "{class:?}: one call, no retry");
+            assert_eq!(report.recovery_attempts, 1);
+            assert!(!report.recoverable, "{class:?}: not offered as retryable");
+            assert_eq!(
+                report.retry_withheld.as_deref(),
+                Some(class.as_str()),
+                "the report says why it was not tried again"
+            );
+            assert!(!report.result.as_ref().unwrap().success);
+        }
+    }
+
+    /// K7: a failure no tool classified is `uncertain`: one call.
+    #[tokio::test]
+    async fn an_untagged_failure_is_uncertain_and_runs_once() {
+        let (runs, report) = run_failing(None, false).await;
+        assert_eq!(runs, 1);
+        assert_eq!(report.retry_withheld.as_deref(), Some("uncertain"));
+        assert!(!report.recoverable);
+    }
+
+    /// K7: a failure that proves nothing happened, or that only read, is still tried again
+    /// up to the bound; the result's own tag counts as much as the tool's declared class.
+    #[tokio::test]
+    async fn pre_dispatch_and_read_only_failures_are_retried_to_the_bound() {
+        for class in [DispatchClass::PreDispatch, DispatchClass::ReadOnly] {
+            for tag_result in [false, true] {
+                let (runs, report) = run_failing(Some(class), tag_result).await;
+                assert_eq!(
+                    runs,
+                    1 + crate::DEFAULT_RECOVERY_MAX_ATTEMPTS,
+                    "{class:?} (tagged by the result: {tag_result}): one attempt plus the bound"
+                );
+                assert!(report.recoverable, "exhausted: a genuine retryable failure");
+                assert_eq!(report.retry_withheld, None);
+            }
+        }
+    }
+
+    /// K7 with K6's mark: a failure a tool calls `pre_dispatch` is not retried when the
+    /// final dispatch check let a call through during that attempt.
+    #[tokio::test]
+    async fn a_marked_dispatch_makes_a_pre_dispatch_failure_dispatched() {
+        let marks = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let calls = Arc::new(Mutex::new(0));
+        struct Marking(Arc<std::sync::atomic::AtomicU32>, Arc<Mutex<u32>>);
+        #[async_trait]
+        impl Tool for Marking {
+            fn name(&self) -> &str {
+                "marking"
+            }
+            fn description(&self) -> &str {
+                "is let through, then says it did nothing"
+            }
+            fn capabilities(&self) -> Vec<Capability> {
+                vec![Capability::Custom("windows.open".into())]
+            }
+            async fn execute(&self, _a: &Action, _c: &ExecutionContext) -> ToolResult {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                *self.1.lock().unwrap() += 1;
+                ToolResult::error("nothing happened").with_dispatch(DispatchClass::PreDispatch)
+            }
+        }
+        let workspace = CognitiveBlackboard::new();
+        let seen = marks.clone();
+        let mut executive = Executive::new().with_dispatch_marks(Arc::new(move || {
+            seen.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+        executive.register_tool(Box::new(Marking(marks, calls.clone())));
+        workspace.set_world_state(
+            WorldState::new().with_tool(Capability::Custom("windows.open".into())),
+        );
+        executive.add_goal("Open notepad", 0.9);
+        let report = executive.cycle(&workspace).await;
+        assert_eq!(*calls.lock().unwrap(), 1, "one call");
+        assert_eq!(report.retry_withheld.as_deref(), Some("dispatched"));
+    }
+
+    /// The class a tool puts on its own result wins over its declared default.
+    #[tokio::test]
+    async fn a_class_on_the_result_wins_over_the_tools_default() {
+        struct Both;
+        #[async_trait]
+        impl Tool for Both {
+            fn name(&self) -> &str {
+                "both"
+            }
+            fn description(&self) -> &str {
+                "reads by default, but this time it acted"
+            }
+            fn capabilities(&self) -> Vec<Capability> {
+                vec![Capability::Custom("windows.open".into())]
+            }
+            fn dispatch_class(&self, _a: &Action) -> Option<DispatchClass> {
+                Some(DispatchClass::ReadOnly)
+            }
+            async fn execute(&self, _a: &Action, _c: &ExecutionContext) -> ToolResult {
+                ToolResult::error("x").with_dispatch(DispatchClass::Dispatched)
+            }
+        }
+        let workspace = CognitiveBlackboard::new();
+        let mut executive = Executive::new();
+        executive.register_tool(Box::new(Both));
+        workspace.set_world_state(
+            WorldState::new().with_tool(Capability::Custom("windows.open".into())),
+        );
+        executive.add_goal("Open notepad", 0.9);
+        let report = executive.cycle(&workspace).await;
+        assert_eq!(report.recovery_attempts, 1);
+        assert_eq!(report.retry_withheld.as_deref(), Some("dispatched"));
     }
 
     /// The LLM-backed strategy is a drop-in for the heuristic: the executive

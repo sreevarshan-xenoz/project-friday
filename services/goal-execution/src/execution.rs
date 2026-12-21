@@ -2,7 +2,8 @@ use crate::common::{Action, Capability, ExecutionContext, Expectation, Trace};
 use crate::goal::Goal;
 use crate::trace::{CognitiveTrace, TraceNode, TraceNodeKind};
 use crate::verification::{
-    Check, ExecutionState, Tool, ToolRegistry, ToolResult, Verification, VerifiedResult, Verifier,
+    Check, DispatchClass, ExecutionState, Tool, ToolRegistry, ToolResult, Verification,
+    VerifiedResult, Verifier,
 };
 use async_trait::async_trait;
 use friday_knowledge::KnowledgeEngine;
@@ -66,7 +67,11 @@ impl GoalEngine {
         let tool = self.registry.resolve_action(action);
         let (tool_result, tool_name) = match tool {
             Some(t) => {
-                let result = t.execute(action, context).await;
+                let mut result = t.execute(action, context).await;
+                // What the tool's failure proves about whether it acted (K7).
+                if let Some(class) = t.dispatch_class(action) {
+                    result.tag_dispatch(class);
+                }
                 (result, t.name().to_string())
             }
             None => (
@@ -343,6 +348,7 @@ pub struct MockTool {
     capabilities: Vec<Capability>,
     should_succeed: bool,
     output: String,
+    class: Option<DispatchClass>,
 }
 
 impl MockTool {
@@ -352,6 +358,7 @@ impl MockTool {
             capabilities: vec![Capability::ExecuteCommand],
             should_succeed: true,
             output: output.into(),
+            class: None,
         }
     }
 
@@ -361,7 +368,15 @@ impl MockTool {
             capabilities: vec![Capability::ExecuteCommand],
             should_succeed: false,
             output: error.into(),
+            class: None,
         }
+    }
+
+    /// What a failure of this tool proves about whether it acted (K7). Without it the
+    /// failure is `uncertain` and never retried.
+    pub fn with_dispatch(mut self, class: DispatchClass) -> Self {
+        self.class = Some(class);
+        self
     }
 
     pub fn with_capabilities(mut self, caps: Vec<Capability>) -> Self {
@@ -380,6 +395,10 @@ impl Tool for MockTool {
     }
     fn capabilities(&self) -> Vec<Capability> {
         self.capabilities.clone()
+    }
+
+    fn dispatch_class(&self, _action: &Action) -> Option<DispatchClass> {
+        self.class
     }
 
     async fn execute(&self, _action: &Action, _context: &ExecutionContext) -> ToolResult {
