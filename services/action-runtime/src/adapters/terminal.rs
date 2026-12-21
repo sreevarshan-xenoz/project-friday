@@ -760,7 +760,7 @@ mod tests {
         let res = run_cmd(&adapter, "exit 3").await;
         assert!(!res.success, "{res:?}");
         assert_eq!(res.metadata["dispatch"], "dispatched");
-        assert!(res.metadata.get("exit_code").is_none());
+        assert!(!res.metadata.contains_key("exit_code"));
         let said = res.error.clone().unwrap_or_default();
         assert!(said.starts_with("terminal session closed"), "{said}");
         assert!(said.contains("it may have run"), "{said}");
