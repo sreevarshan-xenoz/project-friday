@@ -245,6 +245,10 @@ pub struct EvidenceActionRecord {
     /// The final epistemic state of this evidence action.
     pub execution_state: ExecutionState,
     pub verified: bool,
+    /// An independent check passed (K9); `verified` alone only says the tool returned.
+    /// Absent in a record written before this existed: `false`.
+    #[serde(default)]
+    pub independent: bool,
     pub tool_success: bool,
     pub duration_ms: u64,
 }
@@ -278,6 +282,20 @@ impl EvidenceTrail {
                 .records
                 .iter()
                 .all(|r| r.execution_state == ExecutionState::Verified)
+    }
+
+    /// `true` when every evidence action was shown by an independent check (K9): what a
+    /// person may be told was "checked". A tool's own success is not enough.
+    pub fn all_independent(&self) -> bool {
+        !self.records.is_empty() && self.records.iter().all(|r| r.independent && r.tool_success)
+    }
+
+    /// How many evidence actions an independent check passed for (K9).
+    pub fn independent_count(&self) -> usize {
+        self.records
+            .iter()
+            .filter(|r| r.independent && r.tool_success)
+            .count()
     }
 
     pub fn verified_count(&self) -> usize {
@@ -368,6 +386,7 @@ mod tests {
             channel: "git".into(),
             execution_state: state,
             verified: state == ExecutionState::Verified,
+            independent: false,
             tool_success: state == ExecutionState::Verified,
             duration_ms: 5,
         };
