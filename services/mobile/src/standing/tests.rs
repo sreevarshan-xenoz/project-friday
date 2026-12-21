@@ -1287,3 +1287,51 @@ async fn a_reminder_that_was_said_is_not_said_again_on_the_next_look() {
     );
     run.abort();
 }
+
+/// K7 review: `Store::add` reuses the smallest free id, so while a tick runs `friday tasks`
+/// may delete a one-time `t1` and add a new task that is also `t1`. What the tick changed
+/// must not touch (or delete) that other task.
+#[test]
+fn a_new_task_that_reuses_an_id_survives_what_the_tick_merges() {
+    let made = at(2026, 11, 22, 12, 30);
+    let due_at = ts(at(2026, 11, 22, 12, 57));
+    // What the tick saw: the reminder A (t1), which it said and so removed.
+    let a = task(Trigger::Once { at: due_at }, made);
+    let before = Store {
+        tasks: vec![a.clone()],
+        ..Default::default()
+    };
+    let after = Store::default();
+    // The file now: A deleted, a different task B added with the same id.
+    let mut b = task(Trigger::Every { minutes: 30 }, at(2026, 11, 22, 12, 58));
+    b.goal = "something else".into();
+    assert_eq!(a.id, b.id);
+    let mut latest = Store {
+        tasks: vec![b.clone()],
+        ..Default::default()
+    };
+    merge_tick(&mut latest, &after, &before);
+    assert_eq!(latest.tasks, vec![b.clone()], "B is untouched");
+
+    // The same, with A's run recorded and A still in the file: A's state lands on A, and
+    // a B with A's id (a second file read) would not get it.
+    let mut ran = a.clone();
+    ran.runs = 1;
+    ran.last_run = Some(due_at);
+    let after = Store {
+        tasks: vec![ran.clone()],
+        ..Default::default()
+    };
+    let mut latest = Store {
+        tasks: vec![b.clone()],
+        ..Default::default()
+    };
+    merge_tick(&mut latest, &after, &before);
+    assert_eq!(latest.tasks, vec![b], "A's run is not written onto B");
+    let mut latest = Store {
+        tasks: vec![a],
+        ..Default::default()
+    };
+    merge_tick(&mut latest, &after, &before);
+    assert_eq!(latest.tasks, vec![ran]);
+}

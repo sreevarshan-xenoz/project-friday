@@ -97,6 +97,10 @@ pub struct GoalState {
     /// goal (the desktop is free again); absent while it runs, and when none did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released_ms: Option<u64>,
+    /// A failed goal whose action was not tried again because it may already have run (K7):
+    /// the dispatch class, `dispatched`, `partial` or `uncertain`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_withheld: Option<String>,
 }
 
 impl GoalState {
@@ -125,6 +129,7 @@ impl GoalState {
             local: None,
             cancel: None,
             released_ms: None,
+            retry_withheld: None,
         }
     }
 }
@@ -549,6 +554,9 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
                 }
                 if let Some(c) = ev.payload.get("cancel").and_then(|v| v.as_str()) {
                     cur.cancel = Some(c.to_string());
+                }
+                if let Some(c) = ev.payload.get("retry_withheld").and_then(|v| v.as_str()) {
+                    cur.retry_withheld = Some(c.to_string());
                 }
             }
             if matches!(kind, "goal.completed" | "goal.failed" | "goal.cancelled") {

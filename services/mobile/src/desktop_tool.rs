@@ -637,6 +637,16 @@ impl DesktopControlTool {
     /// screen as it is now) and no model words the reply (the runner ends the goal
     /// as failed with this sentence).
     fn halt(&self, sentence: String) -> ToolResult {
+        // A step already went out (K7): the end of the goal says so, and what was sent.
+        let sent = self.sent.lock().unwrap().clone();
+        let sentence = if sent.is_empty() {
+            sentence
+        } else {
+            format!(
+                "{sentence} Steps already tried: {}. It may already have run; I did not retry it.",
+                sent.join(", ")
+            )
+        };
         self.gate.lock().unwrap().stopped = Some(sentence.clone());
         let mut r = ToolResult::error(sentence);
         r.metadata = json!({"final": true});
@@ -1473,7 +1483,10 @@ impl Tool for DesktopControlTool {
                 result.metadata["steps_ran"] = json!(sent);
                 // Whatever the failure said, the person is told what did run.
                 let said = result.error.clone().unwrap_or_default();
-                if !said.contains("Steps taken") && !said.contains("Stopped after these steps") {
+                if !said.contains("Steps taken")
+                    && !said.contains("Stopped after these steps")
+                    && !said.contains("Steps already tried")
+                {
                     result.error =
                         Some(format!("{said}\nSteps already tried: {}.", sent.join(", ")));
                 }
@@ -2177,6 +2190,27 @@ mod tests {
     async fn run(t: &DesktopControlTool, goal: &str) -> ToolResult {
         let action = Action::single(goal, Capability::Custom(CAPABILITY.into()), "g1");
         t.execute(&action, &ExecutionContext::for_goal("g1")).await
+    }
+
+    /// K7: a stop on purpose after a step already went out says so, in the sentence the
+    /// goal ends with, and names the steps.
+    #[tokio::test]
+    async fn a_halt_after_a_sent_step_says_it_may_already_have_run() {
+        let gate: Arc<Mutex<ConfirmationGate>> = Arc::default();
+        let t = tool(Script::new(&[]), Arc::new(Stub::default()), gate.clone());
+        t.sent.lock().unwrap().push("media".to_string());
+        let r = t.halt("the screen changed".to_string());
+        assert_eq!(r.metadata["final"], json!(true));
+        let said = gate.lock().unwrap().stopped.clone().unwrap();
+        assert!(said.starts_with("the screen changed"), "{said}");
+        assert!(said.contains("Steps already tried: media"), "{said}");
+        assert!(
+            said.contains("It may already have run; I did not retry it."),
+            "{said}"
+        );
+        // Nothing sent: the sentence is the tool's own, as before.
+        t.sent.lock().unwrap().clear();
+        assert_eq!(t.halt("x".to_string()).error.as_deref(), Some("x"));
     }
 
     /// K7: a failure before any step went to the adapter proves nothing happened (a step

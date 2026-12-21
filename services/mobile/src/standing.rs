@@ -1223,6 +1223,33 @@ impl Runner for TrayQueue {
     }
 }
 
+/// Whether two records are the same task. The id alone is not enough: `Store::add` reuses
+/// the smallest free `t{n}`, so a task deleted and one added while a tick runs can share it.
+fn same_task(a: &Task, b: &Task) -> bool {
+    a.id == b.id && a.created == b.created && a.goal == b.goal && a.trigger == b.trigger
+}
+
+/// Puts what `tick` changed (`store`, made from `before`) into `latest`, the file as it is
+/// now (`friday tasks` may have edited it meanwhile). Only a task that is the same one in
+/// both is touched; a reminder that was said is gone from `store` and goes from the file too
+/// (or the next look would find it unrun and say it again); a task that is new in the file,
+/// or has the id of one `tick` saw but is not that task, is left as it is.
+fn merge_tick(latest: &mut Store, store: &Store, before: &Store) {
+    for t in &store.tasks {
+        if let Some(l) = latest.tasks.iter_mut().find(|l| same_task(l, t)) {
+            l.last_run = t.last_run;
+            l.runs = t.runs;
+            l.armed = t.armed;
+            l.mark = t.mark;
+            l.stall_noted_at = t.stall_noted_at;
+            l.last_checked = t.last_checked;
+        }
+    }
+    latest.tasks.retain(|l| {
+        store.tasks.iter().any(|t| same_task(t, l)) || !before.tasks.iter().any(|b| same_task(b, l))
+    });
+}
+
 /// Checks the file every [`TICK`] and runs what is due, one task at a time.
 /// The file is read each time, so `friday tasks` changes apply at once.
 pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
@@ -1286,23 +1313,7 @@ pub async fn run_loop(path: PathBuf, runner: std::sync::Arc<dyn Runner>) {
             // Saved before running, so a slow or crashing run is never repeated.
             // The file is re-read first: `friday tasks` may have just edited it.
             let mut latest = Store::load(&path);
-            for t in &store.tasks {
-                if let Some(l) = latest.tasks.iter_mut().find(|l| l.id == t.id) {
-                    l.last_run = t.last_run;
-                    l.runs = t.runs;
-                    l.armed = t.armed;
-                    l.mark = t.mark;
-                    l.stall_noted_at = t.stall_noted_at;
-                    l.last_checked = t.last_checked;
-                }
-            }
-            // A reminder that was said is gone from the list `tick` returned (and one that
-            // was missed by more than six hours): it goes from the file too, or the next look
-            // would find it unrun and say it again.
-            latest.tasks.retain(|l| {
-                store.tasks.iter().any(|t| t.id == l.id)
-                    || !before.tasks.iter().any(|b| b.id == l.id)
-            });
+            merge_tick(&mut latest, &store, &before);
             latest.ran_on = store.ran_on.clone();
             latest.ran_today = store.ran_today;
             if let Err(e) = latest.save(&path) {

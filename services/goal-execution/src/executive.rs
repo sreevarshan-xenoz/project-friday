@@ -1066,7 +1066,17 @@ impl Executive {
             // screen changed under a click) and a second attempt would act on
             // the screen as it is now, not as the person meant.
             let final_failure = failure_is_final(&gr);
-            if structural || final_failure || gr.success() {
+            if structural || gr.success() {
+                current = Some(gr);
+                break;
+            }
+            // A failure the tool ended on purpose is not retried either, but the report
+            // still says when it may already have acted.
+            if final_failure {
+                let class = failure_class(&gr);
+                if !class.retryable() {
+                    withheld = Some(class);
+                }
                 current = Some(gr);
                 break;
             }
@@ -2157,6 +2167,46 @@ mod tests {
             "the executive narrated the re-observation: {:?}",
             workspace.get_thoughts()
         );
+    }
+
+    /// K7: a failure the tool ended on purpose is not retried, and when it had already acted
+    /// the report says so; one that sent nothing says nothing.
+    #[tokio::test]
+    async fn a_final_failure_after_the_tool_acted_is_reported_as_withheld() {
+        for (class, expect) in [
+            (DispatchClass::Partial, Some("partial")),
+            (DispatchClass::PreDispatch, None),
+        ] {
+            struct FinalTagged(DispatchClass);
+            #[async_trait]
+            impl Tool for FinalTagged {
+                fn name(&self) -> &str {
+                    "final-tagged"
+                }
+                fn description(&self) -> &str {
+                    "stops on purpose"
+                }
+                fn capabilities(&self) -> Vec<Capability> {
+                    vec![Capability::Custom("windows.open".into())]
+                }
+                async fn execute(&self, _a: &Action, _c: &ExecutionContext) -> ToolResult {
+                    let mut r = ToolResult::error("stopped").with_dispatch(self.0);
+                    r.metadata["final"] = serde_json::json!(true);
+                    r
+                }
+            }
+            let workspace = CognitiveBlackboard::new();
+            let mut executive = Executive::new();
+            executive.register_tool(Box::new(FinalTagged(class)));
+            workspace.set_world_state(
+                WorldState::new().with_tool(Capability::Custom("windows.open".into())),
+            );
+            executive.add_goal("Open notepad", 0.9);
+            let report = executive.cycle(&workspace).await;
+            assert_eq!(report.recovery_attempts, 1);
+            assert_eq!(report.retry_withheld.as_deref(), expect, "{class:?}");
+            assert!(!report.recoverable);
+        }
     }
 
     /// A tool can say its failure is final (it stopped on purpose): the recovery

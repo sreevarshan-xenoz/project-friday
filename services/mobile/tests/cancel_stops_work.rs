@@ -519,6 +519,7 @@ async fn a_terminal_command_that_acts_then_fails_runs_once_and_says_it_may_have_
         said.contains("It may already have run; I did not retry it."),
         "the answer says it was not retried: {last}"
     );
+    assert_eq!(last["retry_withheld"], "dispatched", "{last}");
     let runs = std::fs::read_to_string(&marker).unwrap_or_default();
     assert_eq!(
         runs.lines().count(),

@@ -8607,3 +8607,22 @@ async fn a_terminal_command_refused_before_the_shell_runs_nothing_and_says_so() 
     assert!(!r.success);
     assert_eq!(r.dispatch(), Some(DispatchClass::PreDispatch), "{r:?}");
 }
+
+/// K7: the filesystem tool counts a verb it does not know as writing.
+#[test]
+fn an_unknown_filesystem_capability_is_dispatched() {
+    let tool = FilesystemCapabilityTool {
+        adapter: FilesystemAdapter::new(),
+        gate: Arc::new(Mutex::new(ConfirmationGate::default())),
+    };
+    for cap in [
+        Capability::DeleteFile,
+        Capability::Custom("filesystem.shred".into()),
+    ] {
+        let action = Action::single("x", cap, "g1");
+        assert_eq!(
+            tool.dispatch_class(&action),
+            Some(DispatchClass::Dispatched)
+        );
+    }
+}

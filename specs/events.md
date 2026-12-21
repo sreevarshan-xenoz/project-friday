@@ -206,7 +206,9 @@ When a failure is not retried because it may already have acted, `goal.failed` c
 run; I did not retry it.` after the tool's own sentence. It does not say the action
 succeeded or that it did not run: only what was observed. Such a failure carries no
 `recoverable`. A read-only or `pre_dispatch` failure that exhausts its retries is as
-before: `"recoverable": true`. Readers must ignore these fields if they do not know them.
+before: `"recoverable": true`. `last_goal` in `state.json` carries the same `retry_withheld`. A
+desktop stop on purpose (`metadata.final`) after a step went out is withheld the same way.
+Readers must ignore these fields if they do not know them.
 
 ### `queue` (optional)
 
