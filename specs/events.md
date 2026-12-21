@@ -199,8 +199,11 @@ The read costs one `stat` of `friday.env` per boundary (once per request, not pe
 file is read again only when its stamp (modified time, size, inode) changed. No timer, no
 watch. The approval epoch (K8) moves at the first of these boundaries that sees the change,
 the control lane's cancel included (`friday private on` cancels right after the marker), not
-only at the next card. If setup fails, the marker is removed again (unless private mode was on
-before) and the command says "Private mode is NOT on": egress is back from that moment.
+only at the next card. If setup fails, the marker STAYS: cloud asks stay blocked until
+`friday private off` (or the tray toggle off), and the command says "Private mode setup failed:
+<why>. Cloud asks stay blocked until you run: friday private off". The fabric also asks again
+before each next cloud candidate and before a delayed hedge fires, so a marker that appears
+in the middle of a request stops the next cloud send (a send already out is not recalled).
 Limits: a request already sent cannot be recalled, and nothing says it was; `state.json`'s
 `private` flag and the pet's and tray's own looks follow the restart, not the marker; a file
 rewritten in place with the same size within one timestamp tick of a read is seen at the

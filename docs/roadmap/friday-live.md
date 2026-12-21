@@ -468,23 +468,35 @@ rest. No observed window is `unknown`, never a reason to launch again.
    and webagent tools (`NothingOutInPrivate`, `gr:3204`) and before an observation that
    would leave the machine (screen ask). New prohibited egress is refused from step 1
    on, through setup, cancel and restart; the reply says private mode is turning on.
-3. If setup fails, the marker is removed and the existing "Private mode is NOT on"
-   message stands (never half on); egress resumes only then. Setup's own downloads stay
-   logged (`friday_egress_note`).
+3. If setup fails, the marker STAYS (owner's lock condition, 27a item 2): prohibited cloud
+   egress stays blocked until the person explicitly goes back to non-private operation
+   (`friday private off`, the tray toggle off). The failure is reported honestly: "Private mode
+   setup failed: <why>. Cloud asks stay blocked until you run: friday private off". Setup's own
+   downloads stay logged (`friday_egress_note`).
 4. Already-sent data cannot be recalled; no wording implies it can.
 
 **Status (K10, branch `fix/k10-private-marker`):** built as above. `find_launch::private_live_in`
-is the one live reader (env var, then `friday.env`; one `stat`, re-read only when the file's
-stamp changed; fail closed); the fabric takes it as `private_probe`, asked once per request
-(local models only from then on), `DispatchGate` and the approval epoch read the same source
-(`observe_private`: the epoch moves at the first boundary, the control lane's cancel included),
-the web tools and the screen ask already read `friday.env` and now say "turning on" when only
-the marker says so. `friday private on` and the tray write the marker, cancel, then set up and
-restart; a failed setup removes the marker (unless it was on before), as the brief and D17
-say. This differs from the lock condition in 27a item 2, which keeps egress blocked after a
-failed setup until the person explicitly returns to non-private operation: here the command's
-own "Private mode is NOT on" is the report and egress is back; that is for the owner to
-confirm. Limits: `state.json` `private`, the pet and the tray's looks follow the restart.
+is the one live reader (env var, then `friday.env`; one open and `fstat`, re-read only when the
+file's stamp changed; fail closed). The fabric takes it as `private_probe`, asked once per request
+and again before each next cloud candidate and before a delayed hedge fires (local models only
+from then on; the egress log says private from then on); `DispatchGate`, the control lane's
+cancel and the confirmation gate's posture read the same source, so the approval epoch moves at
+the first boundary that sees the marker. The web tools and the screen ask already read
+`friday.env`; they now say "turning on" when only the marker says so. Also live: new coding-agent
+runs, page watches, standing consent, voice-task private mode, and the startup catalog refreshes
+(skipped when private at start). `friday private on` and the tray (menu and settings window, one
+guarded path) write the marker, cancel, then set up and restart; a failed setup keeps the marker
+and says how to lift it. `friday.env` is parsed by one shell helper in every form the daemon
+reads (quotes, `export`, comments, any case of true; `on` is not one). On Windows the daemon
+honours `FRIDAY_CONFIG_DIR` as the tray does.
+
+Known limits (not fixed here): the runner's local flags set at start (timings, lessons,
+conversations, earned trust, decision cards: local writes only) still follow the restart, as do
+`state.json` `private`, the self card and the pet's and tray's looks; the epoch has no boundary
+of its own between the marker and the first ask, cancel or dispatch that reads it; the CLI's
+`sudo pacman` setup step is still the install it always was (a hard stop that asks); a request
+already sent cannot be recalled and nothing says it was; a file rewritten in place with the same
+size within one timestamp tick is seen at its next change (the CLI and tray rename a new file).
 
 ### 10.2 Terminal results by request id (K11)
 
@@ -615,7 +627,7 @@ rollback = revert the PR.
 | D11-D12 | K7 | `ex` (retry only `pre_dispatch`/`read_only`), every tool in §7, `standing.rs` test | act then error → 1 adapter call (today 3); terminal timeout → 1 run; read-only web failure still retried; crash during a standing occurrence → not re-run |
 | D13-D14 | K9 | `verification.rs` (`independent`), `dt` (`desktop_done_status`), `terminal.rs` (exit status), `gr` (`effect`), `shell_state.rs`, specs | launch fixture → `effect: dispatched`, never "checked"/"open"; non-zero exit → not success; all existing goal-state tests unchanged; old replies parse |
 | D14-D16 | K8 | `gr` (approval table, accept at dispatch), `friday` (`friday_confirm` passes the id), `Asking.cs`/`TrayContext.cs`, pet approve, first-send | unknown / replayed / expired / changed-target / other-epoch / after-restart / bare-string confirm → asked again; CLI, pet, voice and tray round trips pass (`hotkeys.sh`, `hotkeys.ps1`, `ask.sh`); act-mode id for a hard stop refused |
-| D17 | K10 | `friday` (`friday_private`), `TrayContext.cs` (`TogglePrivate`), fabric/web tools/screen ask boundary | `private on` with a 30 s fake setup: fake cloud provider receives 0 requests from the marker on; failed setup → marker removed, egress back |
+| D17 | K10 | `friday` (`friday_private`), `TrayContext.cs` (`TogglePrivate`), fabric/web tools/screen ask boundary | `private on` with a 30 s fake setup: fake cloud provider receives 0 requests from the marker on; failed setup → marker stays, cloud asks stay blocked until `private off` |
 | D18-D19 | K11 | `gr` (`recent`), `shell_state.rs`, `ctl` (`--wait` by id), `Asking.cs`, `tr` (results per session) | 5 queued asks: each client gets its own answer by id; equal texts never confused; client B never sees A's result; restart → old id `unknown`, nothing re-sent |
 | D19-D20 | T2 | `tests/e2e/responsive.sh`, `.ps1`, result recorder | §19 totals: Linux 16/16, Windows 15/16 + scenario 3 `unsupported`; 3 runs green; flaky → fixed |
 | D21 | H1 (HW) | scripts | targets §20 filled both laptops; standby states §21; misses documented |
