@@ -94,9 +94,9 @@ sequenceDiagram
     Ctl-->>Host: exit 3
     Host->>You: "FRIDAY wants to run: …"  Run / Cancel
     You->>Host: Run
-    Host->>Ctl: goal --confirm "exact action"
-    Ctl->>Daemon: planner.goal + confirm
-    Note over Daemon: runs only if the action still matches exactly
+    Host->>Ctl: goal --confirm "exact action" --confirm-id "card id"
+    Ctl->>Daemon: planner.goal + confirm + confirm_id
+    Note over Daemon: runs only if the card is FRIDAY's own, unused, under 30 minutes old<br/>and the action still matches exactly; anything else is asked again
   end
   Daemon->>Fabric: write the answer from what the tools found
   Fabric-->>Daemon: answer, streamed

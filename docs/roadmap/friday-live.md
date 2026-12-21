@@ -389,6 +389,21 @@ phone answering the CLI's waiting card) are preserved unchanged.
 id proves "a card FRIDAY issued, unused, unexpired and unchanged", not that a person
 pressed yes. If an operation cannot be bound this way, it stays off until it can.
 
+**Status (K8, branch `fix/k8-approval-record`):** built as specified in `approvals.rs`
+(the table) with the accept/consume rule in `dispatch.rs`; the wire contract is in
+`specs/mobile-console.md` ("`planner.goal` confirmations: an issued approval"). Where it
+is stricter than the table above: text from outside (quoted) and a first send also need
+a person's yes (the "act" answer is refused for them), and a host that presents no id
+is asked again for every confirm (no legacy pass). The yes is claimed when accepted and
+used up inside the final dispatch check, after every other refusal (cancel, pause,
+private, busy), so a refused dispatch keeps a good yes; a request that ends without
+sending hands the claim back; a call that passed the check and failed before the send
+still used it. The desktop target is the app in front (not its title, which changes by
+itself); the terminal target is the shell's folder. Panic, private mode and autonomy
+changes move the epoch when the daemon next sees them (card issued, yes arrived); K10
+moves it at the transition itself. The host's own consumers: the Linux CLI card (its
+phone, pet and voice answers resolve inside it), the Telegram/chat bridge and the tray.
+
 ## 9. Honest outcome semantics (K9, I7, I13)
 
 | Rung | Evidence | Wording |
