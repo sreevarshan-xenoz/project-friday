@@ -174,7 +174,7 @@ pub struct SemanticMemory {
     /// Maximum patterns to track (prunes oldest unpromoted).
     max_patterns: usize,
     /// IDs of episodes already processed (dedup).
-    processed_episode_ids: Vec<String>,
+    processed_episode_ids: std::collections::HashSet<String>,
 }
 
 impl SemanticMemory {
@@ -197,7 +197,7 @@ impl SemanticMemory {
             if !episode.is_complete() {
                 continue;
             }
-            if self.processed_episode_ids.contains(&episode.id) {
+            if self.processed_episode_ids.contains(episode.id.as_str()) {
                 continue;
             }
 
@@ -238,7 +238,7 @@ impl SemanticMemory {
 
     /// Process a single episode: find or create matching patterns.
     fn process_episode(&mut self, episode: &CognitiveEpisode) {
-        self.processed_episode_ids.push(episode.id.clone());
+        self.processed_episode_ids.insert(episode.id.clone());
 
         // 1. Outcome-based patterns
         let kind = match &episode.outcome {
@@ -421,7 +421,7 @@ impl Default for SemanticMemory {
             knowledge: Vec::new(),
             thresholds: PromotionThresholds::default(),
             max_patterns: 1000,
-            processed_episode_ids: Vec::new(),
+            processed_episode_ids: std::collections::HashSet::new(),
         }
     }
 }
