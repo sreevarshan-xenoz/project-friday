@@ -31,8 +31,9 @@
 # test the Windows Rust job already runs (cargo test --all).
 #
 # Bounds are functional ("< 3 s" proves a control did not wait for the 30 s hold), not latency
-# claims: the roadmap sets 3 s for Windows CI (18), and 5 s under load; durations come from a
-# Stopwatch (monotonic). Nothing waits on a fixed sleep for correctness: each wait polls a
+# claims: the roadmap sets 3 s for Windows CI for a held provider (its panic row: "< 3 s Windows
+# CI"); the 5 s under load is this script's own choice for a loaded runner, since the roadmap
+# gives no number for load. Durations come from a Stopwatch (monotonic). Nothing waits on a fixed sleep for correctness: each wait polls a
 # condition (every 20 ms) up to a hard timeout. The one fixed wait, scenario 7's 1.5 s, is a
 # dwell for a negative assertion (a second desktop call must NOT start), after a positive
 # barrier has said the step is at the adapter's door.
@@ -43,10 +44,12 @@
 # pid, in finally, and a final sweep). Nothing here runs `friday panic`, a lock, a power or an
 # input command.
 #
-# Usage (Windows, PowerShell 7 or Windows PowerShell 5.1; needs Python for the fake model):
+# Usage (Windows, PowerShell 7 only: it refuses to run on Windows PowerShell 5.1, because a
+# recursive delete there follows the voice-folder junctions; needs Python for the fake model):
 #   pwsh tests/e2e/responsive.ps1 [-Bin <folder with friday-daemon.exe and friday-ctl.exe>]
 #     (default: the MSI's folder)
-#   FRIDAY_RESPONSIVE_ONLY="3 5"   or -Only "3 5": run only those scenario numbers
+#   FRIDAY_RESPONSIVE_ONLY="4 5"   or -Only "4 5": run only those scenario numbers (ignored when
+#     CI is set; a local subset needs at least one pass, and 3 alone is not a run)
 #   FRIDAY_VOICE_DIR / -VoiceDir     the installed voice (default: the machine's own, read only)
 param(
     [string]$Bin = '',
@@ -54,10 +57,16 @@ param(
     [string]$VoiceDir = $env:FRIDAY_VOICE_DIR
 )
 $ErrorActionPreference = 'Stop'
+# PowerShell 7 only: on Windows PowerShell 5.1 a recursive delete follows the junctions made to
+# the installed voice folder, and would delete the real voice.
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    Write-Host 'responsive.ps1 needs PowerShell 7 (pwsh): Windows PowerShell 5.1 is refused (its recursive delete follows junctions)'
+    exit 2
+}
 $onWin = ($env:OS -eq 'Windows_NT')
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$BOUND_MS = 3000    # a control must answer in under this while the provider is held
-$LOADED_MS = 5000   # ...and under this on a busy CPU, or while speech is made
+$BOUND_MS = 3000    # a control must answer in under this while the provider is held (roadmap: < 3 s on Windows CI)
+$LOADED_MS = 5000   # ...and under this on a busy CPU, or while speech is made: this script's choice for a loaded runner, not a roadmap number
 $realLocal = $env:LOCALAPPDATA
 if (-not $VoiceDir -and $realLocal) { $VoiceDir = Join-Path (Join-Path $realLocal 'friday') 'voice' }
 if (-not $Bin) {
@@ -79,8 +88,15 @@ $pyCmd = Get-Command python, python3 -CommandType Application -ErrorAction Silen
 if (-not $pyCmd) { Write-Host 'responsive.ps1 needs Python (for the fake model)'; exit 2 }
 $py = $pyCmd.Source
 $psExe = (Get-Process -Id $PID).Path   # this same PowerShell, for the stand-in host
+# A subset run is for a local check only: in CI (CI is set) -Only is ignored, so the full gate runs.
 $onlySet = @()
-if ($Only) { $onlySet = @($Only -split '[\s,]+' | Where-Object { $_ }) }
+if ($Only -and $env:CI) { Write-Host "CI is set: ignoring -Only '$Only' (the full run and the full gate)" }
+elseif ($Only) {
+    $onlySet = @($Only -split '[\s,]+' | Where-Object { $_ })
+    foreach ($o in $onlySet) {
+        if ($o -notmatch '^\d+$' -or [int]$o -lt 1 -or [int]$o -gt 16) { Write-Host "unknown scenario number '$o' in -Only (1 to 16)"; exit 2 }
+    }
+}
 
 $W = Join-Path ([IO.Path]::GetTempPath()) ('friday-resp-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force $W | Out-Null
@@ -102,6 +118,7 @@ $script:Stub = $null
 $script:Say = $null
 $script:SavedEnv = @{}
 $script:Busy = @()
+$script:Junctions = New-Object 'System.Collections.Generic.List[string]'   # junctions into the real voice folder: unlinked before any recursive delete
 $script:SubsetOk = $false
 $utf8 = New-Object System.Text.UTF8Encoding $false
 
@@ -173,6 +190,18 @@ function Start-Proc([string]$file, [string[]]$argv, [string]$logBase) {
     $p = Start-Process @sp
     $script:Procs.Add($p)
     return $p
+}
+# Unlink every junction made into the installed voice folder (never recursing into it), so a
+# later recursive delete of the work folder cannot reach the real voice.
+function Remove-Junctions {
+    foreach ($j in @($script:Junctions)) {
+        try {
+            if (Test-Path -LiteralPath $j) { [IO.Directory]::Delete($j, $false) }
+        } catch {
+            try { & cmd.exe /c rmdir "`"$j`"" 2>$null | Out-Null } catch { }
+        }
+        if (-not (Test-Path -LiteralPath $j)) { [void]$script:Junctions.Remove($j) }   # one that is still there stays listed
+    }
 }
 # Stop a process and its children by pid (taskkill /T on Windows), never by name.
 function Stop-Tree($proc) {
@@ -291,7 +320,7 @@ function Up([string]$name, [string]$mode = '', [hashtable]$envs = @{}, [switch]$
     $port = Get-FreePort
     # No key, token or route from the machine reaches either process (restored in Down).
     foreach ($e in @(Get-ChildItem Env:)) {
-        if ($e.Name -match '(_API_KEY|_TOKEN|_SECRET|_PASSWORD)$|^(FRIDAY_AGENT_CLIS|FRIDAY_PREFER_ACCOUNTS|COPILOT_CLI_ENABLED)$|^XDG_|^FAKE_MODEL_|^FRIDAY_(STATE|MEMORY|LISTEN|SESSION|VOICE|SAY)') {
+        if ($e.Name -match '(_API_KEY|_TOKEN|_SECRET|_PASSWORD)$|^(FRIDAY_AGENT_CLIS|FRIDAY_PREFER_ACCOUNTS|COPILOT_CLI_ENABLED|OPENAI_BASE_URL|ANTHROPIC_BASE_URL)$|^XDG_|^FAKE_MODEL_|^OPENCODE_CONFIG|^LLAMACPP_|^OLLAMA_|^FRIDAY_(STATE|MEMORY|LISTEN|SESSION|VOICE|SAY|EGRESS|PRIVATE|AGENTS|GOAL_QUEUE|PROVIDER|MODEL|AUTONOMY|FEATURES|OLLAMA|OPENCODE)') {
             Set-Env $e.Name $null
         }
     }
@@ -359,10 +388,11 @@ function Down {
     if ($onWin) {
         try {
             Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-                Where-Object { $_.CommandLine -and $_.CommandLine.Contains($P) -and $_.ProcessId -ne $PID } |
+                Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($P, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $_.ProcessId -ne $PID } |
                 ForEach-Object { & taskkill.exe /T /F /PID $_.ProcessId 2>$null | Out-Null }
         } catch { }
     }
+    Remove-Junctions
     $eg = Join-Path $P 'egress.jsonl'
     if (Test-Path $eg) {
         foreach ($line in (Lines-Of $eg)) {
@@ -391,13 +421,19 @@ function Ctl([string[]]$argv, [int]$timeoutMs = 30000) {
     $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.RedirectStandardInput = $true
     $t = Now
     $p = [Diagnostics.Process]::Start($psi)
-    $p.StandardInput.Close()
-    $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
-    $done = $p.WaitForExit($timeoutMs)
-    if (-not $done) { Stop-Tree $p }
-    $null = $p.WaitForExit()
+    $done = $false
+    try {
+        $p.StandardInput.Close()
+        $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
+        $done = $p.WaitForExit($timeoutMs)
+    } finally {
+        # Never leave friday-ctl running, on a timeout or an exception.
+        if (-not $done) { Stop-Tree $p; $null = $p.WaitForExit(5000) }
+    }
     $ms = (Now) - $t
-    return [pscustomobject]@{ Rc = $p.ExitCode; Out = $o.Result; Err = $e.Result; Ms = $ms; TimedOut = (-not $done) }
+    $rc = -1; $out = ''; $err = ''
+    if ($done) { $null = $p.WaitForExit(); $rc = $p.ExitCode; $out = $o.Result; $err = $e.Result }
+    return [pscustomobject]@{ Rc = $rc; Out = $out; Err = $err; Ms = $ms; TimedOut = (-not $done) }
 }
 function Json-Of([string]$text) { try { return ($text | ConvertFrom-Json) } catch { return $null } }
 
@@ -458,12 +494,17 @@ function Prepare-Voice {
     New-Item -ItemType Directory -Force $v | Out-Null
     foreach ($item in Get-ChildItem $VoiceDir -Force) {
         if ($item.Name -eq 'settings.json') { continue }
-        if ($item.PSIsContainer) { New-Item -ItemType Junction -Path (Join-Path $v $item.Name) -Target $item.FullName | Out-Null }
+        if ($item.PSIsContainer) {
+            $j = Join-Path $v $item.Name
+            New-Item -ItemType Junction -Path $j -Target $item.FullName | Out-Null
+            $script:Junctions.Add($j)
+        }
         else { Copy-Item $item.FullName (Join-Path $v $item.Name) }
     }
     $settings = [pscustomobject]@{}
     $real = Join-Path $VoiceDir 'settings.json'
     if (Test-Path $real) { try { $settings = (Get-Content $real -Raw) | ConvertFrom-Json } catch { } }
+    if ($null -eq $settings -or $settings -isnot [pscustomobject]) { $settings = [pscustomobject]@{} }
     $settings | Add-Member -NotePropertyName length -NotePropertyValue 'detailed' -Force
     Write-File (Join-Path $v 'settings.json') ($settings | ConvertTo-Json -Depth 8)
     $dump = Join-Path $script:P 'dump'
@@ -637,6 +678,7 @@ function S07 {
     }
     $log = ((Lines-Of (PP 'bin/seq')) | ForEach-Object { ($_ -split ' ')[0] }) -join ' '
     if ($overlap) { Bad "the adapter log interleaves: $log" }
+    if ($log -ne 'begin end begin end') { Bad "the adapter log should be exactly 'begin end begin end', not '$log'" }
     $script:Detail = "2nd desktop call waited for the 1st to return (adapter log: $log)"
 }
 
@@ -735,11 +777,16 @@ public class WsBurst : IDisposable {
     ClientWebSocket[] socks;
     Thread[] readers;
     public ConcurrentQueue<string> Frames = new ConcurrentQueue<string>();
+    public int[] ReadErrors;   // exceptions in each client's receive loop
+    public int[] Closed;       // close frames each client received
+    public int SendFails;      // sends that timed out or threw
     public WsBurst(string url, int n) {
         socks = new ClientWebSocket[n]; readers = new Thread[n];
+        ReadErrors = new int[n]; Closed = new int[n];
         for (int i = 0; i < n; i++) {
             socks[i] = new ClientWebSocket();
-            socks[i].ConnectAsync(new Uri(url), CancellationToken.None).Wait(20000);
+            if (!socks[i].ConnectAsync(new Uri(url), CancellationToken.None).Wait(20000))
+                throw new Exception("client " + i + " did not connect within 20 s");
             readers[i] = new Thread(Read); readers[i].IsBackground = true;
             readers[i].Start(i);
         }
@@ -751,7 +798,7 @@ public class WsBurst : IDisposable {
         try {
             while (socks[i].State == WebSocketState.Open) {
                 var res = socks[i].ReceiveAsync(new ArraySegment<byte>(buf), CancellationToken.None).Result;
-                if (res.MessageType == WebSocketMessageType.Close) break;
+                if (res.MessageType == WebSocketMessageType.Close) { Interlocked.Increment(ref Closed[i]); break; }
                 sb.Append(Encoding.UTF8.GetString(buf, 0, res.Count));
                 if (res.EndOfMessage) {
                     Frames.Enqueue(i + "|" + sb.ToString());
@@ -760,11 +807,16 @@ public class WsBurst : IDisposable {
                     if (i == socks.Length - 1) Thread.Sleep(2);
                 }
             }
-        } catch (Exception) { }
+        } catch (Exception) { Interlocked.Increment(ref ReadErrors[i]); }
     }
-    public void Send(int i, string text) {
-        var b = Encoding.UTF8.GetBytes(text);
-        socks[i].SendAsync(new ArraySegment<byte>(b), WebSocketMessageType.Text, true, CancellationToken.None).Wait(20000);
+    public bool Send(int i, string text) {
+        try {
+            var b = Encoding.UTF8.GetBytes(text);
+            var t = socks[i].SendAsync(new ArraySegment<byte>(b), WebSocketMessageType.Text, true, CancellationToken.None);
+            if (t.Wait(20000)) return true;
+        } catch (Exception) { }
+        Interlocked.Increment(ref SendFails);
+        return false;
     }
     public string[] Drain() {
         var list = new System.Collections.Generic.List<string>();
@@ -791,45 +843,67 @@ function S11 {
     if (-not $token -or -not $listen) { Bad 'state.json has no listen address or token'; return }
     if (-not (Hold-Goal 'answer' 'K1 held goal')) { return }
     $held = $script:Rid
-    $ws = New-Object WsBurst ("ws://$listen", $clients)
+    $ws = $null
+    try { $ws = New-Object WsBurst ("ws://$listen", $clients) } catch { Bad "the WebSocket clients could not connect: $($_.Exception.Message)"; return }
+    $seen = @{}; $ok = 0; $busy = 0; $dup = 0; $perClient = @(0, 0, 0, 0)
+    $cancelOk = $false; $infoOk = $false; $midCancelOk = $null
+    # Reads what has arrived (dot-sourced, so it updates the counters above): each reply ok or
+    # busy, none twice, and the answers to the mid-flood cancel and the post-flood probes.
+    $take = {
+        foreach ($f in $ws.Drain()) {
+            if ($f -notlike '*command_result*') { continue }
+            $c = [int]$f.Substring(0, $f.IndexOf('|'))
+            $v = Json-Of $f.Substring($f.IndexOf('|') + 1)
+            if (-not $v -or $v.type -ne 'command_result') { continue }
+            $id = [string]$v.id; $isOk = ($v.ok -eq $true)
+            $adm = ''; if ($v.result) { if ($v.result.admission) { $adm = [string]$v.result.admission } elseif ($v.result.error) { $adm = [string]$v.result.error } }
+            if (-not $isOk -and $adm -ne 'busy') { Bad "$id to client $c was refused for another reason: $adm"; continue }
+            if ($id -like 'cancel-after-*' -and $c -eq 0) { if ($isOk) { $cancelOk = $true } else { Bad 'a cancel was answered busy: the control lane was not free' } }
+            elseif ($id -like 'info-after-*' -and $c -eq 0) { if ($isOk) { $infoOk = $true } }
+            elseif ($id -eq 'cancel') { $midCancelOk = $isOk; if (-not $isOk) { Bad 'the cancel sent mid-flood was answered busy' } }
+            else {
+                $key = "$c/$id"
+                if ($seen.ContainsKey($key)) { $dup++; Bad "$id was answered twice to client $c" } else { $seen[$key] = 1 }
+                $perClient[$c]++
+                if ($isOk) { $ok++ } else { $busy++ }
+            }
+        }
+    }
     try {
         $t0 = Now
         for ($n = 0; $n -lt $per; $n++) {
-            for ($c = 0; $c -lt $clients; $c++) { $ws.Send($c, (Ws-Command "c$c-$n" 'planner.goal' $token 'K2 flood' '')) }
-            if ($n -eq [int]($per / 3)) { $ws.Send(0, (Ws-Command 'cancel' 'task.cancel' $token '' 'k2-no-such-task')) }
+            for ($c = 0; $c -lt $clients; $c++) { [void]$ws.Send($c, (Ws-Command "c$c-$n" 'planner.goal' $token 'K2 flood' '')) }
+            if ($n -eq [int]($per / 3)) { [void]$ws.Send(0, (Ws-Command 'cancel' 'task.cancel' $token '' 'k2-no-such-task')) }
         }
         $floodMs = (Now) - $t0
-        # What arrived: each reply ok or busy, none twice. (A reply lost to a lagging client's
-        # outbound broadcast is K11's, so no count of replies is asserted.)
-        $seen = @{}; $ok = 0; $busy = 0; $other = 0; $dup = 0
-        $cancelOk = $false; $infoOk = $false; $midCancelOk = $null
-        $end = (Now) + 90000; $probe = 0
-        while (-not ($cancelOk -and $infoOk)) {
+        if ($ws.SendFails -gt 0) { Bad "$($ws.SendFails) send(s) timed out or failed (each waits up to 20 s)" }
+        # After the flood the control lane (a cancel) and an ordinary command (system.info) must
+        # answer ok within $LOADED_MS: the roadmap gives no number for load (its 3 s is the
+        # Windows CI bound for a held provider), so this is the same 5 s choice as the other loads.
+        $probeStart = Now; $probe = 0
+        while (-not ($cancelOk -and $infoOk) -and ((Now) - $probeStart) -lt $LOADED_MS) {
             $probe++
-            $ws.Send(0, (Ws-Command "cancel-after-$probe" 'task.cancel' $token '' 'k2-no-such-task'))
-            $ws.Send(0, (Ws-Command "info-after-$probe" 'system.info' $token '' ''))
-            $roundEnd = (Now) + 5000
-            while (-not ($cancelOk -and $infoOk) -and (Now) -lt $roundEnd) {
-                foreach ($f in $ws.Drain()) {
-                    if ($f -notlike '*command_result*') { continue }
-                    $c = [int]$f.Substring(0, $f.IndexOf('|'))
-                    $v = Json-Of $f.Substring($f.IndexOf('|') + 1)
-                    if (-not $v -or $v.type -ne 'command_result') { continue }
-                    $id = [string]$v.id; $isOk = ($v.ok -eq $true)
-                    $adm = ''; if ($v.result) { if ($v.result.admission) { $adm = [string]$v.result.admission } elseif ($v.result.error) { $adm = [string]$v.result.error } }
-                    if (-not $isOk -and $adm -ne 'busy') { $other++; Bad "$id to client $c was refused for another reason: $adm"; continue }
-                    if ($id -like 'cancel-after-*' -and $c -eq 0) { if ($isOk) { $cancelOk = $true } else { Bad 'a cancel was answered busy: the control lane was not free' } }
-                    elseif ($id -like 'info-after-*' -and $c -eq 0) { if ($isOk) { $infoOk = $true } }
-                    elseif ($id -eq 'cancel') { $midCancelOk = $isOk; if (-not $isOk) { Bad 'the cancel sent mid-flood was answered busy' } }
-                    else {
-                        $key = "$c/$id"
-                        if ($seen.ContainsKey($key)) { $dup++; Bad "$id was answered twice to client $c" } else { $seen[$key] = 1 }
-                        if ($isOk) { $ok++ } else { $busy++ }
-                    }
-                }
+            [void]$ws.Send(0, (Ws-Command "cancel-after-$probe" 'task.cancel' $token '' 'k2-no-such-task'))
+            [void]$ws.Send(0, (Ws-Command "info-after-$probe" 'system.info' $token '' ''))
+            $roundEnd = (Now) + 1000
+            while (-not ($cancelOk -and $infoOk) -and (Now) -lt $roundEnd -and ((Now) - $probeStart) -lt $LOADED_MS) {
+                . $take
                 Start-Sleep -Milliseconds 20
             }
-            if ((Now) -ge $end) { Bad 'no answer to a cancel or a command after the flood'; break }
+        }
+        $controlMs = (Now) - $probeStart
+        if (-not ($cancelOk -and $infoOk)) { Bad "after the flood a cancel and system.info were not both answered ok within $LOADED_MS ms (cancel $cancelOk, info $infoOk)" }
+        # The mid-flood cancel's answer may still be on its way: give it 2 s, then count the rest.
+        $until = (Now) + 2000
+        while ((Now) -lt $until -and $null -eq $midCancelOk) { . $take; Start-Sleep -Milliseconds 20 }
+        . $take
+        if ($null -eq $midCancelOk) { Bad 'the cancel sent mid-flood never got an answer' }
+        if (($ok + $busy) -le 0) { Bad 'no flood command was answered at all' }
+        # The three clients that read normally keep their connection and get replies (the fourth
+        # reads slowly on purpose and may fall behind: K11).
+        foreach ($c in 0..2) {
+            if ($ws.ReadErrors[$c] -gt 0 -or $ws.Closed[$c] -gt 0) { Bad "client $c lost its connection during the flood (read errors $($ws.ReadErrors[$c]), closes $($ws.Closed[$c]))" }
+            if ($perClient[$c] -le 0) { Bad "client $c got no reply to its flood" }
         }
     } finally { $ws.Dispose() }
     # The daemon's own CLI still reaches it, and the writer still publishes: the held goal's
@@ -843,7 +917,7 @@ function S11 {
     if (-not (Alive $script:Daemon)) { Bad 'the daemon is not running after the flood' }
     $lag = St 'lag'
     $lagText = if ($lag) { ($lag | ConvertTo-Json -Compress) } else { 'none' }
-    $script:Detail = "$($clients * $per) commands from $clients clients sent in $floodMs ms: $ok ok and $busy busy replies, then cancel and system.info answered, state writer alive (lag counts: $lagText); 5,000-event writer: Rust job unit test"
+    $script:Detail = "$($clients * $per) commands from $clients clients sent in $floodMs ms: $ok ok and $busy busy replies (per client $($perClient -join '/')), then cancel and system.info answered in $controlMs ms, mid-flood cancel ok, state writer alive (lag counts: $lagText); 5,000-event writer: Rust job unit test"
 }
 
 # 12. large memory retrieval: 50,000 synthetic episodes in the journal; five asks in a row each
@@ -877,6 +951,7 @@ function S12 {
     foreach ($n in 1..5) {
         Admit "What does the Rust error E0308 mean? (ask $n)"
         if ($script:Adm -ne 'running' -and $script:Adm -ne 'queued') { Bad "ask $n was $($script:Adm)" }
+        if ($n -eq 4 -and $script:Adm -ne 'queued') { Bad "ask 4 (the one cancelled while queued) was $($script:Adm), not queued" }
         $ids += $script:Rid
     }
     Cancel-ById $ids[3]     # a queued ask, while the others retrieve
@@ -1018,8 +1093,9 @@ try {
     Write-Host "results: $RESULTS"
     # The mandatory instances are every scenario but 3: all must pass; a skipped one is not a pass.
     $mandatoryPass = @($rows | Where-Object { $_.Result -eq 'pass' -and $_.Name -notlike '3-*' }).Count
-    $summaryOk = ($mandatoryPass -eq 15 -and $fail -eq 0 -and $skipped -eq 0)
-    $script:SubsetOk = ($fail -eq 0 -and $skipped -eq 0)
+    $summaryOk = ($mandatoryPass -eq 15 -and $fail -eq 0 -and $skipped -eq 0 -and $unsupported -eq 1)
+    # A local subset: no failure or skip, and at least one scenario passed (3 alone proves nothing).
+    $script:SubsetOk = ($fail -eq 0 -and $skipped -eq 0 -and $mandatoryPass -ge 1)
     if (-not $summaryOk) { Write-Host "FAIL: the 15 mandatory scenarios must all pass; a skipped or unsupported one is not a pass ($mandatoryPass/15)" }
 }
 finally {
@@ -1029,6 +1105,9 @@ finally {
         try { if (-not $proc.HasExited) { Stop-Tree $proc } } catch { }
     }
     Restore-Env
-    if ($env:FRIDAY_RESPONSIVE_KEEP -ne '1') { Remove-Item $W -Recurse -Force -ErrorAction SilentlyContinue }
+    Remove-Junctions
+    # The junctions are gone: the recursive delete cannot reach the installed voice. If one could
+    # not be unlinked, the work folder is left in place rather than risk the voice.
+    if ($script:Junctions.Count -eq 0 -and $env:FRIDAY_RESPONSIVE_KEEP -ne '1') { Remove-Item $W -Recurse -Force -ErrorAction SilentlyContinue }
 }
 if ($summaryOk -or ($onlySet.Count -gt 0 -and $script:SubsetOk)) { exit 0 } else { exit 1 }
