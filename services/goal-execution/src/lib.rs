@@ -342,6 +342,136 @@ mod tests {
         assert!(verified.tool_success);
     }
 
+    /// K9: `independent` is true only with a recorded check, every check passed, and the
+    /// tool succeeded. `verified` and the evidence state keep what they were: the same
+    /// inputs, the same values, so no goal changes state.
+    #[test]
+    fn independent_needs_a_check_that_passed_and_a_tool_that_succeeded() {
+        let action = Action::single("do it", Capability::ExecuteCommand, "g1");
+        let verifiers = |n: &str| -> Vec<Box<dyn Verifier>> {
+            match n {
+                "none" => vec![],
+                "pass" => vec![Box::new(MockVerifier::pass("a"))],
+                "fail" => vec![Box::new(MockVerifier::fail("a"))],
+                _ => vec![
+                    Box::new(MockVerifier::pass("a")),
+                    Box::new(MockVerifier::fail("b")),
+                ],
+            }
+        };
+        // (verifiers, tool ok, tool's own post-check, verified before, independent)
+        let table = [
+            ("none", true, false, true, false),
+            ("none", false, false, false, false),
+            ("none", true, true, true, true),
+            ("none", false, true, false, false),
+            ("pass", true, false, true, true),
+            ("pass", false, false, true, false),
+            ("pass", true, true, true, true),
+            ("fail", true, false, false, false),
+            ("fail", false, false, false, false),
+            ("fail", true, true, false, false),
+            ("mixed", true, false, false, false),
+            ("mixed", true, true, false, false),
+        ];
+        for (kind, ok, post, verified_before, independent) in table {
+            let mut v = Verification::new();
+            for x in verifiers(kind) {
+                v = v.register(x);
+            }
+            let mut result = if ok {
+                ToolResult::success("out")
+            } else {
+                ToolResult::error("no")
+            };
+            if post {
+                result = result.with_post_check("looked afterwards");
+            }
+            let got = v.verify(&action, &result);
+            let label = format!("{kind} ok={ok} post_check={post}");
+            assert_eq!(
+                got.verified, verified_before,
+                "{label}: `verified` is as it was"
+            );
+            assert_eq!(got.independent(), independent, "{label}");
+            assert_eq!(
+                ExecutionState::from_verified(&got),
+                if verified_before && ok {
+                    ExecutionState::Verified
+                } else {
+                    ExecutionState::Failed
+                },
+                "{label}: the state is as it was"
+            );
+            // The tool's own look is recorded as a check only when it succeeded.
+            assert_eq!(
+                got.checks.len(),
+                verifiers(kind).len() + usize::from(post && ok)
+            );
+        }
+        // The confidence is untouched by the tool's own check.
+        let plain = Verification::new().verify(&action, &ToolResult::success("out"));
+        let looked = Verification::new().verify(
+            &action,
+            &ToolResult::success("out").with_post_check("looked"),
+        );
+        assert_eq!(plain.confidence.value(), looked.confidence.value());
+    }
+
+    /// K9: old records parse: a trail written before `independent` read as not independent,
+    /// and a verified result serialises as it did (it has no `independent` field).
+    #[test]
+    fn records_from_before_independent_still_parse() {
+        let old = serde_json::json!({
+            "step": 0, "instruction": "gather evidence: git (git.status)",
+            "capability": "git.status", "channel": "git",
+            "execution_state": "verified", "verified": true, "tool_success": true,
+            "duration_ms": 3
+        });
+        let rec: EvidenceActionRecord = serde_json::from_value(old).unwrap();
+        assert!(rec.verified && !rec.independent);
+        let trail = EvidenceTrail {
+            goal: "g".into(),
+            records: vec![rec],
+        };
+        assert_eq!(trail.verified_count(), 1);
+        assert_eq!(trail.independent_count(), 0);
+        assert!(!trail.all_independent());
+
+        let v = Verification::new().verify(
+            &Action::single("x", Capability::ExecuteCommand, "g"),
+            &ToolResult::success("o"),
+        );
+        let json = serde_json::to_value(&v).unwrap();
+        assert!(json.get("independent").is_none(), "{json}");
+        let back: VerifiedResult = serde_json::from_value(json).unwrap();
+        assert_eq!(back.verified, v.verified);
+    }
+
+    /// K9: the effect of a result, by rung.
+    #[test]
+    fn effect_of_names_the_rung_the_evidence_reaches() {
+        let action = Action::single("x", Capability::ExecuteCommand, "g");
+        let v = |r: &ToolResult| Verification::new().verify(&action, r);
+        let plain = ToolResult::success("o").with_dispatch(DispatchClass::Dispatched);
+        assert_eq!(effect_of(&plain, &v(&plain)), Some("dispatched"));
+        let proved = plain.clone().with_post_check("looked");
+        assert_eq!(effect_of(&proved, &v(&proved)), Some("verified"));
+        let read = ToolResult::success("o").with_dispatch(DispatchClass::ReadOnly);
+        assert_eq!(effect_of(&read, &v(&read)), None);
+        // A tool nobody classified that succeeded is still only dispatched.
+        let unclassed = ToolResult::success("o");
+        assert_eq!(effect_of(&unclassed, &v(&unclassed)), Some("dispatched"));
+        // A run that finished with a step that failed on the way is partial, not claimed.
+        let mixed = ToolResult::success("o").with_dispatch(DispatchClass::Partial);
+        assert_eq!(effect_of(&mixed, &v(&mixed)), Some("partial"));
+        let bad = ToolResult::error("e").with_dispatch(DispatchClass::Dispatched);
+        assert_eq!(effect_of(&bad, &v(&bad)), Some("failed"));
+        // A failed result never reads verified, whatever it carries.
+        let lying = ToolResult::error("e").with_post_check("looked");
+        assert_eq!(effect_of(&lying, &v(&lying)), Some("unknown"));
+    }
+
     // ── Policy ──────────────────────────────────────────────────
 
     #[test]

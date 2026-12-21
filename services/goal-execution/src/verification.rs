@@ -126,6 +126,24 @@ impl ToolResult {
             .and_then(DispatchClass::parse)
     }
 
+    /// What the tool itself looked at afterwards to prove its effect (`metadata.post_check`,
+    /// K9): the file read back after a write, a git or package state read after a command.
+    /// A tool sets it only when that look passed.
+    pub fn post_check(&self) -> Option<&str> {
+        self.metadata.get("post_check").and_then(|v| v.as_str())
+    }
+
+    /// Say what the tool looked at afterwards that proved its effect (`metadata.post_check`).
+    pub fn with_post_check(mut self, what: impl Into<String>) -> Self {
+        match self.metadata.as_object_mut() {
+            Some(o) => {
+                o.insert("post_check".into(), what.into().into());
+            }
+            None => self.metadata = serde_json::json!({ "post_check": what.into() }),
+        }
+        self
+    }
+
     /// Tag the result with `class` unless the tool already said (a more exact class from
     /// the tool wins over its default).
     pub fn tag_dispatch(&mut self, class: DispatchClass) {
@@ -267,6 +285,16 @@ impl Verification {
             Confidence::from_ratio(passed as u32, checks.len() as u32)
         };
 
+        // A check the tool made itself counts as a recorded check (K9) but moves neither
+        // `verified` nor the confidence above: those keep today's values.
+        if let (true, Some(what)) = (result.success, result.post_check()) {
+            checks.push(Check {
+                name: "post-check".into(),
+                passed: true,
+                detail: what.to_string(),
+            });
+        }
+
         VerifiedResult {
             verified,
             tool_success: result.success,
@@ -298,6 +326,55 @@ pub struct VerifiedResult {
     pub checks: Vec<Check>,
     /// Confidence in the verification result.
     pub confidence: Confidence,
+}
+
+impl VerifiedResult {
+    /// Whether something other than the tool's own say-so showed the effect (K9): a check
+    /// was recorded, every check passed, and the tool succeeded. `verified` is `true` for a
+    /// plain tool success when no verifier is registered, so it never means this; every
+    /// claim shown to a person reads this, `verified` stays for the lifecycle.
+    pub fn independent(&self) -> bool {
+        !self.checks.is_empty() && self.checks.iter().all(|c| c.passed) && self.tool_success
+    }
+}
+
+/// What the first passed check of an independent result looked at, in words (K9).
+pub fn effect_proof(verified: &VerifiedResult) -> Option<String> {
+    verified
+        .independent()
+        .then(|| verified.checks.iter().find(|c| !c.detail.trim().is_empty()))
+        .flatten()
+        .map(|c| c.detail.clone())
+}
+
+/// What a goal action did to the world, as far as FRIDAY observed it (K9), for the
+/// optional `effect` of a goal's end. The rungs are those of the roadmap: `dispatched`
+/// (the call was made and succeeded, nothing independent showed the effect), `verified`
+/// (an independent check passed), `partial`, `failed` and `unknown`; `started` is for
+/// window-event observers, which this does not produce. A tool that only reads has no
+/// effect to claim: `None`.
+pub fn effect_of(result: &ToolResult, verified: &VerifiedResult) -> Option<&'static str> {
+    let class = result.dispatch();
+    if !result.success {
+        return Some(match class {
+            Some(DispatchClass::Partial) => "partial",
+            // A tool nobody classified reads as uncertain, as in K7.
+            Some(DispatchClass::Uncertain) | None => "unknown",
+            Some(_) => "failed",
+        });
+    }
+    if class == Some(DispatchClass::ReadOnly) {
+        return None;
+    }
+    // It finished, but a step failed on the way: some of it ran, some did not.
+    if class == Some(DispatchClass::Partial) {
+        return Some("partial");
+    }
+    Some(if verified.independent() {
+        "verified"
+    } else {
+        "dispatched"
+    })
 }
 
 /// The **epistemic** state of an execution (OMH "Evidence Before Claims"):

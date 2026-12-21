@@ -84,6 +84,11 @@ struct Rig {
 }
 
 async fn rig(stage: &str, bin_dir: Option<&Path>) -> Rig {
+    rig_with(stage, bin_dir, &[]).await
+}
+
+/// As `rig`, with more environment for the daemon (a made-up application menu, say).
+async fn rig_with(stage: &str, bin_dir: Option<&Path>, extra_env: &[(&str, &Path)]) -> Rig {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -123,6 +128,7 @@ async fn rig(stage: &str, bin_dir: Option<&Path>) -> Rig {
     let daemon = Proc(
         Command::new(env!("CARGO_BIN_EXE_friday-linux-daemon"))
             .env_clear()
+            .envs(extra_env.iter().copied())
             .env("PATH", path)
             .env("HOME", w.join("home"))
             .env("XDG_CONFIG_HOME", w.join("home/config"))
@@ -526,4 +532,149 @@ async fn a_terminal_command_that_acts_then_fails_runs_once_and_says_it_may_have_
         1,
         "the command acted exactly once (three times before): {runs:?}"
     );
+}
+
+/// K9 (D13-D14, daemon): a command that fails is not a success. The terminal used to be
+/// "successful" whenever the shell answered, whatever the command's exit status; now the
+/// goal ends as failed, the answer says the exit code, the goal's `effect` is `failed`, and
+/// the command ran once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_that_exits_non_zero_is_a_failure_that_says_its_exit_code() {
+    let mut rig = rig("never", None).await;
+    let marker = rig.state_file.parent().unwrap().join("marker");
+    let command = format!(
+        "echo hit >> {}; ls /friday-no-such-folder",
+        marker.display()
+    );
+    let token = rig.token.clone();
+    let (a, _) = rig
+        .call(
+            "ask",
+            "planner.goal",
+            serde_json::json!({
+                "token": token,
+                "goal": format!("run {command}"),
+                "confirm": command,
+            }),
+        )
+        .await;
+    let id = a["result"]["request_id"].as_str().unwrap().to_string();
+    let last = rig.ended(&id).await;
+    assert_eq!(last["outcome"], "failed", "not a success: {last}");
+    let said = last["error"].as_str().unwrap_or_default();
+    assert!(
+        said.contains("exit status 2"),
+        "the exit code is in the answer: {last}"
+    );
+    assert_eq!(last["effect"], "failed", "{last}");
+    assert_eq!(
+        std::fs::read_to_string(&marker)
+            .unwrap_or_default()
+            .lines()
+            .count(),
+        1,
+        "it ran once, and was not tried again"
+    );
+}
+
+/// A command that succeeds is `dispatched` (the shell took it and it exited 0), never
+/// "verified": nothing looked at its effect. The answer is not worded as checked either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_that_exits_zero_is_dispatched_not_verified() {
+    let mut rig = rig("never", None).await;
+    let command = "echo fine";
+    let token = rig.token.clone();
+    let (a, _) = rig
+        .call(
+            "ask",
+            "planner.goal",
+            serde_json::json!({ "token": token, "goal": format!("run {command}"), "confirm": command }),
+        )
+        .await;
+    let id = a["result"]["request_id"].as_str().unwrap().to_string();
+    let last = rig.ended(&id).await;
+    assert_eq!(last["outcome"], "completed", "{last}");
+    assert_eq!(last["effect"], "dispatched", "{last}");
+    let evidence = last["evidence"].as_str().unwrap_or_default();
+    assert!(
+        !evidence.starts_with("checked"),
+        "never worded as checked: {last}"
+    );
+}
+
+/// K9 (daemon): an ask that launches an app through the stand-ins (a made-up menu, a
+/// `gtk-launch` that records the call) ends `effect: dispatched`: the launch was requested,
+/// and nothing saw a window. The answer and the label never say it is open, checked or
+/// verified. Holds at any runner speed: it asserts what the goal says, not when.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_launch_through_the_stand_in_ends_dispatched_and_is_never_called_open() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("friday-k9-launch-{}-{nanos}", std::process::id()));
+    let _cleanup = TempDir(dir.clone());
+    let (bin, menu) = (dir.join("bin"), dir.join("share"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(menu.join("applications")).unwrap();
+    std::fs::write(
+        menu.join("applications/brave-browser.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Brave Web Browser\nGenericName=Web Browser\nExec=brave %U\n",
+    )
+    .unwrap();
+    let launched = dir.join("launched");
+    let write = |prog: &str, body: String| {
+        use std::os::unix::fs::PermissionsExt;
+        let path = bin.join(prog);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    write(
+        "gtk-launch",
+        format!(
+            "#!/bin/sh\n[ \"$1\" = \"--\" ] && shift\necho \"$*\" >> {}\n",
+            launched.display()
+        ),
+    );
+    write(
+        "hyprctl",
+        "#!/bin/sh\ncase \"$*\" in\n  \"-j clients\") echo '[]' ;;\n  *) echo '{}' ;;\nesac\n"
+            .to_string(),
+    );
+    let mut rig = rig_with(
+        "never",
+        Some(&bin),
+        &[
+            ("XDG_DATA_DIRS", menu.as_path()),
+            ("FRIDAY_UI_ENGINE", Path::new("agent-desktop")),
+        ],
+    )
+    .await;
+    let token = rig.token.clone();
+    let (a, _) = rig
+        .call(
+            "ask",
+            "planner.goal",
+            serde_json::json!({ "token": token, "goal": "launch the brave browser (findlaunch-e2e brave)" }),
+        )
+        .await;
+    let id = a["result"]["request_id"].as_str().unwrap().to_string();
+    let last = rig.ended(&id).await;
+    assert_eq!(last["outcome"], "completed", "{last}");
+    assert_eq!(
+        std::fs::read_to_string(&launched)
+            .unwrap_or_default()
+            .trim(),
+        "brave-browser",
+        "the stand-in was asked to start exactly the one app: {last}"
+    );
+    assert_eq!(last["effect"], "dispatched", "{last}");
+    let said = last["result"].as_str().unwrap_or_default().to_lowercase();
+    for word in ["open", "verified", "checked"] {
+        assert!(
+            !said.contains(word),
+            "the answer says {word:?} without a check: {last}"
+        );
+    }
+    let evidence = last["evidence"].as_str().unwrap_or_default();
+    assert!(!evidence.starts_with("checked"), "{last}");
 }

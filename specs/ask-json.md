@@ -31,6 +31,7 @@ to stderr. Stdout stays empty only on a usage error (exit 2).
 | `served_by` | no | which model answered (`provider`, `model`, `ms`) |
 | `used` | no | what FRIDAY drew on beyond the question (labels) |
 | `masked` | no | how many key-like secrets were masked before sending |
+| `effect` | no | what the action did, as observed: `dispatched` (requested; nothing checked the result), `verified` (a check passed), `partial`, `failed` or `unknown`; absent when the ask acted on nothing (see `events.md`, "What the action did") |
 | `local` | no | `true` when a tool answered by itself and no model was asked (a music command in riff, an exact-label click) |
 
 New optional fields may be added. Scripts should ignore fields they don't know.

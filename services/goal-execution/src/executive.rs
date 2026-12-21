@@ -5,6 +5,7 @@ use crate::evidence::{is_evidence_action, parse_evidence_id, EvidenceActionRecor
 use crate::evidence_pipeline::{evidence_episode, EvidenceBody, EvidenceSet, EvidenceVerifier};
 use crate::perception::{fold_observation, Observer};
 use crate::simulation::{DefaultSimulator, Simulator};
+use crate::verification::{effect_of, effect_proof};
 use crate::Action;
 use crate::AdmissionSignal;
 use crate::AdmissionVerdict;
@@ -188,6 +189,13 @@ pub struct ExecutiveReport {
     /// a failure no tool classified reads as `uncertain`). Only `pre_dispatch` and
     /// `read_only` failures are retried. `None` when nothing was withheld.
     pub retry_withheld: Option<String>,
+    /// What the goal action did to the world as far as FRIDAY observed it (K9): `dispatched`,
+    /// `verified` (only with an independent check), `partial`, `failed` or `unknown`; `None`
+    /// for a tool that only reads and for a cycle that ran no action. Never read from
+    /// `verified`, which only says a tool returned.
+    pub effect: Option<String>,
+    /// What the independent check that made `effect` `verified` looked at, in words.
+    pub effect_proof: Option<String>,
     /// Why the goal action ultimately failed, when [`Self::recoverable`] — the
     /// final tool error (never a reconstruction).
     pub failed_reason: Option<String>,
@@ -589,6 +597,7 @@ impl Executive {
                                 channel,
                                 execution_state: gr.execution_state,
                                 verified: gr.verification.verified,
+                                independent: gr.verification.independent(),
                                 tool_success: gr.verification.tool_success,
                                 duration_ms: gr.trace.duration_ms(),
                             });
@@ -680,6 +689,9 @@ impl Executive {
                         report.result = Some(
                             GoalResult::from_tool_result(&tool_result).with_tool(gr.tool.clone()),
                         );
+                        report.effect =
+                            effect_of(&tool_result, &gr.verification).map(str::to_string);
+                        report.effect_proof = effect_proof(&gr.verification);
                         // Full trail top-down: investigation → chosen plan →
                         // every evidence action's lifecycle → the goal action.
                         let mut trace = CognitiveTrace::new(&g.id);
@@ -721,6 +733,8 @@ impl Executive {
                     workspace.set_execution(tool_result.clone());
                     report.result =
                         Some(GoalResult::from_tool_result(&tool_result).with_tool(gr.tool.clone()));
+                    report.effect = effect_of(&tool_result, &gr.verification).map(str::to_string);
+                    report.effect_proof = effect_proof(&gr.verification);
                     // Surface the full decision trail top-down: investigation →
                     // chosen plan (from this cycle) followed by the GoalEngine's
                     // execution → verification → reflection nodes.
@@ -2348,6 +2362,82 @@ mod tests {
         let report = executive.cycle(&workspace).await;
         let n = *calls.lock().unwrap();
         (n, report)
+    }
+
+    /// A tool that returns a prepared result, tagged (or not) with a class.
+    struct Fixed(ToolResult, Option<DispatchClass>);
+
+    #[async_trait]
+    impl Tool for Fixed {
+        fn name(&self) -> &str {
+            "fixed"
+        }
+        fn description(&self) -> &str {
+            "returns what it was given"
+        }
+        fn capabilities(&self) -> Vec<Capability> {
+            vec![Capability::Custom("windows.open".into())]
+        }
+        fn dispatch_class(&self, _a: &Action) -> Option<DispatchClass> {
+            self.1
+        }
+        async fn execute(&self, _a: &Action, _c: &ExecutionContext) -> ToolResult {
+            self.0.clone()
+        }
+    }
+
+    async fn effect_of_run(result: ToolResult, class: Option<DispatchClass>) -> ExecutiveReport {
+        let workspace = CognitiveBlackboard::new();
+        let mut executive = Executive::new();
+        executive.register_tool(Box::new(Fixed(result, class)));
+        workspace.set_world_state(
+            WorldState::new().with_tool(Capability::Custom("windows.open".into())),
+        );
+        executive.add_goal("Open notepad", 0.9);
+        executive.cycle(&workspace).await
+    }
+
+    /// K9: what the goal's end says it did. A call that succeeded is `dispatched` (the
+    /// tool's own say-so is not evidence), `verified` only with a check that passed, and a
+    /// tool that only reads claims no effect at all.
+    #[tokio::test]
+    async fn the_effect_of_a_goal_action_is_dispatched_until_a_check_proves_it() {
+        use DispatchClass::*;
+        let ok = || ToolResult::success("launched");
+        let report = effect_of_run(ok(), Some(Dispatched)).await;
+        assert_eq!(report.effect.as_deref(), Some("dispatched"), "{report:?}");
+        assert_eq!(report.effect_proof, None);
+        assert!(
+            report.result.as_ref().unwrap().success,
+            "its state is unchanged"
+        );
+
+        let report = effect_of_run(
+            ok().with_post_check("the window is in the list"),
+            Some(Dispatched),
+        )
+        .await;
+        assert_eq!(report.effect.as_deref(), Some("verified"));
+        assert_eq!(
+            report.effect_proof.as_deref(),
+            Some("the window is in the list")
+        );
+
+        // A post-check the tool did not pass is never claimed: it says nothing.
+        let report = effect_of_run(ok(), Some(ReadOnly)).await;
+        assert_eq!(report.effect, None, "a read has no effect to claim");
+
+        for (class, effect) in [
+            (Some(Dispatched), "failed"),
+            (Some(PreDispatch), "failed"),
+            (Some(Partial), "partial"),
+            (Some(Uncertain), "unknown"),
+            (None, "unknown"),
+        ] {
+            let report = effect_of_run(ToolResult::error("it broke"), class).await;
+            assert_eq!(report.effect.as_deref(), Some(effect), "{class:?}");
+            assert_eq!(report.effect_proof, None);
+        }
     }
 
     /// K7: a tool that acts and then errors runs once (it ran three times before), whatever

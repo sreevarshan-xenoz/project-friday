@@ -258,8 +258,9 @@ pub fn decide(ask: &str, snapshot: &Snapshot) -> Decision {
 /// What the person is told when a hit was done: one plain sentence.
 pub fn said(hit: &Hit) -> String {
     let (name, _) = crate::show_me::clean(&hit.name);
+    // The click went out; nothing looked at the result, so even an "open" control is only
+    // "clicked" (K9).
     let did = match hit.verb {
-        Verb::Open => "Opened",
         Verb::Toggle => "Toggled",
         _ => "Clicked",
     };
@@ -662,7 +663,7 @@ mod tests {
         let h = hit_of(Verb::Click, "Export as PDF");
         assert_eq!(said(&h), "Clicked Export as PDF.");
         let h = hit_of(Verb::Open, "Downloads");
-        assert_eq!(said(&h), "Opened Downloads.");
+        assert_eq!(said(&h), "Clicked Downloads.");
         let h = hit_of(Verb::Toggle, "Dark mode");
         assert_eq!(said(&h), "Toggled Dark mode.");
         let h = hit_of(Verb::Click, "Line one\nline two");

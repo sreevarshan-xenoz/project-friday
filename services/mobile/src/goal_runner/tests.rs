@@ -2137,6 +2137,8 @@ fn completed_payload_carries_channels_and_served_route() {
                 channel: "git".into(),
                 execution_state: ExecutionState::Verified,
                 verified: true,
+                // The tool returned; no check showed the effect (K9).
+                independent: false,
                 tool_success: true,
                 duration_ms: 4,
             }],
@@ -2153,11 +2155,13 @@ fn completed_payload_carries_channels_and_served_route() {
     assert_eq!(p["strategy"], "llm");
     assert_eq!(p["provider"], "openrouter");
     assert_eq!(p["model"], "openrouter/nvidia/nemotron:free");
-    assert_eq!(p["evidence_verified"], 1);
+    // K9: counted only when an independent check passed, which none did here.
+    assert_eq!(p["evidence_verified"], 0);
     let channels = p["channels"].as_array().expect("channels");
     assert_eq!(channels.len(), 1);
     assert_eq!(channels[0]["channel"], "git");
     assert_eq!(channels[0]["verified"], json!(true));
+    assert_eq!(channels[0]["independent"], json!(false));
     // No executive result → the payload still carries a well-formed,
     // explicit empty result — never an invented answer.
     assert_eq!(p["result"]["kind"], "empty");
@@ -2175,14 +2179,15 @@ fn completed_payload_carries_channels_and_served_route() {
 #[test]
 fn completed_payload_labels_planned_claimed_checked_and_failed_goals() {
     use friday_goal_execution::{
-        EvidenceActionRecord, EvidenceTrail, ExecutionState, GoalResult, ToolResult,
+        effect_of, effect_proof, DispatchClass, EvidenceActionRecord, EvidenceTrail,
+        ExecutionState, GoalResult, ToolResult, Verification,
     };
 
     // Planned, not run.
     let planned = ExecutiveReport::default();
     assert_eq!(goal_evidence_label(&planned), "planned, not run");
 
-    // A terminal command that ran is not checked: its exit status is never read.
+    // A terminal command that exited 0 is dispatched, not checked (K9).
     let ran = ExecutiveReport {
         plan_executed: true,
         result: Some(
@@ -2195,23 +2200,56 @@ fn completed_payload_labels_planned_claimed_checked_and_failed_goals() {
         "reported done by the agent, nothing checked it"
     );
 
-    // A file write that was re-read afterwards is checked; a model answer is not.
-    let wrote = |text: &str| ExecutiveReport {
+    // A file write that was read back afterwards is checked (its post-check passed, and
+    // that is what makes the effect independent); a model answer is not.
+    let wrote = |text: &str, proved: bool| {
+        let mut tr = ToolResult::success(text).with_dispatch(DispatchClass::Dispatched);
+        if proved {
+            tr = tr.with_post_check("the file was read back and matches what was written");
+        }
+        let action = friday_goal_execution::Action::single(
+            "write a file",
+            friday_goal_execution::Capability::WriteFile,
+            "g",
+        );
+        let v = Verification::new().verify(&action, &tr);
+        ExecutiveReport {
+            plan_executed: true,
+            result: Some(GoalResult::from_tool_result(&tr).with_tool("filesystem")),
+            effect: effect_of(&tr, &v).map(str::to_string),
+            effect_proof: effect_proof(&v),
+            ..ExecutiveReport::default()
+        }
+    };
+    assert_eq!(
+        goal_evidence_label(&wrote("Done: wrote /w/a.md (12 bytes).", true)),
+        "checked: the file was read back and matches what was written"
+    );
+    // The same words with no check behind them are not "checked" (K9).
+    assert_eq!(
+        goal_evidence_label(&wrote("Done: wrote /w/a.md (12 bytes).", false)),
+        "reported done by the agent, nothing checked it"
+    );
+    assert_eq!(
+        goal_evidence_label(&wrote(
+            "Partly: /w/a.md is there but holds 3 bytes, not 12.",
+            false
+        )),
+        "reported done by the agent, nothing checked it"
+    );
+
+    // A partial effect is labelled partial even when the answer model rewrote the result (K9).
+    let rewritten = ExecutiveReport {
         plan_executed: true,
+        effect: Some("partial".into()),
         result: Some(
-            GoalResult::from_tool_result(&ToolResult::success(text)).with_tool("filesystem"),
+            GoalResult::from_tool_result(&ToolResult::success("All done!")).with_tool("answer"),
         ),
         ..ExecutiveReport::default()
     };
     assert_eq!(
-        goal_evidence_label(&wrote("Done: wrote /w/a.md (12 bytes).")),
-        "checked: the file was re-read after the write"
-    );
-    assert_eq!(
-        goal_evidence_label(&wrote(
-            "Partly: /w/a.md is there but holds 3 bytes, not 12."
-        )),
-        "reported done by the agent, nothing checked it"
+        goal_evidence_label(&rewritten),
+        "failed: only some of the steps ran"
     );
 
     // Model/agent answered with no verified checks or command exit -> Claimed, never Checked.
@@ -2243,6 +2281,7 @@ fn completed_payload_labels_planned_claimed_checked_and_failed_goals() {
                     channel: "git".into(),
                     execution_state: ExecutionState::Verified,
                     verified: true,
+                    independent: true,
                     tool_success: true,
                     duration_ms: 2,
                 },
@@ -2253,6 +2292,7 @@ fn completed_payload_labels_planned_claimed_checked_and_failed_goals() {
                     channel: "docs".into(),
                     execution_state: ExecutionState::Verified,
                     verified: true,
+                    independent: true,
                     tool_success: true,
                     duration_ms: 3,
                 },
@@ -2262,10 +2302,23 @@ fn completed_payload_labels_planned_claimed_checked_and_failed_goals() {
     };
     let p_checked = completed_payload_with("g", "c2", &checked, None, None, 0, true);
     assert_eq!(p_checked["evidence"], "checked: git, docs check passed");
+    assert_eq!(p_checked["evidence_verified"], 2);
+
+    // The tools returned (`verified`, as before) but no check showed the effect: the
+    // label is not "checked" (K9).
+    let mut returned = checked.clone();
+    for r in &mut returned.evidence_trail.records {
+        r.independent = false;
+    }
+    assert_eq!(
+        goal_evidence_label(&returned),
+        "reported done by the agent, nothing checked it"
+    );
 
     // Multi-step evidence trail where one channel failed -> Failed.
     let mut failed_trail = checked.clone();
     failed_trail.evidence_trail.records[1].verified = false;
+    failed_trail.evidence_trail.records[1].independent = false;
     failed_trail.evidence_trail.records[1].tool_success = false;
     failed_trail.evidence_trail.records[1].execution_state = ExecutionState::Failed;
     let p_failed = completed_payload_with("g", "c3", &failed_trail, None, None, 0, true);
@@ -4877,7 +4930,10 @@ async fn browser_tool_opens_the_page_in_the_default_browser() {
         .execute(&Action::single("open example.com", cap, "goal-1"), &ctx)
         .await;
     assert!(res.success, "{res:?}");
-    assert_eq!(res.output, "Opened https://example.com in your browser.");
+    assert_eq!(
+        res.output,
+        "Asked your browser to open https://example.com."
+    );
     assert_eq!(
         *opened.lock().unwrap(),
         vec!["https://example.com".to_string()]
@@ -4958,13 +5014,13 @@ async fn youtube_asks_open_the_first_video_or_the_search_page() {
     let res = tool(None)
         .execute(&ask("open youtube in brave and play some song"), &ctx)
         .await;
-    assert_eq!(res.output, "Opened https://www.youtube.com/ in Brave.");
+    assert_eq!(res.output, "Asked Brave to open https://www.youtube.com/.");
     let res = tool(Some("dQw4w9WgXcQ"))
         .execute(&ask("play lofi beats on youtube"), &ctx)
         .await;
     assert_eq!(
         res.output,
-        "Opened https://www.youtube.com/watch?v=dQw4w9WgXcQ in your browser."
+        "Asked your browser to open https://www.youtube.com/watch?v=dQw4w9WgXcQ."
     );
     tool(None)
         .execute(&ask("play lofi beats on youtube"), &ctx)
@@ -5706,16 +5762,17 @@ fn check_file_result_decisions() {
 
     // Missing file
     assert_eq!(
-        check_file_result(&file, Some(10)),
+        check_file_result(&file, Some("0123456789")),
         format!("Failed: {} isn't there after the write.", file.display())
     );
 
-    // Matching file
+    // Matching file (read back, byte for byte)
     std::fs::write(&file, "0123456789").unwrap();
     assert_eq!(
-        check_file_result(&file, Some(10)),
+        check_file_result(&file, Some("0123456789")),
         format!("Done: wrote {} (10 bytes).", file.display())
     );
+    // No content to compare: any file that exists passes, but it is no proof (see the tool).
     assert_eq!(
         check_file_result(&file, None),
         format!("Done: wrote {} (10 bytes).", file.display())
@@ -5723,9 +5780,18 @@ fn check_file_result_decisions() {
 
     // Size mismatch
     assert_eq!(
-        check_file_result(&file, Some(20)),
+        check_file_result(&file, Some("01234567890123456789")),
         format!(
             "Partly: {} is there but holds 10 bytes, not 20.",
+            file.display()
+        )
+    );
+
+    // Same size, other bytes: not what was written.
+    assert_eq!(
+        check_file_result(&file, Some("abcdefghij")),
+        format!(
+            "Partly: {} is there with 10 bytes but not what was written.",
             file.display()
         )
     );
@@ -8276,6 +8342,160 @@ async fn the_terminal_command_passes_the_final_check_or_is_never_sent() {
     assert!(requests.lock().dispatched("a"));
 }
 
+/// K9: a command's exit status decides whether the terminal tool succeeded, and a zero
+/// exit is only `dispatched`: nothing looked at its effect.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_terminal_tool_fails_on_a_non_zero_exit_and_a_zero_exit_is_only_dispatched() {
+    use friday_goal_execution::{effect_of, Verification};
+    let confirm: Arc<Mutex<ConfirmationGate>> = Arc::default();
+    let tool = TerminalCommandTool {
+        adapter: TerminalAdapter::new(),
+        gate: confirm.clone(),
+        private: Arc::default(),
+        stop: None,
+    };
+    for (command, code) in [("true", 0), ("false", 1), ("ls /friday-no-such-dir", 2)] {
+        confirm.lock().unwrap().confirm = Some(command.to_string());
+        let action = Action::single(format!("run {command}"), Capability::ExecuteCommand, "g");
+        let mut res = tool
+            .execute(&action, &ExecutionContext::for_goal("g"))
+            .await;
+        // The goal engine tags the class of every result.
+        res.tag_dispatch(tool.dispatch_class(&action).unwrap());
+        let verified = Verification::new().verify(&action, &res);
+        assert_eq!(res.metadata["exit_code"], code, "{command}: {res:?}");
+        if code == 0 {
+            assert!(res.success, "{command}: {res:?}");
+            assert_eq!(effect_of(&res, &verified), Some("dispatched"), "{command}");
+            assert!(!verified.independent(), "{command}: nothing checked it");
+        } else {
+            assert!(!res.success, "{command}: {res:?}");
+            let said = res.error.clone().unwrap_or_default();
+            assert!(
+                said.contains(&format!("exit status {code}")),
+                "{command}: {said}"
+            );
+            assert_eq!(effect_of(&res, &verified), Some("failed"), "{command}");
+            // It ran: never tried again (K7).
+            assert!(!res.dispatch().unwrap().retryable(), "{command}");
+        }
+    }
+}
+
+/// K9: a write that was read back (`action-check`) is the one verified effect the tools
+/// make; the same write without the look is only dispatched.
+#[tokio::test]
+async fn a_file_write_that_was_read_back_is_verified_by_its_post_check() {
+    use friday_goal_execution::{effect_of, Verification};
+    let dir = std::env::temp_dir().join(format!(
+        "friday-k9-write-{}-{}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("note.txt");
+    let gate: Arc<Mutex<ConfirmationGate>> = Arc::default();
+    let tool = FilesystemCapabilityTool {
+        adapter: FilesystemAdapter::new(),
+        gate: gate.clone(),
+    };
+    let mut action = Action::single("write note.txt", Capability::WriteFile, "g-k9");
+    action.parameters = json!({ "path": file.to_string_lossy(), "content": "hello" });
+    let ask = tool.execute(&action, &ExecutionContext::default()).await;
+    assert!(!ask.success, "it asks first");
+    let exact = gate
+        .lock()
+        .unwrap()
+        .pending
+        .clone()
+        .expect("pending")
+        .action;
+    gate.lock().unwrap().confirm = Some(exact);
+    let mut res = tool.execute(&action, &ExecutionContext::default()).await;
+    res.tag_dispatch(tool.dispatch_class(&action).unwrap());
+    assert!(res.success, "{res:?}");
+    assert_eq!(
+        res.post_check(),
+        Some("the file was read back and matches what was written")
+    );
+    let verified = Verification::new().verify(&action, &res);
+    assert!(verified.independent());
+    assert_eq!(effect_of(&res, &verified), Some("verified"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// K9: a write is proved only by a look at its content, and only when there was content to
+/// look for; a large one is compared by size and says so.
+#[test]
+fn a_write_is_proved_by_reading_it_back_up_to_a_megabyte() {
+    assert_eq!(
+        write_proof(5),
+        "the file was read back and matches what was written"
+    );
+    assert_eq!(
+        write_proof(READ_BACK_MAX),
+        "the file was read back and matches what was written"
+    );
+    assert!(write_proof(READ_BACK_MAX + 1).contains("too large to compare"));
+    // Over the limit only the size is compared.
+    let dir = std::env::temp_dir().join(format!("friday-k9-big-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("big.txt");
+    let big = "x".repeat(READ_BACK_MAX + 1);
+    std::fs::write(&file, &big).unwrap();
+    assert!(check_file_result(&file, Some(&big)).starts_with("Done: wrote "));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// K9: the answer is told what was observed, so the model cannot word a dispatched
+/// action as an open window; a verified one needs no note.
+#[test]
+fn the_answer_prompt_says_what_was_and_was_not_observed() {
+    let report = |effect: Option<&str>| ExecutiveReport {
+        plan_executed: true,
+        effect: effect.map(str::to_string),
+        result: Some(
+            friday_goal_execution::GoalResult::from_tool_result(
+                &friday_goal_execution::ToolResult::success("Done: launched"),
+            )
+            .with_tool("desktop"),
+        ),
+        ..ExecutiveReport::default()
+    };
+    let prompt =
+        |e: Option<&str>| answer_prompt_with("start the editor", &report(e), None, false, None);
+    let said = prompt(Some("dispatched"));
+    assert!(said.contains("Launch requested"), "{said}");
+    assert!(said.contains("never say it is open"), "{said}");
+    assert!(prompt(Some("partial")).contains("some steps ran"));
+    assert!(prompt(Some("unknown")).contains("can't tell"));
+    for none in [None, Some("verified"), Some("failed")] {
+        assert!(!prompt(none).contains("What was observed"), "{none:?}");
+    }
+}
+
+/// K9: `effect` rides `goal.completed` and `goal.failed`, and is absent when there is none;
+/// an old payload without it still reads (the shell state).
+#[test]
+fn effect_rides_the_completed_payload_and_is_absent_without_one() {
+    let mut report = ExecutiveReport {
+        plan_executed: true,
+        ..ExecutiveReport::default()
+    };
+    let none = completed_payload_with("g", "i", &report, None, None, 0, true);
+    assert!(none.get("effect").is_none(), "{none}");
+    report.effect = Some("dispatched".into());
+    let p = completed_payload_with("g", "i", &report, None, None, 0, true);
+    assert_eq!(p["effect"], "dispatched");
+    // Not "checked": a dispatched effect reads as claimed.
+    assert_eq!(
+        p["evidence"],
+        "reported done by the agent, nothing checked it"
+    );
+}
+
 fn evidence(channel: &str) -> friday_goal_execution::EvidenceActionRecord {
     friday_goal_execution::EvidenceActionRecord {
         step: 0,
@@ -8284,6 +8504,7 @@ fn evidence(channel: &str) -> friday_goal_execution::EvidenceActionRecord {
         channel: channel.to_string(),
         execution_state: friday_goal_execution::ExecutionState::Observed,
         verified: false,
+        independent: false,
         tool_success: true,
         duration_ms: 1,
     }

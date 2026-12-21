@@ -4590,6 +4590,9 @@ async fn wait_for_goal(
             if let Some(ev) = done.get("evidence").filter(|v| !v.is_null()) {
                 summary["evidence"] = ev.clone();
             }
+            if let Some(ef) = done.get("effect").filter(|v| !v.is_null()) {
+                summary["effect"] = ef.clone();
+            }
             if done["local"] == true {
                 summary["local"] = serde_json::json!(true);
             }

@@ -155,7 +155,8 @@ pub fn package_job_verdict(op: &SysOp, installed: Option<bool>) -> String {
     match op {
         SysOp::Install(p) => match installed {
             Some(false) => format!("Partly: the helper finished but {p} is not installed."),
-            _ => format!("Done: {p} is installed."),
+            Some(true) => format!("Done: {p} is installed."),
+            None => format!("Done: the helper installed {p} (not checked: pacman didn't answer)."),
         },
         SysOp::Remove(p) => match installed {
             Some(true) => format!("Partly: the helper finished but {p} is still installed."),
@@ -163,6 +164,26 @@ pub fn package_job_verdict(op: &SysOp, installed: Option<bool>) -> String {
             None => format!("Done: the helper removed {p} (not checked: pacman didn't answer)."),
         },
         SysOp::Update => format!("Done: {}", op.exact()),
+    }
+}
+
+/// The result of a package job the helper finished, given what the package database says
+/// afterwards (K9). When it agrees the look is a post-check; when it disagrees the verdict
+/// is "Partly" and the effect is `partial` (some of it happened), never `dispatched`.
+fn finished_package_job(op: &SysOp, installed: Option<bool>, log: &str) -> ToolResult {
+    let prefix = package_job_verdict(op, installed);
+    let result = ToolResult::success(format!("{prefix}\n{}", tail(log)));
+    if prefix.starts_with("Partly:") {
+        return result.with_dispatch(DispatchClass::Partial);
+    }
+    match (op, installed) {
+        (SysOp::Install(_), Some(true)) => {
+            result.with_post_check("pacman lists the package as installed")
+        }
+        (SysOp::Remove(_), Some(false)) => {
+            result.with_post_check("pacman no longer lists the package")
+        }
+        _ => result,
     }
 }
 
@@ -400,8 +421,7 @@ impl SystemTool {
                         ));
                     }
                     let installed = op.package().and_then(check_pacman_installed);
-                    let prefix = package_job_verdict(op, installed);
-                    return ToolResult::success(format!("{prefix}\n{}", tail(&log)));
+                    return finished_package_job(op, installed, &log);
                 }
                 Ok((state, log)) if state == "failed" => {
                     self.record(op, false, goal);
@@ -1027,6 +1047,28 @@ mod tests {
         );
     }
 
+    /// K9: a job the package database disagrees with is `partial`, one it agrees with is
+    /// verified, and one nobody could check is only dispatched.
+    #[test]
+    fn a_finished_package_job_is_verified_partial_or_only_dispatched() {
+        use friday_goal_execution::{effect_of, Verification};
+        let effect = |op: SysOp, installed: Option<bool>| {
+            let action = Action::single("x", Capability::ExecuteCommand, "g");
+            let mut r = finished_package_job(&op, installed, "log");
+            assert!(r.success, "{r:?}");
+            // The engine tags results that carry no class with the tool's own.
+            r.tag_dispatch(DispatchClass::Dispatched);
+            let v = Verification::new().verify(&action, &r);
+            effect_of(&r, &v)
+        };
+        let (install, remove) = (SysOp::Install("htop".into()), SysOp::Remove("htop".into()));
+        assert_eq!(effect(install.clone(), Some(false)), Some("partial"));
+        assert_eq!(effect(remove.clone(), Some(true)), Some("partial"));
+        assert_eq!(effect(install.clone(), Some(true)), Some("verified"));
+        assert_eq!(effect(remove, Some(false)), Some("verified"));
+        assert_eq!(effect(install, None), Some("dispatched"));
+    }
+
     #[test]
     fn package_job_verdict_decisions() {
         // Install
@@ -1040,7 +1082,7 @@ mod tests {
         );
         assert_eq!(
             package_job_verdict(&SysOp::Install("htop".into()), None),
-            "Done: htop is installed."
+            "Done: the helper installed htop (not checked: pacman didn't answer)."
         );
 
         // Remove

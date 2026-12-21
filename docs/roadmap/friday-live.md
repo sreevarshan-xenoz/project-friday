@@ -409,6 +409,30 @@ labels, `desktop_done_status`) reads `effect`/`independent`, never `verified`. T
 terminal adapter reports the exit status (V13); a zero exit is `dispatched`, not
 verified, unless a post-check (`action-check`) proves the effect.
 
+**Built (K9):** the goal's end carries an optional `effect`: `dispatched` (the call was made
+and succeeded, nothing independent showed the effect), `verified` (a check passed),
+`partial`, `failed` or `unknown`; a tool that only reads has none (so a desktop run that
+sent no acting step has none), a desktop run that finished with a failed step on the way is
+`partial`, and `started` is left to I7 and I13. `VerifiedResult::independent()` is the formula above, computed on demand (no
+stored field, so it cannot drift from `checks`); a tool's own look afterwards
+(`ToolResult::with_post_check`: the file read back and compared after a write, the git or folder state
+after a command, the package database after an install) is recorded as a check, so it is
+what makes a result independent, and the plain success of a tool is not. `verified`,
+`ExecutionState` and the confidence are computed exactly as before. The user-facing
+readers now use it: `effect` on `goal.completed` and `goal.failed`, `last_goal.effect`,
+the ask JSON, the evidence label (`checked:` only with an independent check), the
+evidence channels (`channels[].independent`, and `evidence_verified` counts independent
+ones), `desktop_done_status` (no desktop step is checked afterwards yet, so it reads
+"reported done by the agent, nothing checked it") and the answer prompt, which tells the
+model that a dispatched action was requested and not checked. The wording that claimed an
+open without seeing it is fixed (the browser tool: "Asked Brave to open ..."; the exact
+label click: "Clicked ..."; a package install nothing confirmed). The terminal adapter reads
+the exit status on unix (the sentinel line carries `$?`); a non-zero status is not a
+success (class `dispatched`, never retried) and says the code. **Windows:** the cmd shell
+does not reset `%errorlevel%` for its own commands, so a status read there could blame a
+command for an earlier one; the Windows terminal keeps its behaviour (no status, success
+when the shell answered) until a reliable way is verified on a Windows machine.
+
 Verification (I7 Linux, I13 Windows): the observer **subscribes before dispatch**
 (Hyprland event socket via the `routine.rs` parser; WinEvent window events in the host,
 UNVERIFIED feasibility), carries the request id, generation and target class, and
@@ -763,7 +787,7 @@ terminal adapter row (exit status), the transport row (command queues), Δ marks
 | GoalRunner | Y | Y | `start()` (`ld:412-421`) | Y | `goal_runner/tests.rs`, e2e | runtime-used |
 | Executive / GoalEngine / ToolRegistry | Y | Y | `cycle()` (`gr:4429-4434`); 16 registration sites `gr:3542-3775` | Y | goal-execution tests, e2e | runtime-used; no verifiers |
 | DesktopControlTool | Y | Y | `dt:1145` | Y | unit, `find-launch.sh`, `show-me.sh`, Windows `desktop.sh` | runtime-used |
-| action-runtime adapters Δ | Y | Y | called directly (`gr:41`, `:3497`, `:797-803`) | Y; terminal success ignores exit status (V13) | crate tests, e2e | runtime-used |
+| action-runtime adapters Δ | Y | Y | called directly (`gr:41`, `:3497`, `:797-803`) | Y; terminal reads the exit status on unix (K9; Windows not yet) | crate tests, e2e | runtime-used |
 | AgentKernel (retry, egress, permission) | Y (linked) | – | tests/e2e only | in tests | crate tests | library/test-only |
 | action-runtime tokens, `child`/`merge` | Y | – | none | **defective** (F05-F07) | throwaway tests | library/test-only; I9 before wiring |
 | cognitive types / blackboard | Y | Y | `gr:3527` | Y | crate tests | runtime-used (types) |
