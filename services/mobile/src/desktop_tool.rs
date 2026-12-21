@@ -1140,13 +1140,21 @@ impl DesktopControlTool {
             *self.stop.lock().unwrap() = Some(s);
             Err(s)
         };
+        // A cancel seen here is the same refusal the final check would make: nothing is
+        // sent, and it is written down the same way.
+        let before_send = || {
+            if let Some(gate) = &self.dispatch {
+                gate.record_refused("desktop", verb, crate::dispatch::Refused::Cancelled);
+            }
+            stop(Stop::BeforeSend)
+        };
         if self.abort.load(Ordering::SeqCst) {
-            return stop(Stop::BeforeSend);
+            return before_send();
         }
         if self.hold.busy() {
             let released = tokio::select! {
                 r = self.hold.released_within(self.release_wait) => r,
-                _ = self.cancelled() => return stop(Stop::BeforeSend),
+                _ = self.cancelled() => return before_send(),
             };
             if !released {
                 tracing::warn!("the last desktop action has not returned: not acting");
@@ -1158,24 +1166,32 @@ impl DesktopControlTool {
         let mut rung = Box::pin(self.wake.notified());
         rung.as_mut().enable();
         if self.abort.load(Ordering::SeqCst) {
-            return stop(Stop::BeforeSend);
+            return before_send();
         }
         // The final dispatch check (K6), in one section with a cancel: past it an action
-        // counts as sent. A verb that only looks is checked but not marked.
-        let ticket = self.ticket.lock().unwrap().clone();
-        if let (Some(gate), Some(ticket)) = (&self.dispatch, ticket) {
-            if let Err(why) = gate.check(&ticket, acts) {
-                gate.record_refused("desktop", verb, why);
-                return stop(match why {
-                    crate::dispatch::Refused::Cancelled => Stop::BeforeSend,
-                    why => Stop::Refused(why),
-                });
+        // counts as sent, and the desktop is held in the same section (a cancel never sees
+        // an action marked but not yet holding it, so it says `terminating`, not
+        // `dispatched`). A verb that only looks is checked but not marked.
+        let begin_hold = || {
+            if acts {
+                self.hold.begin()
+            } else {
+                self.hold.begin_read()
             }
-        }
-        let busy = if acts {
-            self.hold.begin()
-        } else {
-            self.hold.begin_read()
+        };
+        let ticket = self.ticket.lock().unwrap().clone();
+        let busy = match (&self.dispatch, ticket) {
+            (Some(gate), Some(ticket)) => match gate.check_then(&ticket, acts, true, begin_hold) {
+                Ok(busy) => busy,
+                Err(why) => {
+                    gate.record_refused("desktop", verb, why);
+                    return stop(match why {
+                        crate::dispatch::Refused::Cancelled => Stop::BeforeSend,
+                        why => Stop::Refused(why),
+                    });
+                }
+            },
+            _ => begin_hold(),
         };
         let mut task = tokio::spawn(async move {
             let res = work.await;
@@ -5771,7 +5787,9 @@ mod tests {
             pause.clone(),
             hold.clone(),
             private.clone(),
-        );
+        )
+        .with_audit_dir(Some(dir.clone()));
+        gate.request_started();
         let tool = DesktopControlTool::with_adapter(
             adapter.clone(),
             model.clone(),
@@ -5837,8 +5855,7 @@ mod tests {
         }
 
         fn audit_lines(&self) -> String {
-            // The gate writes where the daemon does (a test's shared state folder).
-            std::fs::read_to_string(audit_dir().unwrap().join("actions.jsonl")).unwrap_or_default()
+            std::fs::read_to_string(self.dir.join("actions.jsonl")).unwrap_or_default()
         }
     }
 
@@ -5934,23 +5951,17 @@ mod tests {
         assert_eq!(g.calls(), 0);
     }
 
-    /// K6 (7): the earlier call's hold is released after the cancel (a late response):
-    /// the request it was holding up sends nothing.
+    /// K6 (7): the cancel lands, and only then the late responses come: the release of the
+    /// earlier call's hold and the model's reply. Whichever the request sees first, nothing
+    /// is sent.
     #[tokio::test]
     async fn a_hold_released_after_a_cancel_authorises_nothing() {
         let g = gated(PAUSE);
         let earlier = g.tool.hold.begin();
         let run = g.ask().await;
-        g.model.release.add_permits(1);
-        // The request is waiting at its dispatch for the earlier call; the cancel lands,
-        // and then the hold is released.
-        tokio::task::yield_now().await;
         g.cancel();
         drop(earlier);
-        let r = tokio::time::timeout(std::time::Duration::from_secs(30), run)
-            .await
-            .expect("the request ends")
-            .unwrap();
+        let r = g.reply_and_end(run).await;
         assert!(!r.success);
         assert_eq!(g.calls(), 0, "0 adapter calls");
         assert!(!g.dispatched());

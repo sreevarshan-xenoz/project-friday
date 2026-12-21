@@ -8270,3 +8270,163 @@ async fn the_terminal_command_passes_the_final_check_or_is_never_sent() {
     assert_eq!(hold.dispatches(), 1);
     assert!(requests.lock().dispatched("a"));
 }
+
+fn evidence(channel: &str) -> friday_goal_execution::EvidenceActionRecord {
+    friday_goal_execution::EvidenceActionRecord {
+        step: 0,
+        instruction: format!("gather evidence: {channel}"),
+        capability: format!("{channel}.x"),
+        channel: channel.to_string(),
+        execution_state: friday_goal_execution::ExecutionState::Observed,
+        verified: false,
+        tool_success: true,
+        duration_ms: 1,
+    }
+}
+
+/// K6 review: a cancelled goal whose main tool is one the dispatch check accounts for can
+/// still not say `prevented` if an evidence action that is not read-only ran (a web
+/// assistant typing into a site); read-only evidence may stay out of it.
+#[test]
+fn an_evidence_action_that_is_not_read_only_counts_as_ran() {
+    let mut report = ExecutiveReport::default();
+    report
+        .phases_completed
+        .push(friday_goal_execution::ExecutivePhase::Execute);
+    report.result =
+        Some(GoalResult::from_tool_result(&ToolResult::success("ok")).with_tool("desktop"));
+    assert!(!untracked_ran(&report), "desktop alone is accounted for");
+    report.evidence_trail.records.push(evidence("git"));
+    report.evidence_trail.records.push(evidence("docs"));
+    assert!(
+        !untracked_ran(&report),
+        "read-only evidence is accounted for"
+    );
+    report.evidence_trail.records.push(evidence("webagent"));
+    assert!(
+        untracked_ran(&report),
+        "a web assistant may have sent something"
+    );
+    // Nothing ran at all: nothing to account for.
+    report.phases_completed.clear();
+    assert!(!untracked_ran(&report));
+}
+
+/// K6 review: a hung desktop action holds up what needs the desktop, and only that: the
+/// next request's file write, shell command or music call still passes.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hung_desktop_action_does_not_block_other_tools() {
+    let requests = crate::request_table::Requests::new(4);
+    {
+        let mut t = requests.lock();
+        t.admit("a".into(), json!({ "goal": "g" }));
+        t.make_ready("a");
+        t.start_next().expect("starts");
+    }
+    let hold = Arc::new(crate::hold::Hold::default());
+    let gate = crate::dispatch::DispatchGate::new(
+        requests.clone(),
+        Arc::default(),
+        Arc::default(),
+        hold.clone(),
+        Arc::default(),
+    );
+    gate.request_started();
+    let _hung = hold.begin(); // an earlier desktop call that has not returned
+    let ctx = ExecutionContext::for_goal("g");
+    let write = Action::single("write", Capability::WriteFile, "g");
+
+    // A file write passes.
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let files = DispatchChecked::boxed(CountingTool(runs.clone()), &gate);
+    assert!(files.execute(&write, &ctx).await.success);
+    // The Windows host (it drives the desktop) is held up.
+    let host = DispatchChecked::boxed_desktop(CountingTool(runs.clone()), &gate);
+    let held = host.execute(&write, &ctx).await;
+    assert_eq!(
+        held.error.as_deref(),
+        Some("Stopped before acting: the last action hasn't finished.")
+    );
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // A shell command passes.
+    let confirm: Arc<Mutex<ConfirmationGate>> = Arc::default();
+    confirm.lock().unwrap().confirm = Some("echo ok".to_string());
+    let terminal = TerminalCommandTool {
+        adapter: TerminalAdapter::new(),
+        gate: confirm,
+        private: Arc::default(),
+        stop: Some(TerminalStop {
+            abort: Arc::default(),
+            wake: Arc::default(),
+            hold: hold.clone(),
+            dispatch: Some(gate.clone()),
+        }),
+    };
+    let cmd = Action::single("run echo ok", Capability::ExecuteCommand, "g");
+    let res = terminal.execute(&cmd, &ctx).await;
+    assert!(res.success, "{res:?}");
+    // Music's adapter passes.
+    use friday_actions::ActionAdapter;
+    let music = crate::dispatch::GatedAdapter::new(
+        Arc::new(friday_actions::DesktopAdapter::with_exec(Arc::new(NoExec))),
+        gate.clone(),
+        &[],
+        |_| false,
+    );
+    let said = music
+        .execute(friday_actions::ActionRequest::new(
+            "desktop",
+            "volume",
+            json!({"level": 1}),
+        ))
+        .await;
+    assert!(!said
+        .error
+        .unwrap_or_default()
+        .contains("Stopped before acting"));
+}
+
+/// An exec that does nothing.
+struct NoExec;
+impl friday_actions::DesktopExec for NoExec {
+    fn run(&self, _program: &str, _args: &[String]) -> Result<String, String> {
+        Ok(String::new())
+    }
+}
+
+/// K6 review: private mode turned on after the request started refuses a tool at its start,
+/// because the ticket was taken when the request started, not when the tool did.
+#[tokio::test]
+async fn private_turned_on_after_the_request_started_refuses_a_tool() {
+    let requests = crate::request_table::Requests::new(4);
+    {
+        let mut t = requests.lock();
+        t.admit("a".into(), json!({ "goal": "g" }));
+        t.make_ready("a");
+        t.start_next().expect("starts");
+    }
+    let private = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gate = crate::dispatch::DispatchGate::new(
+        requests,
+        Arc::default(),
+        Arc::default(),
+        Arc::default(),
+        private.clone(),
+    );
+    gate.request_started();
+    private.store(true, std::sync::atomic::Ordering::SeqCst);
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tool = DispatchChecked::boxed(CountingTool(runs.clone()), &gate);
+    let r = tool
+        .execute(
+            &Action::single("write", Capability::WriteFile, "g"),
+            &ExecutionContext::for_goal("g"),
+        )
+        .await;
+    assert_eq!(
+        r.error.as_deref(),
+        Some("Stopped before acting: private mode was turned on.")
+    );
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0);
+}

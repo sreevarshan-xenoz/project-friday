@@ -743,16 +743,23 @@ impl TerminalStop {
         ticket: &Option<crate::dispatch::Ticket>,
         run: impl std::future::Future<Output = friday_actions::ActionResult>,
     ) -> friday_actions::ActionResult {
-        if self.abort.load(std::sync::atomic::Ordering::SeqCst) {
-            return friday_actions::ActionResult::error("Stopped before the command was sent.");
-        }
         // The final check, marked in one section with a cancel (K6): past it the command
-        // counts as sent.
+        // counts as sent. A failure after this point (the shell would not take it) stays
+        // `dispatched`: an uncertain effect is never reported as `prevented`. A cancel seen
+        // here is refused in the same words as the check's, and written down.
         if let (Some(gate), Some(ticket)) = (&self.dispatch, ticket) {
-            if let Err(why) = gate.begin(ticket) {
+            let aborted = self.abort.load(std::sync::atomic::Ordering::SeqCst);
+            let verdict = if aborted {
+                Err(crate::dispatch::Refused::Cancelled)
+            } else {
+                gate.check(ticket, true, false)
+            };
+            if let Err(why) = verdict {
                 gate.record_refused("terminal", "run", why);
                 return friday_actions::ActionResult::error(why.sentence());
             }
+        } else if self.abort.load(std::sync::atomic::Ordering::SeqCst) {
+            return friday_actions::ActionResult::error("Stopped before the command was sent.");
         }
         self.hold.note_dispatch();
         tokio::select! {
@@ -3163,6 +3170,9 @@ pub struct GoalRunner {
     /// `task.cancel`/`task.pause` against it, and an ask that waits is cancelled out
     /// of it so it never starts.
     requests: Requests,
+    /// The final dispatch check (K6): tools reach it through their own copy; the runner
+    /// takes each request's ticket here when it starts, and checks the MCP call with it.
+    dispatch: crate::dispatch::DispatchGate,
     /// Shared confirmation gate for gated tools (terminal, windows.open, filesystem.write).
     confirmation_gate: Arc<Mutex<ConfirmationGate>>,
     /// Pluggable web search provider for goals requesting web search.
@@ -3321,6 +3331,28 @@ impl Tool for NothingOutInPrivate {
     }
 }
 
+/// Whether something ran that the final dispatch check does not account for, so a cancel
+/// cannot say `prevented`: a tool behind the check that was not let through is a cancel that
+/// prevented it, exactly; so is one that only reads. A tool this does not name that ran
+/// (including an evidence action that is not read-only, such as a web assistant that types
+/// into a site) is not tracked: `unknown`, the safety net. When unsure, it counts as ran.
+fn untracked_ran(report: &ExecutiveReport) -> bool {
+    /// Evidence channels that only read.
+    const READ_ONLY_EVIDENCE: [&str; 5] = ["git", "filesystem", "docs", "codeintel", "web"];
+    report
+        .phases_completed
+        .contains(&friday_goal_execution::ExecutivePhase::Execute)
+        && (report
+            .evidence_trail
+            .records
+            .iter()
+            .any(|r| !READ_ONLY_EVIDENCE.contains(&r.channel.as_str()))
+            || !matches!(
+                report.result.as_ref().and_then(|r| r.tool.as_deref()),
+                Some("desktop" | "terminal" | "music" | "docs" | "web")
+            ))
+}
+
 /// A tool that changes something, behind the final dispatch check (K6): once, when the
 /// tool starts, a cancel, a pause, a request that is no longer the running one, private
 /// mode turned on since the ask began or a desktop action still running stop it before it
@@ -3333,6 +3365,8 @@ struct DispatchChecked {
     gate: crate::dispatch::DispatchGate,
     /// Whether this action changes something (a read passes through unchecked).
     consequential: fn(&Action) -> bool,
+    /// Whether it drives the desktop, so an earlier desktop action still running holds it up.
+    desktop: bool,
 }
 
 impl DispatchChecked {
@@ -3349,6 +3383,20 @@ impl DispatchChecked {
             inner: Box::new(inner),
             gate: gate.clone(),
             consequential,
+            desktop: false,
+        })
+    }
+
+    /// For a tool that drives the desktop (the Windows host opening an app).
+    fn boxed_desktop(
+        inner: impl Tool + 'static,
+        gate: &crate::dispatch::DispatchGate,
+    ) -> Box<dyn Tool> {
+        Box::new(Self {
+            inner: Box::new(inner),
+            gate: gate.clone(),
+            consequential: |_| true,
+            desktop: true,
         })
     }
 }
@@ -3372,7 +3420,7 @@ impl Tool for DispatchChecked {
             let ticket = self.gate.ticket();
             if let Err(refused) =
                 self.gate
-                    .check_or_refuse(&ticket, self.inner.name(), "execute", false)
+                    .check_or_refuse(&ticket, self.inner.name(), "execute", self.desktop)
             {
                 return refused;
             }
@@ -3950,6 +3998,7 @@ impl GoalRunner {
                         inner: Box::new(tool),
                         gate: dispatch.clone(),
                         consequential: |_| true,
+                        desktop: false,
                     },
                     "ask a web assistant",
                     &remember_private,
@@ -4032,7 +4081,7 @@ impl GoalRunner {
         }
         if let Some(adapter) = windows {
             if !has_desktop {
-                executive.register_tool(DispatchChecked::boxed(
+                executive.register_tool(DispatchChecked::boxed_desktop(
                     WindowsOpenTool {
                         adapter,
                         gate: confirmation_gate.clone(),
@@ -4198,6 +4247,7 @@ impl GoalRunner {
             wake,
             hold,
             requests,
+            dispatch,
             confirmation_gate,
             web_searcher: Arc::new(ChainedWebSearcher::default_chain()),
             page_reader: Arc::new(crate::page_read::DefaultPageReader::default()),
@@ -4846,6 +4896,7 @@ impl GoalRunner {
         let composed = compose_goal_with_context(&model_goal, &prior, &recalled, hide_titles);
         let goal_start = std::time::Instant::now();
         self.hold.set_current(&id);
+        self.dispatch.request_started();
         let dispatch_mark = self.hold.dispatches();
         if !self.private_mode {
             crate::timings::record_stage(&id, "context", ctx_start.elapsed().as_millis() as u64);
@@ -5009,7 +5060,20 @@ impl GoalRunner {
                     .lock()
                     .unwrap()
                     .check_or_record_with_stop("mcp", &exact, Some(preview), stop);
-                if check.is_ok() {
+                // The call is consequential (a granted write runs): it passes the final
+                // dispatch check like any tool, and counts as sent once it does (a read tool
+                // too: what a server does cannot be told from here).
+                let gate = check.is_ok().then(|| {
+                    let ticket = self.dispatch.ticket();
+                    self.dispatch
+                        .check(&ticket, true, false)
+                        .inspect_err(|&why| {
+                            self.dispatch.record_refused("mcp", "call", why);
+                        })
+                });
+                if let Some(Err(why)) = gate {
+                    mcp_note = Some(why.sentence());
+                } else if check.is_ok() {
                     let res = crate::mcp_servers::call(&pick).await;
                     if let Some(dir) = self.timeline.as_deref() {
                         crate::auto_disable::record(dir, "mcp-tools", res.is_ok());
@@ -5381,16 +5445,7 @@ impl GoalRunner {
             // The human stopped this goal: publish the terminal `goal.cancelled`
             // — the actual state transition, never a silent ack. The cycle
             // already skipped remaining actions and recorded no episode.
-            // A tool behind the final dispatch check (K6) that was not let through is a
-            // cancel that prevented it, exactly; so is one that only reads. A tool this list
-            // does not name that ran is not tracked: `unknown`, the safety net.
-            let untracked_ran = report
-                .phases_completed
-                .contains(&friday_goal_execution::ExecutivePhase::Execute)
-                && !matches!(
-                    report.result.as_ref().and_then(|r| r.tool.as_deref()),
-                    Some("desktop" | "terminal" | "music" | "docs" | "web")
-                );
+            let untracked_ran = untracked_ran(&report);
             let (cancel, terminating, dispatched) =
                 self.cancel_outcome(&id, dispatch_mark, untracked_ran);
             let mut payload = json!({

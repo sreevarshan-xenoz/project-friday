@@ -18,10 +18,20 @@
 //! tool starts, and are not marked: a cancel after that is `unknown`, not `dispatched`,
 //! until each of their adapter calls has its own check.
 //!
+//! The desktop hold (an earlier desktop action still running) refuses only steps that need
+//! the desktop; a file write, a browser action or music is not held up by it.
+//!
+//! The ticket is taken when the request starts ([`DispatchGate::request_started`]), so
+//! "private turned on since the ask began" is what the check sees for every tool. Today
+//! private is read from the runner's startup flag and `FRIDAY_PRIVATE` only (no file read:
+//! the check does no I/O); `friday.env` and `state.json` are K10's, with the epoch.
+//!
 //! Not checked yet, on purpose: a target fingerprint (the stale-plan guard reads the
 //! screen, which is I/O; it stays where it is, in the desktop loop), the approval's
-//! validity (K8) and a private-mode epoch (K10: today "private turned on since the
-//! ticket was taken").
+//! validity (K8) and a private-mode epoch (K10).
+//!
+//! A pause refuses the step (the goal ends as `goal.paused`); it does not wait, because
+//! nothing resumes a paused goal (there is no `task.resume`).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -80,6 +90,8 @@ pub struct DispatchGate {
     hold: Arc<Hold>,
     private: Arc<AtomicBool>,
     audit_dir: Option<PathBuf>,
+    /// The running request's ticket, taken when it started.
+    started: Arc<std::sync::Mutex<Option<Ticket>>>,
 }
 
 impl DispatchGate {
@@ -97,7 +109,22 @@ impl DispatchGate {
             hold,
             private,
             audit_dir: crate::desktop_tool::audit_dir(),
+            started: Arc::default(),
         }
+    }
+
+    /// Where refusals are written (a test's own folder instead of the shared one).
+    #[cfg(test)]
+    pub(crate) fn with_audit_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.audit_dir = dir;
+        self
+    }
+
+    /// The request that is running now has just started: its ticket (and whether private
+    /// mode was on) is taken here, once, and every tool of it reuses it.
+    pub fn request_started(&self) {
+        let ticket = self.fresh_ticket();
+        *self.started.lock().unwrap() = Some(ticket);
     }
 
     fn private_now(&self) -> bool {
@@ -106,8 +133,7 @@ impl DispatchGate {
                 .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     }
 
-    /// The ticket for a step that starts now: the request running now.
-    pub fn ticket(&self) -> Ticket {
+    fn fresh_ticket(&self) -> Ticket {
         let (id, generation) = self.requests.lock().running().unwrap_or_default();
         Ticket {
             id,
@@ -116,15 +142,40 @@ impl DispatchGate {
         }
     }
 
-    /// The final check, and the mark that the step now counts as dispatched. On `Err`
-    /// nothing was marked and the caller must not send anything.
-    pub fn begin(&self, ticket: &Ticket) -> Result<(), Refused> {
-        self.check(ticket, true)
+    /// The ticket for a step: the one taken when the running request started; one made
+    /// now when that is not the request running (a run outside the daemon's worker).
+    pub fn ticket(&self) -> Ticket {
+        let started = self.started.lock().unwrap().clone();
+        let running = self.requests.lock().running();
+        match started {
+            Some(t) if running == Some((t.id.clone(), t.generation)) => t,
+            _ => self.fresh_ticket(),
+        }
     }
 
-    /// The same check; `acts` says whether passing it counts as an action sent (a step
-    /// that only looks is checked, so a cancel stops it too, but is not marked).
-    pub fn check(&self, ticket: &Ticket, acts: bool) -> Result<(), Refused> {
+    /// The final check for a step that acts on the desktop, and the mark that it now
+    /// counts as dispatched. On `Err` nothing was marked and nothing may be sent.
+    pub fn begin(&self, ticket: &Ticket) -> Result<(), Refused> {
+        self.check(ticket, true, true)
+    }
+
+    /// The same check. `acts`: passing it counts as an action sent (a step that only
+    /// looks is checked, so a cancel stops it too, but is not marked). `desktop`: the step
+    /// needs the desktop, so an earlier desktop action still running refuses it.
+    pub fn check(&self, ticket: &Ticket, acts: bool, desktop: bool) -> Result<(), Refused> {
+        self.check_then(ticket, acts, desktop, || ())
+    }
+
+    /// [`Self::check`], and `on_pass` runs inside the same critical section when it
+    /// passes (the desktop takes its hold there, so a cancel never sees a step that is
+    /// marked but not yet holding the desktop).
+    pub fn check_then<T>(
+        &self,
+        ticket: &Ticket,
+        acts: bool,
+        desktop: bool,
+        on_pass: impl FnOnce() -> T,
+    ) -> Result<T, Refused> {
         let private = self.private_now();
         let mut table = self.requests.lock();
         if table.running().as_ref() != Some(&(ticket.id.clone(), ticket.generation)) {
@@ -139,21 +190,26 @@ impl DispatchGate {
         if private && !ticket.private {
             return Err(Refused::PrivateOn);
         }
-        if self.hold.busy() {
+        if desktop && self.hold.busy() {
             return Err(Refused::NotFinished);
         }
         if acts {
             table.mark_dispatched(&ticket.id, ticket.generation);
         }
-        Ok(())
+        Ok(on_pass())
     }
 
-    /// A call that passed the check turned out never to have been sent: it is not
-    /// counted as dispatched.
+    /// A call that passed the check turned out never to have been sent (its program was
+    /// not there): it is not counted as dispatched. Only a call whose failure is certain
+    /// to be pre-send comes here; an uncertain one (a shell that failed to take a command)
+    /// stays dispatched, because an uncertain effect is never reported as `prevented`.
+    /// Once a cancel has been answered the mark stays: the reply may already have said
+    /// `dispatched`.
     pub fn unmark(&self, ticket: &Ticket) {
-        self.requests
-            .lock()
-            .unmark_dispatched(&ticket.id, ticket.generation);
+        let mut table = self.requests.lock();
+        if !self.abort.load(Ordering::SeqCst) {
+            table.unmark_dispatched(&ticket.id, ticket.generation);
+        }
     }
 
     /// One line in `actions.jsonl` for a step the check refused: what was not sent and
@@ -173,7 +229,8 @@ impl DispatchGate {
         );
     }
 
-    /// [`Self::check`] for a tool as a whole: on a refusal it is written to the audit log
+    /// [`Self::check`] for a tool as a whole (not marked; `desktop`: it drives the
+    /// desktop): on a refusal it is written to the audit log
     /// and the error result carries the sentence, `final` so the Executive does not try
     /// again.
     pub fn check_or_refuse(
@@ -181,9 +238,9 @@ impl DispatchGate {
         ticket: &Ticket,
         tool: &str,
         action: &str,
-        acts: bool,
+        desktop: bool,
     ) -> Result<(), friday_goal_execution::ToolResult> {
-        self.check(ticket, acts).map_err(|why| {
+        self.check(ticket, false, desktop).map_err(|why| {
             self.record_refused(tool, action, why);
             let mut r = friday_goal_execution::ToolResult::error(why.sentence());
             r.metadata = json!({"final": true});
@@ -231,7 +288,7 @@ impl friday_actions::ActionAdapter for GatedAdapter {
     async fn execute(&self, req: friday_actions::ActionRequest) -> friday_actions::ActionResult {
         let ticket = self.gate.ticket();
         let acts = !self.reads.contains(&req.action.as_str());
-        match self.gate.check(&ticket, acts) {
+        match self.gate.check(&ticket, acts, false) {
             Ok(()) => {
                 let res = self.inner.execute(req).await;
                 if acts && (self.not_sent)(&res) {
@@ -269,14 +326,16 @@ mod tests {
         let hold = Arc::new(Hold::default());
         let private = Arc::new(AtomicBool::new(false));
         start(&requests, id);
+        let gate = DispatchGate::new(
+            requests.clone(),
+            abort.clone(),
+            pause.clone(),
+            hold.clone(),
+            private.clone(),
+        );
+        gate.request_started();
         Rig {
-            gate: DispatchGate::new(
-                requests.clone(),
-                abort.clone(),
-                pause.clone(),
-                hold.clone(),
-                private.clone(),
-            ),
+            gate,
             requests,
             abort,
             pause,
@@ -375,6 +434,7 @@ mod tests {
         assert_eq!(rig.gate.begin(&stale).unwrap_err(), Refused::Superseded);
         assert!(!rig.requests.lock().dispatched("b"), "B is not marked by A");
         // B's own step passes.
+        rig.gate.request_started();
         rig.gate.begin(&rig.gate.ticket()).expect("B passes");
     }
 
@@ -393,6 +453,7 @@ mod tests {
         rig.private.store(true, Ordering::SeqCst);
         assert_eq!(rig.gate.begin(&t).unwrap_err(), Refused::PrivateOn);
         // A request that started in private mode may act locally, as it always could.
+        rig.gate.request_started();
         let t = rig.gate.ticket();
         rig.gate.begin(&t).expect("private from the start");
     }
@@ -494,6 +555,53 @@ mod tests {
             Some("Stopped before acting: it was cancelled.")
         );
         assert_eq!(calls(), 3, "0 adapter calls after the cancel");
+    }
+
+    /// The hold of a hung desktop action refuses a step that needs the desktop, and
+    /// nothing else: a command, a file write or music of the next request still passes.
+    #[test]
+    fn a_hung_desktop_action_holds_up_only_what_needs_the_desktop() {
+        let rig = rig("a");
+        let t = rig.gate.ticket();
+        let busy = rig.hold.begin();
+        assert_eq!(
+            rig.gate.check(&t, true, true).unwrap_err(),
+            Refused::NotFinished
+        );
+        rig.gate.check(&t, true, false).expect("a command passes");
+        rig.gate.check(&t, false, false).expect("a check passes");
+        drop(busy);
+    }
+
+    /// Un-marking a call that never went is refused once a cancel has been answered: the
+    /// reply may already have said `dispatched`.
+    #[test]
+    fn a_mark_stays_once_a_cancel_has_been_answered() {
+        let rig = rig("a");
+        let t = rig.gate.ticket();
+        rig.gate.begin(&t).unwrap();
+        rig.gate.unmark(&t);
+        assert!(
+            !rig.requests.lock().dispatched("a"),
+            "not cancelled: unmarked"
+        );
+        rig.gate.begin(&t).unwrap();
+        cancel(&rig, "a");
+        rig.gate.unmark(&t);
+        assert!(rig.requests.lock().dispatched("a"), "cancel answered: kept");
+    }
+
+    /// The on-pass work runs inside the check, and not at all on a refusal.
+    #[test]
+    fn the_on_pass_work_runs_only_when_the_check_passes() {
+        let rig = rig("a");
+        let t = rig.gate.ticket();
+        let ran = std::cell::Cell::new(0);
+        rig.gate.check_then(&t, true, true, || ran.set(1)).unwrap();
+        assert_eq!(ran.get(), 1);
+        cancel(&rig, "a");
+        assert!(rig.gate.check_then(&t, true, true, || ran.set(2)).is_err());
+        assert_eq!(ran.get(), 1);
     }
 
     #[test]
