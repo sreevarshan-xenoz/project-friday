@@ -243,8 +243,10 @@ impl ConfirmationGate {
         };
         crate::approvals::Posture {
             panic: !state_dir.as_os_str().is_empty() && state_dir.join("panic").exists(),
-            private: self.is_private()
-                || crate::pet_life::is_private_in(&state_dir, &crate::features::config_dir()),
+            // The same source the final dispatch check and the control lane's cancel feed
+            // `observe_private` (the startup flag, `FRIDAY_PRIVATE`, the marker live), so
+            // the epoch never flaps between two readings of private mode (K10).
+            private: self.is_private(),
             level,
         }
     }

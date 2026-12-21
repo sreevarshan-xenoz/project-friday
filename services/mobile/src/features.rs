@@ -9,6 +9,18 @@ pub fn config_dir() -> PathBuf {
     if cfg!(test) {
         return std::env::temp_dir().join(format!("friday-test-config-{}", std::process::id()));
     }
+    // The tray's own override (`Paths.FromEnvironment`, isolated smoke and preflight runs)
+    // names the folder itself; the daemon it starts reads `friday.env` and the switches from
+    // the same place, or the private marker it writes would be one the daemon never reads.
+    // Linux has no such override: the `friday` command and the daemon both use XDG.
+    #[cfg(windows)]
+    if let Some(dir) = std::env::var("FRIDAY_CONFIG_DIR")
+        .ok()
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty())
+    {
+        return PathBuf::from(dir);
+    }
     #[cfg(windows)]
     let base = std::env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(not(windows))]

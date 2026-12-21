@@ -849,25 +849,38 @@ impl Stamp {
 type SeenEnv = Option<(PathBuf, Stamp, bool)>;
 
 fn env_file_private_cached(env_file: &Path) -> bool {
+    use std::io::Read;
     static SEEN: std::sync::Mutex<SeenEnv> = std::sync::Mutex::new(None);
-    let stamp = match std::fs::metadata(env_file) {
-        Ok(m) => Stamp::of(&m),
-        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
-    };
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    // One open: the stamp and the text both come from the same file, so a file replaced
+    // between a look and a read can never leave one file's stamp on another's text.
+    let mut file = match std::fs::File::open(env_file) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            *seen = None;
+            return false;
+        }
+        // Present but cannot be opened: private, and nothing is remembered.
+        Err(_) => return true,
+    };
+    let Ok(meta) = file.metadata() else {
+        return true;
+    };
+    let stamp = Stamp::of(&meta);
     if let Some((path, at, private)) = seen.as_ref() {
         if path == env_file && *at == stamp {
             return *private;
         }
     }
-    match std::fs::read_to_string(env_file) {
-        Ok(text) => {
+    let mut text = String::new();
+    match file.read_to_string(&mut text) {
+        Ok(_) => {
             let private = text.lines().any(env_line_says_private);
             *seen = Some((env_file.to_path_buf(), stamp, private));
             private
         }
-        // Gone since the stat: not private. Unreadable: private, and not remembered.
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        // Unreadable (a folder, a bad mode): private, and not remembered.
+        Err(_) => true,
     }
 }
 
@@ -2249,6 +2262,16 @@ mod tests {
         assert!(private_live_in(&dir));
         std::fs::remove_dir(&env).unwrap();
         assert!(!private_live_in(&dir));
+        // Gone and back with the same words: not answered from a stamp of the old file.
+        write("FRIDAY_PRIVATE=1\n");
+        assert!(private_live_in(&dir));
+        std::fs::remove_file(&env).unwrap();
+        assert!(
+            !private_live_in(&dir),
+            "the cache forgot the file that went"
+        );
+        write("FRIDAY_PRIVATE=1\n");
+        assert!(private_live_in(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

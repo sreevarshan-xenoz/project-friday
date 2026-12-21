@@ -491,6 +491,9 @@ fn private_mode_is_read_from_the_state_file() {
     assert!(private_on(&d));
     std::fs::write(d.join("state.json"), r#"{"private": false}"#).unwrap();
     assert!(!private_on(&d));
+    // As everywhere else (K10): a state file that cannot be understood fails closed.
+    std::fs::write(d.join("state.json"), "{not json").unwrap();
+    assert!(private_on(&d));
 }
 
 #[test]

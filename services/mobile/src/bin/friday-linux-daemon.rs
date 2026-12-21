@@ -258,28 +258,40 @@ async fn main() {
     // A busy free provider that hasn't started answering after 8 s hands over
     // to the next one instead of costing the whole 15 s (text asks only).
     fabric.first_words_timeout = Some(Duration::from_secs(8));
-    // OpenCode Zen (the keyless default) rotates its free models: swap the
-    // static fallback for the live free lineup. Bounded so a slow or offline
-    // network never delays startup.
-    match tokio::time::timeout(Duration::from_secs(8), fabric.refresh_opencode_catalog()).await {
-        Ok(true) => tracing::info!("[providers] OpenCode Zen: live free models loaded"),
-        _ => tracing::warn!(
-            "[providers] OpenCode Zen catalog unavailable; using built-in free models"
-        ),
-    }
-    // Kilo (keyless fallback) also rotates its free lineup: swap static
-    // models for live ones when registered.
-    if fabric.providers.contains_key("kilo") {
-        match tokio::time::timeout(Duration::from_secs(8), fabric.refresh_kilo_catalog()).await {
-            Ok(true) => tracing::info!("[providers] Kilo: live free models loaded"),
-            _ => tracing::warn!("[providers] Kilo catalog unavailable; using built-in free models"),
+    // Private mode, from its variable or its marker (K10): these refreshes reach the
+    // provider hosts, so none is made.
+    if fabric.is_private() {
+        tracing::info!("[providers] private mode: no catalog refresh; using built-in models");
+    } else {
+        // OpenCode Zen (the keyless default) rotates its free models: swap the
+        // static fallback for the live free lineup. Bounded so a slow or offline
+        // network never delays startup.
+        match tokio::time::timeout(Duration::from_secs(8), fabric.refresh_opencode_catalog()).await
+        {
+            Ok(true) => tracing::info!("[providers] OpenCode Zen: live free models loaded"),
+            _ => tracing::warn!(
+                "[providers] OpenCode Zen catalog unavailable; using built-in free models"
+            ),
         }
-    }
-    // Empero (bring your own key): its chat models come from its public list.
-    if fabric.providers.contains_key("empero") {
-        match tokio::time::timeout(Duration::from_secs(8), fabric.refresh_empero_catalog()).await {
-            Ok(true) => tracing::info!("[providers] Empero: live model list loaded"),
-            _ => tracing::warn!("[providers] Empero list unavailable; using built-in models"),
+        // Kilo (keyless fallback) also rotates its free lineup: swap static
+        // models for live ones when registered.
+        if fabric.providers.contains_key("kilo") {
+            match tokio::time::timeout(Duration::from_secs(8), fabric.refresh_kilo_catalog()).await
+            {
+                Ok(true) => tracing::info!("[providers] Kilo: live free models loaded"),
+                _ => tracing::warn!(
+                    "[providers] Kilo catalog unavailable; using built-in free models"
+                ),
+            }
+        }
+        // Empero (bring your own key): its chat models come from its public list.
+        if fabric.providers.contains_key("empero") {
+            match tokio::time::timeout(Duration::from_secs(8), fabric.refresh_empero_catalog())
+                .await
+            {
+                Ok(true) => tracing::info!("[providers] Empero: live model list loaded"),
+                _ => tracing::warn!("[providers] Empero list unavailable; using built-in models"),
+            }
         }
     }
     let fabric = Arc::new(fabric);
