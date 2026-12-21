@@ -272,9 +272,13 @@ async fn from_the_marker_on_no_request_reaches_the_cloud_and_a_removed_marker_br
             n,
             "0 cloud requests since the marker: {q}"
         );
+        // With no local candidate the fabric says "turning on"; where a local candidate is
+        // configured but unreachable (a CI runner) the plain failure line says "is on". Either
+        // way the reply names private mode and no cloud request left (checked above).
+        let reply = said(&last);
         assert!(
-            said(&last).contains("Private mode is turning on"),
-            "the reply says private mode is turning on: {last}"
+            reply.contains("Private mode is turning on") || reply.contains("Private mode is on"),
+            "the reply says private mode is on or turning on: {last}"
         );
         assert_ne!(last["outcome"], "completed", "{last}");
     }
