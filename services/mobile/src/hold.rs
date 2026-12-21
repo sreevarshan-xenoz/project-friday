@@ -43,6 +43,12 @@ impl Hold {
     /// until it drops (when the adapter returns, whoever stopped waiting for it).
     pub fn begin(self: &Arc<Self>) -> Busy {
         self.dispatched.fetch_add(1, Ordering::SeqCst);
+        self.begin_read()
+    }
+
+    /// [`Self::begin`] for a call that only looks (listing windows): it holds the
+    /// desktop while it runs, but nothing was changed, so it is not counted as sent.
+    pub fn begin_read(self: &Arc<Self>) -> Busy {
         *self.owner.lock().unwrap() = Some(self.current.lock().unwrap().clone());
         self.running.fetch_add(1, Ordering::SeqCst);
         Busy(self.clone())

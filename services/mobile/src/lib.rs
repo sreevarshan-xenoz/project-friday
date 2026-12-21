@@ -60,6 +60,7 @@ pub mod digest;
 pub mod disk_full;
 #[cfg(target_os = "linux")]
 pub mod disk_health;
+pub mod dispatch;
 pub mod downgrade;
 pub mod earned_trust;
 pub mod egress_receipt;

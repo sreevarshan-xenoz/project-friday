@@ -729,6 +729,8 @@ struct TerminalStop {
     abort: Arc<std::sync::atomic::AtomicBool>,
     wake: Arc<tokio::sync::Notify>,
     hold: Arc<crate::hold::Hold>,
+    /// The final dispatch check (K6); none in a test that never cancels.
+    dispatch: Option<crate::dispatch::DispatchGate>,
 }
 
 impl TerminalStop {
@@ -738,10 +740,19 @@ impl TerminalStop {
     /// What the command did before the kill is not undone, and it is not said to be.
     async fn run_unless_stopped(
         &self,
+        ticket: &Option<crate::dispatch::Ticket>,
         run: impl std::future::Future<Output = friday_actions::ActionResult>,
     ) -> friday_actions::ActionResult {
         if self.abort.load(std::sync::atomic::Ordering::SeqCst) {
             return friday_actions::ActionResult::error("Stopped before the command was sent.");
+        }
+        // The final check, marked in one section with a cancel (K6): past it the command
+        // counts as sent.
+        if let (Some(gate), Some(ticket)) = (&self.dispatch, ticket) {
+            if let Err(why) = gate.begin(ticket) {
+                gate.record_refused("terminal", "run", why);
+                return friday_actions::ActionResult::error(why.sentence());
+            }
         }
         self.hold.note_dispatch();
         tokio::select! {
@@ -780,6 +791,12 @@ impl Tool for TerminalCommandTool {
     }
 
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
+        // The request this command is for, as it stands when the tool starts (K6).
+        let ticket = self
+            .stop
+            .as_ref()
+            .and_then(|s| s.dispatch.as_ref())
+            .map(|g| g.ticket());
         // "Delete the folder ~/x" becomes the delete command; it then goes
         // through the same hard stop as any `rm`: it asks, whatever the level.
         let exact = if action.capability == Capability::DeleteFile {
@@ -836,7 +853,7 @@ impl Tool for TerminalCommandTool {
             json!({ "command": exact }),
         ));
         let res = match &self.stop {
-            Some(stop) => stop.run_unless_stopped(run).await,
+            Some(stop) => stop.run_unless_stopped(&ticket, run).await,
             None => run.await,
         };
         // An action that ran without asking is looked at afterwards
@@ -3304,6 +3321,66 @@ impl Tool for NothingOutInPrivate {
     }
 }
 
+/// A tool that changes something, behind the final dispatch check (K6): once, when the
+/// tool starts, a cancel, a pause, a request that is no longer the running one, private
+/// mode turned on since the ask began or a desktop action still running stop it before it
+/// runs. The desktop, the terminal and music check inside, right before each adapter call,
+/// and mark it as sent; the tools behind this wrapper are not marked (what they did after
+/// the check cannot be told, so a cancel is `unknown`) until each of their adapter calls has
+/// its own check.
+struct DispatchChecked {
+    inner: Box<dyn Tool>,
+    gate: crate::dispatch::DispatchGate,
+    /// Whether this action changes something (a read passes through unchecked).
+    consequential: fn(&Action) -> bool,
+}
+
+impl DispatchChecked {
+    fn boxed(inner: impl Tool + 'static, gate: &crate::dispatch::DispatchGate) -> Box<dyn Tool> {
+        Self::boxed_when(inner, gate, |_| true)
+    }
+
+    fn boxed_when(
+        inner: impl Tool + 'static,
+        gate: &crate::dispatch::DispatchGate,
+        consequential: fn(&Action) -> bool,
+    ) -> Box<dyn Tool> {
+        Box::new(Self {
+            inner: Box::new(inner),
+            gate: gate.clone(),
+            consequential,
+        })
+    }
+}
+
+#[async_trait]
+impl Tool for DispatchChecked {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn description(&self) -> &str {
+        self.inner.description()
+    }
+
+    fn capabilities(&self) -> Vec<Capability> {
+        self.inner.capabilities()
+    }
+
+    async fn execute(&self, action: &Action, ctx: &ExecutionContext) -> ToolResult {
+        if (self.consequential)(action) {
+            let ticket = self.gate.ticket();
+            if let Err(refused) =
+                self.gate
+                    .check_or_refuse(&ticket, self.inner.name(), "execute", false)
+            {
+                return refused;
+            }
+        }
+        self.inner.execute(action, ctx).await
+    }
+}
+
 /// How the control lane reaches the runner (K4): cancel and pause by request id (and
 /// generation, when the sender knows it), for the one running or one waiting its turn.
 ///
@@ -3338,7 +3415,9 @@ impl ControlHandle {
         // One critical section: a request is either still waiting (it goes and never
         // starts) or running (it is told to stop); it cannot start between the look and
         // the flag.
-        let (found, admitted_as) = {
+        // The final dispatch check (K6) takes this same lock before it marks a step sent,
+        // so what is read here as dispatched is exactly what was let through.
+        let (found, admitted_as, marked) = {
             let mut table = self.requests.lock();
             let found = table.cancel(id, generation);
             if found == Cancel::Running {
@@ -3346,7 +3425,7 @@ impl ControlHandle {
                 // Then the wake: what the request awaits ends now (K5).
                 self.wake.notify_waiters();
             }
-            (found, table.known_generation(id))
+            (found, table.known_generation(id), table.dispatched(id))
         };
         let mut reply = serde_json::json!({ "accepted": true, "request_id": id });
         let state = match found {
@@ -3358,6 +3437,10 @@ impl ControlHandle {
                     reply["terminating"] = json!(true);
                     reply["dispatched"] = json!(true);
                     "terminating"
+                } else if marked {
+                    // A step of it had passed the final check: it was sent.
+                    reply["dispatched"] = json!(true);
+                    "dispatched"
                 } else {
                     "acknowledged"
                 }
@@ -3742,6 +3825,15 @@ impl GoalRunner {
         }
         let remember_refusals = Arc::new(Mutex::new(None));
         let remember_private = Arc::new(std::sync::atomic::AtomicBool::new(private_mode));
+        // The request table, made here because the final dispatch check reads it (K6).
+        let requests = Requests::new(crate::request_table::waiting_from_env());
+        let dispatch = crate::dispatch::DispatchGate::new(
+            requests.clone(),
+            executive.abort_token(),
+            executive.pause_token(),
+            hold.clone(),
+            remember_private.clone(),
+        );
         if let Some(journal) = &journal {
             // One journal, one memory: seed the Executive's episode store from
             // it and give the built-in SearchMemory capability a real tool that
@@ -3767,10 +3859,14 @@ impl GoalRunner {
         // still resolve to `evidence:filesystem`: the investigation channels
         // only ever suggest list_directory/read_file, ids this tool does not
         // claim.
-        executive.register_tool(Box::new(FilesystemCapabilityTool {
-            adapter: FilesystemAdapter::new(),
-            gate: confirmation_gate.clone(),
-        }));
+        executive.register_tool(DispatchChecked::boxed_when(
+            FilesystemCapabilityTool {
+                adapter: FilesystemAdapter::new(),
+                gate: confirmation_gate.clone(),
+            },
+            &dispatch,
+            |a| a.capability == Capability::WriteFile,
+        ));
         // The built-in SearchWeb capability → the real read-only web adapter.
         // Registered with the other dedicated tools (ahead of `evidence:web`)
         // so a direct "search the web" goal resolves here, not to the evidence
@@ -3849,7 +3945,15 @@ impl GoalRunner {
             let sends_out = adapter.tool() == "webagent";
             let tool = AdapterTool::for_evidence(adapter);
             executive.register_tool(if sends_out {
-                NothingOutInPrivate::boxed(tool, "ask a web assistant", &remember_private)
+                NothingOutInPrivate::boxed(
+                    DispatchChecked {
+                        inner: Box::new(tool),
+                        gate: dispatch.clone(),
+                        consequential: |_| true,
+                    },
+                    "ask a web assistant",
+                    &remember_private,
+                )
             } else {
                 Box::new(tool)
             });
@@ -3864,6 +3968,7 @@ impl GoalRunner {
                 abort: executive.abort_token(),
                 wake: wake.clone(),
                 hold: hold.clone(),
+                dispatch: Some(dispatch.clone()),
             }),
         }));
 
@@ -3892,7 +3997,8 @@ impl GoalRunner {
                 )
                 .with_stale_guard(crate::show_me::default_source())
                 .with_pause(executive.pause_token())
-                .with_control(wake.clone(), hold.clone()),
+                .with_control(wake.clone(), hold.clone())
+                .with_dispatch(dispatch.clone()),
             );
             executive.register_tool(Box::new(crate::music::SharedTool(tool.clone())));
             desktop_tool = Some(tool);
@@ -3903,9 +4009,20 @@ impl GoalRunner {
         // a hermetic runner never talks to a socket.
         let has_music = fabric.is_some() && !cfg!(test);
         if has_music {
+            // Every call to riff passes the final dispatch check; the desktop fallback has its own.
             executive.register_tool(Box::new(
                 crate::music::MusicTool::new(
-                    Arc::new(crate::music::riff_adapter(remember_private.clone())),
+                    Arc::new(crate::dispatch::GatedAdapter::new(
+                        Arc::new(crate::music::riff_adapter(remember_private.clone())),
+                        dispatch.clone(),
+                        &["now_playing", "queue_list"],
+                        // riff not running: nothing was sent to it.
+                        |r| {
+                            r.error
+                                .as_deref()
+                                .is_some_and(|e| e.starts_with("riff isn't running"))
+                        },
+                    )),
                     desktop_tool,
                     remember_private.clone(),
                     crate::desktop_tool::audit_dir(),
@@ -3915,16 +4032,20 @@ impl GoalRunner {
         }
         if let Some(adapter) = windows {
             if !has_desktop {
-                executive.register_tool(Box::new(WindowsOpenTool {
-                    adapter,
-                    gate: confirmation_gate.clone(),
-                }));
+                executive.register_tool(DispatchChecked::boxed(
+                    WindowsOpenTool {
+                        adapter,
+                        gate: confirmation_gate.clone(),
+                    },
+                    &dispatch,
+                ));
             }
         }
         if browser.is_some() {
-            executive.register_tool(Box::new(BrowserCapabilityTool::new(
-                confirmation_gate.clone(),
-            )));
+            executive.register_tool(DispatchChecked::boxed(
+                BrowserCapabilityTool::new(confirmation_gate.clone()),
+                &dispatch,
+            ));
         }
 
         // FRIDAY OS: system packages through the root helper. Registered
@@ -3933,7 +4054,7 @@ impl GoalRunner {
         #[cfg(target_os = "linux")]
         let has_system = match &fabric {
             Some(f) if crate::system_tool::enabled() => {
-                executive.register_tool(Box::new(
+                executive.register_tool(DispatchChecked::boxed(
                     crate::system_tool::SystemTool::new(
                         crate::model_jobs::for_job(f, "chores"),
                         Arc::new(crate::system_tool::DbusHelper),
@@ -3942,6 +4063,7 @@ impl GoalRunner {
                         crate::desktop_tool::audit_dir(),
                     )
                     .with_private(remember_private.clone()),
+                    &dispatch,
                 ));
                 true
             }
@@ -3956,12 +4078,13 @@ impl GoalRunner {
         // they turned it off (`FRIDAY_AGENTS=0`).
         let has_agents = match &fabric {
             Some(f) if crate::agent_runs::enabled() => {
-                executive.register_tool(Box::new(
+                executive.register_tool(DispatchChecked::boxed(
                     crate::agent_runs::AgentsTool::new(
                         crate::model_jobs::for_job(f, "chores"),
                         crate::agent_runs::runs_dir(),
                     )
                     .with_gate(confirmation_gate.clone()),
+                    &dispatch,
                 ));
                 true
             }
@@ -4074,7 +4197,7 @@ impl GoalRunner {
             pause,
             wake,
             hold,
-            requests: Requests::new(crate::request_table::waiting_from_env()),
+            requests,
             confirmation_gate,
             web_searcher: Arc::new(ChainedWebSearcher::default_chain()),
             page_reader: Arc::new(crate::page_read::DefaultPageReader::default()),
@@ -4174,7 +4297,9 @@ impl GoalRunner {
     ) -> (&'static str, bool, bool) {
         // Only a call this request sent: another request's hung call is not its news.
         let terminating = self.hold.busy_for(id);
-        let dispatched = self.hold.dispatches() > mark;
+        // The final check's mark is exact; the hold's count also sees the calls of tools
+        // not routed through it.
+        let dispatched = self.requests.lock().dispatched(id) || self.hold.dispatches() > mark;
         let state = if terminating {
             "terminating"
         } else if dispatched {
@@ -5256,17 +5381,16 @@ impl GoalRunner {
             // The human stopped this goal: publish the terminal `goal.cancelled`
             // — the actual state transition, never a silent ack. The cycle
             // already skipped remaining actions and recorded no episode.
-            // A tool whose sends the hold counts (the desktop, the terminal) that sent
-            // nothing is a cancel that prevented it; any other tool that ran is not tracked.
-            // (An evidence action of a multi-action plan is some other tool's too.)
+            // A tool behind the final dispatch check (K6) that was not let through is a
+            // cancel that prevented it, exactly; so is one that only reads. A tool this list
+            // does not name that ran is not tracked: `unknown`, the safety net.
             let untracked_ran = report
                 .phases_completed
                 .contains(&friday_goal_execution::ExecutivePhase::Execute)
-                && (!report.evidence_trail.records.is_empty()
-                    || !matches!(
-                        report.result.as_ref().and_then(|r| r.tool.as_deref()),
-                        Some("desktop" | "terminal")
-                    ));
+                && !matches!(
+                    report.result.as_ref().and_then(|r| r.tool.as_deref()),
+                    Some("desktop" | "terminal" | "music" | "docs" | "web")
+                );
             let (cancel, terminating, dispatched) =
                 self.cancel_outcome(&id, dispatch_mark, untracked_ran);
             let mut payload = json!({

@@ -102,6 +102,9 @@ struct Entry {
     /// Made ready by [`RequestTable::make_ready`]: only then may the worker start it.
     ready: bool,
     started_ms: Option<u64>,
+    /// How many actions were handed to the world under this request's final dispatch
+    /// check (K6), not counting those that turned out never to have gone.
+    dispatched: u32,
 }
 
 #[derive(Debug)]
@@ -188,6 +191,7 @@ impl RequestTable {
             admitted_ms: crate::shell_state::now_ms(),
             ready: false,
             started_ms: None,
+            dispatched: 0,
         });
         if ahead == 0 {
             Admission::Running
@@ -235,6 +239,49 @@ impl RequestTable {
                 .find(|d| d.id == id && now.duration_since(d.at) < KEEP_FINISHED)
                 .map(|d| d.generation)
         })
+    }
+
+    /// The running request's id and generation, if one is running.
+    pub fn running(&self) -> Option<(String, u64)> {
+        self.entries
+            .front()
+            .filter(|e| e.started_ms.is_some())
+            .map(|e| (e.id.clone(), e.generation))
+    }
+
+    /// The final dispatch check passed for the running request `id` of `generation`
+    /// (K6): from now on it counts as dispatched. `false` and nothing marked when that
+    /// is not the request running now. Called under the table's lock with the flag
+    /// reads, so a cancel lands either before it or after it.
+    pub fn mark_dispatched(&mut self, id: &str, generation: u64) -> bool {
+        match self
+            .entries
+            .front_mut()
+            .filter(|e| e.id == id && e.generation == generation && e.started_ms.is_some())
+        {
+            Some(e) => {
+                e.dispatched += 1;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A call that was marked turned out never to have been sent (its program was not
+    /// there to take it): it no longer counts.
+    pub fn unmark_dispatched(&mut self, id: &str, generation: u64) {
+        if let Some(e) = self
+            .entries
+            .front_mut()
+            .filter(|e| e.id == id && e.generation == generation)
+        {
+            e.dispatched = e.dispatched.saturating_sub(1);
+        }
+    }
+
+    /// Whether an action was handed to the world under `id`'s final dispatch check.
+    pub fn dispatched(&self, id: &str) -> bool {
+        self.entries.iter().any(|e| e.id == id && e.dispatched > 0)
     }
 
     /// Cancel by id (and by generation when the sender knows it: one that is not this

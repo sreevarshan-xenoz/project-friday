@@ -215,7 +215,11 @@ pub struct DesktopControlTool {
     /// How long a dispatch waits for that call to return.
     release_wait: std::time::Duration,
     /// Why the last dispatch did not go through (`Stop`), read by the loop right after.
-    stop: Arc<std::sync::atomic::AtomicU8>,
+    stop: Arc<Mutex<Option<Stop>>>,
+    /// The final dispatch check (K6) and the request this tool run is for, taken when it
+    /// started. None: no check (a tool built outside the runner).
+    dispatch: Option<crate::dispatch::DispatchGate>,
+    ticket: Mutex<Option<crate::dispatch::Ticket>>,
     #[cfg(test)]
     features_dir: Option<PathBuf>,
     /// The folders `find` reads `.desktop` files from, instead of the real ones.
@@ -427,6 +431,8 @@ impl DesktopControlTool {
             hold: Arc::new(crate::hold::Hold::default()),
             release_wait: crate::hold::RELEASE_WAIT,
             stop: Arc::default(),
+            dispatch: None,
+            ticket: Mutex::new(None),
             #[cfg(test)]
             features_dir: None,
             #[cfg(test)]
@@ -448,6 +454,12 @@ impl DesktopControlTool {
     ) -> Self {
         self.wake = wake;
         self.hold = hold;
+        self
+    }
+
+    /// The final dispatch check every adapter call passes right before it is sent (K6).
+    pub(crate) fn with_dispatch(mut self, gate: crate::dispatch::DispatchGate) -> Self {
+        self.dispatch = Some(gate);
         self
     }
 
@@ -1019,24 +1031,41 @@ fn stopped_message(steps: &[String]) -> String {
     }
 }
 
+/// Whether a desktop verb only looks (lists windows, reads a control): its dispatch is
+/// checked like any other but does not count as an action sent. A verb not known to
+/// only look counts as acting.
+fn reads_only(verb: &str) -> bool {
+    use friday_actions::DesktopRisk;
+    matches!(
+        friday_actions::desktop_risk_of(verb),
+        Some(DesktopRisk::Read)
+    ) || matches!(
+        verb.strip_prefix("ui_"),
+        Some("apps" | "tree" | "find" | "read")
+    ) || verb == "find"
+}
+
 /// Why a dispatch did not go through (`DesktopControlTool::stop`): the loop ends the goal
 /// with the sentence that fits, wherever the adapter was called from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Stop {
     /// A cancel landed before the call was sent: nothing was sent.
-    BeforeSend = 1,
+    BeforeSend,
     /// A cancel landed while the call ran: it was sent and is still running.
-    StillRunning = 2,
+    StillRunning,
     /// The previous request's call has not returned: nothing was sent.
-    NotFinished = 3,
+    NotFinished,
+    /// The final dispatch check refused: nothing was sent.
+    Refused(crate::dispatch::Refused),
 }
 
 impl Stop {
-    fn sentence(self) -> &'static str {
+    fn sentence(self) -> String {
         match self {
-            Self::BeforeSend => "stopped before the action was sent",
-            Self::StillRunning => "the action was already sent and is still running",
-            Self::NotFinished => crate::hold::NOT_FINISHED,
+            Self::BeforeSend => "stopped before the action was sent".into(),
+            Self::StillRunning => "the action was already sent and is still running".into(),
+            Self::NotFinished => crate::hold::NOT_FINISHED.into(),
+            Self::Refused(why) => why.sentence(),
         }
     }
 }
@@ -1060,9 +1089,12 @@ impl ActionAdapter for Guarded<'_> {
 
     async fn execute(&self, req: ActionRequest) -> friday_actions::ActionResult {
         let adapter = self.tool.adapter.clone();
+        let verb = req.action.clone();
         match self
             .tool
-            .dispatch(async move { adapter.execute(req).await })
+            .dispatch(&verb, !reads_only(&verb), async move {
+                adapter.execute(req).await
+            })
             .await
         {
             Ok(res) => res,
@@ -1074,12 +1106,7 @@ impl ActionAdapter for Guarded<'_> {
 impl DesktopControlTool {
     /// Why the last dispatch was stopped, if it was (and forgets it).
     fn take_stop(&self) -> Option<Stop> {
-        match self.stop.swap(0, Ordering::SeqCst) {
-            1 => Some(Stop::BeforeSend),
-            2 => Some(Stop::StillRunning),
-            3 => Some(Stop::NotFinished),
-            _ => None,
-        }
+        self.stop.lock().unwrap().take()
     }
 
     /// The end of the goal for a stopped dispatch.
@@ -1093,6 +1120,8 @@ impl DesktopControlTool {
                 self.record_not_started(verb);
                 self.halt(crate::hold::NOT_FINISHED.to_string())
             }
+            // The final check refused (and wrote it down): the goal ends with its sentence.
+            Stop::Refused(why) => self.halt(why.sentence()),
         }
     }
 
@@ -1102,13 +1131,13 @@ impl DesktopControlTool {
     /// when it does not come, and sends nothing once a cancel has landed (the cheap check;
     /// the final dispatch check is K6's). The reason it did not go through is also left in
     /// `self.stop`.
-    async fn dispatch<F, T>(&self, work: F) -> Result<T, Stop>
+    async fn dispatch<F, T>(&self, verb: &str, acts: bool, work: F) -> Result<T, Stop>
     where
         F: std::future::Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
         let stop = |s: Stop| {
-            self.stop.store(s as u8, Ordering::SeqCst);
+            *self.stop.lock().unwrap() = Some(s);
             Err(s)
         };
         if self.abort.load(Ordering::SeqCst) {
@@ -1131,7 +1160,23 @@ impl DesktopControlTool {
         if self.abort.load(Ordering::SeqCst) {
             return stop(Stop::BeforeSend);
         }
-        let busy = self.hold.begin();
+        // The final dispatch check (K6), in one section with a cancel: past it an action
+        // counts as sent. A verb that only looks is checked but not marked.
+        let ticket = self.ticket.lock().unwrap().clone();
+        if let (Some(gate), Some(ticket)) = (&self.dispatch, ticket) {
+            if let Err(why) = gate.check(&ticket, acts) {
+                gate.record_refused("desktop", verb, why);
+                return stop(match why {
+                    crate::dispatch::Refused::Cancelled => Stop::BeforeSend,
+                    why => Stop::Refused(why),
+                });
+            }
+        }
+        let busy = if acts {
+            self.hold.begin()
+        } else {
+            self.hold.begin_read()
+        };
         let mut task = tokio::spawn(async move {
             let res = work.await;
             drop(busy);
@@ -1203,8 +1248,9 @@ impl DesktopControlTool {
             match &self.ui {
                 Some(ui) if is_ui_verb(ui_verb) => {
                     let (ui, ui_verb) = (ui.clone(), ui_verb.to_string());
+                    let acts = !reads_only(verb);
                     match self
-                        .dispatch(async move { ui.run(&ui_verb, params).await })
+                        .dispatch(verb, acts, async move { ui.run(&ui_verb, params).await })
                         .await
                     {
                         Ok(res) => res,
@@ -1219,7 +1265,9 @@ impl DesktopControlTool {
             let adapter = self.adapter.clone();
             let request = ActionRequest::new("desktop", verb, params);
             match self
-                .dispatch(async move { adapter.execute(request).await })
+                .dispatch(verb, !reads_only(verb), async move {
+                    adapter.execute(request).await
+                })
                 .await
             {
                 Ok(res) => res,
@@ -1381,7 +1429,9 @@ impl Tool for DesktopControlTool {
     }
 
     async fn execute(&self, action: &Action, _ctx: &ExecutionContext) -> ToolResult {
-        self.stop.store(0, Ordering::SeqCst);
+        *self.stop.lock().unwrap() = None;
+        // The request this run is for, as it stands now (K6).
+        *self.ticket.lock().unwrap() = self.dispatch.as_ref().map(|g| g.ticket());
         // A step already asked about is waiting for the person's yes. The Executive retries a failed
         // action, and a retry must not plan again: from the changed screen nothing would look changed
         // (the stale-plan guard compares with what the model was shown), and it would run the step.
@@ -1603,7 +1653,9 @@ impl Tool for DesktopControlTool {
                 let ui = self.ui.as_ref().expect("checked above");
                 let (resolving, to_resolve) = (ui.clone(), params.clone());
                 let resolved = match self
-                    .dispatch(async move { resolving.resolve_click(&to_resolve).await })
+                    .dispatch("ui_resolve_click", false, async move {
+                        resolving.resolve_click(&to_resolve).await
+                    })
                     .await
                 {
                     Ok(r) => r,
@@ -2797,7 +2849,7 @@ mod tests {
         }
 
         fn actions(&self) -> Vec<&str> {
-            vec!["media"]
+            vec!["media", "windows"]
         }
 
         async fn execute(&self, _req: ActionRequest) -> friday_actions::ActionResult {
@@ -5648,6 +5700,319 @@ mod tests {
             assert_eq!(told.contains("\"window\":\"Inbox\""), !private, "{told}");
             assert_eq!(told.contains("\"title\":\"Inbox\""), !private, "{told}");
             let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    // ---- K6: the final dispatch check -------------------------------------------------
+
+    /// A model whose reply is held until the test lets it go (the barrier between the
+    /// model's reply and the dispatch), and says when it has been asked.
+    struct Blocked {
+        arrived: tokio::sync::Notify,
+        release: tokio::sync::Semaphore,
+        /// The first reply; every later one says the task is done.
+        reply: Mutex<Option<String>>,
+    }
+
+    #[async_trait]
+    impl LlmStrategyClient for Blocked {
+        async fn complete(&self, _prompt: &str) -> Result<String, String> {
+            self.arrived.notify_one();
+            self.release.acquire().await.unwrap().forget();
+            Ok(self
+                .reply
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(|| r#"{"done":"ok"}"#.to_string()))
+        }
+    }
+
+    /// A tool wired to a request table (request `a` running), a model held at its reply,
+    /// and an adapter that counts what it was sent and returns at once.
+    struct Gated {
+        tool: Arc<DesktopControlTool>,
+        adapter: Arc<HungAdapter>,
+        model: Arc<Blocked>,
+        requests: crate::request_table::Requests,
+        abort: Arc<AtomicBool>,
+        pause: Arc<AtomicBool>,
+        private: Arc<AtomicBool>,
+        dir: PathBuf,
+    }
+
+    fn gated(reply: &str) -> Gated {
+        let adapter = Arc::new(HungAdapter {
+            began: Arc::new(tokio::sync::Notify::new()),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            returns: Arc::new(tokio::sync::Semaphore::new(100)),
+        });
+        let model = Arc::new(Blocked {
+            arrived: tokio::sync::Notify::new(),
+            release: tokio::sync::Semaphore::new(0),
+            reply: Mutex::new(Some(reply.to_string())),
+        });
+        let (abort, pause) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let private = Arc::new(AtomicBool::new(false));
+        let hold = Arc::new(crate::hold::Hold::default());
+        let requests = crate::request_table::Requests::new(4);
+        start_request(&requests, "a");
+        let dir = std::env::temp_dir().join(format!(
+            "friday-k6-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let gate = crate::dispatch::DispatchGate::new(
+            requests.clone(),
+            abort.clone(),
+            pause.clone(),
+            hold.clone(),
+            private.clone(),
+        );
+        let tool = DesktopControlTool::with_adapter(
+            adapter.clone(),
+            model.clone(),
+            Arc::default(),
+            abort.clone(),
+            Some(dir.clone()),
+            None,
+        )
+        .with_pause(pause.clone())
+        .with_control(Arc::new(tokio::sync::Notify::new()), hold)
+        .with_dispatch(gate);
+        Gated {
+            tool: Arc::new(tool),
+            adapter,
+            model,
+            requests,
+            abort,
+            pause,
+            private,
+            dir,
+        }
+    }
+
+    fn start_request(requests: &crate::request_table::Requests, id: &str) {
+        let mut t = requests.lock();
+        t.admit(id.to_string(), json!({ "goal": "g" }));
+        t.make_ready(id);
+        t.start_next().expect("starts");
+    }
+
+    impl Gated {
+        /// Starts the ask and waits until the model has been asked (and holds).
+        async fn ask(&self) -> tokio::task::JoinHandle<ToolResult> {
+            let t = self.tool.clone();
+            let run = tokio::spawn(async move { run(&t, "pause the music").await });
+            self.model.arrived.notified().await;
+            run
+        }
+
+        /// The model replies, and the request ends (it is bounded: a hang is a failure).
+        async fn reply_and_end(&self, run: tokio::task::JoinHandle<ToolResult>) -> ToolResult {
+            self.model.release.add_permits(1);
+            tokio::time::timeout(std::time::Duration::from_secs(30), run)
+                .await
+                .expect("the request ends")
+                .unwrap()
+        }
+
+        fn calls(&self) -> usize {
+            self.adapter.calls.load(Ordering::SeqCst)
+        }
+
+        fn dispatched(&self) -> bool {
+            self.requests.lock().dispatched("a")
+        }
+
+        /// What `ControlHandle::cancel` does, in its one section.
+        fn cancel(&self) {
+            let mut t = self.requests.lock();
+            t.cancel("a", None);
+            self.abort.store(true, Ordering::SeqCst);
+            self.tool.wake.notify_waiters();
+        }
+
+        fn audit_lines(&self) -> String {
+            // The gate writes where the daemon does (a test's shared state folder).
+            std::fs::read_to_string(audit_dir().unwrap().join("actions.jsonl")).unwrap_or_default()
+        }
+    }
+
+    impl Drop for Gated {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// K6: nothing is sent when the step passes the check; it is marked dispatched, and a
+    /// cancel after that finds it dispatched.
+    #[tokio::test]
+    async fn a_step_that_passes_the_check_is_sent_once_and_marked_dispatched() {
+        let g = gated(PAUSE);
+        let run = g.ask().await;
+        assert!(!g.dispatched());
+        g.model.release.add_permits(2);
+        let r = tokio::time::timeout(std::time::Duration::from_secs(30), run)
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = r;
+        assert_eq!(g.calls(), 1);
+        assert!(g.dispatched());
+    }
+
+    /// K6 (1): the cancel lands after the model has been asked and before its reply is
+    /// used; the late reply sends nothing and the request is not marked.
+    #[tokio::test]
+    async fn a_cancel_before_the_late_model_reply_is_used_sends_nothing() {
+        let g = gated(PAUSE);
+        let run = g.ask().await;
+        g.cancel();
+        let r = g.reply_and_end(run).await;
+        assert!(!r.success);
+        assert_eq!(g.calls(), 0, "0 adapter calls");
+        assert!(!g.dispatched(), "prevented: nothing marked");
+    }
+
+    /// K6 (3): a pause before the dispatch: nothing is sent, in one plain sentence, and the
+    /// refusal is written down without any content.
+    #[tokio::test]
+    async fn a_pause_before_the_dispatch_sends_nothing() {
+        let g = gated(PAUSE);
+        let run = g.ask().await;
+        g.pause.store(true, Ordering::SeqCst);
+        let r = g.reply_and_end(run).await;
+        assert_eq!(
+            r.error.clone().unwrap_or_default(),
+            "Stopped before acting: it was paused.",
+            "{r:?}"
+        );
+        assert_eq!(g.calls(), 0);
+        assert!(!g.dispatched());
+        let audit = g.audit_lines();
+        assert!(
+            audit.contains("not_started") && audit.contains("it was paused"),
+            "{audit}"
+        );
+    }
+
+    /// K6 (4): a step of ask A that reaches its dispatch while ask B runs is refused, and B
+    /// is not marked by it.
+    #[tokio::test]
+    async fn a_stale_step_of_an_earlier_ask_is_refused_while_another_runs() {
+        let g = gated(PAUSE);
+        let run = g.ask().await;
+        {
+            let mut t = g.requests.lock();
+            t.finish("a", "cancelled");
+        }
+        start_request(&g.requests, "b");
+        let r = g.reply_and_end(run).await;
+        assert_eq!(
+            r.error.unwrap(),
+            "Stopped before acting: this ask is no longer the one running."
+        );
+        assert_eq!(g.calls(), 0);
+        assert!(!g.requests.lock().dispatched("b"));
+    }
+
+    /// K6 (5): private mode turned on after the ask began: nothing is sent.
+    #[tokio::test]
+    async fn private_mode_turned_on_before_the_dispatch_sends_nothing() {
+        let g = gated(PAUSE);
+        let run = g.ask().await;
+        g.private.store(true, Ordering::SeqCst);
+        let r = g.reply_and_end(run).await;
+        assert_eq!(
+            r.error.unwrap(),
+            "Stopped before acting: private mode was turned on."
+        );
+        assert_eq!(g.calls(), 0);
+    }
+
+    /// K6 (7): the earlier call's hold is released after the cancel (a late response):
+    /// the request it was holding up sends nothing.
+    #[tokio::test]
+    async fn a_hold_released_after_a_cancel_authorises_nothing() {
+        let g = gated(PAUSE);
+        let earlier = g.tool.hold.begin();
+        let run = g.ask().await;
+        g.model.release.add_permits(1);
+        // The request is waiting at its dispatch for the earlier call; the cancel lands,
+        // and then the hold is released.
+        tokio::task::yield_now().await;
+        g.cancel();
+        drop(earlier);
+        let r = tokio::time::timeout(std::time::Duration::from_secs(30), run)
+            .await
+            .expect("the request ends")
+            .unwrap();
+        assert!(!r.success);
+        assert_eq!(g.calls(), 0, "0 adapter calls");
+        assert!(!g.dispatched());
+    }
+
+    /// K6 (2): a cancel after the action was sent leaves it dispatched (the adapter was
+    /// called once), whatever the reply says.
+    #[tokio::test]
+    async fn a_cancel_after_the_action_was_sent_finds_it_dispatched() {
+        let g = gated(PAUSE);
+        // The adapter call hangs: permits none.
+        let _ = g.adapter.returns.forget_permits(100);
+        let run = g.ask().await;
+        g.model.release.add_permits(1);
+        g.adapter.began.notified().await;
+        assert!(g.dispatched(), "marked when it passed the check");
+        g.cancel();
+        let r = tokio::time::timeout(std::time::Duration::from_secs(30), run)
+            .await
+            .expect("the cancel ends the request, not the call")
+            .unwrap();
+        assert!(!r.success);
+        assert_eq!(g.calls(), 1);
+        assert!(g.dispatched());
+        g.adapter.returns.add_permits(1);
+    }
+
+    /// K6: a step that only looks is checked but not counted as an action sent.
+    #[tokio::test]
+    async fn a_read_only_step_passes_the_check_without_being_marked() {
+        let g = gated(r#"{"action":"windows","params":{}}"#);
+        let run = g.ask().await;
+        g.model.release.add_permits(2);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(30), run)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(g.calls(), 1);
+        assert!(!g.dispatched(), "a read is not an action sent");
+    }
+
+    #[test]
+    fn only_verbs_that_look_are_read_only() {
+        for v in [
+            "windows",
+            "active_window",
+            "workspaces",
+            "now_playing",
+            "find",
+            "ui_tree",
+        ] {
+            assert!(reads_only(v), "{v}");
+        }
+        for v in [
+            "media",
+            "launch_app",
+            "launch",
+            "close_window",
+            "ui_click",
+            "no_such_verb",
+        ] {
+            assert!(!reads_only(v), "{v}");
         }
     }
 }

@@ -4401,6 +4401,14 @@ async fn runner_observes_sensors_into_world_state_without_hijacking_the_goal() {
         Some(Observer::new(loop_)),
     );
 
+    // The goal runs as the request table's running ask, as it does in the daemon (the
+    // final dispatch check asks the table whose step it is).
+    {
+        let mut table = runner.requests.lock();
+        table.admit("goal-test".into(), json!({ "goal": "open notepad" }));
+        table.make_ready("goal-test");
+        table.start_next().expect("starts");
+    }
     runner
         .run_goal(
             "goal-test".to_string(),
@@ -7867,6 +7875,7 @@ async fn a_cancel_kills_a_running_terminal_command_and_the_next_output_is_clean(
             abort: abort.clone(),
             wake: wake.clone(),
             hold: hold.clone(),
+            dispatch: None,
         }),
     });
     let command = "echo before; sleep 30; echo after";
@@ -8030,4 +8039,234 @@ async fn a_flood_of_approves_behind_a_held_executive_parks_a_bounded_number() {
         "every place is taken, none more than {MAX_APPROVALS_WAITING}"
     );
     drop(held);
+}
+
+/// The runner's final dispatch check over its own table and flags, as the tools get it.
+fn dispatch_gate(runner: &GoalRunner) -> crate::dispatch::DispatchGate {
+    crate::dispatch::DispatchGate::new(
+        runner.requests.clone(),
+        runner.abort.clone(),
+        runner.pause.clone(),
+        runner.hold.clone(),
+        runner.remember_private.clone(),
+    )
+}
+
+/// K6: a cancel that comes after a step passed the final check is `dispatched`, in the
+/// reply and as the goal's end, with the flag set; the step after the cancel is refused.
+#[tokio::test]
+async fn a_cancel_after_a_step_passed_the_final_check_is_dispatched() {
+    let bus = EventBus::new();
+    let mut rx = bus.subscribe();
+    let (arrived_tx, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+    let model = Arc::new(HeldAnswerer {
+        arrived: arrived_tx,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let runner = GoalRunner::new(bus.clone()).with_answerer(model.clone());
+    let gate = dispatch_gate(&runner);
+    let handle = runner.start();
+    let control = handle.control();
+    handle.admit(
+        "a".to_string(),
+        json!({ "goal": "What does the Rust error E0308 mean?", "session_id": "s" }),
+    );
+    handle.wake("a");
+    tokio::time::timeout(SLOW_RUNNER_WAIT, arrived.recv())
+        .await
+        .expect("A reaches its answer step")
+        .unwrap();
+    // A tool of A acts: the check passes and marks it.
+    let ticket = gate.ticket();
+    gate.begin(&ticket).expect("passes");
+    let r = control.cancel("a", None).await;
+    assert_eq!(r["cancel"], "dispatched", "{r}");
+    assert_eq!(r["dispatched"], true);
+    assert!(r.get("terminating").is_none(), "{r}");
+    assert_eq!(
+        gate.begin(&ticket).unwrap_err(),
+        crate::dispatch::Refused::Cancelled,
+        "the next step is refused"
+    );
+    let ended = loop {
+        let ev = tokio::time::timeout(SLOW_RUNNER_WAIT, rx.recv())
+            .await
+            .expect("goal.cancelled")
+            .expect("bus alive");
+        if ev.kind == "goal.cancelled" && ev.payload["id"] == "a" {
+            break ev;
+        }
+    };
+    assert_eq!(ended.payload["cancel"], "dispatched", "{}", ended.payload);
+    assert_eq!(ended.payload["dispatched"], true);
+}
+
+/// K6: the same cancel before any step passed the check marks nothing: the reply is
+/// `acknowledged`, and a step that then tries to act is refused.
+#[tokio::test]
+async fn a_cancel_before_any_step_passed_the_check_leaves_nothing_dispatched() {
+    let bus = EventBus::new();
+    let (arrived_tx, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+    let model = Arc::new(HeldAnswerer {
+        arrived: arrived_tx,
+        release: tokio::sync::Semaphore::new(0),
+    });
+    let runner = GoalRunner::new(bus.clone()).with_answerer(model.clone());
+    let gate = dispatch_gate(&runner);
+    let requests = runner.requests.clone();
+    let handle = runner.start();
+    let control = handle.control();
+    handle.admit(
+        "a".to_string(),
+        json!({ "goal": "What does the Rust error E0308 mean?", "session_id": "s" }),
+    );
+    handle.wake("a");
+    tokio::time::timeout(SLOW_RUNNER_WAIT, arrived.recv())
+        .await
+        .expect("A reaches its answer step")
+        .unwrap();
+    let ticket = gate.ticket();
+    let r = control.cancel("a", None).await;
+    assert_eq!(r["cancel"], "acknowledged", "{r}");
+    assert!(r.get("dispatched").is_none(), "{r}");
+    assert_eq!(
+        gate.begin(&ticket).unwrap_err(),
+        crate::dispatch::Refused::Cancelled
+    );
+    assert!(!requests.lock().dispatched("a"));
+}
+
+/// A tool that counts how often it was run.
+struct CountingTool(Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait]
+impl Tool for CountingTool {
+    fn name(&self) -> &str {
+        "counting"
+    }
+    fn description(&self) -> &str {
+        "counts"
+    }
+    fn capabilities(&self) -> Vec<Capability> {
+        vec![Capability::WriteFile, Capability::ReadFile]
+    }
+    async fn execute(&self, _action: &Action, _ctx: &ExecutionContext) -> ToolResult {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ToolResult::success("ran")
+    }
+}
+
+/// K6 (6): a tool behind the wrapper (a file write here) is let through while the request
+/// stands and refused with 0 runs after a cancel; a read passes the wrapper unchecked. It
+/// is not marked as dispatched (what it did after the check cannot be told).
+#[tokio::test]
+async fn a_consequential_tool_is_refused_after_a_cancel_and_a_read_is_not_checked() {
+    let requests = crate::request_table::Requests::new(4);
+    {
+        let mut t = requests.lock();
+        t.admit("a".into(), json!({ "goal": "g" }));
+        t.make_ready("a");
+        t.start_next().expect("starts");
+    }
+    let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gate = crate::dispatch::DispatchGate::new(
+        requests.clone(),
+        abort.clone(),
+        Arc::default(),
+        Arc::default(),
+        Arc::default(),
+    );
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tool = DispatchChecked::boxed_when(CountingTool(runs.clone()), &gate, |a| {
+        a.capability == Capability::WriteFile
+    });
+    let ctx = ExecutionContext::for_goal("g");
+    let write = Action::single("write", Capability::WriteFile, "g");
+    let read = Action::single("read", Capability::ReadFile, "g");
+    let count = || runs.load(std::sync::atomic::Ordering::SeqCst);
+
+    // A read: runs, not marked.
+    assert!(tool.execute(&read, &ctx).await.success);
+    assert_eq!(count(), 1);
+    assert!(!requests.lock().dispatched("a"));
+    // A write while the request stands: runs, not marked.
+    assert!(tool.execute(&write, &ctx).await.success);
+    assert_eq!(count(), 2);
+    assert!(!requests.lock().dispatched("a"));
+    // The cancel: the next write is refused with 0 runs, and `final` so no retry.
+    {
+        let mut t = requests.lock();
+        t.cancel("a", None);
+        abort.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    let refused = tool.execute(&write, &ctx).await;
+    assert_eq!(
+        refused.error.as_deref(),
+        Some("Stopped before acting: it was cancelled.")
+    );
+    assert_eq!(refused.metadata["final"], true);
+    assert_eq!(count(), 2, "the tool was not run");
+}
+
+/// K6 (6): the terminal. A pause that lands after the command was planned (and after the
+/// cheap cancel look) stops it before it is sent: 0 commands handed over; when it stands,
+/// the command is sent once and marked, and a cancel after that finds it dispatched.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_terminal_command_passes_the_final_check_or_is_never_sent() {
+    let requests = crate::request_table::Requests::new(4);
+    let start = |id: &str| {
+        let mut t = requests.lock();
+        t.admit(id.into(), json!({ "goal": "g" }));
+        t.make_ready(id);
+        t.start_next().expect("starts");
+    };
+    start("a");
+    let (abort, pause) = (
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    );
+    let hold = Arc::new(crate::hold::Hold::default());
+    let gate = crate::dispatch::DispatchGate::new(
+        requests.clone(),
+        abort.clone(),
+        pause.clone(),
+        hold.clone(),
+        Arc::default(),
+    );
+    let confirm: Arc<Mutex<ConfirmationGate>> = Arc::default();
+    let tool = TerminalCommandTool {
+        adapter: TerminalAdapter::new(),
+        gate: confirm.clone(),
+        private: Arc::default(),
+        stop: Some(TerminalStop {
+            abort: abort.clone(),
+            wake: Arc::default(),
+            hold: hold.clone(),
+            dispatch: Some(gate),
+        }),
+    };
+    let tool = &tool;
+    let run = |command: &str| {
+        confirm.lock().unwrap().confirm = Some(command.to_string());
+        let action = Action::single(format!("run {command}"), Capability::ExecuteCommand, "g");
+        let ctx = ExecutionContext::for_goal("g");
+        async move { tool.execute(&action, &ctx).await }
+    };
+
+    pause.store(true, std::sync::atomic::Ordering::SeqCst);
+    let held = run("echo never").await;
+    assert_eq!(
+        held.error.as_deref(),
+        Some("Stopped before acting: it was paused."),
+        "{held:?}"
+    );
+    assert_eq!(hold.dispatches(), 0, "no command was handed to the shell");
+    assert!(!requests.lock().dispatched("a"));
+
+    pause.store(false, std::sync::atomic::Ordering::SeqCst);
+    let sent = run("echo once").await;
+    assert!(sent.success, "{sent:?}");
+    assert_eq!(hold.dispatches(), 1);
+    assert!(requests.lock().dispatched("a"));
 }
