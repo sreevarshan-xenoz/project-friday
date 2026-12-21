@@ -76,7 +76,8 @@ safe. A command that was taken is answered later as before, through the shared
 outbound channel: `ok: true` with its result, or `ok: false` for what the daemon
 refuses once it has it (bad token, unknown method, a `state.json` write failure,
 a screen ask already running or cancelled). That channel is bounded and a client
-that falls far behind can miss results; per-session results come with K11. `pet_touch` (no id) gets
+that falls far behind can miss results; a result goes only to the connection that sent the
+command (K11, below). `pet_touch` (no id) gets
 `{ "type": "error", "code": "busy", "message": "..." }` instead. If nothing is
 consuming the queues (the daemon is going away) the answer is the existing
 `error` message `internal` / `command channel closed`.

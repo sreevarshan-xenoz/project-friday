@@ -344,7 +344,8 @@ The asks that ended most recently, so each asker finds its own answer by request
   answer text.
 - It sits in the 0600 `state.json` and nowhere else: nothing of it is put on the bus,
   `telemetry` or any broadcast. Private-mode answers are kept as `last_goal` keeps them
-  (local, never sent).
+  (local, never sent). The file is readable by every process of the same user, so this is
+  not access limited to the session that asked.
 
 Readers must ignore it, and any field in it, if they do not know it.
 

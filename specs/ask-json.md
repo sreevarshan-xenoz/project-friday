@@ -67,7 +67,7 @@ it), nor for text from outside or a first send. See `mobile-console.md`.
 | 3 | `failed` | it needs a confirmation first (`needs_confirmation`); FRIDAY did nothing |
 | 4 | `timed_out` | no answer within `FRIDAY_CTL_WAIT_SECS` seconds (default 180): the ask may still finish, or FRIDAY stopped while answering |
 | 5 | `unreachable` | FRIDAY isn't running, friday-ctl couldn't reach it (or it didn't say it took the ask within 10 s), or friday-ctl isn't installed |
-| 6 | `unknown` | FRIDAY has no record of the ask's id: it restarted while the ask was waited on, or the ask is older than the last five it keeps or ten minutes. Whether it finished is not known; `error` says so ("FRIDAY restarted; I don't know whether it finished.") and the ask is **never sent again** |
+| 6 | `unknown` | FRIDAY has no record of the ask's id: it restarted while the ask was waited on, or the ask is older than the last five it keeps (the default: the waiting places plus one) or ten minutes. Whether it finished is not known; `error` says so and the ask is **never sent again**. `--wait` that sees a new daemon says "FRIDAY restarted; I don't know whether it finished."; `friday-ctl result <id>` or an aged-out id says "FRIDAY no longer has a record of that ask; I don't know whether it finished." |
 
 ## Reading an ask's result by its id
 
@@ -75,8 +75,8 @@ it), nor for text from outside or a first send. See `mobile-console.md`.
 process, `friday-ctl result <request_id> [--json]` reads that ask's standing once from
 `state.json` and prints the same object: `outcome` is `queued` or `running` (exit 0) while it
 has not ended, the ask's own outcome and answer once it has, and `unknown` (exit 6) for an id
-FRIDAY has no record of. FRIDAY keeps the last five ended asks for ten minutes, in memory
-only.
+FRIDAY has no record of. FRIDAY keeps the last five ended asks by default (waiting places plus one) for ten
+minutes, in memory only.
 
 ## Example
 

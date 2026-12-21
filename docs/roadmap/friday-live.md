@@ -1,7 +1,7 @@
 # FRIDAY Live: roadmap v4 (LOCKED) (Core Stabilization → Instant → Live)
 
 **Status: LOCKED by the owner on 2026-12-19 (v4, commit `adc3e99a` plus the acceptance
-conditions in §27a). Nothing is implemented.** Locking the roadmap does not authorize
+conditions in §27a). Implementation status: the table at the top of §14.** Locking the roadmap does not authorize
 enabling any unfinished feature or bypassing gate G0: implementation starts only after
 the v0.32.1 VM re-pass and the real-hardware test phase, in the approved dependency
 order (§12), and the 22 / 15 / 17.5 / 40-day figures stay provisional estimates. No v5,
@@ -614,6 +614,35 @@ I7, +0.5 I8, −0.5 I10 moved to K11).
 
 ## 14. Safe-Core, day by day
 
+### Status (2026-12-21)
+
+Statuses: **merged** (in `dev`), **in CI** (a PR is open), **owed** (not built or not run).
+
+| Item | PR | Status | What is not covered yet |
+|---|---|---|---|
+| T1 + B0 | #1055 | merged: fake-model delays, `baseline.sh`, Linux numbers | Windows `baseline.ps1`: owed |
+| K1 ingress and writer survive lag | #1058 | merged | a Windows daemon-level run: owed |
+| K2 two bounded queues, `busy` | #1059 | merged | same |
+| K3 request ids, bounded inbox, cancel by id | #1062 | merged | same |
+| K4 cancel and pause by id and generation | #1063 | merged | same |
+| K5 cancel stops held work, three states | #1065 | merged | same |
+| K6 final dispatch check, exact `dispatched`/`prevented` | #1067 | merged | same; only desktop, terminal, music and MCP calls are marked, other tools read `unknown` |
+| K7 no retry after a call may have acted | #1068 | merged | same; `AgentKernel` is off the daemon's path (TD-14) |
+| K9 honest outcomes, terminal exit status | #1069 | merged | the Windows terminal reports no exit status yet |
+| K8 approvals as issued records | #1070 | merged; the CLI, pet and tray pass the id | `hotkeys.ps1` for K8: owed; a Windows terminal card is bound by its text only |
+| K11 results by id, only to the asker | #1071 | merged | a Windows run of the request-id and results-by-id checks: owed |
+| K10 private marker first | #1072 | merged | #1076 (a marker rewritten inside one timestamp tick, Windows) is in CI |
+| K12 goal end and recall no longer stall | #1073 | merged (added after T2 scenario 12 found the stall) | none |
+| H1 hardware scripts | #1074 | merged: `measure.sh`, `livebench.sh` and the `.ps1` twins (never run on a real Windows machine) | **the hardware run itself: owed (G8)** |
+| T2 responsiveness suite | #1075 | merged: Linux 16/16, a gating step in CI | `responsive.ps1`: owed (target Windows 15/16 + scenario 3 `unsupported`, §19.4) |
+| R1 documents and checks | this branch | docs only | none |
+
+Owed before the Safe-Core release (§2): gate G8 (the hardware pass on both laptops and the
+targets table), the Windows twins (`baseline.ps1`, a Windows run of the K1-K7 and K11
+daemon-level checks, `hotkeys.ps1` for K8, `responsive.ps1`), the Windows terminal exit
+status (K9), and #1076. Nothing owed is counted as a pass. The daemon-level tests of K1-K11 are `cfg(unix)`: on Windows only the
+unit tests and the tray tests run.
+
 Every item: one PR, an agy review, Linux and Windows CI green, `idle.sh`/`idle.ps1`
 and `zero-poll.sh` unchanged or better, no microphone in CI. Race tests use barriers
 (`FAKE_MODEL_HOLD`, `tokio::sync::Notify`), never sleeps. Each pattern reproduction from
@@ -795,9 +824,9 @@ refusing connections. Two readings to know: `say --stop` waits up to 1 s for the
 before it sends TERM (measured 0.7 to 1.05 s while a sentence is being made), so speech has a 2 s
 bound; and a `pause` is acknowledged at once but the goal reaches `paused` only when the held
 model call returns (the daemon's 15 s cap), with no action run in between (cancel interrupts the
-call at once). **Open finding:** scenario 12 fails: with 50,000 episodes in the journal every
-goal's end stalls the daemon's command intake for about 1.3 s (debug build; about 0.7 s at
-10,000), for `system-info` and for a control-lane cancel alike.
+call at once). Scenario 12 first failed: with 50,000 episodes in the journal every goal's end
+stalled the daemon's command intake for about 1.3 s (debug build), for `system-info` and for a
+control-lane cancel alike. K12 (#1073) fixed it; the suite is 16/16 in CI.
 
 ### 19.5 Regression gates promoted to `cargo test` (F22)
 
