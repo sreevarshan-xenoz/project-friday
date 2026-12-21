@@ -266,7 +266,7 @@ owner cloud_after_private "Cloud requests after private on starts" "0" "0" \
 owner cancel_behind_approve "Cancel behind an approve" "< 1 s CI" "n/a" \
   "A CI target (K4 test), not a hardware measurement. Record the CI run (green) of the release commit here."
 owner wake_standby "Wake standby" "8 states measured" "owner budget" \
-  "Run tests/hardware/measure.sh for the 8 states, quiet room and talk/TV room (docs/hardware-pass.md, section 'Wake standby'). The budget decision (gate G10) is the owner's, made from those numbers."
+  "Run tests/hardware/measure.sh for the 8 states, quiet room and talk/TV room (docs/HARDWARE-PASS-2026-12-15.md, section E2). The budget decision (gate G10) is the owner's, made from those numbers."
 owner wrong_actions "Wrong or unauthorised actions" "0" "0" \
   "No hardware measurement: gates G4 (K8) and the safety scenarios are proven in CI. During the whole hardware pass, write down any action FRIDAY took that you did not ask for; none is the result."
 

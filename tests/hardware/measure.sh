@@ -390,7 +390,7 @@ fi
 
 R_BAT_STATUS="n/a" R_BAT_MWH='"n/a"' R_BAT_W='"n/a"'
 if [[ "$B0" != "n/a" && "$B1" != "n/a" ]]; then
-  R_BAT_STATUS="$B0>$B1"
+  R_BAT_STATUS="$B0/$B1"
   R_BAT_MWH=$(awk -v a="$R0" -v b="$R1" 'BEGIN {printf "%.1f", (a - b) / 1000}')   # positive = discharged
   if [[ "$B0" == Discharging && "$B1" == Discharging ]]; then
     R_BAT_W=$(awk -v a="$R0" -v b="$R1" -v s="$SECS" 'BEGIN {printf "%.2f", (a - b) / 1e6 * 3600 / s}')
