@@ -155,7 +155,8 @@ pub fn package_job_verdict(op: &SysOp, installed: Option<bool>) -> String {
     match op {
         SysOp::Install(p) => match installed {
             Some(false) => format!("Partly: the helper finished but {p} is not installed."),
-            _ => format!("Done: {p} is installed."),
+            Some(true) => format!("Done: {p} is installed."),
+            None => format!("Done: the helper installed {p} (not checked: pacman didn't answer)."),
         },
         SysOp::Remove(p) => match installed {
             Some(true) => format!("Partly: the helper finished but {p} is still installed."),
@@ -401,7 +402,17 @@ impl SystemTool {
                     }
                     let installed = op.package().and_then(check_pacman_installed);
                     let prefix = package_job_verdict(op, installed);
-                    return ToolResult::success(format!("{prefix}\n{}", tail(&log)));
+                    let result = ToolResult::success(format!("{prefix}\n{}", tail(&log)));
+                    // The package database was asked afterwards and agrees (K9).
+                    return match (op, installed) {
+                        (SysOp::Install(_), Some(true)) => {
+                            result.with_post_check("pacman lists the package as installed")
+                        }
+                        (SysOp::Remove(_), Some(false)) => {
+                            result.with_post_check("pacman no longer lists the package")
+                        }
+                        _ => result,
+                    };
                 }
                 Ok((state, log)) if state == "failed" => {
                     self.record(op, false, goal);
@@ -1040,7 +1051,7 @@ mod tests {
         );
         assert_eq!(
             package_job_verdict(&SysOp::Install("htop".into()), None),
-            "Done: htop is installed."
+            "Done: the helper installed htop (not checked: pacman didn't answer)."
         );
 
         // Remove

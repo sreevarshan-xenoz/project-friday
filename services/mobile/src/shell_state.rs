@@ -101,6 +101,12 @@ pub struct GoalState {
     /// the dispatch class, `dispatched`, `partial` or `uncertain`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_withheld: Option<String>,
+    /// What the goal's action did to the world, as FRIDAY observed it (K9): `dispatched` (the
+    /// call was made, nothing independent showed the effect), `verified` (an independent check
+    /// passed), `partial`, `failed` or `unknown`. Absent for an ask that acted on nothing and
+    /// in a record from before this existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<String>,
 }
 
 impl GoalState {
@@ -130,6 +136,7 @@ impl GoalState {
             cancel: None,
             released_ms: None,
             retry_withheld: None,
+            effect: None,
         }
     }
 }
@@ -557,6 +564,9 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
                 }
                 if let Some(c) = ev.payload.get("retry_withheld").and_then(|v| v.as_str()) {
                     cur.retry_withheld = Some(c.to_string());
+                }
+                if let Some(e) = ev.payload.get("effect").and_then(|v| v.as_str()) {
+                    cur.effect = Some(e.to_string());
                 }
             }
             if matches!(kind, "goal.completed" | "goal.failed" | "goal.cancelled") {
@@ -1087,6 +1097,28 @@ mod tests {
         let st: ShellState = serde_json::from_str(old).expect("older state.json parses");
         let last = st.last_goal.expect("last goal present");
         assert_eq!(last.needs_confirmation, None);
+        // K9: a goal written before `effect` existed reads as no claim.
+        assert_eq!(last.effect, None);
+        let again = serde_json::to_value(&last).unwrap();
+        assert!(again.get("effect").is_none(), "{again}");
+    }
+
+    /// K9: the goal's `effect` reaches `last_goal`, and a goal without one has none.
+    #[test]
+    fn the_effect_of_a_goal_reaches_last_goal() {
+        for (payload_effect, expect) in [(Some("dispatched"), Some("dispatched")), (None, None)] {
+            let s = apply_event(state(), &goal_event());
+            let id = s.current.as_ref().unwrap().id.clone();
+            let mut payload = serde_json::json!({ "id": id, "result": "Launch requested." });
+            if let Some(e) = payload_effect {
+                payload["effect"] = serde_json::json!(e);
+            }
+            let s = apply_event(s, &Event::new("goal.completed", "planner", payload));
+            let last = s.last_goal.expect("finished");
+            assert_eq!(last.effect.as_deref(), expect);
+            let doc = serde_json::to_value(&last).unwrap();
+            assert_eq!(doc.get("effect").and_then(|v| v.as_str()), expect);
+        }
     }
 
     #[test]

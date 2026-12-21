@@ -366,6 +366,10 @@ pub fn effect_of(result: &ToolResult, verified: &VerifiedResult) -> Option<&'sta
     if class == Some(DispatchClass::ReadOnly) {
         return None;
     }
+    // It finished, but a step failed on the way: some of it ran, some did not.
+    if class == Some(DispatchClass::Partial) {
+        return Some("partial");
+    }
     Some(if verified.independent() {
         "verified"
     } else {

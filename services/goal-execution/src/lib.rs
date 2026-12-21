@@ -462,6 +462,9 @@ mod tests {
         // A tool nobody classified that succeeded is still only dispatched.
         let unclassed = ToolResult::success("o");
         assert_eq!(effect_of(&unclassed, &v(&unclassed)), Some("dispatched"));
+        // A run that finished with a step that failed on the way is partial, not claimed.
+        let mixed = ToolResult::success("o").with_dispatch(DispatchClass::Partial);
+        assert_eq!(effect_of(&mixed, &v(&mixed)), Some("partial"));
         let bad = ToolResult::error("e").with_dispatch(DispatchClass::Dispatched);
         assert_eq!(effect_of(&bad, &v(&bad)), Some("failed"));
         // A failed result never reads verified, whatever it carries.

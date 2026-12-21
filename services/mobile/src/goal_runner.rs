@@ -876,6 +876,7 @@ impl Tool for TerminalCommandTool {
         // (`action-check`): the shell says "done" whatever happened.
         let unasked = self.gate.lock().unwrap().auto.is_some();
         let mut post = crate::autonomy::Post::Unchecked;
+        let mut proved: Option<String> = None;
         if unasked && res.success && crate::features::on("action-check") {
             let cwd = self.shell_dir().await;
             post = crate::autonomy::postcondition(&exact, cwd.as_deref(), &git_query);
@@ -890,12 +891,13 @@ impl Tool for TerminalCommandTool {
                     .lock()
                     .unwrap()
                     .finish_auto_with(res.success, Some(&proof));
+                proved = Some(proof);
             }
             crate::autonomy::Post::Unchecked => {
                 self.gate.lock().unwrap().finish_auto(res.success);
             }
         }
-        ToolResult {
+        let result = ToolResult {
             success: res.success,
             output: serde_json::to_string_pretty(&res.output).unwrap_or_default(),
             error: res.error,
@@ -905,6 +907,12 @@ impl Tool for TerminalCommandTool {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0),
             metadata: json!(res.metadata),
+        };
+        // A zero exit status is the call returning; only the look afterwards (the folder
+        // exists, the branch is there) is evidence of the effect (K9).
+        match proved {
+            Some(proof) if result.success => result.with_post_check(proof),
+            _ => result,
         }
     }
 }
@@ -1125,7 +1133,11 @@ impl Tool for FilesystemCapabilityTool {
             res.success
         };
         self.gate.lock().unwrap().finish_auto(success);
-        ToolResult {
+        // The write was read back (`action-check`): the one look that is evidence of the
+        // effect, and only when it says so (K9).
+        let post_check = (success && verb == "write_file" && output.starts_with("Done: wrote "))
+            .then_some("the file was re-read after the write");
+        let result = ToolResult {
             success,
             output: output.clone(),
             error: if !success && res.error.is_none() {
@@ -1148,6 +1160,10 @@ impl Tool for FilesystemCapabilityTool {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0),
             metadata: json!(res.metadata),
+        };
+        match post_check {
+            Some(what) => result.with_post_check(what),
+            None => result,
         }
     }
 }
@@ -1655,9 +1671,10 @@ impl Tool for BrowserCapabilityTool {
             .map(|b| b.1);
         match (self.open)(&url, browser) {
             Ok(()) => ToolResult::success({
+                // The address was handed to the browser; nothing saw the page open (K9).
                 let opened = match name {
-                    Some(n) => format!("Opened {url} in {n}."),
-                    None => format!("Opened {url} in your browser."),
+                    Some(n) => format!("Asked {n} to open {url}."),
+                    None => format!("Asked your browser to open {url}."),
                 };
                 match note {
                     Some(why) => format!("{why} {opened}"),
@@ -5634,6 +5651,9 @@ impl GoalRunner {
                         "recovery_attempts": report.recovery_attempts,
                         "last_observed_state": report.last_observed_state,
                     });
+                    if let Some(effect) = &report.effect {
+                        payload["effect"] = json!(effect);
+                    }
                     if crate::evidence_labels::enabled() {
                         payload["evidence"] = json!(crate::evidence_labels::label(
                             crate::evidence_labels::Stage::Failed,
@@ -5657,6 +5677,10 @@ impl GoalRunner {
                     // Optional: the failure was not retried because it may have acted.
                     if let Some(class) = &report.retry_withheld {
                         payload["retry_withheld"] = json!(class);
+                    }
+                    // Optional: what the action did, as observed (K9).
+                    if let Some(effect) = &report.effect {
+                        payload["effect"] = json!(effect);
                     }
                     if crate::evidence_labels::enabled() {
                         payload["evidence"] = json!(crate::evidence_labels::label(
@@ -5988,6 +6012,26 @@ fn os_language_from_env() -> Option<&'static str> {
 /// context and recalled memory the runner composed), then what FRIDAY did and
 /// found. The model answers from those; it is told not to invent beyond them
 /// for facts about the user's machine.
+/// What the answer may claim about an action, from the effect FRIDAY observed (K9): the
+/// model words the reply, so it is told what was and was not seen. `verified` and `failed`
+/// need no note (the first was seen, the second is the tool's own error).
+fn effect_note(effect: &str) -> Option<&'static str> {
+    match effect {
+        "dispatched" => Some(
+            "What was observed: the request was sent and accepted, and nothing checked the result. \
+             Say it was requested or started (for example \"Launch requested\"); never say it is \
+             open, running, verified or checked.",
+        ),
+        "partial" => Some(
+            "What was observed: some steps ran and then the task stopped. Say what ran and what did not.",
+        ),
+        "unknown" => Some(
+            "What was observed: it is not known whether this ran. Say you can't tell; never say it worked.",
+        ),
+        _ => None,
+    }
+}
+
 fn answer_prompt(
     request: &str,
     report: &ExecutiveReport,
@@ -6091,6 +6135,9 @@ fn answer_prompt_with(
                 )
             ));
         }
+    }
+    if let Some(note) = report.effect.as_deref().and_then(effect_note) {
+        p.push_str(&format!("\n{note}\n"));
     }
     if let Some(ev) = &report.evidence {
         let mut block = String::new();
@@ -6485,7 +6532,9 @@ pub fn goal_evidence_label(report: &ExecutiveReport) -> String {
                 Some(&format!("{} check failed", failed.join(", "))),
             );
         }
-        if report.evidence_trail.all_verified() {
+        // "Checked" only when an independent check passed for every channel (K9): a tool
+        // that returned is not a check.
+        if report.evidence_trail.all_independent() {
             let channels: Vec<&str> = report
                 .evidence_trail
                 .records
@@ -6499,34 +6548,16 @@ pub fn goal_evidence_label(report: &ExecutiveReport) -> String {
         }
         return label(Stage::Claimed, None);
     }
+    // The claim is the action's `effect` (K9). A call that succeeded is "dispatched": the
+    // line stays "reported done, nothing checked it" (a terminal command that exited 0, a
+    // desktop step that ran). It says "checked" only when an independent check passed, such
+    // as the file re-read after a write (`action-check`).
+    if report.effect.as_deref() == Some("verified") {
+        return label(Stage::Checked, report.effect_proof.as_deref());
+    }
     if let Some(r) = &report.result {
-        // A terminal result is not "checked": the terminal tool never reads the
-        // command's exit status (it reports success whenever the shell session
-        // survives), so the line stays "reported done, nothing checked it".
-        // The write tool re-reads the file after writing (`action-check`): a
-        // "Done: wrote" line only comes from that check passing.
-        if r.tool.as_deref() == Some("filesystem")
-            && r.success
-            && r.text.starts_with("Done: wrote ")
-        {
-            return label(Stage::Checked, Some("the file was re-read after the write"));
-        }
-        if r.tool.as_deref() == Some("desktop") && r.success {
-            if r.text.contains(": failed") {
-                return label(Stage::Failed, Some("a desktop step failed"));
-            }
-            let steps = r
-                .text
-                .split("\nSteps taken:\n")
-                .nth(1)
-                .map(|s| s.lines().filter(|l| l.starts_with("- ")).count())
-                .unwrap_or(0);
-            if steps > 0 {
-                return label(
-                    Stage::Checked,
-                    Some(&format!("{steps} desktop step(s) ran ok")),
-                );
-            }
+        if r.tool.as_deref() == Some("desktop") && r.success && r.text.contains(": failed") {
+            return label(Stage::Failed, Some("a desktop step failed"));
         }
     }
     label(Stage::Claimed, None)
@@ -6564,7 +6595,9 @@ fn completed_payload_with(
         .evidence_trail
         .records
         .iter()
-        .map(|r| json!({ "channel": r.channel, "verified": r.verified }))
+        .map(|r| {
+            json!({ "channel": r.channel, "verified": r.verified, "independent": r.independent })
+        })
         .collect();
     // A completed goal always carries a well-formed result: the executive's
     // captured output, or an explicit Empty state when it produced nothing.
@@ -6573,7 +6606,8 @@ fn completed_payload_with(
         "goal": goal,
         "id": id,
         "phases": report.phases_completed.len(),
-        "evidence_verified": report.evidence_trail.verified_count(),
+        // Counts the channels an independent check passed for, not a tool that returned (K9).
+        "evidence_verified": report.evidence_trail.independent_count(),
         "strategy": if served.is_some() { "llm" } else { "heuristic" },
         "channels": channels,
         "result": result,
@@ -6614,6 +6648,10 @@ fn completed_payload_with(
     }
     if masked > 0 {
         payload["masked"] = json!(masked);
+    }
+    // What the action did, as observed (K9); absent when nothing was acted on.
+    if let Some(effect) = &report.effect {
+        payload["effect"] = json!(effect);
     }
     if evidence_labels {
         payload["evidence"] = json!(goal_evidence_label(report));

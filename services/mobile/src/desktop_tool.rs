@@ -982,9 +982,10 @@ fn desktop_done_status(
     if !evidence {
         return None;
     }
-    Some(if steps.is_empty() {
-        label(Stage::Claimed, None)
-    } else if !failed.is_empty() {
+    // Steps that ran are "dispatched", not checked (K9): each one returned ok, and nothing
+    // looked at the screen afterwards to see the effect (the window-event observers of I7
+    // and I13 will). So only a failure says more than "reported done, nothing checked it".
+    Some(if !steps.is_empty() && !failed.is_empty() {
         let why = if last_failure.trim().is_empty() {
             format!("{} step(s) failed", failed.len())
         } else {
@@ -992,10 +993,7 @@ fn desktop_done_status(
         };
         label(Stage::Failed, Some(&why))
     } else {
-        label(
-            Stage::Checked,
-            Some(&format!("{} desktop step(s) ran ok", steps.len())),
-        )
+        label(Stage::Claimed, None)
     })
 }
 
@@ -1474,8 +1472,12 @@ impl Tool for DesktopControlTool {
     async fn execute(&self, action: &Action, ctx: &ExecutionContext) -> ToolResult {
         self.sent.lock().unwrap().clear();
         let mut result = self.run(action, ctx).await;
+        let sent = self.sent.lock().unwrap().clone();
+        if result.success && sent.is_empty() {
+            // Nothing that acts went out (a listing, a read): there is no effect to claim (K9).
+            result.tag_dispatch(DispatchClass::ReadOnly);
+        }
         if !result.success {
-            let sent = self.sent.lock().unwrap().clone();
             if sent.is_empty() {
                 result.tag_dispatch(DispatchClass::PreDispatch);
             } else {
@@ -1642,7 +1644,13 @@ impl DesktopControlTool {
                 if undoable {
                     out.push_str("\nSaying \"undo\" puts the moved window back; end your answer by saying so.");
                 }
-                return ToolResult::success(out);
+                let finished = ToolResult::success(out);
+                // A step that failed on the way: some of it ran, some did not (K9).
+                return if failed.is_empty() {
+                    finished
+                } else {
+                    finished.with_dispatch(DispatchClass::Partial)
+                };
             }
             let Some(verb) = choice.get("action").and_then(Value::as_str) else {
                 log.push_str(&format!("{n}. (no \"action\" or \"done\" in your reply)\n"));
@@ -2225,6 +2233,44 @@ mod tests {
         assert_eq!(r.dispatch(), Some(DispatchClass::PreDispatch), "{r:?}");
     }
 
+    /// K9: a run that only looked claims no effect; one that acted and finished is the plain
+    /// success (the engine tags it `dispatched`); one that finished with a failed step on the
+    /// way is `partial`.
+    #[tokio::test]
+    async fn a_run_that_only_looked_has_no_effect_and_one_with_a_failed_step_is_partial() {
+        let looked = Script::new(&[
+            r#"{"action":"windows","params":{}}"#,
+            r#"{"done":"Listed them."}"#,
+        ]);
+        let t = tool(looked, Arc::new(Stub::default()), Arc::default());
+        let r = run(&t, "list the open windows").await;
+        assert!(r.success, "{r:?}");
+        assert_eq!(r.dispatch(), Some(DispatchClass::ReadOnly), "{r:?}");
+
+        let acted = Script::new(&[
+            r#"{"action":"media","params":{"command":"pause"}}"#,
+            r#"{"done":"Paused."}"#,
+        ]);
+        let t = tool(acted, Arc::new(Stub::default()), Arc::default());
+        let r = run(&t, "pause the music").await;
+        assert!(r.success, "{r:?}");
+        assert_eq!(
+            r.dispatch(),
+            None,
+            "left to the engine, which says dispatched"
+        );
+
+        let mixed = Script::new(&[
+            r#"{"action":"focus_window","params":{"target":"gimp"}}"#,
+            r#"{"done":"GIMP isn't open, so I couldn't focus it."}"#,
+        ]);
+        let t = tool(mixed, Arc::new(Stub::default()), Arc::default());
+        let r = run(&t, "focus gimp").await;
+        assert!(r.success, "{r:?}");
+        assert!(r.output.contains(": failed"), "{}", r.output);
+        assert_eq!(r.dispatch(), Some(DispatchClass::Partial), "{r:?}");
+    }
+
     /// K7: once a step went out, a later failure is `partial`: never retried, and the
     /// steps that were sent are listed in the result and in what the person is told.
     #[tokio::test]
@@ -2268,12 +2314,14 @@ mod tests {
             "{}",
             r.output
         );
+        // K9: three steps returned ok, and nothing looked at the screen afterwards.
         assert!(
             r.output
-                .contains("Status: checked: 3 desktop step(s) ran ok"),
+                .contains("Status: reported done by the agent, nothing checked it"),
             "{}",
             r.output
         );
+        assert!(!r.output.contains("checked:"), "{}", r.output);
         let calls = stub.calls();
         assert!(
             calls.contains(&r#"hyprctl dispatch hl.dsp.window.move({ workspace = "2", follow = false, window = "address:0xaaa1" })"#.to_string()),
