@@ -177,6 +177,37 @@ start"); the target fingerprint stays with the desktop loop's stale-plan guard.
 
 Readers must ignore these fields if they do not know them.
 
+### Retry safety: `metadata.dispatch` and `retry_withheld` (K7)
+
+The Executive tries a failed goal action again (re-observing first, at most two more times)
+only when the failure proves nothing happened or the tool only reads. Every tool result
+may say which, in an optional `metadata.dispatch` string of the tool result:
+
+| `dispatch` | Meaning | Tried again |
+|---|---|---|
+| `pre_dispatch` | refused or failed before anything was sent (a hard stop, a confirmation, a model error before the first step) | yes, bounded |
+| `read_only` | the tool only reads (search, fetch, recall, list, read, diagnose) | yes, bounded |
+| `dispatched` | the call was made (a write, a command handed to the shell, an app opened, a note remembered, an agent started) | no |
+| `partial` | steps ran and the task then stopped (the desktop loop; `metadata.steps_ran` lists the verbs sent, and the answer names them) | no |
+| `uncertain` | unknown whether it acted (a timeout) | no |
+
+A failure with no `dispatch` is `uncertain`: a tool nobody classified is never retried,
+and a registry test fails when a registered tool declares no class. A timeout or an adapter
+error never proves that nothing happened. When the final dispatch check (K6) let a call
+through during an attempt, a `pre_dispatch` failure of that attempt counts as `dispatched`.
+The existing `metadata.final` still ends the retries on its own.
+
+Action adapters (`ActionResult.metadata.dispatch`) use the same strings: the terminal
+adapter says `pre_dispatch` for what it refused before writing to the shell (the blocklist,
+no shell to start), `dispatched` once the command was written, and `uncertain` for a timeout.
+
+When a failure is not retried because it may already have acted, `goal.failed` carries
+`"retry_withheld": "<class>"` (optional) and its `error` ends with `It may already have
+run; I did not retry it.` after the tool's own sentence. It does not say the action
+succeeded or that it did not run: only what was observed. Such a failure carries no
+`recoverable`. A read-only or `pre_dispatch` failure that exhausts its retries is as
+before: `"recoverable": true`. Readers must ignore these fields if they do not know them.
+
 ### `queue` (optional)
 
 Asks admitted behind the goal that is running (see `mobile-console.md`, "`planner.goal`:
