@@ -379,6 +379,38 @@ public class AskingTests
     }
 
     [Fact]
+    public void A_confirm_carries_the_cards_id_and_whether_it_was_the_apps_own_answer()
+    {
+        // A person's yes: the card's id goes with it, nothing says "act".
+        Assert.Equal(["goal", "--wait", "--confirm", "dir", "--confirm-id", "0123456789abcdef0123456789abcdef", "-"],
+            Asking.CtlArguments(AskKind.Plain, "q", "q", "dir", new AskOptions(ConfirmId: "0123456789abcdef0123456789abcdef")));
+        // The app's own "Act, then tell me" answer says so: the daemon never takes it for a hard stop.
+        Assert.Equal(["goal", "--wait", "--confirm", "dir", "--confirm-id", "abc", "--confirm-by", "act", "-"],
+            Asking.CtlArguments(AskKind.Plain, "q", "q", "dir", new AskOptions(ConfirmId: "abc", ConfirmByAct: true)));
+        // No confirmation, no id (a stray id never rides on a plain ask).
+        Assert.Equal(["goal", "--wait", "-"],
+            Asking.CtlArguments(AskKind.Plain, "q", "q", null, new AskOptions(ConfirmId: "abc", ConfirmByAct: true)));
+    }
+
+    [Fact]
+    public void The_cards_approval_id_is_read_from_needs_confirmation()
+    {
+        var output = """
+            {
+              "outcome": "failed",
+              "error": "Confirm to run: git push",
+              "needs_confirmation": { "tool": "terminal", "action": "git push", "approval_id": "0123456789abcdef0123456789abcdef" }
+            }
+            """;
+        var conf = Asking.ParseConfirmation(output);
+        Assert.NotNull(conf);
+        Assert.Equal("0123456789abcdef0123456789abcdef", conf!.ApprovalId);
+        // An older daemon sends none: the tray then has nothing to present (the daemon asks again).
+        var old = Asking.ParseConfirmation("""{"needs_confirmation":{"tool":"terminal","action":"dir"}}""");
+        Assert.Null(old!.ApprovalId);
+    }
+
+    [Fact]
     public void CtlArguments_with_confirm_action_containing_quotes_and_spaces_stays_one_argument()
     {
         const string action = "git commit -m \"fix(tray): add confirmation\"";

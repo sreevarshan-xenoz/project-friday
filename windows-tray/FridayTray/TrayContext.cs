@@ -1279,7 +1279,9 @@ internal sealed class TrayContext : ApplicationContext
         {
             Notify("FRIDAY acted on its own", outcome.Answer + "\n(Settings, Desktop control: How much FRIDAY may do)", ToolTipIcon.Info);
             saying?.Stop();
-            await RunRequestAsync(kind, question, context, request, autoConf.Action, answer, options);
+            // This is the app's own answer, not a person's: the daemon refuses it for a hard stop.
+            await RunRequestAsync(kind, question, context, request, autoConf.Action, answer,
+                options with { ConfirmId = autoConf.ApprovalId, ConfirmByAct = true });
             return;
         }
         if (outcome.Confirmation is { } nextConf)
@@ -1293,7 +1295,9 @@ internal sealed class TrayContext : ApplicationContext
                     return;
                 }
                 answer.ConfirmRun -= onConfirm;
-                _ = ExecuteConfirmedAsync(kind, question, context, request, action, answer, options);
+                // A person pressed Run (or said run): the yes carries the card's id.
+                _ = ExecuteConfirmedAsync(kind, question, context, request, action, answer,
+                    options with { ConfirmId = nextConf.ApprovalId, ConfirmByAct = false });
             };
             answer.ConfirmRun += onConfirm;
         }
