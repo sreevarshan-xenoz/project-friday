@@ -194,6 +194,12 @@ pub struct ShellState {
     /// text. Absent from the document while nothing waits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queue: Vec<QueuedAsk>,
+    /// The last few asks that ended (K11): the same record `last_goal` holds, kept for
+    /// `waiting + 1` asks and ten minutes, so each asker finds its own answer by request
+    /// id after `last_goal` has moved on. In memory only; absent from the document while
+    /// there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<GoalState>,
     /// Cognition summary — list of named slots the daemon last observed.
     pub cognition: HashMap<String, serde_json::Value>,
     /// Voice capability state: `on` | `off` | `misconfigured`.
@@ -236,6 +242,11 @@ pub struct QueuedAsk {
 
 /// The most waiting asks the document holds (the runner's own bound is at most this).
 const MAX_QUEUE: usize = 64;
+
+/// How long an ended ask stays in `recent` (the request table keeps its outcome as long).
+const KEEP_RECENT_MS: u64 = 600_000;
+/// The most answer text one `recent` entry holds (`last_goal` keeps the whole of its own).
+const MAX_RECENT_TEXT: usize = 64 * 1024;
 
 /// How many bus events the state writer lost because it fell behind the bounded
 /// bus broadcast (K1). Published only once something was lost. (Commands no longer
@@ -286,6 +297,7 @@ impl ShellState {
             last_goal: None,
             running: Vec::new(),
             queue: Vec::new(),
+            recent: Vec::new(),
             cognition: HashMap::new(),
             voice: "off".into(),
             telemetry: None,
@@ -339,6 +351,18 @@ impl ShellState {
         });
         if !self.lag.is_zero() {
             doc["lag"] = json!(self.lag);
+        }
+        // Ten minutes at most, by the document's own clock.
+        let recent: Vec<&GoalState> = self
+            .recent
+            .iter()
+            .filter(|g| {
+                g.completed_ms
+                    .is_some_and(|c| now_ms.saturating_sub(c) < KEEP_RECENT_MS)
+            })
+            .collect();
+        if !recent.is_empty() {
+            doc["recent"] = json!(recent);
         }
         if !self.queue.is_empty() {
             doc["queue"] = self
@@ -465,6 +489,13 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
                     last.released_ms = Some(ms);
                     last.cancel = Some("dispatched".to_string());
                 }
+                if let (Some(r), Some(ms)) = (
+                    state.recent.iter_mut().find(|r| Some(r.id.as_str()) == id),
+                    ev.payload.get("released_ms").and_then(|v| v.as_u64()),
+                ) {
+                    r.released_ms = Some(ms);
+                    r.cancel = Some("dispatched".to_string());
+                }
                 return state;
             }
             // One that never started (cancelled while it waited, or turned away):
@@ -477,7 +508,9 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
             }
             if let (true, Some(id)) = (never_started, id) {
                 if state.current.as_ref().is_none_or(|c| c.id != id) {
-                    state.last_goal = Some(never_started_goal(ev, id, kind));
+                    let gone = never_started_goal(ev, id, kind);
+                    note_recent(&mut state, &gone);
+                    state.last_goal = Some(gone);
                     return state;
                 }
                 // It was `current` only as accepted: it never started.
@@ -496,6 +529,7 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
                     ..state.clone()
                 };
                 solo = apply_event(solo, ev);
+                state.recent = std::mem::take(&mut solo.recent);
                 if let Some(g) = solo.current.take() {
                     goal = g;
                     state.running.insert(i, goal);
@@ -574,6 +608,11 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
                     cur.effect = Some(e.to_string());
                 }
             }
+            // Whatever its end (a paused or recoverable one stays `current`), it ended:
+            // its asker can still find it by id when `last_goal` moves on (K11).
+            if let Some(done) = state.current.clone().filter(|c| !c.active) {
+                note_recent(&mut state, &done);
+            }
             if matches!(kind, "goal.completed" | "goal.failed" | "goal.cancelled") {
                 state.last_goal = state.current.take();
             }
@@ -596,6 +635,35 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
         _ => {}
     }
     state
+}
+
+/// Keep an ended ask for its asker (K11): the last `waiting + 1`, ten minutes, each with
+/// at most 64 KiB of answer text. The same ask ending twice replaces its own entry.
+fn note_recent(state: &mut ShellState, done: &GoalState) {
+    fn capped(text: &mut Option<String>) {
+        if let Some(t) = text.as_mut().filter(|t| t.len() > MAX_RECENT_TEXT) {
+            let mut end = MAX_RECENT_TEXT;
+            while !t.is_char_boundary(end) {
+                end -= 1;
+            }
+            t.truncate(end);
+        }
+    }
+    let mut kept = done.clone();
+    kept.partial = None;
+    capped(&mut kept.result);
+    capped(&mut kept.error);
+    state.recent.retain(|r| r.id != kept.id);
+    state.recent.push(kept);
+    let now = now_ms();
+    state.recent.retain(|r| {
+        r.completed_ms
+            .is_some_and(|c| now.saturating_sub(c) < KEEP_RECENT_MS)
+    });
+    let keep = crate::request_table::waiting_from_env() + 1;
+    while state.recent.len() > keep {
+        state.recent.remove(0);
+    }
 }
 
 /// The record of an ask that ended without ever starting.
@@ -658,6 +726,7 @@ pub fn rebuild_from_table(state: &mut ShellState, table: &crate::request_table::
                 gone.completed_ms = Some(r.finished_ms);
                 gone.phase = r.outcome.clone();
                 gone.outcome = Some(r.outcome.clone());
+                note_recent(state, &gone);
                 state.last_goal = Some(gone);
             } else if table.current.is_none() {
                 // The table has not heard of it (a goal from the bus, or one it no
@@ -1945,6 +2014,244 @@ mod tests {
         let mut st = apply_event(state(), &started("r7", "x"));
         rebuild_from_table(&mut st, &RequestTable::new(4).snapshot());
         assert_eq!(st.current.unwrap().phase, "unknown");
+    }
+
+    fn ends(kind: &str, id: &str, goal: &str, text: &str) -> Event {
+        Event::new(
+            kind,
+            "planner",
+            serde_json::json!({ "id": id, "goal": goal, "result": { "text": text } }),
+        )
+    }
+
+    /// Five asks (some with the same words) admitted at once, run one after another:
+    /// `last_goal` holds only the newest, but each ask finds its own answer by id.
+    fn five_asks_done() -> ShellState {
+        let mut st = state();
+        for n in 1..=5 {
+            let admission = if n == 1 { "running" } else { "queued" };
+            // Two asks share the same words.
+            let goal = if n % 2 == 0 {
+                "same words".to_string()
+            } else {
+                format!("ask {n}")
+            };
+            st = apply_event(st, &plan(&format!("r{n}"), admission, &goal));
+        }
+        for n in 1..=5 {
+            let goal = if n % 2 == 0 {
+                "same words".to_string()
+            } else {
+                format!("ask {n}")
+            };
+            st = apply_event(st, &started(&format!("r{n}"), &goal));
+            st = apply_event(
+                st,
+                &ends(
+                    "goal.completed",
+                    &format!("r{n}"),
+                    &goal,
+                    &format!("answer {n}"),
+                ),
+            );
+        }
+        st
+    }
+
+    /// K11: the answer text of a queued ask survives `last_goal` moving on, and equal
+    /// words never mix up two asks.
+    #[test]
+    fn each_of_five_asks_finds_its_own_answer_by_id_after_last_goal_moved_on() {
+        let st = five_asks_done();
+        assert_eq!(st.last_goal.as_ref().unwrap().id, "r5");
+        let doc = st.to_json(now_ms(), "t".into());
+        let recent = doc["recent"].as_array().expect("recent is rendered");
+        assert_eq!(recent.len(), 5);
+        for n in 1..=5 {
+            let got = recent
+                .iter()
+                .find(|g| g["id"] == format!("r{n}"))
+                .unwrap_or_else(|| panic!("r{n} is missing"));
+            assert_eq!(got["result"], format!("answer {n}"));
+            assert_eq!(got["outcome"], "completed");
+            assert!(got["completed_ms"].is_u64());
+        }
+        // r2 and r4 asked the same words: each has its own.
+        assert_eq!(recent[1]["goal"], recent[3]["goal"]);
+        assert_ne!(recent[1]["result"], recent[3]["result"]);
+    }
+
+    /// K11: the last `waiting + 1` (5 by default) and no more; the oldest goes first.
+    #[test]
+    fn recent_keeps_the_last_five() {
+        let mut st = five_asks_done();
+        st = apply_event(st, &plan("r6", "running", "sixth"));
+        st = apply_event(st, &started("r6", "sixth"));
+        st = apply_event(st, &ends("goal.completed", "r6", "sixth", "answer 6"));
+        let ids: Vec<_> = st.recent.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["r2", "r3", "r4", "r5", "r6"]);
+    }
+
+    /// K11: ten minutes, on the document's own clock; `recent` is absent once empty.
+    #[test]
+    fn recent_expires_after_ten_minutes() {
+        let mut st = five_asks_done();
+        for (n, g) in st.recent.iter_mut().enumerate() {
+            g.completed_ms = Some(1_000 * (n as u64 + 1));
+        }
+        let count = |now: u64| {
+            st.to_json(now, "t".into())["recent"]
+                .as_array()
+                .map_or(0, |r| r.len())
+        };
+        assert_eq!(count(1_000 + 599_999), 5);
+        // The oldest is out at ten minutes, the rest follow as theirs pass.
+        assert_eq!(count(1_000 + 600_000), 4);
+        assert_eq!(count(3_000 + 600_000), 2);
+        assert_eq!(count(5_000 + 600_000), 0);
+        assert!(st
+            .to_json(5_000 + 600_000, "t".into())
+            .get("recent")
+            .is_none());
+    }
+
+    /// K11: a cancelled queued ask, a failed one and a paused one are each retrievable
+    /// with how they ended; a paused ask stays `current` as it did.
+    #[test]
+    fn every_way_an_ask_ends_is_kept_by_id() {
+        let mut st = apply_event(state(), &plan("r1", "running", "one"));
+        st = apply_event(st, &plan("r2", "queued", "two"));
+        st = apply_event(st, &plan("r3", "queued", "three"));
+        st = apply_event(st, &started("r1", "one"));
+        st = apply_event(
+            st,
+            &Event::new(
+                "goal.cancelled",
+                "planner",
+                serde_json::json!({ "id": "r2", "goal": "two", "reason": "cancelled_by_human",
+                    "started": false }),
+            ),
+        );
+        st = apply_event(
+            st,
+            &Event::new(
+                "goal.failed",
+                "planner",
+                serde_json::json!({ "id": "r1", "goal": "one", "error": "no model reachable",
+                    "effect": "failed" }),
+            ),
+        );
+        let by = |st: &ShellState, id: &str| st.recent.iter().find(|g| g.id == id).cloned();
+        let two = by(&st, "r2").expect("the cancelled ask is kept");
+        assert_eq!(two.outcome.as_deref(), Some("cancelled"));
+        let one = by(&st, "r1").expect("the failed ask is kept");
+        assert_eq!(one.outcome.as_deref(), Some("failed"));
+        assert_eq!(one.error.as_deref(), Some("no model reachable"));
+        assert_eq!(one.effect.as_deref(), Some("failed"));
+        assert!(by(&st, "r3").is_none(), "a waiting ask has not ended");
+        st = apply_event(st, &started("r3", "three"));
+        st = apply_event(
+            st,
+            &Event::new(
+                "goal.paused",
+                "planner",
+                serde_json::json!({ "id": "r3", "goal": "three" }),
+            ),
+        );
+        assert_eq!(by(&st, "r3").unwrap().outcome.as_deref(), Some("paused"));
+        assert_eq!(st.current.as_ref().unwrap().id, "r3");
+    }
+
+    /// K11: the same ask ending twice (the late word of a cancel) keeps one entry, and the
+    /// late release lands in it too.
+    #[test]
+    fn the_late_release_reaches_the_kept_entry() {
+        let mut st = apply_event(state(), &plan("r1", "running", "first"));
+        st = apply_event(st, &started("r1", "first"));
+        st = apply_event(
+            st,
+            &Event::new(
+                "goal.cancelled",
+                "planner",
+                serde_json::json!({ "id": "r1", "goal": "first", "cancel": "terminating" }),
+            ),
+        );
+        st = apply_event(st, &started("r2", "second"));
+        st = apply_event(
+            st,
+            &Event::new(
+                "goal.cancelled",
+                "planner",
+                serde_json::json!({ "id": "r1", "late": true, "cancel": "dispatched",
+                    "released_ms": 77 }),
+            ),
+        );
+        assert_eq!(st.recent.iter().filter(|g| g.id == "r1").count(), 1);
+        let r1 = st.recent.iter().find(|g| g.id == "r1").unwrap();
+        assert_eq!(
+            (r1.released_ms, r1.cancel.as_deref()),
+            (Some(77), Some("dispatched"))
+        );
+    }
+
+    /// K11: an answer longer than 64 KiB is cut in `recent` (on a character boundary);
+    /// `last_goal` keeps all of its own.
+    #[test]
+    fn a_long_answer_is_cut_in_recent_and_whole_in_last_goal() {
+        let long = "é".repeat(MAX_RECENT_TEXT); // two bytes each
+        let mut st = apply_event(state(), &plan("r1", "running", "first"));
+        st = apply_event(st, &started("r1", "first"));
+        st = apply_event(st, &ends("goal.completed", "r1", "first", &long));
+        let kept = st.recent[0].result.as_ref().unwrap();
+        assert!(kept.len() <= MAX_RECENT_TEXT && kept.len() > MAX_RECENT_TEXT - 4);
+        assert_eq!(
+            st.last_goal
+                .as_ref()
+                .unwrap()
+                .result
+                .as_ref()
+                .unwrap()
+                .len(),
+            long.len()
+        );
+    }
+
+    /// K11: after a lag the writer closes a goal from the table's word; it is kept by id
+    /// (its text is lost with the event).
+    #[test]
+    fn a_goal_closed_from_the_table_is_kept_by_id() {
+        let mut st = apply_event(state(), &plan("r1", "running", "first"));
+        st = apply_event(st, &started("r1", "first"));
+        let table = crate::request_table::Snapshot {
+            current: None,
+            queue: vec![],
+            recent: vec![crate::request_table::FinishedRequest {
+                id: "r1".into(),
+                outcome: "completed".into(),
+                finished_ms: now_ms(),
+            }],
+        };
+        rebuild_from_table(&mut st, &table);
+        assert_eq!(st.recent.len(), 1);
+        assert_eq!(st.recent[0].id, "r1");
+        assert_eq!(st.recent[0].outcome.as_deref(), Some("completed"));
+        assert_eq!(st.recent[0].result, None);
+    }
+
+    /// An older reader without `recent` still parses the document, and one with it reads
+    /// it back.
+    #[test]
+    fn recent_is_an_optional_field() {
+        let st = five_asks_done();
+        let doc = st.to_json(now_ms(), "t".into());
+        let round: ShellState = serde_json::from_value(doc.clone()).unwrap();
+        assert_eq!(round.recent.len(), 5);
+        let mut old = doc;
+        old.as_object_mut().unwrap().remove("recent");
+        assert!(serde_json::from_value::<ShellState>(old)
+            .unwrap()
+            .recent
+            .is_empty());
     }
 }
 

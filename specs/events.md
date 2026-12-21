@@ -279,6 +279,39 @@ a request id before acceptance"), oldest first:
 
 Readers must ignore it, and any field in it, if they do not know it.
 
+### `recent` (optional, K11)
+
+The asks that ended most recently, so each asker finds its own answer by request id after
+`last_goal` has moved on to a newer one:
+
+```json
+"recent": [ { "id": "goal-3f9c...", "goal": "...", "outcome": "completed",
+              "completed_ms": 1797851433758, "result": "the answer text",
+              "effect": "verified", "cancel": "prevented" } ]
+```
+
+- Each entry is the record `last_goal` has for that ask (same fields: `outcome`, `result`,
+  `error`, `effect`, `cancel`, `needs_confirmation`, `served_by`, ...), oldest first,
+  including the ask that is also `last_goal`. A cancelled waiting ask is here too.
+- The last `waiting + 1` asks (5 by default; `FRIDAY_GOAL_QUEUE` sets the waiting places),
+  for at most ten minutes each (counted from `completed_ms`, by the document's own clock),
+  with at most 64 KiB of `result` or `error` text each (`last_goal` keeps its own whole).
+  Absent while there are none.
+- In memory only: a restart empties it. An id that is not in `current`, `queue`,
+  `last_goal` or `recent` is one FRIDAY has no record of (never admitted, pushed out, older
+  than ten minutes, or from before a restart): whether it finished is not known, and it is
+  never sent again. A reader must not conclude that right after sending an ask: the
+  document is written a moment after the ask is admitted. `friday-ctl` takes an id's
+  absence as unknown at once only when `token` has changed (the daemon restarted), and
+  otherwise after ten seconds.
+- A goal closed after a lag, from the request table's outcome, is here with that outcome
+  and no answer text.
+- It sits in the 0600 `state.json` and nowhere else: nothing of it is put on the bus,
+  `telemetry` or any broadcast. Private-mode answers are kept as `last_goal` keeps them
+  (local, never sent).
+
+Readers must ignore it, and any field in it, if they do not know it.
+
 ### `private` mode flag
 
 The root of `state.json` carries a boolean `private` field (`true` | `false`) indicating
