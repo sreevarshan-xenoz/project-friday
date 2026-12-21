@@ -777,6 +777,28 @@ The 16 responsiveness scenarios (§19.1 + §19.2) inside those totals: Safe-Core
 accessibility scenarios run in the Windows test VM (`fixture-windows.ps1`), still
 mandatory.
 
+**Status (T2, Linux half, branch `test/t2-responsive`):** `tests/e2e/responsive.sh` runs the 16
+on the real daemon and `friday-ctl` (private HOME, fake model, a dead proxy so a held provider
+cannot fall back to a hosted tier, no audio) and prints "Linux N/16 pass (F fail, S skipped, U
+unsupported)"; its recorder writes `scenario<TAB>result<TAB>ms<TAB>detail` lines to
+`$FRIDAY_RESPONSIVE_OUT` and the table to the job summary; skipped fails the run (a local run may
+set `FRIDAY_RESPONSIVE_ALLOW_SKIP=1`, never in CI). It is a gating step of the Linux job in
+`ci.yml`. How each is exercised: 1 cancel at the investigation, a desktop step and the answer (the
+panic switch is the CLI's and is never run; panic's part for the goal in flight is this cancel);
+2 and 13 the real `friday-ctl say` with an installed voice (`FRIDAY_VOICE_DIR`; CI uses the one the
+tiny-voca step installs) and a player that plays nothing; 3 `friday ask` for the time and date
+(0 model calls); 4, 5 the request table; 6 and 8 a stand-in `playerctl` that records any action
+(with a control run that proves it would see one); 7 a hung `hyprctl`; 10 a stand-in opencode
+(ACP) streaming steps; 11 the K1/K2 cargo tests, run by name; 12 a 50,000-episode journal; 15
+one busy loop per core for at most 10 s (CI, or `FRIDAY_RESPONSIVE_CPU=1`); 16 the provider
+refusing connections. Two readings to know: `say --stop` waits up to 1 s for the speaker to end
+before it sends TERM (measured 0.7 to 1.05 s while a sentence is being made), so speech has a 2 s
+bound; and a `pause` is acknowledged at once but the goal reaches `paused` only when the held
+model call returns (the daemon's 15 s cap), with no action run in between (cancel interrupts the
+call at once). **Open finding:** scenario 12 fails: with 50,000 episodes in the journal every
+goal's end stalls the daemon's command intake for about 1.3 s (debug build; about 0.7 s at
+10,000), for `system-info` and for a control-lane cancel alike.
+
 ### 19.5 Regression gates promoted to `cargo test` (F22)
 
 Ingress, writer and transport survive lag · no admitted ask lost · approve never delays
