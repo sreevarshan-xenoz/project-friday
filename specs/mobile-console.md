@@ -177,7 +177,7 @@ card (`--confirm-id`), however long the card sat, so a card shown for 20 minutes
 be answered. The yes is for the tool the card was issued for: the same words asked of
 another tool are another question. The epoch moves
 when panic, private mode or the autonomy level changes (the daemon sees it when a card is
-issued and when a yes arrives; K10 will move it at the transition itself). The target must
+issued and when a yes arrives, and, since K10, at the first boundary that reads the private marker: the final dispatch check and the control lane's cancel). The target must
 still match right before the step acts (the desktop and the terminal check it; a mismatch
 withdraws the card and asks again with a new one).
 

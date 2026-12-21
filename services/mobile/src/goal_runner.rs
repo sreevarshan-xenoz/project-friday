@@ -243,8 +243,10 @@ impl ConfirmationGate {
         };
         crate::approvals::Posture {
             panic: !state_dir.as_os_str().is_empty() && state_dir.join("panic").exists(),
-            private: self.is_private()
-                || crate::pet_life::is_private_in(&state_dir, &crate::features::config_dir()),
+            // The same source the final dispatch check and the control lane's cancel feed
+            // `observe_private` (the startup flag, `FRIDAY_PRIVATE`, the marker live), so
+            // the epoch never flaps between two readings of private mode (K10).
+            private: self.is_private(),
             level,
         }
     }
@@ -565,9 +567,7 @@ impl ConfirmationGate {
     }
 
     pub(crate) fn is_private(&self) -> bool {
-        self.private_mode
-            || std::env::var("FRIDAY_PRIVATE")
-                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        self.private_mode || crate::find_launch::private_live()
     }
 
     pub(crate) fn check_or_record(
@@ -637,9 +637,7 @@ impl ConfirmationGate {
             }
             return Ok(None);
         }
-        let private = self.private_mode
-            || std::env::var("FRIDAY_PRIVATE")
-                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let private = self.private_mode || crate::find_launch::private_live();
         let level = self.level.unwrap_or_else(crate::autonomy::level);
         let reason = match dir {
             _ if private => "private mode always asks".to_string(),
@@ -2010,8 +2008,7 @@ impl Tool for MemoryRememberTool {
         let request = friday_goal_execution::planning::goal_segment(&action.instruction);
         // Private mode leaves nothing on disk.
         let private = self.private.load(std::sync::atomic::Ordering::SeqCst)
-            || std::env::var("FRIDAY_PRIVATE")
-                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            || crate::find_launch::private_live();
         let rpath = self
             .refusals
             .lock()
@@ -3528,10 +3525,7 @@ pub(crate) const WEB_FETCH_GATEWAY: &str = "web-fetch-gateway";
 /// The environment is read too: private mode can be turned on after the
 /// runner was built.
 fn gateway_allowed(switch_on: bool, private_mode: bool) -> bool {
-    switch_on
-        && !private_mode
-        && !std::env::var("FRIDAY_PRIVATE")
-            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    switch_on && !private_mode && !crate::find_launch::private_live()
 }
 
 /// Why a step that sends something out must not run right now: `friday panic`
@@ -3550,9 +3544,27 @@ pub(crate) fn outbound_refusal_in(
             "FRIDAY is stopped by the panic switch, so it didn't {what}; nothing leaves this computer."
         ));
     }
-    (runner_private || crate::pet_life::is_private_in(state_dir, config_dir)).then(|| {
-        format!("Private mode is on, so FRIDAY didn't {what}; nothing leaves this computer.")
+    if runner_private
+        || private_from_start()
+        || crate::find_launch::state_file_says_private(&state_dir.join("state.json"))
+    {
+        return Some(format!(
+            "Private mode is on, so FRIDAY didn't {what}; nothing leaves this computer."
+        ));
+    }
+    // Only the marker says so: `friday private on` wrote it and is still setting up (K10).
+    // (`state.json` is the daemon's own flag, set when it started private.)
+    crate::pet_life::is_private_in(state_dir, config_dir).then(|| {
+        format!(
+            "Private mode is turning on, so FRIDAY didn't {what}; nothing new leaves this computer."
+        )
     })
+}
+
+/// Whether this daemon was started in private mode (`FRIDAY_PRIVATE` in its environment),
+/// as opposed to seeing the marker appear while it runs.
+fn private_from_start() -> bool {
+    std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
 fn outbound_refusal(what: &str, runner_private: bool) -> Option<String> {
@@ -3800,6 +3812,10 @@ pub struct ControlHandle {
     wake: Arc<tokio::sync::Notify>,
     hold: Arc<crate::hold::Hold>,
     bus: EventBus,
+    /// The issued approvals: the control lane tells them about private mode (K10).
+    issued: crate::approvals::Approvals,
+    /// Whether the runner was told to run in private mode from the start.
+    private_from_start: bool,
 }
 
 impl std::fmt::Debug for ControlHandle {
@@ -3814,6 +3830,11 @@ impl ControlHandle {
     /// waiting, so it never starts), `finished` (it had already ended, with `outcome`)
     /// or `unknown`. Cancel is not undo: nothing here says an effect was reversed.
     pub async fn cancel(&self, id: &str, generation: Option<u64>) -> serde_json::Value {
+        // `friday private on` writes its marker and then cancels: the cancel is the first
+        // boundary the daemon sees after the transition, so the approval epoch moves here
+        // (one `stat`; before any yes given earlier can be used).
+        self.issued
+            .observe_private(self.private_from_start || crate::find_launch::private_live());
         // One critical section: a request is either still waiting (it goes and never
         // starts) or running (it is told to stop); it cannot start between the look and
         // the flag.
@@ -4765,6 +4786,8 @@ impl GoalRunner {
                 wake: self.wake.clone(),
                 hold: self.hold.clone(),
                 bus: self.bus.clone(),
+                issued: self.confirmation_gate.lock().unwrap().issued.clone(),
+                private_from_start: self.private_mode,
             },
         }
     }
@@ -5041,8 +5064,7 @@ impl GoalRunner {
             && !opts.web
             && !(opts.scheduled && crate::standing::consent_active("web-search"))
             && crate::features::on("live-web")
-            && !std::env::var("FRIDAY_PRIVATE")
-                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            && !crate::find_launch::private_live()
             && crate::web_search::wants_live(friday_goal_execution::planning::goal_segment(&goal));
         let web = !local_music
             && (opts.web
@@ -5225,9 +5247,7 @@ impl GoalRunner {
                         ));
                     }
                     if let Some(pdir) = project_dir.as_ref() {
-                        let private_now = self.private_mode
-                            || std::env::var("FRIDAY_PRIVATE")
-                                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+                        let private_now = self.private_mode || crate::find_launch::private_live();
                         lines.extend(project_context_lines(
                             dir,
                             &ws_dir,
@@ -6566,8 +6586,7 @@ fn may_use_public_tiers(
     masked: usize,
     private_mode: bool,
 ) -> bool {
-    let env_private =
-        std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let env_private = crate::find_launch::private_live();
     may_use_public_tiers_in(opts, goal, composed, masked, private_mode || env_private)
 }
 
@@ -6664,9 +6683,7 @@ fn may_hedge_ask(
     web: bool,
     page_asked: bool,
 ) -> bool {
-    if private_mode
-        || std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-    {
+    if private_mode || crate::find_launch::private_live() {
         return false;
     }
     if !opts.typed

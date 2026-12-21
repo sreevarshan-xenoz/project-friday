@@ -804,6 +804,86 @@ pub fn private_now(runner_private: bool, state_file: Option<&Path>, config: &Pat
         || state_file.is_some_and(state_file_says_private)
 }
 
+/// Private mode as a boundary must see it while the daemon runs (K10): `FRIDAY_PRIVATE`
+/// or `friday.env` in `config`, read now, not as it was at start. `friday private on`
+/// writes that marker first and only then sets up, so a request, a web tool or a
+/// screen observation that starts after it sees private mode while the daemon is
+/// still the one that started without it. Fails closed, as [`private_now`] does.
+///
+/// Cost: open, one `fstat` and close of `friday.env` per call; the file is read again only when its
+/// stamp (modified time, size, inode) changed since the last call. No timer, no watch,
+/// no read per token: the callers ask once per request, at the boundary.
+pub fn private_live_in(config: &Path) -> bool {
+    std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        || env_file_private_cached(&config.join("friday.env"))
+}
+
+/// [`private_live_in`] for FRIDAY's own config folder.
+pub fn private_live() -> bool {
+    private_live_in(&crate::features::config_dir())
+}
+
+/// What a file looked like when it was last read: if none of it changed, nor did its text
+/// (the CLI writes `friday.env` by renaming a new file over it, which changes the inode).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl Stamp {
+    fn of(m: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            modified: m.modified().ok(),
+            len: m.len(),
+            #[cfg(unix)]
+            inode: m.ino(),
+        }
+    }
+}
+
+type SeenEnv = Option<(PathBuf, Stamp, bool)>;
+
+fn env_file_private_cached(env_file: &Path) -> bool {
+    use std::io::Read;
+    static SEEN: std::sync::Mutex<SeenEnv> = std::sync::Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    // One open: the stamp and the text both come from the same file, so a file replaced
+    // between a look and a read can never leave one file's stamp on another's text.
+    let mut file = match std::fs::File::open(env_file) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            *seen = None;
+            return false;
+        }
+        // Present but cannot be opened: private, and nothing is remembered.
+        Err(_) => return true,
+    };
+    let Ok(meta) = file.metadata() else {
+        return true;
+    };
+    let stamp = Stamp::of(&meta);
+    if let Some((path, at, private)) = seen.as_ref() {
+        if path == env_file && *at == stamp {
+            return *private;
+        }
+    }
+    let mut text = String::new();
+    match file.read_to_string(&mut text) {
+        Ok(_) => {
+            let private = text.lines().any(env_line_says_private);
+            *seen = Some((env_file.to_path_buf(), stamp, private));
+            private
+        }
+        // Unreadable (a folder, a bad mode): private, and not remembered.
+        Err(_) => true,
+    }
+}
+
 /// The daemon's state file: the one `FRIDAY_STATE_FILE` names, else
 /// `state.json` in the state folder; `None` when neither is known (the
 /// caller uses the default path, never a file in the working directory).
@@ -841,7 +921,7 @@ fn env_file_says_private(env_file: &Path) -> bool {
     }
 }
 
-fn state_file_says_private(state_file: &Path) -> bool {
+pub(crate) fn state_file_says_private(state_file: &Path) -> bool {
     match std::fs::read_to_string(state_file) {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
             Ok(v) => match v.get("private") {
@@ -2150,6 +2230,48 @@ mod tests {
             !private_now(false, None, &config),
             "no file named: not read"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// K10: the marker `friday private on` writes is seen live, by a daemon that started
+    /// without it; the file is read again only when it changed; unreadable counts as on.
+    #[test]
+    fn private_live_sees_the_marker_appear_change_and_go_and_fails_closed() {
+        let dir = temp("privatelive");
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = dir.join("friday.env");
+        assert!(!private_live_in(&dir), "no file: not private");
+        // Written after the first look, as `friday private on` does (a new file renamed over).
+        let write = |text: &str| {
+            let tmp = dir.join("friday.env.tmp");
+            std::fs::write(&tmp, text).unwrap();
+            std::fs::rename(&tmp, &env).unwrap();
+        };
+        write("A=1\nFRIDAY_PRIVATE=1\n");
+        assert!(private_live_in(&dir));
+        assert!(private_live_in(&dir), "unchanged: answered from the stamp");
+        // The same size, a different word: a new file, so it is read again.
+        write("A=1\nFRIDAY_PRIVATE=0\n");
+        assert!(!private_live_in(&dir));
+        write("FRIDAY_PRIVATE=\"true\" # on\n");
+        assert!(private_live_in(&dir));
+        std::fs::remove_file(&env).unwrap();
+        assert!(!private_live_in(&dir), "a failed setup took it away");
+        // Present but unreadable (a folder where the file should be): private.
+        std::fs::create_dir(&env).unwrap();
+        assert!(private_live_in(&dir));
+        std::fs::remove_dir(&env).unwrap();
+        assert!(!private_live_in(&dir));
+        // Gone and back with the same words: not answered from a stamp of the old file.
+        write("FRIDAY_PRIVATE=1\n");
+        assert!(private_live_in(&dir));
+        std::fs::remove_file(&env).unwrap();
+        assert!(
+            !private_live_in(&dir),
+            "the cache forgot the file that went"
+        );
+        write("FRIDAY_PRIVATE=1\n");
+        assert!(private_live_in(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

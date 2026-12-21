@@ -10860,6 +10860,60 @@ friday_local_ai() {
   esac
 }
 
+# friday private on, the part that can fail: Ollama and the model. Nothing else is
+# changed here. A failure leaves the marker in place (see friday_private on).
+friday_private_setup() {
+  local model="$1"
+  sudo pacman -S --needed --noconfirm ollama \
+    || { echo "Private mode setup failed: installing Ollama failed (sudo pacman -S ollama)." >&2; return 1; }
+  sudo systemctl enable --now ollama \
+    || { echo "Private mode setup failed: starting Ollama failed (sudo systemctl enable --now ollama)." >&2; return 1; }
+  local i=0
+  while [ "$i" -lt 20 ]; do
+    if curl -s -f -o /dev/null "http://127.0.0.1:11434/" 2>/dev/null; then
+      break
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
+  if ! curl -s -f -o /dev/null "http://127.0.0.1:11434/" 2>/dev/null; then
+    echo "Private mode setup failed: timed out waiting for Ollama at http://127.0.0.1:11434" >&2
+    return 1
+  fi
+  local pulled=0
+  ollama pull "$model" || pulled=1
+  # The download went out whether or not it finished: it stays logged.
+  friday_egress_note ollama registry.ollama.ai - "setup command"
+  [ "$pulled" = 0 ] \
+    || { echo "Private mode setup failed: downloading $model failed (check the network, then: ollama pull $model)." >&2; return 1; }
+}
+
+# Whether friday.env says private mode is on, as the daemon reads it (friday_env_line_private:
+# quotes, export, comments, any case of true) and failing closed: a file that exists but
+# cannot be read counts as on.
+friday_env_file_private() { # <file>
+  local f="$1" line
+  [ -e "$f" ] || return 1
+  [ -r "$f" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    ! friday_env_line_private "$line" || return 0
+  done <"$f" || return 0
+  return 1
+}
+
+# Takes every line that turns private mode on out of friday.env, however it was written
+# (`friday private off`; the same atomic write, mode 0600).
+friday_private_marker_off() {
+  local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env" line
+  [ -f "$env_file" ] || return 0
+  (
+    umask 077
+    while IFS= read -r line || [ -n "$line" ]; do
+      friday_env_line_private "$line" || printf '%s\n' "$line"
+    done <"$env_file" >"$env_file.tmp" && chmod 600 "$env_file.tmp" && mv -f "$env_file.tmp" "$env_file"
+  )
+}
+
 friday_private() {
   local sub="${1:-status}"
   case "$sub" in
@@ -10886,29 +10940,21 @@ friday_private() {
           *) vision=0 ;;
         esac
       fi
-      # The ask in flight goes first, by its id on the control lane (nothing running is fine).
-      timeout 3 friday-ctl cancel >/dev/null 2>&1 || true
-      # Each step must work, or private mode stays as it was (never half on).
-      sudo pacman -S --needed --noconfirm ollama \
-        || { echo "Private mode is NOT on: installing Ollama failed (sudo pacman -S ollama)." >&2; return 1; }
-      sudo systemctl enable --now ollama \
-        || { echo "Private mode is NOT on: starting Ollama failed (sudo systemctl enable --now ollama)." >&2; return 1; }
-      local i=0
-      while [ "$i" -lt 20 ]; do
-        if curl -s -f -o /dev/null "http://127.0.0.1:11434/" 2>/dev/null; then
-          break
-        fi
-        sleep 1
-        i=$((i + 1))
-      done
-      if ! curl -s -f -o /dev/null "http://127.0.0.1:11434/" 2>/dev/null; then
-        echo "Private mode is NOT on: timed out waiting for Ollama at http://127.0.0.1:11434" >&2
-        return 1
-      fi
-      ollama pull "$model" \
-        || { echo "Private mode is NOT on: downloading $model failed (check the network, then: ollama pull $model)." >&2; return 1; }
-      friday_egress_note ollama registry.ollama.ai - "setup command"
+      # The marker first (K10), the same atomic write as before: the daemon reads it live,
+      # so from here on it refuses new cloud, web and screen egress, through the cancel,
+      # the setup (minutes) and the restart. What was already sent cannot be taken back.
       local env_file="${XDG_CONFIG_HOME:-$HOME/.config}/friday/friday.env"
+      friday_env_set FRIDAY_PRIVATE 1 \
+        || { echo "Private mode is NOT on: could not write $env_file." >&2; return 1; }
+      echo "Private mode is turning on: nothing new leaves this computer from now on."
+      # The ask in flight goes next, by its id on the control lane (nothing running is fine).
+      timeout 3 friday-ctl cancel >/dev/null 2>&1 || true
+      # If a step fails the marker STAYS (never half on, never quietly back to the cloud):
+      # cloud asks stay blocked until the person lifts it with `friday private off`.
+      friday_private_setup "$model" || {
+        echo "Cloud asks stay blocked until you run: friday private off" >&2
+        return 1
+      }
       mkdir -p "$(dirname "$env_file")"
       (
         umask 077
@@ -10940,6 +10986,8 @@ friday_private() {
           chmod 0600 "$env_file.tmp"
           mv -f "$env_file.tmp" "$env_file"
         )
+        # `export FRIDAY_PRIVATE="1"` and the other ways to write it go too.
+        friday_private_marker_off
       fi
       systemctl --user restart friday-linux-daemon 2>/dev/null || true
       echo "Private mode is off."
@@ -10950,7 +10998,7 @@ friday_private() {
       local is_on=false
       local model=""
       if [ -f "$env_file" ]; then
-        if grep -qE '^FRIDAY_PRIVATE=(1|true)' "$env_file" 2>/dev/null; then
+        if friday_env_file_private "$env_file"; then
           is_on=true
         fi
         model=$(sed -n 's/^LLAMACPP_MODEL=//p' "$env_file" 2>/dev/null | tail -n1)

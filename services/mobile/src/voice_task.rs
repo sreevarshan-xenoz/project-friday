@@ -316,23 +316,11 @@ pub fn may_speak(g: &Gate, line: Line) -> bool {
 /// Whether private mode is on: the environment, the daemon's state, or the
 /// settings file.
 pub fn private_on(state_dir: &Path) -> bool {
-    let on = |v: &str| v == "1" || v.eq_ignore_ascii_case("true");
-    if std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| on(&v)) {
-        return true;
-    }
-    let state = std::fs::read(state_dir.join("state.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-    if state.is_some_and(|s| s["private"] == true) {
-        return true;
-    }
-    std::fs::read_to_string(crate::features::config_dir().join("friday.env"))
-        .unwrap_or_default()
-        .lines()
-        .any(|l| {
-            l.strip_prefix("FRIDAY_PRIVATE=")
-                .is_some_and(|v| on(v.trim()))
-        })
+    crate::find_launch::private_now(
+        false,
+        Some(&state_dir.join("state.json")),
+        &crate::features::config_dir(),
+    )
 }
 
 impl Gate {

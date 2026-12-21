@@ -2851,9 +2851,7 @@ impl AgentsTool {
                 );
             }
         }
-        let private = std::env::var("FRIDAY_PRIVATE")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
+        let private = crate::find_launch::private_live();
         let tool = Self {
             model,
             dir,
@@ -3237,7 +3235,8 @@ impl AgentsTool {
         };
         match choice["op"].as_str() {
             Some("status") => ToolResult::success(describe_runs(&list(&self.dir))),
-            Some("run" | "followup") if self.private => ToolResult::error(
+            // Read live (K10): private mode may have turned on since this tool was built.
+            Some("run" | "followup") if self.private || crate::find_launch::private_live() => ToolResult::error(
                 "Private mode is on, so FRIDAY doesn't start coding agents: they send the folder's code to their own AI. Turn it off with: friday private off",
             ),
             Some("run") => {

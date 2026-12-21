@@ -118,6 +118,116 @@ public class PrivateModeTests : IDisposable
         }
     }
 
+    private bool MarkerThere() => File.ReadAllText(Env).Contains("FRIDAY_PRIVATE=1");
+
+    [Fact]
+    public async Task Turning_it_on_writes_the_marker_first_then_cancels_then_restarts()
+    {
+        File.WriteAllText(Env, "KEEP=1\n");
+        var steps = new List<string>();
+        var turn = await PrivateMode.TurnAsync(Env, true,
+            () =>
+            {
+                steps.Add("cancel:" + (MarkerThere() ? "marker-there" : "marker-missing"));
+                return Task.CompletedTask;
+            },
+            () => steps.Add("restart:" + (MarkerThere() ? "marker-there" : "marker-missing")));
+        Assert.Equal(PrivateTurnState.Done, turn.State);
+        Assert.Equal(["cancel:marker-there", "restart:marker-there"], steps);
+        Assert.Contains("KEEP=1", File.ReadAllText(Env));
+        Assert.False(File.Exists(Env + ".tmp"), "the write was one rename");
+        Assert.Equal(["cancel"], PrivateMode.CancelInFlightArgs(true)!);
+    }
+
+    [Fact]
+    public async Task Turning_it_off_takes_the_marker_out_and_cancels_nothing()
+    {
+        File.WriteAllText(Env, "FRIDAY_PRIVATE=1\nKEEP=1\n");
+        var steps = new List<string>();
+        var turn = await PrivateMode.TurnAsync(Env, false, () => { steps.Add("cancel"); return Task.CompletedTask; }, () => steps.Add("restart"));
+        Assert.Equal(PrivateTurnState.Done, turn.State);
+        Assert.Equal(["restart"], steps);
+        Assert.DoesNotContain("FRIDAY_PRIVATE", File.ReadAllText(Env));
+        Assert.Contains("KEEP=1", File.ReadAllText(Env));
+        Assert.Null(PrivateMode.CancelInFlightArgs(false));
+    }
+
+    [Fact]
+    public async Task A_cancel_that_throws_does_not_stop_the_restart_and_the_marker_stays()
+    {
+        File.WriteAllText(Env, "KEEP=1\n");
+        var restarted = false;
+        var turn = await PrivateMode.TurnAsync(Env, true,
+            () => throw new InvalidOperationException("friday-ctl is missing"),
+            () => restarted = true);
+        Assert.Equal(PrivateTurnState.Done, turn.State);
+        Assert.True(restarted, "the restart ends what was running anyway");
+        Assert.True(MarkerThere());
+    }
+
+    [Fact]
+    public async Task A_failed_restart_when_turning_it_on_keeps_the_marker_and_says_cloud_asks_stay_blocked()
+    {
+        File.WriteAllText(Env, "KEEP=1\n");
+        var turn = await PrivateMode.TurnAsync(Env, true, () => Task.CompletedTask,
+            () => throw new IOException("the daemon would not start"));
+        Assert.Equal(PrivateTurnState.SetupFailed, turn.State);
+        Assert.True(MarkerThere(), "never quietly back to the cloud");
+        var said = turn.Message(true);
+        Assert.Contains("Private mode setup failed: the daemon would not start", said);
+        Assert.Contains("Cloud asks stay blocked until you turn Private mode off", said);
+        Assert.DoesNotContain("is off", said);
+        Assert.DoesNotContain("recall", said, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task A_failed_restart_when_turning_it_off_says_so()
+    {
+        File.WriteAllText(Env, "FRIDAY_PRIVATE=1\n");
+        var turn = await PrivateMode.TurnAsync(Env, false, () => Task.CompletedTask, () => throw new IOException("busy"));
+        Assert.Equal(PrivateTurnState.RestartFailed, turn.State);
+        Assert.DoesNotContain("FRIDAY_PRIVATE", File.ReadAllText(Env));
+        Assert.Contains("did not restart (busy)", turn.Message(false));
+    }
+
+    [Fact]
+    public async Task A_marker_that_cannot_be_written_changes_nothing_and_does_not_restart()
+    {
+        // A folder where the file should be: the write cannot happen.
+        Directory.CreateDirectory(Env);
+        var restarted = false;
+        var turn = await PrivateMode.TurnAsync(Env, true, () => Task.CompletedTask, () => restarted = true);
+        Assert.Equal(PrivateTurnState.NotWritten, turn.State);
+        Assert.False(restarted);
+        Assert.Contains("was not changed", turn.Message(true));
+    }
+
+    [Fact]
+    public async Task A_second_toggle_while_one_runs_is_ignored()
+    {
+        File.WriteAllText(Env, "KEEP=1\n");
+        var inCancel = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        var restarts = 0;
+        var first = PrivateMode.TurnAsync(Env, true,
+            async () =>
+            {
+                inCancel.SetResult();
+                await release.Task;
+            },
+            () => restarts++);
+        await inCancel.Task;
+        // The first is waiting in its cancel; a second toggle (off) must change nothing.
+        var second = await PrivateMode.TurnAsync(Env, false, () => Task.CompletedTask, () => restarts++);
+        Assert.Equal(PrivateTurnState.Ignored, second.State);
+        Assert.True(MarkerThere(), "the ignored toggle did not take the marker out");
+        release.SetResult();
+        Assert.Equal(PrivateTurnState.Done, (await first).State);
+        Assert.Equal(1, restarts);
+        // And it is free again afterwards.
+        Assert.Equal(PrivateTurnState.Done, (await PrivateMode.TurnAsync(Env, false, () => Task.CompletedTask, () => { })).State);
+    }
+
     [Fact]
     public void Turning_private_mode_on_also_asks_friday_ctl_to_keep_riff_local()
     {

@@ -1461,8 +1461,8 @@ fn egress_path_for(store: &Path) -> PathBuf {
 
 /// Whether panic or private mode is on: standing consent is off at once.
 fn consent_revoked() -> bool {
-    store_path().with_file_name("panic").exists()
-        || std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    // Private mode is read live (K10): the marker counts from the moment it is written.
+    store_path().with_file_name("panic").exists() || crate::find_launch::private_live()
 }
 
 /// Whether the running mission look may use `name` without asking. Checked

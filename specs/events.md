@@ -143,9 +143,8 @@ Right before the desktop, the terminal or music acts on the world, the step pass
 check on the request table's lock, the same lock a cancel takes. It passes only if the
 request is still the one running (same id and generation), was not cancelled or paused,
 and private mode was not turned on after the ask began (the ticket is taken when the
-request starts; private is read from the runner's startup flag and `FRIDAY_PRIVATE` only,
-not `friday.env` or `state.json`: the check does no I/O, and K10 adds those with the
-epoch). A step that needs the desktop is also refused while an earlier desktop action is
+request starts; private is the runner's startup flag, `FRIDAY_PRIVATE`, or the marker in
+`friday.env` read live (K10, below): open, `fstat` and close, the text read only when it changed). A step that needs the desktop is also refused while an earlier desktop action is
 still running; a command, a file write, a browser action or music is not held up by that.
 Passing marks the request dispatched in the same critical section (the desktop also takes
 its hold there), so a cancel lands either before the check (nothing is sent, `prevented`)
@@ -171,9 +170,45 @@ A refused step ends with one plain sentence, `Stopped before acting: <reason>.`,
 `this ask is no longer the one running`, `it was cancelled`, `it was paused`, `private
 mode was turned on`, `the last action hasn't finished`. A cancel reply for a running ask
 that already passed the check is `"cancel": "dispatched"` with `"dispatched": true`.
-No new field is required: `cancel` and `dispatched` are as in K5. Not yet in the check:
-approval validity (K8) and a private-mode epoch (K10; today "private on now and not at the
-start"); the target fingerprint stays with the desktop loop's stale-plan guard.
+No new field is required: `cancel` and `dispatched` are as in K5. The approval (K8) and the
+private-mode epoch (K10) are in the check; the target fingerprint stays with the desktop
+loop's stale-plan guard.
+
+### Private mode that starts while the daemon runs (K10)
+
+`friday private on` (and the Windows tray's Private mode toggle) writes `FRIDAY_PRIVATE=1`
+to `friday.env` first, then cancels the ask in flight, then sets up (Linux: install and pull a
+model, minutes) and restarts the daemon. A daemon that started without private mode reads
+that marker live, with the same fail-closed reader as everywhere else
+(`find_launch::private_live_in`: `FRIDAY_PRIVATE`, else `friday.env`, an unreadable file
+counts as on), at these boundaries, so no new prohibited egress leaves from the marker on:
+
+- before every provider request: the fabric asks once per request and, when private, offers
+  local models only (no cloud model, no hedge); with none running the request fails with
+  "Private mode is turning on, so nothing was sent to a cloud model, and no local model is
+  running yet";
+- the web and web-agent tools, a page read and the web fallbacks (`NothingOutInPrivate`,
+  `outbound_refusal`): "Private mode is turning on, so FRIDAY didn't ...; nothing new leaves
+  this computer." (when the daemon itself started private it says "is on", as before);
+- the screen ask: the screenshot reaches a model only through the fabric, so a cloud model
+  never gets it; a point ask without a local model is refused as before;
+- the final dispatch check (K6): a step whose request began before the marker is refused
+  (`private mode was turned on`).
+
+The read costs an open, an `fstat` and a close of `friday.env` per boundary (once per request, not per token); the
+file is read again only when its stamp (modified time, size, inode) changed. No timer, no
+watch. The approval epoch (K8) moves at the first of these boundaries that sees the change,
+the control lane's cancel included (`friday private on` cancels right after the marker), not
+only at the next card. If setup fails, the marker STAYS: cloud asks stay blocked until
+`friday private off` (or the tray toggle off), and the command says "Private mode setup failed:
+<why>. Cloud asks stay blocked until you run: friday private off". The fabric also asks again
+before each next cloud candidate and before a delayed hedge fires, so a marker that appears
+in the middle of a request stops the next cloud send (a send already out is not recalled).
+Limits: a request already sent cannot be recalled, and nothing says it was; `state.json`'s
+`private` flag and the pet's and tray's own looks follow the restart, not the marker; a file
+rewritten in place with the same size within one timestamp tick of a read is seen at the
+next change (the CLI and tray write a new file and rename it, which changes the inode).
+No new field or event.
 
 Readers must ignore these fields if they do not know them.
 

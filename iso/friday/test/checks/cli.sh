@@ -5341,15 +5341,20 @@ chmod 600 "$envf"
 # A fake 16 GB machine: the Balanced preset (8 GB) gets gemma3:4b.
 hw16="$W/hw16"; mkdir -p "$hw16/proc"
 printf 'MemTotal:       16777216 kB\n' >"$hw16/proc/meminfo"
-# L-20: a step that fails stops private mode, says which, and leaves it off (never half on).
+# L-20 / K10: a step that fails says which, and the marker STAYS (cloud asks stay blocked) until
+# `friday private off`: never half on, never quietly back to the cloud.
 for step in pacman systemctl ollama; do
   mkdir -p "$W/pfail-$step"
   printf '#!/bin/bash\necho "%s $*" >>%q\nexit 1\n' "$step" "$LOG" >"$W/pfail-$step/$step"; chmod +x "$W/pfail-$step/$step"
   out=$(PATH="$W/pfail-$step:$PATH" FRIDAY_HW_ROOT="$hw16" bash "$F" private on 2>&1) && fail "private on went on though $step failed"
-  contains "private on says it is NOT on when $step fails" "$out" "Private mode is NOT on"
-  if grep -q '^FRIDAY_PRIVATE=' "$envf"; then fail "private on left FRIDAY_PRIVATE in friday.env after $step failed"; else pass "and writes nothing to friday.env ($step)"; fi
+  contains "private on says its setup failed when $step fails" "$out" "Private mode setup failed"
+  contains "and how to lift the block ($step)" "$out" "Cloud asks stay blocked until you run: friday private off"
+  if grep -q '^FRIDAY_PRIVATE=1' "$envf"; then pass "and the marker stays, so nothing new leaves ($step)"; else fail "private on took the marker out after $step failed"; fi
 done
 contains "the step that failed is named (pull)" "$out" "downloading gemma3:4b failed"
+bash "$F" private off >/dev/null 2>&1
+if grep -q 'FRIDAY_PRIVATE' "$envf"; then fail "private off left the marker: $(cat "$envf")"; else pass "friday private off lifts the block"; fi
+contains "and keeps the other settings" "$(cat "$envf")" "OTHER_VAR=keepme"
 : >"$LOG"
 out=$(FRIDAY_HW_ROOT="$hw16" bash "$F" private on 2>&1)
 contains "explains answers stay on computer" "$out" "Answers stay on this computer"
@@ -7603,5 +7608,81 @@ if [ -x "$REPO_ROOT/target/debug/friday-ctl" ]; then
 else
   skip "telegram with the real friday-ctl (cargo build -p friday-mobile --bin friday-ctl first)"
 fi
+
+echo "friday private on: the marker comes first (K10)"
+PV="$W/pv"; rm -rf "$PV"; mkdir -p "$PV/bin" "$PV/home/.config/friday"
+PVLOG="$PV/order.log"; PVENV="$PV/home/.config/friday/friday.env"
+# Every external tool the command runs logs its name and whether FRIDAY_PRIVATE=1 was already in
+# friday.env at that moment. sudo just runs what it is given. Nothing real is installed or pulled.
+for tool in pacman systemctl curl ollama friday-ctl; do
+  cat >"$PV/bin/$tool" <<STUB
+#!/bin/bash
+m=absent; grep -qx 'FRIDAY_PRIVATE=1' "$PVENV" 2>/dev/null && m=present
+echo "$tool \$1 \$2 marker=\$m" >> "$PVLOG"
+[[ "$tool" == ollama && "\$1" == pull && -n "\$PV_PULL_FAIL" ]] && exit 1
+exit 0
+STUB
+  chmod +x "$PV/bin/$tool"
+done
+printf '#!/bin/bash\nexec "$@"\n' >"$PV/bin/sudo"; chmod +x "$PV/bin/sudo"
+pvon() { env HOME="$PV/home" XDG_CONFIG_HOME="" XDG_STATE_HOME="" PATH="$PV/bin:$PATH" "$@" bash "$F" private on qwen3:0.6b 2>&1; }
+printf 'KEEP=1\n' >"$PVENV"; : >"$PVLOG"
+out=$(pvon) && pass "private on succeeds with every step stubbed" || fail "private on failed: $out"
+contains "it says private mode is turning on, then on" "$out" "Private mode is turning on"
+contains "and it ends on" "$out" "Private mode is on: qwen3:0.6b"
+first=$(head -n1 "$PVLOG")
+[[ "$first" == "friday-ctl cancel  marker=present" ]] && pass "the first thing run is the cancel, with the marker already written" || fail "the first call was [$first]"
+if grep -E '^(pacman|systemctl|curl|ollama) ' "$PVLOG" | grep -v "marker=present" | grep -q .; then fail "a setup step ran before the marker: $(cat "$PVLOG")"
+else pass "every setup step (install, start, wait, pull) ran after the marker"; fi
+[[ "$(grep -n -m1 '^friday-ctl cancel' "$PVLOG" | cut -d: -f1)" -lt "$(grep -n -m1 '^pacman' "$PVLOG" | cut -d: -f1)" ]] \
+  && pass "the cancel came before the install" || fail "the cancel did not come first"
+contains "the setup's own download is logged" "$(cat "$PVLOG")" "friday-ctl egress-note download"
+contains "the other settings stay" "$(cat "$PVENV")" "KEEP=1"
+contains "the model is recorded after setup" "$(cat "$PVENV")" "LLAMACPP_MODEL=qwen3:0.6b"
+[[ "$(grep -c '^FRIDAY_PRIVATE=' "$PVENV")" == 1 ]] && pass "one marker line, not two" || fail "marker lines: $(grep '^FRIDAY_PRIVATE=' "$PVENV")"
+
+# A setup that fails: the marker STAYS (cloud asks stay blocked), the failure is said honestly and
+# how to lift it; `friday private off` lifts it. The rest of the file stays.
+pvoff() { env HOME="$PV/home" XDG_CONFIG_HOME="" XDG_STATE_HOME="" PATH="$PV/bin:$PATH" bash "$F" private off 2>&1; }
+printf 'KEEP=1\n' >"$PVENV"; : >"$PVLOG"
+out=$(pvon PV_PULL_FAIL=1) && fail "private on with a failing pull succeeded" || pass "a failing pull fails the command"
+contains "it says the setup failed and why" "$out" "Private mode setup failed: downloading qwen3:0.6b failed"
+contains "and how to lift the block" "$out" "Cloud asks stay blocked until you run: friday private off"
+if [[ "$out" == *"NOT on"* ]]; then fail "it says private mode is not on while the marker stays"; else pass "it never says private mode is off while the marker stays"; fi
+contains "the marker stays after a failed setup" "$(cat "$PVENV")" "FRIDAY_PRIVATE=1"
+contains "the rest of friday.env is untouched" "$(cat "$PVENV")" "KEEP=1"
+contains "the cancel still came after the marker" "$(head -n1 "$PVLOG")" "marker=present"
+contains "the download that was tried is logged" "$(cat "$PVLOG")" "friday-ctl egress-note download"
+pvoff >/dev/null
+if grep -q 'FRIDAY_PRIVATE' "$PVENV"; then fail "private off left the marker: $(cat "$PVENV")"; else pass "friday private off lifts the block after a failed setup"; fi
+contains "and keeps the rest" "$(cat "$PVENV")" "KEEP=1"
+[[ "$(stat -c %a "$PVENV")" == 600 ]] && pass "friday.env is 0600 after it" || fail "friday.env mode is $(stat -c %a "$PVENV")"
+# Private mode set by hand in any form the daemon reads stays on when a `private on` fails, and
+# `private off` takes every form out.
+for form in 'FRIDAY_PRIVATE="1"' 'export FRIDAY_PRIVATE=true' "  export   FRIDAY_PRIVATE='TRUE' # why" 'FRIDAY_PRIVATE=tRuE'; do
+  printf '%s\nKEEP=1\n' "$form" >"$PVENV"; : >"$PVLOG"
+  out=$(pvon PV_PULL_FAIL=1) && fail "private on succeeded with $form" || true
+  contains "[$form] private mode is still on after a failed setup" "$(env HOME="$PV/home" XDG_CONFIG_HOME="" XDG_STATE_HOME="" PATH="$PV/bin:$PATH" bash "$F" private status 2>&1)" "Private mode: on"
+  pvoff >/dev/null
+  if grep -q 'FRIDAY_PRIVATE' "$PVENV"; then fail "[$form] private off left the marker: $(cat "$PVENV")"; else pass "[$form] private off takes it out"; fi
+  contains "[$form] and keeps the rest" "$(cat "$PVENV")" "KEEP=1"
+done
+# A `private on` that works after one that failed: no failure message, the setup runs again from
+# the start (the marker is already there), and there is still one marker line.
+printf 'KEEP=1\n' >"$PVENV"; : >"$PVLOG"
+out=$(pvon PV_PULL_FAIL=1) && fail "the first private on succeeded" || true
+: >"$PVLOG"
+out=$(pvon) && pass "a private on after a failed one succeeds" || fail "the retry failed: $out"
+if [[ "$out" == *"setup failed"* || "$out" == *"stay blocked"* ]]; then fail "the retry still carries the failure: $out"; else pass "the retry has no failure message"; fi
+contains "the retry ends on" "$out" "Private mode is on: qwen3:0.6b"
+contains "the retry ran the setup again" "$(cat "$PVLOG")" "ollama pull"
+[[ "$(grep -c '^FRIDAY_PRIVATE=' "$PVENV")" == 1 ]] && pass "still one marker line after the retry" || fail "marker lines: $(grep '^FRIDAY_PRIVATE=' "$PVENV")"
+# Status reads the quoted form as on and =0 as off.
+printf 'FRIDAY_PRIVATE="1"\n' >"$PVENV"
+out=$(env HOME="$PV/home" XDG_CONFIG_HOME="" XDG_STATE_HOME="" PATH="$PV/bin:$PATH" bash "$F" private status 2>&1)
+contains "private status reads the quoted form" "$out" "Private mode: on"
+printf 'FRIDAY_PRIVATE=0\n' >"$PVENV"
+out=$(env HOME="$PV/home" XDG_CONFIG_HOME="" XDG_STATE_HOME="" PATH="$PV/bin:$PATH" bash "$F" private status 2>&1)
+contains "and =0 is off" "$out" "Private mode: off"
 
 finish

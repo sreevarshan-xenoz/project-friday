@@ -204,6 +204,81 @@ async fn the_usage_path_goes_through_the_egress_gate() {
     );
 }
 
+// ── Private mode turned on while the fabric lives (K10) ──
+
+static MARKER_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn marker_seen() -> bool {
+    MARKER_SEEN.load(Ordering::SeqCst)
+}
+
+/// Private mode switched on after the fabric was built (the daemon's marker file, asked
+/// through `private_probe` once per request): no request reaches a cloud provider from then
+/// on, the local one still answers, and the refusal says private mode is turning on.
+#[tokio::test]
+async fn a_marker_seen_after_the_fabric_was_built_stops_every_cloud_request() {
+    let cloud = Arc::new(AtomicUsize::new(0));
+    let local = Arc::new(AtomicUsize::new(0));
+    let model = |name: &str, caps: Vec<ModelCapability>, latency_ms| ModelInfo {
+        id: format!("{name}/auto"),
+        family: name.to_string(),
+        provider: name.to_string(),
+        latency_ms,
+        reliability: 1.0,
+        capabilities: caps,
+        max_context: 1024,
+        tier: Some(CapabilityTier::Auto),
+    };
+    let mut cloud_only =
+        fabric_with_one_model(Box::new(CountingProvider::new("groq", Arc::clone(&cloud))));
+    cloud_only.private_probe = Some(marker_seen);
+    let mut both =
+        fabric_with_one_model(Box::new(CountingProvider::new("groq", Arc::clone(&cloud))));
+    both.register_provider(Box::new(CountingProvider::new(
+        "llamacpp",
+        Arc::clone(&local),
+    )));
+    both.register_model(model(
+        "llamacpp",
+        vec![ModelCapability::Json, ModelCapability::Local],
+        500,
+    ));
+    both.private_probe = Some(marker_seen);
+
+    MARKER_SEEN.store(false, Ordering::SeqCst);
+    assert!(!cloud_only.is_private());
+    cloud_only.complete("hello").await.expect("cloud answers");
+    assert_eq!(cloud.load(Ordering::SeqCst), 1);
+
+    // The marker appears: the very next request never leaves.
+    MARKER_SEEN.store(true, Ordering::SeqCst);
+    assert!(cloud_only.is_private());
+    let err = cloud_only.complete("hello").await.unwrap_err();
+    assert!(err.contains("Private mode is turning on"), "{err}");
+    let err = cloud_only
+        .complete_with_usage("hello")
+        .await
+        .map(|r| r.content)
+        .unwrap_err();
+    assert!(err.contains("Private mode is turning on"), "{err}");
+    let err = cloud_only
+        .complete_tier("groq", CapabilityTier::Auto, "hello", false)
+        .await
+        .unwrap_err();
+    assert!(err.contains("Private mode is turning on"), "{err}");
+    assert_eq!(cloud.load(Ordering::SeqCst), 1, "0 cloud requests since");
+
+    // With a local model it answers, and still nothing goes to the cloud.
+    both.complete("hello").await.expect("local answers");
+    assert_eq!(cloud.load(Ordering::SeqCst), 1);
+    assert_eq!(local.load(Ordering::SeqCst), 1);
+
+    // The marker is lifted (`friday private off`): the cloud is back.
+    MARKER_SEEN.store(false, Ordering::SeqCst);
+    cloud_only.complete("hello").await.expect("cloud again");
+    assert_eq!(cloud.load(Ordering::SeqCst), 2);
+}
+
 // ── Egress policy (#12): the outbound seam shared by every dispatch ──
 
 fn fabric_with_egress(policy_for: Option<(&str, crate::egress::EgressMode)>) -> InferenceFabric {

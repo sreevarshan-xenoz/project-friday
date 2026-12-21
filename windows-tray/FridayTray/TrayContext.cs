@@ -1762,17 +1762,40 @@ internal sealed class TrayContext : ApplicationContext
         ApplyPanic();
     }
 
-    /// <summary>Private mode on or off: the FRIDAY_PRIVATE line, then the daemon starts again so it follows.</summary>
-    private void TogglePrivate()
+    /// <summary>
+    /// Private mode on or off: the FRIDAY_PRIVATE line first (the daemon reads it live, so nothing new
+    /// leaves from now on), then the ask in flight is cancelled, then the daemon starts again so it follows.
+    /// A second toggle while one runs is ignored; a failure is told, and turning it on never leaves it half done.
+    /// </summary>
+    private async void TogglePrivate()
     {
-        var turnOn = !PrivateMode.On(_install.Paths);
-        var path = _install.Paths.EnvFile;
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, AppSettings.WithPrivate(File.Exists(path) ? File.ReadAllText(path) : "", turnOn));
+        try
+        {
+            var turnOn = !PrivateMode.On(_install.Paths);
+            var turn = await PrivateMode.TurnAsync(
+                _install.Paths.EnvFile,
+                turnOn,
+                // Nothing running is fine: friday-ctl says so and stops.
+                async () => await Ctl.RunAsync(_install, PrivateMode.CancelInFlightArgs(true)!, TimeSpan.FromSeconds(3)),
+                RestartDaemonUnlessPanic);
+            if (turn.State == PrivateTurnState.Ignored)
+                return;
+            if (turn.State != PrivateTurnState.NotWritten)
+                Ctl.KeepRiffLocal(_install, turnOn);
+            Notify("FRIDAY", turn.Message(turnOn), turn.State == PrivateTurnState.Done ? ToolTipIcon.Info : ToolTipIcon.Warning);
+        }
+        catch (Exception e)
+        {
+            // async void: nothing may escape. TurnAsync itself does not throw; this is for the rest.
+            Notify("FRIDAY", $"Private mode: {e.Message}", ToolTipIcon.Warning);
+        }
+    }
+
+    /// <summary>A restart a setting asks for: not while panic has the daemon stopped.</summary>
+    private void RestartDaemonUnlessPanic()
+    {
         if (!_stoppedByPanic)
             _daemon.Restart();
-        Ctl.KeepRiffLocal(_install, turnOn);
-        Notify("FRIDAY", turnOn ? "Private mode is on: answers stay on this PC." : "Private mode is off.", ToolTipIcon.Info);
     }
 
     private bool _askForAdministrator;
@@ -1883,7 +1906,7 @@ internal sealed class TrayContext : ApplicationContext
             return;
         }
         _settings = new SettingsWindow(_install, new SettingsActions(
-            RestartDaemon: () => _daemon.Restart(),
+            RestartDaemon: RestartDaemonUnlessPanic,
             QuitForUpdate: ExitThread,
             ChooseProvider: ChooseProvider,
             ConnectAccounts: () =>

@@ -181,13 +181,14 @@ pub fn save(path: &Path, all: &HashMap<String, WatchState>) {
     }
 }
 
+/// Private mode, as the rest of FRIDAY reads it (the variable, `friday.env` live, the state file)
+/// and failing closed: a state file that cannot be read counts as private.
 fn private_now() -> bool {
-    std::fs::read_to_string(crate::shell_state::ShellState::default_path())
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v["private"].as_bool())
-        .unwrap_or(false)
-        || std::env::var("FRIDAY_PRIVATE").is_ok_and(|v| v == "1" || v == "true")
+    crate::find_launch::private_now(
+        false,
+        Some(&crate::shell_state::ShellState::default_path()),
+        &crate::features::config_dir(),
+    )
 }
 
 /// Reads the page: validators sent, 15 seconds, at most 1 MB.

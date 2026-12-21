@@ -10,8 +10,7 @@
 //! The check and the `dispatched` mark are one critical section on the request table's
 //! lock, the same one a cancel takes: a cancel lands either before it (the step is
 //! refused and nothing is sent: `prevented`) or after it (the action was sent:
-//! `dispatched`), never in between. It is O(1) and in-process: no model call, no process,
-//! no I/O.
+//! `dispatched`), never in between. It is O(1): no model call, no process, one `stat`.
 //!
 //! The desktop, the terminal and music (through [`GatedAdapter`]) check right before each
 //! adapter call and mark it. Other tools that change something are checked once, when the
@@ -22,9 +21,10 @@
 //! the desktop; a file write, a browser action or music is not held up by it.
 //!
 //! The ticket is taken when the request starts ([`DispatchGate::request_started`]), so
-//! "private turned on since the ask began" is what the check sees for every tool. Today
-//! private is read from the runner's startup flag and `FRIDAY_PRIVATE` only (no file read:
-//! the check does no I/O); `friday.env` and `state.json` are K10's, with the epoch.
+//! "private turned on since the ask began" is what the check sees for every tool. Private
+//! is the runner's startup flag, `FRIDAY_PRIVATE` or the marker in `friday.env` read live
+//! (K10, [`crate::find_launch::private_live_in`]: one `stat`, the file read only when it
+//! changed), the same source the approval epoch moves on.
 //!
 //! The yes a request carries (K8, [`crate::approvals`]) is used up in this same section:
 //! after every other refusal above, so a cancel, a pause or a refusal never burns a good
@@ -34,7 +34,7 @@
 //!
 //! Not checked here, on purpose: a target fingerprint (it reads the screen or the shell,
 //! which is I/O: the desktop and the terminal check it right before they come here, and
-//! withdraw the yes when it does not match) and a private-mode epoch transition (K10).
+//! withdraw the yes when it does not match).
 //!
 //! A pause refuses the step (the goal ends as `goal.paused`); it does not wait, because
 //! nothing resumes a paused goal (there is no `task.resume`).
@@ -116,6 +116,8 @@ pub struct DispatchGate {
     hold: Arc<Hold>,
     private: Arc<AtomicBool>,
     audit_dir: Option<PathBuf>,
+    /// Where `friday.env` (the private-mode marker) is.
+    config_dir: PathBuf,
     /// The running request's ticket, taken when it started.
     started: Arc<std::sync::Mutex<Option<Ticket>>>,
     /// The issued approvals (K8): the yes a request carries is used up here.
@@ -137,6 +139,7 @@ impl DispatchGate {
             hold,
             private,
             audit_dir: crate::desktop_tool::audit_dir(),
+            config_dir: crate::features::config_dir(),
             started: Arc::default(),
             approvals: Approvals::default(),
         }
@@ -146,6 +149,13 @@ impl DispatchGate {
     /// confirmation gate).
     pub fn with_approvals(mut self, approvals: Approvals) -> Self {
         self.approvals = approvals;
+        self
+    }
+
+    /// Where `friday.env` is looked for (a test's own folder instead of the shared one).
+    #[cfg(test)]
+    pub(crate) fn with_config_dir(mut self, dir: PathBuf) -> Self {
+        self.config_dir = dir;
         self
     }
 
@@ -163,10 +173,13 @@ impl DispatchGate {
         *self.started.lock().unwrap() = Some(ticket);
     }
 
+    /// Private mode right now, read live (K10), and the approval epoch told about it: the
+    /// first boundary that sees a change moves the epoch.
     fn private_now(&self) -> bool {
-        self.private.load(Ordering::SeqCst)
-            || std::env::var("FRIDAY_PRIVATE")
-                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        let private = self.private.load(Ordering::SeqCst)
+            || crate::find_launch::private_live_in(&self.config_dir);
+        self.approvals.observe_private(private);
+        private
     }
 
     fn fresh_ticket(&self) -> Ticket {
@@ -419,6 +432,14 @@ mod tests {
         hold: Arc<Hold>,
         private: Arc<AtomicBool>,
         approvals: Approvals,
+        /// This rig's own config folder: `friday.env` goes here.
+        config: PathBuf,
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.config);
+        }
     }
 
     /// A table with `id` running, and a gate over it.
@@ -430,6 +451,13 @@ mod tests {
         let private = Arc::new(AtomicBool::new(false));
         start(&requests, id);
         let approvals = Approvals::default();
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let config = std::env::temp_dir().join(format!(
+            "friday-gate-config-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&config).unwrap();
         let gate = DispatchGate::new(
             requests.clone(),
             abort.clone(),
@@ -437,7 +465,8 @@ mod tests {
             hold.clone(),
             private.clone(),
         )
-        .with_approvals(approvals.clone());
+        .with_approvals(approvals.clone())
+        .with_config_dir(config.clone());
         gate.request_started();
         Rig {
             gate,
@@ -447,6 +476,7 @@ mod tests {
             hold,
             private,
             approvals,
+            config,
         }
     }
 
@@ -739,6 +769,81 @@ mod tests {
         rig.gate.request_started();
         let t = rig.gate.ticket();
         rig.gate.begin(&t).expect("private from the start");
+    }
+
+    /// K10: the marker `friday private on` writes is seen by a daemon that started without
+    /// it. A step whose ticket was taken before it refuses; one taken after it may act
+    /// locally; taking the marker away ends it, and a marker that cannot be read counts as on.
+    #[test]
+    fn the_private_marker_written_after_start_refuses_the_next_dispatch() {
+        let rig = rig("a");
+        let t = rig.gate.ticket();
+        rig.gate.begin(&t).expect("no marker: passes");
+        std::fs::write(rig.config.join("friday.env"), "FRIDAY_PRIVATE=1\n").unwrap();
+        assert_eq!(rig.gate.begin(&t).unwrap_err(), Refused::PrivateOn);
+        // A request that starts with the marker on is private all along.
+        rig.gate.request_started();
+        let t2 = rig.gate.ticket();
+        rig.gate.begin(&t2).expect("private from the start");
+        std::fs::remove_file(rig.config.join("friday.env")).unwrap();
+        rig.gate
+            .begin(&t)
+            .expect("the marker is gone: egress and actions are back");
+    }
+
+    #[test]
+    fn a_marker_that_cannot_be_read_counts_as_private() {
+        let rig = rig("a");
+        let t = rig.gate.ticket();
+        // A folder where the file should be: it exists, it cannot be read.
+        std::fs::create_dir(rig.config.join("friday.env")).unwrap();
+        assert_eq!(rig.gate.begin(&t).unwrap_err(), Refused::PrivateOn);
+    }
+
+    #[test]
+    fn the_approval_epoch_moves_when_the_gate_first_sees_the_marker() {
+        use crate::approvals::Posture;
+        let rig = rig("a");
+        rig.approvals.observe(Posture {
+            panic: false,
+            private: false,
+            level: "ask-risky",
+        });
+        let card = claim(&rig, "a");
+        let t = rig.gate.ticket();
+        assert_eq!(rig.approvals.epoch(), 0);
+        std::fs::write(rig.config.join("friday.env"), "FRIDAY_PRIVATE=1\n").unwrap();
+        // Any boundary that reads the marker moves it, a refused dispatch included.
+        assert_eq!(rig.gate.begin(&t).unwrap_err(), Refused::PrivateOn);
+        assert_eq!(rig.approvals.epoch(), 1, "bumped at the transition");
+        // Seeing it again is not another change.
+        let _ = rig.gate.begin(&t);
+        assert_eq!(rig.approvals.epoch(), 1);
+        rig.approvals.release("a");
+        assert!(matches!(
+            rig.approvals.accept(
+                Some(&card),
+                "touch a",
+                crate::approvals::Answerer::Person,
+                "b",
+                "s"
+            ),
+            Err(crate::approvals::Refusal::OtherEpoch)
+        ));
+        // A yes that was accepted before the change does not pass the final check after it.
+        let rig2 = self::rig("a");
+        rig2.approvals.observe(Posture {
+            panic: false,
+            private: false,
+            level: "ask-risky",
+        });
+        claim(&rig2, "a");
+        let t = rig2.gate.ticket();
+        std::fs::write(rig2.config.join("friday.env"), "FRIDAY_PRIVATE=1\n").unwrap();
+        rig2.gate.request_started();
+        let t2 = rig2.gate.ticket();
+        let _ = t;
+        assert_eq!(rig2.gate.begin(&t2).unwrap_err(), Refused::ApprovalEpoch);
     }
 
     #[test]

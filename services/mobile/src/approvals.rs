@@ -258,6 +258,19 @@ impl Approvals {
         t.posture = Some(posture);
     }
 
+    /// Private mode as the daemon sees it right now (K10): when it differs from the last
+    /// posture seen the epoch is bumped, so a yes given before the change stops counting.
+    /// Called wherever the daemon reads the marker live, so it moves at the first boundary
+    /// after the transition (the ask in flight, the cancel that follows `private on`), not
+    /// only at the next card. Nothing is recorded before a posture was seen: no card exists.
+    pub fn observe_private(&self, private: bool) {
+        let mut t = self.lock();
+        if let Some(p) = t.posture.as_mut().filter(|p| p.private != private) {
+            p.private = private;
+            t.epoch += 1;
+        }
+    }
+
     /// Bumps the epoch: panic, a private-mode change or an autonomy change.
     pub fn bump_epoch(&self) {
         self.lock().epoch += 1;
