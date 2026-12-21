@@ -12291,6 +12291,9 @@ $offer"
                 conf_round=1
                 action_to_confirm=$next_action approval_to_confirm=$next_id
                 preview_to_confirm=$(jq -r '.needs_confirmation.preview // empty' <<<"$conf_summary" 2>/dev/null || true)
+                # Why the first yes was not taken goes first on the new card.
+                refused_because=$(jq -r '.needs_confirmation.stale // ((.error // "") | sub("[[:space:]]*Confirm to run: .*$"; "") | select(. != "")) // empty' <<<"$conf_summary" 2>/dev/null || true)
+                [ -z "$refused_because" ] || preview_to_confirm="$refused_because"$'\n'"$preview_to_confirm"
                 quoted_to_confirm=$(jq -r '.needs_confirmation.quoted == true' <<<"$conf_summary" 2>/dev/null || echo true)
                 stop_kind_to_confirm=$(jq -r '.needs_confirmation.stop.kind // empty' <<<"$conf_summary" 2>/dev/null || true)
                 stop_details_to_confirm=()

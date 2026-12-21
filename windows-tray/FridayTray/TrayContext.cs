@@ -1256,7 +1256,7 @@ internal sealed class TrayContext : ApplicationContext
         _log.Save(question, context, outcome, DateTime.Now, kind == AskKind.Screen && outcome.Ok);
         // "Act, then tell me": said only once the daemon took the automatic yes (it did not
         // ask again), never for one it refused.
-        if (actedNotice is not null && outcome.Confirmation is null)
+        if (actedNotice is not null && outcome.Ok && outcome.Confirmation is null)
             Notify("FRIDAY acted on its own", actedNotice + "\n(Settings, Desktop control: How much FRIDAY may do)", ToolTipIcon.Info);
 
         // A point ask's place, when the receipt was missed: the finished answer carries it too.

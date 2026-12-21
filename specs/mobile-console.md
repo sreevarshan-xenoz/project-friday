@@ -191,7 +191,11 @@ is asked again (never a silent pass).
 **Trust boundary.** The id proves "a card FRIDAY issued, unused, unexpired and unchanged",
 not that a person pressed yes. Any process of the same user that holds the 0600 ingress
 token and can read `state.json` can read an issued id and present it. If an operation
-cannot be bound this way, it stays off until it can. The `stale-approvals` switch no
+cannot be bound this way, it stays off until it can. The `conversation` a yes is bound to
+is supplied by the caller and not authenticated (it is readable from the `conversation`
+file next to `state.json` and from `conversations.json`), so the binding prevents an
+accidental confirm from another conversation, not a malicious process of the same user.
+The `stale-approvals` switch no
 longer turns the binding off: it keeps only its wording.
 
 ### `task.cancel` / `task.pause`: by id and generation, answered at once (K4)
