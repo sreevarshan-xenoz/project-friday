@@ -2084,7 +2084,7 @@ impl FabricProviderSeam {
         payload: &str,
         progress: Option<&(dyn for<'s> Fn(&'s str) + Send + Sync)>,
     ) -> Result<String, String> {
-        if self.fabric.private_mode {
+        if self.fabric.is_private() {
             let provider = self.provider.as_deref().unwrap_or("llamacpp");
             let text = self
                 .fabric
@@ -2172,7 +2172,7 @@ impl ProviderSeam for FabricProviderSeam {
         payload: &str,
         progress: &(dyn for<'s> Fn(&'s str) + Send + Sync),
     ) -> Result<String, String> {
-        if self.fabric.private_mode || self.provider.is_some() {
+        if self.fabric.is_private() || self.provider.is_some() {
             let provider = self.provider.as_deref().unwrap_or("llamacpp");
             let text = self
                 .fabric
@@ -2196,7 +2196,7 @@ impl ProviderSeam for FabricProviderSeam {
     }
 
     fn is_private(&self) -> bool {
-        self.fabric.private_mode
+        self.fabric.is_private()
     }
 }
 

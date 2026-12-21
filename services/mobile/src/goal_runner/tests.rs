@@ -6973,9 +6973,12 @@ fn panic_and_every_private_signal_refuse_an_outbound_step() {
     assert_eq!(ask(false), None, "nothing on: allowed");
     // The runner's own flag.
     assert!(ask(true).unwrap().starts_with("Private mode is on"));
-    // `friday private on` writes friday.env; the shell's flag is in state.json.
+    // `friday private on` writes friday.env first, while it sets up (K10): a daemon that
+    // started without it says so; the shell's flag is in state.json.
     std::fs::write(config.join("friday.env"), "FRIDAY_PRIVATE=1\n").unwrap();
-    assert!(ask(false).unwrap().starts_with("Private mode is on"));
+    let why = ask(false).unwrap();
+    assert!(why.starts_with("Private mode is turning on"), "{why}");
+    assert!(why.contains("nothing new leaves this computer"), "{why}");
     std::fs::remove_file(config.join("friday.env")).unwrap();
     std::fs::write(state.join("state.json"), r#"{"private":true}"#).unwrap();
     assert!(ask(false).unwrap().starts_with("Private mode is on"));

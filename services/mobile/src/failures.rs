@@ -38,6 +38,7 @@ pub fn plain_model_error(raw: &str) -> String {
     if has(&[
         "none of your ai providers",
         "private mode is on",
+        "private mode is turning on",
         "monthly ai limit is reached",
     ]) {
         // Already written for people (the screen-route refusal or private mode).

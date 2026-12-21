@@ -248,6 +248,9 @@ async fn main() {
         .map(|d| d.join("fabric"))
         .unwrap_or_else(|| std::path::PathBuf::from(".fabric"));
     let mut fabric = InferenceFabric::default_from_env_in(&fabric_dir);
+    // Private mode turned on while this runs (`friday private on` writes its marker first):
+    // the fabric asks once per request and then routes to local models only (K10).
+    fabric.private_probe = Some(friday_mobile::find_launch::private_live);
     fabric.request_timeout = Some(Duration::from_secs(15));
     // Vision models require extra transmission and token encoding time for large
     // screenshot PNGs (2-8 MB), so screen asks get 45 s while text asks stay at 15 s.

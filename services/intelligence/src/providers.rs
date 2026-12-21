@@ -2370,6 +2370,10 @@ pub struct InferenceFabric {
     pub automatic: std::collections::BTreeSet<String>,
     /// When true, only local models are selected and no request ever leaves the machine.
     pub private_mode: bool,
+    /// Asked once per request, at the boundary (K10): `true` when private mode was turned
+    /// on after this fabric was built (the daemon's marker file, read live). Such a request
+    /// is routed as in private mode: local models only. Never asked per token or on a timer.
+    pub private_probe: Option<fn() -> bool>,
     /// Public free tiers the person turned on (LAI-6): used only inside an
     /// ask whose gate is open (a plain typed question), never otherwise.
     pub public: std::collections::BTreeSet<String>,
@@ -2417,6 +2421,7 @@ impl InferenceFabric {
             },
             automatic: std::collections::BTreeSet::new(),
             private_mode: false,
+            private_probe: None,
             public: std::collections::BTreeSet::new(),
             public_off: std::collections::BTreeSet::new(),
             free_training_ok: false,
@@ -2496,6 +2501,32 @@ impl InferenceFabric {
         self.private_mode = enabled;
         if enabled {
             self.default_mode = RoutingMode::Local;
+        }
+    }
+
+    /// Private mode right now: on since start, or turned on since (`private_probe`).
+    pub fn is_private(&self) -> bool {
+        self.private_mode || self.private_probe.is_some_and(|probe| probe())
+    }
+
+    /// The routing mode for a request starting now: local only once private mode is on.
+    fn mode_now(&self) -> RoutingMode {
+        if self.is_private() {
+            RoutingMode::Local
+        } else {
+            self.default_mode
+        }
+    }
+
+    /// The sentence for "no local model could answer" while private mode is on. Said
+    /// differently when the daemon only just saw the marker (setup is still running).
+    fn private_without_local(&self) -> String {
+        if self.private_mode {
+            "Private mode is on and no local model is running (start it: friday private on)"
+                .to_string()
+        } else {
+            "Private mode is turning on, so nothing was sent to a cloud model, and no local model is running yet"
+                .to_string()
         }
     }
 
@@ -2919,7 +2950,8 @@ impl InferenceFabric {
         prompt: &str,
         require_json: bool,
     ) -> Result<String, String> {
-        let (provider_name, model) = if self.private_mode {
+        let private = self.is_private();
+        let (provider_name, model) = if private {
             let requested = self.resolve_tier(provider, tier);
             if let Some(m) = requested.filter(|m| m.capabilities.contains(&ModelCapability::Local))
             {
@@ -2931,7 +2963,7 @@ impl InferenceFabric {
             }) {
                 (m.provider.clone(), m.clone())
             } else {
-                return Err("Private mode is on and no local model is running (start it: friday private on)".to_string());
+                return Err(self.private_without_local());
             }
         } else {
             let m = self
@@ -2948,9 +2980,8 @@ impl InferenceFabric {
             return Err(crate::budget::REACHED.to_string());
         }
         let prov = self.providers.get(&provider_name).ok_or_else(|| {
-            if self.private_mode {
-                "Private mode is on and no local model is running (start it: friday private on)"
-                    .to_string()
+            if private {
+                self.private_without_local()
             } else {
                 format!("provider {provider_name} not registered")
             }
@@ -5824,7 +5855,7 @@ impl InferenceFabric {
             "[Inference Request {}] Starting completion routing (with usage)...",
             request_id
         );
-        let candidates = self.select_candidates_with_probe(self.default_mode);
+        let candidates = self.select_candidates_with_probe(self.mode_now());
         self.complete_candidates_with_usage(&request_id, candidates, prompt)
             .await
     }
@@ -6062,8 +6093,12 @@ impl InferenceFabric {
         &'a self,
         candidates: Vec<(ModelInfo, &'a dyn Provider)>,
     ) -> Vec<(ModelInfo, &'a dyn Provider)> {
+        // Once per request, before anything is sent (K10): private mode turned on since this
+        // fabric was built leaves only the local models.
+        let private = self.is_private();
         let candidates: Vec<_> = candidates
             .into_iter()
+            .filter(|(m, p)| !private || Self::is_candidate_local(m, p.name()))
             .filter(|(m, _)| !is_training_class_model(&m.id) || free_training_choice().allowed())
             .filter(|(m, p)| !is_resting_tools_only(p.name(), &m.id))
             .collect();
@@ -6828,9 +6863,8 @@ impl InferenceFabric {
     ) -> Result<String, String> {
         let candidates = self.filter_or_probe_candidates(candidates);
         if candidates.is_empty() {
-            let err_msg = if self.private_mode {
-                "Private mode is on and no local model is running (start it: friday private on)"
-                    .to_string()
+            let err_msg = if self.is_private() {
+                self.private_without_local()
             } else if self.budget_reached() {
                 crate::budget::REACHED.to_string()
             } else {
@@ -7116,9 +7150,8 @@ impl InferenceFabric {
     ) -> Result<ProviderResponse, String> {
         let candidates = self.filter_or_probe_candidates(candidates);
         if candidates.is_empty() {
-            let err_msg = if self.private_mode {
-                "Private mode is on and no local model is running (start it: friday private on)"
-                    .to_string()
+            let err_msg = if self.is_private() {
+                self.private_without_local()
             } else if self.budget_reached() {
                 crate::budget::REACHED.to_string()
             } else {
@@ -7397,7 +7430,7 @@ impl ModelClient for InferenceFabric {
             "[Inference Request {}] Starting completion routing...",
             request_id
         );
-        let candidates = self.select_candidates_with_probe(self.default_mode);
+        let candidates = self.select_candidates_with_probe(self.mode_now());
         self.complete_candidates(&request_id, candidates, prompt)
             .await
     }
