@@ -3,6 +3,7 @@
 # update FRIDAY shows the lines since the version you last saw, once
 # (friday whats-new shows them again).
 ## 0.33.3
+- A yes now only counts for a question FRIDAY itself asked: it must come with that question's own id, once, within 30 minutes, in the same conversation, for the same action. An unknown, used, old or changed yes is not run: FRIDAY says why and asks again. The stale-approvals switch now only changes the wording, not the check.
 - A slow connection can no longer leave FRIDAY's updater stuck: if the update check times out, it stops cleanly and a leftover pacman lock from an earlier interrupted run is cleared, so later updates (and your own pacman) are not blocked. `friday upgrade now` also no longer prints raw systemd error text when an update fails.
 - Cancel is faster and never waits: cancelling or pausing a request by its id is answered at once, a late cancel can never hit a different request, and a flood of approvals cannot hold it up.
 ## 0.33.2

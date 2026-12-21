@@ -131,7 +131,9 @@ same goal and three more optional params:
 action (tool and the exact action text); target (what the card is bound to, where
 something can be read: the app in front for a desktop step, the shell's working folder
 for a terminal command; a file path and a first send's host are in the action text itself,
-and where nothing could be read the card is bound by its text alone); authority (why it
+and where nothing could be read the card is bound by its text alone: on Windows the
+terminal's working folder cannot be read, so a Windows terminal card is bound by its text
+only); authority (why it
 asked: the hard stop, text from outside, a first send, the autonomy level; and who may
 answer: a person always, the "act" level only for a step that is none of those); epoch;
 time on a monotonic clock (the wall clock too, which keeps counting while the machine
@@ -139,20 +141,30 @@ sleeps); state (`issued`, claimed by the request that carries the yes, `consumed
 withdrawn). The table holds 256 records (the oldest go first) and lives in memory only.
 
 **Accepted only if** the id is known, unused, at most 30 minutes old, from the same epoch,
-the words presented equal the card's action, and the answerer is allowed. The epoch moves
+asked in the same conversation (`conversation`, else the connection's own session: a yes
+from another conversation is refused), the words presented equal the card's action, and
+the answerer is allowed. `friday-ctl` keeps the conversation that asked when it answers a
+card (`--confirm-id`), however long the card sat, so a card shown for 20 minutes can still
+be answered. The yes is for the tool the card was issued for: the same words asked of
+another tool are another question. The epoch moves
 when panic, private mode or the autonomy level changes (the daemon sees it when a card is
 issued and when a yes arrives; K10 will move it at the transition itself). The target must
 still match right before the step acts (the desktop and the terminal check it; a mismatch
 withdraws the card and asks again with a new one).
 
-**Used up at the final dispatch check** (K6, `events.md`): the yes a request carries is
-consumed in the same critical section that marks an action sent, after every other
-refusal, so a cancel, a pause, a private-mode refusal or a busy desktop never burns a good
-yes; a request that ends without sending anything hands its claim back and the same card
+**Used up where the step is really sent.** For the terminal and the desktop that is the
+final dispatch check (K6, `events.md`): the yes a request carries is consumed in the same
+critical section that marks an action sent, after every other refusal. Every other tool
+(a file write, the Windows host, the browser, system packages, agents, MCP tools) uses it
+up at its own gate, where it accepts the yes for the very action and tool the card was
+issued for, and (for the tools behind the dispatch wrapper) gives it back if the tool then
+refuses and says nothing was sent (`pre_dispatch`); the wrapper that checks such a tool as a whole at its start does not use
+it. So a cancel, a pause, a private-mode refusal, a busy desktop or a refusal behind the
+gate never burns a good yes; a request that ends without sending anything hands its claim back and the same card
 can be answered again (within the 30 minutes). A yes that has expired or whose epoch has
 moved on by then is refused at that check and nothing is sent. A call that passed the
-check and then turned out never to have been sent (the program was not there) has still
-used the yes. The send of a first request to a new provider host is its own dispatch.
+check and then turned out never to have been sent (the program was not there; the terminal
+and the desktop) has still used the yes. The send of a first request to a new provider host is its own dispatch.
 
 **Refusals** (the action is asked again with a new card; the reason is in `error`):
 
@@ -166,6 +178,8 @@ used the yes. The send of a first request to a new provider host is its own disp
 | other epoch | Panic, private mode or your autonomy level changed since I asked, so I did not do it. |
 | `confirm_by: "act"` for a hard stop | This needs your own yes (why); an automatic OK can't answer it. |
 | `confirm_by: "act"` for text from outside or a first send | This one always needs your own yes; an automatic OK can't answer it. |
+| `confirm_by: "act"` for a changed plan, a step with no undo at the act level, or a step the confidence gate is not sure about | This needs your own yes (why); an automatic OK can't answer it. |
+| another conversation | That question was asked in another conversation, so I did not do it. |
 | the window or folder changed | What it was about is not the same any more, so I did not do it. |
 
 Cross-device answers that go through the host's card (the phone or the pet answering the
