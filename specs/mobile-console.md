@@ -117,9 +117,11 @@ bus for observers, now with `request_id`, `admission` and `position`.
 
 A result is for the connection that sent the command, not for every connected client:
 
-- A `command_result` is sent only to the connection that sent the command with that `id`
-  (the transport remembers the last 256 command ids per connection). A result with no `id`
-  (the pet's touch) goes to all.
+- A `command_result` is sent only to the connection that sent the command. The command id
+  is the client's to choose and is only its own: inside the server the sending session's id
+  is put in front of it and taken off again when the result goes out, so two connections that
+  use the same id never receive each other's result, and a result for a connection that has
+  closed reaches nobody. A result with no `id` (the pet's touch) goes to all.
 - `context.progress` (a screen ask's answer so far and its receipt) carries the command's
   `id` and goes to that connection only.
 - The bus bridge (`friday-mobile-daemon`) sends an ask's answer to the session that sent it,
@@ -127,8 +129,8 @@ A result is for the connection that sent the command, not for every connected cl
   is removed before the event leaves the bridge): `goal.progress` (the answer so far) only
   to that session; the terminal `goal.completed` / `failed` / `cancelled` / `paused` /
   `recoverable` in full to that session, and to every other session the same event without
-  the answer text (`result`, `error`, `reason`, `needs_confirmation`, `used`, `sent`,
-  `memories`). The two copies carry `_to` and `_except` (the session id) while inside the
+  the answer text (`result`, `error`, `reason`, `failed_reason`, `last_observed_state`,
+  `evidence`, `needs_confirmation`, `used`, `sent`, `memories`). The two copies carry `_to` and `_except` (the session id) while inside the
   server; a client never sees either. `goal.started`, `plan.goal` and every other event stay
   for all. An ask nobody on this socket sent (a spoken turn, a standing task) has no sender
   and is for all, as before.

@@ -96,40 +96,70 @@ fn busy_result(id: String) -> ServerMessage {
     }
 }
 
-/// How many of a connection's latest command ids it remembers (their results come soon
-/// after, so this only has to outlast the commands still waiting for one).
-const SENT_IDS: usize = 256;
+/// How many commands' ids the server remembers across all connections (only to tell which
+/// command a `task_id` names; routing a result does not depend on it).
+const KNOWN_IDS: usize = 1024;
 
-/// The ids of the commands this connection sent. A command's result, and the answer
-/// text that streams for it, go to the connection that sent it and to no other (K11).
-#[derive(Default)]
-struct SentIds(std::collections::VecDeque<String>);
+/// The ids (inside the server, see [`internal_id`]) of the latest commands, oldest first.
+static KNOWN: std::sync::Mutex<std::collections::VecDeque<String>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
 
-impl SentIds {
-    fn note(&mut self, id: &str) {
-        if id.is_empty() || self.has(id) {
-            return;
-        }
-        if self.0.len() == SENT_IDS {
-            self.0.pop_front();
-        }
-        self.0.push_back(id.to_string());
+fn push_bounded(known: &mut std::collections::VecDeque<String>, internal: &str) {
+    if known.len() == KNOWN_IDS {
+        known.pop_front();
     }
+    known.push_back(internal.to_string());
+}
 
-    fn has(&self, id: &str) -> bool {
-        self.0.iter().any(|s| s == id)
+fn known_note(internal: &str) {
+    push_bounded(
+        &mut KNOWN.lock().unwrap_or_else(|p| p.into_inner()),
+        internal,
+    );
+}
+
+/// The command a `task_id` names, when it names one by the id its client chose (a screen
+/// ask is cancelled by its command id): this session's own command of that id first, else
+/// the one other command that has it. Two commands of other sessions sharing it is
+/// ambiguous: nothing is named, and nothing is cancelled by mistake.
+fn known_named(session_id: &str, task_id: &str) -> Option<String> {
+    let known = KNOWN.lock().unwrap_or_else(|p| p.into_inner());
+    let own = internal_id(session_id, task_id);
+    if known.contains(&own) {
+        return Some(own);
     }
+    let mut named = known
+        .iter()
+        .filter(|k| k.split_once('|').is_some_and(|(_, c)| c == task_id));
+    let first = named.next()?;
+    named.next().is_none().then(|| first.clone())
+}
+
+/// A command's id inside the server: the sending session's id in front of the client's own,
+/// so two connections that choose the same command id never share one (K11). The result and
+/// the screen ask's progress carry it back, and [`addressed`] gives each only to its session
+/// and takes the prefix off again.
+fn internal_id(session_id: &str, id: &str) -> String {
+    format!("{session_id}|{id}")
+}
+
+fn client_id<'a>(internal: &'a str, session_id: &str) -> Option<&'a str> {
+    internal.strip_prefix(session_id)?.strip_prefix('|')
 }
 
 /// What this connection is to be sent of a broadcast message, or `None` when the message
 /// is not for it. A command's result (and its `context.progress`) is for the connection
-/// that sent the command; an event the bus bridge addressed with `_to` is for that
-/// session only, and one marked `_except` for every session but that one (the answer text
-/// of an ask and its status without it, K11). Everything else is for all.
-fn addressed(msg: ServerMessage, session_id: &str, sent: &SentIds) -> Option<ServerMessage> {
+/// that sent the command, and carries the client's own id again; an event the bus bridge
+/// addressed with `_to` is for that session only, and one marked `_except` for every session
+/// but that one (the answer text of an ask and its status without it, K11). Everything else
+/// is for all.
+fn addressed(msg: ServerMessage, session_id: &str) -> Option<ServerMessage> {
     match msg {
         // A result with no id (the pet's touch) carries no one's answer.
-        ServerMessage::CommandResult { ref id, .. } if !id.is_empty() && !sent.has(id) => None,
+        ServerMessage::CommandResult { id, ok, result } if !id.is_empty() => {
+            let id = client_id(&id, session_id)?.to_string();
+            Some(ServerMessage::CommandResult { id, ok, result })
+        }
         ServerMessage::Event { topic, mut payload } => {
             if let Some(to) = payload.get("_to").and_then(|v| v.as_str()) {
                 if to != session_id {
@@ -145,10 +175,12 @@ fn addressed(msg: ServerMessage, session_id: &str, sent: &SentIds) -> Option<Ser
                 if let Some(o) = payload.as_object_mut() {
                     o.remove("_except");
                 }
-            } else if topic == "context.progress"
-                && !payload["id"].as_str().is_some_and(|id| sent.has(id))
-            {
-                return None;
+            } else if topic == "context.progress" {
+                let id = payload["id"]
+                    .as_str()
+                    .and_then(|id| client_id(id, session_id))?
+                    .to_string();
+                payload["id"] = serde_json::Value::String(id);
             }
             Some(ServerMessage::Event { topic, payload })
         }
@@ -461,7 +493,6 @@ async fn handle_conn(
     let mut rx = outbound.subscribe();
     // With a client token, nothing goes out until the client proved it has it.
     let mut trusted = client_token.is_none();
-    let mut sent = SentIds::default();
     let mut ping = tokio::time::interval(Duration::from_secs(30));
     loop {
         tokio::select! {
@@ -489,7 +520,6 @@ async fn handle_conn(
                             &commands,
                             &sessions,
                             &mut topics,
-                            &mut sent,
                             &t,
                         )
                         .await?
@@ -508,7 +538,7 @@ async fn handle_conn(
                         // Topic routing is a later refinement; for Alpha we forward
                         // the outbound server messages to the authenticated client,
                         // except a result that is another session's (K11).
-                        if let Some(sm) = addressed(sm, &session_id, &sent) {
+                        if let Some(sm) = addressed(sm, &session_id) {
                             send(&mut ws, sm).await?;
                         }
                     }
@@ -530,21 +560,26 @@ async fn handle_client_text(
     commands: &CommandLanes,
     sessions: &Arc<SessionRegistry>,
     topics: &mut HashSet<String>,
-    sent: &mut SentIds,
     text: &str,
 ) -> Result<(), crate::error::MobileError> {
     match protocol::decode(text) {
         Ok(ClientMessage::Command { id, method, params }) => {
-            // Before the command can be answered: its result is this connection's.
-            sent.note(&id);
             let task_id = params
                 .get("task_id")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
             let reply_id = id.clone();
+            let internal = internal_id(session_id, &id);
+            known_note(&internal);
+            // A `task_id` that names a command by the id its client chose (a screen ask)
+            // names it as the server knows it.
+            let mut params = params;
+            if let Some(named) = task_id.as_deref().and_then(|t| known_named(session_id, t)) {
+                params["task_id"] = serde_json::Value::String(named);
+            }
             let queued = match commands.admit(Command {
                 session_id: session_id.to_string(),
-                id,
+                id: internal,
                 method: method.clone(),
                 params,
             }) {
@@ -1266,7 +1301,10 @@ mod tests {
         // The 256 taken ones are all queued, in order; none was overwritten.
         for n in 0..ORDINARY_QUEUE {
             let c = queues.ordinary.try_recv().expect("a queued command");
-            assert_eq!(c.id, format!("c{n}"));
+            assert_eq!(
+                client_id(&c.id, &c.session_id),
+                Some(format!("c{n}").as_str())
+            );
         }
         assert!(queues.ordinary.try_recv().is_err());
     }
@@ -1345,8 +1383,8 @@ mod tests {
             .unwrap();
         let got = queues.control.recv().await.expect("the cancel was queued");
         assert_eq!(
-            (got.id.as_str(), got.method.as_str()),
-            ("stop", "task.cancel")
+            (client_id(&got.id, &got.session_id), got.method.as_str()),
+            (Some("stop"), "task.cancel")
         );
     }
 
@@ -1434,10 +1472,12 @@ mod tests {
     }
 
     /// A trusted loopback client that has sent one command, and been told the server read
-    /// it (a ping sent behind it comes back first).
-    async fn trusted_client_sent(url: &str, id: &str) -> Client {
+    /// it (a ping sent behind it comes back first); and its session id.
+    async fn trusted_client_sent(url: &str, id: &str) -> (Client, String) {
         let (mut c, _) = tokio_tungstenite::connect_async(url).await.unwrap();
-        let _welcome = recv_server_msg(&mut c).await;
+        let ServerMessage::Welcome { session_id, .. } = recv_server_msg(&mut c).await else {
+            panic!("expected a welcome");
+        };
         let cmd = ClientMessage::Command {
             id: id.into(),
             method: "plan.goal".into(),
@@ -1447,7 +1487,7 @@ mod tests {
         send_client(&mut c, &ClientMessage::Ping).await;
         loop {
             if matches!(recv_server_msg(&mut c).await, ServerMessage::Pong) {
-                return c;
+                return (c, session_id);
             }
         }
     }
@@ -1481,21 +1521,51 @@ mod tests {
     }
 
     /// K11 (F12): a result goes to the session that sent the command. Client B never
-    /// sees A's, and results for equal asks stay apart by command id.
+    /// sees A's, and it comes back under the id the client chose.
     #[tokio::test]
     async fn a_result_goes_only_to_the_session_that_sent_the_command() {
         let (url, outbound) = token_server().await;
-        let mut a = trusted_client_sent(&url, "a1").await;
-        let mut b = trusted_client_sent(&url, "b1").await;
-        let _ = outbound.send(result_msg("a1", "the answer for A"));
-        let _ = outbound.send(result_msg("b1", "the answer for B"));
+        let (mut a, sa) = trusted_client_sent(&url, "a1").await;
+        let (mut b, sb) = trusted_client_sent(&url, "b1").await;
+        let _ = outbound.send(result_msg(&internal_id(&sa, "a1"), "the answer for A"));
+        let _ = outbound.send(result_msg(&internal_id(&sb, "b1"), "the answer for B"));
         let _ = outbound.send(sentinel());
         let heard_a = heard_until_sentinel(&mut a).await;
         let heard_b = heard_until_sentinel(&mut b).await;
         assert_eq!(heard_a.len(), 1, "{heard_a:?}");
-        assert!(heard_a[0].contains("the answer for A"));
+        assert!(heard_a[0].contains("the answer for A") && heard_a[0].contains("\"a1\""));
         assert_eq!(heard_b.len(), 1, "{heard_b:?}");
-        assert!(heard_b[0].contains("the answer for B"));
+        assert!(heard_b[0].contains("the answer for B") && heard_b[0].contains("\"b1\""));
+    }
+
+    /// K11: the command id is the client's to choose, and two connections choosing the same
+    /// one each get only their own result; a result for a connection that has gone is dropped
+    /// and reaches nobody else.
+    #[tokio::test]
+    async fn two_connections_with_the_same_command_id_never_share_a_result() {
+        let (url, outbound) = token_server().await;
+        let (mut a, sa) = trusted_client_sent(&url, "1").await;
+        let (mut b, sb) = trusted_client_sent(&url, "1").await;
+        let (gone, sg) = trusted_client_sent(&url, "1").await;
+        drop(gone);
+        let _ = outbound.send(result_msg(&internal_id(&sa, "1"), "A's result"));
+        let _ = outbound.send(result_msg(&internal_id(&sb, "1"), "B's result"));
+        let _ = outbound.send(result_msg(
+            &internal_id(&sg, "1"),
+            "the closed one's result",
+        ));
+        let _ = outbound.send(ServerMessage::Event {
+            topic: "context.progress".into(),
+            payload: serde_json::json!({ "id": internal_id(&sa, "1"), "partial": "A's partial" }),
+        });
+        let _ = outbound.send(sentinel());
+        let heard_a = heard_until_sentinel(&mut a).await;
+        let heard_b = heard_until_sentinel(&mut b).await;
+        assert_eq!(heard_a.len(), 2, "{heard_a:?}");
+        assert!(heard_a[0].contains("A's result") && heard_a[0].contains("\"id\":\"1\""));
+        assert!(heard_a[1].contains("A's partial") && heard_a[1].contains("\"id\":\"1\""));
+        assert_eq!(heard_b.len(), 1, "{heard_b:?}");
+        assert!(heard_b[0].contains("B's result"));
     }
 
     /// K11: a screen ask's progress (the answer so far) is its sender's; status events
@@ -1503,11 +1573,11 @@ mod tests {
     #[tokio::test]
     async fn the_answer_so_far_goes_only_to_the_session_that_asked() {
         let (url, outbound) = token_server().await;
-        let mut a = trusted_client_sent(&url, "a1").await;
-        let mut b = trusted_client_sent(&url, "b1").await;
+        let (mut a, sa) = trusted_client_sent(&url, "a1").await;
+        let (mut b, _) = trusted_client_sent(&url, "b1").await;
         let _ = outbound.send(ServerMessage::Event {
             topic: "context.progress".into(),
-            payload: serde_json::json!({ "id": "a1", "partial": "A's partial" }),
+            payload: serde_json::json!({ "id": internal_id(&sa, "a1"), "partial": "A's partial" }),
         });
         let _ = outbound.send(ServerMessage::Event {
             topic: "tasks".into(),
@@ -1611,41 +1681,66 @@ mod tests {
 
     #[test]
     fn addressing_follows_the_markers_and_strips_them() {
-        let mut sent = SentIds::default();
-        sent.note("mine");
         let ev = |payload: serde_json::Value| ServerMessage::Event {
             topic: "tasks".into(),
             payload,
         };
         // `_to`: its session only, marker removed.
-        let to_me = addressed(ev(serde_json::json!({ "_to": "s1", "x": 1 })), "s1", &sent);
+        let to_me = addressed(ev(serde_json::json!({ "_to": "s1", "x": 1 })), "s1");
         let Some(ServerMessage::Event { payload, .. }) = to_me else {
             panic!("the addressee got nothing");
         };
         assert!(payload.get("_to").is_none() && payload["x"] == 1);
-        assert!(addressed(ev(serde_json::json!({ "_to": "s1" })), "s2", &sent).is_none());
+        assert!(addressed(ev(serde_json::json!({ "_to": "s1" })), "s2").is_none());
         // `_except`: everyone but that session.
-        assert!(addressed(ev(serde_json::json!({ "_except": "s1" })), "s1", &sent).is_none());
-        let others = addressed(ev(serde_json::json!({ "_except": "s1" })), "s2", &sent);
+        assert!(addressed(ev(serde_json::json!({ "_except": "s1" })), "s1").is_none());
+        let others = addressed(ev(serde_json::json!({ "_except": "s1" })), "s2");
         let Some(ServerMessage::Event { payload, .. }) = others else {
             panic!("another session got nothing");
         };
         assert!(payload.get("_except").is_none());
-        // A result: by command id; no id (the pet's touch) is for all.
-        let result = |id: &str| result_msg(id, "x");
-        assert!(addressed(result("mine"), "s2", &sent).is_some());
-        assert!(addressed(result("theirs"), "s2", &sent).is_none());
-        assert!(addressed(result(""), "s2", &sent).is_some());
+        // A result: by the session in front of its id, which comes off; no id (the pet's
+        // touch) is for all; an id with no session in front is nobody's.
+        let Some(ServerMessage::CommandResult { id, .. }) =
+            addressed(result_msg(&internal_id("s1", "1"), "x"), "s1")
+        else {
+            panic!("the sender got nothing");
+        };
+        assert_eq!(id, "1");
+        assert!(addressed(result_msg(&internal_id("s1", "1"), "x"), "s2").is_none());
+        assert!(addressed(result_msg("1", "x"), "s1").is_none());
+        assert!(addressed(result_msg("", "x"), "s2").is_some());
+        // One session's id that merely starts like another's is not it.
+        assert!(addressed(result_msg(&internal_id("s10", "1"), "x"), "s1").is_none());
     }
 
     #[test]
-    fn a_connection_remembers_its_latest_command_ids_only() {
-        let mut sent = SentIds::default();
-        for n in 0..SENT_IDS + 5 {
-            sent.note(&format!("c{n}"));
+    fn a_task_id_names_a_command_by_the_id_its_client_chose() {
+        known_note(&internal_id("kt-s1", "ask-x"));
+        known_note(&internal_id("kt-s2", "ask-y"));
+        known_note(&internal_id("kt-s3", "ask-y"));
+        // Its own command first, even when another session chose the same id.
+        assert_eq!(
+            known_named("kt-s2", "ask-y").as_deref(),
+            Some("kt-s2|ask-y")
+        );
+        // Another session's, when it is the only one.
+        assert_eq!(
+            known_named("kt-s9", "ask-x").as_deref(),
+            Some("kt-s1|ask-x")
+        );
+        // Two others with the same id: ambiguous, nothing is named.
+        assert_eq!(known_named("kt-s9", "ask-y"), None);
+        assert_eq!(known_named("kt-s9", "no-such"), None);
+    }
+
+    #[test]
+    fn the_known_ids_are_bounded() {
+        let mut known = std::collections::VecDeque::new();
+        for n in 0..KNOWN_IDS + 5 {
+            push_bounded(&mut known, &internal_id("s", &format!("c{n}")));
         }
-        assert!(!sent.has("c0"), "the oldest is forgotten");
-        assert!(sent.has(&format!("c{}", SENT_IDS + 4)));
-        assert_eq!(sent.0.len(), SENT_IDS);
+        assert_eq!(known.len(), KNOWN_IDS);
+        assert!(!known.contains(&internal_id("s", "c0")));
     }
 }

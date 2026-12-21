@@ -74,12 +74,17 @@ impl Origins {
     }
 }
 
-/// What a terminal goal event says besides how it ended: the answer, the error, the
-/// action it asks a yes for, what went into it. Only the asker is sent these.
-const ANSWER_FIELDS: [&str; 7] = [
+/// What a terminal goal event says besides how it ended: the answer, the error, why it
+/// failed and what was last seen (`failed_reason`, `last_observed_state`), the action it asks
+/// a yes for, what went into it, and the evidence label (it quotes up to 120 characters of the
+/// reason or of the failed tool's text). Only the asker is sent these.
+const ANSWER_FIELDS: [&str; 10] = [
     "result",
     "error",
     "reason",
+    "failed_reason",
+    "last_observed_state",
+    "evidence",
     "needs_confirmation",
     "used",
     "sent",
@@ -329,5 +334,66 @@ mod tests {
             ),
         );
         assert!(origins.get("x").is_none());
+    }
+
+    /// A failed ask: why it failed, what was last seen and the evidence label (which quotes
+    /// the reason) go whole to the sender and are stripped for everyone else.
+    #[test]
+    fn a_failed_asks_reasons_are_the_senders_alone() {
+        let mut origins = Origins::default();
+        asked_by(&mut origins, "r1", "sess-a");
+        let sent = route(
+            &mut origins,
+            &ev(
+                "goal.failed",
+                serde_json::json!({ "id": "r1", "goal": "g", "error": "it broke",
+                    "failed_reason": "could not open the private file",
+                    "last_observed_state": { "window": "private notes" },
+                    "evidence": "failed: could not open the private file", "phases": 2 }),
+            ),
+        );
+        assert_eq!(sent.len(), 2);
+        let (full, status) = (payload_of(&sent[0]), payload_of(&sent[1]));
+        assert_eq!(full["failed_reason"], "could not open the private file");
+        assert_eq!(full["evidence"], "failed: could not open the private file");
+        assert!(full.get("last_observed_state").is_some());
+        for field in ["failed_reason", "last_observed_state", "evidence", "error"] {
+            assert!(
+                status.get(field).is_none(),
+                "{field} reached the others: {status}"
+            );
+        }
+        assert!(!status.to_string().contains("private"), "{status}");
+        assert_eq!(status["phases"], 2);
+    }
+
+    /// The late word of a cancelled ask (the desktop is free again) after its sender was
+    /// forgotten is status only: it carries no answer text and goes to all.
+    #[test]
+    fn a_late_cancel_after_the_sender_was_forgotten_is_status_only() {
+        let mut origins = Origins::default();
+        asked_by(&mut origins, "r1", "sess-a");
+        let _ = route(
+            &mut origins,
+            &ev(
+                "goal.cancelled",
+                serde_json::json!({ "id": "r1", "goal": "g", "reason": "cancelled_by_human" }),
+            ),
+        );
+        assert!(origins.get("r1").is_none());
+        let sent = route(
+            &mut origins,
+            &ev(
+                "goal.cancelled",
+                serde_json::json!({ "id": "r1", "late": true, "cancel": "dispatched", "released_ms": 9 }),
+            ),
+        );
+        assert_eq!(sent.len(), 1);
+        let late = payload_of(&sent[0]);
+        assert!(late.get("_to").is_none() && late.get("_except").is_none());
+        for field in ANSWER_FIELDS {
+            assert!(late.get(field).is_none(), "{field}");
+        }
+        assert_eq!(late["released_ms"], 9);
     }
 }
