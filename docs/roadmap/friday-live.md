@@ -638,9 +638,9 @@ Statuses: **merged** (in `dev`), **in CI** (a PR is open), **owed** (not built o
 | R1 documents and checks | this branch | docs only | none |
 
 Owed before the Safe-Core release (§2): gate G8 (the hardware pass on both laptops and the
-targets table), the Windows twins (`baseline.ps1`, a Windows run of the request-id and
-results-by-id checks, `hotkeys.ps1` for K8, `responsive.ps1`), and #1076. Nothing owed is
-counted as a pass. The daemon-level tests of K1-K11 are `cfg(unix)`: on Windows only the
+targets table), the Windows twins (`baseline.ps1`, a Windows run of the K1-K7 and K11
+daemon-level checks, `hotkeys.ps1` for K8, `responsive.ps1`), the Windows terminal exit
+status (K9), and #1076. Nothing owed is counted as a pass. The daemon-level tests of K1-K11 are `cfg(unix)`: on Windows only the
 unit tests and the tray tests run.
 
 Every item: one PR, an agy review, Linux and Windows CI green, `idle.sh`/`idle.ps1`
