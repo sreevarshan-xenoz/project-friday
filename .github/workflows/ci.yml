@@ -82,6 +82,9 @@ jobs:
         env:
           FRIDAY_VOICE_DIR: ${{ runner.temp }}/voice
         run: bash tests/e2e/responsive.sh
+      - name: Timing contract (stages by request id, a held ask cancelled; real daemon, fake model, no network)
+        timeout-minutes: 5
+        run: bash tests/e2e/timings.sh
       - name: "Chaos (informational - kill the model, unwritable state, huge answer)"
         # Not a gate: it failed on the runner in 3 of 4 runs after it was gated
         # (case (d): the 1 MB answer came back as 11,332 characters with no cut

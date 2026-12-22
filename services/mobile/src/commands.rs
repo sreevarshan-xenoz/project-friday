@@ -69,6 +69,8 @@ impl CommandGateway {
         let id = cmd.id.clone();
         let result = match cmd.method.as_str() {
             method::PLANNER_GOAL => {
+                // First thing: when the ask got here (the timing contract's clock).
+                let received = std::time::Instant::now();
                 let goal = cmd
                     .params
                     .get("goal")
@@ -175,6 +177,8 @@ impl CommandGateway {
                 // the runner is let start it.
                 let request_id = crate::request_table::new_id();
                 payload["request_id"] = json!(request_id);
+                // Optional: when the host's hotkey fired, in ms since boot (CLOCK_BOOTTIME).
+                let press = cmd.params.get("press_boot_ms").and_then(|v| v.as_u64());
                 let (admission, position) = match goals.admit(request_id.clone(), payload.clone()) {
                     Admission::Busy => {
                         return ServerMessage::CommandResult {
@@ -189,6 +193,12 @@ impl CommandGateway {
                     Admission::Running => ("running", None),
                     Admission::Queued(n) => ("queued", Some(n)),
                 };
+                // Timed by its id from here on (a turned-away ask has no stages).
+                crate::timings::begin_at(&request_id, received);
+                if let Some(p) = press {
+                    crate::timings::press(&request_id, p);
+                }
+                crate::timings::mark(&request_id, "admission");
                 payload["admission"] = json!(admission);
                 // Who sent it: the bus bridge sends the answer to this session only (K11).
                 payload["reply_to"] = json!(cmd.session_id);

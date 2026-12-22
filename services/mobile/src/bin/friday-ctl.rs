@@ -4394,6 +4394,13 @@ async fn main() -> std::process::ExitCode {
             && !ask_opts.contains_key("scheduled")
             && friday_mobile::notes_run::person_at_terminal(true, |k| std::env::var(k).ok());
         ask_opts.insert("person".into(), serde_json::json!(person));
+        // Optional: when the host's hotkey fired, in ms since boot (`press` in the timings).
+        if let Some(ms) = std::env::var("FRIDAY_PRESS_BOOT_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+        {
+            ask_opts.insert("press_boot_ms".into(), serde_json::json!(ms));
+        }
         ask_opts.insert(
             "conversation".into(),
             serde_json::json!(conversation_id(

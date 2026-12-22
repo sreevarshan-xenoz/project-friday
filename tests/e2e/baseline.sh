@@ -110,6 +110,12 @@ read -r a b < <(stage_ms "the first word, from the ask") || true
 put timings.first_word_p50_ms "${a:-unknown}"; put timings.first_word_p95_ms "${b:-unknown}"
 read -r a b < <(stage_ms "the whole answer") || true
 put timings.whole_answer_p50_ms "${a:-unknown}"; put timings.whole_answer_p95_ms "${b:-unknown}"
+# The timing contract's stages (I0), already in milliseconds: "  admission, from the ask: 3 ms / 9 ms (3)".
+contract_ms() { sed -n "s|^ *$1: \([0-9]*\) ms / \([0-9]*\) ms.*|\1 \2|p" <<<"$2" | head -1; }
+for pair in "admission, from the ask:admission" "collecting context:context" "first acknowledgement, from the ask:feedback"; do
+  read -r a b < <(contract_ms "${pair%%:*}" "$timings") || true
+  put "stage.${pair##*:}_p50_ms" "${a:-unknown}"; put "stage.${pair##*:}_p95_ms" "${b:-unknown}"
+done
 stop_pair
 
 # What "open Firefox" costs in model calls (the fake model answers each desktop step by
@@ -145,6 +151,17 @@ for stage in investigation answer; do
     put "cancel_after_hold_$stage.cancel_exit" "$rc"
     put "cancel_after_hold_$stage.goal_ended_ms" "$ended"
     put "cancel_after_hold_$stage.last_outcome" "$(jq -r '.last_goal.outcome // "none"' "$P/state.json" 2>/dev/null)"
+    # The daemon's own stages of that cancel, from the cancel's arrival (ms).
+    # the release line follows the goal's end by a moment: a bounded wait for it
+    for _ in $(seq 100); do
+      held=$("${ctl[@]}" timeout 60 "$CTL_BIN" timings 2>&1 || true)
+      grep -q "cancel, everything released" <<<"$held" && break
+      sleep 0.05
+    done
+    for pair in "cancel acknowledged:cancel_ack" "cancel, work ended:termination" "cancel, everything released:release"; do
+      read -r a _ < <(contract_ms "${pair%%:*}" "$held") || true
+      put "cancel_after_hold_$stage.stage_${pair##*:}_ms" "${a:-unknown}"
+    done
   fi
   stop_pair
 done

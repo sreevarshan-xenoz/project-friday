@@ -544,6 +544,7 @@ session that sent the ask"), `specs/ask-json.md` (`unknown`, exit 6, `request_id
 | `specs/ask-json.md` | Output | + `request_id`, `effect`, `cancel`; outcome `unknown` (id not known after restart); busy under `rejected` |
 | `specs/events.md` | Goal lifecycle & state.json | + optional `effect`, `cancel` on `goal.completed`/`goal.cancelled`/`last_goal`; `goal.cancelled` may come without `goal.started`; + `queue`, `recent` in `state.json`; no new event names |
 | `specs/mobile-console.md` | M6.2a, Communication | `planner.goal` reply `request_id`, `admission`, `position`; optional `confirm_id`; `needs_confirmation.approval_id`; commands reach the runner through bounded queues; results to the sending session |
+| `specs/mobile-console.md` | `planner.goal` timings (I0) | optional `press_boot_ms`; the stages kept by request id in `timings.jsonl` (no text) |
 
 ---
 
@@ -636,6 +637,7 @@ Statuses: **merged** (in `dev`), **in CI** (a PR is open), **owed** (not built o
 | H1 hardware scripts | #1074 | merged: `measure.sh`, `livebench.sh` and the `.ps1` twins (never run on a real Windows machine) | **the hardware run itself: owed (G8)** |
 | T2 responsiveness suite | #1075, #1079 | Linux 16/16, a gating step in CI; Windows 15/16 + scenario 3 `unsupported` (declared gap, §19.4), a gating step in the Windows job (#1079, merged) | none |
 | R1 documents and checks | this branch | docs only | none |
+| I0 timing contract + I11 writer lock | #1082 | in CI: stages by request id (press, admission, context, feedback, dispatch, verification, cancel ack, termination, release), `ask-timings` (off: new asks stop being recorded within about 2 s, one already tracked finishes; private: nothing), lines written off the control lane by one writer thread, `tests/e2e/timings.sh` (Linux gate, incl. off and private cases), `baseline.sh` prints the stage numbers (the stored `baseline-linux.txt` is from before and is not regenerated here) | the press stamp is sent only for an ask with its words (a prompt's typing time is not FRIDAY's); feedback is the daemon's `goal.started`, not the pixel (the shell's own draw stamp is I3/I5); Windows host stamps (I5), `dispatch`/`verification` daemon-level on a desktop step; the F14 recall move waits for numbers from a real run |
 
 Owed before the Safe-Core release (§2): gate G8 (the hardware pass on both laptops and the
 targets table), the Windows twins (a Windows run of the K1-K7 and K11
@@ -956,7 +958,8 @@ execution, verification, privacy) are fixed, not listed. Priority order:
 | TD-4 | Windows wake loop sleeps 20 ms between reads (3) | simple capture | wakeups/s | Windows wake on | L5 |
 | TD-2 | Tray polls `state.json` every 250 ms (3) | simplest path | `idle.ps1` wakeups | Windows tray | L13 |
 | TD-5 | ASR process per piece (4) | no resident engine | load time | voice | L6 |
-| TD-8 | Timings rotation unlocked (2) | small file | — | `ask-timings` on | I11 |
+| TD-19 | Timings: on the caller's thread (the control lane, `begin_at` and each stage) one switch look (a file read, at most every 2 s, no lock held across it) and one private-marker look (open + fstat of `friday.env`, cached by `find_launch`); the append and rotation are off the lane (one writer thread, queue of 256, best-effort) | a push-style switch and private notification does not exist; reading the file is the existing mechanism (`features`, `find_launch`) | measured by `timings::tests::cost_of_the_switch_and_marker_looks_is_microseconds`: about 3 us per switch+marker pair with no marker file, about 8 us with a marker file fresher than 2 s (it is re-read); about ten pairs per ask | `ask-timings` on, the daemon | review if a push-style switch/private notification exists, or the per-ask count of looks grows |
+| TD-8 | Timings rotation unlocked (2): fixed by I11 (one lock around append and rotation) | small file | — | `ask-timings` on | done in #1082 |
 | TD-13 | `friday-mobile-daemon` (dev-only): `while let Ok`, wholesale `BusBridge` | phone prototype | — | dev only | before phone pairing ships |
 | TD-14 | AgentKernel retry loop retries generic failures | built for idempotent actions | — | library | before wiring |
 | TD-15 | Kernel egress/permission/timeout not on the daemon path (V6) | daemon predates it | — | daemon actions | Cognitive Runtime |

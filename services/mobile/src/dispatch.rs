@@ -225,7 +225,12 @@ impl DispatchGate {
         desktop: bool,
         on_pass: impl FnOnce() -> T,
     ) -> Result<T, Refused> {
-        self.check_inner(ticket, acts, desktop, acts, on_pass)
+        let passed = self.check_locked(ticket, acts, desktop, acts, on_pass);
+        // The first action let through is a stage of the ask (after the lock is let go).
+        if acts && passed.is_ok() {
+            crate::timings::dispatched(&ticket.id);
+        }
+        passed
     }
 
     /// The check itself. `uses_approval`: passing it uses up the yes the request carries
@@ -234,7 +239,7 @@ impl DispatchGate {
     /// It is the same moment the action counts as sent. The tool-level check of a tool
     /// that changes something (`check_or_refuse`) does not use it: that tool's own gate
     /// does, where it accepts the yes for the very action it was issued for.
-    fn check_inner<T>(
+    fn check_locked<T>(
         &self,
         ticket: &Ticket,
         acts: bool,
@@ -280,6 +285,10 @@ impl DispatchGate {
         let mut table = self.requests.lock();
         if !self.abort.load(Ordering::SeqCst) {
             table.unmark_dispatched(&ticket.id, ticket.generation);
+            // Nothing is counted as sent any more: `dispatch` must not show this call.
+            if !table.dispatched(&ticket.id) {
+                crate::timings::undispatched(&ticket.id);
+            }
         }
     }
 
@@ -351,7 +360,7 @@ impl DispatchGate {
         action: &str,
         desktop: bool,
     ) -> Result<(), friday_goal_execution::ToolResult> {
-        self.check_inner(ticket, false, desktop, false, || ())
+        self.check_locked(ticket, false, desktop, false, || ())
             .map_err(|why| {
                 self.record_refused(tool, action, why);
                 let mut r = friday_goal_execution::ToolResult::error(why.sentence())
