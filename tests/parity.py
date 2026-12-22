@@ -95,7 +95,7 @@ surfaces = [
         "yes, through `friday-ctl`; the daemon-level tests are Linux only",
     ),
     (
-        "Audio-gap safety (audio lost mid-sentence: nothing asked, \"I missed part of that.\")",
+        'Audio-gap safety (audio lost mid-sentence: nothing asked, "I missed part of that.")',
         "wake, spoken answer, talk-over and hold to talk; `tests/e2e/audio-gap.sh` (a fake "
         "microphone that stalls 3 s), gating in CI",
         "hold, wake, spoken answer and the daemon's mic sensor, same detector (timing against "

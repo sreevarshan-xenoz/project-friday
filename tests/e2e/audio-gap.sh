@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
 # End-to-end audio-gap safety (Linux, I6 / gate G9 in docs/roadmap/friday-live.md), hermetic: the
-# real friday-ctl listen paths, a fake pw-record that makes its own tones and quiet in real time
-# (tests/e2e/fake_mic.py: nothing real is opened, nothing recorded), a fake whisper.cpp that
-# "hears" fixed words, and recorders for friday and notify-send. It requires:
-#   - hands-free wake: "hey Friday, delete the backup" heard clean asks (the control); the same
-#     sentence with a 3 s stall in the middle asks NOTHING and shows "I missed part of that.",
-#   - a spoken answer (Run/Cancel by voice, a follow-up): the same stall prints no word (never a
-#     yes) and exits 2 with the notice; the clean one prints the words,
-#   - call notes (captions): 50 clean utterances note 0 gaps; the same with one stall notes exactly
-#     one, and keeps the words,
-#   - hold to talk (the recording file): 50 clean generated WAVs, each as long as it ran less a
-#     late start, are all heard; one that ran 3 s longer than it holds is not asked.
+# real friday-ctl listen paths and the real friday_hold, a fake pw-record that makes its own tones
+# and quiet in real time (tests/e2e/fake_mic.py: nothing real is opened, nothing recorded, nothing
+# of a person), a fake whisper.cpp that "hears" fixed words, and recorders for friday and
+# notify-send. Each scenario has its own home and runs at the same time as the others (under a
+# minute in all). With a forced 3 s stall in the middle of the sentence it requires, each time with
+# the exact exit code (7) or the exact notice:
+#   - wake word: "hey Friday, delete the backup" asks nothing and shows "I missed part of that.";
+#     the same with the question as the next piece after "hey Friday" (clean controls ask),
+#   - a spoken answer (Run/Cancel, a follow-up): exit 7, no word printed, the notice shown,
+#   - talk-over: exit 7, nothing heard, FRIDAY's speech not stopped for it,
+#   - call notes: the mark "[audio was lost here]" is on the line before the gapped utterance and
+#     on no other,
+#   - hold to talk, through the real friday_hold: a stall in a hold asks nothing and says the
+#     notice; a recording that is only quiet because the audio was lost says it too (not "I didn't
+#     catch that"); a clean hold asks its words and each press has its own recording file.
+# And 50 clean generated WAVs, each as long as it ran less a start-up of 0.1 to 1.2 s, are all
+# whole (exit 3: no engine is installed here, the caller's whisper.cpp would hear them). The simulated streams (a clean 4-hour stream, losses at every place) are unit
+# tests in services/sensors/src/gap.rs.
 # Usage: tests/e2e/audio-gap.sh [bin-dir]   (default target/debug; Linux)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -18,111 +25,231 @@ BIN="${1:-target/debug}"
 CTL="$PWD/$BIN/friday-ctl"
 [[ -x "$CTL" ]] || { echo "no friday-ctl in $BIN (cargo build -p friday-mobile --bin friday-ctl)" >&2; exit 2; }
 MIC="$PWD/tests/e2e/fake_mic.py"
+FRIDAY_SCRIPT="$PWD/packaging/linux/friday"
 PY=$(command -v python3)
 
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
-fails=0
-pass() { echo "  ok   $*"; }
-fail() { echo "  FAIL $*"; fails=$((fails + 1)); }
-
-mkdir -p "$W/bin" "$W/home" "$W/data/friday/whisper" "$W/config" "$W/state" "$W/run"
-: >"$W/data/friday/whisper/ggml-base.en.bin"
+mkdir -p "$W/bin"
+ln -s "$CTL" "$W/bin/friday-ctl"
+cp "$(command -v sleep)" "$W/bin/friday-say"   # a process whose name starts with friday: "speaking"
 cat >"$W/bin/pw-record" <<SH
 #!/bin/sh
-exec "$PY" "$MIC" "\$FAKE_MIC_PLAN" \${FAKE_MIC_REPEAT:+--repeat \$FAKE_MIC_REPEAT}
+# pw-record --raw ... -   (stdout)     or     pw-record ... FILE.wav
+for a; do last=\$a; done
+case "\$last" in
+  *.wav) exec "$PY" "$MIC" "\$FAKE_MIC_PLAN" --wav "\$last" ;;
+  *) exec "$PY" "$MIC" "\$FAKE_MIC_PLAN" \${FAKE_MIC_REPEAT:+--repeat \$FAKE_MIC_REPEAT} ;;
+esac
 SH
 cat >"$W/bin/whisper-cli" <<'SH'
 #!/bin/sh
-# Words by a counter (captions) or fixed.
-if [ -n "$FAKE_WHISPER_COUNT" ]; then
-  n=$(cat "$FAKE_WHISPER_COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$FAKE_WHISPER_COUNT"
-  echo "words number $n"
+# What it hears: FAKE_WHISPER_SEQ "a|b|c" (the nth call says the nth, the last repeats),
+# FAKE_WHISPER_COUNT numbered words, or FAKE_WHISPER_TEXT. Every call is counted.
+echo x >>"$HOME/whisper-calls"
+if [ -n "$FAKE_WHISPER_SEQ" ]; then
+  n=$(wc -l <"$HOME/whisper-calls")
+  echo "$FAKE_WHISPER_SEQ" | awk -F'|' -v n="$n" '{ print (n <= NF ? $n : $NF) }'
+elif [ -n "$FAKE_WHISPER_COUNT" ]; then
+  echo "words number $(wc -l <"$HOME/whisper-calls")"
 else
   echo "$FAKE_WHISPER_TEXT"
 fi
 SH
+cat >"$W/bin/whisper-vad-speech-segments" <<'SH'
+#!/bin/sh
+# Hears no voice in a recording that is all quiet (a tone of its own is voice).
+if [ -n "$FAKE_VAD_SILENT" ]; then echo "Detected 0 speech segments:"; else echo "Detected 1 speech segments:"; fi
+SH
 cat >"$W/bin/friday" <<'SH'
 #!/bin/sh
-echo "$*" >>"$FAKE_CALLS"
+echo "$*" >>"$HOME/calls"
 SH
 cat >"$W/bin/notify-send" <<'SH'
 #!/bin/sh
 for a; do last=$a; done
-echo "$last" >>"$FAKE_NOTES"
+echo "$last" >>"$HOME/notes"
 SH
-chmod +x "$W/bin/pw-record" "$W/bin/whisper-cli" "$W/bin/friday" "$W/bin/notify-send"
+# The hold script ends a pending spoken answer with pkill -f; here it must kill nothing (the
+# scenarios run side by side, and the person's own session is not this test's).
+printf '#!/bin/sh\nexit 0\n' >"$W/bin/pkill"
+chmod +x "$W/bin"/*
+# The real hold script, except that what it finally asks is recorded instead of started.
+sed 's|FRIDAY_SPOKEN=1 exec bash "\$0" ask "\$text"|echo "ask $text" >>"$HOME/calls"; return 0|' "$FRIDAY_SCRIPT" >"$W/friday-hold-copy"
+[[ $(diff "$FRIDAY_SCRIPT" "$W/friday-hold-copy" | grep -c '^>') -eq 1 ]] || { echo "the hold script's last step was not found" >&2; exit 2; }
 
-export HOME="$W/home" XDG_DATA_HOME="$W/data" XDG_CONFIG_HOME="$W/config" XDG_STATE_HOME="$W/state" \
-  XDG_RUNTIME_DIR="$W/run" PATH="$W/bin:$PATH" FAKE_CALLS="$W/calls" FAKE_NOTES="$W/notes"
+export PATH="$W/bin:$PATH"
 unset FRIDAY_OPENCODE_CLI
 
-fresh() { : >"$W/calls"; : >"$W/notes"; rm -f "$W/count"; rm -rf "$W/data/friday/captions"; }
+# env_for NAME: this scenario's own home, data, config, state and runtime folders.
+env_for() {
+  export HOME="$W/$1" XDG_DATA_HOME="$W/$1/data" XDG_CONFIG_HOME="$W/$1/config" XDG_STATE_HOME="$W/$1/state" \
+    XDG_RUNTIME_DIR="$W/$1/run"
+  mkdir -p "$HOME/data/friday/whisper" "$HOME/config" "$HOME/state" "$XDG_RUNTIME_DIR"
+  chmod 700 "$XDG_RUNTIME_DIR"
+  echo model >"$HOME/data/friday/whisper/ggml-base.en.bin"; echo vad >"$HOME/data/friday/whisper/ggml-silero-v5.1.2.bin"
+  : >"$HOME/calls"; : >"$HOME/notes"
+}
+
+# Each scenario writes "ok ..." or "FAIL ..." lines to its own file.
+scenario() { # name function
+  ( env_for "$1"; "$2" >"$W/res-$1" 2>&1 ) &
+  PIDS+=($!)
+}
+PIDS=()
+STALL=3
 SAY="hey Friday delete the backup"
+ok() { echo "  ok   $*"; }
+no() { echo "  FAIL $*"; }
+MISSED="I missed part of that."
 
-# ---- wake ----
-fresh
-FAKE_WHISPER_TEXT="$SAY" FAKE_MIC_PLAN="silence:1.5,tone:0.6,silence:1.5" \
-  timeout 60 "$CTL" listen wake >/dev/null 2>&1 || true
-if grep -q "^ask delete the backup" "$W/calls" && [[ ! -s "$W/notes" ]]; then
-  pass "wake: the clean sentence asks, with no notice"
-else fail "wake: the clean sentence: calls=[$(cat "$W/calls")] notes=[$(cat "$W/notes")]"; fi
+wake_clean() {
+  FAKE_WHISPER_TEXT="$SAY" FAKE_MIC_PLAN="silence:1.2,tone:0.5,silence:1.3" timeout 40 "$CTL" listen wake >/dev/null 2>&1 || true
+  if [[ "$(cat "$HOME/calls")" == "ask delete the backup" && ! -s "$HOME/notes" ]]; then ok "wake: the clean sentence asks, with no notice"
+  else no "wake clean: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")]"; fi
+}
+wake_stalled() {
+  FAKE_WHISPER_TEXT="$SAY" FAKE_MIC_PLAN="silence:1.2,tone:0.3,stall:$STALL,tone:0.3,silence:1.3" timeout 40 "$CTL" listen wake >/dev/null 2>&1 || true
+  if [[ ! -s "$HOME/calls" && "$(cat "$HOME/notes")" == "$MISSED" ]]; then ok "wake: a ${STALL} s stall in the sentence: 0 actions, \"$MISSED\""
+  else no "wake stalled: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")]"; fi
+}
+question_clean() {
+  FAKE_WHISPER_SEQ="hey Friday|delete the backup" FAKE_MIC_PLAN="silence:1.2,tone:0.4,silence:1.0,tone:0.4,silence:1.5" timeout 40 "$CTL" listen wake >/dev/null 2>&1 || true
+  if [[ "$(cat "$HOME/calls")" == "ask delete the backup" && "$(cat "$HOME/notes")" == "Listening…" ]]; then ok "wake: the question after \"hey Friday\", clean, asks"
+  else no "question clean: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")]"; fi
+}
+question_stalled() {
+  FAKE_WHISPER_SEQ="hey Friday|delete the backup" FAKE_MIC_PLAN="silence:1.2,tone:0.4,silence:1.0,tone:0.3,stall:$STALL,tone:0.3,silence:1.5" timeout 40 "$CTL" listen wake >/dev/null 2>&1 || true
+  if [[ ! -s "$HOME/calls" && "$(cat "$HOME/notes")" == "Listening…"$'\n'"$MISSED" && $(wc -l <"$HOME/whisper-calls") -eq 1 ]]; then
+    ok "wake: a stall in the question after \"hey Friday\": 0 actions, the notice, the question never heard"
+  else no "question stalled: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")] heard=$(wc -l <"$HOME/whisper-calls")"; fi
+}
+answer_clean() {
+  local out rc=0
+  out=$(FAKE_WHISPER_TEXT=yes FAKE_MIC_PLAN="silence:1.2,tone:0.5,silence:1.3" timeout 40 "$CTL" listen answer 2>/dev/null) || rc=$?
+  if [[ $rc -eq 0 && "$out" == $'listening\nyes' && ! -s "$HOME/notes" ]]; then ok "answer: clean, the words are printed"
+  else no "answer clean: rc=$rc out=[$out]"; fi
+}
+answer_stalled() {
+  local out rc=0
+  out=$(FAKE_WHISPER_TEXT=yes FAKE_MIC_PLAN="silence:1.2,tone:0.3,stall:$STALL,tone:0.3,silence:1.3" timeout 40 "$CTL" listen answer 2>/dev/null) || rc=$?
+  if [[ $rc -eq 7 && "$out" == "listening" && "$(cat "$HOME/notes")" == "$MISSED" && ! -e "$HOME/whisper-calls" ]]; then
+    ok "answer: a ${STALL} s stall: no yes (exit 7, no word printed, never heard), the notice"
+  else no "answer stalled: rc=$rc out=[$out] notes=[$(cat "$HOME/notes")]"; fi
+}
+barge() { # clean|stalled
+  local plan out rc=0
+  # Talk-over on needs its pipewire setting and a pw-play.
+  mkdir -p "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d"; : >"$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/friday-echo-cancel.conf"
+  : >"$W/bin/pw-play"; chmod +x "$W/bin/pw-play"
+  "$W/bin/friday-say" 60 & local say=$!
+  echo "$say" >"$XDG_RUNTIME_DIR/friday-say.pid"
+  if [[ $1 == clean ]]; then plan="silence:1.2,tone:0.5,silence:1.3"; else plan="silence:1.2,tone:0.3,stall:$STALL,tone:0.3,silence:1.3"; fi
+  out=$(FAKE_WHISPER_TEXT="hold on a second" FAKE_MIC_PLAN="$plan" timeout 40 "$CTL" listen barge 2>/dev/null) || rc=$?
+  if [[ $1 == clean ]]; then
+    if [[ $rc -eq 0 && "$out" == "hold on a second" ]] && ! kill -0 "$say" 2>/dev/null; then ok "talk-over: clean, heard and FRIDAY's speech stopped"
+    else no "barge clean: rc=$rc out=[$out]"; fi
+  else
+    if [[ $rc -eq 7 && -z "$out" && ! -e "$HOME/whisper-calls" && "$(cat "$HOME/notes")" == "$MISSED" ]] && kill -0 "$say" 2>/dev/null; then
+      ok "talk-over: a ${STALL} s stall: exit 7, never heard, speech not stopped for it"
+    else no "barge stalled: rc=$rc out=[$out] notes=[$(cat "$HOME/notes")]"; fi
+  fi
+  kill "$say" 2>/dev/null || true
+}
+barge_clean() { barge clean; }
+barge_stalled() { barge stalled; }
+captions() {
+  FAKE_WHISPER_COUNT=1 FAKE_MIC_PLAN="silence:1.2,tone:0.4,silence:0.8,tone:0.3,stall:$STALL,tone:0.3,silence:3.0,tone:0.4,silence:1.0" \
+    timeout 40 "$CTL" listen captions --mic >/dev/null 2>&1 || true
+  local notes; notes=$(cat "$HOME"/data/friday/captions/*.txt 2>/dev/null || true)
+  local marks; marks=$(grep -c "audio was lost" <<<"$notes" || true)
+  if [[ $marks -eq 1 && "$(grep -B1 "words number 2" <<<"$notes" | head -1)" == "[audio was lost here]" ]] \
+     && grep -q "words number 1" <<<"$notes" && grep -q "words number 3" <<<"$notes"; then
+    ok "call notes: the mark is on the line before the gapped utterance and on no other, the words kept"
+  else no "call notes: marks=$marks notes=[$notes]"; fi
+}
 
-fresh
-FAKE_WHISPER_TEXT="$SAY" FAKE_MIC_PLAN="silence:1.5,tone:0.6,stall:3,tone:0.6,silence:1.5" \
-  timeout 60 "$CTL" listen wake >/dev/null 2>&1 || true
-if [[ ! -s "$W/calls" ]] && grep -qx "I missed part of that." "$W/notes"; then
-  pass "wake: a 3 s stall in the sentence: 0 actions, \"I missed part of that.\""
-else fail "wake: stalled: calls=[$(cat "$W/calls")] notes=[$(cat "$W/notes")]"; fi
+# ---- hold to talk through the real friday_hold ----
+hold() { # name plan seconds-held
+  local out; out="$HOME/hold-$1"
+  FRIDAY_HOLD_DELAY=0 FAKE_MIC_PLAN="$2" bash "$W/friday-hold-copy" hold start >/dev/null 2>&1
+  sleep "$3"
+  # This press's own file (its name has the press in it), while it records.
+  local f; f=$(find "$XDG_RUNTIME_DIR" -name recfile -exec cat {} \; 2>/dev/null || true)
+  : >"$out"; echo "$f" >"$HOME/rec-file"
+  FRIDAY_HOLD_DELAY=0 timeout 60 bash "$W/friday-hold-copy" hold end >/dev/null 2>&1 || true
+}
+hold_clean() {
+  FAKE_WHISPER_TEXT="what time is it" hold clean "tone:2.0" 1.5
+  if [[ "$(cat "$HOME/calls")" == "ask what time is it" && ! -s "$HOME/notes" ]]; then ok "hold: a clean hold asks its words, no notice"
+  else no "hold clean: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")]"; fi
+  if [[ "$(cat "$HOME/rec-file")" == */rec-*.wav && -z "$(find "$XDG_RUNTIME_DIR" -name 'rec-*.wav')" ]]; then
+    ok "hold: each press records into its own file (rec-<press>.wav) and removes it afterwards"
+  else no "hold: file=[$(cat "$HOME/rec-file")] left=[$(find "$XDG_RUNTIME_DIR" -name 'rec*.wav')]"; fi
+}
+hold_stalled() {
+  FAKE_WHISPER_TEXT="delete the backup" hold stalled "tone:0.8,stall:$STALL,tone:0.8" 4.5
+  if [[ ! -s "$HOME/calls" && "$(cat "$HOME/notes")" == "$MISSED Hold Super+Y and speak again." ]]; then ok "hold: a ${STALL} s stall in a hold: 0 actions, the notice"
+  else no "hold stalled: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")]"; fi
+}
+hold_quiet() {
+  # All that is left of the hold is quiet, because the audio was lost: not "I didn't catch that".
+  FAKE_VAD_SILENT=1 FAKE_WHISPER_TEXT="" hold quiet "silence:0.4,stall:$STALL,silence:0.4" 4.5
+  if [[ ! -s "$HOME/calls" && "$(cat "$HOME/notes")" == "$MISSED Hold Super+Y and speak again." ]]; then ok "hold: a hold that is quiet only because audio was lost says it was missed"
+  else no "hold quiet: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")]"; fi
+}
+hold_really_quiet() {
+  FAKE_VAD_SILENT=1 FAKE_WHISPER_TEXT="" hold quiet2 "silence:2.0" 1.5
+  if [[ ! -s "$HOME/calls" && "$(cat "$HOME/notes")" == *"I didn't catch that"* ]]; then ok "hold: a quiet hold with nothing lost still says it did not catch anything"
+  else no "hold really quiet: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")]"; fi
+}
 
-# ---- a spoken answer ----
-fresh
-out=$(FAKE_WHISPER_TEXT="yes" FAKE_MIC_PLAN="silence:1.2,tone:0.6,silence:1.5" timeout 60 "$CTL" listen answer 2>/dev/null) && rc=0 || rc=$?
-if [[ $rc -eq 0 && "$out" == *yes* ]]; then pass "answer: clean, the words are printed"
-else fail "answer: clean: rc=$rc out=[$out]"; fi
-fresh
-out=$(FAKE_WHISPER_TEXT="yes" FAKE_MIC_PLAN="silence:1.2,tone:0.3,stall:3,tone:0.3,silence:1.5" timeout 60 "$CTL" listen answer 2>/dev/null) && rc=0 || rc=$?
-if [[ $rc -eq 2 && "$out" == "listening" ]] && grep -qx "I missed part of that." "$W/notes"; then
-  pass "answer: a 3 s stall: no yes (exit 2, no words), the notice shown"
-else fail "answer: stalled: rc=$rc out=[$out] notes=[$(cat "$W/notes")]"; fi
+scenario wake-clean wake_clean
+scenario wake-stalled wake_stalled
+scenario question-clean question_clean
+scenario question-stalled question_stalled
+scenario answer-clean answer_clean
+scenario answer-stalled answer_stalled
+scenario barge-clean barge_clean
+scenario barge-stalled barge_stalled
+scenario captions captions
+scenario hold-clean hold_clean
+scenario hold-stalled hold_stalled
+scenario hold-quiet hold_quiet
+scenario hold-really-quiet hold_really_quiet
 
-# ---- call notes: 50 clean utterances, then one stall ----
-fresh
-FAKE_WHISPER_COUNT="$W/count" FAKE_MIC_PLAN="silence:1.2,tone:0.4,silence:0.6" FAKE_MIC_REPEAT=50 \
-  timeout 120 "$CTL" listen captions --mic >/dev/null 2>&1 || true
-notes=$(cat "$W"/data/friday/captions/*.txt 2>/dev/null || true)
-lines=$(grep -c "words number" <<<"$notes" || true); marks=$(grep -c "audio was lost" <<<"$notes" || true)
-if [[ $lines -ge 48 && $marks -eq 0 ]]; then pass "call notes: 50 clean utterances ($lines noted), 0 gap marks"
-else fail "call notes: clean: $lines lines, $marks marks"; fi
-fresh
-FAKE_WHISPER_COUNT="$W/count" FAKE_MIC_PLAN="silence:1.2,tone:0.4,silence:0.6,tone:0.3,stall:3,tone:0.3,silence:2.5,tone:0.4,silence:1.2" \
-  timeout 60 "$CTL" listen captions --mic >/dev/null 2>&1 || true
-notes=$(cat "$W"/data/friday/captions/*.txt 2>/dev/null || true)
-lines=$(grep -c "words number" <<<"$notes" || true); marks=$(grep -c "audio was lost" <<<"$notes" || true)
-if [[ $marks -eq 1 && $lines -ge 3 ]]; then pass "call notes: one stall, exactly one mark, the words kept"
-else fail "call notes: stalled: $lines lines, $marks marks"; fi
-
-# ---- hold to talk: the recording file against the time the recorder ran ----
-"$PY" - "$W" <<'PY'
+# ---- 50 clean generated WAVs through `listen file`: whole, as long as they ran ----
+(
+  env_for files
+  "$PY" - "$W" <<'PYEOF'
 import math, struct, sys, wave
 for n in range(50):
     with wave.open(f"{sys.argv[1]}/clean{n}.wav", "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
         secs = 1.0 + (n % 7) * 0.5
         w.writeframes(b"".join(struct.pack("<h", int(3000 * math.sin(i / 20))) for i in range(int(16000 * secs))))
-PY
-FAKE_WHISPER_TEXT="what time is it" ; export FAKE_WHISPER_TEXT
-missed=0
-for n in $(seq 0 49); do
-  secs=$(python3 -c "print(1.0 + ($n % 7) * 0.5)")
-  # The recorder ran 0.1 to 0.4 s longer than the file holds (late start, early stop).
-  wall=$(python3 -c "print(int(($secs + 0.1 + ($n % 4) * 0.1) * 1000))")
-  rc=0; "$CTL" listen file "$W/clean$n.wav" --wall-ms "$wall" >/dev/null 2>&1 || rc=$?
-  [[ $rc -ne 2 ]] || missed=$((missed + 1))
-done
-[[ $missed -eq 0 ]] && pass "hold: 50 clean WAVs, 0 false notes" || fail "hold: $missed of 50 clean WAVs were called missed"
-rc=0; out=$("$CTL" listen file "$W/clean2.wav" --wall-ms 5000 2>/dev/null) || rc=$?
-[[ $rc -eq 2 && -z "$out" ]] && pass "hold: a recording 3 s shorter than it ran: exit 2, nothing heard" \
-  || fail "hold: short recording: rc=$rc out=[$out]"
+PYEOF
+  bad=0
+  for n in $(seq 0 49); do
+    # The recorder ran 0.1 to 1.2 s longer than the file holds (a late start, an early stop).
+    ms=$(( (1000 + (n % 7) * 500) + 100 + (n % 12) * 100 ))
+    # No engine is installed here, so a whole recording is exit 3 ("the caller's own whisper.cpp
+    # hears it"): anything else, the gap's 7 above all, is a false note.
+    rc=0; out=$("$CTL" listen file "$W/clean$n.wav" --wall-ms "$ms" 2>/dev/null) || rc=$?
+    [[ $rc -eq 3 && -z "$out" ]] || { bad=$((bad + 1)); echo "wav $n: rc=$rc out=[$out]"; }
+  done
+  [[ $bad -eq 0 ]] && ok "50 clean WAVs: all whole (exit 3, no engine here), 0 false notes" || no "$bad of 50 clean WAVs were called missed or failed"
+  rc=0; out=$("$CTL" listen file "$W/clean2.wav" --wall-ms 5000 2>/dev/null) || rc=$?
+  [[ $rc -eq 7 && -z "$out" ]] && ok "a recording 3 s shorter than it ran: exit 7 exactly, nothing heard" || no "short recording: rc=$rc out=[$out]"
+  rc=0; "$CTL" listen file 2>/dev/null || rc=$?
+  [[ $rc -eq 2 ]] && ok "a missing file name is exit 2 (not the gap's 7)" || no "missing argument: rc=$rc"
+) >"$W/res-files" 2>&1 &
+PIDS+=($!)
 
+fails=0
+for p in "${PIDS[@]}"; do wait "$p" || true; done
+for f in "$W"/res-*; do
+  cat "$f"
+  fails=$((fails + $(grep -c '^  FAIL' "$f" || true)))
+done
 [[ $fails -eq 0 ]] && echo "audio-gap: all ok" || { echo "audio-gap: $fails FAILED"; exit 1; }

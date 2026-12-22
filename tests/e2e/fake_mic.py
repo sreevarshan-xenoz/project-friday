@@ -3,7 +3,8 @@
 tones and quiet, paced in real time like a microphone, never a real device and
 never a recording of anyone. Writes 16 kHz mono s16le to stdout.
 
-  fake_mic.py PLAN [--repeat N]
+  fake_mic.py PLAN [--repeat N]       raw samples to stdout (pw-record --raw ... -)
+  fake_mic.py PLAN --wav FILE         a WAV file written when it is stopped (pw-record FILE)
 
 PLAN is comma-separated: silence:SECS, tone:SECS, stall:SECS. A stall sends
 nothing for that long and does not send the audio it covers (what a capture
@@ -11,14 +12,16 @@ that dropped samples looks like); the audio after it is the audio that came next
 """
 
 import math
+import signal
 import sys
 import time
+from collections.abc import Iterator
 
 RATE = 16000
 FRAME = RATE // 10
 
 
-def frames(kind, secs):
+def frames(kind: str, secs: float) -> Iterator[bytes]:
     for k in range(round(secs * 10)):
         if kind == "tone":
             yield b"".join(
@@ -33,10 +36,38 @@ def frames(kind, secs):
             )
 
 
-def main():
+def wav_header(n: int) -> bytes:
+    return (
+        b"RIFF"
+        + (36 + n).to_bytes(4, "little")
+        + b"WAVEfmt "
+        + (16).to_bytes(4, "little")
+        + (1).to_bytes(2, "little")
+        + (1).to_bytes(2, "little")
+        + RATE.to_bytes(4, "little")
+        + (RATE * 2).to_bytes(4, "little")
+        + (2).to_bytes(2, "little")
+        + (16).to_bytes(2, "little")
+        + b"data"
+        + n.to_bytes(4, "little")
+    )
+
+
+def main() -> None:
     plan = sys.argv[1].split(",")
     repeat = int(sys.argv[sys.argv.index("--repeat") + 1]) if "--repeat" in sys.argv else 1
+    wav = sys.argv[sys.argv.index("--wav") + 1] if "--wav" in sys.argv else None
     out = sys.stdout.buffer
+    kept: list[bytes] = []
+    if wav:
+
+        def stop(*_: object) -> None:
+            data = b"".join(kept)
+            with open(wav, "wb") as f:
+                f.write(wav_header(len(data)) + data)
+            sys.exit(0)
+
+        signal.signal(signal.SIGTERM, stop)
     due = time.monotonic()
     for _ in range(repeat):
         for step in plan:
@@ -50,11 +81,20 @@ def main():
                 wait = due - time.monotonic()
                 if wait > 0:
                     time.sleep(wait)
+                if wav:
+                    kept.append(frame)
+                    continue
                 try:
                     out.write(frame)
                     out.flush()
                 except BrokenPipeError:
                     return
+    if wav:
+        # The plan is over: go on recording quiet until stopped.
+        while True:
+            due += 0.1
+            time.sleep(max(0.0, due - time.monotonic()))
+            kept.append(next(frames("silence", 0.1)))
 
 
 if __name__ == "__main__":

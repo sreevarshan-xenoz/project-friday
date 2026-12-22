@@ -2033,9 +2033,10 @@ async fn main() -> std::process::ExitCode {
                         .position(|a| a == "--wall-ms")
                         .and_then(|i| raw.get(i + 1))
                         .and_then(|s| s.parse().ok()),
+                    raw.iter().any(|a| a == "--gap-only"),
                 )),
                 None => {
-                    eprintln!("usage: friday-ctl listen file <recording.wav> [--wall-ms <ms the recorder ran>]");
+                    eprintln!("usage: friday-ctl listen file <recording.wav> [--wall-ms <ms the recorder ran> [--gap-only]]");
                     std::process::ExitCode::from(2)
                 }
             },

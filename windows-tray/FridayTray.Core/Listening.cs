@@ -111,12 +111,19 @@ public static class Listening
                 @"git +(push +.*(-f|--force)|reset +--hard|clean)|close_window|ui_click|> */");
     }
 
+    /// <summary>The exit code of `friday-ctl listen hold`, `answer` and `barge` when audio went missing while it listened (nothing was heard).</summary>
+    public const int MissedExit = 7;
+
+    /// <summary>What to tell the person after `friday-ctl listen answer` (a spoken yes or follow-up) exits with <paramref name="exitCode"/>, or null when there is nothing to say (it heard, or heard nothing).</summary>
+    public static string? AnswerProblem(int exitCode) =>
+        exitCode == MissedExit ? "I missed part of that." : null;
+
     /// <summary>What to tell the person when `listen hold` exits with <paramref name="exitCode"/>, or null when it heard something (0) or the key was only tapped (5).</summary>
     public static string? Problem(int exitCode, string key) => exitCode switch
     {
         0 or 5 => null,
         1 => $"I didn't catch that. Hold {key} and speak, or tap it to type.",
-        2 => $"I missed part of that. Hold {key} and speak again.",
+        MissedExit => $"I missed part of that. Hold {key} and speak again.",
         3 => "Talking to FRIDAY isn't set up yet: Settings, Voice.",
         4 => "Couldn't open the microphone. Check that one is plugged in and that apps may use it (Windows Settings, Privacy, Microphone).",
         _ => "Listening didn't work this time. Tap the key to type instead.",

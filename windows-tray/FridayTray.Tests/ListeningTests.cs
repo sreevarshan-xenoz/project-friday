@@ -13,12 +13,24 @@ public class ListeningTests
 
     [Theory]
     [InlineData(1, "didn't catch")]
-    [InlineData(2, "I missed part of that")]
+    [InlineData(7, "I missed part of that")]
     [InlineData(3, "isn't set up")]
     [InlineData(4, "microphone")]
     [InlineData(-1, "didn't work")]
     public void Each_failure_says_what_to_do(int code, string says) =>
         Assert.Contains(says, Listening.Problem(code, "Win+Y"));
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(4)]
+    public void Only_missed_audio_is_said_after_a_spoken_answer(int code) =>
+        Assert.Null(Listening.AnswerProblem(code));
+
+    [Fact]
+    public void Missed_audio_after_a_spoken_answer_says_so() =>
+        Assert.Equal("I missed part of that.", Listening.AnswerProblem(Listening.MissedExit));
 
     [Fact]
     public void Nothing_heard_names_the_key_that_was_held() =>

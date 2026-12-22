@@ -306,8 +306,20 @@ pub struct AudioSensor {
     pending: Vec<i16>,
     /// Lost audio (see `gap`): the capture's samples against the clock.
     gap: crate::gap::GapMeter,
-    /// A gap was seen and no turn has closed since: that turn is spoiled.
-    tainted: bool,
+    /// Samples that have been through the frames so far.
+    consumed: u64,
+    /// Turns whose stretch of audio is not yet known to be whole (the lag was
+    /// raised when they closed): decided at the next poll, or dropped.
+    held: Vec<Held>,
+}
+
+/// A closed turn waiting for the gap check, with where it lies in the stream.
+struct Held {
+    turn: Turn,
+    from: u64,
+    to: u64,
+    /// Already waited one poll.
+    waited: bool,
 }
 
 /// Build a [`TurnDetector`] from optional env overrides.
@@ -348,7 +360,8 @@ impl AudioSensor {
             capture: open_default_capture(),
             pending: Vec::new(),
             gap: crate::gap::GapMeter::new(),
-            tainted: false,
+            consumed: 0,
+            held: Vec::new(),
         }
     }
 
@@ -363,7 +376,8 @@ impl AudioSensor {
             capture: None,
             pending: Vec::new(),
             gap: crate::gap::GapMeter::new(),
-            tainted: false,
+            consumed: 0,
+            held: Vec::new(),
         }
     }
 
@@ -438,29 +452,57 @@ impl AudioSensor {
     /// Pure pipeline entry: feed raw i16 PCM and get back any closed turns.
     /// Used by `poll` on captured audio and by tests over synthetic audio.
     pub fn process_pcm(&mut self, samples: &[i16]) -> Vec<Turn> {
+        self.process_marked(samples)
+            .into_iter()
+            .map(|(turn, _)| turn)
+            .collect()
+    }
+
+    /// `process_pcm` with the stream position each turn closed at.
+    fn process_marked(&mut self, samples: &[i16]) -> Vec<(Turn, u64)> {
         self.pending.extend_from_slice(samples);
         let mut closed = Vec::new();
         while self.pending.len() >= FRAME_SAMPLES {
             let frame: Vec<i16> = self.pending.drain(..FRAME_SAMPLES).collect();
+            self.consumed += FRAME_SAMPLES as u64;
             let speech = self.vad.classify(rms(&frame));
             if let Some(turn) = self.turns.feed(speech, &frame) {
-                closed.push(turn);
+                closed.push((turn, self.consumed));
             }
         }
         closed
     }
 
-    /// Audio was lost while a turn was open (or just before one): its words
-    /// are not what was said ("do not delete" heard as "delete"), so the first
-    /// turn to close after a gap is dropped, not handed on. A gap in silence
-    /// costs the next turn too; that is the safe side.
-    fn without_spoiled(&mut self, lost: bool, turns: Vec<Turn>) -> Vec<Turn> {
-        self.tainted |= lost;
-        if self.tainted && !turns.is_empty() {
-            self.tainted = false;
-            return Vec::new();
+    /// One read of the capture at `t` (see `gap::clock_secs`): the turns it
+    /// closes that are whole. A turn with audio lost in it is dropped, never
+    /// the next one and never handed on first: when the lag is raised at its
+    /// end the check waits one more poll, and a turn still unclear then is
+    /// dropped too. Nothing is said: this sensor only feeds events.
+    fn feed_read(&mut self, t: f64, samples: &[i16]) -> Vec<Turn> {
+        use crate::gap::Verdict;
+        self.gap.arrive(t, samples.len());
+        for (turn, to) in self.process_marked(samples) {
+            let from = to.saturating_sub(turn.samples.len() as u64);
+            self.held.push(Held {
+                turn,
+                from,
+                to,
+                waited: false,
+            });
         }
-        turns
+        let mut whole = Vec::new();
+        for mut h in std::mem::take(&mut self.held) {
+            match self.gap.judge(h.from, h.to, crate::gap::POLL_LOOKBACK_SECS) {
+                Verdict::Clean => whole.push(h.turn),
+                Verdict::Gap => {}
+                Verdict::Unclear if h.waited => {}
+                Verdict::Unclear => {
+                    h.waited = true;
+                    self.held.push(h);
+                }
+            }
+        }
+        whole
     }
 
     /// Turn closed turns into workspace events (running the ASR seam when
@@ -542,13 +584,7 @@ impl Sensor for AudioSensor {
         let Some(samples) = capture.read_available() else {
             return Vec::new();
         };
-        let lost = !samples.is_empty()
-            && self
-                .gap
-                .arrive(std::time::Instant::now(), samples.len())
-                .is_some();
-        let turns = self.process_pcm(&samples);
-        let turns = self.without_spoiled(lost, turns);
+        let turns = self.feed_read(crate::gap::clock_secs(), &samples);
         self.turns_to_events(turns).await
     }
 }
@@ -1069,24 +1105,67 @@ mod tests {
         assert!(events[0].payload["asr"].is_null());
     }
 
-    #[test]
-    fn a_turn_after_lost_audio_is_dropped_and_the_next_one_is_not() {
+    /// A turn of `speech` frames and a pause, as reads of 100 ms.
+    fn reads_of(pcm: &[i16]) -> Vec<&[i16]> {
+        pcm.chunks(1600).collect()
+    }
+
+    fn utterance() -> Vec<i16> {
+        let mut pcm = silence(10);
+        pcm.extend(tone(20, 440.0, DEFAULT_SAMPLE_RATE));
+        pcm.extend(silence(70));
+        pcm
+    }
+
+    /// Feeds reads on a clock (`skip` seconds of audio lost before read
+    /// `skip_at`) and returns how many turns came out of each poll.
+    fn run(reads: &[&[i16]], skip_at: usize, skip: f64) -> Vec<usize> {
         let mut sensor = AudioSensor::without_capture();
-        let mut pcm = tone(10, 440.0, DEFAULT_SAMPLE_RATE);
-        pcm.extend(silence(8));
-        // Clean audio: the turn is handed on.
-        let turns = sensor.process_pcm(&pcm);
-        assert_eq!(sensor.without_spoiled(false, turns).len(), 1);
-        // A gap while it was open: it is not.
-        let turns = sensor.process_pcm(&pcm);
-        assert!(sensor.without_spoiled(true, turns).is_empty());
-        // Only that one: the next is clean again.
-        let turns = sensor.process_pcm(&pcm);
-        assert_eq!(sensor.without_spoiled(false, turns).len(), 1);
-        // A gap in silence waits for the next turn, which it spoils.
-        assert!(sensor.without_spoiled(true, Vec::new()).is_empty());
-        let turns = sensor.process_pcm(&pcm);
-        assert!(sensor.without_spoiled(false, turns).is_empty());
+        let mut out = Vec::new();
+        for (i, r) in reads.iter().enumerate() {
+            let lost = if i >= skip_at { skip } else { 0.0 };
+            out.push(sensor.feed_read(0.1 * (i + 1) as f64 + lost, r).len());
+        }
+        // A last, empty poll: what was held is decided or dropped.
+        out.push(
+            sensor
+                .feed_read(0.1 * (reads.len() + 12) as f64 + skip, &[])
+                .len(),
+        );
+        out
+    }
+
+    #[test]
+    fn a_clean_turn_is_handed_on_at_once() {
+        let pcm = utterance();
+        let reads = reads_of(&pcm);
+        let got = run(&reads, usize::MAX, 0.0);
+        assert_eq!(got.iter().sum::<usize>(), 1, "{got:?}");
+    }
+
+    #[test]
+    fn the_turn_that_holds_the_loss_is_dropped_and_the_next_one_is_not() {
+        // Two utterances of 2 s: 0.2 s quiet, 0.4 s speech, 1.4 s quiet.
+        let mut pcm = utterance();
+        pcm.extend(utterance());
+        let reads = reads_of(&pcm);
+        assert_eq!(reads.len(), 40);
+        // The loss falls inside the first speech, or on any read up to the
+        // one that closes it (and so is the closing read itself): the first
+        // is never handed on, and the second is.
+        for at in 2..=7 {
+            let got = run(&reads, at, 1.0);
+            assert_eq!(
+                got.iter().take(20).sum::<usize>(),
+                0,
+                "loss at {at}: {got:?}"
+            );
+            assert_eq!(got.iter().sum::<usize>(), 1, "loss at {at}: {got:?}");
+        }
+        // Lost after the first turn closed: that one was whole, and so is
+        // the next (it starts more than a second later).
+        let got = run(&reads, 8, 1.0);
+        assert_eq!(got.iter().sum::<usize>(), 2, "{got:?}");
     }
 
     #[test]
