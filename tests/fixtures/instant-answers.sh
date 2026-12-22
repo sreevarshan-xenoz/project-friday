@@ -37,7 +37,7 @@ fi
 
 FRIDAY="$FRIDAY_CLI"; FIX="$IA_FIX"
 # The parser may only do what the stand-ins below can see.
-fns="friday_local_command friday_calc_expr friday_clock_question friday_media_verb friday_brightness_ask friday_as_typed"
+fns="friday_decimal_mark friday_local_command friday_calc_expr friday_clock_question friday_media_verb friday_brightness_ask friday_as_typed"
 for f in $fns; do
   body=$(sed -n "/^$f() {/,/^}/p" "$FRIDAY")
   [ -n "$body" ] || { echo "FAIL: $f is not in $FRIDAY"; exit 1; }
@@ -187,6 +187,36 @@ for ((i = 0; i < total; i++)); do
     OFF="$sw"; got=$(actual "$phrase")
     [ "$got" = '{"action":"none"}' ] || { echo "FAIL: '$phrase' with $sw off: got $got, wanted none"; fails=$((fails + 1)); }
   fi
+  n=$((n + 1))
+done
+# The REAL friday_decimal_mark (the cases above stub it): the mark of the person's own locale, and a
+# language that is not installed (printf falls back to C and says ".") is not trusted.
+real_mark=$(sed -n '/^friday_decimal_mark() {/,/^}/p' "$FRIDAY")
+# (setlocale warns on stderr for a locale that is not installed: that is the case under test.)
+# shellcheck disable=SC1090
+mark_in() { ( source <(printf '%s\n' "$real_mark"); unset LC_ALL LC_NUMERIC LANG; export "${1?}"; friday_decimal_mark; printf '%s' "$FRIDAY_MARK" ) 2>/dev/null; }
+# shellcheck disable=SC1090
+calc_in() { ( source <(printf '%s\n' "$real_mark"); unset LC_ALL LC_NUMERIC LANG; export LC_ALL="$1"; friday_calc_expr "$2" ) 2>/dev/null; }
+want_mark() { # <want-is-dot: yes|no> <env assignment>
+  local m; m=$(mark_in "$2")
+  if [ "$1" = yes ] && [ "$m" != . ]; then echo "FAIL: real friday_decimal_mark with $2: got '$m', wanted '.'"; fails=$((fails + 1)); fi
+  if [ "$1" = no ] && [ "$m" = . ]; then echo "FAIL: real friday_decimal_mark with $2 must not be '.', got '$m'"; fails=$((fails + 1)); fi
+  n=$((n + 1))
+}
+want_mark yes LC_ALL=C
+want_mark yes LC_ALL=POSIX
+want_mark yes LC_ALL=en_US.UTF-8
+want_mark yes LANG=en_GB.UTF-8
+want_mark no LC_ALL=xx_YY.UTF-8   # not installed anywhere: printf says ".", FRIDAY does not trust it
+want_mark no LC_ALL=de_DE.UTF-8   # a comma if installed, unknown if not
+want_mark no LANG=fr_FR.UTF-8
+# Under such a locale numbers with a dot or a comma go to the model; plain whole numbers still work.
+for loc in xx_YY.UTF-8 de_DE.UTF-8; do
+  for q in "1.5 + 1" "1,500 + 1" "0.125 * 8"; do
+    if calc_in "$loc" "$q" >/dev/null; then echo "FAIL: '$q' under $loc was answered locally"; fails=$((fails + 1)); fi
+    n=$((n + 1))
+  done
+  [ "$(calc_in "$loc" "2 + 2")" = "2 + 2" ] || { echo "FAIL: '2 + 2' under $loc was not answered locally"; fails=$((fails + 1)); }
   n=$((n + 1))
 done
 if (( fails )); then echo "instant-answer fixtures: $fails failure(s) in $n cases"; exit 1; fi

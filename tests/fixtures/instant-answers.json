@@ -1308,6 +1308,78 @@
    },
    "switch": "instant-answers",
    "locale": "comma"
+  },
+  {
+   "phrase": "0,500 + 1",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "1 + .5",
+   "expect": {
+    "action": "calc",
+    "expr": "1 + .5"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "1+.5",
+   "expect": {
+    "action": "calc",
+    "expr": "1+.5"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": ".5 + .5",
+   "expect": {
+    "action": "calc",
+    "expr": ".5 + .5"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "1,234.567 + 1",
+   "expect": {
+    "action": "calc",
+    "expr": "1234.567 + 1"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "0.500 + 1",
+   "expect": {
+    "action": "calc",
+    "expr": "0.500 + 1"
+   },
+   "switch": "instant-answers"
+  },
+  {
+   "phrase": "2026 - 11 - 22",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "what is 2026 - 11 - 22",
+   "expect": {
+    "action": "none"
+   }
+  },
+  {
+   "phrase": "1,500 + 1",
+   "expect": {
+    "action": "none"
+   },
+   "locale": "comma"
+  },
+  {
+   "phrase": "0.500 + 1",
+   "expect": {
+    "action": "none"
+   },
+   "locale": "comma"
   }
  ]
 }
