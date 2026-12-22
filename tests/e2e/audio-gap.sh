@@ -472,8 +472,10 @@ panic_stops_the_plain_recorder() {
   else no "panic and the plain recorder: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")] card=[$(tail -1 "$HOME/card")]"; fi
 }
 
-# This one measures how soon the recorder is up after a press, so it runs alone: beside the
-# others it measured how busy the machine was.
+# This one measures how soon the recorder is up after a press, so it runs alone (beside the
+# others it measured how busy the machine was) and with friday-ctl already read from the disk
+# (the first run of the big debug build took over a second on its own).
+"$CTL" listen file >/dev/null 2>&1 || true
 scenario hold-clean hold_clean
 for p in "${PIDS[@]}"; do wait "$p" || true; done
 scenario wake-clean wake_clean
