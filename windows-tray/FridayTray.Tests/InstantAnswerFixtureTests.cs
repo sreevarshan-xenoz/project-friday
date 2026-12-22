@@ -113,4 +113,19 @@ public class InstantAnswerFixtureTests
         Assert.Equal("It's 14:05.", LocalCommands.ClockAnswer(time, at, gb));
         Assert.Equal("Today is Tuesday, 22 December 2026.", LocalCommands.ClockAnswer(date, at, gb));
     }
+
+    [Fact]
+    public void The_command_line_mode_answers_stops_or_declines()
+    {
+        var at = new DateTime(2026, 12, 22, 14, 5, 0);
+        var gb = CultureInfo.GetCultureInfo("en-GB");
+        Assert.Equal((0, "It's 14:05."), LocalCommands.Try("what time is it", false, _ => true, at, gb));
+        Assert.Equal((0, "12 * 7 = 84"), LocalCommands.Try("what is 12 * 7", false, _ => true, at, gb));
+        Assert.Equal(1, LocalCommands.Try("what time is it", false, name => name != "instant-answers", at, gb).Exit);
+        Assert.Equal(4, LocalCommands.Try("what time is it", true, _ => true, at, gb).Exit);
+        Assert.Equal(1, LocalCommands.Try("what is the capital of France", false, _ => true, at, gb).Exit);
+        // Effects are never run from here.
+        Assert.Equal(3, LocalCommands.Try("timer 5 min", false, _ => true, at, gb).Exit);
+        Assert.Equal(3, LocalCommands.Try("wifi settings", false, _ => true, at, gb).Exit);
+    }
 }

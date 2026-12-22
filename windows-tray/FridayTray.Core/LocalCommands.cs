@@ -211,6 +211,29 @@ public static partial class LocalCommands
                 ? $"It's {now.ToString("h:mm tt", culture)}."
                 : $"It's {now:HH:mm}.";
 
+    /// <summary>
+    /// `friday-tray --local "<words>"` for tests: what the tray's own local path says to these words, with
+    /// no window. Exit 0 and the answer; 1 not a local question (it would go to the model); 4 stopped by
+    /// panic; 3 a local command with an effect or a reading of this PC (a timer, a settings page, the
+    /// battery, the brief), which this mode never runs.
+    /// </summary>
+    public static (int Exit, string Text) Try(string? question, bool panicOn, Func<string, bool> featureOn, DateTime now, CultureInfo culture)
+    {
+        if (Parse(question) is not { } cmd)
+            return (1, "not a local question");
+        switch (Gate(cmd, panicOn, featureOn))
+        {
+            case LocalGate.Model: return (1, "not local: its switch is off");
+            case LocalGate.Stopped: return (4, "FRIDAY is stopped by the panic switch");
+        }
+        return cmd.Kind switch
+        {
+            LocalKind.Clock => (0, ClockAnswer(cmd, now, culture)),
+            LocalKind.Calc => (0, CalcAnswer(cmd)),
+            _ => (3, "a local command this mode does not run"),
+        };
+    }
+
     /// <summary>The answer to a battery question. <paramref name="percent"/> is null with no battery.</summary>
     public static string BatteryAnswer(int? percent, bool pluggedIn, bool charging)
     {
