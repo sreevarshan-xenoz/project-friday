@@ -2442,4 +2442,104 @@ mod quiet_tests {
         assert!(flag.exists());
         std::fs::remove_dir_all(dir).ok();
     }
+
+    fn begin(id: &str) -> Event {
+        Event::new(
+            "goal.started",
+            "planner",
+            serde_json::json!({ "id": id, "goal": "open x" }),
+        )
+    }
+
+    /// I7: a late `goal.completed` for a launch that ended `dispatched` moves that goal (in
+    /// `last_goal` and `recent`) to `started` or `verified`, forwards only, touches no other id,
+    /// and is no goal of its own.
+    #[test]
+    fn a_late_completed_moves_only_that_goal_forward() {
+        let ends = |id: &str, effect: &str| {
+            Event::new(
+                "goal.completed",
+                "planner",
+                serde_json::json!({ "id": id, "goal": "open x", "result": "Requested the launch of X.",
+                    "effect": effect }),
+            )
+        };
+        let late = |id: &str, effect: &str| {
+            Event::new(
+                "goal.completed",
+                "planner",
+                serde_json::json!({ "id": id, "late": true, "effect": effect,
+                    "result": format!("{effect} text"), "evidence": "checked: a new window of X opened" }),
+            )
+        };
+        let mut st = ShellState::starting("tok".into());
+        for id in ["r1", "r2"] {
+            st = apply_event(st, &begin(id));
+            st = apply_event(st, &ends(id, "dispatched"));
+        }
+        // r1 is in `recent` only now; r2 is `last_goal`.
+        st = apply_event(st, &late("r1", "started"));
+        let r1 = st.recent.iter().find(|r| r.id == "r1").unwrap();
+        assert_eq!(r1.effect.as_deref(), Some("started"));
+        assert_eq!(r1.result.as_deref(), Some("started text"));
+        let last = st.last_goal.as_ref().unwrap();
+        assert_eq!(
+            (last.id.as_str(), last.effect.as_deref()),
+            ("r2", Some("dispatched"))
+        );
+        // Forward only: verified takes over started, started never takes over verified.
+        st = apply_event(st, &late("r1", "verified"));
+        st = apply_event(st, &late("r1", "started"));
+        let r1 = st.recent.iter().find(|r| r.id == "r1").unwrap();
+        assert_eq!(r1.effect.as_deref(), Some("verified"));
+        assert_eq!(
+            r1.evidence.as_deref(),
+            Some("checked: a new window of X opened")
+        );
+        // The goal in `last_goal` takes it too, and no goal is started or ended by it.
+        st = apply_event(st, &late("r2", "verified"));
+        assert_eq!(
+            st.last_goal.as_ref().unwrap().effect.as_deref(),
+            Some("verified")
+        );
+        assert!(st.current.is_none());
+        // An id nobody knows (evicted, cancelled, older) changes nothing.
+        let before = serde_json::to_string(&st).unwrap();
+        st = apply_event(st, &late("r9", "verified"));
+        assert_eq!(serde_json::to_string(&st).unwrap(), before);
+    }
+
+    /// I7: only a goal that completed and was `dispatched` can be moved; a failed or cancelled one,
+    /// or one that acted on nothing, is never upgraded.
+    #[test]
+    fn a_late_completed_never_upgrades_what_was_not_a_dispatched_launch() {
+        let late = Event::new(
+            "goal.completed",
+            "planner",
+            serde_json::json!({ "id": "r1", "late": true, "effect": "verified", "result": "X is open." }),
+        );
+        for (kind, effect) in [
+            ("goal.failed", Some("failed")),
+            ("goal.cancelled", None),
+            ("goal.completed", None),
+            ("goal.completed", Some("partial")),
+        ] {
+            let mut payload =
+                serde_json::json!({ "id": "r1", "goal": "g", "error": "e", "result": "r" });
+            if let Some(e) = effect {
+                payload["effect"] = serde_json::json!(e);
+            }
+            let mut st = apply_event(
+                ShellState::starting("tok".into()),
+                &Event::new(kind, "planner", payload),
+            );
+            let before = serde_json::to_string(&st).unwrap();
+            st = apply_event(st, &late);
+            assert_eq!(
+                serde_json::to_string(&st).unwrap(),
+                before,
+                "{kind} {effect:?}"
+            );
+        }
+    }
 }

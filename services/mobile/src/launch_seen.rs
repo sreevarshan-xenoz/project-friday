@@ -102,7 +102,7 @@ impl Watch {
         Self::begin_at(socket_path()?, classes).await
     }
 
-    async fn begin_at(path: PathBuf, classes: Vec<String>) -> Option<Watch> {
+    pub(crate) async fn begin_at(path: PathBuf, classes: Vec<String>) -> Option<Watch> {
         if classes.is_empty() {
             return None;
         }

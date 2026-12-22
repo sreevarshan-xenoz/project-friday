@@ -240,6 +240,9 @@ pub struct DesktopControlTool {
     watches: crate::launch_seen::Watches,
     #[cfg(test)]
     features_dir: Option<PathBuf>,
+    /// A test's own fake event socket for the window watch (none: no watch).
+    #[cfg(all(test, unix))]
+    seen_socket: Option<PathBuf>,
     /// The folders `find` reads `.desktop` files from, instead of the real ones.
     #[cfg(test)]
     find_dirs: Option<Vec<PathBuf>>,
@@ -456,6 +459,8 @@ impl DesktopControlTool {
             watches: Default::default(),
             #[cfg(test)]
             features_dir: None,
+            #[cfg(all(test, unix))]
+            seen_socket: None,
             #[cfg(test)]
             find_dirs: None,
         }
@@ -492,6 +497,13 @@ impl DesktopControlTool {
         if classes.is_empty() || !crate::evidence_labels::enabled() || self.private_now() {
             return None;
         }
+        // A test never reaches for the session of the person running it.
+        #[cfg(test)]
+        return match &self.seen_socket {
+            Some(path) => crate::launch_seen::Watch::begin_at(path.clone(), classes).await,
+            None => None,
+        };
+        #[cfg(not(test))]
         crate::launch_seen::Watch::begin(classes).await
     }
 
