@@ -34,13 +34,13 @@ FRIDAY_SCRIPT="$PWD/packaging/linux/friday"
 PY=$(command -v python3)
 
 W=$(mktemp -d)
-trap 'rm -rf "$W"' EXIT
+trap '[[ -n "${KEEP_W:-}" ]] || rm -rf "$W"' EXIT
 mkdir -p "$W/bin"
 ln -s "$CTL" "$W/bin/friday-ctl"
-# A process whose name starts with friday: "speaking". A link, not a copy, and run with
-# exec -a sleep: where sleep is one multi-call program (uutils on newer runners) a copy
-# renamed friday-say dies with "unknown program".
-ln -s "$(command -v sleep)" "$W/bin/friday-say"
+# A process whose name starts with friday: "speaking". A copy of bash that waits by itself
+# (never a renamed coreutils program: uutils refuses to run under another name).
+cp "$(command -v bash)" "$W/bin/friday-say"
+mkfifo "$W/never"
 cat >"$W/bin/pw-record" <<SH
 #!/bin/sh
 # pw-record --raw ... -   (stdout)     or     pw-record ... FILE.wav
@@ -57,15 +57,15 @@ cat >"$W/bin/whisper-cli" <<'SH'
 # What it hears: FAKE_WHISPER_SEQ "a|b|c" (the nth call says the nth, the last repeats),
 # FAKE_WHISPER_COUNT numbered words, or FAKE_WHISPER_TEXT. Every call is counted.
 echo x >>"$HOME/whisper-calls"
+n=$(wc -l <"$HOME/whisper-calls")   # which call this is, before any sleep lets another begin
 # Which file it was given, and whether it was there while it "listened".
 f=""; while [ $# -gt 0 ]; do [ "$1" = "-f" ] && f=$2; shift; done
 if [ -s "$f" ]; then echo "$f present" >>"$HOME/whisper-files"; else echo "$f missing" >>"$HOME/whisper-files"; fi
 [ -z "$FAKE_WHISPER_SLEEP" ] || sleep "$FAKE_WHISPER_SLEEP"
 if [ -n "$FAKE_WHISPER_SEQ" ]; then
-  n=$(wc -l <"$HOME/whisper-calls")
   echo "$FAKE_WHISPER_SEQ" | awk -F'|' -v n="$n" '{ print (n <= NF ? $n : $NF) }'
 elif [ -n "$FAKE_WHISPER_COUNT" ]; then
-  echo "words number $(wc -l <"$HOME/whisper-calls")"
+  echo "words number $n"
 else
   echo "$FAKE_WHISPER_TEXT"
 fi
@@ -109,13 +109,24 @@ for old, new in [
         '  holdrace) friday_hold start; [ -z "${2:-}" ] || sleep "$2"; friday_hold end ;;\n'
         '  holdtwo) friday_hold start; ( friday_hold end ) & sleep 0.03; friday_hold start;'
         ' sleep "${2:-1.2}"; friday_hold end; wait ;;\n'
-        '  holdcancel) friday_hold start; sleep "${2:-0.3}"; ( friday_hold end ) & friday_hold cancel; wait ;;\n',
+        '  holdcancel) friday_hold start; sleep "${2:-0.3}"; ( friday_hold end ) & friday_hold cancel; wait ;;\n'
+        '  holdtimed) friday_hold start; sleep 0.6; t0=$(date +%s%N); friday_hold end; echo $(( ($(date +%s%N) - t0) / 1000000 )) >>"$HOME/end-ms" ;;\n'
+        '  holdcancel2) friday_hold start; sleep 0.1; friday_hold cancel; sleep "${2:-0.5}"; friday_hold end ;;\n'
+        '  holdrm) friday_hold start; sleep 0.5; rm -rf "$XDG_RUNTIME_DIR"/friday-hold-*/press-*; sleep "${2:-0.5}" ;;\n'
+        '  holdlatch) friday_hold start --type; friday_hold end --type; friday_hold start --type; friday_hold end --type;'
+        ' sleep "${2:-0}"; friday_hold start; sleep 0.05; friday_hold end; sleep 0.3 ;;\n',
     ),
 ]:
     if old not in s:
         sys.exit("the hold script changed: " + old[:40])
     s = s.replace(old, new)
 open(sys.argv[2], "w").write(s)
+# The same, but the release is never signalled (only the flag is made): the recorder must
+# see it itself.
+nosig = 'else kill -USR1 "$rpid" 2>/dev/null || true; fi'
+if nosig not in s:
+    sys.exit("the release signal changed")
+open(sys.argv[2] + "-nosig", "w").write(s.replace(nosig, "else true; fi"))
 EOF
 
 export PATH="$W/bin:$PATH"
@@ -183,8 +194,15 @@ barge() { # clean|stalled
   # Talk-over on needs its pipewire setting and a pw-play.
   mkdir -p "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d"; : >"$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/friday-echo-cancel.conf"
   : >"$W/bin/pw-play"; chmod +x "$W/bin/pw-play"
-  ( exec -a sleep "$W/bin/friday-say" 60 ) & local say=$!
+  "$W/bin/friday-say" -c 'read -t 60 <>"$1"' _ "$W/never" & local say=$!
   echo "$say" >"$XDG_RUNTIME_DIR/friday-say.pid"
+  # The fake speech must really be alive, under the name the product looks for.
+  local _ up=no
+  for _ in $(seq 40); do
+    [[ "$(cat "/proc/$say/comm" 2>/dev/null)" == friday-say ]] && { up=yes; break; }
+    sleep 0.05
+  done
+  [[ $up == yes ]] || { no "barge $1: the fake speech process never came up (comm=[$(cat "/proc/$say/comm" 2>/dev/null)])"; return; }
   if [[ $1 == clean ]]; then plan="silence:1.2,tone:0.5,silence:1.3"; else plan="silence:1.2,tone:0.3,stall:$STALL,tone:0.3,silence:1.3"; fi
   out=$(FAKE_WHISPER_TEXT="hold on a second" FAKE_MIC_PLAN="$plan" timeout 40 "$CTL" listen barge 2>/dev/null) || rc=$?
   if [[ $1 == clean ]]; then
@@ -229,7 +247,7 @@ quiet_after() {
     kill -0 "$pid" 2>/dev/null && alive=$((alive + 1))
   done
   left=$(ls -d "$XDG_RUNTIME_DIR"/friday-hold-*/press-* 2>/dev/null | wc -l)
-  [[ $alive -eq 0 && $left -eq 0 ]]
+  [[ $alive -eq 0 && $left -eq 0 ]] || { echo "left over: $alive recorder(s), $left press folder(s) $(ls "$XDG_RUNTIME_DIR"/friday-hold-*/ 2>/dev/null | tr '\n' ' ')"; return 1; }
 }
 hold_clean() {
   local t0 t1
@@ -307,7 +325,10 @@ release_at() {
       timeout 30 bash "$W/friday-hold-copy" holdrace "$secs" >/dev/null 2>&1 || true
     sleep 0.35   # the card's background step lands
     case "$(cat "$HOME/calls")" in
-      tap) taps=$((taps + 1)); [[ "$(tail -1 "$HOME/card")" == dismiss ]] || { bad=$((bad + 1)); echo "round $i: the card's last call was [$(tail -1 "$HOME/card")]"; } ;;
+      tap) taps=$((taps + 1))
+        for _ in $(seq 40); do [[ "$(tail -1 "$HOME/card")" == dismiss ]] && break; sleep 0.1; done   # (a loaded machine is slow to run the card's step)
+        # (A release before the recorder was even started shows no card at all: nothing to dismiss.)
+        [[ -z "$(tail -1 "$HOME/card")" || "$(tail -1 "$HOME/card")" == dismiss ]] || { bad=$((bad + 1)); echo "round $i: the card's last call was [$(tail -1 "$HOME/card")]"; } ;;
       "ask what time is it") asks=$((asks + 1)) ;;
       *) bad=$((bad + 1)); echo "round $i: calls=[$(cat "$HOME/calls")]" ;;
     esac
@@ -332,10 +353,68 @@ release_and_cancel() {
     : >"$HOME/calls"
     FAKE_WHISPER_TEXT="what time is it" FRIDAY_HOLD_DELAY=0 FAKE_MIC_PLAN="tone:3.0" \
       timeout 40 bash "$W/friday-hold-copy" holdcancel 0.3 >/dev/null 2>&1 || true
-    [[ $(wc -l <"$HOME/calls") -le 1 ]] || { bad=$((bad + 1)); echo "round $i: calls=[$(cat "$HOME/calls")]"; }
+    # Either may win: the release (it asks) or the cancel (nothing). Anything else is wrong.
+    case "$(cat "$HOME/calls")" in
+      "" | "ask what time is it") ;;
+      *) bad=$((bad + 1)); echo "round $i: calls=[$(cat "$HOME/calls")]" ;;
+    esac
   done
-  if [[ $bad -eq 0 && ! -s "$HOME/notes" ]] && quiet_after; then ok "hold: 20 releases together with a cancel: at most one outcome, no notice, no recorder or folder left"
-  else no "release and cancel: bad=$bad notes=[$(cat "$HOME/notes")]"; fi
+  if [[ $bad -eq 0 && ! -s "$HOME/notes" ]] && quiet_after; then ok "hold: 20 releases together with a cancel: asked or silent, never a tap or a notice, no recorder or folder left"
+  else no "release and cancel: bad=$bad notes=[$(cat "$HOME/notes")] log=[$(cat "$XDG_RUNTIME_DIR"/friday-hold-*/hold.log 2>/dev/null)]"; fi
+}
+# The release signal is never sent: the recorder still stops within 0.5 s of the flag, because
+# it looks at its press on every frame. Twenty holds.
+no_signal() {
+  local i bad=0 ms worst=0
+  : >"$HOME/end-ms"
+  for i in $(seq 20); do
+    : >"$HOME/calls"
+    FAKE_WHISPER_TEXT="what time is it" FRIDAY_HOLD_DELAY=0 FAKE_MIC_PLAN="tone:3.0" \
+      timeout 30 bash "$W/friday-hold-copy-nosig" holdtimed >/dev/null 2>&1 || true
+    ms=$(tail -1 "$HOME/end-ms")
+    [[ ${ms:-9999} -le $worst ]] || worst=$ms
+    [[ "$(cat "$HOME/calls")" == "ask what time is it" && ${ms:-9999} -lt 500 ]] || { bad=$((bad + 1)); echo "round $i: calls=[$(cat "$HOME/calls")] release took ${ms:-?} ms"; }
+  done
+  if [[ $bad -eq 0 && ! -s "$HOME/notes" ]] && quiet_after; then ok "hold: the release signal never sent: 20 holds still answered, the release took at most ${worst} ms (recorder stop, fake whisper and all)"
+  else no "no signal: bad=$bad notes=[$(cat "$HOME/notes")]"; fi
+}
+# The press folder is deleted under a running recorder: it ends itself (nothing kept).
+folder_deleted() {
+  local i bad=0
+  for i in $(seq 20); do
+    : >"$HOME/rec-pids"
+    FAKE_WHISPER_TEXT="x" FRIDAY_HOLD_DELAY=0 FAKE_MIC_PLAN="tone:5.0" \
+      timeout 30 bash "$W/friday-hold-copy" holdrm 0.5 >/dev/null 2>&1 || true
+    quiet_after || { bad=$((bad + 1)); echo "round $i: a recorder outlived its folder"; }
+  done
+  [[ $bad -eq 0 ]] && ok "hold: a press folder deleted under a running recorder: it stops within 0.5 s, 20 times" || no "folder deleted: bad=$bad"
+}
+# Super+Y while voice typing is latched, 0, 20 and 100 ms after the latch: the latched recording
+# ends at once with nothing typed, and the new press is a plain tap.
+latched_then_super_y() {
+  local ms=$1 i bad=0 secs
+  secs=$(awk -v ms="$ms" 'BEGIN { printf "%.3f", ms / 1000 }')
+  for i in $(seq 20); do
+    : >"$HOME/calls"; : >"$HOME/rec-pids"
+    FAKE_WHISPER_TEXT="typed words" FRIDAY_HOLD_DELAY=0.2 FAKE_MIC_PLAN="tone:5.0" \
+      timeout 30 bash "$W/friday-hold-copy" holdlatch "$secs" >/dev/null 2>&1 || true
+    [[ "$(cat "$HOME/calls")" == tap ]] || { bad=$((bad + 1)); echo "round $i: calls=[$(cat "$HOME/calls")]"; }
+    quiet_after || bad=$((bad + 1))
+  done
+  if [[ $bad -eq 0 && ! -s "$HOME/notes" ]]; then ok "hold: Super+Y ${ms} ms after a voice typing latch: the latched recording ends, nothing typed, the press is a tap, no recorder or folder left"
+  else no "latched then Super+Y at $ms ms: bad=$bad notes=[$(cat "$HOME/notes")]"; fi
+}
+# Cancelled during the hold delay (and released before or after it): never opens the ask box.
+cancel_in_delay() {
+  local rel=$1 i bad=0
+  for i in $(seq 20); do
+    : >"$HOME/calls"
+    FAKE_WHISPER_TEXT="what time is it" FAKE_MIC_PLAN="tone:5.0" \
+      timeout 30 bash "$W/friday-hold-copy" holdcancel2 "$rel" >/dev/null 2>&1 || true
+    [[ ! -s "$HOME/calls" ]] || { bad=$((bad + 1)); echo "round $i: calls=[$(cat "$HOME/calls")]"; }
+  done
+  if [[ $bad -eq 0 && ! -s "$HOME/notes" ]] && quiet_after; then ok "hold: cancelled 0.1 s into the delay, released ${rel} s after: nothing asked or said, no recorder or folder left"
+  else no "cancel in the delay (release $rel): bad=$bad notes=[$(cat "$HOME/notes")]"; fi
 }
 term_leaves_nothing() {
   # TERM (a cancel, `friday panic`) to the recorder: its pw-record dies with it.
@@ -412,6 +491,16 @@ scenario hold-really-quiet hold_really_quiet
 scenario hold-two-presses two_presses
 scenario hold-release-and-cancel release_and_cancel
 scenario hold-term term_leaves_nothing
+scenario hold-no-signal no_signal
+scenario hold-folder-deleted folder_deleted
+for ms in 0 20 100; do
+  eval "latched_$ms() { latched_then_super_y $ms; }"
+  scenario "hold-latched-super-y-$ms" "latched_$ms"
+done
+cancel_early() { cancel_in_delay 0.05; }
+cancel_late() { cancel_in_delay 0.5; }
+scenario hold-cancel-in-delay-early cancel_early
+scenario hold-cancel-in-delay-late cancel_late
 scenario hold-panic-plain panic_stops_the_plain_recorder
 scenario hold-fallback-early hold_fallback_early
 scenario hold-fallback-late hold_fallback_late
