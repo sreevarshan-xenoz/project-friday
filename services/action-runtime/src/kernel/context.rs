@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -41,7 +41,13 @@ impl std::fmt::Debug for CancellationToken {
 struct TokenInner {
     cancelled: AtomicBool,
     notify: Notify,
-    children: std::sync::Mutex<Vec<CancellationToken>>,
+    /// Downward links are weak, so a dropped child (or merged token) is not
+    /// kept alive by its sources and nothing runs on its behalf.
+    children: std::sync::Mutex<Vec<Weak<TokenInner>>>,
+    /// Upward links are strong and fixed at creation: a live token keeps every
+    /// token it follows alive, so a dropped middle token cannot break the chain
+    /// from an ancestor down to it. Up strong and down weak leaves no cycle.
+    _follows: Vec<CancellationToken>,
 }
 
 impl Default for CancellationToken {
@@ -52,38 +58,65 @@ impl Default for CancellationToken {
 
 impl CancellationToken {
     pub fn new() -> Self {
-        Self {
+        Self::following(&[])
+    }
+
+    /// A token cancelled when any of `sources` is, or at once if one already
+    /// was. It is registered with every source before any flag is read, and
+    /// `cancel` sets the flag before walking the list, so one of the two
+    /// always sees the other.
+    fn following(sources: &[&CancellationToken]) -> Self {
+        let token = Self {
             inner: Arc::new(TokenInner {
                 cancelled: AtomicBool::new(false),
                 notify: Notify::new(),
                 children: std::sync::Mutex::new(Vec::new()),
+                _follows: sources.iter().map(|s| (*s).clone()).collect(),
             }),
+        };
+        for source in sources {
+            let mut children = source
+                .inner
+                .children
+                .lock()
+                .expect("token children poisoned");
+            children.retain(|c| c.strong_count() > 0);
+            children.push(Arc::downgrade(&token.inner));
         }
+        if sources.iter().any(|s| s.is_cancelled()) {
+            token.cancel();
+        }
+        token
     }
 
     /// Derive a child token that is cancelled together with (and after) this one.
+    /// A child of an already-cancelled token is born cancelled.
     pub fn child(&self) -> CancellationToken {
-        let child = CancellationToken::new();
-        self.inner
-            .children
-            .lock()
-            .expect("token children poisoned")
-            .push(child.clone());
-        child
+        Self::following(&[self])
     }
 
-    /// Cancel this token and every descendant.
+    /// Cancel this token and every descendant. Each token's list is taken once
+    /// and its lock released before anything is woken, so a waker may use the
+    /// tokens, and below a token reached by several paths is walked only once.
+    /// A token added later sees the flag (`following`).
     pub fn cancel(&self) {
-        self.inner.cancelled.store(true, Ordering::SeqCst);
-        self.inner.notify.notify_waiters();
-        for child in self
-            .inner
-            .children
-            .lock()
-            .expect("token children poisoned")
-            .iter()
-        {
-            child.cancel();
+        let mut pending = vec![self.clone()];
+        while let Some(token) = pending.pop() {
+            token.inner.cancelled.store(true, Ordering::SeqCst);
+            token.inner.notify.notify_waiters();
+            let children = std::mem::take(
+                &mut *token
+                    .inner
+                    .children
+                    .lock()
+                    .expect("token children poisoned"),
+            );
+            pending.extend(
+                children
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .map(|inner| CancellationToken { inner }),
+            );
         }
     }
 
@@ -93,10 +126,22 @@ impl CancellationToken {
 
     /// Resolve as soon as this token (or an ancestor) is cancelled.
     pub async fn cancelled(&self) {
+        self.cancelled_with(|| {}).await;
+    }
+
+    /// `between` runs after the flag check and before the wait, the exact spot
+    /// where a cancel used to be lost; tests use it to land a cancel there.
+    async fn cancelled_with(&self, between: impl FnOnce()) {
+        // Register interest before checking the flag: `notify_waiters` stores
+        // no permit, so a cancel between check and wait would otherwise be lost.
+        let notified = self.inner.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         if self.is_cancelled() {
             return;
         }
-        self.inner.notify.notified().await;
+        between();
+        notified.await;
     }
 }
 
@@ -151,7 +196,9 @@ impl ExecutionContext {
 
     /// Fold parallel child branches back into a single continuation context.
     /// Child variable/metadata entries override the parent's; identity (session,
-    /// trace, permissions) is inherited from `parent`.
+    /// trace, permissions) is inherited from `parent`. The earliest deadline
+    /// among the parent and branches wins, and a cancel of the parent or of any
+    /// branch cancels the merged context.
     pub fn merge(parent: &ExecutionContext, children: &[ExecutionContext]) -> ExecutionContext {
         let mut variables = parent.variables.clone();
         let mut metadata = parent.metadata.clone();
@@ -163,7 +210,17 @@ impl ExecutionContext {
                 metadata.insert(k.clone(), v.clone());
             }
         }
-        ExecutionContext::builder()
+        let deadline = std::iter::once(parent)
+            .chain(children)
+            .filter_map(|c| c.deadline)
+            .min();
+        let token = CancellationToken::following(
+            &std::iter::once(parent)
+                .chain(children)
+                .map(|c| &c.cancellation_token)
+                .collect::<Vec<_>>(),
+        );
+        let mut merged = ExecutionContext::builder()
             .execution_id(Uuid::new_v4())
             .session_id(parent.session_id)
             .parent_execution(parent.parent_execution)
@@ -175,7 +232,10 @@ impl ExecutionContext {
             .trace_id(parent.trace_id)
             .metadata(metadata)
             .security_scope(parent.security_scope.clone())
-            .build()
+            .build();
+        merged.deadline = deadline;
+        merged.cancellation_token = token;
+        merged
     }
 
     /// True if a deadline is set and already passed.
@@ -300,5 +360,107 @@ impl ExecutionContextBuilder {
             metadata: self.metadata,
             security_scope: self.security_scope,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    /// F06: a cancel landing between the flag check and the wait must not be lost.
+    #[test]
+    fn cancel_between_check_and_wait_is_not_lost() {
+        let token = CancellationToken::new();
+        let mut fut = std::pin::pin!(token.cancelled_with(|| token.cancel()));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Ready(())));
+    }
+
+    /// F07: a dropped merged context is not kept alive by its sources, and
+    /// merging starts no task or timer (this test has no runtime).
+    #[test]
+    fn dropped_merged_token_is_not_retained() {
+        let parent = ExecutionContext::builder().build();
+        let a = parent.child(Uuid::new_v4());
+        let merged = ExecutionContext::merge(&parent, std::slice::from_ref(&a));
+        drop(merged);
+        let live = |t: &CancellationToken| {
+            let children = t.inner.children.lock().unwrap();
+            children.iter().filter(|c| c.strong_count() > 0).count()
+        };
+        assert_eq!(live(&a.cancellation_token), 0);
+        assert_eq!(live(&parent.cancellation_token), 1); // only `a` itself
+    }
+
+    /// A dropped middle token must not break the chain from the root down.
+    #[test]
+    fn cancel_reaches_a_leaf_whose_middle_token_was_dropped() {
+        let root = CancellationToken::new();
+        let leaf = root.child().child();
+        root.cancel();
+        assert!(leaf.is_cancelled());
+    }
+
+    /// Same for a merged token whose branch context is gone while the token
+    /// it came from (a different tree from the merge parent) is cancelled.
+    #[test]
+    fn cancel_reaches_a_merged_token_whose_branches_were_dropped() {
+        let parent = ExecutionContext::builder().build();
+        let other = ExecutionContext::builder().build();
+        let branch = other.child(Uuid::new_v4()).child(Uuid::new_v4());
+        let merged = ExecutionContext::merge(&parent, &[branch]);
+        other.cancellation_token.cancel();
+        assert!(merged.cancellation_token.is_cancelled());
+    }
+
+    /// Waking a waiter must not happen under a token's lock: a waker may use
+    /// the same tokens at once.
+    #[test]
+    fn a_waker_may_use_the_tokens_while_they_are_cancelled() {
+        struct Reenter(CancellationToken, std::sync::atomic::AtomicBool);
+        impl std::task::Wake for Reenter {
+            fn wake(self: Arc<Self>) {
+                let born_cancelled = self.0.child().is_cancelled();
+                self.1.store(born_cancelled, Ordering::SeqCst);
+            }
+        }
+        let root = CancellationToken::new();
+        let leaf = root.child();
+        let seen = Arc::new(Reenter(root.clone(), false.into()));
+        let waker = Waker::from(seen.clone());
+        let mut fut = std::pin::pin!(leaf.cancelled());
+        assert!(fut
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        // On another thread, so a deadlock fails the test instead of hanging it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            root.cancel();
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("cancel deadlocked in a waker");
+        assert!(seen.1.load(Ordering::SeqCst));
+        assert!(leaf.is_cancelled());
+    }
+
+    /// Dropping the leaf frees the whole chain above it.
+    #[test]
+    fn dropping_the_leaf_frees_the_chain() {
+        let root = CancellationToken::new();
+        let leaf = root.child().child();
+        drop(leaf);
+        let live = root
+            .inner
+            .children
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.strong_count() > 0)
+            .count();
+        assert_eq!(live, 0);
     }
 }

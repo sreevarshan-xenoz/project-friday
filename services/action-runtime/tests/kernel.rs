@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use friday_actions::adapters::ActionAdapter;
-use friday_actions::kernel::{ExecutionContext, LifecycleState, ResourceId, ResourceManager};
+use friday_actions::kernel::{
+    CancellationToken, ExecutionContext, LifecycleState, ResourceId, ResourceManager,
+};
 use friday_actions::request::{ActionRequest, ActionResult};
 use friday_actions::runtime::AgentKernel;
 use serde_json::json;
@@ -174,4 +176,69 @@ async fn resource_manager_owns_and_releases() {
     assert!(released.load(Ordering::SeqCst));
     assert_eq!(mgr.count(), 0);
     let _ = id;
+}
+
+// ── Token fixes (I9, F05-F07) ──────────────────────────────────────────
+
+#[test]
+fn child_made_after_parent_cancelled_is_cancelled() {
+    // F05: a child derived from an already-cancelled parent must not be live.
+    let parent = CancellationToken::new();
+    parent.cancel();
+    assert!(parent.child().is_cancelled());
+
+    let ctx = ExecutionContext::builder().build();
+    ctx.cancellation_token.cancel();
+    assert!(ctx.child(Uuid::new_v4()).cancellation_token.is_cancelled());
+}
+
+#[test]
+fn merge_keeps_earliest_deadline() {
+    use chrono::{Duration as Dur, Utc};
+    let now = Utc::now();
+    let near = now + Dur::seconds(10);
+    let far = now + Dur::seconds(100);
+
+    // F07: the earliest deadline among parent and branches wins.
+    let parent = ExecutionContext::builder().deadline(far).build();
+    let mut a = parent.child(Uuid::new_v4());
+    a.deadline = Some(near);
+    let b = parent.child(Uuid::new_v4());
+    assert_eq!(
+        ExecutionContext::merge(&parent, &[a, b]).deadline,
+        Some(near)
+    );
+    let no_deadline = ExecutionContext::builder().build();
+    let c = no_deadline.child(Uuid::new_v4());
+    assert_eq!(ExecutionContext::merge(&no_deadline, &[c]).deadline, None);
+}
+
+#[test]
+fn merge_is_cancelled_by_either_side() {
+    // F07: a cancel of the parent or of any branch cancels the merged context.
+    // Cancelling the parent cancels the merged continuation.
+    let parent = ExecutionContext::builder().build();
+    let a = parent.child(Uuid::new_v4());
+    let merged = ExecutionContext::merge(&parent, &[a]);
+    assert!(!merged.cancellation_token.is_cancelled());
+    parent.cancellation_token.cancel();
+    assert!(merged.cancellation_token.is_cancelled());
+
+    // Cancelling one branch cancels it too, but not the sibling or the parent.
+    let parent = ExecutionContext::builder().build();
+    let a = parent.child(Uuid::new_v4());
+    let b = parent.child(Uuid::new_v4());
+    let merged = ExecutionContext::merge(&parent, &[a.clone(), b.clone()]);
+    a.cancellation_token.cancel();
+    assert!(merged.cancellation_token.is_cancelled());
+    assert!(!b.cancellation_token.is_cancelled());
+    assert!(!parent.cancellation_token.is_cancelled());
+
+    // A branch cancelled before the merge cancels the merged context at once.
+    let parent = ExecutionContext::builder().build();
+    let a = parent.child(Uuid::new_v4());
+    a.cancellation_token.cancel();
+    assert!(ExecutionContext::merge(&parent, &[a])
+        .cancellation_token
+        .is_cancelled());
 }

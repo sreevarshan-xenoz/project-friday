@@ -56,9 +56,37 @@ impl CancellationToken {
 
     /// Resolve as soon as the token is cancelled.
     pub async fn cancelled(&self) {
+        self.cancelled_with(|| {}).await;
+    }
+
+    /// `between` runs after the flag check and before the wait, the exact spot
+    /// where a cancel used to be lost; tests use it to land a cancel there.
+    async fn cancelled_with(&self, between: impl FnOnce()) {
+        // Register interest before checking the flag: `notify_waiters` stores
+        // no permit, so a cancel between check and wait would otherwise be lost.
+        let notified = self.inner.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         if self.is_cancelled() {
             return;
         }
-        self.inner.notify.notified().await;
+        between();
+        notified.await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    /// F06: a cancel landing between the flag check and the wait must not be lost.
+    #[test]
+    fn cancel_between_check_and_wait_is_not_lost() {
+        let token = CancellationToken::new();
+        let mut fut = std::pin::pin!(token.cancelled_with(|| token.cancel()));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Ready(())));
     }
 }
