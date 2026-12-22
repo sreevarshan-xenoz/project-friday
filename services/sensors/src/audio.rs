@@ -494,7 +494,6 @@ impl AudioSensor {
         for mut h in std::mem::take(&mut self.held) {
             match self.gap.judge(h.from, h.to, crate::gap::POLL_LOOKBACK_SECS) {
                 Verdict::Clean => whole.push(h.turn),
-                Verdict::Gap => {}
                 Verdict::Unclear if h.waited => {}
                 Verdict::Unclear => {
                     h.waited = true;
@@ -626,6 +625,10 @@ struct WasapiCapture {
     /// so the VAD/turn pipeline and whisper.cpp all keep the same 16 kHz
     /// contract (whisper.cpp refuses non-16 kHz honestly).
     sample_rate: u32,
+    /// Native samples not yet converted: a read is converted in whole groups
+    /// (3 native samples to 1 at 48 kHz) so that no fraction of a sample is
+    /// dropped from every read, which would add up to a lag in the gap check.
+    rate_carry: std::cell::RefCell<Vec<i16>>,
 }
 
 // Never constructed on non-Windows; keeps `AudioSensor`'s `Option<WasapiCapture>`
@@ -740,6 +743,7 @@ fn open_default_capture() -> Option<WasapiCapture> {
                     endpoint_volume,
                     peak_meter,
                     sample_rate: (*mix).nSamplesPerSec,
+                    rate_carry: Default::default(),
                 });
             }
             // Initialize failed with the mix format — the client stays
@@ -777,6 +781,7 @@ fn open_default_capture() -> Option<WasapiCapture> {
                 endpoint_volume,
                 peak_meter,
                 sample_rate: DEFAULT_SAMPLE_RATE,
+                rate_carry: Default::default(),
             });
         }
 
@@ -828,6 +833,28 @@ fn resample_i16(samples: &[i16], from: u32, to: u32) -> Vec<i16> {
         out.push((a + (b - a) * frac).round() as i16);
     }
     out
+}
+
+/// [`resample_i16`] of whole groups of samples only (the ratio's smallest
+/// repeating unit), the rest kept in `carry` for the next read: batches of
+/// any size add up to exactly `to / from` of what came in.
+#[cfg(any(target_os = "windows", test))]
+fn resample_carry(samples: &[i16], carry: &mut Vec<i16>, from: u32, to: u32) -> Vec<i16> {
+    if from == to {
+        return samples.to_vec();
+    }
+    fn gcd(a: u32, b: u32) -> u32 {
+        if b == 0 {
+            a
+        } else {
+            gcd(b, a % b)
+        }
+    }
+    carry.extend_from_slice(samples);
+    let unit = (from / gcd(from, to)) as usize;
+    let whole = carry.len() / unit * unit;
+    let batch: Vec<i16> = carry.drain(..whole).collect();
+    resample_i16(&batch, from, to)
 }
 
 #[cfg(target_os = "windows")]
@@ -883,7 +910,12 @@ impl WasapiCapture {
                 self.capture.ReleaseBuffer(frames).ok()?;
             }
             let out = if self.sample_rate != DEFAULT_SAMPLE_RATE {
-                resample_i16(&out, self.sample_rate, DEFAULT_SAMPLE_RATE)
+                resample_carry(
+                    &out,
+                    &mut self.rate_carry.borrow_mut(),
+                    self.sample_rate,
+                    DEFAULT_SAMPLE_RATE,
+                )
             } else {
                 out
             };
@@ -1166,6 +1198,19 @@ mod tests {
         // the next (it starts more than a second later).
         let got = run(&reads, 8, 1.0);
         assert_eq!(got.iter().sum::<usize>(), 2, "{got:?}");
+    }
+
+    #[test]
+    fn resampling_in_odd_batches_loses_no_samples() {
+        // 48 kHz packets of 1024 (not a multiple of 3): per-read truncation
+        // would lose a third of a sample on each, about 1000 ppm.
+        let mut carry = Vec::new();
+        let mut out = 0usize;
+        for _ in 0..600 {
+            out += resample_carry(&vec![100i16; 1024], &mut carry, 48_000, 16_000).len();
+        }
+        let expected = 600 * 1024 / 3;
+        assert!(out.abs_diff(expected) <= 2, "{out} of {expected}");
     }
 
     #[test]

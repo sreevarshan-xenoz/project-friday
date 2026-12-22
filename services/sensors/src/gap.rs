@@ -22,10 +22,12 @@
 //! is polled once a second it is [`POLL_LOOKBACK_SECS`].) The verdict is made at the end of
 //! the utterance ([`GapMeter::judge`]): when the lag is not raised the answer is
 //! "clean" at once and a clean utterance waits for nothing; when it is raised
-//! the reader may only be behind, so the verdict waits (at most [`DRAIN_SECS`]
-//! of the stream's own time) for the backlog to drain ("clean") or for the
-//! raised lag to stay ("gap"). A stream that ends while it is still unclear is
-//! a gap. Every caller treats a gap as "do nothing".
+//! the reader may only be behind, so the verdict reads what is already
+//! buffered (that costs no waiting) and then waits, at most [`DRAIN_SECS`] on
+//! the clock, for the backlog to drain ("clean") or for the raised lag to
+//! stay ("gap"). A stream that stalls for the whole wait, or ends, while it
+//! is still unclear is a gap ([`settle`] never waits longer). Every caller
+//! treats a gap as "do nothing".
 //!
 //! Clock: [`clock_secs`] is `CLOCK_BOOTTIME` on Linux, which keeps counting
 //! while the machine is suspended (a suspend in the middle of a sentence is lost
@@ -42,10 +44,11 @@
 //! backlog after every pause, a card clock 500 ppm off and ten minutes of
 //! streaming, no clean utterance was ever flagged; the lag of the reads that
 //! decide would have to stay 50 ms above the quiet lag for half a second.
-//! What a backlog that drains slower than the stream plays (a reader that
-//! stays behind for more than [`DRAIN_SECS`]) does is the same as a loss: the
-//! utterance is not used, which is the safe side. [`FILE_SLACK_SECS`] covers
-//! recorders that write a file.
+//! A reader that was away is not a loss: whatever the pipe held comes back at
+//! once and is read before the verdict. A capture that really stops for 0.5 s
+//! with nothing buffered cannot be told from a loss and is treated as one (the
+//! safe side). [`OPEN_SLACK_SECS`] covers the Windows hold, which has only a
+//! whole recording and the time its microphone was open.
 
 /// Samples per second of everything the meter sees (16 kHz mono).
 pub const RATE: f64 = 16_000.0;
@@ -65,15 +68,9 @@ const BASE_SECS: f64 = 10.0;
 const DRIFT: f64 = 500e-6;
 /// Reads older than this are forgotten.
 const KEEP_SECS: f64 = 60.0;
-/// A recorder that writes a file (`pw-record` on Linux) starts after the time
-/// it is stamped (the process, the connection, a Bluetooth headset switching to
-/// its microphone mode, 1 to 2 s) and stops a little after: a recording this
-/// much shorter than the time it ran lost audio. Wide on purpose until the
-/// hardware pass has start-up numbers; a stall shorter than this in a hold is
-/// not seen.
-pub const FILE_SLACK_SECS: f64 = 1.5;
-/// The same for the Windows hold, whose capture starts when the microphone is
-/// opened and is read to the end.
+/// The Windows hold has a whole recording and the time since the microphone gave its first sound: a
+/// recording this much shorter than that lost audio (counted from the first sound, so a slow first
+/// packet is not a loss; the stop is when the key came up, and the last read follows it).
 pub const OPEN_SLACK_SECS: f64 = 0.3;
 
 /// Seconds on a clock that counts suspend (see the module doc).
@@ -111,8 +108,8 @@ struct Read {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     Clean,
-    Gap,
-    /// The lag is raised and has not stayed long enough to be a loss: read on.
+    /// The lag is raised on every read so far: the reader may only be behind
+    /// (more reads will show), or audio was lost (they will not).
     Unclear,
 }
 
@@ -185,30 +182,32 @@ impl GapMeter {
                 return Verdict::Clean;
             }
         }
-        if self.reads[n - 1].t - self.reads[to_i].t >= DRAIN_SECS {
-            Verdict::Gap
-        } else {
-            Verdict::Unclear
-        }
+        Verdict::Unclear
     }
 }
 
 /// The final answer for `from..to`: `true` when audio was lost. While it is
-/// unclear `more` reads one more thing from the stream (it returns false when
-/// the stream has ended, and an unclear stretch is then a gap).
+/// unclear, `more` reads one more thing from the stream: it is given the
+/// time (on [`clock_secs`]) by which something must have come, [`DRAIN_SECS`]
+/// after `now`, and returns `false` when nothing came by then or the stream
+/// ended. What is already buffered is always read, however late it is by
+/// then, so a reader that was only behind finds its backlog and is clean; a
+/// stream that stalls for the whole wait, or ends, or still shows the raised
+/// lag when its buffer is empty, is a gap.
 pub fn settle(
     meter: &mut GapMeter,
     from: u64,
     to: u64,
     lookback_secs: f64,
-    mut more: impl FnMut(&mut GapMeter) -> bool,
+    now: f64,
+    mut more: impl FnMut(&mut GapMeter, f64) -> bool,
 ) -> bool {
+    let deadline = now + DRAIN_SECS;
     loop {
         match meter.judge(from, to, lookback_secs) {
             Verdict::Clean => return false,
-            Verdict::Gap => return true,
             Verdict::Unclear => {
-                if !more(meter) {
+                if !more(meter, deadline) {
                     return true;
                 }
             }
@@ -217,7 +216,7 @@ pub fn settle(
 }
 
 /// Whether a recording of `samples` that ran for `wall_secs` is missing audio
-/// (`slack_secs`: [`FILE_SLACK_SECS`] or [`OPEN_SLACK_SECS`]).
+/// (`slack_secs`: [`OPEN_SLACK_SECS`]).
 pub fn file_gap(samples: usize, wall_secs: f64, slack_secs: f64) -> bool {
     wall_secs - samples as f64 / RATE >= slack_secs
 }
@@ -305,9 +304,17 @@ mod tests {
                 a as u64 * f,
                 (b as u64 + 1) * f,
                 PIPE_LOOKBACK_SECS,
-                |m| {
-                    if next < arrivals.len() {
-                        m.arrive(arrivals[next], 1600);
+                arrivals[b],
+                |m, deadline| {
+                    if next >= arrivals.len() {
+                        return false;
+                    }
+                    let t = arrivals[next];
+                    // Something that came by the deadline, or was already in
+                    // the buffer (read back to back), is read.
+                    let buffered = t - arrivals[next - 1] <= self.drain_cost.max(0.005) + 1e-6;
+                    if t <= deadline || buffered {
+                        m.arrive(t, 1600);
                         next += 1;
                         true
                     } else {
@@ -371,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn a_backlog_drained_within_the_bound_is_clean_and_a_slower_one_is_not_used() {
+    fn a_backlog_is_read_before_the_verdict_however_slowly_it_drains() {
         // Away 0.3 s: 3 frames wait. The reader takes 50 ms a frame while
         // behind (twice as fast as the stream): drained in 0.3 s.
         let quick = Stream {
@@ -384,15 +391,71 @@ mod tests {
         for end in 48..64 {
             assert!(!quick.piece(&arr, 30, end), "end {end}");
         }
-        // 0.25 s behind and 95 ms a frame: it takes 5 s to catch up. That is
-        // indistinguishable from a loss at the bound, so it is treated as one
-        // (the safe side: nothing is acted on).
+        // 0.25 s behind and 95 ms a frame: it takes 5 s to catch up, but
+        // every frame is already in the buffer, so it is read, not waited
+        // for: no loss, no flag.
         let slow = Stream {
             drain_cost: 0.095,
             ..quick.clone()
         };
         let arr = slow.arrivals();
-        assert!((50..58).any(|end| slow.piece(&arr, 30, end)));
+        for end in 48..64 {
+            assert!(!slow.piece(&arr, 30, end), "end {end}");
+        }
+    }
+
+    #[test]
+    fn a_stall_that_does_not_end_is_a_gap_and_does_not_wait_for_ever() {
+        // The closing read is 0.3 s late and nothing ever comes after it.
+        let s = Stream {
+            frames: 60,
+            pauses: vec![(4.9, 5.2)],
+            ..Stream::default()
+        };
+        let arr = s.arrivals();
+        let b = 49;
+        let mut m = GapMeter::new();
+        for &t in &arr[..=b] {
+            m.arrive(t, 1600);
+        }
+        let mut asked = 0;
+        let gap = settle(
+            &mut m,
+            30 * 1600,
+            (b as u64 + 1) * 1600,
+            PIPE_LOOKBACK_SECS,
+            arr[b],
+            |_, deadline| {
+                asked += 1;
+                assert!((deadline - arr[b] - DRAIN_SECS).abs() < 1e-9);
+                false
+            },
+        );
+        assert!(gap);
+        assert_eq!(asked, 1, "one question, no loop");
+    }
+
+    #[test]
+    fn a_stall_that_resumes_with_everything_buffered_is_clean_and_with_a_loss_is_not() {
+        // The reader is away 1.4 s and the 14 frames wait in the pipe: read at
+        // once, nothing is lost. A frame that comes 0.6 s after the closing
+        // read is no reason for a gap when the rest is buffered behind it.
+        let clean = Stream {
+            frames: 120,
+            pauses: vec![(4.0, 5.4)],
+            ..Stream::default()
+        };
+        let arr = clean.arrivals();
+        for end in 35..60 {
+            assert!(!clean.piece(&arr, 30, end), "end {end}");
+        }
+        // The same stall with 0.4 s of audio gone: the lag stays up.
+        let lost = Stream {
+            losses: vec![(45, 0.4)],
+            ..clean.clone()
+        };
+        let arr = lost.arrivals();
+        assert!(lost.piece(&arr, 30, 50));
     }
 
     #[test]
@@ -422,10 +485,13 @@ mod tests {
             } else {
                 vec![]
             };
+            // A card clock 500 ppm fast or slow, or true.
+            let drift = [0.0, 0.0005, -0.0005][case % 3];
             let s = Stream {
                 frames: b + 60,
                 losses,
                 pauses,
+                drift,
                 seed: case as u64 + 1,
                 ..normal()
             };
@@ -500,10 +566,10 @@ mod tests {
 
     #[test]
     fn a_recording_shorter_than_it_ran_lost_audio() {
-        assert!(!file_gap(16_000 * 5 - 4_000, 5.0, FILE_SLACK_SECS));
-        assert!(!file_gap(16_000 * 5 - 20_000, 5.0, FILE_SLACK_SECS));
-        assert!(file_gap(16_000 * 2, 5.0, FILE_SLACK_SECS));
-        assert!(file_gap(0, 2.0, FILE_SLACK_SECS));
+        assert!(!file_gap(16_000 * 5 - 4_000, 5.0, OPEN_SLACK_SECS));
+        assert!(file_gap(16_000 * 5 - 20_000, 5.0, OPEN_SLACK_SECS));
+        assert!(file_gap(16_000 * 2, 5.0, OPEN_SLACK_SECS));
+        assert!(file_gap(0, 2.0, OPEN_SLACK_SECS));
         assert!(file_gap(16_000, 1.4, OPEN_SLACK_SECS));
         assert!(!file_gap(16_000, 1.2, OPEN_SLACK_SECS));
     }

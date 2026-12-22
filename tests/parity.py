@@ -96,10 +96,12 @@ surfaces = [
     ),
     (
         'Audio-gap safety (audio lost mid-sentence: nothing asked, "I missed part of that.")',
-        "wake, spoken answer, talk-over and hold to talk; `tests/e2e/audio-gap.sh` (a fake "
-        "microphone that stalls 3 s), gating in CI",
-        "hold, wake, spoken answer (exit code 7, the tray shows the notice) and the daemon's mic "
-        "sensor, same detector (timing against the sample count; unit tests only); never run on "
+        "wake, spoken answer, talk-over, call notes and hold to talk (`friday-ctl listen record` "
+        "reads the microphone's frames with the same detector); `tests/e2e/audio-gap.sh` (a fake "
+        "microphone that stalls 3 s and 0.4 s), gating in CI",
+        "wake and spoken answer (same detector; exit code 7, the tray shows the notice), hold "
+        "(the whole recording against the time it ran) and the daemon's mic sensor (timing "
+        "against the sample count; unit tests only); never run on "
         "a real WASAPI device or through the real tray: the hardware pass",
     ),
     (

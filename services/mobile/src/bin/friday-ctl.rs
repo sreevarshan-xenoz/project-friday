@@ -2027,16 +2027,24 @@ async fn main() -> std::process::ExitCode {
             Some("wake") => std::process::ExitCode::from(friday_mobile::listen::run_wake()),
             Some("hold") => std::process::ExitCode::from(friday_mobile::listen::run_hold()),
             Some("file") => match raw.get(2) {
-                Some(path) => std::process::ExitCode::from(friday_mobile::listen::run_file(
+                Some(path) => std::process::ExitCode::from(friday_mobile::listen::run_file(path)),
+                None => {
+                    eprintln!("usage: friday-ctl listen file <recording.wav>");
+                    std::process::ExitCode::from(2)
+                }
+            },
+            Some("record") => match raw.get(2) {
+                Some(path) => std::process::ExitCode::from(friday_mobile::listen::run_record(
                     path,
                     raw.iter()
-                        .position(|a| a == "--wall-ms")
+                        .position(|a| a == "--max")
                         .and_then(|i| raw.get(i + 1))
-                        .and_then(|s| s.parse().ok()),
-                    raw.iter().any(|a| a == "--gap-only"),
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(friday_mobile::listen::HOLD_MAX_SECS),
+                    !raw.iter().any(|a| a == "--no-gap-check"),
                 )),
                 None => {
-                    eprintln!("usage: friday-ctl listen file <recording.wav> [--wall-ms <ms the recorder ran> [--gap-only]]");
+                    eprintln!("usage: friday-ctl listen record <recording.wav> [--max <seconds>] [--no-gap-check]");
                     std::process::ExitCode::from(2)
                 }
             },

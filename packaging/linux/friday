@@ -6169,10 +6169,19 @@ friday_hold() {
       # Another press while voice typing is latched (Super+Y): that
       # recording stops; nothing of it is kept.
       if [ -e "$d/latched" ]; then
-        kill -TERM "$(cat "$d/rec.pid" 2>/dev/null)" 2>/dev/null || true
+        local old_pid old_rec
+        read -r old_pid <"$d/rec.pid" 2>/dev/null || old_pid=""
+        read -r old_rec <"$d/recfile" 2>/dev/null || old_rec=""
+        kill -TERM "$old_pid" 2>/dev/null || true
         rm -f "$d/latched"
+        # The recorder was killed outright (TERM keeps nothing), a plain one
+        # still closes its file: either way the file is gone.
+        [ -z "$old_rec" ] || rm -f "$old_rec" "$old_rec.part" "$old_rec.missed" "$d/unchecked"
       fi
-      rm -f "$d/rec.pid" "$d/recording" "$d/recstart" "$d/recfile"
+      rm -f "$d/rec.pid" "$d/recording" "$d/recfile" "$d/unchecked"
+      # Recordings left by a hold that was killed (a crash): any older than
+      # ten minutes goes now. One earlier press may still be heard, so not all.
+      if compgen -G "$d/rec-*" >/dev/null; then find "$d" -maxdepth 1 -name 'rec-*' -mmin +10 -delete 2>/dev/null || true; fi
       # The key stops FRIDAY talking at once, tap or hold, and ends a wait
       # for a spoken follow-up or run/cancel (the key is the answer now).
       [ ! -s "$(friday_run)/friday-say.pid" ] || friday-ctl say --stop >/dev/null 2>&1 || true
@@ -6187,29 +6196,52 @@ friday_hold() {
       fi
       # Held past the delay: record until the release (or 30 s at most).
       # Latched: at once, until the next press (or 2 minutes).
-      # SIGTERM stops the recorder: background jobs here start with SIGINT ignored.
+      # The release sends the recorder USR1 (it judges and writes what it heard); TERM
+      # (a cancel, `friday panic`) ends it with nothing kept. Background jobs here start with SIGINT ignored.
       local mode="${2:-}" delay="${FRIDAY_HOLD_DELAY:-0.4}" most=30
       if $latch; then date +%s%3N >"$d/latched"; delay=0; most=120; fi
       (
         sleep "$delay"
-        [ "$(cat "$d/pressed" 2>/dev/null)" = "$token" ] || exit 0
+        # Still this press? (read is a builtin: no process on the way to the recorder.)
+        local cur=""
+        read -r cur <"$d/pressed" 2>/dev/null || true
+        [ "$cur" = "$token" ] || exit 0
+        # What this press records into, set down before the marker so an early
+        # release finds it (each press has its own, readable by you only).
+        umask 077
+        local rec="$d/rec-$token.wav" cpid rc
+        printf '%s\n' "$rec" >"$d/recfile"
         : >"$d/recording"
         # Where voice typing started: a private window there keeps nothing.
         if [ "${2:-}" = "--type" ]; then timeout 2 hyprctl activewindow -j >"$d/typewin" 2>/dev/null || : >"$d/typewin"; fi
-        if [ "$mode" = "--type" ] && [ -e "$d/latched" ]; then pill dictatingLatched || true
-        elif [ "$mode" = "--type" ]; then pill dictating || true; else pill listening || true; fi
+        # The card is only a sign: it does not hold the recorder back.
+        if [ "$mode" = "--type" ] && [ -e "$d/latched" ]; then pill dictatingLatched &
+        elif [ "$mode" = "--type" ]; then pill dictating &
+        else pill listening & fi
         friday_cue listening
-        # When the recorder starts (hundredths of a second since boot, read
-        # with no process) and its longest run: the release tells from them
-        # whether the file holds less than the time it ran (audio lost).
-        # Each press records into its own file, so a quick second press can't
-        # touch the first one's while it is being heard.
-        printf '%s\n' "$d/rec-$token.wav" >"$d/recfile"
-        { read -r up _ </proc/uptime && printf '%s %s\n' "${up/./}" "$most" >"$d/recstart"; } 2>/dev/null || true
-        timeout "$most" pw-record --rate 16000 --channels 1 --format s16 "$d/rec-$token.wav" &
-        echo $! >"$d/rec.pid"
-        [ "$(cat "$d/pressed" 2>/dev/null)" = "$token" ] || kill -TERM $! 2>/dev/null
-        wait
+        # The recorder is friday-ctl, reading the microphone's frames with the
+        # lost-audio check on them: that starts at the first frame it gets, so
+        # a slow start-up needs no allowance. Voice typing is typed in front
+        # of you and nothing is run from it, so it is not checked.
+        local nocheck=""
+        [ "$mode" != "--type" ] || nocheck="--no-gap-check"
+        friday-ctl listen record "$rec" --max "$most" $nocheck &
+        cpid=$!
+        echo $cpid >"$d/rec.pid"
+        cur=""; read -r cur <"$d/pressed" 2>/dev/null || true
+        [ "$cur" = "$token" ] || kill -USR1 $cpid 2>/dev/null
+        rc=0
+        wait $cpid || rc=$?
+        # friday-ctl could not run (missing, or too old to record): today's
+        # way, a plain recorder, which is not checked; the log says so.
+        if [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ] || [ "$rc" -eq 2 ]; then
+          printf 'hold: not checked for lost audio (friday-ctl could not record, exit %s)\n' "$rc" >"$d/hold.log" 2>/dev/null || true
+          : >"$d/unchecked"
+          timeout "$most" pw-record --rate 16000 --channels 1 --format s16 "$rec" &
+          echo $! >"$d/rec.pid"
+          [ "$(cat "$d/pressed" 2>/dev/null)" = "$token" ] || kill -TERM $! 2>/dev/null
+          wait
+        fi
       ) </dev/null >/dev/null 2>&1 &
       disown 2>/dev/null || true
       ;;
@@ -6229,53 +6261,43 @@ friday_hold() {
       if [ "${2:-}" = "--type" ] && [ ! -e "$d/recording" ]; then date +%s%3N >"$d/lasttap"; fi
       rm -f "$d/pressed"
       if [ -e "$d/recording" ]; then
-        local i text rc up start_cs most_s wall_ms="" rec why=""
+        local i text rc rec="" rpid="" why=""
         for i in $(seq 10); do [ -s "$d/rec.pid" ] && break; sleep 0.05; done
-        # This press's file and start stamp, read before anything else can
-        # change them.
+        # This press's file and recorder, read before anything else can change them.
         read -r rec <"$d/recfile" 2>/dev/null || rec=""
-        [ -n "$rec" ] || rec="$d/rec.wav"
-        read -r start_cs most_s <"$d/recstart" 2>/dev/null || start_cs=""
-        # How long the recorder ran (the boot clock, which counts suspend), for
-        # the check that its file is as long.
-        read -r up _ </proc/uptime 2>/dev/null || up=""
-        if [[ "${up/./}" =~ ^[0-9]+$ && "$start_cs" =~ ^[0-9]+$ && "$most_s" =~ ^[0-9]+$ ]]; then
-          wall_ms=$(( (10#${up/./} - 10#$start_cs) * 10 ))
-          [ "$wall_ms" -le $(( most_s * 1000 )) ] || wall_ms=$(( most_s * 1000 ))
-          [ "$wall_ms" -ge 0 ] || wall_ms=""
-        else
-          why="no start stamp"
-        fi
-        local rpid; read -r rpid <"$d/rec.pid" 2>/dev/null || rpid=""
-        kill -TERM "$rpid" 2>/dev/null || true
-        # Until the recorder (timeout waits for pw-record) is gone and its file closed.
-        for i in $(seq 60); do kill -0 "$rpid" 2>/dev/null || break; sleep 0.05; done
-        if kill -0 "$rpid" 2>/dev/null; then wall_ms=""; why="the recorder did not stop"; fi
-        rm -f "$d/recording" "$d/rec.pid" "$d/recstart" "$d/recfile"
+        read -r rpid <"$d/rec.pid" 2>/dev/null || rpid=""
+        [ -n "$rec" ] || rec="$d/rec-none.wav"
+        # The release: friday-ctl judges what it heard and writes the recording
+        # (USR1); a plain recorder, the fallback, is told to finish its file (TERM).
+        if [ -e "$d/unchecked" ]; then kill -TERM "$rpid" 2>/dev/null || true; else kill -USR1 "$rpid" 2>/dev/null || true; fi
+        # Until it has gone, which is after the file is written and closed.
+        for i in $(seq 100); do kill -0 "$rpid" 2>/dev/null || break; sleep 0.05; done
+        local alive=false
+        if [ -n "$rpid" ] && kill -0 "$rpid" 2>/dev/null; then alive=true; kill -KILL "$rpid" 2>/dev/null || true; fi
+        rm -f "$d/recording" "$d/rec.pid" "$d/recfile"
         text=""
         rc=0
-        # Voice typing (--type) keeps what was heard as it is: nothing is run
-        # from it, and what is typed is in front of you.
-        if [ "${2:-}" = "--type" ]; then wall_ms=""; why=""; fi
-        # No words are ever logged: only why a hold was not checked.
-        if [ -z "$wall_ms" ] && [ -n "$why" ]; then
-          printf '%s hold: not checked for lost audio (%s)\n' "${up:-?}" "$why" >>"$d/hold.log" 2>/dev/null || true
-        fi
-        if friday_voice_silent "$rec"; then
-          # Nothing to hear: but a recording that is empty because audio was
-          # lost is "missed", not "not caught".
-          if [ -n "$wall_ms" ]; then
-            friday-ctl listen file "$rec" --wall-ms "$wall_ms" --gap-only >/dev/null 2>&1 </dev/null && rc=0 || rc=$?
-          fi
+        if $alive; then
+          # Not judged: nothing of it is used.
+          why="the recorder did not stop"
+          rc=7
+        elif [ -e "$rec.missed" ]; then
+          rc=7
+        elif [ ! -s "$rec" ]; then
+          why="no recording was written"
+        elif friday_voice_silent "$rec"; then
+          :
         else
           # What friday voice hear picked (Moonshine by default once it is set up) hears it first;
-          # 0 text, 1 nothing caught, 7 audio went missing (the file is shorter than the time it ran).
-          # Any other exit (no engine installed yet, an older friday-ctl) leaves it to whisper.cpp.
-          text=$(friday-ctl listen file "$rec" ${wall_ms:+--wall-ms "$wall_ms"} 2>/dev/null </dev/null) && rc=0 || rc=$?
-          { [ "$rc" -le 1 ] || [ "$rc" -eq 7 ]; } || text=$("$(friday_whisper)" -m "$(friday_voice_model)" -f "$rec" -nt -np 2>/dev/null \
+          # 0 text, 1 nothing caught. Any other exit (no engine installed yet, an older
+          # friday-ctl) leaves it to whisper.cpp.
+          text=$(friday-ctl listen file "$rec" 2>/dev/null </dev/null) && rc=0 || rc=$?
+          [ "$rc" -le 1 ] || text=$("$(friday_whisper)" -m "$(friday_voice_model)" -f "$rec" -nt -np 2>/dev/null \
             | tr '\n' ' ' | sed -e 's/\[[^]]*\]//g' -e 's/  */ /g' -e 's/^ //' -e 's/ $//')
         fi
-        rm -f "$rec"
+        rm -f "$rec" "$rec.part" "$rec.missed" "$d/unchecked"
+        # No words are ever logged: only why a hold was not used or not judged.
+        if [ -n "$why" ]; then printf 'hold: %s\n' "$why" >"$d/hold.log" 2>/dev/null || true; fi
         # Part of it was lost: what was heard is not what was said, so nothing is asked.
         if [ "$rc" -eq 7 ]; then
           pill dismiss || true

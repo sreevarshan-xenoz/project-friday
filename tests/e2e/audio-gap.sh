@@ -12,12 +12,17 @@
 #   - talk-over: exit 7, nothing heard, FRIDAY's speech not stopped for it,
 #   - call notes: the mark "[audio was lost here]" is on the line before the gapped utterance and
 #     on no other,
-#   - hold to talk, through the real friday_hold: a stall in a hold asks nothing and says the
-#     notice; a recording that is only quiet because the audio was lost says it too (not "I didn't
-#     catch that"); a clean hold asks its words and each press has its own recording file.
-# And 50 clean generated WAVs, each as long as it ran less a start-up of 0.1 to 1.2 s, are all
-# whole (exit 3: no engine is installed here, the caller's whisper.cpp would hear them). The simulated streams (a clean 4-hour stream, losses at every place) are unit
-# tests in services/sensors/src/gap.rs.
+#   - hold to talk, through the real friday_hold and `friday-ctl listen record` (the microphone's
+#     frames and the same detector, started at the first frame): a 3 s stall, and a 0.4 s one in a
+#     hold that lasts 1.5 s in all ("do not" gone from "do not delete"), ask nothing and say the
+#     notice; a hold that is quiet only because audio was lost says it too (not "I didn't catch
+#     that"); a clean hold asks its words, with the recorder up within a set time of the press;
+#     two overlapping presses each hear their own file; the fallback when friday-ctl cannot
+#     record is today's plain recorder and the log says the hold was not checked.
+# And 50 clean holds, each after a recorder start-up of 0 to 1.2 s (a late first frame is not a
+# loss), are all whole. The simulated streams (a clean 4-hour stream, losses at every place, a
+# stall that never ends, one that resumes with everything buffered) are unit tests in
+# services/sensors/src/gap.rs and services/mobile/src/listen.rs.
 # Usage: tests/e2e/audio-gap.sh [bin-dir]   (default target/debug; Linux)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -37,6 +42,7 @@ cat >"$W/bin/pw-record" <<SH
 #!/bin/sh
 # pw-record --raw ... -   (stdout)     or     pw-record ... FILE.wav
 for a; do last=\$a; done
+date +%s%N >"\$HOME/rec-started"
 case "\$last" in
   *.wav) exec "$PY" "$MIC" "\$FAKE_MIC_PLAN" --wav "\$last" ;;
   *) exec "$PY" "$MIC" "\$FAKE_MIC_PLAN" \${FAKE_MIC_REPEAT:+--repeat \$FAKE_MIC_REPEAT} ;;
@@ -47,6 +53,10 @@ cat >"$W/bin/whisper-cli" <<'SH'
 # What it hears: FAKE_WHISPER_SEQ "a|b|c" (the nth call says the nth, the last repeats),
 # FAKE_WHISPER_COUNT numbered words, or FAKE_WHISPER_TEXT. Every call is counted.
 echo x >>"$HOME/whisper-calls"
+# Which file it was given, and whether it was there while it "listened".
+f=""; while [ $# -gt 0 ]; do [ "$1" = "-f" ] && f=$2; shift; done
+if [ -s "$f" ]; then echo "$f present" >>"$HOME/whisper-files"; else echo "$f missing" >>"$HOME/whisper-files"; fi
+[ -z "$FAKE_WHISPER_SLEEP" ] || sleep "$FAKE_WHISPER_SLEEP"
 if [ -n "$FAKE_WHISPER_SEQ" ]; then
   n=$(wc -l <"$HOME/whisper-calls")
   echo "$FAKE_WHISPER_SEQ" | awk -F'|' -v n="$n" '{ print (n <= NF ? $n : $NF) }'
@@ -171,26 +181,45 @@ captions() {
 
 # ---- hold to talk through the real friday_hold ----
 hold() { # name plan seconds-held
-  local out; out="$HOME/hold-$1"
+  local f
   FRIDAY_HOLD_DELAY=0 FAKE_MIC_PLAN="$2" bash "$W/friday-hold-copy" hold start >/dev/null 2>&1
   sleep "$3"
   # This press's own file (its name has the press in it), while it records.
-  local f; f=$(find "$XDG_RUNTIME_DIR" -name recfile -exec cat {} \; 2>/dev/null || true)
-  : >"$out"; echo "$f" >"$HOME/rec-file"
+  f=$(find "$XDG_RUNTIME_DIR" -name recfile -exec cat {} \; 2>/dev/null || true)
+  echo "$f" >"$HOME/rec-file"
   FRIDAY_HOLD_DELAY=0 timeout 60 bash "$W/friday-hold-copy" hold end >/dev/null 2>&1 || true
 }
 hold_clean() {
+  local t0 t1
+  t0=$(date +%s%N)
   FAKE_WHISPER_TEXT="what time is it" hold clean "tone:2.0" 1.5
+  t1=$(cat "$HOME/rec-started" 2>/dev/null || echo 0)
   if [[ "$(cat "$HOME/calls")" == "ask what time is it" && ! -s "$HOME/notes" ]]; then ok "hold: a clean hold asks its words, no notice"
   else no "hold clean: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")]"; fi
-  if [[ "$(cat "$HOME/rec-file")" == */rec-*.wav && -z "$(find "$XDG_RUNTIME_DIR" -name 'rec-*.wav')" ]]; then
-    ok "hold: each press records into its own file (rec-<press>.wav) and removes it afterwards"
-  else no "hold: file=[$(cat "$HOME/rec-file")] left=[$(find "$XDG_RUNTIME_DIR" -name 'rec*.wav')]"; fi
+  if (( t1 - t0 < 1500000000 )) && (( t1 > t0 )); then ok "hold: the recorder was up $(( (t1 - t0) / 1000000 )) ms after the press"
+  else no "hold: the recorder started $(( (t1 - t0) / 1000000 )) ms after the press"; fi
+  if [[ "$(cat "$HOME/rec-file")" == */rec-*.wav && -z "$(find "$XDG_RUNTIME_DIR" -name 'rec-*')" ]]; then
+    ok "hold: each press records into its own file (rec-<press>.wav) and nothing is left afterwards"
+  else no "hold: file=[$(cat "$HOME/rec-file")] left=[$(find "$XDG_RUNTIME_DIR" -name 'rec-*')]"; fi
 }
 hold_stalled() {
   FAKE_WHISPER_TEXT="delete the backup" hold stalled "tone:0.8,stall:$STALL,tone:0.8" 4.5
-  if [[ ! -s "$HOME/calls" && "$(cat "$HOME/notes")" == "$MISSED Hold Super+Y and speak again." ]]; then ok "hold: a ${STALL} s stall in a hold: 0 actions, the notice"
+  if [[ ! -s "$HOME/calls" && "$(cat "$HOME/notes")" == "$MISSED Hold Super+Y and speak again." && ! -e "$HOME/whisper-calls" ]]; then
+    ok "hold: a ${STALL} s stall in a hold: 0 actions, the notice, never heard"
   else no "hold stalled: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")]"; fi
+}
+hold_short_stall() {
+  # "do not delete the backup" with "do not" gone: a 0.4 s loss in a hold of 1.5 s in all.
+  FAKE_WHISPER_TEXT="delete the backup" hold short "tone:0.5,stall:0.4,tone:0.6" 1.5
+  if [[ ! -s "$HOME/calls" && "$(cat "$HOME/notes")" == "$MISSED Hold Super+Y and speak again." && ! -e "$HOME/whisper-calls" ]]; then
+    ok "hold: a 0.4 s loss in a 1.5 s hold: 0 actions, the notice"
+  else no "hold short stall: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")]"; fi
+}
+hold_slow_start() {
+  # A recorder whose first frame comes a second late (a headset switching profile) is not a loss.
+  FAKE_WHISPER_TEXT="what time is it" hold slow "stall:1.2,tone:2.0" 2.5
+  if [[ "$(cat "$HOME/calls")" == "ask what time is it" && ! -s "$HOME/notes" ]]; then ok "hold: a first frame 1.2 s late is not a loss"
+  else no "hold slow start: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")]"; fi
 }
 hold_quiet() {
   # All that is left of the hold is quiet, because the audio was lost: not "I didn't catch that".
@@ -203,6 +232,35 @@ hold_really_quiet() {
   if [[ ! -s "$HOME/calls" && "$(cat "$HOME/notes")" == *"I didn't catch that"* ]]; then ok "hold: a quiet hold with nothing lost still says it did not catch anything"
   else no "hold really quiet: calls=[$(cat "$HOME/calls")] notes=[$(cat "$HOME/notes")]"; fi
 }
+hold_overlap() {
+  # Press 2 begins while press 1 is still being heard (its engine takes 2 s): each hears its own
+  # file, present when heard, and nothing is left.
+  export FAKE_WHISPER_SLEEP=2 FAKE_WHISPER_SEQ="first words|second words"
+  FRIDAY_HOLD_DELAY=0 FAKE_MIC_PLAN="tone:3.0" bash "$W/friday-hold-copy" hold start >/dev/null 2>&1
+  sleep 1.2
+  FRIDAY_HOLD_DELAY=0 timeout 60 bash "$W/friday-hold-copy" hold end >/dev/null 2>&1 &
+  local first=$!
+  sleep 0.8
+  FRIDAY_HOLD_DELAY=0 FAKE_MIC_PLAN="tone:3.0" bash "$W/friday-hold-copy" hold start >/dev/null 2>&1
+  sleep 1.2
+  FRIDAY_HOLD_DELAY=0 timeout 60 bash "$W/friday-hold-copy" hold end >/dev/null 2>&1 || true
+  wait "$first" || true
+  local paths; paths=$(awk '{print $1}' "$HOME/whisper-files" | sort -u | wc -l)
+  if [[ $(sort "$HOME/calls") == $'ask first words\nask second words' && $(grep -c present "$HOME/whisper-files") -eq 2 && $paths -eq 2 \
+        && -z "$(find "$XDG_RUNTIME_DIR" -name 'rec-*')" ]]; then
+    ok "hold: two overlapping presses each hear their own file, and nothing is left behind"
+  else no "hold overlap: calls=[$(cat "$HOME/calls")] files=[$(cat "$HOME/whisper-files")] left=[$(find "$XDG_RUNTIME_DIR" -name 'rec-*')]"; fi
+}
+hold_fallback() {
+  # friday-ctl cannot record (too old): the plain recorder, unchecked, and the log says so.
+  mkdir -p "$HOME/oldbin"
+  printf '#!/bin/sh\n[ "$2" = record ] && exit 2\nexec "%s" "$@"\n' "$CTL" >"$HOME/oldbin/friday-ctl"
+  chmod +x "$HOME/oldbin/friday-ctl"
+  PATH="$HOME/oldbin:$PATH" FAKE_WHISPER_TEXT="what time is it" hold plain "tone:2.0" 1.5
+  if [[ "$(cat "$HOME/calls")" == "ask what time is it" ]] && grep -q "not checked for lost audio" "$XDG_RUNTIME_DIR"/friday-hold-*/hold.log 2>/dev/null; then
+    ok "hold: without a recording friday-ctl it falls back to the plain recorder and logs that it was not checked"
+  else no "hold fallback: calls=[$(cat "$HOME/calls")] log=[$(cat "$XDG_RUNTIME_DIR"/friday-hold-*/hold.log 2>/dev/null)]"; fi
+}
 
 scenario wake-clean wake_clean
 scenario wake-stalled wake_stalled
@@ -214,36 +272,44 @@ scenario barge-clean barge_clean
 scenario barge-stalled barge_stalled
 scenario captions captions
 scenario hold-clean hold_clean
+scenario hold-short-stall hold_short_stall
+scenario hold-slow-start hold_slow_start
+scenario hold-overlap hold_overlap
+scenario hold-fallback hold_fallback
 scenario hold-stalled hold_stalled
 scenario hold-quiet hold_quiet
 scenario hold-really-quiet hold_really_quiet
 
-# ---- 50 clean generated WAVs through `listen file`: whole, as long as they ran ----
+# ---- 50 clean holds through `friday-ctl listen record`, each after a start-up of 0 to 1.2 s ----
 (
-  env_for files
-  "$PY" - "$W" <<'PYEOF'
-import math, struct, sys, wave
-for n in range(50):
-    with wave.open(f"{sys.argv[1]}/clean{n}.wav", "wb") as w:
-        w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
-        secs = 1.0 + (n % 7) * 0.5
-        w.writeframes(b"".join(struct.pack("<h", int(3000 * math.sin(i / 20))) for i in range(int(16000 * secs))))
-PYEOF
+  env_for clean
   bad=0
-  for n in $(seq 0 49); do
-    # The recorder ran 0.1 to 1.2 s longer than the file holds (a late start, an early stop).
-    ms=$(( (1000 + (n % 7) * 500) + 100 + (n % 12) * 100 ))
-    # No engine is installed here, so a whole recording is exit 3 ("the caller's own whisper.cpp
-    # hears it"): anything else, the gap's 7 above all, is a false note.
-    rc=0; out=$("$CTL" listen file "$W/clean$n.wav" --wall-ms "$ms" 2>/dev/null) || rc=$?
-    [[ $rc -eq 3 && -z "$out" ]] || { bad=$((bad + 1)); echo "wav $n: rc=$rc out=[$out]"; }
-  done
-  [[ $bad -eq 0 ]] && ok "50 clean WAVs: all whole (exit 3, no engine here), 0 false notes" || no "$bad of 50 clean WAVs were called missed or failed"
-  rc=0; out=$("$CTL" listen file "$W/clean2.wav" --wall-ms 5000 2>/dev/null) || rc=$?
-  [[ $rc -eq 7 && -z "$out" ]] && ok "a recording 3 s shorter than it ran: exit 7 exactly, nothing heard" || no "short recording: rc=$rc out=[$out]"
+  for round in 1 2 3 4 5; do
+    for n in $(seq 1 10); do
+      (
+        i=$(( (round - 1) * 10 + n ))
+        delay=$(awk -v i="$i" 'BEGIN { printf "%.1f", (i % 13) * 0.1 }')
+        FAKE_MIC_PLAN="stall:$delay,tone:3.0" "$CTL" listen record "$W/clean$i.wav" --max 5 &
+        pid=$!
+        sleep 1.8
+        kill -USR1 "$pid"
+        wait "$pid" && [[ -s "$W/clean$i.wav" && ! -e "$W/clean$i.wav.missed" ]] || echo "clean hold $i was called missed"
+      ) &
+    done
+    wait
+  done >"$W/clean.out" 2>&1
+  bad=$(grep -c "was called missed" "$W/clean.out" || true)
+  [[ $bad -eq 0 ]] && ok "50 clean holds (start-up 0 to 1.2 s): all whole, 0 false notes" || no "$bad of 50 clean holds were called missed"
+  # A stall is not: the same hold with 0.4 s gone.
+  FAKE_MIC_PLAN="tone:0.6,stall:0.4,tone:3.0" "$CTL" listen record "$W/lost.wav" --max 5 &
+  pid=$!; sleep 1.8; kill -USR1 "$pid"; rc=0; wait "$pid" || rc=$?
+  [[ $rc -eq 7 && -e "$W/lost.wav.missed" && ! -e "$W/lost.wav" ]] && ok "listen record: a 0.4 s loss is exit 7, only an empty .missed file is left" || no "listen record loss: rc=$rc"
+  # A recorder that dies by itself is not a microphone: exit 4.
+  rc=0; FAKE_MIC_PLAN="silence:0.0" "$CTL" listen record "$W/none.wav" --max 5 >/dev/null 2>&1 || rc=$?
+  [[ $rc -eq 4 && ! -e "$W/none.wav" ]] && ok "listen record: a recorder that gives nothing is exit 4 (no microphone)" || no "no microphone: rc=$rc"
   rc=0; "$CTL" listen file 2>/dev/null || rc=$?
   [[ $rc -eq 2 ]] && ok "a missing file name is exit 2 (not the gap's 7)" || no "missing argument: rc=$rc"
-) >"$W/res-files" 2>&1 &
+) >"$W/res-clean" 2>&1 &
 PIDS+=($!)
 
 fails=0
