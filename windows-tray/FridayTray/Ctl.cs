@@ -46,11 +46,14 @@ internal static class Ctl
 
 
     /// <param name="onLine">Called with each line friday-ctl prints, as it prints it.</param>
-    /// <param name="cancel">Stops friday-ctl (a newer question replaced this one).</param>
+    /// <param name="cancel">Stops friday-ctl (a newer question replaced this one); before it has the question, nothing is sent.</param>
     /// <param name="input">Written to friday-ctl's stdin (the question for `goal ... -`).</param>
+    /// <param name="stop">Stops a friday-ctl that has the question and is waiting; defaults to <paramref name="cancel"/>.
+    /// A replaced ask passes a later one, so friday-ctl can still print the goal's id to be cancelled by.</param>
     public static async Task<CtlResult> RunAsync(Install install, IEnumerable<string> args, TimeSpan timeout,
-        Action<string>? onLine = null, CancellationToken cancel = default, string? input = null)
+        Action<string>? onLine = null, CancellationToken cancel = default, string? input = null, CancellationToken? stop = null)
     {
+        var waitCancel = stop ?? cancel;
         var psi = new ProcessStartInfo(install.Ctl)
         {
             UseShellExecute = false,
@@ -92,7 +95,7 @@ internal static class Ctl
         }
         var stdout = ReadLinesAsync(p.StandardOutput, onLine);
         var stderr = p.StandardError.ReadToEndAsync();
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(waitCancel);
         cts.CancelAfter(timeout);
         try
         {
@@ -101,7 +104,7 @@ internal static class Ctl
         catch (OperationCanceledException)
         {
             try { p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-            if (cancel.IsCancellationRequested)
+            if (waitCancel.IsCancellationRequested)
                 return new CtlResult(false, "cancelled: a newer question replaced this one", -2);
             return new CtlResult(false, (await stdout) + (await stderr) + $"\ntimed out after {(int)timeout.TotalSeconds}s waiting for friday-ctl", -1);
         }

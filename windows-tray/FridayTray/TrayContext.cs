@@ -28,13 +28,14 @@ internal sealed class TrayContext : ApplicationContext
     private readonly ShowMeHost _showMe;
     private string _mode = "";
     // The ask being answered by the model, and whether an ask box is open (one owner: AskRun).
-    private readonly AskRun _run = new();
+    private readonly AskRun _run;
     // Who is being read aloud now: a card that is replaced or closed stops speech only if it is the speaker.
     private readonly SpeechOwner _speech = new();
 
     public TrayContext(Install install)
     {
         _install = install;
+        _run = new AskRun(CancelGoal);
 
         // Last-resort unhandled exception handlers so an unexpected UI or background
         // exception is logged and keeps the tray alive rather than terminating.
@@ -1176,6 +1177,27 @@ internal sealed class TrayContext : ApplicationContext
         answer.Activate();
     }
 
+    /// <summary>
+    /// TD-20: a newer question replaced an ask the tray started, so the daemon's goal for it is cancelled by
+    /// its request id (the one friday-ctl printed for it), so the new ask does not queue behind it. Fire
+    /// and forget: the new ask never waits for this, and a refused cancel or a daemon that is down says
+    /// nothing (the new ask goes on its own way and the daemon ends the old goal with its own record).
+    /// </summary>
+    private void CancelGoal(string id)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Ctl.RunAsync(_install, ["cancel", "--id", id], TimeSpan.FromSeconds(10));
+            }
+            catch (Exception)
+            {
+                // Best effort.
+            }
+        });
+    }
+
     private async Task RunRequestAsync(AskKind kind, string question, string? context, string request, string? confirm, AnswerWindow? answer, AskOptions options, string? actedNotice = null)
     {
         // The answer window opens now and fills in while the answer
@@ -1289,6 +1311,17 @@ internal sealed class TrayContext : ApplicationContext
                 SpeakSoFar(partial);
             }, null);
         };
+        // A plain ask reads the daemon's goal id from friday-ctl's first lines (TD-20); a screen ask is no goal.
+        if (kind != AskKind.Screen)
+            onLine = ask.Goal.SawLine;
+        // A replaced ask's card and voice go the moment it is replaced, not when its friday-ctl ends: that can
+        // wait a moment for the goal's id (TD-20). Removed when this ask ends.
+        using var closeOnReplace = ask.Cancel.Register(() => ui?.Post(_ =>
+        {
+            StopSpeechOf(answer, saying);
+            if (answer is { IsClosed: false })
+                answer.Close();
+        }, null));
         _pet.Asking(true);
         CtlResult run;
         try
@@ -1299,7 +1332,9 @@ internal sealed class TrayContext : ApplicationContext
                 TimeSpan.FromSeconds(240),
                 onLine,
                 ask.Cancel,
-                kind == AskKind.Screen ? null : request);
+                kind == AskKind.Screen ? null : request,
+                // A replaced goal is named by its id before friday-ctl is stopped.
+                kind == AskKind.Screen ? null : ask.Goal.Kill);
         }
         catch (Exception e)
         {
@@ -1320,6 +1355,9 @@ internal sealed class TrayContext : ApplicationContext
             return;
         }
         var (ok, output, exitCode) = run;
+        // friday-ctl ended by itself: the goal is over, there is nothing left to cancel.
+        if (!ask.IsCancelled)
+            ask.Goal.Ended();
         poll.Stop();
         // A newer question replaced this one: its card goes, nothing is shown.
         if (ask.IsCancelled)
@@ -1812,6 +1850,8 @@ internal sealed class TrayContext : ApplicationContext
         {
             case PanicSwitch.Step.StopDaemon:
                 StopAllSpeech();
+                // A replaced ask still waiting for its goal's id starts no cancel while the daemon is going.
+                _run.StopReplaced();
                 _daemon.Stop();
                 _stoppedByPanic = true;
                 Notify("FRIDAY is stopped", "Agents, standing tasks, voice and reflexes are off until you turn panic off in the tray menu.", ToolTipIcon.Warning);
@@ -2150,7 +2190,7 @@ internal sealed class TrayContext : ApplicationContext
         try { if (_talker is { HasExited: false } talker) talker.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
         _wake?.Cancel();
         _exit.Cancel();
-        _run.CancelCurrent();
+        _run.StopAll();
         _poll.Stop();
         _hotkeys.Dispose();
         _daemon.Dispose();

@@ -18,11 +18,15 @@ public static class InflightPolicy
 /// starts a model ask: the previous one is cancelled at once and this one is the current one (the newest
 /// wins, nothing is dropped, nothing waits). Only a token can end its own ask: disposing an old token
 /// never touches a newer one, so a late finish or a throw cannot wipe what a later ask set up.
+/// A replaced ask's daemon goal is cancelled by its request id through <paramref name="cancelGoal"/>
+/// (see <see cref="AskGoal"/>); it never waits for that.
 /// </summary>
-public sealed class AskRun
+public sealed class AskRun(Action<string>? cancelGoal = null)
 {
     private readonly object _lock = new();
     private Token? _current;
+    // Replaced asks whose friday-ctl may still be waiting a moment for its goal's id.
+    private readonly HashSet<Token> _replaced = [];
     private bool _stage;
 
     public bool Running { get { lock (_lock) return _current is not null; } }
@@ -32,24 +36,52 @@ public sealed class AskRun
     public Token Begin()
     {
         Token? old;
-        var token = new Token(this);
+        var token = new Token(this, new AskGoal(cancelGoal));
         lock (_lock)
         {
             old = _current;
             _current = token;
+            if (old is not null)
+                _replaced.Add(old);
         }
-        old?.CancelQuietly();
+        old?.Replace();
         return token;
     }
 
-    /// <summary>The current ask is stopped (a stop or cancel control); no later one is touched.</summary>
+    /// <summary>
+    /// The current ask is stopped (a stop or cancel control, the tray exiting); no later one is touched.
+    /// Its friday-ctl stops; the daemon's goal is not named (the tray's exit takes the daemon with it).
+    /// </summary>
     public bool CancelCurrent()
     {
         Token? current;
         lock (_lock)
             current = _current;
-        current?.CancelQuietly();
+        current?.Stop();
         return current is not null;
+    }
+
+    /// <summary>
+    /// The tray is exiting: the current ask and every replaced one still waiting for its goal's id stop their
+    /// friday-ctl, and no goal is named after this (the daemon goes with the tray).
+    /// </summary>
+    public void StopAll()
+    {
+        Token[] all;
+        lock (_lock)
+            all = _current is null ? [.. _replaced] : [.. _replaced, _current];
+        foreach (var token in all)
+            token.Stop();
+    }
+
+    /// <summary>Panic: replaced asks still waiting for an id stop, and none starts a cancel any more. The current ask is left to end with the daemon.</summary>
+    public void StopReplaced()
+    {
+        Token[] replaced;
+        lock (_lock)
+            replaced = [.. _replaced];
+        foreach (var token in replaced)
+            token.Stop();
     }
 
     /// <summary>A step that is not a model question; cancels the running ask only if <see cref="InflightPolicy"/> says so.</summary>
@@ -90,17 +122,33 @@ public sealed class AskRun
         private readonly CancellationToken _token;
         private int _disposed;
 
-        internal Token(AskRun owner)
+        internal Token(AskRun owner, AskGoal goal)
         {
             _owner = owner;
+            Goal = goal;
             _token = _cts.Token;
         }
+
+        /// <summary>The daemon's goal behind this ask: read its id from friday-ctl's output, cancel it when replaced.</summary>
+        public AskGoal Goal { get; }
 
         public CancellationToken Cancel => _token;
         public bool IsCancelled => _token.IsCancellationRequested;
         public bool IsCurrent { get { lock (_owner._lock) return _owner._current == this; } }
 
-        internal void CancelQuietly()
+        internal void Replace()
+        {
+            CancelQuietly();
+            Goal.Replaced();
+        }
+
+        internal void Stop()
+        {
+            CancelQuietly();
+            Goal.Stopped();
+        }
+
+        private void CancelQuietly()
         {
             try { _cts.Cancel(); }
             catch (ObjectDisposedException) { }
@@ -114,8 +162,10 @@ public sealed class AskRun
             {
                 if (_owner._current == this)
                     _owner._current = null;
+                _owner._replaced.Remove(this);
             }
             _cts.Dispose();
+            Goal.Dispose();
         }
     }
 }
