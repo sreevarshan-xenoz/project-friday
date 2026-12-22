@@ -1,26 +1,59 @@
 #!/usr/bin/env bash
-# Runs the shared golden fixtures (instant-answers.json) against the real
-# friday_local_command of packaging/linux/friday, taken out of the script and run
-# with EVERY effect replaced by a function that only records what it was asked to
-# do: no volume, brightness, player, timer, shell or friday-ctl call ever reaches
-# the machine. It tests the parse (phrase -> action), never the effect.
+# Runs the shared golden fixtures (instant-answers.json) against the real friday_local_command of
+# packaging/linux/friday, taken out of the script. It tests the parse (phrase -> action), never the
+# effect, and it fails closed:
+#   - the tests run in a child with an EMPTY environment: PATH is a folder holding only links to a few
+#     read-only text tools (sed, tr, date, jq, ls, head, cat, grep, paste), HOME and every XDG folder
+#     are in a temp folder;
+#   - every effect tool (wpctl, brightnessctl, playerctl, qalc, friday-ctl, bash "$0" ..., the timers)
+#     is a function that only records; a command that is neither a function nor one of those text
+#     tools is "command not found", which is recorded and fails the test; so does an argument a
+#     stand-in does not know;
+#   - the parser source may not use `command <name>`, absolute tool paths, eval or exec;
+#   - the parser runs once per phrase and ALL its recorded events and its exit status are checked.
 #   bash tests/fixtures/instant-answers.sh   prints "ok" or "FAIL" lines; exits 1 on any failure
 set -uo pipefail
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FRIDAY="${FRIDAY_CLI:-$HERE/../../packaging/linux/friday}"
-FIX="$HERE/instant-answers.json"
-command -v jq >/dev/null || { echo "needs jq"; exit 2; }
 
-# The functions under test, and only those.
-for f in friday_local_command friday_calc_expr friday_clock_question friday_media_verb \
-         friday_brightness_ask friday_as_typed; do
+if [ -z "${IA_CLOSED:-}" ]; then
+  HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  FRIDAY="${FRIDAY_CLI:-$HERE/../../packaging/linux/friday}"
+  FIX="$HERE/instant-answers.json"
+  # Outer: build the closed world, run the inner copy in it, clean up.
+  command -v jq >/dev/null || { echo "needs jq"; exit 2; }
+  T=$(mktemp -d)
+  mkdir -p "$T/bin" "$T/home/config" "$T/home/state" "$T/home/data" "$T/home/run"
+  for tool in sed tr date jq ls head cat grep paste; do
+    p=$(command -v "$tool") || { echo "needs $tool"; rm -rf "$T"; exit 2; }
+    ln -s "$p" "$T/bin/$tool"
+  done
+  env -i PATH="$T/bin" HOME="$T/home" XDG_CONFIG_HOME="$T/home/config" XDG_STATE_HOME="$T/home/state" \
+    XDG_DATA_HOME="$T/home/data" XDG_RUNTIME_DIR="$T/home/run" TMPDIR="$T" LC_ALL=C.UTF-8 \
+    IA_CLOSED=1 IA_TMP="$T" FRIDAY_CLI="$FRIDAY" IA_FIX="$FIX" "$BASH" "${BASH_SOURCE[0]}"
+  rc=$?
+  rm -rf "$T"
+  exit $rc
+fi
+
+FRIDAY="$FRIDAY_CLI"; FIX="$IA_FIX"
+# The parser may only do what the stand-ins below can see.
+fns="friday_local_command friday_calc_expr friday_clock_question friday_media_verb friday_brightness_ask friday_as_typed"
+for f in $fns; do
+  body=$(sed -n "/^$f() {/,/^}/p" "$FRIDAY")
+  [ -n "$body" ] || { echo "FAIL: $f is not in $FRIDAY"; exit 1; }
+  if grep -nE '(^|[^a-z_-])command +[^-]|/usr/|/bin/|/sbin/|(^|[^a-z_])(eval|exec)( |$)' <<<"$body" | grep -v '^[0-9]*:[[:space:]]*#' >/dev/null; then
+    echo "FAIL: $f uses command, an absolute path, eval or exec; the fixture runner cannot stub that"; exit 1
+  fi
   # shellcheck disable=SC1090
-  source <(sed -n "/^$f() {/,/^}/p" "$FRIDAY")
+  source <(printf '%s\n' "$body")
 done
 
-EV=$(mktemp); trap 'rm -f "$EV"' EXIT
+EV="$IA_TMP/events"; OUT="$IA_TMP/out"; ERR="$IA_TMP/err"
+: >"$EV"
 OFF=""
 ev() { printf '%s\t%s\n' "$1" "$2" >>"$EV"; }
+unknown() { ev unknown "$*"; return 1; }
+# Anything that is not a function or a linked text tool lands here: recorded, never run.
+command_not_found_handle() { ev unknown "command not found: $*"; return 127; }
 # Stand-ins: each records and answers as a working tool would.
 friday_feature_on() { [[ " $OFF " != *" $1 "* ]]; }
 friday_riff_up() { return 1; }
@@ -30,36 +63,74 @@ friday_brightness_now() { printf '53'; }
 friday_config_guard_refresh() { :; }
 friday_timer_start() { ev timer_start "$1|$2|$3"; }
 friday_phone_send() { ev phone_send "${1:-}"; }
+friday_routine_find() { return 1; }
+friday_workspace() { unknown friday_workspace "$@"; }
+friday_routine() { unknown friday_routine "$@"; }
+friday_undo() { unknown friday_undo "$@"; }
 timeout() { shift; "$@"; }
-wpctl() { case "$1" in set-volume) ev volume "${3%\%}" ;; set-mute) ev mute "$3" ;; esac; }
+wpctl() {
+  case "$1" in
+    set-volume) ev volume "${3%\%}" ;;
+    set-mute) ev mute "$3" ;;
+    *) unknown wpctl "$@" ;;
+  esac
+}
 qalc() { local e="${*: -1}"; if [[ "$e" == *" to "* ]]; then printf '42 %s' "${e##* to }"; else printf 42; fi; }
-brightnessctl() { if [ "$1" = -m ]; then printf 'dev,backlight,53,53%%,100\n'; else ev brightness "${2%\%}"; fi; }
-playerctl() { if [ "$1" = --list-all ]; then echo stub; else ev media "$1"; fi; }
+brightnessctl() {
+  case "$1" in
+    -m) printf 'dev,backlight,53,53%%,100\n' ;;
+    set) ev brightness "${2%\%}" ;;
+    *) unknown brightnessctl "$@" ;;
+  esac
+}
+playerctl() {
+  case "$1" in
+    --list-all) echo stub ;;
+    play|pause|play-pause|next|previous|stop) ev media "$1" ;;
+    *) unknown playerctl "$@" ;;
+  esac
+}
 friday-ctl() {
   case "$1 ${2:-}" in
     "brief ") ev brief "" ;;
     "answers told") ev past_answers "" ;;
     "thought add") ev thought "$3|$4" ;;
     "workspace list") echo none ;;
-    *) return 1 ;;
+    *) unknown friday-ctl "$@"; return 1 ;;
   esac
 }
-# `bash "$0" shell ipc ...` (do not disturb, the controls) never runs a real shell.
-bash() { case "$*" in *isDnd*) echo false ;; *setDnd*) ev dnd "$4 $5 $6" ;; *"shell open control"*) ev settings "" ;; esac; return 0; }
+# `bash "$0" shell ipc ...` (do not disturb, the controls) never runs a real shell; any other use fails.
+bash() {
+  case "$*" in
+    *"shell ipc notifications isDnd") echo false ;;
+    *"shell ipc notifications setDnd true") ev dnd true ;;
+    *"shell ipc notifications setDnd false") ev dnd false ;;
+    *"shell ipc shell open control") ev settings "" ;;
+    *) unknown bash "$@" ;;
+  esac
+}
 
-actual() { # <phrase>: one JSON object, the action it would take
-  local res rc line k v
+# The action the parser took: one JSON object. Echoes the number of recorded events in $NEV.
+NEV=0
+actual() { # <phrase>
+  local res rc k v
   : >"$EV"
-  res=$(friday_local_command "$1" 2>/dev/null); rc=$?
-  # (friday_local_command assigns the globals out and expr: never use those names here.)
-  # Effects recorded in this shell (command substitution ran in a subshell): rerun for the record.
-  : >"$EV"; friday_local_command "$1" >/dev/null 2>&1
-  line=$(head -n1 "$EV"); k=${line%%$'\t'*}; v=${line#*$'\t'}
-  if (( rc != 0 )); then echo '{"action":"none"}'; return; fi
+  friday_local_command "$1" >"$OUT" 2>"$ERR"; rc=$?
+  res=$(cat "$OUT")
+  NEV=$(grep -c . "$EV")
+  if grep -q '^unknown' "$EV"; then
+    printf '{"action":"unknown","events":%s}\n' "$(jq -Rsc . <"$EV")"; return
+  fi
+  if (( rc != 0 )); then
+    (( NEV == 0 )) || { printf '{"action":"failed-after-effect","events":%s}\n' "$(jq -Rsc . <"$EV")"; return; }
+    echo '{"action":"none"}'; return
+  fi
+  (( NEV <= 1 )) || { printf '{"action":"several-effects","events":%s}\n' "$(jq -Rsc . <"$EV")"; return; }
+  k=$(head -n1 "$EV"); v=${k#*$'\t'}; k=${k%%$'\t'*}
   case "$k" in
     volume) jq -cn --argjson p "$v" '{action:"volume",percent:$p}' ;;
     mute) jq -cn --argjson o "$([ "$v" = 1 ] && echo true || echo false)" '{action:"mute",on:$o}' ;;
-    dnd) jq -cn --argjson o "$([[ "$v" == *true* ]] && echo true || echo false)" '{action:"dnd",on:$o}' ;;
+    dnd) jq -cn --argjson o "$v" '{action:"dnd",on:$o}' ;;
     settings|brief|past_answers) jq -cn --arg a "$k" '{action:$a}' ;;
     phone_send) jq -cn --argjson t "$([ "$v" = thread ] && echo true || echo false)" '{action:"phone_send",thread:$t}' ;;
     media) jq -cn --arg v "$v" '{action:"media",verb:$v}' ;;
@@ -76,19 +147,22 @@ actual() { # <phrase>: one JSON object, the action it would take
         local what=$title; [ "$msg" != "$title is up." ] || what=""
         jq -cn --argjson s "$secs" --arg w "$what" '{action:"remind",seconds:$s,what:$w}'
       fi ;;
-    *)
+    "")
+      # No effect recorded: an answer the parser gave itself.
       case "$res" in
         "Battery: "*|"This computer has no battery.") echo '{"action":"battery"}' ;;
         "Today is "*) echo '{"action":"date"}' ;;
         "It's "[0-9]*) echo '{"action":"time"}' ;;
         *" = 42"*) jq -cn --arg e "${res%% = 42*}" '{action:"calc",expr:$e}' ;;
-        *) echo '{"action":"none"}' ;;
+        *) printf '{"action":"unexplained-answer","text":%s}\n' "$(jq -Rc . <<<"$res")" ;;
       esac ;;
+    *) printf '{"action":"unmapped-event","event":"%s"}\n' "$k" ;;
   esac
 }
 
 fails=0 n=0 skipped=0
 total=$(jq '.cases | length' "$FIX")
+(( total > 0 )) || { echo "FAIL: no cases in $FIX"; exit 1; }
 for ((i = 0; i < total; i++)); do
   phrase=$(jq -r ".cases[$i].phrase" "$FIX")
   want=$(jq -c ".cases[$i].expect" "$FIX")
@@ -98,7 +172,8 @@ for ((i = 0; i < total; i++)); do
     want=$(jq -c ".cases[$i].except.linux.expect" "$FIX"); skipped=$((skipped + 1))
   fi
   OFF=""; got=$(actual "$phrase")
-  if [ "$(jq -S -c . <<<"$got")" != "$(jq -S -c . <<<"$want")" ]; then
+  # (actual runs in a subshell here: the checks below read what it returned.)
+  if [ "$(jq -S -c 'del(.events)' <<<"$got")" != "$(jq -S -c . <<<"$want")" ]; then
     echo "FAIL: '$phrase': got $got, wanted $want"; fails=$((fails + 1))
   fi
   # With its switch off the phrase goes to the model.
