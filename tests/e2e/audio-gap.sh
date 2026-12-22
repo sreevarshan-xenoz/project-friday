@@ -37,7 +37,10 @@ W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/bin"
 ln -s "$CTL" "$W/bin/friday-ctl"
-cp "$(command -v sleep)" "$W/bin/friday-say"   # a process whose name starts with friday: "speaking"
+# A process whose name starts with friday: "speaking". A link, not a copy, and run with
+# exec -a sleep: where sleep is one multi-call program (uutils on newer runners) a copy
+# renamed friday-say dies with "unknown program".
+ln -s "$(command -v sleep)" "$W/bin/friday-say"
 cat >"$W/bin/pw-record" <<SH
 #!/bin/sh
 # pw-record --raw ... -   (stdout)     or     pw-record ... FILE.wav
@@ -84,7 +87,7 @@ SH
 # The hold script ends a pending spoken answer with pkill -f; here it must kill nothing (the
 # scenarios run side by side, and the person's own session is not this test's).
 printf '#!/bin/sh\nexit 0\n' >"$W/bin/pkill"
-chmod +x "$W/bin"/*
+chmod +x "$W/bin"/* 2>/dev/null || true   # (a link to sleep keeps its own mode)
 # The real hold script, with three changes for the test: what it finally asks (or a tap opens)
 # is recorded instead of started; the listening card is a slow logged function, like the real
 # one; and drivers that start and release in one process, so a release lands within
@@ -129,7 +132,8 @@ env_for() {
 }
 
 # Each scenario writes "ok ..." or "FAIL ..." lines to its own file.
-scenario() { # name function
+scenario() { # name function (ONLY=name runs just that one)
+  [[ -z "${ONLY:-}" || "$1" == "$ONLY" ]] || return 0
   ( env_for "$1"; "$2" >"$W/res-$1" 2>&1 ) &
   PIDS+=($!)
 }
@@ -179,7 +183,7 @@ barge() { # clean|stalled
   # Talk-over on needs its pipewire setting and a pw-play.
   mkdir -p "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d"; : >"$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/friday-echo-cancel.conf"
   : >"$W/bin/pw-play"; chmod +x "$W/bin/pw-play"
-  "$W/bin/friday-say" 60 & local say=$!
+  ( exec -a sleep "$W/bin/friday-say" 60 ) & local say=$!
   echo "$say" >"$XDG_RUNTIME_DIR/friday-say.pid"
   if [[ $1 == clean ]]; then plan="silence:1.2,tone:0.5,silence:1.3"; else plan="silence:1.2,tone:0.3,stall:$STALL,tone:0.3,silence:1.3"; fi
   out=$(FAKE_WHISPER_TEXT="hold on a second" FAKE_MIC_PLAN="$plan" timeout 40 "$CTL" listen barge 2>/dev/null) || rc=$?
@@ -189,7 +193,7 @@ barge() { # clean|stalled
   else
     if [[ $rc -eq 7 && -z "$out" && ! -e "$HOME/whisper-calls" && "$(cat "$HOME/notes")" == "$MISSED" ]] && kill -0 "$say" 2>/dev/null; then
       ok "talk-over: a ${STALL} s stall: exit 7, never heard, speech not stopped for it"
-    else no "barge stalled: rc=$rc out=[$out] notes=[$(cat "$HOME/notes")]"; fi
+    else no "barge stalled: rc=$rc out=[$out] notes=[$(cat "$HOME/notes")] heard=$([[ -e "$HOME/whisper-calls" ]] && echo yes || echo no) speech-alive=$(kill -0 "$say" 2>/dev/null && echo yes || echo no)"; fi
   fi
   kill "$say" 2>/dev/null || true
 }
