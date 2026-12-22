@@ -15,8 +15,10 @@ public enum AskKind { Plain, Selection, Screen }
 /// confirmed (a yes counts only with it); <see cref="ConfirmByAct"/>: the yes is this
 /// app's own "Act, then tell me" answer, not a person's (the daemon never accepts that
 /// for spending, sending as you, deleting or overwriting, or installing).
+/// <see cref="PressMs"/>: when the ask's words were in hand, for the timings (see <see cref="PressStamp"/>); none for
+/// an ask typed into a box, a screen ask, a standing task or a confirmation.
 /// </summary>
-public sealed record AskOptions(bool Web = false, bool Thorough = false, string? Avoid = null, string? Region = null, bool Spoken = false, bool Scheduled = false, string? ConfirmId = null, bool ConfirmByAct = false);
+public sealed record AskOptions(bool Web = false, bool Thorough = false, string? Avoid = null, string? Region = null, bool Spoken = false, bool Scheduled = false, string? ConfirmId = null, bool ConfirmByAct = false, long? PressMs = null);
 
 /// <summary>A tool action pending explicit confirmation before execution.</summary>
 public sealed record NeedsConfirmation(string Tool, string Action, string? Preview = null, string? ApprovalId = null);
