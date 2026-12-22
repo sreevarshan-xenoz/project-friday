@@ -16,14 +16,17 @@ public class StartEligibilityTests
     private static readonly HashSet<string> Accessories = new(StringComparer.OrdinalIgnoreCase)
         { @"C:\Windows\notepad.exe", @"C:\Windows\System32\mspaint.exe", @"C:\Windows\System32\calc.exe" };
 
+    private static readonly Func<string, string?> Same = p => p;
+
     private static Probe P(Func<char, bool>? drive = null, Func<string, PathPart>? part = null, Func<string, bool>? exists = null,
-        string[]? roots = null, HashSet<string>? accessories = null) =>
-        new(drive ?? Fixed, part ?? Plain, exists ?? Exists, roots ?? Anywhere, accessories ?? new HashSet<string>());
+        string[]? roots = null, HashSet<string>? accessories = null, Func<string, string?>? longForm = null) =>
+        new(drive ?? Fixed, part ?? Plain, exists ?? Exists, roots ?? Anywhere, accessories ?? new HashSet<string>(), longForm ?? Same);
 
     private static string? Reject(string name = "Notepad", string target = @"C:\Windows\System32\notepad.exe",
         string args = "", bool admin = false, bool unreadable = false, Func<char, bool>? drive = null, Func<string, bool>? exists = null,
-        bool advertised = false, Func<string, PathPart>? part = null, string[]? roots = null, HashSet<string>? accessories = null) =>
-        StartEligibility.Reject(new ShortcutFacts(name, target, args, admin, unreadable, advertised), P(drive, part, exists, roots, accessories));
+        bool advertised = false, Func<string, PathPart>? part = null, string[]? roots = null, HashSet<string>? accessories = null,
+        Func<string, string?>? longForm = null) =>
+        StartEligibility.Reject(new ShortcutFacts(name, target, args, admin, unreadable, advertised), P(drive, part, exists, roots, accessories, longForm));
 
     [Fact] public void A_plain_program_on_a_fixed_drive_is_eligible() => Assert.Null(Reject());
     [Fact] public void A_program_with_spaces_and_a_dot_in_its_path_is_eligible() =>
@@ -57,13 +60,16 @@ public class StartEligibilityTests
         var touched = new List<string>();
         Func<string, bool> spy = p => { touched.Add(p); return true; };
         Func<string, PathPart> spyPart = p => { touched.Add(p); return PathPart.Plain; };
+        Func<string, string?> spyLong = p => { touched.Add(p); return p; };
         foreach (var t in new[] { @"\\server\share\a.exe", @"\\?\C:\a.exe", @"Z:\a.exe", @"C:\a\..\a.exe", @"C:\x\a.txt", @"C:\Windows\System32\cmd.exe",
-                                  @"C:\PROGRA~1\a.exe", @"C:\a.\a.exe", @"C:\a \a.exe", @"C:\Temp\a.exe", "" })
-            Assert.NotNull(Reject(target: t, exists: spy, part: spyPart, roots: [@"C:\Program Files"]));
+                                  @"C:\a.\a.exe", @"C:\a \a.exe", "" })
+            Assert.NotNull(Reject(target: t, exists: spy, part: spyPart, longForm: spyLong, roots: [@"C:\Program Files"]));
         Assert.Empty(touched);
-        // Nothing is touched for a target outside every place, and parts are looked at before the file.
-        Assert.Null(Reject(target: @"C:\Program Files\Acme\acme.exe", exists: spy, part: spyPart, roots: [@"C:\Program Files"]));
-        Assert.Equal([@"C:\Program Files", @"C:\Program Files\Acme", @"C:\Program Files\Acme\acme.exe", @"C:\Program Files\Acme\acme.exe"], touched);
+        // A good path: parts are looked at from the drive down, then the long form, then the file, in that order.
+        touched.Clear();
+        Assert.Null(Reject(target: @"C:\Program Files\Acme\acme.exe", exists: spy, part: spyPart, longForm: spyLong, roots: [@"C:\Program Files"]));
+        Assert.Equal([@"C:\Program Files", @"C:\Program Files\Acme", @"C:\Program Files\Acme\acme.exe",
+                      @"C:\Program Files\Acme\acme.exe", @"C:\Program Files\Acme\acme.exe"], touched);
     }
 
     [Fact] public void A_missing_program_is_refused() => Assert.NotNull(Reject(exists: _ => false));
@@ -184,14 +190,56 @@ public class StartEligibilityTests
     // ---- the shape of the path ----
 
     [Theory]
-    [InlineData(@"C:\PROGRA~1\Acme\acme.exe")]
-    [InlineData(@"C:\Program Files\ACME~1\acme.exe")]
-    [InlineData(@"C:\Windows\System32\WindowsPowerShell\v1.0\POWERS~1.EXE")]
     [InlineData(@"C:\Program Files\Acme.\acme.exe")]
     [InlineData(@"C:\Program Files\Acme \acme.exe")]
     [InlineData(@"C:\Program Files\.. \acme.exe")]
-    public void A_short_name_or_a_part_ending_in_a_dot_or_space_is_refused(string target) =>
+    public void A_part_ending_in_a_dot_or_space_is_refused(string target) =>
         Assert.NotNull(Reject("Acme", target, roots: RealPlaces));
+
+    // ---- short (8.3) names: judged on the long form ----
+
+    private static Func<string, string?> Longs(params (string Short, string Long)[] map) =>
+        p => map.FirstOrDefault(m => string.Equals(m.Short, p, StringComparison.OrdinalIgnoreCase)).Long ?? p;
+
+    [Fact]
+    public void A_short_path_that_is_a_program_in_a_known_place_is_eligible_by_its_long_form()
+    {
+        var longs = Longs((@"C:\PROGRA~1\Acme\ACME~1.EXE", @"C:\Program Files\Acme\acme.exe"));
+        Assert.Null(Reject("Acme", @"C:\PROGRA~1\Acme\ACME~1.EXE", roots: RealPlaces, longForm: longs));
+        // And it is started as the long form: one program under both spellings.
+        var a = new ShortcutFacts("Acme", @"C:\PROGRA~1\Acme\ACME~1.EXE", "", false);
+        var b = new ShortcutFacts("acme", @"C:\Program Files\Acme\acme.exe", "", false);
+        Assert.Equal(@"C:\Program Files\Acme\acme.exe", StartEligibility.OneTarget([a, b], P(roots: RealPlaces, longForm: longs)));
+    }
+
+    [Theory]
+    [InlineData(@"C:\Windows\System32\WindowsPowerShell\v1.0\POWERS~1.EXE", @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")]
+    [InlineData(@"C:\PROGRA~1\Python\PYTHON~1.EXE", @"C:\Program Files\Python\python3.12.exe")]
+    [InlineData(@"C:\PROGRA~1\Acme\ACME~1.EXE", @"C:\Temp\acme.exe")]
+    [InlineData(@"C:\PROGRA~1\Acme\ACME~1.EXE", @"C:\Program Files\Acme\acme.txt")]
+    [InlineData(@"C:\PROGRA~1\Acme\ACME~1.EXE", @"\\server\share\acme.exe")]
+    [InlineData(@"C:\PROGRA~1\Acme\ACME~1.EXE", @"C:\Program Files\Acme.\acme.exe")]
+    public void A_short_path_is_refused_when_its_long_form_is(string shortPath, string longPath) =>
+        Assert.NotNull(Reject("Acme", shortPath, roots: RealPlaces, accessories: Accessories, longForm: Longs((shortPath, longPath))));
+
+    [Fact]
+    public void A_path_that_cannot_be_turned_into_its_long_form_is_refused() =>
+        Assert.NotNull(Reject("Acme", @"C:\PROGRA~1\Acme\acme.exe", roots: RealPlaces, longForm: _ => null));
+
+    [Fact]
+    public void A_long_name_that_holds_a_tilde_is_judged_like_any_other()
+    {
+        Assert.Null(Reject("Acme", @"C:\Program Files\My~App\acme.exe", roots: RealPlaces));
+        Assert.NotNull(Reject("Acme", @"C:\Temp\My~App\acme.exe", roots: RealPlaces));
+    }
+
+    [Fact]
+    public void A_link_in_the_long_form_is_refused_too()
+    {
+        var longs = Longs((@"C:\PROGRA~1\Acme\a.exe", @"C:\Program Files\Real\a.exe"));
+        Assert.NotNull(Reject("Acme", @"C:\PROGRA~1\Acme\a.exe", roots: RealPlaces, longForm: longs,
+            part: p => p == @"C:\Program Files\Real" ? PathPart.Link : PathPart.Plain));
+    }
 
     [Fact]
     public void Every_part_of_the_path_is_looked_at_without_following_it_and_a_link_anywhere_is_refused()
@@ -223,4 +271,44 @@ public class StartEligibilityTests
     // ---- the shortcut's own flags ----
 
     [Fact] public void An_advertised_windows_installer_shortcut_is_refused() => Assert.NotNull(Reject(advertised: true));
+
+    // ---- the test-only places ----
+
+    private static readonly string[] Forbidden = [@"C:\Windows", @"C:\Program Files", @"C:\Program Files (x86)"];
+
+    [Fact]
+    public void Test_places_are_honoured_only_inside_the_temporary_test_root_of_a_test_menu()
+    {
+        var menu = new[] { @"C:\Users\u\AppData\Local\friday-test-open-ab12\menu-all" };
+        var places = new[] { @"C:\Users\u\AppData\Local\friday-test-open-ab12\bin" };
+        Assert.Equal(places, StartEligibility.TestPlaces(places, menu, Forbidden));
+        // The same places with no test menu, or a menu outside a friday-test- root: nothing.
+        Assert.Empty(StartEligibility.TestPlaces(places, [], Forbidden));
+        Assert.Empty(StartEligibility.TestPlaces(places, [@"C:\Users\u\Documents\menu"], Forbidden));
+    }
+
+    [Theory]
+    [InlineData(@"C:\")]
+    [InlineData(@"C:")]
+    [InlineData(@"D:\")]
+    [InlineData(@"C:\Windows")]
+    [InlineData(@"C:\Windows\System32")]
+    [InlineData(@"C:\Program Files")]
+    [InlineData(@"C:\Program Files\Acme")]
+    [InlineData(@"C:\Users\u\AppData\Local")]
+    [InlineData(@"C:\Users\u\AppData\Local\friday-test-open-ab12\..\..")]
+    [InlineData(@"C:\Users\u\AppData\Local\friday-test-open-ab12x\bin")]
+    [InlineData(@"\\server\share\friday-test-open-ab12\bin")]
+    public void Test_places_never_widen_to_a_drive_root_a_windows_or_program_files_path_or_outside_the_root(string place)
+    {
+        var menu = new[] { @"C:\Users\u\AppData\Local\friday-test-open-ab12\menu-all" };
+        Assert.Empty(StartEligibility.TestPlaces([place], menu, Forbidden));
+    }
+
+    [Fact]
+    public void A_test_root_inside_a_forbidden_folder_gives_no_places()
+    {
+        var menu = new[] { @"C:\Windows\friday-test-x\menu" };
+        Assert.Empty(StartEligibility.TestPlaces([@"C:\Windows\friday-test-x\bin"], menu, Forbidden));
+    }
 }

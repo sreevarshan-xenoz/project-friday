@@ -12,13 +12,15 @@ public enum PathPart { Missing, Plain, Link }
 /// whether a drive letter is a fixed disk, what a part of a path is (no link followed), whether the
 /// file exists (asked last), and WHERE a program may live: under one of <paramref name="Roots"/> (the
 /// Program Files folders and the per-user Programs folder, from Windows' known folders) or exactly one
-/// of <paramref name="Accessories"/> (full paths of a short list of ordinary Windows programs).</summary>
+/// of <paramref name="Accessories"/> (full paths of a short list of ordinary Windows programs). <paramref name="LongForm"/>
+/// turns a path with short (8.3) names into its long form (null when it cannot).</summary>
 public sealed record Probe(
     Func<char, bool> IsFixedDrive,
     Func<string, PathPart> Part,
     Func<string, bool> FileExists,
     IReadOnlyList<string> Roots,
-    IReadOnlySet<string> Accessories);
+    IReadOnlySet<string> Accessories,
+    Func<string, string?> LongForm);
 
 /// <summary>
 /// The ONE rule for which Start menu shortcuts the exact open ("open Notepad" with no model) may
@@ -30,8 +32,8 @@ public sealed record Probe(
 public static class StartEligibility
 {
     /// <summary>Most shortcuts read from the menu folders together, and the deepest folder (the top folder
-    /// is level 0). A menu with more shortcuts or deeper folders than this gives NO rows at all.</summary>
-    public const int MaxShortcuts = 3000, MaxDepth = 5;
+    /// is level 0). A menu with more shortcuts than this, or a shortcut deeper than this, gives NO rows at all.</summary>
+    public const int MaxShortcuts = 3000, MaxDepth = 10;
     /// <summary>A shortcut file bigger than this is not read (a real one is a few KB).</summary>
     public const long MaxShortcutBytes = 64 * 1024;
 
@@ -112,38 +114,100 @@ public static class StartEligibility
         var t = f.Target;
         if (t.Length == 0) return "no target";
         if (t.Contains('%')) return "an environment variable that did not resolve";
-        // A full local path: drive letter, colon, backslash. Never a UNC or device path (\\server\share,
-        // \\?\, \\.\), a relative path, a path with .. or another colon (a stream), or a slash.
+        // Pass 1, on the text the shortcut holds: its shape, the drive, the part-by-part look for links.
+        var why = TextRules(t, probe) ?? LinkRules(t, probe);
+        if (why is not null) return why;
+        // A short (8.3) name (an installer wrote one, or a user folder is shortened) hides the real one:
+        // the path is turned into its long form, and EVERY rule runs again on that. A path that cannot
+        // be turned is refused; a long name that really holds a tilde is judged like any other.
+        var longPath = probe.LongForm(t);
+        if (longPath is null) return "the long form of the path could not be found";
+        if (!string.Equals(longPath, t, StringComparison.OrdinalIgnoreCase))
+        {
+            why = TextRules(longPath, probe) ?? LinkRules(longPath, probe);
+            if (why is not null) return why;
+        }
+        why = ProgramRules(longPath, probe);
+        if (why is not null) return why;
+        return probe.FileExists(longPath) ? null : "the program is missing";
+    }
+
+    /// <summary>The target as it will be started: its long form (Reject must have passed).</summary>
+    private static string Start(string target, Probe probe) => probe.LongForm(target) ?? target;
+
+    // A full local path: drive letter, colon, backslash. Never a UNC or device path (\\server\share,
+    // \\?\, \\.\), a relative path, a path with .. or another colon (a stream), or a slash. No access to
+    // anything but the drive letter's type.
+    private static string? TextRules(string t, Probe probe)
+    {
         if (t.Length < 4 || !(t[0] < 128 && char.IsLetter(t[0])) || t[1] != ':' || t[2] != '\\') return "not a full local path";
         if (t.IndexOf(':', 2) >= 0 || t.Contains('/') || t.Contains("\\\\", StringComparison.Ordinal)) return "not a plain local path";
         var parts = t.Split('\\');
         if (parts.Any(s => s == ".." || s == ".")) return "a relative part in the path";
-        // A short (8.3) name hides the real one; a part ending in a dot or space is not what it looks like.
-        if (t.Contains('~')) return "a short (8.3) name in the path";
+        // A part ending in a dot or space is not what it looks like.
         if (parts.Skip(1).Any(s => s.EndsWith('.') || s.EndsWith(' '))) return "a part of the path ends in a dot or a space";
         if (!probe.IsFixedDrive(char.ToUpperInvariant(t[0]))) return "not on a fixed drive";
-        var file = t[(t.LastIndexOf('\\') + 1)..];
+        var file = parts[^1];
         if (!file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || file.Length <= 4) return "not a program (.exe)";
         var stem = file[..^4];
         if (BlockedPrograms.Contains(stem) || VersionedInterpreter.IsMatch(stem)) return "a shell, script host, installer or system tool";
-        // Allowed by PLACE (the first rule; the lists above are a second layer): under Program Files,
-        // Program Files (x86) or the per-user Programs folder, or exactly one listed Windows accessory.
-        // A program anywhere else (another folder of AppData, a temp folder, a share-like name) is the
-        // model's: that includes per-user apps that update through their own Update.exe.
-        var inPlace = probe.Accessories.Contains(t, StringComparer.OrdinalIgnoreCase)
-            || probe.Roots.Any(r => t.StartsWith(r.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase));
-        if (!inPlace) return "not in Program Files, the per-user Programs folder or a listed Windows accessory";
-        // The first access to anything the shortcut names: every part of the path from the drive down is
-        // looked at WITHOUT following it, so a junction, a symbolic link or an app execution alias is
-        // refused before any file is opened (and a link to a network share is never entered).
+        return null;
+    }
+
+    // The first access to anything the shortcut names: every part of the path from the drive down is
+    // looked at WITHOUT following it, so a junction, a symbolic link or an app execution alias is refused
+    // before any file is opened (and a link to a network share is never entered).
+    private static string? LinkRules(string t, Probe probe)
+    {
+        var parts = t.Split('\\');
         for (var i = 2; i <= parts.Length; i++)
         {
             var part = probe.Part(string.Join('\\', parts.Take(i)));
             if (part == PathPart.Link) return "a link, junction or app execution alias in the path";
             if (part == PathPart.Missing) return "the program is missing";
         }
-        if (!probe.FileExists(t)) return "the program is missing";
         return null;
+    }
+
+    // Allowed by PLACE (the first rule; the name lists are a second layer): under Program Files,
+    // Program Files (x86) or the per-user Programs folder, or exactly one listed Windows accessory. A
+    // program anywhere else (another folder of AppData, a temp folder) is the model's: that includes
+    // per-user apps that update through their own Update.exe. Judged on the long form.
+    private static string? ProgramRules(string t, Probe probe)
+    {
+        var inPlace = probe.Accessories.Contains(t, StringComparer.OrdinalIgnoreCase)
+            || probe.Roots.Any(r => t.StartsWith(r.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase));
+        return inPlace ? null : "not in Program Files, the per-user Programs folder or a listed Windows accessory";
+    }
+
+    /// <summary>The test-only places (<c>FRIDAY_TEST_PLACES</c>) a host may honour: only folders that lie
+    /// inside the same temporary test root as a test menu folder (<c>FRIDAY_TEST_APP_DIRS</c>), where a
+    /// test root is a folder whose name starts with <c>friday-test-</c> that holds a test menu folder, and
+    /// never one under a forbidden folder (the Windows or a Program Files folder) or a drive root. On a
+    /// normal PC (no such root) nothing is honoured, so the override can widen nothing.</summary>
+    public static List<string> TestPlaces(IEnumerable<string> places, IEnumerable<string> appDirs, IEnumerable<string> forbidden)
+    {
+        static string Norm(string p) => p.Trim().TrimEnd('\\');
+        static bool Inside(string p, string root) =>
+            p.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase) || string.Equals(p, root, StringComparison.OrdinalIgnoreCase);
+        var roots = new List<string>();
+        foreach (var dir in appDirs.Select(Norm))
+        {
+            var segs = dir.Split('\\');
+            for (var i = 1; i < segs.Length; i++)
+                if (segs[i].StartsWith("friday-test-", StringComparison.OrdinalIgnoreCase)) { roots.Add(string.Join('\\', segs.Take(i + 1))); break; }
+        }
+        var bad = forbidden.Where(f => f.Length > 0).Select(Norm).ToList();
+        var accepted = new List<string>();
+        foreach (var place in places.Select(Norm).Where(p => p.Length > 3))
+        {
+            var segs = place.Split('\\');
+            if (segs.Any(x => x is ".." or ".") || segs.Length < 2 || place.Contains('%')) continue;
+            if (!roots.Any(r => Inside(place, r))) continue;
+            if (bad.Any(b => Inside(place, b) || Inside(b, place))) continue;
+            accepted.Add(place);
+        }
+        return accepted;
     }
 
     /// <summary>The program for a name: every shortcut called that (the same name in the all-users and
@@ -158,8 +222,10 @@ public static class StartEligibility
         {
             any = true;
             if (Reject(f, probe) is not null) return null;
-            if (target is not null && !string.Equals(target, f.Target, StringComparison.OrdinalIgnoreCase)) return null;
-            target ??= f.Target;
+            // Compared and started as the long form (the same program under a short and a long name is one).
+            var started = Start(f.Target, probe);
+            if (target is not null && !string.Equals(target, started, StringComparison.OrdinalIgnoreCase)) return null;
+            target ??= started;
         }
         return any ? target : null;
     }
