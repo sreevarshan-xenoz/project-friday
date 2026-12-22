@@ -7530,6 +7530,8 @@ friday_dictations() { # [list | copy [n] | clear]
 # comment.
 friday_env_line_private() { # <line>
   local line="$1" key v q
+  # A UTF-8 byte order mark (some editors write one) is no part of the first key.
+  line="${line#$'\xef\xbb\xbf'}"
   line="${line#"${line%%[![:space:]]*}"}"
   [[ "$line" != "export "* ]] || line="${line#export }"
   line="${line#"${line%%[![:space:]]*}"}"

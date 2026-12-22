@@ -2336,6 +2336,10 @@ for line in 'FRIDAY_PRIVATE="1  ' 'FRIDAY_PRIVATE=1' 'export FRIDAY_PRIVATE=true
   : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
   if grep -q "alice" "$LOG"; then fail "friday.env line [$line] told a window title"; else pass "friday.env line [$line] is private mode"; fi
 done
+# A byte order mark at the start of the file (PowerShell 5.1 and some editors write one) hides nothing.
+printf '\xef\xbb\xbfFRIDAY_PRIVATE=1\n' >"$PT_ENV"
+: >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3
+if grep -q "alice" "$LOG"; then fail "friday.env with a byte order mark told a window title"; else pass "friday.env with a byte order mark is private mode"; fi
 for line in 'F R I D A Y_PRIVATE=1' $'export\tFRIDAY_PRIVATE=1' 'FRIDAY_PRIVATE=0' '# FRIDAY_PRIVATE=1' 'FRIDAY_PRIVATE=1x' 'OTHER=1' 'FRIDAY_PRIVATE='; do
   printf '%s\n' "$line" >"$PT_ENV"
   : >"$LOG"; HYPR_WIN="$MAILWIN" bash "$F" ask "close this window"; sleep 0.3

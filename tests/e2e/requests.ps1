@@ -14,8 +14,12 @@
 #                                  held 2 s (the second is sent once the model has the first), twice:
 #                                  different words, then the same words. Each prints its own answer
 #                                  and its own request id, and never the other's text or id
-# Prints "Windows N/5 pass" and a table (also to $env:GITHUB_STEP_SUMMARY); exits non-zero
-# unless all 5 pass. Tab-separated results go to $env:FRIDAY_REQUESTS_OUT (default a temp file).
+#   6 switch-through-friday-env    a switch the daemon reads (ask-timings) is turned off by writing friday.env the
+#                                  way Settings and the presets do (FRIDAY_FEATURES_OFF, a new file renamed over
+#                                  the old one) under the RUNNING daemon: the next ask is not timed; written back
+#                                  on (the line gone), the next ask is timed again, the file wins over the daemon's start environment (which this script leaves with no list)
+# Prints "Windows N/6 pass" and a table (also to $env:GITHUB_STEP_SUMMARY); exits non-zero
+# unless all 6 pass. Tab-separated results go to $env:FRIDAY_REQUESTS_OUT (default a temp file).
 #
 # Hermetic, as responsive.ps1: a temp LOCALAPPDATA, APPDATA, profile and TEMP, a dead proxy, no
 # real network, no audio, never the machine's own FRIDAY state. Every process it starts is
@@ -316,6 +320,42 @@ function Check-5 {
     $script:Detail = 'two clients, two ids, each its own text (different and same words)'
 }
 
+# Check 6. The daemon reads a switch live from friday.env on Windows (features::on). ask-timings is seen
+# through timings.jsonl; the daemon looks at the switch at most every 2 s, so each change waits 2.5 s.
+function Write-Env([string]$text) {
+    $dir = Join-Path (Join-Path $script:P 'roaming') 'friday'
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $tmp = Join-Path $dir 'friday.env.tmp'
+    [IO.File]::WriteAllText($tmp, $text, $utf8)
+    Move-Item -LiteralPath $tmp -Destination (Join-Path $dir 'friday.env') -Force
+}
+function Timed-Ids {
+    @(Lines-Of (PP 'timings.jsonl') | ForEach-Object { try { ($_ | ConvertFrom-Json).goal_id } catch { } } | Where-Object { $_ } | Sort-Object -Unique)
+}
+function Ask-Id([string]$text) {
+    $r = Ctl @('goal', '--wait', '--json', $text)
+    $j = Json-Of $r.Out
+    if ($r.TimedOut -or $r.Rc -ne 0 -or -not $j -or -not $j.request_id) { Bad "the ask '$text' failed (exit $($r.Rc)): $($r.Out.Trim())"; return $null }
+    return [string]$j.request_id
+}
+function Check-6 {
+    $a = Ask-Id 'SW-A switch on'
+    if (-not $a) { return }
+    if (-not (Wait-Until 15 { (Timed-Ids) -contains $a })) { Bad 'with the switch on the ask was not timed, so the check proves nothing'; return }
+    Write-Env "FRIDAY_NOTE=settings`nFRIDAY_FEATURES_OFF=ask-timings`n"
+    Start-Sleep -Milliseconds 2500
+    $b = Ask-Id 'SW-B switch off through friday.env'
+    if (-not $b) { return }
+    Write-Env "FRIDAY_NOTE=settings`n"
+    Start-Sleep -Milliseconds 2500
+    $c = Ask-Id 'SW-C switch on again'
+    if (-not $c) { return }
+    # C is the barrier: the writer keeps order, so once C is timed a line for B would be there too.
+    if (-not (Wait-Until 15 { (Timed-Ids) -contains $c })) { Bad 'turned back on through friday.env the next ask was not timed'; return }
+    if ((Timed-Ids) -contains $b) { Bad 'the ask after ask-timings was written off in friday.env was still timed' }
+    $script:Detail = 'off then on through friday.env under the running daemon: A timed, B not, C timed'
+}
+
 function Run-One([string]$name, [scriptblock]$fn) {
     $script:Fails.Clear(); $script:Detail = ''
     $t = Now
@@ -333,7 +373,7 @@ try {
     $script:Fails.Clear()
     if (-not (Up)) {
         $why = (($script:Fails | ForEach-Object { $_ }) -join '; ')
-        foreach ($n in '1-every-ask-gets-an-id', '2-wait-follows-the-id', '3-result-by-id', '4-unknown-id-exit-6', '5-two-clients-own-results') {
+        foreach ($n in '1-every-ask-gets-an-id', '2-wait-follows-the-id', '3-result-by-id', '4-unknown-id-exit-6', '5-two-clients-own-results', '6-switch-through-friday-env') {
             Record $n 'skipped' 0 "no stack: $why"
             Write-Host ("  skipped $n ($why)")
         }
@@ -343,19 +383,20 @@ try {
         Run-One '3-result-by-id' { Check-3 }
         Run-One '4-unknown-id-exit-6' { Check-4 }
         Run-One '5-two-clients-own-results' { Check-5 }
+        Run-One '6-switch-through-friday-env' { Check-6 }
     }
     $rows = @(Lines-Of $RESULTS | ForEach-Object { $f = $_ -split "`t"; [pscustomobject]@{ Name = $f[0]; Result = $f[1]; Ms = $f[2]; Detail = $f[3] } })
     $pass = @($rows | Where-Object { $_.Result -eq 'pass' }).Count
     $fail = @($rows | Where-Object { $_.Result -eq 'fail' }).Count
     $skipped = @($rows | Where-Object { $_.Result -eq 'skipped' }).Count
-    $summary = "Windows $pass/5 pass ($fail fail, $skipped skipped)"
+    $summary = "Windows $pass/6 pass ($fail fail, $skipped skipped)"
     $table = @("### Requests: $summary", '', '| check | result | ms | detail |', '|---|---|---|---|')
     foreach ($r in $rows) { $table += "| $($r.Name) | $($r.Result) | $($r.Ms) | $($r.Detail -replace '\|', '\|') |" }
     Write-Host $summary
     if ($env:GITHUB_STEP_SUMMARY) { [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, (($table -join "`n") + "`n")) }
     Write-Host "results: $RESULTS"
-    $ok = ($pass -eq 5 -and $fail -eq 0 -and $skipped -eq 0)
-    if (-not $ok) { Write-Host 'FAIL: all 5 checks must pass; a skipped one is not a pass' }
+    $ok = ($pass -eq 6 -and $fail -eq 0 -and $skipped -eq 0)
+    if (-not $ok) { Write-Host 'FAIL: all 6 checks must pass; a skipped one is not a pass' }
 }
 finally {
     try { Down } catch { }

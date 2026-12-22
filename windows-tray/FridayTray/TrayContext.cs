@@ -671,7 +671,11 @@ internal sealed class TrayContext : ApplicationContext
             }
             // The box phase is over: a newer ask may open its own box while this one is answered.
             stage.Dispose();
-            await RunRequestAsync(kind, asked, context, request, confirm: null, answer: null, new AskOptions(Web: web, Region: area?.Arg));
+            // A question typed into the pet's box (or a confirmed drop) is stamped now, with the tray's own reading and
+            // lookups done: the time from here is FRIDAY's (timings press). A question typed into the ask box is not:
+            // the person's typing is no stage of FRIDAY's. A screen ask is no goal.
+            var pressMs = typed is not null && kind == AskKind.Plain ? TakePress() : null;
+            await RunRequestAsync(kind, asked, context, request, confirm: null, answer: null, new AskOptions(Web: web, Region: area?.Arg, PressMs: pressMs));
         }
         finally
         {
@@ -1081,8 +1085,16 @@ internal sealed class TrayContext : ApplicationContext
         if (!PanicSwitch.On(_install.Paths))
             _log.Remember(question);
         var (asked, web) = Asking.WebQuestion(question);
-        await RunRequestAsync(AskKind.Plain, asked, null, Asking.BuildRequest(asked, null), confirm: null, answer: null, new AskOptions(Web: web, Spoken: spoken, Scheduled: scheduled));
+        // The talk key's words are ready and this is the hand-off: from here the time is FRIDAY's (timings press). Not a standing task.
+        var pressMs = spoken && !scheduled ? TakePress() : null;
+        await RunRequestAsync(AskKind.Plain, asked, null, Asking.BuildRequest(asked, null), confirm: null, answer: null, new AskOptions(Web: web, Spoken: spoken, Scheduled: scheduled, PressMs: pressMs));
     }
+
+    /// <summary>
+    /// The timing stamp for an ask being handed on now (<see cref="PressStamp"/>): a number, and none when
+    /// <c>ask-timings</c> is off, private mode is on, panic is on or <c>friday.env</c> cannot be read.
+    /// </summary>
+    private long? TakePress() => PressStamp.TakeFor(_install.Paths, PressStamp.Now());
 
     /// <summary>
     /// Answers a question this PC can answer itself, before anything is sent. The time, a sum, the battery,
@@ -1209,6 +1221,7 @@ internal sealed class TrayContext : ApplicationContext
         using var ask = _run.Begin();
         using var poll = new System.Windows.Forms.Timer { Interval = 250 };
         string? shown = null;
+        long? shownMs = null;
         // Spoken answers start with the first sentence while the rest streams
         // in; the reading stops if the answer fails or is replaced.
         SayStream? saying = null;
@@ -1242,6 +1255,9 @@ internal sealed class TrayContext : ApplicationContext
                 answer = NewAnswerWindow(kind, question, waiting);
             else
                 answer.ShowWaiting(waiting);
+            // The first card FRIDAY drew for this ask (its show call has returned; not the pixel): the second timing stamp.
+            if (options.PressMs is not null)
+                shownMs = PressStamp.Now();
 
             poll.Tick += (_, _) =>
             {
@@ -1334,7 +1350,9 @@ internal sealed class TrayContext : ApplicationContext
                 ask.Cancel,
                 kind == AskKind.Screen ? null : request,
                 // A replaced goal is named by its id before friday-ctl is stopped.
-                kind == AskKind.Screen ? null : ask.Goal.Kill);
+                kind == AskKind.Screen ? null : ask.Goal.Kill,
+                // The timing stamps (numbers only); a screen ask is no goal and has none.
+                kind == AskKind.Screen ? null : PressStamp.ForCtl(options.PressMs, shownMs, PressStamp.Now()));
         }
         catch (Exception e)
         {
@@ -1407,7 +1425,7 @@ internal sealed class TrayContext : ApplicationContext
             // This is the app's own answer, not a person's: the daemon refuses it for a hard
             // stop, a changed plan, a step with no undo and the like. The notice waits for it.
             await RunRequestAsync(kind, question, context, request, autoConf.Action, answer,
-                options with { ConfirmId = autoConf.ApprovalId, ConfirmByAct = true },
+                options with { ConfirmId = autoConf.ApprovalId, ConfirmByAct = true, PressMs = null },
                 actedNotice: outcome.Answer);
             return;
         }
@@ -1424,7 +1442,7 @@ internal sealed class TrayContext : ApplicationContext
                 answer.ConfirmRun -= onConfirm;
                 // A person pressed Run (or said run): the yes carries the card's id.
                 _ = ExecuteConfirmedAsync(kind, question, context, request, action, answer,
-                    options with { ConfirmId = nextConf.ApprovalId, ConfirmByAct = false });
+                    options with { ConfirmId = nextConf.ApprovalId, ConfirmByAct = false, PressMs = null });
             };
             answer.ConfirmRun += onConfirm;
         }
@@ -1435,7 +1453,7 @@ internal sealed class TrayContext : ApplicationContext
             // Another model, told to take more care and not the one that just answered.
             answer.TryAnother += () => _ = RunAgainAsync(() =>
                 RunRequestAsync(kind, question, context, request, confirm: null, answer: null,
-                    options with { Thorough = true, Avoid = Asking.AvoidFor(outcome.ServedBy) }));
+                    options with { Thorough = true, Avoid = Asking.AvoidFor(outcome.ServedBy), PressMs = null }));
             answer.FollowUp += () => _ = FollowUpAsync(outcome.Answer);
         }
         ShowAnswer(answer, outcome, options.Spoken, saying);
@@ -1946,7 +1964,7 @@ internal sealed class TrayContext : ApplicationContext
         var path = _install.Paths.EnvFile;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var tmp = path + ".tmp";
-        File.WriteAllText(tmp, AppSettings.WithScreenText(File.Exists(path) ? File.ReadAllText(path) : "", on));
+        File.WriteAllText(tmp, EnvFile.ForWrite(AppSettings.WithScreenText(File.Exists(path) ? File.ReadAllText(path) : "", on)));
         File.Move(tmp, path, overwrite: true);
     }
 

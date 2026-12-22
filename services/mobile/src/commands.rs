@@ -177,8 +177,10 @@ impl CommandGateway {
                 // the runner is let start it.
                 let request_id = crate::request_table::new_id();
                 payload["request_id"] = json!(request_id);
-                // Optional: when the host's hotkey fired, in ms since boot (CLOCK_BOOTTIME).
+                // Optional: when the host's hotkey fired, in ms since boot (CLOCK_BOOTTIME on
+                // Linux, GetTickCount64 on Windows), and when its first card was drawn.
                 let press = cmd.params.get("press_boot_ms").and_then(|v| v.as_u64());
+                let shown = cmd.params.get("shown_boot_ms").and_then(|v| v.as_u64());
                 let (admission, position) = match goals.admit(request_id.clone(), payload.clone()) {
                     Admission::Busy => {
                         return ServerMessage::CommandResult {
@@ -197,6 +199,9 @@ impl CommandGateway {
                 crate::timings::begin_at(&request_id, received);
                 if let Some(p) = press {
                     crate::timings::press(&request_id, p);
+                    if let Some(s) = shown {
+                        crate::timings::react(&request_id, p, s);
+                    }
                 }
                 crate::timings::mark(&request_id, "admission");
                 payload["admission"] = json!(admission);

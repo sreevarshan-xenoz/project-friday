@@ -3988,7 +3988,7 @@ async fn main() -> std::process::ExitCode {
     }
     if raw.first().map(String::as_str) == Some("free-models-train") {
         let dir = friday_mobile::features::config_dir();
-        let var = std::env::var("FRIDAY_FEATURES_OFF").unwrap_or_default();
+        let var = friday_mobile::features::off_var(&dir);
         let (code, is_err, msg) = free_models_train_cmd_in(&dir, &var, &raw[1..]);
         if !msg.is_empty() {
             if is_err {
@@ -4429,6 +4429,13 @@ async fn main() -> std::process::ExitCode {
             .and_then(|v| v.trim().parse::<u64>().ok())
         {
             ask_opts.insert("press_boot_ms".into(), serde_json::json!(ms));
+            // Optional, with a press: when the host first drew a card for it (same clock).
+            if let Some(shown) = std::env::var("FRIDAY_SHOWN_BOOT_MS")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+            {
+                ask_opts.insert("shown_boot_ms".into(), serde_json::json!(shown));
+            }
         }
         ask_opts.insert(
             "conversation".into(),

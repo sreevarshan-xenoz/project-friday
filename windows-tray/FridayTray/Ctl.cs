@@ -50,8 +50,10 @@ internal static class Ctl
     /// <param name="input">Written to friday-ctl's stdin (the question for `goal ... -`).</param>
     /// <param name="stop">Stops a friday-ctl that has the question and is waiting; defaults to <paramref name="cancel"/>.
     /// A replaced ask passes a later one, so friday-ctl can still print the goal's id to be cancelled by.</param>
+    /// <param name="extraEnv">More environment for friday-ctl (the timing stamps, numbers only).</param>
     public static async Task<CtlResult> RunAsync(Install install, IEnumerable<string> args, TimeSpan timeout,
-        Action<string>? onLine = null, CancellationToken cancel = default, string? input = null, CancellationToken? stop = null)
+        Action<string>? onLine = null, CancellationToken cancel = default, string? input = null, CancellationToken? stop = null,
+        IEnumerable<KeyValuePair<string, string>>? extraEnv = null)
     {
         var waitCancel = stop ?? cancel;
         var psi = new ProcessStartInfo(install.Ctl)
@@ -68,6 +70,12 @@ internal static class Ctl
             psi.ArgumentList.Add(a);
         foreach (var (k, v) in install.ChildEnvironment())
             psi.Environment[k] = v;
+        // Only this ask's own stamps: none inherited from the tray's own environment.
+        psi.Environment.Remove(PressStamp.PressEnv);
+        psi.Environment.Remove(PressStamp.ShownEnv);
+        if (extraEnv is not null)
+            foreach (var (k, v) in extraEnv)
+                psi.Environment[k] = v;
 
         // Cancelled before it starts (a newer question already replaced this one): nothing is sent.
         if (cancel.IsCancellationRequested)

@@ -4,6 +4,7 @@ pub mod compiler;
 pub mod context_gate;
 pub mod egress;
 pub mod first_send;
+pub mod live_env;
 pub mod parser;
 pub mod planner_backend;
 pub mod providers;

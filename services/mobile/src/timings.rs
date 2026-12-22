@@ -235,8 +235,9 @@ pub fn mark(id: &str, stage: &str) {
     }
 }
 
-/// How long the hotkey took to reach the daemon: the host said when it fired, in
-/// milliseconds since boot (CLOCK_BOOTTIME, which only goes forward).
+/// How long the host's stamp took to reach the daemon: the host said when it handed the ask on
+/// (Linux: `friday ask` with its words in hand; Windows: the tray's send, after its own
+/// reading), in milliseconds since boot on the clock of [`boot_ms_now`], which only goes forward.
 pub fn press(id: &str, press_boot_ms: u64) {
     if !live() || !lock(&OPEN).contains_key(id) {
         return;
@@ -246,6 +247,26 @@ pub fn press(id: &str, press_boot_ms: u64) {
     }
 }
 
+/// How long the host took from its press stamp (it handed the ask on) to the call that shows
+/// its first card returning (the tray's "Thinking" card; not the pixel), both stamps from the
+/// host's own clock (that of [`boot_ms_now`]). Written only when both are of now and the card
+/// came after the press: a host with no card stamp or no press stamp leaves no `react` line.
+pub fn react(id: &str, press_boot_ms: u64, shown_boot_ms: u64) {
+    if !live() || !lock(&OPEN).contains_key(id) {
+        return;
+    }
+    if let Some(ms) = react_ms(press_boot_ms, shown_boot_ms, boot_ms_now()) {
+        record_at(id, "react", ms, None);
+    }
+}
+
+/// The press-to-card time, when both stamps are of `now` (see [`press_age_ms`]) and in order.
+fn react_ms(press: u64, shown: u64, now: Option<u64>) -> Option<u64> {
+    press_age_ms(press, now)?;
+    press_age_ms(shown, now)?;
+    shown.checked_sub(press)
+}
+
 /// The age of a press stamped at `stamp` when it is `now` (both ms since boot). A stamp from
 /// the future or older than a minute is no press of this ask: nothing is made up for it.
 fn press_age_ms(stamp: u64, now: Option<u64>) -> Option<u64> {
@@ -253,7 +274,9 @@ fn press_age_ms(stamp: u64, now: Option<u64>) -> Option<u64> {
     (age <= 60_000).then_some(age)
 }
 
-/// Milliseconds since boot on a clock that never goes back (Linux); none elsewhere.
+/// Milliseconds since boot on a clock a host process can read too and that never goes back:
+/// Linux CLOCK_BOOTTIME (the host reads `/proc/uptime`), Windows `GetTickCount64` (the tray
+/// reads `Environment.TickCount64`, the same call, to about 16 ms). Another system: none.
 pub fn boot_ms_now() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
@@ -265,7 +288,16 @@ pub fn boot_ms_now() -> Option<u64> {
         let rc = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
         (rc == 0).then(|| ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetTickCount64() -> u64;
+        }
+        // SAFETY: a call with no arguments that only reads the system's tick count.
+        Some(unsafe { GetTickCount64() })
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         None
     }
@@ -689,8 +721,9 @@ fn secs(ms: u64) -> String {
 }
 
 /// The stages of the timing contract that `report` shows, by their line's stage name.
-const CONTRACT_ROWS: [(&str, &str); 9] = [
-    ("press", "the hotkey to the daemon"),
+const CONTRACT_ROWS: [(&str, &str); 10] = [
+    ("press", "the host's stamp to the daemon"),
+    ("react", "the host's stamp to its first card shown"),
     ("admission", "admission, from the ask"),
     ("context", "collecting context"),
     ("feedback", "first acknowledgement, from the ask"),
@@ -1263,11 +1296,92 @@ mod tests {
         assert_eq!(press_age_ms(1, Some(120_000)), None, "older than a minute");
         assert_eq!(press_age_ms(1_000, None), None, "no clock here");
         // The clock the stamp is read on goes forward.
-        if cfg!(target_os = "linux") {
+        if cfg!(any(target_os = "linux", windows)) {
             let a = boot_ms_now().unwrap();
             let b = boot_ms_now().unwrap();
             assert!(b >= a && a > 0);
         }
+    }
+
+    #[test]
+    fn a_card_drawn_counts_only_after_a_press_and_when_both_are_of_now() {
+        assert_eq!(react_ms(1_000, 1_040, Some(1_500)), Some(40));
+        assert_eq!(react_ms(1_000, 1_000, Some(1_500)), Some(0));
+        assert_eq!(
+            react_ms(1_040, 1_000, Some(1_500)),
+            None,
+            "drawn before the press"
+        );
+        assert_eq!(
+            react_ms(1_000, 2_000, Some(1_500)),
+            None,
+            "drawn in the future"
+        );
+        assert_eq!(
+            react_ms(1_000, 1_040, Some(200_000)),
+            None,
+            "both older than a minute"
+        );
+        assert_eq!(react_ms(1_000, 1_040, None), None, "no clock here");
+        assert_eq!(
+            react_ms(100_000, 160_000, Some(161_000)),
+            None,
+            "a press older than a minute"
+        );
+    }
+
+    #[test]
+    fn react_is_recorded_only_for_a_tracked_ask() {
+        let now = boot_ms_now().unwrap_or(1_000_000);
+        react("t-react-untracked", now, now);
+        assert!(lines_of("t-react-untracked").is_empty());
+    }
+
+    #[test]
+    fn a_garbage_or_future_stamp_makes_no_line_and_a_good_one_does() {
+        let Some(now) = boot_ms_now() else { return };
+        let id = "t-stamps";
+        begin_ago(id, 5);
+        // Garbage, the far future and a card before its press: nothing is invented.
+        press(id, u64::MAX);
+        press(id, now + 3_600_000);
+        react(id, u64::MAX, u64::MAX);
+        react(id, now, now.saturating_sub(10));
+        react(id, now + 5_000, now + 6_000);
+        assert!(lines_of(id).is_empty(), "{:?}", lines_of(id));
+        // A press a moment ago and a card just after it are recorded, in milliseconds.
+        let pressed = now.saturating_sub(30);
+        press(id, pressed);
+        react(id, pressed, pressed + 10);
+        let l = lines_of(id);
+        assert_eq!(l.len(), 2, "{l:?}");
+        assert_eq!(l[0]["stage"], "press");
+        assert!(ms(&l[0]) >= 30 && ms(&l[0]) < 60_000);
+        assert_eq!(l[1]["stage"], "react");
+        assert_eq!(ms(&l[1]), 10);
+        // Nothing but a stage and milliseconds: no text.
+        assert!(l.iter().all(|x| x.get("at").is_none()));
+    }
+
+    // The clock the Windows tray reads (`Environment.TickCount64`, GetTickCount64) and the
+    // daemon's are one: a stamp taken, then the daemon's reading a moment later, gives an age
+    // near the wait, and the age of a stamp in the future is refused.
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_clock_agrees_with_a_stamp_taken_before_it() {
+        let stamp = boot_ms_now().unwrap();
+        let t = Instant::now();
+        std::thread::sleep(Duration::from_millis(120));
+        let now = boot_ms_now().unwrap();
+        let waited = t.elapsed().as_millis() as u64;
+        let age = press_age_ms(stamp, Some(now)).expect("a stamp of now");
+        // GetTickCount64 steps by the system timer (10 to 16 ms).
+        assert!(
+            age.abs_diff(waited) <= 40,
+            "age {age} ms, waited {waited} ms"
+        );
+        assert_eq!(press_age_ms(now + 5_000, Some(now)), None);
+        assert!(now > 0);
     }
 
     #[test]

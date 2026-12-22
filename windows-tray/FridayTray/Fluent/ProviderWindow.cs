@@ -117,7 +117,7 @@ internal sealed class ProviderWindow : CardWindow
         var gone = EnvFile.Parse(existing).Keys.Where(k => Keyring.IsSecret(k) && !kept.Contains(k)).ToList();
         if (key.Length > 0)
             text = Keyring.Store(text, provider.KeyVar, key, (n, v) => CredentialStore.Write(n, v) && CredentialStore.Read(n) == v, CredentialStore.Delete);
-        File.WriteAllText(tmp, text);
+        File.WriteAllText(tmp, EnvFile.ForWrite(text));
         File.Move(tmp, _envPath, overwrite: true);
         // Only once the file no longer points at them.
         foreach (var name in gone)
