@@ -29,6 +29,8 @@ internal sealed class TrayContext : ApplicationContext
     private string _mode = "";
     // The ask being answered by the model, and whether an ask box is open (one owner: AskRun).
     private readonly AskRun _run = new();
+    // Who is being read aloud now: a card that is replaced or closed stops speech only if it is the speaker.
+    private readonly SpeechOwner _speech = new();
 
     public TrayContext(Install install)
     {
@@ -744,11 +746,29 @@ internal sealed class TrayContext : ApplicationContext
         _runningDue = true;
         try
         {
-            foreach (var goal in StandingTasks.TakeDue(_install.Paths.StandingDueFile))
+            var goals = StandingTasks.TakeDue(_install.Paths.StandingDueFile);
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            for (var i = 0; i < goals.Count; i++)
             {
-                while (_run.Busy)
-                    await Task.Delay(1000);
-                await AskTextAsync(goal, scheduled: true);
+                try
+                {
+                    while (_run.Busy)
+                    {
+                        // Never for ever: after 10 minutes (or at exit) what is left goes back for the next sweep.
+                        if (waited.Elapsed >= StandingTasks.MaxWait)
+                        {
+                            StandingTasks.Requeue(_install.Paths.StandingDueFile, goals.Skip(i));
+                            return;
+                        }
+                        await Task.Delay(1000, _exit.Token);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    StandingTasks.Requeue(_install.Paths.StandingDueFile, goals.Skip(i));
+                    return;
+                }
+                await AskTextAsync(goals[i], scheduled: true);
             }
         }
         catch (IOException e)
@@ -762,6 +782,8 @@ internal sealed class TrayContext : ApplicationContext
     }
 
     private bool _runningDue;
+    // Cancelled when the tray exits: ends the standing tasks' wait.
+    private readonly CancellationTokenSource _exit = new();
     private readonly HashSet<string> _knownFinishedRunIds = new(StringComparer.Ordinal);
     /// <summary>The step each waiting run last showed, so a new one opens a new window.</summary>
     private readonly Dictionary<string, string> _shownStep = new(StringComparer.Ordinal);
@@ -909,12 +931,34 @@ internal sealed class TrayContext : ApplicationContext
     private async Task StopForTheKeyAsync()
     {
         if (Speaking.Enabled(_install.Paths))
-            Ctl.StopSaying(_install);
+            StopAllSpeech();
         try { if (_listener is { HasExited: false } waiting) waiting.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
         // The key stops talking and listening only: the answer on its way is replaced only by a question
         // that is really sent (AskRun.Begin in RunRequestAsync), not by the key, the box or a local answer.
         _run.OnStep(AskStep.HotkeyPressed);
         await Task.CompletedTask;
+    }
+
+    /// <summary>The person's own stop, panic, or the talk key: all speech ends.</summary>
+    private void StopAllSpeech()
+    {
+        _speech.StopAll();
+        Ctl.StopSaying(_install);
+    }
+
+    /// <summary>Ends a reading begun for <paramref name="card"/>; the global stop is sent only if that card is the one speaking.</summary>
+    private void StopSpeechOf(AnswerWindow? card, SayStream? saying = null)
+    {
+        var mine = card is not null && _speech.Stop(card);
+        if (saying is not null)
+        {
+            if (mine)
+                saying.Stop();
+            else
+                saying.Release();
+        }
+        else if (mine)
+            Ctl.StopSaying(_install);
     }
 
     // The `friday-ctl listen hold` running now, if any (the tray quitting ends it).
@@ -1152,7 +1196,14 @@ internal sealed class TrayContext : ApplicationContext
         {
             if (!speakEarly)
                 return;
-            saying ??= Ctl.StartSaying(_install);
+            // Only the current ask speaks: a replaced one is silent from the moment it is replaced.
+            if (!ask.IsCurrent || ask.IsCancelled || answer is null)
+                return;
+            if (saying is null)
+            {
+                saying = Ctl.StartSaying(_install);
+                _speech.Start(answer);
+            }
             saying?.Feed(partial);
         }
         if (kind == AskKind.Screen)
@@ -1172,6 +1223,12 @@ internal sealed class TrayContext : ApplicationContext
 
             poll.Tick += (_, _) =>
             {
+                // A replaced or ended ask does nothing more: its late ticks never touch the newer ask's card or voice.
+                if (ask.IsCancelled || !ask.IsCurrent)
+                {
+                    poll.Stop();
+                    return;
+                }
                 var partial = ReadPartial(request);
                 if (partial != null && partial != shown && !answer.IsClosed)
                 {
@@ -1248,8 +1305,9 @@ internal sealed class TrayContext : ApplicationContext
         {
             // Never leave the "Thinking" card or a half-read answer behind: say what went wrong.
             poll.Stop();
-            _pet.Asking(false, failed: true);
-            saying?.Stop();
+            if (ask.IsCurrent)
+                _pet.Asking(false, failed: true);
+            StopSpeechOf(answer, saying);
             if (!ask.IsCancelled)
             {
                 if (answer is { IsClosed: false })
@@ -1266,14 +1324,17 @@ internal sealed class TrayContext : ApplicationContext
         // A newer question replaced this one: its card goes, nothing is shown.
         if (ask.IsCancelled)
         {
-            _pet.Asking(false, failed: true);
-            saying?.Stop();
+            // The pet and the voice belong to the current ask: a replaced one leaves them alone.
+            if (ask.IsCurrent)
+                _pet.Asking(false, failed: true);
+            StopSpeechOf(answer, saying);
             if (answer is { IsClosed: false })
                 answer.Close();
             return;
         }
         var outcome = Asking.Interpret(kind, question, exitCode, output);
-        _pet.Asking(false, failed: !outcome.Ok);
+        if (ask.IsCurrent)
+            _pet.Asking(false, failed: !outcome.Ok);
         _log.Save(question, context, outcome, DateTime.Now, kind == AskKind.Screen && outcome.Ok);
         // "Act, then tell me": said only once the daemon took the automatic yes (it did not
         // ask again), never for one it refused.
@@ -1302,7 +1363,7 @@ internal sealed class TrayContext : ApplicationContext
             && AppSettings.AutoConfirm(AppSettings.AutonomyMode(EnvFile.Load(_install.Paths.EnvFile)),
                 screenAsk: kind == AskKind.Screen, alreadyConfirming: confirm is not null, autoConf.Action))
         {
-            saying?.Stop();
+            StopSpeechOf(answer, saying);
             // This ask is over: the confirmed one is the next model question.
             ask.Dispose();
             // This is the app's own answer, not a person's: the daemon refuses it for a hard
@@ -1354,7 +1415,7 @@ internal sealed class TrayContext : ApplicationContext
     private async Task ListenForAnswerAsync(AnswerWindow answer, string action)
     {
         var irreversible = Listening.Irreversible(action);
-        Ctl.StopSaying(_install);
+        StopAllSpeech();
         var said = Listening.YesNo(await ListenOnceAsync(answer,
             irreversible ? "After the sound, say cancel. Run needs a click." : "After the sound, say run or cancel."));
         if (answer.Waiting && (said == "cancel" || (said == "run" && !irreversible)))
@@ -1376,7 +1437,8 @@ internal sealed class TrayContext : ApplicationContext
             return;
         await RunAgainAsync(() =>
         {
-            _log.Remember(heard);
+            if (!PanicSwitch.On(_install.Paths))
+                _log.Remember(heard);
             return RunRequestAsync(AskKind.Plain, heard, null, Asking.BuildFollowUp(heard, said, LastAnswerWasLocal()),
                 confirm: null, answer: null, new AskOptions(Spoken: true));
         });
@@ -1474,7 +1536,8 @@ internal sealed class TrayContext : ApplicationContext
                 return;
         }
         question = form.Question;
-        _log.Remember(question);
+        if (!PanicSwitch.On(_install.Paths))
+            _log.Remember(question);
         await RunRequestAsync(AskKind.Plain, question, null, Asking.BuildFollowUp(question, previousAnswer, LastAnswerWasLocal()),
             confirm: null, answer: null, new AskOptions());
     });
@@ -1509,7 +1572,7 @@ internal sealed class TrayContext : ApplicationContext
             || !Speaking.Enabled(_install.Paths))
         {
             // Begun while it streamed, but not an answer to read: stop.
-            saying?.Stop();
+            StopSpeechOf(form, saying);
             return;
         }
         if (spoken && Listening.Installed(_install.Paths)
@@ -1522,8 +1585,10 @@ internal sealed class TrayContext : ApplicationContext
     }
 
     /// <summary>The card's orb pulses while <paramref name="reading"/> is read aloud.</summary>
-    private static async Task<int> SpeakOnCard(AnswerWindow card, Task<int> reading)
+    private async Task<int> SpeakOnCard(AnswerWindow card, Task<int> reading)
     {
+        // This card is the one speaking now (a new reading replaces the one before it).
+        _speech.Start(card);
         if (!card.IsClosed)
             card.ShowSpeaking(true);
         try
@@ -1532,6 +1597,8 @@ internal sealed class TrayContext : ApplicationContext
         }
         finally
         {
+            // Read to the end: nobody is speaking for this card any more.
+            _speech.Stop(card);
             if (!card.IsClosed)
                 card.ShowSpeaking(false);
         }
@@ -1554,7 +1621,7 @@ internal sealed class TrayContext : ApplicationContext
             WrongRetryOn = AppSettings.FeatureOn(env, "wrong-retry-button"),
         };
         // Closing the card (or asking again) ends the reading.
-        form.Closed += (_, _) => { if (Speaking.Enabled(_install.Paths)) Ctl.StopSaying(_install); };
+        form.Closed += (_, _) => { if (Speaking.Enabled(_install.Paths)) StopSpeechOf(form); };
         form.CanAskAnother = kind != AskKind.Screen && !PrivateModeOn();
         // "I use fish …": the card offers to remember it; kept only on a yes.
         if (kind == AskKind.Plain && AppSettings.FeatureOn(EnvFile.Load(_install.Paths.EnvFile), "propose-memories"))
@@ -1744,6 +1811,7 @@ internal sealed class TrayContext : ApplicationContext
         switch (PanicSwitch.Decide(PanicSwitch.On(_install.Paths), _daemon.Running, _stoppedByPanic))
         {
             case PanicSwitch.Step.StopDaemon:
+                StopAllSpeech();
                 _daemon.Stop();
                 _stoppedByPanic = true;
                 Notify("FRIDAY is stopped", "Agents, standing tasks, voice and reflexes are off until you turn panic off in the tray menu.", ToolTipIcon.Warning);
@@ -2067,7 +2135,8 @@ internal sealed class TrayContext : ApplicationContext
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return AskTextAsync(question); }
         return RunAgainAsync(() =>
         {
-            _log.Remember(question);
+            if (!PanicSwitch.On(_install.Paths))
+                _log.Remember(question);
             return RunRequestAsync(AskKind.Plain, question, null, Asking.BuildFollowUp(question, last, AnswerLog.IsLocal(last)),
                 confirm: null, answer: null, new AskOptions());
         });
@@ -2080,6 +2149,8 @@ internal sealed class TrayContext : ApplicationContext
         _showMe.Dispose();
         try { if (_talker is { HasExited: false } talker) talker.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
         _wake?.Cancel();
+        _exit.Cancel();
+        _run.CancelCurrent();
         _poll.Stop();
         _hotkeys.Dispose();
         _daemon.Dispose();
