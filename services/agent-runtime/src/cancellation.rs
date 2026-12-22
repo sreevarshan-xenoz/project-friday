@@ -85,7 +85,7 @@ mod tests {
     #[test]
     fn cancel_between_check_and_wait_is_not_lost() {
         let token = CancellationToken::new();
-        let mut fut = Box::pin(token.cancelled_with(|| token.cancel()));
+        let mut fut = std::pin::pin!(token.cancelled_with(|| token.cancel()));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Ready(())));
     }
