@@ -81,6 +81,15 @@ public static class PrivateMode
     public static bool On(Paths paths) =>
         On(Environment.GetEnvironmentVariable("FRIDAY_PRIVATE"), paths.EnvFile, paths.StateFile);
 
+    /// <summary>
+    /// As <see cref="On(Paths)"/>, with <c>friday.env</c> already read (<paramref name="envText"/>): the file is not
+    /// opened again. <c>state.json</c> is still read.
+    /// </summary>
+    public static bool On(Paths paths, string envText) =>
+        IsOn(Environment.GetEnvironmentVariable("FRIDAY_PRIVATE"))
+        || envText.Split('\n').Any(LineSaysPrivate)
+        || StateFileSaysPrivate(paths.StateFile);
+
     public static bool On(string? environmentValue, string envFile, string stateFile) =>
         IsOn(environmentValue) || EnvFileSaysPrivate(envFile) || StateFileSaysPrivate(stateFile);
 
