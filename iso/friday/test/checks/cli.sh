@@ -4722,7 +4722,7 @@ contains "voice off: a tap opens the prompt and asks" "$(cat "$LOG")" "typed aft
 contains "toggle with voice off is a plain ask" "$(cat "$LOG")" "toggled with voice off"
 # Voice on: a stand-in recorder (records until interrupted) and whisper.cpp.
 mkdir -p "$HOME/.local/share/friday/whisper"; head -c 100 /dev/zero >"$HOME/.local/share/friday/whisper/ggml-base.en.bin"
-printf '#!/bin/bash\necho "pw-record $*" >>"%s"\ntrap "exit 0" INT TERM\necho RIFFstub >"${@: -1}"\nwhile :; do sleep 0.05; done\n' "$LOG" >"$S/pw-record"
+printf '#!/bin/bash\necho "pw-record $*" >>"%s"\ntrap "exit 0" INT TERM\nif [ -n "$PW_EMPTY" ]; then : >"${@: -1}"; else echo RIFFstub >"${@: -1}"; fi\nwhile :; do sleep 0.05; done\n' "$LOG" >"$S/pw-record"
 printf '#!/bin/bash\n[ -n "$WHISPER_SILENT" ] && exit 0\necho " what time is it in Tokyo"\n' >"$S/whisper-cli"
 chmod +x "$S/pw-record" "$S/whisper-cli"
 contains "voice status says it's on" "$(bash "$F" voice status)" "hold Super+Y and speak"
@@ -4772,6 +4772,10 @@ if grep -q "whisper-cli ran" "$LOG"; then fail "whisper ran though an engine hea
 rm -f "$W/engine-heard"
 : >"$LOG"; bash "$F" hold start; sleep 0.9; bash "$F" hold end; sleep 0.3
 contains "hold: with no engine installed whisper.cpp hears it" "$(cat "$LOG")" "whisper-cli ran"
+# A plain recorder that ran for a real hold and left an empty file: the hold caught nothing (said so), it is not a tap (no ask box).
+: >"$LOG"; PW_EMPTY=1 PICK="must not open" bash "$F" hold start; sleep 0.9; PW_EMPTY=1 PICK="must not open" bash "$F" hold end; sleep 0.3
+contains "hold: an empty recording from a real hold says it caught nothing" "$(cat "$LOG")" "I didn't catch that"
+if grep -q "must not open" "$LOG"; then fail "an empty recording from a real hold opened the ask box"; else pass "hold: and it is not taken for a tap"; fi
 printf '#!/bin/bash\n[ -n "$WHISPER_SILENT" ] && exit 0\necho " what time is it in Tokyo"\n' >"$S/whisper-cli"
 # (The tap just above is followed at once by more key presses: its half-second timer must not start a recording for them.)
 # Voice typing (hold Super+Shift+Y): the same recording, but the words are typed where you are, not asked.
