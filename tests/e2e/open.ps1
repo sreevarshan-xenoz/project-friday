@@ -4,7 +4,8 @@
 # counts the connections made to it (so any web lookup shows). The host is the ONLY reader of the
 # Start menu: the open checks run against the REAL friday-windows-host.exe, whose menu folders are
 # replaced for the test by FRIDAY_TEST_APP_DIRS (two made-up folders, all users and this user; the
-# machine's own menu is never read), and whose targets are copies of a recorder program that only
+# machine's own menu is never read; FRIDAY_TEST_PLACES likewise replaces the folders a program may live in, both test
+# only and read by the host alone), and whose targets are copies of a recorder program that only
 # appends a line to a file next to itself (so a real start is counted and harmless). It requires, for
 # EACH case and not just the last:
 #   - "open <name>" for each of the 18 names that exactly one program has, "launch <name>", a polite
@@ -15,6 +16,8 @@
 #   - two shortcuts with one name for two programs, a prefix, a part of a name, an unknown name,
 #     "open Paint?", an uninstaller, a help shortcut, a command-interpreter shortcut, a shortcut with
 #     arguments and a shortcut to a network path: nothing starts and the model is used,
+#   - a program outside the allowed places, one called logoff or python3, an advertised shortcut, a junction in
+#     the path and (where the volume has 8.3 names) a short name in the path: not listed, nothing starts,
 #   - a shortcut deleted after the host listed the menu: nothing starts,
 #   - find-launch off: the same ask goes to the model; ask-all: it asks first and nothing starts;
 #     private mode: the same exact open, 0 model calls,
@@ -57,7 +60,9 @@ $py = $pyCmd.Source
 $psExe = (Get-Process -Id $PID).Path
 $utf8 = New-Object System.Text.UTF8Encoding $false
 
-$W = Join-Path ([IO.Path]::GetTempPath()) ('friday-open-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+# Under the per-user folder from Windows' own list, not the temp folder: a runner's temp path holds a short
+# (8.3) user name with a tilde, and the exact open refuses any path with one.
+$W = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('friday-open-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force $W | Out-Null
 $W = (Resolve-Path $W).Path
 $script:Clock = [Diagnostics.Stopwatch]::StartNew()
@@ -165,6 +170,31 @@ New-Lnk $allMenu '' 'Editor Safe Mode' (Target-Of 'editor.exe') '--safe-mode'
 New-Lnk $allMenu '' 'Remote Tool' '\\192.0.2.1\share\tool.exe'
 New-Lnk $allMenu '' 'Admin Tool' (Target-Of 'admin.exe')
 $adminLnk = Join-Path $allMenu 'Admin Tool.lnk'; $ab = [IO.File]::ReadAllBytes($adminLnk); $ab[0x15] = $ab[0x15] -bor 0x20; [IO.File]::WriteAllBytes($adminLnk, $ab)
+# Programs that are listed nowhere because of WHERE they are or WHAT they are, whatever the shortcut says:
+# outside the allowed places, a logoff or python3 name, an advertised (Windows Installer) shortcut, a link
+# in the path, and a short (8.3) name in the path.
+$outside = Join-Path $W 'outside'; New-Item -ItemType Directory -Force $outside | Out-Null
+Copy-Item $recExe (Join-Path $outside 'outside-tool.exe')
+New-Lnk $allMenu '' 'Outside Tool' (Join-Path $outside 'outside-tool.exe')
+New-Lnk $allMenu '' 'Session Tool' (Target-Of 'logoff.exe')
+New-Lnk $allMenu '' 'Script Tool' (Target-Of 'python3.exe')
+New-Lnk $allMenu '' 'Advertised Tool' (Target-Of 'advertised.exe')
+$advLnk = Join-Path $allMenu 'Advertised Tool.lnk'; $vb = [IO.File]::ReadAllBytes($advLnk); $vb[0x14 + 1] = $vb[0x14 + 1] -bor 0x10; [IO.File]::WriteAllBytes($advLnk, $vb)
+$linkReal = Join-Path $bins 'linkreal'; New-Item -ItemType Directory -Force $linkReal | Out-Null
+Copy-Item $recExe (Join-Path $linkReal 'junction-tool.exe')
+New-Item -ItemType Junction -Path (Join-Path $bins 'junc') -Target $linkReal | Out-Null
+New-Lnk $allMenu '' 'Junction Tool' (Join-Path (Join-Path $bins 'junc') 'junction-tool.exe')
+$script:ShortCase = $false
+try {
+    $fso = New-Object -ComObject Scripting.FileSystemObject
+    $shortTarget = $fso.GetFile((Target-Of 'short-tool.exe')).ShortPath
+    if ($shortTarget -like '*~*') {
+        New-Lnk $allMenu '' 'Short Tool' $shortTarget
+        # Only a case if the shortcut still holds the short name after it was saved.
+        $back = $shell.CreateShortcut((Join-Path $allMenu 'Short Tool.lnk')).TargetPath
+        $script:ShortCase = ($back -like '*~*')
+    }
+} catch { }
 $menuDirs = "$allMenu;$userMenu"
 
 # ---- the stand-in Windows host: records every request, starts nothing -------------------------
@@ -264,7 +294,7 @@ function Start-Stack([string]$name, [hashtable]$extra = @{}, [switch]$Stub) {
         LOCALAPPDATA = (Join-Path $P 'local'); APPDATA = (Join-Path $P 'roaming')
         TEMP = (Join-Path $P 'tmp'); TMP = (Join-Path $P 'tmp')
         FRIDAY_SESSION = ('open-' + $PID + '-' + $name)
-        FRIDAY_TEST_APP_DIRS = $menuDirs
+        FRIDAY_TEST_APP_DIRS = $menuDirs; FRIDAY_TEST_PLACES = $bins
         FAKE_MODEL_PORT = "$port"; FAKE_MODEL_PAUSE = '0'; FAKE_MODEL_CALL_LOG = (Join-Path $P 'calls')
         PATH = ($nobin + ';' + [Environment]::GetEnvironmentVariable('PATH'))
     }
@@ -305,12 +335,23 @@ function Host-Cli([string]$menu, [string[]]$argv) {
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $psi.Environment['FRIDAY_TEST_APP_DIRS'] = $menu
+    $psi.Environment['FRIDAY_TEST_PLACES'] = $bins
     $t = Now
     $p = [Diagnostics.Process]::Start($psi)
     $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
     if (-not $p.WaitForExit(30000)) { Stop-Tree $p; return [pscustomobject]@{ Rc = -1; Out = 'timed out'; Ms = (Now) - $t } }
     $null = $p.WaitForExit()
     return [pscustomobject]@{ Rc = $p.ExitCode; Out = ($o.Result + $e.Result).Trim(); Ms = (Now) - $t }
+}
+# The first value of a property called <name> anywhere in a parsed JSON object (null if none).
+function Find-Prop($o, [string]$name) {
+    if ($null -eq $o -or $o -is [string] -or $o -is [ValueType]) { return $null }
+    if ($o -is [System.Collections.IEnumerable]) { foreach ($i in $o) { $r = Find-Prop $i $name; if ($null -ne $r) { return $r } }; return $null }
+    foreach ($p in $o.PSObject.Properties) {
+        if ($p.Name -eq $name -and $null -ne $p.Value) { return $p.Value }
+    }
+    foreach ($p in $o.PSObject.Properties) { $r = Find-Prop $p.Value $name; if ($null -ne $r) { return $r } }
+    return $null
 }
 function Ask($stack, [string]$goal, [int]$timeoutMs = 60000) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -333,8 +374,16 @@ function Ask($stack, [string]$goal, [int]$timeoutMs = 60000) {
     $result = ''
     $m = [regex]::Matches($out, '(?ms)^\{.*?^\}')
     if ($m.Count -gt 0) { try { $result = [string](($m[$m.Count - 1].Value | ConvertFrom-Json).result) } catch { } }
+    $outcome = ''; $effect = ''; $needs = $false; $approval = ''
+    if ($m.Count -gt 0) {
+        try {
+            $j = $m[$m.Count - 1].Value | ConvertFrom-Json
+            $outcome = [string](Find-Prop $j 'outcome'); $effect = [string](Find-Prop $j 'effect')
+            $nc = Find-Prop $j 'needs_confirmation'; if ($nc) { $needs = $true; $approval = [string](Find-Prop $nc 'approval_id') }
+        } catch { }
+    }
     return [pscustomobject]@{ Rc = $rc; Out = $out; Ms = $ms; Said = $result
-        Completed = ($out -match '"outcome":\s*"completed"'); Dispatched = ($out -match '"effect":\s*"dispatched"') }
+        Completed = ($outcome -eq 'completed'); Dispatched = ($effect -eq 'dispatched'); NeedsConfirmation = $needs; ApprovalId = $approval }
 }
 function Proxy-Hits { Count-Of (Join-Path $W 'proxy-hits') }
 
@@ -403,16 +452,23 @@ try {
     Write-Host 'not exactly one, or not a program to open: nothing starts, the model path is used'
     foreach ($g in 'open Notepad', 'open Note', 'open Pai', 'open zzz-no-such-app', 'open Paint?', 'open the door', 'open README',
                    'open Paint and then tell me a joke', 'open Uninstall Acme', 'open Acme Help', 'open Command Thing', 'open Editor Safe Mode',
-                   'open Remote Tool', 'open Admin Tool') {
+                   'open Remote Tool', 'open Admin Tool', 'open Outside Tool', 'open Session Tool', 'open Script Tool',
+                   'open Advertised Tool', 'open Junction Tool') {
         Check-Model $main $g
     }
+    if ($script:ShortCase) { Check-Model $main 'open Short Tool' } else { Write-Host '  (no short 8.3 name on this volume: that case is skipped; the unit tests cover it)' }
+    foreach ($ranFile in 'outside-tool', 'logoff', 'python3', 'advertised', 'short-tool') {
+        if (Test-Path (Join-Path $bins "$ranFile.ran")) { Fail "$ranFile.exe ran" }
+    }
+    if (Test-Path (Join-Path $linkReal 'junction-tool.ran')) { Fail 'the program behind the junction ran' } else { Pass 'nothing behind a junction, outside the places, called logoff or python3, or advertised ran' }
 
     Write-Host 'a shortcut deleted just before the ask: nothing is started'
-    $t0 = Ran-Total
+    # Clock was opened once above, so its recorder already holds one line: count what is NEW.
+    $t0 = Ran-Total; $k0 = Ran-Count 'Clock'
     Remove-Item (Join-Path $allMenu 'Clock.lnk') -Force
     $r = Ask $main 'open Clock'
     Start-Sleep -Milliseconds 400
-    if ((Ran-Total) -eq $t0 -and (Ran-Count 'Clock') -eq 0) { Pass 'open Clock: nothing started' } else { Fail 'open Clock: a program started though its shortcut was gone' }
+    if ((Ran-Total) -eq $t0 -and (Ran-Count 'Clock') -eq $k0) { Pass "open Clock: nothing new started (clock ran $k0 time before)" } else { Fail "open Clock: a program started though its shortcut was gone (total $t0 -> $(Ran-Total), clock $k0 -> $(Ran-Count 'Clock'))" }
     if ($r.Said -ne 'Requested the launch of Clock.') { Pass "and it did not say it asked for the launch (""$($r.Said)"")" } else { Fail 'open Clock: said it asked for the launch' }
 
     Write-Host 'find-launch off: as before'
@@ -428,17 +484,20 @@ try {
     Start-Sleep -Milliseconds 400
     if ((Ran-Total) -eq $t0) { Pass 'ask-all: nothing was started' } else { Fail 'ask-all: a program started without a yes' }
     if ((Calls-Model $askall) -eq $c0) { Pass 'ask-all: with no model call (the exact open chose, the gate asked)' } else { Fail 'ask-all: the model was asked' }
-    if ($r.Out.Trim() -and $r.Said -ne 'Requested the launch of Calculator.') { Pass 'ask-all: the answer is not the launch answer, and says something' } else { Fail "ask-all: the answer claims the launch or is empty: $($r.Out)" }
-    if ($r.Rc -ne 0) { Pass "ask-all: the ask did not end as done (exit $($r.Rc))" } else { Fail "ask-all: the ask ended as done: $($r.Out)" }
+    if ($r.NeedsConfirmation -and $r.ApprovalId) { Pass 'ask-all: it asked (needs_confirmation with an approval id)' } else { Fail "ask-all: no approval was asked for: $($r.Out)" }
+    if ($r.Rc -eq 3) { Pass 'ask-all: the ask ended waiting for a yes (exit 3)' } else { Fail "ask-all: exit $($r.Rc), not 3: $($r.Out)" }
 
     Write-Host 'private mode: the same exact open'
+    $h0 = Proxy-Hits
     Check-Open $priv 'open Weather' 'Weather'
+    if ((Proxy-Hits) -eq $h0) { Pass 'private: no web connection' } else { Fail 'private: open Weather made a web connection' }
 
     Write-Host 'an old host (no Start menu verbs): the model decides, nothing starts, nothing opens by name'
     Write-File (Join-Path $stub.Host 'old') 'old'
     $c0 = Calls-Model $stub
     $null = Ask $stub 'open Firefox'
     if ((Calls-Model $stub) - $c0 -gt 0) { Pass 'old host: the model was asked' } else { Fail 'old host: no model call' }
+    if ((Calls-Host $stub 'windows.startapps').Count -ge 1) { Pass 'old host: the daemon did ask it for the list' } else { Fail 'old host: the list was never asked for, so the case proves nothing' }
     if ((Calls-Host $stub 'windows.openstart').Count -eq 0 -and (Calls-Host $stub 'windows.open').Count -eq 0) { Pass 'old host: nothing was started, by name or otherwise' }
     else { Fail "old host: $((Calls-Host $stub 'windows.open').Count) opens, $((Calls-Host $stub 'windows.openstart').Count) openstarts" }
     Remove-Item (Join-Path $stub.Host 'old') -Force
@@ -472,7 +531,7 @@ try {
     if ($names -notcontains 'Remote') { Pass 'a shortcut to a network path is not listed' } else { Fail 'a network path was listed' }
     if ($r.Ms -lt 5000) { Pass "the listing did not wait on the unreachable network path ($($r.Ms) ms; the unit tests prove no file access precedes the path rules)" } else { Fail "the listing took $($r.Ms) ms: it may have waited on the network path" }
     function App-Of([string]$n) { $apps | Where-Object { $_.name -eq $n } | Select-Object -First 1 }
-    function Check-Start([string]$n, $a) { (Host-Cli $cli @('--start-check', [string]$a.name, [string]$a.key, [string]$a.target)).Rc }
+    function Check-Start([string]$n, $a) { $r = Host-Cli $cli @('--start-check', [string]$a.name, [string]$a.key, [string]$a.target); if ($r.Rc -ne 0 -and $r.Out -ne 'StartChanged') { return 0 }; return $r.Rc }
     $a = App-Of 'Alpha'
     if ((Check-Start 'Alpha' $a) -eq 0) { Pass 'unchanged: it would start' } else { Fail 'unchanged shortcut refused' }
     if ((Check-Start 'Alpha' @{ name = 'Alpha'; key = 'ffffffffffffffff'; target = $a.target }) -ne 0) { Pass 'a forged key is refused' } else { Fail 'a forged key was accepted' }

@@ -430,8 +430,12 @@ CI proves the asks on made-up menu folders, with the real host starting a record
 - [ ] A shortcut that runs as administrator (Properties, Shortcut, Advanced, Run as administrator) and a
       program whose own manifest asks for administrator rights: FRIDAY never starts either by
       itself (the shortcut is not listed; the manifest case would fail to start and say so, it
-      cannot show a prompt), and the model answers. Also a shortcut to a network folder: not
-      listed, and nothing on the network is contacted (watch with a network monitor if you can).
+      cannot show a prompt), and the model answers. Also a shortcut to a network folder or through a
+      junction: not listed, and, with a network monitor if you have one, nothing on the network is
+      contacted (CI cannot prove that; it proves only that listing does not wait on it).
+- [ ] An app installed under `AppData\Local\<App>` (its own updater) or on another drive: "open <App>"
+      goes to the model, as designed (only Program Files, Program Files (x86), the per-user
+      Programs folder and a few Windows accessories are opened with no model).
 - [ ] A Windows in another display language: the English name (the shortcut's file name) opens
       it; the translated name goes to the model.
 - [ ] "switch to Notepad" with one Notepad window raises it; with two it asks; "switch to Google
