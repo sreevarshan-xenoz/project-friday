@@ -439,6 +439,11 @@ jobs:
       - name: End-to-end hotkeys (the tray, keys pressed on the desktop)
         timeout-minutes: 10
         run: pwsh tests/e2e/hotkeys.ps1
+      # Safe-Core responsiveness, the Windows twin of tests/e2e/responsive.sh: 15 of 16
+      # scenarios must pass; scenario 3 is `unsupported` by declaration (roadmap 19.1) until I8.
+      - name: Responsiveness on the installed daemon (the controls answer while the provider is held or the machine is busy)
+        timeout-minutes: 12
+        run: pwsh tests/e2e/responsive.ps1
       # Measured on this runner: 0% CPU, 17 MB; the budget is 0.5% and 150 MB.
       - name: Idle budget on the installed daemon (CPU and memory at rest)
         timeout-minutes: 10

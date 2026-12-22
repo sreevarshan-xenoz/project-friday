@@ -634,12 +634,12 @@ Statuses: **merged** (in `dev`), **in CI** (a PR is open), **owed** (not built o
 | K10 private marker first | #1072 | merged | #1076 (a marker rewritten inside one timestamp tick, Windows) is in CI |
 | K12 goal end and recall no longer stall | #1073 | merged (added after T2 scenario 12 found the stall) | none |
 | H1 hardware scripts | #1074 | merged: `measure.sh`, `livebench.sh` and the `.ps1` twins (never run on a real Windows machine) | **the hardware run itself: owed (G8)** |
-| T2 responsiveness suite | #1075 | merged: Linux 16/16, a gating step in CI | `responsive.ps1`: owed (target Windows 15/16 + scenario 3 `unsupported`, §19.4) |
+| T2 responsiveness suite | #1075, #1079 | Linux 16/16, a gating step in CI; Windows 15/16 + scenario 3 `unsupported` (declared gap, §19.4), a gating step in the Windows job (#1079, a draft until reviewed) | none |
 | R1 documents and checks | this branch | docs only | none |
 
 Owed before the Safe-Core release (§2): gate G8 (the hardware pass on both laptops and the
 targets table), the Windows twins (`baseline.ps1`, a Windows run of the K1-K7 and K11
-daemon-level checks, `hotkeys.ps1` for K8, `responsive.ps1`), the Windows terminal exit
+daemon-level checks, `hotkeys.ps1` for K8), the Windows terminal exit
 status (K9), and #1076. Nothing owed is counted as a pass. The daemon-level tests of K1-K11 are `cfg(unix)`: on Windows only the
 unit tests and the tray tests run.
 
@@ -827,6 +827,20 @@ model call returns (the daemon's 15 s cap), with no action run in between (cance
 call at once). Scenario 12 first failed: with 50,000 episodes in the journal every goal's end
 stalled the daemon's command intake for about 1.3 s (debug build), for `system-info` and for a
 control-lane cancel alike. K12 (#1073) fixed it; the suite is 16/16 in CI.
+
+**Status (T2, Windows half, #1079):** `tests/e2e/responsive.ps1` runs the same 16 on the
+installed Windows daemon and `friday-ctl` (a temp profile, the fake model, a dead proxy, no audio)
+and prints "Windows 15/16 pass (+1 unsupported: declared gap)"; scenario 3 is recorded
+`unsupported` by declaration until I8 and never run, a skipped scenario fails the run, and the
+table goes to the job summary. A gating step of the Windows installer job in `ci.yml`. Methods that
+differ from Linux: 6, 7, 8, 14 and 10's desktop step use a stand-in Windows host on the daemon's
+named pipe (`\\.\pipe\friday-windows-<session>`); 2 and 13 use the real `friday-ctl say` with
+`FRIDAY_SAY_DUMP` on a copy of the installed voice folder (the Windows speaker plays in-process, so
+no player stand-in); 10 a stand-in `opencode.cmd` in a project folder inside the profile's home
+(the supervisor refuses a folder under `C:\Users` that is not under home); 11 sends the same four
+1,000-command bursts to the real daemon over WebSocket (K1/K2 are `cfg(unix)` cargo tests);
+cleanup is by pid with `taskkill /T /F`. Scenario 16 takes about 45 s on the runner: a refused
+connection is slow to fail there.
 
 ### 19.5 Regression gates promoted to `cargo test` (F22)
 

@@ -196,7 +196,10 @@ def reply_for(prompt: str, images: list[str] | None = None) -> str:
         # The agent supervisor's request (tests/e2e/responsive.sh, an active coding agent): run
         # opencode in the folder the request names.
         request = prompt.split("The person's request:", 1)[1].splitlines()[0]
-        folder = next((w for w in request.split() if w.startswith("/")), "")
+        # A Unix path, or a Windows drive path (tests/e2e/responsive.ps1 writes C:/...).
+        folder = next(
+            (w for w in request.split() if w.startswith("/") or re.match(r"[A-Za-z]:[\\/]", w)), ""
+        )
         return json.dumps(
             {"op": "run", "agent": "opencode", "folder": folder, "task": "hold the run open"}
         )

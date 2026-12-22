@@ -53,8 +53,7 @@ surfaces = [
     (
         "Responsiveness suite (`tests/e2e/responsive.sh`)",
         "16/16, gating in CI",
-        "twin `responsive.ps1` not built yet "
-        "(target 15/16 + scenario 3 unsupported, the declared gap)",
+        "`responsive.ps1`: 15/16 + scenario 3 unsupported (the declared gap), gating in CI",
     ),
     ("Baseline numbers (`tests/e2e/baseline.sh`)", "yes", "`baseline.ps1` not built yet"),
     (
