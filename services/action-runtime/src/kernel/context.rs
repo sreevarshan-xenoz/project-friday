@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -41,7 +41,9 @@ impl std::fmt::Debug for CancellationToken {
 struct TokenInner {
     cancelled: AtomicBool,
     notify: Notify,
-    children: std::sync::Mutex<Vec<CancellationToken>>,
+    /// Weak, so a dropped child (or merged token) is not kept alive by its
+    /// sources and nothing runs on its behalf.
+    children: std::sync::Mutex<Vec<Weak<TokenInner>>>,
 }
 
 impl Default for CancellationToken {
@@ -62,14 +64,26 @@ impl CancellationToken {
     }
 
     /// Derive a child token that is cancelled together with (and after) this one.
+    /// A child of an already-cancelled token is born cancelled.
     pub fn child(&self) -> CancellationToken {
         let child = CancellationToken::new();
-        self.inner
-            .children
-            .lock()
-            .expect("token children poisoned")
-            .push(child.clone());
+        self.adopt(&child);
         child
+    }
+
+    /// Make `child` follow this token: cancelled when this one is, or at once
+    /// if it already was. The child is pushed before the flag is read, and
+    /// `cancel` sets the flag before walking the list, so one of the two
+    /// always sees the other.
+    fn adopt(&self, child: &CancellationToken) {
+        {
+            let mut children = self.inner.children.lock().expect("token children poisoned");
+            children.retain(|c| c.strong_count() > 0);
+            children.push(Arc::downgrade(&child.inner));
+        }
+        if self.is_cancelled() {
+            child.cancel();
+        }
     }
 
     /// Cancel this token and every descendant.
@@ -82,8 +96,9 @@ impl CancellationToken {
             .lock()
             .expect("token children poisoned")
             .iter()
+            .filter_map(Weak::upgrade)
         {
-            child.cancel();
+            CancellationToken { inner: child }.cancel();
         }
     }
 
@@ -93,10 +108,22 @@ impl CancellationToken {
 
     /// Resolve as soon as this token (or an ancestor) is cancelled.
     pub async fn cancelled(&self) {
+        self.cancelled_with(|| {}).await;
+    }
+
+    /// `between` runs after the flag check and before the wait, the exact spot
+    /// where a cancel used to be lost; tests use it to land a cancel there.
+    async fn cancelled_with(&self, between: impl FnOnce()) {
+        // Register interest before checking the flag: `notify_waiters` stores
+        // no permit, so a cancel between check and wait would otherwise be lost.
+        let notified = self.inner.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         if self.is_cancelled() {
             return;
         }
-        self.inner.notify.notified().await;
+        between();
+        notified.await;
     }
 }
 
@@ -151,7 +178,9 @@ impl ExecutionContext {
 
     /// Fold parallel child branches back into a single continuation context.
     /// Child variable/metadata entries override the parent's; identity (session,
-    /// trace, permissions) is inherited from `parent`.
+    /// trace, permissions) is inherited from `parent`. The earliest deadline
+    /// among the parent and branches wins, and a cancel of the parent or of any
+    /// branch cancels the merged context.
     pub fn merge(parent: &ExecutionContext, children: &[ExecutionContext]) -> ExecutionContext {
         let mut variables = parent.variables.clone();
         let mut metadata = parent.metadata.clone();
@@ -163,7 +192,16 @@ impl ExecutionContext {
                 metadata.insert(k.clone(), v.clone());
             }
         }
-        ExecutionContext::builder()
+        let deadline = std::iter::once(parent)
+            .chain(children)
+            .filter_map(|c| c.deadline)
+            .min();
+        let token = CancellationToken::new();
+        parent.cancellation_token.adopt(&token);
+        for child in children {
+            child.cancellation_token.adopt(&token);
+        }
+        let mut merged = ExecutionContext::builder()
             .execution_id(Uuid::new_v4())
             .session_id(parent.session_id)
             .parent_execution(parent.parent_execution)
@@ -175,7 +213,10 @@ impl ExecutionContext {
             .trace_id(parent.trace_id)
             .metadata(metadata)
             .security_scope(parent.security_scope.clone())
-            .build()
+            .build();
+        merged.deadline = deadline;
+        merged.cancellation_token = token;
+        merged
     }
 
     /// True if a deadline is set and already passed.
@@ -300,5 +341,37 @@ impl ExecutionContextBuilder {
             metadata: self.metadata,
             security_scope: self.security_scope,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    /// F06: a cancel landing between the flag check and the wait must not be lost.
+    #[test]
+    fn cancel_between_check_and_wait_is_not_lost() {
+        let token = CancellationToken::new();
+        let mut fut = Box::pin(token.cancelled_with(|| token.cancel()));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Ready(())));
+    }
+
+    /// F07: a dropped merged context is not kept alive by its sources, and
+    /// merging starts no task or timer (this test has no runtime).
+    #[test]
+    fn dropped_merged_token_is_not_retained() {
+        let parent = ExecutionContext::builder().build();
+        let a = parent.child(Uuid::new_v4());
+        let merged = ExecutionContext::merge(&parent, std::slice::from_ref(&a));
+        drop(merged);
+        let live = |t: &CancellationToken| {
+            let children = t.inner.children.lock().unwrap();
+            children.iter().filter(|c| c.strong_count() > 0).count()
+        };
+        assert_eq!(live(&a.cancellation_token), 0);
+        assert_eq!(live(&parent.cancellation_token), 1); // only `a` itself
     }
 }
