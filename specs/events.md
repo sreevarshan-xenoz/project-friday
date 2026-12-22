@@ -137,6 +137,22 @@ from the goal's own `goal.cancelled` to the return; the desktop is free again). 
 should ignore such an event. `released_ms` is absent while the action runs.
 
 
+### A launch seen later: a late `goal.completed` (optional, I7)
+
+An exact open ("open Firefox", Linux, Hyprland, `evidence-labels` on, not private) ends as
+always: `goal.completed` with `effect: dispatched` and "Requested the launch of Firefox.".
+When the compositor's event socket then shows a new window of that app within a few seconds
+(8 s; `FRIDAY_LAUNCH_SEEN_SECS` is for a test), the daemon publishes one more `goal.completed`
+for the same `id` with `"late": true`, `"effect": "verified"` (or `"started"` for a splash-like
+window only), `"result": "<Name> is open."` (or `"Started <Name>."`) and, for `verified`,
+`"evidence": "checked: a new window of <Name> opened"`. It ends no goal and starts none: it
+only moves the goal of that `id` in `last_goal` and `recent` forward (`dispatched` to `started`
+or `verified`; never backwards, never a goal that did not complete as `dispatched`), and
+a reader that does not know `late` should ignore the event. Nothing is sent when no window was
+seen, for an app that only raised an old window, for a window of another class, after a cancel
+for that `id`, when a newer launch replaced the watch, in private mode or after panic. Window
+titles and addresses are never in an event, a log, a timing or `state.json`.
+
 ### The final dispatch check and `dispatched` precision (K6)
 
 Right before the desktop, the terminal or music acts on the world, the step passes one
@@ -271,8 +287,9 @@ as far as FRIDAY observed it:
 | `failed` | a definite failure (a command's non-zero exit status, a refused call, a check that failed) | a plain failure |
 | `unknown` | cannot be established (a timeout, a failure no tool classified) | "I can't tell whether it ran" |
 
-`started` (the process or window began, seen as an event) is reserved for the window-event
-observers and is not produced yet. A tool that only reads (search, list, recall) has no
+`started` (a window of the app began, but only a splash-like one) and `verified` (a new window
+of the app opened) are produced on Linux (Hyprland) for an exact open (I7), later than the
+goal's end: see "A launch seen later" below. A tool that only reads (search, list, recall) has no
 effect when it succeeds: the field is absent. When it fails the effect is `failed`, since a
 definite failure is worth saying; a package job the database disagrees with afterwards is
 `partial`. The field is also absent for an ask that acted on nothing and in anything

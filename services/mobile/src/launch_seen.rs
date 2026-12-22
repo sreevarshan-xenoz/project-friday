@@ -21,7 +21,7 @@
 //!   at once on the end signal (a cancel, private mode) and the socket closes with it. Nothing
 //!   is open at rest;
 //! - a window's class is matched against the names the app's own desktop entry gives (its
-//!   `StartupWMClass`, its id and its program), exactly and ignoring case; never a prefix;
+//!   `StartupWMClass`, else its id and its program), exactly and ignoring case; never a prefix;
 //! - a title is read once, in memory, to tell a splash apart; titles and addresses are never
 //!   kept, logged or written to state. Nothing is watched in private mode;
 //! - no Hyprland (no socket): [`Watch::begin`] is `None` and everything is as before.
@@ -40,6 +40,15 @@ use tokio::sync::Notify;
 /// browser on a laptop disk, short enough that an app which only raised its window is
 /// not watched for long.
 pub const BOUND: Duration = Duration::from_secs(8);
+
+/// [`BOUND`], or `FRIDAY_LAUNCH_SEEN_SECS` (0.1 to 60: for a test or a diagnosis, never needed).
+pub fn bound() -> Duration {
+    std::env::var("FRIDAY_LAUNCH_SEEN_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|s| (0.1..=60.0).contains(s))
+        .map_or(BOUND, Duration::from_secs_f64)
+}
 
 /// What the events showed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -189,9 +198,13 @@ impl Watch {
     }
 }
 
-/// The names an app's windows go by: its `StartupWMClass`, its desktop id and its program,
-/// lower case. A program that only runs others (a shell, a sandbox runner) is not a name.
+/// The names an app's windows go by: its `StartupWMClass` when the entry says one (it is the
+/// app's own word for its windows, and then nothing else counts); else its desktop id and its
+/// program, lower case. A program that only runs others (a shell, a sandbox runner) is not a name.
 pub fn classes_of(id: &str, wm_class: &str, exec: &str) -> Vec<String> {
+    if !wm_class.trim().is_empty() {
+        return vec![wm_class.trim().to_lowercase()];
+    }
     const RUNNERS: &[&str] = &[
         "env",
         "sh",
@@ -216,7 +229,7 @@ pub fn classes_of(id: &str, wm_class: &str, exec: &str) -> Vec<String> {
         .find(|t| !t.contains('='))
         .and_then(|t| t.trim_matches(|c| c == '"' || c == '\'').rsplit('/').next())
         .unwrap_or("");
-    let mut names: Vec<String> = [wm_class, id.trim_end_matches(".desktop"), program]
+    let mut names: Vec<String> = [id.trim_end_matches(".desktop"), program]
         .iter()
         .map(|n| n.trim().to_lowercase())
         .filter(|n| !n.is_empty() && !RUNNERS.contains(&n.as_str()))
@@ -251,8 +264,12 @@ impl Watches {
     pub fn register(&self, id: &str, generation: u64, name: &str, watch: Watch) {
         crate::timings::watching(id);
         let mut all = self.0.lock().unwrap();
-        // Requests run one at a time: a watch never started (its request failed) goes at the next.
-        all.retain(|_, p| p.watch.is_none());
+        // A newer launch replaces every older watch: what is seen from now is its, not theirs
+        // (and a watch never started, because its request failed, goes the same way).
+        for (old, p) in all.drain() {
+            p.end.notify_one();
+            crate::timings::observed(&old, None);
+        }
         all.insert(
             id.to_string(),
             Pending {
@@ -282,6 +299,7 @@ impl Watches {
         if let Some(p) = self.0.lock().unwrap().remove(id) {
             p.end.notify_one();
             crate::timings::observed(id, None);
+            tracing::info!("launch watch: ended by a cancel, a replacing launch or another end");
         }
     }
 
@@ -290,12 +308,13 @@ impl Watches {
         for (id, p) in self.0.lock().unwrap().drain() {
             p.end.notify_one();
             crate::timings::observed(&id, None);
+            tracing::info!("launch watch: ended by private mode");
         }
     }
 
     #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.0.lock().unwrap().len()
+    pub fn is_empty(&self) -> bool {
+        self.0.lock().unwrap().is_empty()
     }
 }
 
@@ -514,8 +533,13 @@ mod tests {
             ["org.mozilla.firefox", "firefox"]
         );
         assert_eq!(
-            classes_of("brave-browser", "Brave-browser", "brave %U"),
+            classes_of("brave-browser", "", "brave %U"),
             ["brave-browser", "brave"]
+        );
+        // The entry's own word for its windows is the only name then.
+        assert_eq!(
+            classes_of("files", "org.example.Files", "files %U"),
+            ["org.example.files"]
         );
         // A shell or a sandbox runner says nothing about the window.
         assert_eq!(classes_of("thing", "", "env FOO=1 sh -c thing"), ["thing"]);
@@ -528,6 +552,6 @@ mod tests {
         assert!(w.take("r1").is_none());
         w.end("r1");
         w.end_all();
-        assert_eq!(w.len(), 0);
+        assert!(w.is_empty());
     }
 }

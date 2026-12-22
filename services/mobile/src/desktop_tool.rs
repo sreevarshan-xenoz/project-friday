@@ -197,6 +197,7 @@ struct OpenStep {
     said: String,
     name: String,
     /// The window classes of the app an open launches (I7); empty for a switch.
+    #[cfg(unix)]
     classes: Vec<String>,
 }
 
@@ -598,6 +599,7 @@ impl DesktopControlTool {
         // Linux reads desktop entries; the Windows host does not (no model-free open there).
         ctx.app_dirs.as_ref()?;
         let started = std::time::Instant::now();
+        #[cfg(unix)]
         let mut classes = Vec::new();
         let (row, said) = match ask {
             fl::OpenAsk::Open(names) => {
@@ -628,6 +630,7 @@ impl DesktopControlTool {
             reply: json!({"action": "launch", "params": {"key": row.key}}).to_string(),
             said,
             name: row.label,
+            #[cfg(unix)]
             classes,
         })
     }

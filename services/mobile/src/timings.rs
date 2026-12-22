@@ -823,6 +823,34 @@ mod tests {
         l["ms"].as_u64().unwrap()
     }
 
+    /// I7: a watched launch's `verification` is what the watch saw (written when it ends, after
+    /// the ask itself was finished), the cycle's own figure is left out, and a watch that saw
+    /// nothing writes no `verification` at all.
+    #[cfg(unix)]
+    #[test]
+    fn a_watched_launch_times_verification_from_the_window_seen() {
+        let (seen, none) = ("t-seen", "t-none");
+        for id in [seen, none] {
+            begin_ago(id, 30);
+            dispatched(id);
+            watching(id);
+            verified(id, || true);
+            finish(id);
+            assert!(is_open(id), "kept for the watch");
+            assert!(!lines_of(id).iter().any(|l| l["stage"] == "verification"));
+        }
+        observed(seen, Some(Duration::from_millis(250)));
+        observed(none, None);
+        let ver: Vec<_> = lines_of(seen)
+            .into_iter()
+            .filter(|l| l["stage"] == "verification")
+            .collect();
+        assert_eq!(ver.len(), 1);
+        assert_eq!(ms(&ver[0]), 250);
+        assert!(!lines_of(none).iter().any(|l| l["stage"] == "verification"));
+        assert!(!is_open(seen) && !is_open(none));
+    }
+
     #[test]
     fn the_stages_of_an_ask_come_in_order_on_its_own_clock_and_hold_no_text() {
         let id = "t-order";

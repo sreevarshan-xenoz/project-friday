@@ -200,7 +200,7 @@ fix changed in v4. Fix-in: B/K/T/H/R = Safe-Core; I = Instant; L = later.
 | V7 Δ | A slow client silently loses its own result (outbound 256) | CA | P2 | `tr:51`, `:370-379` | retrievable by id (K11); counted | K11 |
 | V8 Δ | Hung adapter call cannot be cancelled | RR | P1 | `dt:1549`, `dt:949-1013` | ack at once; state `terminating`/`unknown`; ownership held | K5 |
 | V9 | Synchronous `state.json` write per `planner.goal` at ingress | CA (cost unmeasured) | P2 | `ld:609-631` | ordinary lane only; measure (B0, I0) | TD-1 |
-| V10 | No daemon window-event source; none on Windows | CA (fact) | info | `routine.rs:188-205` | Linux I7; Windows I13 | I7, I13 |
+| V10 | No daemon window-event source; none on Windows | CA (fact) | info | `routine.rs:188-205` | Linux I7 (built, #1085: `launch_seen.rs`); Windows I13 | I7, I13 |
 | V11 Δ | No terminal disposition for a lost or restart-lost ask | CA | P1 | as F03 | dispositions by id; `unknown` after restart | K3, K11 |
 | **V12** | Transport command channel is a 256-slot **broadcast** with one consumer: `send` succeeds while the receiver lags, the command is overwritten, the client never hears back | CA (reading) | **P0** | `tr:52`, `tr:404-419`, `ld:182` | bounded queues, explicit busy | K2 |
 | **V13** | Terminal "success" = the shell printed the sentinel; the command's exit status is never read | CA (reading) | P1 | `action-runtime/src/adapters/terminal.rs:116-160` | report exit status; success ≠ verified | K9 |
@@ -428,7 +428,7 @@ verified, unless a post-check (`action-check`) proves the effect.
 and succeeded, nothing independent showed the effect), `verified` (a check passed),
 `partial`, `failed` or `unknown`; a tool that only reads has none (so a desktop run that
 sent no acting step has none), a desktop run that finished with a failed step on the way is
-`partial`, and `started` is left to I7 and I13. `VerifiedResult::independent()` is the formula above, computed on demand (no
+`partial`, and `started` is I7 (Linux, built) and I13 (Windows). `VerifiedResult::independent()` is the formula above, computed on demand (no
 stored field, so it cannot drift from `checks`); a tool's own look afterwards
 (`ToolResult::with_post_check`: the file read back and compared after a write, the git or folder state
 after a command, the package database after an install) is recorded as a check, so it is
@@ -490,6 +490,33 @@ updates only that request's `recent` entry; a late event for an old generation i
 dropped and never touches `last_goal` of another request. Bounded to a few seconds
 (configurable), off the control path, ended by cancel or panic; nothing listens at
 rest. No observed window is `unknown`, never a reason to launch again.
+
+**Built (I7, Linux, Hyprland, PR #1085):** an exact open (I1) answers at once, "Requested the launch of
+X.", `dispatched`, as before. It then subscribes (before the launch is sent) to Hyprland's event socket
+(`socket2`; the instance the environment names, else the newest), drops what the socket already
+held (the baseline) and registers the watch under the request's id and generation. The runner starts it
+once the request has ended as `completed` (so the update cannot come before the end), and it sleeps in
+the socket's `read` with one timer for the bound (**8 s, my choice: section 9 says "a few seconds,
+configurable" and section 20 gives no number; `FRIDAY_LAUNCH_SEEN_SECS` for a test**). A new `openwindow`
+of the app, matched exactly and ignoring case against the entry's `StartupWMClass` (else its id and its
+program, a shell or sandbox runner never a name), is `verified` ("X is open.", evidence `checked: a new
+window of X opened`); a splash-like window of it (the word in the title, read in memory once) is `started`
+("Started X.") until the main window comes; no window, a window of another class (a similar class is no
+match), an app that only raised its old window (no new window), or a window after the bound: stays
+`dispatched`. The update is one late `goal.completed` of the same id (`late`, `effect`, `result`; no new event
+name, `specs/events.md`) that moves only that goal in `last_goal` and `recent`, forward only. Before it is made
+the request table must say that very id and generation ended `completed`, and private mode and panic are read
+again; a cancel for the id, private mode beginning (the control lane) or a newer launch (which replaces the
+older watch) ends the wait at once and the socket closes with it. In private mode, with `evidence-labels` off
+or without a socket nothing is subscribed and the answer is exactly as before. The I0 `verification` stage of a
+watched launch is the time from just before the dispatch to the window seen (no line when none was seen); other
+asks keep the end-of-cycle figure. Tests: unit (a fake socket in a temp folder released through a channel: baseline,
+verified, splash, similar class, bound, end, private, no socket; the state transitions) and
+`tests/e2e/launch-seen.sh` (a gating Linux step: the real daemon, a recorder, a fake socket released through a fifo).
+Not covered: switching to an open window is not watched (still "Requested a switch"); a window the person opens
+by hand of the same app within the bound is indistinguishable and counts (it is a new window of that app);
+the process start has no event, so `started` means a splash-like window only; a flatpak app whose window class is
+not its id or `StartupWMClass` stays `dispatched`; Windows is I13.
 
 ## 10. Privacy and result delivery
 
@@ -673,7 +700,8 @@ Statuses: **merged** (in `dev`), **in CI** (a PR is open), **owed** (not built o
 | T2 responsiveness suite | #1075, #1079 | Linux 16/16, a gating step in CI; Windows 15/16 + scenario 3 `unsupported` (declared gap, §19.4), a gating step in the Windows job (#1079, merged) | none |
 | R1 documents and checks | this branch | docs only | none |
 | I0 timing contract + I11 writer lock | #1082 | in CI: stages by request id (press, admission, context, feedback, dispatch, verification, cancel ack, termination, release), `ask-timings` (off: new asks stop being recorded within about 2 s, one already tracked finishes; private: nothing), lines written off the control lane by one writer thread, `tests/e2e/timings.sh` (Linux gate, incl. off and private cases), `baseline.sh` prints the stage numbers (the stored `baseline-linux.txt` is from before and is not regenerated here) | the press stamp is sent only for an ask with its words (a prompt's typing time is not FRIDAY's); feedback is the daemon's `goal.started`, not the pixel (the shell's own draw stamp is I3/I5); Windows host stamps (I5), `dispatch`/`verification` daemon-level on a desktop step; the F14 recall move waits for numbers from a real run |
-| I1 exact open/switch, Linux | #1083 | in CI: "open X", "launch X", "switch to X" and a polite "can you open X?" (a bare "open X?" is a question and goes to the model) with exactly one installed app (switch: one open window of the app) is one `launch` step with no model: the investigation model is left out when one app has the name (a switch to a window of an app that is not installed under that name still asks), through the loop's gates (private, ask-all, K6); the entry is re-read from disk right before it starts (removed, hidden, unsafe or missing `TryExec` is not started); no web search, MCP ask or page read follows (decided from the tool's own result); ends `dispatched` with "Requested the launch of X." ("Requested a switch to X." for a window); none, two or more, or a partial name falls to the model as before, and "open Downloads/README/youtube" keep their file/web route unless one app has exactly that name; the app list is kept between asks, stamped per `.desktop` file (name, mtime, size, 2 s settle), about 1.4 ms per ask for 300 entries (debug build), 40 ms to read them; `tests/e2e/open.sh` (20 fixture entries, a recorder, a counting fake model, a proxy that counts web connections; a gating Linux step); the e2e scripts and `cancel_stops_work.rs` now see an empty application menu (`FRIDAY_TEST_APP_DIRS`, test-only: it replaces the folder list) and a recording launcher, so no test can start a program of the person running it | Windows (I2: exact open and switch are off there, guarded by a test); Started/Verified from window events (I7); `OnlyShowIn`/`NotShowIn` are not read; a `TryExec` or `PATH` change is seen only at the launch (the re-read), not in the list; a name with a space or accent that the launcher refuses is not a row yet |
+| I1 exact open/switch, Linux | #1083 | in CI: "open X", "launch X", "switch to X" and a polite "can you open X?" (a bare "open X?" is a question and goes to the model) with exactly one installed app (switch: one open window of the app) is one `launch` step with no model: the investigation model is left out when one app has the name (a switch to a window of an app that is not installed under that name still asks), through the loop's gates (private, ask-all, K6); the entry is re-read from disk right before it starts (removed, hidden, unsafe or missing `TryExec` is not started); no web search, MCP ask or page read follows (decided from the tool's own result); ends `dispatched` with "Requested the launch of X." ("Requested a switch to X." for a window); none, two or more, or a partial name falls to the model as before, and "open Downloads/README/youtube" keep their file/web route unless one app has exactly that name; the app list is kept between asks, stamped per `.desktop` file (name, mtime, size, 2 s settle), about 1.4 ms per ask for 300 entries (debug build), 40 ms to read them; `tests/e2e/open.sh` (20 fixture entries, a recorder, a counting fake model, a proxy that counts web connections; a gating Linux step); the e2e scripts and `cancel_stops_work.rs` now see an empty application menu (`FRIDAY_TEST_APP_DIRS`, test-only: it replaces the folder list) and a recording launcher, so no test can start a program of the person running it | Windows (I2: exact open and switch are off there, guarded by a test); Started/Verified from window events (I7, #1085); `OnlyShowIn`/`NotShowIn` are not read; a `TryExec` or `PATH` change is seen only at the launch (the re-read), not in the list; a name with a space or accent that the launcher refuses is not a row yet |
+| I7 launch Started/Verified, Linux | #1085 | in CI: an exact open still answers at once ("Requested the launch of X.", `dispatched`); on Hyprland a watch subscribed to the event socket before the dispatch (baseline dropped) later says "X is open." (`verified`) for a new window of the app, or "Started X." (`started`) for a splash-like one, as a late `goal.completed` of the same id that moves only that goal forward; 8 s bound (my choice); ended at once by a cancel, private mode or a newer launch; nothing in private mode, with `evidence-labels` off or without a socket; I0 `verification` from the window seen; `tests/e2e/launch-seen.sh` (a gating Linux step: fake socket released through a fifo), unit tests | switching to a window is not watched; a hand-opened window of the same app in the bound counts; `started` is a splash-like window only (no process-start event); Windows is I13 (WinEvent, UNVERIFIED) |
 
 Owed before the Safe-Core release (§2): gate G8 (the hardware pass on both laptops and the
 targets table), the Windows twins (a Windows run of the K1-K7
@@ -721,7 +749,7 @@ The 14-day timebox ends inside K8 (D14); D15-D22 is the chosen extension.
 | I4 | Record at press, Windows | I3 | same via `FRIDAY_MIC_WAV` | `listen-at-press` | 1 |
 | I5 | Windows host stamps | I0 | stages ordered on Windows CI | `ask-timings` | 0.5 |
 | I6 | Audio-gap safety on **every affected path** (wake, conversation, hold-to-talk if affected, voice confirm) before each is enabled | — | forced 3 s stall: 0 actions, "I missed part of that"; 50 clean WAVs: 0 false notes | none (fix) | 1.5 |
-| I7 | Launch Started/Verified, Linux | K9 | subscribed before dispatch; late event for an old generation ignored | `evidence-labels` | 1.5 |
+| I7 | Launch Started/Verified, Linux (built, #1085: `tests/e2e/launch-seen.sh`) | K9 | subscribed before dispatch; late event for an old generation ignored | `evidence-labels` | 1.5 |
 | I8 | Windows instant answers in the tray + **shared golden fixtures** (one JSON of phrase → expected action, run by `run-checks.sh` for bash and by `FridayTray.Tests` for C#) | — | every fixture equal on both; 0 model calls while a 30 s goal runs; policy, private and feature switches obeyed | `instant-answers` | 3 |
 | I9 | F05-F07 library fixes, **separate small PR** | — | the 14 library tests pass | none | 0.5 |
 | I11 | Timings writer lock (F20) | — | append during rotation: no torn line | none | 0.5 |
