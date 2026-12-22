@@ -3833,6 +3833,7 @@ impl ControlHandle {
     /// waiting, so it never starts), `finished` (it had already ended, with `outcome`)
     /// or `unknown`. Cancel is not undo: nothing here says an effect was reversed.
     pub async fn cancel(&self, id: &str, generation: Option<u64>) -> serde_json::Value {
+        crate::timings::cancel_received(id);
         // `friday private on` writes its marker and then cancels: the cancel is the first
         // boundary the daemon sees after the transition, so the approval epoch moves here
         // (one `stat`; before any yes given earlier can be used).
@@ -3853,6 +3854,10 @@ impl ControlHandle {
             }
             (found, table.known_generation(id), table.dispatched(id))
         };
+        // Told to stop: that is the acknowledgement, taken before anything else is done.
+        if found == Cancel::Running {
+            crate::timings::since_cancel(id, "cancel_ack");
+        }
         let mut reply = serde_json::json!({ "accepted": true, "request_id": id });
         let state = match found {
             Cancel::Running => {
@@ -3873,6 +3878,10 @@ impl ControlHandle {
             }
             Cancel::Queued { goal, session_id } => {
                 tracing::info!(id, "human cancelled a waiting goal");
+                // It never starts: nothing runs, so it ends and is released at once.
+                crate::timings::since_cancel(id, "cancel_ack");
+                crate::timings::since_cancel(id, "termination");
+                crate::timings::since_cancel(id, "release");
                 // Its end: a `goal.cancelled` without a `goal.started` (the text is
                 // masked, as in every goal event).
                 let (goal, _) = friday_goal_execution::mask_secrets(&goal);
@@ -4762,6 +4771,7 @@ impl GoalRunner {
         let cancelled_at = std::time::Instant::now();
         tokio::spawn(async move {
             if hold.released_within(RELEASE_REPORT_BOUND).await {
+                crate::timings::since_cancel(&id, "release");
                 let _ = bus
                     .publish(Event::new(
                         "goal.cancelled",
@@ -5311,7 +5321,7 @@ impl GoalRunner {
         self.dispatch.request_started();
         let dispatch_mark = self.hold.dispatches();
         if !self.private_mode {
-            crate::timings::record_stage(&id, "context", ctx_start.elapsed().as_millis() as u64);
+            crate::timings::context(&id, ctx_start.elapsed().as_millis() as u64);
             let has_selection = carries_quoted_text(&goal)
                 || goal.replace("\r\n", "\n").contains("\n\n[text to rewrite]");
             crate::timings::record_context_flags(&id, false, has_selection);
@@ -5331,6 +5341,8 @@ impl GoalRunner {
                 }),
             ))
             .await;
+        // The first thing a host can show for this ask.
+        crate::timings::mark(&id, "feedback");
 
         let mut token_limit_error = if opts.scheduled {
             crate::standing::look_tokens().err()
@@ -5347,6 +5359,8 @@ impl GoalRunner {
             exec.add_goal(composed.clone(), 0.9);
             exec.cycle(&self.workspace).await
         };
+        // What an action cost to check, from its dispatch to the end of the cycle.
+        crate::timings::verified(&id);
         if opts.scheduled && token_limit_error.is_none() {
             token_limit_error = crate::standing::look_tokens().err();
         }
@@ -5882,8 +5896,12 @@ impl GoalRunner {
                 .bus
                 .publish(Event::new("goal.cancelled", "planner", payload))
                 .await;
+            // The work has ended at its boundary; a call still running holds the rest.
+            crate::timings::since_cancel(&id, "termination");
             if terminating {
                 self.report_release(&id);
+            } else {
+                crate::timings::since_cancel(&id, "release");
             }
         } else if report.paused {
             let _ = self

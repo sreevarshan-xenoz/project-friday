@@ -143,6 +143,24 @@ restart the queue, the request table and `recent` are gone: an id asked about th
 unknown ("FRIDAY restarted; I don't know whether it finished"), and nothing is re-sent
 (no replay after a reconnect, a crash or a restart).
 
+### `planner.goal` timings: the press stamp (I0)
+
+One more optional param, for the timing contract (`ask-timings`, `timings.jsonl`):
+
+| Param | Meaning |
+|---|---|
+| `press_boot_ms` | when the host's hotkey fired, in milliseconds since boot on a clock that never goes back (Linux CLOCK_BOOTTIME; `friday-ctl` passes `FRIDAY_PRESS_BOOT_MS`). The daemon records `press` (the age of that stamp when the ask arrived) and ignores a stamp from the future or older than a minute. Hosts without a stamp, and old hosts, send nothing: the `press` stage is then absent, never invented |
+
+The daemon times an admitted ask by its `request_id` in `timings.jsonl` (beside `state.json`;
+local, never sent anywhere): one line `{ts, goal_id, stage, ms}` per stage, plus `at` (ms since
+the daemon got the ask) for the stages on the ask's own clock. Stages: `press`, `admission`,
+`context`, `feedback` (the first acknowledgement a host can show, `goal.started`), `dispatch`
+(the first action the final dispatch check let through), `verification` (from that dispatch to
+the end of the cycle), and, from the moment a cancel arrived, `cancel_ack`, `termination` and
+`release`. Durations are monotonic; `ts` only picks the days. No line has any text (the two
+context booleans `screen` and `selection` aside). An ask turned away as `busy` has no stages.
+`friday-ctl timings` shows them.
+
 ### `planner.goal` confirmations: an issued approval (K8)
 
 A yes is not a matching string. Every question FRIDAY stops on (the four hard stops, text
