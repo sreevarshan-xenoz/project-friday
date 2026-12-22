@@ -915,7 +915,7 @@ function S11 {
     $ws = $null
     try { $ws = New-Object WsBurst ("ws://$listen", $clients) } catch { Bad "the WebSocket clients could not connect: $($_.Exception.Message)"; return }
     $seen = @{}; $ok = 0; $busy = 0; $dup = 0; $perClient = @(0, 0, 0, 0)
-    $cancelOk = $false; $infoOk = $false; $midCancelOk = $null
+    $cancelOk = $false; $infoOk = $false; $midCancelOk = $null; $infoBusy = 0
     # Reads what has arrived (dot-sourced, so it updates the counters above): each reply ok or
     # busy, none twice, and the answers to the mid-flood cancel and the post-flood probes.
     $take = {
@@ -928,7 +928,7 @@ function S11 {
             $adm = ''; if ($v.result) { if ($v.result.admission) { $adm = [string]$v.result.admission } elseif ($v.result.error) { $adm = [string]$v.result.error } }
             if (-not $isOk -and $adm -ne 'busy') { Bad "$id to client $c was refused for another reason: $adm"; continue }
             if ($id -like 'cancel-after-*' -and $c -eq 0) { if ($isOk) { $cancelOk = $true } else { Bad 'a cancel was answered busy: the control lane was not free' } }
-            elseif ($id -like 'info-after-*' -and $c -eq 0) { if ($isOk) { $infoOk = $true } }
+            elseif ($id -like 'info-after-*' -and $c -eq 0) { if ($isOk) { $infoOk = $true } else { $infoBusy++ } }
             elseif ($id -eq 'cancel') { $midCancelOk = $isOk; if (-not $isOk) { Bad 'the cancel sent mid-flood was answered busy' } }
             else {
                 $key = "$c/$id"
@@ -961,7 +961,7 @@ function S11 {
             }
         }
         $controlMs = (Now) - $probeStart
-        if (-not ($cancelOk -and $infoOk)) { Bad "after the flood a cancel and system.info were not both answered ok within $LOADED_MS ms (cancel $cancelOk, info $infoOk)" }
+        if (-not ($cancelOk -and $infoOk)) { Bad "after the flood a cancel and system.info were not both answered ok within $LOADED_MS ms (cancel $cancelOk, info $infoOk; of $probe info probes $infoBusy were answered busy, the rest not at all; flood replies so far $($ok + $busy))" }
         # The mid-flood cancel's answer may still be on its way: give it 2 s, then count the rest.
         $until = (Now) + 2000
         while ((Now) -lt $until -and $null -eq $midCancelOk) { . $take; Start-Sleep -Milliseconds 20 }
