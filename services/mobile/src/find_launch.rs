@@ -3090,6 +3090,8 @@ mod tests {
         );
         assert!(desk.started().is_empty(), "{:?}", desk.started());
     }
+
+    #[cfg(unix)]
     #[test]
     fn editing_a_symlinked_entry_in_place_refreshes_the_list() {
         // Flatpak and Nix entries are links to a file elsewhere.
