@@ -5435,16 +5435,23 @@ pub(crate) fn not_connected(err: &str) -> bool {
 struct AskReach {
     providers: Vec<String>,
     error: Option<String>,
+    /// When the call that found nothing reachable ended.
+    at: Option<Instant>,
 }
+
+/// How long that stays true. An offline ask's next steps follow within this; a
+/// long job whose network dropped for a moment tries again later.
+pub(crate) const UNREACHABLE_MEMORY: std::time::Duration = std::time::Duration::from_secs(10);
 
 tokio::task_local! {
     static ASK_REACH: std::sync::Mutex<AskReach>;
 }
 
 /// Run one ask. A model call of it that ended with every candidate failing
-/// before a connection (and none answering in any way) is remembered here;
-/// the ask's later model calls skip those providers, and end at once with the
-/// same error when nothing else is left. A new ask starts fresh.
+/// before a connection (and none answering in any way) is remembered here for
+/// [`UNREACHABLE_MEMORY`]; the ask's later model calls in that time skip those
+/// providers, and end at once with the same error when nothing else is left.
+/// A new ask starts fresh.
 pub async fn with_ask_reach<F: std::future::Future>(f: F) -> F::Output {
     ASK_REACH.scope(Default::default(), f).await
 }
@@ -5453,11 +5460,17 @@ pub async fn with_ask_reach<F: std::future::Future>(f: F) -> F::Output {
 /// that left none, the error to end with.
 fn drop_unreachable(
     candidates: Vec<(ModelInfo, &dyn Provider)>,
+    now: Instant,
 ) -> (Vec<(ModelInfo, &dyn Provider)>, Option<String>) {
     let known = ASK_REACH
         .try_with(|r| {
             let r = r.lock().unwrap();
-            r.error.clone().map(|e| (r.providers.clone(), e))
+            let fresh =
+                r.at.is_some_and(|at| now.saturating_duration_since(at) < UNREACHABLE_MEMORY);
+            r.error
+                .clone()
+                .filter(|_| fresh)
+                .map(|e| (r.providers.clone(), e))
         })
         .ok()
         .flatten();
@@ -5474,12 +5487,19 @@ fn drop_unreachable(
 }
 
 /// Remember that this model call found nothing to connect to.
-fn note_unreachable(failures: &[CandidateFailure], error: &str) {
+fn note_unreachable(failures: &[CandidateFailure], error: &str, now: Instant) {
     if failures.is_empty() || !failures.iter().all(|f| not_connected(&f.error)) {
         return;
     }
     let _ = ASK_REACH.try_with(|r| {
         let mut r = r.lock().unwrap();
+        // What an older call found is forgotten once it is out of date.
+        if r.at
+            .is_none_or(|at| now.saturating_duration_since(at) >= UNREACHABLE_MEMORY)
+        {
+            r.providers.clear();
+        }
+        r.at = Some(now);
         for f in failures {
             if !r.providers.contains(&f.provider) {
                 r.providers.push(f.provider.clone());
@@ -6990,7 +7010,7 @@ impl InferenceFabric {
     ) -> Result<String, String> {
         // A step of an ask whose earlier model call found nothing to connect to does
         // not try those providers again.
-        let (candidates, unreachable) = drop_unreachable(candidates);
+        let (candidates, unreachable) = drop_unreachable(candidates, self.now());
         if let Some(err) = unreachable {
             tracing::warn!(
                 "[Inference Request {request_id}] every provider was unreachable earlier in this ask; not trying again"
@@ -7286,7 +7306,7 @@ impl InferenceFabric {
         // debuggable — nothing served, but the why is fully recorded.
         decision.served = None;
         if !private_blocked && fast_fail_chain_on() {
-            note_unreachable(&decision.failures, &final_err);
+            note_unreachable(&decision.failures, &final_err, self.now());
         }
         self.record_decision(decision);
         let metrics = InferenceMetrics {

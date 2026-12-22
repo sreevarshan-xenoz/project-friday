@@ -362,3 +362,31 @@ async fn another_model_of_an_unreachable_provider_is_not_tried() {
     let _ = bad.step().await;
     assert_eq!(bad.attempts(), vec![2]);
 }
+
+/// The memory lives 10 s: a step 5 s after is skipped, one 11 s after tries
+/// again (a long job whose network dropped for a moment goes on).
+#[tokio::test]
+async fn the_memory_is_short_lived() {
+    let _env = features_off_for_test(None);
+    let now = Arc::new(Mutex::new(Instant::now()));
+    let clock_now = now.clone();
+    let mut net = Net::new(&["opencode", "kilo"], Answer::NoConnection);
+    net.fabric
+        .set_clock(Arc::new(move || *clock_now.lock().unwrap()));
+    let later = |secs: u64| *now.lock().unwrap() += std::time::Duration::from_secs(secs);
+    with_ask_reach(async {
+        assert!(net.step().await.is_err());
+        assert_eq!(net.attempts(), vec![1, 1]);
+        later(5);
+        assert!(net.step().await.is_err());
+        assert_eq!(net.attempts(), vec![1, 1], "5 s after: skipped");
+        // The network comes back for a long job.
+        *net.answers[0].lock().unwrap() = Answer::Ok;
+        later(6);
+        assert_eq!(net.step().await.as_deref(), Ok("an answer"), "11 s after");
+        assert_eq!(net.attempts()[0], 2);
+        // And it goes on: later steps are asked normally.
+        assert_eq!(net.step().await.as_deref(), Ok("an answer"));
+    })
+    .await;
+}
