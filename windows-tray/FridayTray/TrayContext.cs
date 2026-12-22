@@ -383,6 +383,9 @@ internal sealed class TrayContext : ApplicationContext
     // The request on its way now; a newer question cancels it.
     private CancellationTokenSource? _inflight;
 
+    // A new ask's box or local answer is open beside the request on its way (see AskAsync).
+    private bool _alongside;
+
     /// <summary>The newest question wins: an answer still on its way is cancelled.</summary>
     private async Task ReplaceInflightAsync()
     {
@@ -429,10 +432,15 @@ internal sealed class TrayContext : ApplicationContext
     /// <param name="typed">A question already typed (into the pet's box): asked through the rest of this path as the ask box's Send would, without opening the box.</param>
     private async Task AskAsync(AskKind kind, bool pickArea = false, string? prefill = null, string? typed = null, string? dropText = null, bool dropFile = false)
     {
-        await ReplaceInflightAsync();
-        if (_asking)
+        // An ask is on its way: this one may open its box and answer locally beside it. It replaces the
+        // running one only when a question is really sent to the model (InflightPolicy). A box that is
+        // already open, or any other step that is not a request, is not interrupted.
+        if (_asking && (_inflight is null || _alongside))
             return;
+        var running = _asking;
+        var owned = !running;
         _asking = true;
+        _alongside = running;
         try
         {
             // The window in front, read before anything of ours opens. "Ask
@@ -564,7 +572,9 @@ internal sealed class TrayContext : ApplicationContext
                 question = chip.Question;
                 kind = AskKind.Screen;
             }
-            _log.Remember(question);
+            // Not while the panic switch is on: FRIDAY is stopped, and as on Linux nothing is kept.
+            if (!PanicSwitch.On(_install.Paths))
+                _log.Remember(question);
             if (attachedFile is null && form?.AboutWindow == true)
                 kind = AskKind.Screen;
 
@@ -576,7 +586,10 @@ internal sealed class TrayContext : ApplicationContext
             }
 
             // The battery, a timer, a settings page, the time, a sum: answered here, nothing sent.
-            if (kind == AskKind.Plain && attachedFile is null && await TryLocalAsync(question))
+            // Only when nothing is attached: a selection, the screen, a dropped text or file, a file in the box
+            // all mean the question is about that, and go to the model.
+            if (LocalCommands.NothingAttached(kind == AskKind.Plain, context is not null, attachedFile is not null, dropText is not null, dropFile)
+                && await TryLocalAsync(question))
                 return;
 
             // "Where's …" / "show me …": a ring round that control in the window in front (switch show-me). When FRIDAY
@@ -671,11 +684,24 @@ internal sealed class TrayContext : ApplicationContext
                 if (docs.Ok)
                     request = Asking.WithDocs(request, docs.Output);
             }
+            if (InflightPolicy.CancelRunning(running, AskStep.ModelAsk))
+                await ReplaceInflightAsync();
+            if (!owned)
+            {
+                // The running ask has ended (or was replaced): this one takes over.
+                if (_asking)
+                    return;
+                _asking = true;
+                owned = true;
+            }
+            _alongside = false;
             await RunRequestAsync(kind, asked, context, request, confirm: null, answer: null, new AskOptions(Web: web, Region: area?.Arg));
         }
         finally
         {
-            _asking = false;
+            _alongside = false;
+            if (owned)
+                _asking = false;
         }
     }
 
@@ -1047,8 +1073,9 @@ internal sealed class TrayContext : ApplicationContext
     }
 
     /// <summary>
-    /// Answers a question this PC can answer itself, before anything is sent and without touching the
-    /// daemon (so it shows at once while a goal runs). The panic switch stops it as it stops every ask;
+    /// Answers a question this PC can answer itself, before anything is sent. The time, a sum, the battery,
+    /// a timer and a settings page do not touch the daemon (so they show at once while a goal runs); the
+    /// brief reads FRIDAY's own records through friday-ctl. The panic switch stops it as it stops every ask;
     /// a switch that is off sends the question on to the model. False: not a local question.
     /// </summary>
     private async Task<bool> TryLocalAsync(string question, bool remember = false)
@@ -1079,7 +1106,7 @@ internal sealed class TrayContext : ApplicationContext
     {
         // Read aloud the way any answer is (the spoken-answers setting), not here too.
         var (ok, said) = await Ctl.RunAsync(_install, ["brief"], TimeSpan.FromSeconds(60));
-        var outcome = new AskOutcome(ok, ok ? said.Trim() : "Couldn't put the brief together: " + said.Trim(), null, false);
+        var outcome = new AskOutcome(ok, ok ? said.Trim() : "Couldn't put the brief together: " + said.Trim(), null, false, Local: true);
         _log.Save(question, null, outcome, DateTime.Now);
         var answer = NewAnswerWindow(AskKind.Plain, question, "");
         answer.CanAskAnother = false;

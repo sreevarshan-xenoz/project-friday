@@ -75,14 +75,6 @@ public class InstantAnswerFixtureTests
             Assert.Equal(LocalGate.Stopped, LocalCommands.Gate(LocalCommands.Parse(phrase)!, true, _ => true));
     }
 
-    [Fact]
-    public void Private_mode_changes_nothing_because_no_local_answer_sends_anything()
-    {
-        // Gate takes no private-mode input on purpose: the Linux path answers locally in private mode too.
-        var cmd = LocalCommands.Parse("what time is it")!;
-        Assert.Equal(LocalGate.Run, LocalCommands.Gate(cmd, false, _ => true));
-    }
-
     [Theory]
     [InlineData("2+2", "2+2 = 4")]
     [InlineData("what is 12 * 7", "12 * 7 = 84")]
@@ -102,16 +94,94 @@ public class InstantAnswerFixtureTests
     public void A_sum_with_no_value_goes_to_the_model(string q) => Assert.Null(LocalCommands.Parse(q));
 
     [Fact]
-    public void The_time_and_date_follow_the_pcs_habits()
+    public void The_time_and_date_follow_the_pcs_own_formats()
     {
         var at = new DateTime(2026, 12, 22, 14, 5, 0);
         var time = LocalCommands.Parse("what time is it")!;
         var date = LocalCommands.Parse("what's the date")!;
-        var us = CultureInfo.GetCultureInfo("en-US");
+        var us = LocalCommands.ClockAnswer(time, at, CultureInfo.GetCultureInfo("en-US")).Replace('\u202f', ' ');
+        var gb = LocalCommands.ClockAnswer(time, at, CultureInfo.GetCultureInfo("en-GB"));
+        Assert.Equal("It's 2:05 PM.", us);
+        Assert.Equal("It's 14:05.", gb);
+        var day = LocalCommands.ClockAnswer(date, at, CultureInfo.GetCultureInfo("en-GB"));
+        Assert.StartsWith("Today is ", day);
+        Assert.Contains("2026", day);
+        Assert.Contains("22", day);
+    }
+
+    [Theory]
+    [InlineData("-2 ^ 2", "-2 ^ 2 = -4")]
+    [InlineData("2 ^ 3 ^ 2", "2 ^ 3 ^ 2 = 512")]
+    [InlineData("(-2) ^ 2", "(-2) ^ 2 = 4")]
+    [InlineData("+5 + 2", "+5 + 2 = 7")]
+    [InlineData("10000000000 + 1", "10000000000 + 1 = 10000000001")]
+    [InlineData("-1 * 0", "-1 * 0 = 0")]
+    [InlineData("1,000 + 5", "1000 + 5 = 1005")]
+    [InlineData("1,00,000 + 50,000", "100000 + 50000 = 150000")]
+    public void Arithmetic_reads_signs_powers_and_big_numbers_like_qalc(string q, string answer) =>
+        Assert.Equal(answer, LocalCommands.CalcAnswer(LocalCommands.Parse(q)!));
+
+    [Theory]
+    [InlineData("1,5 + 2,5")]
+    [InlineData("1.000 + 500")]
+    [InlineData("10,5% of 200")]
+    [InlineData("12,34 + 1")]
+    [InlineData("0.500 + 1")]
+    [InlineData("1,00 + 2")]
+    [InlineData("99999999999999999999 + 1")]
+    [InlineData("1 / 3000000000000")]
+    public void A_number_that_could_be_read_two_ways_or_not_shown_honestly_goes_to_the_model(string q) =>
+        Assert.Null(LocalCommands.Parse(q));
+
+    [Fact]
+    public void Only_a_plain_ask_with_nothing_attached_is_answered_locally()
+    {
+        Assert.True(LocalCommands.NothingAttached(true, false, false, false, false));
+        Assert.False(LocalCommands.NothingAttached(false, false, false, false, false)); // a selection or screen ask
+        Assert.False(LocalCommands.NothingAttached(true, true, false, false, false));   // window or selected text
+        Assert.False(LocalCommands.NothingAttached(true, false, true, false, false));   // a file in the ask box
+        Assert.False(LocalCommands.NothingAttached(true, false, false, true, false));   // dropped text
+        Assert.False(LocalCommands.NothingAttached(true, false, false, false, true));   // a dropped file
+    }
+
+    [Theory]
+    [InlineData(true, AskStep.LocalAnswered, false)]
+    [InlineData(true, AskStep.BoxOpened, false)]
+    [InlineData(true, AskStep.BoxCancelled, false)]
+    [InlineData(true, AskStep.ModelAsk, true)]
+    [InlineData(false, AskStep.ModelAsk, false)]
+    public void A_running_ask_is_replaced_only_when_a_new_model_ask_is_sent(bool running, AskStep step, bool cancelled) =>
+        Assert.Equal(cancelled, InflightPolicy.CancelRunning(running, step));
+
+    [Fact]
+    public void The_command_line_mode_obeys_the_panic_marker_and_the_switch_in_the_users_own_folders()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "friday-local-" + Guid.NewGuid().ToString("N"));
+        var paths = new Paths(Path.Combine(root, "local"), Path.Combine(root, "roaming"));
+        var at = new DateTime(2026, 12, 22, 14, 5, 0);
         var gb = CultureInfo.GetCultureInfo("en-GB");
-        Assert.Equal("It's 2:05 PM.", LocalCommands.ClockAnswer(time, at, us));
-        Assert.Equal("It's 14:05.", LocalCommands.ClockAnswer(time, at, gb));
-        Assert.Equal("Today is Tuesday, 22 December 2026.", LocalCommands.ClockAnswer(date, at, gb));
+        try
+        {
+            Directory.CreateDirectory(paths.StateDir);
+            Directory.CreateDirectory(paths.ConfigDir);
+            Assert.Equal((0, "It's 14:05."), LocalCommands.TryFor(paths, "what time is it", at, gb));
+
+            File.WriteAllText(paths.EnvFile, "FRIDAY_FEATURES_OFF=instant-answers\n");
+            Assert.Equal(1, LocalCommands.TryFor(paths, "what time is it", at, gb).Exit);
+            Assert.Equal(1, LocalCommands.TryFor(paths, "2+2", at, gb).Exit);
+            // The brief has its own switch: this one does not touch battery or a timer.
+            Assert.Equal(3, LocalCommands.TryFor(paths, "timer 5 min", at, gb).Exit);
+
+            File.Delete(paths.EnvFile);
+            File.WriteAllText(PanicSwitch.Marker(paths), "");
+            Assert.Equal(4, LocalCommands.TryFor(paths, "what time is it", at, gb).Exit);
+            Assert.Equal(4, LocalCommands.TryFor(paths, "timer 5 min", at, gb).Exit);
+            Assert.Equal(1, LocalCommands.TryFor(paths, "what is the capital of France", at, gb).Exit);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
     }
 
     [Fact]

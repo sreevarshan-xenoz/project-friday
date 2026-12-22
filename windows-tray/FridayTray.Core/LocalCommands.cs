@@ -48,6 +48,21 @@ public static partial class LocalCommands
     [GeneratedRegex(@"^(what is|what's|calculate|calc|compute|convert|how much is) ")]
     private static partial Regex MathLeadRx();
 
+    [GeneratedRegex(@"[0-9][0-9.,]*")]
+    private static partial Regex NumberRunRx();
+
+    [GeneratedRegex(@"^[0-9]{1,3}(,[0-9]{3})+(\.[0-9]+)?$")]
+    private static partial Regex WesternGroupsRx();
+
+    [GeneratedRegex(@"^[0-9]{1,2}(,[0-9]{2})*,[0-9]{3}(\.[0-9]+)?$")]
+    private static partial Regex IndianGroupsRx();
+
+    [GeneratedRegex(@"^[0-9]+(\.[0-9]+)?$")]
+    private static partial Regex PlainDecimalRx();
+
+    [GeneratedRegex(@"\.[0-9]{3}$")]
+    private static partial Regex ThreeDecimalsRx();
+
     [GeneratedRegex(@"^([0-9.]+) ?% of ([0-9.]+)$")]
     private static partial Regex PercentRx();
 
@@ -94,7 +109,7 @@ public static partial class LocalCommands
             return new LocalCommand(LocalKind.Clock, Label: "time");
         if (DateRx().IsMatch(straight))
             return new LocalCommand(LocalKind.Clock, Label: "date");
-        if (MathExpression(q) is { } expr && Evaluate(expr) is not null)
+        if (MathExpression(q) is { } expr && Evaluate(expr) is { } value && Format(value) is not null)
             return new LocalCommand(LocalKind.Calc, Expr: expr);
         if (TimerRx().Match(q) is { Success: true } t)
         {
@@ -130,7 +145,20 @@ public static partial class LocalCommands
     /// </summary>
     public static string? MathExpression(string q)
     {
-        q = MathLeadRx().Replace(q, "").Replace(",", "");
+        q = MathLeadRx().Replace(q, "");
+        // A comma or dot that could be read two ways is not guessed at: "1,5" is a decimal comma in some
+        // languages and "1.000" a thousand in others, so both go to the model. A comma is taken only as
+        // a clear thousands group (1,000 or 1,00,000) and a dot only as a decimal mark that is not
+        // followed by exactly three digits.
+        foreach (Match run in NumberRunRx().Matches(q))
+        {
+            var r = run.Value;
+            if (r.IndexOfAny(['.', ',']) < 0)
+                continue;
+            if (!(WesternGroupsRx().IsMatch(r) || IndianGroupsRx().IsMatch(r) || PlainDecimalRx().IsMatch(r)) || ThreeDecimalsRx().IsMatch(r))
+                return null;
+        }
+        q = q.Replace(",", "");
         if (PercentRx().Match(q) is { Success: true } p)
             return $"{p.Groups[1].Value}/100*{p.Groups[2].Value}";
         if (ArithRx().IsMatch(q) && OperatorRx().IsMatch(q) && !DotsRx().IsMatch(q))
@@ -156,31 +184,37 @@ public static partial class LocalCommands
         }
         double? Term()
         {
-            var v = Power();
+            var v = Unary();
             while (v is not null && i < s.Length && s[i] is '*' or '/')
             {
                 var op = s[i++];
-                var r = Power();
+                var r = Unary();
                 v = r is null || (op == '/' && r == 0) ? null : op == '*' ? v * r : v / r;
             }
             return v;
         }
         double? Power()
         {
-            var b = Unary();
+            var b = Primary();
             if (b is null || i >= s.Length || s[i] != '^')
                 return b;
             i++;
-            var e = Power();
+            var e = Unary();
             return e is null ? null : Math.Pow(b.Value, e.Value);
         }
+        // A sign binds looser than a power: -2 ^ 2 is -(2 ^ 2), as qalc reads it.
         double? Unary()
         {
-            if (i < s.Length && s[i] == '-')
+            if (i < s.Length && s[i] is '-' or '+')
             {
-                i++;
-                return -Unary();
+                var minus = s[i++] == '-';
+                var v = Unary();
+                return minus ? -v : v;
             }
+            return Power();
+        }
+        double? Primary()
+        {
             if (i < s.Length && s[i] == '(')
             {
                 i++;
@@ -199,17 +233,37 @@ public static partial class LocalCommands
         return result is { } d && i == s.Length && double.IsFinite(d) ? d : null;
     }
 
-    /// <summary>"2+2 = 4": the expression as asked and its value (ten significant digits at most).</summary>
-    public static string CalcAnswer(LocalCommand c) =>
-        $"{c.Expr} = {(Evaluate(c.Expr) ?? 0).ToString("G10", CultureInfo.InvariantCulture)}";
+    /// <summary>A result as digits, ten significant at most; null when it would not read honestly (too big, too small, an exponent).</summary>
+    public static string? Format(double d)
+    {
+        if (d == 0)
+            return "0";
+        var a = Math.Abs(d);
+        if (a >= 1e15 || a < 1e-9)
+            return null;
+        if (d == Math.Floor(d))
+            return d.ToString("F0", CultureInfo.InvariantCulture);
+        var text = d.ToString("G10", CultureInfo.InvariantCulture);
+        return text.Contains('E') ? null : text;
+    }
 
-    /// <summary>"It's 14:05." or "It's 2:05 PM." (the PC's own 12 or 24 hour habit), "Today is Monday, 22 December 2026.".</summary>
+    /// <summary>"2+2 = 4": the expression as asked and its value.</summary>
+    public static string CalcAnswer(LocalCommand c) =>
+        $"{c.Expr} = {(Evaluate(c.Expr) is { } v ? Format(v) : null) ?? "?"}";
+
+    /// <summary>"It's 14:05." or "It's 2:05 PM." in the PC's own time and date formats, "Today is ...".</summary>
     public static string ClockAnswer(LocalCommand c, DateTime now, CultureInfo culture) =>
         c.Label == "date"
-            ? $"Today is {now.ToString("dddd, d MMMM yyyy", culture)}."
-            : culture.DateTimeFormat.ShortTimePattern.Contains('t')
-                ? $"It's {now.ToString("h:mm tt", culture)}."
-                : $"It's {now:HH:mm}.";
+            ? $"Today is {now.ToString("D", culture)}."
+            : $"It's {now.ToString("t", culture)}.";
+
+    /// <summary>
+    /// Whether a local answer may be given for this ask at all: a plain typed or spoken question with nothing
+    /// attached. A selection, the screen or window context, a dropped text or file, or a file in the ask
+    /// box all mean the person asked about that, so the question goes on to the model.
+    /// </summary>
+    public static bool NothingAttached(bool plainAsk, bool hasContext, bool hasAttachedFile, bool hasDroppedText, bool hasDroppedFile) =>
+        plainAsk && !hasContext && !hasAttachedFile && !hasDroppedText && !hasDroppedFile;
 
     /// <summary>
     /// `friday-tray --local "<words>"` for tests: what the tray's own local path says to these words, with
@@ -232,6 +286,13 @@ public static partial class LocalCommands
             LocalKind.Calc => (0, CalcAnswer(cmd)),
             _ => (3, "a local command this mode does not run"),
         };
+    }
+
+    /// <summary><see cref="Try"/> with the panic marker and the switches read from this user's FRIDAY folders (the ones the tray reads).</summary>
+    public static (int Exit, string Text) TryFor(Paths paths, string? question, DateTime now, CultureInfo culture)
+    {
+        var env = EnvFile.Load(paths.EnvFile);
+        return Try(question, PanicSwitch.On(paths), name => AppSettings.FeatureOn(env, name), now, culture);
     }
 
     /// <summary>The answer to a battery question. <paramref name="percent"/> is null with no battery.</summary>

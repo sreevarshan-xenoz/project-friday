@@ -32,11 +32,14 @@ internal static class Program
         if (shots >= 0 && args.Length > shots + 1)
             return Screenshots.Run(install, args[shots + 1]);
         var localAt = Array.IndexOf(args, "--local");
-        if (localAt >= 0 && args.Length > localAt + 1)
+        if (localAt >= 0)
         {
-            var env = EnvFile.Load(install.Paths.EnvFile);
-            var (exit, text) = LocalCommands.Try(args[localAt + 1], PanicSwitch.On(install.Paths),
-                name => AppSettings.FeatureOn(env, name), DateTime.Now, System.Globalization.CultureInfo.CurrentCulture);
+            if (args.Length <= localAt + 1)
+            {
+                Console.Error.WriteLine("usage: friday-tray --local <words> [<file>]");
+                return 2;
+            }
+            var (exit, text) = LocalCommands.TryFor(install.Paths, args[localAt + 1], DateTime.Now, System.Globalization.CultureInfo.CurrentCulture);
             Console.WriteLine(text);
             // A GUI-subsystem exe may have no console: the answer also goes to a file.
             if (args.Length > localAt + 2)
