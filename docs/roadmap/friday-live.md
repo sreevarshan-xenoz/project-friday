@@ -261,7 +261,7 @@ ordinary command ahead of it in the same ingress loop.
 | Class | After Safe-Core | Item |
 |---|---|---|
 | **A** Critical controls (panic, cancel, stop speech, session end, privacy, takeover) | own transport queue and consumer; panic and stop speech out of process; private marker first (K10); pause-on-touch (`dt:1330`) | K2, K4, K10 |
-| **B** Independent deterministic ops | Linux: `friday ask` answers before the daemon (scenario 3 passes); Windows: **declared gap until I8** (queued) | I8 |
+| **B** Independent deterministic ops | Linux: `friday ask` answers before the daemon (scenario 3 passes); Windows: the tray's local answers (I8, #1087) | I8 |
 | **C** Explicit corrections | foundations only: id, generation, cancel by id (queued or running); "already started" said truthfully; phrase handling with Live | K3-K6, L4 |
 | **D** Conflicting operations | one Executive owns desktop input; ownership held until old work returns (§6); with `agent-control` on, FRIDAY's dispatch check refuses a desktop step while an agent run holds the desktop (signal UNVERIFIED; else a declared restriction) | K5, K6; L17 |
 | **E** Deliberative goals | bounded inbox, queued state, queued cancel, explicit busy | K3 |
@@ -670,9 +670,10 @@ Statuses: **merged** (in `dev`), **in CI** (a PR is open), **owed** (not built o
 | K10 private marker first | #1072 | merged | #1076 (a marker rewritten inside one timestamp tick, Windows) is in CI |
 | K12 goal end and recall no longer stall | #1073 | merged (added after T2 scenario 12 found the stall) | none |
 | H1 hardware scripts | #1074 | merged: `measure.sh`, `livebench.sh` and the `.ps1` twins (never run on a real Windows machine) | **the hardware run itself: owed (G8)** |
-| T2 responsiveness suite | #1075, #1079 | Linux 16/16, a gating step in CI; Windows 15/16 + scenario 3 `unsupported` (declared gap, §19.4), a gating step in the Windows job (#1079, merged) | none |
+| T2 responsiveness suite | #1075, #1079 | Linux 16/16, a gating step in CI; Windows 15/16 + scenario 3 `unsupported` (declared gap, §19.4), a gating step in the Windows job (#1079, merged); scenario 3 became real with I8 (#1087: Windows 16/16 once its CI run is green) | none |
 | R1 documents and checks | this branch | docs only | none |
 | I0 timing contract + I11 writer lock | #1082 | in CI: stages by request id (press, admission, context, feedback, dispatch, verification, cancel ack, termination, release), `ask-timings` (off: new asks stop being recorded within about 2 s, one already tracked finishes; private: nothing), lines written off the control lane by one writer thread, `tests/e2e/timings.sh` (Linux gate, incl. off and private cases), `baseline.sh` prints the stage numbers (the stored `baseline-linux.txt` is from before and is not regenerated here) | the press stamp is sent only for an ask with its words (a prompt's typing time is not FRIDAY's); feedback is the daemon's `goal.started`, not the pixel (the shell's own draw stamp is I3/I5); Windows host stamps (I5), `dispatch`/`verification` daemon-level on a desktop step; the F14 recall move waits for numbers from a real run |
+| I8 tray instant answers + shared golden fixtures | #1087 (draft) | the tray answers the time, the date, sums and percentages (switch `instant-answers`, now in the Windows list) next to the battery, timers, settings pages and the brief; panic stops every local answer; 111 cases in `tests/fixtures/instant-answers.json` run by `run-checks.sh cli` (bash) and `FridayTray.Tests` (C#); `responsive.ps1` scenario 3 is real (through `friday-tray.exe --local`, not the ask box) | the first Windows run of scenario 3 is the PR's CI; volume, media, brightness, reminders, notes and unit conversions stay on the normal path on Windows (declared per case) |
 | I9 library tokens (F05-F07) | #1084 | merged: a child of an already-cancelled token is cancelled; `cancelled()` registers its wait before reading the flag (agent-runtime and action-runtime); `ExecutionContext::merge` keeps the earliest deadline and its token follows the parent and every branch (links down are weak and links up strong, so a dropped middle token never breaks the chain; no task or timer); a cancel releases each lock before it wakes anyone. Tests: `kernel::context::tests` and `tests/kernel.rs` in `friday-actions`, `cancellation::tests` in `friday-agent-runtime`. The "14 library tests" in the earlier text matched no tests in the repo (the ledger said throwaway tests); these are the tests that cover the three findings | the daemon does not call these tokens, so nothing it runs changes; wiring AgentKernel stays out of scope. Before any wiring: `run_action` still starts an action whose deadline has already passed (`is_expired` has no caller), and dropping a chain about 10,000 tokens deep overflows a test thread's stack |
 | I1 exact open/switch, Linux | #1083 | merged: "open X", "launch X", "switch to X" and a polite "can you open X?" (a bare "open X?" is a question and goes to the model) with exactly one installed app (switch: one open window of the app) is one `launch` step with no model: the investigation model is left out when one app has the name (a switch to a window of an app that is not installed under that name still asks), through the loop's gates (private, ask-all, K6); the entry is re-read from disk right before it starts (removed, hidden, unsafe or missing `TryExec` is not started); no web search, MCP ask or page read follows (decided from the tool's own result); ends `dispatched` with "Requested the launch of X." ("Requested a switch to X." for a window); none, two or more, or a partial name falls to the model as before, and "open Downloads/README/youtube" keep their file/web route unless one app has exactly that name; the app list is kept between asks, stamped per `.desktop` file (name, mtime, size, 2 s settle), about 1.4 ms per ask for 300 entries (debug build), 40 ms to read them; `tests/e2e/open.sh` (20 fixture entries, a recorder, a counting fake model, a proxy that counts web connections; a gating Linux step); the e2e scripts and `cancel_stops_work.rs` now see an empty application menu (`FRIDAY_TEST_APP_DIRS`, test-only: it replaces the folder list) and a recording launcher, so no test can start a program of the person running it | Windows (I2: exact open and switch are off there, guarded by a test); Started/Verified from window events (I7); `OnlyShowIn`/`NotShowIn` are not read; a `TryExec` or `PATH` change is seen only at the launch (the re-read), not in the list; a name with a space or accent that the launcher refuses is not a row yet |
 
@@ -782,7 +783,7 @@ Still not built: `intent_router.rs`, `live.rs` in Safe-Core, a scheduler, an
 
 | Capability | Linux | Windows | Plan |
 |---|---|---|---|
-| Instant answers (class B) | CLI | **none until I8** | declared gap (scenario 3, deterministic local) |
+| Instant answers (class B) | CLI | the tray (I8, #1087): time, date, sums, battery, timers, settings pages, the brief | scenario 3 through `friday-tray.exe --local` |
 | Voice conversation, steering, talk-over | yes | no | L3 (talk-over declared) |
 | Wake pre-filter | opt-in | no | L5 |
 | Exact open | works | W-6 | I2 gated |
@@ -792,7 +793,7 @@ Still not built: `intent_router.rs`, `live.rs` in Safe-Core, a scheduler, an
 | Private marker first | K10 | K10 | both |
 | `state.json` observation | inotify | 250 ms poll | L13 |
 
-Full cross-platform responsiveness is claimed only after I8 passes on Windows.
+Full cross-platform responsiveness is claimed only after I8 passes on Windows (scenario 3 runs the tray's local-answer code, not the ask box).
 
 ## 19. Test matrix and scenario accounting
 
@@ -802,7 +803,7 @@ Full cross-platform responsiveness is claimed only after I8 passes on Windows.
 |---|---|---|---|---|---|
 | 1 | Panic and cancel responsive | delay at investigation, step, answer | mandatory | mandatory | K4, K5 |
 | 2 | Stop speech responsive | fake player; `say --stop` | mandatory | mandatory | T2 |
-| 3 | Independent deterministic commands without the provider | `friday ask` local answers, 0 model calls | mandatory | **unsupported until I8**, then mandatory | T2, I8 |
+| 3 | Independent deterministic commands without the provider | `friday ask` local answers, 0 model calls | mandatory | mandatory (I8: `friday-tray.exe --local`) | T2, I8 |
 | 4 | New goal gets queued/busy | 1 held + 4 queued + 1 → `busy` | mandatory | mandatory | K3 |
 | 5 | Queued goals cancellable | cancel position 2 | mandatory | mandatory | K3 |
 | 6 | Late responses cannot authorise obsolete actions | hold released after cancel: 0 adapter calls | mandatory | mandatory | K6 |
@@ -811,7 +812,7 @@ Full cross-platform responsiveness is claimed only after I8 passes on Windows.
 
 ### 19.2 Responsiveness under load (permanent)
 
-Slow provider (controls; local commands Linux only until I8) · active coding agent ·
+Slow provider (controls; local commands) · active coding agent ·
 heavy event traffic (5,000 events + 1,000-command burst, K2) · large memory retrieval
 (50,000 synthetic episodes) · speech playback · hung accessibility adapter · CPU busy
 (bounded only in CI) · offline network. All 8 mandatory on both platforms; on Windows
@@ -871,7 +872,7 @@ control-lane cancel alike. K12 (#1073) fixed it; the suite is 16/16 in CI.
 installed Windows daemon and `friday-ctl` (a temp profile, the fake model, a dead proxy, no audio)
 and prints "Windows 15/16 pass (+1 unsupported: declared gap)"; scenario 3 is recorded
 `unsupported` by declaration until I8 and never run, a skipped scenario fails the run, and the
-table goes to the job summary. A gating step of the Windows installer job in `ci.yml`. Methods that
+table goes to the job summary. (I8, #1087: scenario 3 now runs through `friday-tray.exe --local`; the run prints "Windows 16/16 pass" and 16 are required.) A gating step of the Windows installer job in `ci.yml`. Methods that
 differ from Linux: 6, 7, 8, 14 and 10's desktop step use a stand-in Windows host on the daemon's
 named pipe (`\\.\pipe\friday-windows-<session>`); 2 and 13 use the real `friday-ctl say` with
 `FRIDAY_SAY_DUMP` on a copy of the installed voice folder (the Windows speaker plays in-process, so
@@ -893,7 +894,7 @@ private marker blocks egress · result by id · F05-F07 (I9).
 
 | Group | Total | Safe-Core mandatory | Instant mandatory | CI L / W | HW only |
 |---|---|---|---|---|---|
-| Deterministic local | 12 | 5 | 5 | yes / after I8 | |
+| Deterministic local | 12 | 5 | 5 | yes / yes (I8) | |
 | App and window | 12 | 3 (ladder) | 8 (+5 exact open/switch) | yes / yes (exact open after W-6) | app visible |
 | Accessibility + stale plan | 10 | 3 | 3 | yes / VM | |
 | Voice + recording | 12 | 0 | 8 | WAV / WAV | real mic |
@@ -901,7 +902,7 @@ private marker blocks egress · result by id · F05-F07 (I9).
 | Safety, privacy, injection | 14 | 14 | 14 | yes / yes | |
 | Cancellation + recovery | 6 | 6 | 6 | yes / yes | |
 | Idle / resources | 4 | 4 | 4 | `idle.sh` / `idle.ps1` | standby |
-| Admission + concurrency (§19.1) | 8 | 8 | 8 | yes / yes (3 after I8) | |
+| Admission + concurrency (§19.1) | 8 | 8 | 8 | yes / yes (3 via I8) | |
 | Under load (§19.2) | 8 | 8 | 8 | yes / yes | absolute numbers |
 | **Total** | **96** | **51** | **64** | | |
 
@@ -966,7 +967,7 @@ terminal adapter row (exit status), the transport row (command queues), Δ marks
 | reflection / knowledge / engines-memory | Y | Y | GoalEngine on every action | Y | crate tests | runtime-used, kept by owner |
 | proactive reflex | Y | Y | `reflex_run::start` (`ld` ~`:706`) | ? | `reflex*` tests | runtime-used |
 | standing tasks / wait parking | Y | Y | standing loop; `wait_park` sweep (`standing.rs:989`) | Y | `standing/tests.rs` | runtime-used, switches |
-| local answers | n/a (bash) | Y | `friday ask` (`friday:11344`); Windows none until I8 | Y | `run-checks.sh cli`, `hotkeys.sh` | runtime-used, Linux only |
+| local answers | n/a (bash) | Y | `friday ask` (`friday:11344`); the tray's `LocalCommands` (I8) | Y | `run-checks.sh cli`, `hotkeys.sh`, `InstantAnswerFixtureTests` | runtime-used |
 | providers / investigation | Y | Y | fabric (`ld:227`) → `gr:3485` | Y | e2e fake model, `core-eval.sh` | runtime-used |
 | screen read | Y | Y | `ScreenAskManager` (`ld:424`), ingress `ld:575-599` | Y | `show-me.sh`, `private-titles.sh` | runtime-used |
 | riff adapter | Y | Y | `MusicTool` (`gr:3683-3694`) | Y | `music.rs` tests | runtime-used |
@@ -1058,7 +1059,7 @@ tests pass.
 - Results go only to the sending session, but `state.json` (0600) shows the latest
   answers to any same-user program, as today.
 - Data already sent to a provider before private mode was asked for cannot be recalled.
-- Windows: no instant answers and no scenario 3 until I8; exact open waits on W-6;
+- Windows: instant answers are the tray's list in `instant-answers.json` (volume, media, brightness, reminders, notes and unit conversions go the normal way); exact open waits on W-6;
   "X is open" waits on I13; panic ≤ ~2 s; voice talk-over and wake pre-filter absent.
 - Hands-free Live is conditional on a measured, owner-approved standby budget; Tanglish
   untested.
