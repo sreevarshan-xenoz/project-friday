@@ -447,8 +447,10 @@ success (class `dispatched`, never retried) and says the code. **Windows:** cmd 
 `%errorlevel%` for its own commands, a variable named `ERRORLEVEL` shadows it, and cmd
 expands `%var%` when it parses a line, so a naive read can blame a command for an earlier one
 or read 0 for a command that failed. Each command is therefore preceded by
-`set ERRORLEVEL=` and `(call )`, and followed by `set ERRORLEVEL=& call echo <sentinel>
-%^errorlevel% %^cmdcmdline%`: `call` expands the level when it runs. The shell is started
+`set ERRORLEVEL=` and `(call )`, and its last line is followed, on the same line, by
+` & set ERRORLEVEL=& call echo <sentinel> %^errorlevel% %^cmdcmdline%`: `call` expands the
+level when it runs, and a line cmd cannot parse (a dangling `||`) runs none of it, so it
+prints no sentinel and the call ends `uncertain` instead of reading an old status. The shell is started
 as `cmd.exe /d /v:off /k rem <session word>`, and a sentinel line is believed only if it
 carries a number and that word (a nested `cmd` that took the line from the shared stdin
 prints another command line). A bare or non-numeric sentinel line is output, never a
@@ -456,8 +458,8 @@ success, on both platforms. The rule, run as `windows_tests` on the Windows CI j
 call ends with the true status, or without one (`uncertain` after a timeout, or a closed
 session), never as a success it did not observe. Cases: failing and zero statuses, a success
 after a failure, `set ERRORLEVEL=...` in the command and inherited by the daemon, look-alike
-sentinel text, a trailing `||`, `|`, `&`, `&&` and caret, `&`, `&&` and `||` lists, an
-unbalanced quote, `exit` and `exit /b`, and a nested `cmd`.
+sentinel text, a trailing `||`, `|`, `&`, `&&` and caret, `&`, `&&` and `||` lists, a `rem`
+line, an unbalanced quote, `exit` and `exit /b`, and a nested `cmd`.
 
 Verification (I7 Linux, I13 Windows): the observer **subscribes before dispatch**
 (Hyprland event socket via the `routine.rs` parser; WinEvent window events in the host,

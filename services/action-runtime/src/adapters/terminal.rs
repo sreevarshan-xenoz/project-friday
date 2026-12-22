@@ -19,7 +19,7 @@
 //! standard input takes the sentinel line itself.
 //!
 //! Windows (cmd): the error level is reset before each command, and read after it by
-//! `call echo ... %^errorlevel%` (see `shell_script`), and the line carries the shell's own
+//! `call echo ... %^errorlevel%` on the command's own line (see `shell_script`), and the line carries the shell's own
 //! command line, so a nested `cmd` that took the sentinel line from the shared stdin is not
 //! believed. What each case does is in `windows_tests`, run on the Windows CI job: the
 //! rule there is that a call ends with the true status or without one, never as a success
@@ -248,15 +248,20 @@ impl TerminalSession {
 /// What is written to the shell for one command. On unix the status is `$?` on a line of its
 /// own (a leading newline ends output that had none). On Windows (cmd) the error level is
 /// reset first (`set ERRORLEVEL=` removes a variable of that name, which would shadow the
-/// real value, and `(call )` sets the real one to 0: cmd's own commands never reset it). It
-/// is read by `call echo ... %^errorlevel%`, which cmd expands when `call` runs and not when
-/// the line is parsed (a line the command left open, `a &`, is joined with this one), after
-/// `set ERRORLEVEL=` again, since the command may have set a variable of that name. The
-/// line also prints cmd's own command line, which carries the session word.
+/// real value, and `(call )` sets the real one to 0: cmd's own commands never reset it).
+/// The status is then read on the SAME line as the command's last line, after ` & `, which
+/// runs whatever the command's own `&&` and `||` did: if cmd cannot parse that line (a
+/// dangling `||`, `|`, `&&`) it runs none of it and prints nothing, so the status of an
+/// earlier command is never read for this one, and the call ends as `uncertain`. The status
+/// is read by `call echo ... %^errorlevel%`, which cmd expands when `call` runs and not
+/// when the line is parsed, after `set ERRORLEVEL=` again, since the command may have set
+/// a variable of that name. The line also prints cmd's own command line, which carries the
+/// session word.
 fn shell_script(command: &str, sentinel: &str) -> String {
     if cfg!(windows) {
+        let command = command.trim_end_matches(['\r', '\n']);
         format!(
-            "set ERRORLEVEL=\r\n(call )\r\n{command}\r\n\
+            "set ERRORLEVEL=\r\n(call )\r\n{command} & \
              set ERRORLEVEL=& call echo {sentinel} %^errorlevel% %^cmdcmdline%\r\n"
         )
     } else {
@@ -467,17 +472,22 @@ mod windows_tests {
     }
 
     /// The true status is `code`: the call says so, or it says it does not know (no exit
-    /// code on a failure). A success is allowed only when the true status is 0.
-    fn never_a_false_success(command: &str, res: &ActionResult, code: i32) {
+    /// code on a failure). A success is allowed only when the true status is 0. `Some(why)`
+    /// when the result is not one of those.
+    fn false_success(res: &ActionResult, code: i32) -> Option<String> {
         if res.success {
-            assert_eq!(
-                code, 0,
-                "{command}: a success for a status of {code}: {res:?}"
-            );
-            assert_eq!(res.metadata["exit_code"], 0, "{command}: {res:?}");
+            if code != 0 {
+                return Some(format!("a success for a status of {code}"));
+            }
+            if res.metadata.get("exit_code") != Some(&json!(0)) {
+                return Some("a success with no status read".to_string());
+            }
         } else if let Some(got) = res.metadata.get("exit_code") {
-            assert_eq!(got, &json!(code), "{command}: {res:?}");
+            if got != &json!(code) {
+                return Some(format!("status {got} for a true status of {code}"));
+            }
         }
+        None
     }
 
     /// K9 (V13) on Windows: the exit status is read; before, any command whose shell
@@ -579,15 +589,18 @@ mod windows_tests {
         assert_eq!(ok.metadata["exit_code"], 0);
     }
 
-    /// Commands that leave the line open or join the sentinel line to their own: each ends
-    /// with the true status, or without one (a timeout, a closed shell); never a success.
+    /// Commands that leave the line open or that cmd cannot parse: each ends with the true
+    /// status, or without one (a timeout, a closed shell); never a success. Every case is
+    /// run and every failure is collected, so one CI run shows them all.
     #[tokio::test]
     async fn commands_that_join_the_sentinel_line_never_report_a_false_success() {
+        let mut failures: Vec<String> = Vec::new();
         for (command, code) in [
             ("cmd /c exit 5 ||", 5),
             ("cmd /c exit 5 |", 5),
             ("cmd /c exit 5 &", 5),
             ("cmd /c exit 5 &&", 5),
+            ("cmd /c exit 5 ^\\", 5),
             ("cmd /c exit 5 ^", 5),
             ("echo a ^", 0),
             ("echo a & cmd /c exit 4", 4),
@@ -596,16 +609,27 @@ mod windows_tests {
             ("cmd /c exit 0 && cmd /c exit 6", 6),
             ("echo \"a", 0),
             ("echo 100%", 0),
+            ("rem cmd /c exit 5", 0),
             ("exit /b 3", 3),
         ] {
             // A fresh shell each, so a case that ends the shell does not touch the next.
             let adapter = TerminalAdapter::new();
             let res = run_with(&adapter, command, 4_000).await;
-            never_a_false_success(command, &res, code);
+            if let Some(why) = false_success(&res, code) {
+                failures.push(format!("{command}: {why}: {res:?}"));
+            }
             // And the shell is usable afterwards, with a clean status.
             let next = run_cmd(&adapter, "cmd /c exit 2").await;
-            assert_eq!(next.metadata["exit_code"], 2, "{command}, then: {next:?}");
+            if next.metadata.get("exit_code") != Some(&json!(2)) {
+                failures.push(format!("{command}, then: {next:?}"));
+            }
         }
+        assert!(
+            failures.is_empty(),
+            "{} case(s):\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
     }
 
     /// A nested `cmd` reads the rest of the shared stdin, the sentinel line included: that is
@@ -637,7 +661,7 @@ mod windows_tests {
         let script = shell_script("echo hi", "__S__");
         assert_eq!(
             script,
-            "set ERRORLEVEL=\r\n(call )\r\necho hi\r\n\
+            "set ERRORLEVEL=\r\n(call )\r\necho hi & \
              set ERRORLEVEL=& call echo __S__ %^errorlevel% %^cmdcmdline%\r\n"
         );
     }
