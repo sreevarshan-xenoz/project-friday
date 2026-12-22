@@ -8,10 +8,12 @@
 #   2 wait-follows-the-id          the answer it prints is the fake model's reply to THAT ask
 #   3 result-by-id                 `friday-ctl result <id>` returns that answer, also after
 #                                  a newer ask has moved last_goal on
-#   4 unknown-id-exit-6            an id FRIDAY has no record of: exit 6, one plain sentence,
-#                                  and nothing is sent to the model for it
-#   5 two-clients-own-results      two friday-ctl clients ask at once (the answer step held 2 s):
-#                                  each prints its own answer and never the other's text
+#   4 unknown-id-exit-6            an id FRIDAY has no record of: exit 6, outcome unknown, the plain
+#                                  sentence in the reply, and nothing is sent to the model for it
+#   5 two-clients-own-results      two friday-ctl clients ask while the first one's answer step is
+#                                  held 2 s (the second is sent once the model has the first), twice:
+#                                  different words, then the same words. Each prints its own answer
+#                                  and its own request id, and never the other's text or id
 # Prints "Windows N/5 pass" and a table (also to $env:GITHUB_STEP_SUMMARY); exits non-zero
 # unless all 5 pass. Tab-separated results go to $env:FRIDAY_REQUESTS_OUT (default a temp file).
 #
@@ -60,6 +62,7 @@ function Now { [int]$script:Clock.ElapsedMilliseconds }
 $script:Procs = New-Object 'System.Collections.Generic.List[object]'
 $script:Fails = New-Object 'System.Collections.Generic.List[string]'
 $script:Detail = ''
+$script:AnyFail = $false
 $script:P = $null
 $script:SavedEnv = @{}
 $utf8 = New-Object System.Text.UTF8Encoding $false
@@ -147,6 +150,7 @@ function Start-Ctl([string[]]$argv) {
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.RedirectStandardInput = $true
     $p = [Diagnostics.Process]::Start($psi)
+    $script:Procs.Add($p)   # stopped in finally if an exception leaves it running
     $p.StandardInput.Close()
     return [pscustomobject]@{ P = $p; O = $p.StandardOutput.ReadToEndAsync(); E = $p.StandardError.ReadToEndAsync() }
 }
@@ -158,6 +162,19 @@ function Finish-Ctl($h, [int]$timeoutMs = 90000) {
 }
 function Ctl([string[]]$argv, [int]$timeoutMs = 90000) { Finish-Ctl (Start-Ctl $argv) $timeoutMs }
 
+# Agent CLIs on PATH are shims that record the call and fail (nothing may start a real one).
+$nobin = Join-Path $W 'nobin'
+New-Item -ItemType Directory -Force $nobin | Out-Null
+$agentCalls = Join-Path $W 'agent-calls'
+foreach ($agent in 'opencode', 'agy', 'codex', 'kiro-cli', 'kilo', 'cline', 'claude', 'gemini') {
+    if ($onWin) {
+        [IO.File]::WriteAllText((Join-Path $nobin "$agent.cmd"), "@echo off`r`necho $agent %*>>`"$agentCalls`"`r`nexit /b 1`r`n", $utf8)
+    } else {
+        [IO.File]::WriteAllText((Join-Path $nobin $agent), "#!/bin/sh`necho `"$agent `$*`" >>`"$agentCalls`"`nexit 1`n", $utf8)
+        & chmod +x (Join-Path $nobin $agent)
+    }
+}
+
 # ---- one daemon and one fake model ---------------------------------------------------------
 function Up {
     $P = Join-Path $W 'p'
@@ -166,7 +183,7 @@ function Up {
     $port = Get-FreePort
     # No key, token or route from the machine reaches either process (restored in Down).
     foreach ($e in @(Get-ChildItem Env:)) {
-        if ($e.Name -match '(_API_KEY|_TOKEN|_SECRET|_PASSWORD)$|^(FRIDAY_AGENT_CLIS|FRIDAY_PREFER_ACCOUNTS|COPILOT_CLI_ENABLED|OPENAI_BASE_URL|ANTHROPIC_BASE_URL)$|^XDG_|^FAKE_MODEL_|^OPENCODE_CONFIG|^LLAMACPP_|^OLLAMA_|^FRIDAY_(STATE|MEMORY|LISTEN|SESSION|VOICE|SAY|EGRESS|PRIVATE|AGENTS|GOAL_QUEUE|PROVIDER|MODEL|AUTONOMY|FEATURES|OLLAMA|OPENCODE)') {
+        if ($e.Name -match '(_API_KEY|_TOKEN|_SECRET|_PASSWORD)$|^(FRIDAY_AGENT_CLIS|FRIDAY_PREFER_ACCOUNTS|COPILOT_CLI_ENABLED|OPENAI_BASE_URL|ANTHROPIC_BASE_URL)$|^XDG_|^FAKE_MODEL_|^OPENCODE_CONFIG|^LLAMACPP_|^OLLAMA_|^FRIDAY_(STATE|CONFIG|MEMORY|LISTEN|SESSION|VOICE|SAY|EGRESS|PRIVATE|AGENTS|GOAL_QUEUE|PROVIDER|MODEL|AUTONOMY|FEATURES|OLLAMA|OPENCODE)') {
             Set-Env $e.Name $null
         }
     }
@@ -189,6 +206,7 @@ function Up {
     foreach ($k in $base.Keys) { Set-Env $k $base[$k] }
     foreach ($k in 'http_proxy', 'https_proxy', 'all_proxy') { Set-Env $k $dead }
     Set-Env 'no_proxy' '127.0.0.1,localhost'
+    Set-Env 'PATH' ($nobin + [IO.Path]::PathSeparator + [Environment]::GetEnvironmentVariable('PATH'))
     $script:Fake = Start-Proc $py @((Q (Join-Path $repo 'tests/e2e/fake_model.py')), (Q (Join-Path $P 'port')), (Q (Join-Path $P 'model.log'))) (Join-Path $P 'fake')
     # Up to 90 s: Python can take a long time to start on a cold Windows runner.
     if (-not (Wait-Until 90 { (Read-Text (PP 'port')).Trim() -eq "$port" })) { Bad 'the fake model never started'; return $false }
@@ -200,7 +218,7 @@ function Down {
     if (-not $script:P) { return }
     $P = $script:P
     foreach ($proc in $script:Daemon, $script:Fake) { Stop-Tree $proc }
-    if ($script:Fails.Count -gt 0) {
+    if ($script:AnyFail -or $script:Fails.Count -gt 0) {
         Write-Host '---- diagnostics: the daemon and fake model logs (tails)'
         foreach ($f in 'daemon.out', 'daemon.err', 'fake.err') {
             $p2 = Join-Path $P $f
@@ -240,6 +258,9 @@ function Check-3 {
     # A newer ask moves last_goal on; the first stays found by its id (`recent`).
     $b = Ctl @('goal', '--wait', '--json', 'REQ-B newer ask')
     if ($b.Rc -ne 0) { Bad "the newer ask exited $($b.Rc): $($b.Out.Trim())"; return }
+    $jb = Json-Of $b.Out
+    if (-not $jb -or -not $jb.request_id -or [string]$jb.request_id -eq $script:IdA) { Bad "the newer ask has no id of its own: $($b.Out.Trim())"; return }
+    if ((Get-State).last_goal.id -ne [string]$jb.request_id) { Bad 'last_goal did not move on to the newer ask, so the lookup would not use `recent`'; return }
     $r = Ctl @('result', $script:IdA, '--json') 30000
     $j = Json-Of $r.Out
     if ($r.Rc -ne 0) { Bad "result exited $($r.Rc): $($r.Out.Trim()) $($r.Err.Trim())"; return }
@@ -252,36 +273,54 @@ function Check-3 {
 function Check-4 {
     $before = Calls-Count 'answer '
     $fake = '00000000000000000000000000000000'
-    $r = Ctl @('result', $fake) 30000
+    $r = Ctl @('result', $fake, '--json') 30000
     if ($r.Rc -ne 6) { Bad "an unknown id exited $($r.Rc), not 6: $($r.Out.Trim()) $($r.Err.Trim())" }
-    $said = $r.Out + $r.Err
-    if ($said -notmatch "don't know whether it finished") { Bad "the plain sentence is missing: $($said.Trim())" }
     $j = Json-Of $r.Out
-    if ($j -and $j.outcome -ne 'unknown') { Bad "the outcome is '$($j.outcome)', not unknown" }
+    if (-not $j) { Bad "the reply is not JSON: $($r.Out.Trim()) $($r.Err.Trim())" }
+    else {
+        if ($j.outcome -ne 'unknown') { Bad "the outcome is '$($j.outcome)', not unknown" }
+        if ([string]$j.request_id -ne $fake) { Bad "the reply is for id '$($j.request_id)', not the one asked" }
+        if ([string]$j.error -notmatch "don't know whether it finished") { Bad "the plain sentence is missing: '$($j.error)'" }
+    }
     if ((Calls-Count 'answer ') -ne $before) { Bad 'looking up an unknown id called the model' }
     $script:Detail = 'exit 6, said it does not know'
 }
-function Check-5 {
-    $ta = 'CLIENT-A alpha'; $tb = 'CLIENT-B beta'
+# Two clients: the first is sent, and the second only once the model has the first one's answer
+# step (a barrier, no sleep), so the two overlap. Each must get its own answer and its own id,
+# and never see the other's text or id.
+function Pair([string]$ta, [string]$tb, [string]$label) {
+    $before = Calls-Count 'answer '
     $a = Start-Ctl @('goal', '--wait', '--json', $ta)
+    if (-not (Wait-Until 60 { (Calls-Count 'answer ') -ge ($before + 1) })) { Bad "$label`: the model never got the first ask"; Finish-Ctl $a | Out-Null; return }
     $b = Start-Ctl @('goal', '--wait', '--json', $tb)
     $ra = Finish-Ctl $a; $rb = Finish-Ctl $b
+    if ($ra.TimedOut -or $rb.TimedOut) { Bad "$label`: an ask did not end in 90 s"; return }
     $ja = Json-Of $ra.Out; $jb = Json-Of $rb.Out
-    if ($ra.Rc -ne 0 -or $rb.Rc -ne 0) { Bad "exit codes $($ra.Rc) and $($rb.Rc): $($ra.Out.Trim()) | $($rb.Out.Trim())"; return }
-    if (-not $ja -or -not $jb) { Bad 'a client printed no JSON'; return }
-    if (-not ([string]$ja.result).StartsWith($answerPrefix + $ta)) { Bad "client A got '$($ja.result)'" }
-    if (-not ([string]$jb.result).StartsWith($answerPrefix + $tb)) { Bad "client B got '$($jb.result)'" }
-    if (($ra.Out + $ra.Err) -like '*CLIENT-B*') { Bad "client A saw client B's text" }
-    if (($rb.Out + $rb.Err) -like '*CLIENT-A*') { Bad "client B saw client A's text" }
-    if (-not $ja.request_id -or -not $jb.request_id -or $ja.request_id -eq $jb.request_id) { Bad "the two asks did not get two different ids: '$($ja.request_id)' '$($jb.request_id)'" }
-    $script:Detail = 'two clients, two ids, each its own text'
+    if ($ra.Rc -ne 0 -or $rb.Rc -ne 0) { Bad "$label`: exit codes $($ra.Rc) and $($rb.Rc): $($ra.Out.Trim()) | $($rb.Out.Trim())"; return }
+    if (-not $ja -or -not $jb) { Bad "$label`: a client printed no JSON"; return }
+    if ($ja.outcome -ne 'completed' -or $jb.outcome -ne 'completed') { Bad "$label`: outcomes '$($ja.outcome)' and '$($jb.outcome)'" }
+    if (-not ([string]$ja.result).StartsWith($answerPrefix + $ta)) { Bad "$label`: client A got '$($ja.result)'" }
+    if (-not ([string]$jb.result).StartsWith($answerPrefix + $tb)) { Bad "$label`: client B got '$($jb.result)'" }
+    if (-not $ja.request_id -or -not $jb.request_id -or $ja.request_id -eq $jb.request_id) { Bad "$label`: not two different ids: '$($ja.request_id)' '$($jb.request_id)'"; return }
+    $ta2 = $ra.Out + $ra.Err; $tb2 = $rb.Out + $rb.Err
+    if ($ta2.Contains([string]$jb.request_id)) { Bad "$label`: client A saw client B's request id" }
+    if ($tb2.Contains([string]$ja.request_id)) { Bad "$label`: client B saw client A's request id" }
+    if ($ta -ne $tb) {
+        if ($ta2.Contains($tb)) { Bad "$label`: client A saw client B's text" }
+        if ($tb2.Contains($ta)) { Bad "$label`: client B saw client A's text" }
+    }
+}
+function Check-5 {
+    Pair 'CLIENT-A alpha' 'CLIENT-B beta' 'different words'
+    Pair 'CLIENT-S same words' 'CLIENT-S same words' 'same words'
+    $script:Detail = 'two clients, two ids, each its own text (different and same words)'
 }
 
 function Run-One([string]$name, [scriptblock]$fn) {
     $script:Fails.Clear(); $script:Detail = ''
     $t = Now
     try { & $fn | Out-Null } catch { Bad "the check broke: $($_.Exception.Message)" }
-    if ($script:Fails.Count -gt 0) { $result = 'fail'; $detail = (($script:Fails | ForEach-Object { $_ }) -join '; ') }
+    if ($script:Fails.Count -gt 0) { $script:AnyFail = $true; $result = 'fail'; $detail = (($script:Fails | ForEach-Object { $_ }) -join '; ') }
     else { $result = 'pass'; $detail = $script:Detail }
     $ms = (Now) - $t
     Record $name $result $ms $detail
@@ -324,6 +363,6 @@ finally {
         try { if (-not $proc.HasExited) { Stop-Tree $proc } } catch { }
     }
     Restore-Env
-    Remove-Item $W -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $W -Recurse -Force -ErrorAction SilentlyContinue
 }
 if ($ok) { exit 0 } else { exit 1 }
