@@ -5179,7 +5179,15 @@ impl GoalRunner {
             first_send_gate,
             friday_intelligence::public_tier_gate(friday_intelligence::with_egress_context(
                 egress_ctx,
-                self.run_goal_inner(goal, id.clone(), masked_count, session_id, confirm, opts),
+                // What one ask learns about reachability stays with that ask.
+                friday_intelligence::with_ask_reach(self.run_goal_inner(
+                    goal,
+                    id.clone(),
+                    masked_count,
+                    session_id,
+                    confirm,
+                    opts,
+                )),
             )),
         )
         .await;
