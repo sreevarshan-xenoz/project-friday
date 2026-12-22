@@ -54,7 +54,8 @@ surfaces = [
         "Responsiveness suite (`tests/e2e/responsive.sh`)",
         "16/16, gating in CI",
         "`responsive.ps1`: 16/16, gating in CI; scenario 3 drives the tray's local-answer "
-        "code through `friday-tray.exe --local`, not the ask box",
+        "code (parse, gate, answer) through `friday-tray.exe --local` on its own folders, with "
+        "panic, the switch and the model call count checked; it does not drive the ask box",
     ),
     (
         "Baseline numbers (`tests/e2e/baseline.sh`)",
