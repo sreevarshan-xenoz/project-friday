@@ -58,6 +58,13 @@ pub struct Ticket {
     private: bool,
 }
 
+impl Ticket {
+    /// The request this ticket is for, and the generation it was admitted under.
+    pub fn request(&self) -> (&str, u64) {
+        (&self.id, self.generation)
+    }
+}
+
 /// Why the final check refused a step. Nothing was sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {

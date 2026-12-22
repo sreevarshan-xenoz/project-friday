@@ -46,6 +46,18 @@ pub enum Key {
     Win(String),
 }
 
+/// The window classes an app's windows go by (I7), read from its own desktop entry. Empty for a
+/// window key, on Windows, or when the entry is gone.
+#[cfg(unix)]
+pub fn window_classes(ctx: &Ctx, key: &str) -> Vec<String> {
+    let (Some(Key::App(id)), Some(dirs)) = (parse_key(key), &ctx.app_dirs) else {
+        return Vec::new();
+    };
+    friday_actions::adapters::apps::entry(dirs, &id)
+        .map(|e| crate::launch_seen::classes_of(&e.id, &e.wm_class, &e.exec))
+        .unwrap_or_default()
+}
+
 /// A key as the model typed it: `app:<id>` or `win:<id>`, nothing else, and
 /// only plain tokens. An app id is what the launcher accepts: ASCII letters,
 /// digits and `. _ + -` (a Windows Start-menu name may also hold spaces), no

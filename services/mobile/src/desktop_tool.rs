@@ -196,6 +196,8 @@ struct OpenStep {
     reply: String,
     said: String,
     name: String,
+    /// The window classes of the app an open launches (I7); empty for a switch.
+    classes: Vec<String>,
 }
 
 pub struct DesktopControlTool {
@@ -233,6 +235,9 @@ pub struct DesktopControlTool {
     /// The steps of this run that were handed to the adapter and change something, in
     /// order (K7): a failure after the first is `partial`, never tried again.
     sent: Mutex<Vec<String>>,
+    /// The windows an exact open is watched for after its request ended (I7).
+    #[cfg(unix)]
+    watches: crate::launch_seen::Watches,
     #[cfg(test)]
     features_dir: Option<PathBuf>,
     /// The folders `find` reads `.desktop` files from, instead of the real ones.
@@ -447,6 +452,8 @@ impl DesktopControlTool {
             dispatch: None,
             ticket: Mutex::new(None),
             sent: Mutex::new(Vec::new()),
+            #[cfg(unix)]
+            watches: Default::default(),
             #[cfg(test)]
             features_dir: None,
             #[cfg(test)]
@@ -469,6 +476,23 @@ impl DesktopControlTool {
         self.wake = wake;
         self.hold = hold;
         self
+    }
+
+    /// Where an exact open leaves its window watch for the runner (I7).
+    #[cfg(unix)]
+    pub(crate) fn with_watches(mut self, watches: crate::launch_seen::Watches) -> Self {
+        self.watches = watches;
+        self
+    }
+
+    /// The window watch of an exact open, subscribed before the launch is sent (I7): none in
+    /// private mode, with `evidence-labels` off, or without Hyprland.
+    #[cfg(unix)]
+    async fn watch_launch(&self, classes: Vec<String>) -> Option<crate::launch_seen::Watch> {
+        if classes.is_empty() || !crate::evidence_labels::enabled() || self.private_now() {
+            return None;
+        }
+        crate::launch_seen::Watch::begin(classes).await
     }
 
     /// The final dispatch check every adapter call passes right before it is sent (K6).
@@ -562,13 +586,18 @@ impl DesktopControlTool {
         // Linux reads desktop entries; the Windows host does not (no model-free open there).
         ctx.app_dirs.as_ref()?;
         let started = std::time::Instant::now();
+        let mut classes = Vec::new();
         let (row, said) = match ask {
             fl::OpenAsk::Open(names) => {
-                let ctx = ctx.clone();
-                let row = tokio::task::spawn_blocking(move || fl::exact_app(&ctx, &names))
+                let blocking = ctx.clone();
+                let row = tokio::task::spawn_blocking(move || fl::exact_app(&blocking, &names))
                     .await
                     .ok()??;
                 let said = format!("Requested the launch of {}.", row.label);
+                #[cfg(unix)]
+                {
+                    classes = fl::window_classes(&ctx, &row.key);
+                }
                 (row, said)
             }
             fl::OpenAsk::Switch(names) => {
@@ -587,6 +616,7 @@ impl DesktopControlTool {
             reply: json!({"action": "launch", "params": {"key": row.key}}).to_string(),
             said,
             name: row.label,
+            classes,
         })
     }
 
@@ -1621,6 +1651,8 @@ impl DesktopControlTool {
         // short click command naming one control is.
         let mut open = self.open_step(&goal).await;
         let open_said = open.as_ref().map(|o| (o.said.clone(), o.name.clone()));
+        #[cfg(unix)]
+        let open_classes = open.as_ref().map(|o| o.classes.clone()).unwrap_or_default();
         let mut fast = if open.is_some() {
             None
         } else {
@@ -2012,6 +2044,12 @@ impl DesktopControlTool {
                     }
                 }
             }
+            // Subscribed before the launch goes out (I7), so a fast window is never missed.
+            #[cfg(unix)]
+            let watch = match (&open_run, verb) {
+                (Some(_), "launch") => self.watch_launch(open_classes.clone()).await,
+                _ => None,
+            };
             let (ok, out) = self.run_verb(verb, params.clone()).await;
             if let Some(stop) = self.take_stop() {
                 // A cancel landed while the action ran: it was sent, so it is said as
@@ -2022,6 +2060,15 @@ impl DesktopControlTool {
                 return self.stopped(stop, verb, &steps);
             }
             self.record(verb, &params, ok, &goal);
+            // The runner starts the watch once this request has ended (its answer is not held).
+            #[cfg(unix)]
+            if let (true, Some(watch), Some(ticket)) =
+                (ok, watch, self.ticket.lock().unwrap().clone())
+            {
+                let (id, generation) = ticket.request();
+                let name = open_said.as_ref().map(|o| o.1.as_str()).unwrap_or_default();
+                self.watches.register(id, generation, name, watch);
+            }
             if ok && verb == "move_window" {
                 if let (Some(dir), Some(undo)) = (&self.audit_dir, window_undo(&out)) {
                     append_undo(dir, &undo);

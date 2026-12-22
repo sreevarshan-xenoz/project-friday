@@ -378,6 +378,37 @@ impl ShellState {
     }
 }
 
+/// How far an outcome has got, for a late word that may only move it forward (I7).
+fn effect_rank(effect: Option<&str>) -> u8 {
+    match effect {
+        Some("dispatched") => 1,
+        Some("started") => 2,
+        Some("verified") => 3,
+        _ => 0,
+    }
+}
+
+/// A late `goal.completed` (`late`, `effect`, `result`, optional `evidence`): the launch that
+/// ended `dispatched` has been seen. Only a goal that completed and only forwards; anything
+/// else is left as it is.
+fn late_effect(g: &mut GoalState, payload: &serde_json::Value) {
+    let effect = payload.get("effect").and_then(|v| v.as_str());
+    if g.outcome.as_deref() != Some("completed")
+        || !matches!(effect, Some("started" | "verified"))
+        || effect_rank(effect) <= effect_rank(g.effect.as_deref())
+        || effect_rank(g.effect.as_deref()) == 0
+    {
+        return;
+    }
+    g.effect = effect.map(str::to_string);
+    if let Some(t) = payload.get("result").and_then(|v| v.as_str()) {
+        g.result = Some(t.to_string());
+    }
+    if let Some(e) = payload.get("evidence").and_then(|v| v.as_str()) {
+        g.evidence = Some(e.to_string());
+    }
+}
+
 /// Apply a bus event to a shell-state document (pure; unit-testable). This is
 /// the state-transition core the daemon drives from bus traffic. Recognised
 /// lifecycle topics:
@@ -482,6 +513,19 @@ pub fn apply_event(mut state: ShellState, ev: &Event) -> ShellState {
             // The late word that an action which outlived a cancelled goal has returned
             // (K5): it only completes `last_goal`, it ends nothing.
             if ev.payload.get("late").and_then(|v| v.as_bool()) == Some(true) {
+                // The window watch of a launch (I7) has seen more than the call going out: the
+                // goal of that id, in `last_goal` and `recent`, now says `started` or `verified`.
+                if kind == "goal.completed" {
+                    for g in state
+                        .last_goal
+                        .iter_mut()
+                        .chain(state.recent.iter_mut())
+                        .filter(|g| Some(g.id.as_str()) == id)
+                    {
+                        late_effect(g, &ev.payload);
+                    }
+                    return state;
+                }
                 if let (Some(last), Some(ms)) = (
                     state
                         .last_goal

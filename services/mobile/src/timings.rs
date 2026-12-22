@@ -50,6 +50,9 @@ struct Ask {
     cancelled: Option<Instant>,
     /// Its cancel ended with a call still running: a `release` line will follow.
     release_pending: bool,
+    /// Its launch is being watched for a window (I7): its `verification` line is what the
+    /// watch sees, and follows (or never comes).
+    watching: bool,
 }
 
 impl Ask {
@@ -60,6 +63,7 @@ impl Ask {
             dispatched: None,
             cancelled: None,
             release_pending: false,
+            watching: false,
         }
     }
 }
@@ -187,7 +191,10 @@ pub fn finish(id: &str) {
     }
     let mut open = lock(&OPEN);
     // An ask with a call still running after its cancel stays until its release line.
-    if open.get(id).is_some_and(|a| !a.release_pending) {
+    if open
+        .get(id)
+        .is_some_and(|a| !a.release_pending && !a.watching)
+    {
         open.remove(id);
         TRACKED.store(open.len(), Ordering::Release);
     }
@@ -307,11 +314,46 @@ pub fn verified(id: &str, still_dispatched: impl FnOnce() -> bool) {
             d.saturating_duration_since(a.received).as_millis() as u64,
             d.elapsed().as_millis() as u64,
             a.received.elapsed().as_millis() as u64,
+            a.watching,
         ))
     });
-    if let Some((dispatch_at, after, now_at)) = seen.filter(|_| still_dispatched()) {
+    if let Some((dispatch_at, after, now_at, watching)) = seen.filter(|_| still_dispatched()) {
         record_at(id, "dispatch", dispatch_at, Some(dispatch_at));
-        record_at(id, "verification", after, Some(now_at));
+        // A watched launch's `verification` is what the watch saw, written when it ends.
+        if !watching {
+            record_at(id, "verification", after, Some(now_at));
+        }
+    }
+}
+
+/// The launch of `id` is watched for a window (I7): it stays timed until [`observed`].
+#[cfg(unix)]
+pub fn watching(id: &str) {
+    if live() {
+        if let Some(a) = lock(&OPEN).get_mut(id) {
+            a.watching = true;
+        }
+    }
+}
+
+/// The watch of `id` ended. `after` is how long after the launch was sent a window was seen:
+/// the `verification` stage, from real evidence. Nothing seen (or no watch to its end): no line.
+#[cfg(unix)]
+pub fn observed(id: &str, after: Option<Duration>) {
+    if !tracking() {
+        return;
+    }
+    let at = {
+        let mut open = lock(&OPEN);
+        let at = open
+            .remove(id)
+            .filter(|a| a.watching)
+            .map(|a| a.received.elapsed().as_millis() as u64);
+        TRACKED.store(open.len(), Ordering::Release);
+        at
+    };
+    if let (Some(at), Some(after)) = (at, after) {
+        record_at(id, "verification", after.as_millis() as u64, Some(at));
     }
 }
 
