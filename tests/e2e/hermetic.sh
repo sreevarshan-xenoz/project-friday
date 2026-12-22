@@ -20,7 +20,7 @@ hermetic_setup() {
   printf '#!/bin/sh\necho "gtk-launch $*" >>"%s/launcher-calls"\nexit 1\n' "$HERMETIC_W" >"$HERMETIC_W/nobin/gtk-launch"
   chmod +x "$HERMETIC_W/nobin/gtk-launch"
   mkdir -p "$HERMETIC_W/empty-menu"
-  export XDG_DATA_DIRS="$HERMETIC_W/empty-menu"
+  export XDG_DATA_DIRS="$HERMETIC_W/empty-menu" FRIDAY_TEST_APP_DIRS="$HERMETIC_W/empty-menu"
   export PATH="$HERMETIC_W/nobin:$PATH" FRIDAY_OPENCODE_CLI=off
   # What would pick another agent-CLI route (providers.rs: FRIDAY_AGENT_CLIS, COPILOT_CLI_ENABLED, FRIDAY_PREFER_ACCOUNTS).
   unset FRIDAY_AGENT_CLIS COPILOT_CLI_ENABLED FRIDAY_PREFER_ACCOUNTS

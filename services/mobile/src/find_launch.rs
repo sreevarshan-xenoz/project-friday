@@ -699,6 +699,14 @@ type FolderStamp = Vec<(
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn stamp_of(dirs: &[PathBuf]) -> (FolderStamp, Option<std::time::SystemTime>) {
+    #[cfg(test)]
+    if let Some(first) = dirs.first() {
+        *tests::STAMPS
+            .lock()
+            .unwrap()
+            .entry(first.clone())
+            .or_insert(0) += 1;
+    }
     let mut newest: Option<std::time::SystemTime> = None;
     let stamp = dirs
         .iter()
@@ -712,7 +720,9 @@ fn stamp_of(dirs: &[PathBuf]) -> (FolderStamp, Option<std::time::SystemTime>) {
                 .flatten()
                 .filter(|e| e.path().extension().is_some_and(|x| x == "desktop"))
                 .map(|e| {
-                    let meta = e.metadata().ok();
+                    // Through a symlink (Flatpak and Nix entries are links): the file's own
+                    // time and size, not the link's.
+                    let meta = std::fs::metadata(e.path()).ok();
                     let mtime = meta.as_ref().and_then(|m| m.modified().ok());
                     newest = newest.max(mtime);
                     (e.file_name(), mtime, meta.map_or(0, |m| m.len()))
@@ -907,45 +917,76 @@ pub async fn exact_window(adapter: &dyn ActionAdapter, ctx: &Ctx, names: &[Strin
     one_of(names, &all, |c| vec![c.names[0].clone()]).map(|c| c.row.clone())
 }
 
-/// The names of an "open X", "launch X" or "switch to X" ask that one installed app has
-/// (so the daemon may route it to the desktop tool and leave its investigation model
-/// out), else `None`. Settled once per ask, by [`exact_open_known`].
-fn exact_open_names(goal: &str) -> Option<Vec<String>> {
-    let ctx = Ctx::system(false, None);
-    match parse_open(goal)? {
-        OpenAsk::Open(n) | OpenAsk::Switch(n) => exact_app(&ctx, &n).map(|_| n),
+/// Whether the goal's own words are exactly "open X", "launch X" or "switch to X" for one
+/// installed app X in `ctx`'s folders.
+fn exact_open_in(ctx: &Ctx, goal: &str) -> bool {
+    match parse_open(goal) {
+        Some(OpenAsk::Open(n) | OpenAsk::Switch(n)) => exact_app(ctx, &n).is_some(),
+        None => false,
     }
 }
 
-/// Whether the goal is exactly "open X", "launch X" or "switch to X" for one installed
-/// app X. The answer is kept for a few seconds under the goal's text, because the
-/// planner asks it again for the same ask from places that cannot wait: the first call
-/// (the investigation step, [`exact_open_known_blocking`]) settles it off the async
-/// threads. A later ask for the same words after the memory's life reads the folder
-/// again, and the open step always checks for itself.
-pub fn exact_open_known(goal: &str) -> bool {
-    static MEMO: Mutex<Option<(String, std::time::Instant, bool)>> = Mutex::new(None);
-    const LIFE: std::time::Duration = std::time::Duration::from_secs(5);
-    {
-        let slot = MEMO.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((g, at, known)) = slot.as_ref() {
-            if g == goal && at.elapsed() < LIFE {
-                return *known;
-            }
+/// What was settled for an ask, kept for a few seconds under the folders and the goal's own
+/// words (`goal_segment`: the same text whether the ask is the raw goal or the goal with
+/// earlier turns and memory added after it, and never the context: a remembered "open X"
+/// cannot make a later ask match).
+type MemoKey = (Option<Vec<PathBuf>>, String);
+static MEMO: Mutex<Option<HashMap<MemoKey, (std::time::Instant, bool)>>> = Mutex::new(None);
+const MEMO_LIFE: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn memo_key(ctx: &Ctx, goal: &str) -> MemoKey {
+    (
+        ctx.app_dirs.clone(),
+        friday_goal_execution::planning::goal_segment(goal).to_string(),
+    )
+}
+
+fn memo_get(key: &MemoKey) -> Option<bool> {
+    let slot = MEMO.lock().unwrap_or_else(|e| e.into_inner());
+    slot.as_ref()?
+        .get(key)
+        .filter(|(at, _)| at.elapsed() < MEMO_LIFE)
+        .map(|(_, known)| *known)
+}
+
+/// [`exact_open_known`] for a given context. `fresh` reads the folders now and keeps the
+/// answer; otherwise a kept answer for the same words is used.
+fn known_in(ctx: &Ctx, goal: &str, fresh: bool) -> bool {
+    let key = memo_key(ctx, goal);
+    if !fresh {
+        if let Some(known) = memo_get(&key) {
+            return known;
         }
     }
-    let known = exact_open_names(goal).is_some();
-    *MEMO.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some((goal.to_string(), std::time::Instant::now(), known));
+    let known = exact_open_in(ctx, goal);
+    let mut slot = MEMO.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = slot.get_or_insert_with(HashMap::new);
+    // Asks come one at a time: a few words at once is plenty, and the old go.
+    kept.retain(|_, (at, _)| at.elapsed() < MEMO_LIFE);
+    kept.insert(key, (std::time::Instant::now(), known));
     known
 }
 
-/// [`exact_open_known`] on a thread made for blocking work: reads the menu folders (a
-/// miss reads every file) off the async runtime, once, and leaves the answer for the
-/// calls after it.
-pub async fn exact_open_known_blocking(goal: &str) -> bool {
+/// Whether the goal is exactly "open X", "launch X" or "switch to X" for one installed app
+/// X. Settled ONCE per ask, off the async threads, by [`resolve_exact_open`] before the
+/// first question about the ask is put to the planner; this answers the later ones (from
+/// code that cannot wait) from that, whether they hold the raw goal or the goal with
+/// context added. Cold (no ask settled it), it reads the folders itself. A later ask for the
+/// same words reads again; the open step always checks for itself.
+pub fn exact_open_known(goal: &str) -> bool {
+    known_in(&Ctx::system(false, None), goal, false)
+}
+
+/// Settles [`exact_open_known`] for an ask on a thread made for blocking work (the folders
+/// are read there, not on the async runtime). `fresh` reads again even if the same words
+/// were settled a moment ago (the start of an ask); otherwise a kept answer is used.
+/// Words that are not an open ask (the usual case) cost one parse and no thread.
+pub async fn resolve_exact_open(goal: &str, fresh: bool) -> bool {
+    if parse_open(goal).is_none() {
+        return false;
+    }
     let goal = goal.to_string();
-    tokio::task::spawn_blocking(move || exact_open_known(&goal))
+    tokio::task::spawn_blocking(move || known_in(&Ctx::system(false, None), &goal, fresh))
         .await
         .unwrap_or(false)
 }
@@ -1432,6 +1473,11 @@ pub async fn launch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How many times each list of folders was stamped (a folder read), by its first folder.
+    pub(super) static STAMPS: Mutex<std::collections::BTreeMap<PathBuf, usize>> =
+        Mutex::new(std::collections::BTreeMap::new());
+
     use async_trait::async_trait;
     use friday_actions::ActionResult;
     use std::sync::Mutex;
@@ -3044,6 +3090,71 @@ mod tests {
         );
         assert!(desk.started().is_empty(), "{:?}", desk.started());
     }
+    #[test]
+    fn editing_a_symlinked_entry_in_place_refreshes_the_list() {
+        // Flatpak and Nix entries are links to a file elsewhere.
+        let (dir, elsewhere) = (temp("links"), temp("targets"));
+        let target = elsewhere.join("real.desktop");
+        std::fs::write(&target, entry("Linked", "Test", "true")).unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("linked.desktop")).unwrap();
+        age(&target, 1);
+        age(&dir, 1);
+        let dirs = vec![dir.clone()];
+        let first = apps_cached(&dirs);
+        assert_eq!(first.len(), 1);
+        assert!(Arc::ptr_eq(&first, &apps_cached(&dirs)), "read again");
+        std::fs::write(
+            &target,
+            format!("{}Hidden=true\n", entry("Linked", "Test", "true")),
+        )
+        .unwrap();
+        age(&target, 1);
+        assert!(apps_cached(&dirs).is_empty(), "the link's target changed");
+    }
+
+    fn stamps_of(dir: &Path) -> usize {
+        *STAMPS.lock().unwrap().get(dir).unwrap_or(&0)
+    }
+
+    /// The folder is read once for an ask, whether later questions about it hold the raw
+    /// goal or the goal with earlier turns and memory after it; a remembered "open X" in
+    /// that context never makes another ask match.
+    #[tokio::test]
+    async fn an_ask_reads_the_folder_once_with_or_without_earlier_turns() {
+        let dir = temp("once");
+        std::fs::write(
+            dir.join("firefox.desktop"),
+            entry("Firefox", "Test", "true"),
+        )
+        .unwrap();
+        age(&dir.join("firefox.desktop"), 1);
+        age(&dir, 1);
+        let ctx = linux(&dir, None, false);
+        let ctx2 = ctx.clone();
+        let goal = "open Firefox";
+        let composed =
+            format!("{goal}\n\n[session context]\nEarlier: open Firefox\n\n[memory]\nopen Firefox");
+        // Settled once, on the blocking pool (the planner's later questions only recall it).
+        let before = stamps_of(&dir);
+        let settled = tokio::task::spawn_blocking(move || known_in(&ctx2, "open Firefox", true))
+            .await
+            .unwrap();
+        assert!(settled);
+        for text in [goal, composed.as_str(), goal, composed.as_str()] {
+            assert!(known_in(&ctx, text, false), "{text}");
+        }
+        assert_eq!(stamps_of(&dir) - before, 1, "the folder was read again");
+        // Context that mentions an earlier "open Firefox" does not turn another ask into one.
+        let other =
+            "what time is it\n\n[session context]\nEarlier: open Firefox\n\n[memory]\nopen Firefox";
+        assert_eq!(parse_open(other), None);
+        assert!(!known_in(&ctx, other, false));
+        // An ask that is not an open ask costs no thread and no read.
+        let before = stamps_of(&dir);
+        assert!(!resolve_exact_open("what time is it", true).await);
+        assert_eq!(stamps_of(&dir), before);
+    }
+
     /// Not a test: the per-ask cost of the app list with 300 entries (`cargo test -p
     /// friday-mobile --lib measure_300 -- --ignored --nocapture`).
     #[test]

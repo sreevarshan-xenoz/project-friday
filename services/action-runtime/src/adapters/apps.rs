@@ -13,17 +13,40 @@ pub struct AppEntry {
 }
 
 /// The folders desktop entries live in (user, system, Flatpak), most specific first.
+///
+/// For TESTS only: `FRIDAY_TEST_APP_DIRS` (a colon-separated list of folders, each holding
+/// `.desktop` files directly) replaces the whole list, so a test sees exactly its own menu
+/// and never the machine's. It is set by `tests/e2e/hermetic.sh` and the scripts and
+/// integration tests that send "open X" asks; nothing sets it for a person.
 pub fn app_dirs() -> Vec<PathBuf> {
-    let home = std::env::var("HOME").ok().map(PathBuf::from);
-    let data_home = std::env::var("XDG_DATA_HOME")
-        .ok()
+    app_dirs_from(
+        std::env::var("HOME").ok().as_deref(),
+        std::env::var("XDG_DATA_HOME").ok().as_deref(),
+        std::env::var("XDG_DATA_DIRS").ok().as_deref(),
+        std::env::var("FRIDAY_TEST_APP_DIRS").ok().as_deref(),
+    )
+}
+
+fn app_dirs_from(
+    home: Option<&str>,
+    data_home: Option<&str>,
+    data_dirs: Option<&str>,
+    test_dirs: Option<&str>,
+) -> Vec<PathBuf> {
+    if let Some(list) = test_dirs {
+        return list
+            .split(':')
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .collect();
+    }
+    let data_home = data_home
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| home.as_ref().map(|h| h.join(".local/share")));
-    let data_dirs = std::env::var("XDG_DATA_DIRS")
-        .ok()
+        .or_else(|| home.map(|h| Path::new(h).join(".local/share")));
+    let data_dirs = data_dirs
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+        .unwrap_or("/usr/local/share:/usr/share");
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(d) = &data_home {
         dirs.push(d.join("applications"));
@@ -35,12 +58,9 @@ pub fn app_dirs() -> Vec<PathBuf> {
             .filter(|d| !d.is_empty())
             .map(|d| Path::new(d).join("applications")),
     );
-    // The system Flatpak exports are in the default search path only when XDG_DATA_DIRS is
-    // unset: a session that sets it (a login shell on a Flatpak machine does, with this folder
-    // in it) says what it wants, and a test that points it at its own folder sees only that.
-    if std::env::var_os("XDG_DATA_DIRS").is_none_or(|v| v.is_empty()) {
-        dirs.push(PathBuf::from("/var/lib/flatpak/exports/share/applications"));
-    }
+    // Always: a session that sets XDG_DATA_DIRS without it would otherwise lose the system
+    // Flatpak apps.
+    dirs.push(PathBuf::from("/var/lib/flatpak/exports/share/applications"));
     dirs
 }
 
@@ -175,7 +195,9 @@ pub fn entry(dirs: &[PathBuf], id: &str) -> Option<Entry> {
     let path = dirs
         .iter()
         .map(|d| d.join(format!("{id}.desktop")))
-        .find(|p| p.is_file())?;
+        // A broken link or an unreadable file still names the entry (it shadows later folders, as
+        // `entries_with_hidden` does); reading it then fails.
+        .find(|p| std::fs::symlink_metadata(p).is_ok())?;
     let mut entry = parse(&std::fs::read_to_string(path).ok()?)?;
     entry.id = id.to_string();
     Some(entry)
@@ -212,6 +234,31 @@ pub fn find_apps(dirs: &[PathBuf], query: &str, limit: usize) -> Vec<AppEntry> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_system_flatpak_folder_is_always_listed_and_a_test_list_replaces_everything() {
+        let flatpak = PathBuf::from("/var/lib/flatpak/exports/share/applications");
+        // XDG_DATA_DIRS set without the Flatpak folder: still listed.
+        let dirs = app_dirs_from(Some("/h"), None, Some("/opt/share:/usr/share"), None);
+        assert!(dirs.contains(&PathBuf::from("/opt/share/applications")));
+        assert!(dirs.contains(&PathBuf::from("/h/.local/share/applications")));
+        assert!(dirs.contains(&flatpak), "{dirs:?}");
+        // Unset: the defaults and the Flatpak folder.
+        let dirs = app_dirs_from(Some("/h"), None, None, None);
+        assert!(dirs.contains(&PathBuf::from("/usr/share/applications")));
+        assert!(dirs.contains(&flatpak));
+        // The test override lists only its own folders (an empty one lists none).
+        assert_eq!(
+            app_dirs_from(
+                Some("/h"),
+                Some("/d"),
+                Some("/usr/share"),
+                Some("/t/a::/t/b")
+            ),
+            [PathBuf::from("/t/a"), PathBuf::from("/t/b")]
+        );
+        assert!(app_dirs_from(Some("/h"), None, None, Some("")).is_empty());
+    }
+
     use super::*;
 
     fn menu(entries: &[(&str, &str)]) -> PathBuf {

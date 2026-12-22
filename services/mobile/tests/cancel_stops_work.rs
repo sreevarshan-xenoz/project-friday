@@ -148,6 +148,7 @@ async fn rig_with(stage: &str, bin_dir: Option<&Path>, extra_env: &[(&str, &Path
             .env_clear()
             .env("XDG_DATA_HOME", w.join("home/data"))
             .env("XDG_DATA_DIRS", w.join("home/empty-menu"))
+            .env("FRIDAY_TEST_APP_DIRS", w.join("home/empty-menu"))
             .envs(extra_env.iter().copied())
             .env("PATH", path)
             .env("HOME", w.join("home"))
@@ -658,6 +659,7 @@ async fn a_launch_through_the_stand_in_ends_dispatched_and_is_never_called_open(
     let dir = std::env::temp_dir().join(format!("friday-k9-launch-{}-{nanos}", std::process::id()));
     let _cleanup = TempDir(dir.clone());
     let (bin, menu) = (dir.join("bin"), dir.join("share"));
+    let menu_apps = menu.join("applications");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(menu.join("applications")).unwrap();
     std::fs::write(
@@ -688,7 +690,7 @@ async fn a_launch_through_the_stand_in_ends_dispatched_and_is_never_called_open(
         "never",
         Some(&bin),
         &[
-            ("XDG_DATA_DIRS", menu.as_path()),
+            ("FRIDAY_TEST_APP_DIRS", menu_apps.as_path()),
             ("FRIDAY_UI_ENGINE", Path::new("agent-desktop")),
         ],
     )
