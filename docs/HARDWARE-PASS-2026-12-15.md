@@ -280,6 +280,19 @@ from the release page.
       https://example.com" reads it.
 - [ ] Hotkeys and streaming under load: a browser with ten tabs and an
       editor open; Win+Y still opens the box promptly (note the delay).
+- [ ] A replaced ask stops its goal (TD-20, needs a real model that takes
+      several seconds, or a slow local one): Win+Y, ask something long
+      ("write a 500 word story"), and while it streams Win+Y again with a
+      short question ("what time is it in Tokyo?" goes to the model, not a
+      local answer). The first card goes at once; the second answers without
+      waiting for the first to finish (it is not queued behind a story
+      nobody reads). In `%LOCALAPPDATA%\friday\state.json`, `current` is
+      the second ask and `queue` is empty, not the story waiting ahead of
+      it (note the time the second answer took). Repeat asking the second question right after
+      the first (before any word shows): same result. A goal started from
+      PowerShell (`friday-ctl goal "..."`) is NOT cancelled by a tray ask.
+      Closing the first card with Esc does not cancel it: its answer opens
+      again when it is ready.
 - [ ] Type with an input method on (Japanese, Hindi or Tamil, whichever
       you have) into the ask box: the composed text arrives and is asked.
 - [ ] Sleep and resume (**real hardware**): sleep the PC for a minute, wake
